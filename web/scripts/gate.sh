@@ -8,4 +8,7 @@ step install sh scripts/ensure-deps.sh
 step lint:api npm run lint:api
 step check:api npm run check:api
 [ "${1:-}" = contract ] && exit 0
-step test npm test
+step build npm run build
+step lint npm run lint
+step knip npm run knip
+step test:coverage npm run test:coverage

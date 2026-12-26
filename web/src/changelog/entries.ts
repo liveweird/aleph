@@ -1,0 +1,30 @@
+// The user-facing changelog, newest first. Bodies are release CONTENT (markdown, EN and PL),
+// not UI strings, so they live here rather than in locales/.
+export type ChangelogEntry = {
+  version: string;
+  /** YYYY-MM-DD */
+  date: string;
+  en: string;
+  pl: string;
+};
+
+export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: "0.1.0",
+    date: "2026-12-27",
+    en: `**The first version of Aleph**
+
+- Sign in with your email and password.
+- Find pages from the sidebar or the command search (⌘ K or Ctrl K).
+- Use the app in English or Polish, in a light or dark theme.
+
+No repository can be analysed yet. Analysis is not available in this version.`,
+    pl: `**Pierwsza wersja Aleph**
+
+- Zaloguj się adresem e-mail i hasłem.
+- Znajdź strony w panelu bocznym lub wyszukiwarką poleceń (⌘ K albo Ctrl K).
+- Korzystaj z aplikacji po polsku lub po angielsku, w jasnym albo ciemnym motywie.
+
+Nie można jeszcze przeanalizować żadnego repozytorium. W tej wersji analiza nie jest dostępna.`,
+  },
+];

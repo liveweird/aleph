@@ -1,3 +1,4 @@
+// @vitest-environment node
 // Static sanity checks on the OpenAPI spec itself — no server boot. Ported from Toadie's
 // OpenApiSpecTest: they pin the structural invariants that conformance checking relies on.
 import { readFileSync } from "node:fs";

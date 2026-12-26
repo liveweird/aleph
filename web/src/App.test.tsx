@@ -1,0 +1,114 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
+import App from "./App";
+import { persistSession, getToken } from "./api/session";
+import { consumeSignedOut } from "./auth";
+import { APP_VERSION } from "./changelog/version";
+import { loginResponse, userResponse } from "./test/fixtures";
+import { mockFetch } from "./test/http";
+import { renderWithProviders, screen, waitFor, within } from "./test/render";
+
+const api = () =>
+  mockFetch([
+    { match: "/api/v1/users/7", respond: () => Response.json(userResponse()) },
+    { method: "POST", match: "/api/v1/login", respond: () => Response.json(loginResponse()) },
+    { method: "POST", match: "/api/v1/logout", respond: () => new Response(null, { status: 204 }) },
+  ]);
+
+const renderApp = (route: string) => renderWithProviders(<App />, { route });
+
+describe("App shell", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", api());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    consumeSignedOut();
+  });
+
+  describe("when authenticated", () => {
+    beforeEach(() => persistSession(loginResponse({ roles: ["ADMIN"] })));
+
+    test("renders the brand and the honest empty Home page", async () => {
+      renderApp("/");
+      expect(await screen.findByRole("heading", { level: 2, name: "Home" })).toBeInTheDocument();
+      expect(screen.getByText("Aleph")).toBeInTheDocument();
+      expect(screen.getByText("No repository has been analysed yet.")).toBeInTheDocument();
+      expect(screen.getByText("Analysis is not available in this version.")).toBeInTheDocument();
+      // Nothing to do yet, so the page offers no button.
+      expect(within(screen.getByRole("main")).queryByRole("button")).not.toBeInTheDocument();
+    });
+
+    test("the sidebar lists only pages that exist, with the current one marked", async () => {
+      renderApp("/");
+      const workspace = await screen.findByRole("group", { name: "Workspace" });
+      const home = within(workspace).getByRole("link", { name: "Home" });
+      expect(home).toHaveAttribute("href", "/");
+      expect(home).toHaveAttribute("aria-current", "page");
+      expect(screen.queryByRole("group", { name: "Administration" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Users" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Change password" })).not.toBeInTheDocument();
+    });
+
+    test("the navbar version stamp links to the changelog, where the what's-new dot clears", async () => {
+      const user = userEvent.setup();
+      renderApp("/");
+      expect(await screen.findByTitle("What's new")).toBeInTheDocument();
+      await user.click(screen.getByRole("link", { name: new RegExp(`v${APP_VERSION.replace(/\./g, "\\.")}`) }));
+      expect(await screen.findByRole("heading", { level: 2, name: "Changelog" })).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "Home" })).not.toHaveAttribute("aria-current");
+      await waitFor(() => expect(screen.queryByTitle("What's new")).not.toBeInTheDocument());
+    });
+
+    test("the burger toggles the mobile navigation, and a link closes it", async () => {
+      const user = userEvent.setup();
+      renderApp("/changelog");
+      // Hidden by CSS at the test viewport's width, so it is found by its label rather than its role.
+      const burger = await screen.findByLabelText("Navigation menu");
+      await user.click(burger);
+      expect(burger.querySelector("[data-opened]")).not.toBeNull();
+      await user.click(screen.getByRole("link", { name: "Home" }));
+      expect(burger.querySelector("[data-opened]")).toBeNull();
+    });
+
+    test.each(["/nowhere", "/users", "/change-password"])("%s is the not-found page inside the shell", async (route) => {
+      renderApp(route);
+      expect(await screen.findByRole("heading", { level: 2, name: "Page not found" })).toBeInTheDocument();
+      expect(screen.getByRole("group", { name: "Workspace" })).toBeInTheDocument();
+    });
+
+    test("/login bounces to Home", async () => {
+      renderApp("/login");
+      expect(await screen.findByRole("heading", { level: 2, name: "Home" })).toBeInTheDocument();
+    });
+  });
+
+  test("a protected route redirects to sign-in, and signing in and out round-trips", async () => {
+    const user = userEvent.setup();
+    renderApp("/changelog");
+    expect(await screen.findByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+    expect(screen.queryByText("You've been signed out.")).not.toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("Email"), "alice@aleph.local");
+    await user.type(screen.getByLabelText("Password"), "correct-horse");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByRole("heading", { level: 2, name: "Changelog" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Account menu$/ }));
+    await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
+    expect(await screen.findByText("You've been signed out.")).toBeInTheDocument();
+    expect(getToken()).toBeNull();
+  });
+
+  test("a 401 from any request lands on sign-in with the signed-out banner", async () => {
+    persistSession(loginResponse());
+    vi.stubGlobal(
+      "fetch",
+      mockFetch([{ match: "/api/v1/users/7", respond: () => new Response(null, { status: 401 }) }]),
+    );
+    renderApp("/");
+    expect(await screen.findByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+    expect(await screen.findByText("You've been signed out.")).toBeInTheDocument();
+  });
+});
