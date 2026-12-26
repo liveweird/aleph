@@ -1,23 +1,25 @@
 # Frontend (`web/`)
 
-Vite + React 19 + TypeScript SPA with Mantine, ported from Toadie. Today it has sign-in, the authenticated shell, an
-empty Home page, the changelog and the not-found page. Port, don't reinvent: when a page needs something Toadie already
-has, copy it with its tests and trim it.
+Vite + React 19 + TypeScript SPA with Mantine, ported from Toadie. Today it has sign-in, the authenticated shell, user
+administration, password change, an empty Home page, the changelog and the not-found page. Port, don't reinvent: when a
+page needs something Toadie already has, copy it with its tests and trim it.
+
+Sign-in, roles and the account rules as the user meets them:
+[sign-in and accounts](../.claude/docs/web/sign-in-and-accounts.md).
 
 ## Running it
 
 Node runs only in containers. From the repository root:
 
 - `make web-gate`: every web and contract gate. `make gen-api` regenerates `src/api/schema.ts`.
+- `make dev-web`: Vite with hot reload, next to a running stack (`make up`).
 - Anything else: `docker compose -f docker-compose.tools.yaml run --rm -T node sh -c '<command>'`.
 - After a dependency change, update `package-lock.json` in that container with `npm install`. Keep every `@mantine/*`
   package on one version.
 
-The dev server listens on port **5184** and proxies `/api` to `http://127.0.0.1:8098`. A production build is static
-files in `dist/`, served by the API from the same origin.
-
-No `make` target runs the dev server yet. In a container on its own network, `127.0.0.1:8098` is that container, so the
-proxy reaches the API only from inside the API's network namespace.
+The dev server listens on port **5184** and proxies `/api` to `http://127.0.0.1:8098`, which it reaches because
+`make dev-web` runs it inside the stack's network namespace. A production build is static files in `dist/`, served by the
+API from the same origin.
 
 ## Gates
 
@@ -34,9 +36,11 @@ proxy reaches the API only from inside the API's network namespace.
   No per-feature folders.
 - Default exports for components and pages, named exports for everything else. Relative imports only.
 - Pages are lazy (`React.lazy` in `App.tsx`). A new route goes above the `path="*"` catch-all, which stays last.
-- The navigation model is `utils/navigation.ts`, shared by the sidebar and the command palette. `NAV_SECTIONS` are
-  always-open captioned groups; `ACCOUNT_NAV` leaves appear in the header menu and the palette, never in the sidebar.
-  A leaf is added together with its page, never before it.
+- The navigation model is `utils/navigation.ts`, shared by the sidebar and the command palette. `sectionsFor(admin)`
+  gives the always-open captioned groups a user may see; `ACCOUNT_NAV` leaves appear in the header menu and the palette,
+  never in the sidebar. A leaf is added together with its page, never before it.
+- An administrator page starts with `if (!isAdmin()) return <Navigate to="/" replace />` and disables its queries for
+  anyone else. Hiding is for navigation only: the server authorizes.
 - Every page is a `Stack gap="md"` that starts with `components/PageHeader.tsx`: its title is the `order={2}` heading
   tests locate, and its `actions` are the one place for the page's primary button. No `Container`, no wrapping `Paper`.
   Width caps are left-aligned and come from `utils/layout.ts`.
@@ -44,6 +48,35 @@ proxy reaches the API only from inside the API's network namespace.
 - A page says plainly what it cannot do yet. No sample data and no button that does nothing.
 - The version stamp (`components/VersionStamp.tsx`) is at the bottom of the sidebar and under the sign-in card. The
   commit and time come from `GIT_SHA` and `GIT_COMMIT_TIME`, else from git, else read `unknown`.
+
+## List pages (template: `pages/Users.tsx`)
+
+In this order: `PageHeader` with the one create button, `FilterPanel`, the load-failure `Alert`, the table,
+`PaginationBar`, then the modals.
+
+- Every table is a `DataTable` with a `label` inside `Table.ScrollContainer`; `DataTable.test.tsx` fails on a bare
+  Mantine `Table`. Sortable columns are `SortHeader`, the rest `Table.Th`.
+- `usePagedSort(field, filters, { key, sortFields })` owns page, page size and sort, returns to page 1 when a filter or
+  the sort changes, and remembers sort and size. Offer only the sort fields the contract lists.
+- Filters are `useStoredState` values in a `FilterPanel`; text inputs are `ClearableTextInput`, debounced by 300 ms.
+  Every clear button has a `clearLabel` or an `aria-label`.
+- The query key starts with the resource (`["users", …]`), keeps the previous page while loading
+  (`placeholderData: keepPreviousData`), and every write invalidates that prefix.
+- Body states: `TableLoadingRow`, the rows, an `EmptyState` row spanning every column, or nothing under the error.
+- Row actions are a `RowActionsMenu` named `common.table.operationsAria`; a delete goes through `useDeleteConfirm` and
+  `ConfirmDeleteModal`. An action the user may never take on a row says why instead of failing.
+
+## Forms (templates: `pages/CreateUser.tsx`, `pages/EditUser.tsx`, `pages/ChangePassword.tsx`)
+
+- `PageHeader` (with `backTo` under a list), then a `Paper withBorder p="xl" maw={FORM_MAX_WIDTH}` holding a
+  `form noValidate`. `useForm` with validation in `utils/`, mirroring the contract's limits.
+- Fields, then the form-level `Alert`, then a right-aligned group: Cancel (where there is a list) and the submit button
+  with `loading`.
+- A refusal that one field caused goes on that field (`form.setFieldError`); anything else goes in the `Alert`, worded
+  by `saveErrorMessage`.
+- A successful edit shows `showSuccessToast` with fixed text (never a name or an entered value) and returns to the list.
+- An edit page loads through `EditPageLoadState` and fills the form once, when the data arrives.
+- A password field also gets `aria-invalid` (Mantine does not set it).
 
 ## API layer (`src/api/`)
 
@@ -54,6 +87,7 @@ hand-written.
   `type`, `detail` and `instance`), and `shouldRetryQuery`. Every `fetch` carries `timeoutSignal()`; a caller's own
   signal is composed with it, not swapped for it.
 - `session.ts` owns the stored sign-in; `auth.ts` is login and logout; one module per resource (`users.ts`).
+- Query strings come from `buildQuery`, which leaves out empty values.
 - The error text shown to a person comes from `utils/saveError.ts` and the locale files, never from `error.message`.
 
 ## The session boundary
@@ -92,7 +126,8 @@ react-i18next, English (the default and fallback) and Polish. **No hardcoded UI 
 - In the dark scheme accent text, links, the active marker and focus rings use **shade 3**, through
   `--aleph-accent-ink`: shade 4 has only 4.3:1 on raised surfaces. `theme.test.ts` pins the tuple and the contrast.
 - Use `light-dark()` for surfaces, not `[data-mantine-color-scheme]` selectors. Never `color="blue"`.
-- Close buttons of dialogs, drawers, toasts and alerts are named by the theme; never pass a name at a call site.
+- Close buttons of dialogs, drawers, toasts and alerts, and the password reveal toggle, are named by the theme; never
+  pass a name at a call site. Any other control Mantine names itself gets a translated name.
 - The logo files in `public/` are finished artwork; `components/BrandLogo.tsx` picks the variant for the scheme.
 
 ## Changelog and versioning
@@ -110,4 +145,7 @@ The changelog ships with the build: no API, no database. A release is a new firs
 - `mockFetch` (`test/http.ts`) is a method and path route table that throws on an unmatched request. Build responses
   with `test/fixtures.ts`.
 - Locate by role and name. A control CSS hides at the test viewport's width is found by its label.
+- Page tests start from `test/session.ts` (`signInAsAdmin`, `signInAsUser`). A dialog's footer Close is `footerClose`.
+- No React `act(...)` warnings. `setup.ts` unmounts first and then restores English; a file's own `afterEach` that
+  changes a store a component listens to calls `cleanup()` before doing so.
 - `test/docs.test.js` keeps the project documentation's size, line length, links and section pointers in order.

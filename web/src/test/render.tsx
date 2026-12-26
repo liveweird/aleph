@@ -1,7 +1,8 @@
 /* eslint-disable react-refresh/only-export-components */
 // -- test scaffolding: the wrapper exports helpers beside the component; fast-refresh is irrelevant under vitest
 import { type ReactElement } from "react";
-import { render, type RenderOptions } from "@testing-library/react";
+import { render, screen, within, type RenderOptions } from "@testing-library/react";
+import { expect } from "vitest";
 import { MantineProvider } from "@mantine/core";
 import { MemoryRouter, type MemoryRouterProps } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -28,6 +29,16 @@ export function renderWithProviders(ui: ReactElement, options: Options = {}) {
     ),
     ...rest,
   });
+}
+
+/** The footer **Close** button of an open dialog. Both it and the header × are named "Close"
+ *  (theme.ts names the ×), so it is told apart by its visible text. */
+export function footerClose(container: HTMLElement = screen.getByRole("dialog")): HTMLElement {
+  const [button, ...rest] = within(container)
+    .getAllByRole("button", { name: "Close" })
+    .filter((candidate) => candidate.textContent?.trim() === "Close");
+  expect(rest).toHaveLength(0);
+  return button;
 }
 
 export * from "@testing-library/react";

@@ -1,5 +1,6 @@
 import { DEFAULT_THEME, mergeMantineTheme } from "@mantine/core";
 import { describe, expect, it } from "vitest";
+import i18n from "./i18n";
 import { contrast } from "./test/contrast";
 import { theme } from "./theme";
 import { ACCENT_INK, cssVariablesResolver } from "./themeVariables";
@@ -63,5 +64,16 @@ describe("accent contrast (WCAG AA)", () => {
     for (const name of ["--aleph-accent-ink", "--mantine-color-anchor", "--mantine-color-aleph-text", "--mantine-color-aleph-outline"]) {
       expect((vars.dark as Record<string, string>)[name], name).toBe(ACCENT_INK.dark);
     }
+  });
+});
+
+describe("the names Mantine does not translate", () => {
+  it("names the password reveal toggle in the current language", async () => {
+    const defaults = () =>
+      (theme.components!.PasswordInput!.defaultProps as () => { visibilityToggleButtonProps: Record<string, string> })()
+        .visibilityToggleButtonProps["aria-label"];
+    expect(defaults()).toBe("Show password");
+    await i18n.changeLanguage("pl");
+    expect(defaults()).toBe("Pokaż hasło");
   });
 });

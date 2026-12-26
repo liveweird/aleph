@@ -36,11 +36,10 @@ async function openMenu() {
 describe("UserMenu", () => {
   beforeEach(() => persistSession(loginResponse({ roles: ["ADMIN"] })));
 
-  afterEach(async () => {
+  afterEach(() => {
     vi.unstubAllGlobals();
     consumeSignedOut();
     document.documentElement.removeAttribute("data-mantine-color-scheme");
-    await i18n.changeLanguage("en");
   });
 
   test("shows the signed-in identity from GET /users/{id} with the admin marker", async () => {
@@ -51,7 +50,7 @@ describe("UserMenu", () => {
     expect(screen.getAllByText("Alice Admin").length).toBeGreaterThan(0);
     expect(screen.getByText("Admin")).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: /Changelog/ })).toHaveAttribute("href", "/changelog");
-    expect(screen.queryByRole("menuitem", { name: "Change password" })).not.toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Change password" })).toHaveAttribute("href", "/change-password");
   });
 
   test("names the trigger by its visible text: the user's name first, the initials as CSS content", async () => {

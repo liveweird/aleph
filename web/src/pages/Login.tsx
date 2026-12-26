@@ -63,6 +63,7 @@ export default function Login() {
             label={t("auth.password")}
             autoComplete="current-password"
             {...form.getInputProps("password")}
+            aria-invalid={"password" in form.errors}
           />
           {signedOut && !form.isDirty() && !error && (
             // No explicit color: the theme's primary palette, not Mantine's stock blue.

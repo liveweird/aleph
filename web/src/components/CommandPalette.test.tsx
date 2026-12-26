@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { Route, Routes, useLocation } from "react-router-dom";
-import { renderWithProviders, screen, waitFor } from "../test/render";
+import { cleanup, renderWithProviders, screen, waitFor } from "../test/render";
 import { palette } from "../utils/commandPalette";
 import CommandPalette from "./CommandPalette";
+import { signInAsAdmin } from "../test/session";
 
 function Probe() {
   const { pathname } = useLocation();
@@ -23,6 +24,7 @@ function renderPalette() {
 
 describe("CommandPalette", () => {
   afterEach(() => {
+    cleanup(); // before the store changes, so that nothing is left to re-render
     palette.close();
     vi.restoreAllMocks();
   });
@@ -32,9 +34,17 @@ describe("CommandPalette", () => {
     renderPalette();
     await user.click(screen.getByRole("button", { name: /Jump to a page/ }));
     expect(await screen.findByRole("button", { name: "Home" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Change password" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Users" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Changelog" }));
     expect(await screen.findByText("at /changelog")).toBeInTheDocument();
+  });
+
+  test("lists the administration pages to an administrator", async () => {
+    signInAsAdmin();
+    renderPalette();
+    await userEvent.click(screen.getByRole("button", { name: /Jump to a page/ }));
+    expect(await screen.findByRole("button", { name: "Users" })).toBeInTheDocument();
   });
 
   test("the icon trigger of narrow screens opens it too, and a query with no match says so", async () => {

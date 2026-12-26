@@ -13,7 +13,7 @@ import {
   UnstyledButton,
   useMantineColorScheme,
 } from "@mantine/core";
-import { IconCheck, IconChevronDown, IconHistory, IconLogout } from "@tabler/icons-react";
+import { IconCheck, IconChevronDown, IconHistory, IconKey, IconLogout } from "@tabler/icons-react";
 import { logout } from "../api/auth";
 import { getUserId, isAdmin } from "../api/session";
 import { getUser, setUserLanguage } from "../api/users";
@@ -35,7 +35,8 @@ function initials(name: string): string {
 
 /**
  * The header account menu: the signed-in user's identity, and every account-scoped control —
- * the language switcher, the colour scheme, the Changelog (with the what's-new marker), Sign out.
+ * the language switcher, the colour scheme, Change password, the Changelog (with the what's-new
+ * marker), Sign out.
  *
  * Identity comes from `GET /users/{id}` (self-or-admin; the session stores no name/email),
  * under the `["user", id]` key. The menu never depends on that fetch — Sign out works while it
@@ -160,6 +161,9 @@ export default function UserMenu() {
           />
         </Box>
         <Menu.Divider />
+        <Menu.Item component={RouterLink} to="/change-password" leftSection={<IconKey size={14} />}>
+          {t("appShell.nav.changePassword")}
+        </Menu.Item>
         <Menu.Item
           component={RouterLink}
           to="/changelog"

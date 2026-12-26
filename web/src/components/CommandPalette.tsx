@@ -4,7 +4,8 @@ import { ActionIcon, Kbd, Text, UnstyledButton } from "@mantine/core";
 import { useOs } from "@mantine/hooks";
 import { Spotlight, type SpotlightActionGroupData } from "@mantine/spotlight";
 import { IconSearch } from "@tabler/icons-react";
-import { ACCOUNT_NAV, NAV_SECTIONS } from "../utils/navigation";
+import { ACCOUNT_NAV, sectionsFor } from "../utils/navigation";
+import { isAdmin } from "../api/session";
 import { palette, paletteStore } from "../utils/commandPalette";
 import classes from "../theme.module.css";
 
@@ -26,7 +27,7 @@ export default function CommandPalette() {
 
   const pages: SpotlightActionGroupData = {
     group: t("appShell.palette.groupPages"),
-    actions: [...NAV_SECTIONS.flatMap((section) => section.items), ...ACCOUNT_NAV].map((leaf) => {
+    actions: [...sectionsFor(isAdmin()).flatMap((section) => section.items), ...ACCOUNT_NAV].map((leaf) => {
       const Icon = leaf.icon;
       return {
         id: `page:${leaf.to}`,

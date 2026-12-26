@@ -142,6 +142,15 @@ export function shouldRetryQuery(failureCount: number, error: unknown): boolean 
   return failureCount < 2 && !(error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 429);
 }
 
+/** A query string from the parameters that have a value; `undefined` and `""` are left out. */
+export function buildQuery(params: Record<string, string | number | undefined>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== "") search.set(key, String(value));
+  }
+  return search.toString();
+}
+
 export async function safeJson(res: Response): Promise<unknown> {
   try {
     return await res.json();

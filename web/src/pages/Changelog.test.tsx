@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import Changelog from "./Changelog";
 import { CHANGELOG } from "../changelog/entries";
 import { APP_VERSION } from "../changelog/version";
@@ -8,10 +8,6 @@ import { renderWithProviders, screen } from "../test/render";
 const STORAGE_KEY = "aleph.changelog";
 
 describe("Changelog page", () => {
-  afterEach(async () => {
-    await i18n.changeLanguage("en");
-  });
-
   test("renders one timeline entry per release with version and date", () => {
     renderWithProviders(<Changelog />);
     for (const entry of CHANGELOG) {

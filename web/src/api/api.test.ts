@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { jsonResponse } from "../test/http";
-import { loginResponse, userResponse } from "../test/fixtures";
+import { loginResponse } from "../test/fixtures";
 import {
   anySignal,
   ApiError,
   authedFetch,
+  buildQuery,
   isTimeoutError,
   jsonRequest,
   ownsCurrentSession,
@@ -24,7 +25,6 @@ import {
   isAdmin,
   persistSession,
 } from "./session";
-import { getUser, setUserLanguage } from "./users";
 import { consumeSignedOut } from "../auth";
 import i18n from "../i18n";
 
@@ -45,11 +45,10 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn());
 });
 
-afterEach(async () => {
+afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   consumeSignedOut();
-  await i18n.changeLanguage("en");
 });
 
 describe("session", () => {
@@ -132,6 +131,10 @@ describe("ApiError and helpers", () => {
     expect(shouldRetryQuery(0, new ApiError(500, null))).toBe(true);
     expect(shouldRetryQuery(1, new Error("network"))).toBe(true);
     expect(shouldRetryQuery(2, new Error("network"))).toBe(false);
+  });
+
+  test("buildQuery keeps only the parameters that have a value", () => {
+    expect(buildQuery({ page: 0, name: "", role: undefined, email: "a&b" })).toBe("page=0&email=a%26b");
   });
 
   test("safeJson returns null for a non-JSON body", async () => {
@@ -247,23 +250,6 @@ describe("authedFetch", () => {
     fetchMock().mockImplementation(async () => jsonResponse(404, { title: "Not Found", status: 404, detail: "gone" }));
     await expect(jsonRequest("/api/v1/thing")).rejects.toMatchObject({ status: 404, detail: "gone" });
     await expect(voidRequest("/api/v1/thing")).rejects.toMatchObject({ status: 404 });
-  });
-});
-
-describe("account endpoints", () => {
-  test("getUser reads the identity", async () => {
-    fetchMock().mockResolvedValueOnce(jsonResponse(200, userResponse()));
-    await expect(getUser(7)).resolves.toMatchObject({ email: "alice@aleph.local" });
-    expect(fetchMock().mock.calls[0][0]).toBe("/api/v1/users/7");
-  });
-
-  test("setUserLanguage PUTs the language", async () => {
-    fetchMock().mockResolvedValueOnce(new Response(null, { status: 204 }));
-    await setUserLanguage(7, "pl");
-    const [url, init] = fetchMock().mock.calls[0];
-    expect(url).toBe("/api/v1/users/7/language");
-    expect(init.method).toBe("PUT");
-    expect(JSON.parse(init.body)).toEqual({ language: "pl" });
   });
 });
 

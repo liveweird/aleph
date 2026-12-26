@@ -10,6 +10,7 @@ import { renderWithProviders, screen, waitFor, within } from "./test/render";
 
 const api = () =>
   mockFetch([
+    { match: "/api/v1/users", respond: () => Response.json({ items: [], page: 1, pageSize: 20, total: 0 }) },
     { match: "/api/v1/users/7", respond: () => Response.json(userResponse()) },
     { method: "POST", match: "/api/v1/login", respond: () => Response.json(loginResponse()) },
     { method: "POST", match: "/api/v1/logout", respond: () => new Response(null, { status: 204 }) },
@@ -46,9 +47,28 @@ describe("App shell", () => {
       const home = within(workspace).getByRole("link", { name: "Home" });
       expect(home).toHaveAttribute("href", "/");
       expect(home).toHaveAttribute("aria-current", "page");
+      const administration = screen.getByRole("group", { name: "Administration" });
+      expect(within(administration).getByRole("link", { name: "Users" })).toHaveAttribute("href", "/users");
+      // Changing the password belongs to the account menu, not to the sidebar.
+      expect(screen.queryByRole("link", { name: "Change password" })).not.toBeInTheDocument();
+    });
+
+    test("a regular user sees no administration section, and /users sends them home", async () => {
+      persistSession(loginResponse());
+      renderApp("/users");
+      expect(await screen.findByRole("heading", { level: 2, name: "Home" })).toBeInTheDocument();
       expect(screen.queryByRole("group", { name: "Administration" })).not.toBeInTheDocument();
       expect(screen.queryByRole("link", { name: "Users" })).not.toBeInTheDocument();
-      expect(screen.queryByRole("link", { name: "Change password" })).not.toBeInTheDocument();
+    });
+
+    test.each([
+      ["/users", "Users"],
+      ["/users/new", "New user"],
+      ["/users/7/edit", "Edit user"],
+      ["/change-password", "Change password"],
+    ])("%s is a page of the shell", async (route, title) => {
+      renderApp(route);
+      expect(await screen.findByRole("heading", { level: 2, name: title })).toBeInTheDocument();
     });
 
     test("the navbar version stamp links to the changelog, where the what's-new dot clears", async () => {
@@ -72,7 +92,7 @@ describe("App shell", () => {
       expect(burger.querySelector("[data-opened]")).toBeNull();
     });
 
-    test.each(["/nowhere", "/users", "/change-password"])("%s is the not-found page inside the shell", async (route) => {
+    test.each(["/nowhere", "/users/7"])("%s is the not-found page inside the shell", async (route) => {
       renderApp(route);
       expect(await screen.findByRole("heading", { level: 2, name: "Page not found" })).toBeInTheDocument();
       expect(screen.getByRole("group", { name: "Workspace" })).toBeInTheDocument();

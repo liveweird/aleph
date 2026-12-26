@@ -5,7 +5,9 @@ import {
   Badge,
   Input,
   Menu,
+  Modal,
   NavLink,
+  Table,
   createTheme,
   type MantineColorsTuple,
 } from "@mantine/core";
@@ -32,9 +34,11 @@ const aleph: MantineColorsTuple = [
 const sans =
   "'Inter Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
 
-// The accessible name of every Mantine close button (the × of a dialog, drawer, toast or alert), which has none of its own.
-// Used from FUNCTION defaultProps below: Mantine calls those on each render, so the name follows the current language.
+// The names of the controls Mantine leaves unnamed or names in English only: the × of a dialog, drawer, toast or alert, and a
+// password field's reveal toggle. Used from FUNCTION defaultProps below: Mantine calls those on each render, so the names follow
+// the current language.
 const closeName = () => i18n.t("common.action.close");
+const revealName = () => i18n.t("common.action.showPassword");
 
 // Design language (the sibling apps' "clean enterprise SaaS" posture): the brand purple is the
 // interactive accent — primary CTAs, the active nav item, focus — and NOTHING else: links are
@@ -74,6 +78,13 @@ export const theme = createTheme({
     xl: "0 20px 24px -4px rgba(16, 24, 40, 0.1), 0 8px 8px -4px rgba(16, 24, 40, 0.04)",
   },
   components: {
+    // Every data table: a card-like frame on the quiet canvas, hoverable rows, and a neutral,
+    // compact header row (see theme.module.css). Pages never pass a spacing of their own.
+    Table: Table.extend({
+      defaultProps: { highlightOnHover: true, verticalSpacing: "xs", horizontalSpacing: "md", fz: "sm" },
+      classNames: { table: classes.table, thead: classes.tableHead },
+    }),
+    Modal: Modal.extend({ defaultProps: { radius: "md" } }),
     // The shell surfaces: white header/navbar over a tinted main canvas, crisp separators.
     AppShell: AppShell.extend({
       classNames: {
@@ -96,5 +107,7 @@ export const theme = createTheme({
     DrawerCloseButton: { defaultProps: () => ({ "aria-label": closeName() }) },
     Notification: { defaultProps: () => ({ closeButtonProps: { "aria-label": closeName() } }) },
     Alert: { defaultProps: () => ({ closeButtonLabel: closeName() }) },
+    // A toggle keeps one name; its pressed state says whether the password shows.
+    PasswordInput: { defaultProps: () => ({ visibilityToggleButtonProps: { "aria-label": revealName() } }) },
   },
 });

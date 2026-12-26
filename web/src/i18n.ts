@@ -12,6 +12,7 @@ import enAppShell from "./locales/en/appShell.json";
 import enAuth from "./locales/en/auth.json";
 import enChangelog from "./locales/en/changelog.json";
 import enHome from "./locales/en/home.json";
+import enUsers from "./locales/en/users.json";
 
 /**
  * The build-time supported-language set. Adding a language: a complete `locales/<lang>/`
@@ -53,6 +54,7 @@ export const en = {
   auth: enAuth,
   changelog: enChangelog,
   home: enHome,
+  users: enUsers,
 };
 
 // Every non-EN bundle is assembled from its locales/<lang>/ folder — adding a language never

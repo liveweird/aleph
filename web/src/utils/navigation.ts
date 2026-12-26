@@ -1,5 +1,5 @@
 import type { ParseKeys } from "i18next";
-import { IconHistory, IconHome, type Icon } from "@tabler/icons-react";
+import { IconHistory, IconHome, IconKey, IconUsers, type Icon } from "@tabler/icons-react";
 
 export type NavLeaf = {
   to: string;
@@ -12,18 +12,30 @@ export type NavLeaf = {
 export type NavSection = {
   label: ParseKeys;
   items: ReadonlyArray<NavLeaf>;
+  /** Shown to administrators only. For navigation alone: the pages guard themselves and the server authorizes. */
+  adminOnly?: boolean;
 };
 
-/** The navigation model, shared by the sidebar and the command palette. */
-export const NAV_SECTIONS: ReadonlyArray<NavSection> = [
+const NAV_SECTIONS: ReadonlyArray<NavSection> = [
   {
     label: "appShell.section.workspace",
     items: [{ to: "/", label: "appShell.nav.home", icon: IconHome }],
   },
+  {
+    label: "appShell.section.administration",
+    items: [{ to: "/users", label: "appShell.nav.users", icon: IconUsers }],
+    adminOnly: true,
+  },
 ];
+
+/** The navigation model, shared by the sidebar and the command palette: the sections this user may see. */
+export function sectionsFor(admin: boolean): ReadonlyArray<NavSection> {
+  return NAV_SECTIONS.filter((section) => admin || !section.adminOnly);
+}
 
 /** Account-scoped leaves: the header user menu and the palette render them, the sidebar never. */
 export const ACCOUNT_NAV: ReadonlyArray<NavLeaf> = [
+  { to: "/change-password", label: "appShell.nav.changePassword", icon: IconKey },
   { to: "/changelog", label: "appShell.nav.changelog", icon: IconHistory },
 ];
 

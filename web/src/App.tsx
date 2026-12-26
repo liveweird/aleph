@@ -10,11 +10,16 @@ import { RouteErrorBoundary } from "./components/ErrorBoundary";
 import LoadingBlock from "./components/LoadingBlock";
 import UserMenu from "./components/UserMenu";
 import VersionStamp from "./components/VersionStamp";
-import { activeNavPath, NAV_SECTIONS, type NavLeaf } from "./utils/navigation";
+import { activeNavPath, sectionsFor, type NavLeaf } from "./utils/navigation";
+import { isAdmin } from "./api/session";
 import classes from "./theme.module.css";
 
 const Login = lazy(() => import("./pages/Login"));
 const Home = lazy(() => import("./pages/Home"));
+const Users = lazy(() => import("./pages/Users"));
+const CreateUser = lazy(() => import("./pages/CreateUser"));
+const EditUser = lazy(() => import("./pages/EditUser"));
+const ChangePassword = lazy(() => import("./pages/ChangePassword"));
 const Changelog = lazy(() => import("./pages/Changelog"));
 const NotFound = lazy(() => import("./pages/NotFound"));
 
@@ -30,9 +35,10 @@ function Shell() {
   const { pathname } = useLocation();
 
   // The nav model lives in utils/navigation.ts (shared with the command palette).
+  const sections = sectionsFor(isAdmin());
   const activeTo = activeNavPath(
     pathname,
-    NAV_SECTIONS.flatMap((section) => section.items),
+    sections.flatMap((section) => section.items),
   );
 
   const renderLeaf = (leaf: NavLeaf) => {
@@ -84,7 +90,7 @@ function Shell() {
       <AppShell.Navbar p="xs">
         {/* The link list scrolls when it outgrows the viewport; the version stamp stays pinned. */}
         <AppShell.Section grow component={ScrollArea} type="hover" scrollbarSize={6} offsetScrollbars>
-          {NAV_SECTIONS.map((section) => (
+          {sections.map((section) => (
             // A labelled, always-open block — never a toggle, so every leaf stays in the DOM
             // for tests and deep links.
             <Box key={section.label} role="group" aria-label={t(section.label)}>
@@ -129,6 +135,10 @@ export default function App() {
         <Route element={<RequireAuth />}>
           <Route element={<Shell />}>
             <Route index element={<Home />} />
+            <Route path="users" element={<Users />} />
+            <Route path="users/new" element={<CreateUser />} />
+            <Route path="users/:id/edit" element={<EditUser />} />
+            <Route path="change-password" element={<ChangePassword />} />
             <Route path="changelog" element={<Changelog />} />
             {/* The authenticated catch-all — LAST child, never feature-gated. */}
             <Route path="*" element={<NotFound />} />

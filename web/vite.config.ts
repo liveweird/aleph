@@ -77,12 +77,12 @@ export default defineConfig(({ mode }) => {
         ],
         // Floors sit just below measured coverage so they gate regressions without blocking
         // unrelated work. Raise them as coverage improves; never lower them below 90/90/90/85.
-        // (2026-12-27 measured: lines 100 / statements 99.42 / functions 99.16 / branches 95.65)
+        // (2026-12-27 measured: lines 100 / statements 99.7 / functions 99.53 / branches 97.59)
         thresholds: {
           lines: 99,
-          statements: 98,
-          functions: 98,
-          branches: 94,
+          statements: 99,
+          functions: 99,
+          branches: 96,
         },
       },
     },

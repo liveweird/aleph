@@ -1,7 +1,16 @@
 import { describe, expect, test } from "vitest";
-import { ACCOUNT_NAV, activeNavPath, NAV_SECTIONS } from "./navigation";
+import { ACCOUNT_NAV, activeNavPath, sectionsFor } from "./navigation";
 
-const leaves = [...NAV_SECTIONS.flatMap((section) => section.items), ...ACCOUNT_NAV];
+const pathsOf = (admin: boolean) => sectionsFor(admin).flatMap((section) => section.items.map((leaf) => leaf.to));
+
+const leaves = [...sectionsFor(true).flatMap((section) => section.items), ...ACCOUNT_NAV];
+
+describe("sectionsFor", () => {
+  test("only an administrator sees the administration leaves", () => {
+    expect(pathsOf(false)).toEqual(["/"]);
+    expect(pathsOf(true)).toEqual(["/", "/users"]);
+  });
+});
 
 describe("activeNavPath", () => {
   test.each([
@@ -9,6 +18,8 @@ describe("activeNavPath", () => {
     ["/changelog", "/changelog"],
     ["/changelog/0.1.0", "/changelog"],
     ["/changelogs", null],
+    ["/users/7/edit", "/users"],
+    ["/change-password", "/change-password"],
     ["/nowhere", null],
   ])("%s marks %s", (pathname, expected) => {
     expect(activeNavPath(pathname, leaves)).toBe(expected);

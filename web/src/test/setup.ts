@@ -95,8 +95,11 @@ if (typeof document !== "undefined" && !document.fonts) {
   });
 }
 
-afterEach(() => {
+// Unmount FIRST: a file's own `afterEach` runs before this one, so a language reset or a store reset there would update a
+// still-mounted component outside `act`. The language goes back to English here, with nothing left to re-render.
+afterEach(async () => {
   cleanup();
+  await i18n.changeLanguage("en");
   localStorage.clear();
   sessionStorage.clear();
 });
