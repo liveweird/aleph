@@ -1,0 +1,79 @@
+# Current backlog
+
+This is Aleph's single actionable backlog. It contains open work only; completed changes live in Git history, release
+notes, tests, and the reference docs.
+
+Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (proposed, not yet confirmed), `[parked]` or
+`[blocked]`. A proposed item enters as `[new]`; only the maintainer promotes it. A finished item is removed, not ticked.
+
+## Complexity
+
+- [new] **Score each function's complexity in the same pass that indexes structure.** Cognitive complexity is the
+  headline score; cyclomatic, nesting depth, parameter count and length are supporting figures. Every score lists the
+  lines that contributed to it.
+- [new] **Let plugins map their own constructs to shared roles.** A language plugin keeps its idiomatic kinds (Kotlin's
+  `when` stays `when`) and also marks them with a role such as branch, loop, early exit or call. Metrics read roles only.
+- [new] **Score framework constructs as their own elements.** A Ktor route handler is scored separately from the
+  function that registers it. Without this, a function that only registers routes tops the list.
+- [new] **Version the scoring rules.** Store the rule-set version and parser version with every result, so a changed
+  formula never looks like a regression.
+- [new] **Label test and generated code instead of excluding it.** Co-change between code and its tests is a useful
+  signal; views filter on the label.
+- [new] **Show the complexity a pull request adds or removes.** Compare against the base commit and place each function
+  as a percentile within its own repository, not against a global threshold.
+
+## Coupling
+
+- [new] **Compare the dependencies in code with what changes together.** Two files that change together without a
+  dependency are hidden coupling. A dependency whose two ends change often but separately is a healthy boundary.
+- [new] **Include every file type in co-change, not only parsed languages.** On Toadie, the strongest pairs without a
+  code dependency cross file types, such as `Database.kt` and `application.yaml`.
+- [new] **Require a minimum number of shared changes before ranking co-change.** Lift or PMI alone puts pairs that
+  changed together once at the top. Leave out very large commits.
+- [new] **Measure cohesion next to coupling.** Compare dependencies and co-change inside a container with those that
+  cross its boundary.
+- [new] **Report what a pull request does to the structure.** New dependencies across a boundary, and cycles that
+  appear or grow.
+- [new] **Find duplicated code whose copies changed separately.** Similar syntax trees with different later edits are a
+  likely source of bugs.
+- [new] **Show how many external systems each container talks to.** Framework plugins supply the evidence.
+
+## History
+
+- [new] **Track change frequency per function, not per file.** File-level counts give every function in a large file the
+  same value. Cache parse results by Git blob id, so each distinct file version is parsed once.
+- [new] **Detect renamed and moved files and functions.** Blood's `pkg/git` has no rename detection, and without it
+  history and knowledge restart at every move.
+- [new] **Rank hotspots by complexity and change frequency.** Combine percentiles within the repository, not raw numbers.
+
+## Knowledge maps
+
+- [new] **Show who knows which part of the code.** Estimate knowledge per person for each function from the changes they
+  made, with recent work counting more, then roll it up through files and packages. Every estimate links to the commits
+  behind it.
+- [new] **Show knowledge risk.** For each area: how many people know it well, areas only one person knows, areas whose
+  experts are no longer active, and what would be left uncovered if a chosen person were away.
+- [new] **Show gaps for a person or team.** List the areas they depend on or work next to but have not changed, and who
+  could teach them.
+- [new] **Merge identities and classify contributors.** One person often has several names and emails. Support
+  `.mailmap` and manual merges, and treat bots separately.
+- [new] **Treat AI co-authored commits as weaker evidence of human knowledge.** Read `Co-Authored-By` trailers, make the
+  weight configurable, and show areas written mostly with AI as their own risk.
+- [new] **Discount commits that carry no knowledge.** Mass renames, formatting, dependency updates and generated code
+  must not make someone an expert.
+- [new] **Count pull request reviews as knowledge.** Reviewing code is evidence of knowing it. This needs the optional
+  GitHub source.
+- [new] **Keep knowledge maps about coverage, not performance.** No leaderboards, commit counts per person or
+  productivity scores. Decide which roles can see names.
+- [new] **Choose a public Kotlin repository with many contributors as test data.** A repository with one author cannot
+  exercise these features.
+
+## Rules
+
+- [new] **Ship ready-made rules next to user-defined ones.** Candidates: direct use of clocks, globals or the network in
+  business logic. Do not repeat what detekt already checks, such as swallowed exceptions.
+
+## Deeper analysis
+
+- [new] **Decide whether to analyse data flow inside functions.** Variable lifetimes, captured mutable state and mixed
+  side effects need more than syntax. The proposal is to park this until the query language and rules ship.

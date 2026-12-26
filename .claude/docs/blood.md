@@ -1,0 +1,42 @@
+# Working with Blood
+
+Blood is pre-alpha, and its releases break compatibility. Aleph pins **0.0.23**. The facts below were measured with that
+version on linux/arm64; check them again after an upgrade.
+
+## Toolchain
+
+- The `toolchain` stage of `Dockerfile` holds the compiler, installed by `docker/blood/install.sh`. That file is the
+  upstream installer, unmodified (SHA-256 `274a4dcb8b763c0f565110f77aa764f26b1d46dd071cbed569ecf195ede8adb3`). It
+  verifies the downloaded archive before extracting it.
+- The compiler cache lives on the `blood-cache` volume (`BLOOD_CACHE_DIR`). It cannot live in an image layer: renames
+  there fail with errno 18.
+- `blood build -o` writes straight to the bind-mounted `build/`, and the files belong to the host user.
+- `--frozen` (locked and offline) fails on a fresh clone with "no workspace store found". Run a plain `blood check`
+  first.
+- `blood test` exits 2 when no test matches its filter.
+- There is no formatter and no line-coverage tool. The substitutes are `scripts/check-test-siblings.sh` and the
+  zero-dead-code rule in `scripts/lint.sh`.
+
+## Upgrading
+
+Change the version in `Dockerfile` and `server/workspace.blood` together, take the new installer and update its hash
+above, read every release note in between, then run `make toolchain lock gate`.
+
+## House rules
+
+- A runtime trap (index out of bounds, integer overflow, division by zero, a cut UTF-8 character) exits the process with
+  code 101 and skips `defer`. For any value that comes from outside, use the recoverable form: `get`, `get_view`,
+  `checked_add`, `parse_*`.
+- `Map` and `Set` are not safe against hostile keys. Use `std.SecureMap` for keys that come from outside.
+- Declare `caps` in every `package.blood`. A package without it may use everything.
+- `workspace.blood` takes one `Grant` per target package.
+- Look an API up before using it: `blood show --sig NAME` in `make shell-blood`.
+
+## Verified building blocks
+
+| Need | Use | Watch out for |
+|---|---|---|
+| Git history | `pkg/git` | Matches real Git on commits and changed files. No rename detection, no clone. |
+| HTTP and PostgreSQL 18 | `pkg/http`, `pkg/pg` | Works with SCRAM. The first build takes 45 to 105 s, later ones about 4 s. |
+| Running a parser | `std.sys.spawn_io` | Set `timeout_ns`. A crash shows up as `signal(6)` with an incomplete stream; a hang is killed. |
+| Kotlin syntax | `fwcd/tree-sitter-kotlin` | Parses all of Toadie without errors. The `tree-sitter-grammars` version fails on 11 files. |
