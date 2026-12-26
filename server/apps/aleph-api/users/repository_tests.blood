@@ -1,0 +1,28 @@
+namespace aleph_api
+
+test "an email is stored trimmed and in lower case" {
+    assert canonical_email("  Admin@Aleph.LOCAL \t") == "admin@aleph.local"
+    assert canonical_email("ŁUCJA@Example.test") == "łucja@example.test"
+}
+
+@tag("db")
+test "administrators and seeded accounts are counted while they are active" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_users_repository") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_users_repository")?
+        assert active_admin_count()? == 0
+        assert !has_seeded_account()?
+        let id = insert_admin("First", " First@Example.TEST ", "hash", true)?
+        assert sql"SELECT email FROM users WHERE id = $id".scalar<str>()? == "first@example.test"
+        let _ = insert_admin("Second", "second@example.test", "hash", false)?
+        assert active_admin_count()? == 2
+        assert has_seeded_account()?
+        let _ = sql"UPDATE users SET marked_as_deleted = TRUE WHERE id = $id".exec()?
+        assert active_admin_count()? == 1
+        assert !has_seeded_account()?
+        let _ = sql"UPDATE users SET role = 'USER'".exec()?
+        assert active_admin_count()? == 0
+        sql.exec_script("DROP SCHEMA t_users_repository CASCADE")?
+    }
+}

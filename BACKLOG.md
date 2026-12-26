@@ -6,6 +6,17 @@ notes, tests, and the reference docs.
 Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (proposed, not yet confirmed), `[parked]` or
 `[blocked]`. A proposed item enters as `[new]`; only the maintainer promotes it. A finished item is removed, not ticked.
 
+## Languages and frameworks
+
+- [new] **Add Java as the second language.** Enterprise code mixes Java and Kotlin in one repository, so names must
+  resolve in both directions.
+- [new] **Add Spring and Quarkus as framework plugins.** Injection, endpoints, configuration and persistence create
+  dependencies that the code does not spell out. Each fact shows the annotation it came from.
+- [new] **Handle members that exist only after compilation.** Lombok and MapStruct generate code, so a reference to it
+  must read as generated, not as an error.
+- [new] **Test with a large open-source Spring and Quarkus project.** Limits that look fine on a few hundred files can
+  fail on tens of thousands.
+
 ## Complexity
 
 - [new] **Score each function's complexity in the same pass that indexes structure.** Cognitive complexity is the

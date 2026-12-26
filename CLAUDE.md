@@ -12,8 +12,11 @@ them, and how all of that changed over the Git history. Kotlin comes first; lang
 | Processes, vocabulary, adding a language | `.claude/docs/architecture.md` |
 | REST API change | `api-guidelines/API-GUIDELINES.md` + "The OpenAPI contract" below |
 | Database, migrations | `.claude/docs/persistence.md` |
+| Passwords, sessions, the audit trail | `.claude/docs/security.md` |
 | Environment variables, logs, the Compose stack | `.claude/docs/operations.md` |
 | Anything in `server/` (Blood) | `.claude/docs/blood.md` |
+| What Aleph measures and why | `.claude/docs/model.md` |
+| Past decisions | `.claude/docs/decisions.md` |
 | What to work on next | `BACKLOG.md` |
 
 ## Hard rules
@@ -28,6 +31,12 @@ them, and how all of that changed over the Git history. Kotlin comes first; lang
 - **Every Compose service sets `network_mode`, and nothing creates a Docker network.** The address pools on the
   development machine are often used up. Never prune or edit another project's containers, volumes or networks.
 - **Published ports bind to `127.0.0.1` only.** Blood's cryptography is unaudited.
+
+## Keeping the record
+
+In the same commit as the work: a decision goes to `decisions.md` with its reason and who made it; a change to what is
+measured, or a finding from trying it, goes to `model.md`; new ideas go to `BACKLOG.md` as `[new]`, and finished items
+leave it.
 
 ## Commands
 

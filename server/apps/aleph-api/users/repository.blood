@@ -1,0 +1,25 @@
+/// The users table as the API reads and writes it. Accounts are deleted by marking them, so
+/// every query says which rows it means.
+namespace aleph_api
+
+/// The stored form of an email, trimmed and lower case, so one mailbox is one account.
+pub fn canonical_email(raw: str) -> str {
+    let out = ""
+    for c in std.text.trim_view(raw).chars() { std.text.push_char(mut out, std.text.lower_char(c)) }
+    out
+}
+
+pub fn active_admin_count() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FROM users WHERE role = 'ADMIN' AND NOT marked_as_deleted".scalar<i64>()?
+}
+
+/// Whether an active account still has the public development password.
+pub fn has_seeded_account() -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS (SELECT 1 FROM users WHERE password_seeded AND NOT marked_as_deleted)".scalar<bool>()?
+}
+
+/// Adds an active administrator and returns its id.
+pub fn insert_admin(name: str, email: str, password_hash: str, password_seeded: bool) -> i64 needs { sql.Db } fails { sql.Error } {
+    let stored = canonical_email(email)
+    sql"INSERT INTO users (name, email, password_hash, role, password_seeded) VALUES ($name, $stored, $password_hash, 'ADMIN', $password_seeded) RETURNING id".scalar<i64>()?
+}

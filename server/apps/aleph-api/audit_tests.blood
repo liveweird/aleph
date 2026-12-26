@@ -1,0 +1,32 @@
+namespace aleph_api
+
+/// What the in-memory layer has recorded, as the lines the log would show.
+priv service AuditTrail {
+    fn lines() -> Vec<str>
+}
+
+priv layer AuditMemory: Audit, AuditTrail {
+    let kept: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
+    fn record(event: str, fields: [(str, str)]) {
+        let line = audit_line(event, fields)
+        kept.with(|mut lines: Vec<str>| { lines.push(line.clone()) })
+    }
+    fn lines() -> Vec<str> { kept.with(|mut lines: Vec<str>| -> Vec<str> { lines.clone() }) }
+}
+
+test "an event is one line of quoted values" {
+    let line = audit_line("user.created", [("user_id", "7"), ("email", "a b@example.test")])
+    assert line == "level=info audit=user.created user_id=\"7\" email=\"a b@example.test\""
+}
+
+test "a value cannot forge a field or a line" {
+    let line = audit_line("login.failure", [("email", "x\" admin=\"1\\\n\r\t\u{85}\u{2028}\u{202e}ż")])
+    assert line == "level=info audit=login.failure email=\"x\\u0022 admin=\\u00221\\u005c\\u000a\\u000d\\u0009\\u0085\\u2028\\u202eż\""
+}
+
+test "the logging layer writes the line to standard error" {
+    provide { std.sys.Stdio.Capture } {
+        provide { AuditLog } { Audit.record("test.event", [("key", "value")]) }
+        assert std.sys.Stdio.Capture.stderr_text()? == "level=info audit=test.event key=\"value\"\n"
+    }
+}

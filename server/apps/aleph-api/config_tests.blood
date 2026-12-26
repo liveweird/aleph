@@ -15,10 +15,44 @@ test "every problem is reported at once, without the values" {
         ("DATABASE_URL", "mysql://aleph:secret@db/aleph"),
         ("ALEPH_HTTP_ADDR", "example"),
         ("ALEPH_HTTP_PORT", "70000"),
+        ("ALEPH_ENV", "staging"),
     ])?
     provide { std.sys.Env.Fixed(move vars) } {
         let .Bad(problems) = load_config() else { assert false; return }
-        assert problems.len() == 3
+        assert problems.len() == 4
         assert !std.text.contains(std.text.join(problems, " "), "secret")
+    }
+}
+
+test "the environment is production unless it says development" {
+    for (value, want) in [("", Environment.Production), ("production", Environment.Production), ("development", Environment.Development)] {
+        let vars = if value == "" { std.sys.EnvMap.from([("DATABASE_URL", URL)])? } else { std.sys.EnvMap.from([("DATABASE_URL", URL), ("ALEPH_ENV", value.clone())])? }
+        provide { std.sys.Env.Fixed(move vars) } {
+            let .Ok(config) = load_config() else { assert false; return }
+            assert config.environment == want
+        }
+    }
+}
+
+test "an empty environment or a misspelt one is refused" {
+    for value in ["", "Development", "dev"] {
+        let vars = std.sys.EnvMap.from([("DATABASE_URL", URL), ("ALEPH_ENV", value.clone())])?
+        provide { std.sys.Env.Fixed(move vars) } {
+            let .Bad(problems) = load_config() else { assert false; return }
+            assert problems.len() == 1
+        }
+    }
+}
+
+test "an empty administrator password counts as none" {
+    let empty = std.sys.EnvMap.from([("DATABASE_URL", URL), ("ADMIN_INITIAL_PASSWORD", "")])?
+    provide { std.sys.Env.Fixed(move empty) } {
+        let .Ok(config) = load_config() else { assert false; return }
+        assert config.admin_password is .None
+    }
+    let given = std.sys.EnvMap.from([("DATABASE_URL", URL), ("ADMIN_INITIAL_PASSWORD", "a first password")])?
+    provide { std.sys.Env.Fixed(move given) } {
+        let .Ok(config) = load_config() else { assert false; return }
+        assert (config.admin_password ?? "") == "a first password"
     }
 }

@@ -1,0 +1,32 @@
+/// Makes sure an administrator exists. It runs after the migrations and before the API listens.
+namespace aleph_api
+
+priv const ADMIN_EMAIL: str = "admin@aleph.local"
+priv const ADMIN_NAME: str = "Administrator"
+/// Public, so only development takes it, and the account it opens is marked `password_seeded`.
+priv const DEVELOPMENT_PASSWORD: str = "changeme-aleph"
+
+/// Creates the first administrator, or says why the API must not start. The reason never repeats
+/// a password.
+pub fn bootstrap(environment: Environment, initial: Option<str>, cost: std.crypto.Argon2Params) -> Option<str> needs { sql.Db, Audit, std.sys.Random } fails { sql.Error, std.os.Errno, std.crypto.Argon2Error } {
+    if environment == Environment.Production && has_seeded_account()? {
+        return .Some("an account still has the development password: change it in development, or recreate the database")
+    }
+    if active_admin_count()? > 0 { return .None }
+    let password: str = match initial {
+        .Some(given) => given.clone(),
+        .None => match environment {
+            .Development => DEVELOPMENT_PASSWORD.clone(),
+            .Production => return .Some("ADMIN_INITIAL_PASSWORD is required to create the first administrator"),
+        },
+    }
+    let seeded = password == DEVELOPMENT_PASSWORD
+    if seeded && environment == Environment.Production { return .Some("ADMIN_INITIAL_PASSWORD must not be the development password") }
+    if password_problem(password) is .Some(why) { return .Some("ADMIN_INITIAL_PASSWORD cannot be used: ${why}") }
+    let hash = hash_password(password, cost)?
+    // A cost that verification refuses would lock the only administrator out.
+    if !verify_password(password, hash) { return .Some("the new password hash does not verify: nothing was stored") }
+    let id = insert_admin(ADMIN_NAME, ADMIN_EMAIL, hash, seeded)?
+    Audit.record("bootstrap.admin_created", [("user_id", "${id}"), ("email", ADMIN_EMAIL), ("seeded", "${seeded}")])
+    .None
+}

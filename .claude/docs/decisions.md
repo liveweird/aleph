@@ -1,0 +1,22 @@
+# Decisions
+
+Newest first. Each entry says what was decided, why, and who decided: the **owner** of the project, or **Claude**, in
+which case the owner may still change it. A reversed decision stays, marked as replaced.
+
+| Date | Decision | Why | By |
+|---|---|---|---|
+| 2026-12-27 | Large Java projects with Spring and Quarkus come after Kotlin, and the design must already fit them. | Enterprise code is the later goal. A design for a few hundred files would have to be redone. | Owner |
+| 2026-12-27 | Structure and co-change are two signals and are never merged into one score, for coupling and for cohesion. | The useful findings are where they disagree. | Claude |
+| 2026-12-27 | Passwords use argon2id with 64 MiB, t=3, p=4. | One hash takes 111 to 145 ms, below the 400 ms limit we set. | Claude |
+| 2026-12-27 | Production does not start while an account has the public development password. | Otherwise a demo database could go live with it. | Claude |
+| 2026-12-27 | A separate Compose service holds the network and publishes the ports. | When PostgreSQL held it, restarting PostgreSQL cut the API off. | Claude |
+| 2026-12-27 | The API ends a request after 4 seconds. | It serves one request at a time, so a frozen database froze everything. | Claude |
+| 2026-12-26 | Knowledge maps are about coverage, never about the performance of people. | The aim is to find thin knowledge, not to rate anyone. | Claude |
+| 2026-12-26 | Sign-in uses opaque sessions stored on the server, with no JWT and no refresh. | Least use of Blood's unaudited cryptography, and a session can be ended at once. | Claude |
+| 2026-12-26 | Local accounts with roles. No single sign-on, MFA or password reset by email. | Enough for a tool that listens on 127.0.0.1. | Owner |
+| 2026-12-26 | No line-coverage gate for Blood. Instead: a test file per source file, no dead code, and every declared API answer tested. | Blood has no coverage tool. | Claude |
+| 2026-12-26 | Pull requests come from Git history first. The GitHub API is an optional source later. | History needs no access rights and covers merges. | Claude, at the owner's request |
+| 2026-12-26 | A parser is a separate program that only emits a syntax tree. All meaning is decided in Blood. | Ready-made parsers are fine, but the core logic stays in Blood. A parser crash cannot take the worker down. | Owner |
+| 2026-12-26 | Languages and frameworks are plugins with their own idiomatic kinds, mapped to shared categories. | Dependencies differ per language, and views must still work for all. | Owner |
+| 2026-12-26 | The worker is a separate process. | A runtime trap in Blood ends the whole process. | Claude |
+| 2026-12-26 | The back end is written in Blood and exists only in containers. | Blood is early alpha and not trusted on the development machine. | Owner |

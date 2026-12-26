@@ -11,6 +11,19 @@ PostgreSQL 18. `server/pkg/aleph/store` owns the connection settings and the who
 - Each migration runs in its own transaction, so a script cannot contain transaction control or
   `CREATE INDEX CONCURRENTLY`.
 - `/readyz` answers 503 until the schema is up to date.
+- Each migration has a file of its own. `users_table_tests.blood` pins the SHA-256 of all of them, so a new one adds a
+  line there.
+
+## Accounts
+
+`users.email` is stored trimmed and in lower case (`canonical_email`), and is unique among active accounts. Accounts are
+never removed: `marked_as_deleted` hides them, so every query says which rows it means.
+
+## Database tests
+
+A test tagged `db` works in a schema of its own, `t_<name>`, because all of them share one database. It adds
+`&options=-c%20search_path%3Dt_<name>` to `DATABASE_URL` (`pool_config` keeps the URL's options) and starts with
+`DROP SCHEMA IF EXISTS t_<name> CASCADE; CREATE SCHEMA t_<name>`.
 
 ## Tests
 

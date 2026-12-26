@@ -1,0 +1,96 @@
+# The model behind Aleph
+
+What Aleph measures, how each measure is defined, and what we learned when we tried it. **Built** means the code
+exists. **Planned** means the definition is settled enough to build, and the work is in `BACKLOG.md`. Change this file
+in the same commit as the code it describes.
+
+The numbers come from rough scripts run on Toadie's Kotlin code in December 2026. They test whether an idea is useful;
+they are not Aleph's results.
+
+## 1. Elements, containers, dependencies (built: the vocabulary; planned: the index)
+
+- An **element** is something the code declares: a module, namespace, file, type, callable or value. Elements contain
+  other elements. Each plugin declares its own kinds and maps them to these six categories.
+- A **dependency** is directed and has a kind. Kinds map to five categories: import, inheritance, type use, call,
+  annotation. The exact kind is kept, because "implements" and "calls" mean different things to a reader.
+- A dependency between two containers is the sum of the dependencies between what they contain. This is how one graph
+  serves every level of abstraction.
+- Facts belong to one revision of a repository. Every result records the versions of the parser, the plugin and the
+  rules, so a changed formula never looks like a change in the code.
+- A name that syntax alone cannot resolve stays visible as unresolved. Aleph shows how certain it is and never guesses
+  silently.
+
+## 2. Complexity (planned)
+
+How hard a function is to read.
+
+- **Cognitive complexity** is the main measure: one point per break in the flow of reading, plus one per level of
+  nesting. Cyclomatic complexity is secondary; the two ranked functions almost the same (0.9).
+- A function is judged by its percentile within its own repository, not by a global limit. The median was 1 and the 98th
+  percentile 10, with a maximum of 61.
+- Each score opens into the lines that caused it.
+- Code inside lambdas counts for the lambda. Otherwise functions that only register routes lead the list.
+
+## 3. Change over time (planned)
+
+- **Change frequency** is counted per function. A count per file gives every function in a large file the same value.
+- A **hotspot** is complex and changes often. Both sides are percentiles, because multiplying raw numbers lets one side
+  dominate.
+- Renames and moves have to be followed, or history restarts at each of them.
+
+## 4. Coupling (planned)
+
+How far a change spreads. Two independent signals:
+
+- **Structural:** the dependencies in the code.
+- **Co-change:** files that change in the same commit, or in the same pull request. The two answer different questions
+  and are never merged: 59 pairs were strong by commit, 24 by pull request.
+
+What they say together:
+
+| | Change together | Change separately |
+|---|---|---|
+| **Dependency in the code** | Expected | A healthy boundary (129 of 373 busy pairs) |
+| **No dependency in the code** | Hidden coupling | Unrelated |
+
+- Co-change covers every file, not only parsed ones. The strongest hidden pairs crossed file types, such as a Kotlin
+  file and its configuration.
+- A pair needs a minimum number of shared changes. Lift and PMI alone rank coincidences first.
+
+## 5. Cohesion (planned)
+
+Whether the parts of a container belong together.
+
+- Link members that call each other or use the same property. Separate groups suggest separate responsibilities.
+- Report only groups of three or more members. Shared properties alone flagged 75 of 90 larger classes; with calls and
+  the minimum size, 2 of 90 classes and 14 of 115 files.
+- Structure and co-change stay separate here too. The useful case is where they disagree.
+- The share of dependencies that stay inside a package mostly follows its size (0.71), so it is only shown relative to
+  size. Shared helpers and facades score low by nature.
+- High cohesion is not proof of good design.
+
+## 6. Knowledge (planned)
+
+Who knows which part of the code, and where that knowledge is thin.
+
+- Evidence is authorship and, with the optional GitHub source, review. It fades with time.
+- **Bus factor:** the smallest number of people whose absence would leave an area without anyone who knows it.
+- Commits that carry no knowledge are discounted: formatting, mass renames, dependency updates, generated code.
+  Commits written with an AI assistant are weaker evidence that the human author knows the code.
+- The subject is coverage, not performance. No leaderboards, no counts per person.
+
+## Principles
+
+- **No single score.** Separate signals are shown side by side, and every ranking says why an item is where it is.
+- **A finding is a question, not a verdict.** False alarms were common in every experiment.
+- **Every number opens into its evidence:** the lines, commits or dependencies behind it.
+
+## Left out, and why
+
+| Idea | Reason |
+|---|---|
+| Data flow inside functions, splitting a function by its outputs | Needs far more than syntax. Proposed for later. |
+| Runtime coupling between services | Needs traces. Toadie works at that level. |
+| Hotfix rate, review time, time to first pull request | They measure the process or people, not code. |
+| Judging whether comments explain a decision | Static analysis cannot tell. |
+| Concentration indexes for ownership (HHI) | One number that hides who. |

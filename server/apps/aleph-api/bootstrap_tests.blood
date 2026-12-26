@@ -1,0 +1,93 @@
+namespace aleph_api
+
+priv const GIVEN: str = "a first password"
+
+/// Every database test works in a schema of its own. This empties it and builds the tables.
+priv fn fresh_schema(schema: str) needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("DROP SCHEMA IF EXISTS ${schema} CASCADE; CREATE SCHEMA ${schema}")?
+    let _ = sql.migrate(aleph.store.migrations())?
+}
+
+priv fn stored_hash() -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT password_hash FROM users WHERE email = 'admin@aleph.local' AND NOT marked_as_deleted".scalar<str>()?
+}
+
+priv fn accounts() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FROM users".scalar<i64>()?
+}
+
+priv fn delete_all_accounts() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE users SET marked_as_deleted = TRUE".exec()?
+}
+
+@tag("db")
+test "development creates a marked administrator once, and production then refuses to start" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_bootstrap_development") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), AuditMemory } {
+        fresh_schema("t_bootstrap_development")?
+        assert bootstrap(.Development, .None, cheap_cost())? is .None
+        assert verify_password(DEVELOPMENT_PASSWORD, stored_hash()?)
+        assert has_seeded_account()?
+        assert active_admin_count()? == 1
+        assert bootstrap(.Development, .None, cheap_cost())? is .None
+        assert accounts()? == 1
+        let lines = AuditTrail.lines()
+        assert lines.len() == 1
+        assert std.text.starts_with(lines[0], "level=info audit=bootstrap.admin_created user_id=\"1\" email=\"admin@aleph.local\"")
+        assert !std.text.contains(lines[0], DEVELOPMENT_PASSWORD)
+        assert !std.text.contains(lines[0], "argon2")
+        // A given password does not excuse the seeded account.
+        let refusal = bootstrap(.Production, .Some(GIVEN.clone()), cheap_cost())? ?? ""
+        assert std.text.contains(refusal, "development password")
+        delete_all_accounts()?
+        assert bootstrap(.Production, .Some(GIVEN.clone()), cheap_cost())? is .None
+        sql.exec_script("DROP SCHEMA t_bootstrap_development CASCADE")?
+    }
+}
+
+@tag("db")
+test "production creates the administrator only from a usable password" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_bootstrap_production") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), AuditMemory } {
+        fresh_schema("t_bootstrap_production")?
+        let missing = bootstrap(.Production, .None, cheap_cost())? ?? ""
+        assert std.text.contains(missing, "ADMIN_INITIAL_PASSWORD is required")
+        let short = bootstrap(.Production, .Some("tooshort"), cheap_cost())? ?? ""
+        assert std.text.contains(short, "at least 10 characters")
+        assert !std.text.contains(short, "tooshort")
+        let public = bootstrap(.Production, .Some(DEVELOPMENT_PASSWORD.clone()), cheap_cost())? ?? ""
+        assert std.text.contains(public, "must not be the development password")
+        assert !std.text.contains(public, DEVELOPMENT_PASSWORD)
+        // More passes than verification accepts.
+        let unverifiable = std.crypto.Argon2Params { mem_kib: 64u32, iterations: 11u32, parallelism: 1u32 }
+        let broken = bootstrap(.Production, .Some(GIVEN.clone()), unverifiable)? ?? ""
+        assert std.text.contains(broken, "does not verify")
+        assert accounts()? == 0
+        assert AuditTrail.lines().len() == 0
+        assert bootstrap(.Production, .Some(GIVEN.clone()), cheap_cost())? is .None
+        assert verify_password(GIVEN, stored_hash()?)
+        assert !has_seeded_account()?
+        // Once there is an administrator, the variable is not needed.
+        assert bootstrap(.Production, .None, cheap_cost())? is .None
+        assert accounts()? == 1
+        sql.exec_script("DROP SCHEMA t_bootstrap_production CASCADE")?
+    }
+}
+
+@tag("db")
+test "a given password is not marked, and a deleted administrator is replaced" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_bootstrap_replaced") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), AuditMemory } {
+        fresh_schema("t_bootstrap_replaced")?
+        assert bootstrap(.Development, .Some(GIVEN.clone()), cheap_cost())? is .None
+        assert !has_seeded_account()?
+        delete_all_accounts()?
+        assert bootstrap(.Development, .None, cheap_cost())? is .None
+        assert accounts()? == 2
+        assert active_admin_count()? == 1
+        sql.exec_script("DROP SCHEMA t_bootstrap_replaced CASCADE")?
+    }
+}

@@ -1,0 +1,26 @@
+namespace aleph.store
+
+priv fn add_user(email: str, role: str, language: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"INSERT INTO users (name, email, password_hash, role, language) VALUES ('n', $email, 'h', $role, $language) RETURNING id".scalar<i64>()?
+}
+
+@tag("db")
+test "the users table allows one active account per email and only known roles and languages" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = pool_config("${url}&options=-c%20search_path%3Dt_users_table") else { assert false; return }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, sql.pg.Open(config) } {
+        sql.exec_script("DROP SCHEMA IF EXISTS t_users_table CASCADE; CREATE SCHEMA t_users_table")?
+        let _ = sql.migrate(migrations())?
+        let first = add_user("a@example.test", "ADMIN", "pl")?
+        let second: Result<i64, sql.Error> = try add_user("a@example.test", "USER", "en")
+        assert second is .Err(sql.Error.UniqueViolation)
+        let _ = sql"UPDATE users SET marked_as_deleted = TRUE WHERE id = $first".exec()?
+        let _ = add_user("a@example.test", "USER", "en")?
+        let role: Result<i64, sql.Error> = try add_user("b@example.test", "OWNER", "en")
+        assert role is .Err(_)
+        let language: Result<i64, sql.Error> = try add_user("b@example.test", "USER", "de")
+        assert language is .Err(_)
+        let _ = add_user("b@example.test", "USER", "en")?
+        sql.exec_script("DROP SCHEMA t_users_table CASCADE")?
+    }
+}

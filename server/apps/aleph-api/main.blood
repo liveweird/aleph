@@ -12,7 +12,7 @@ pub fn banner(plugins: [aleph.core.Plugin]) -> str {
     "aleph-api ${VERSION}, plugins: ${std.text.join(ids, ", ")}"
 }
 
-pub fn main() fails { std.sys.IoError, sql.Error, http.RouteConflict } {
+pub fn main() fails { std.sys.IoError, sql.Error, http.RouteConflict, std.os.Errno, std.crypto.Argon2Error } {
     provide { std.sys.Host } {
         if (std.sys.Env.arg(0) ?? "") == "routes" {
             std.sys.Stdio.write_out("${routes_json(route_table())}\n")?
@@ -25,7 +25,7 @@ pub fn main() fails { std.sys.IoError, sql.Error, http.RouteConflict } {
             .Bad(found) => refuse(found)?,
             .Ok(config) => {
                 std.sys.Stdio.eprintln(banner(plugins))
-                provide { std.tasks.PoolTasks, sql.pg.Open(config.database), AlephApp(std.time.seconds(REQUEST_SECONDS), config.web_dir.clone()) } {
+                provide { std.tasks.PoolTasks, sql.pg.Open(config.database), AuditLog, AlephApp(std.time.seconds(REQUEST_SECONDS), config.web_dir.clone()) } {
                     serve(config)?
                 }
             },
@@ -39,9 +39,10 @@ priv fn refuse(problems: [str]) needs { std.sys.Stdio } fails { std.sys.IoError 
     fail std.sys.io(std.sys.IoKind.Invalid, "startup")
 }
 
-priv fn serve(config: Config) needs { http.App, sql.Db, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError, sql.Error, http.RouteConflict } {
+priv fn serve(config: Config) needs { http.App, sql.Db, Audit, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError, sql.Error, http.RouteConflict, std.os.Errno, std.crypto.Argon2Error } {
     let applied = sql.migrate(aleph.store.migrations())?
     std.sys.Stdio.eprintln("level=info migrations_applied=${applied}")
+    if bootstrap(config.environment, config.admin_password, password_cost())? is .Some(problem) { refuse([problem])? }
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer signals.close() ?? ()
     let listener = http.listen_on(config.addr, config.port)?

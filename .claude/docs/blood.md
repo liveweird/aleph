@@ -34,6 +34,8 @@ above, read every release note in between, then run `make toolchain lock gate`.
   belongs in the worker.
 - A layer goes in `provide { ... }` only in `main` or a test. Every other function names the services it `needs`.
 - Look an API up before using it: `blood show --sig NAME` in `make shell-blood`.
+- `blood lint --dead` also reports what only tests use, in library packages too. A function lands with its first caller.
+- A layer's operations cannot change a plain `let` of the layer. Keep changing state in a `std.sync.Mutex`.
 
 ## Verified building blocks
 
