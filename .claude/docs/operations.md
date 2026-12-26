@@ -7,6 +7,7 @@
 | `DATABASE_URL` | none, required | PostgreSQL URL. It holds a password: never log it. |
 | `ALEPH_HTTP_ADDR` | `127.0.0.1` | `127.0.0.1` or `0.0.0.0`. Compose uses the second inside the container. |
 | `ALEPH_HTTP_PORT` | `8098` | Port of the API and the web app. |
+| `WEB_STATIC_DIR` | none | Folder with the built web app. Without it only the API answers. |
 
 A bad value stops the process at startup. Every problem is reported at once, without the value.
 

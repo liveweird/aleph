@@ -1,0 +1,22 @@
+/// Serves the built web app. The app routes in the browser, so an unknown page URL answers with
+/// `index.html`; an unknown `/api/` URL never does.
+namespace aleph_api
+
+/// The web app's response, or `None` when the request is not for it or no build is configured.
+pub fn web_app(web_dir: Option<str>, req: http.Request) -> Option<http.Response> needs { std.sys.Fs } {
+    let .Some(dir) = web_dir else { return .None }
+    let path: str = try { std.bytes.to_str(req.path())? } catch { std.Malformed { .. } => return .None }
+    if !is_page_or_asset(req.method(), path) { return .None }
+    let root = std.path.OsPath.from_str(dir)
+    let is_asset = std.text.starts_with(path, "/assets/")
+    // Asset names contain a hash of their content, so a browser may keep them for good.
+    let caching = if is_asset { "public, max-age=31536000, immutable" } else { "no-cache" }
+    let found = http.serve_file(root, path, req, http.FileOptions { cache_control: .Some(caching) })
+    if found.status != 404 || is_asset { return .Some(move found) }
+    .Some(http.serve_file(root, "/index.html", req, http.FileOptions { cache_control: .Some("no-cache") }))
+}
+
+priv fn is_page_or_asset(method: http.Method, path: str) -> bool {
+    let reads = method == http.Method.Get || method == http.Method.Head
+    reads && path != "/api" && !std.text.starts_with(path, "/api/")
+}

@@ -1,0 +1,53 @@
+namespace aleph_api
+
+priv fn write_site() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/web/assets")?
+    std.sys.Fs.write("/web/index.html", std.slice.to_vec<u8>("<title>Aleph</title>"))?
+    std.sys.Fs.write("/web/assets/app-1a2b.js", std.slice.to_vec<u8>("export {}"))?
+    std.sys.Fs.write("/secret.txt", std.slice.to_vec<u8>("secret"))?
+}
+
+test "pages, assets and unknown page URLs come from the web build" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Stdio.Null, std.tasks.PoolTasks, DbDown, AlephApp(std.time.seconds(5), .Some("/web")) } {
+        write_site()?
+        for path in ["/", "/index.html", "/users", "/users/12?tab=roles"] {
+            let page = http.call_req(http.TestReq.get(path))
+            assert page.status == 200
+            assert std.text.contains(page.body_text()?, "<title>Aleph</title>")
+            assert (page.header("Cache-Control") ?? "") == "no-cache"
+            assert page.has_header("Content-Security-Policy")
+        }
+        let script = http.call_req(http.TestReq.get("/assets/app-1a2b.js"))
+        assert script.status == 200
+        assert std.text.contains(script.header("Cache-Control") ?? "", "immutable")
+        assert http.call_req(http.TestReq.get("/assets/gone.js")).status == 404
+    }
+}
+
+test "an API path never answers with the web app" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Stdio.Null, std.tasks.PoolTasks, DbDown, AlephApp(std.time.seconds(5), .Some("/web")) } {
+        write_site()?
+        for path in ["/api", "/api/v1/nothing"] {
+            let res = http.call_req(http.TestReq.get(path))
+            assert res.status == 404
+            assert (res.content_type() ?? "") == "application/problem+json"
+        }
+        assert http.call_req(http.TestReq.post("/users")).status == 404
+    }
+}
+
+test "no path reaches a file outside the web build" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Stdio.Null, std.tasks.PoolTasks, DbDown, AlephApp(std.time.seconds(5), .Some("/web")) } {
+        write_site()?
+        for path in ["/../secret.txt", "/%2e%2e/secret.txt", "/assets/../../secret.txt", "/assets/%2e%2e%2f%2e%2e%2fsecret.txt"] {
+            assert !std.text.contains(http.call_req(http.TestReq.get(path)).body_text()?, "secret")
+        }
+    }
+}
+
+test "without a web build only the API answers" {
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Stdio.Null, std.tasks.PoolTasks, DbDown, AlephApp(std.time.seconds(5), .None) } {
+        assert http.call_req(http.TestReq.get("/")).status == 404
+        assert http.call_req(http.TestReq.get("/healthz")).status == 200
+    }
+}
