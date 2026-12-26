@@ -1,0 +1,61 @@
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Every job calls the same make targets as a developer does; the gates run in containers.
+jobs:
+  backend:
+    name: Backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ALEPH_BLOOD_CACHE: ${{ github.workspace }}/.ci-blood-cache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ci-blood-cache
+          key: blood-${{ runner.arch }}-${{ hashFiles('Dockerfile', 'server/package.lock') }}-${{ github.sha }}
+          restore-keys: blood-${{ runner.arch }}-${{ hashFiles('Dockerfile', 'server/package.lock') }}-
+      # Created here, or Docker would create it as root and the compiler could not write to it.
+      - run: mkdir -p .ci-blood-cache
+      - run: make backend-gate
+
+  frontend:
+    name: Frontend and contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make web-gate
+
+  quality-gate:
+    # Require this one stable status. No path filters: a skipped dependency must never turn a
+    # required check green.
+    name: Quality gate
+    if: ${{ always() }}
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require every verification job to succeed
+        env:
+          BACKEND: ${{ needs.backend.result }}
+          FRONTEND: ${{ needs.frontend.result }}
+        run: test "$BACKEND" = success && test "$FRONTEND" = success
