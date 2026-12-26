@@ -1,0 +1,115 @@
+/// What a language or framework plugin declares. The core never names a concrete language: it reads
+/// these declarations, and everything that differs between languages is data in them.
+namespace aleph.core
+
+/// The shared meaning of an element kind. Metrics and views that work for every language read this,
+/// never a plugin's own kind.
+@derive(Eq, Show, Copy)
+pub enum ElementCategory {
+    /// A unit of build or deployment, such as a Gradle module.
+    Module
+    /// A named group of declarations, such as a package.
+    Namespace
+    File
+    Type
+    Callable
+    Value
+}
+
+/// The shared meaning of a dependency kind.
+@derive(Eq, Show, Copy)
+pub enum DependencyCategory {
+    Import
+    /// The source becomes a kind of the target.
+    Inheritance
+    /// The source mentions the target as a type: a member, a parameter, a result.
+    TypeUse
+    Call
+    Annotation
+}
+
+/// One idiomatic construct of a language, such as `kotlin.package`.
+@derive(Eq, Show)
+pub struct ElementKind {
+    /// Prefixed with the plugin's id, so two plugins can never clash.
+    pub id: str,
+    pub category: ElementCategory,
+    /// The kinds that can directly hold this one. Empty means it sits at the top.
+    pub contained_in: Vec<str>,
+}
+
+/// One idiomatic way to depend on something, such as `kotlin.implements`.
+@derive(Eq, Show)
+pub struct DependencyKind {
+    pub id: str,
+    pub category: DependencyCategory,
+}
+
+@derive(Eq, Show, Copy)
+pub enum PluginRole { Language, Framework }
+
+/// The syntax-tree stream a language plugin reads. A separate parser tool produces it.
+@derive(Eq, Show)
+pub struct SyntaxContract {
+    pub tool: str,
+    pub format: str,
+    pub version: u64,
+}
+
+@derive(Eq, Show)
+pub struct Plugin {
+    pub id: str,
+    pub role: PluginRole,
+    /// Plugins this one builds on: a framework requires its language.
+    pub builds_on: Vec<str>,
+    pub file_extensions: Vec<str>,
+    pub element_kinds: Vec<ElementKind>,
+    pub dependency_kinds: Vec<DependencyKind>,
+    /// `None` for a framework, which reads the trees of the language it requires.
+    pub syntax: Option<SyntaxContract>,
+}
+
+/// Every problem in a set of plugins, in declaration order. An empty result means they fit together.
+pub fn validate(plugins: [Plugin]) -> Vec<str> {
+    let problems: Vec<str> = []
+    let ids: Vec<str> = []
+    let kinds: Vec<str> = []
+    for p in plugins {
+        if ids.contains(p.id) { problems.push("plugin ${p.id} is declared twice") }
+        ids.push(p.id.clone())
+        for k in p.element_kinds { note_kind(p.id, k.id, mut kinds, mut problems) }
+        for k in p.dependency_kinds { note_kind(p.id, k.id, mut kinds, mut problems) }
+        if p.role is .Language && p.syntax is .None {
+            problems.push("language ${p.id} has no syntax contract")
+        }
+        if p.role is .Framework && p.builds_on.len() == 0 {
+            problems.push("framework ${p.id} requires no language")
+        }
+    }
+    for p in plugins {
+        for r in p.builds_on {
+            if !ids.contains(r) { problems.push("plugin ${p.id} requires unknown plugin $r") }
+        }
+        for k in p.element_kinds {
+            for c in k.contained_in {
+                if !has_element_kind(plugins, c) { problems.push("kind ${k.id} sits in unknown kind $c") }
+            }
+        }
+    }
+    problems
+}
+
+fn note_kind(plugin: str, kind: str, mut kinds: Vec<str>, mut problems: Vec<str>) {
+    if !kind.starts_with("$plugin.") { problems.push("kind $kind must start with $plugin.") }
+    if kinds.contains(kind) { problems.push("kind $kind is declared twice") }
+    kinds.push(kind.clone())
+}
+
+fn has_element_kind(plugins: [Plugin], id: str) -> bool {
+    for p in plugins {
+        for k in p.element_kinds {
+            if k.id == id { return true }
+        }
+    }
+    false
+}

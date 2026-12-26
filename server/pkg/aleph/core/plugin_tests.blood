@@ -1,0 +1,50 @@
+namespace aleph.core
+
+fn language(id: str) -> Plugin {
+    Plugin {
+        id: id.clone(), role: .Language, builds_on: [], file_extensions: [".x"],
+        element_kinds: [
+            ElementKind { id: "$id.package", category: .Namespace, contained_in: [] },
+            ElementKind { id: "$id.class", category: .Type, contained_in: ["$id.package"] },
+        ],
+        dependency_kinds: [DependencyKind { id: "$id.calls", category: .Call }],
+        syntax: .Some(SyntaxContract { tool: "parse-$id", format: "aleph-syntax", version: 1 }),
+    }
+}
+
+fn framework(id: str, move builds_on: Vec<str>, holder: str) -> Plugin {
+    Plugin {
+        id: id.clone(), role: .Framework, builds_on, file_extensions: [],
+        element_kinds: [ElementKind { id: "$id.route", category: .Callable, contained_in: [holder.clone()] }],
+        dependency_kinds: [], syntax: .None,
+    }
+}
+
+test "a language and a framework built on it fit together" {
+    assert validate([language("a"), framework("web", ["a"], "a.class")]) == []
+}
+
+test "a plugin declared twice is reported with its kinds" {
+    let found = validate([language("a"), language("a")])
+    assert found.contains("plugin a is declared twice")
+    assert found.contains("kind a.class is declared twice")
+}
+
+test "references to unknown plugins and kinds are reported" {
+    let found = validate([framework("web", ["a"], "a.class")])
+    assert found == ["plugin web requires unknown plugin a", "kind web.route sits in unknown kind a.class"]
+}
+
+test "a kind must carry its plugin's id" {
+    let p = language("a")
+    p.dependency_kinds.push(DependencyKind { id: "b.calls", category: .Call })
+    assert validate([p]) == ["kind b.calls must start with a."]
+}
+
+test "a language needs a syntax contract and a framework needs a language" {
+    let p = language("a")
+    p.syntax = .None
+    assert validate([p, framework("web", [], "a.class")]) == [
+        "language a has no syntax contract", "framework web requires no language",
+    ]
+}
