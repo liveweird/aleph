@@ -4,14 +4,18 @@ export DEV_UID := $(shell id -u)
 TOOLS := docker compose -f docker-compose.tools.yaml
 BLOOD := $(TOOLS) run --rm -T blood
 NODE := $(TOOLS) run --rm -T node
+# The isolated stack for the black-box tests (e2e/compose.e2e.yaml).
+E2E := docker compose -p aleph-e2e -f docker-compose.yaml -f e2e/compose.e2e.yaml
 # Docker leaves the empty mount point of the dependency volume in the checkout: remove it and keep
 # the exit status of the command before. `rmdir` never removes a directory that has content.
 UNMOUNT := status=$$?; rmdir web/node_modules 2>/dev/null; exit $$status
+UNMOUNT_E2E := status=$$?; rmdir e2e/node_modules 2>/dev/null; exit $$status
 
 .DEFAULT_GOAL := help
 .PHONY: help toolchain fetch lock check lint check-tests test build shell-blood backend-gate gate \
 	test-db routes up down logs dev-web image-check \
-	web-install contract-gate web-gate gen-api check-routes
+	web-install contract-gate web-gate gen-api check-routes \
+	e2e-up test-contract e2e-down e2e-static
 
 help: ## List the targets
 	@grep -hE '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -73,10 +77,22 @@ gen-api: ## Regenerate web/src/api/schema.ts from the spec
 check-routes: ## Compare the spec with build/routes.json, the server's route table
 	$(NODE) sh -c 'sh scripts/ensure-deps.sh && npm run check:routes'; $(UNMOUNT)
 
+e2e-up: ## Build and start the isolated test stack (publishes no port)
+	$(E2E) up -d --build --wait api worker
+
+test-contract: ## Black-box contract tests against the test stack (needs `make e2e-up`)
+	$(E2E) run --rm -T --build e2e sh -c 'sh scripts/ensure-deps.sh && npm run test:contract'; $(UNMOUNT_E2E)
+
+e2e-static: ## Typecheck e2e and test its contract helper (needs no stack)
+	$(E2E) run --rm -T --build e2e-static sh -c 'sh scripts/ensure-deps.sh && npm run typecheck && npm run test:unit'; $(UNMOUNT_E2E)
+
+e2e-down: ## Remove the test stack and its volumes
+	$(E2E) down --volumes --remove-orphans
+
 image-check: ## Build the runtime image and scan its OS packages
 	sh scripts/image-check.sh
 
-gate: backend-gate web-gate image-check ## Every gate
+gate: backend-gate web-gate e2e-static image-check ## Every gate
 
 up: ## Build and start Aleph on http://127.0.0.1:8098
 	GIT_SHA=$$(git rev-parse --short HEAD)$$(git diff --quiet HEAD || echo +dirty) GIT_COMMIT_TIME=$$(git log -1 --format=%cI) \

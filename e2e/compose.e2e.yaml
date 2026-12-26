@@ -1,0 +1,74 @@
+# The isolated stack for the black-box tests, on top of ../docker-compose.yaml. Use it through
+# `make e2e-up`, `make test-contract` and `make e2e-down`:
+#   docker compose -p aleph-e2e -f docker-compose.yaml -f e2e/compose.e2e.yaml
+#
+# It can run beside the normal stack: its own project, image and volume, no published port, no
+# fixed container name, and a database that lives in memory. Paths are relative to the repository
+# root, the folder of the first file.
+name: aleph-e2e
+
+# Only this stack accepts it, and nothing outside its own network namespace can reach the stack.
+x-admin-password: &admin-password aleph-e2e-only-password
+
+services:
+  net:
+    container_name: !reset null
+    ports: !reset []
+
+  postgres:
+    container_name: !reset null
+    volumes: !reset []
+    tmpfs: /var/lib/postgresql
+
+  # `production` is what gets tested: the start-up a real installation goes through.
+  api:
+    container_name: !reset null
+    image: aleph-e2e
+    environment:
+      ALEPH_ENV: production
+      ADMIN_INITIAL_PASSWORD: *admin-password
+
+  worker:
+    container_name: !reset null
+    image: aleph-e2e
+    environment:
+      ALEPH_ENV: production
+
+  # The test runner, inside the stack's network namespace, so it reaches the API on 127.0.0.1.
+  e2e:
+    build:
+      context: ./docker
+      # A new volume copies the owner of the directory it covers, so the host user can install.
+      # The image's version is also pinned in e2e/package.json; change both together.
+      dockerfile_inline: |
+        FROM mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe
+        ARG DEV_UID=1000
+        RUN install -d -o "$$DEV_UID" /work /work/e2e /work/e2e/node_modules
+      args:
+        DEV_UID: ${DEV_UID:-1000}
+    image: aleph-e2e-runner
+    init: true
+    network_mode: "service:net"
+    shm_size: 1gb
+    user: ${DEV_UID:-1000}
+    working_dir: /work/e2e
+    environment:
+      HOME: /tmp
+      npm_config_update_notifier: "false"
+      SCARF_ANALYTICS: "false" # a transitive dependency may report installs unless told not to
+      E2E_BASE_URL: http://127.0.0.1:8098
+      ADMIN_INITIAL_PASSWORD: *admin-password
+    volumes:
+      - ./e2e:/work/e2e
+      - ./openapi:/work/openapi:ro
+      - node-modules:/work/e2e/node_modules
+
+  # The same runner without a stack around it, for the checks that need none.
+  e2e-static:
+    extends:
+      service: e2e
+    network_mode: bridge
+
+volumes:
+  postgres-data: !reset null
+  node-modules:

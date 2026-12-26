@@ -14,6 +14,7 @@ them, and how all of that changed over the Git history. Kotlin comes first; lang
 | Database, migrations | `.claude/docs/persistence.md` |
 | Passwords, sessions, the audit trail | `.claude/docs/security.md` |
 | Environment variables, logs, the Compose stack | `.claude/docs/operations.md` |
+| Tests: which level, how to run | `.claude/docs/testing.md` |
 | Anything in `server/` (Blood) | `.claude/docs/blood.md` |
 | What Aleph measures and why | `.claude/docs/model.md` |
 | Past decisions | `.claude/docs/decisions.md` |
