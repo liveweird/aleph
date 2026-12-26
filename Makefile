@@ -3,9 +3,14 @@
 export DEV_UID := $(shell id -u)
 TOOLS := docker compose -f docker-compose.tools.yaml
 BLOOD := $(TOOLS) run --rm -T blood
+NODE := $(TOOLS) run --rm -T node
+# Docker leaves the empty mount point of the dependency volume in the checkout: remove it and keep
+# the exit status of the command before. `rmdir` never removes a directory that has content.
+UNMOUNT := status=$$?; rmdir web/node_modules 2>/dev/null; exit $$status
 
 .DEFAULT_GOAL := help
-.PHONY: help toolchain fetch lock check lint check-tests test build shell-blood backend-gate gate
+.PHONY: help toolchain fetch lock check lint check-tests test build shell-blood backend-gate gate \
+	web-install contract-gate web-gate gen-api check-routes
 
 help: ## List the targets
 	@grep -hE '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -43,4 +48,19 @@ shell-blood: build/bin ## Open a shell in the toolchain container
 backend-gate: build/bin ## Every back-end gate, in one container
 	$(BLOOD) sh scripts/backend-gate.sh
 
-gate: backend-gate ## Every gate
+web-install: ## Reinstall the locked web dependencies into their volume
+	$(NODE) sh scripts/ensure-deps.sh --force; $(UNMOUNT)
+
+contract-gate: ## Lint the OpenAPI spec and check the generated types
+	$(NODE) sh scripts/gate.sh contract; $(UNMOUNT)
+
+web-gate: ## Every web gate, in one container
+	$(NODE) sh scripts/gate.sh; $(UNMOUNT)
+
+gen-api: ## Regenerate web/src/api/schema.ts from the spec
+	$(NODE) sh -c 'sh scripts/ensure-deps.sh && npm run gen:api'; $(UNMOUNT)
+
+check-routes: ## Compare the spec with build/routes.json, the server's route table
+	$(NODE) sh -c 'sh scripts/ensure-deps.sh && npm run check:routes'; $(UNMOUNT)
+
+gate: backend-gate web-gate ## Every gate

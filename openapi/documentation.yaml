@@ -1,0 +1,534 @@
+openapi: 3.0.3
+info:
+  title: aleph-api
+  version: 1.0.0
+  description: |
+    Session-authenticated REST API for Aleph, a static code analyzer. It exposes the
+    authentication surface (sign-in, sign-out) and admin-managed user accounts.
+
+    Authentication: `POST /api/v1/login` issues an opaque, random bearer token backed by a
+    server-side session; only a SHA-256 digest of the token is stored. Send it as
+    `Authorization: Bearer <token>`. The token carries no claims and there is no refresh
+    operation: when the session ends (sign-out, idle or absolute expiry, account deletion, or
+    a password, email or role change) every further call answers `401` and the client signs
+    in again.
+
+    Authorization model: every user is implicitly a regular user; additional global roles
+    (`ADMIN`) are carried as the `roles` array and only ever ADD privileges on top of that
+    baseline. `ADMIN` is the management role and owns the `/users` surface; a regular user
+    reads only their own account and changes only their own language and password.
+    Authorization is evaluated before the request is validated.
+
+    All error responses use RFC 7807 `application/problem+json` (`ProblemDetail`).
+    Any endpoint may additionally return `500` (`InternalServerError`) on an
+    unexpected server fault.
+servers:
+  - url: http://127.0.0.1:8098
+    description: Local dev
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: auth
+  - name: users
+
+paths:
+  /api/v1/login:
+    post:
+      tags: [auth]
+      operationId: login
+      summary: Exchange credentials for a session token
+      description: |
+        Throttled per account: after several consecutive failures for one email (default 5,
+        `LOGIN_LOCKOUT_THRESHOLD`), further attempts for that account — even with the correct
+        password — are rejected with `429` for a lockout window (default 15 minutes,
+        `LOGIN_LOCKOUT_DURATION_SECONDS`). A successful login resets the counter. An unknown
+        email and a wrong password answer the same `401`, in the same time, and count toward
+        the same lockout.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Session opened; the token follows
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401':
+          description: Unknown email or wrong password (one identical answer for both)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetail' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+
+  /api/v1/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      summary: End the current session on the server
+      description: |
+        Ends the session of the token carried in the `Authorization` header; that token stops
+        working immediately. Other logins and devices remain signed in.
+      responses:
+        '204':
+          description: Session revoked
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+
+  /api/v1/users:
+    get:
+      tags: [users]
+      operationId: listUsers
+      summary: List users (management view)
+      description: |
+        ADMIN only — the whole management surface is admin-gated; regular users keep only
+        their own account, language and password.
+
+        Supports offset pagination, sorting and filtering.
+
+        - Sortable fields: `id`, `name`, `email` (deliberately not `roles` — a set has no
+          order). Default sort is `id` ascending; `id` ascending is always appended as a
+          deterministic tiebreaker.
+        - Filters (optional, whitelisted):
+          - `name` / `email` — case-insensitive substring matches.
+          - `role` — `ADMIN` (holders of the additional role) or `USER` (plain users).
+
+        Deleted accounts are never listed.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Sort'
+        - name: name
+          in: query
+          required: false
+          schema: { type: string }
+          description: Case-insensitive substring match on the name.
+        - name: email
+          in: query
+          required: false
+          schema: { type: string }
+          description: Case-insensitive substring match on the email.
+        - name: role
+          in: query
+          required: false
+          schema: { type: string, enum: [ADMIN, USER] }
+          description: '`ADMIN` for administrators, `USER` for plain users.'
+      responses:
+        '200':
+          description: A page of users
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserPage'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+    post:
+      tags: [users]
+      operationId: createUser
+      summary: Create a user
+      description: |
+        ADMIN only. The initial password is CLIENT-generated and shown to the admin exactly
+        once — the server stores only its argon2id hash and no response ever carries
+        plaintext. The email is canonicalized (trimmed + lowercased); a duplicate among active
+        accounts is a `409` (a deleted account frees its email).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserCreateRequest'
+      responses:
+        '201':
+          description: Created
+          headers:
+            Location:
+              schema: { type: string }
+              description: URL of the new user resource
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '400':
+          description: Validation error (blank/too-long name or email, password rules)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetail' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+
+  /api/v1/users/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [users]
+      operationId: getUser
+      summary: Fetch a user
+      description: Target user or ADMIN (guard-before-read — an unauthorized caller 403s uniformly).
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+    put:
+      tags: [users]
+      operationId: updateUser
+      summary: Update a user's name, email, and roles
+      description: |
+        ADMIN only. The password is deliberately not writable here (it has its own endpoint),
+        and neither is the language. Demoting the LAST active administrator is a `409` — the
+        management surface must stay reachable. An email already used by another active account
+        is also a `409`. An email or role change invalidates all of the target user's existing
+        sessions, so removed privileges cannot survive until a session expires. Name-only edits
+        and unchanged replacements preserve sessions.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserUpdateRequest'
+      responses:
+        '204': { description: Updated }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+    delete:
+      tags: [users]
+      operationId: deleteUser
+      summary: Delete a user
+      description: |
+        ADMIN only, soft delete: the account can no longer sign in, its open sessions are
+        rejected, and the email is freed for reuse. Deleting YOURSELF is a `403`; deleting the
+        LAST active administrator is a `409`.
+      responses:
+        '204': { description: Deleted }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Caller is not ADMIN, or attempted to delete their own account
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetail' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+
+  /api/v1/users/{id}/language:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    put:
+      tags: [users]
+      operationId: setUserLanguage
+      summary: Set a user's language (target user or ADMIN)
+      description: |
+        The one synced per-user language: it drives the UI at sign-in (it rides
+        `LoginResponse`). **Target user or ADMIN**. Idempotent (a same-value re-PUT is `204`
+        again); an unsupported code is `400`. Audited as `user.language_changed` on an actual
+        change. Set initially at create (`UserCreateRequest.language`, default `en`); the
+        whole-user PUT never touches it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserLanguageUpdateRequest'
+      responses:
+        '204': { description: Language set }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Caller is not the target user and not ADMIN
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetail' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+
+  /api/v1/users/{id}/password:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    put:
+      tags: [users]
+      operationId: changeUserPassword
+      summary: Change a user's password
+      description: |
+        Sets a new password for the user (at least 10 characters, at most 1024 UTF-8 bytes).
+        Requires the caller to be the target user, or to be ADMIN. When the caller changes
+        their OWN password (even an admin), `currentPassword` is required and must match; an
+        admin resetting another user's password omits it. A successful change ends all of that
+        user's sessions on every device, so the SPA clears its local session and returns to
+        sign-in.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordUpdateRequest'
+      responses:
+        '204': { description: Password updated }
+        '400':
+          description: Malformed request, or a new password shorter than 10 characters or longer than 1024 UTF-8 bytes
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetail' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Caller is not the target user and not ADMIN, or the required current password is missing/incorrect
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetail' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque
+
+  parameters:
+    ResourceId:
+      name: id
+      in: path
+      required: true
+      # int32: ids are 32-bit server-side; a non-numeric or out-of-range id is a 400.
+      schema: { type: integer, format: int32, minimum: 0 }
+    Page:
+      name: page
+      in: query
+      required: false
+      schema: { type: integer, minimum: 1, default: 1 }
+      description: 1-based page index. Defaults to 1.
+    PageSize:
+      name: pageSize
+      in: query
+      required: false
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      description: Rows per page. Defaults to 20, maximum 100.
+    Sort:
+      name: sort
+      in: query
+      required: false
+      schema: { type: string }
+      description: |
+        Sort spec. Format: `field` (ascending) or `-field` (descending). Multiple fields are
+        comma-separated, leftmost wins: `sort=-name,email`. The endpoint declares its
+        sortable-field whitelist; unknown fields are rejected with `400`. `id` ascending is
+        always appended as a deterministic tiebreaker.
+
+  responses:
+    BadRequest:
+      description: Malformed request
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ProblemDetail' }
+    Unauthorized:
+      description: Missing, invalid or expired token
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ProblemDetail' }
+    Forbidden:
+      description: Caller is not permitted to perform this action
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ProblemDetail' }
+    NotFound:
+      description: Resource not found
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ProblemDetail' }
+    Conflict:
+      description: Conflict with an existing resource
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ProblemDetail' }
+    TooManyRequests:
+      description: Throttled — the per-account login lockout is active
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ProblemDetail' }
+    InternalServerError:
+      description: Unexpected server error
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ProblemDetail' }
+
+  schemas:
+    # The page envelope's two shared members; every list response's `page` / `pageSize` refers here (its `total` stays inline: the
+    # description says what is counted). The generated SPA types resolve to the same `number`.
+    PageNumber: { type: integer, minimum: 1 }
+    PageSizeValue: { type: integer, minimum: 1, maximum: 100 }
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, maxLength: 254 }
+        password: { type: string }
+
+    LoginResponse:
+      type: object
+      required: [token, expiresAt, sessionId, userId, roles, language]
+      properties:
+        token:
+          type: string
+          description: "Opaque session token; send as the `Authorization: Bearer` value."
+        expiresAt:
+          type: integer
+          format: int64
+          description: >-
+            The session's absolute expiry as Unix epoch milliseconds. The session also ends
+            earlier when it stays idle (`SESSION_IDLE_SECONDS`) or is revoked.
+        sessionId:
+          type: string
+          description: >-
+            Identifies this login, not a credential. Clients use it to tell one login from the
+            next.
+        userId: { type: integer, format: int32, minimum: 0 }
+        roles:
+          type: array
+          items: { $ref: '#/components/schemas/UserRole' }
+          description: Additional roles of the authenticated user — empty for a regular user.
+        language:
+          $ref: '#/components/schemas/Language'
+
+    UserRole:
+      type: string
+      enum: [ADMIN]
+      description: >-
+        An additional role. Every user is implicitly a regular user; the array only ever
+        carries privileges added on top of that baseline. The wire `roles` array must never
+        name USER (the implicit baseline) — only additional roles beyond it may appear.
+
+    Language:
+      type: string
+      enum: [en, pl]
+      description: >-
+        A supported UI language. The one synced per-user language — set at create, changed
+        only via PUT /users/{id}/language; drives the SPA at sign-in.
+
+    UserLanguageUpdateRequest:
+      type: object
+      required: [language]
+      properties:
+        language:
+          $ref: '#/components/schemas/Language'
+
+    UserCreateRequest:
+      type: object
+      required: [name, email, password]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 50 }
+        email: { type: string, maxLength: 254 }
+        password:
+          type: string
+          minLength: 10
+          description: >-
+            Client-generated; at most 1024 UTF-8 bytes. Stored only as a hash and never
+            returned.
+        roles:
+          type: array
+          items: { $ref: '#/components/schemas/UserRole' }
+          description: Additional roles; omitted/empty = a regular user.
+        language:
+          allOf: [{ $ref: '#/components/schemas/Language' }]
+          nullable: true
+          description: Create-only (the whole-user PUT never touches it); omitted = en.
+
+    UserUpdateRequest:
+      type: object
+      required: [name, email, roles]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 50 }
+        email: { type: string, maxLength: 254 }
+        roles:
+          type: array
+          items: { $ref: '#/components/schemas/UserRole' }
+
+    UserResponse:
+      type: object
+      required: [id, name, email, roles, language]
+      properties:
+        id: { type: integer, format: int32, minimum: 0 }
+        name: { type: string }
+        email: { type: string }
+        roles:
+          type: array
+          items: { $ref: '#/components/schemas/UserRole' }
+          description: Additional roles only — empty for a regular user.
+        language:
+          $ref: '#/components/schemas/Language'
+
+    UserPage:
+      type: object
+      required: [items, page, pageSize, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserResponse'
+        page: { $ref: '#/components/schemas/PageNumber' }
+        pageSize: { $ref: '#/components/schemas/PageSizeValue' }
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Row count after filters, before pagination.
+
+    PasswordUpdateRequest:
+      type: object
+      required: [password]
+      properties:
+        password:
+          type: string
+          minLength: 10
+          description: The new password (at least 10 characters, at most 1024 UTF-8 bytes).
+        currentPassword:
+          type: string
+          description: >-
+            Required when the caller changes their OWN password (even an admin); omitted
+            for an admin resetting somebody else's.
+
+    ProblemDetail:
+      type: object
+      description: RFC 7807 problem detail. Served as `application/problem+json`.
+      required: [title, status]
+      properties:
+        type:
+          type: string
+          default: about:blank
+          description: A URI reference identifying the problem type.
+        title:
+          type: string
+          description: Short, human-readable summary of the problem type.
+        status:
+          type: integer
+          description: HTTP status code.
+        detail:
+          type: string
+          description: Human-readable explanation specific to this occurrence.
+        instance:
+          type: string
+          description: URI reference of the specific occurrence (the request path).
