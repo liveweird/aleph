@@ -38,7 +38,7 @@ Everything goes through `make`; run `make` alone to list the targets. CI calls t
 - Every web and contract gate: `make web-gate`; both sides: `make gate`
 - One Blood test: `make shell-blood`, then `blood test -k 'part of the test name'`
 - Tests that need PostgreSQL carry `@tag("db")`; `make test-db` runs them against a throwaway database
-- Run Aleph: `make up`, then http://127.0.0.1:8098; `make down` keeps the data
+- Run Aleph: `make up`, then http://127.0.0.1:8098 (`make dev-web` adds Vite with hot reload on port 5184); `make down` keeps the data
 - After changing a dependency: `make lock`, and commit `server/package.lock`
 
 ## The OpenAPI contract

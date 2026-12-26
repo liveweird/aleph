@@ -10,7 +10,7 @@ UNMOUNT := status=$$?; rmdir web/node_modules 2>/dev/null; exit $$status
 
 .DEFAULT_GOAL := help
 .PHONY: help toolchain fetch lock check lint check-tests test build shell-blood backend-gate gate \
-	test-db routes up down logs \
+	test-db routes up down logs dev-web \
 	web-install contract-gate web-gate gen-api check-routes
 
 help: ## List the targets
@@ -76,7 +76,11 @@ check-routes: ## Compare the spec with build/routes.json, the server's route tab
 gate: backend-gate web-gate ## Every gate
 
 up: ## Build and start Aleph on http://127.0.0.1:8098
-	docker compose up -d --build --wait
+	GIT_SHA=$$(git rev-parse --short HEAD)$$(git diff --quiet HEAD || echo +dirty) GIT_COMMIT_TIME=$$(git log -1 --format=%cI) \
+		docker compose up -d --build --wait
+
+dev-web: ## Vite with hot reload on http://127.0.0.1:5184 (needs `make up`)
+	$(TOOLS) run --rm web-dev; $(UNMOUNT)
 
 down: ## Stop Aleph; its database is kept
 	docker compose down

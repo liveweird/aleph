@@ -23,6 +23,18 @@ ENV PATH=/home/dev/.blood/bin:$PATH \
     BLOOD_CACHE_DIR=/cache/blood
 WORKDIR /work/server
 
+# ── web-build ──────────────────────────────────────────────────────────────────────────────────
+FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS web-build
+ENV SCARF_ANALYTICS=false
+WORKDIR /web
+COPY web/package.json web/package-lock.json web/.npmrc ./
+RUN npm ci --legacy-peer-deps
+COPY web ./
+# The version stamp in the footer. The Makefile fills both in.
+ARG GIT_SHA=
+ARG GIT_COMMIT_TIME=
+RUN GIT_SHA="$GIT_SHA" GIT_COMMIT_TIME="$GIT_COMMIT_TIME" npm run build
+
 # ── server-build ───────────────────────────────────────────────────────────────────────────────
 FROM toolchain AS server-build
 COPY --chown=dev server /work/server
@@ -37,6 +49,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --no-create-home aleph
 COPY --from=server-build /work/build/aleph-api /work/build/aleph-worker /usr/local/bin/
+COPY --from=web-build /web/dist /app/web
+ENV WEB_STATIC_DIR=/app/web
 USER 10001
 EXPOSE 8098
 HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=5 \
