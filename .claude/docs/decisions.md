@@ -5,6 +5,8 @@ which case the owner may still change it. A reversed decision stays, marked as r
 
 | Date | Decision | Why | By |
 |---|---|---|---|
+| 2026-12-27 | The language abstraction is checked against Kotlin, Java, Rust and Spring before the index schema is created. Java, Rust and Spring exist only as test data until they are built. | An abstraction tested with one language fits that language only, and changing it after the schema exists is expensive. | Claude |
+| 2026-12-27 | A strong abstraction layer for object-oriented and similar languages comes before new features. | More languages and frameworks will follow: Java next, maybe Rust. | Owner |
 | 2026-12-27 | Large Java projects with Spring and Quarkus come after Kotlin, and the design must already fit them. | Enterprise code is the later goal. A design for a few hundred files would have to be redone. | Owner |
 | 2026-12-27 | Structure and co-change are two signals and are never merged into one score, for coupling and for cohesion. | The useful findings are where they disagree. | Claude |
 | 2026-12-27 | Passwords use argon2id with 64 MiB, t=3, p=4. | One hash takes 111 to 145 ms, below the 400 ms limit we set. | Claude |
