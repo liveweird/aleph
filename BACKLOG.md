@@ -30,8 +30,14 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   code dependency cross file types, such as `Database.kt` and `application.yaml`.
 - [new] **Require a minimum number of shared changes before ranking co-change.** Lift or PMI alone puts pairs that
   changed together once at the top. Leave out very large commits.
-- [new] **Measure cohesion next to coupling.** Compare dependencies and co-change inside a container with those that
-  cross its boundary.
+- [new] **Find files and types that hold unrelated parts.** Link members that call each other or use the same property,
+  property initialisers included, and report only when two parts have at least three members each. On Toadie this
+  flags 14 of 115 files with four or more top-level functions, but only 2 of 90 classes. Properties alone would flag 75.
+- [new] **Compare structural cohesion with co-change inside a container.** Keep them as two signals. The useful case is
+  where they disagree: connected parts that never change together.
+- [new] **Show how many of a container's dependencies stay inside it, relative to its size.** On Toadie the raw share
+  mostly follows package size (rank correlation 0.71), and it is naturally low for shared helpers.
+- [new] **Label facades and adapters.** Low cohesion is expected there and must not be reported as a problem.
 - [new] **Report what a pull request does to the structure.** New dependencies across a boundary, and cycles that
   appear or grow.
 - [new] **Find duplicated code whose copies changed separately.** Similar syntax trees with different later edits are a
