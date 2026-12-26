@@ -1,0 +1,73 @@
+/// The one table of routes. The router, the access checks and the comparison with the OpenAPI
+/// contract all read it.
+namespace aleph_api
+
+@derive(Copy, Eq, Show)
+pub enum Op { Healthz, Readyz }
+
+@derive(Copy, Eq, Show)
+pub enum Access { Public, Authenticated, Admin, SelfOrAdmin }
+
+pub struct RouteSpec {
+    pub op: Op,
+    /// The contract's `operationId`.
+    pub name: str,
+    pub method: http.Method,
+    pub path: str,
+    /// The success status.
+    pub status: u16,
+    pub access: Access,
+}
+
+pub fn route_table() -> Vec<RouteSpec> {
+    [
+        RouteSpec { op: .Healthz, name: "healthz", method: .Get, path: "/healthz", status: 200, access: .Public },
+        RouteSpec { op: .Readyz, name: "readyz", method: .Get, path: "/readyz", status: 200, access: .Public },
+    ]
+}
+
+@derive(std.Json)
+priv struct RouteJson {
+    @std.Json(rename: "operationId") operation_id: str,
+    method: str,
+    path: str,
+    status: u16,
+    access: str,
+}
+
+/// The contract uses these four methods; anything else fails the comparison with it.
+priv fn method_name(method: http.Method) -> str {
+    match method {
+        .Get => "GET",
+        .Post => "POST",
+        .Put => "PUT",
+        .Delete => "DELETE",
+        _ => "UNKNOWN",
+    }
+}
+
+/// The name `scripts/check-routes.mjs` expects.
+priv fn access_name(access: Access) -> str {
+    match access {
+        .Public => "Public",
+        .Authenticated => "Authenticated",
+        .Admin => "Admin",
+        .SelfOrAdmin => "SelfOrAdmin",
+    }
+}
+
+/// The API routes as JSON, for `make check-routes`. Health checks are not part of the contract.
+pub fn routes_json(table: [RouteSpec]) -> str {
+    let out: Vec<RouteJson> = []
+    for r in table {
+        if !std.text.starts_with(r.path, "/api/") { continue }
+        out.push(RouteJson {
+            operation_id: r.name.clone(),
+            method: method_name(r.method),
+            path: r.path.clone(),
+            status: r.status,
+            access: access_name(r.access),
+        })
+    }
+    std.json.encode(out)
+}

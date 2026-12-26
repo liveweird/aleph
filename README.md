@@ -13,5 +13,6 @@ You need Docker and `make`. Nothing else is installed on your machine.
 
 ```sh
 make               # list every command
-make backend-gate  # check, lint, test and build the server
+make up            # start Aleph on http://127.0.0.1:8098
+make gate          # every check for the server, the contract and the web app
 ```

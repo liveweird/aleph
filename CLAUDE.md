@@ -11,6 +11,8 @@ them, and how all of that changed over the Git history. Kotlin comes first; lang
 |---|---|
 | Processes, vocabulary, adding a language | `.claude/docs/architecture.md` |
 | REST API change | `api-guidelines/API-GUIDELINES.md` + "The OpenAPI contract" below |
+| Database, migrations | `.claude/docs/persistence.md` |
+| Environment variables, logs, the Compose stack | `.claude/docs/operations.md` |
 | Anything in `server/` (Blood) | `.claude/docs/blood.md` |
 | What to work on next | `BACKLOG.md` |
 
@@ -35,6 +37,8 @@ Everything goes through `make`; run `make` alone to list the targets. CI calls t
   `test`, `build`)
 - Every web and contract gate: `make web-gate`; both sides: `make gate`
 - One Blood test: `make shell-blood`, then `blood test -k 'part of the test name'`
+- Tests that need PostgreSQL carry `@tag("db")`; `make test-db` runs them against a throwaway database
+- Run Aleph: `make up`, then http://127.0.0.1:8098; `make down` keeps the data
 - After changing a dependency: `make lock`, and commit `server/package.lock`
 
 ## The OpenAPI contract

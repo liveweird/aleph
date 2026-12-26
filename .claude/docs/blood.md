@@ -30,6 +30,9 @@ above, read every release note in between, then run `make toolchain lock gate`.
 - `Map` and `Set` are not safe against hostile keys. Use `std.SecureMap` for keys that come from outside.
 - Declare `caps` in every `package.blood`. A package without it may use everything.
 - `workspace.blood` takes one `Grant` per target package.
+- The HTTP server runs one request at a time per process. `AlephApp` ends a request after 4 seconds, so slow work
+  belongs in the worker.
+- A layer goes in `provide { ... }` only in `main` or a test. Every other function names the services it `needs`.
 - Look an API up before using it: `blood show --sig NAME` in `make shell-blood`.
 
 ## Verified building blocks

@@ -1,0 +1,46 @@
+/// Settings from the environment. `load` reports every problem at once and never repeats a value,
+/// because `DATABASE_URL` holds a password.
+namespace aleph_api
+
+pub struct Config {
+    pub database: sql.pg.PoolConfig,
+    pub addr: u32,
+    pub port: u16,
+}
+
+pub enum ConfigResult { Ok(Config), Bad(Vec<str>) }
+
+priv const DEFAULT_PORT: u16 = 8098
+
+pub fn load_config() -> ConfigResult needs { std.sys.Env } {
+    let problems: Vec<str> = []
+    let database = aleph.store.pool_config(std.sys.Env.var("DATABASE_URL") ?? "")
+    if database is .None { problems.push("DATABASE_URL must be a PostgreSQL URL") }
+    let addr: Option<u32> = parse_addr(std.sys.Env.var("ALEPH_HTTP_ADDR") ?? "127.0.0.1")
+    if addr is .None { problems.push("ALEPH_HTTP_ADDR must be 127.0.0.1 or 0.0.0.0") }
+    let port: Option<u16> = match std.sys.Env.var("ALEPH_HTTP_PORT") {
+        .Some(text) => parse_port(text),
+        .None => .Some(DEFAULT_PORT),
+    }
+    if port is .None { problems.push("ALEPH_HTTP_PORT must be a number from 1 to 65535") }
+    if database is .Some(d) && addr is .Some(a) && port is .Some(p) {
+        return .Ok(Config { database: d.clone(), addr: a, port: p })
+    }
+    .Bad(move problems)
+}
+
+priv fn parse_addr(text: str) -> Option<u32> {
+    match text {
+        "127.0.0.1" => .Some(http.LOOPBACK),
+        "0.0.0.0" => .Some(http.ANY_ADDR),
+        _ => .None,
+    }
+}
+
+priv fn parse_port(text: str) -> Option<u16> {
+    let n: u64 = try { std.text.parse_u64(text)? } catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow => return .None,
+    }
+    if n == 0 || n > 65535 { .None } else { .Some(n.to_u16()) }
+}

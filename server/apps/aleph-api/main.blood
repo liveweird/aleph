@@ -1,21 +1,51 @@
-/// Entry point of the API process.
+/// Entry point of the API process. `aleph-api` migrates the database and serves;
+/// `aleph-api routes` prints the route table and needs no database.
 namespace aleph_api
 
 pub const VERSION: str = "0.1.0"
+priv const REQUEST_SECONDS: i64 = 4
 
 /// The first log line: which version runs, with which plugins.
 pub fn banner(plugins: [aleph.core.Plugin]) -> str {
     let ids: Vec<str> = []
     for p in plugins { ids.push(p.id.clone()) }
-    "aleph-api ${VERSION}, plugins: ${std.text.join(ids, ", ")}\n"
+    "aleph-api ${VERSION}, plugins: ${std.text.join(ids, ", ")}"
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let plugins = aleph.plugins.all()
-    let problems = aleph.core.validate(plugins)
-    if problems.len() > 0 {
-        std.sys.Stdio.eprintln("the plugins do not fit together: ${std.text.join(problems, "; ")}")
-        fail std.sys.io(std.sys.IoKind.Invalid, "plugins")
+pub fn main() fails { std.sys.IoError, sql.Error, http.RouteConflict } {
+    provide { std.sys.Host } {
+        if (std.sys.Env.arg(0) ?? "") == "routes" {
+            std.sys.Stdio.write_out("${routes_json(route_table())}\n")?
+            return
+        }
+        let plugins = aleph.plugins.all()
+        let problems = aleph.core.validate(plugins)
+        if problems.len() > 0 { return refuse(problems)? }
+        match load_config() {
+            .Bad(found) => refuse(found)?,
+            .Ok(config) => {
+                std.sys.Stdio.eprintln(banner(plugins))
+                provide { std.tasks.PoolTasks, sql.pg.Open(config.database), AlephApp(std.time.seconds(REQUEST_SECONDS)) } {
+                    serve(config)?
+                }
+            },
+        }
     }
-    std.sys.Stdio.write_out(banner(plugins))?
+}
+
+/// Reports why the process cannot start, then ends it with a failure.
+priv fn refuse(problems: [str]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for p in problems { std.sys.Stdio.eprintln("level=error startup=\"${p}\"") }
+    fail std.sys.io(std.sys.IoKind.Invalid, "startup")
+}
+
+priv fn serve(config: Config) needs { http.App, sql.Db, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError, sql.Error, http.RouteConflict } {
+    let applied = sql.migrate(aleph.store.migrations())?
+    std.sys.Stdio.eprintln("level=info migrations_applied=${applied}")
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
+    let listener = http.listen_on(config.addr, config.port)?
+    defer { std.sys.Net.close(move listener) ?? () }
+    std.sys.Stdio.eprintln("level=info listening_on_port=${config.port}")
+    http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
 }

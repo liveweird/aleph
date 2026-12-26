@@ -1,0 +1,27 @@
+# Operations
+
+## Environment variables
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DATABASE_URL` | none, required | PostgreSQL URL. It holds a password: never log it. |
+| `ALEPH_HTTP_ADDR` | `127.0.0.1` | `127.0.0.1` or `0.0.0.0`. Compose uses the second inside the container. |
+| `ALEPH_HTTP_PORT` | `8098` | Port of the API and the web app. |
+
+A bad value stops the process at startup. Every problem is reported at once, without the value.
+
+## Health checks
+
+`/healthz` never uses the database. `/readyz` needs the database to answer and its schema to be up to date. Neither is in
+the OpenAPI contract.
+
+## Logs
+
+One line per event on standard error, as `key=value` pairs. A database error is logged by name only, because its text can
+repeat data. Every response carries `X-Request-Id`; a safe id sent by the caller is kept.
+
+## The Compose stack
+
+The `net` service only holds the network namespace and publishes the ports; the others join it. It has to be separate:
+when the owner of a namespace restarts, the services that joined it stay cut off. PostgreSQL owned it at first, and
+restarting it made the API unreachable.

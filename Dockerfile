@@ -22,3 +22,22 @@ ENV PATH=/home/dev/.blood/bin:$PATH \
     BLOOD_CC=/usr/bin/clang-18 \
     BLOOD_CACHE_DIR=/cache/blood
 WORKDIR /work/server
+
+# ── server-build ───────────────────────────────────────────────────────────────────────────────
+FROM toolchain AS server-build
+COPY --chown=dev server /work/server
+RUN --mount=type=cache,target=/cache/blood,uid=1000 \
+    blood pkg fetch && blood check && blood build --release aleph_api.main -o /work/build/aleph-api
+
+# ── runtime ────────────────────────────────────────────────────────────────────────────────────
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS runtime
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --no-create-home aleph
+COPY --from=server-build /work/build/aleph-api /usr/local/bin/aleph-api
+USER 10001
+EXPOSE 8098
+HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=5 \
+    CMD curl -fsS "http://127.0.0.1:${ALEPH_HTTP_PORT:-8098}/readyz" || exit 1
+CMD ["aleph-api"]

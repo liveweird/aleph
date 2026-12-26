@@ -10,6 +10,7 @@ UNMOUNT := status=$$?; rmdir web/node_modules 2>/dev/null; exit $$status
 
 .DEFAULT_GOAL := help
 .PHONY: help toolchain fetch lock check lint check-tests test build shell-blood backend-gate gate \
+	test-db routes up down logs \
 	web-install contract-gate web-gate gen-api check-routes
 
 help: ## List the targets
@@ -45,8 +46,17 @@ build: build/bin ## Build the server binaries into build/bin
 shell-blood: build/bin ## Open a shell in the toolchain container
 	$(TOOLS) run --rm blood bash
 
-backend-gate: build/bin ## Every back-end gate, in one container
-	$(BLOOD) sh scripts/backend-gate.sh
+test-db: build/bin ## Run the tests that need PostgreSQL, against a throwaway database
+	$(TOOLS) run --rm -T blood-db blood test --tag db; status=$$?; $(TOOLS) rm -sfv testdb; exit $$status
+
+routes: build/bin ## Write the server's route table to build/routes.json (needs `make build`)
+	$(BLOOD) sh -c '/work/build/bin/aleph-api routes > /work/build/routes.json'
+
+backend-gate: build/bin ## Every back-end gate
+	@$(TOOLS) up -d testdb # it gets ready while the other gates run; test-db removes it
+	$(BLOOD) sh scripts/backend-gate.sh || { $(TOOLS) rm -sfv testdb; exit 1; }
+	$(MAKE) test-db
+	$(MAKE) routes check-routes
 
 web-install: ## Reinstall the locked web dependencies into their volume
 	$(NODE) sh scripts/ensure-deps.sh --force; $(UNMOUNT)
@@ -64,3 +74,12 @@ check-routes: ## Compare the spec with build/routes.json, the server's route tab
 	$(NODE) sh -c 'sh scripts/ensure-deps.sh && npm run check:routes'; $(UNMOUNT)
 
 gate: backend-gate web-gate ## Every gate
+
+up: ## Build and start Aleph on http://127.0.0.1:8098
+	docker compose up -d --build --wait
+
+down: ## Stop Aleph; its database is kept
+	docker compose down
+
+logs: ## Follow Aleph's logs
+	docker compose logs -f

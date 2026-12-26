@@ -1,0 +1,75 @@
+namespace aleph_api
+
+/// A database that refuses every connection.
+priv layer DbDown: sql.Db {
+    fn dialect() -> sql.Dialect { .Postgres }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } { fail sql.Error.Connection }
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } { fail sql.Error.Connection }
+    fn exec_script(s: str) fails { sql.Error } { fail sql.Error.Connection }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { fail sql.Error.Connection }
+    fn commit(tx_id: u64) fails { sql.Error } { fail sql.Error.Connection }
+    fn rollback(tx_id: u64) fails { sql.Error } { fail sql.Error.Connection }
+    fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { fail sql.Error.Connection }
+}
+
+/// A database that accepts a query and never answers it.
+priv layer DbFrozen: sql.Db needs { std.tasks.Tasks } {
+    fn dialect() -> sql.Dialect { .Postgres }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        try { std.tasks.sleep(std.time.seconds(30))? } catch { std.tasks.Cancelled { .. } => fail sql.Error.Timeout }
+        fail sql.Error.Timeout
+    }
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } { fail sql.Error.Connection }
+    fn exec_script(s: str) fails { sql.Error } { fail sql.Error.Connection }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { fail sql.Error.Connection }
+    fn commit(tx_id: u64) fails { sql.Error } { fail sql.Error.Connection }
+    fn rollback(tx_id: u64) fails { sql.Error } { fail sql.Error.Connection }
+    fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { fail sql.Error.Connection }
+}
+
+test "healthz answers while the database is down" {
+    provide { std.sys.Random.Live, std.sys.Stdio.Null, std.tasks.PoolTasks, DbDown, AlephApp(std.time.seconds(5)) } {
+        let res = http.call_req(http.TestReq.get("/healthz"))
+        assert res.status == 200
+        assert res.body_text()? == "OK"
+    }
+}
+
+test "every response carries the security headers and a request id" {
+    provide { std.sys.Random.Live, std.sys.Stdio.Null, std.tasks.PoolTasks, DbDown, AlephApp(std.time.seconds(5)) } {
+        for path in ["/healthz", "/readyz", "/nowhere"] {
+            let res = http.call_req(http.TestReq.get(path))
+            assert res.has_header("Content-Security-Policy")
+            assert res.has_header("X-Content-Type-Options")
+            assert res.has_header("X-Request-Id")
+        }
+    }
+}
+
+test "a safe request id is echoed and an unsafe one is replaced" {
+    provide { std.sys.Random.Live, std.sys.Stdio.Null, std.tasks.PoolTasks, DbDown, AlephApp(std.time.seconds(5)) } {
+        let kept = http.call_req(http.TestReq.get("/healthz").header("X-Request-Id", "abc-123_X"))
+        assert (kept.header("X-Request-Id") ?? "") == "abc-123_X"
+        let replaced = http.call_req(http.TestReq.get("/healthz").header("X-Request-Id", "a b=c"))
+        assert (replaced.header("X-Request-Id") ?? "").len() == 32
+    }
+}
+
+test "unknown paths and wrong methods answer with a problem" {
+    provide { std.sys.Random.Live, std.sys.Stdio.Null, std.tasks.PoolTasks, DbDown, AlephApp(std.time.seconds(5)) } {
+        let missing = http.call_req(http.TestReq.get("/api/v1/nothing"))
+        assert missing.status == 404
+        assert (missing.content_type() ?? "") == "application/problem+json"
+        let wrong = http.call_req(http.TestReq.post("/healthz"))
+        assert wrong.status == 405
+        assert wrong.has_header("Allow")
+        assert (wrong.content_type() ?? "") == "application/problem+json"
+    }
+}
+
+test "a request that waits for a frozen database is ended" {
+    provide { std.sys.Random.Live, std.sys.Stdio.Null, std.tasks.PoolTasks, DbFrozen, AlephApp(std.time.millis(50)) } {
+        assert http.call_req(http.TestReq.get("/readyz")).status == 503
+        assert http.call_req(http.TestReq.get("/healthz")).status == 200
+    }
+}

@@ -1,0 +1,19 @@
+namespace aleph_api
+
+test "readyz answers 503 while the database is down" {
+    provide { std.sys.Random.Live, std.sys.Stdio.Null, std.tasks.PoolTasks, DbDown, AlephApp(std.time.seconds(5)) } {
+        let res = http.call_req(http.TestReq.get("/readyz"))
+        assert res.status == 503
+        assert std.text.contains(res.body_text()?, "not reachable")
+    }
+}
+
+@tag("db")
+test "readyz answers 200 on a migrated database" {
+    let loaded = provide { std.sys.Host } { load_config() }
+    let .Ok(config) = loaded else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config.database), std.tasks.PoolTasks, AlephApp(std.time.seconds(5)) } {
+        let _ = sql.migrate(aleph.store.migrations())?
+        assert http.call_req(http.TestReq.get("/readyz")).status == 200
+    }
+}

@@ -1,0 +1,38 @@
+namespace aleph.store
+
+priv fn fixture(second: str) -> Vec<sql.Migration> {
+    [
+        sql.Migration { version: 1, name: "one", up: "CREATE TABLE fixture_one (id BIGINT PRIMARY KEY)" },
+        sql.Migration { version: 2, name: "two", up: second.clone() },
+    ]
+}
+
+test "the latest version is the highest in the list" {
+    assert latest(fixture("SELECT 1")) == 2
+    let none: Vec<sql.Migration> = []
+    assert latest(none) == 0
+}
+
+test "versions rise by one, so a merge cannot hide a migration" {
+    let list = migrations()
+    for i in 0..list.len() { assert list[i].version == i.to_i64() + 1 }
+}
+
+/// One test, because it walks a single database through its states in order.
+@tag("db")
+test "migrations apply once, and an edited one is refused" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = pool_config(url) else { assert false; return }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, sql.pg.Open(config) } {
+        sql.exec_script("DROP TABLE IF EXISTS fixture_one, fixture_two, schema_migrations")?
+        let list = fixture("CREATE TABLE fixture_two (id BIGINT PRIMARY KEY)")
+        assert !is_current(list)?
+        assert sql.migrate(list)? == 2
+        assert is_current(list)?
+        assert sql.migrate(list)? == 0
+        let edited = fixture("CREATE TABLE fixture_two (id BIGINT)")
+        let outcome: Result<u64, sql.Error> = try sql.migrate(edited)
+        assert outcome is .Err(sql.Error.MigrationMismatch { version: 2 })
+        sql.exec_script("DROP TABLE fixture_one, fixture_two, schema_migrations")?
+    }
+}

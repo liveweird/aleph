@@ -1,0 +1,84 @@
+/// The HTTP application: one place that routes, turns errors into problem responses, and adds the
+/// headers every response carries.
+namespace aleph_api
+
+priv const CONTENT_SECURITY_POLICY: str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+priv const MAX_REQUEST_ID: u64 = 64
+
+/// Requests run one at a time, so `limit` ends one that waits for a database that stopped
+/// answering. The database's own statement timeout cannot help then.
+pub layer AlephApp(limit: std.time.Duration): http.App needs { sql.Db, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    let table: Vec<RouteSpec> = route_table()
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        for i in 0..table.len() { b.add(table[i].method, table[i].path, i.to_u32())? }
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let request_id = request_id_for(req.header("X-Request-Id"))
+        let answer: http.Response = match table.get_view(req.route_id().to_u64()) {
+            .Some(route) => try { with_timeout(limit) { run(route.op) } } catch {
+                std.tasks.Timeout { .. } => {
+                    std.sys.Stdio.eprintln("level=error request=${request_id} op=${route.name} error=timeout")
+                    http.problem(503, "The request took too long")
+                },
+            },
+            .None => unmatched(req),
+        }
+        with_common_headers(move answer, request_id)
+    }
+}
+
+priv fn run(op: Op) -> http.Response needs { sql.Db, std.sys.Stdio } {
+    match op {
+        .Healthz => http.Response.text(200, move "OK"),
+        .Readyz => readyz(),
+    }
+}
+
+/// 404 or 405 as a problem. A 405 keeps its `Allow` header.
+priv fn unmatched(req: http.Request) -> http.Response {
+    let .Some(plain) = http.unmatched_response(req) else { return http.problem(404, "No such resource") }
+    match plain.header("Allow") {
+        .Some(allow) => http.problem(405, "Method not allowed").with_header("Allow", allow),
+        .None => http.problem(404, "No such resource"),
+    }
+}
+
+priv fn with_common_headers(move answer: http.Response, request_id: str) -> http.Response {
+    (move answer)
+        .with_header("X-Request-Id", request_id)
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("X-Frame-Options", "DENY")
+        .with_header("Referrer-Policy", "no-referrer")
+        .with_header("Permissions-Policy", "geolocation=(), camera=(), microphone=(), payment=()")
+        .with_header("Content-Security-Policy", CONTENT_SECURITY_POLICY)
+}
+
+/// The caller's request id when it is safe to log and echo, otherwise a new one.
+priv fn request_id_for(given: Option<str>) -> str needs { std.sys.Random } {
+    if given is .Some(id) && is_safe_id(id) { return id.clone() }
+    let bytes: Vec<u8> = try { std.sys.Random.bytes(16)? } catch { std.os.Errno { .. } => return "unavailable" }
+    std.enc.hex_str(bytes)
+}
+
+priv fn is_safe_id(id: str) -> bool {
+    if id.len() == 0 || id.len() > MAX_REQUEST_ID { return false }
+    let bytes: [u8] = id
+    for b in bytes {
+        let ok = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 45u8 || b == 95u8
+        if !ok { return false }
+    }
+    true
+}
+
+/// A database error by name only: its text can repeat data from the statement.
+pub fn error_name(e: sql.Error) -> str {
+    match e {
+        .Connection => "db_connection",
+        .Busy => "db_busy",
+        .Timeout => "db_timeout",
+        .MigrationMismatch { version } => "db_migration_mismatch_v${version}",
+        _ => "db_error",
+    }
+}
