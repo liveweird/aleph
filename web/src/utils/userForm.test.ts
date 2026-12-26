@@ -25,15 +25,29 @@ describe("userFormValidation", () => {
     expect(rules.name("a".repeat(MAX_USER_NAME_LENGTH + 1))).toBe(t("users.validation.nameLength"));
   });
 
-  test("email must look like an address with a dotted domain", () => {
-    expect(rules.email("alice@example.com")).toBeNull();
-    expect(rules.email("  alice@example.com  ")).toBeNull(); // trimmed
+  test.each([
+    "alice@example.com",
+    "  Alice@Example.COM  ",
+    "admin@localhost",
+    "a.b+c!#$%&'*?=^_`{|}~-@x-y.io",
+  ])("takes %j as an address", (email) => {
+    expect(rules.email(email)).toBeNull();
+  });
 
-    expect(rules.email("")).toBe(t("users.validation.emailInvalid"));
-    expect(rules.email("not-an-email")).toBe(t("users.validation.emailInvalid"));
-    expect(rules.email("no-dot@domain")).toBe(t("users.validation.emailInvalid"));
-    expect(rules.email("two@@example.com")).toBe(t("users.validation.emailInvalid"));
-    expect(rules.email("spaced name@example.com")).toBe(t("users.validation.emailInvalid"));
+  test.each([
+    "",
+    "   ",
+    "not-an-email",
+    "@example.com",
+    "alice@",
+    "two@@example.com",
+    "a@b@example.com",
+    "spaced name@example.com",
+    "tab\there@example.com",
+    "zażółć@example.com",
+    "alice@exämple.com",
+  ])("refuses %j", (email) => {
+    expect(rules.email(email)).toBe(t("users.validation.emailInvalid"));
   });
 
   test("an email over MAX_EMAIL_LENGTH is rejected as too long", () => {

@@ -21,7 +21,7 @@ describe("saveErrorMessage", () => {
     [401, "Invalid email or password"],
     [403, "You cannot delete your own account."],
     [404, "User no longer exists."],
-    [409, "The last active administrator cannot be demoted or deleted."],
+    [409, "The last active administrator cannot be demoted."],
     [429, "Too many sign-in attempts. Try again shortly."],
     [500, "Action failed (500)"],
   ])("a %i gets its own wording, never the server's", (status, expected) => {

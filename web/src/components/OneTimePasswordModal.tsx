@@ -1,25 +1,21 @@
-import { type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Group, Modal, Stack, Text } from "@mantine/core";
 import RevealablePassword from "./RevealablePassword";
 
 /**
- * One-time password reveal of the create-user flow. Deliberate
- * close only (no click-outside / Escape) so the password can't be lost by accident — after
- * closing it is unrecoverable by design (the server stores only its hash).
+ * One-time reveal of a generated password: a new account's, or one an administrator reset.
+ * Deliberate close only (no click-outside / Escape) so the password can't be lost by accident —
+ * after closing it is unrecoverable by design (the server stores only its hash).
  */
 export default function OneTimePasswordModal({
   reveal,
   title,
   onClose,
-  secondaryAction,
 }: {
   /** The revealed credentials, or null while the modal is closed. */
   reveal: { email: string; password: string } | null;
   title: string;
   onClose: () => void;
-  /** Optional extra button rendered opposite Close (e.g. the onboarding-mail draft). */
-  secondaryAction?: ReactNode;
 }) {
   const { t } = useTranslation();
   return (
@@ -35,8 +31,7 @@ export default function OneTimePasswordModal({
         <Stack gap="md">
           <Text>{t("users.generatedPasswordNote", { email: reveal.email })}</Text>
           <RevealablePassword password={reveal.password} copyLabel={t("users.copyPassword")} />
-          <Group justify={secondaryAction ? "space-between" : "flex-end"}>
-            {secondaryAction}
+          <Group justify="flex-end">
             <Button onClick={onClose}>{t("common.action.close")}</Button>
           </Group>
         </Stack>

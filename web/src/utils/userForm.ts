@@ -21,8 +21,9 @@ export function passwordFieldsValidation(t: TFunction) {
   };
 }
 
-// Linear-time shape check (no catastrophic backtracking); UX-level guidance, the server is the gate.
-const EMAIL_RE = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/;
+// The contract's address, checked after trimming: printable ASCII without spaces (`!` to `~`), with
+// one `@` that has something on both sides. The two classes leave out only the `@` between `?` and `A`.
+const EMAIL_RE = /^[!-?A-~]+@[!-?A-~]+$/;
 
 /** The form values shared by CreateUser and EditUser (one possible extra role → a checkbox). */
 export type UserFormValues = {

@@ -4,7 +4,7 @@ import { Link as RouterLink, Navigate, useNavigate, useParams } from "react-rout
 import { Alert, Button, Group, Paper, Stack } from "@mantine/core";
 import { useForm } from "@mantine/form";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { getUser, setUserLanguage, updateUser, type UserResponse } from "../api/users";
+import { EMAIL_TAKEN, getUser, LAST_ADMINISTRATOR, setUserLanguage, updateUser, type UserResponse } from "../api/users";
 import { ApiError, ownsCurrentSession, sessionBoundary } from "../api/http";
 import { getUserId, isAdmin } from "../api/session";
 import i18n, { asSupportedLanguage } from "../i18n";
@@ -16,13 +16,11 @@ import { loadErrorMessage, saveErrorMessage } from "../utils/saveError";
 import { showSuccessToast } from "../utils/toast";
 import { EMPTY_USER_FORM, rolesOf, userFormValidation, type UserFormValues } from "../utils/userForm";
 
-/** What an edit changes, as far as it matters to the two 409s and to the target's sessions. */
+/** What an edit changes, as far as it matters to the target's sessions and language. */
 function changesOf(stored: UserResponse, values: UserFormValues) {
-  const wasAdmin = stored.roles.includes("ADMIN");
   return {
     email: values.email.trim().toLowerCase() !== stored.email.toLowerCase(),
-    role: values.admin !== wasAdmin,
-    demotion: wasAdmin && !values.admin,
+    role: values.admin !== stored.roles.includes("ADMIN"),
     language: values.language !== asSupportedLanguage(stored.language),
   };
 }
@@ -82,23 +80,21 @@ export default function EditUser() {
     if (!endsOwnSession) await saveLanguage();
   }
 
-  function showSaveError(err: unknown, stored: UserResponse, values: UserFormValues) {
-    if (err instanceof ApiError && err.status === 409) {
-      // The contract answers both conflicts with a bare 409, so what the edit changed tells them
-      // apart; only an edit that demotes AND renames the address needs the server's detail.
-      const changes = changesOf(stored, values);
-      const lastAdmin = changes.demotion && (!changes.email || /administrator/i.test(err.detail ?? ""));
-      if (lastAdmin) setError(t("users.lastAdminError"));
-      else form.setFieldError("email", t("users.emailAlreadyInUse"));
-      return;
+  function showSaveError(err: unknown) {
+    const type = err instanceof ApiError ? err.type : undefined;
+    if (type === EMAIL_TAKEN) {
+      form.setFieldError("email", t("users.emailAlreadyInUse"));
+    } else if (type === LAST_ADMINISTRATOR) {
+      setError(t("users.lastAdminError"));
+    } else {
+      setError(
+        saveErrorMessage(err, t, {
+          notFound: "users.userGone",
+          failedStatus: "common.error.saveFailedStatus",
+          failed: "common.error.saveFailedNetwork",
+        }),
+      );
     }
-    setError(
-      saveErrorMessage(err, t, {
-        notFound: "users.userGone",
-        failedStatus: "common.error.saveFailedStatus",
-        failed: "common.error.saveFailedNetwork",
-      }),
-    );
   }
 
   async function onSubmit(stored: UserResponse, values: UserFormValues) {
@@ -111,7 +107,7 @@ export default function EditUser() {
       showSuccessToast(t("users.toast.saved"));
       navigate("/users", { replace: true });
     } catch (err) {
-      showSaveError(err, stored, values);
+      showSaveError(err);
     } finally {
       setSubmitting(false);
     }

@@ -15,7 +15,12 @@ const BOSS = userResponse({ id: 7, name: "Boss", email: "boss@aleph.local", role
 const SELF = userResponse({ id: 1, name: "Alice Admin", email: "alice@aleph.local", roles: ["ADMIN"] });
 
 const noContent = () => new Response(null, { status: 204 });
-const problem = (status: number, detail?: string) => () => jsonResponse(status, { title: "x", status, detail });
+const problem =
+  (status: number, type?: string, detail?: string) =>
+  () =>
+    jsonResponse(status, { title: "x", status, type, detail });
+const EMAIL_TAKEN = "urn:aleph:problem:email-taken";
+const LAST_ADMINISTRATOR = "urn:aleph:problem:last-administrator";
 
 function stubApi(stored: UserResponse, put: () => Response = noContent, extra: MockRoute[] = []) {
   const api = mockFetch([
@@ -137,21 +142,36 @@ describe("EditUser page", () => {
     expect(puts(api).map(([url]) => url)).toEqual(["/api/v1/users/1/language", "/api/v1/users/1"]);
   });
 
-  test("demoting the last administrator is explained above the buttons", async () => {
-    stubApi(BOSS, problem(409));
-    renderPage();
+  test("an administrator can demote themself", async () => {
+    const api = stubApi(SELF);
+    renderPage(1);
     await nameField();
     await toggleAdmin();
     await save();
-    expect(await screen.findByRole("alert")).toHaveTextContent("The last active administrator cannot be demoted or deleted.");
+
+    expect(await screen.findByText("user list")).toBeInTheDocument();
+    expect(puts(api)).toEqual([["/api/v1/users/1", { name: "Alice Admin", email: "alice@aleph.local", roles: [] }]]);
+  });
+
+  test.each([
+    ["a demotion", false, undefined],
+    ["a demotion with an address change, whatever the detail says", true, "Email in use"],
+  ])("last-administrator after %s is explained above the buttons", async (_name, readdress, detail) => {
+    stubApi(BOSS, problem(409, LAST_ADMINISTRATOR, detail));
+    renderPage();
+    await nameField();
+    await toggleAdmin();
+    if (readdress) await changeEmail("boss@example.org");
+    await save();
+    expect(await screen.findByRole("alert")).toHaveTextContent("The last active administrator cannot be demoted.");
     expect(emailField()).not.toHaveAttribute("aria-invalid", "true");
   });
 
   test.each([
     ["an address change", BOB, false, undefined],
-    ["a demotion with an address change, when the server does not name the administrator", BOSS, true, "Email in use"],
-  ])("a 409 after %s is an error on the email field", async (_name, stored, demote, detail) => {
-    stubApi(stored, problem(409, detail));
+    ["a demotion with an address change, whatever the detail says", BOSS, true, "The last administrator cannot be demoted"],
+  ])("email-taken after %s is an error on the email field", async (_name, stored, demote, detail) => {
+    stubApi(stored, problem(409, EMAIL_TAKEN, detail));
     renderPage();
     await nameField();
     if (demote) await toggleAdmin();
@@ -161,14 +181,14 @@ describe("EditUser page", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  test("a demotion with an address change follows the detail that names the administrator", async () => {
-    stubApi(BOSS, problem(409, "The last administrator cannot be demoted"));
+  test("a 409 of no known type claims neither conflict", async () => {
+    stubApi(BOSS, problem(409, undefined, "The last administrator cannot be demoted"));
     renderPage();
     await nameField();
     await toggleAdmin();
-    await changeEmail("boss@example.org");
     await save();
-    expect(await screen.findByRole("alert")).toHaveTextContent("The last active administrator");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Save failed (409)");
+    expect(emailField()).not.toHaveAttribute("aria-invalid", "true");
   });
 
   test.each([

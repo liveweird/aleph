@@ -5,7 +5,7 @@ import { Route, Routes } from "react-router-dom";
 import type { UserResponse } from "../api/users";
 import { userResponse } from "../test/fixtures";
 import { jsonResponse, mockFetch, type MockRoute } from "../test/http";
-import { renderWithProviders, screen, waitFor, within } from "../test/render";
+import { footerClose, renderWithProviders, screen, waitFor, within } from "../test/render";
 import { signInAsAdmin, signInAsUser } from "../test/session";
 import Users from "./Users";
 
@@ -108,6 +108,7 @@ describe("Users page", () => {
     expect(await screen.findByRole("menuitem", { name: "Edit Alice Admin" })).toHaveAttribute("href", "/users/1/edit");
     expect(screen.getByText("You cannot delete your own account.")).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "Delete Alice Admin" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Reset password for Alice Admin" })).not.toBeInTheDocument();
   });
 
   test("deleting confirms, DELETEs, refetches and toasts", async () => {
@@ -128,7 +129,6 @@ describe("Users page", () => {
   });
 
   test.each([
-    [409, "The last active administrator cannot be demoted or deleted."],
     [403, "You cannot delete your own account."],
     [404, "User no longer exists."],
     [500, "Action failed (500)"],
@@ -141,6 +141,48 @@ describe("Users page", () => {
     await deleteBob();
     expect(await within(screen.getByRole("dialog")).findByText(message)).toBeInTheDocument();
     expect(toast).not.toHaveBeenCalled();
+  });
+
+  test("another account's password can be reset: confirm, then a one-time reveal", async () => {
+    const api = stubApi(list(() => pageOf([ALICE, BOB])), {
+      method: "PUT",
+      match: "/api/v1/users/2/password",
+      respond: () => new Response(null, { status: 204 }),
+    });
+    renderPage();
+    const user = await openMenu("Bob Basic");
+    await user.click(await screen.findByRole("menuitem", { name: "Reset password for Bob Basic" }));
+    const confirm = await screen.findByRole("dialog", { name: "Reset password?" });
+    expect(api.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(0);
+    await user.click(within(confirm).getByRole("button", { name: "Reset" }));
+
+    const reveal = await screen.findByRole("dialog", { name: "Password reset" });
+    const [, init] = api.mock.calls.find(([, i]) => i?.method === "PUT")!;
+    const { password } = JSON.parse(init!.body as string) as { password: string };
+    expect(within(reveal).getByText(/generated password for bob@aleph\.local/)).toBeInTheDocument();
+    expect(within(reveal).queryByText(password)).not.toBeInTheDocument();
+    await user.click(within(reveal).getByRole("button", { name: "Show password" }));
+    expect(within(reveal).getByText(password)).toBeInTheDocument();
+
+    await user.click(footerClose(reveal));
+    await waitFor(() => expect(screen.queryByText(password)).not.toBeInTheDocument());
+  });
+
+  test("a failed reset is explained in the confirmation, which can be left", async () => {
+    stubApi(list(() => pageOf([ALICE, BOB])), {
+      method: "PUT",
+      match: "/api/v1/users/2/password",
+      respond: () => jsonResponse(404, { title: "Not Found", status: 404 }),
+    });
+    renderPage();
+    const user = await openMenu("Bob Basic");
+    await user.click(await screen.findByRole("menuitem", { name: "Reset password for Bob Basic" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Reset" }));
+    expect(await within(dialog).findByText("User no longer exists.")).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 
   test("deleting the only row of a later page goes back one page", async () => {

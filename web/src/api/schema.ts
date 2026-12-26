@@ -106,19 +106,21 @@ export interface paths {
         /**
          * Update a user's name, email, and roles
          * @description ADMIN only. The password is deliberately not writable here (it has its own endpoint),
-         *     and neither is the language. Demoting the LAST active administrator is a `409` — the
+         *     and neither is the language. An administrator may demote themself while another active
+         *     administrator remains. Demoting the LAST active administrator is a `409` — the
          *     management surface must stay reachable. An email already used by another active account
-         *     is also a `409`. An email or role change invalidates all of the target user's existing
-         *     sessions, so removed privileges cannot survive until a session expires. Name-only edits
-         *     and unchanged replacements preserve sessions.
+         *     is also a `409`; the problem's `type` tells the two apart. An email or role change
+         *     invalidates all of the target user's existing sessions, so removed privileges cannot
+         *     survive until a session expires. Name-only edits and unchanged replacements preserve
+         *     sessions.
          */
         put: operations["updateUser"];
         post?: never;
         /**
          * Delete a user
          * @description ADMIN only, soft delete: the account can no longer sign in, its open sessions are
-         *     rejected, and the email is freed for reuse. Deleting YOURSELF is a `403`; deleting the
-         *     LAST active administrator is a `409`.
+         *     rejected, and the email is freed for reuse. Deleting YOURSELF is a `403`, so the caller
+         *     is an administrator who remains and a delete never removes the last one.
          */
         delete: operations["deleteUser"];
         options?: never;
@@ -186,6 +188,7 @@ export interface components {
         PageNumber: number;
         PageSizeValue: number;
         LoginRequest: {
+            /** @description Surrounding whitespace is ignored and case does not matter. Anything that is not an address (see `UserCreateRequest.email`) gets the ordinary `401`. */
             email: string;
             password: string;
         };
@@ -219,7 +222,9 @@ export interface components {
             language: components["schemas"]["Language"];
         };
         UserCreateRequest: {
+            /** @description Surrounding whitespace is trimmed; what remains must not be blank. */
             name: string;
+            /** @description Surrounding whitespace is ignored and case does not matter. What remains is printable ASCII without spaces, with exactly one `@` that has something on both sides; anything else is a `400`. */
             email: string;
             /** @description Client-generated; at most 1024 UTF-8 bytes. Stored only as a hash and never returned. */
             password: string;
@@ -229,7 +234,9 @@ export interface components {
             language?: components["schemas"]["Language"] | null;
         };
         UserUpdateRequest: {
+            /** @description Surrounding whitespace is trimmed; what remains must not be blank. */
             name: string;
+            /** @description The same rules as `UserCreateRequest.email`. */
             email: string;
             roles: components["schemas"]["UserRole"][];
         };
@@ -312,8 +319,17 @@ export interface components {
                 "application/problem+json": components["schemas"]["ProblemDetail"];
             };
         };
-        /** @description Conflict with an existing resource */
-        Conflict: {
+        /** @description The email belongs to another active account. The problem's `type` is `urn:aleph:problem:email-taken`. */
+        EmailTakenConflict: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["ProblemDetail"];
+            };
+        };
+        /** @description The update was refused. The problem's `type` says why: `urn:aleph:problem:email-taken` when the email belongs to another active account, `urn:aleph:problem:last-administrator` when the update would demote the last active administrator. Clients decide by `type`, never by `detail`. */
+        UserUpdateConflict: {
             headers: {
                 [name: string]: unknown;
             };
@@ -475,14 +491,14 @@ export interface operations {
             201: {
                 headers: {
                     /** @description URL of the new user resource */
-                    Location?: string;
+                    Location: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["UserResponse"];
                 };
             };
-            /** @description Validation error (blank/too-long name or email, password rules) */
+            /** @description Validation error (a blank or too long name, an email that is not an address or is too long, password rules) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -493,7 +509,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            409: components["responses"]["Conflict"];
+            409: components["responses"]["EmailTakenConflict"];
             500: components["responses"]["InternalServerError"];
         };
     };
@@ -550,7 +566,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
+            409: components["responses"]["UserUpdateConflict"];
             500: components["responses"]["InternalServerError"];
         };
     };
@@ -584,7 +600,6 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
             500: components["responses"]["InternalServerError"];
         };
     };

@@ -18,14 +18,22 @@ regular user changes only their own language and password.
 
 | Situation | Status | Where |
 |---|---|---|
-| Email already used by another account (create, edit) | 409 | error on the Email field |
-| Demoting the last active administrator | 409 | message above the form buttons |
-| Deleting the last active administrator | 409 | message in the delete dialog |
+| Email already used by another account (create, edit) | 409 `email-taken` | error on the Email field |
+| Demoting the last active administrator | 409 `last-administrator` | message above the form buttons |
+| Resetting the password of a deleted account | 404 | message in the reset dialog |
 | Deleting yourself | 403 | not offered; your own row says why, and the dialog repeats it on a 403 |
 | Wrong current password | 403 | error on the Current password field |
 
-The contract gives both 409s of an edit the same shape. `pages/EditUser.tsx` tells them apart by what the edit changed;
-only an edit that both demotes and changes the address reads the `detail`, looking for "administrator".
+A 409 says which conflict it is in the problem's `type`: `urn:aleph:problem:email-taken` or
+`urn:aleph:problem:last-administrator`. The web app decides by `status` and `type`, never by `detail`.
+
+Nobody can delete their own account, so a delete always leaves an administrator and has no conflict to show. An
+administrator may demote themself while another active one remains, which signs them out.
+
+## Email addresses
+
+Surrounding whitespace is ignored and case does not matter. An address is printable ASCII without spaces, with one `@`
+that has something on both sides. `utils/userForm.ts` applies the same rule before the request is sent.
 
 ## Passwords
 
@@ -33,7 +41,9 @@ only an edit that both demotes and changes the address reads the `detail`, looki
 - A new account's password is generated in the browser, shown once, and never stored by the app. The server keeps only a
   hash, so a lost one cannot be shown again.
 - Changing your own password needs the current one, ends the session and returns to sign-in.
-- The web app has no screen for an administrator to set another user's password, though the contract allows it.
+- An administrator resets another account's password from its row on the Users page: after a confirmation a new one is
+  generated and shown once, and that account is signed out everywhere. There is no such action on one's own row.
+- A password is never put into a link or a message draft: hand it over from the one-time dialog.
 
 ## Language
 

@@ -89,6 +89,7 @@ hand-written.
 - `session.ts` owns the stored sign-in; `auth.ts` is login and logout; one module per resource (`users.ts`).
 - Query strings come from `buildQuery`, which leaves out empty values.
 - The error text shown to a person comes from `utils/saveError.ts` and the locale files, never from `error.message`.
+- Code decides what went wrong by `status` or the problem's `type`, never by the words of `detail`.
 
 ## The session boundary
 

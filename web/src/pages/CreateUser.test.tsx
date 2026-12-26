@@ -55,7 +55,7 @@ describe("CreateUser page", () => {
     expect(api).not.toHaveBeenCalled();
   });
 
-  test("posts a generated password and reveals it once, masked, with a mail draft", async () => {
+  test("posts a generated password and reveals it once, masked", async () => {
     const api = stubApi(post(created));
     renderPage();
     expect(screen.queryByLabelText(/password/i)).not.toBeInTheDocument();
@@ -75,9 +75,8 @@ describe("CreateUser page", () => {
     expect(within(dialog).queryByText(body.password)).not.toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Show password" }));
     expect(within(dialog).getByText(body.password)).toBeInTheDocument();
-    const href = within(dialog).getByRole("link", { name: "Compose onboarding email" }).getAttribute("href")!;
-    expect(href).toContain("mailto:bob@aleph.local?subject=");
-    expect(href).toContain(body.password);
+    // A password never goes into a link, so none offers to mail it.
+    expect(within(dialog).queryByRole("link")).not.toBeInTheDocument();
 
     await user.click(footerClose(dialog));
     expect(await screen.findByText("user list")).toBeInTheDocument();
@@ -93,7 +92,7 @@ describe("CreateUser page", () => {
   });
 
   test("a duplicate email is an error on the email field", async () => {
-    stubApi(post(() => jsonResponse(409, { title: "Conflict", status: 409 })));
+    stubApi(post(() => jsonResponse(409, { title: "Conflict", status: 409, type: "urn:aleph:problem:email-taken" })));
     renderPage();
     await fillAndSubmit();
     const email = screen.getByRole("textbox", { name: "Email" });
@@ -105,6 +104,7 @@ describe("CreateUser page", () => {
 
   test.each([
     ["a 400", () => jsonResponse(400, { title: "Bad Request", status: 400 }), "Create failed (400)"],
+    ["a 409 of no known type", () => jsonResponse(409, { title: "Conflict", status: 409 }), "Create failed (409)"],
     ["a lost connection", () => Promise.reject(new TypeError("offline")), "Create failed. Check your connection and try again."],
   ])("%s is shown above the buttons", async (_name, respond, message) => {
     stubApi(post(respond));

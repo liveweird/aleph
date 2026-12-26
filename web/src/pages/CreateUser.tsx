@@ -4,8 +4,7 @@ import { Link as RouterLink, Navigate, useNavigate } from "react-router-dom";
 import { Alert, Button, Group, Paper, Stack } from "@mantine/core";
 import { useForm } from "@mantine/form";
 import { useQueryClient } from "@tanstack/react-query";
-import { IconMail } from "@tabler/icons-react";
-import { createUser } from "../api/users";
+import { createUser, EMAIL_TAKEN } from "../api/users";
 import { ApiError, ownsCurrentSession, sessionBoundary } from "../api/http";
 import { isAdmin } from "../api/session";
 import OneTimePasswordModal from "../components/OneTimePasswordModal";
@@ -24,7 +23,7 @@ export default function CreateUser() {
   const [submitting, setSubmitting] = useState(false);
   // Set on successful creation; the confirmation modal is the ONLY place this password ever
   // appears (the server stores just its hash), so closing the modal discards it for good.
-  const [created, setCreated] = useState<{ name: string; email: string; password: string } | null>(null);
+  const [created, setCreated] = useState<{ email: string; password: string } | null>(null);
 
   const form = useForm<UserFormValues>({
     initialValues: EMPTY_USER_FORM,
@@ -38,16 +37,15 @@ export default function CreateUser() {
     setSubmitting(true);
     const owner = sessionBoundary();
     const password = generatePassword();
-    const name = values.name.trim();
     const email = values.email.trim();
     try {
-      await createUser({ name, email, password, roles: rolesOf(values), language: values.language });
+      await createUser({ name: values.name.trim(), email, password, roles: rolesOf(values), language: values.language });
       // A password is never revealed to a later sign-in than the one that asked for it.
       if (!ownsCurrentSession(owner)) return;
-      setCreated({ name, email: email.toLowerCase(), password });
+      setCreated({ email: email.toLowerCase(), password });
       await queryClient.invalidateQueries({ queryKey: ["users"] });
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
+      if (err instanceof ApiError && err.type === EMAIL_TAKEN) {
         form.setFieldError("email", t("users.emailAlreadyInUse"));
       } else {
         setError(
@@ -66,20 +64,6 @@ export default function CreateUser() {
     setCreated(null); // the plaintext is dropped here, for good
     navigate("/users", { replace: true });
   }
-
-  // A client-side mail draft for handing the credentials over (no mail infra involved);
-  // RFC 6068 mandates CRLF line breaks in mailto bodies.
-  const mailtoHref = created
-    ? `mailto:${encodeURIComponent(created.email).replace(/%40/g, "@")}` +
-      `?subject=${encodeURIComponent(t("users.onboardingEmailSubject"))}` +
-      `&body=${encodeURIComponent(
-        t("users.onboardingEmailBody", {
-          name: created.name,
-          url: window.location.origin,
-          password: created.password,
-        }).replace(/\n/g, "\r\n"),
-      )}`
-    : undefined;
 
   return (
     <Stack gap="md">
@@ -106,16 +90,7 @@ export default function CreateUser() {
         </form>
       </Paper>
 
-      <OneTimePasswordModal
-        reveal={created}
-        title={t("users.createdTitle")}
-        onClose={closeConfirmation}
-        secondaryAction={
-          <Button component="a" href={mailtoHref} variant="light" leftSection={<IconMail size={16} />}>
-            {t("users.composeOnboardingEmail")}
-          </Button>
-        }
-      />
+      <OneTimePasswordModal reveal={created} title={t("users.createdTitle")} onClose={closeConfirmation} />
     </Stack>
   );
 }

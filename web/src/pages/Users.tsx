@@ -3,7 +3,7 @@ import { Link as RouterLink, Navigate } from "react-router-dom";
 import { Alert, Badge, Button, Group, Menu, Select, Stack, Table, Text } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { IconPencil, IconPlus, IconTrash, IconUsers } from "@tabler/icons-react";
+import { IconKey, IconPencil, IconPlus, IconTrash, IconUsers } from "@tabler/icons-react";
 import { deleteUser, listUsers, type UserResponse } from "../api/users";
 import { getUserId, isAdmin } from "../api/session";
 import ClearableTextInput from "../components/ClearableTextInput";
@@ -13,11 +13,13 @@ import EmptyState from "../components/EmptyState";
 import FilterPanel from "../components/FilterPanel";
 import PageHeader from "../components/PageHeader";
 import PaginationBar from "../components/PaginationBar";
+import ResetPasswordModals from "../components/ResetPasswordModals";
 import RowActionsMenu from "../components/RowActionsMenu";
 import SortHeader from "../components/SortHeader";
 import TableLoadingRow from "../components/TableLoadingRow";
 import { useDeleteConfirm } from "../hooks/useDeleteConfirm";
 import { usePagedSort } from "../hooks/usePagedSort";
+import { useResetPassword } from "../hooks/useResetPassword";
 import { isString, useStoredState } from "../hooks/useStoredState";
 import { loadErrorMessage, saveErrorMessage } from "../utils/saveError";
 
@@ -72,6 +74,8 @@ export default function Users() {
     successMessage: t("users.toast.deleted"),
   });
 
+  const reset = useResetPassword();
+
   if (!isAdmin()) return <Navigate to="/" replace />;
 
   const renderRow = (user: UserResponse) => {
@@ -118,14 +122,23 @@ export default function Users() {
             {self ? (
               <Menu.Label maw={220}>{t("users.cannotDeleteSelf")}</Menu.Label>
             ) : (
-              <Menu.Item
-                color="red"
-                leftSection={<IconTrash size={14} />}
-                onClick={() => deleteConfirm.requestDelete(user)}
-                aria-label={t("common.action.deleteAria", { name: user.name })}
-              >
-                {t("common.action.delete")}
-              </Menu.Item>
+              <>
+                <Menu.Item
+                  leftSection={<IconKey size={14} />}
+                  onClick={() => reset.request(user)}
+                  aria-label={t("users.resetPasswordAria", { name: user.name })}
+                >
+                  {t("users.resetPassword")}
+                </Menu.Item>
+                <Menu.Item
+                  color="red"
+                  leftSection={<IconTrash size={14} />}
+                  onClick={() => deleteConfirm.requestDelete(user)}
+                  aria-label={t("common.action.deleteAria", { name: user.name })}
+                >
+                  {t("common.action.delete")}
+                </Menu.Item>
+              </>
             )}
           </RowActionsMenu>
         </Table.Td>
@@ -233,7 +246,6 @@ export default function Users() {
           saveErrorMessage(err, t, {
             forbidden: "users.cannotDeleteSelf",
             notFound: "users.userGone",
-            conflict: "users.lastAdminError",
             failedStatus: "common.error.actionFailedStatus",
             failed: "common.error.actionFailed",
           })
@@ -244,6 +256,8 @@ export default function Users() {
           </>
         )}
       />
+
+      <ResetPasswordModals reset={reset} />
     </Stack>
   );
 }

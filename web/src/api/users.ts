@@ -28,6 +28,10 @@ export function getUser(id: number): Promise<UserResponse> {
   return jsonRequest<UserResponse>(`/api/v1/users/${id}`);
 }
 
+/** The problem `type`s of the 409s the contract documents for `createUser` and `updateUser`. */
+export const EMAIL_TAKEN = "urn:aleph:problem:email-taken";
+export const LAST_ADMINISTRATOR = "urn:aleph:problem:last-administrator";
+
 export function createUser(body: UserCreateBody): Promise<UserResponse> {
   return jsonRequest<UserResponse>("/api/v1/users", { method: "POST", body: JSON.stringify(body) });
 }
