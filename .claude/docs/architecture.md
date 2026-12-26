@@ -3,7 +3,9 @@
 ## Processes
 
 - **API** (`server/apps/aleph-api`): serves the HTTP API and the web app. It never runs an analysis.
-- **Worker** (planned): indexes repositories. It is a separate process because a Blood runtime trap ends the whole process.
+- **Worker** (`server/apps/aleph-worker`): will index repositories. It is a separate process because a Blood runtime trap
+  ends the whole process. It waits until the API has migrated the database, then records a heartbeat every 15 seconds.
+- The API and the worker talk only through PostgreSQL.
 - **Parser tools** (`tools/`, planned): one per language. The worker runs them as subprocesses with a time limit and reads
   a syntax-tree stream from their standard output. A tool that crashes or hangs costs one file batch, not the worker.
 

@@ -14,7 +14,7 @@ A bad value stops the process at startup. Every problem is reported at once, wit
 ## Health checks
 
 `/healthz` never uses the database. `/readyz` needs the database to answer and its schema to be up to date. Neither is in
-the OpenAPI contract.
+the OpenAPI contract. `aleph-worker health` succeeds when the worker's last heartbeat is less than a minute old.
 
 ## Logs
 

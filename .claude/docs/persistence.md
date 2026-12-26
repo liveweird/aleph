@@ -12,6 +12,12 @@ PostgreSQL 18. `server/pkg/aleph/store` owns the connection settings and the who
   `CREATE INDEX CONCURRENTLY`.
 - `/readyz` answers 503 until the schema is up to date.
 
+## Tests
+
+A test tagged `db` works in a PostgreSQL schema of its own, because all of them share one server. It adds
+`&options=-c%20search_path%3Dt_<name>` to `DATABASE_URL` and creates that schema as its first statement
+(`schema_tests.blood` shows how).
+
 ## Time limits
 
 A statement ends after 5 seconds and a lock wait after 2 seconds (`settings.blood`). Both are enforced by PostgreSQL, so

@@ -1,0 +1,28 @@
+/// The worker's life: wait for the schema, then work until a signal says stop.
+namespace aleph_worker
+
+@derive(Copy)
+pub enum Ready { Yes, Stopped, GaveUp }
+
+priv const BEAT_NS: u64 = 15_000_000_000
+
+/// Waits until the API has migrated the database. The worker never migrates.
+pub fn wait_for_schema(signals: std.sys.SignalWatcher, attempts: u64, pause_ns: u64) -> Ready needs { sql.Db, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    for _ in 0..attempts {
+        let current: Result<bool, sql.Error> = try aleph.store.is_current(aleph.store.migrations())
+        if current is .Ok(true) { return .Yes }
+        std.sys.Stdio.eprintln("level=info waiting_for=schema")
+        if std.sys.Signals.wait(signals, .Some(pause_ns))? is .Some(_) { return .Stopped }
+    }
+    .GaveUp
+}
+
+/// Gives a sign of life every 15 seconds. A database outage is logged and does not end the worker.
+pub fn run(signals: std.sys.SignalWatcher) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    let started_at = now_ms()
+    while true {
+        let beaten: Result<(), sql.Error> = try beat(started_at)
+        if beaten is .Err(_) { std.sys.Stdio.eprintln("level=warn heartbeat=failed") }
+        if std.sys.Signals.wait(signals, .Some(BEAT_NS))? is .Some(_) { return }
+    }
+}

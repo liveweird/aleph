@@ -1,0 +1,18 @@
+namespace aleph_worker
+
+@tag("db")
+test "a beat makes the worker alive, and an old one does not" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_heartbeat") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        sql.exec_script("DROP SCHEMA IF EXISTS t_heartbeat CASCADE; CREATE SCHEMA t_heartbeat")?
+        let _ = sql.migrate(aleph.store.migrations())?
+        assert !is_alive()?
+        beat(1)?
+        beat(2)?
+        assert is_alive()?
+        assert sql"SELECT started_at FROM worker_heartbeats".scalar<i64>()? == 2
+        let _ = sql"UPDATE worker_heartbeats SET seen_at = seen_at - 61000".exec()?
+        assert !is_alive()?
+    }
+}

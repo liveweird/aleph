@@ -41,7 +41,7 @@ test: build/bin ## Run the unit tests
 	$(BLOOD) blood test --skip-tag db
 
 build: build/bin ## Build the server binaries into build/bin
-	$(BLOOD) blood build aleph_api.main -o /work/build/bin/aleph-api
+	$(BLOOD) sh -c 'blood build aleph_api.main -o /work/build/bin/aleph-api && blood build aleph_worker.main -o /work/build/bin/aleph-worker'
 
 shell-blood: build/bin ## Open a shell in the toolchain container
 	$(TOOLS) run --rm blood bash

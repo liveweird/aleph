@@ -1,0 +1,21 @@
+/// The worker's sign of life, one row in `worker_heartbeats`. The API and the worker share nothing
+/// but the database.
+namespace aleph_worker
+
+/// There is one worker process.
+priv const NAME: str = "worker"
+priv const STALE_MS: i64 = 60_000
+
+/// Records that the worker runs. `started_at` tells one run from the next.
+pub fn beat(started_at: i64) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = now_ms()
+    let _ = sql"INSERT INTO worker_heartbeats (name, version, started_at, seen_at) VALUES ($NAME, $VERSION, $started_at, $now) ON CONFLICT (name) DO UPDATE SET version = EXCLUDED.version, started_at = EXCLUDED.started_at, seen_at = EXCLUDED.seen_at".exec()?
+}
+
+/// Whether the worker gave a sign of life in the last minute.
+pub fn is_alive() -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let oldest = now_ms() - STALE_MS
+    sql"SELECT EXISTS (SELECT 1 FROM worker_heartbeats WHERE name = $NAME AND seen_at >= $oldest)".scalar<bool>()?
+}
+
+pub fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }

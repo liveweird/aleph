@@ -1,0 +1,41 @@
+/// Entry point of the worker process. `aleph-worker` works until it is stopped;
+/// `aleph-worker health` succeeds when a running worker gave a sign of life in the last minute.
+namespace aleph_worker
+
+pub const VERSION: str = "0.1.0"
+priv const ATTEMPTS: u64 = 60
+priv const PAUSE_NS: u64 = 2_000_000_000
+
+pub fn main() fails { std.sys.IoError, sql.Error } {
+    provide { std.sys.Host } {
+        let .Some(database) = aleph.store.pool_config(std.sys.Env.var("DATABASE_URL") ?? "") else {
+            return refuse("DATABASE_URL must be a PostgreSQL URL")?
+        }
+        let problems = aleph.core.validate(aleph.plugins.all())
+        if problems.len() > 0 { return refuse(std.text.join(problems, "; "))? }
+        provide { sql.pg.Open(database) } {
+            if (std.sys.Env.arg(0) ?? "") == "health" {
+                if is_alive()? { return }
+                return refuse("no sign of life in the last minute")?
+            }
+            work()?
+        }
+    }
+}
+
+priv fn work() needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.eprintln("aleph-worker ${VERSION}")
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
+    match wait_for_schema(signals, ATTEMPTS, PAUSE_NS)? {
+        .Yes => run(signals)?,
+        .Stopped => {},
+        .GaveUp => refuse("the database schema is not up to date")?,
+    }
+}
+
+/// Reports why the process cannot go on, then ends it with a failure.
+priv fn refuse(problem: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.eprintln("level=error problem=\"${problem}\"")
+    fail std.sys.io(std.sys.IoKind.Invalid, "worker")
+}

@@ -9,10 +9,12 @@ test "readyz answers 503 while the database is down" {
 }
 
 @tag("db")
-test "readyz answers 200 on a migrated database" {
-    let loaded = provide { std.sys.Host } { load_config() }
-    let .Ok(config) = loaded else { assert false; return }
-    provide { std.sys.Host, sql.pg.Open(config.database), std.tasks.PoolTasks, AlephApp(std.time.seconds(5), .None) } {
+test "readyz answers 200 only once the schema is migrated" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_health") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AlephApp(std.time.seconds(5), .None) } {
+        sql.exec_script("DROP SCHEMA IF EXISTS t_health CASCADE; CREATE SCHEMA t_health")?
+        assert http.call_req(http.TestReq.get("/readyz")).status == 503
         let _ = sql.migrate(aleph.store.migrations())?
         assert http.call_req(http.TestReq.get("/readyz")).status == 200
     }

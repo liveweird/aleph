@@ -1,0 +1,32 @@
+namespace aleph_worker
+
+/// A database that refuses every connection.
+priv layer DbDown: sql.Db {
+    fn dialect() -> sql.Dialect { .Postgres }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } { fail sql.Error.Connection }
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } { fail sql.Error.Connection }
+    fn exec_script(s: str) fails { sql.Error } { fail sql.Error.Connection }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { fail sql.Error.Connection }
+    fn commit(tx_id: u64) fails { sql.Error } { fail sql.Error.Connection }
+    fn rollback(tx_id: u64) fails { sql.Error } { fail sql.Error.Connection }
+    fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { fail sql.Error.Connection }
+}
+
+test "waiting for the schema ends after its attempts, or at once on a signal" {
+    provide { std.sys.Signals.Test, std.sys.Stdio.Null, DbDown } {
+        let signals = std.sys.Signals.open([.Term])?
+        defer signals.close() ?? ()
+        assert wait_for_schema(signals, 3, 1)? is .GaveUp
+        std.sys.Signals.TestControl.inject(.Term)
+        assert wait_for_schema(signals, 3, 1)? is .Stopped
+    }
+}
+
+test "a stop signal ends the worker even while the database is down" {
+    provide { std.sys.Signals.Test, std.sys.Clock.Live, std.sys.Stdio.Null, DbDown } {
+        let signals = std.sys.Signals.open([.Term])?
+        defer signals.close() ?? ()
+        std.sys.Signals.TestControl.inject(.Term)
+        run(signals)?
+    }
+}

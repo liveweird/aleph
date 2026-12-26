@@ -18,13 +18,24 @@ test "versions rise by one, so a merge cannot hide a migration" {
     for i in 0..list.len() { assert list[i].version == i.to_i64() + 1 }
 }
 
-/// One test, because it walks a single database through its states in order.
+/// Never change a line here: a released migration is final, so add a new one instead.
+test "released migrations are unchanged" {
+    let pinned = [
+        "72fd759ad06f8f75aedae575fcb7ad8c4ad0a92efa0620edcb5c96bec44d42c2",
+    ]
+    let list = migrations()
+    assert list.len() == pinned.len()
+    for i in 0..list.len() { assert sql.Migration.checksum(list[i].up) == pinned[i] }
+}
+
+/// One test, because it walks a single schema through its states in order.
 @tag("db")
 test "migrations apply once, and an edited one is refused" {
+    // All database tests share one server, so each works in a schema of its own.
     let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
-    let .Some(config) = pool_config(url) else { assert false; return }
+    let .Some(config) = pool_config("${url}&options=-c%20search_path%3Dt_store_migrate") else { assert false; return }
     provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, sql.pg.Open(config) } {
-        sql.exec_script("DROP TABLE IF EXISTS fixture_one, fixture_two, schema_migrations")?
+        sql.exec_script("DROP SCHEMA IF EXISTS t_store_migrate CASCADE; CREATE SCHEMA t_store_migrate")?
         let list = fixture("CREATE TABLE fixture_two (id BIGINT PRIMARY KEY)")
         assert !is_current(list)?
         assert sql.migrate(list)? == 2
@@ -33,6 +44,5 @@ test "migrations apply once, and an edited one is refused" {
         let edited = fixture("CREATE TABLE fixture_two (id BIGINT)")
         let outcome: Result<u64, sql.Error> = try sql.migrate(edited)
         assert outcome is .Err(sql.Error.MigrationMismatch { version: 2 })
-        sql.exec_script("DROP TABLE fixture_one, fixture_two, schema_migrations")?
     }
 }

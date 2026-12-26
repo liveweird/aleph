@@ -27,7 +27,8 @@ WORKDIR /work/server
 FROM toolchain AS server-build
 COPY --chown=dev server /work/server
 RUN --mount=type=cache,target=/cache/blood,uid=1000 \
-    blood pkg fetch && blood check && blood build --release aleph_api.main -o /work/build/aleph-api
+    blood pkg fetch && blood check && blood build --release aleph_api.main -o /work/build/aleph-api \
+    && blood build --release aleph_worker.main -o /work/build/aleph-worker
 
 # ── runtime ────────────────────────────────────────────────────────────────────────────────────
 FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS runtime
@@ -35,7 +36,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --no-create-home aleph
-COPY --from=server-build /work/build/aleph-api /usr/local/bin/aleph-api
+COPY --from=server-build /work/build/aleph-api /work/build/aleph-worker /usr/local/bin/
 USER 10001
 EXPOSE 8098
 HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=5 \
