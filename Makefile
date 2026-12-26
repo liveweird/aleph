@@ -10,7 +10,7 @@ UNMOUNT := status=$$?; rmdir web/node_modules 2>/dev/null; exit $$status
 
 .DEFAULT_GOAL := help
 .PHONY: help toolchain fetch lock check lint check-tests test build shell-blood backend-gate gate \
-	test-db routes up down logs dev-web \
+	test-db routes up down logs dev-web image-check \
 	web-install contract-gate web-gate gen-api check-routes
 
 help: ## List the targets
@@ -73,7 +73,10 @@ gen-api: ## Regenerate web/src/api/schema.ts from the spec
 check-routes: ## Compare the spec with build/routes.json, the server's route table
 	$(NODE) sh -c 'sh scripts/ensure-deps.sh && npm run check:routes'; $(UNMOUNT)
 
-gate: backend-gate web-gate ## Every gate
+image-check: ## Build the runtime image and scan its OS packages
+	sh scripts/image-check.sh
+
+gate: backend-gate web-gate image-check ## Every gate
 
 up: ## Build and start Aleph on http://127.0.0.1:8098
 	GIT_SHA=$$(git rev-parse --short HEAD)$$(git diff --quiet HEAD || echo +dirty) GIT_COMMIT_TIME=$$(git log -1 --format=%cI) \

@@ -44,7 +44,9 @@ RUN --mount=type=cache,target=/cache/blood,uid=1000 \
 
 # ── runtime ────────────────────────────────────────────────────────────────────────────────────
 FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS runtime
+# The upgrade brings in security fixes that are newer than the pinned base image.
 RUN apt-get update \
+    && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --no-create-home aleph
