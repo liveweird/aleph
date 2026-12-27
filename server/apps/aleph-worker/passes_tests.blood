@@ -87,6 +87,29 @@ priv fn scored_shop() -> str needs { std.sys.Fs, std.sys.Process } fails { std.s
     root
 }
 
+/// A repository `shop` whose test file uses what its main code declares, with a module whose only
+/// file is too large to be read under `scored_limits`.
+priv fn joined_shop() -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let (pid, nonce) = std.sys.Fs.temp_seed("joined")
+    let root = "/tmp/aleph-joined-$pid-$nonce"
+    let path = "$root/shop"
+    std.sys.Fs.make_dir_all("$path/$SHOP_MAIN")?
+    std.sys.Fs.make_dir_all("$path/$SHOP_TEST")?
+    std.sys.Fs.write("$path/settings.gradle.kts", std.slice.to_vec<u8>("include(\":app\", \":lib\")\n"))?
+    for (name, folder) in [("seen_core", SHOP_MAIN), ("seen_server", SHOP_MAIN), ("dependencies", SHOP_MAIN), ("seen_test", SHOP_TEST)] {
+        let source = std.sys.Fs.read("$REPLAY_CORPUS/corpus/${name}.kt")?
+        std.sys.Fs.write("$path/$folder/${name}.kt", source)?
+    }
+    std.sys.Fs.make_dir_all("$path/lib/src/main/kotlin")?
+    let large: Vec<str> = []
+    for _ in 0..2_000 { large.push("// too long") }
+    std.sys.Fs.write("$path/lib/src/main/kotlin/Large.kt", std.slice.to_vec<u8>(std.text.join(large, "\n")))?
+    let _ = git_in(path, ["init", "-q", "-b", "main"])?
+    let _ = git_in(path, ["add", "-A"])?
+    let _ = git_in(path, ["-c", "user.name=a", "-c", "user.email=a@example.test", "commit", "-qm", "shop"])?
+    root
+}
+
 /// Small batches, and a limit that `flow.kt` is under.
 priv fn scored_limits() -> Limits {
     let limits = small_batches()
@@ -100,6 +123,23 @@ priv fn one(query: str) -> str needs { sql.Db } fails { sql.Error } {
     found ?? ""
 }
 
+/// The fan numbers as the slow and obvious way finds them in the stored dependencies: every row is
+/// drawn at every level, as the lists of dependencies draw it, and each element keeps what is of its
+/// own level. It answers how many elements have other numbers stored.
+priv fn fans_differ(r: str) -> str {
+    let e = "SELECT * FROM elements WHERE revision_id = $r"
+    let own = "SELECT id, is_test OR (category IN ('MODULE', 'NAMESPACE') AND EXISTS (SELECT 1 FROM e f WHERE f.category = 'FILE' AND NOT f.is_external AND f.id BETWEEN e.id AND e.last_id) AND NOT EXISTS (SELECT 1 FROM e f WHERE f.category = 'FILE' AND NOT f.is_external AND NOT f.is_test AND f.id BETWEEN e.id AND e.last_id)) AS is_test, CASE WHEN is_external THEN NULL WHEN category = 'MODULE' THEN CASE WHEN module_id = id THEN 'MODULE' END WHEN category IN ('NAMESPACE', 'FILE') THEN category WHEN declaration_id = id THEN 'DECLARATION' ELSE 'MEMBER' END AS level FROM e"
+    let drawn = "SELECT id, l.level, CASE l.level WHEN 'MODULE' THEN coalesce(module_id, id) WHEN 'NAMESPACE' THEN coalesce(namespace_id, module_id, id) WHEN 'FILE' THEN coalesce(file_id, namespace_id, module_id, id) WHEN 'DECLARATION' THEN coalesce(declaration_id, file_id, namespace_id, module_id, id) ELSE id END AS at, CASE l.level WHEN 'MODULE' THEN TRUE WHEN 'NAMESPACE' THEN NOT (namespace_id IS NULL AND category = 'MODULE') WHEN 'FILE' THEN NOT (file_id IS NULL AND category IN ('MODULE', 'NAMESPACE')) ELSE NOT (declaration_id IS NULL AND category IN ('MODULE', 'NAMESPACE', 'FILE')) END AS writes FROM e CROSS JOIN (VALUES ('MODULE'), ('NAMESPACE'), ('FILE'), ('DECLARATION'), ('MEMBER')) AS l(level)"
+    let pairs = "SELECT s.level, s.at AS source, t.at AS target, d.certainty <> 'CANDIDATE' AS sure, o.is_test AS in_test FROM dependencies d JOIN e o ON o.id = d.source_id JOIN drawn s ON s.id = d.source_id AND s.writes JOIN drawn t ON t.id = d.target_id AND t.level = s.level WHERE d.revision_id = $r AND s.at <> t.at"
+    let ends = "SELECT level, source AS x, target AS other, TRUE AS outgoing, sure, in_test FROM pairs UNION ALL SELECT level, target, source, FALSE, sure, in_test FROM pairs"
+    let joined = "SELECT ends.x, ends.outgoing, ends.other, CASE WHEN m.is_test THEN bool_or(ends.sure) ELSE bool_or(ends.sure AND NOT ends.in_test) END AS sure, CASE WHEN m.is_test THEN TRUE ELSE bool_or(NOT ends.in_test) END AS counts FROM ends JOIN own m ON m.id = ends.x AND m.level = ends.level JOIN e c ON c.id = ends.other AND NOT c.is_external GROUP BY ends.x, ends.outgoing, ends.other, m.is_test"
+    let counted = "SELECT x, count(*) FILTER (WHERE NOT outgoing AND sure) AS into_sure, count(*) FILTER (WHERE NOT outgoing AND NOT sure AND counts) AS into_possible, count(*) FILTER (WHERE outgoing AND sure) AS out_sure, count(*) FILTER (WHERE outgoing AND NOT sure AND counts) AS out_possible FROM joined GROUP BY x"
+    let within = "(f.id = a.file_id OR f.id BETWEEN a.id AND a.last_id)"
+    let measured = "SELECT a.id, EXISTS (SELECT 1 FROM e f WHERE f.category = 'FILE' AND f.file_status <> 'SKIPPED' AND $within) AS declared, EXISTS (SELECT 1 FROM files fl JOIN e f ON f.id = fl.element_id WHERE fl.revision_id = $r AND fl.references_read AND $within) AS referenced FROM e a"
+    let expected = "SELECT a.id, CASE WHEN m.level IS NOT NULL AND r.declared THEN coalesce(c.into_sure, 0) END AS fan_in, CASE WHEN m.level IS NOT NULL AND r.declared THEN coalesce(c.into_possible, 0) END AS fan_in_possible, CASE WHEN m.level IS NOT NULL AND r.referenced THEN coalesce(c.out_sure, 0) END AS fan_out, CASE WHEN m.level IS NOT NULL AND r.referenced THEN coalesce(c.out_possible, 0) END AS fan_out_possible FROM e a JOIN own m ON m.id = a.id JOIN measured r ON r.id = a.id LEFT JOIN counted c ON c.x = a.id"
+    "WITH e AS MATERIALIZED ($e), own AS MATERIALIZED ($own), drawn AS MATERIALIZED ($drawn), pairs AS MATERIALIZED ($pairs), ends AS ($ends), joined AS ($joined), counted AS MATERIALIZED ($counted), measured AS MATERIALIZED ($measured), expected AS ($expected) SELECT count(*)::TEXT FROM e a JOIN expected x ON x.id = a.id WHERE ROW(a.fan_in, a.fan_in_possible, a.fan_out, a.fan_out_possible) IS DISTINCT FROM ROW(x.fan_in, x.fan_in_possible, x.fan_out, x.fan_out_possible)"
+}
+
 /// What must hold of the stored elements and rows of a revision: a count of what breaks each rule,
 /// and nothing when nothing does.
 priv fn broken_in(revision: i64) -> str needs { sql.Db } fails { sql.Error } {
@@ -111,6 +151,7 @@ priv fn broken_in(revision: i64) -> str needs { sql.Db } fails { sql.Error } {
         ("kinds", "SELECT count(*)::TEXT FROM (SELECT kind_id, 'ELEMENT' AS target FROM elements WHERE revision_id = $r UNION ALL SELECT kind_id, 'DEPENDENCY' FROM dependencies WHERE revision_id = $r UNION ALL SELECT kind_id, 'DEPENDENCY' FROM unresolved_references WHERE revision_id = $r UNION ALL SELECT kind_id, 'DEPENDENCY' FROM dependency_rollups WHERE revision_id = $r) u WHERE NOT EXISTS (SELECT 1 FROM kinds k WHERE k.id = u.kind_id AND k.target = u.target)"),
         ("measures", "SELECT count(*)::TEXT FROM element_measures m LEFT JOIN elements e ON e.revision_id = m.revision_id AND e.id = m.element_id WHERE m.revision_id = $r AND (e.cognitive IS NULL OR e.cognitive < m.own_cognitive OR cardinality(m.construct_lines) <> least(m.constructs_with_points, 50) OR m.construct_lines <> ARRAY(SELECT l FROM unnest(m.construct_lines) l ORDER BY l) OR m.in_passed > e.cognitive_in_passed OR (m.constructs_with_points <= 50 AND m.in_passed <> (SELECT COALESCE(sum(c.points), 0) FROM unnest(m.construct_points, m.construct_passed) AS c(points, passed) WHERE c.passed)))"),
         ("files", "SELECT count(*)::TEXT FROM files f LEFT JOIN elements e ON e.revision_id = f.revision_id AND e.id = f.element_id WHERE f.revision_id = $r AND f.plugin IS NOT NULL AND (e.path IS DISTINCT FROM f.path OR e.file_status IS DISTINCT FROM f.status)"),
+        ("fans", fans_differ(r)),
     ]
     let out: Vec<str> = []
     for (name, query) in checks {
@@ -201,8 +242,8 @@ test "a job stores the scores counted by hand, and no score where nothing was re
                 assert one("SELECT string_agg(name || ' ' || coalesce(cognitive::TEXT, 'none'), ', ' ORDER BY id) FROM elements WHERE category IN ('MODULE', 'FILE') AND NOT is_external")? == "root 94, app 94, main 94, flow.kt 94, lib none, main none, Large.kt none"
                 // The part inside passed functions: of `lambdas`, and of `label` and `lambdas` further up.
                 assert one("SELECT string_agg(name || ' ' || cognitive_in_passed, ', ' ORDER BY name) FROM elements WHERE name IN ('discount', 'flow.kt', 'lambdas', 'root')")? == "discount 0, flow.kt 11, lambdas 8, root 11"
-                // Nothing from outside has a score, and nothing counts counterparts yet.
-                assert one("SELECT concat_ws(' ', (SELECT count(*) FROM elements WHERE is_external AND cognitive IS NOT NULL), (SELECT count(*) FROM elements WHERE num_nulls(fan_in, fan_out, fan_in_possible, fan_out_possible) < 4))")? == "0 0"
+                // Nothing from outside has a score or counterparts.
+                assert one("SELECT concat_ws(' ', (SELECT count(*) FROM elements WHERE is_external AND cognitive IS NOT NULL), (SELECT count(*) FROM elements WHERE is_external AND num_nulls(fan_in, fan_out, fan_in_possible, fan_out_possible) < 4))")? == "0 0"
                 // What each holds itself: cognitive, cyclomatic, depth, the passed share, all its
                 // constructs and those that add points, and for each of these the line, the levels
                 // around it, the points, the role and whether a passed function is around it. The
@@ -215,6 +256,41 @@ test "a job stores the scores counted by hand, and no score where nothing was re
             }
             std.sys.Fs.remove_tree(root)?
             sql.exec_script("DROP SCHEMA t_measured CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a job stores the counterparts counted by hand, and none where nothing was read" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_joined")?) } {
+            migrated("t_joined")?
+            let root = joined_shop()?
+            let _ = queued("shop", 10)?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Capture } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                assert run_next(root, scored_limits(), signals)? is .Published
+                assert broken_in(current()?)? == ""
+                // `name fanIn/possible fanOut/possible`, counted from the sources. The classes and
+                // functions of `dependencies.kt`, each with the others that name it: `Invoice` by
+                // the extension, `label` and `attempt`, and it names six itself. `order.invoice()`
+                // in `attempt` is the extension function.
+                let fans = "SELECT string_agg(concat_ws(' ', e.name, concat(e.fan_in, '/', e.fan_in_possible), concat(e.fan_out, '/', e.fan_out_possible)), ', ' ORDER BY e.id) FROM elements e JOIN elements f ON f.revision_id = e.revision_id AND f.id = e.file_id WHERE e.declaration_id = e.id AND f.path = "
+                assert one("$fans'$SHOP_MAIN/dependencies.kt'")? == "Audited 1/0 0/0, Payable 2/0 0/0, Refundable 1/0 1/0, Rounding 1/0 0/0, Account 3/0 0/0, Ledger 0/0 1/0, Invoice 3/0 6/0, Entry 2/0 0/0, Journal 2/0 0/0, Forwarding 0/0 1/0, invoice 1/0 1/0, label 0/0 3/0, attempt 0/0 3/0"
+                // Members count each other and what they name: the property that `Invoice.pay` and
+                // the local function of `attempt` use.
+                assert one("SELECT concat_ws(' ', e.fan_in, e.fan_out) FROM elements e JOIN elements t ON t.revision_id = e.revision_id AND t.id = e.parent_id WHERE t.name = 'Journal' AND e.name = 'lines'")? == "2 0"
+                // What only the test file uses of the main code is not counted for it, and the test
+                // counts what it uses itself. `publish` calls `put` on what nothing shows, so it only
+                // may use it; `check` surely uses the one of the main code, as a test.
+                assert one("SELECT string_agg(concat_ws(' ', e.name, f.name, concat(e.fan_in, '/', e.fan_in_possible), concat(e.fan_out, '/', e.fan_out_possible)), ', ' ORDER BY f.name COLLATE \"C\", e.line_start) FROM elements e JOIN elements f ON f.revision_id = e.revision_id AND f.id = e.file_id WHERE e.declaration_id = e.id AND f.name LIKE 'seen%'")? == "publish seen_core.kt 0/0 1/1, Store seen_server.kt 1/0 0/0, put seen_server.kt 0/1 1/0, deliver seen_server.kt 1/0 0/0, put seen_test.kt 1/0 1/0, check seen_test.kt 0/0 2/0"
+                // Files, the package and the module, and the module whose only file was not read,
+                // which says nothing rather than 0.
+                assert one("SELECT string_agg(concat_ws(' ', name, coalesce(fan_in::TEXT, 'none'), coalesce(fan_out::TEXT, 'none')), ', ' ORDER BY id) FROM elements WHERE category IN ('MODULE', 'FILE') AND NOT is_external")? == "root 0 0, app 0 0, main none none, dependencies.kt 0 0, seen_core.kt 0 1, seen_server.kt 1 0, test none none, seen_test.kt 0 1, lib none none, main none none, Large.kt none none"
+            }
+            std.sys.Fs.remove_tree(root)?
+            sql.exec_script("DROP SCHEMA t_joined CASCADE")?
         }
     }
 }

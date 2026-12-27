@@ -1,14 +1,20 @@
-/// Dependencies summed up at the coarser levels, how much every element weighs, and the totals of a
-/// revision. Rows come file by file and none of them is kept, only the sums. What each number counts:
-/// `.claude/docs/model.md`, "Levels and roll-up" and "Weights".
+/// Dependencies summed up at the coarser levels, how much every element weighs and how many others
+/// it is joined to, and the totals of a revision. Rows come file by file and none of them is kept,
+/// only the sums. What each number counts: `.claude/docs/model.md`, "Levels and roll-up", "Weights"
+/// and "Coupling".
 ///
 /// With n elements nested d deep, r rows and s distinct sums at the levels (never more than 3r):
 /// `Rollup.new` is O(n), `Rollup.add_elements` O(d) for each element, a row costs O(log d + log s)
-/// amortised, `Rollup.finish` O(n + s log s), and memory is O(n + s). Nothing here recurses, and no sum can trap: it stops at the largest number.
+/// amortised, the rows of one call are sorted once, `Rollup.finish` O(n + s log s), and memory is
+/// O(n + s). Nothing here recurses, and no sum can trap: it stops at the largest number.
 namespace aleph.core
 
 /// New rows a level takes before it sums them into what it has.
 const MIN_ROOM: u64 = 65536
+
+/// The version of the rules of fan-in and fan-out, recorded with a revision. It goes up with every
+/// change to what they count: which places, which counterparts, what is test code.
+pub const COUPLING_RULES: u64 = 1
 
 /// The levels summed when a revision is indexed. The finer ones are counted when they are asked for.
 pub fn rolled_levels() -> Vec<Level> { [.Module, .Namespace, .File] }
@@ -46,6 +52,61 @@ priv fn DependencyTotals.minus(t: DependencyTotals, other: DependencyTotals) -> 
     }
 }
 
+/// How many other elements of its own level an element is joined to in one direction. The two are
+/// never added into one.
+@derive(Eq, Show, Copy)
+pub struct Fan {
+    /// Those joined to it by an exact or a container dependency.
+    pub sure: u32 = 0,
+    /// Those joined to it only by candidates.
+    pub possible: u32 = 0,
+}
+
+/// How two elements are joined, as bits: by an exact or container dependency, or by a candidate,
+/// written in production code or, two bits further up, in test code.
+const SURE: u32 = 1
+const POSSIBLE: u32 = 2
+const IN_TESTS: u32 = 2
+
+priv fn how_joined(certainty: Certainty, in_tests: bool) -> u32 {
+    let how = if certainty is .Candidate { POSSIBLE } else { SURE }
+    if in_tests { how << IN_TESTS } else { how }
+}
+
+/// One more counterpart, joined as `how` says. What only test code writes counts for test code
+/// alone, so that tests are not what most of the code is used by.
+priv fn Fan.count(mut f: Fan, how: u32, test_code: bool) {
+    let seen = if test_code { how | (how >> IN_TESTS) } else { how }
+    if seen & SURE != 0 {
+        f.sure = f.sure.saturating_add(1)
+    } else if seen & POSSIBLE != 0 {
+        f.possible = f.possible.saturating_add(1)
+    }
+}
+
+/// A dependency between two elements of the declaration or the member level, kept only until the
+/// rows of one call are taken.
+@derive(Eq, Ord, Show, Copy)
+priv struct Pair {
+    source: u32,
+    target: u32,
+    how: u32,
+}
+
+/// The level an element is counted at when what it is joined to is counted: the one it is drawn as
+/// itself at. None for one that no level draws: external, part of a module, or of an unknown kind.
+/// `module` and `declaration` are what stands for it at those levels.
+priv fn own_level(category: Option<ElementCategory>, external: bool, at: u64, module: u64, declaration: u64) -> Option<Level> {
+    if external { return .None }
+    let .Some(known) = category else { return .None }
+    match known {
+        .Module => if module == at { .Some(.Module) } else { .None },
+        .Namespace => .Some(.Namespace),
+        .File => .Some(.File),
+        _ => if declaration == at { .Some(.Declaration) } else { .Some(.Member) },
+    }
+}
+
 /// One element with everything inside it.
 @derive(Eq, Show)
 pub struct Weight {
@@ -71,6 +132,16 @@ pub struct Weight {
     /// inside it. What stands in a passed function itself counts with all of its score. None where
     /// `cognitive` is.
     pub cognitive_in_passed: Option<u64> = .None,
+    /// The other elements that depend on it, seen from its own level: of the repository, each
+    /// counted once however many places join them. A counterpart can be of a coarser level, where it
+    /// has nothing at this one or is named as a whole. Places written in test code are left out,
+    /// unless the element is test code or a module or namespace of test files alone. None where it
+    /// is not measured, which is not 0: it has no level of its own (it is external or a part of a
+    /// module), or nothing in it was read.
+    pub fan_in: Option<Fan> = .None,
+    /// Those it depends on, in the same way. None also where the references of nothing in it were
+    /// read.
+    pub fan_out: Option<Fan> = .None,
 }
 
 /// What one element's own code measures, where it adds a point: a row of its own.
@@ -265,13 +336,22 @@ pub struct Rollup {
     priv externals: Vec<bool>,
     /// Whether the element's declaration stands in a passed function.
     priv standing: Vec<bool>,
-    /// Whether each element is test code.
+    /// Whether each element is test code. What a row's places are is told by this as the row comes;
+    /// `finish` then adds the modules and namespaces that hold test code alone.
     priv tests: Vec<bool>,
     priv kinds: Vec<str>,
     priv kind_places: std.BTreeMap<str, u64>,
     priv kind_categories: Vec<DependencyCategory>,
     priv kind_totals: Vec<DependencyTotals>,
     priv placed: Vec<Placed>,
+    /// The places at the declaration level, whose sums are not kept.
+    priv declarations: Placed,
+    /// What `own_level` gives for each element.
+    priv own: Vec<Option<Level>>,
+    /// Whether each element, or something inside it, was declared by a file that was read, and
+    /// whether the references of such a file were.
+    priv declared: Vec<bool>,
+    priv referenced: Vec<bool>,
     priv sums: Vec<Sums>,
     priv weights: Vec<Weight>,
     priv inside: Vec<Inside>,
@@ -309,6 +389,9 @@ priv fn Rollup.take(mut r: Rollup, element: Element) {
         scored = known.scored
     }
     r.levels.add(element.parent, category, part)
+    let unread = element.read is .Some(status) && !(status is .Parsed | .Faulty)
+    r.declared.push(element.file is .Some(_) && !unread)
+    r.referenced.push(false)
     r.frameworks.push(framework)
     r.externals.push(external)
     r.standing.push(false)
@@ -337,7 +420,8 @@ pub fn Rollup.new(plugins: [Plugin], elements: [Element]) -> Rollup {
         known: known_kinds(plugins), levels: Levels { parents: [], categories: [], parts: [] },
         tree: Tree { parents: [], depths: [], jumps: [] }, frameworks: [], externals: [], standing: [], tests: [],
         kinds: [],
-        kind_places: std.BTreeMap.new(), kind_categories: [], kind_totals: [], placed: [], sums: [],
+        kind_places: std.BTreeMap.new(), kind_categories: [], kind_totals: [], placed: [],
+        declarations: Placed { drawn: [], coarser: [] }, own: [], declared: [], referenced: [], sums: [],
         weights: [], inside: [], elements: [], populations: [],
     }
     for category in element_categories() { out.elements.push(CategoryCount { category, count: 0 }) }
@@ -353,11 +437,17 @@ pub fn Rollup.new(plugins: [Plugin], elements: [Element]) -> Rollup {
     out.weights.reserve(count)
     out.inside.reserve(count)
     out.populations.reserve(count)
+    out.own.reserve(count)
+    out.declared.reserve(count)
+    out.referenced.reserve(count)
     for element in elements { out.take(element) }
     for level in rolled_levels() {
         out.placed.push(out.levels.place(level))
         out.sums.push(Sums { rows: [], room: MIN_ROOM })
     }
+    out.declarations = out.levels.place(.Declaration)
+    let modules = out.levels.place(.Module)
+    for i in 0..count { out.note_own_level(i, modules.drawn[i]) }
     let declared: std.BTreeMap<str, DependencyCategory> = std.BTreeMap.new()
     for p in plugins {
         for k in p.dependency_kinds { declared.insert(k.id.clone(), k.category) }
@@ -370,6 +460,11 @@ pub fn Rollup.new(plugins: [Plugin], elements: [Element]) -> Rollup {
         out.kind_totals.push(DependencyTotals {})
     }
     out
+}
+
+/// The next element's place among the levels, once it is drawn at the declaration level.
+priv fn Rollup.note_own_level(mut r: Rollup, at: u64, module: u64) {
+    r.own.push(own_level(r.levels.categories[at], r.externals[at], at, module, r.declarations.drawn[at]))
 }
 
 /// Takes elements found later, such as those from outside the repository that resolving makes. They
@@ -386,15 +481,26 @@ pub fn Rollup.add_elements(mut r: Rollup, elements: [Element]) {
             r.placed[i].drawn.push(drawn)
             r.placed[i].coarser.push(coarser)
         }
+        let drawn = r.levels.drawn(at, .Declaration)
+        let coarser = r.levels.is_coarser(at, .Declaration)
+        r.declarations.drawn.push(drawn)
+        r.declarations.coarser.push(coarser)
+        let module = r.levels.drawn(at, .Module)
+        r.note_own_level(at, module)
     }
 }
 
-/// Takes the dependencies of one file, or any other part of a revision's. A row that points
-/// nowhere, counts nothing or has a kind no plugin declares is left out of everything, and its place
-/// in `rows` is answered: the sums lack it, so whoever stores them must not.
+/// Takes the dependencies of one file, or any other part of a revision's that holds **all rows of
+/// the elements in it**: what an element of the declaration or member level is joined to is counted
+/// once for each call, so rows of one declaration given in two calls count a counterpart twice. A
+/// row that points nowhere, counts nothing or has a kind no plugin declares is left out of
+/// everything, and its place in `rows` is answered: the sums lack it, so whoever stores them must
+/// not.
 pub fn Rollup.add_dependencies(mut r: Rollup, rows: [Dependency]) -> Vec<u64> {
     let elements = r.weights.len()
     let left_out: Vec<u64> = []
+    let declarations: Vec<Pair> = []
+    let members: Vec<Pair> = []
     for i in 0..rows.len() {
         let source = rows[i].source
         let target = rows[i].target
@@ -415,6 +521,7 @@ pub fn Rollup.add_dependencies(mut r: Rollup, rows: [Dependency]) -> Vec<u64> {
                 kind: kind.to_u32(), certainty, count, test_count: if r.tests[source] { count } else { 0 },
             })
         }
+        r.note_pairs(source, target, certainty, mut declarations, mut members)
         // It leaves every element around the source, and enters every element around the target.
         // Those around both are told to take it off again.
         r.weights[source].depends_on.count(certainty, count)
@@ -432,7 +539,69 @@ pub fn Rollup.add_dependencies(mut r: Rollup, rows: [Dependency]) -> Vec<u64> {
             if ranks { r.inside[both].connections = r.inside[both].connections.saturating_add(count.saturating_add(count)) }
         }
     }
+    r.count_pairs(mut declarations, .Declaration)
+    r.count_pairs(mut members, .Member)
     left_out
+}
+
+/// Keeps a row for the levels whose sums are not kept: as the declarations at either end, and as the
+/// elements themselves where one of them is a member. A source coarser than a declaration, such as
+/// the file of an import, is left out of both, as a list of dependencies leaves it out.
+priv fn Rollup.note_pairs(
+    r: Rollup, source: u64, target: u64, certainty: Certainty, mut declarations: Vec<Pair>, mut members: Vec<Pair>,
+) {
+    if r.declarations.coarser[source] { return }
+    let how = how_joined(certainty, r.tests[source])
+    let from = r.declarations.drawn[source]
+    let to = r.declarations.drawn[target]
+    if from != to && (r.own[from] == .Some(.Declaration) || r.own[to] == .Some(.Declaration)) {
+        declarations.push(Pair { source: from.to_u32(), target: to.to_u32(), how })
+    }
+    if source != target && (r.own[source] == .Some(.Member) || r.own[target] == .Some(.Member)) {
+        members.push(Pair { source: source.to_u32(), target: target.to_u32(), how })
+    }
+}
+
+/// Counts each two elements among the pairs once, however many rows join them.
+priv fn Rollup.count_pairs(mut r: Rollup, mut pairs: Vec<Pair>, level: Level) {
+    pairs.sort()
+    let how: u32 = 0
+    for i in 0..pairs.len() {
+        let pair = pairs[i]
+        how = how | pair.how
+        if i + 1 < pairs.len() && pairs[i + 1].source == pair.source && pairs[i + 1].target == pair.target { continue }
+        r.count_joined(pair.source.to_u64(), pair.target.to_u64(), how, level)
+        how = 0
+    }
+}
+
+/// Counts one of two elements of `level` for the other, once. Both are of the repository, and each
+/// takes only what is its own level.
+priv fn Rollup.count_joined(mut r: Rollup, source: u64, target: u64, how: u32, level: Level) {
+    if r.externals[source] || r.externals[target] { return }
+    if r.own[source] == .Some(level) {
+        let fan = r.weights[source].fan_out ?? Fan {}
+        fan.count(how, r.tests[source])
+        r.weights[source].fan_out = .Some(fan)
+    }
+    if r.own[target] == .Some(level) {
+        let fan = r.weights[target].fan_in ?? Fan {}
+        fan.count(how, r.tests[target])
+        r.weights[target].fan_in = .Some(fan)
+    }
+}
+
+/// The same for the edges of a level whose sums are kept, which are sorted by their two ends.
+priv fn Rollup.count_edges(mut r: Rollup, edges: [Rolled], level: Level) {
+    let how: u32 = 0
+    for i in 0..edges.len() {
+        let edge = edges[i]
+        if edge.count > edge.test_count { how = how | how_joined(edge.certainty, false) }
+        if edge.test_count > 0 { how = how | how_joined(edge.certainty, true) }
+        if i + 1 < edges.len() && edges[i + 1].source == edge.source && edges[i + 1].target == edge.target { continue }
+        r.count_joined(edge.source.to_u64(), edge.target.to_u64(), how, level)
+        how = 0
+    }
 }
 
 /// Takes the unresolved references of one file, as `unresolved` gives them. A row whose source is
@@ -450,14 +619,25 @@ pub fn Rollup.add_unresolved(mut r: Rollup, rows: [Unresolved]) -> Vec<u64> {
     left_out
 }
 
-/// Counts every reference of one file, however it ended. `file` and `declarations` are the elements
-/// the file and its declarations became, as for `dependencies`.
+/// Counts every reference of one file, however it ended, and notes that the file's were read, so
+/// that what its elements depend on is measured. `file` and `declarations` are the elements the file
+/// and its declarations became, as for `dependencies`.
 pub fn Rollup.add_references(mut r: Rollup, facts: FileFacts, file: u64, declarations: [u64]) {
+    if facts.status is .Parsed | .Faulty {
+        r.note_read(file)
+        for element in declarations { r.note_read(element) }
+    }
     for i in 0..facts.references.len() {
         let source = source_of(facts, i, file, declarations)
         if source >= r.weights.len() { continue }
         r.weights[source].references = r.weights[source].references.saturating_add(1)
     }
+}
+
+priv fn Rollup.note_read(mut r: Rollup, element: u64) {
+    if element >= r.weights.len() { return }
+    r.declared[element] = true
+    r.referenced[element] = true
 }
 
 /// Scores the constructs of one file that was read: each declaration's own code counts for its
@@ -555,8 +735,33 @@ priv fn Rollup.score_counts(r: Rollup) -> Vec<ScoreCount> {
     out
 }
 
+/// Marks as test code, for what is counted for it, a module or a namespace in which every file is
+/// test code: a build's module has no flag of its own, and neither has a package whose files are
+/// tests by their paths. Only once the last row is in, since `tests` also says where a row is written.
+/// Nothing stored changes.
+priv fn Rollup.mark_test_containers(mut r: Rollup) {
+    let files: Vec<bool> = []
+    let product: Vec<bool> = []
+    for i in 0..r.tests.len() {
+        let file = r.levels.categories[i] == .Some(.File) && !r.externals[i]
+        files.push(file)
+        product.push(file && !r.tests[i])
+    }
+    // From the last: all that is inside an element comes after it.
+    let i = r.tests.len()
+    while i > 0 {
+        i -= 1
+        if files[i] && !product[i] && r.levels.categories[i] is .Some(.Module | .Namespace) { r.tests[i] = true }
+        let parent = r.tree.parents[i]
+        if parent == i { continue }
+        if files[i] { files[parent] = true }
+        if product[i] { product[parent] = true }
+    }
+}
+
 /// What has been added, summed over the levels and the tree. The roll-up is used up by it.
 pub fn Rollup.finish(move r: Rollup) -> RolledUp {
+    r.mark_test_containers()
     let levels: Vec<LevelRows> = []
     let summed = rolled_levels()
     for i in 0..r.sums.len() {
@@ -568,6 +773,7 @@ pub fn Rollup.finish(move r: Rollup) -> RolledUp {
         let edges: Vec<Rolled> = []
         std.mem.swap(mut edges, mut r.sums[i].rows)
         edges.retain(|row: Rolled| row.source != row.target)
+        r.count_edges(edges.view_of(), summed[i])
         levels.push(LevelRows { level: summed[i], edges, inner })
     }
     r.gather()
@@ -583,6 +789,15 @@ pub fn Rollup.finish(move r: Rollup) -> RolledUp {
     RolledUp { kinds: r.kinds, levels, weights: r.weights, elements: r.elements, dependencies, scores }
 }
 
+/// A measured element that nothing joins says 0; one that is not measured says nothing.
+priv fn Rollup.settle_fans(mut r: Rollup, i: u64) {
+    let measured = r.own[i] is .Some(_)
+    let fan_in: Option<Fan> = if measured && r.declared[i] { .Some(r.weights[i].fan_in ?? Fan {}) } else { .None }
+    let fan_out: Option<Fan> = if measured && r.referenced[i] { .Some(r.weights[i].fan_out ?? Fan {}) } else { .None }
+    r.weights[i].fan_in = fan_in
+    r.weights[i].fan_out = fan_out
+}
+
 /// Adds every element to the one around it, from the last to the first: all that is inside an
 /// element comes after it, so each is complete when its turn comes.
 priv fn Rollup.gather(mut r: Rollup) {
@@ -595,8 +810,11 @@ priv fn Rollup.gather(mut r: Rollup) {
         r.weights[i].depends_on = depends_on
         r.weights[i].used_by = used_by
         r.weights[i].connections = connections
+        r.settle_fans(i)
         let parent = r.tree.parents[i]
         if parent == i { continue }
+        if r.declared[i] { r.declared[parent] = true }
+        if r.referenced[i] { r.referenced[parent] = true }
         let size = r.weights[i].size.saturating_add(if r.frameworks[i] { 0 } else { 1 })
         let unresolved = r.weights[i].unresolved
         let references = r.weights[i].references

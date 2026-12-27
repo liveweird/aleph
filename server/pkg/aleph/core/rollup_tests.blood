@@ -527,6 +527,188 @@ test "elements nested two hundred thousand deep cost a few steps each, and no st
     assert done.weights[3].depends_on.exact == 0
 }
 
+/// Says that the second pass read these files, with what each declares.
+priv fn read_files(mut rollup: Rollup, files: Vec<(u64, Vec<u64>)>) {
+    let facts = toy_facts()
+    facts.references.clear()
+    for (file, declarations) in files { rollup.add_references(facts, file, declarations) }
+}
+
+/// The files of `two_modules` with their declarations.
+priv fn all_files() -> Vec<(u64, Vec<u64>)> { [(3, [4, 5, 6]), (7, [8, 9]), (13, [14, 15])] }
+
+/// `sure+possible`, or `-` where it is not measured.
+priv fn fan_text(fan: Option<Fan>) -> str {
+    let .Some(found) = fan else { return "-" }
+    "${found.sure}+${found.possible}"
+}
+
+/// `element: fanIn fanOut` for the elements asked for.
+priv fn fans_of(done: RolledUp, elements: [u64]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..elements.len() {
+        let e = elements[i]
+        out.push("$e: ${fan_text(done.weights[e].fan_in)} ${fan_text(done.weights[e].fan_out)}")
+    }
+    out
+}
+
+priv fn fanned(move elements: Vec<Element>, files: Vec<(u64, Vec<u64>)>, rows: Vec<Dependency>) -> RolledUp {
+    let rollup = Rollup.new(toy_plugins(), elements)
+    rollup.add_dependencies(rows)
+    read_files(mut rollup, files)
+    rollup.finish()
+}
+
+test "what an element is joined to is counted once at its own level, however many places join them" {
+    let done = fanned(two_modules(), all_files(), [
+        // The function of the first type: a function of the second twice over, that type, the field
+        // beside it, a function of the other module as a guess, and one of a library.
+        calls(5, 9, 2), toy_dependency(5, 9, .Container, 1), calls(5, 8, 1), calls(5, 6, 1),
+        toy_dependency(5, 15, .Candidate, 3), calls(5, 18, 4), calls(6, 9, 1),
+    ])
+    let all: Vec<u64> = []
+    for i in 0..19u64 { all.push(i) }
+    assert fans_of(done, all.view_of()) == [
+        // The first module: the other one may be what it uses, and nothing uses it.
+        "0: 0+0 0+1", "1: - -", "2: 0+0 0+1",
+        // The first file is used by nothing and uses the second for sure, the third as a guess.
+        "3: 0+0 1+1",
+        // A type counts the outermost declarations, not what is inside itself.
+        "4: 0+0 1+1",
+        // A member counts every element, its own neighbour included, the library not.
+        "5: 0+0 3+1", "6: 1+0 1+0",
+        "7: 1+0 0+0", "8: 1+0 0+0", "9: 2+0 0+0",
+        "10: 0+1 0+0", "11: - -", "12: 0+1 0+0", "13: 0+1 0+0", "14: 0+1 0+0", "15: 0+1 0+0",
+        // Nothing outside the repository is measured.
+        "16: - -", "17: - -", "18: - -",
+    ]
+}
+
+test "a counterpart written in several files or by several members is counted once" {
+    let elements = two_modules()
+    // 19: a function outside every type, in the second file, as one that adds to the first type.
+    // 20 and 21: a second file of the other module's namespace, with a function.
+    elements.push(written("toy.function", "plus", 7, 7, 4, 5))
+    elements.push(written("toy.file", "i", 12, 20, 1, 9))
+    elements.push(written("toy.function", "more", 20, 20, 2, 3))
+    let rollup = Rollup.new(toy_plugins(), elements)
+    // Each file in a call of its own, as the passes give them.
+    rollup.add_dependencies([calls(5, 8, 1)])
+    rollup.add_dependencies([
+        calls(19, 4, 1), Dependency { source: 19, target: 4, kind: "extra.injects", certainty: .Exact, count: 1, lines: [1], note: "" },
+        calls(19, 6, 1), calls(9, 4, 2), calls(8, 4, 1),
+    ])
+    rollup.add_dependencies([calls(15, 5, 1), calls(15, 6, 1), calls(15, 4, 1), calls(15, 19, 1), calls(14, 4, 1)])
+    rollup.add_dependencies([calls(21, 4, 1)])
+    read_files(mut rollup, [(3, [4, 5, 6]), (7, [8, 9, 19]), (13, [14, 15]), (20, [21])])
+    let done = rollup.finish()
+    // The first type: the second type, the function beside it, the third type and `more`. All four
+    // reach it by several rows, some of them to what is inside it.
+    assert fans_of(done, [4u64, 19, 8, 14]) == ["4: 4+0 1+0", "19: 1+0 1+0", "8: 1+0 1+0", "14: 0+0 2+0"]
+    // The other module's namespace depends on the first from two files, and counts it once. Both
+    // files of the first namespace are used by the files of the other.
+    assert fans_of(done, [2u64, 12, 0, 10]) == ["2: 1+0 0+0", "12: 0+0 1+0", "0: 1+0 0+0", "10: 0+0 1+0"]
+    assert fans_of(done, [3u64, 7, 13, 20]) == ["3: 3+0 1+0", "7: 2+0 1+0", "13: 0+0 2+0", "20: 0+0 1+0"]
+}
+
+test "a counterpart that only test code joins is not counted, except for test code" {
+    let elements = two_modules()
+    // The second module is test code.
+    for i in [10u64, 11, 12, 13, 14, 15] { elements[i].is_test = true }
+    let done = fanned(elements, all_files(), [calls(15, 5, 1), calls(9, 5, 1), calls(5, 15, 1)])
+    // The function counts the production function that calls it and not the test; the test counts
+    // both ways, and so does a type.
+    assert fans_of(done, [5u64, 15, 4, 14, 8]) == ["5: 1+0 1+0", "15: 1+0 1+0", "4: 1+0 1+0", "14: 1+0 1+0", "8: 0+0 1+0"]
+    assert fans_of(done, [3u64, 7, 13]) == ["3: 1+0 1+0", "7: 0+0 1+0", "13: 1+0 1+0"]
+    assert fans_of(done, [0u64, 10]) == ["0: 0+0 1+0", "10: 1+0 1+0"]
+}
+
+test "a module of test files alone counts what test code writes, whatever its own flag says" {
+    let elements = two_modules()
+    // As a build gives it: the second module is no test, and all that is inside it is. So is the
+    // second file of the first module, which uses it.
+    for i in [7u64, 8, 9, 11, 12, 13, 14, 15] { elements[i].is_test = true }
+    let done = fanned(elements, all_files(), [calls(15, 5, 1), calls(9, 14, 1)])
+    assert fans_of(done, [10u64, 12, 13]) == ["10: 1+0 1+0", "12: 1+0 1+0", "13: 1+0 1+0"]
+    // At the other end the places are test code all the same, and the first module has a product
+    // file.
+    assert fans_of(done, [0u64, 2, 3]) == ["0: 0+0 0+0", "2: 0+0 0+0", "3: 0+0 0+0"]
+}
+
+test "a package whose files are test code by their paths alone counts what they write" {
+    let elements = two_modules()
+    // Loose sources: a package beside the first, not said to be test code, with a file that is.
+    // 19 to 21.
+    elements.push(toy_element("base.space", "t", .Some(1)))
+    elements.push(written("toy.file", "t", 19, 20, 1, 9))
+    elements.push(written("toy.function", "check", 20, 20, 2, 3))
+    elements[20].is_test = true
+    elements[21].is_test = true
+    let done = fanned(elements, [(3, [4, 5, 6]), (20, [21])], [calls(21, 5, 1)])
+    assert fans_of(done, [19u64, 20, 21]) == ["19: 0+0 1+0", "20: 0+0 1+0", "21: 0+0 1+0"]
+    assert fans_of(done, [2u64, 0]) == ["2: 0+0 0+0", "0: 0+0 0+0"]
+}
+
+test "one product file makes a module and its package product code" {
+    let elements = two_modules()
+    for i in [13u64, 14, 15] { elements[i].is_test = true }
+    // 19: a file of the second module's package that is no test.
+    elements.push(written("toy.file", "p", 12, 19, 1, 9))
+    let done = fanned(elements, [(3, [4, 5, 6]), (13, [14, 15]), (19, [])], [calls(15, 5, 1)])
+    assert fans_of(done, [10u64, 12, 13]) == ["10: 0+0 0+0", "12: 0+0 0+0", "13: 0+0 1+0"]
+}
+
+test "where tests are sure and production only may depend, production counts a guess" {
+    let elements = two_modules()
+    // The second file of the first module is test code.
+    for i in [7u64, 8, 9] { elements[i].is_test = true }
+    let done = fanned(elements, all_files(), [calls(9, 15, 1), toy_dependency(5, 15, .Candidate, 1)])
+    // The module holds both, and takes what its production code says.
+    assert fans_of(done, [0u64, 10]) == ["0: 0+0 0+1", "10: 0+1 0+0"]
+    assert fans_of(done, [3u64, 7, 13]) == ["3: 0+0 0+1", "7: 0+0 1+0", "13: 0+1 0+0"]
+    assert fans_of(done, [15u64, 9, 5]) == ["15: 0+1 0+0", "9: 0+0 1+0", "5: 0+0 0+1"]
+}
+
+test "what was not read is not measured, and what nothing joins says 0" {
+    let elements = two_modules()
+    // 19: a file that was not read, beside the first. 20 and 21: a namespace that holds only such.
+    let gone = written("toy.file", "gone", 2, 19, 1, 9)
+    gone.read = .Some(.TooLarge)
+    elements.push(gone)
+    elements.push(toy_element("base.space", "(not read)", .Some(1)))
+    let other = written("toy.file", "lost", 20, 21, 1, 9)
+    other.read = .Some(.Timeout)
+    elements.push(other)
+    let rollup = Rollup.new(toy_plugins(), elements)
+    rollup.add_dependencies([calls(5, 9, 1), calls(5, 15, 1)])
+    // The third file was read the first time and not the second.
+    read_files(mut rollup, [(3, [4, 5, 6]), (7, [8, 9])])
+    let facts = toy_facts()
+    facts.status = .TooDeep
+    rollup.add_references(facts, 13, [14, 15])
+    let done = rollup.finish()
+    assert fans_of(done, [19u64, 20, 21]) == ["19: - -", "20: - -", "21: - -"]
+    // What others say of it is known; what it depends on is not.
+    assert fans_of(done, [13u64, 14, 15, 12, 10]) == ["13: 1+0 -", "14: 1+0 -", "15: 1+0 -", "12: 1+0 -", "10: 1+0 -"]
+    assert fans_of(done, [3u64, 5, 6, 2, 0]) == ["3: 0+0 2+0", "5: 0+0 2+0", "6: 0+0 0+0", "2: 0+0 1+0", "0: 0+0 1+0"]
+}
+
+test "a file with syntax errors that the second reading did not take still has what uses it measured" {
+    let elements = two_modules()
+    // 19 and 20: files that declare nothing, so that nothing inside them says they were read.
+    let faulty = written("toy.file", "faulty", 2, 19, 1, 9)
+    faulty.read = .Some(.Faulty)
+    elements.push(faulty)
+    let whole = written("toy.file", "whole", 2, 20, 1, 9)
+    whole.read = .Some(.Parsed)
+    elements.push(whole)
+    let rollup = Rollup.new(toy_plugins(), elements)
+    rollup.add_dependencies([calls(5, 19, 1)])
+    let done = rollup.finish()
+    assert fans_of(done, [19u64, 20]) == ["19: 1+0 -", "20: 0+0 -"]
+}
+
 /// A generator that needs no capability and repeats itself from one seed.
 @derive(Copy)
 priv struct Dice {
@@ -680,6 +862,133 @@ priv fn note_rows(done: RolledUp, rows: Vec<Rolled>, inner: bool, mut found: std
         let key = "${row.source}>${row.target} ${done.kinds[row.kind.to_u64()]} ${row.certainty}"
         found.insert(key, "${row.count}/${row.test_count}")
     }
+}
+
+/// The level an element is counted at, by walking up from it; none for one no level draws.
+priv fn slow_own_level(levels: Levels, elements: Vec<Element>, categories: std.BTreeMap<str, ElementCategory>, e: u64) -> Option<Level> {
+    if is_library(elements, e) { return .None }
+    let .Some(category) = categories.get_cloned(elements[e].kind) else { return .None }
+    match category {
+        .Module => if levels.drawn(e, .Module) == e { .Some(.Module) } else { .None },
+        .Namespace => .Some(.Namespace),
+        .File => .Some(.File),
+        _ => if levels.at(e, .Declaration) == .Some(e) { .Some(.Declaration) } else { .Some(.Member) },
+    }
+}
+
+/// Whether what test code writes counts for the element: it is test code, or it is a module or a
+/// namespace with files that are all test code.
+priv fn slow_in_tests(elements: Vec<Element>, categories: std.BTreeMap<str, ElementCategory>, e: u64) -> bool {
+    if elements[e].is_test { return true }
+    let category = categories.get_cloned(elements[e].kind) ?? .Value
+    if !(category is .Module | .Namespace) { return false }
+    let files: u64 = 0
+    for i in 0..elements.len() {
+        if (categories.get_cloned(elements[i].kind) ?? .Value) != .File || is_library(elements, i) { continue }
+        if !is_within(elements, i, e) { continue }
+        if !elements[i].is_test { return false }
+        files += 1
+    }
+    files > 0
+}
+
+/// `sure+possible` of one element in one direction, by looking at every row.
+priv fn slow_fan(
+    levels: Levels, elements: Vec<Element>, categories: std.BTreeMap<str, ElementCategory>, rows: Vec<Dependency>,
+    e: u64, level: Level, outgoing: bool,
+) -> str {
+    // A member is left out of the same sources as a declaration, and stands for itself.
+    let grouped = if level == .Member { Level.Declaration } else { level }
+    let rank: u64 = match grouped {
+        .Module => 0,
+        .Namespace => 1,
+        .File => 2,
+        _ => 3,
+    }
+    let found: std.BTreeSet<u64> = std.BTreeSet.new()
+    let sure: std.BTreeSet<u64> = std.BTreeSet.new()
+    let maybe: std.BTreeSet<u64> = std.BTreeSet.new()
+    for row in rows {
+        let category = categories.get_cloned(elements[row.source].kind) ?? .Value
+        if levels.at(row.source, grouped) is .None && rank_of(category) < rank { continue }
+        let source = if level == .Member { row.source } else { levels.drawn(row.source, level) }
+        let target = if level == .Member { row.target } else { levels.drawn(row.target, level) }
+        if source == target { continue }
+        let mine = if outgoing { source } else { target }
+        let other = if outgoing { target } else { source }
+        if mine != e || is_library(elements, other) { continue }
+        if elements[row.source].is_test && !slow_in_tests(elements, categories, e) { continue }
+        let _ = found.insert(other)
+        if row.certainty == .Candidate {
+            let _ = maybe.insert(other)
+        } else {
+            let _ = sure.insert(other)
+        }
+    }
+    let surely: u64 = 0
+    let possibly: u64 = 0
+    for other in 0..elements.len() {
+        if !found.contains(other) { continue }
+        if sure.contains(other) {
+            surely += 1
+        } else if maybe.contains(other) {
+            possibly += 1
+        }
+    }
+    "$surely+$possibly"
+}
+
+test "on any tree and any rows each counterpart is counted once, as the slow way counts it" {
+    let counted: u64 = 0
+    let marked: u64 = 0
+    for seed in 0..300 {
+        let dice = Dice { state: seed + 7000 }
+        let size = 2 + throw_die(mut dice, 40)
+        let elements = any_tree(mut dice, size)
+        let rows = any_rows(mut dice, size, throw_die(mut dice, 150))
+        let known = 1 + throw_die(mut dice, size)
+        let first: Vec<Element> = []
+        for i in 0..known { first.push(element_copy(elements[i])) }
+        let later: Vec<Element> = []
+        for i in known..size { later.push(element_copy(elements[i])) }
+        let rollup = Rollup.new(toy_plugins(), first)
+        rollup.add_elements(later)
+        let levels = Levels.new(toy_plugins(), elements_copy(elements))
+        // All rows of one outermost declaration in one call, as a file gives them.
+        for group in 0..size {
+            let batch: Vec<Dependency> = []
+            for i in 0..rows.len() {
+                if levels.drawn(rows[i].source, .Declaration) == group { batch.push(row_copy(rows[i])) }
+            }
+            if batch.len() > 0 { rollup.add_dependencies(batch) }
+        }
+        let read: Vec<bool> = []
+        for i in 0..size {
+            read.push(throw_die(mut dice, 4) > 0)
+            if read[i] { read_files(mut rollup, [(i, [])]) }
+        }
+        let done = rollup.finish()
+        let categories = categories_of(toy_plugins())
+        for e in 0..size {
+            let found = "${fan_text(done.weights[e].fan_in)} ${fan_text(done.weights[e].fan_out)}"
+            let any_read = false
+            for i in 0..size {
+                if read[i] && is_within(elements, i, e) { any_read = true }
+            }
+            let level = slow_own_level(levels, elements, categories, e)
+            let expected = "- -"
+            if any_read && level is .Some(own) {
+                let into = slow_fan(levels, elements, categories, rows, e, own, false)
+                let out = slow_fan(levels, elements, categories, rows, e, own, true)
+                if into != "0+0" || out != "0+0" { counted += 1 }
+                if !elements[e].is_test && slow_in_tests(elements, categories, e) { marked += 1 }
+                expected = "$into $out"
+            }
+            assert found == expected
+        }
+    }
+    // The comparison had something to compare.
+    assert counted > 500 && marked > 50
 }
 
 test "on any tree and any rows the sums are those of the slow way" {
