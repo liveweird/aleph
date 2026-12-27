@@ -10,6 +10,40 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    version: "0.5.0",
+    date: "2026-12-27",
+    en: `**Aleph shows which code keeps changing**
+
+- **How often each function changed.** The list of elements has two new columns: all changes, and recent changes, where a
+  commit counts half after 90 days. Types, files, packages and modules have them too.
+- **Hotspots**, a new list and a new question on the overview: functions that are hard to read and changed often of late.
+  Both numbers are shown, and nothing is multiplied.
+- **The commits behind the number.** The element panel has a part Changes, which opens into the commits, with the first
+  line of each message. It also says how many of them were fixes, once there are enough to tell.
+- **Functions are followed** when their file is renamed, their parameters change, or they get a new name or move with the
+  same code.
+- Creating a function is not counted, nor are merges and changes of only comments, layout, imports or names. Where the
+  history does not show how something began, it is "not measured".
+
+**Index your repositories again** to see the changes. The first index reads all commits anew and takes longer than the
+next ones.`,
+    pl: `**Aleph pokazuje, który kod ciągle się zmienia**
+
+- **Jak często zmieniała się każda funkcja.** Lista elementów ma dwie nowe kolumny: wszystkie zmiany i ostatnie zmiany,
+  w których commit po 90 dniach liczy się w połowie. Mają je też typy, pliki, pakiety i moduły.
+- **Punkty zapalne**, nowa lista i nowe pytanie w przeglądzie: funkcje trudne do czytania i często ostatnio zmieniane.
+  Widać obie liczby, a nic nie jest mnożone.
+- **Commity stojące za liczbą.** Panel elementu ma część Zmiany, która rozwija się w listę commitów z pierwszym wierszem
+  opisu każdego z nich. Podaje też, ile z nich było poprawkami, jeśli jest ich dość, żeby to ocenić.
+- **Funkcje są śledzone**, gdy zmienia się nazwa pliku albo parametry i gdy dostają nową nazwę lub są przenoszone z tym
+  samym kodem.
+- Nie liczy się utworzenie funkcji, scalenia ani zmiany samych komentarzy, układu, importów i nazw. Gdy historia nie
+  pokazuje, jak coś powstało, jest to „nie zmierzone”.
+
+**Zindeksuj repozytoria ponownie**, żeby zobaczyć zmiany. Pierwsze indeksowanie czyta wszystkie commity od nowa i trwa
+dłużej niż następne.`,
+  },
+  {
     version: "0.4.0",
     date: "2026-12-27",
     en: `**Aleph reads the history of your code**
