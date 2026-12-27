@@ -1,0 +1,33 @@
+namespace aleph.store
+
+@tag("db")
+test "the tables of what commits did to declarations refuse rows that contradict themselves" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = pool_config("${url}&options=-c%20search_path%3Dt_store_pieces") else { assert false; return }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, sql.pg.Open(config) } {
+        sql.exec_script("DROP SCHEMA IF EXISTS t_store_pieces CASCADE; CREATE SCHEMA t_store_pieces")?
+        let _ = sql.migrate(migrations())?
+        assert sql"INSERT INTO pieces (repository_id, path_id, key) VALUES (1, 1, ''), (1, 1, 'callable:f()'), (1, 2, '')".exec()? == 3
+        assert (try sql"INSERT INTO pieces (repository_id, path_id, key) VALUES (1, 1, '')".exec()) is .Err(sql.Error.UniqueViolation)
+        assert sql"INSERT INTO piece_changes VALUES (1, 1, 'ADDED', NULL, FALSE, FALSE), (2, 1, 'MODIFIED', NULL, TRUE, FALSE), (3, 1, 'MOVED', 2, FALSE, FALSE), (4, 1, 'MOVED', 2, TRUE, FALSE), (5, 1, 'REMOVED', NULL, FALSE, FALSE)".exec()? == 5
+        assert refused(sql"INSERT INTO piece_changes VALUES (6, 1, 'OTHER', NULL, FALSE, FALSE)")
+        assert refused(sql"INSERT INTO piece_changes VALUES (6, 1, 'MOVED', NULL, FALSE, FALSE)")
+        assert refused(sql"INSERT INTO piece_changes VALUES (6, 1, 'MOVED', 1, FALSE, FALSE)")
+        assert refused(sql"INSERT INTO piece_changes VALUES (6, 1, 'ADDED', 2, FALSE, FALSE)")
+        assert refused(sql"INSERT INTO piece_changes VALUES (6, 1, 'ADDED', NULL, TRUE, FALSE)")
+        assert refused(sql"INSERT INTO piece_changes VALUES (6, 1, 'MODIFIED', NULL, FALSE, FALSE)")
+        // Of a file whose declarations are not known it can still be known that only names changed.
+        assert sql"INSERT INTO piece_changes VALUES (6, 1, 'MODIFIED', NULL, FALSE, TRUE)".exec()? == 1
+        assert sql"INSERT INTO element_changes VALUES (1, 1, 5, 1500, 2, 3, NULL), (1, 2, 0, 0, 0, 0, 1000)".exec()? == 2
+        assert refused(sql"INSERT INTO element_changes VALUES (1, 3, 5, 1500, 3, 3, NULL)")
+        assert refused(sql"INSERT INTO element_changes VALUES (1, 3, 5, 1500, 2, 3, 1001)")
+        assert sql"INSERT INTO element_pieces VALUES (1, 1, 1, 4, 4)".exec()? == 1
+        // Once more after something else was there.
+        assert sql"INSERT INTO element_pieces VALUES (1, 1, 1, 6, 9)".exec()? == 1
+        assert refused(sql"INSERT INTO element_pieces VALUES (1, 1, 2, 4, 3)")
+        // A commit read before is not said to have been read for its pieces.
+        let _ = sql"INSERT INTO commit_readings (commit_id, rules, kind, renames_partial) VALUES (1, 1, 'FIX', FALSE)".exec()?
+        assert sql"SELECT piece_changes IS NULL FROM commit_readings".scalar<bool>()?
+        sql.exec_script("DROP SCHEMA t_store_pieces CASCADE")?
+    }
+}
