@@ -9,7 +9,8 @@ them, and how all of that changed over the Git history. Kotlin comes first; lang
 
 | Task | Read |
 |---|---|
-| Processes, vocabulary, adding a language | `.claude/docs/architecture.md` |
+| Processes, vocabulary | `.claude/docs/architecture.md` |
+| Plugins: categories, kinds, adding a language or framework | `.claude/docs/plugins.md` |
 | REST API change | `api-guidelines/API-GUIDELINES.md` + "The OpenAPI contract" below |
 | Indexing a repository: measurements, limits | `.claude/docs/indexing.md` |
 | Database, migrations | `.claude/docs/persistence.md` |

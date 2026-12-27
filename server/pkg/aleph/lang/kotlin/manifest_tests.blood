@@ -1,14 +1,64 @@
 namespace aleph.lang.kotlin
 
-test "the manifest is consistent on its own" {
-    assert aleph.core.validate([manifest()]) == []
+/// The holders of a kind without the `kotlin.` prefix, in name order.
+fn holders(id: str) -> str {
+    let found: Vec<str> = []
+    for k in manifest().element_kinds {
+        if k.id != "kotlin.$id" { continue }
+        for c in k.contained_in { found.push(c.replace("kotlin.", "")) }
+    }
+    found.sort()
+    std.text.join(found, " ")
 }
 
-test "classes nest in files and in other types, and functions hold nothing" {
-    let holders: Vec<str> = []
+test "the element kinds and their categories" {
+    let rows: Vec<str> = []
     for k in manifest().element_kinds {
-        if k.id == "kotlin.class" { assert k.contained_in.contains("kotlin.file") && k.contained_in.contains("kotlin.class") }
-        for c in k.contained_in { holders.push(c.clone()) }
+        assert !k.at_top
+        rows.push("${k.id} ${k.category}".replace("ElementCategory.", ""))
     }
-    assert !holders.contains("kotlin.function")
+    assert rows == [
+        "kotlin.file File", "kotlin.class Type", "kotlin.interface Type", "kotlin.object Type",
+        "kotlin.enum_class Type", "kotlin.annotation_class Type", "kotlin.companion_object Type",
+        "kotlin.type_alias Type", "kotlin.anonymous_object Type", "kotlin.enum_entry Value",
+        "kotlin.property Value", "kotlin.function Callable", "kotlin.constructor Callable",
+        "kotlin.initializer Callable",
+    ]
+}
+
+test "where the element kinds sit" {
+    let types = "annotation_class anonymous_object class companion_object enum_class interface object"
+    let in_file = "annotation_class anonymous_object class companion_object enum_class file interface object"
+    let inside = "annotation_class anonymous_object class companion_object constructor enum_class enum_entry function initializer interface object property"
+    let file_or_inside = "annotation_class anonymous_object class companion_object constructor enum_class enum_entry file function initializer interface object property"
+    let in_entry = "annotation_class anonymous_object class companion_object enum_class enum_entry interface object"
+    assert holders("file") == "jvm.package"
+    for id in ["class", "interface", "object", "enum_class", "annotation_class", "function"] {
+        assert holders(id) == file_or_inside
+    }
+    assert holders("anonymous_object") == inside
+    assert holders("companion_object") == "annotation_class class enum_class interface"
+    assert holders("type_alias") == in_file
+    assert holders("property") == "annotation_class anonymous_object class companion_object enum_class enum_entry file interface object"
+    assert holders("enum_entry") == "enum_class"
+    assert holders("constructor") == types
+    assert holders("initializer") == in_entry
+}
+
+test "the dependency kinds and their categories" {
+    let rows: Vec<str> = []
+    for k in manifest().dependency_kinds { rows.push("${k.id} ${k.category}".replace("DependencyCategory.", "")) }
+    assert rows == [
+        "kotlin.imports Import", "kotlin.extends Inheritance", "kotlin.implements Realization",
+        "kotlin.extends_interface Realization", "kotlin.delegates_to Realization", "kotlin.extension_of Extension",
+        "kotlin.property_type TypeUse", "kotlin.parameter_type TypeUse",
+        "kotlin.return_type TypeUse", "kotlin.aliases TypeUse", "kotlin.uses_type TypeUse",
+        "kotlin.calls Call", "kotlin.instantiates Call", "kotlin.references_callable Call", "kotlin.reads Access",
+        "kotlin.writes Access", "kotlin.annotated_with Annotation",
+    ]
+}
+
+test "Kotlin builds on the JVM platform and leaves scripts alone" {
+    let p = manifest()
+    assert p.builds_on == ["jvm"] && p.file_extensions == [".kt"]
 }

@@ -1,12 +1,27 @@
 namespace aleph.core
 
+fn element(id: str, category: ElementCategory, holder: str) -> ElementKind {
+    ElementKind { id: id.clone(), category, at_top: false, contained_in: [holder.clone()] }
+}
+
+fn root_module(id: str) -> ElementKind {
+    ElementKind { id: id.clone(), category: .Module, at_top: true, contained_in: [] }
+}
+
+/// A platform: modules and namespaces.
+fn platform(id: str) -> Plugin {
+    Plugin {
+        id: id.clone(), role: .Platform, version: 1, builds_on: [], file_extensions: [],
+        element_kinds: [root_module("$id.module"), element("$id.package", .Namespace, "$id.module")],
+        dependency_kinds: [], syntax: .None,
+    }
+}
+
+/// A language on the platform `p`.
 fn language(id: str) -> Plugin {
     Plugin {
-        id: id.clone(), role: .Language, builds_on: [], file_extensions: [".x"],
-        element_kinds: [
-            ElementKind { id: "$id.package", category: .Namespace, contained_in: [] },
-            ElementKind { id: "$id.class", category: .Type, contained_in: ["$id.package"] },
-        ],
+        id: id.clone(), role: .Language, version: 1, builds_on: ["p"], file_extensions: [".$id"],
+        element_kinds: [element("$id.file", .File, "p.package"), element("$id.class", .Type, "$id.file")],
         dependency_kinds: [DependencyKind { id: "$id.calls", category: .Call }],
         syntax: .Some(SyntaxContract { tool: "parse-$id", format: "aleph-syntax", version: 1 }),
     }
@@ -14,37 +29,175 @@ fn language(id: str) -> Plugin {
 
 fn framework(id: str, move builds_on: Vec<str>, holder: str) -> Plugin {
     Plugin {
-        id: id.clone(), role: .Framework, builds_on, file_extensions: [],
-        element_kinds: [ElementKind { id: "$id.route", category: .Callable, contained_in: [holder.clone()] }],
+        id: id.clone(), role: .Framework, version: 1, builds_on, file_extensions: [],
+        element_kinds: [element("$id.route", .Callable, holder)],
         dependency_kinds: [], syntax: .None,
     }
 }
 
-test "a language and a framework built on it fit together" {
-    assert validate([language("a"), framework("web", ["a"], "a.class")]) == []
+/// The problems of a platform, a language on it and one more plugin.
+fn beside(move extra: Plugin) -> Vec<str> { validate([platform("p"), language("a"), extra]) }
+
+test "a platform, languages on it and a framework built on them fit together" {
+    assert validate([platform("p"), language("a"), language("b"), framework("web", ["a", "b"], "a.class")]) == []
 }
 
-test "a plugin declared twice is reported with its kinds" {
-    let found = validate([language("a"), language("a")])
-    assert found.contains("plugin a is declared twice")
-    assert found.contains("kind a.class is declared twice")
+test "a language can be the root of its own chain" {
+    let p = language("r")
+    p.builds_on = []
+    p.element_kinds = [root_module("r.module"), element("r.file", .File, "r.module")]
+    assert validate([p]) == []
 }
 
-test "references to unknown plugins and kinds are reported" {
-    let found = validate([framework("web", ["a"], "a.class")])
-    assert found == ["plugin web requires unknown plugin a", "kind web.route sits in unknown kind a.class"]
+test "a plugin declared twice is reported with its kinds and extensions" {
+    let found = beside(language("a"))
+    assert found == [
+        "plugin a is declared twice", "kind a.file is declared twice", "kind a.class is declared twice",
+        "kind a.calls is declared twice", "file extension .a is claimed again by a",
+    ]
 }
 
 test "a kind must carry its plugin's id" {
-    let p = language("a")
-    p.dependency_kinds.push(DependencyKind { id: "b.calls", category: .Call })
-    assert validate([p]) == ["kind b.calls must start with a."]
+    let p = language("b")
+    p.dependency_kinds.push(DependencyKind { id: "a.writes", category: .Access })
+    assert beside(p) == ["kind a.writes must start with b."]
 }
 
-test "a language needs a syntax contract and a framework needs a language" {
-    let p = language("a")
-    p.syntax = .None
-    assert validate([p, framework("web", [], "a.class")]) == [
-        "language a has no syntax contract", "framework web requires no language",
+test "plugins that name a kind alike give it one category" {
+    let p = language("b")
+    p.element_kinds.push(element("b.package", .Type, "b.file"))
+    p.dependency_kinds = [DependencyKind { id: "b.calls", category: .Access }]
+    assert beside(p) == [
+        "kind b.package is ElementCategory.Type, but p.package is ElementCategory.Namespace",
+        "kind b.calls is DependencyCategory.Access, but a.calls is DependencyCategory.Call",
     ]
+}
+
+test "a plugin has a version" {
+    let p = language("b")
+    p.version = 0
+    assert beside(p) == ["plugin b has version 0, and the first version is 1"]
+}
+
+test "two plugins cannot claim one file extension" {
+    let p = language("b")
+    p.file_extensions = [".a"]
+    assert beside(p) == ["file extension .a is claimed again by b"]
+}
+
+test "a language has a syntax contract" {
+    let p = language("b")
+    p.syntax = .None
+    assert beside(p) == ["language b has no syntax contract"]
+}
+
+test "a platform reads no syntax trees and builds on nothing" {
+    let p = platform("q")
+    p.syntax = .Some(SyntaxContract { tool: "parse-q", format: "aleph-syntax", version: 1 })
+    assert beside(p) == ["platform q reads no syntax trees"]
+    let on_p = platform("q")
+    on_p.builds_on = ["p"]
+    assert beside(on_p) == ["platform q must be the root of its chain"]
+}
+
+test "a framework reads no syntax trees" {
+    let p = framework("web", ["a"], "a.class")
+    p.syntax = .Some(SyntaxContract { tool: "parse-web", format: "aleph-syntax", version: 1 })
+    assert beside(p) == ["framework web reads no syntax trees"]
+}
+
+test "a framework requires a language, directly or through another framework" {
+    assert beside(framework("web", [], "web.route")) == [
+        "framework web requires no language", "kind web.route has no way to the top",
+    ]
+    assert beside(framework("web", ["p"], "p.module")) == [
+        "framework web requires no language", "kind web.route cannot sit in p.module: ElementCategory.Module does not hold ElementCategory.Callable",
+    ]
+    assert validate([platform("p"), language("a"), framework("web", ["a"], "a.class"), framework("more", ["web"], "a.class")]) == []
+}
+
+test "a required plugin must exist" {
+    let p = language("b")
+    p.builds_on = ["p", "gone"]
+    assert beside(p) == ["plugin b requires unknown plugin gone"]
+}
+
+test "a cycle in what plugins build on is reported for every plugin on it" {
+    let first = language("b")
+    first.builds_on = ["p", "c"]
+    let second = language("c")
+    second.builds_on = ["b"]
+    assert validate([platform("p"), first, second]) == ["plugin b builds on itself", "plugin c builds on itself"]
+}
+
+test "a chain has one root" {
+    let p = framework("web", ["a", "r"], "a.class")
+    let other = language("r")
+    other.builds_on = []
+    other.element_kinds = [root_module("r.module"), element("r.file", .File, "r.module")]
+    assert validate([platform("p"), language("a"), other, p]) == ["plugin web builds on several roots: p, r"]
+}
+
+test "a language has a kind for files and one for modules" {
+    let no_file = language("b")
+    no_file.element_kinds = [element("b.class", .Type, "p.package")]
+    assert validate([platform("p"), no_file]) == ["language b has no kind for a file"]
+    let alone = language("b")
+    alone.builds_on = []
+    alone.element_kinds = [ElementKind { id: "b.file", category: .File, at_top: false, contained_in: ["b.file"] }]
+    assert validate([alone]) == [
+        "language b has no kind for a module", "kind b.file cannot sit in b.file: ElementCategory.File does not hold ElementCategory.File",
+        "kind b.file has no way to the top",
+    ]
+}
+
+test "a kind cannot sit in an unknown kind" {
+    let p = framework("web", ["a"], "a.method")
+    assert beside(p) == ["kind web.route sits in unknown kind a.method", "kind web.route has no way to the top"]
+}
+
+test "a kind cannot sit in a kind of a plugin it does not build on" {
+    let p = language("b")
+    p.element_kinds.push(element("b.method", .Callable, "a.class"))
+    assert beside(p) == ["kind b.method sits in a.class of a, which b does not build on"]
+}
+
+test "a kind cannot sit in a category that does not hold it" {
+    let p = language("b")
+    p.element_kinds.push(element("b.nested", .Namespace, "b.class"))
+    assert beside(p) == ["kind b.nested cannot sit in b.class: ElementCategory.Type does not hold ElementCategory.Namespace"]
+}
+
+test "only a module can sit at the top" {
+    let p = language("b")
+    p.element_kinds.push(ElementKind { id: "b.stray", category: .Type, at_top: true, contained_in: [] })
+    assert beside(p) == ["kind b.stray sits at the top, and only a module can"]
+}
+
+test "kinds that only hold each other have no way to the top" {
+    let p = language("b")
+    p.element_kinds.push(element("b.first", .Type, "b.second"))
+    p.element_kinds.push(element("b.second", .Type, "b.first"))
+    assert beside(p) == ["kind b.first has no way to the top", "kind b.second has no way to the top"]
+}
+
+/// The holders of one category, among all seven.
+fn holders_of(held: ElementCategory) -> Vec<str> {
+    let all: Vec<ElementCategory> = [.Module, .Namespace, .File, .Type, .Extension, .Callable, .Value]
+    let found: Vec<str> = []
+    for holder in all {
+        if holds(holder, held) { found.push("${holder}".replace("ElementCategory.", "")) }
+    }
+    found
+}
+
+test "the table of which category holds which" {
+    assert holders_of(.Module) == ["Module"]
+    assert holders_of(.Namespace) == ["Module", "Namespace", "File"]
+    assert holders_of(.File) == ["Module", "Namespace"]
+    assert holders_of(.Extension) == ["Namespace", "File", "Callable"]
+    let declared: Vec<str> = ["Namespace", "File", "Type", "Extension", "Callable", "Value"]
+    assert holders_of(.Type) == declared
+    assert holders_of(.Callable) == declared
+    assert holders_of(.Value) == declared
 }

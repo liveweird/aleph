@@ -12,16 +12,44 @@ they are not Aleph's results.
 
 ## 1. Elements, containers, dependencies (built: the vocabulary; planned: the index)
 
-- An **element** is something the code declares: a module, namespace, file, type, callable or value. Elements contain
-  other elements. Each plugin declares its own kinds and maps them to these six categories.
-- A **dependency** is directed and has a kind. Kinds map to five categories: import, inheritance, type use, call,
-  annotation. The exact kind is kept, because "implements" and "calls" mean different things to a reader.
-- A dependency between two containers is the sum of the dependencies between what they contain. This is how one graph
-  serves every level of abstraction.
-- Facts belong to one revision of a repository. Every result records the versions of the parser, the plugin and the
-  rules, so a changed formula never looks like a change in the code.
-- A name that syntax alone cannot resolve stays visible as unresolved. Aleph shows how certain it is and never guesses
-  silently.
+**Elements and containment (built).** An element is something the code declares. It has one of seven categories: module,
+namespace, file, type, extension, callable or value. Each plugin declares its own kinds and maps them to these
+([plugins.md](plugins.md)). Containment is the place of declaration and is the only tree.
+
+**Dependencies (built).** A dependency is directed and has a kind. Kinds map to nine categories: import, inheritance,
+realization, extension, type use, call, access, annotation and wiring. The exact kind is kept, because "implements" and
+"calls" mean different things to a reader. Inheritance takes over an implementation; realization promises a contract.
+Its source is the element where it is written.
+
+**Extension (built).** A block or function that adds to a type declared elsewhere gets a dependency on that type, never
+a second parent. The members of a type are then its children plus the children of what extends it, and nothing is stored
+twice.
+
+**Certainty (planned).** Every stored dependency will say how sure it is: **exact**; **container**, the reference lands
+inside the target but the member is not in the source; or **candidate**, one of several it may reach. A name that syntax
+alone cannot resolve stays visible as unresolved, with the reason. Aleph never guesses by matching names.
+
+**Levels and roll-up (planned).** A dependency between two containers is the sum of the dependencies between what they
+contain, so one graph serves every level. A level groups by the nearest ancestor:
+
+- module, namespace, file: the nearest ancestor of that category, the element itself included;
+- declaration: the outermost ancestor that is a type, extension, callable or value, which keeps top-level functions;
+- member: the element itself.
+
+An end with nothing at the asked level is drawn at the nearest coarser one. A dependency whose source is coarser than
+the level is left out, so imports appear from the file level up. Counts stay separate per kind and certainty.
+
+**Identity and revisions (planned).** An element is known by its containment path and, for a callable, its parameter
+types, so it keeps its identity while its declaration keeps its place and signature. Facts belong to one revision of a
+repository. Every result records the versions of the parser, the plugins and the rules, so a changed formula never looks
+like a change in the code.
+
+**What syntax cannot see (planned: the numbers measured by Aleph itself).** Types that are never written, most calls on
+the result of another call, lambda `it`, the receivers of DSLs, operator calls and members inherited from outside the
+repository stay unresolved. On Toadie's production code a rough script bound 33% of type references inside the
+repository, and most of the rest to external names. It could bind only 33 to 38% of call sites to a declaration in the
+repository, and about half stayed unresolved. So graphs of types, files and packages will be close to complete for what
+the code spells out, and the graph of calls will be partial and has to say so.
 
 ## 2. Complexity (planned)
 

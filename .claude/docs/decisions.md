@@ -6,6 +6,16 @@ which case the owner may still change it. A reversed decision stays, marked as r
 | Date | Decision | Why | By |
 |---|---|---|---|
 | 2026-12-27 | Aleph first helps people comprehend and measure a codebase. Rules and conventions that it checks come much later. | The owner's order of goals. Rules also need trustworthy facts to check against. | Owner |
+| 2026-12-27 | One relation has one kind name in every plugin, and an element kind takes the language's own word. A word two plugins use has one category. | Kind names are meant to be permanent once an index stores them. | Claude |
+| 2026-12-27 | The design is checked against 50,000 files: about 2 million elements and 6 to 10 million stored dependencies. | That fits a large Spring service or a mid-size monorepo. A smaller target would need the same changes later. | Claude, confirmed by the owner |
+| 2026-12-27 | Plugins are platforms, languages or frameworks. Seven element and nine dependency categories; JVM languages share a platform whose kinds are `jvm.*`. | A Java and Kotlin package must be one element. Renaming is cheap only before anything is stored. The owner saw this summary, not each kind name. | Claude, confirmed by the owner |
+| 2026-12-27 | The worker reads one directory, `ALEPH_REPOS_DIR`, mounted read-only into the worker only. An administrator picks from the repositories it found. | The API never receives a path. | Claude, confirmed by the owner |
+| 2026-12-27 | Precision is measured against compiled Toadie: the indexed commit, built from `git archive` in a throwaway JDK 21 container. | A hand-checked sample is far weaker. Nothing is uploaded. | Claude, confirmed by the owner |
+| 2026-12-27 | Tree-sitter and the Kotlin grammar are fetched at image build by pinned commit, and each file used is checked by SHA-256. | Keeping them in the repository would add a 35 MB generated parser. | Claude, confirmed by the owner |
+| 2026-12-27 | Kotlin scripts (`.kts`) are not indexed in milestone 2. | A script's top level holds statements, which the Kotlin kinds do not describe. | Claude |
+| 2026-12-27 | Containment is the place of declaration and the only tree. Members added from outside are an `Extension` dependency. | A second parent would store members twice and make roll-ups ambiguous. | Claude |
+| 2026-12-27 | A framework derives its facts from stored facts, never from syntax trees. | Otherwise every framework needs code for every language it supports. | Claude |
+| 2026-12-27 | An element kind says whether it may sit at the top (`at_top`), and only a module kind may. | A module can sit at the top or inside another one, which a list of holders cannot say. | Claude |
 | 2026-12-27 | The sign-in throttle never drops a count to make room. A full map refuses addresses it does not hold. | Dropping counts let a flood of made-up addresses switch the lockout off. | Claude |
 | 2026-12-27 | A password over 1024 bytes is refused at sign-in without hashing or counting. | No account has one, and counting it let a caller fill the throttle quickly. | Claude |
 | 2026-12-27 | Demotions and deletions lock the active administrator rows and check the caller again there. | Two administrators removing each other at the same moment must not leave none. | Claude |

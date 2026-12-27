@@ -25,5 +25,6 @@ That password is public and works only in development; a production start needs 
 |---|---|
 | `.claude/docs/model.md` | What Aleph measures, and why |
 | `.claude/docs/decisions.md` | What was decided, by whom and for what reason |
-| `.claude/docs/architecture.md` | Processes, vocabulary, adding a language or framework |
+| `.claude/docs/architecture.md` | Processes and vocabulary |
+| `.claude/docs/plugins.md` | Plugins: categories, kinds, adding a language or framework |
 | `BACKLOG.md` | What comes next |

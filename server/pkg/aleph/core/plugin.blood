@@ -1,17 +1,20 @@
-/// What a language or framework plugin declares. The core never names a concrete language: it reads
-/// these declarations, and everything that differs between languages is data in them.
+/// What a plugin declares: a platform, a language or a framework. The core never names a concrete
+/// one: it reads these declarations, and everything that differs between them is data.
+/// The contract, the kind tables and how to add one: `.claude/docs/plugins.md`.
 namespace aleph.core
 
 /// The shared meaning of an element kind. Metrics and views that work for every language read this,
 /// never a plugin's own kind.
 @derive(Eq, Show, Copy)
 pub enum ElementCategory {
-    /// A unit of build or deployment, such as a Gradle module.
+    /// A unit of build or deployment.
     Module
     /// A named group of declarations, such as a package.
     Namespace
     File
     Type
+    /// A block that adds members to a type declared elsewhere, such as an `impl` block.
+    Extension
     Callable
     Value
 }
@@ -20,25 +23,36 @@ pub enum ElementCategory {
 @derive(Eq, Show, Copy)
 pub enum DependencyCategory {
     Import
-    /// The source becomes a kind of the target.
+    /// The source takes over the target's implementation.
     Inheritance
+    /// The source promises the target's contract.
+    Realization
+    /// The source adds members or behaviour to the target from outside.
+    Extension
     /// The source mentions the target as a type: a member, a parameter, a result.
     TypeUse
+    /// The source invokes the target or refers to it as a callable.
     Call
+    /// The source reads or writes the target value.
+    Access
     Annotation
+    /// A framework connects source and target at run time, and no name in the code says so.
+    Wiring
 }
 
-/// One idiomatic construct of a language, such as `kotlin.package`.
+/// One idiomatic construct of a plugin, such as `<plugin>.package`.
 @derive(Eq, Show)
 pub struct ElementKind {
     /// Prefixed with the plugin's id, so two plugins can never clash.
     pub id: str,
     pub category: ElementCategory,
-    /// The kinds that can directly hold this one. Empty means it sits at the top.
+    /// Whether an element of this kind may have no container.
+    pub at_top: bool,
+    /// The kinds that can directly hold this one, of this plugin or of one it builds on.
     pub contained_in: Vec<str>,
 }
 
-/// One idiomatic way to depend on something, such as `kotlin.implements`.
+/// One idiomatic way to depend on something, such as `<plugin>.implements`.
 @derive(Eq, Show)
 pub struct DependencyKind {
     pub id: str,
@@ -46,7 +60,13 @@ pub struct DependencyKind {
 }
 
 @derive(Eq, Show, Copy)
-pub enum PluginRole { Language, Framework }
+pub enum PluginRole {
+    /// Owns modules, namespaces and name resolution for the languages that build on it.
+    Platform
+    Language
+    /// Derives its elements and dependencies from what the languages found.
+    Framework
+}
 
 /// The syntax-tree stream a language plugin reads. A separate parser tool produces it.
 @derive(Eq, Show)
@@ -60,43 +80,44 @@ pub struct SyntaxContract {
 pub struct Plugin {
     pub id: str,
     pub role: PluginRole,
-    /// Plugins this one builds on: a framework requires its language.
+    /// Raised whenever the plugin would find something else in the same code. It starts at 1.
+    pub version: u64,
+    /// Plugins this one builds on: a language its platform, a framework its languages.
     pub builds_on: Vec<str>,
     pub file_extensions: Vec<str>,
     pub element_kinds: Vec<ElementKind>,
     pub dependency_kinds: Vec<DependencyKind>,
-    /// `None` for a framework, which reads the trees of the language it requires.
+    /// Only a language reads syntax trees.
     pub syntax: Option<SyntaxContract>,
 }
 
-/// Every problem in a set of plugins, in declaration order. An empty result means they fit together.
+/// Every problem in a set of plugins. An empty result means they fit together.
 pub fn validate(plugins: [Plugin]) -> Vec<str> {
     let problems: Vec<str> = []
+    check_names(plugins, mut problems)
+    check_extensions(plugins, mut problems)
+    check_words(plugins, mut problems)
+    for p in plugins {
+        let bases = bases_of(plugins, p.id)
+        check_role(plugins, p, bases, mut problems)
+        check_chain(plugins, p, bases, mut problems)
+        check_containment(plugins, p, bases, mut problems)
+    }
+    check_reach(plugins, mut problems)
+    problems
+}
+
+/// Plugin and kind ids are unique, a kind carries its plugin's id, and a plugin has a version.
+fn check_names(plugins: [Plugin], mut problems: Vec<str>) {
     let ids: Vec<str> = []
     let kinds: Vec<str> = []
     for p in plugins {
         if ids.contains(p.id) { problems.push("plugin ${p.id} is declared twice") }
         ids.push(p.id.clone())
+        if p.version < 1 { problems.push("plugin ${p.id} has version 0, and the first version is 1") }
         for k in p.element_kinds { note_kind(p.id, k.id, mut kinds, mut problems) }
         for k in p.dependency_kinds { note_kind(p.id, k.id, mut kinds, mut problems) }
-        if p.role is .Language && p.syntax is .None {
-            problems.push("language ${p.id} has no syntax contract")
-        }
-        if p.role is .Framework && p.builds_on.len() == 0 {
-            problems.push("framework ${p.id} requires no language")
-        }
     }
-    for p in plugins {
-        for r in p.builds_on {
-            if !ids.contains(r) { problems.push("plugin ${p.id} requires unknown plugin $r") }
-        }
-        for k in p.element_kinds {
-            for c in k.contained_in {
-                if !has_element_kind(plugins, c) { problems.push("kind ${k.id} sits in unknown kind $c") }
-            }
-        }
-    }
-    problems
 }
 
 fn note_kind(plugin: str, kind: str, mut kinds: Vec<str>, mut problems: Vec<str>) {
@@ -105,11 +126,189 @@ fn note_kind(plugin: str, kind: str, mut kinds: Vec<str>, mut problems: Vec<str>
     kinds.push(kind.clone())
 }
 
-fn has_element_kind(plugins: [Plugin], id: str) -> bool {
+/// The word after a plugin's prefix, with the category one kind gave it.
+priv struct Word {
+    word: str,
+    category: str,
+    kind: str,
+}
+
+/// One word means one thing: plugins that name a kind alike give it one category.
+fn check_words(plugins: [Plugin], mut problems: Vec<str>) {
+    let elements: Vec<Word> = []
+    let dependencies: Vec<Word> = []
+    for p in plugins {
+        for k in p.element_kinds { note_word(p.id, k.id, "${k.category}", mut elements, mut problems) }
+        for k in p.dependency_kinds { note_word(p.id, k.id, "${k.category}", mut dependencies, mut problems) }
+    }
+}
+
+fn note_word(plugin: str, kind: str, category: str, mut seen: Vec<Word>, mut problems: Vec<str>) {
+    let word = kind.replace("$plugin.", "")
+    for known in seen {
+        if known.word != word { continue }
+        if known.category != category { problems.push("kind $kind is $category, but ${known.kind} is ${known.category}") }
+        return
+    }
+    seen.push(Word { word, category: category.clone(), kind: kind.clone() })
+}
+
+/// One file has one reader.
+fn check_extensions(plugins: [Plugin], mut problems: Vec<str>) {
+    let claimed: Vec<str> = []
+    for p in plugins {
+        for e in p.file_extensions {
+            if claimed.contains(e) { problems.push("file extension $e is claimed again by ${p.id}") }
+            claimed.push(e.clone())
+        }
+    }
+}
+
+/// What each role reads and what it must build on.
+fn check_role(plugins: [Plugin], p: Plugin, bases: Vec<str>, mut problems: Vec<str>) {
+    match p.role {
+        .Language => {
+            if p.syntax is .None { problems.push("language ${p.id} has no syntax contract") }
+        },
+        .Platform => {
+            if p.syntax is .Some(_) { problems.push("platform ${p.id} reads no syntax trees") }
+            if p.builds_on.len() > 0 { problems.push("platform ${p.id} must be the root of its chain") }
+        },
+        .Framework => {
+            if p.syntax is .Some(_) { problems.push("framework ${p.id} reads no syntax trees") }
+            if !can_have_language(plugins, bases) { problems.push("framework ${p.id} requires no language") }
+        },
+    }
+}
+
+/// Whether a language is among the bases, or could be: an unknown base is reported on its own.
+fn can_have_language(plugins: [Plugin], bases: Vec<str>) -> bool {
+    for id in bases {
+        if !is_declared(plugins, id) { return true }
+        for p in plugins {
+            if p.id == id && p.role is .Language { return true }
+        }
+    }
+    false
+}
+
+/// `builds_on` names known plugins, has no cycle and ends in one root. A language also finds a kind
+/// for its files and one for its modules somewhere on the way there.
+fn check_chain(plugins: [Plugin], p: Plugin, bases: Vec<str>, mut problems: Vec<str>) {
+    for r in p.builds_on {
+        if !is_declared(plugins, r) { problems.push("plugin ${p.id} requires unknown plugin $r") }
+    }
+    if bases.contains(p.id) { problems.push("plugin ${p.id} builds on itself") }
+    let roots: Vec<str> = []
+    let files = false
+    let modules = false
+    for q in plugins {
+        if q.id != p.id && !bases.contains(q.id) { continue }
+        if q.builds_on.len() == 0 && !roots.contains(q.id) { roots.push(q.id.clone()) }
+        for k in q.element_kinds {
+            if k.category is .File { files = true }
+            if k.category is .Module { modules = true }
+        }
+    }
+    if roots.len() > 1 { problems.push("plugin ${p.id} builds on several roots: ${std.text.join(roots, ", ")}") }
+    if p.role is .Language {
+        if !files { problems.push("language ${p.id} has no kind for a file") }
+        if !modules { problems.push("language ${p.id} has no kind for a module") }
+    }
+}
+
+/// The ids a plugin builds on, directly or through others. It holds `id` itself only on a cycle.
+fn bases_of(plugins: [Plugin], id: str) -> Vec<str> {
+    let found: Vec<str> = []
+    note_bases(plugins, id, mut found)
+    found
+}
+
+fn note_bases(plugins: [Plugin], id: str, mut found: Vec<str>) {
+    for p in plugins {
+        if p.id != id { continue }
+        for base in p.builds_on {
+            if found.contains(base) { continue }
+            found.push(base.clone())
+            note_bases(plugins, base, mut found)
+        }
+    }
+}
+
+fn is_declared(plugins: [Plugin], id: str) -> bool {
+    for p in plugins {
+        if p.id == id { return true }
+    }
+    false
+}
+
+/// A kind sits only in kinds its plugin can know, and in a category that can hold its own.
+fn check_containment(plugins: [Plugin], p: Plugin, bases: Vec<str>, mut problems: Vec<str>) {
+    for k in p.element_kinds {
+        if k.at_top && !(k.category is .Module) {
+            problems.push("kind ${k.id} sits at the top, and only a module can")
+        }
+        for c in k.contained_in {
+            let found = false
+            for q in plugins {
+                for holder in q.element_kinds {
+                    if holder.id != c { continue }
+                    found = true
+                    if q.id != p.id && !bases.contains(q.id) {
+                        problems.push("kind ${k.id} sits in $c of ${q.id}, which ${p.id} does not build on")
+                    }
+                    if !holds(holder.category, k.category) {
+                        problems.push("kind ${k.id} cannot sit in $c: ${holder.category} does not hold ${k.category}")
+                    }
+                }
+            }
+            if !found { problems.push("kind ${k.id} sits in unknown kind $c") }
+        }
+    }
+}
+
+/// Which category can directly hold which. There is no one fixed order: a namespace can be a block
+/// inside a file, and a type can be declared inside a function.
+fn holds(holder: ElementCategory, held: ElementCategory) -> bool {
+    match held {
+        .Module => holder is .Module,
+        .Namespace => holder is .Module | .Namespace | .File,
+        .File => holder is .Module | .Namespace,
+        .Extension => holder is .Namespace | .File | .Callable,
+        .Type => holds_declarations(holder),
+        .Callable => holds_declarations(holder),
+        .Value => holds_declarations(holder),
+    }
+}
+
+fn holds_declarations(holder: ElementCategory) -> bool {
+    holder is .Namespace | .File | .Type | .Extension | .Callable | .Value
+}
+
+/// Following containers from any kind leads to one that can sit at the top.
+fn check_reach(plugins: [Plugin], mut problems: Vec<str>) {
+    let reached: Vec<str> = []
+    let grew = true
+    while grew {
+        grew = false
+        for p in plugins {
+            for k in p.element_kinds {
+                if reached.contains(k.id) || !(k.at_top || holds_one_of(k, reached)) { continue }
+                reached.push(k.id.clone())
+                grew = true
+            }
+        }
+    }
     for p in plugins {
         for k in p.element_kinds {
-            if k.id == id { return true }
+            if !reached.contains(k.id) { problems.push("kind ${k.id} has no way to the top") }
         }
+    }
+}
+
+fn holds_one_of(kind: ElementKind, reached: Vec<str>) -> bool {
+    for c in kind.contained_in {
+        if reached.contains(c) { return true }
     }
     false
 }

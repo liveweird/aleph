@@ -12,14 +12,17 @@
 ## Vocabulary
 
 The core (`server/pkg/aleph/core`) knows elements, the containers that hold them, and typed dependencies. A plugin
-declares its own kinds (`kotlin.package`, `kotlin.implements`) and maps each one to a shared category (`Namespace`,
-`Inheritance`). Views and metrics that work for every language read the category; filters and rules can use the exact kind.
+declares its own kinds (`kotlin.class`, `kotlin.implements`) and maps each one to a shared category (`Type`,
+`Realization`). Views and metrics that work for every language read the category; filters and rules can use the exact
+kind.
 
-## Adding a language or framework
+## Plugins
 
-1. Create a package under `server/pkg/aleph/lang/` with `caps: []` and a `manifest()` that returns `aleph.core.Plugin`.
-   A framework sets `role: .Framework` and names its language in `builds_on`.
-2. Add it to `server/pkg/aleph/plugins/registry.blood`, the only file that names concrete plugins.
-3. A language also names the parser tool and the version of the syntax-tree format it reads.
+A plugin is a **platform** (modules, packages and name resolution, shared by the languages on it), a **language** or a
+**framework**. Each is a package under `server/pkg/aleph/lang/`; `server/pkg/aleph/plugins/registry.blood` is the only
+file that names them. Shipped: the `jvm` platform and `kotlin`.
 
-`aleph.core.validate` checks that the plugins fit together; the API refuses to start when they do not.
+`aleph.core.validate` checks that the plugins fit together; the API and the worker refuse to start when they do not.
+
+The contract, the categories, the kind tables and the steps for adding a language or framework are in
+[plugins.md](plugins.md).
