@@ -14,8 +14,8 @@ import {
 import i18n from "./i18n";
 import classes from "./theme.module.css";
 
-// "Aleph" brand palette — Tyrian purple (light → dark, indices 0–9). The icon files in public/
-// use shades 1, 2, 4, 7 and 8, so those five cannot change on their own.
+// "Aleph" brand palette — Tyrian purple (light → dark, indices 0–9). Keep the SVG colors in
+// public/ in sync with this palette when changing a shade.
 const aleph: MantineColorsTuple = [
   "#faf2fb",
   "#f3e1f5",
