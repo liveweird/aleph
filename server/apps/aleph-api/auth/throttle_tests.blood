@@ -1,0 +1,61 @@
+namespace aleph_api
+
+priv const WINDOW: u64 = 900_000
+
+priv fn fail_times(mut t: Throttle, email: str, times: u64, now: u64) -> bool {
+    let tripped = false
+    for _i in 0..times { tripped = t.record_failure(email, now) }
+    tripped
+}
+
+test "the fifth failure in a row locks the email, and the lock ends" {
+    provide { std.sys.Random.Live } {
+        let t = Throttle.new(LockoutPolicy {})?
+        assert !fail_times(mut t, "a@b.c", 4, 1_000)
+        assert !t.is_locked("a@b.c", 1_000)
+        assert t.record_failure("a@b.c", 2_000)
+        assert t.is_locked("a@b.c", 2_000)
+        assert t.is_locked("a@b.c", 2_000 + WINDOW - 1)
+        assert !t.is_locked("other@b.c", 2_000)
+        assert !t.is_locked("a@b.c", 2_000 + WINDOW)
+        // It starts again from nothing.
+        assert !fail_times(mut t, "a@b.c", 4, 2_000 + WINDOW)
+        assert t.record_failure("a@b.c", 2_000 + WINDOW)
+    }
+}
+
+test "a success forgets the earlier failures" {
+    provide { std.sys.Random.Live } {
+        let t = Throttle.new(LockoutPolicy { threshold: 2, lockout_ms: 10 })?
+        assert !t.record_failure("a@b.c", 0)
+        t.record_success("a@b.c")
+        assert !t.record_failure("a@b.c", 0)
+        assert t.record_failure("a@b.c", 0)
+    }
+}
+
+test "many emails do not grow the map without bound, and no lockout is dropped to make room" {
+    provide { std.sys.Random.Live } {
+        let t = Throttle.new(LockoutPolicy {})?
+        assert fail_times(mut t, "locked@b.c", 5, 0)
+        for i in 0..MAX_TRACKED * 2 {
+            let _ = t.record_failure("guess${i}@b.c", 1 + i)
+        }
+        assert t.accounts.len() <= MAX_TRACKED
+        assert t.is_locked("locked@b.c", MAX_TRACKED * 2)
+        // The newest count survives an eviction, the oldest does not.
+        assert t.accounts.contains_str("guess${MAX_TRACKED * 2 - 1}@b.c")
+        assert !t.accounts.contains_str("guess0@b.c")
+    }
+}
+
+test "counts older than the lockout window are pruned" {
+    provide { std.sys.Random.Live } {
+        let t = Throttle.new(LockoutPolicy { threshold: 5, lockout_ms: 1_000 })?
+        let _ = t.record_failure("old@b.c", 0)
+        for i in 0..CALLS_PER_PRUNE {
+            let _ = t.record_failure("new${i % 4}@b.c", 5_000)
+        }
+        assert !t.accounts.contains_str("old@b.c")
+    }
+}

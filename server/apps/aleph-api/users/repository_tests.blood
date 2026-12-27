@@ -1,8 +1,19 @@
 namespace aleph_api
 
 test "an email is stored trimmed and in lower case" {
-    assert canonical_email("  Admin@Aleph.LOCAL \t") == "admin@aleph.local"
-    assert canonical_email("ŁUCJA@Example.test") == "łucja@example.test"
+    assert (canonical_email("  Admin@Aleph.LOCAL \t\n") ?? "") == "admin@aleph.local"
+    // A no-break space and an ideographic space are whitespace too.
+    assert (canonical_email("\u{a0}a+b.c@x\u{3000}") ?? "") == "a+b.c@x"
+    let longest = std.text.concat(std.text.repeat("a", 250), "@b.c")
+    assert (canonical_email(longest) ?? "") == longest
+}
+
+test "an address outside printable ASCII or without one @ between two parts is refused" {
+    let long = std.text.concat(std.text.repeat("a", 251), "@b.c")
+    for raw in ["", "   ", "plain", "@b.c", "a@", "a@@b.c", "a@b@c", "a b@c.d", "a@b .c", "łucja@example.test", "a@exаmple.test", "a\u{0}@b.c", "a\u{7f}@b.c", "a\u{200b}@b.c"] {
+        assert canonical_email(raw) is .None
+    }
+    assert canonical_email(long) is .None
 }
 
 @tag("db")
@@ -13,7 +24,7 @@ test "administrators and seeded accounts are counted while they are active" {
         fresh_schema("t_users_repository")?
         assert active_admin_count()? == 0
         assert !has_seeded_account()?
-        let id = insert_admin("First", " First@Example.TEST ", "hash", true)?
+        let id = insert_admin("First", "first@example.test", "hash", true)?
         assert sql"SELECT email FROM users WHERE id = $id".scalar<str>()? == "first@example.test"
         let _ = insert_admin("Second", "second@example.test", "hash", false)?
         assert active_admin_count()? == 2

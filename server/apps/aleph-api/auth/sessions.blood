@@ -1,0 +1,90 @@
+/// Server-side sessions. The client holds a random token and the database only its SHA-256, so a
+/// copy of the table signs nobody in. Instants are Unix epoch milliseconds.
+namespace aleph_api
+
+/// A session ends `idle_ms` after its last use and `max_ms` after sign-in, whichever is first.
+@derive(Copy, Eq, Show)
+pub struct SessionPolicy {
+    pub idle_ms: i64 = 3_600_000,
+    pub max_ms: i64 = 43_200_000,
+}
+
+/// The last-seen time is written at most this often, so the idle limit is that much less exact.
+priv const TOUCH_MS: i64 = 60_000
+priv const TOKEN_BYTES: u64 = 32
+priv const ID_BYTES: u64 = 16
+
+/// Who a request comes from.
+pub struct Principal {
+    pub session_id: str,
+    pub user_id: i64,
+    pub admin: bool,
+}
+
+pub struct NewSession {
+    /// The only copy of the secret: it goes to the client and is stored nowhere.
+    pub token: str,
+    /// Names the sign-in. It is not a credential.
+    pub id: str,
+    pub expires_at: i64,
+}
+
+@derive(sql.Row)
+priv struct SessionRow {
+    id: str,
+    user_id: i64,
+    session_version: i64,
+    account_version: i64,
+    deleted: bool,
+    role: str,
+    last_seen_at: i64,
+    expires_at: i64,
+}
+
+pub fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+priv fn token_hash(token: str) -> str { std.enc.hex_32(std.crypto.sha256(token)) }
+
+/// Opens a session. Sessions past their end are removed here, which is all the cleanup the table
+/// needs.
+pub fn open_session(user_id: i64, auth_version: i64, policy: SessionPolicy, now: i64) -> NewSession needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let _ = sql"DELETE FROM sessions WHERE expires_at <= $now".exec()?
+    let secret: Vec<u8> = std.sys.Random.bytes(TOKEN_BYTES)?
+    let token = std.enc.base64_str(secret.view_of(), .UrlNoPad)
+    let id = std.enc.hex_str(std.sys.Random.bytes(ID_BYTES)?)
+    let hash = token_hash(token)
+    let expires_at = now + policy.max_ms
+    let _ = sql"INSERT INTO sessions (id, token_hash, user_id, auth_version, created_at, last_seen_at, expires_at) VALUES ($id, $hash, $user_id, $auth_version, $now, $now, $expires_at)".exec()?
+    NewSession { token, id, expires_at }
+}
+
+/// The caller behind `token`, or `None` when it signs nobody in.
+pub fn resolve_session(token: str, policy: SessionPolicy, now: i64) -> Option<Principal> needs { sql.Db, Audit } fails { sql.Error } {
+    let hash = token_hash(token)
+    let found: Option<SessionRow> = sql"SELECT s.id, s.user_id, s.auth_version AS session_version, u.auth_version AS account_version, u.marked_as_deleted AS deleted, u.role, s.last_seen_at, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = $hash".query_opt<SessionRow>()?
+    let .Some(session) = found else {
+        Audit.record("session.rejected", [("reason", "unknown_token")])
+        return .None
+    }
+    if refusal(session, policy, now) is .Some(reason) {
+        Audit.record("session.rejected", [("reason", reason), ("user_id", "${session.user_id}"), ("session_id", session.id)])
+        return .None
+    }
+    if now - session.last_seen_at >= TOUCH_MS {
+        let _ = sql"UPDATE sessions SET last_seen_at = $now WHERE id = ${session.id}".exec()?
+    }
+    .Some(Principal { session_id: session.id.clone(), user_id: session.user_id, admin: session.role == "ADMIN" })
+}
+
+/// Why a stored session no longer signs anyone in.
+priv fn refusal(session: SessionRow, policy: SessionPolicy, now: i64) -> Option<str> {
+    if now >= session.expires_at { return .Some("expired") }
+    if now - session.last_seen_at >= policy.idle_ms { return .Some("idle") }
+    if session.deleted { return .Some("account_deleted") }
+    if session.session_version != session.account_version { return .Some("account_changed") }
+    .None
+}
+
+pub fn close_session(id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM sessions WHERE id = $id".exec()?
+}

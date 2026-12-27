@@ -11,25 +11,25 @@ PostgreSQL 18. `server/pkg/aleph/store` owns the connection settings and the who
 - Each migration runs in its own transaction, so a script cannot contain transaction control or
   `CREATE INDEX CONCURRENTLY`.
 - `/readyz` answers 503 until the schema is up to date.
-- Each migration has a file of its own. `users_table_tests.blood` pins the SHA-256 of all of them, so a new one adds a
-  line there.
+- A table migration has a file of its own; `worker_heartbeats` is still in `schema.blood`. `schema_tests.blood` pins
+  the SHA-256 of every migration, so a new one adds a line there.
 
 ## Accounts
 
-`users.email` is stored trimmed and in lower case (`canonical_email`), and is unique among active accounts. Accounts are
-never removed: `marked_as_deleted` hides them, so every query says which rows it means.
+`users.email` holds the form that `canonical_email` returns (`security.md`) and is unique among active accounts. The
+repository takes that form and does not convert. Accounts are never removed: `marked_as_deleted` hides them, so every
+query says which rows it means.
+
+## Sessions
+
+`sessions` holds the SHA-256 of each token, never the token, with the account's `auth_version` at sign-in. Instants are
+Unix epoch milliseconds. Rows past `expires_at` are deleted when a session is opened.
 
 ## Database tests
 
 A test tagged `db` works in a schema of its own, `t_<name>`, because all of them share one database. It adds
 `&options=-c%20search_path%3Dt_<name>` to `DATABASE_URL` (`pool_config` keeps the URL's options) and starts with
-`DROP SCHEMA IF EXISTS t_<name> CASCADE; CREATE SCHEMA t_<name>`.
-
-## Tests
-
-A test tagged `db` works in a PostgreSQL schema of its own, because all of them share one server. It adds
-`&options=-c%20search_path%3Dt_<name>` to `DATABASE_URL` and creates that schema as its first statement
-(`schema_tests.blood` shows how).
+`DROP SCHEMA IF EXISTS t_<name> CASCADE; CREATE SCHEMA t_<name>` (`schema_tests.blood` shows how).
 
 ## Time limits
 

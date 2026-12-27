@@ -2,11 +2,27 @@
 /// every query says which rows it means.
 namespace aleph_api
 
-/// The stored form of an email, trimmed and lower case, so one mailbox is one account.
-pub fn canonical_email(raw: str) -> str {
+priv const MAX_EMAIL_CHARS: u64 = 254
+
+/// The stored form of an email, or `None` for an address Aleph does not take. Surrounding
+/// whitespace goes. What is left must be printable ASCII without spaces, at most 254 characters,
+/// with one `@` that has something on both sides. It is stored in lower case. ASCII only, so that
+/// look-alike or differently composed letters cannot give one mailbox two accounts.
+pub fn canonical_email(raw: str) -> Option<str> {
     let out = ""
-    for c in std.text.trim_view(raw).chars() { std.text.push_char(mut out, std.text.lower_char(c)) }
-    out
+    let at_signs: u64 = 0
+    let ended = false
+    for c in raw.chars() {
+        if std.text.is_whitespace(c) {
+            ended = out.len() > 0
+            continue
+        }
+        if ended || c <= ' ' || c > '~' || out.len() == MAX_EMAIL_CHARS { return .None }
+        if c == '@' { at_signs = at_signs + 1 }
+        std.text.push_char(mut out, std.text.lower_char(c))
+    }
+    if at_signs != 1 || std.text.starts_with(out, "@") || std.text.ends_with(out, "@") { return .None }
+    .Some(move out)
 }
 
 pub fn active_admin_count() -> i64 needs { sql.Db } fails { sql.Error } {
@@ -18,8 +34,21 @@ pub fn has_seeded_account() -> bool needs { sql.Db } fails { sql.Error } {
     sql"SELECT EXISTS (SELECT 1 FROM users WHERE password_seeded AND NOT marked_as_deleted)".scalar<bool>()?
 }
 
-/// Adds an active administrator and returns its id.
+@derive(sql.Row)
+pub struct LoginAccount {
+    pub id: i64,
+    pub password_hash: str,
+    pub role: str,
+    pub language: str,
+    pub auth_version: i64,
+}
+
+/// The active account with this email, as sign-in needs it. `email` is in its stored form.
+pub fn find_login_account(email: str) -> Option<LoginAccount> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, password_hash, role, language, auth_version FROM users WHERE email = $email AND NOT marked_as_deleted".query_opt<LoginAccount>()?
+}
+
+/// Adds an active administrator and returns its id. `email` is in its stored form.
 pub fn insert_admin(name: str, email: str, password_hash: str, password_seeded: bool) -> i64 needs { sql.Db } fails { sql.Error } {
-    let stored = canonical_email(email)
-    sql"INSERT INTO users (name, email, password_hash, role, password_seeded) VALUES ($name, $stored, $password_hash, 'ADMIN', $password_seeded) RETURNING id".scalar<i64>()?
+    sql"INSERT INTO users (name, email, password_hash, role, password_seeded) VALUES ($name, $email, $password_hash, 'ADMIN', $password_seeded) RETURNING id".scalar<i64>()?
 }

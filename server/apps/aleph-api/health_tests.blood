@@ -1,7 +1,7 @@
 namespace aleph_api
 
 test "readyz answers 503 while the database is down" {
-    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Stdio.Null, std.tasks.PoolTasks, DbDown, AlephApp(std.time.seconds(5), .None) } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, AuditLog, std.sys.Stdio.Null, std.tasks.PoolTasks, DbDown, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
         let res = http.call_req(http.TestReq.get("/readyz"))
         assert res.status == 503
         assert std.text.contains(res.body_text()?, "not reachable")
@@ -12,7 +12,7 @@ test "readyz answers 503 while the database is down" {
 test "readyz answers 200 only once the schema is migrated" {
     let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
     let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_health") else { assert false; return }
-    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AlephApp(std.time.seconds(5), .None) } {
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditLog, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
         sql.exec_script("DROP SCHEMA IF EXISTS t_health CASCADE; CREATE SCHEMA t_health")?
         assert http.call_req(http.TestReq.get("/readyz")).status == 503
         let _ = sql.migrate(aleph.store.migrations())?

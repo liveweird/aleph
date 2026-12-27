@@ -13,11 +13,13 @@ pub struct Config {
     pub web_dir: Option<str>,
     pub environment: Environment,
     pub admin_password: Option<str>,
+    pub auth: AuthPolicy,
 }
 
 pub enum ConfigResult { Ok(Config), Bad(Vec<str>) }
 
 priv const DEFAULT_PORT: u16 = 8098
+priv const MONTH_SECONDS: u64 = 2_592_000
 
 pub fn load_config() -> ConfigResult needs { std.sys.Env } {
     let problems: Vec<str> = []
@@ -35,10 +37,34 @@ pub fn load_config() -> ConfigResult needs { std.sys.Env } {
     // Empty means unset: Compose passes the variable on even when the host has none.
     let password: str = std.sys.Env.var("ADMIN_INITIAL_PASSWORD") ?? ""
     let admin_password: Option<str> = if password.len() == 0 { .None } else { .Some(move password) }
-    if database is .Some(d) && addr is .Some(a) && port is .Some(p) && environment is .Some(e) {
-        return .Ok(Config { database: d.clone(), addr: a, port: p, web_dir: std.sys.Env.var("WEB_STATIC_DIR"), environment: e, admin_password: move admin_password })
+    let auth = load_auth_policy(mut problems)
+    if database is .Some(d) && addr is .Some(a) && port is .Some(p) && environment is .Some(e) && problems.len() == 0 {
+        return .Ok(Config { database: d.clone(), addr: a, port: p, web_dir: std.sys.Env.var("WEB_STATIC_DIR"), environment: e, admin_password: move admin_password, auth })
     }
     .Bad(move problems)
+}
+
+priv fn load_auth_policy(mut problems: Vec<str>) -> AuthPolicy needs { std.sys.Env } {
+    let idle = number_var("SESSION_IDLE_SECONDS", 3_600, 120, MONTH_SECONDS, mut problems)
+    let max = number_var("SESSION_MAX_SECONDS", 43_200, 120, MONTH_SECONDS, mut problems)
+    let threshold = number_var("LOGIN_LOCKOUT_THRESHOLD", 5, 1, 1_000, mut problems)
+    let lockout = number_var("LOGIN_LOCKOUT_DURATION_SECONDS", 900, 1, 86_400, mut problems)
+    AuthPolicy {
+        sessions: SessionPolicy { idle_ms: idle.to_i64() * 1_000, max_ms: max.to_i64() * 1_000 },
+        lockout: LockoutPolicy { threshold, lockout_ms: lockout * 1_000 },
+    }
+}
+
+/// The variable `name` as a number from `least` to `most`, or `fallback` when it is unset.
+priv fn number_var(name: str, fallback: u64, least: u64, most: u64, mut problems: Vec<str>) -> u64 needs { std.sys.Env } {
+    let .Some(text) = std.sys.Env.var(name) else { return fallback }
+    let n: u64 = try { std.text.parse_u64(text)? } catch {
+        std.Malformed { .. } => 0,
+        std.Overflow => 0,
+    }
+    if n >= least && n <= most { return n }
+    problems.push("${name} must be a number from ${least} to ${most}")
+    fallback
 }
 
 priv fn parse_addr(text: str) -> Option<u32> {

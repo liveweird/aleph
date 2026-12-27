@@ -1,0 +1,88 @@
+/// The per-account sign-in throttle, ported from Toadie's `LoginThrottle`. After `threshold`
+/// failures in a row for one email, that email is refused for `lockout_ms`, whether or not an
+/// account exists. The counts live in memory: a restart forgets them and grants no access.
+namespace aleph_api
+
+@derive(Copy, Eq, Show)
+pub struct LockoutPolicy {
+    pub threshold: u64 = 5,
+    pub lockout_ms: u64 = 900_000,
+}
+
+/// The most emails tracked. A lockout is never dropped to make room.
+priv const MAX_TRACKED: u64 = 10_000
+/// Eviction goes below the cap, so that it runs once per thousand new emails.
+priv const LOW_WATER: u64 = 9_000
+priv const CALLS_PER_PRUNE: u64 = 256
+
+@derive(Copy)
+priv struct Attempts {
+    failures: u64,
+    /// 0 while the email is not locked.
+    locked_until: u64,
+    touched: u64,
+}
+
+/// Times are milliseconds on a monotonic clock. Emails are the canonical form.
+pub struct Throttle {
+    priv policy: LockoutPolicy,
+    /// The keys come from callers who are not signed in, so the map resists chosen keys.
+    priv accounts: std.SecureMap<str, Attempts>,
+    priv calls: u64,
+}
+
+pub fn Throttle.new(policy: LockoutPolicy) -> Throttle needs { std.sys.Random } fails { std.sys.IoError } {
+    Throttle { policy, accounts: std.SecureMap.new<str, Attempts>()?, calls: 0 }
+}
+
+pub fn Throttle.is_locked(mut t: Throttle, email: str, now: u64) -> bool {
+    let .Some(state) = t.accounts.get_cloned_str(email) else { return false }
+    if state.locked_until == 0 { return false }
+    if now < state.locked_until { return true }
+    let _ = t.accounts.remove(email.clone())
+    false
+}
+
+/// Counts a failed sign-in. True when this one locks the email.
+pub fn Throttle.record_failure(mut t: Throttle, email: str, now: u64) -> bool {
+    let failures: u64 = match t.accounts.get_cloned_str(email) {
+        .Some(state) => state.failures + 1,
+        .None => 1,
+    }
+    let trips = failures >= t.policy.threshold
+    let next = if trips {
+        Attempts { failures: 0, locked_until: now + t.policy.lockout_ms, touched: now }
+    } else {
+        Attempts { failures, locked_until: 0, touched: now }
+    }
+    t.accounts.insert(email.clone(), next)
+    t.maintain(now)
+    trips
+}
+
+pub fn Throttle.record_success(mut t: Throttle, email: str) {
+    let _ = t.accounts.remove(email.clone())
+}
+
+/// Stale counts go on a fixed cadence; when that is not enough, the oldest unlocked ones go.
+priv fn Throttle.maintain(mut t: Throttle, now: u64) {
+    t.calls = t.calls + 1
+    if t.calls % CALLS_PER_PRUNE == 0 || t.accounts.len() > MAX_TRACKED {
+        let window = t.policy.lockout_ms
+        t.accounts.retain(|_email: str, state: Attempts| -> bool { state.locked_until > now || state.touched + window >= now })
+    }
+    if t.accounts.len() > MAX_TRACKED { t.evict_oldest(now) }
+}
+
+priv fn Throttle.evict_oldest(mut t: Throttle, now: u64) {
+    let ages: Vec<u64> = []
+    for state in t.accounts.values_view() {
+        if state.locked_until <= now { ages.push(state.touched) }
+    }
+    if ages.len() == 0 { return }
+    ages.sort()
+    let excess = t.accounts.len() - LOW_WATER
+    let last = if excess < ages.len() { excess - 1 } else { ages.len() - 1 }
+    let cutoff = ages[last]
+    t.accounts.retain(|_email: str, state: Attempts| -> bool { state.locked_until > now || state.touched > cutoff })
+}

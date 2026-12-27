@@ -1,0 +1,37 @@
+/// Who may call a route. The guard runs before anything reads the request body, so a caller who
+/// may not act learns nothing about what a valid request looks like: 401, then 403, then 400.
+namespace aleph_api
+
+pub enum Admission {
+    /// The caller, or `None` on a public route.
+    Granted(Option<Principal>),
+    Refused(http.Response),
+}
+
+pub fn admit(route: RouteSpec, req: http.Request, policy: SessionPolicy) -> Admission needs { sql.Db, std.sys.Clock, Audit } fails { sql.Error } {
+    if route.access == Access.Public { return .Granted(.None) }
+    let caller: Option<Principal> = match req.bearer() {
+        .Some(token) => resolve_session(token, policy, now_ms())?,
+        .None => .None,
+    }
+    let .Some(who) = caller else { return .Refused(unauthorized()) }
+    if !is_allowed(route.access, who, req) {
+        Audit.record("access.denied", [("user_id", "${who.user_id}"), ("operation", route.name.clone())])
+        return .Refused(http.problem(403, "You are not allowed to do this"))
+    }
+    .Granted(.Some(move who))
+}
+
+pub fn unauthorized() -> http.Response {
+    http.problem(401, "Sign in to continue").with_header("WWW-Authenticate", "Bearer")
+}
+
+/// For `SelfOrAdmin`, "self" is the account named by the first path parameter.
+priv fn is_allowed(access: Access, who: Principal, req: http.Request) -> bool {
+    match access {
+        .Public => true,
+        .Authenticated => true,
+        .Admin => who.admin,
+        .SelfOrAdmin => who.admin || (req.param(0) ?? "") == "${who.user_id}",
+    }
+}

@@ -10,6 +10,10 @@
 | `WEB_STATIC_DIR` | none | Folder with the built web app. Without it only the API answers. |
 | `ALEPH_ENV` | `production` | `production` or `development`. Compose uses the second. |
 | `ADMIN_INITIAL_PASSWORD` | none | Password of the first administrator (`security.md`). Production needs it while there is no administrator. It is a secret: never log it. Empty counts as unset. |
+| `SESSION_IDLE_SECONDS` | `3600` | A session ends this long after its last use. 120 to 2592000. |
+| `SESSION_MAX_SECONDS` | `43200` | A session ends this long after sign-in. 120 to 2592000. |
+| `LOGIN_LOCKOUT_THRESHOLD` | `5` | Failed sign-ins in a row that lock an address. 1 to 1000. |
+| `LOGIN_LOCKOUT_DURATION_SECONDS` | `900` | How long the address stays locked. 1 to 86400. |
 
 A bad value stops the process at startup. Every problem is reported at once, without the value.
 

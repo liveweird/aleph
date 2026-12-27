@@ -1,0 +1,131 @@
+namespace aleph_api
+
+priv const PASSWORD: str = "a long enough password"
+
+@derive(std.Json)
+priv struct Signed {
+    token: str,
+    @std.Json(rename: "expiresAt") expires_at: i64,
+    @std.Json(rename: "sessionId") session_id: str,
+    @std.Json(rename: "userId") user_id: i64,
+    roles: Vec<str>,
+    language: str,
+}
+
+priv fn credentials(email: str, password: str) -> str {
+    "{\"email\": \"${email}\", \"password\": \"${password}\"}"
+}
+
+priv fn sign_in(body: str) -> http.TestRes needs { http.App } {
+    http.call_req(http.TestReq.post("/api/v1/login").body_text(body))
+}
+
+priv fn sign_out(token: str) -> http.TestRes needs { http.App } {
+    http.call_req(http.TestReq.post("/api/v1/logout").bearer(token))
+}
+
+priv fn add_login(email: str, password: str) -> i64 needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno, std.crypto.Argon2Error } {
+    let hash = hash_password(password, cheap_cost())?
+    insert_admin("Name", email, hash, false)?
+}
+
+@tag("db")
+test "sign-in gives a working session and sign-out ends it" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_login_session") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
+        fresh_schema("t_login_session")?
+        let user = add_login("a@example.test", PASSWORD)?
+        // The address is taken in any case and with space around it, and extra properties are ignored.
+        let res = sign_in("{\"email\": \" A@Example.TEST\\n\", \"password\": \"${PASSWORD}\", \"remember\": true}")
+        assert res.status == 200
+        assert (res.header("Cache-Control") ?? "") == "no-store"
+        let signed: Signed = res.json<Signed>()?
+        assert signed.user_id == user
+        assert signed.roles.len() == 1 && signed.roles[0] == "ADMIN"
+        assert signed.language == "en"
+        assert signed.token.len() == 43 && signed.session_id.len() == 32
+        assert signed.expires_at - now_ms() > 43_000_000 && signed.expires_at - now_ms() <= 43_200_000
+
+        let other: Signed = sign_in(credentials("a@example.test", PASSWORD)).json<Signed>()?
+        assert other.token != signed.token
+        // A signed-in caller of an unknown path learns only that it is not there.
+        assert http.call_req(http.TestReq.get("/api/v1/nothing").bearer(signed.token)).status == 404
+        let out = sign_out(signed.token)
+        assert out.status == 204
+        assert sign_out(signed.token).status == 401
+        assert sign_out(other.token).status == 204
+
+        let lines = std.text.join(AuditTrail.lines(), "\n")
+        assert std.text.contains(lines, "audit=login.success user_id=\"${user}\" email=\"a@example.test\" session_id=\"${signed.session_id}\"")
+        assert std.text.contains(lines, "audit=logout user_id=\"${user}\" session_id=\"${signed.session_id}\"")
+        assert std.text.contains(lines, "audit=session.rejected")
+        assert !std.text.contains(lines, signed.token)
+        assert !std.text.contains(lines, other.token)
+        assert !std.text.contains(lines, PASSWORD)
+        assert !std.text.contains(lines, "argon2")
+        sql.exec_script("DROP SCHEMA t_login_session CASCADE")?
+    }
+}
+
+@tag("db")
+test "a wrong password, an unknown address and a deleted account get the same answer" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_login_refused") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
+        fresh_schema("t_login_refused")?
+        let _ = add_login("a@example.test", PASSWORD)?
+        let gone = add_login("gone@example.test", PASSWORD)?
+        let _ = sql"UPDATE users SET marked_as_deleted = TRUE WHERE id = $gone".exec()?
+
+        let wrong = sign_in(credentials("a@example.test", "not the password"))
+        assert wrong.status == 401
+        assert (wrong.content_type() ?? "") == "application/problem+json"
+        let answer = wrong.body_text()?
+        assert std.text.contains(answer, "Unknown email or wrong password")
+        for email in ["nobody@example.test", "gone@example.test", "not an address", "łucja@example.test"] {
+            let res = sign_in(credentials(email, PASSWORD))
+            assert res.status == 401
+            assert res.body_text()? == answer
+        }
+        assert sign_in(credentials("a@example.test", std.text.repeat("x", 1025))).status == 401
+        for body in ["", "{", "[]", "{\"email\": \"a@example.test\"}", "{\"password\": \"x\"}", "{\"email\": 1, \"password\": \"x\"}"] {
+            assert sign_in(body).status == 400
+        }
+        // The contract bounds the length of what is sent; up to there, a non-address is 401.
+        assert sign_in(credentials(std.text.repeat("a", 254), PASSWORD)).status == 401
+        assert sign_in(credentials(std.text.repeat("a", 255), PASSWORD)).status == 400
+        assert sql"SELECT count(*) FROM sessions".scalar<i64>()? == 0
+
+        let lines = std.text.join(AuditTrail.lines(), "\n")
+        assert std.text.contains(lines, "audit=login.failure email=\"a@example.test\" reason=\"wrong_password\"")
+        assert std.text.contains(lines, "audit=login.failure email=\"gone@example.test\" reason=\"unknown_email\"")
+        assert std.text.contains(lines, "audit=login.failure reason=\"bad_email\"")
+        assert !std.text.contains(lines, "not the password")
+        sql.exec_script("DROP SCHEMA t_login_refused CASCADE")?
+    }
+}
+
+@tag("db")
+test "five failures lock an address, whether or not it has an account" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_login_lockout") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
+        fresh_schema("t_login_lockout")?
+        let _ = add_login("a@example.test", PASSWORD)?
+        for email in ["a@example.test", "nobody@example.test"] {
+            for _i in 0..5 {
+                assert sign_in(credentials(email, "not the password")).status == 401
+            }
+            // The right password does not help, and no hash is computed.
+            let locked = sign_in(credentials(email, PASSWORD))
+            assert locked.status == 429
+            assert (locked.content_type() ?? "") == "application/problem+json"
+        }
+        assert sql"SELECT count(*) FROM sessions".scalar<i64>()? == 0
+        let lines = std.text.join(AuditTrail.lines(), "\n")
+        assert std.text.contains(lines, "audit=login.lockout email=\"a@example.test\"")
+        assert std.text.contains(lines, "audit=login.rejected_locked email=\"nobody@example.test\"")
+        sql.exec_script("DROP SCHEMA t_login_lockout CASCADE")?
+    }
+}

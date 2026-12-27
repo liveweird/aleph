@@ -1,0 +1,22 @@
+namespace aleph.store
+
+priv fn add_session(id: str, token_hash: str, user_id: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"INSERT INTO sessions (id, token_hash, user_id, auth_version, created_at, last_seen_at, expires_at) VALUES ($id, $token_hash, $user_id, 0, 1, 1, 2)".exec()?
+}
+
+@tag("db")
+test "a session needs an existing account and its own token hash" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = pool_config("${url}&options=-c%20search_path%3Dt_sessions_table") else { assert false; return }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, sql.pg.Open(config) } {
+        sql.exec_script("DROP SCHEMA IF EXISTS t_sessions_table CASCADE; CREATE SCHEMA t_sessions_table")?
+        let _ = sql.migrate(migrations())?
+        let user = sql"INSERT INTO users (name, email, password_hash) VALUES ('n', 'a@example.test', 'h') RETURNING id".scalar<i64>()?
+        let _ = add_session("one", "hash", user)?
+        let twice: Result<i64, sql.Error> = try add_session("two", "hash", user)
+        assert twice is .Err(sql.Error.UniqueViolation)
+        let orphan: Result<i64, sql.Error> = try add_session("three", "other", user + 1)
+        assert orphan is .Err(sql.Error.ForeignKeyViolation)
+        sql.exec_script("DROP SCHEMA t_sessions_table CASCADE")?
+    }
+}

@@ -56,3 +56,42 @@ test "an empty administrator password counts as none" {
         assert (config.admin_password ?? "") == "a first password"
     }
 }
+
+test "sessions and sign-in have defaults, and each limit can be set" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("DATABASE_URL", URL)])?) } {
+        let .Ok(config) = load_config() else { assert false; return }
+        assert config.auth == AuthPolicy {}
+        assert config.auth.sessions.idle_ms == 3_600_000 && config.auth.sessions.max_ms == 43_200_000
+        assert config.auth.lockout.threshold == 5 && config.auth.lockout.lockout_ms == 900_000
+    }
+    let set = std.sys.EnvMap.from([
+        ("DATABASE_URL", URL),
+        ("SESSION_IDLE_SECONDS", "600"),
+        ("SESSION_MAX_SECONDS", "7200"),
+        ("LOGIN_LOCKOUT_THRESHOLD", "3"),
+        ("LOGIN_LOCKOUT_DURATION_SECONDS", "60"),
+    ])?
+    provide { std.sys.Env.Fixed(move set) } {
+        let .Ok(config) = load_config() else { assert false; return }
+        assert config.auth.sessions == SessionPolicy { idle_ms: 600_000, max_ms: 7_200_000 }
+        assert config.auth.lockout == LockoutPolicy { threshold: 3, lockout_ms: 60_000 }
+    }
+}
+
+test "a limit that is not a number in its range is reported by name" {
+    let bad = std.sys.EnvMap.from([
+        ("DATABASE_URL", URL),
+        ("SESSION_IDLE_SECONDS", "60"),
+        ("SESSION_MAX_SECONDS", "soon"),
+        ("LOGIN_LOCKOUT_THRESHOLD", "0"),
+        ("LOGIN_LOCKOUT_DURATION_SECONDS", "99999999999999999999999"),
+    ])?
+    provide { std.sys.Env.Fixed(move bad) } {
+        let .Bad(problems) = load_config() else { assert false; return }
+        let all = std.text.join(problems, " ")
+        assert problems.len() == 4
+        for name in ["SESSION_IDLE_SECONDS", "SESSION_MAX_SECONDS", "LOGIN_LOCKOUT_THRESHOLD", "LOGIN_LOCKOUT_DURATION_SECONDS"] {
+            assert std.text.contains(all, name)
+        }
+    }
+}

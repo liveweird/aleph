@@ -36,6 +36,8 @@ above, read every release note in between, then run `make toolchain lock gate`.
 - Look an API up before using it: `blood show --sig NAME` in `make shell-blood`.
 - `blood lint --dead` also reports what only tests use, in library packages too. A function lands with its first caller.
 - A layer's operations cannot change a plain `let` of the layer. Keep changing state in a `std.sync.Mutex`.
+- A `let` in a layer body cannot pass a nested call or a field of a layer parameter to a call (`check` says
+  `unsupported construct: layer_step`). Build the value in a function that takes the whole parameter.
 
 ## Verified building blocks
 

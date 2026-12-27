@@ -5,10 +5,18 @@ namespace aleph_api
 priv const CONTENT_SECURITY_POLICY: str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 priv const MAX_REQUEST_ID: u64 = 64
 
+/// How sign-in behaves.
+@derive(Copy, Eq, Show)
+pub struct AuthPolicy {
+    pub sessions: SessionPolicy = SessionPolicy {},
+    pub lockout: LockoutPolicy = LockoutPolicy {},
+}
+
 /// Requests run one at a time, so `limit` ends one that waits for a database that stopped
 /// answering. The database's own statement timeout cannot help then. `web_dir` holds the web build.
-pub layer AlephApp(limit: std.time.Duration, move web_dir: Option<str>): http.App needs { sql.Db, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
-    let table: Vec<RouteSpec> = route_table()
+/// `table` is `route_table()`, except in tests that add a route.
+pub layer AlephApp(limit: std.time.Duration, move web_dir: Option<str>, move table: Vec<RouteSpec>, auth: AuthPolicy): http.App needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, Audit } fails { std.sys.IoError } {
+    let throttle: std.sync.Mutex<Throttle> = new_throttle(auth)?
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         for i in 0..table.len() { b.add(table[i].method, table[i].path, i.to_u32())? }
@@ -17,11 +25,13 @@ pub layer AlephApp(limit: std.time.Duration, move web_dir: Option<str>): http.Ap
     fn handle(mut req: http.Request) -> http.Response {
         let request_id = request_id_for(req.header("X-Request-Id"))
         let answer: http.Response = match table.get_view(req.route_id().to_u64()) {
-            .Some(route) => try { with_timeout(limit) { run(route.op) } } catch {
+            .Some(route) => try { with_timeout(limit) { dispatch(route, req, throttle, auth.sessions)? } } catch {
                 std.tasks.Timeout { .. } => {
                     std.sys.Stdio.eprintln("level=error request=${request_id} op=${route.name} error=timeout")
                     http.problem(503, "The request took too long")
                 },
+                std.os.Errno { .. } => server_error(request_id, route.name, "no_random_bytes"),
+                e => server_error(request_id, route.name, error_name(e)),
             },
             .None => web_app(web_dir, req) ?? unmatched(req),
         }
@@ -29,11 +39,32 @@ pub layer AlephApp(limit: std.time.Duration, move web_dir: Option<str>): http.Ap
     }
 }
 
-priv fn run(op: Op) -> http.Response needs { sql.Db, std.sys.Stdio } {
-    match op {
+priv fn new_throttle(auth: AuthPolicy) -> std.sync.Mutex<Throttle> needs { std.sys.Random } fails { std.sys.IoError } {
+    let throttle: Throttle = Throttle.new(auth.lockout)?
+    std.sync.Mutex.new(move throttle)
+}
+
+/// The guard first, then the operation, which decodes what it needs.
+priv fn dispatch(route: RouteSpec, req: http.Request, throttle: std.sync.Mutex<Throttle>, sessions: SessionPolicy) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Stdio, Audit } fails { sql.Error, std.os.Errno } {
+    let caller: Option<Principal> = match admit(route, req, sessions)? {
+        .Granted(who) => move who,
+        .Refused(answer) => return move answer,
+    }
+    match route.op {
         .Healthz => http.Response.text(200, move "OK"),
         .Readyz => readyz(),
+        .Login => login(req, throttle, sessions)?,
+        .Logout => match caller {
+            .Some(who) => logout(who)?,
+            .None => unauthorized(),
+        },
     }
+}
+
+/// A 500 without detail. The log gets the error's name only: its text can repeat data.
+priv fn server_error(request_id: str, operation: str, error: str) -> http.Response needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("level=error request=${request_id} op=${operation} error=${error}")
+    http.Response.status_problem(500)
 }
 
 /// 404 or 405 as a problem. A 405 keeps its `Allow` header.

@@ -34,7 +34,7 @@ test "development creates a marked administrator once, and production then refus
         assert accounts()? == 1
         let lines = AuditTrail.lines()
         assert lines.len() == 1
-        assert std.text.starts_with(lines[0], "level=info audit=bootstrap.admin_created user_id=\"1\" email=\"admin@aleph.local\"")
+        assert lines[0] == "level=info audit=bootstrap.admin_created user_id=\"1\" email=\"admin@aleph.local\" seeded=\"true\""
         assert !std.text.contains(lines[0], DEVELOPMENT_PASSWORD)
         assert !std.text.contains(lines[0], "argon2")
         // A given password does not excuse the seeded account.
@@ -58,8 +58,18 @@ test "production creates the administrator only from a usable password" {
         assert std.text.contains(short, "at least 10 characters")
         assert !std.text.contains(short, "tooshort")
         let public = bootstrap(.Production, .Some(DEVELOPMENT_PASSWORD.clone()), cheap_cost())? ?? ""
-        assert std.text.contains(public, "must not be the development password")
+        assert std.text.contains(public, "public development password")
         assert !std.text.contains(public, DEVELOPMENT_PASSWORD)
+        // What `echo` leaves behind, and other edges nobody can type.
+        for given in ["a first password\n", "a first\tpassword", "a first password\r\n", "a first pass\u{0}word"] {
+            let why = bootstrap(.Production, .Some(given.clone()), cheap_cost())? ?? ""
+            assert std.text.contains(why, "control characters")
+            assert !std.text.contains(why, "first")
+        }
+        for given in [" a first password", "a first password ", "a first password\u{a0}"] {
+            let why = bootstrap(.Development, .Some(given.clone()), cheap_cost())? ?? ""
+            assert std.text.contains(why, "whitespace")
+        }
         // More passes than verification accepts.
         let unverifiable = std.crypto.Argon2Params { mem_kib: 64u32, iterations: 11u32, parallelism: 1u32 }
         let broken = bootstrap(.Production, .Some(GIVEN.clone()), unverifiable)? ?? ""
@@ -69,6 +79,7 @@ test "production creates the administrator only from a usable password" {
         assert bootstrap(.Production, .Some(GIVEN.clone()), cheap_cost())? is .None
         assert verify_password(GIVEN, stored_hash()?)
         assert !has_seeded_account()?
+        assert std.text.ends_with(AuditTrail.lines()[0], " seeded=\"false\"")
         // Once there is an administrator, the variable is not needed.
         assert bootstrap(.Production, .None, cheap_cost())? is .None
         assert accounts()? == 1
@@ -89,5 +100,22 @@ test "a given password is not marked, and a deleted administrator is replaced" {
         assert accounts()? == 2
         assert active_admin_count()? == 1
         sql.exec_script("DROP SCHEMA t_bootstrap_replaced CASCADE")?
+    }
+}
+
+@tag("db")
+test "an address held by a user who is not an administrator stops the start" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_bootstrap_taken") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), AuditMemory } {
+        fresh_schema("t_bootstrap_taken")?
+        let _ = sql"INSERT INTO users (name, email, password_hash) VALUES ('n', 'admin@aleph.local', 'h')".exec()?
+        let refusal = bootstrap(.Production, .Some(GIVEN.clone()), cheap_cost())? ?? ""
+        assert std.text.contains(refusal, "is not an administrator")
+        assert accounts()? == 1
+        assert active_admin_count()? == 0
+        assert stored_hash()? == "h"
+        assert AuditTrail.lines().len() == 0
+        sql.exec_script("DROP SCHEMA t_bootstrap_taken CASCADE")?
     }
 }

@@ -1,0 +1,85 @@
+/// The order of the guard and the decoding, over every route there is. The added routes stand for
+/// the access levels that no route uses yet: each runs sign-in, which refuses a bad body.
+namespace aleph_api
+
+priv const BAD_BODY: str = "{not json"
+
+priv fn probe(name: str, path: str, access: Access) -> RouteSpec {
+    RouteSpec { op: .Login, name: name.clone(), method: .Post, path: path.clone(), status: 200, access }
+}
+
+priv fn guarded_table() -> Vec<RouteSpec> {
+    let table = route_table()
+    table.push(probe("probeAuthenticated", "/api/v1/probe", .Authenticated))
+    table.push(probe("probeAdmin", "/api/v1/probe/admin", .Admin))
+    table.push(probe("probeSelfOrAdmin", "/api/v1/probe/users/{id}", .SelfOrAdmin))
+    table
+}
+
+/// `path` with every `{name}` replaced by `value`.
+priv fn with_params(path: str, value: str) -> str {
+    let segments: Vec<str> = []
+    for segment in std.text.split_views(path, "/") {
+        segments.push(if std.text.starts_with(segment, "{") { value.clone() } else { segment.to_owned() })
+    }
+    std.text.join(segments, "/")
+}
+
+priv fn attempt(route: RouteSpec, target: str, token: Option<str>) -> http.TestRes needs { http.App } {
+    let req = http.TestReq.new(route.method, target).body_text(BAD_BODY)
+    match token {
+        .Some(t) => http.call_req((move req).bearer(t)),
+        .None => http.call_req(req),
+    }
+}
+
+/// A new session per call, because a route may end the one it is given.
+priv fn token_for(user_id: i64) -> str needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    open_session(user_id, 0, SessionPolicy {}, now_ms())?.token.clone()
+}
+
+@tag("db")
+test "every route answers 401, then 403, and only then looks at what was sent" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_guard_order") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, guarded_table(), AuthPolicy {}) } {
+        fresh_schema("t_guard_order")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let user = insert_admin("User", "user@example.test", "unused", false)?
+        let _ = sql"UPDATE users SET role = 'USER' WHERE id = $user".exec()?
+        let someone_else = "${admin}"
+        for route in guarded_table() {
+            let target = with_params(route.path, someone_else)
+            if route.access == Access.Public {
+                let open = attempt(route, target, .None)
+                assert open.status != 401 && open.status != 403
+                continue
+            }
+            let anonymous = attempt(route, target, .None)
+            assert anonymous.status == 401
+            assert (anonymous.header("WWW-Authenticate") ?? "") == "Bearer"
+            assert attempt(route, target, .Some("no-such-token")).status == 401
+            let as_user = attempt(route, target, .Some(token_for(user)?))
+            if route.access == Access.Authenticated {
+                assert as_user.status != 401 && as_user.status != 403
+            } else {
+                assert as_user.status == 403
+                assert (as_user.content_type() ?? "") == "application/problem+json"
+            }
+            let as_admin = attempt(route, target, .Some(token_for(admin)?))
+            assert as_admin.status != 401 && as_admin.status != 403
+        }
+        // Who is let in reaches the decoding.
+        assert http.call_req(http.TestReq.post("/api/v1/probe/admin").body_text(BAD_BODY).bearer(token_for(admin)?)).status == 400
+        assert http.call_req(http.TestReq.post("/api/v1/probe").body_text(BAD_BODY).bearer(token_for(user)?)).status == 400
+        // "Self" is the account in the path, and nothing else that is not this user's number.
+        assert http.call_req(http.TestReq.post("/api/v1/probe/users/${user}").body_text(BAD_BODY).bearer(token_for(user)?)).status == 400
+        assert http.call_req(http.TestReq.post("/api/v1/probe/users/abc").body_text(BAD_BODY).bearer(token_for(user)?)).status == 403
+        assert http.call_req(http.TestReq.post("/api/v1/probe/users/abc").body_text(BAD_BODY).bearer(token_for(admin)?)).status == 400
+        // The route comes before the caller.
+        assert http.call_req(http.TestReq.post("/api/v1/nothing").body_text(BAD_BODY)).status == 404
+        assert http.call_req(http.TestReq.delete("/api/v1/logout")).status == 405
+        assert std.text.contains(std.text.join(AuditTrail.lines(), "\n"), "audit=access.denied user_id=\"${user}\" operation=\"probeAdmin\"")
+        sql.exec_script("DROP SCHEMA t_guard_order CASCADE")?
+    }
+}

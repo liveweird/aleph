@@ -1,0 +1,94 @@
+namespace aleph_api
+
+priv const POLICY: SessionPolicy = SessionPolicy { idle_ms: 3_600_000, max_ms: 43_200_000 }
+priv const START: i64 = 1_000_000_000
+
+priv fn add_account(email: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    insert_admin("Name", email, "unused", false)?
+}
+
+priv fn last_seen(id: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT last_seen_at FROM sessions WHERE id = $id".scalar<i64>()?
+}
+
+priv fn session_count() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FROM sessions".scalar<i64>()?
+}
+
+@tag("db")
+test "a session resolves until it is idle too long, too old or closed, and only its hash is stored" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_sessions_expiry") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), AuditMemory } {
+        fresh_schema("t_sessions_expiry")?
+        let user = add_account("a@example.test")?
+        let session = open_session(user, 0, POLICY, START)?
+        assert session.expires_at == START + POLICY.max_ms
+        assert session.token.len() == 43 && session.id.len() == 32
+        assert sql"SELECT token_hash FROM sessions".scalar<str>()? == std.enc.hex_32(std.crypto.sha256(session.token))
+        let row: str = sql"SELECT sessions::text FROM sessions".scalar<str>()?
+        assert !std.text.contains(row, session.token)
+
+        let .Some(who) = resolve_session(session.token, POLICY, START)? else { assert false; return }
+        assert who.user_id == user && who.admin && who.session_id == session.id
+        assert resolve_session("not-the-token", POLICY, START)? is .None
+
+        // The last-seen time moves at most once a minute.
+        assert resolve_session(session.token, POLICY, START + TOUCH_MS - 1)? is .Some(_)
+        assert last_seen(session.id)? == START
+        assert resolve_session(session.token, POLICY, START + TOUCH_MS)? is .Some(_)
+        assert last_seen(session.id)? == START + TOUCH_MS
+
+        let used = START + TOUCH_MS
+        assert resolve_session(session.token, POLICY, used + POLICY.idle_ms)? is .None
+        assert last_seen(session.id)? == used
+        assert resolve_session(session.token, POLICY, used + POLICY.idle_ms - 1)? is .Some(_)
+
+        // Use does not move the absolute end.
+        let _ = sql"UPDATE sessions SET last_seen_at = ${session.expires_at - 1}".exec()?
+        assert resolve_session(session.token, POLICY, session.expires_at - 1)? is .Some(_)
+        assert resolve_session(session.token, POLICY, session.expires_at)? is .None
+
+        let second = open_session(user, 0, POLICY, START)?
+        assert session_count()? == 2
+        close_session(second.id)?
+        assert resolve_session(second.token, POLICY, START)? is .None
+        assert session_count()? == 1
+
+        // Opening a session removes the ones past their end.
+        let _ = open_session(user, 0, POLICY, session.expires_at)?
+        assert session_count()? == 1
+
+        let lines = std.text.join(AuditTrail.lines(), "\n")
+        assert std.text.contains(lines, "reason=\"idle\"")
+        assert std.text.contains(lines, "reason=\"expired\"")
+        assert std.text.contains(lines, "reason=\"unknown_token\"")
+        assert !std.text.contains(lines, session.token)
+        assert !std.text.contains(lines, second.token)
+        sql.exec_script("DROP SCHEMA t_sessions_expiry CASCADE")?
+    }
+}
+
+@tag("db")
+test "a session dies when its account is deleted or changed" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_sessions_account") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), AuditMemory } {
+        fresh_schema("t_sessions_account")?
+        let changed = add_account("a@example.test")?
+        let gone = add_account("b@example.test")?
+        let first = open_session(changed, 0, POLICY, START)?
+        let second = open_session(gone, 0, POLICY, START)?
+        let _ = sql"UPDATE users SET auth_version = auth_version + 1 WHERE id = $changed".exec()?
+        let _ = sql"UPDATE users SET marked_as_deleted = TRUE WHERE id = $gone".exec()?
+        assert resolve_session(first.token, POLICY, START)? is .None
+        assert resolve_session(second.token, POLICY, START)? is .None
+        // A sign-in after the change works.
+        let third = open_session(changed, 1, POLICY, START)?
+        assert resolve_session(third.token, POLICY, START)? is .Some(_)
+        let lines = std.text.join(AuditTrail.lines(), "\n")
+        assert std.text.contains(lines, "reason=\"account_changed\"")
+        assert std.text.contains(lines, "reason=\"account_deleted\"")
+        sql.exec_script("DROP SCHEMA t_sessions_account CASCADE")?
+    }
+}
