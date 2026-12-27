@@ -21,10 +21,13 @@ The scan's verdict counts for nothing here: the folder may have changed since. E
 | `.git` is a folder, or the folder is a bare repository | `REPOSITORY_UNSAFE` `GIT_FILE`, `REPOSITORY_NOT_FOUND` |
 | The scan's own rules for the git directory (`security.md`): `commondir`, `alternates`, links, unreadable entries | `REPOSITORY_UNSAFE` with that reason |
 | With every link resolved, the git directory is still under the mounted folder | `REPOSITORY_UNSAFE`, `OUTSIDE_ROOT` |
-| Nothing anywhere under `objects` and `refs` is a link, and there are not too many entries to look at | `REPOSITORY_UNSAFE` `SYMLINK`, `GIT_DIRECTORY_TOO_LARGE` |
+| Nothing anywhere under `objects` and `refs` is a link, and neither the entries nor the pack indexes are too many or too large | `REPOSITORY_UNSAFE` `SYMLINK`, `GIT_DIRECTORY_TOO_LARGE` |
 | Every step from `HEAD` stays under `refs/`, at most five of them | `REPOSITORY_UNSAFE` `REF`, `REPOSITORY_CORRUPT`, `REPOSITORY_EMPTY` |
 | The object format is one the library reads | `REPOSITORY_UNSUPPORTED` |
 | After the last file, all of the above still holds and the folders are the very same ones | `REPOSITORY_CHANGED` |
+
+The last check sees what is there at that moment. It does not see that `objects` or `refs` were swapped for links and
+back again during the job (`security.md` "What the index job checks").
 
 `git gc` may run while a job does. A read that fails opens the object store anew and is tried once more, so an object
 that was packed or repacked meanwhile is found.
@@ -45,7 +48,9 @@ One `revisions` row per commit indexed, with `revision_components` (what produce
 - Files no plugin claims are only counted (`files`/`no_language`).
 - Entries that cannot have a row are counted under `unlisted`: `NAME_NOT_UTF8`, `PATH_TOO_LONG` (over 1024 bytes),
   `DUPLICATE_NAME` (a tree naming one thing twice, which Git does not write itself).
-- `files.syntax_errors` and `files.element_id` are empty until the parser step; no count means not parsed.
+- `files.syntax_errors` and `files.element_id` are empty until the parser step; no count means not parsed. So is
+  `files.references_read` false until a second reading takes the file; `files`/`without_references` counts the indexed
+  files it did not.
 
 Paths are stored as the repository writes them, control characters included. Whoever shows one treats it as text from
 the repository.
@@ -75,7 +80,8 @@ heartbeat (every 15 seconds), renews, and looks for a stop signal.
 
 From the second attempt on, the worker writes `current_path` before it reads each file. A worker that dies again
 leaves the name behind, and the next attempt records it in `index_job_skips` and leaves that file out
-(`WORKER_STOPPED`). So a file that crashes the worker costs one file. A worker killed for another reason at that
+(`WORKER_STOPPED`). The first attempt names nothing, so this carries a job past two such files; a third one ends it
+(`RETRIES_EXHAUSTED`). A worker killed for another reason at that
 moment costs an innocent file one revision; the next job reads it again. A worker that lives and gives a job up, since
 the database fails it, takes the name back.
 
@@ -92,13 +98,16 @@ All are in `limits.blood`. None cuts anything silently.
 | Files and links of a revision | 50,000 | `FAILED`, `TOO_MANY_FILES` |
 | Tree entries of a commit | 500,000 | `FAILED`, `TOO_MANY_ENTRIES` |
 | Path length | 1,024 bytes | Counted as `unlisted` |
-| Entries under `objects` and `refs` | 1,000,000 | `FAILED`, `GIT_DIRECTORY_TOO_LARGE` |
+| Entries under `objects` and `refs`, counted after each folder is listed whole | 1,000,000 | `FAILED`, `GIT_DIRECTORY_TOO_LARGE` |
+| Pack indexes under `objects/pack`, which the Git library loads | 1,000, and 512 MiB together | `FAILED`, `GIT_DIRECTORY_TOO_LARGE` |
+| Memory of the worker (`operations.md`) | 3 GB | The worker ends and starts again; the job uses an attempt |
 | Running time of a job | 1 hour | `FAILED`, `JOB_TIME_LIMIT` |
 | Files that broke the reading | 100 | `FAILED`, `TOO_MANY_FAILED_FILES` |
 | Attempts | 4 | `FAILED`, `RETRIES_EXHAUSTED` |
 
-A single read cannot be interrupted. A file is at most 1 MiB; a tree or a commit is bounded only by the Git library.
-The whole list of files is held in memory, and the folder is not scanned while a job runs.
+A single read cannot be interrupted, and it can take long: a file of at most 1 MiB may lie behind 64 deltas of up to
+64 MiB each, so one read may take a minute. A tree or a commit is bounded only by the Git library (64 MiB). The whole
+list of files is held in memory. The folder is scanned only while no job waits.
 
 ## Measured with the real worker (2026-12-27)
 

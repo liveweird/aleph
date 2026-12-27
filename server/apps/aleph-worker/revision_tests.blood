@@ -35,6 +35,9 @@ test "a revision is filled in batches and becomes current in one step, with its 
             assert write_files(first, revision, [a_row("a.kt", "INDEXED", .None), a_row("b.kt", "INDEXED", .None)], 2, 3_000, 60_000)?
             assert said(sql"SELECT concat_ws(' ', phase, files_done, files_total, current_path, heartbeat_at, lease_until) FROM index_jobs WHERE id = $job")? == "READING 2 4 3000 63000"
             assert write_files(first, revision, [a_row("c.kt", "SKIPPED", .Some("TOO_LARGE")), a_row("e.kt", "SYNTAX_ERRORS", .None)], 4, 4_000, 60_000)?
+            // What a second reading will set; a row does not have it of itself.
+            assert said(sql"SELECT count(*)::TEXT FROM files WHERE NOT references_read")? == "4"
+            let _ = sql"UPDATE files SET references_read = TRUE WHERE path = 'a.kt'".exec()?
             // Nobody who follows the repository sees it yet.
             assert said(sql"SELECT current_revision_id::TEXT FROM repositories")? == ""
             let listing = Listing.new(opened.tree, Limits.standard())
@@ -45,7 +48,7 @@ test "a revision is filled in batches and becomes current in one step, with its 
             assert said(sql"SELECT current_revision_id::TEXT FROM repositories")? == "${revision}"
             assert job_text(job)? == "SUCCEEDED 1"
             assert said(sql"SELECT concat_ws(' ', finished_at, files_done, revision_id, lease_owner, phase) FROM index_jobs WHERE id = $job")? == "5000 4 ${revision}"
-            assert counts_of(revision)? == "bytes/read=30 files/indexed=2 files/no_language=7 files/skipped=1 files/syntax_errors=1 lines/read=6 plugin/kotlin=3 skipped/TOO_LARGE=1 unlisted/PATH_TOO_LONG=2"
+            assert counts_of(revision)? == "bytes/read=30 files/indexed=2 files/no_language=7 files/skipped=1 files/syntax_errors=1 files/without_references=1 lines/read=6 plugin/kotlin=3 skipped/TOO_LARGE=1 unlisted/PATH_TOO_LONG=2"
             assert said(sql"SELECT string_agg(component || '=' || version, ' ' ORDER BY component) FROM revision_components WHERE revision_id = $revision")? == "inventory=1 plugin.jvm=1 plugin.kotlin=1 worker=${VERSION}"
 
             // The next one takes its place, and it stays readable.

@@ -969,6 +969,11 @@ export interface components {
                  * @description Files no plugin reads. They are counted and not listed.
                  */
                 noLanguage: number;
+                /**
+                 * Format: int64
+                 * @description How many of the `indexed` files were read for their declarations only, so that their dependencies are missing (`RevisionFile.referencesRead`). A part of `indexed`, not a group beside the others.
+                 */
+                withoutReferences: number;
             };
             /** @description The skipped files by reason. */
             skipped: {
@@ -1079,6 +1084,8 @@ export interface components {
              * @description The file's element, when it has one.
              */
             elementId?: number;
+            /** @description Whether what the file refers to was read, after what it declares. `false` on a file with declarations means that its dependencies are missing, not that it has none. */
+            referencesRead: boolean;
         };
         RevisionFilePage: {
             items: components["schemas"]["RevisionFile"][];

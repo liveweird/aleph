@@ -54,10 +54,20 @@ priv fn commit_all(path: str, message: str) needs { std.sys.Process } fails { st
 
 /// `PROBLEM` or `PROBLEM detail`, or `OK`.
 priv fn verdict(root: str, location: str) -> str needs { std.sys.Fs } {
-    let inspection = Inspection.new(root, location, 1_000)
+    let inspection = Inspection.new(root, location, Limits.standard())
     while inspection.step() {}
     match inspection.problem {
         .Some(found) => std.text.trim("${problem_code(found.problem)} ${found.detail}"),
+        .None => "OK",
+    }
+}
+
+/// The verdict on `repo` within `limits`.
+priv fn judged(root: str, limits: Limits) -> str needs { std.sys.Fs } {
+    let inspection = Inspection.new(root, "repo", limits)
+    while inspection.step() {}
+    match inspection.problem {
+        .Some(found) => problem_code(found.problem),
         .None => "OK",
     }
 }
@@ -286,7 +296,9 @@ test "a git directory that cannot be read or is too large to look through is ref
     provide { std.sys.SystemFs, std.sys.SystemProcess } {
         let root = mount()?
         let path = sample(root, "repo")?
-        let inspection = Inspection.new(root, "repo", 3)
+        let few = Limits.standard()
+        few.git_entries = 3
+        let inspection = Inspection.new(root, "repo", few)
         while inspection.step() {}
         let .Some(found) = inspection.problem else { assert false; return }
         assert problem_code(found.problem) == "GIT_DIRECTORY_TOO_LARGE"
@@ -299,12 +311,45 @@ test "a git directory that cannot be read or is too large to look through is ref
     }
 }
 
+test "more pack indexes, or more of them together, than the worker may load are refused" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (root, path) = fresh()?
+        let _ = git_in(path, ["repack", "-adq"])?
+        put("${path}/C.kt", "class D\n")?
+        commit_all(path, "another")?
+        let _ = git_in(path, ["repack", "-dq"])?
+        let pack = "${path}/.git/objects/pack"
+        let size: u64 = 0
+        let count: u64 = 0
+        for entry in std.sys.Fs.list(pack)? {
+            if !std.text.ends_with(entry.name, ".idx") { continue }
+            count += 1
+            size += std.sys.Fs.stat("${pack}/${entry.name}")?.len
+        }
+        assert count == 2
+        let limits = Limits.standard()
+        limits.pack_indexes = 2
+        limits.pack_index_bytes = size
+        assert judged(root, limits) == "OK"
+        limits.pack_indexes = 1
+        assert judged(root, limits) == "GIT_DIRECTORY_TOO_LARGE"
+        limits.pack_indexes = 2
+        limits.pack_index_bytes = size - 1
+        assert judged(root, limits) == "GIT_DIRECTORY_TOO_LARGE"
+        // One that claims more than all may weigh, whatever its content.
+        std.sys.Fs.write("${pack}/pack-sparse.idx", std.slice.to_vec<u8>(std.text.repeat("x", 4_096)))?
+        limits.pack_indexes = 3
+        limits.pack_index_bytes = 4_095
+        assert judged(root, limits) == "GIT_DIRECTORY_TOO_LARGE"
+    }
+}
+
 test "a folder that was swapped for another is told apart" {
     provide { std.sys.SystemFs, std.sys.SystemProcess } {
         let root = mount()?
         let path = sample(root, "repo")?
-        let before = Inspection.new(root, "repo", 1_000)
-        let again = Inspection.new(root, "repo", 1_000)
+        let before = Inspection.new(root, "repo", Limits.standard())
+        let again = Inspection.new(root, "repo", Limits.standard())
         assert before.same_as(again)
         // Should a link appear between the walk and this look: where it leads must be under the
         // mounted folder, and a folder whose name only begins the same is not.
@@ -315,11 +360,11 @@ test "a folder that was swapped for another is told apart" {
         assert problem_code(found.problem) == "REPOSITORY_UNSAFE" && found.detail == "OUTSIDE_ROOT"
         std.sys.Fs.rename(path, "${root}/../kept")?
         let _ = git_in(root, ["clone", "-q", "${root}/../kept", "repo"])?
-        let after = Inspection.new(root, "repo", 1_000)
+        let after = Inspection.new(root, "repo", Limits.standard())
         assert after.problem.is_none() && !before.same_as(after)
         // Back in its place, it is the same again: what happened in between is not seen.
         std.sys.Fs.rename(path, "${root}/../clone")?
         std.sys.Fs.rename("${root}/../kept", path)?
-        assert before.same_as(Inspection.new(root, "repo", 1_000))
+        assert before.same_as(Inspection.new(root, "repo", Limits.standard()))
     }
 }

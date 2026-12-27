@@ -61,8 +61,8 @@ to act on. `phase`, `files_done`, `files_total` and `current_path` are its progr
 - The sweeper takes a revision's row with `FOR UPDATE SKIP LOCKED` and holds it while it deletes, so two workers never
   work on one. It deletes large rows only: the revision, `revision_counts` and `revision_components` stay.
 - `files` has no foreign key, like every large table. Its paths sort by bytes (`COLLATE "C"`).
-- `revision_counts` holds `(metric, key, value)`: `files` by status and `no_language`, `skipped` by reason, `unlisted`
-  by reason, `plugin` by id, `bytes`/`read` and `lines`/`read`. A count that would be zero has no row, except
+- `revision_counts` holds `(metric, key, value)`: `files` by status, `no_language` and `without_references` (the
+  indexed files whose `references_read` is false), `skipped` by reason, `unlisted` by reason, `plugin` by id, `bytes`/`read` and `lines`/`read`. A count that would be zero has no row, except
   `no_language`, `bytes` and `lines`.
 - Whoever locks both a repository and its job takes the repository first.
 - A statement ends after 5 seconds (below), so rows are inserted 500 at a time and deleted 5000 at a time.

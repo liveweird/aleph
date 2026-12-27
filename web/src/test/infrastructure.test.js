@@ -63,6 +63,12 @@ describe("containers", () => {
     expect(read("Dockerfile")).toMatch(/^USER 10001$/m);
   });
 
+  it("bounds the memory of the worker, swap included", () => {
+    const { mem_limit, memswap_limit } = base.services.worker;
+    expect(mem_limit).toBe("${ALEPH_WORKER_MEMORY:-3g}");
+    expect(memswap_limit).toBe(mem_limit);
+  });
+
   // Short (`source:target:mode`) or long syntax. A `${NAME:-default}` holds colons of its own.
   const mountsOf = (service) =>
     (service.volumes ?? []).map((volume) => {

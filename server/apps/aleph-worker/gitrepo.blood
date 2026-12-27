@@ -60,12 +60,15 @@ priv const LATEST_COMMIT_S: i64 = 253_402_300_799
 priv const MAX_SUMMARY_CHARS: u64 = 200
 
 /// The checks of one repository: the path to it, its git directory, and then, a folder per step
-/// so that the job can go on beating, everything under `objects` and `refs`.
+/// so that the job can go on beating, everything under `objects` and `refs`, with what the library
+/// will load of them.
 pub struct Inspection {
     priv folders: Vec<str>,
     priv next: u64,
     priv entries: u64,
-    priv max_entries: u64,
+    priv indexes: u64,
+    priv index_bytes: u64,
+    priv limits: Limits,
     /// Empty when the checks of the path already failed.
     pub git_dir: str,
     /// The folders from the mounted one down to the git directory, as the file system knows them.
@@ -74,8 +77,8 @@ pub struct Inspection {
 }
 
 /// Checks everything but the content of `objects` and `refs`; `step` does those.
-pub fn Inspection.new(root: str, location: str, max_entries: u64) -> Inspection needs { std.sys.Fs } {
-    let inspection = Inspection { folders: [], next: 0, entries: 0, max_entries, git_dir: "", identity: [], problem: .None }
+pub fn Inspection.new(root: str, location: str, limits: Limits) -> Inspection needs { std.sys.Fs } {
+    let inspection = Inspection { folders: [], next: 0, entries: 0, indexes: 0, index_bytes: 0, limits: limits.clone(), git_dir: "", identity: [], problem: .None }
     try {
         let git_dir = find_git_dir(root, location)?
         if refusal_of(git_dir) is .Some(reason) { fail failure(.Unsafe, refusal_code(reason)) }
@@ -107,16 +110,32 @@ priv fn Inspection.look_at(mut inspection: Inspection, folder: str) needs { std.
         .Ok(listing) => {
             if listing.invalid.len() > 0 { fail failure(.Unreadable, "") }
             inspection.entries += listing.entries.len()
-            if inspection.entries > inspection.max_entries { fail failure(.GitDirectoryTooLarge, "") }
+            if inspection.entries > inspection.limits.git_entries { fail failure(.GitDirectoryTooLarge, "") }
+            let packs = folder == "${inspection.git_dir}/objects/pack"
             for child in listing.entries {
                 let path = "${folder}/${child.name}"
                 // Not every file system says what an entry is.
                 let kind = if child.kind is .Other { kind_of(path)? } else { child.kind }
                 if kind is .Symlink { fail failure(.Unsafe, refusal_code(.Symlink)) }
-                if kind is .Dir { inspection.folders.push(path) }
+                if kind is .Dir { inspection.folders.push(path.clone()) }
+                if packs && kind is .File && std.text.ends_with(child.name, ".idx") { inspection.weigh(path)? }
             }
         },
     }
+}
+
+/// Counts one pack index against what may be loaded.
+priv fn Inspection.weigh(mut inspection: Inspection, path: str) needs { std.sys.Fs } fails { Failure } {
+    let size: u64 = try { std.sys.Fs.stat(path)?.len } catch {
+        // `git gc` removes the packs it replaces.
+        std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => return,
+        std.sys.IoError { .. } => fail failure(.Unreadable, ""),
+    }
+    inspection.indexes += 1
+    // Held against what is left, so that no sum can overflow.
+    let left = inspection.limits.pack_index_bytes - inspection.index_bytes
+    if inspection.indexes > inspection.limits.pack_indexes || size > left { fail failure(.GitDirectoryTooLarge, "") }
+    inspection.index_bytes += size
 }
 
 priv fn kind_of(path: str) -> std.sys.FileKind needs { std.sys.Fs } fails { Failure } {

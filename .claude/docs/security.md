@@ -94,15 +94,19 @@ What the scan does not cover:
 
 ### What the index job checks
 
-Before it reads a byte, the job applies the scan's rules again, walks all of `objects` and `refs` for links, requires
-every step of `HEAD` to stay under `refs/`, and opens the repository so that the library looks nothing up
-(`indexing.md` "What it checks again"). After the last file it checks everything once more, the identity of each folder
-included.
+Before it reads a byte, the job applies the scan's rules again, walks all of `objects` and `refs` for links, bounds
+the pack indexes, requires every step of `HEAD` to stay under `refs/`, and opens the repository so that the library
+looks nothing up (`indexing.md` "What it checks again"). After the last file it checks everything once more, the identity
+of the folders from the mounted one down to the git directory included.
 
-What is left: the library opens files by name after the checks, so whoever can write into the folder during a job can
-swap something in and back before the second check. What that reaches is inside the worker's container. Only what reads
-as a Git object or ref can end up in a revision, and no error text is recorded. Such a writer already chooses what the
-worker reads.
+What is left: the library opens files by name after the checks, and the second check sees only what is there when it
+runs. So whoever can write into the folder during a job can swap `objects` or `refs` for links and back in between, and
+nothing notices. Through such a link the job can read another repository that lies in the worker's container, a
+neighbour under the mounted folder included, and record its file paths and sizes as this one's, where everybody who is
+signed in sees them. Only what reads as a Git object or ref can end up in a revision, and no error text is recorded.
+
+The worker's memory is limited (`operations.md`): the Git library reads some files whole, and a repository that asks for
+more ends the worker, not the machine.
 
 ### What the API takes and shows
 

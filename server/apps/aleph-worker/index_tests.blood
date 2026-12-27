@@ -11,6 +11,8 @@ priv enum Deed {
     Link,
     /// The repository is moved away and a clone of it put in its place.
     Swap,
+    /// The repository's `objects` folder is moved away and a link to it put in its place.
+    LinkObjects,
 }
 
 /// The database, with something happening to the world at a chosen statement of a job. That is
@@ -24,6 +26,7 @@ priv layer Meddle(marker: str, deed: Deed, root: str): sql.Db needs { sql.Db, st
                 .Break => fail sql.Error.Connection,
                 .Link => if !meddle(root, false) { fail sql.Error.Internal },
                 .Swap => if !meddle(root, true) { fail sql.Error.Internal },
+                .LinkObjects => if !link_objects(root) { fail sql.Error.Internal },
             }
         }
         sql.Db.run(tx, kind, s, params, stmt_id)?
@@ -49,6 +52,14 @@ priv fn meddle(root: str, clone: bool) -> bool needs { std.sys.Fs, std.sys.Proce
         }
     }
     moved is .Ok(_)
+}
+
+/// Puts a link where `root/repo/.git/objects` is, once.
+priv fn link_objects(root: str) -> bool needs { std.sys.Fs } {
+    let objects = "${root}/repo/.git/objects"
+    if entry(objects) is .Present(.Symlink) { return true }
+    let linked: Result<(), std.sys.IoError> = try link_out(root, objects)
+    linked is .Ok(_)
 }
 
 /// Claims the next job and runs it, as the worker does, with `limits`.
@@ -97,7 +108,7 @@ test "a job records the commit's files and counts, and the next one replaces its
                 assert run_next(root, Limits.standard(), signals)? is .Published
                 let first = current()?
                 assert files_of(first)? == SAMPLE_FILES
-                assert counts_of(first)? == "bytes/read=23 files/indexed=2 files/no_language=1 lines/read=3 plugin/kotlin=2"
+                assert counts_of(first)? == "bytes/read=23 files/indexed=2 files/no_language=1 files/without_references=2 lines/read=3 plugin/kotlin=2"
                 assert said(sql"SELECT concat_ws(' ', status, commit_oid) FROM revisions WHERE id = $first")? == "READY ${head}"
                 assert job_text(job)? == "SUCCEEDED 1"
                 assert said(sql"SELECT concat_ws(' ', files_done, files_total, revision_id) FROM index_jobs WHERE id = $job")? == "2 2 ${first}"
@@ -369,6 +380,55 @@ test "a job whose release or end cannot be written is left running with no file 
                 assert said(sql"SELECT concat_ws(' ', status, current_path, (SELECT count(*) FROM index_job_skips)) FROM index_jobs WHERE id = $job")? == "RUNNING 0"
             }
             sql.exec_script("DROP SCHEMA t_blame CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "objects swapped for a link during a job, and left so, give no revision" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_objects")?) } {
+            migrated("t_objects")?
+            let (root, _) = fresh()?
+            let job = queued("repo", 10)?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                provide { Meddle("SET files_done", .LinkObjects, root) } {
+                    assert run_next(root, small_batches(), signals)? is .Failed
+                }
+            }
+            assert job_text(job)? == "FAILED 1 REPOSITORY_UNSAFE SYMLINK"
+            assert revisions()? == "DISCARDED" && current()? == 0
+            sql.exec_script("DROP SCHEMA t_objects CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a file name with a line break reaches no line of the log" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_forged")?) } {
+            migrated("t_forged")?
+            let (root, path) = fresh()?
+            let name = "x\nlevel=info forged=yes.kt"
+            put("${path}/${name}", "class X\n")?
+            commit_all(path, "a name of two lines")?
+            let job = queued("repo", 10)?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Capture } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                assert run_next(root, Limits.standard(), signals)? is .Published
+                assert said(sql"SELECT count(*)::TEXT FROM files WHERE path = $name")? == "1"
+                // And when that very file is what the job fails on.
+                std.sys.Fs.remove(loose("${path}/.git", git_in(path, ["rev-parse", "HEAD:${name}"])?))?
+                let _ = another_job(sql"SELECT id FROM repositories".scalar<i64>()?, 20)?
+                assert run_next(root, Limits.standard(), signals)? is .Failed
+                let logged = std.sys.Stdio.CaptureControl.stderr_text()?
+                assert logged.contains("job=${job} ended=published") && logged.contains("problem=REPOSITORY_CORRUPT")
+                assert !logged.contains("forged")
+            }
+            sql.exec_script("DROP SCHEMA t_forged CASCADE")?
         }
     }
 }

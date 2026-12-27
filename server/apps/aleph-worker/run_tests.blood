@@ -174,3 +174,27 @@ test "a sweep that fails is said once, and not as a queue that cannot be reached
         }
     }
 }
+
+@tag("db")
+test "a waiting job runs before the folder is scanned" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_order")?) } {
+            migrated("t_order")?
+            let (root, _) = fresh()?
+            let _ = queued("repo", 10)?
+            provide { std.sys.Signals.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                let duty = Duty.new(root)
+                assert (duty.turn(signals)? ?? 1) == 0
+                assert said(sql"SELECT count(*)::TEXT FROM repository_candidates")? == "0"
+                // The queue is empty now, so the folder is looked at.
+                let _ = duty.turn(signals)?
+                assert said(sql"SELECT count(*)::TEXT FROM repository_candidates")? == "1"
+                let logged = std.sys.Stdio.CaptureControl.stderr_text()?
+                assert logged.contains("ended=published") && logged.contains("scan=done")
+            }
+            sql.exec_script("DROP SCHEMA t_order CASCADE")?
+        }
+    }
+}

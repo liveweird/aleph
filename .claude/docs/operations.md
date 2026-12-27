@@ -16,6 +16,7 @@
 | `LOGIN_LOCKOUT_DURATION_SECONDS` | `900` | How long the address stays locked. 1 to 86400. |
 | `ALEPH_ALLOWED_HOSTS` | none | More host names the API answers to, besides `127.0.0.1`, `localhost` and `[::1]`: names without ports, separated by commas. Any other `Host` gets 421, and under `/api/` an `Origin` with any other host gets 403 (`security.md`). Set it behind a reverse proxy. |
 | `ALEPH_REPOS_DIR` | `./docker/no-repos` | Read by Compose, not by a process: the folder of repositories on the host. |
+| `ALEPH_WORKER_MEMORY` | `3g` | Read by Compose: the most memory the worker may use, swap included ("Index jobs"). |
 
 A bad value stops the process at startup. Every problem is reported at once, without the value.
 
@@ -53,6 +54,11 @@ services:
 
 Registering a repository queues its first job, and the worker takes it within 2 seconds, or after the job it is on.
 `indexing.md` says what a job records, what ends one and its limits. None of the limits is configurable.
+
+The worker's container is limited to 3 GB (`ALEPH_WORKER_MEMORY`), with no swap on top. That is reckoned as about
+1.3 GB for 500,000 elements, as measured, 512 MiB for the parser, and the rest for Git and the list of files. A
+repository that needs more ends the worker, which starts again; the job is taken up 60 seconds later and fails after
+four attempts. Raise the limit for a very large repository.
 
 Stopping the worker is safe at any time: a job it was on goes back to the queue. A job of a worker that was killed is
 claimed again after 60 seconds at most. Each uses one of its four attempts, so a job restarted four times fails.
