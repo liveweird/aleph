@@ -6,6 +6,15 @@ BLOOD := $(TOOLS) run --rm -T blood
 NODE := $(TOOLS) run --rm -T node
 # The isolated stack for the black-box tests (e2e/compose.e2e.yaml).
 E2E := docker compose -p aleph-e2e -f docker-compose.yaml -f e2e/compose.e2e.yaml
+# The parser tool's images, built from the Dockerfile's own stages.
+PARSER_IMAGE ?= aleph-parser-build
+PARSER_TEST_IMAGE ?= aleph-parser-test
+# Its tests run under what docker-compose.yaml gives the worker that will run it.
+AS_WORKER := --network none --cap-drop ALL --security-opt no-new-privileges:true --read-only --pids-limit 256 \
+	--user 10001 --tmpfs /tmp:exec,mode=1777
+# Its golden streams, written or compared by a container that sees only the parser's tests.
+GOLDEN = docker run --rm --network none --user $(DEV_UID) -v "$(CURDIR)/tools/aleph-syntax/tests:/tests$(1)" \
+	$(PARSER_IMAGE) sh /tests/golden.sh $(2) /opt/aleph-syntax/out/parse-kotlin /tests
 # Docker leaves the empty mount point of the dependency volume in the checkout: remove it and keep
 # the exit status of the command before. `rmdir` never removes a directory that has content.
 UNMOUNT := status=$$?; rmdir web/node_modules 2>/dev/null; exit $$status
@@ -15,7 +24,8 @@ UNMOUNT_E2E := status=$$?; rmdir e2e/node_modules 2>/dev/null; exit $$status
 .PHONY: help toolchain fetch lock check lint check-tests test build shell-blood backend-gate gate \
 	test-db routes up down logs dev-web image-check \
 	web-install contract-gate web-gate gen-api check-routes \
-	e2e-up test-contract test-e2e e2e-down e2e-static
+	e2e-up test-contract test-e2e e2e-down e2e-static \
+	test-parser parser-image corpus check-corpus
 
 help: ## List the targets
 	@grep -hE '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -95,7 +105,20 @@ e2e-down: ## Remove the test stack and its volumes
 image-check: ## Build the runtime image and scan its OS packages
 	sh scripts/image-check.sh
 
-gate: backend-gate web-gate e2e-static image-check ## Every gate
+test-parser: ## Test parse-kotlin, as built and under AddressSanitizer and UBSan
+	docker build --target parser-test -t $(PARSER_TEST_IMAGE) .
+	docker run --rm $(AS_WORKER) $(PARSER_TEST_IMAGE)
+
+parser-image:
+	docker build --target parser-build -t $(PARSER_IMAGE) .
+
+corpus: parser-image ## Rewrite the parser's golden streams
+	$(call GOLDEN,,write)
+
+check-corpus: parser-image ## Fail when a golden stream differs from what the parser writes
+	$(call GOLDEN,:ro,check)
+
+gate: backend-gate web-gate e2e-static test-parser check-corpus image-check ## Every gate
 
 up: ## Build and start Aleph on http://127.0.0.1:8098
 	GIT_SHA=$$(git rev-parse --short HEAD)$$(git diff --quiet HEAD || echo +dirty) GIT_COMMIT_TIME=$$(git log -1 --format=%cI) \

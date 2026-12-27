@@ -100,6 +100,24 @@ What the scan does not cover:
   and is not registered. A repository's name may not hold one either. Anything else, markup included, is returned as it
   is: a client shows it as text.
 
+## Hostile source files
+
+The files of an indexed repository are untrusted, and the parser that reads them is C code. `parse-kotlin` reads them
+first and then confines itself: it can write to its two outputs and use memory and processor time within limits, and it
+can do nothing else. It cannot open a file, reach the network or the database, start a program or trace another process.
+[syntax-format.md](syntax-format.md) "The sandbox" has the steps and the limits.
+
+A file that takes the parser over can still:
+
+- make the run report anything about itself and about the files parsed after it, which end up in that repository's
+  results;
+- read the other files of the same run, which the worker therefore never mixes between repositories;
+- fill the pipes and use up its limits, which the worker bounds;
+- attack the kernel through the few calls that are left.
+
+The worker does not call the parser yet. When it does, it gives the parser an empty environment, so that the database
+password is not in the parser's memory, and checks everything it reads: "Running a batch" in the same document.
+
 ## Password storage
 
 `server/apps/aleph-api/auth/password.blood` is the only code that hashes a password.

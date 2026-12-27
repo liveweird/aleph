@@ -5,6 +5,12 @@ which case the owner may still change it. A reversed decision stays, marked as r
 
 | Date | Decision | Why | By |
 |---|---|---|---|
+| 2026-12-27 | The parser confines itself before it parses: a seccomp list of allowed calls, and anything else kills it. No Landlock. | It reads hostile text in C. The list leaves no call that opens a path or a connection, so Landlock would add nothing. | Claude |
+| 2026-12-27 | The parser may use 512 MiB besides the files it holds. | About three times the worst honest 1 MiB file; one hostile file took 1.5 GiB. | Claude |
+| 2026-12-27 | A parse batch never mixes repositories. | A parser that was taken over can read its whole batch and forge its answers. | Claude |
+| 2026-12-27 | A syntax stream lists every symbol of the grammar, and a reader maps a node name to the set of its ids. | A grammar can use one name for several symbols (13 pairs in Kotlin). Taking the first would lose nodes silently. | Claude |
+| 2026-12-27 | The parser always runs with the `C.UTF-8` locale. | Under another one the same file gives another tree. | Claude |
+| 2026-12-27 | The parser's own time limit is soft, so the worker also bounds the time and memory of each batch. | One long step inside tree-sitter cannot be interrupted; the worst case took 3.9 s against a limit of 0.5 s. | Claude |
 | 2026-12-27 | A repository is refused when a link lies anywhere the Git library would go through, inside the git directory too. | A link at `.git/objects` leads outside the folder as surely as a linked folder. | Claude |
 | 2026-12-27 | Each scan replaces the whole list of found repositories in one transaction. | A reader sees one complete scan, and it does not depend on the clock. | Claude |
 | 2026-12-27 | `ALEPH_REPOS_DIR` may itself be a repository, and a folder that does not exist stops `make up`. | One repository is a common case. A typing mistake would otherwise mount a new, empty folder. | Claude |

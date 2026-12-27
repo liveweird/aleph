@@ -9,7 +9,8 @@
   steps.
 - The API and the worker talk only through PostgreSQL. The worker records the repositories it finds; the API registers
   one of those and queues its index job (`persistence.md`).
-- **Parser tools** (`tools/`, planned): one per language. The worker runs them as subprocesses with a time limit and reads
+- **Parser tools** (`tools/`; Kotlin is built, [syntax-format.md](syntax-format.md)): one per language, not called yet.
+  The worker will run them as subprocesses with a time limit and read
   a syntax-tree stream from their standard output. A tool that crashes or hangs costs one file batch, not the worker.
 
 ## Vocabulary

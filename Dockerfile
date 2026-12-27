@@ -42,6 +42,35 @@ RUN --mount=type=cache,target=/cache/blood,uid=1000 \
     blood pkg fetch && blood check && blood build --release aleph_api.main -o /work/build/aleph-api \
     && blood build --release aleph_worker.main -o /work/build/aleph-worker
 
+# ── parser-build: parse-kotlin, a C program around tree-sitter ──────────────────────────────────
+# The pinned sources are fetched here and every file used is checked against its SHA-256
+# (tools/aleph-syntax/sources.pins). The layers are ordered so that a change to our own C neither
+# fetches again nor compiles the grammar again.
+FROM toolchain AS parser-build
+USER root
+RUN install -d -o dev /opt/aleph-syntax
+USER dev
+WORKDIR /opt/aleph-syntax
+COPY --chown=dev tools/aleph-syntax/fetch.sh tools/aleph-syntax/sources.pins tools/aleph-syntax/sources.sha256 ./
+RUN sh fetch.sh /opt/aleph-syntax/sources
+COPY --chown=dev tools/aleph-syntax/build.sh ./
+RUN sh build.sh vendor release sources out
+COPY --chown=dev tools/aleph-syntax/VERSION tools/aleph-syntax/*.c tools/aleph-syntax/*.h ./
+RUN sh build.sh tool release sources out
+
+# ── parser-test: the same program under AddressSanitizer and UBSan, and its tests ──────────────
+# Built only by `make test-parser`.
+FROM parser-build AS parser-test
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libclang-rt-18-dev \
+    && rm -rf /var/lib/apt/lists/*
+USER dev
+RUN sh build.sh vendor sanitize sources asan && sh build.sh tool sanitize sources asan
+COPY --chown=dev tools/aleph-syntax/tests tests
+RUN sh tests/build.sh sources
+CMD ["sh", "tests/run.sh"]
+
 # ── runtime ────────────────────────────────────────────────────────────────────────────────────
 FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS runtime
 # The upgrade brings in security fixes that are newer than the pinned base image.
@@ -51,6 +80,15 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --no-create-home aleph
 COPY --from=server-build /work/build/aleph-api /work/build/aleph-worker /usr/local/bin/
+COPY --from=parser-build --chown=root:root /opt/aleph-syntax/out/parse-kotlin /usr/local/bin/
+COPY --from=parser-build --chown=root:root /opt/aleph-syntax/out/licenses /usr/share/licenses/aleph-syntax/
+COPY THIRD-PARTY-NOTICES.md /usr/share/licenses/aleph-syntax/
+# The sandbox lists the system calls this image's C library makes: a parse here, of any text, fails
+# the build when an update of the library makes another. Not when cross-building: an emulator cannot
+# install the filter.
+ARG BUILDPLATFORM TARGETPLATFORM
+RUN [ "$BUILDPLATFORM" != "$TARGETPLATFORM" ] \
+    || parse-kotlin --file /usr/share/licenses/aleph-syntax/tree-sitter-unicode.txt > /dev/null
 COPY --from=web-build /web/dist /app/web
 ENV WEB_STATIC_DIR=/app/web
 USER 10001
