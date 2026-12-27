@@ -387,7 +387,28 @@ the repository. Multiplying raw numbers lets one side dominate and hides which o
 
 From what size on a commit says nothing about co-change was tried: more than 50 files (section 4, "Co-change, tried").
 
-**Unstable foundations, tried (2026-12-27, not built)** on Toadie, Flow and Lettuce, without test code:
+**Changes that reach many (counted; not shown yet).** Shared code that keeps changing disturbs those who use it. For a
+file and a type the index job counts the changes that reached at least 5 others, all of them (`reaching`) and with the
+half-life of 90 days (`recent_reaching`).
+
+- **A change reaches** who surely uses a function or value that the commit modified, itself or through other functions
+  and values of the same file or type. A change to a private helper thus reaches those who call the public function in
+  front of it. Candidates and imports do not count, and neither does who only names a type.
+- **A changed constructor reaches who creates the type:** every sure call of a type is a use of its constructors, from
+  inside the file too. So a function that creates it hands the change on.
+- **What a commit added reaches nobody,** and the commit that created a file is no change of it.
+- **Others** are files for a file. For a type they are declarations inside no other, for a nested type too, whose fan-in
+  counts members: it can be used by six and still reach one.
+- **Test code is reached only by changes of test code,** as in fan-in.
+- **The evidence is kept:** for each such change how many it reached and through which member most, and for a file what
+  its changes went along to at most 200 others.
+- **NULL is not measured:** without a count of changes, without a fan-in, and in a revision counted before 0.7.0.
+- **Checked against the trial query** on Toadie, Flow and Lettuce: the same 458 changes that reached many and the same
+  4,187 lines from functions to files. The trial itself had missed constructors called from inside the file, and calls
+  of a type other than `kotlin.instantiates`: 11 changes of files and 13 of types.
+
+**Unstable foundations, tried (2026-12-27)** on Toadie, Flow and Lettuce, without test code. This is what the measure
+above rests on:
 
 - **Fan-in beside recent changes, ranked as hotspots are, mostly finds large services that grow.** A commit that adds a
   function to a class with 190 users reaches none of them. Lettuce's `NotificationType` is second in its list with 25

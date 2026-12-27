@@ -1,0 +1,208 @@
+namespace aleph_worker
+
+/// An element inside `parent`, which has none after `last` in it. A file stands for itself, and what is in it
+/// says which of its declarations it is in.
+priv fn placed(id: i64, parent: i64, last: i64, file: i64, declaration: i64, what: str) -> Placed {
+    Placed {
+        id, parent_id: if id == 0 { .None } else { .Some(parent) }, file_id: if file > 0 { .Some(file) } else { .None },
+        declaration: if declaration > 0 { declaration } else { id }, last_id: last, is_file: what == "file", is_type: what == "type",
+        is_member: what == "member" || what == "constructor" || what == "test", is_constructor: what == "constructor", is_test: what == "test", fanned: id > 0,
+    }
+}
+
+/// A module with a file that has a type and a function beside it, and after it seven files with a function each:
+/// 1 file, 2 type, 3 its constructor, 4 a function, 5 a helper, 6 a type in it, 7 a function of that, 8 the
+/// function beside. The files are 9, 11 and so on, their functions 10, 12 and so on. The last is a test.
+priv fn a_revision() -> Vec<Placed> {
+    let out: Vec<Placed> = [
+        placed(0, 0, 22, 0, 0, "module"), placed(1, 0, 8, 1, 0, "file"), placed(2, 1, 7, 1, 0, "type"), placed(3, 2, 3, 1, 2, "constructor"),
+        placed(4, 2, 4, 1, 2, "member"), placed(5, 2, 5, 1, 2, "member"), placed(6, 2, 7, 1, 2, "type"), placed(7, 6, 7, 1, 2, "member"),
+        placed(8, 1, 8, 1, 0, "member"),
+    ]
+    for i in 0i64..7 {
+        let file = 9 + 2 * i
+        out.push(placed(file, 0, file + 1, file, 0, "file"))
+        out.push(placed(file + 1, file, file + 1, file, 0, if i == 6 { "test" } else { "member" }))
+    }
+    out
+}
+
+priv fn use_of(source: i64, target: i64) -> UseRow { UseRow { source_id: source, target_id: target, calls: true } }
+
+priv fn users_text(users: Vec<User>) -> str {
+    let out: Vec<str> = []
+    for user in users { out.push(if user.direct { "${user.id}" } else { "(${user.id})" }) }
+    std.text.join(out, " ")
+}
+
+test "a member reaches those that use it, and through the others of its file or type those that use them" {
+    // The function 4 calls the helper 5. The function 8 beside the type calls 4.
+    let uses = Uses.new(a_revision(), [use_of(4, 5), use_of(8, 4), use_of(10, 4), use_of(12, 4), use_of(14, 8), use_of(16, 5), use_of(22, 5)])
+    // Seen from the file, 8 is inside, and what uses it is reached as well. The test, 22, is not.
+    assert users_text(uses.of(1, 5, 99)) == "15 (9) (11) (13)"
+    // Seen from the type, 8 is one of the others, and nothing is reached through it.
+    assert users_text(uses.of(2, 5, 99)) == "16 (8) (10) (12)"
+    assert uses.of(1, 5, 2).len() == 2
+    // Those that call each other do not go round for ever.
+    let round = Uses.new(a_revision(), [use_of(4, 5), use_of(5, 4), use_of(10, 5)])
+    assert users_text(round.of(1, 4, 99)) == "(9)"
+}
+
+test "who creates a type uses its constructor, and who only names the type uses nothing of it" {
+    let uses = Uses.new(a_revision(), [use_of(10, 2), UseRow { source_id: 12, target_id: 2, calls: false }, use_of(14, 6), use_of(16, 90)])
+    assert users_text(uses.of(1, 3, 99)) == "9"
+    for member in [4u64, 5, 7, 8] { assert uses.of(1, member, 99).len() == 0 }
+    // A function of the file that creates it hands a change of the constructor on.
+    let inside = Uses.new(a_revision(), [use_of(10, 2), use_of(8, 2), use_of(12, 8)])
+    assert users_text(inside.of(1, 3, 99)) == "9 (11)"
+}
+
+test "an element of test code is reached for by test code too" {
+    let places = a_revision()
+    for id in [1u64, 2] { places[id].is_test = true }
+    let uses = Uses.new(places, [use_of(10, 4), use_of(22, 4)])
+    assert users_text(uses.of(1, 4, 99)) == "9 21"
+}
+
+/// Six files use the function 4, and it uses the helper 5. The function 7 of the nested type has five users.
+priv fn much_used() -> Uses {
+    let rows: Vec<UseRow> = [use_of(4, 5)]
+    for i in 0i64..6 { rows.push(use_of(10 + 2 * i, 4)) }
+    for i in 0i64..5 { rows.push(use_of(10 + 2 * i, 7)) }
+    rows.push(use_of(10, 8))
+    Uses.new(a_revision(), rows)
+}
+
+test "a change that reached many counts for every file and type the member is in, once" {
+    let uses = much_used()
+    let tallies = Tallies.new()
+    for _ in 0..23 { tallies.add(.None, true) }
+    tallies.create(1, 1)
+    tallies.create(2, 1)
+    let reach = Reach.new(23)
+    // The commit that created them, two that modified the helper, one the nested function, one what one file uses.
+    reach.step(mut uses, tallies, a_commit(1, "FIX"), 50, [5])
+    reach.step(mut uses, tallies, a_commit(2, "FIX"), 40, [4, 5, 7])
+    reach.step(mut uses, tallies, a_commit(3, "FIX"), 30, [7])
+    reach.step(mut uses, tallies, a_commit(4, "FIX"), 20, [8])
+    let out: Vec<str> = []
+    for i in 0..23 { if reach.found[i].count > 0 { out.push("$i:${reach.found[i].count}/${reach.found[i].recent}") } }
+    assert std.text.join(out, " ") == "1:2/70 2:2/70 6:2/70"
+}
+
+test "users of several members are added up, each once, and fewer than five are not many" {
+    let rows: Vec<UseRow> = [use_of(10, 4), use_of(12, 4), use_of(14, 4), use_of(12, 8), use_of(16, 8)]
+    let tallies = Tallies.new()
+    for _ in 0..23 { tallies.add(.None, true) }
+    let few = Uses.new(a_revision(), rows)
+    let reach = Reach.new(23)
+    reach.step(mut few, tallies, a_commit(2, "FIX"), 10, [4, 8])
+    assert reach.found[1].count == 0
+    rows.push(use_of(18, 8))
+    let more = Uses.new(a_revision(), rows)
+    let again = Reach.new(23)
+    again.step(mut more, tallies, a_commit(2, "FIX"), 10, [4, 8])
+    assert again.found[1].count == 1 && again.found[2].count == 0
+}
+
+priv fn members_of(ids: Vec<u64>) -> std.BTreeSet<u64> {
+    let out: std.BTreeSet<u64> = std.BTreeSet.new()
+    for id in ids { let _ = out.insert(id) }
+    out
+}
+
+test "a trace says whom each change reached, through what most, and what went along each line" {
+    let uses = much_used()
+    let trace = Trace.new(1)
+    trace.step(mut uses, 7, members_of([5, 8]))
+    trace.step(mut uses, 8, members_of([8]))
+    assert trace.wide == [WideChange { element: 1, commit: 7, reached: 6, member: 5 }]
+    let out: Vec<str> = []
+    for row in trace.files() { out.push("${row.member}-${row.file}:${row.changes}${if row.direct { "" } else { "~" }}") }
+    // The file 9 was reached by both, and in the first of them by two members.
+    assert std.text.join(out, " ") == "1-9:2 1-11:1~ 1-13:1~ 1-15:1~ 1-17:1~ 1-19:1~ 5-9:1~ 5-11:1~ 5-13:1~ 5-15:1~ 5-17:1~ 5-19:1~ 8-9:2"
+}
+
+test "only the files most often reached are kept for a picture, and all of them are counted" {
+    let places: Vec<Placed> = [placed(0, 0, 900, 0, 0, "module"), placed(1, 0, 3, 1, 0, "file"), placed(2, 1, 2, 1, 0, "member"), placed(3, 1, 3, 1, 0, "member")]
+    let rows: Vec<UseRow> = []
+    for i in 0i64..300 {
+        let file = 4 + 2 * i
+        places.push(placed(file, 0, file + 1, file, 0, "file"))
+        places.push(placed(file + 1, file, file + 1, file, 0, "member"))
+        rows.push(use_of(file + 1, 2))
+    }
+    // The last file uses the other one too.
+    rows.push(use_of(603, 3))
+    let uses = Uses.new(places, rows)
+    let trace = Trace.new(1)
+    trace.step(mut uses, 7, members_of([2]))
+    trace.step(mut uses, 8, members_of([3]))
+    let files = trace.files()
+    assert trace.reached.len() == 300 && files[0].file == 602 && files[0].changes == 2
+    assert files.len() == 401 && files[199].member == 1 && files[200].member == 2 && files[400].member == 3
+}
+
+/// What the current revision says of its files and types: `name reaching recent reached`, by name.
+priv fn reach_now() -> str needs { sql.Db } fails { sql.Error } {
+    said(sql"SELECT string_agg(concat_ws(' ', e.name, c.reaching, c.recent_reaching, c.reached), ', ' ORDER BY e.name) FROM repositories r JOIN elements e ON e.revision_id = r.current_revision_id JOIN element_changes c ON c.revision_id = e.revision_id AND c.element_id = e.id WHERE c.reaching IS NOT NULL AND (e.name LIKE 'Rates%' OR c.reaching > 0)")?
+}
+
+priv fn sample_of(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.text.from_utf8_lossy(std.sys.Fs.read("$REPLAY_CORPUS/corpus/reach_${name}.kt")?.view_of())
+}
+
+@tag("db")
+test "a change reaches who surely uses what it modified, and neither tests nor who might" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_reach")?) } {
+            migrated("t_reach")?
+            let (root, path) = fresh()?
+            put("$path/build.gradle.kts", "plugins { kotlin(\"jvm\") }\n")?
+            let main = "$path/src/main/kotlin/shop"
+            let tests = "$path/src/test/kotlin/shop"
+            std.sys.Fs.make_dir_all(main)?
+            std.sys.Fs.make_dir_all(tests)?
+            put("$main/Rates.kt", sample_of("rates")?)?
+            // Five use the function in front of the private one.
+            for i in 1..6 { put("$main/User$i.kt", sample_of("user")?)? }
+            // One only names the type, one creates it, and one calls the same name where a thing that
+            // nobody knows may have it too. The other function has six users, all of them tests.
+            for (file, name) in [("Names", "names"), ("Creates", "creates"), ("Might", "might")] { put("$main/$file.kt", sample_of(name)?)? }
+            for i in 1..7 { put("$tests/Checks$i.kt", sample_of("checks")?)? }
+            saved_all(path, "feat: rates")?
+            put("$main/Rates.kt", sample_of("rates_code")?)?
+            saved_all(path, "fix: the rate")?
+            // Neither what only tests use nor what is new reaches anybody.
+            put("$main/Rates.kt", sample_of("rates_step")?)?
+            saved_all(path, "fix: the step")?
+            put("$main/Rates.kt", sample_of("rates_more")?)?
+            saved_all(path, "feat: none")?
+            let _ = queued("repo", 10)?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                assert run_next(root, Limits.standard(), signals)? is .Published
+                assert sql"SELECT count(*) FROM dependencies d JOIN elements t ON t.revision_id = d.revision_id AND t.id = d.target_id WHERE t.name = 'gross' AND d.certainty = 'CANDIDATE'".scalar<i64>()? == 1
+                assert reach_now()? == "Rates 1 1000 5, Rates.kt 1 1000 5"
+                assert said(sql"SELECT string_agg(concat_ws(' ', e.name, m.name, c.reached, k.summary), ', ' ORDER BY e.id) FROM element_reach_commits c JOIN elements e ON e.revision_id = c.revision_id AND e.id = c.element_id JOIN elements m ON m.revision_id = c.revision_id AND m.id = c.member_id JOIN commits k ON k.id = c.commit_id")? == "Rates.kt scaled 5 fix: the rate, Rates scaled 5 fix: the rate"
+                assert said(sql"SELECT string_agg(concat_ws(' ', m.name, f.name, r.changes, r.direct), ', ' ORDER BY m.id, f.name) FROM element_reach_files r JOIN elements m ON m.revision_id = r.revision_id AND m.id = r.member_id JOIN elements f ON f.revision_id = r.revision_id AND f.id = r.file_id")? == "Rates.kt User1.kt 1 f, Rates.kt User2.kt 1 f, Rates.kt User3.kt 1 f, Rates.kt User4.kt 1 f, Rates.kt User5.kt 1 f, scaled User1.kt 1 f, scaled User2.kt 1 f, scaled User3.kt 1 f, scaled User4.kt 1 f, scaled User5.kt 1 f"
+                // A file that moves takes the changes along that reached many.
+                std.sys.Fs.make_dir_all("$path/src/main/kotlin/shop/money")?
+                let _ = git_in(path, ["mv", "src/main/kotlin/shop/Rates.kt", "src/main/kotlin/shop/money/Rates.kt"])?
+                saved_all(path, "refactor: a folder")?
+                assert again(root, 20, Limits.standard(), signals)? is .Published
+                assert reach_now()? == "Rates 1 1000 5, Rates.kt 1 1000 5"
+                // A job that is stopped while the evidence is stored leaves no numbers, and the next one has them.
+                provide { Meddle("INSERT INTO \"element_reach_commits\"", .Stop, root) } {
+                    assert again(root, 30, Limits.standard(), signals)? is .Released
+                }
+                assert run_next(root, Limits.standard(), signals)? is .Published
+                assert reach_now()? == ""
+                assert again(root, 40, Limits.standard(), signals)? is .Published
+                assert reach_now()? == "Rates 1 1000 5, Rates.kt 1 1000 5"
+            }
+            sql.exec_script("DROP SCHEMA t_reach CASCADE")?
+        }
+    }
+}
