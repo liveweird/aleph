@@ -10,6 +10,38 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    version: "0.4.0",
+    date: "2026-12-27",
+    en: `**Aleph reads the history of your code**
+
+- **Every commit behind the indexed one is read.** The overview has a new section, History, with the number of commits
+  and of the files they changed. When the history is missing, it says why.
+- **What the commits are for.** Features, fixes, reverts, refactorings and upkeep, told from the first line of the
+  message. A commit whose message does not tell is shown as unknown.
+- **What really changed.** A file with only another layout, other comments, other imports or renamed names is told from
+  one whose code changed.
+- **Renamed files are recognised**, and the overview says how many of today's files have a longer history than their path
+  shows.
+- The image is much smaller and no longer has an operating system around the program.
+
+**Index your repositories again** to see their history. The first index reads all commits and takes longer than the next
+ones. The names and emails of the authors are stored in the database, but not shown.`,
+    pl: `**Aleph czyta historię Twojego kodu**
+
+- **Czytany jest każdy commit, z którego wynika ten zindeksowany.** Przegląd ma nową część, Historia, z liczbą commitów
+  i zmienionych w nich plików. Jeśli historii brakuje, jest podane dlaczego.
+- **Czemu służą commity.** Funkcje, poprawki, wycofania, refaktoryzacje i utrzymanie, rozpoznane po pierwszym wierszu
+  opisu. Commit, którego opis tego nie mówi, jest pokazany jako nieznany.
+- **Co naprawdę się zmieniło.** Plik, w którym zmienił się tylko układ, komentarze, importy albo nazwy, jest odróżniony
+  od pliku ze zmienionym kodem.
+- **Zmiany nazw plików są rozpoznawane**, a przegląd mówi, ile dzisiejszych plików ma dłuższą historię, niż pokazuje ich
+  ścieżka.
+- Obraz jest znacznie mniejszy i nie zawiera już systemu operacyjnego wokół programu.
+
+**Zindeksuj repozytoria ponownie**, żeby zobaczyć ich historię. Pierwsze indeksowanie czyta wszystkie commity i trwa
+dłużej niż następne. Nazwiska i adresy e-mail autorów są zapisywane w bazie danych, ale nie są pokazywane.`,
+  },
+  {
     version: "0.3.0",
     date: "2026-12-27",
     en: `**Aleph measures your code**
