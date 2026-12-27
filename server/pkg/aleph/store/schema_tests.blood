@@ -26,7 +26,7 @@ test "released migrations are unchanged" {
         "d107501cfa0cc735caad48aece13ea2bdf141699f35c5c96b19447ec6aa7741f",
         "314c02fafb15ce67385d3713cc1bae16d14f7ee49eda1c0ce09f1f640cd97347",
         "af14d3982925e7f13af66619a8712a1135d8bf5207b6b0861e00a12a046bfa83",
-        "3ff4c4a793413fc4268762e28971724c2817a37aa97bcb1f784999a11a8c5591",
+        "595da3617066b0b1bb2dc35b0219246fa59b4ea7f8ead8ef2a9739ea59ac29d7",
     ]
     let list = migrations()
     assert list.len() == pinned.len()
@@ -49,5 +49,24 @@ test "migrations apply once, and an edited one is refused" {
         let edited = fixture("CREATE TABLE fixture_two (id BIGINT)")
         let outcome: Result<u64, sql.Error> = try sql.migrate(edited)
         assert outcome is .Err(sql.Error.MigrationMismatch { version: 2 })
+    }
+}
+
+/// Migrations run under the statement limit of every connection. One that has to take longer lifts it
+/// for its own transaction (`.claude/docs/persistence.md`).
+@tag("db")
+test "a migration can lift the statement limit for itself alone" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = pool_config("${url}&options=-c%20search_path%3Dt_store_slow") else { assert false; return }
+    // A later option wins: a limit short enough to reach in a test.
+    config.pg.options = std.text.concat(config.pg.options, " -c statement_timeout=200")
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, sql.pg.Open(config) } {
+        sql.exec_script("DROP SCHEMA IF EXISTS t_store_slow CASCADE; CREATE SCHEMA t_store_slow")?
+        let slow: Result<u64, sql.Error> = try sql.migrate([sql.Migration { version: 1, name: "slow", up: "SELECT pg_sleep(0.6)" }])
+        assert slow is .Err(sql.Error.Timeout)
+        assert sql.migrate([sql.Migration { version: 1, name: "slow", up: "SET LOCAL statement_timeout = 0; SELECT pg_sleep(0.6)" }])? == 1
+        // The limit is back for whatever runs next.
+        assert sql"SELECT current_setting('statement_timeout')".scalar<str>()? == "200ms"
+        sql.exec_script("DROP SCHEMA t_store_slow CASCADE")?
     }
 }

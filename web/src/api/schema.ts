@@ -608,8 +608,8 @@ export interface paths {
          *     There are at most 5000 `edges`, the heaviest.
          *
          *     `category`, `kind` and `certainty` (lists) choose which dependencies are counted, never which
-         *     elements are drawn. `external` and `test` choose both. An unknown value, or a `scopeId` the
-         *     revision does not have, is `400`.
+         *     elements are drawn. `external` and `test` choose both. A dependency is test code when its
+         *     source is. An unknown value, or a `scopeId` the revision does not have, is `400`.
          */
         get: operations["getGraph"];
         put?: never;

@@ -11,18 +11,31 @@ namespace aleph.store
 /// What whoever fills the tables has to keep, since queries depend on it:
 ///
 /// - Element ids are dense from 0, and a parent has a smaller id than what it holds. Those of the
-///   repository are in pre-order, so that the elements inside `id` are exactly `id + 1` to
-///   `id + size`. External elements follow all of them and promise no such range: walk their
-///   `parent_id`. `size` counts no element of a framework, so the range holds only while none of
-///   those is numbered inside it.
+///   repository are in pre-order, those a framework declares inside what holds them, so that the
+///   elements inside `id` are exactly `id + 1` to `last_id`, which is `id` itself for one that holds
+///   nothing. External elements follow all of them and have no such range, so their `last_id` is
+///   NULL: walk their `parent_id`.
+/// - `size` is the number of elements inside, those of a framework not counted, as the API shows it.
+///   Only `last_id` says where the ids end.
 /// - `module_id`, `namespace_id`, `file_id` and `declaration_id` hold `aleph.core.Levels.at` of the
-///   element, itself included; `file_id` is also the file it is written in. `path` is set on file
-///   elements only, and so is `file_status`, which says what `Element.read` says.
+///   element, itself included; `file_id` is also the file it is written in. `line_start` and
+///   `line_end` are NULL for what is written in none.
+/// - Every file a plugin claims has a file element, also one that was skipped. `path` is set on file
+///   elements only, and so is `file_status`, which is the `status` of the file's row in `files`; why
+///   a file was skipped is said there.
 /// - `key` is `Element.key`. History follows a declaration by its file and this key, and any other
 ///   element by the key alone, so a file element counts as being in no file for the unique index.
-/// - `size`, `refs` (the references written), `unresolved` and the six `out_` and `in_` counts are
-///   `aleph.core.Weight`: they cover the element with everything inside it, and count dependencies
-///   that cross its boundary. `exact` and `container` count places, `candidate` possible targets.
+/// - `refs` (the references written), `unresolved` and the six `out_` and `in_` counts are
+///   `aleph.core.Weight`, as `size` is: they cover the element with everything inside it, and the
+///   six count dependencies that cross its boundary. `exact` and `container` count places,
+///   `candidate` possible targets.
+/// - Elements are inserted once, after the roll-up: an UPDATE of every row keeps the old ones and
+///   doubles the table.
+/// - A kind never changes its category, because the rows of earlier revisions point to it: a new
+///   meaning gets a new kind.
+/// - `lines` and `modifiers` are arrays, and Blood's `sql.Val` has none: write the text of an array
+///   and `CAST` it, as `{7,7,9}` to `INTEGER[]` and `{"pub(in path)","open"}` to `TEXT[]`, with `\`
+///   before a `"` or a `\` inside a word.
 /// - `connections` counts the `exact` and `container` places, in either direction, that join
 ///   something inside the element to something outside it, both of them in the repository; an
 ///   external element has none. The graph chooses and orders its nodes by it, so that code that only
@@ -49,14 +62,21 @@ CREATE TABLE kinds (
     name VARCHAR(100) NOT NULL,
     plugin VARCHAR(50) NOT NULL,
     category VARCHAR(20) NOT NULL,
-    UNIQUE (target, name)
+    UNIQUE (target, name),
+    CHECK (
+        target = 'ELEMENT'
+            AND category IN ('MODULE', 'NAMESPACE', 'FILE', 'TYPE', 'EXTENSION', 'CALLABLE', 'VALUE')
+        OR target = 'DEPENDENCY'
+            AND category IN ('IMPORT', 'INHERITANCE', 'REALIZATION', 'EXTENSION', 'TYPE_USE', 'CALL', 'ACCESS',
+                'ANNOTATION', 'WIRING'))
 );
 
 CREATE TABLE elements (
     revision_id BIGINT NOT NULL,
     id INTEGER NOT NULL CHECK (id >= 0),
-    parent_id INTEGER CHECK (parent_id < id),
+    parent_id INTEGER CHECK (parent_id >= 0 AND parent_id < id),
     size INTEGER NOT NULL CHECK (size >= 0),
+    last_id INTEGER CHECK (last_id >= id),
     kind_id INTEGER NOT NULL,
     category VARCHAR(10) NOT NULL
         CHECK (category IN ('MODULE', 'NAMESPACE', 'FILE', 'TYPE', 'EXTENSION', 'CALLABLE', 'VALUE')),
@@ -67,33 +87,34 @@ CREATE TABLE elements (
     origin VARCHAR(12) NOT NULL CHECK (origin IN ('WRITTEN', 'GENERATED', 'SYNTHESIZED')),
     visibility VARCHAR(10) CHECK (visibility IN ('PUBLIC', 'MODULE', 'NAMESPACE', 'SUBTYPES', 'PRIVATE')),
     abstractness VARCHAR(8) CHECK (abstractness IN ('ABSTRACT', 'OPEN', 'FINAL')),
-    file_status VARCHAR(20) CHECK (
-        file_status IN ('PARSED', 'FAULTY', 'TOO_LARGE', 'TIMEOUT', 'TOO_DEEP', 'TOO_MANY_NODES', 'UNREADABLE')),
+    file_status VARCHAR(20) CHECK (file_status IN ('INDEXED', 'SYNTAX_ERRORS', 'SKIPPED')),
     module_id INTEGER,
     namespace_id INTEGER,
     file_id INTEGER,
     declaration_id INTEGER,
-    line_start INTEGER,
-    line_end INTEGER,
-    out_exact INTEGER NOT NULL DEFAULT 0,
-    out_container INTEGER NOT NULL DEFAULT 0,
-    out_candidate INTEGER NOT NULL DEFAULT 0,
-    in_exact INTEGER NOT NULL DEFAULT 0,
-    in_container INTEGER NOT NULL DEFAULT 0,
-    in_candidate INTEGER NOT NULL DEFAULT 0,
-    dep_out BIGINT NOT NULL GENERATED ALWAYS AS (out_exact::bigint + out_container) STORED,
-    dep_in BIGINT NOT NULL GENERATED ALWAYS AS (in_exact::bigint + in_container) STORED,
+    line_start INTEGER CHECK (line_start >= 1),
+    line_end INTEGER CHECK (line_end >= line_start),
+    out_exact BIGINT NOT NULL DEFAULT 0,
+    out_container BIGINT NOT NULL DEFAULT 0,
+    out_candidate BIGINT NOT NULL DEFAULT 0,
+    in_exact BIGINT NOT NULL DEFAULT 0,
+    in_container BIGINT NOT NULL DEFAULT 0,
+    in_candidate BIGINT NOT NULL DEFAULT 0,
+    dep_out BIGINT NOT NULL GENERATED ALWAYS AS (out_exact + out_container) STORED,
+    dep_in BIGINT NOT NULL GENERATED ALWAYS AS (in_exact + in_container) STORED,
     connections BIGINT NOT NULL CHECK (connections >= 0),
-    refs INTEGER NOT NULL DEFAULT 0,
-    unresolved INTEGER NOT NULL DEFAULT 0,
+    refs BIGINT NOT NULL DEFAULT 0,
+    unresolved BIGINT NOT NULL DEFAULT 0,
     name VARCHAR(256) COLLATE "C" NOT NULL,
     qualified_name VARCHAR(700) COLLATE "C" NOT NULL,
     path VARCHAR(1024) COLLATE "C",
     key VARCHAR(700) COLLATE "C" NOT NULL,
     detail VARCHAR(500),
-    modifiers TEXT,
+    modifiers TEXT[] CHECK (
+        CASE array_ndims(modifiers) WHEN 1 THEN array_position(modifiers, NULL) IS NULL ELSE cardinality(modifiers) = 0 END),
     evidence TEXT,
     PRIMARY KEY (revision_id, id),
+    CHECK (is_external = (last_id IS NULL)),
     CHECK (file_status IS NULL OR category = 'FILE')
 );
 
@@ -107,7 +128,7 @@ CREATE INDEX idx_elements_dep_in_desc ON elements (revision_id, dep_in DESC, id)
 CREATE INDEX idx_elements_dep_out ON elements (revision_id, dep_out, id);
 CREATE INDEX idx_elements_dep_out_desc ON elements (revision_id, dep_out DESC, id);
 CREATE INDEX idx_elements_category_name ON elements (revision_id, category, name, id);
-CREATE INDEX idx_elements_category_connections ON elements (revision_id, category, connections DESC, id);
+CREATE INDEX idx_elements_category_connections ON elements (revision_id, category, connections DESC, dep_in DESC, id);
 CREATE INDEX idx_elements_kind ON elements (revision_id, kind_id, id);
 
 CREATE TABLE dependencies (
@@ -117,7 +138,11 @@ CREATE TABLE dependencies (
     kind_id INTEGER NOT NULL,
     certainty VARCHAR(10) NOT NULL CHECK (certainty IN ('EXACT', 'CONTAINER', 'CANDIDATE')),
     count INTEGER NOT NULL CHECK (count > 0),
-    lines INTEGER[] NOT NULL CHECK (cardinality(lines) BETWEEN 1 AND least(count, 20)),
+    lines INTEGER[] NOT NULL CHECK (
+        CASE array_ndims(lines)
+            WHEN 1 THEN cardinality(lines) <= least(count, 20) AND array_position(lines, NULL) IS NULL AND 1 <= ALL (lines)
+            ELSE FALSE
+        END),
     note TEXT,
     PRIMARY KEY (revision_id, source_id, target_id, kind_id, certainty)
 );
@@ -131,7 +156,7 @@ CREATE TABLE unresolved_references (
     kind_id INTEGER NOT NULL,
     reason VARCHAR(20) NOT NULL CHECK (reason IN ('NOT_FOUND', 'RECEIVER_UNKNOWN', 'TOO_MANY')),
     count INTEGER NOT NULL CHECK (count > 0),
-    first_line INTEGER NOT NULL,
+    first_line INTEGER NOT NULL CHECK (first_line >= 1),
     name VARCHAR(256) COLLATE "C" NOT NULL,
     PRIMARY KEY (revision_id, id)
 );

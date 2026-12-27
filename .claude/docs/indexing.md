@@ -178,6 +178,9 @@ slow side. Each query ran once after a restart of the server (cold) and then thr
 | Graph of modules, namespaces or files, whole or in a scope | 0.1 to 1.1 s | 0.1 to 1.3 s |
 | Graph of declarations or members in a scope | 0.05 to 1.6 s | 0.02 to 1.5 s |
 
+**The design target is unmeasured in these tables.** They have not been filled to 50,000 files and 2 million elements:
+the times above are for a quarter of that many elements.
+
 One revision takes about 1.9 GB: dependencies 620 MB, roll-ups 700 MB, elements 460 MB, unresolved names 120 MB.
 Inserted 500 rows a statement over one connection, with every index in place: 10,000 elements a second, 67,000
 dependencies, 72,000 unresolved rows and 54,000 roll-up rows, so about three minutes for a revision of this size.
@@ -185,7 +188,8 @@ dependencies, 72,000 unresolved rows and 54,000 roll-up rows, so about three min
 What the queries need, so that they stay this fast:
 
 - **JIT off.** The planner cannot tell how many rows a range of ids holds, expects millions, and then spends 1 s
-  compiling a query that runs for 0.6 s.
+  compiling a query that runs for 0.6 s. The times above hold only with `jit=off` on the API's connections, which comes
+  with the routes that read these tables.
 - **One index probe for each member.** For the declaration graph, join the members of the chosen declarations to
   `dependencies` through `LATERAL ... OFFSET 0`. A plain join scans the whole table: 2.5 to 3 s.
 - **No join of a result with its own ranking.** Ranking the edges with a window function took the module graph from

@@ -4,7 +4,7 @@ namespace aleph.store
 priv fn add_element(
     id: i32, parent: Option<i32>, category: str, name: str, file: Option<i32>, key: str,
 ) -> i64 needs { sql.Db } fails { sql.Error } {
-    sql"INSERT INTO elements (revision_id, id, parent_id, size, kind_id, category, is_external, is_test, origin, in_exact, in_container, in_candidate, connections, file_id, name, qualified_name, key) VALUES (1, $id, ${parent}, 0, 1, $category, FALSE, FALSE, 'WRITTEN', 2, 3, 5, 0, ${file}, $name, $name, $key)".exec()?
+    sql"INSERT INTO elements (revision_id, id, parent_id, size, last_id, kind_id, category, is_external, is_test, origin, in_exact, in_container, in_candidate, connections, file_id, name, qualified_name, key) VALUES (1, $id, ${parent}, 0, $id, 1, $category, FALSE, FALSE, 'WRITTEN', 2, 3, 5, 0, ${file}, $name, $name, $key)".exec()?
 }
 
 /// A dependency of element 2 on element 1, with its lines written as PostgreSQL writes an array.
@@ -19,6 +19,15 @@ priv fn add_rollup(level: str, target: i32, tested: i32) -> i64 needs { sql.Db }
 
 priv fn add_unresolved(id: i32, kind: i32, name: str, reason: str) -> i64 needs { sql.Db } fails { sql.Error } {
     sql"INSERT INTO unresolved_references (revision_id, id, source_id, kind_id, reason, count, first_line, name) VALUES (1, $id, 1, $kind, $reason, 1, 1, $name)".exec()?
+}
+
+priv fn add_kind(target: str, name: str, plugin: str, category: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"INSERT INTO kinds (target, name, plugin, category) VALUES ($target, $name, $plugin, $category)".exec()?
+}
+
+/// The lines element 2 is written on.
+priv fn set_lines(start: i32, end: i32) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE elements SET line_start = $start, line_end = $end WHERE revision_id = 1 AND id = 2".exec()?
 }
 
 @tag("db")
@@ -40,6 +49,28 @@ test "what a revision found is stored, and what breaks the contract is refused" 
 
         let category: Result<i64, sql.Error> = try add_element(3, .Some(0), "CLASS", "c", .None, "c")
         assert category is .Err(sql.Error.Constraint)
+        // A range of ids ends where it starts or later.
+        let range: Result<i64, sql.Error> = try sql"UPDATE elements SET last_id = 1 WHERE revision_id = 1 AND id = 2".exec()
+        assert range is .Err(sql.Error.Constraint)
+        // Elements of the repository have a range, external ones none.
+        let open: Result<i64, sql.Error> = try sql"UPDATE elements SET last_id = NULL WHERE revision_id = 1 AND id = 2".exec()
+        assert open is .Err(sql.Error.Constraint)
+        let outside: Result<i64, sql.Error> = try sql"UPDATE elements SET is_external = TRUE WHERE revision_id = 1 AND id = 2".exec()
+        assert outside is .Err(sql.Error.Constraint)
+        let _ = sql"UPDATE elements SET is_external = TRUE, last_id = NULL WHERE revision_id = 1 AND id = 2".exec()?
+        // Lines start at 1, and end where they start or later.
+        let _ = set_lines(3, 3)?
+        let zeroth: Result<i64, sql.Error> = try set_lines(0, 3)
+        assert zeroth is .Err(sql.Error.Constraint)
+        let backwards: Result<i64, sql.Error> = try set_lines(3, 2)
+        assert backwards is .Err(sql.Error.Constraint)
+        let root: Result<i64, sql.Error> = try sql"UPDATE elements SET parent_id = -1 WHERE revision_id = 1 AND id = 2".exec()
+        assert root is .Err(sql.Error.Constraint)
+        // A kind has a category of its own target.
+        let used: Result<i64, sql.Error> = try add_kind("ELEMENT", "test.call", "test", "CALL")
+        assert used is .Err(sql.Error.Constraint)
+        let typed: Result<i64, sql.Error> = try add_kind("DEPENDENCY", "test.type", "test", "TYPE")
+        assert typed is .Err(sql.Error.Constraint)
         // A parent comes before its child.
         let order: Result<i64, sql.Error> = try add_element(3, .Some(3), "TYPE", "t", .None, "t")
         assert order is .Err(sql.Error.Constraint)
@@ -53,9 +84,21 @@ test "what a revision found is stored, and what breaks the contract is refused" 
         assert module is .Err(sql.Error.UniqueViolation)
         let file: Result<i64, sql.Error> = try add_element(5, .Some(0), "FILE", "b.kt", .Some(5), "file:app/b.kt")
         assert file is .Err(sql.Error.UniqueViolation)
-        // Only a file says whether it was read.
-        let read: Result<i64, sql.Error> = try sql"UPDATE elements SET file_status = 'TIMEOUT' WHERE revision_id = 1 AND id = 2".exec()
+        // Only a file says whether it was read, in the words of the contract.
+        let read: Result<i64, sql.Error> = try sql"UPDATE elements SET file_status = 'SKIPPED' WHERE revision_id = 1 AND id = 2".exec()
         assert read is .Err(sql.Error.Constraint)
+        let why: Result<i64, sql.Error> = try sql"UPDATE elements SET file_status = 'TIMEOUT' WHERE revision_id = 1 AND id = 1".exec()
+        assert why is .Err(sql.Error.Constraint)
+
+        // Modifiers are an array written as text, so one can hold a space, a quote or a backslash.
+        let written = r#"{"pub(in path)","a\"b","c\\d"}"#
+        let _ = sql"UPDATE elements SET modifiers = CAST(${written} AS TEXT[]) WHERE revision_id = 1 AND id = 2".exec()?
+        assert sql"SELECT modifiers[1] FROM elements WHERE revision_id = 1 AND id = 2".scalar<str>()? == "pub(in path)"
+        assert sql"SELECT modifiers[2] FROM elements WHERE revision_id = 1 AND id = 2".scalar<str>()? == r#"a"b"#
+        assert sql"SELECT modifiers[3] FROM elements WHERE revision_id = 1 AND id = 2".scalar<str>()? == r#"c\d"#
+        let missing: Result<i64, sql.Error> = try sql"UPDATE elements SET modifiers = CAST('{open,NULL}' AS TEXT[]) WHERE revision_id = 1 AND id = 2".exec()
+        assert missing is .Err(sql.Error.Constraint)
+        let _ = sql"UPDATE elements SET modifiers = CAST('{}' AS TEXT[]) WHERE revision_id = 1 AND id = 2".exec()?
 
         let _ = add_dependency("EXACT", 30, "{7,7,9}")?
         let _ = add_dependency("CANDIDATE", 1, "{7}")?
@@ -69,6 +112,10 @@ test "what a revision found is stored, and what breaks the contract is refused" 
         assert more is .Err(sql.Error.Constraint)
         let long: Result<i64, sql.Error> = try add_dependency("CONTAINER", 30, "{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21}")
         assert long is .Err(sql.Error.Constraint)
+        for lines in ["{0}", "{NULL}", "{{1,2}}"] {
+            let refused: Result<i64, sql.Error> = try add_dependency("CONTAINER", 30, lines)
+            assert refused is .Err(sql.Error.Constraint)
+        }
 
         let _ = add_rollup("FILE", 1, 0)?
         // The declaration and member levels are counted when asked for, never summed up.
@@ -86,6 +133,142 @@ test "what a revision found is stored, and what breaks the contract is refused" 
         assert row is .Err(sql.Error.UniqueViolation)
         let reason: Result<i64, sql.Error> = try add_unresolved(3, 1, "x", "GAVE_UP")
         assert reason is .Err(sql.Error.Constraint)
+        let line: Result<i64, sql.Error> = try sql"UPDATE unresolved_references SET first_line = 0 WHERE revision_id = 1 AND id = 0".exec()
+        assert line is .Err(sql.Error.Constraint)
         sql.exec_script("DROP SCHEMA t_results_tables CASCADE")?
+    }
+}
+
+/// The contract's word for each element category of the core. The match names every variant, so a
+/// new one stops the build here until the columns take it.
+priv fn element_words() -> Vec<str> {
+    let words: Vec<str> = []
+    let next: Option<aleph.core.ElementCategory> = .Some(.Module)
+    while next is .Some(category) {
+        next = match category {
+            .Module => { words.push("MODULE"); .Some(.Namespace) }
+            .Namespace => { words.push("NAMESPACE"); .Some(.File) }
+            .File => { words.push("FILE"); .Some(.Type) }
+            .Type => { words.push("TYPE"); .Some(.Extension) }
+            .Extension => { words.push("EXTENSION"); .Some(.Callable) }
+            .Callable => { words.push("CALLABLE"); .Some(.Value) }
+            .Value => { words.push("VALUE"); .None }
+        }
+    }
+    words
+}
+
+/// The same for the dependency categories.
+priv fn dependency_words() -> Vec<str> {
+    let words: Vec<str> = []
+    let next: Option<aleph.core.DependencyCategory> = .Some(.Import)
+    while next is .Some(category) {
+        next = match category {
+            .Import => { words.push("IMPORT"); .Some(.Inheritance) }
+            .Inheritance => { words.push("INHERITANCE"); .Some(.Realization) }
+            .Realization => { words.push("REALIZATION"); .Some(.Extension) }
+            .Extension => { words.push("EXTENSION"); .Some(.TypeUse) }
+            .TypeUse => { words.push("TYPE_USE"); .Some(.Call) }
+            .Call => { words.push("CALL"); .Some(.Access) }
+            .Access => { words.push("ACCESS"); .Some(.Annotation) }
+            .Annotation => { words.push("ANNOTATION"); .Some(.Wiring) }
+            .Wiring => { words.push("WIRING"); .None }
+        }
+    }
+    words
+}
+
+@tag("db")
+test "every word the core and the contract have is stored" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = pool_config("${url}&options=-c%20search_path%3Dt_results_words") else { assert false; return }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, sql.pg.Open(config) } {
+        sql.exec_script("DROP SCHEMA IF EXISTS t_results_words CASCADE; CREATE SCHEMA t_results_words")?
+        let _ = sql.migrate(migrations())?
+        let _ = add_element(0, .None, "MODULE", "app", .None, "module:app")?
+        let id: i32 = 1
+        for word in element_words() {
+            let _ = add_kind("ELEMENT", "test.$word", "test", word)?
+            let _ = add_element(id, .Some(0), word, word, .None, "key:$word")?
+            id += 1
+        }
+        for word in dependency_words() { let _ = add_kind("DEPENDENCY", "test.$word", "test", word)? }
+
+        // The rest has no type in the core: these are the contract's words.
+        for certainty in ["EXACT", "CONTAINER", "CANDIDATE"] {
+            let _ = add_dependency(certainty, 1, "{1}")?
+            let _ = add_rollup("FILE", 1, 0)?
+            let _ = sql"UPDATE dependency_rollups SET certainty = $certainty, target_id = 3 WHERE target_id = 1 AND certainty = 'EXACT'".exec()?
+        }
+        for level in ["MODULE", "NAMESPACE"] { let _ = add_rollup(level, 1, 0)? }
+        let reason_id: i32 = 0
+        for reason in ["NOT_FOUND", "RECEIVER_UNKNOWN", "TOO_MANY"] {
+            let _ = add_unresolved(reason_id, 1, "find", reason)?
+            reason_id += 1
+        }
+        for origin in ["WRITTEN", "GENERATED", "SYNTHESIZED"] {
+            let _ = sql"UPDATE elements SET origin = $origin WHERE revision_id = 1 AND id = 0".exec()?
+        }
+        for visibility in ["PUBLIC", "MODULE", "NAMESPACE", "SUBTYPES", "PRIVATE"] {
+            let _ = sql"UPDATE elements SET visibility = $visibility WHERE revision_id = 1 AND id = 0".exec()?
+        }
+        for abstractness in ["ABSTRACT", "OPEN", "FINAL"] {
+            let _ = sql"UPDATE elements SET abstractness = $abstractness WHERE revision_id = 1 AND id = 0".exec()?
+        }
+        let _ = add_element(id, .Some(0), "FILE", "a.kt", .Some(id), "file:app/a.kt")?
+        for status in ["INDEXED", "SYNTAX_ERRORS", "SKIPPED"] {
+            assert sql"UPDATE elements SET file_status = $status WHERE revision_id = 1 AND id = $id".exec()? == 1
+        }
+        sql.exec_script("DROP SCHEMA t_results_words CASCADE")?
+    }
+}
+
+/// Text of `count` letters of two bytes each: a column counts letters.
+priv fn letters(count: u64) -> str { std.text.repeat("Ł", count) }
+
+@tag("db")
+test "the columns take what the core can produce in size, and a search by name has its index" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = pool_config("${url}&options=-c%20search_path%3Dt_results_limits") else { assert false; return }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, sql.pg.Open(config) } {
+        sql.exec_script("DROP SCHEMA IF EXISTS t_results_limits CASCADE; CREATE SCHEMA t_results_limits")?
+        let _ = sql.migrate(migrations())?
+        let _ = add_element(0, .None, "FILE", "a.kt", .Some(0), "file:app/a.kt")?
+
+        // Counts are not held to 32 bits.
+        let many: i64 = 5_000_000_000
+        let _ = sql"UPDATE elements SET out_exact = $many, out_container = 1, out_candidate = $many, in_exact = $many, in_container = 1, in_candidate = $many, connections = $many, refs = $many, unresolved = $many WHERE revision_id = 1 AND id = 0".exec()?
+        assert sql"SELECT dep_out FROM elements WHERE revision_id = 1 AND id = 0".scalar<i64>()? == 5_000_000_001
+        assert sql"SELECT dep_in FROM elements WHERE revision_id = 1 AND id = 0".scalar<i64>()? == 5_000_000_001
+        let _ = sql"INSERT INTO dependency_rollups (revision_id, level, source_id, target_id, kind_id, certainty, count, test_count) VALUES (1, 'FILE', 0, 1, 1, 'EXACT', $many, $many)".exec()?
+
+        // Each text column takes its length and no letter more.
+        let _ = sql"UPDATE elements SET name = ${letters(256)}, qualified_name = ${letters(700)}, key = ${letters(700)}, path = ${letters(1024)}, detail = ${letters(500)} WHERE revision_id = 1 AND id = 0".exec()?
+        let name: Result<i64, sql.Error> = try sql"UPDATE elements SET name = ${letters(257)} WHERE revision_id = 1 AND id = 0".exec()
+        assert name is .Err(sql.Error.Decode)
+        let qualified: Result<i64, sql.Error> = try sql"UPDATE elements SET qualified_name = ${letters(701)} WHERE revision_id = 1 AND id = 0".exec()
+        assert qualified is .Err(sql.Error.Decode)
+        let key: Result<i64, sql.Error> = try sql"UPDATE elements SET key = ${letters(701)} WHERE revision_id = 1 AND id = 0".exec()
+        assert key is .Err(sql.Error.Decode)
+        let path: Result<i64, sql.Error> = try sql"UPDATE elements SET path = ${letters(1025)} WHERE revision_id = 1 AND id = 0".exec()
+        assert path is .Err(sql.Error.Decode)
+        let detail: Result<i64, sql.Error> = try sql"UPDATE elements SET detail = ${letters(501)} WHERE revision_id = 1 AND id = 0".exec()
+        assert detail is .Err(sql.Error.Decode)
+        let _ = add_unresolved(0, 1, letters(256), "NOT_FOUND")?
+        let unbound: Result<i64, sql.Error> = try add_unresolved(1, 1, letters(257), "NOT_FOUND")
+        assert unbound is .Err(sql.Error.Decode)
+        let _ = add_kind("ELEMENT", letters(100), letters(50), "TYPE")?
+        let kind: Result<i64, sql.Error> = try add_kind("ELEMENT", letters(101), "test", "TYPE")
+        assert kind is .Err(sql.Error.Decode)
+        let plugin: Result<i64, sql.Error> = try add_kind("ELEMENT", "test.type", letters(51), "TYPE")
+        assert plugin is .Err(sql.Error.Decode)
+
+        // Among many names, a rare one is found through the trigram index.
+        let _ = add_element(1, .Some(0), "TYPE", "OrderService", .Some(0), "type:OrderService")?
+        let _ = sql"INSERT INTO elements (revision_id, id, parent_id, size, last_id, kind_id, category, is_external, is_test, origin, connections, name, qualified_name, key) SELECT 1, g, 0, 0, g, 1, 'TYPE', FALSE, FALSE, 'WRITTEN', 0, md5(g::text), md5(g::text), md5(g::text) FROM generate_series(10, 20009) AS g".exec()?
+        sql.exec_script("ANALYZE elements")?
+        let plan = sql"EXPLAIN (FORMAT JSON) SELECT id FROM elements WHERE revision_id = 1 AND name COLLATE \"default\" ILIKE '%service%'".scalar<str>()?
+        assert std.text.contains(plan, "idx_elements_name_trgm")
+        sql.exec_script("DROP SCHEMA t_results_limits CASCADE")?
     }
 }

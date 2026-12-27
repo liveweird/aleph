@@ -11,6 +11,10 @@ PostgreSQL 18. `server/pkg/aleph/store` owns the connection settings and the who
 - Each migration runs in its own transaction, so a script cannot contain transaction control or
   `CREATE INDEX CONCURRENTLY`.
 - `/readyz` answers 503 until the schema is up to date.
+- A migration runs under the statement limit of every connection, 5 seconds. Building an index or changing the type of
+  a column on a filled table takes longer: such a script starts with `SET LOCAL statement_timeout = 0;`, which holds for
+  its own transaction only (`schema_tests.blood` tries it). The other way out is for the tables of migration 6: all they
+  hold is derived from Git, so a migration can drop and recreate them, and the repositories are queued again.
 - A table migration has a file of its own; `worker_heartbeats` is still in `schema.blood`. `schema_tests.blood` pins
   the SHA-256 of every migration, so a new one adds a line there.
 
@@ -73,7 +77,8 @@ Migration 6 (`results_tables.blood`) holds `kinds`, `elements`, `dependencies`, 
 `unresolved_references`; nothing writes them yet. The large tables have no foreign keys, and every index starts with
 `revision_id`, the name search apart. The migration's comment lists what a writer has to keep. The queries depend most
 on this: element ids are dense, and those of the repository are in pre-order, so that the elements inside `id` are
-`id + 1` to `id + size`. External elements follow them and have no such range.
+`id + 1` to `last_id`. `size` counts fewer where a framework declares elements in between. External elements follow them
+and have no such range, so their `last_id` is NULL.
 
 `elements.connections` is what a graph chooses its nodes by. A roll-up row with `source_id` = `target_id` is a sum inside
 one element: every query of a graph or a list leaves it out.
