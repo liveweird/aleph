@@ -1,0 +1,56 @@
+/// Migration 12: how many others a change of a file or type reached. Released SQL never changes: add a
+/// migration instead.
+namespace aleph.store
+
+/// These rows follow from the history, the dependencies and the rules, and a migration may drop them.
+///
+/// What whoever writes them has to keep:
+///
+/// - They belong to a revision, and count only when it has the component `changes`. A revision counted by its
+///   rules version 1 has NULL in the new columns, which is not measured and never 0.
+/// - A commit *reaches* the others that surely use a function or value it modified, directly or through others
+///   of the same file or type. Others are files for a file. For a type they are declarations inside no other, for
+///   a nested type too, whose fan-in counts members. They are those of the revision, not of the day of the commit.
+/// - `reaching` counts the changes that reached many, and `recent_reaching` the same as `recent` does, in
+///   thousandths. Only files and types have them, and only with a fan-in. How many are many, the rules say.
+/// - `reached` is how many others all changes of the element reached together. Only an element with a change
+///   that reached many has it, and only such an element has rows in the two tables. NULL beside a `reaching` of 0
+///   therefore does not say that the element was not measured.
+/// - `element_reach_commits` has the changes that reached many: how many others, and through which of the
+///   changed members most of them.
+/// - `element_reach_files` has, for a file, what its changes went along: `changes` commits that modified the
+///   member reached `file_id`, which uses the member itself where `direct`, and else something that uses it. The
+///   row whose member is the element itself stands for all of them: it counts the commits that reached the file,
+///   at most the sum of the others, and is `direct` where one of them is. Of many reached files only those most
+///   often reached have rows, so `reached` may be more.
+/// - Elements are named by their ids in the revision.
+priv const REACH_TABLES: str = r#"
+ALTER TABLE element_changes
+    ADD COLUMN reaching INTEGER CHECK (reaching BETWEEN 0 AND changes),
+    ADD COLUMN recent_reaching BIGINT CHECK (recent_reaching BETWEEN 0 AND recent),
+    ADD COLUMN reached INTEGER CHECK (reached > 0),
+    ADD CHECK (num_nulls(reaching, recent_reaching) IN (0, 2)),
+    ADD CHECK (reaching > 0 OR recent_reaching = 0),
+    ADD CHECK ((reached IS NOT NULL) = (COALESCE(reaching, 0) > 0));
+
+CREATE TABLE element_reach_commits (
+    revision_id BIGINT NOT NULL,
+    element_id INTEGER NOT NULL,
+    commit_id BIGINT NOT NULL,
+    reached INTEGER NOT NULL CHECK (reached > 0),
+    member_id INTEGER NOT NULL CHECK (member_id > element_id),
+    PRIMARY KEY (revision_id, element_id, commit_id)
+);
+
+CREATE TABLE element_reach_files (
+    revision_id BIGINT NOT NULL,
+    element_id INTEGER NOT NULL,
+    member_id INTEGER NOT NULL CHECK (member_id >= element_id),
+    file_id INTEGER NOT NULL CHECK (file_id <> element_id),
+    changes INTEGER NOT NULL CHECK (changes > 0),
+    direct BOOLEAN NOT NULL,
+    PRIMARY KEY (revision_id, element_id, member_id, file_id)
+);
+"#
+
+priv fn reach_tables() -> sql.Migration { sql.Migration { version: 12, name: "reach", up: REACH_TABLES.clone() } }

@@ -188,6 +188,22 @@ has to keep.
 - `CO_CHANGE_RULES` (`co_changes.blood`) is the version of the counting: raise it when the same history would give other
   pairs, or set others aside.
 
+Migration 12 (`reach_tables.blood`) holds how many others a change reached (`model.md` section 3). Its comment lists what
+a writer has to keep.
+
+- `element_changes` gets `reaching`, `recent_reaching` and `reached`. NULL in the first two is not measured: a revision
+  counted before has it everywhere, although it has the component `changes`. `reached` is NULL too where no change
+  reached many.
+- There is no index for sorting by them. The API's lists start from `elements`, so none on this table would be used, and
+  sorting 10,000 files among 200,000 elements took 11 ms.
+- `element_reach_commits` has the changes that reached many, and `element_reach_files` what the changes of a file went
+  along, from its functions and values to the files. Reading the second from the dependencies when asked takes 12 to
+  17 ms on the three projects, but would put the rule a second time, as SQL, into the API.
+- In `element_reach_files` the row whose member is the file itself counts the commits that reached the other file. It is
+  not the sum of the others: one commit can modify two functions that the file uses.
+- Both belong to a revision and are swept with it. An Aleph older than 0.7.0 that runs on this schema after a rollback
+  does not know them, so the rows of a revision that it sweeps stay. They are few.
+
 ### Name search and `pg_trgm`
 
 Element names are searched through a trigram index, so the database needs the extension `pg_trgm`. The migration
@@ -228,7 +244,7 @@ rest on these statistics ("What the queries need" in `indexing.md`). The reads o
 400,000 elements one element took 313 ms and a search by name 143 ms in a revision the statistics did not know, against
 1 ms analyzed.
 
-- The job analyzes eight tables. `ANALYZE` of the four there were before `element_measures` took 180 to 354 ms a job on
+- `ANALYZE` of the four there were before `element_measures` took 180 to 354 ms a job on
   Toadie, Flow and Lettuce, with up to nine revisions held. It reads a sample of 30,000 rows a table, so it does not grow
   with a table past that.
 - Sweeping needs no `ANALYZE`: it removes revisions nobody asks for, and the rest stay in the statistics.
