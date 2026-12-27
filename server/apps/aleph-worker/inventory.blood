@@ -62,7 +62,8 @@ pub fn Listing.step(mut listing: Listing, mut opened: Opened) -> bool needs { st
     let entries = opened.entries(listing.trees[listing.next])?
     let prefix = listing.paths[listing.next].clone()
     listing.next += 1
-    let names: std.Set<str> = std.Set.new()
+    // An ordered set: the names are the repository's, and nothing keeps them from colliding in a hash.
+    let names: std.BTreeSet<str> = std.BTreeSet.new()
     for child in entries {
         listing.entries += 1
         if listing.entries > listing.limits.entries { fail failure(.TooManyEntries, "") }
@@ -115,6 +116,9 @@ pub struct FileRow {
     pub skip_reason: Option<str>,
 }
 
+/// The largest size a row can hold.
+priv const LARGEST_STORED_SIZE: u64 = 9_223_372_036_854_775_807
+
 /// The row for `found`, reading the file when it is one to record. `stopped` says that the worker
 /// stopped twice while reading it, so it is not read again.
 pub fn row_of(found: Found, mut opened: Opened, limits: Limits, stopped: bool) -> FileRow needs { std.sys.Fs } fails { Failure } {
@@ -132,7 +136,8 @@ pub fn row_of(found: Found, mut opened: Opened, limits: Limits, stopped: bool) -
                 .None => row.skip_reason = .Some("TOO_LARGE"),
                 .Some(header) => {
                     if !(header.kind is .Blob) { fail failure(.Corrupt, "") }
-                    row.bytes = .Some(header.size.to_i64())
+                    // A header may claim any size; one the column cannot hold is not kept.
+                    if header.size <= LARGEST_STORED_SIZE { row.bytes = .Some(header.size.to_i64()) }
                     if header.size > limits.max_file_bytes {
                         row.skip_reason = .Some("TOO_LARGE")
                     } else {

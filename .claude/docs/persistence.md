@@ -53,8 +53,13 @@ to act on. `phase`, `files_done`, `files_total` and `current_path` are its progr
 ## Revisions
 
 - At most one revision of a repository is `BUILDING` and one `READY`; two partial unique indexes hold it.
-- A reader starts from `repositories.current_revision_id`. A `BUILDING` revision is half written and a `SWEPT` one has
-  no files left: neither is ever served.
+- A revision is readable when it is `READY`, or `DISCARDED` with `indexed_at`. A `BUILDING` one is half written, a
+  `DISCARDED` one without `indexed_at` was given up half written, and a `SWEEPING` or `SWEPT` one has lost rows: none
+  of these is ever served. A reader starts from `repositories.current_revision_id`.
+- The status only moves forward, and `SWEEPING` is committed with the first delete. So a reader that reads the rows and
+  then finds the revision still readable has read all of them.
+- The sweeper takes a revision's row with `FOR UPDATE SKIP LOCKED` and holds it while it deletes, so two workers never
+  work on one. It deletes large rows only: the revision, `revision_counts` and `revision_components` stay.
 - `files` has no foreign key, like every large table. Its paths sort by bytes (`COLLATE "C"`).
 - `revision_counts` holds `(metric, key, value)`: `files` by status and `no_language`, `skipped` by reason, `unlisted`
   by reason, `plugin` by id, `bytes`/`read` and `lines`/`read`. A count that would be zero has no row, except

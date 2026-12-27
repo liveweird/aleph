@@ -5,12 +5,15 @@ namespace aleph.store
 /// A revision is one commit of a repository as Aleph recorded it. A job builds it as `BUILDING` in
 /// many small transactions; one last transaction makes it `READY` and the repository's current one.
 /// So a repository has at most one of each, and a reader that follows `current_revision_id` never
-/// sees half of one. The one before is `DISCARDED`, still readable, until the sweeper deletes its
-/// rows and leaves it `SWEPT`.
+/// sees half of one. The one before is `DISCARDED`; so is one that a job gave up, which was never
+/// published and has no `indexed_at`. From before the first row of one is deleted it is
+/// `SWEEPING`, and `SWEPT` when its large rows are gone. Its own row, `revision_counts` and
+/// `revision_components` stay. What may be read is `READY`, or `DISCARDED` with `indexed_at`.
 ///
 /// `files` has no foreign key, like every large table. It holds the files a plugin claims, and the
 /// links and submodules; other files are only counted, in `revision_counts`. `syntax_errors` and
-/// `element_id` are for the parser step; no count means not parsed, which is not zero. `current_path` is the
+/// `element_id` are for the parser step; no count means not parsed, which is not zero. A job reads each
+/// file twice then, so `phase` has `RESOLVING` after `READING`. `current_path` is the
 /// file a job that already failed once is reading, so that the next attempt can leave it out;
 /// `index_job_skips` is that list. `running_ms` is how long the job has run, all attempts together.
 priv const REVISIONS_TABLES: str = r#"
@@ -21,13 +24,13 @@ CREATE TABLE revisions (
     commit_oid VARCHAR(64) NOT NULL,
     commit_time BIGINT NOT NULL,
     commit_summary VARCHAR(500) NOT NULL,
-    status VARCHAR(10) NOT NULL CHECK (status IN ('BUILDING', 'READY', 'DISCARDED', 'SWEPT')),
+    status VARCHAR(10) NOT NULL CHECK (status IN ('BUILDING', 'READY', 'DISCARDED', 'SWEEPING', 'SWEPT')),
     indexed_at BIGINT,
     discarded_at BIGINT,
     swept_at BIGINT,
     CHECK (status <> 'READY' OR indexed_at IS NOT NULL),
     CHECK (status <> 'BUILDING' OR indexed_at IS NULL),
-    CHECK ((status IN ('DISCARDED', 'SWEPT')) = (discarded_at IS NOT NULL)),
+    CHECK ((status IN ('DISCARDED', 'SWEEPING', 'SWEPT')) = (discarded_at IS NOT NULL)),
     CHECK ((status = 'SWEPT') = (swept_at IS NOT NULL))
 );
 
@@ -35,6 +38,7 @@ CREATE INDEX idx_revisions_repository ON revisions (repository_id, id DESC);
 CREATE UNIQUE INDEX uq_revisions_ready_per_repository ON revisions (repository_id) WHERE status = 'READY';
 CREATE UNIQUE INDEX uq_revisions_building_per_repository ON revisions (repository_id) WHERE status = 'BUILDING';
 CREATE INDEX idx_revisions_discarded ON revisions (discarded_at, id) WHERE status = 'DISCARDED';
+CREATE INDEX idx_revisions_sweeping ON revisions (id) WHERE status = 'SWEEPING';
 
 CREATE TABLE revision_components (
     revision_id BIGINT NOT NULL REFERENCES revisions (id),
@@ -55,8 +59,8 @@ CREATE TABLE files (
     revision_id BIGINT NOT NULL,
     path VARCHAR(1024) COLLATE "C" NOT NULL,
     blob_oid VARCHAR(64) NOT NULL,
-    bytes BIGINT,
-    lines BIGINT,
+    bytes BIGINT CHECK (bytes >= 0),
+    lines BIGINT CHECK (lines >= 0),
     plugin VARCHAR(50),
     status VARCHAR(20) NOT NULL CHECK (status IN ('INDEXED', 'SYNTAX_ERRORS', 'SKIPPED')),
     skip_reason VARCHAR(30),
@@ -80,7 +84,7 @@ ALTER TABLE repositories ADD COLUMN current_revision_id BIGINT REFERENCES revisi
 
 ALTER TABLE index_jobs
     ADD COLUMN running_ms BIGINT NOT NULL DEFAULT 0,
-    ADD COLUMN phase VARCHAR(10) CHECK (phase IN ('LISTING', 'READING')),
+    ADD COLUMN phase VARCHAR(10) CHECK (phase IN ('LISTING', 'READING', 'RESOLVING')),
     ADD COLUMN files_done BIGINT NOT NULL DEFAULT 0,
     ADD COLUMN files_total BIGINT,
     ADD COLUMN current_path VARCHAR(1024),

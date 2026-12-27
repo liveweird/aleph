@@ -5,6 +5,7 @@ which case the owner may still change it. A reversed decision stays, marked as r
 
 | Date | Decision | Why | By |
 |---|---|---|---|
+| 2026-12-27 | Sweeping a replaced revision deletes only its large rows (files now, elements and dependencies later). The revision, its counts and what made it stay. | They are small, and a trend over time is made of them. | Claude |
 | 2026-12-27 | A job may run one hour in all, across its attempts, and may lose 100 files to failures. Beyond that it fails. | One worker serves every repository, so files that hang the parser must not block the others for a day. | Claude |
 | 2026-12-27 | A repository over a limit fails as a whole. | A part of a repository would look like all of it. | Claude |
 | 2026-12-27 | A stop of the worker uses up one of a job's four attempts. | The attempt number keeps two workers apart, so it only ever grows. | Claude |

@@ -344,3 +344,31 @@ priv fn kept(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Runnin
         std.sys.IoError { .. } => "io",
     }
 }
+
+@tag("db")
+test "a job whose release or end cannot be written is left running with no file to blame" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_blame")?) } {
+            migrated("t_blame")?
+            let (root, path) = fresh()?
+            let job = queued("repo", 10)?
+            // Only an attempt after the first names each file before it reads it.
+            let _ = sql"UPDATE index_jobs SET attempt = 1".exec()?
+            sql.exec_script("CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''no''; END'; CREATE TRIGGER no_end BEFORE UPDATE ON index_jobs FOR EACH ROW WHEN (NEW.status <> 'RUNNING') EXECUTE FUNCTION refuse()")?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                provide { Meddle("SET current_path = $1", .Stop, root) } {
+                    assert run_next(root, Limits.standard(), signals)? is .Abandoned
+                }
+                assert said(sql"SELECT concat_ws(' ', status, current_path) FROM index_jobs WHERE id = $job")? == "RUNNING"
+                // The same when it fails on a file, and that cannot be written either.
+                std.sys.Fs.remove(loose("${path}/.git", git_in(path, ["rev-parse", "HEAD:src/main/kotlin/B.kt"])?))?
+                let _ = sql"UPDATE index_jobs SET lease_until = 1".exec()?
+                assert run_next(root, Limits.standard(), signals)? is .Abandoned
+                assert said(sql"SELECT concat_ws(' ', status, current_path, (SELECT count(*) FROM index_job_skips)) FROM index_jobs WHERE id = $job")? == "RUNNING 0"
+            }
+            sql.exec_script("DROP SCHEMA t_blame CASCADE")?
+        }
+    }
+}

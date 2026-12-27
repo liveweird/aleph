@@ -105,3 +105,25 @@ test "a cancelled job writes nothing, a removed repository takes no revision, an
         }
     }
 }
+
+@tag("db")
+test "a claim that another one took over starts no revision and publishes none" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_taken")?) } {
+            migrated("t_taken")?
+            let job = queued("a", 10)?
+            let first = claimed("w", 1_000)?
+            let opened = an_opened()?
+            let .Some(revision) = start(first, opened, 2_000)? else { assert false; return }
+            // The lease ran out, and the job was claimed again.
+            let again = claimed("w", 100_000)?
+            assert again.attempt == 2
+            assert start(first, opened, 100_001)? is .None
+            assert !publish(first, revision, Listing.new(opened.tree, Limits.standard()), 100_001)?
+            assert revision_status(revision)? == "DISCARDED"
+            assert job_text(job)? == "RUNNING 2"
+            assert said(sql"SELECT concat_ws(' ', (SELECT count(*) FROM revisions), (SELECT count(*) FROM revision_counts), current_revision_id) FROM repositories")? == "1 0"
+            sql.exec_script("DROP SCHEMA t_taken CASCADE")?
+        }
+    }
+}

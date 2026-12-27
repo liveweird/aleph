@@ -32,7 +32,7 @@ pub fn Duty.index(mut duty: Duty, signals: std.sys.SignalWatcher, move claim: Cl
     let limits = duty.limits
     let running = Running { claim, limits, renew_due: std.sys.Clock.now() + limits.renew_ns }
     let job = running.claim.job
-    try {
+    let ended: Ended = try {
         duty.build(signals, mut running)?
         std.sys.Stdio.eprintln("level=info job=${job} ended=published")
         .Published
@@ -55,11 +55,13 @@ pub fn Duty.index(mut duty: Duty, signals: std.sys.SignalWatcher, move claim: Cl
         },
         _ => {
             std.sys.Stdio.eprintln("level=warn job=${job} ended=abandoned cause=database")
-            // Best effort: with the database gone, the next attempt leaves that file out.
-            let _ = (try forget_reading(running.claim)).ok()
             .Abandoned
         },
     }
+    // A job this worker gives up while it lives is left running with no file to blame: the next
+    // attempt reads them all. Best effort: with the database gone, it leaves that file out.
+    if ended is .Abandoned { let _ = (try forget_reading(running.claim)).ok() }
+    ended
 }
 
 /// What a closing write means: the job ended as `ended`, was someone else's, or stays running.

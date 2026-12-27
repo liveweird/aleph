@@ -146,3 +146,31 @@ test "a turn runs the waiting job, and a stop signal during it ends the worker e
         }
     }
 }
+
+@tag("db")
+test "a sweep that fails is said once, and not as a queue that cannot be reached" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_tidy")?) } {
+            migrated("t_tidy")?
+            let (root, _) = fresh()?
+            provide { std.sys.Signals.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                let duty = Duty.new(root)
+                provide { Meddle("status = 'SWEEPING'", .Break, root) } {
+                    for _ in 0..2 {
+                        assert (duty.turn(signals)? ?? 0) == 2_000_000_000
+                        std.sys.Clock.TestControl.advance(std.time.seconds(3))
+                    }
+                }
+                let said_so: u64 = 0
+                for line in std.sys.Stdio.CaptureControl.stderr_text()?.split("\n") {
+                    assert !line.contains("queue=unavailable")
+                    if line.contains("sweep=failed") { said_so += 1 }
+                }
+                assert said_so == 1
+            }
+            sql.exec_script("DROP SCHEMA t_tidy CASCADE")?
+        }
+    }
+}

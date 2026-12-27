@@ -182,6 +182,43 @@ test "an object that a repack moved is found again" {
     }
 }
 
+test "an object in a pack that git gc replaced is found again, whatever reads it" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let root = mount()?
+        let path = sample(root, "repo")?
+        let _ = git_in(path, ["repack", "-adq"])?
+        // A second commit in a pack of its own: what it did not change stays in the first pack,
+        // which the library has not read when it has read the commit.
+        put("${path}/C.kt", "class D\n")?
+        commit_all(path, "another")?
+        let _ = git_in(path, ["repack", "-dq"])?
+        let readme = git.Oid.from_hex(git_in(path, ["rev-parse", "HEAD:README.md"])?)?
+        let src = git.Oid.from_hex(git_in(path, ["rev-parse", "HEAD:src"])?)?
+        let for_entries = open_head("${path}/.git")?
+        let for_header = open_head("${path}/.git")?
+        let for_blob = open_head("${path}/.git")?
+        let _ = git_in(path, ["repack", "-adq"])?
+        assert for_entries.entries(src)?.len() == 1
+        assert for_header.header(readme)? is .Some(_)
+        assert for_blob.blob(readme)?.len() == 9
+    }
+}
+
+test "a commit dated outside the years 1 to 9999 is held within them" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (_, path) = fresh()?
+        let tree = git_in(path, ["rev-parse", "HEAD^{tree}"])?
+        // Git itself takes no such date, so the commit object is written as it is.
+        let dates: Vec<(str, i64)> = [("9223372036854775807", 253_402_300_799_000), ("9223372036854775", 253_402_300_799_000), ("-9223372036854775807", -62_135_596_800_000), ("-5", -5_000)]
+        for (claimed, kept) in dates {
+            put("${path}/raw", "tree ${tree}\nauthor a <a@example.test> ${claimed} +0000\ncommitter a <a@example.test> ${claimed} +0000\n\nm\n")?
+            let oid = git_in(path, ["hash-object", "-t", "commit", "-w", "--literally", "raw"])?
+            put("${path}/.git/refs/heads/main", "${oid}\n")?
+            assert open_head("${path}/.git")?.commit_time == kept
+        }
+    }
+}
+
 test "a location that is no path below the root, or no repository, is refused" {
     provide { std.sys.SystemFs, std.sys.SystemProcess } {
         let root = mount()?

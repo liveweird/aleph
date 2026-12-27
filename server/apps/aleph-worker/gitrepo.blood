@@ -53,6 +53,9 @@ pub fn failure(problem: Problem, detail: str) -> Failure { Failure { problem, de
 
 /// The most symbolic refs followed from `HEAD`.
 priv const MAX_REF_HOPS: u64 = 5
+/// The years 1 and 9999, as seconds since 1970. A commit may claim any date at all.
+priv const EARLIEST_COMMIT_S: i64 = -62_135_596_800
+priv const LATEST_COMMIT_S: i64 = 253_402_300_799
 /// The longest commit summary kept, in characters.
 priv const MAX_SUMMARY_CHARS: u64 = 200
 
@@ -216,14 +219,20 @@ pub struct Opened {
 pub fn open_head(git_dir: str) -> Opened needs { std.sys.Fs } fails { Failure } {
     try {
         let repo = repo_at(git_dir)
-        let store = git.object.Store.open_dir(repo.objects_dir(), repo.object_format()?)?
-        let (oid, commit) = store.peel_to_commit(head_of(repo)?)?
+        let store = store_at(git_dir)?
+        let head = head_of(repo)?
+        let (oid, commit) = try { store.peel_to_commit(head)? } catch {
+            _ => {
+                store = store_at(git_dir)?
+                store.peel_to_commit(head)?
+            },
+        }
         Opened {
             git_dir: git_dir.clone(),
             store,
             commit: oid.to_hex(),
             tree: commit.tree,
-            commit_time: commit.committer.timestamp * 1_000,
+            commit_time: commit_millis(commit.committer.timestamp),
             summary: summary_of(commit.summary),
         }
     } catch {
@@ -239,18 +248,27 @@ priv fn repo_at(git_dir: str) -> git.Repo {
     git.Repo { root: "", git_dir: git_dir.clone(), common_dir: git_dir.clone(), prefix: "", bare: true }
 }
 
+priv fn store_at(git_dir: str) -> git.object.Store needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let repo = repo_at(git_dir)
+    git.object.Store.open_dir(repo.objects_dir(), repo.object_format()?)?
+}
+
+/// Opens the store anew, for the one second try a read gets. `git gc` runs on a repository that is
+/// in use: it packs loose objects, and it replaces packs that a store reads by their names. What is
+/// wrong for another reason fails the second time too.
+priv fn Opened.reopen(mut opened: Opened) needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    opened.store = store_at(opened.git_dir)?
+}
+
 /// What kind of object `oid` is and how large, or `None` for a loose object too large for the
-/// library to look into. Git repacks a repository while it is in use, so an object that is gone is
-/// looked for once more among the files there are now.
+/// library to look into.
 pub fn Opened.header(mut opened: Opened, oid: git.Oid) -> Option<git.object.Header> needs { std.sys.Fs } fails { Failure } {
     try {
         try { .Some(opened.store.read_header(oid)?) } catch {
-            git.Error.ObjectNotFound => {
-                let repo = repo_at(opened.git_dir)
-                opened.store = git.object.Store.open_dir(repo.objects_dir(), repo.object_format()?)?
+            _ => {
+                opened.reopen()?
                 .Some(opened.store.read_header(oid)?)
             },
-            e => fail e,
         }
     } catch {
         std.sys.IoError { .. } => fail failure(.Unreadable, ""),
@@ -260,9 +278,14 @@ pub fn Opened.header(mut opened: Opened, oid: git.Oid) -> Option<git.object.Head
 }
 
 pub fn Opened.entries(mut opened: Opened, oid: git.Oid) -> Vec<git.object.TreeEntry> needs { std.sys.Fs } fails { Failure } {
-    // Only to find the object: a tree too large for the library fails in the read below.
-    let _ = opened.header(oid)?
-    try { opened.store.read_tree(oid)?.entries } catch {
+    try {
+        try { opened.store.read_tree(oid)?.entries } catch {
+            _ => {
+                opened.reopen()?
+                opened.store.read_tree(oid)?.entries
+            },
+        }
+    } catch {
         std.sys.IoError { .. } => fail failure(.Unreadable, ""),
         _ => fail failure(.Corrupt, ""),
     }
@@ -270,7 +293,14 @@ pub fn Opened.entries(mut opened: Opened, oid: git.Oid) -> Vec<git.object.TreeEn
 
 /// The content of a blob whose size the caller has checked with [[Opened.header]].
 pub fn Opened.blob(mut opened: Opened, oid: git.Oid) -> Vec<u8> needs { std.sys.Fs } fails { Failure } {
-    try { opened.store.read_blob(oid)? } catch {
+    try {
+        try { opened.store.read_blob(oid)? } catch {
+            _ => {
+                opened.reopen()?
+                opened.store.read_blob(oid)?
+            },
+        }
+    } catch {
         std.sys.IoError { .. } => fail failure(.Unreadable, ""),
         _ => fail failure(.Corrupt, ""),
     }
@@ -295,6 +325,12 @@ priv fn head_of(repo: git.Repo) -> git.Oid needs { std.sys.Fs } fails { Failure,
         }
     }
     fail failure(.Corrupt, "REF")
+}
+
+/// A commit's date in milliseconds, held within the years 1 to 9999.
+priv fn commit_millis(seconds: i64) -> i64 {
+    let held = if seconds < EARLIEST_COMMIT_S { EARLIEST_COMMIT_S } else if seconds > LATEST_COMMIT_S { LATEST_COMMIT_S } else { seconds }
+    held * 1_000
 }
 
 /// The first line of a commit message as it is kept: what could break a line or reorder how it

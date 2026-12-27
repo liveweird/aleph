@@ -44,6 +44,8 @@ pub struct Duty {
     priv poll_due: u64,
     /// The last look at the queue failed; said once until one succeeds.
     priv queue_down: bool,
+    /// The last sweep failed; said once until one succeeds.
+    priv sweep_down: bool,
     /// A stop signal arrived. A job that could not put itself back must not keep the worker going.
     priv stopping: bool,
 }
@@ -54,7 +56,7 @@ priv enum Work { Idle, More, Stopped }
 
 /// Everything is due at once.
 pub fn Duty.new(repos_root: str) -> Duty needs { std.sys.Clock } {
-    Duty { repos_root: repos_root.clone(), limits: Limits.standard(), started_at: now_ms(), beat_due: 0, scan_due: 0, summary: "", poll_due: 0, queue_down: false, stopping: false }
+    Duty { repos_root: repos_root.clone(), limits: Limits.standard(), started_at: now_ms(), beat_due: 0, scan_due: 0, summary: "", poll_due: 0, queue_down: false, sweep_down: false, stopping: false }
 }
 
 /// Does what is due. Answers the nanoseconds until something else is, or `None` on a stop signal.
@@ -84,7 +86,7 @@ priv fn Duty.work(mut duty: Duty, signals: std.sys.SignalWatcher) -> Work needs 
         let claimed = claim("worker-${duty.started_at}", now_ms(), duty.limits)?
         duty.queue_down = false
         match claimed {
-            .Nothing => if sweep(now_ms())? { .More } else { .Idle },
+            .Nothing => duty.tidy(),
             .Closed { job, status } => {
                 std.sys.Stdio.eprintln("level=info job=${job} closed=${status}")
                 .More
@@ -102,6 +104,18 @@ priv fn Duty.work(mut duty: Duty, signals: std.sys.SignalWatcher) -> Work needs 
             .Idle
         },
     }
+}
+
+/// Sweeps a step. A sweep that fails says nothing about the queue, so it is told apart.
+priv fn Duty.tidy(mut duty: Duty) -> Work needs { sql.Db, std.sys.Clock, std.sys.Stdio } {
+    let swept: Result<bool, sql.Error> = try sweep(now_ms())
+    if swept is .Err(_) {
+        if !duty.sweep_down { std.sys.Stdio.eprintln("level=warn sweep=failed") }
+        duty.sweep_down = true
+        return .Idle
+    }
+    duty.sweep_down = false
+    if swept is .Ok(true) { .More } else { .Idle }
 }
 
 /// Beats when a beat is due, and says whether a stop signal arrived. Long work calls it between

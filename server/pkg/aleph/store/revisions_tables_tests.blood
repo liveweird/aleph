@@ -9,7 +9,7 @@ priv fn a_job() -> (i64, i64) needs { sql.Db } fails { sql.Error } {
 
 priv fn add_revision(repository: i64, job: i64, status: str) -> i64 needs { sql.Db } fails { sql.Error } {
     let indexed: Option<i64> = if status == "BUILDING" { .None } else { .Some(2) }
-    let discarded: Option<i64> = if status == "DISCARDED" || status == "SWEPT" { .Some(3) } else { .None }
+    let discarded: Option<i64> = if status == "BUILDING" || status == "READY" { .None } else { .Some(3) }
     let swept: Option<i64> = if status == "SWEPT" { .Some(4) } else { .None }
     sql"INSERT INTO revisions (repository_id, job_id, commit_oid, commit_time, commit_summary, status, indexed_at, discarded_at, swept_at) VALUES ($repository, $job, 'abc', 1, 's', $status, ${indexed}, ${discarded}, ${swept}) RETURNING id".scalar<i64>()?
 }
@@ -30,6 +30,7 @@ test "a repository has one revision being built and one current, and each carrie
         let ready = add_revision(repository, job, "READY")?
         for _ in 0..2 {
             let _ = add_revision(repository, job, "DISCARDED")?
+            let _ = add_revision(repository, job, "SWEEPING")?
             let _ = add_revision(repository, job, "SWEPT")?
         }
         for status in ["BUILDING", "READY"] {
@@ -78,7 +79,34 @@ test "a file is listed once, a skipped one with its reason and a recorded one wi
         assert sql"SELECT count(*)::BIGINT FROM files WHERE syntax_errors IS NULL AND element_id IS NULL".scalar<i64>()? == 2
         let negative: Result<i64, sql.Error> = try sql"UPDATE files SET syntax_errors = -1".exec()
         assert negative is .Err(sql.Error.Constraint)
+        for change in [sql"UPDATE files SET bytes = -1", sql"UPDATE files SET lines = -1"] {
+            let refused: Result<i64, sql.Error> = try change.exec()
+            assert refused is .Err(sql.Error.Constraint)
+        }
         assert sql"SELECT string_agg(indexname || ' ' || regexp_replace(indexdef, '^.*USING btree ', ''), ', ' ORDER BY indexname) FROM pg_indexes WHERE schemaname = 't_files_table' AND indexname IN ('idx_files_status', 'idx_index_jobs_repository_history', 'idx_index_jobs_repository_id')".scalar<str>()? == "idx_files_status (revision_id, status, path), idx_index_jobs_repository_history (repository_id, requested_at DESC, id), idx_index_jobs_repository_id (repository_id, id)"
         sql.exec_script("DROP SCHEMA t_files_table CASCADE")?
+    }
+}
+
+@tag("db")
+test "the revisions migration applies to a database that already holds repositories and jobs" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = pool_config("${url}&options=-c%20search_path%3Dt_revisions_upgrade") else { assert false; return }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, sql.pg.Open(config) } {
+        sql.exec_script("DROP SCHEMA IF EXISTS t_revisions_upgrade CASCADE; CREATE SCHEMA t_revisions_upgrade")?
+        let before: Vec<sql.Migration> = []
+        let all = migrations()
+        for i in 0..4 { before.push(all[i].clone()) }
+        assert sql.migrate(before)? == 4
+        let user = add_owner()?
+        let repository = add_repository("Aleph", "aleph", user)?
+        let _ = add_job(repository, "SUCCEEDED", user)?
+        let _ = add_job(repository, "PENDING", user)?
+        let other = add_repository("Other", "other", user)?
+        let _ = sql"INSERT INTO index_jobs (repository_id, status, requested_by_user_id, requested_at, lease_owner, lease_until) VALUES ($other, 'RUNNING', $user, 1, 'w', 2)".exec()?
+        assert sql.migrate(migrations())? == all.len() - 4
+        assert sql"SELECT string_agg(concat_ws(' ', status, running_ms, files_done, phase, revision_id), ', ' ORDER BY id) FROM index_jobs".scalar<str>()? == "SUCCEEDED 0 0, PENDING 0 0, RUNNING 0 0"
+        assert sql"SELECT count(*)::BIGINT FROM repositories WHERE current_revision_id IS NULL".scalar<i64>()? == 2
+        sql.exec_script("DROP SCHEMA t_revisions_upgrade CASCADE")?
     }
 }

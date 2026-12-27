@@ -1,7 +1,8 @@
 /// Deleting what nobody reads any more, in bounded steps, while no job is waiting.
 namespace aleph_worker
 
-/// How long a replaced revision stays readable, for a reader that started before the switch.
+/// How long a replaced revision stays readable, for a reader that started before the switch. Only
+/// then does the sweeper make it `SWEEPING`.
 priv const KEEP_DISCARDED_MS: i64 = 600_000
 /// The most rows one statement deletes.
 priv const SWEEP_ROWS: i64 = 5_000
@@ -11,12 +12,37 @@ priv const RETIRE_REPOSITORIES: i64 = 100
 /// Does one step. True when there may be more to do at once.
 pub fn sweep(now: i64) -> bool needs { sql.Db } fails { sql.Error } {
     let retired = retire(now)?
+    let swept = sweep_revision(now)?
+    retired || swept
+}
+
+/// Deletes a batch of the large rows of one revision: one that is half swept, or else the one
+/// discarded longest ago. It is `SWEEPING` from the first batch, so it is never read again, and its
+/// row is held to the end of the transaction, so no other sweeper counts the same rows. False when
+/// there is none.
+priv fn sweep_revision(now: i64) -> bool needs { sql.Db } fails { sql.Error } {
     let oldest = now - KEEP_DISCARDED_MS
-    let next: Option<i64> = sql"SELECT id FROM revisions WHERE status = 'DISCARDED' AND discarded_at <= $oldest ORDER BY discarded_at, id LIMIT 1".scalar_opt<i64>()?
-    let .Some(revision) = next else { return retired }
-    let gone = sql"DELETE FROM files WHERE revision_id = $revision AND path IN (SELECT path FROM files WHERE revision_id = $revision ORDER BY path LIMIT $SWEEP_ROWS)".exec()?
-    if gone < SWEEP_ROWS { mark_swept(revision, now)? }
-    true
+    sql.tx_write(|mut tx| -> bool {
+        let next: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM revisions WHERE status = 'SWEEPING' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED")?
+        if next is .None {
+            next = tx.scalar_opt<i64>(sql"SELECT id FROM revisions WHERE status = 'DISCARDED' AND discarded_at <= $oldest ORDER BY discarded_at, id LIMIT 1 FOR UPDATE SKIP LOCKED")?
+        }
+        let .Some(revision) = next else { return false }
+        let _ = tx.exec(sql"UPDATE revisions SET status = 'SWEEPING' WHERE id = $revision")?
+        let emptied: bool = provide { sql.InTx(tx.id()) } { delete_large_rows(revision)? }
+        if emptied {
+            let _ = tx.exec(sql"UPDATE revisions SET status = 'SWEPT', swept_at = $now WHERE id = $revision")?
+        }
+        true
+    })?
+}
+
+/// Deletes up to [[SWEEP_ROWS]] of each large table of a revision, and says whether none is left.
+/// A new large table is added here and nowhere else. The revision, its counts and its components
+/// stay, as the history a trend over time is made of.
+priv fn delete_large_rows(revision: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let files = sql"DELETE FROM files WHERE revision_id = $revision AND path IN (SELECT path FROM files WHERE revision_id = $revision ORDER BY path LIMIT $SWEEP_ROWS)".exec()?
+    files < SWEEP_ROWS
 }
 
 /// Discards the current revision of a removed repository: the API no longer serves it.
@@ -25,14 +51,5 @@ priv fn retire(now: i64) -> bool needs { sql.Db } fails { sql.Error } {
         let retired = tx.exec(sql"UPDATE revisions SET status = 'DISCARDED', discarded_at = $now WHERE status = 'READY' AND repository_id IN (SELECT id FROM repositories WHERE marked_as_deleted AND current_revision_id IS NOT NULL ORDER BY id LIMIT $RETIRE_REPOSITORIES)")?
         let _ = tx.exec(sql"UPDATE repositories r SET current_revision_id = NULL WHERE r.marked_as_deleted AND r.current_revision_id IN (SELECT id FROM revisions v WHERE v.repository_id = r.id AND v.status = 'DISCARDED')")?
         retired > 0
-    })?
-}
-
-/// Removes what is left of a revision whose files are gone. Its own row stays, as history.
-priv fn mark_swept(revision: i64, now: i64) needs { sql.Db } fails { sql.Error } {
-    sql.tx_write(|mut tx| {
-        let _ = tx.exec(sql"DELETE FROM revision_counts WHERE revision_id = $revision")?
-        let _ = tx.exec(sql"DELETE FROM revision_components WHERE revision_id = $revision")?
-        let _ = tx.exec(sql"UPDATE revisions SET status = 'SWEPT', swept_at = $now WHERE id = $revision AND status = 'DISCARDED'")?
     })?
 }

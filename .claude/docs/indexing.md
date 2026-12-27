@@ -26,9 +26,12 @@ The scan's verdict counts for nothing here: the folder may have changed since. E
 | The object format is one the library reads | `REPOSITORY_UNSUPPORTED` |
 | After the last file, all of the above still holds and the folders are the very same ones | `REPOSITORY_CHANGED` |
 
+`git gc` may run while a job does. A read that fails opens the object store anew and is tried once more, so an object
+that was packed or repacked meanwhile is found.
+
 The Git library is told where everything is: the repository is named outright, so it discovers nothing and reads no
 `commondir`, and the objects are opened by their folder, so it reads no `alternates`. A commit is read once, by id,
-so a commit made during the job changes nothing. An object that a repack moved is looked for once more.
+so a commit made during the job changes nothing.
 
 ### What it records
 
@@ -36,7 +39,9 @@ One `revisions` row per commit indexed, with `revision_components` (what produce
 
 - A row of `files` for each file a plugin claims by its extension (the registry answers, the worker knows none), and
   one for each link and submodule, which are never followed. Mode 100755 is a file like any other.
-- A skipped file says why: `TOO_LARGE`, `SYMLINK`, `SUBMODULE` or `WORKER_STOPPED`.
+- A skipped file says why: `TOO_LARGE`, `SYMLINK`, `SUBMODULE` or `WORKER_STOPPED`. A size that no column can hold
+  (over 2^63 - 1 bytes, which only a damaged object claims) is not kept.
+- A commit dated before the year 1 or after 9999 is recorded at that end of the range.
 - Files no plugin claims are only counted (`files`/`no_language`).
 - Entries that cannot have a row are counted under `unlisted`: `NAME_NOT_UTF8`, `PATH_TOO_LONG` (over 1024 bytes),
   `DUPLICATE_NAME` (a tree naming one thing twice, which Git does not write itself).
@@ -47,8 +52,9 @@ the repository.
 
 A revision is built as `BUILDING` in batches of 500 rows. One last transaction adds the counts, marks the one before
 `DISCARDED`, makes the new one `READY` and points `repositories.current_revision_id` at it. A reader that follows that
-column sees one whole revision. A replaced revision stays for 10 minutes, then the sweeper deletes its file rows, 5000
-at a time, and leaves it `SWEPT`. It does the same with the revision of a removed repository.
+column sees one whole revision. A replaced revision can be read for 10 more minutes. Then the sweeper marks it
+`SWEEPING`, deletes its file rows, 5000 at a time, and leaves it `SWEPT`; a half swept one goes first. It does the same
+with the revision of a removed repository. The revision, its counts and what made it stay, for the history.
 
 ### The life of a job
 
@@ -70,7 +76,8 @@ heartbeat (every 15 seconds), renews, and looks for a stop signal.
 From the second attempt on, the worker writes `current_path` before it reads each file. A worker that dies again
 leaves the name behind, and the next attempt records it in `index_job_skips` and leaves that file out
 (`WORKER_STOPPED`). So a file that crashes the worker costs one file. A worker killed for another reason at that
-moment costs an innocent file one revision; the next job reads it again.
+moment costs an innocent file one revision; the next job reads it again. A worker that lives and gives a job up, since
+the database fails it, takes the name back.
 
 `running_ms` is the job's running time: every write that moves the heartbeat adds what passed since the one before. It
 leaves out the waiting between attempts, and a killed worker loses only what followed its last heartbeat.

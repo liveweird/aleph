@@ -3,7 +3,7 @@ namespace aleph_worker
 /// A revision of the only job, in `status`, discarded at `discarded_at` when it is discarded.
 priv fn stored(status: str, discarded_at: i64, files: i64) -> i64 needs { sql.Db } fails { sql.Error } {
     let indexed: Option<i64> = if status == "BUILDING" { .None } else { .Some(1) }
-    let discarded: Option<i64> = if status == "DISCARDED" { .Some(discarded_at) } else { .None }
+    let discarded: Option<i64> = if status == "DISCARDED" || status == "SWEEPING" { .Some(discarded_at) } else { .None }
     let revision: i64 = sql"INSERT INTO revisions (repository_id, job_id, commit_oid, commit_time, commit_summary, status, indexed_at, discarded_at) SELECT repository_id, id, 'abc', 1, 's', $status, ${indexed}, ${discarded} FROM index_jobs LIMIT 1 RETURNING id".scalar<i64>()?
     let _ = sql"INSERT INTO files (revision_id, path, blob_oid, status, skip_reason) SELECT $revision, 'f' || n, 'abc', 'SKIPPED', 'SYMLINK' FROM generate_series(1, $files) n".exec()?
     let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) VALUES ($revision, 'files', 'skipped', $files)".exec()?
@@ -17,7 +17,7 @@ priv fn left_of(revision: i64) -> str needs { sql.Db } fails { sql.Error } {
 }
 
 @tag("db")
-test "a revision is deleted ten minutes after it was replaced, a bounded number of rows at a time" {
+test "ten minutes after it was replaced, the files of a revision are deleted a bounded number at a time, and its counts stay" {
     provide { std.sys.SystemEnv } {
         provide { std.sys.Host, sql.pg.Open(settings("t_sweep")?) } {
             migrated("t_sweep")?
@@ -29,14 +29,14 @@ test "a revision is deleted ten minutes after it was replaced, a bounded number 
             assert !sweep(600_999)?
             assert left_of(old)? == "DISCARDED 5001 1 1"
             assert sweep(601_000)?
-            assert left_of(old)? == "DISCARDED 1 1 1"
+            assert left_of(old)? == "SWEEPING 1 1 1"
             assert sweep(601_000)?
-            assert left_of(old)? == "SWEPT 0 0 0"
+            assert left_of(old)? == "SWEPT 0 1 1"
             assert said(sql"SELECT swept_at::TEXT FROM revisions WHERE id = $old")? == "601000"
             assert !sweep(601_000)?
             assert left_of(young)? == "DISCARDED 2 1 1"
             assert sweep(601_001)?
-            assert left_of(young)? == "SWEPT 0 0 0"
+            assert left_of(young)? == "SWEPT 0 1 1"
             assert left_of(current)? == "READY 3 1 1"
             assert left_of(half)? == "BUILDING 3 1 1"
             sql.exec_script("DROP SCHEMA t_sweep CASCADE")?
@@ -59,8 +59,36 @@ test "the revision of a removed repository is discarded, and later deleted like 
             assert said(sql"SELECT current_revision_id::TEXT FROM repositories")? == ""
             assert !sweep(3_000)?
             assert sweep(602_000)?
-            assert left_of(current)? == "SWEPT 0 0 0"
+            assert left_of(current)? == "SWEPT 0 1 1"
             sql.exec_script("DROP SCHEMA t_retire CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a half swept revision goes first, and one whose row another sweeper holds is left to it" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_sweepers")?) } {
+            migrated("t_sweepers")?
+            let _ = queued("a", 10)?
+            let oldest = stored("DISCARDED", 1_000, 2)?
+            let half = stored("SWEEPING", 3_000, 2)?
+            let younger = stored("DISCARDED", 2_000, 2)?
+            sql.tx_write(|mut tx| {
+                let _ = tx.scalar<i64>(sql"SELECT id FROM revisions WHERE id = $half FOR UPDATE")?
+                let _ = tx.scalar<i64>(sql"SELECT id FROM revisions WHERE id = $oldest FOR UPDATE")?
+                // On another connection, without waiting: it takes the one that is free, and then
+                // finds nothing to do.
+                assert sweep(700_000)?
+                assert !sweep(700_000)?
+                assert left_of(half)? == "SWEEPING 2 1 1" && left_of(oldest)? == "DISCARDED 2 1 1"
+            })?
+            assert left_of(younger)? == "SWEPT 0 1 1"
+            assert sweep(700_000)?
+            assert left_of(half)? == "SWEPT 0 1 1" && left_of(oldest)? == "DISCARDED 2 1 1"
+            assert sweep(700_000)?
+            assert left_of(oldest)? == "SWEPT 0 1 1"
+            sql.exec_script("DROP SCHEMA t_sweepers CASCADE")?
         }
     }
 }

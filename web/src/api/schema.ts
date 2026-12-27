@@ -859,11 +859,14 @@ export interface components {
              */
             cancelRequestedAt?: number;
             /**
-             * @description What a running job is doing. Absent otherwise.
+             * @description What a running job is doing: listing the files, reading what each one declares, then reading what each one refers to. Absent otherwise.
              * @enum {string}
              */
-            phase?: "LISTING" | "READING";
-            /** Format: int64 */
+            phase?: "LISTING" | "READING" | "RESOLVING";
+            /**
+             * Format: int64
+             * @description The files done in this phase; it starts again at `0` in the next one.
+             */
             filesDone: number;
             /**
              * Format: int64
