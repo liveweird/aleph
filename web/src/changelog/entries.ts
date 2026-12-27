@@ -10,6 +10,36 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    version: "0.3.0",
+    date: "2026-12-27",
+    en: `**Aleph measures your code**
+
+- **How hard each function is to read.** The overview names the hardest one and shows how the scores are spread. The
+  element panel lists line by line what adds to a score. The part written in lambdas, such as the handlers of routes, is
+  always shown beside the whole.
+- **What depends on what, in numbers.** Each element says how many others use it and how many it uses. Uses written only
+  in test code are not counted. Possible uses are shown apart and never added.
+- **Three ready lists** on the elements page: hardest to read, most depended on, reaches furthest.
+- What a getter written on the line of its property uses now belongs to that property, and more calls are exact.
+
+**Index your repositories again** to see how much depends on each element. What was indexed with 0.2.1 shows only the
+scores, and what was indexed before that shows neither.`,
+    pl: `**Aleph mierzy Twój kod**
+
+- **Jak trudno czyta się każdą funkcję.** Przegląd wskazuje najtrudniejszą i pokazuje rozkład ocen. Panel elementu
+  wymienia wiersz po wierszu, co składa się na ocenę. Część zapisana w lambdach, na przykład w obsłudze tras, jest zawsze
+  pokazana obok całości.
+- **Co od czego zależy, w liczbach.** Przy każdym elemencie widać, ile innych go używa i ilu używa on sam. Użycia zapisane
+  tylko w kodzie testów nie są liczone. Możliwe użycia są pokazane osobno i nigdy nie są dodawane.
+- **Trzy gotowe listy** na stronie elementów: najtrudniejsze w czytaniu, takie, od których zależy najwięcej, i sięgające
+  najdalej.
+- To, czego używa getter zapisany w wierszu swojej właściwości, należy teraz do tej właściwości, a więcej wywołań jest
+  dokładnych.
+
+**Zindeksuj repozytoria ponownie**, żeby zobaczyć, ile zależy od każdego elementu. To, co zindeksowano w wersji 0.2.1,
+pokazuje tylko oceny, a to, co wcześniej, nie pokazuje żadnej z tych miar.`,
+  },
+  {
     version: "0.2.1",
     date: "2026-12-27",
     en: `**Aleph is sure of more**
