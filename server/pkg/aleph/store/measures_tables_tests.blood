@@ -1,0 +1,132 @@
+namespace aleph.store
+
+/// `count` elements of revision 1, as migration 6 takes them.
+priv fn add_elements(from: i64, count: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    let to = from + count - 1
+    sql"INSERT INTO elements (revision_id, id, size, last_id, kind_id, category, is_external, is_test, origin, connections, name, qualified_name, key) SELECT 1, n, 0, n, 1, 'CALLABLE', FALSE, FALSE, 'WRITTEN', 0, 'n', 'n', 'k' || n FROM generate_series($from::BIGINT, $to::BIGINT) n".exec()?
+}
+
+/// A row of `element_measures` for one element, with the columns of its flow as given.
+priv struct Flow {
+    own: str = "3",
+    in_passed: str = "0",
+    constructs: str = "2",
+    costing: str = "2",
+    lines: str = "{2,3}",
+    levels: str = "{0,1}",
+    points: str = "{1,2}",
+    roles: str = "{6,1}",
+    passed: str = "{f,t}",
+}
+
+priv fn add_flow(id: i32, row: Flow) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"INSERT INTO element_measures (revision_id, element_id, own_cognitive, cyclomatic, depth, in_passed, constructs, constructs_with_points, construct_lines, construct_levels, construct_points, construct_roles, construct_passed) VALUES (1, $id, CAST(${row.own} AS BIGINT), 2, 1, CAST(${row.in_passed} AS BIGINT), CAST(${row.constructs} AS INTEGER), CAST(${row.costing} AS INTEGER), CAST(${row.lines} AS INTEGER[]), CAST(${row.levels} AS INTEGER[]), CAST(${row.points} AS INTEGER[]), CAST(${row.roles} AS SMALLINT[]), CAST(${row.passed} AS BOOLEAN[]))".exec()?
+}
+
+priv fn add_parts(id: i32, members: i32, in_parts: i32, parts: i32, listed: str, numbers: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"INSERT INTO element_measures (revision_id, element_id, members, members_in_parts, parts, part_members, part_numbers) VALUES (1, $id, $members, $in_parts, $parts, CAST($listed AS INTEGER[]), CAST($numbers AS INTEGER[]))".exec()?
+}
+
+/// The text PostgreSQL reads as an array of `count` ones.
+priv fn ones(count: u64) -> str {
+    let found: Vec<str> = []
+    for _ in 0..count { found.push("1") }
+    "{${std.text.join(found, ",")}}"
+}
+
+test "the script lifts the statement limit, since it builds indexes over filled tables" {
+    assert measures_tables().up.trim().starts_with("SET LOCAL statement_timeout = 0;")
+}
+
+@tag("db")
+test "a filled database takes the measures: its rows are not measured, and what breaks the contract is refused" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = pool_config("${url}&options=-c%20search_path%3Dt_measures_tables") else { assert false; return }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, sql.pg.Open(config) } {
+        sql.exec_script("DROP SCHEMA IF EXISTS t_measures_tables CASCADE; CREATE SCHEMA t_measures_tables")?
+        let before = migrations()
+        before.truncate(6)
+        assert sql.migrate(before)? == 6
+        assert add_elements(0, 20_000)? == 20_000
+
+        assert sql.migrate(migrations())? == 1
+        // What was there is not measured: NULL in every new column, and no 0 anywhere.
+        let unmeasured = sql"SELECT count(*) FROM elements WHERE num_nulls(cognitive, cognitive_in_passed, fan_in, fan_out, fan_in_possible, fan_out_possible) = 6".scalar<i64>()?
+        assert unmeasured == 20_000
+        // Each by its own name: the view of all indexes also reads those that other tests are dropping.
+        for (index, column) in [("idx_elements_cognitive", "cognitive"), ("idx_elements_fan_in", "fan_in"), ("idx_elements_fan_out", "fan_out")] {
+            let definition = sql"SELECT pg_get_indexdef(to_regclass($index))".scalar<str>()?
+            assert definition.ends_with("(revision_id, $column DESC NULLS LAST, id)")
+        }
+        // Whoever does not know the columns writes rows as before.
+        assert add_elements(20_000, 1)? == 1
+        // The total and its passed part are there together, and the part is not the larger.
+        let part = "UPDATE elements SET cognitive = 2, cognitive_in_passed"
+        assert sql.unsafe_raw("$part = 2 WHERE id = 0").exec()? == 1
+        for broken in [
+            "$part = 3 WHERE id = 1", "$part = -1 WHERE id = 1", "$part = NULL WHERE id = 1",
+            "UPDATE elements SET cognitive_in_passed = 0 WHERE id = 1",
+        ] {
+            let refused: Result<i64, sql.Error> = try sql.unsafe_raw(broken).exec()
+            assert refused is .Err(sql.Error.Constraint)
+        }
+        for column in ["cognitive", "fan_in", "fan_out", "fan_in_possible", "fan_out_possible"] {
+            let below: Result<i64, sql.Error> = try sql.unsafe_raw("UPDATE elements SET $column = -1 WHERE id = 0").exec()
+            assert below is .Err(sql.Error.Constraint)
+        }
+
+        assert add_flow(1, Flow { in_passed: "1", constructs: "4" })? == 1
+        // A list cut at 50 of those that add points, and a role code from a version not yet written.
+        assert add_flow(2, Flow { own: "51", constructs: "60", costing: "51", lines: ones(50), levels: ones(50), points: ones(50), roles: ones(50), passed: ones(50) })? == 1
+        assert add_flow(5, Flow { roles: "{999,1}" })? == 1
+        assert add_parts(3, 8, 6, 2, "{4,5,6}", "{0,0,1}")? == 1
+        assert add_parts(4, 0, 0, 0, "{}", "{}")? == 1
+        // Each is one rule broken: a row for code that adds nothing, more inside passed functions
+        // than there is, a line 0, a NULL, a listed construct without points or with no code for its
+        // role, arrays of different lengths, nothing listed, more listed than add points, more that
+        // add points than there are, and a list over 50.
+        for row in [
+            Flow { own: "0" },
+            Flow { in_passed: "4" },
+            Flow { lines: "{0,3}" },
+            Flow { lines: "{NULL,3}" },
+            Flow { points: "{0,2}" },
+            Flow { roles: "{0,1}" },
+            Flow { levels: "{0}" },
+            Flow { points: "{1}" },
+            Flow { roles: "{6}" },
+            Flow { passed: "{t}" },
+            Flow { passed: "{NULL,t}" },
+            Flow { lines: "{}", levels: "{}", points: "{}", roles: "{}", passed: "{}" },
+            Flow { costing: "1" },
+            Flow { constructs: "1" },
+            Flow { constructs: "51", costing: "51", lines: ones(51), levels: ones(51), points: ones(51), roles: ones(51), passed: ones(51) },
+        ] {
+            let refused: Result<i64, sql.Error> = try add_flow(9, row)
+            assert refused is .Err(sql.Error.Constraint)
+        }
+        // More parts than members in them, more in parts than there are members, more listed than are
+        // in parts, a list over 200 and arrays of different lengths.
+        for (members, in_parts, parts, listed, numbers) in [
+            (6i32, 2i32, 3i32, "{}", "{}"),
+            (2i32, 3i32, 1i32, "{}", "{}"),
+            (6i32, 2i32, 1i32, "{4,5,6}", "{0,0,0}"),
+            (300i32, 300i32, 2i32, ones(201), ones(201)),
+            (3i32, 3i32, 1i32, "{4}", "{}"),
+        ] {
+            let refused: Result<i64, sql.Error> = try add_parts(9, members, in_parts, parts, listed, numbers)
+            assert refused is .Err(sql.Error.Constraint)
+        }
+        // A group is whole or absent.
+        for half in [
+            "INSERT INTO element_measures (revision_id, element_id, own_cognitive) VALUES (1, 9, 0)",
+            "INSERT INTO element_measures (revision_id, element_id, parts) VALUES (1, 9, 2)",
+        ] {
+            let refused: Result<i64, sql.Error> = try sql.unsafe_raw(half).exec()
+            assert refused is .Err(sql.Error.Constraint)
+        }
+        let twice: Result<i64, sql.Error> = try add_parts(3, 6, 6, 2, "{}", "{}")
+        assert twice is .Err(sql.Error.UniqueViolation)
+        sql.exec_script("DROP SCHEMA t_measures_tables CASCADE")?
+    }
+}

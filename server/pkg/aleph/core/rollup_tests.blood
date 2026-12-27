@@ -256,17 +256,179 @@ test "cognitive scores add up over what holds them, and only read callables of t
         Construct { declaration: .None, parent: .None, role: .Branch, line: 9 },
     ]
     // The file is element 7, its type 8 and its function 9; those of the second file 13 to 15.
-    rollup.add_flow(facts, 7, [8, 9])
+    let _ = rollup.add_flow(facts, 7, [8, 9])
     facts.flow = []
-    rollup.add_flow(facts, 13, [14, 15])
+    let _ = rollup.add_flow(facts, 13, [14, 15])
     let done = rollup.finish()
-    assert done.weights[9].cognitive == 3 && done.weights[8].cognitive == 4 && done.weights[7].cognitive == 5
-    assert done.weights[0].cognitive == 5 && done.weights[10].cognitive == 0
+    assert done.weights[9].cognitive == .Some(3) && done.weights[8].cognitive == .Some(4)
+    // The second file was read and holds no construct, so its module says 0.
+    assert done.weights[7].cognitive == .Some(5) && done.weights[0].cognitive == .Some(5)
+    assert done.weights[10].cognitive == .Some(0)
     // The function in the file not given is no measured one, and no 0 either.
     assert done.scores == [
         ScoreCount { population: .Product, score: 3, callables: 1 },
         ScoreCount { population: .Test, score: 0, callables: 1 },
     ]
+}
+
+test "what an element holds itself is a row of its own, with the constructs that add to it" {
+    let rollup = Rollup.new(toy_plugins(), two_modules())
+    let facts = toy_facts()
+    facts.flow = [
+        Construct { declaration: .None, parent: .None, role: .Branch, line: 1 },
+        Construct { declaration: .Some(1), parent: .None, role: .Loop, line: 3 },
+        Construct { declaration: .Some(1), parent: .Some(1), role: .Case, line: 3 },
+        Construct { declaration: .Some(1), parent: .Some(1), role: .Branch, line: 4 },
+    ]
+    // The type holds no construct of its own, so it has no row, though what is inside it counts.
+    // The case is counted and, adding nothing to the score, not listed.
+    let rows = rollup.add_flow(facts, 7, [8, 9])
+    assert rows == [
+        ElementFlow {
+            element: 7, own: FlowScore { cognitive: 1, cyclomatic: 2, depth: 1, in_passed: 0 },
+            constructs: 1, constructs_with_points: 1, lines: [1], levels: [0], points: [1], roles: [.Branch], passed: [false],
+        },
+        ElementFlow {
+            element: 9, own: FlowScore { cognitive: 3, cyclomatic: 4, depth: 2, in_passed: 0 },
+            constructs: 3, constructs_with_points: 2, lines: [3, 4], levels: [0, 1], points: [1, 2],
+            roles: [.Loop, .Branch], passed: [false, false],
+        },
+    ]
+    // A declaration that became no element counts for the file.
+    facts.flow = [
+        Construct { declaration: .Some(1), parent: .None, role: .Branch, line: 3 },
+        Construct { declaration: .None, parent: .None, role: .Branch, line: 9 },
+    ]
+    let short = rollup.add_flow(facts, 13, [14])
+    assert short == [ElementFlow {
+        element: 13, own: FlowScore { cognitive: 2, cyclomatic: 3, depth: 1, in_passed: 0 },
+        constructs: 2, constructs_with_points: 2, lines: [3, 9], levels: [0, 0], points: [1, 1],
+        roles: [.Branch, .Branch], passed: [false, false],
+    }]
+}
+
+test "an element whose own code adds nothing has no row, and a score of 0 that says it was measured" {
+    let rollup = Rollup.new(toy_plugins(), two_modules())
+    let facts = toy_facts()
+    facts.flow = [Construct { declaration: .Some(1), parent: .None, role: .PassedFunction, line: 3 }]
+    assert rollup.add_flow(facts, 7, [8, 9]) == []
+    assert rollup.finish().weights[9].cognitive == .Some(0)
+}
+
+test "the first fifty by line of those that add points are listed, and all are counted" {
+    let rollup = Rollup.new(toy_plugins(), two_modules())
+    let facts = toy_facts()
+    facts.flow = []
+    // A branch that costs and a case that does not, on each line.
+    for line in 1..(FLOW_LISTED + 4) {
+        facts.flow.push(Construct { declaration: .Some(1), parent: .None, role: .Branch, line })
+        facts.flow.push(Construct { declaration: .Some(1), parent: .None, role: .Case, line })
+    }
+    let rows = rollup.add_flow(facts, 7, [8, 9])
+    assert rows.len() == 1 && rows[0].own.cognitive == 53
+    assert rows[0].constructs == 106 && rows[0].constructs_with_points == 53
+    assert rows[0].lines.len() == 50 && rows[0].lines[0] == 1 && rows[0].lines[49] == 50
+    for role in rows[0].roles { assert role == .Branch }
+    assert rows[0].levels.len() == 50 && rows[0].points.len() == 50 && rows[0].roles.len() == 50
+}
+
+test "declarations that share an element add up, the passed share too" {
+    let rollup = Rollup.new(toy_plugins(), two_modules())
+    let facts = toy_facts()
+    // In each of two declarations, a branch inside a passed function.
+    facts.flow = [
+        Construct { declaration: .Some(0), parent: .None, role: .PassedFunction, line: 1 },
+        Construct { declaration: .Some(0), parent: .Some(0), role: .Branch, line: 2 },
+        Construct { declaration: .Some(1), parent: .None, role: .PassedFunction, line: 5 },
+        Construct { declaration: .Some(1), parent: .Some(2), role: .Branch, line: 6 },
+        Construct { declaration: .Some(1), parent: .None, role: .Branch, line: 8 },
+    ]
+    assert rollup.add_flow(facts, 7, [9, 9]) == [ElementFlow {
+        element: 9, own: FlowScore { cognitive: 5, cyclomatic: 4, depth: 2, in_passed: 4 },
+        constructs: 5, constructs_with_points: 3, lines: [2, 6, 8], levels: [1, 1, 0], points: [2, 2, 1],
+        roles: [.Branch, .Branch, .Branch], passed: [true, true, false],
+    }]
+    let weights = rollup.finish().weights
+    assert weights[9].cognitive == .Some(5) && weights[9].cognitive_in_passed == .Some(4)
+}
+
+test "what stands in a passed function counts around it with all of its score as passed" {
+    let rollup = Rollup.new(toy_plugins(), two_modules())
+    let facts = toy_facts()
+    // The method is declared inside a passed function of its type: a branch of its own, and one
+    // inside a passed function of its own.
+    facts.declarations[1].in_passed_function = true
+    facts.flow = [
+        Construct { declaration: .Some(1), parent: .None, role: .Branch, line: 3 },
+        Construct { declaration: .Some(1), parent: .None, role: .PassedFunction, line: 4 },
+        Construct { declaration: .Some(1), parent: .Some(1), role: .Branch, line: 5 },
+    ]
+    let rows = rollup.add_flow(facts, 7, [8, 9])
+    // Seen from itself only what its own passed function holds is passed.
+    assert rows.len() == 1 && rows[0].own.in_passed == 2 && rows[0].passed == [false, true]
+    let weights = rollup.finish().weights
+    assert weights[9].cognitive == .Some(3) && weights[9].cognitive_in_passed == .Some(2)
+    // Around it, all three are.
+    assert weights[8].cognitive == .Some(3) && weights[8].cognitive_in_passed == .Some(3)
+    assert weights[7].cognitive_in_passed == .Some(3)
+}
+
+test "a declaration whose element is not there adds nothing" {
+    let rollup = Rollup.new(toy_plugins(), two_modules())
+    let facts = toy_facts()
+    facts.flow = [Construct { declaration: .Some(0), parent: .None, role: .Branch, line: 3 }]
+    assert rollup.add_flow(facts, 7, [999, 998]) == []
+    for weight in rollup.finish().weights { assert (weight.cognitive ?? 0) == 0 }
+}
+
+test "what is not measured has no row" {
+    let rollup = Rollup.new(toy_plugins(), two_modules())
+    let facts = toy_facts()
+    facts.flow = [Construct { declaration: .Some(1), parent: .None, role: .Branch, line: 3 }]
+    facts.status = .TooLarge
+    assert rollup.add_flow(facts, 7, [8, 9]) == []
+}
+
+test "a callable that sets a type up adds to the totals and is left out of the spread" {
+    let plugins = toy_plugins()
+    for i in 0..plugins.len() {
+        for k in 0..plugins[i].element_kinds.len() {
+            if plugins[i].element_kinds[k].id == "toy.function" { plugins[i].element_kinds[k].sets_up = true }
+        }
+    }
+    let rollup = Rollup.new(plugins, two_modules())
+    let facts = toy_facts()
+    facts.flow = [Construct { declaration: .Some(1), parent: .None, role: .Branch, line: 3 }]
+    let _ = rollup.add_flow(facts, 7, [8, 9])
+    let done = rollup.finish()
+    assert done.weights[9].cognitive == .Some(1) && done.weights[8].cognitive == .Some(1)
+    assert done.weights[0].cognitive == .Some(1)
+    assert done.scores == []
+}
+
+test "what is not read has no score, and neither has what holds only that" {
+    let rollup = Rollup.new(toy_plugins(), two_modules())
+    let facts = toy_facts()
+    facts.status = .TooLarge
+    let _ = rollup.add_flow(facts, 7, [8, 9])
+    facts.status = .Parsed
+    facts.flow = []
+    let _ = rollup.add_flow(facts, 13, [14, 15])
+    let done = rollup.finish()
+    // The first file, its type, its function and their module say nothing; a file that was read
+    // and holds no construct says 0.
+    for at in [0u64, 7, 8, 9] { assert done.weights[at].cognitive == .None }
+    for at in [10u64, 13, 14, 15] { assert done.weights[at].cognitive == .Some(0) }
+}
+
+test "a language that reports no constructs measures nothing" {
+    let plugins = toy_plugins()
+    for i in 0..plugins.len() { plugins[i].flow_roles.clear() }
+    let rollup = Rollup.new(plugins, two_modules())
+    let _ = rollup.add_flow(toy_facts(), 7, [8, 9])
+    let done = rollup.finish()
+    for weight in done.weights { assert weight.cognitive == .None }
+    assert done.scores == []
 }
 
 test "a file that was not read measures nothing, and generated callables are counted apart" {
@@ -276,13 +438,13 @@ test "a file that was not read measures nothing, and generated callables are cou
     let rollup = Rollup.new(toy_plugins(), elements)
     let facts = toy_facts()
     facts.status = .TooDeep
-    rollup.add_flow(facts, 7, [8, 9])
+    let _ = rollup.add_flow(facts, 7, [8, 9])
     facts.status = .Faulty
-    rollup.add_flow(facts, 13, [14, 15])
+    let _ = rollup.add_flow(facts, 13, [14, 15])
     assert rollup.finish().scores == []
     let again = Rollup.new(toy_plugins(), elements)
     facts.status = .Faulty
-    again.add_flow(facts, 7, [8, 9])
+    let _ = again.add_flow(facts, 7, [8, 9])
     assert again.finish().scores == [ScoreCount { population: .Generated, score: 0, callables: 1 }]
 }
 

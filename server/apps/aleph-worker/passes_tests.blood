@@ -67,6 +67,33 @@ priv fn shop() -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoEr
     root
 }
 
+/// A repository `shop` with the file of counted constructs, and a second module whose only file is
+/// too large to be read under `scored_limits`.
+priv fn scored_shop() -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let (pid, nonce) = std.sys.Fs.temp_seed("scored")
+    let root = "/tmp/aleph-scored-$pid-$nonce"
+    let path = "$root/shop"
+    std.sys.Fs.make_dir_all("$path/$SHOP_MAIN")?
+    std.sys.Fs.write("$path/settings.gradle.kts", std.slice.to_vec<u8>("include(\":app\", \":lib\")\n"))?
+    let source = std.sys.Fs.read("$REPLAY_CORPUS/corpus/flow.kt")?
+    std.sys.Fs.write("$path/$SHOP_MAIN/flow.kt", source)?
+    std.sys.Fs.make_dir_all("$path/lib/src/main/kotlin")?
+    let large: Vec<str> = []
+    for _ in 0..2_000 { large.push("// too long") }
+    std.sys.Fs.write("$path/lib/src/main/kotlin/Large.kt", std.slice.to_vec<u8>(std.text.join(large, "\n")))?
+    let _ = git_in(path, ["init", "-q", "-b", "main"])?
+    let _ = git_in(path, ["add", "-A"])?
+    let _ = git_in(path, ["-c", "user.name=a", "-c", "user.email=a@example.test", "commit", "-qm", "shop"])?
+    root
+}
+
+/// Small batches, and a limit that `flow.kt` is under.
+priv fn scored_limits() -> Limits {
+    let limits = small_batches()
+    limits.max_file_bytes = 20_000
+    limits
+}
+
 /// The one text a query answers, empty for none.
 priv fn one(query: str) -> str needs { sql.Db } fails { sql.Error } {
     let found: Option<str> = sql.unsafe_raw(query).scalar_opt<str>()?
@@ -82,6 +109,7 @@ priv fn broken_in(revision: i64) -> str needs { sql.Db } fails { sql.Error } {
         ("range", "SELECT count(*)::TEXT FROM elements p JOIN elements c ON c.revision_id = p.revision_id AND c.parent_id = p.id WHERE p.revision_id = $r AND NOT c.is_external AND NOT (c.id > p.id AND c.last_id <= p.last_id)"),
         ("ends", "SELECT count(*)::TEXT FROM (SELECT source_id, target_id FROM dependencies WHERE revision_id = $r UNION ALL SELECT source_id, target_id FROM dependency_rollups WHERE revision_id = $r) d WHERE NOT EXISTS (SELECT 1 FROM elements e WHERE e.revision_id = $r AND e.id = d.source_id) OR NOT EXISTS (SELECT 1 FROM elements e WHERE e.revision_id = $r AND e.id = d.target_id)"),
         ("kinds", "SELECT count(*)::TEXT FROM (SELECT kind_id, 'ELEMENT' AS target FROM elements WHERE revision_id = $r UNION ALL SELECT kind_id, 'DEPENDENCY' FROM dependencies WHERE revision_id = $r UNION ALL SELECT kind_id, 'DEPENDENCY' FROM unresolved_references WHERE revision_id = $r UNION ALL SELECT kind_id, 'DEPENDENCY' FROM dependency_rollups WHERE revision_id = $r) u WHERE NOT EXISTS (SELECT 1 FROM kinds k WHERE k.id = u.kind_id AND k.target = u.target)"),
+        ("measures", "SELECT count(*)::TEXT FROM element_measures m LEFT JOIN elements e ON e.revision_id = m.revision_id AND e.id = m.element_id WHERE m.revision_id = $r AND (e.cognitive IS NULL OR e.cognitive < m.own_cognitive OR cardinality(m.construct_lines) <> least(m.constructs_with_points, 50) OR m.construct_lines <> ARRAY(SELECT l FROM unnest(m.construct_lines) l ORDER BY l) OR m.in_passed > e.cognitive_in_passed OR (m.constructs_with_points <= 50 AND m.in_passed <> (SELECT COALESCE(sum(c.points), 0) FROM unnest(m.construct_points, m.construct_passed) AS c(points, passed) WHERE c.passed)))"),
         ("files", "SELECT count(*)::TEXT FROM files f LEFT JOIN elements e ON e.revision_id = f.revision_id AND e.id = f.element_id WHERE f.revision_id = $r AND f.plugin IS NOT NULL AND (e.path IS DISTINCT FROM f.path OR e.file_status IS DISTINCT FROM f.status)"),
     ]
     let out: Vec<str> = []
@@ -128,8 +156,9 @@ test "a job stores what both passes found, and the sweeper takes all of it away"
                 assert one("SELECT concat_ws(' ', count(*) > 0, count(*) = count(DISTINCT id)) FROM unresolved_references")? == "t t"
                 assert one("SELECT concat_ws(' ', (SELECT sum(value) FROM revision_counts WHERE metric = 'elements') = (SELECT count(*) FROM elements WHERE NOT is_external), (SELECT sum(value) FROM revision_counts WHERE metric LIKE 'dependencies.%') > 0, (SELECT sum(value) FROM revision_counts WHERE metric = 'resolution.references') = (SELECT sum(value) FROM revision_counts WHERE metric LIKE 'resolution.%' AND metric <> 'resolution.references'))")? == "t t t"
                 assert one("SELECT concat_ws(' ', count(*), min(version) LIKE '%tree-sitter%') FROM revision_components WHERE component = 'parser.kotlin'")? == "1 t"
-                // Every callable of the repository has a score, the syntax errors of one file or not.
-                assert one("SELECT concat_ws(' ', (SELECT sum(value) FROM revision_counts WHERE metric LIKE 'cognitive.%') = (SELECT count(*) FROM elements WHERE category = 'CALLABLE' AND NOT is_external), (SELECT count(*) FROM revision_counts WHERE metric = 'cognitive.test') > 0, (SELECT version FROM revision_components WHERE component = 'measures'))")? == "t t 1"
+                // Every callable of the repository that sets no type up has a score, the syntax errors of
+                // one file or not.
+                assert one("SELECT concat_ws(' ', (SELECT sum(value) FROM revision_counts WHERE metric LIKE 'cognitive.%') = (SELECT count(*) FROM elements e JOIN kinds k ON k.id = e.kind_id WHERE e.category = 'CALLABLE' AND NOT e.is_external AND k.name NOT IN ('kotlin.constructor', 'kotlin.initializer')), (SELECT count(*) FROM revision_counts WHERE metric = 'cognitive.test') > 0, (SELECT version FROM revision_components WHERE component = 'measures'))")? == "t t 1"
                 assert job_text(job)? == "SUCCEEDED 1"
                 assert one("SELECT concat_ws(' ', files_done, files_total) FROM index_jobs")? == "4 4"
                 let logged = std.sys.Stdio.CaptureControl.stderr_text()?
@@ -143,12 +172,49 @@ test "a job stores what both passes found, and the sweeper takes all of it away"
                 assert second != first && broken_in(second)? == ""
                 assert one("SELECT concat_ws(' ', (SELECT count(*) FROM elements WHERE revision_id = $first) = (SELECT count(*) FROM elements WHERE revision_id = $second), (SELECT count(*) FROM dependencies WHERE revision_id = $first) = (SELECT count(*) FROM dependencies WHERE revision_id = $second), (SELECT count(*) FROM dependency_rollups WHERE revision_id = $first) = (SELECT count(*) FROM dependency_rollups WHERE revision_id = $second))")? == "t t t"
                 while sweep(now_ms() + 3_600_000)? {}
-                assert one("SELECT ((SELECT count(*) FROM elements WHERE revision_id = $first) + (SELECT count(*) FROM dependencies WHERE revision_id = $first) + (SELECT count(*) FROM dependency_rollups WHERE revision_id = $first) + (SELECT count(*) FROM unresolved_references WHERE revision_id = $first) + (SELECT count(*) FROM files WHERE revision_id = $first))::TEXT")? == "0"
+                assert one("SELECT ((SELECT count(*) FROM elements WHERE revision_id = $first) + (SELECT count(*) FROM dependencies WHERE revision_id = $first) + (SELECT count(*) FROM dependency_rollups WHERE revision_id = $first) + (SELECT count(*) FROM unresolved_references WHERE revision_id = $first) + (SELECT count(*) FROM element_measures WHERE revision_id = $first) + (SELECT count(*) FROM files WHERE revision_id = $first))::TEXT")? == "0"
                 assert one("SELECT status FROM revisions WHERE id = $first")? == "SWEPT"
                 assert broken_in(second)? == ""
             }
             std.sys.Fs.remove_tree(root)?
             sql.exec_script("DROP SCHEMA t_passes CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a job stores the scores counted by hand, and no score where nothing was read" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_measured")?) } {
+            migrated("t_measured")?
+            let root = scored_shop()?
+            let _ = queued("shop", 10)?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Capture } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                assert run_next(root, scored_limits(), signals)? is .Published
+                assert broken_in(current()?)? == ""
+                // As written above each declaration of `flow.kt`, with what is inside it.
+                assert one("SELECT string_agg(name || ' ' || cognitive, ', ' ORDER BY id) FROM elements WHERE name IN ('discount', 'seek', 'outer', 'inner', 'length', 'Account')")? == "discount 7, length 0, seek 17, outer 4, inner 3, Account 13"
+                // The file, and everything that holds it, up to the root module. The other module has one
+                // file, which was not read: no score there, and not 0.
+                assert one("SELECT string_agg(name || ' ' || coalesce(cognitive::TEXT, 'none'), ', ' ORDER BY id) FROM elements WHERE category IN ('MODULE', 'FILE') AND NOT is_external")? == "root 94, app 94, main 94, flow.kt 94, lib none, main none, Large.kt none"
+                // The part inside passed functions: of `lambdas`, and of `label` and `lambdas` further up.
+                assert one("SELECT string_agg(name || ' ' || cognitive_in_passed, ', ' ORDER BY name) FROM elements WHERE name IN ('discount', 'flow.kt', 'lambdas', 'root')")? == "discount 0, flow.kt 11, lambdas 8, root 11"
+                // Nothing from outside has a score, and nothing counts counterparts yet.
+                assert one("SELECT concat_ws(' ', (SELECT count(*) FROM elements WHERE is_external AND cognitive IS NOT NULL), (SELECT count(*) FROM elements WHERE num_nulls(fan_in, fan_out, fan_in_possible, fan_out_possible) < 4))")? == "0 0"
+                // What each holds itself: cognitive, cyclomatic, depth, the passed share, all its
+                // constructs and those that add points, and for each of these the line, the levels
+                // around it, the points, the role and whether a passed function is around it. The
+                // case of `discount` adds nothing.
+                let own = "SELECT concat_ws(' ', m.own_cognitive, m.cyclomatic, m.depth, m.in_passed, m.constructs, m.constructs_with_points, m.construct_lines, m.construct_levels, m.construct_points, m.construct_roles, m.construct_passed) FROM element_measures m JOIN elements e ON e.revision_id = m.revision_id AND e.id = m.element_id WHERE e.name = "
+                assert one("$own'discount'")? == "7 6 2 0 7 6 {9,10,10,12,14,18} {0,1,1,1,1,0} {1,2,1,1,1,1} {6,1,9,2,3,4} {f,f,f,f,f,f}"
+                assert one("SELECT concat_ws(' ', m.own_cognitive, m.in_passed, m.constructs, m.constructs_with_points, m.construct_passed) FROM element_measures m JOIN elements e ON e.revision_id = m.revision_id AND e.id = m.element_id WHERE e.name = 'lambdas'")? == "9 8 8 5 {f,t,t,t,t}"
+                // What adds nothing has no row, a score of 0 all the same, and the rows add up to the file.
+                assert one("SELECT concat_ws(' ', (SELECT count(*) FROM element_measures m JOIN elements e ON e.revision_id = m.revision_id AND e.id = m.element_id WHERE e.name = 'length'), (SELECT sum(own_cognitive) FROM element_measures), (SELECT count(*) FROM element_measures WHERE members IS NOT NULL OR parts IS NOT NULL))")? == "0 94 0"
+            }
+            std.sys.Fs.remove_tree(root)?
+            sql.exec_script("DROP SCHEMA t_measured CASCADE")?
         }
     }
 }
@@ -249,8 +315,8 @@ test "a stop, a cancel and a lost lease end a job in the second pass and while i
             provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
                 let signals = std.sys.Signals.open([.Term])?
                 defer signals.close() ?? ()
-                // The second pass writes dependencies as it goes; the other three tables follow it.
-                for table in ["dependencies", "elements", "dependency_rollups", "revision_counts"] {
+                // The second pass writes dependencies and measures as it goes; the other three tables follow it.
+                for table in ["dependencies", "element_measures", "elements", "dependency_rollups", "revision_counts"] {
                     for (deed, left) in [("stop", "PENDING 1"), ("cancelled", "CANCELLED 1"), ("taken", "RUNNING 2")] {
                         let job = another_job(repository, 20)?
                         if deed != "stop" {
@@ -280,6 +346,57 @@ test "a stop, a cancel and a lost lease end a job in the second pass and while i
     }
 }
 
+/// Whether what waits was flushed as `all` asks, without the job having to end.
+priv fn flushed(
+    mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64, kinds: KindIds,
+    mut pending: Pending, all: bool,
+) -> bool needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { sql.Error } {
+    try {
+        duty.flush(signals, mut running, revision, kinds, mut pending, all)?
+        true
+    } catch {
+        Halt.Shutdown => false,
+        Halt.Cancelled => false,
+        Halt.Lost => false,
+        Failure { .. } => false,
+        std.sys.IoError { .. } => false,
+        _ => ?,
+    }
+}
+
+@tag("db")
+test "measures are written once a batch of them waits, not only at the end" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_flushed")?) } {
+            migrated("t_flushed")?
+            let _ = queued("a", 10)?
+            let claim = claimed("w", now_ms())?
+            let revision = building(claim)?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                let duty = Duty.new("/nowhere")
+                let limits = Limits.standard()
+                limits.batch_rows = 2
+                let running = Running { claim, limits, renew_due: std.sys.Clock.now() + limits.renew_ns }
+                let kinds = record_kinds(aleph.plugins.all().view_of())?
+                let pending = Pending { dependencies: [], unresolved: [], next_unresolved: 0, measures: [measured(1)], rows: 0 }
+                let stored = "SELECT count(*)::TEXT FROM element_measures"
+                // One row does not fill a batch of two.
+                assert flushed(mut duty, signals, mut running, revision, kinds, mut pending, false)?
+                assert one(stored)? == "0" && pending.measures.len() == 1
+                pending.measures.push(measured(2))
+                assert flushed(mut duty, signals, mut running, revision, kinds, mut pending, false)?
+                assert one(stored)? == "2" && pending.measures.len() == 0
+                pending.measures.push(measured(3))
+                assert flushed(mut duty, signals, mut running, revision, kinds, mut pending, true)?
+                assert one(stored)? == "3" && pending.measures.len() == 0
+            }
+            sql.exec_script("DROP SCHEMA t_flushed CASCADE")?
+        }
+    }
+}
+
 @tag("db")
 test "a job leaves the planner knowing the rows of its revision, and publishes when it cannot" {
     provide { std.sys.SystemEnv } {
@@ -298,9 +415,9 @@ test "a job leaves the planner knowing the rows of its revision, and publishes w
                 assert job_text(first)? == "SUCCEEDED 1"
                 let revision = current()?
                 let analyzed_tables = "SELECT string_agg(relname, ' ' ORDER BY relname) FROM pg_stat_user_tables WHERE schemaname = 't_analyzed' AND last_analyze IS NOT NULL"
-                assert one(analyzed_tables)? == "dependencies dependency_rollups elements unresolved_references"
+                assert one(analyzed_tables)? == "dependencies dependency_rollups element_measures elements unresolved_references"
                 // Each was sampled with the rows of the revision in it, not before them.
-                assert one("SELECT string_agg(tablename || ' ' || most_common_vals::TEXT, ', ' ORDER BY tablename) FROM pg_stats WHERE schemaname = 't_analyzed' AND attname = 'revision_id'")? == "dependencies {$revision}, dependency_rollups {$revision}, elements {$revision}, unresolved_references {$revision}"
+                assert one("SELECT string_agg(tablename || ' ' || most_common_vals::TEXT, ', ' ORDER BY tablename) FROM pg_stats WHERE schemaname = 't_analyzed' AND attname = 'revision_id'")? == "dependencies {$revision}, dependency_rollups {$revision}, element_measures {$revision}, elements {$revision}, unresolved_references {$revision}"
 
                 let second = another_job(repository, 20)?
                 let claim = claimed("w", now_ms())?
@@ -308,7 +425,7 @@ test "a job leaves the planner knowing the rows of its revision, and publishes w
                 assert ended is .Published
                 assert job_text(second)? == "SUCCEEDED 1" && current()? != revision
                 let logged = std.sys.Stdio.CaptureControl.stderr_text()?
-                for table in ["elements", "dependencies", "dependency_rollups", "unresolved_references"] {
+                for table in ["elements", "element_measures", "dependencies", "dependency_rollups", "unresolved_references"] {
                     assert logged.contains("job=$second analyze=failed table=$table\n")
                 }
             }

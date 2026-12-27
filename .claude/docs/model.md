@@ -185,46 +185,71 @@ How hard a function is to read.
   of the loop around it, or for `return@`. The first two are how Kotlin says what happens for a missing value without
   breaking the flow; counting them would make null-safe code look branched.
 - **Recursion** is not counted, so that no resolved name enters a score.
+- A label or an annotation before the second `if` of an `else if` changes nothing; braces and parentheses do.
 - A **declaration** has its own score: a local function and the members of an anonymous object are elements, whose
   levels start again. The **total** of an element adds everything inside it, by containment, up to files, packages and
   modules. Code is also written in accessors, initialisers, default values and the headers of classes and enum entries,
   and counts for the element that holds it.
+- What an **anonymous object** passes to a supertype's constructor, and what it delegates to, is evaluated where the
+  object is made and counts there.
+- **Not measured is not 0.** A file that was not read has no score, and neither has one whose language reports no
+  constructs. A total adds what was measured: an element with nothing measured in it has no score, and a module or
+  package with some files unread has the sum of the others, which is then a lower bound. The revision says how many
+  files were not read.
 - **A lambda is no element.** Its code counts for the element around it, one level deeper, and the element keeps how
   much of its score lies in passed functions, so that one that only registers routes can be told apart. The owner has
   not confirmed this ([decisions.md](decisions.md)).
+- **The part inside passed functions** is kept for a total too. It adds what an element's own lambdas hold and that of
+  everything inside it. A local function or an anonymous object declared inside a lambda stands in it: all of its score
+  counts in that part for the element around, though seen from itself only what its own lambdas hold does.
+  Four things exist only with that code counted: the spread of the scores, cyclomatic complexity, depth, and the number of
+  constructs where more than 50 add points. And an anonymous object that is an argument of another one, both inside a
+  passed function, is also counted in the part of that other object, whose own functions do not hold it.
 
 **The spread (built).** A function is judged by its percentile within its own repository, not by a global limit. A
 revision counts how many callables have each total score, apart for those written by hand outside tests (`product`),
-test code and generated code. Callables include constructors and initialisers, most of which hold no code and score 0.
-A callable of a file that was not read is not in it.
+test code and generated code. Constructors and initialisers, the kinds that set a type up, are not among them: they
+are 26 to 29% of the callables of three real projects, almost all score 0, and with them the median was 0 everywhere.
+Their scores still count in the totals of what holds them. A callable of a file that was not read is not in the spread.
 
 *Found (2026-12-27), rules version 1, on Toadie, Flow and Lettuce, outside tests and generated code:*
 
 | | n | median | 90th | 98th | maximum |
 |---|---|---|---|---|---|
-| Toadie, all callables | 3,439 | 0 | 4 | 10 | 87 |
-| Toadie, functions only | 2,517 | 1 | 5 | 12 | 87 |
-| Flow, all callables | 4,316 | 0 | 4 | 10 | 30 |
-| Flow, functions only | 3,148 | 0 | 5 | 12 | 30 |
-| Lettuce, all callables | 2,138 | 0 | 4 | 12 | 172 |
-| Lettuce, functions only | 1,509 | 0 | 5 | 18 | 172 |
+| Toadie | 2,517 | 1 | 5 | 12 | 87 |
+| Flow | 3,148 | 0 | 5 | 12 | 30 |
+| Lettuce | 1,509 | 0 | 5 | 18 | 172 |
 
-- **Constructors are 26 to 29% of the callables** and almost all score 0. With them the median is 0 on all three;
-  without them it is 1 on Toadie and still 0 on the other two. Functions without a body, such as those of an interface,
-  are in both rows and score 0 too.
+- Functions without a body, such as those of an interface, are among them and score 0.
 - **Functions that register routes lead:** 8 of the 10 highest on Lettuce and 5 on Toadie, with nearly the whole score
   inside passed functions. The highest, 172, is a function of 530 lines.
 - **A lambda around a whole body raises all of it:** a `sequence { }` adds 6 of the 26 points of one function of Flow.
   The depth counts a lambda that holds no construct.
-- **Short functions can score high:** 18 lines of Toadie score 23, a `when` over a sealed type with two `when`s in it
-  and six one-line `if (x == null) x = value`. Written `x = x ?: value` they would score 5.
+- **A known property of the measure: how a missing value is written matters a lot.** 18 lines of Toadie score 23, a
+  `when` over a sealed type with two `when`s in it and six one-line `if (x == null) x = value`. Written
+  `x = x ?: value` they would score 5. It stays so: `?:` is the shorthand that costs nothing, and an `if` is a branch.
 - Three of the highest were counted by hand from the source, to the same numbers.
 - **Cost**, two runs each way: a job takes within 7% of the time it took (Toadie 5.2 s before and 5.3 s after, Flow
   6.8 and 6.4, Lettuce 3.7 and 3.8 to 3.9), and the first pass at most 4% longer. The worker's peak memory went from
   about 85 to 98 MiB on Toadie, 108 to 104 on Flow and 104 to 76 on Lettuce, which says that it depends on more than
   what the scores add.
 
-Each score opens into the lines that caused it (planned: they are not stored).
+**Stored (built).** Each element of the repository keeps its total, NULL where nothing of it was measured. An element
+whose own code adds points also keeps what that code measures (cognitive, cyclomatic, depth, the part inside passed
+functions), how many constructs it has and how many of them add points, and for the first 50 of those by line the line,
+the level, the points, the role and whether a lambda is around it. Beside each total stands the part of it inside passed
+functions. So both views of a score can be made, with the code in lambdas and without it. Only as built are cyclomatic
+complexity, depth and the spread of scores. A measured element without these has an own score of 0; a lambda with no branch in it is all
+the code of that kind such an element can have, and its depth is not kept. Nothing shows any of it yet.
+
+*Found (2026-12-27), on the same three projects:* 6,179 of 61,488 elements have a row (1.6 MB with its index), and these
+list 15,372 constructs out of the 39,033 they hold; the rest add nothing. One function, the highest, has more that add
+than are listed: 53, and the 3 left out carry 12 of its 161 points. **Listing every construct was tried first:** 49,200
+of 64,504 listed ones added nothing, and the cut at 50 took points from 7 functions, among them the ones that lead the
+list. **Keeping a row for every element with a construct** made 16,065 rows, 9,886 of them with an own score of 0. All
+of those hold only lambdas without a branch; 4,570 nest them 2 to 8 deep, a depth that is now not kept. A job takes about
+as long as before the scores were stored (Toadie 5.8 s, Flow 6.8 s and Lettuce 3.9 s in one run each; before, 5.7, 6.7
+to 6.9 and 3.9 to 4.1), and the worker's peak memory was no higher even when every construct was listed.
 
 ## 3. Change over time (planned)
 

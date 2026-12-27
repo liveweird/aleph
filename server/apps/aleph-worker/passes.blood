@@ -207,18 +207,21 @@ priv fn Duty.project_texts(
     out
 }
 
-/// Rows of dependencies and unresolved names that wait to be written.
+/// Rows of dependencies, unresolved names and measures that wait to be written.
 priv struct Pending {
     dependencies: Vec<aleph.core.Dependency>,
     unresolved: Vec<Numbered>,
     next_unresolved: u64,
-    /// The rows taken so far, written or waiting.
+    /// One for each element whose own code adds points, so never more than the elements.
+    measures: Vec<aleph.core.ElementFlow>,
+    /// The rows of dependencies and unresolved names taken so far, written or waiting.
     rows: u64,
 }
 
 priv fn Pending.add(mut p: Pending, move taken: Taken) {
     p.rows += taken.dependencies.len() + taken.unresolved.len()
     for row in taken.dependencies { p.dependencies.push(row.clone()) }
+    for row in taken.measures { p.measures.push(row.clone()) }
     for row in taken.unresolved {
         p.unresolved.push(Numbered { id: p.next_unresolved, row: row.clone() })
         p.next_unresolved += 1
@@ -226,7 +229,7 @@ priv fn Pending.add(mut p: Pending, move taken: Taken) {
 }
 
 /// Writes what waits, once it fills a batch or at the end.
-priv fn Duty.flush(
+fn Duty.flush(
     mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64, kinds: KindIds,
     mut pending: Pending, all: bool,
 ) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
@@ -255,6 +258,18 @@ priv fn Duty.flush(
             from = to
         }
         pending.unresolved.clear()
+    }
+    if pending.measures.len() >= batch || (all && pending.measures.len() > 0) {
+        let from: u64 = 0
+        while from < pending.measures.len() {
+            duty.keep(signals, mut running)?
+            let to = std.num.min(from + batch, pending.measures.len())
+            if !write_measures(running.claim, revision, pending.measures.view_of()[from..to], now_ms(), lease)? {
+                fail halt_of(running)?
+            }
+            from = to
+        }
+        pending.measures.clear()
     }
 }
 
@@ -317,7 +332,7 @@ pub fn Duty.analyze(
     if !resolving(running.claim, total)? { fail halt_of(running)? }
     let kinds = record_kinds(aleph.plugins.all().view_of())?
     if kinds.changed.len() > 0 { fail changed_kinds(job, kinds.changed.view_of()) }
-    let pending = Pending { dependencies: [], unresolved: [], next_unresolved: 0, rows: 0 }
+    let pending = Pending { dependencies: [], unresolved: [], next_unresolved: 0, measures: [], rows: 0 }
     let count = PassCount { done: 0, total }
     for ask in asks {
         let feed = duty.feed(running, listing, at, ask)?

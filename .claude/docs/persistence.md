@@ -15,6 +15,12 @@ PostgreSQL 18. `server/pkg/aleph/store` owns the connection settings and the who
   a column on a filled table takes longer: such a script starts with `SET LOCAL statement_timeout = 0;`, which holds for
   its own transaction only (`schema_tests.blood` tries it). The other way out is for the tables of migration 6: all they
   hold is derived from Git, so a migration can drop and recreate them, and the repositories are queued again.
+- Migration 7 (`measures_tables.blood`) is the first over filled tables. It adds nullable columns, so no row is
+  rewritten, and builds three indexes over what `elements` holds. On the rows of Toadie, Flow and Lettuce it took under
+  0.15 s for 123,000 elements, and 2.5 s for the same rows made into 2.09 million, with 243 MB of new indexes. An
+  upgrade with `make up` while a job ran stopped the old worker, migrated, and the job was taken up again. A migration
+  also waits at most 2 seconds for a lock: where something holds one longer, the API ends, is started again and tries
+  anew.
 - A table migration has a file of its own; `worker_heartbeats` is still in `schema.blood`. `schema_tests.blood` pins
   the SHA-256 of every migration, so a new one adds a line there.
 
@@ -104,6 +110,12 @@ on this: element ids are dense, and those of the repository are in pre-order, so
 `id + 1` to `last_id`. `size` counts fewer where a framework declares elements in between. External elements follow them
 and have no such range, so their `last_id` is NULL.
 
+Migration 7 adds what is measured on an element: `elements.cognitive`, `cognitive_in_passed`, `fan_in`, `fan_out`, `fan_in_possible` and
+`fan_out_possible`, and the table `element_measures`, which has a row only for an element that there is something to
+list for: code of its own that adds points, or two parts. NULL there is "not measured" and never 0; a revision made
+before keeps NULL. The migration's comment lists what a writer has to keep. The index job writes `cognitive` and `cognitive_in_passed` with each
+element, after the sums, and the rows of `element_measures` as it reads the files of the second pass.
+
 The API connects with `jit=off` and `plan_cache_mode=force_custom_plan` (`indexing.md` says why).
 
 `elements.connections`, which leaves out what test code writes (`model.md`), is what a graph chooses its nodes by. A roll-up row with `source_id` = `target_id` is a sum inside
@@ -141,8 +153,8 @@ The one longer limit is the worker's `ANALYZE` after a job's last row, 30 second
 
 ## Planner statistics
 
-The index job analyzes `elements`, `dependencies`, `dependency_rollups` and `unresolved_references` itself, before it
-publishes. While a table lists every revision it holds in its statistics, which it does up to some 100 of them, a
+The index job analyzes `elements`, `element_measures`, `dependencies`, `dependency_rollups` and `unresolved_references`
+itself, before it publishes. While a table lists every revision it holds in its statistics, which it does up to some 100 of them, a
 revision it has not seen is estimated at one row, and a join of its elements and dependencies becomes a cross product:
 on Toadie and Flow `listDependencySites` then ended after 4 s with 503 and the graph took 1.4 to 2.8 s, against 10 to
 40 ms once analyzed. Autovacuum does the same work only up to a minute later. A failed `ANALYZE` is logged and the
@@ -151,8 +163,9 @@ rest on these statistics ("What the queries need" in `indexing.md`). The reads o
 400,000 elements one element took 313 ms and a search by name 143 ms in a revision the statistics did not know, against
 1 ms analyzed.
 
-- `ANALYZE` of the four tables took 180 to 354 ms a job on Toadie, Flow and Lettuce, with up to nine revisions held. It
-  reads a sample of 30,000 rows a table, so it does not grow with the table past that.
+- The job analyzes five tables. `ANALYZE` of the four there were before `element_measures` took 180 to 354 ms a job on
+  Toadie, Flow and Lettuce, with up to nine revisions held. It reads a sample of 30,000 rows a table, so it does not grow
+  with a table past that.
 - Sweeping needs no `ANALYZE`: it removes revisions nobody asks for, and the rest stay in the statistics.
 - `revision_id` keeps the default statistics target, 100. Measured with 400 revisions and 6.4 million rows: the list
   holds 100 values, so a revision not in it gets the average and not one row, a large new one is listed after its

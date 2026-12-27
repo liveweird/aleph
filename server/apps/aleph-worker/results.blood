@@ -146,6 +146,16 @@ priv fn number_array(numbers: [u64]) -> str {
     out
 }
 
+priv fn flag_array(flags: [bool]) -> str {
+    let out = "{"
+    for i in 0..flags.len() {
+        if i > 0 { out.push(",") }
+        out.push(if flags[i] { "t" } else { "f" })
+    }
+    out.push("}")
+    out
+}
+
 /// Renews the lease of a job that may go on. The writes of a transaction follow it.
 priv fn held(claim: Claim, now: i64, lease_ms: i64) -> bool needs { sql.Db } fails { sql.Error } {
     let until = now + lease_ms
@@ -275,6 +285,48 @@ priv fn insert_unresolved(revision: i64, rows: [Numbered], ids: KindIds) needs {
     })?
 }
 
+/// Adds what elements hold themselves. What a type's or a file's parts are is left NULL: nothing
+/// finds them yet.
+pub fn write_measures(
+    claim: Claim, revision: i64, rows: [aleph.core.ElementFlow], now: i64, lease_ms: i64,
+) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> bool {
+        provide { sql.InTx(tx.id()) } {
+            if held(claim, now, lease_ms)? {
+                insert_measures(revision, rows)?
+                true
+            } else {
+                false
+            }
+        }
+    })?
+}
+
+priv fn insert_measures(revision: i64, rows: [aleph.core.ElementFlow]) needs { sql.Db } fails { sql.Error } {
+    let columns: Vec<str> = [
+        "revision_id", "element_id", "own_cognitive", "cyclomatic", "depth", "in_passed", "constructs",
+        "constructs_with_points", "construct_lines", "construct_levels", "construct_points", "construct_roles",
+        "construct_passed",
+    ]
+    let _ = sql.insert_many("element_measures", columns.view_of(), rows, |row, mut values| {
+        let codes: Vec<u64> = []
+        for role in row.roles { codes.push(aleph.core.flow_code(role)) }
+        values.push(sql.int(revision))
+        values.push(sql.int(row.element.to_i64()))
+        values.push(sql.int(row.own.cognitive.to_i64()))
+        values.push(sql.int(row.own.cyclomatic.to_i64()))
+        values.push(sql.int(row.own.depth.to_i64()))
+        values.push(sql.int(row.own.in_passed.to_i64()))
+        values.push(sql.int(row.constructs.to_i64()))
+        values.push(sql.int(row.constructs_with_points.to_i64()))
+        values.push(sql.text(number_array(row.lines.view_of())))
+        values.push(sql.text(number_array(row.levels.view_of())))
+        values.push(sql.text(number_array(row.points.view_of())))
+        values.push(sql.text(number_array(codes.view_of())))
+        values.push(sql.text(flag_array(row.passed.view_of())))
+    })?
+}
+
 /// What a row of `elements` needs beside its element: what the levels, the kinds and the source
 /// files say about each. `analysis` holds the rest.
 pub struct ElementRows {
@@ -348,8 +400,8 @@ priv fn insert_elements(
         "revision_id", "id", "parent_id", "size", "last_id", "kind_id", "category", "is_external", "is_test",
         "is_mutable", "is_static", "origin", "visibility", "abstractness", "file_status", "module_id",
         "namespace_id", "file_id", "declaration_id", "line_start", "line_end", "out_exact", "out_container",
-        "out_candidate", "in_exact", "in_container", "in_candidate", "connections", "refs", "unresolved", "name",
-        "qualified_name", "path", "key", "detail", "modifiers", "evidence",
+        "out_candidate", "in_exact", "in_container", "in_candidate", "connections", "refs", "unresolved",
+        "cognitive", "cognitive_in_passed", "name", "qualified_name", "path", "key", "detail", "modifiers", "evidence",
     ]
     let _ = sql.insert_many("elements", columns.view_of(), ids, |id, mut values| {
         let i = id
@@ -395,6 +447,8 @@ priv fn insert_elements(
         values.push(sql.int(if shape.external { 0 } else { weight.connections.to_i64() }))
         values.push(sql.int(weight.references.to_i64()))
         values.push(sql.int(weight.unresolved.to_i64()))
+        values.push(number(weight.cognitive))
+        values.push(number(weight.cognitive_in_passed))
         values.push(sql.text(stored_text(analysis.elements[i].name, NAME_LIMIT)))
         values.push(sql.text(stored_text(analysis.elements[i].qualified_name, QUALIFIED_LIMIT)))
         values.push(match source {

@@ -1,0 +1,119 @@
+/// Migration 7: what is measured on each element. Released SQL never changes: add a migration instead.
+namespace aleph.store
+
+/// The first migration over filled tables, so it lifts the statement limit for itself: the indexes
+/// are built over every row there is. Rows written before it keep NULL in each new column.
+///
+/// What whoever fills them has to keep:
+///
+/// - NULL is "not measured" and never stands for 0.
+/// - `elements.cognitive` is the total of an element, its own code and everything inside it. It is
+///   NULL where nothing of it was measured. `elements.cognitive_in_passed` is the part of it inside
+///   passed functions, NULL where it is: a declaration that stands in one counts around it with all
+///   of its score.
+/// - `fan_in` and `fan_out` count other elements of the element's own level that are joined to it
+///   for sure; `fan_in_possible` and `fan_out_possible` those joined only by candidates, beside them
+///   and never added.
+/// - `element_measures` holds what only one element's own page shows, in two groups that are each
+///   whole or absent: its flow, and its parts. A row is there only where the element's own code adds
+///   a point or it has two parts. So an element that holds code of its own, with a `cognitive` and
+///   no flow here, has own score 0, cyclomatic 1 and nothing of its own inside passed functions. Its
+///   depth is not kept: it can only come from passed functions without a branch, and is not to be
+///   shown as 0. A module or a package holds no code, and never has a flow.
+/// - `own_cognitive` is the score of the element's own code and `in_passed` the part of it inside
+///   passed functions. `constructs` counts every construct of that code, `constructs_with_points`
+///   those that add to the score. The five `construct_` arrays run together and list only these, the
+///   first 50 by line: line, level, points, role, and whether a passed function is around it among
+///   the constructs of that code.
+/// - A role is a small code that the core owns and never gives a second meaning. A reader shows a
+///   construct whose code it does not know without a name, so the column takes any positive code.
+/// - `members` and `parts` count a type's or a file's members and the groups of them that share
+///   nothing, and `members_in_parts` those members that are in one of these groups; `part_members`
+///   and `part_numbers` run together and hold the first 200 of these, each with the number of its
+///   part.
+/// - Like the other large tables it has no foreign keys, and whoever deletes the large rows of a
+///   revision deletes these.
+priv const MEASURES_TABLES: str = r#"
+SET LOCAL statement_timeout = 0;
+
+ALTER TABLE elements
+    ADD COLUMN cognitive BIGINT CHECK (cognitive >= 0),
+    ADD COLUMN cognitive_in_passed BIGINT CHECK (cognitive_in_passed >= 0),
+    ADD COLUMN fan_in INTEGER CHECK (fan_in >= 0),
+    ADD COLUMN fan_out INTEGER CHECK (fan_out >= 0),
+    ADD COLUMN fan_in_possible INTEGER CHECK (fan_in_possible >= 0),
+    ADD COLUMN fan_out_possible INTEGER CHECK (fan_out_possible >= 0),
+    ADD CHECK (num_nulls(cognitive, cognitive_in_passed) IN (0, 2)),
+    ADD CHECK (cognitive_in_passed <= cognitive);
+
+CREATE INDEX idx_elements_cognitive ON elements (revision_id, cognitive DESC NULLS LAST, id);
+CREATE INDEX idx_elements_fan_in ON elements (revision_id, fan_in DESC NULLS LAST, id);
+CREATE INDEX idx_elements_fan_out ON elements (revision_id, fan_out DESC NULLS LAST, id);
+
+CREATE TABLE element_measures (
+    revision_id BIGINT NOT NULL,
+    element_id INTEGER NOT NULL CHECK (element_id >= 0),
+    own_cognitive BIGINT CHECK (own_cognitive > 0),
+    cyclomatic INTEGER CHECK (cyclomatic >= 1),
+    depth INTEGER CHECK (depth >= 0),
+    in_passed BIGINT CHECK (in_passed >= 0),
+    constructs INTEGER CHECK (constructs >= 0),
+    constructs_with_points INTEGER CHECK (constructs_with_points > 0),
+    construct_lines INTEGER[] CHECK (
+        CASE array_ndims(construct_lines)
+            WHEN 1 THEN cardinality(construct_lines) <= 50 AND array_position(construct_lines, NULL) IS NULL
+                AND 1 <= ALL (construct_lines)
+            ELSE cardinality(construct_lines) = 0
+        END),
+    construct_levels INTEGER[] CHECK (
+        CASE array_ndims(construct_levels)
+            WHEN 1 THEN array_position(construct_levels, NULL) IS NULL AND 0 <= ALL (construct_levels)
+            ELSE cardinality(construct_levels) = 0
+        END),
+    construct_points INTEGER[] CHECK (
+        CASE array_ndims(construct_points)
+            WHEN 1 THEN array_position(construct_points, NULL) IS NULL AND 1 <= ALL (construct_points)
+            ELSE cardinality(construct_points) = 0
+        END),
+    construct_roles SMALLINT[] CHECK (
+        CASE array_ndims(construct_roles)
+            WHEN 1 THEN array_position(construct_roles, NULL) IS NULL AND 1 <= ALL (construct_roles)
+            ELSE cardinality(construct_roles) = 0
+        END),
+    construct_passed BOOLEAN[] CHECK (
+        CASE array_ndims(construct_passed)
+            WHEN 1 THEN array_position(construct_passed, NULL) IS NULL
+            ELSE cardinality(construct_passed) = 0
+        END),
+    members INTEGER CHECK (members >= 0),
+    members_in_parts INTEGER CHECK (members_in_parts >= 0),
+    parts INTEGER CHECK (parts >= 0),
+    part_members INTEGER[] CHECK (
+        CASE array_ndims(part_members)
+            WHEN 1 THEN cardinality(part_members) <= 200 AND array_position(part_members, NULL) IS NULL
+                AND 0 <= ALL (part_members)
+            ELSE cardinality(part_members) = 0
+        END),
+    part_numbers INTEGER[] CHECK (
+        CASE array_ndims(part_numbers)
+            WHEN 1 THEN array_position(part_numbers, NULL) IS NULL AND 0 <= ALL (part_numbers)
+            ELSE cardinality(part_numbers) = 0
+        END),
+    PRIMARY KEY (revision_id, element_id),
+    CHECK (num_nulls(own_cognitive, cyclomatic, depth, in_passed, constructs, constructs_with_points,
+        construct_lines, construct_levels, construct_points, construct_roles, construct_passed) IN (0, 11)),
+    CHECK (num_nulls(members, members_in_parts, parts, part_members, part_numbers) IN (0, 5)),
+    CHECK (in_passed <= own_cognitive),
+    CHECK (constructs_with_points <= constructs),
+    CHECK (cardinality(construct_lines) BETWEEN 1 AND constructs_with_points),
+    CHECK (cardinality(construct_levels) = cardinality(construct_lines)
+        AND cardinality(construct_points) = cardinality(construct_lines)
+        AND cardinality(construct_roles) = cardinality(construct_lines)
+        AND cardinality(construct_passed) = cardinality(construct_lines)),
+    CHECK (parts <= members_in_parts AND members_in_parts <= members),
+    CHECK (cardinality(part_members) <= members_in_parts),
+    CHECK (cardinality(part_numbers) = cardinality(part_members))
+);
+"#
+
+priv fn measures_tables() -> sql.Migration { sql.Migration { version: 7, name: "measures", up: MEASURES_TABLES.clone() } }

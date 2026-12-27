@@ -33,10 +33,10 @@ Shipped: `jvm` (platform) and `kotlin` (language). Java, Rust and Spring exist o
 | `version` | Starts at 1. Raise it whenever the plugin would find something else in the same code |
 | `builds_on` | The plugins it needs |
 | `file_extensions` | The files it reads |
-| `element_kinds` | `id`, `category`, `at_top`, `external`, `part_of_module` and `contained_in` |
+| `element_kinds` | `id`, `category`, `at_top`, `external`, `part_of_module`, `contained_in` and `sets_up` |
 | `dependency_kinds` | `id` and `category` |
 | `syntax` | The parser tool, the stream format and its version |
-| `flow_roles` | For a language, the roles its constructs of a flow take; none where it reports none |
+| `flow_roles` | For a language, the roles its constructs of a flow take. With none, its code is not measured |
 
 A plugin keeps its own words in the kind ids, and each kind has exactly one category. Views and metrics that work for
 every language read the category; filters and rules can use the exact kind. A kind id is meant to be permanent once an
@@ -172,6 +172,10 @@ which **runs** it, a role and a line. The list is in document order, so a constr
 What a construct tests, such as the condition of a branch, is not code that it runs: it stands where the construct does.
 A plugin declares the roles it reports (`flow_roles`), and `check_file` holds its facts to them.
 
+Each role has a number that stored revisions hold (`aleph.core.flow_code`). A plugin gives a `Case` only with its
+`Switch`, and a `FurtherOperator` only with its `Operator`, under the same declaration: nothing is kept for an element
+whose constructs add no point, so what they alone would add to the cyclomatic figure would be lost.
+
 | Role | Says |
 |---|---|
 | `Branch` | Runs its code under a condition |
@@ -184,6 +188,9 @@ A plugin declares the roles it reports (`flow_roles`), and `check_file` holds it
 | `Jump` | Leaves or restarts a loop that is named |
 | `Operator`, `FurtherOperator` | The first of a run of one logical operator, read from left to right, and the same again |
 | `PassedFunction` | A function written in place, whose code stays with the declaration around it |
+
+A kind whose code sets a type up says so (`sets_up`: `kotlin.constructor`, `kotlin.initializer`), and its callables
+are left out of the spread of scores.
 
 What they cost is in [model.md](model.md) "Complexity". A plugin's own walker finds them, because an `else if`, a run
 of operators and the entries of a `switch` need the context around a node, which a table from node types cannot say.
@@ -604,10 +611,12 @@ The source of a dependency is the innermost element around the text that states 
 - A property reference such as `User::name` is `reads`, not `references_callable`.
 - `x += y` reads and writes a `var`, and only reads a `val`. `a[i] = y` reads `a`.
 
-**Constructs of a flow** (`lang/kotlin/flow.blood`): `if` is a branch, an `if` that is all an `else` holds its further
-condition, and any other `else` its otherwise; `when` a switch and each entry but `else` a case; `for`, `while` and
-`do` loops; `catch` a handler; `break@` and `continue@` jumps; `&&` and `||` operators; lambdas and anonymous functions
-passed functions. `?:`, `?.`, `try`, `finally` and annotation arguments report nothing.
+**Constructs of a flow** (`lang/kotlin/flow.blood`): `if` is a branch, an `if` that is all an `else` holds, a label or
+an annotation aside, its further condition, and any other `else` its otherwise; `when` a switch and each entry but
+`else` a case; `for`, `while` and `do` loops; `catch` a handler; `break@` and `continue@` jumps; `&&` and `||`
+operators; lambdas and anonymous functions passed functions. `?:`, `?.`, `try`, `finally` and annotation arguments
+report nothing. The constructs in what an anonymous object passes to a supertype, and in what it delegates to, belong
+to the declaration that makes the object.
 
 Lambdas, anonymous functions, parameters, locals and accessors are not elements; what they contain belongs to the
 enclosing element. Annotation arguments are constants, so nothing is declared in them.
@@ -733,6 +742,11 @@ derived from.
 | Spring entity | `spring.entity` | A type under its class | The same class seen as a table; type counts must take language kinds only |
 | Conditional and library beans | `spring.injects` | A candidate or unresolved dependency (planned) | Profiles and auto-configuration |
 | Spring and Ktor calls by name or string (`getBean`, attributes, routes) | none | An unresolved or external call | The framework plugin adds the wiring; the platform knows no framework |
+
+One thing fits badly in the store and not in the neutral view. `element_measures` has one row per element, and the
+index job writes it as it reads each file. A language that makes one element of a type written in several files, such as
+a C# partial class, would need that row added to by an upsert. The two groups of a row, the flow and the unrelated
+parts, are written in one insert.
 
 ## Open design questions
 

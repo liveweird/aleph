@@ -28,6 +28,8 @@ priv struct FlowStep {
 
 priv struct FlowWalk {
     constructs: Vec<aleph.core.Construct>,
+    /// For each construct: whether it, or one around it, is a passed function.
+    passing: Vec<bool>,
     /// The last operator read of each run.
     runs: Vec<Node>,
 }
@@ -36,7 +38,7 @@ priv struct FlowWalk {
 /// that each node wrote.
 fn read_flow(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: aleph.core.FileFacts) {
     if unit.len() == 0 { return }
-    let flow = FlowWalk { constructs: [], runs: [] }
+    let flow = FlowWalk { constructs: [], passing: [], runs: [] }
     let stack: Vec<FlowStep> = [FlowStep { node: 0, part: .Plain, declaration: .None, parent: .None, run: .None, line: 0 }]
     loop {
         let step = try { stack.pop()? } catch { std.NotFound { .. } => break }
@@ -44,6 +46,12 @@ fn read_flow(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: aleph.core.Fi
         // it. The default of a constructor's parameter stays with the constructor.
         if !(unit.node(step.node) is .ClassParameter) {
             if nodes.get_cloned(step.node) is .Some(declared) {
+                // All of what is declared inside a passed function is inside it.
+                if step.parent is .Some(p) { facts.declarations[declared].in_passed_function = flow.passing[p] }
+                if unit.node(step.node) is .ObjectLiteral {
+                    walk_object(unit, step, declared, mut stack)
+                    continue
+                }
                 step.declaration = .Some(declared)
                 step.parent = .None
                 step.run = .None
@@ -59,6 +67,8 @@ fn read_flow(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: aleph.core.Fi
 }
 
 priv fn FlowWalk.add(mut f: FlowWalk, step: FlowStep, role: aleph.core.FlowRole, line: u64) -> u64 {
+    let around = if step.parent is .Some(p) { f.passing[p] } else { false }
+    f.passing.push(around || role == .PassedFunction)
     f.constructs.push(aleph.core.Construct { declaration: step.declaration, parent: step.parent, role, line })
     f.constructs.len() - 1
 }
@@ -74,6 +84,21 @@ priv fn push_flow(move steps: Vec<FlowStep>, mut stack: Vec<FlowStep>) {
 /// A node under the one of `step`, run by `parent`.
 priv fn under(step: FlowStep, node: u64, parent: Option<u64>) -> FlowStep {
     FlowStep { node, part: .Plain, declaration: step.declaration, parent, run: .None, line: 0 }
+}
+
+/// An anonymous object starts its declaration with its body. What stands before it, the arguments
+/// to a supertype's constructor and what it delegates to, is evaluated where the object is made.
+priv fn walk_object(unit: Unit, step: FlowStep, declared: u64, mut stack: Vec<FlowStep>) {
+    let steps: Vec<FlowStep> = []
+    for child in unit.children(step.node) {
+        let next = under(step, child, step.parent)
+        if unit.node(child) == .ClassBody {
+            next.declaration = .Some(declared)
+            next.parent = .None
+        }
+        steps.push(next)
+    }
+    push_flow(move steps, mut stack)
 }
 
 priv fn walk_children(unit: Unit, step: FlowStep, mut stack: Vec<FlowStep>) {
@@ -150,16 +175,24 @@ priv fn walk_run(unit: Unit, step: FlowStep, mut flow: FlowWalk, mut stack: Vec<
     push_flow(move steps, mut stack)
 }
 
-/// The `if` that is all an `else` holds, which makes the two an `else if`. Braces make it a block.
+/// The `if` that is all an `else` holds, which makes the two an `else if`. A label or an
+/// annotation in front of it changes nothing; braces and parentheses do.
 priv fn lone_if(unit: Unit, body: u64) -> Option<u64> {
-    let found: Option<u64> = .None
-    for child in unit.children(body) {
-        let sort = unit.node(child)
-        if sort is .LineComment | .BlockComment | .Label { continue }
-        if !(sort is .If) || found is .Some(_) { return .None }
-        found = .Some(child)
+    let at = body
+    loop {
+        let found: Option<u64> = .None
+        for child in unit.children(at) {
+            let sort = unit.node(child)
+            if sort is .LineComment | .BlockComment | .Label | .Annotation { continue }
+            if found is .Some(_) { return .None }
+            found = .Some(child)
+        }
+        let .Some(only) = found else { return .None }
+        if unit.node(only) is .If { return .Some(only) }
+        // What a label or an annotation stands before. A sign or a `!` would be a second child.
+        if !(unit.node(only) is .Prefix) { return .None }
+        at = only
     }
-    found
 }
 
 /// The condition is tested where the `if` stands; what it runs is a level deeper. The branches

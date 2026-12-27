@@ -64,8 +64,32 @@ pub struct Weight {
     /// in test code is not among them, so that tests do not lead every overview.
     pub connections: u64 = 0,
     /// The cognitive complexity of the code in it, its own and that of everything inside, by the
-    /// rules `FLOW_RULES` names. Where no file of it was read it is 0, which then says nothing.
-    pub cognitive: u64 = 0,
+    /// rules `FLOW_RULES` names. None where nothing in it was measured, which is not 0: no file of
+    /// it was read, or its language reports no constructs. Where some of it was, the sum of that.
+    pub cognitive: Option<u64> = .None,
+    /// The part of `cognitive` that is inside passed functions: that of its own code, and of what is
+    /// inside it. What stands in a passed function itself counts with all of its score. None where
+    /// `cognitive` is.
+    pub cognitive_in_passed: Option<u64> = .None,
+}
+
+/// What one element's own code measures, where it adds a point: a row of its own.
+@derive(Eq, Show)
+pub struct ElementFlow {
+    pub element: u64,
+    pub own: FlowScore,
+    /// All constructs of its code.
+    pub constructs: u64,
+    /// Those of them that add to the cognitive score.
+    pub constructs_with_points: u64,
+    /// The first `FLOW_LISTED` of those that add, in the order they are written, one place in each
+    /// list for each: its line, the levels around it, what it adds and its role.
+    pub lines: Vec<u64>,
+    pub levels: Vec<u64>,
+    pub points: Vec<u64>,
+    pub roles: Vec<FlowRole>,
+    /// Whether a passed function is around it, among the constructs of the element's own code.
+    pub passed: Vec<bool>,
 }
 
 /// Who wrote the callables that scores are counted over.
@@ -79,7 +103,7 @@ pub enum Population {
     Generated
 }
 
-/// How many callables of the repository have one cognitive score.
+/// How many callables of the repository have one cognitive score, those that set a type up apart.
 @derive(Eq, Show, Copy)
 pub struct ScoreCount {
     pub population: Population,
@@ -239,6 +263,8 @@ pub struct Rollup {
     priv tree: Tree,
     priv frameworks: Vec<bool>,
     priv externals: Vec<bool>,
+    /// Whether the element's declaration stands in a passed function.
+    priv standing: Vec<bool>,
     /// Whether each element is test code.
     priv tests: Vec<bool>,
     priv kinds: Vec<str>,
@@ -250,10 +276,8 @@ pub struct Rollup {
     priv weights: Vec<Weight>,
     priv inside: Vec<Inside>,
     priv elements: Vec<CategoryCount>,
-    /// For a callable of the repository, whose scores it is counted with.
+    /// For a callable of the repository that sets no type up, whose scores it is counted with.
     priv populations: Vec<Option<Population>>,
-    /// Whether the constructs of the file it is written in were taken.
-    priv measured: Vec<bool>,
 }
 
 priv fn element_categories() -> Vec<ElementCategory> {
@@ -274,17 +298,22 @@ priv fn Rollup.take(mut r: Rollup, element: Element) {
     let part = false
     let framework = false
     let external = false
+    let sets_up = false
+    let scored = false
     if r.known.get_view(element.kind) is .Some(known) {
         category = .Some(known.category)
         part = known.part_of_module
         framework = known.framework
         external = known.external
+        sets_up = known.sets_up
+        scored = known.scored
     }
     r.levels.add(element.parent, category, part)
     r.frameworks.push(framework)
     r.externals.push(external)
-    r.populations.push(if framework || external || category != .Some(.Callable) { .None } else { population_of(element) })
-    r.measured.push(false)
+    r.standing.push(false)
+    let spread_over = scored && !framework && !external && !sets_up && category == .Some(.Callable)
+    r.populations.push(if spread_over { population_of(element) } else { .None })
     if framework || external { return }
     let .Some(counted) = category else { return }
     for i in 0..r.elements.len() {
@@ -306,9 +335,10 @@ priv fn population_of(element: Element) -> Option<Population> {
 pub fn Rollup.new(plugins: [Plugin], elements: [Element]) -> Rollup {
     let out = Rollup {
         known: known_kinds(plugins), levels: Levels { parents: [], categories: [], parts: [] },
-        tree: Tree { parents: [], depths: [], jumps: [] }, frameworks: [], externals: [], tests: [], kinds: [],
+        tree: Tree { parents: [], depths: [], jumps: [] }, frameworks: [], externals: [], standing: [], tests: [],
+        kinds: [],
         kind_places: std.BTreeMap.new(), kind_categories: [], kind_totals: [], placed: [], sums: [],
-        weights: [], inside: [], elements: [], populations: [], measured: [],
+        weights: [], inside: [], elements: [], populations: [],
     }
     for category in element_categories() { out.elements.push(CategoryCount { category, count: 0 }) }
     // One entry for each element in every list: asked for at once, none is copied while it grows.
@@ -318,11 +348,11 @@ pub fn Rollup.new(plugins: [Plugin], elements: [Element]) -> Rollup {
     out.tree.jumps.reserve(count)
     out.frameworks.reserve(count)
     out.externals.reserve(count)
+    out.standing.reserve(count)
     out.tests.reserve(count)
     out.weights.reserve(count)
     out.inside.reserve(count)
     out.populations.reserve(count)
-    out.measured.reserve(count)
     for element in elements { out.take(element) }
     for level in rolled_levels() {
         out.placed.push(out.levels.place(level))
@@ -431,17 +461,82 @@ pub fn Rollup.add_references(mut r: Rollup, facts: FileFacts, file: u64, declara
 }
 
 /// Scores the constructs of one file that was read: each declaration's own code counts for its
-/// element, and the code outside them all for the file's. A file that was not read adds nothing,
-/// and nothing in it is measured. `file` and `declarations` are as for `add_references`.
-pub fn Rollup.add_flow(mut r: Rollup, facts: FileFacts, file: u64, declarations: [u64]) {
-    if !(facts.status is .Parsed | .Faulty) { return }
+/// element, and the code outside them all for the file's. A file that was not read, or whose
+/// language reports no constructs, adds nothing, and nothing in it is measured. `file` and
+/// `declarations` are as for `add_references`. Answers what each element holds itself, where its own
+/// code adds a point: nothing for the code around it, which `finish` sums.
+pub fn Rollup.add_flow(mut r: Rollup, facts: FileFacts, file: u64, declarations: [u64]) -> Vec<ElementFlow> {
+    if !(facts.status is .Parsed | .Faulty) { return [] }
+    let scored = match r.known.get_view(facts.file_kind) {
+        .Some(known) => known.scored,
+        .None => false,
+    }
+    if !scored { return [] }
     let scores = flow_scores(facts.flow.view_of(), facts.declarations.len())
     for d in 0..scores.len() {
         let element = if d < declarations.len() { declarations[d] } else { file }
         if element >= r.weights.len() { continue }
-        r.weights[element].cognitive = r.weights[element].cognitive.saturating_add(scores[d].cognitive)
-        r.measured[element] = true
+        let before = r.weights[element].cognitive ?? 0
+        r.weights[element].cognitive = .Some(before.saturating_add(scores[d].cognitive))
+        let passed = r.weights[element].cognitive_in_passed ?? 0
+        r.weights[element].cognitive_in_passed = .Some(passed.saturating_add(scores[d].in_passed))
+        // The file, which stands for a declaration without an element, stands in none.
+        if d < facts.declarations.len() && d < declarations.len() {
+            if facts.declarations[d].in_passed_function { r.standing[element] = true }
+        }
     }
+    let rows = element_flows(facts.flow.view_of(), scores.view_of(), file, declarations)
+    let known = r.weights.len()
+    // A row that adds nothing tells a reader nothing: the element's score of 0 says it.
+    rows.retain(|row: ElementFlow| row.element < known && row.constructs_with_points > 0)
+    rows
+}
+
+/// The element of the declaration at `at`: the file's for code outside them all, and for one that
+/// became no element.
+priv fn element_of(at: Option<u64>, file: u64, declarations: [u64]) -> u64 {
+    let .Some(d) = at else { return file }
+    if d < declarations.len() { declarations[d] } else { file }
+}
+
+/// One for each element that holds a construct, with the scores of its declaration.
+priv fn element_flows(constructs: [Construct], scores: [FlowScore], file: u64, declarations: [u64]) -> Vec<ElementFlow> {
+    let out: Vec<ElementFlow> = []
+    let at: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    let costs = flow_costs(constructs)
+    let passed = flow_passed(constructs)
+    for i in 0..constructs.len() {
+        let element = element_of(constructs[i].declaration, file, declarations)
+        if !at.contains(element) {
+            at.insert(element, out.len())
+            out.push(ElementFlow {
+                element, own: FlowScore {}, constructs: 0, constructs_with_points: 0, lines: [], levels: [],
+                points: [], roles: [], passed: [],
+            })
+        }
+        let row = at.get_cloned(element) ?? 0
+        out[row].constructs += 1
+        if costs[i].points == 0 { continue }
+        out[row].constructs_with_points += 1
+        if out[row].lines.len() < FLOW_LISTED {
+            out[row].lines.push(constructs[i].line)
+            out[row].levels.push(costs[i].level)
+            out[row].points.push(costs[i].points)
+            out[row].roles.push(constructs[i].role)
+            out[row].passed.push(passed[i])
+        }
+    }
+    // The last score is that of the code outside every declaration.
+    for d in 0..scores.len() {
+        let element = element_of(.Some(d), file, declarations)
+        if at.get_cloned(element) is .Some(row) {
+            out[row].own.cognitive += scores[d].cognitive
+            out[row].own.cyclomatic += scores[d].cyclomatic - 1
+            out[row].own.in_passed += scores[d].in_passed
+            if scores[d].depth > out[row].own.depth { out[row].own.depth = scores[d].depth }
+        }
+    }
+    out
 }
 
 /// The scores of the measured callables, counted by population and score.
@@ -451,8 +546,8 @@ priv fn Rollup.score_counts(r: Rollup) -> Vec<ScoreCount> {
     for population in populations {
         let counted: std.BTreeMap<u64, u64> = std.BTreeMap.new()
         for i in 0..r.weights.len() {
-            if r.populations[i] != .Some(population) || !r.measured[i] { continue }
-            let score = r.weights[i].cognitive
+            if r.populations[i] != .Some(population) { continue }
+            let .Some(score) = r.weights[i].cognitive else { continue }
             counted.insert(score, (counted.get_cloned(score) ?? 0) + 1)
         }
         for (score, callables) in counted.entries_cloned() { out.push(ScoreCount { population, score, callables }) }
@@ -511,7 +606,12 @@ priv fn Rollup.gather(mut r: Rollup) {
         r.weights[parent].unresolved = r.weights[parent].unresolved.saturating_add(unresolved)
         r.weights[parent].references = r.weights[parent].references.saturating_add(references)
         r.weights[parent].connections = r.weights[parent].connections.saturating_add(connections)
-        let cognitive = r.weights[i].cognitive
-        r.weights[parent].cognitive = r.weights[parent].cognitive.saturating_add(cognitive)
+        if r.weights[i].cognitive is .Some(inner) {
+            let so_far = r.weights[parent].cognitive ?? 0
+            r.weights[parent].cognitive = .Some(so_far.saturating_add(inner))
+            let passed = if r.standing[i] { inner } else { r.weights[i].cognitive_in_passed ?? 0 }
+            let passed_so_far = r.weights[parent].cognitive_in_passed ?? 0
+            r.weights[parent].cognitive_in_passed = .Some(passed_so_far.saturating_add(passed))
+        }
     }
 }

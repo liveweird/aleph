@@ -32,9 +32,11 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Complexity
 
-- [new] **Show each function's complexity with what caused it.** The index job scores every function. The score of
-  each element, the lines that contributed to it, the cyclomatic figure, the depth and the passed share are not stored
-  or shown yet. Parameter count and length are not measured.
+- [new] **Show each function's complexity with what caused it.** The index job stores each element's score, the
+  cyclomatic figure, the depth, the passed share and the first 50 constructs that add points. No answer and no page
+  shows them yet. To measure where the list is built: "Hardest to read" would be served by an index on
+  `(revision_id, category, cognitive DESC NULLS LAST, id)`, but only with `category = 'CALLABLE'`, not `= ANY(...)`.
+  Parameter count and length are not measured.
 - [new] **Score framework constructs as their own elements.** A Ktor route handler is scored separately from the
   function that registers it. Without this, a function that only registers routes tops the list.
 - [new] **Count recursion in rules version 2.** It needs resolved names in a score.

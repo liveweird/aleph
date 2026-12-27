@@ -7,7 +7,12 @@ namespace aleph.core
 /// counts as. A revision keeps the version it was scored by.
 pub const FLOW_RULES: u64 = 1
 
-/// What a construct does to the flow of reading. A language maps its own words onto these.
+/// How many of the constructs of one element that add points are listed. All constructs are counted.
+pub const FLOW_LISTED: u64 = 50
+
+/// What a construct does to the flow of reading. A language maps its own words onto these. A case is
+/// given with its switch, and a further operator with the first of its run, under the same
+/// declaration: a declaration whose constructs add no point is then one whose cyclomatic figure is 1.
 @derive(Eq, Show, Copy)
 pub enum FlowRole {
     /// Runs its code under a condition: `if`.
@@ -58,6 +63,33 @@ pub struct FlowScore {
     pub in_passed: u64 = 0,
 }
 
+/// The code a role is stored by. Stored rows outlive the code that wrote them, so a code is never
+/// given to another role, and that of a role that goes stays unused.
+pub fn flow_code(role: FlowRole) -> u64 {
+    match role {
+        .Branch => 1,
+        .Alternative => 2,
+        .Otherwise => 3,
+        .Switch => 4,
+        .Case => 5,
+        .Loop => 6,
+        .Handler => 7,
+        .Jump => 8,
+        .Operator => 9,
+        .FurtherOperator => 10,
+        .PassedFunction => 11,
+    }
+}
+
+/// What one construct adds where it stands.
+@derive(Eq, Show, Copy)
+pub struct FlowCost {
+    /// How many constructs around it are a level each.
+    pub level: u64,
+    /// What it adds to the cognitive score.
+    pub points: u64,
+}
+
 /// Whether what a construct runs is one level deeper than the construct itself.
 ///
 /// A passed function deepens: a branch in a lambda is as hard to follow as one inside a branch.
@@ -85,34 +117,50 @@ priv fn cyclomatic_points(role: FlowRole) -> u64 {
     }
 }
 
+/// What each construct costs, in the order given. One whose parent does not come before it stands at
+/// the top.
+pub fn flow_costs(constructs: [Construct]) -> Vec<FlowCost> {
+    let out: Vec<FlowCost> = []
+    for i in 0..constructs.len() {
+        let level: u64 = 0
+        if constructs[i].parent is .Some(p) {
+            if p < i { level = out[p].level + (if deepens(constructs[p].role) { 1 } else { 0 }) }
+        }
+        out.push(FlowCost { level, points: cognitive_points(constructs[i].role, level) })
+    }
+    out
+}
+
+/// For each construct, in the order given: whether a passed function is around it, among the
+/// constructs of its declaration.
+pub fn flow_passed(constructs: [Construct]) -> Vec<bool> {
+    let out: Vec<bool> = []
+    for i in 0..constructs.len() {
+        let inside = false
+        if constructs[i].parent is .Some(p) {
+            if p < i { inside = out[p] || constructs[p].role == .PassedFunction }
+        }
+        out.push(inside)
+    }
+    out
+}
+
 /// The scores of the declarations of a file, one for each in their order, and after them that of the
 /// code outside all of them. A construct that names a declaration the file does not have counts for
 /// the file, and one whose parent does not come before it stands at the top.
 pub fn flow_scores(constructs: [Construct], declarations: u64) -> Vec<FlowScore> {
     let out: Vec<FlowScore> = []
     for _ in 0..(declarations + 1) { out.push(FlowScore {}) }
-    // For each construct: the levels around it, and whether a passed function is one of them.
-    let levels: Vec<u64> = []
-    let passed: Vec<bool> = []
+    let costs = flow_costs(constructs)
+    let passed = flow_passed(constructs)
     for i in 0..constructs.len() {
         let construct = constructs[i]
-        let level: u64 = 0
-        let inside = false
-        if construct.parent is .Some(p) {
-            if p < i {
-                level = levels[p] + (if deepens(constructs[p].role) { 1 } else { 0 })
-                inside = passed[p] || constructs[p].role == .PassedFunction
-            }
-        }
-        levels.push(level)
-        passed.push(inside)
         let declaration = construct.declaration ?? declarations
         let at = if declaration < declarations { declaration } else { declarations }
-        let points = cognitive_points(construct.role, level)
-        out[at].cognitive += points
+        out[at].cognitive += costs[i].points
         out[at].cyclomatic += cyclomatic_points(construct.role)
-        if inside { out[at].in_passed += points }
-        if deepens(construct.role) && level + 1 > out[at].depth { out[at].depth = level + 1 }
+        if passed[i] { out[at].in_passed += costs[i].points }
+        if deepens(construct.role) && costs[i].level + 1 > out[at].depth { out[at].depth = costs[i].level + 1 }
     }
     out
 }
