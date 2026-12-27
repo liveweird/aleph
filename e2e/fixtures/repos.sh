@@ -58,6 +58,28 @@ cp "$shop/$pricing" shared/$pricing
 git -C shared add $pricing
 git -C shared commit --quiet -m 'A shop'
 
+# `habits` holds files that five commits changed together. Discount.kt and Refund.kt say nothing of each other, Till.kt
+# uses Discount.kt and changed once more on its own, till.yaml is in a language Aleph does not read, and a readme and a
+# test come along. The contract tests keep it registered and only read it.
+git init --quiet --initial-branch=main habits
+code=habits/src/main/kotlin/till
+tests=habits/src/test/kotlin/till
+mkdir -p "$code" "$tests"
+till() { printf 'package till\n\nclass Till(val discount: Discount) {\n    fun open(): Int = discount.rate() + %s\n}\n' "$1" > $code/Till.kt; }
+for round in 1 2 3 4 5; do
+  printf 'package till\n\nclass Discount {\n    fun rate(): Int = %s\n}\n' "$round" > $code/Discount.kt
+  printf 'package till\n\nclass Refund {\n    fun days(): Int = %s\n}\n' "$round" > $code/Refund.kt
+  till "$round"
+  printf 'package till\n\nclass RefundTest {\n    fun expected(): Int = %s\n}\n' "$round" > $tests/RefundTest.kt
+  printf 'days: %s\n' "$round" > habits/till.yaml
+  printf 'Round %s.\n' "$round" > habits/README.md
+  git -C habits add --all
+  git -C habits commit --quiet -m "feat: round $round"
+done
+till 6
+git -C habits add --all
+git -C habits commit --quiet -m 'fix: the till alone'
+
 # Nothing is committed in it, so it can be added and never gets a revision: what a journey needs to
 # see a repository without results, however fast the worker is.
 git init --quiet --initial-branch=main empty

@@ -1,18 +1,15 @@
-import { useId, useState, type ReactNode } from "react";
-import { Alert, Button, Group, Stack, Table, Text, Title } from "@mantine/core";
+import type { ReactNode } from "react";
+import { Alert, Stack, Table, Text, Title } from "@mantine/core";
 import { useTranslation } from "react-i18next";
 import {
   listElementCommits,
   type ElementChanges,
-  type ElementCommit,
   type ElementDetail,
   type ElementDetailComplexity,
   type ElementDetailFan,
 } from "../api/elements";
 import type { Revision } from "../api/revisions";
-import { formatDate } from "../utils/dateTime";
 import { formatCount, formatDecimal, formatShare } from "../utils/format";
-import { COMMIT_KIND_LABELS } from "../utils/indexLabels";
 import {
   FAN_LEVEL_LABELS,
   FEWEST_FOR_SHARE,
@@ -24,11 +21,11 @@ import {
   unreadFiles,
 } from "../utils/measures";
 import CertainCount from "./CertainCount";
-import CodeText from "./CodeText";
+import CoChangedWith from "./CoChangedWith";
+import CommitsToggle from "./CommitsToggle";
 import DataTable from "./DataTable";
 import Facts, { type Fact } from "./Facts";
 import NotComputed from "./NotComputed";
-import PagedList from "./PagedList";
 import ScrollRegion from "./ScrollRegion";
 import Score from "./Score";
 import SourcePlace from "./SourcePlace";
@@ -189,55 +186,6 @@ function Fan({ element, revision, fan }: { element: ElementDetail; revision: Rev
   );
 }
 
-/** The commits that were counted, the latest first, read when they are asked for. */
-function Commits({ element, revision }: MeasuresProps) {
-  const { t, i18n } = useTranslation();
-  const [shown, setShown] = useState(false);
-  const listId = useId();
-  return (
-    <Stack gap="xs" align="stretch">
-      <Button
-        variant="default"
-        size="compact-sm"
-        style={{ alignSelf: "flex-start" }}
-        aria-expanded={shown}
-        aria-controls={shown ? listId : undefined}
-        onClick={() => setShown(!shown)}
-      >
-        {t("measures.changes.show")}
-      </Button>
-      {shown && (
-        <div id={listId}>
-          <PagedList<ElementCommit>
-            label={t("measures.changes.commits")}
-            queryKey={["element-commits", revision.id, element.id]}
-            load={(page, pageSize) => listElementCommits(revision.id, element.id, { page, pageSize })}
-            emptyLabel={t("measures.changes.noCommits")}
-            itemKey={(row) => row.commit}
-          >
-            {(row) => (
-              <Stack gap={2}>
-                <Text size="sm">
-                  <CodeText text={row.summary} />
-                </Text>
-                <Group gap="md">
-                  <Text size="xs">{t(COMMIT_KIND_LABELS[row.kind])}</Text>
-                  <Text size="xs" c="dimmed">
-                    {formatDate(row.authoredAt, i18n.resolvedLanguage)}
-                  </Text>
-                  <Text size="xs" c="dimmed" ff="monospace">
-                    {row.commit.slice(0, 8)}
-                  </Text>
-                </Group>
-              </Stack>
-            )}
-          </PagedList>
-        </div>
-      )}
-    </Stack>
-  );
-}
-
 function Changes({ element, revision, changes }: MeasuresProps & { changes: ElementChanges }) {
   const { t, i18n } = useTranslation();
   const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
@@ -276,19 +224,47 @@ function Changes({ element, revision, changes }: MeasuresProps & { changes: Elem
       <Text size="xs" c="dimmed">
         {t("measures.changes.rule")}
       </Text>
-      {changes.total > 0 && <Commits key={element.id} element={element} revision={revision} />}
+      {changes.total > 0 && (
+        <CommitsToggle
+          // Another element's commits start closed.
+          key={element.id}
+          label={t("measures.changes.commits")}
+          queryKey={["element-commits", revision.id, element.id]}
+          load={(page, pageSize) => listElementCommits(revision.id, element.id, { page, pageSize })}
+        />
+      )}
     </>
   );
 }
 
-/** What was measured on one element: how hard it is to read, what it is joined to and how often it changed. */
-export default function ElementMeasuresTab({ element, revision }: MeasuresProps) {
+/**
+ * What was measured on one element: how hard it is to read, what it is joined to and how often it changed, and of a file
+ * what changes with it.
+ */
+export default function ElementMeasuresTab({
+  element,
+  revision,
+  onOpenElement,
+}: MeasuresProps & { onOpenElement: (elementId: number) => void }) {
   const { t, i18n } = useTranslation();
   const why = unmeasured(revision);
   if (why === "NOTHING_READ") return <NotComputed>{t(UNMEASURED_LABELS[why])}</NotComputed>;
   const { measures } = element;
   if (!measures && element.external) return <NotComputed>{t("measures.drawer.external")}</NotComputed>;
-  if (why) return <NotComputed>{t(UNMEASURED_LABELS[why])}</NotComputed>;
+  // Read from the history and not measured on the element, so a file without measures has it too.
+  const together = element.category === "FILE" && !element.external && (
+    <Part title={t("coChanges.panel.title")}>
+      <CoChangedWith revision={revision} elementId={element.id} onOpenElement={onOpenElement} />
+    </Part>
+  );
+  if (why) {
+    return (
+      <Stack gap="lg">
+        <NotComputed>{t(UNMEASURED_LABELS[why])}</NotComputed>
+        {together}
+      </Stack>
+    );
+  }
 
   const missing = <NotComputed>{t("measures.none")}</NotComputed>;
   const unread = unreadFiles(revision);
@@ -319,6 +295,7 @@ export default function ElementMeasuresTab({ element, revision }: MeasuresProps)
           </NotComputed>
         )}
       </Part>
+      {together}
     </Stack>
   );
 }

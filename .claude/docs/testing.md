@@ -63,11 +63,12 @@ A location is registered once at a time and the files run side by side, so each 
 | `plain`, `bare.git`, `group/nested`, `with space` | `repositories.test.mjs` | not touch it |
 | `scratch` | `index-jobs.test.mjs`, which changes its jobs and removes it | not touch it |
 | `shared` | whoever calls `sharedRepository()` (`support.mjs`) first; it stays registered | read it |
+| `habits` | whoever calls `habitsRepository()` first; it stays registered. Its files change together | read it |
 | `empty` | `repositories.spec.ts`; nothing is committed in it, so it never has a revision | not touch it |
 | `journey`, `large` | `overview.spec.ts`; `large` has 2,000 files, so that a job of it can be watched and cancelled | not touch it |
 | `redrawn` | `graph.spec.ts`, which indexes it again | not touch it |
 
-`sharedRepository()` waits until the repository has a revision, so a test of anything a revision holds starts there.
+`sharedRepository()` and `habitsRepository()` wait until the repository has a revision, so a test of anything a revision holds starts there.
 
 ### What a run checks
 
@@ -130,6 +131,7 @@ test title and a `## Scenario:` heading differ, or when a spec has no line here.
 - [Adding, renaming and removing repositories](../../e2e/scenarios/repositories.md)
 - [What an indexed repository says: numbers, elements, files, a second index](../../e2e/scenarios/overview.md)
 - [How hard the code is to read: overview, views of the elements, an element's measures](../../e2e/scenarios/measures.md)
+- [Files that change together: their page, the commits of a pair, the element panel](../../e2e/scenarios/co-changes.md)
 - [Dependency graph](../../e2e/scenarios/graph.md)
 - [English and Polish](../../e2e/scenarios/i18n.md)
 - [Command palette](../../e2e/scenarios/command-palette.md)

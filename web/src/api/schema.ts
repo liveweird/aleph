@@ -562,6 +562,68 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/revisions/{id}/co-changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List the files that keep changing together
+         * @description Any signed-in user. Pairs of files, of any type, that at least 5 commits changed together. A pair that is
+         *     not listed may still have changed together less often, so nothing follows from its absence.
+         *
+         *     Counted are the commits that `history.coChanges` of the revision describes: not merges, not commits that
+         *     changed more than 50 files, and no change of a file that is only comments, layout, imports or new names, of
+         *     a lock file, or that deletes the file. Such changes do not count towards the 50 either. Links and
+         *     submodules are no files here. A file is followed through its renames and listed by its path in this revision.
+         *
+         *     - The strongest come first, and there is no other order: by the smaller of `shared / first.changes` and
+         *       `shared / second.changes`, then by `shared`, then by the larger of the two.
+         *     - `q`: case-insensitive substring match on either path.
+         *     - Filters: `elementId` (the pairs of one file), `dependency` and `setAside` (lists: any of them).
+         *
+         *     Empty where they were not counted: `history.coChanges` tells that from none. A revision that is not
+         *     there, or not readable, is `404`.
+         */
+        get: operations["listCoChanges"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/revisions/{id}/co-changes/{coChangeId}/commits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+                coChangeId: number;
+            };
+            cookie?: never;
+        };
+        /**
+         * List the commits that changed both files of a pair
+         * @description Any signed-in user. The commits that `shared` counts, the latest first. For a revision that is no longer
+         *     the current one, commits are missing that the repository has given up since. A revision that is not there,
+         *     or not readable, is `404`. So is a pair the revision does not have. The names and addresses of authors are
+         *     not served.
+         */
+        get: operations["listCoChangeCommits"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/revisions/{id}/dependency-sites": {
         parameters: {
             query?: never;
@@ -1227,6 +1289,24 @@ export interface components {
                         partialCommits: number;
                     };
                 };
+                /** @description What `listCoChanges` was counted from. Absent where it was not counted, which takes a complete history. The rules have the version of the component `co_changes`. */
+                coChanges?: {
+                    /**
+                     * Format: int64
+                     * @description The commits counted, each of which changed at least one file.
+                     */
+                    commits: number;
+                    /**
+                     * Format: int64
+                     * @description The commits left out because they changed more than 50 files.
+                     */
+                    tooLarge: number;
+                    /**
+                     * Format: int64
+                     * @description The weakest pairs, left out because there were more than Aleph stores.
+                     */
+                    leftOut: number;
+                };
             };
             /** @description Where every reference in the code ended, in all and by the kind of dependency it would give. Absent when the revision was made without binding names: that is not the same as nothing unresolved. */
             resolution?: {
@@ -1412,6 +1492,70 @@ export interface components {
             kind: components["schemas"]["CommitKind"];
             /** @description The first line of the message. Text from the repository. */
             summary: string;
+        };
+        /**
+         * @description What the code has between two files, in either direction.
+         *
+         *     - `SURE`: at least one dependency that is `EXACT` or `CONTAINER`.
+         *     - `POSSIBLE`: only `CANDIDATE` ones.
+         *     - `NONE`: both were read as a whole, and nothing was found. A name that stayed unresolved may still hide
+         *       a dependency (`listUnresolvedReferences`).
+         *     - `UNKNOWN`: it cannot be told, because one of them was not read for its references, or has parts that
+         *       could not be parsed. That is so for every file in a language Aleph does not read.
+         * @enum {string}
+         */
+        FileDependency: "SURE" | "POSSIBLE" | "NONE" | "UNKNOWN";
+        /**
+         * @description Why a pair is no finding for most readers; the first that holds. Told from the paths, the kind of code and
+         *     the first lines of a file, so it may be wrong.
+         *
+         *     - `NONE`: nothing sets it aside.
+         *     - `TEST`: one of the two is test code.
+         *     - `DOCUMENT`: one is written for people, such as a readme or a changelog.
+         *     - `TRANSLATION`: the two hold one text in two languages.
+         *     - `GENERATED`: a tool writes one of the two.
+         * @enum {string}
+         */
+        SetAside: "NONE" | "TEST" | "DOCUMENT" | "TRANSLATION" | "GENERATED";
+        CoChangedFile: {
+            /** @description The path in this revision. Text from the repository. */
+            path: string;
+            /**
+             * Format: int32
+             * @description Absent for a file in a language Aleph does not read.
+             */
+            elementId?: number;
+            /**
+             * Format: int64
+             * @description The counted commits that changed the file.
+             */
+            changes: number;
+        };
+        CoChange: {
+            /**
+             * Format: int32
+             * @description Of the pair in this revision.
+             */
+            id: number;
+            first: components["schemas"]["CoChangedFile"];
+            second: components["schemas"]["CoChangedFile"];
+            /**
+             * Format: int64
+             * @description The counted commits that changed both.
+             */
+            shared: number;
+            dependency: components["schemas"]["FileDependency"];
+            setAside: components["schemas"]["SetAside"];
+        };
+        CoChangePage: {
+            items: components["schemas"]["CoChange"][];
+            page: components["schemas"]["PageNumber"];
+            pageSize: components["schemas"]["PageSizeValue"];
+            /**
+             * Format: int64
+             * @description Pairs before pagination.
+             */
+            total: number;
         };
         ElementCommitPage: {
             items: components["schemas"]["ElementCommit"][];
@@ -2772,6 +2916,75 @@ export interface operations {
             path: {
                 id: components["parameters"]["ResourceId"];
                 elementId: components["parameters"]["ElementId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of commits */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElementCommitPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    listCoChanges: {
+        parameters: {
+            query?: {
+                /** @description 1-based page index. Defaults to 1. */
+                page?: components["parameters"]["Page"];
+                /** @description Rows per page. Defaults to 20, maximum 100. */
+                pageSize?: components["parameters"]["PageSize"];
+                /** @description Free-text search. The endpoint says which columns it searches. */
+                q?: components["parameters"]["Q"];
+                /** @description The element of a file. Only a file in a language that Aleph reads has one. */
+                elementId?: number;
+                dependency?: components["schemas"]["FileDependency"][];
+                setAside?: components["schemas"]["SetAside"][];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of pairs */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoChangePage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    listCoChangeCommits: {
+        parameters: {
+            query?: {
+                /** @description 1-based page index. Defaults to 1. */
+                page?: components["parameters"]["Page"];
+                /** @description Rows per page. Defaults to 20, maximum 100. */
+                pageSize?: components["parameters"]["PageSize"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+                coChangeId: number;
             };
             cookie?: never;
         };
