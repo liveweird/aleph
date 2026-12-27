@@ -105,4 +105,6 @@ export const JOB_DETAIL_LABELS = {
   PROJECT_FILES: "indexing.detail.PROJECT_FILES",
   PROJECT_TEXT: "indexing.detail.PROJECT_TEXT",
   MODULES: "indexing.detail.MODULES",
+  ELEMENTS: "indexing.detail.ELEMENTS",
+  ROWS: "indexing.detail.ROWS",
 } satisfies Record<string, ParseKeys>;

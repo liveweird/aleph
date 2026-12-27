@@ -291,6 +291,8 @@ describe("Repository overview", () => {
     ["BUILD_TOO_LARGE", "PROJECT_FILES", "There are over 1,000 settings files."],
     ["BUILD_TOO_LARGE", "PROJECT_TEXT", "The settings files hold over 8 MiB of text together."],
     ["BUILD_TOO_LARGE", "MODULES", "The build names over 10,000 modules."],
+    ["BUILD_TOO_LARGE", "ELEMENTS", "It has over 3,000,000 elements."],
+    ["BUILD_TOO_LARGE", "ROWS", "Its dependencies and unresolved names take over 20,000,000 rows."],
     // The schema of the parser step's contract names it; this one does not yet.
     ["PARSER_UNAVAILABLE" as IndexJobErrorCode, undefined, "A parser is missing or does not start."],
   ] as const)("says in plain words why the last index failed (%s)", async (errorCode, errorDetail, words) => {

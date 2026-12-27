@@ -212,9 +212,12 @@ priv struct Pending {
     dependencies: Vec<aleph.core.Dependency>,
     unresolved: Vec<Numbered>,
     next_unresolved: u64,
+    /// The rows taken so far, written or waiting.
+    rows: u64,
 }
 
 priv fn Pending.add(mut p: Pending, move taken: Taken) {
+    p.rows += taken.dependencies.len() + taken.unresolved.len()
     for row in taken.dependencies { p.dependencies.push(row.clone()) }
     for row in taken.unresolved {
         p.unresolved.push(Numbered { id: p.next_unresolved, row: row.clone() })
@@ -304,6 +307,7 @@ pub fn Duty.analyze(
     let linking: Linking = try { outlining.join(mut tools, move texts)? } catch {
         Oversize { what } => fail failure(.BuildTooLarge, what),
     }
+    if linking.elements.len() > running.limits.elements { fail failure(.BuildTooLarge, "ELEMENTS") }
     duty.keep(signals, mut running)?
     let joined = std.sys.Clock.now()
 
@@ -313,7 +317,7 @@ pub fn Duty.analyze(
     if !resolving(running.claim, total)? { fail halt_of(running)? }
     let kinds = record_kinds(aleph.plugins.all().view_of())?
     if kinds.changed.len() > 0 { fail changed_kinds(job, kinds.changed.view_of()) }
-    let pending = Pending { dependencies: [], unresolved: [], next_unresolved: 0 }
+    let pending = Pending { dependencies: [], unresolved: [], next_unresolved: 0, rows: 0 }
     let count = PassCount { done: 0, total }
     for ask in asks {
         let feed = duty.feed(running, listing, at, ask)?
@@ -331,6 +335,10 @@ pub fn Duty.analyze(
                     }
                     unmark(running)?
                     pending.add(move taken)
+                    // Before the next write: nothing past a cap is ever stored. Resolving adds
+                    // elements from outside, so these are counted again.
+                    if pending.rows > running.limits.rows { fail failure(.BuildTooLarge, "ROWS") }
+                    if linking.elements.len() > running.limits.elements { fail failure(.BuildTooLarge, "ELEMENTS") }
                     duty.flush(signals, mut running, revision, kinds, mut pending, false)?
                     count_done(running, mut count)?
                 },

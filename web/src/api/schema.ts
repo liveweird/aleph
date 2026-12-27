@@ -938,8 +938,9 @@ export interface components {
              *     - `ANALYSIS_FAILED`: the results did not fit together, so nothing was published. It is a
              *       fault in Aleph, not in the repository, and indexing the same commit again does not
              *       help. Report it, with the worker's log.
-             *     - `BUILD_TOO_LARGE`: the build files describe more than Aleph takes; `errorDetail` says
-             *       which limit is passed. A new job of the same commit ends the same way.
+             *     - `BUILD_TOO_LARGE`: the repository holds more than Aleph takes, in its build files or in
+             *       what its sources declare and refer to; `errorDetail` says which limit is passed. A new
+             *       job of the same commit ends the same way.
              *     - `PARSER_FORBIDDEN_CALL`: a parser twice tried what its sandbox forbids, so a file may
              *       have taken it over. Nothing was published. Report it, with the worker's log.
              *     - `PARSER_TIME_LIMIT`: one pass of a language's parser over the files, storing what came of
@@ -965,7 +966,9 @@ export interface components {
              *     With `REPOSITORY_CORRUPT` it may be `REF`: `HEAD` goes through too many symbolic refs.
              *     With `PARSER_UNAVAILABLE` it is one of `NO_TOOL`, `WRONG_TOOL`, `SANDBOX`, `SCRATCH`,
              *     `BROKEN` and `GRAMMAR`. With `BUILD_TOO_LARGE` it is `PROJECT_FILES` (over 1,000 settings
-             *     files), `PROJECT_TEXT` (over 8 MiB of them together) or `MODULES` (over 10,000).
+             *     files), `PROJECT_TEXT` (over 8 MiB of them together), `MODULES` (over 10,000), `ELEMENTS`
+             *     (over 3,000,000, those from outside included) or `ROWS` (over 20,000,000 rows of
+             *     dependencies and unresolved names together).
              */
             errorDetail?: string;
         };

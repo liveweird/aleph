@@ -97,6 +97,17 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Operation
 
+- [new] **Bound the work on one file in the worker.** A job checks the clock and listens for a stop between files only
+  (`Duty.keep`). One generated 1 MiB file (eight imports of 32 long parts, all `as a`, and 492,000 reads of `a`) took
+  109 s, past the 60 s lease; other shapes may be slower. Check the clock inside the loops over a file's references,
+  or cap the references of a file.
+- [new] **Give the worker and the database no way out.** Neither needs the network. If Blood's PostgreSQL driver speaks
+  over a Unix socket, both can run with `network_mode: none`.
+- [new] **Limit the memory of the API.** Only the worker has a limit.
+- [new] **Limit the walk up the scopes of an element from outside.** It recurses once for each level, and how deep the
+  names of a library nest is chosen by the repository that imports them.
+- [new] **Test the analysis with files built to be slow or deep.** A file whose resolution is slow, with its time
+  pinned, and one with 2,000 nested parentheses.
 - [new] **Measure a whole job at the design size, and hold less in the second pass.** Calculated, not measured, 50,000
   files need about 3.5 GB against the worker's 3 GB (`indexing.md`). The names, qualified names, keys and details of the
   elements are needed again only when their rows are written, after the second pass, which also gives them their counts.

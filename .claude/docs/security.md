@@ -57,6 +57,10 @@ Every service drops all capabilities, cannot gain new privileges, and has a limi
 and the worker run as uid 10001 with a read-only file system, the database as its own user, and the namespace holder as
 `nobody`. `web/src/test/infrastructure.test.js` holds the Compose files to this.
 
+What is missing: the API, the worker and PostgreSQL share a network namespace on Docker's default bridge, so each can
+**open connections outwards**, though none needs to. Only the worker has a memory limit; the API and PostgreSQL have
+none, no service has a processor limit, and the database volume has no size limit.
+
 ## The repositories folder
 
 The worker reads one folder of the host, `ALEPH_REPOS_DIR`, mounted read-only (`operations.md`). The API has neither the
@@ -111,8 +115,11 @@ more ends the worker, not the machine.
 ### What the API takes and shows
 
 - Every signed-in user lists and reads repositories, their index jobs and their revisions, with the paths of the files
-  and the first line of the commit message. Only an administrator sees the candidates, registers, renames and removes a
-  repository, and requests and cancels index jobs.
+  and the first line of the commit message. They also read everything the analysis found: every element with its name,
+  signature, modifiers and lines; every dependency with the files and lines it is written at; the names that resolved to
+  nothing; the id of the user who requested each job; and the versions of the parser and the plugins. So whoever has an
+  account knows the shape of every registered repository. There are no rights per repository. Only an administrator sees
+  the candidates, registers, renames and removes a repository, and requests and cancels index jobs.
 - A repository is registered with the location of a candidate with status `OK`, compared as stored; any other is a 409
   (`repository-not-a-candidate`). So the API takes no path of the host and none of its own making, and answers only with
   locations relative to the mounted folder.
@@ -149,8 +156,35 @@ A file that takes the parser over can still:
 - fill the pipes and use up its limits, which the worker bounds;
 - attack the kernel through the few calls that are left.
 
-The worker does not call the parser yet. When it does, it gives the parser an empty environment, so that the database
-password is not in the parser's memory, and checks everything it reads: "Running a batch" in the same document.
+The worker runs the parser on every file a language plugin reads (today the Kotlin files), in batches of one
+repository at a time. It gives the tool an
+environment with nothing but the locale, so that the database password is not in its memory, reads its output through a
+capped pipe and checks everything in it ("Running a batch" in the same document). A run is bounded by:
+
+- per file, 1 MiB, 2,000,000 nodes, a depth of 2,000 and 10 seconds; for the run, 512 MiB of address space on top of its
+  files, and processor time;
+- per batch, 50 files or 4 MiB, a minute and a second for each MiB, and the bytes of output;
+- per job, 30 minutes for each pass of a language, an hour in all, and 100 files that broke the reading.
+
+### What bounds the analysis, and what does not
+
+The worker's own reading of the trees is bounded by what the parser let through, by the limits on settings files,
+modules, elements and rows (`indexing.md`), and by the 3 GB of its container. A job checks the clock and listens for a
+stop **between files only**: the work on one file cannot be interrupted, and a file written to be slow can hold the
+worker, which runs one job at a time, far longer than the file's size suggests: a generated 1 MiB file took 109 s,
+where ordinary files take milliseconds. The cap on rows keeps a job from filling
+the disk without end, but it is high: at the cap, one job still writes an estimated 10 GB. Nothing bounds the disk the
+database takes over all revisions: a failed or replaced revision stays for at least 10 minutes, and is swept only while no job
+waits.
+
+### Text from code
+
+Names, signatures, keys, notes and paths are chosen by whoever wrote the repository. A path over 1,024 bytes is left
+out and counted. The others are cut to the length of their column before they are stored
+(`apps/aleph-worker/results.blood`, a digest keeps two long ones apart), and NUL, which the database cannot hold, is
+replaced. Other control and invisible characters are stored as written. The web app renders
+them as text, never as markup, and writes out what cannot be seen by one rule (`web/src/utils/hiddenText.ts`); another
+client has to do the same.
 
 ## Password storage
 
@@ -231,6 +265,9 @@ fill it, and while somebody sends more than that, everyone else waits, signed-in
 prevent this: it counts per address, and a new address each time is never locked. What limits the damage is that only
 a client on this machine or on Docker's default bridge can reach the API, and that a foreign page in a browser is
 refused before anything is hashed. There is no limit per caller. Do not expose the API to a network you do not trust.
+
+A signed-in user can do the same with reads: the largest graph, or the places between two large modules, takes seconds,
+and nothing limits how often one user asks (`BACKLOG.md`).
 
 ## Accounts
 

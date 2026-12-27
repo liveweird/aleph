@@ -190,7 +190,7 @@ priv fn crowd(root: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.I
 }
 
 @tag("db")
-test "build files that are too many, too large or name too many modules fail the job, which says which" {
+test "more build files, text, modules, elements or rows than a job takes fail it, which says which" {
     provide { std.sys.SystemEnv } {
         provide { std.sys.Host, sql.pg.Open(settings("t_oversize")?) } {
             migrated("t_oversize")?
@@ -206,11 +206,25 @@ test "build files that are too many, too large or name too many modules fail the
             provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
                 let signals = std.sys.Signals.open([.Term])?
                 defer signals.close() ?? ()
-                for (limits, word) in [(few, "PROJECT_FILES"), (small, "PROJECT_TEXT"), (Limits.standard(), "MODULES")] {
+                let flat = Limits.standard()
+                flat.elements = 3
+                let short = Limits.standard()
+                short.rows = 1
+                for (limits, word) in [(few, "PROJECT_FILES"), (small, "PROJECT_TEXT"), (Limits.standard(), "MODULES"), (flat, "ELEMENTS"), (short, "ROWS")] {
+                    // The crowd of modules is what the third case is about; the two after it count rows.
+                    if word == "ELEMENTS" {
+                        std.sys.Fs.remove_tree("$root/shop/a")?
+                        std.sys.Fs.remove_tree("$root/shop/b")?
+                        std.sys.Fs.remove_tree("$root/shop/c")?
+                        let _ = git_in("$root/shop", ["add", "-A"])?
+                        let _ = git_in("$root/shop", ["-c", "user.name=a", "-c", "user.email=a@example.test", "commit", "-qm", "calm"])?
+                    }
                     let job = another_job(repository, 20)?
                     assert run_next(root, limits, signals)? is .Failed
                     assert job_text(job)? == "FAILED 1 BUILD_TOO_LARGE $word"
                     assert one("SELECT count(*)::TEXT FROM elements")? == "0" && current()? == 0
+                    assert one("SELECT count(*)::TEXT FROM dependencies")? == "0"
+                    assert one("SELECT count(*)::TEXT FROM unresolved_references")? == "0"
                 }
             }
             std.sys.Fs.remove_tree(root)?
@@ -349,6 +363,38 @@ test "an empty file has no line, and a kind stored with another category fails t
             std.sys.Fs.remove_tree(bench)?
             std.sys.Fs.remove_tree(root)?
             sql.exec_script("DROP SCHEMA t_kinds CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a job whose rows the database refuses fails for good, and is not left to be tried again" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_refused")?) } {
+            migrated("t_refused")?
+            let root = shop()?
+            let bench = replay_bench()?
+            let first = queued("shop", 10)?
+            let _ = sql"UPDATE index_jobs SET status = 'CANCELLED', finished_at = 1 WHERE id = $first".exec()?
+            let repository = sql"SELECT id FROM repositories".scalar<i64>()?
+            sql.exec_script("CREATE TABLE refusal (code TEXT); CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION USING ERRCODE = (SELECT code FROM refusal); END'; CREATE TRIGGER refused BEFORE INSERT ON elements FOR EACH STATEMENT EXECUTE FUNCTION refuse()")?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                // Unique, foreign key and check: what says that the rows themselves are wrong.
+                for code in ["23505", "23503", "23514"] {
+                    let _ = sql"DELETE FROM refusal".exec()?
+                    let _ = sql"INSERT INTO refusal VALUES ($code)".exec()?
+                    let job = another_job(repository, 20)?
+                    let duty = Duty.new(root)
+                    duty.parser = parser_bench_settings(bench)
+                    assert duty.index(signals, claimed("w", now_ms())?) is .Failed
+                    assert job_text(job)? == "FAILED 1 ANALYSIS_FAILED" && current()? == 0
+                }
+            }
+            std.sys.Fs.remove_tree(bench)?
+            std.sys.Fs.remove_tree(root)?
+            sql.exec_script("DROP SCHEMA t_refused CASCADE")?
         }
     }
 }

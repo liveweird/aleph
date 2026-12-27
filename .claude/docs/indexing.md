@@ -115,6 +115,8 @@ All are in `limits.blood`. None cuts anything silently.
 | Settings files of a revision | 1,000 | `FAILED`, `BUILD_TOO_LARGE` `PROJECT_FILES` |
 | Their text together | 8 MiB | `FAILED`, `BUILD_TOO_LARGE` `PROJECT_TEXT` |
 | Modules of a revision | 10,000 | `FAILED`, `BUILD_TOO_LARGE` `MODULES` |
+| Elements of a revision, those from outside included | 3,000,000 | `FAILED`, `BUILD_TOO_LARGE` `ELEMENTS` |
+| Rows of dependencies and unresolved names of a revision | 20,000,000 | `FAILED`, `BUILD_TOO_LARGE` `ROWS` |
 | Entries under `objects` and `refs`, counted after each folder is listed whole | 1,000,000 | `FAILED`, `GIT_DIRECTORY_TOO_LARGE` |
 | Pack indexes under `objects/pack`, which the Git library loads | 1,000, and 512 MiB together | `FAILED`, `GIT_DIRECTORY_TOO_LARGE` |
 | Memory of the worker (`operations.md`) | 3 GB | The worker ends and starts again; the job uses an attempt |
@@ -364,18 +366,18 @@ three projects are by one author and do not cover overload sets, sealed hierarch
 
 | Measure | Toadie | Flow | Lettuce |
 |---|---|---|---|
-| Calls marked exact that are right | 99.9% | 99.9% | 100.0% |
+| Calls marked exact that are right | 99.9% | 100.0% | 100.0% |
 | Dependencies between classes that are right, without what bytecode cannot show | 99.9% | 100.0% | 100.0% |
-| Dependencies between classes found | 88.5% (87.9) | 87.1% (86.7) | 83.2% (83.5) |
-| Dependencies between classes found, exact only | 88.3% | 86.9% | 82.4% |
-| References marked container | 1,535 | 1,163 | 1,625 |
-| Container calls and reads the bytecode shows inside the target, elsewhere, not at all | 309, 0, 107 | 359, 0, 216 | 756, 0, 500 |
-| Calls between declarations found, exact only | 88.2% (91.0) | 88.5% (90.6) | 66.0% (78.5) |
-| Reads between declarations found, exact only | 88.2% (83.3) | 86.7% (78.0) | 80.5% (81.6) |
-| Reads marked candidate that are right | 100.0% | 98.7% | 99.6% |
+| Dependencies between classes found | 88.2% (87.9) | 87.1% (86.7) | 82.9% (83.5) |
+| Dependencies between classes found, exact only | 87.9% | 86.9% | 82.0% |
+| References marked container | 1,535 | 1,146 | 1,612 |
+| Container calls and reads the bytecode shows inside the target, elsewhere, not at all | 308, 0, 107 | 352, 0, 216 | 743, 0, 500 |
+| Calls between declarations found, exact only | 87.8% (91.0) | 88.6% (90.6) | 65.8% (78.5) |
+| Reads between declarations found, exact only | 87.5% (83.3) | 86.4% (78.0) | 78.8% (81.6) |
+| Reads marked candidate that are right | 100.0% | 98.8% | 99.6% |
 | Dependencies between packages found, with candidates | 100% | 100% | 100% |
-| Calls unresolved: receiver unknown, not found | 23%, 3% | 31%, 3% | 37%, 1% |
-| Reads unresolved: receiver unknown, not found | 10%, 2% | 11%, 2% | 14%, 0% |
+| Calls unresolved: receiver unknown, not found | 23%, 3% | 31%, 3% | 40%, 1% |
+| Reads unresolved: receiver unknown, not found | 10%, 2% | 11%, 2% | 16%, 0% |
 
 The five calls of Toadie counted as wrong are of an overload that takes a value class, whose compiled name the
 comparison does not read: the link is the right one.
@@ -384,6 +386,17 @@ comparison does not read: the link is the right one.
 92.0, 91.6 and 78.7% of the calls between declarations as exact ones, with the same precision. Most of the difference is
 one rule: inside a function passed to something from outside, a member of a surrounding type is a candidate. Such
 functions are much of the code of a Ktor or database project, and nothing there shows whether they have a receiver.
+
+A wildcard import from outside is the second cost. It comes before the names a language gives without an import, so
+where a file has one, `List`, `Pair` or `System` is a candidate, and so is what is reached through it. Of the references
+to what is outside that were exact, 1.4, 1.2 and 3.7% on Toadie, Flow and Lettuce are no longer, and Lettuce loses 1.6
+points of the reads found.
+
+Guessed types are the third: an unfollowed smart cast, the result of an operator, a receiver from a function that only may
+be called ([plugins.md](plugins.md) "The lookup order"). With them, 0.1 to 0.6% of the exact references inside the
+repository and 0.2 to 0.3% of those outside became candidates, at the same measured precision. Doubting every name inside
+a function passed to a call that only may be what is called would cost Flow 3 points more of the reads found, for names
+that a guessed receiver does not have.
 
 A container is now claimed only on the grounds [plugins.md](plugins.md) "The lookup order" gives. Before that, the same
 projects had 2,060, 1,397 and 1,739 references marked container, and the bytecode showed 6, 15 and 1 of their calls and

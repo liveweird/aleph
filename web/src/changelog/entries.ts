@@ -26,7 +26,10 @@ export const CHANGELOG: readonly ChangelogEntry[] = [
   added together. What could not be resolved or read is counted and shown.
 
 Analysis reads the last commit of the checked-out branch. History, metrics such as complexity and coupling, and
-knowledge maps are not available yet. Very large repositories have not been tried.`,
+knowledge maps are not available yet. Very large repositories have not been tried.
+
+An exact dependency can still be wrong in rare cases: mainly where a class extends one from a library, or code runs inside
+a function from a library, and that library has a member with the same name as a function of yours.`,
     pl: `**Aleph czyta Twój kod**
 
 - **Dodaj repozytorium** z folderu, który Aleph dostał, a od razu zostanie zindeksowane. „Zindeksuj teraz” czyta je
@@ -42,7 +45,10 @@ knowledge maps are not available yet. Very large repositories have not been trie
   sumujemy ich razem. To, czego nie udało się rozwiązać lub odczytać, jest policzone i pokazane.
 
 Analiza czyta ostatni commit bieżącej gałęzi. Historia, metryki takie jak złożoność i sprzężenie oraz mapy wiedzy nie są
-jeszcze dostępne. Bardzo dużych repozytoriów jeszcze nie sprawdzaliśmy.`,
+jeszcze dostępne. Bardzo dużych repozytoriów jeszcze nie sprawdzaliśmy.
+
+Zależność oznaczona jako dokładna może w rzadkich przypadkach być błędna: głównie wtedy, gdy klasa rozszerza klasę z
+biblioteki albo kod działa wewnątrz funkcji z biblioteki, a ta biblioteka ma składową o tej samej nazwie co Twoja funkcja.`,
   },
   {
     version: "0.1.0",

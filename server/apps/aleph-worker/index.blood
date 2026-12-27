@@ -49,6 +49,10 @@ pub fn Duty.index(mut duty: Duty, signals: std.sys.SignalWatcher, move claim: Cl
             std.sys.Stdio.eprintln("level=warn job=${job} problem=${code}")
             closed(job, try close(running.claim, "FAILED", .Some(code), words, now_ms()), .Failed)
         },
+        // The data itself was refused, so another attempt would end the same way: not an outage.
+        sql.Error.UniqueViolation => closed(job, try refused(running, job), .Failed),
+        sql.Error.ForeignKeyViolation => closed(job, try refused(running, job), .Failed),
+        sql.Error.Constraint => closed(job, try refused(running, job), .Failed),
         std.sys.IoError { .. } => {
             std.sys.Stdio.eprintln("level=warn job=${job} ended=abandoned cause=signals")
             .Abandoned
@@ -62,6 +66,12 @@ pub fn Duty.index(mut duty: Duty, signals: std.sys.SignalWatcher, move claim: Cl
     // attempt reads them all. Best effort: with the database gone, it leaves that file out.
     if ended is .Abandoned { let _ = (try forget_reading(running.claim)).ok() }
     ended
+}
+
+/// Closes a job whose rows the database refused: a fault of Aleph's, not of the database.
+priv fn refused(running: Running, job: i64) -> Option<str> needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
+    std.sys.Stdio.eprintln("level=error job=${job} problem=ANALYSIS_FAILED cause=constraint")
+    close(running.claim, "FAILED", .Some(problem_code(.AnalysisFailed)), .None, now_ms())?
 }
 
 /// What a closing write means: the job ended as `ended`, or as cancelled because it was asked to
