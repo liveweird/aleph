@@ -60,3 +60,18 @@ fun same(node: Node, other: Node) {
 }
 
 fun Node.pick() = if (this is Leaf) side() else null
+
+fun bound(node: Node) {
+    when (val other = node) {
+        !is Leaf -> {}
+        else -> {
+            other.paint()
+            node.paint()
+        }
+    }
+}
+
+fun Node.asserted() {
+    assertIs<Leaf>(this)
+    side()
+}

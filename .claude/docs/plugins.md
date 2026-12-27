@@ -387,10 +387,11 @@ For a name with nothing before it:
    import, so where a file has one, other than of the language's own packages or `java.util`, a default name is a
    candidate. The basic types (`String`, `Int` and the like) stay exact.
 
-A function that tests or casts `this` (`is`, `!is` or `as`, in a `when` too) has no certain bare name, also where its
-type is read from its body; `this` in the body of an enum entry is not certain either. Smart casts are followed only for
+A function that tests or casts `this` (`is`, `!is`, `as` or `assertIs`, in a `when` too) has no certain bare name, also
+where its type is read from its body; `this` in the body of an enum entry is not certain either. Smart casts are followed only for
 a plain name tested with `is`. Where a name or a path is tested or cast otherwise (`!is`, `as`, `as?`, a path such as
-`a.b`, `===`, `when` with `is`, `assertIs`), what is reached through it below that place is a candidate, and so is what is
+`a.b`, `===`, `when` with `is`, `assertIs`), what is reached through it below that place is a candidate (in
+`when (val y = x)` through both names), and so is what is
 reached through a local that is assigned again. Places are compared by their text inside one declaration, so a test in one
 branch also doubts what stands after the branch. No other contract than that of `assertIs` is read: after a call of one,
 the member of the written type is still named as certain.
@@ -399,16 +400,18 @@ the member of the written type is still named as certain.
 signature's expression are kept for other files, so it is typed there as in its own.
 
 **Operators and passed functions.** A type may give any operator of its own, so what `a + b`, `-a`, `!a` or `a..b` gives
-is a guess. Certain are a text with what is added to it, literals of one numeric sort, and a range between `Int`
-literals. A function passed by name goes to the parameter of that name. A property is what a call of its name runs where
+is a guess. Certain are a text with what is added to it, literals of one numeric type, and a range between `Int`
+literals; a suffix and the size of a number decide its type (`1L`, `1.5f`, `3000000000`). A function passed by name goes to the parameter of that name. A property is what a call of its name runs where
 it holds a function or a value with `invoke`; where nothing shows that, it is a candidate, and what the language or a
 wildcard import gives under the name is offered beside it. A type that takes over a function type may have any such
 `invoke`.
 
-**Guessed receivers.** Inside `with(a - b) { ... }` the receiver may be of another type than the guess, so no bare name
-there is certain. A function passed to a declaration that only may be the one called gets a guessed receiver: what it has
-is a candidate, as is what receivers further out have. A guessed value gives guesses in turn: its members, items, results
-and what it passes to a function.
+**Guessed receivers.** Where the type of an implicit receiver is only a guess, as in `with(a - b) { ... }`, the receiver
+may be another, so no bare name there is certain. A function passed to a declaration that only may be the one called, and
+that names the type the function receives, is treated more narrowly: what that receiver and those further out have is a
+candidate, and so is a top-level extension, while a top-level function or property that needs no receiver stays certain.
+Where the declaration names a type parameter there (`T.() -> Unit`), no bare name is certain. A guessed value gives
+guesses in turn: its members, items, results and what it passes to a function.
 
 A receiver of a type from outside, or of a type nothing shows, may have a member of any name, so a member found further
 out is then a candidate. A function written where nothing shows the receiver, one passed to a function from outside, may

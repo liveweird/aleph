@@ -107,6 +107,9 @@ struct Work {
     /// By term of the file being resolved, and of the signatures for one reference.
     terms: std.BTreeMap<u64, Seen>,
     signature_terms: std.BTreeMap<u64, Seen>,
+    /// What was asked about the call around a receiver term, kept as the terms are.
+    passing: std.BTreeMap<u64, Passing>,
+    signature_passing: std.BTreeMap<u64, Passing>,
     /// The terms from here on are the file's own.
     own_terms: u64,
     /// By written type, of the file being resolved.
@@ -142,6 +145,7 @@ struct Work {
 priv fn new_work() -> Work {
     Work {
         tys: [], index: std.BTreeMap.new(), terms: std.BTreeMap.new(), signature_terms: std.BTreeMap.new(),
+        passing: std.BTreeMap.new(), signature_passing: std.BTreeMap.new(),
         own_terms: 0, written: std.BTreeMap.new(), values: std.BTreeMap.new(), direct: std.BTreeMap.new(),
         supertypes: std.BTreeMap.new(), outward: std.BTreeMap.new(), declarers: std.BTreeMap.new(), has_declarers: false,
         busy: std.BTreeSet.new(), depth: 0, peak: 0, cut: false, steps: 0, limit: REFERENCE_STEPS, left: FILE_STEPS,
@@ -221,6 +225,7 @@ fn Work.start_file(mut w: Work, references: u64, own_terms: u64) {
     w.left = FILE_STEPS + FILE_STEPS_EACH * references
     w.own_terms = own_terms
     w.terms.clear()
+    w.passing.clear()
     w.written.clear()
 }
 
@@ -232,6 +237,7 @@ fn Work.start_reference(mut w: Work) {
     w.peak = 0
     w.cut = false
     w.signature_terms.clear()
+    w.signature_passing.clear()
 }
 
 fn Work.end_reference(mut w: Work) {
@@ -1052,6 +1058,40 @@ priv fn lambda_receiver(t: Table, mut w: Work, at: u64) -> Option<u64> {
     let gives = t.libraries[rule.0].rules[rule.1].lambda_on
     let container = t.libraries[rule.0].rules[rule.1].container.clone()
     yielded(t, mut w, file, gives, container, rule.2, .Some(call))
+}
+
+@derive(Copy)
+priv struct Passing { answer: bool, cut: bool }
+
+/// Asks about the call a function written at a receiver term is passed to, once. The names inside
+/// such a function ask it at each lookup, and answering looks up the call's name, which asks the same
+/// of every function further out: asked anew, the work would double with each level.
+priv fn asked_once(t: Table, mut w: Work, at: u64, no_receiver: bool) -> bool {
+    let own = at >= w.own_terms
+    let key = at * 2 + if no_receiver { 1 } else { 0 }
+    let known = if own { w.passing.get_cloned(key) } else { w.signature_passing.get_cloned(key) }
+    if known is .Some(seen) {
+        if seen.cut { w.cut = true }
+        return seen.answer
+    }
+    let mark = w.begin()
+    // While it is worked out, and where the steps run out, the answer that claims less.
+    keep_passing(mut w, own, key, Passing { answer: !no_receiver, cut: true })
+    let found = if no_receiver { has_no_receiver(t, mut w, at) } else { received_from_a_candidate(t, mut w, at) }
+    let answer = if w.exhausted() { !no_receiver } else { found }
+    let clean = w.finish(mark).0
+    keep_passing(mut w, own, key, Passing { answer, cut: !clean })
+    answer
+}
+
+priv fn keep_passing(mut w: Work, own: bool, key: u64, seen: Passing) {
+    if own {
+        let _ = w.passing.remove(key)
+        w.passing.insert(key, seen)
+    } else {
+        let _ = w.signature_passing.remove(key)
+        w.signature_passing.insert(key, seen)
+    }
 }
 
 /// Whether the function written at a receiver term is passed to a declaration that only may be what

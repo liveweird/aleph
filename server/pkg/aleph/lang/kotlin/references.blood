@@ -347,6 +347,17 @@ priv fn cast_path(written: str) -> str {
 /// Calls after which their first argument is of the type they are given.
 priv fn asserts_type(name: str) -> bool { name == "assertIs" }
 
+/// The value such a call says the type of.
+priv fn asserted(unit: Unit, node: u64) -> Option<u64> {
+    let parts = parts_of(unit, node)
+    if parts.len() == 0 { return .None }
+    let called = cast_subject(unit, parts[0]).split(".")
+    if called.len() == 0 || !asserts_type(called[called.len() - 1]) { return .None }
+    let arguments = arguments_of(unit, node)
+    if arguments.len() == 0 { return .None }
+    argument_value(unit, arguments[0])
+}
+
 /// Notes every name and path the file tests or casts.
 priv fn read_casts(unit: Unit, mut b: Build) {
     for node in 0..unit.len() {
@@ -371,13 +382,7 @@ priv fn read_casts(unit: Unit, mut b: Build) {
             },
             .When => read_when_cast(unit, mut b, node),
             .CallExpression => {
-                let parts = parts_of(unit, node)
-                if parts.len() == 0 { continue }
-                let called = cast_subject(unit, parts[0]).split(".")
-                if called.len() == 0 || !asserts_type(called[called.len() - 1]) { continue }
-                let arguments = arguments_of(unit, node)
-                if arguments.len() == 0 { continue }
-                if argument_value(unit, arguments[0]) is .Some(value) { note_cast(mut b, cast_subject(unit, value), node) }
+                if asserted(unit, node) is .Some(value) { note_cast(mut b, cast_subject(unit, value), node) }
             },
             _ => {},
         }
@@ -392,14 +397,21 @@ priv fn has_word(unit: Unit, nodes: [u64], word: str) -> bool {
     false
 }
 
-/// `when (x)` with an `is` among its entries tests `x`, also for the other entries.
+/// `when (x)` with an `is` among its entries tests `x`, also for the other entries. In
+/// `when (val y = x)` both names are of the narrower type.
 priv fn read_when_cast(unit: Unit, mut b: Build, node: u64) {
     let subject = ""
+    let declared = ""
     let tests = false
     for c in unit.children(node) {
         if unit.node(c) == .WhenSubject {
             let parts = parts_of(unit, c)
-            if parts.len() == 1 { subject = cast_subject(unit, parts[0]) }
+            if unit.child(c, .VariableDeclaration) is .Some(variable) {
+                declared = unit.name_in(variable, .SimpleIdentifier)
+                if after_equals(unit, c) is .Some(value) { subject = cast_subject(unit, value) }
+            } else if parts.len() == 1 {
+                subject = cast_subject(unit, parts[0])
+            }
         }
         if unit.node(c) != .WhenEntry { continue }
         for condition in unit.children(c) {
@@ -407,7 +419,9 @@ priv fn read_when_cast(unit: Unit, mut b: Build, node: u64) {
             if unit.child(condition, .TypeTest) is .Some(_) { tests = true }
         }
     }
-    if tests { note_cast(mut b, subject, node) }
+    if !tests { return }
+    note_cast(mut b, subject, node)
+    note_cast(mut b, declared, node)
 }
 
 priv fn note_cast(mut b: Build, name: str, node: u64) {
@@ -763,9 +777,7 @@ priv fn enter(
             hold(mut b, node, term)
             push_all(unit.children(node), ctx, mut stack)
         },
-        .Number => literal(mut b, node, "kotlin.Int", ctx),
-        .LongNumber => literal(mut b, node, "kotlin.Long", ctx),
-        .RealNumber => literal(mut b, node, "kotlin.Double", ctx),
+        .Number | .LongNumber | .RealNumber => literal(mut b, node, unit.number_type(node), ctx),
         .Truth => literal(mut b, node, "kotlin.Boolean", ctx),
         .Character => literal(mut b, node, "kotlin.Char", ctx),
         .Text => {
@@ -1404,6 +1416,9 @@ priv fn trailing_lambda(unit: Unit, call: u64) -> Option<u64> {
 priv fn enter_call(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
     let term = new_term(mut b, .Call, ctx)
     hold(mut b, node, term)
+    if asserted(unit, node) is .Some(value) {
+        if unit.node(value) == .ThisExpression { doubt_receiver(mut b, ctx) }
+    }
     let parts = parts_of(unit, node)
     if parts.len() > 0 && unit.node(parts[0]) is .SimpleIdentifier | .Navigation { take(mut b, parts[0]) }
     let arguments = arguments_of(unit, node)
@@ -1800,9 +1815,10 @@ priv fn operated(unit: Unit, mut b: Build, parts: Vec<u64>, ctx: Ctx) -> Option<
     let first = term_at(b, parts[0])
     if unit.node(parts[0]) == .Text { return first }
     // Literals of one sort give that sort; of two, the wider one, and two characters give a number.
-    let alike = unit.node(parts[0]) is .Number | .LongNumber | .RealNumber
+    let width = unit.number_type(parts[0])
+    let alike = width != ""
     for part in parts {
-        if unit.node(part) != unit.node(parts[0]) { alike = false }
+        if unit.number_type(part) != width { alike = false }
     }
     if alike { return first }
     doubted(mut b, first, ctx)
@@ -1948,7 +1964,7 @@ priv fn leave(unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mu
             // of different widths, and any type may have `rangeTo`.
             let numbers = parts.len() > 0
             for part in parts {
-                if unit.node(part) != .Number { numbers = false }
+                if unit.number_type(part) != "kotlin.Int" { numbers = false }
             }
             if !numbers {
                 let value = doubted(mut b, term_at(b, node), ctx)

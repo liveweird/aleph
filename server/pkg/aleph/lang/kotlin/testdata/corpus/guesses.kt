@@ -159,3 +159,22 @@ fun two(): () -> Other = TODO()
 fun either(flag: Boolean) {
     (if (flag) one() else two())().fill()
 }
+
+fun Double.wide() {}
+
+fun Int.whole() {}
+
+fun sizes() {
+    1.5f.wide()
+    3000000000.whole()
+}
+
+operator fun Gadget.plus(other: Gadget): Gadget = this
+
+fun render() {}
+
+fun pay(gadget: Gadget) {
+    with(gadget + gadget) {
+        render()
+    }
+}

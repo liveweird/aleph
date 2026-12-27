@@ -227,3 +227,59 @@ test "a reference that would cost too much is left unresolved, and a file's refe
     assert tally.too_many == 2_000 && tally.exact == 1 && resolved.links.len() == 1
     assert resolver.work.left == 0
 }
+
+/// A type whose `div` takes a function that receives the type, and as many such functions inside one
+/// another as asked, the first passed to `html`, with a call of `text` in the innermost. With
+/// `doubted`, they are all inside a function whose receiver is doubted.
+priv fn nested_receivers(depth: u64, doubted: bool) -> aleph.core.FileFacts {
+    let file = toy_file("tag.toy", "shop", [
+        ("toy.type", .None, "Tag"), ("toy.callable", .Some(0), "div"), ("toy.callable", .Some(0), "text"),
+        ("toy.callable", .None, "html"),
+    ])
+    let tag = toy_type(mut file, "Tag", 0)
+    file.types.push(aleph.core.TypeRef {
+        sort: .Function, name: [], arguments: [], receiver: .Some(tag), result: .None, scope: 0,
+    })
+    let block = file.types.len() - 1
+    for declared in [1u64, 3] {
+        file.shapes[declared].parameters = [
+            aleph.core.ParameterShape { name: "block", type_ref: .Some(block), has_default: false, is_variadic: false },
+        ]
+    }
+    let scope: u64 = 0
+    if doubted {
+        let unknown = toy_term(mut file, .Unknown, "", .None, scope)
+        file.scopes.push(aleph.core.Scope { parent: .Some(scope), declaration: .None, receiver: .Some(unknown) })
+        scope = file.scopes.len() - 1
+    }
+    for level in 0..depth {
+        toy_call(mut file, if level == 0 { "html" } else { "div" }, .None, scope)
+        let call = file.terms.len() - 1
+        file.terms[call].call = .Some(aleph.core.CallShape {
+            count: 1, named: [], has_lambda: true, type_arguments: [], first: .None, result: .None,
+        })
+        let receiver = toy_term(mut file, .Receiver, "", .Some(call), scope)
+        file.scopes.push(aleph.core.Scope { parent: .Some(scope), declaration: .None, receiver: .Some(receiver) })
+        scope = file.scopes.len() - 1
+    }
+    toy_call(mut file, "text", .None, scope)
+    file
+}
+
+test "functions passed one into another are read in steps that do not double with each" {
+    for doubted in [false, true] {
+        let files = [nested_receivers(16, doubted)]
+        let done = assemble(toy_plugins(), [], [], files)
+        let outlines: Vec<aleph.core.FileFacts> = []
+        for f in files { outlines.push(aleph.core.outline(f.clone())) }
+        let resolver = Resolver.build([], toy_plugins(), done.elements, done.files, outlines)
+        let resolved = resolver.resolve(files[0], 0)
+        let tally = aleph.core.Tally {}
+        for o in resolved.outcomes { tally.add(o) }
+        // All seventeen calls bind: exactly, or as candidates where the receiver around is doubted.
+        assert tally.too_many == 0 && (if doubted { tally.candidate } else { tally.exact }) == 17
+        // Some hundreds for a call at this depth; doubling with each level would be millions.
+        let spent = FILE_STEPS + FILE_STEPS_EACH * 17 - resolver.work.left
+        assert spent < 20_000
+    }
+}
