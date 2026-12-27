@@ -135,7 +135,7 @@ priv fn sweep_revision(now: i64) -> bool needs { sql.Db } fails { sql.Error } {
 /// Deletes up to [[SWEEP_ROWS]] of a revision's large rows, table by table, and says whether none
 /// is left. A step ends at the first table that may have more, and each statement takes its rows
 /// by the primary key, so that a table already emptied is never read through. A new large table is
-/// added here and nowhere else. The revision, its counts and its components stay, as the history
+/// added here, and to those that `Duty.refresh_statistics` analyzes. The revision, its counts and its components stay, as the history
 /// a trend over time is made of.
 priv fn delete_large_rows(revision: i64) -> bool needs { sql.Db } fails { sql.Error } {
     if sql"DELETE FROM files WHERE revision_id = $revision AND path IN (SELECT path FROM files WHERE revision_id = $revision ORDER BY path LIMIT $SWEEP_ROWS)".exec()? >= SWEEP_ROWS {
@@ -148,6 +148,12 @@ priv fn delete_large_rows(revision: i64) -> bool needs { sql.Db } fails { sql.Er
         return false
     }
     if sql"DELETE FROM element_changes WHERE ctid = ANY(ARRAY(SELECT ctid FROM element_changes WHERE revision_id = $revision ORDER BY element_id LIMIT $SWEEP_ROWS))".exec()? >= SWEEP_ROWS {
+        return false
+    }
+    if sql"DELETE FROM element_reach_commits WHERE ctid = ANY(ARRAY(SELECT ctid FROM element_reach_commits WHERE revision_id = $revision ORDER BY element_id, commit_id LIMIT $SWEEP_ROWS))".exec()? >= SWEEP_ROWS {
+        return false
+    }
+    if sql"DELETE FROM element_reach_files WHERE ctid = ANY(ARRAY(SELECT ctid FROM element_reach_files WHERE revision_id = $revision ORDER BY element_id, member_id, file_id LIMIT $SWEEP_ROWS))".exec()? >= SWEEP_ROWS {
         return false
     }
     if sql"DELETE FROM element_pieces WHERE ctid = ANY(ARRAY(SELECT ctid FROM element_pieces WHERE revision_id = $revision ORDER BY element_id, piece_id LIMIT $SWEEP_ROWS))".exec()? >= SWEEP_ROWS {
