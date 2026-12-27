@@ -63,11 +63,15 @@ priv fn link_objects(root: str) -> bool needs { std.sys.Fs } {
 }
 
 /// Claims the next job and runs it, as the worker does, with `limits`.
-priv fn run_next(root: str, limits: Limits, signals: std.sys.SignalWatcher) -> Ended needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { sql.Error } {
+priv fn run_next(root: str, limits: Limits, signals: std.sys.SignalWatcher) -> Ended needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
     let duty = Duty.new(root)
     duty.limits = limits.clone()
+    let bench = replay_bench()?
+    duty.parser = parser_bench_settings(bench)
     let job = claimed("w", now_ms())?
-    duty.index(signals, move job)
+    let ended = duty.index(signals, move job)
+    std.sys.Fs.remove_tree(bench)?
+    ended
 }
 
 /// One row each batch, so that a job can be interrupted between two files.
@@ -108,7 +112,7 @@ test "a job records the commit's files and counts, and the next one replaces its
                 assert run_next(root, Limits.standard(), signals)? is .Published
                 let first = current()?
                 assert files_of(first)? == SAMPLE_FILES
-                assert counts_of(first)? == "bytes/read=23 files/indexed=2 files/no_language=1 files/without_references=2 lines/read=3 plugin/kotlin=2"
+                assert counts_of(first)? == "analysis/passes=1 bytes/read=23 elements/FILE=2 elements/MODULE=1 elements/NAMESPACE=1 files/indexed=2 files/no_language=1 lines/read=3 notes/PLATFORM=1 plugin/kotlin=2"
                 assert said(sql"SELECT concat_ws(' ', status, commit_oid) FROM revisions WHERE id = $first")? == "READY ${head}"
                 assert job_text(job)? == "SUCCEEDED 1"
                 assert said(sql"SELECT concat_ws(' ', files_done, files_total, revision_id) FROM index_jobs WHERE id = $job")? == "2 2 ${first}"
@@ -182,7 +186,8 @@ test "a job cancelled, taken over or left without a repository stops between two
                 assert run_next(root, small_batches(), signals)? is .Lost
                 // It is the other's job now, and is left as it is.
                 assert job_text(taken)? == "RUNNING 2" && revisions()? == "DISCARDED BUILDING" && current()? == 0
-                assert said(sql"SELECT files_done::TEXT FROM index_jobs WHERE id = $taken")? == "1"
+                // The rows of the files are written after both passes, so the progress is that of the second.
+                assert said(sql"SELECT files_done::TEXT FROM index_jobs WHERE id = $taken")? == "2"
                 let _ = sql"UPDATE index_jobs SET status = 'CANCELLED', finished_at = 1 WHERE id = $taken".exec()?
 
                 // Removed without a word to the job: noticed at the switch.
@@ -441,5 +446,29 @@ test "a write that ended the job as cancelled says so, whatever was meant" {
         assert closed(1, .Ok(.Some("FAILED")), .Failed) is .Failed
         assert closed(1, .Ok(.None), .Failed) is .Lost
         assert closed(1, .Err(sql.Error.Connection), .Failed) is .Abandoned
+    }
+}
+
+@tag("db")
+test "a job that failed before goes file by file, and has named the one it is at before it reads it" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_named")?) } {
+            migrated("t_named")?
+            let (root, path) = fresh()?
+            let job = queued("repo", 10)?
+            let _ = sql"UPDATE index_jobs SET attempt = 1".exec()?
+            sql.exec_script("CREATE TABLE named (n SERIAL, path TEXT); CREATE FUNCTION note() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN INSERT INTO named (path) VALUES (COALESCE(NEW.current_path, ''-'')); RETURN NEW; END'; CREATE TRIGGER noted AFTER UPDATE OF current_path ON index_jobs FOR EACH ROW WHEN (NEW.status = 'RUNNING') EXECUTE FUNCTION note()")?
+            // The second file cannot be read.
+            std.sys.Fs.remove(loose("${path}/.git", git_in(path, ["rev-parse", "HEAD:src/main/kotlin/B.kt"])?))?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                assert run_next(root, Limits.standard(), signals)? is .Failed
+            }
+            assert job_text(job)? == "FAILED 2 REPOSITORY_CORRUPT"
+            // The claim clears it, A is named and cleared once taken, and B is in place when its read fails.
+            assert said(sql"SELECT string_agg(path, ' ' ORDER BY n) FROM named")? == "- src/main/kotlin/A.kt - src/main/kotlin/B.kt"
+            sql.exec_script("DROP SCHEMA t_named CASCADE")?
+        }
     }
 }

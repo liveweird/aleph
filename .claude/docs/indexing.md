@@ -1,8 +1,7 @@
 # Indexing
 
-How a repository becomes elements and dependencies. So far the index job records an **inventory**: the commit, its
-files with their sizes and lines, and what was left out and why. It reads no syntax and binds no names yet. Below the
-job are the numbers measured before the rest is built. The vocabulary is in `model.md`.
+How a repository becomes elements and dependencies: the index job, its limits, and what was measured. The vocabulary
+is in `model.md`.
 
 ## The index job
 
@@ -38,28 +37,39 @@ so a commit made during the job changes nothing.
 
 ### What it records
 
-One `revisions` row per commit indexed, with `revision_components` (what produced it) and `revision_counts`.
+One `revisions` row per commit indexed, with `revision_components` (what produced it, the parsers included) and
+`revision_counts`. The job reads the commit twice:
+
+1. **Declarations** (phase `READING`). Each file goes through its language's parser, and the plugin takes what it
+   declares and names. Then each platform assembles its files into elements, which are numbered in pre-order.
+2. **References** (phase `RESOLVING`, whose progress counts from zero again). The files are read and parsed again, and
+   the platform binds what they name. Dependencies and unresolved names are written as they come, so no parse tree or
+   reference list outlives its batch.
+
+Then the elements, with their weights, the roll-ups, the counts and the rows of the files are written.
 
 - A row of `files` for each file a plugin claims by its extension (the registry answers, the worker knows none), and
   one for each link and submodule, which are never followed. Mode 100755 is a file like any other.
-- A skipped file says why: `TOO_LARGE`, `SYMLINK`, `SUBMODULE` or `WORKER_STOPPED`. A size that no column can hold
-  (over 2^63 - 1 bytes, which only a damaged object claims) is not kept.
+- A skipped file says why: `TOO_LARGE`, `SYMLINK`, `SUBMODULE`, `WORKER_STOPPED`, `TIMEOUT` or `PARSER_FAILED`. A size
+  that no column can hold (over 2^63 - 1 bytes, which only a damaged object claims) is not kept.
 - A commit dated before the year 1 or after 9999 is recorded at that end of the range.
 - Files no plugin claims are only counted (`files`/`no_language`).
 - Entries that cannot have a row are counted under `unlisted`: `NAME_NOT_UTF8`, `PATH_TOO_LONG` (over 1024 bytes),
   `DUPLICATE_NAME` (a tree naming one thing twice, which Git does not write itself).
-- `files.syntax_errors` and `files.element_id` are empty until the parser step; no count means not parsed. So is
-  `files.references_read` false until a second reading takes the file; `files`/`without_references` counts the indexed
-  files it did not.
+- `files.syntax_errors` is empty for a file that was not parsed. `files.references_read` says that the second reading
+  took the file. A file that only the second reading could not parse keeps its status and its elements, has no
+  dependencies of its own, and is counted in `files`/`without_references`.
 
 Paths are stored as the repository writes them, control characters included. Whoever shows one treats it as text from
 the repository.
 
-A revision is built as `BUILDING` in batches of 500 rows. One last transaction adds the counts, marks the one before
-`DISCARDED`, makes the new one `READY` and points `repositories.current_revision_id` at it. A reader that follows that
-column sees one whole revision. A replaced revision can be read for 10 more minutes. Then the sweeper marks it
-`SWEEPING`, deletes its file rows, 5000 at a time, and leaves it `SWEPT`; a half swept one goes first. It does the same
-with the revision of a removed repository. The revision, its counts and what made it stay, for the history.
+A revision is built as `BUILDING` in batches of 500 rows. The worker then analyzes the large tables, so that the planner
+knows the new rows before anybody asks for them (`persistence.md`). One last transaction adds the counts, marks the one
+before `DISCARDED`, makes the new one `READY` and points `repositories.current_revision_id` at it. A reader that follows
+that column sees one whole revision. A replaced revision can be read for 10 more minutes. Then the sweeper marks it
+`SWEEPING`, deletes its rows of the large tables, table by table and up to 5000 of a table at a time, and leaves it
+`SWEPT`; a half swept one goes first. A scan of the folder that is due runs between two steps. It does the same with the
+revision of a removed repository. The revision, its counts and what made it stay, for the history.
 
 ### The life of a job
 
@@ -76,14 +86,18 @@ heartbeat (every 15 seconds), renews, and looks for a stop signal.
 | The worker is killed, or a trap ends it | Claimed again when the lease ends; the half-built revision is discarded |
 | It has run for an hour, all attempts together | `FAILED`, `JOB_TIME_LIMIT` |
 | More than 100 files broke the reading | `FAILED`, `TOO_MANY_FAILED_FILES` |
+| A parser is missing or does not start | `FAILED`, `PARSER_UNAVAILABLE` |
+| A parser twice tried what its sandbox forbids | `FAILED`, `PARSER_FORBIDDEN_CALL` |
+| One pass of a language's parser, writes included, took over 30 minutes | `FAILED`, `PARSER_TIME_LIMIT` |
+| A row or an element points at no element or has an unknown kind, or a kind is stored with another category | `FAILED`, `ANALYSIS_FAILED` |
 | Four attempts used | `FAILED`, `RETRIES_EXHAUSTED` |
 
-From the second attempt on, the worker writes `current_path` before it reads each file. A worker that dies again
-leaves the name behind, and the next attempt records it in `index_job_skips` and leaves that file out
-(`WORKER_STOPPED`). The first attempt names nothing, so this carries a job past two such files; a third one ends it
-(`RETRIES_EXHAUSTED`). A worker killed for another reason at that
-moment costs an innocent file one revision; the next job reads it again. A worker that lives and gives a job up, since
-the database fails it, takes the name back.
+From the second attempt on, the worker takes one file at a time, writes `current_path` before it reads it and clears it
+once it is done with the file. A worker that dies again leaves the name behind, and the next attempt records it in
+`index_job_skips` and leaves that file out (`WORKER_STOPPED`). The first attempt names nothing, so this carries a job
+past two such files; a third one ends it (`RETRIES_EXHAUSTED`). A worker killed for another reason at that moment costs
+an innocent file one revision; the next job reads it again. A worker that lives and gives a job up, since the database
+fails it, takes the name back.
 
 `running_ms` is the job's running time: every write that moves the heartbeat adds what passed since the one before. It
 leaves out the waiting between attempts, and a killed worker loses only what followed its last heartbeat.
@@ -98,10 +112,14 @@ All are in `limits.blood`. None cuts anything silently.
 | Files and links of a revision | 50,000 | `FAILED`, `TOO_MANY_FILES` |
 | Tree entries of a commit | 500,000 | `FAILED`, `TOO_MANY_ENTRIES` |
 | Path length | 1,024 bytes | Counted as `unlisted` |
+| Settings files of a revision | 1,000 | `FAILED`, `BUILD_TOO_LARGE` `PROJECT_FILES` |
+| Their text together | 8 MiB | `FAILED`, `BUILD_TOO_LARGE` `PROJECT_TEXT` |
+| Modules of a revision | 10,000 | `FAILED`, `BUILD_TOO_LARGE` `MODULES` |
 | Entries under `objects` and `refs`, counted after each folder is listed whole | 1,000,000 | `FAILED`, `GIT_DIRECTORY_TOO_LARGE` |
 | Pack indexes under `objects/pack`, which the Git library loads | 1,000, and 512 MiB together | `FAILED`, `GIT_DIRECTORY_TOO_LARGE` |
 | Memory of the worker (`operations.md`) | 3 GB | The worker ends and starts again; the job uses an attempt |
 | Running time of a job | 1 hour | `FAILED`, `JOB_TIME_LIMIT` |
+| One pass of a language's parser over the files, writes included | 30 minutes | `FAILED`, `PARSER_TIME_LIMIT` |
 | Files that broke the reading | 100 | `FAILED`, `TOO_MANY_FAILED_FILES` |
 | Attempts | 4 | `FAILED`, `RETRIES_EXHAUSTED` |
 
@@ -125,6 +143,105 @@ developer's machine. Read the times as rough.
 | Sweeping 181,000 file rows | 2.2 s |
 
 The content is uniform and compresses well, so real code will read more slowly. Nothing was parsed.
+
+## The whole job on real code (2026-12-27)
+
+The committed tree of three projects, indexed through the API in the Compose stack (release build, PostgreSQL 18 with
+default settings, 18 processors, batches of 500 rows), twice on an empty database. The machine had other work, so the
+ranges are wide.
+
+**Taken before the fixes to the resolver.** Times, memory and size stand; the counts of dependencies, unresolved names
+and the shares below are provisional.
+
+| Measure | Toadie `3489ed58` | Flow `ca883a2b` | Lettuce `57b7c95b` |
+|---|---|---|---|
+| Kotlin files, lines | 643, 160,126 | 916, 175,282 | 461, 110,898 |
+| Declarations: parse, read, extract | 1.5 to 3.4 s | 1.7 to 2.2 s | 0.9 to 1.0 s |
+| Assembly | 0.1 s at most | 0.05 s | 0.02 s |
+| References: parse again, resolve, write dependencies | 3.5 to 6.0 s | 4.1 to 4.3 s | 2.2 to 2.6 s |
+| Write elements, roll-ups, counts and files | 1.3 to 1.5 s | 1.6 to 1.8 s | 0.8 to 0.9 s |
+| Claimed to published | 6.4 to 11.1 s | 7.5 to 8.4 s | 4.0 to 4.6 s |
+| Peak memory of the worker's container | 95 MiB | 109 MiB | 101 MiB |
+| Elements (external) | 20,517 (2,874) | 26,680 (2,886) | 14,339 (2,551) |
+| References read | 225,335 | 264,013 | 164,344 |
+| Dependency rows (places) | 137,631 (201,709) | 156,127 (231,407) | 87,960 (136,883) |
+| Unresolved rows | 15,844 | 22,297 | 15,875 |
+| Roll-up rows | 32,410 | 40,367 | 23,178 |
+| Growth of the database | 76 MB | 84 MB | 46 MB |
+
+No run had a fault, a skipped file or a file with syntax errors. After all three, the large tables take `elements`
+85 MB (61 MB of it indexes), `dependencies` 76 MB, `dependency_rollups` 19 MB, `unresolved_references` 15 MB and `files`
+1 MB (binary units, as PostgreSQL prints them). Sweeping a replaced Toadie revision took under 5 s from the moment it
+was due.
+
+| Share of references | Toadie | Flow | Lettuce |
+|---|---|---|---|
+| Bound exactly | 46.1% | 46.8% | 40.9% |
+| To something outside the repository | 41.0% | 39.1% | 38.6% |
+| Receiver's type not known | 9.7% | 11.4% | 16.3% |
+| Container or candidate only | 1.8% | 1.3% | 2.4% |
+| Not found, or only a prefix found | 1.3% | 1.4% | 1.7% |
+
+## Roll-ups and weights (2026-12-27)
+
+`aleph.core.Rollup` on generated data, release build, one thread, arm64 container: 527,401 elements (12,201 of them a
+library's), 30,000 files and 3,510,000 dependency rows given file by file, one row in five to the library. Twice each.
+"Local" sends 10 rows in 100 anywhere in the repository, "uniform" all of them, which is the worst case for the sums.
+Measured before a sum also counted its places in test code, which adds 8 bytes to each.
+
+| Measure | Local | Uniform |
+|---|---|---|
+| Time: set up, take the rows, finish | 1.0 to 1.1 s | 1.2 s |
+| Peak memory of the process | 449 MB | 501 MB |
+| Of that, the elements handed in | 181 MB | 181 MB |
+| Sums kept at the module, namespace and file levels | 3.98 million | 7.11 million |
+
+Making the rows is not in the time, and nothing was read from a database or written to one.
+
+## Declarations on real code (2026-12-27)
+
+The Blood code over the committed tree of three projects, release build, on a busy machine. The parser tool ran first;
+its time is separate.
+
+| Measure | Toadie `3489ed58` | Flow `ca883a2b` | Lettuce `57b7c95b` |
+|---|---|---|---|
+| Kotlin files, MB | 643, 8.3 | 916, 9.6 | 461, 5.6 |
+| Syntax nodes | 2.1 M | 2.4 M | 1.4 M |
+| Elements | 17,643 | 23,794 | 11,788 |
+| Parser tool | 1.4 s | 1.8 s | 1.1 s |
+| Read and extract, assemble, check | 0.26 s | 0.34 s | 0.18 s |
+| Peak memory of the Blood process | 38 MB | 48 MB | 21 MB |
+| Findings of the checks, files with syntax errors | 0, 0 | 0, 0 | 0, 0 |
+
+The counts of functions agree exactly with a count of `fun` in the source without comments and strings, and the names of
+classes, interfaces and objects agree file by file. Thirty elements compared by hand with their source were right. Keys
+needed a repeat number three times, all in Flow's tests: anonymous objects and local functions of one name.
+
+## The worker running the parser (2026-12-27)
+
+`apps/aleph-worker/parser.blood` with the real tool in the runtime image, under the worker's restrictions, release build,
+on a machine with a load of 14 to 19. Batches of 50 files and 4 MiB, the defaults. The same element counts as above.
+
+| Measure | Toadie | Flow | Lettuce |
+|---|---|---|---|
+| Parse and read the trees, wall | 2.1 s | 2.3 s | 1.3 s |
+| Processor time of the tool | 1.5 s | 1.8 s | 1.1 s |
+| Peak memory: worker, tool | 26, 11 MiB | 30, 14 MiB | 20, 15 MiB |
+| Peak memory of the container, scratch files included | 37 MiB | 42 MiB | 32 MiB |
+
+The size of a batch, in files, with a limit of 8 MiB (the better of two runs; worker memory includes what was
+extracted):
+
+| Files a batch | 1 | 10 | 50 | 200 | 1000 |
+|---|---|---|---|---|---|
+| Toadie, wall | 2.1 s | 1.6 s | 1.5 s | 1.6 s | 1.5 s |
+| Flow, wall | 2.8 s | 1.8 s | 1.7 s | 1.7 s | 1.7 s |
+| Flow, worker memory | 28 MiB | 27 MiB | 30 MiB | 43 MiB | 78 MiB |
+
+So a start of the tool stops mattering at about 50 files, and memory grows with the batch, because a run's trees are
+held until it ends. The worst case is a file of tiny nodes, about one for each byte: 16 files of 1 MiB gave the worker
+47, 81 and 144 MiB at batches of 2, 4 and 8 MiB, the tool 180 MiB, and about 1 s of work for each MiB. A file that
+takes the tool to its memory limit raises the container to 545 MiB, so the worker's container needs 1 GiB.
 
 ## What the experiments showed (2026-12-27)
 
@@ -188,8 +305,8 @@ dependencies, 72,000 unresolved rows and 54,000 roll-up rows, so about three min
 What the queries need, so that they stay this fast:
 
 - **JIT off.** The planner cannot tell how many rows a range of ids holds, expects millions, and then spends 1 s
-  compiling a query that runs for 0.6 s. The times above hold only with `jit=off` on the API's connections, which comes
-  with the routes that read these tables.
+  compiling a query that runs for 0.6 s. The times above hold only with `jit=off` on the API's connections, which the
+  API sets itself.
 - **One index probe for each member.** For the declaration graph, join the members of the chosen declarations to
   `dependencies` through `LATERAL ... OFFSET 0`. A plain join scans the whole table: 2.5 to 3 s.
 - **No join of a result with its own ranking.** Ranking the edges with a window function took the module graph from
@@ -230,6 +347,100 @@ stayed unresolved, mostly because the type of the receiver is never written.
   type, and a small table of the standard library. It raises the share found by 3 to 5 points for class dependencies and by 9 to 15 points for reads.
 - Known to stay wrong: a smart cast on `this`.
 - For a Ktor plugin: `attributes[Key]` has the type of the key. That raised the share of Lettuce's calls found by 11 points.
+
+## Names bound by the Blood code (2026-12-27)
+
+The same comparison, run over the references the Blood code binds. The rules were developed on half A of Toadie's files;
+Toadie's numbers here are half B. "Found" counts exact and container edges, as the prototype's table above does, unless
+a row says exact only; containers have rows of their own. The prototype's numbers on the same truth are in brackets. The
+three projects are by one author and do not cover overload sets, sealed hierarchies, wildcard imports or generated code
+([model.md](model.md) "What syntax cannot see").
+
+| Measure | Toadie | Flow | Lettuce |
+|---|---|---|---|
+| Calls marked exact that are right | 99.9% | 99.9% | 100.0% |
+| Dependencies between classes that are right, without what bytecode cannot show | 99.9% | 100.0% | 100.0% |
+| Dependencies between classes found | 88.5% (87.9) | 87.1% (86.7) | 83.2% (83.5) |
+| Dependencies between classes found, exact only | 88.3% | 86.9% | 82.4% |
+| References marked container | 1,535 | 1,163 | 1,625 |
+| Container calls and reads the bytecode shows inside the target, elsewhere, not at all | 309, 0, 107 | 359, 0, 216 | 756, 0, 500 |
+| Calls between declarations found, exact only | 88.2% (91.0) | 88.5% (90.6) | 66.0% (78.5) |
+| Reads between declarations found, exact only | 88.2% (83.3) | 86.7% (78.0) | 80.5% (81.6) |
+| Reads marked candidate that are right | 100.0% | 98.7% | 99.6% |
+| Dependencies between packages found, with candidates | 100% | 100% | 100% |
+| Calls unresolved: receiver unknown, not found | 23%, 3% | 31%, 3% | 37%, 1% |
+| Reads unresolved: receiver unknown, not found | 10%, 2% | 11%, 2% | 14%, 0% |
+
+The five calls of Toadie counted as wrong are of an overload that takes a value class, whose compiled name the
+comparison does not read: the link is the right one.
+
+**What being sure costs.** Before the arguments, the branches and the implicit receivers decided certainty, Aleph found
+92.0, 91.6 and 78.7% of the calls between declarations as exact ones, with the same precision. Most of the difference is
+one rule: inside a function passed to something from outside, a member of a surrounding type is a candidate. Such
+functions are much of the code of a Ktor or database project, and nothing there shows whether they have a receiver.
+
+A container is now claimed only on the grounds [plugins.md](plugins.md) "The lookup order" gives. Before that, the same
+projects had 2,060, 1,397 and 1,739 references marked container, and the bytecode showed 6, 15 and 1 of their calls and
+reads landing elsewhere (26 on Toadie's half A, on which the rules were developed; now 3, which are calls on anonymous
+objects that the bytecode names after their base class). The exact links did not change, so neither did their precision
+or what they find.
+
+No reference of the three projects ended as `TooMany`. The calls here do not include instantiations, whose targets are
+nearly always known.
+
+Comparing with the compiled classes found two rules that the prototype had and the first Blood version had not, or had
+only in part:
+
+- A read on a receiver that nothing shows stays unresolved, and a read never names an extension function. Without this,
+  71% of Flow's candidate reads were right.
+- A property written with a type parameter has what the receiver shows for it, as a function's result has.
+
+### Time and memory
+
+Release build on a busy machine; the parser tool's time is not included. Pass 1 reads, extracts and checks every file;
+pass 2 reads each again, binds and checks its names.
+
+| Measure | Toadie | Flow | Lettuce |
+|---|---|---|---|
+| Elements, references | 17,643; 225,335 | 23,794; 264,013 | 11,788; 164,344 |
+| Pass 1, pass 2 | 0.34 s, 0.68 s | 0.40 s, 0.77 s | 0.22 s, 0.43 s |
+| Peak memory | 52 MB | 75 MB | 43 MB |
+
+Generated repositories, uniform and with more cross-file names than real code:
+
+| Files | 5,000 | 20,000 | 50,000 |
+|---|---|---|---|
+| Elements, references | 140 k, 0.46 M | 560 k, 1.8 M | 1.4 M, 4.6 M |
+| Parser tool | 5 s | 23 s | 60 s |
+| Pass 1 | 1.0 s | 4.8 s | 11 s |
+| Assembly and symbol table | 0.2 s | 1.0 s | 2.2 s |
+| Pass 2 | 2.6 s | 9.1 s | 24 s |
+| Peak memory | 270 MB | 1.1 GB | 2.7 GB |
+
+Time and memory grow with the files and no faster: about 2 KB of peak memory for each element. **At the size we design
+for, the worker needs some 3 GB** for this part alone; the whole job probably needs more.
+
+### The whole job at that size (calculated, not measured)
+
+The whole pipeline (parser, both passes, roll-up and writes) is measured up to about 1,000 files: Flow, with 916 files
+and 26,680 elements, peaked at 109 MiB in the worker's container. At 50,000 files two figures measured apart add up:
+
+| Part, at 1.4 million elements | Memory | From |
+|---|---|---|
+| Elements, symbol table and resolution | 2.7 GB | the generated repositories above |
+| The roll-up's own lists and sums | 0.7 to 0.85 GB | "Roll-ups and weights": 449 to 501 MB, less 181 MB of elements, at 527,000 elements, scaled by 2.7 |
+
+That is **about 3.4 to 3.5 GB**, against the 3 GB the worker's container has, and the parser tool (180 MiB at its worst
+measured) and the scratch files count against the same limit. The resolver of the measurement was an earlier one, and
+the sums were measured without their count of test code, which adds 8 bytes to each. A job that passes the limit is
+killed late in the second pass, and after four attempts ends as `RETRIES_EXHAUSTED`.
+
+### Hostile files
+
+390 files and 13 MB written to be expensive: expressions and types thousands deep, 5,000 overloads of one name, 300
+declarations of one name, cycles of aliases and supertypes, 64 types of one name with 64 constructors of 64 parameters.
+No file takes more than 0.6 s to resolve and nothing traps. A first version took 6 s for one file (hundreds of companions
+of one type) and 8 s for the run; the bounds in [plugins.md](plugins.md) brought that to 3.5 s.
 
 ### How to measure it again
 

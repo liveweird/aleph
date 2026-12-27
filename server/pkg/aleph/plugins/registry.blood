@@ -1,5 +1,147 @@
-/// Every plugin compiled into Aleph. Blood cannot load code at run time, so adding a platform,
-/// language or framework means adding its package and one line here.
+/// Every plugin compiled into Aleph. Blood cannot load code at run time, so a new platform, language
+/// or framework is its package and its lines here; nothing outside this package changes.
+/// What exactly to add: `.claude/docs/plugins.md`, "Adding a language or framework".
 namespace aleph.plugins
 
 pub fn all() -> Vec<aleph.core.Plugin> { [aleph.lang.jvm.manifest(), aleph.lang.kotlin.manifest()] }
+
+/// The languages there is code for. A new one is a variant here, and the compiler then asks for its
+/// arm wherever languages differ.
+@derive(Eq, Show, Copy)
+priv enum Language { Kotlin }
+
+/// The platforms there is code for, in the same way.
+@derive(Eq, Show, Copy)
+priv enum Platform { Jvm }
+
+priv fn language_of(id: str) -> Option<Language> {
+    if id == "kotlin" { return .Some(.Kotlin) }
+    .None
+}
+
+priv fn platform_of(id: str) -> Option<Platform> {
+    if id == "jvm" { return .Some(.Jvm) }
+    .None
+}
+
+priv fn no_code(plugin: str) -> ToolboxError {
+    ToolboxError { plugin: plugin.clone(), problem: "there is no code for this plugin" }
+}
+
+priv fn not_opened(plugin: str) -> ToolboxError {
+    ToolboxError { plugin: plugin.clone(), problem: "a file was given before the grammar" }
+}
+
+/// The plugins Aleph ships. Each list holds what its reader or its platform keeps, once there is any.
+pub struct Shipped {
+    priv kotlin: Vec<aleph.lang.kotlin.Symbols>,
+    priv jvm: Vec<aleph.lang.jvm.Resolver>,
+}
+
+pub fn Shipped.new() -> Shipped { Shipped { kotlin: [], jvm: [] } }
+
+impl Toolbox for Shipped {
+    fn plugins(t: Self) -> Vec<aleph.core.Plugin> { all() }
+
+    fn project_file(t: Self, platform: str, path: str) -> Option<ProjectFile> {
+        let .Some(known) = platform_of(platform) else { return .None }
+        match known {
+            .Jvm => {
+                if aleph.lang.jvm.is_settings_file(path) { return .Some(.Read) }
+                if aleph.lang.jvm.is_build_file(path) { return .Some(.Listed) }
+                .None
+            },
+        }
+    }
+
+    fn open(mut t: Self, language: str, grammar: aleph.core.Grammar) fails { ToolboxError } {
+        let .Some(known) = language_of(language) else { fail no_code(language) }
+        match known {
+            .Kotlin => {
+                let symbols = try { aleph.lang.kotlin.Symbols.new(grammar)? } catch {
+                    aleph.lang.kotlin.MissingSymbol { name } => fail ToolboxError {
+                        plugin: language.clone(), problem: "the grammar has no symbol $name",
+                    },
+                }
+                t.kotlin.clear()
+                t.kotlin.push(symbols)
+            },
+        }
+    }
+
+    fn read(
+        t: Self, language: str, path: str, move source: Vec<u8>, move tree: aleph.core.SyntaxTree,
+    ) -> aleph.core.FileFacts fails { ToolboxError } {
+        let .Some(known) = language_of(language) else { fail no_code(language) }
+        match known {
+            .Kotlin => {
+                if t.kotlin.len() == 0 { fail not_opened(language) }
+                try { aleph.lang.kotlin.extract(t.kotlin[0], path, move source, move tree)? } catch {
+                    aleph.lang.kotlin.SourceMismatch { parsed_bytes, source_bytes } => fail ToolboxError {
+                        plugin: language.clone(), problem: "a tree of $parsed_bytes bytes came with a text of $source_bytes",
+                    },
+                }
+            },
+        }
+    }
+
+    fn assemble(
+        t: Self, platform: str, move texts: Vec<ProjectText>, paths: [str], outlines: [aleph.core.FileFacts],
+    ) -> aleph.core.Assembly {
+        let .Some(known) = platform_of(platform) else {
+            let none = aleph.core.Assembly { elements: [], files: [], notes: ["there is no code for $platform"] }
+            for _ in 0..outlines.len() { none.files.push(aleph.core.FilePlace { file: .None, declarations: [] }) }
+            return none
+        }
+        match known {
+            .Jvm => {
+                let settings: Vec<aleph.lang.jvm.SettingsFile> = []
+                for one in move texts {
+                    let ProjectText { path, text } = move one
+                    settings.push(aleph.lang.jvm.SettingsFile { path, text })
+                }
+                let build = aleph.lang.jvm.check_build(settings.view_of(), paths)
+                if build.too_many_modules {
+                    return aleph.core.Assembly { elements: [], files: [], notes: [], over_limit: .Some("MODULES") }
+                }
+                let made = aleph.lang.jvm.assemble(all(), settings.view_of(), paths, outlines)
+                made.unfollowed = build.unfollowed
+                made
+            },
+        }
+    }
+
+    fn link(
+        mut t: Self, platform: str, elements: [aleph.core.Element], places: [aleph.core.FilePlace],
+        move outlines: Vec<aleph.core.FileFacts>,
+    ) {
+        let .Some(known) = platform_of(platform) else { return }
+        match known {
+            .Jvm => {
+                let libraries: Vec<aleph.core.Library> = [aleph.lang.kotlin.library()]
+                t.jvm.clear()
+                t.jvm.push(aleph.lang.jvm.Resolver.build(move libraries, all(), elements, places, move outlines))
+            },
+        }
+    }
+
+    fn resolve(mut t: Self, platform: str, at: u64, facts: aleph.core.FileFacts) -> aleph.core.FileResolution {
+        let .Some(known) = platform_of(platform) else { return nothing_resolved(facts) }
+        match known {
+            .Jvm => {
+                if t.jvm.len() == 0 { return nothing_resolved(facts) }
+                t.jvm[0].resolve(facts, at)
+            },
+        }
+    }
+
+    fn outside(mut t: Self, platform: str) -> Vec<aleph.core.Element> {
+        let .Some(known) = platform_of(platform) else { return [] }
+        match known {
+            .Jvm => {
+                if t.jvm.len() == 0 { return [] }
+                t.jvm[0].take_external_elements()
+            },
+        }
+    }
+}

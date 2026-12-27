@@ -1,0 +1,442 @@
+/// The part of a job between listing a commit and publishing it: the parser's trees go to the passes
+/// of `analyze.blood`, the dependencies go to the tables as they come, and the rest once it is
+/// summed. Between the steps the job beats, renews its lease and may stop (`Duty.keep`).
+namespace aleph_worker
+
+/// The most files between two writes of the progress.
+priv const PROGRESS_FILES: u64 = 25
+
+/// What the passes made of a commit, with what is needed to store it.
+pub struct Passed {
+    pub analysis: Analysis,
+    /// The paths of the source files, in the order of `analysis.files`.
+    pub paths: Vec<str>,
+    /// The size of each source file that the commit gave one for, by its path.
+    pub sizes: std.BTreeMap<str, u64>,
+    /// The tool that parsed each language.
+    pub parsers: Vec<Component>,
+    pub kinds: KindIds,
+}
+
+/// Where the source files of a listing are in it, and the files of the commit for the passes.
+priv struct Sources {
+    commit: Commit,
+    at: std.BTreeMap<str, u64>,
+}
+
+priv fn sources_of(listing: Listing) -> Sources {
+    let out = Sources { commit: Commit { files: [], project: [] }, at: std.BTreeMap.new() }
+    for i in 0..listing.found.len() {
+        if !(listing.found[i].kind is .Source) { continue }
+        out.at.insert(listing.found[i].path.clone(), i)
+        out.commit.files.push(SourceFile {
+            path: listing.found[i].path.clone(),
+            language: match listing.found[i].plugin {
+                .Some(plugin) => plugin.clone(),
+                .None => "",
+            },
+        })
+    }
+    for entry in listing.project { out.commit.project.push(entry.path.clone()) }
+    out
+}
+
+/// The files that will be parsed.
+pub fn Listing.sources(listing: Listing) -> u64 {
+    let count: u64 = 0
+    for found in listing.found {
+        if found.kind is .Source { count += 1 }
+    }
+    count
+}
+
+/// How far a pass is.
+@derive(Copy)
+priv struct PassCount {
+    done: u64,
+    total: u64,
+}
+
+/// A parser that cannot do its work, as the job says it.
+priv fn parser_failure(fault: ParserFault) -> Failure {
+    match fault {
+        .TooLong => failure(.ParserTimeLimit, ""),
+        .TooManyFailures => failure(.TooManyFailedFiles, ""),
+        .ForbiddenCall => failure(.ParserForbiddenCall, ""),
+        .NoTool => failure(.ParserUnavailable, "NO_TOOL"),
+        .WrongTool => failure(.ParserUnavailable, "WRONG_TOOL"),
+        .Sandbox => failure(.ParserUnavailable, "SANDBOX"),
+        .Scratch => failure(.ParserUnavailable, "SCRATCH"),
+        .Broken => failure(.ParserUnavailable, "BROKEN"),
+    }
+}
+
+/// The run of one language's parser over the files a pass asks for.
+priv fn Duty.feed(
+    duty: Duty, running: Running, listing: Listing, at: std.BTreeMap<str, u64>, ask: Ask,
+) -> Feed needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Failure } {
+    let wanted: Vec<Wanted> = []
+    for path in ask.paths {
+        let .Some(i) = at.get_cloned(path) else { continue }
+        wanted.push(Wanted { path: path.clone(), oid: listing.found[i].oid, stopped: running.claim.skips.contains(path) })
+    }
+    let settings = duty.parser.clone()
+    settings.max_file_bytes = running.limits.max_file_bytes
+    settings.max_failed = running.limits.max_failed_files
+    let plugins = aleph.plugins.all()
+    for i in 0..plugins.len() {
+        if plugins[i].id != ask.language { continue }
+        try { return Feed.open(move settings, plugins[i].clone(), move wanted, running.claim.attempt >= 2)? } catch {
+            ParserError { fault, detail } => {
+                std.sys.Stdio.eprintln("level=error job=${running.claim.job} parser=\"${detail}\"")
+                fail parser_failure(fault)
+            },
+        }
+    }
+    fail failure(.ParserUnavailable, "NO_TOOL")
+}
+
+priv fn Duty.step(
+    mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, mut feed: Feed, mut opened: Opened,
+) -> Fed needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    duty.keep(signals, mut running)?
+    let fed: Fed = try { feed.step(mut opened)? } catch {
+        ParserError { fault, detail } => {
+            std.sys.Stdio.eprintln("level=error job=${running.claim.job} parser=\"${detail}\"")
+            fail parser_failure(fault)
+        },
+        Failure { problem, detail } => fail failure(problem, detail),
+    }
+    match move fed {
+        .Taking { path } => {
+            // Only a job that already failed once pays a write for each file.
+            if !mark_reading(running.claim, path)? { fail halt_of(running)? }
+            .Waiting
+        },
+        other => other,
+    }
+}
+
+/// Makes the readers of a plugin ready for the trees of a feed.
+priv fn open_reader(job: i64, mut tools: aleph.plugins.Shipped, language: str, grammar: aleph.core.Grammar) needs { std.sys.Stdio } fails { Failure } {
+    try { tools.open(language, grammar)? } catch {
+        aleph.plugins.ToolboxError { plugin, problem } => {
+            std.sys.Stdio.eprintln("level=error job=${job} plugin=${plugin} problem=\"${problem}\"")
+            fail failure(.ParserUnavailable, "GRAMMAR")
+        },
+    }
+}
+
+/// A plugin that cannot read a tree of its own parser.
+priv fn reader_failure(job: i64, plugin: str, problem: str) -> Failure needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("level=error job=${job} plugin=${plugin} problem=\"${problem}\"")
+    failure(.ParserUnavailable, "GRAMMAR")
+}
+
+/// The most rows of a `Stray` that are logged; the rest are only counted.
+priv const STRAY_LOGGED: u64 = 10
+
+/// A kind keeps its category for good, so a plugin that gives one another category is at fault.
+/// The names are those of the plugins' own kinds.
+priv fn changed_kinds(job: i64, names: [str]) -> Failure needs { std.sys.Stdio } {
+    for name in names { std.sys.Stdio.eprintln("level=error job=${job} changed_kind=${name}") }
+    failure(.AnalysisFailed, "")
+}
+
+/// Rows the sums could not take end the job: indexing again gives the same.
+priv fn stray_failure(job: i64, rows: [str]) -> Failure needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("level=error job=${job} stray_rows=${rows.len()}")
+    for i in 0..rows.len() {
+        if i == STRAY_LOGGED { break }
+        std.sys.Stdio.eprintln("level=error job=${job} stray=\"${rows[i]}\"")
+    }
+    failure(.AnalysisFailed, "")
+}
+
+priv fn path_of(read: Read) -> str {
+    match read {
+        .Parsed { path, .. } => path.clone(),
+        .Skipped { path, .. } => path.clone(),
+    }
+}
+
+/// Whether the file is one that broke the reading: it stopped the worker, or the parser.
+priv fn broke_reading(read: Read) -> bool {
+    match read {
+        .Parsed { .. } => false,
+        .Skipped { reason, .. } => reason == "WORKER_STOPPED" || reason == "TIMEOUT" || reason == "PARSER_FAILED",
+    }
+}
+
+/// Takes the name of a file back once it is done with, so that what happens next is not blamed on it.
+priv fn unmark(running: Running) needs { sql.Db } fails { sql.Error } {
+    if running.claim.attempt >= 2 { forget_reading(running.claim)? }
+}
+
+priv fn count_done(running: Running, mut count: PassCount) needs { sql.Db, std.sys.Clock } fails { Halt, sql.Error } {
+    count.done += 1
+    let every = std.num.min(running.limits.batch_rows, PROGRESS_FILES)
+    if count.done < count.total && count.done % every != 0 { return }
+    if !progress(running.claim, count.done, now_ms(), running.limits.lease_ms)? { fail halt_of(running)? }
+}
+
+/// The texts of the project files that a platform reads. All are held at once, so their number and
+/// size are limited. One too large to read is left out, and noted by the pass.
+priv fn Duty.project_texts(
+    mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, listing: Listing, wanted: Vec<str>,
+    mut opened: Opened,
+) -> Vec<aleph.plugins.ProjectText>
+    needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio }
+    fails { Halt, Failure, std.sys.IoError } {
+    if wanted.len() > running.limits.project_texts { fail failure(.BuildTooLarge, "PROJECT_FILES") }
+    let at: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in 0..listing.project.len() { at.insert(listing.project[i].path.clone(), i) }
+    let out: Vec<aleph.plugins.ProjectText> = []
+    let room = running.limits.project_text_bytes
+    for path in wanted {
+        duty.keep(signals, mut running)?
+        let .Some(i) = at.get_cloned(path) else { continue }
+        let oid = listing.project[i].oid
+        let .Some(header) = opened.header(oid)? else { continue }
+        if !(header.kind is .Blob) || header.size > running.limits.max_file_bytes { continue }
+        if header.size > room { fail failure(.BuildTooLarge, "PROJECT_TEXT") }
+        room -= header.size
+        let bytes = opened.blob(oid)?
+        out.push(aleph.plugins.ProjectText { path: path.clone(), text: std.text.from_utf8_lossy(bytes.view_of()) })
+    }
+    out
+}
+
+/// Rows of dependencies and unresolved names that wait to be written.
+priv struct Pending {
+    dependencies: Vec<aleph.core.Dependency>,
+    unresolved: Vec<Numbered>,
+    next_unresolved: u64,
+}
+
+priv fn Pending.add(mut p: Pending, move taken: Taken) {
+    for row in taken.dependencies { p.dependencies.push(row.clone()) }
+    for row in taken.unresolved {
+        p.unresolved.push(Numbered { id: p.next_unresolved, row: row.clone() })
+        p.next_unresolved += 1
+    }
+}
+
+/// Writes what waits, once it fills a batch or at the end.
+priv fn Duty.flush(
+    mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64, kinds: KindIds,
+    mut pending: Pending, all: bool,
+) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    let batch = running.limits.batch_rows
+    let lease = running.limits.lease_ms
+    if pending.dependencies.len() >= batch || (all && pending.dependencies.len() > 0) {
+        let from: u64 = 0
+        while from < pending.dependencies.len() {
+            duty.keep(signals, mut running)?
+            let to = std.num.min(from + batch, pending.dependencies.len())
+            if !write_dependencies(running.claim, revision, pending.dependencies.view_of()[from..to], kinds, now_ms(), lease)? {
+                fail halt_of(running)?
+            }
+            from = to
+        }
+        pending.dependencies.clear()
+    }
+    if pending.unresolved.len() >= batch || (all && pending.unresolved.len() > 0) {
+        let from: u64 = 0
+        while from < pending.unresolved.len() {
+            duty.keep(signals, mut running)?
+            let to = std.num.min(from + batch, pending.unresolved.len())
+            if !write_unresolved(running.claim, revision, pending.unresolved.view_of()[from..to], kinds, now_ms(), lease)? {
+                fail halt_of(running)?
+            }
+            from = to
+        }
+        pending.unresolved.clear()
+    }
+}
+
+/// Reads the commit twice and stores its dependencies on the way.
+pub fn Duty.analyze(
+    mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64, listing: Listing,
+    mut opened: Opened,
+) -> Passed needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    let job = running.claim.job
+    let started = std.sys.Clock.now()
+    let tools = aleph.plugins.Shipped.new()
+    let Sources { commit, at } = sources_of(listing)
+    let paths: Vec<str> = []
+    for i in 0..commit.files.len() { paths.push(commit.files[i].path.clone()) }
+    let sizes: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let parsers: Vec<Component> = []
+    let count = PassCount { done: 0, total: paths.len() }
+    let broken: u64 = 0
+    let outlining = Outlining.new(tools, move commit)
+    for ask in outlining.asks() {
+        let feed = duty.feed(running, listing, at, ask)?
+        defer feed.close()
+        let grammar = feed.grammar()
+        parsers.push(Component { component: "parser.${ask.language}", version: grammar.tool.clone() })
+        open_reader(job, mut tools, ask.language, grammar)?
+        loop {
+            match move duty.step(signals, mut running, mut feed, mut opened)? {
+                .Waiting => {},
+                .Taking { .. } => {},
+                .Over => break,
+                .Given { read, size } => {
+                    if size is .Some(bytes) { sizes.insert(path_of(read), bytes) }
+                    if broke_reading(read) {
+                        broken += 1
+                        if broken > running.limits.max_failed_files { fail failure(.TooManyFailedFiles, "") }
+                    }
+                    try { outlining.take(mut tools, ask.language, move read)? } catch {
+                        aleph.plugins.ToolboxError { plugin, problem } => fail reader_failure(job, plugin, problem),
+                    }
+                    unmark(running)?
+                    count_done(running, mut count)?
+                },
+            }
+        }
+    }
+    let declared = std.sys.Clock.now()
+
+    let wanted = outlining.project_files(tools)
+    let texts = duty.project_texts(signals, mut running, listing, wanted, mut opened)?
+    let linking: Linking = try { outlining.join(mut tools, move texts)? } catch {
+        Oversize { what } => fail failure(.BuildTooLarge, what),
+    }
+    duty.keep(signals, mut running)?
+    let joined = std.sys.Clock.now()
+
+    let asks = linking.asks()
+    let total: u64 = 0
+    for ask in asks { total += ask.paths.len() }
+    if !resolving(running.claim, total)? { fail halt_of(running)? }
+    let kinds = record_kinds(aleph.plugins.all().view_of())?
+    if kinds.changed.len() > 0 { fail changed_kinds(job, kinds.changed.view_of()) }
+    let pending = Pending { dependencies: [], unresolved: [], next_unresolved: 0 }
+    let count = PassCount { done: 0, total }
+    for ask in asks {
+        let feed = duty.feed(running, listing, at, ask)?
+        defer feed.close()
+        open_reader(job, mut tools, ask.language, feed.grammar())?
+        loop {
+            match move duty.step(signals, mut running, mut feed, mut opened)? {
+                .Waiting => {},
+                .Taking { .. } => {},
+                .Over => break,
+                .Given { read, size: _ } => {
+                    let taken: Taken = try { linking.take(mut tools, ask.language, move read)? } catch {
+                        aleph.plugins.ToolboxError { plugin, problem } => fail reader_failure(job, plugin, problem),
+                        Stray { rows } => fail stray_failure(job, rows.view_of()),
+                    }
+                    unmark(running)?
+                    pending.add(move taken)
+                    duty.flush(signals, mut running, revision, kinds, mut pending, false)?
+                    count_done(running, mut count)?
+                },
+            }
+        }
+    }
+    duty.flush(signals, mut running, revision, kinds, mut pending, true)?
+    let analysis = linking.finish()
+    let unknown = kinds.unknown_elements(analysis)
+    if unknown.len() > 0 { fail stray_failure(job, unknown.view_of()) }
+    let linked = std.sys.Clock.now()
+    std.sys.Stdio.eprintln("level=info job=${job} files=${paths.len()} elements=${analysis.elements.len()} references=${analysis.tally.references} notes=${analysis.notes.len()} faults=${analysis.faults.len()} declarations_ms=${(declared - started) / 1_000_000} assembly_ms=${(joined - declared) / 1_000_000} references_ms=${(linked - joined) / 1_000_000}")
+    Passed { analysis, paths, sizes, parsers, kinds }
+}
+
+priv fn number_of(bytes: u64) -> Option<i64> {
+    // A header may claim any size; one the column cannot hold is not kept.
+    if bytes > 9_223_372_036_854_775_807 { return .None }
+    .Some(bytes.to_i64())
+}
+
+/// The row of every file of the listing, in its order.
+priv fn file_rows(listing: Listing, passed: Passed) -> Vec<FileRow> {
+    let out: Vec<FileRow> = []
+    let source: u64 = 0
+    for found in listing.found {
+        if !(found.kind is .Source) {
+            out.push(unread_row(found))
+            continue
+        }
+        let at = source
+        source += 1
+        let status = file_status_word(passed.analysis.files[at])
+        let skipped = passed.analysis.files[at].skip_reason is .Some(_)
+        let bytes: Option<i64> = .None
+        if passed.sizes.get_cloned(found.path) is .Some(size) { bytes = number_of(size) }
+        let lines: Option<i64> = .None
+        if passed.analysis.files[at].lines is .Some(n) { lines = number_of(n) }
+        let element_id: Option<i64> = .None
+        if passed.analysis.files[at].element is .Some(n) { element_id = number_of(n) }
+        out.push(FileRow {
+            path: found.path.clone(), blob_oid: found.oid.to_hex(), bytes, lines, plugin: found.plugin.clone(), status,
+            skip_reason: passed.analysis.files[at].skip_reason.clone(),
+            syntax_errors: if skipped { .None } else { number_of(passed.analysis.files[at].syntax_errors) },
+            element_id, references_read: passed.analysis.files[at].references_read,
+        })
+    }
+    out
+}
+
+/// Stores what the passes summed up: the elements, once, then the sums of the levels, the counts and
+/// the files.
+pub fn Duty.store(
+    mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64, listing: Listing,
+    passed: Passed,
+) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    let started = std.sys.Clock.now()
+    let batch = running.limits.batch_rows
+    let lease = running.limits.lease_ms
+    let about = ElementRows.new(aleph.plugins.all().view_of(), passed.analysis)
+    let from: u64 = 0
+    while from < passed.analysis.elements.len() {
+        duty.keep(signals, mut running)?
+        let to = std.num.min(from + batch, passed.analysis.elements.len())
+        let ids: Vec<u64> = []
+        for i in from..to { ids.push(i) }
+        if !write_elements(running.claim, revision, passed.analysis, about, passed.paths.view_of(), passed.kinds, ids.view_of(), now_ms(), lease)? {
+            fail halt_of(running)?
+        }
+        from = to
+    }
+    for i in 0..passed.analysis.rolled.levels.len() {
+        let level = passed.analysis.rolled.levels[i].level
+        let sizes = [passed.analysis.rolled.levels[i].edges.len(), passed.analysis.rolled.levels[i].inner.len()]
+        for part in 0..2u64 {
+            let at: u64 = 0
+            while at < sizes[part] {
+                duty.keep(signals, mut running)?
+                let to = std.num.min(at + batch, sizes[part])
+                let rows: [aleph.core.Rolled] = if part == 0 {
+                    passed.analysis.rolled.levels[i].edges.view_of()[at..to]
+                } else {
+                    passed.analysis.rolled.levels[i].inner.view_of()[at..to]
+                }
+                if !write_rollups(running.claim, revision, level, passed.analysis.rolled.kinds.view_of(), passed.kinds, rows, now_ms(), lease)? {
+                    fail halt_of(running)?
+                }
+                at = to
+            }
+        }
+    }
+    let counts = result_counts(passed.analysis)
+    if !write_counts(running.claim, revision, counts.view_of(), passed.parsers.view_of(), now_ms(), lease)? {
+        fail halt_of(running)?
+    }
+    let rows = file_rows(listing, passed)
+    let read: u64 = 0
+    for file in passed.analysis.files {
+        if file.references_read { read += 1 }
+    }
+    let at: u64 = 0
+    while at < rows.len() {
+        duty.keep(signals, mut running)?
+        let to = std.num.min(at + batch, rows.len())
+        if !write_files(running.claim, revision, rows.view_of()[at..to], read, now_ms(), lease)? { fail halt_of(running)? }
+        at = to
+    }
+    std.sys.Stdio.eprintln("level=info job=${running.claim.job} store_ms=${(std.sys.Clock.now() - started) / 1_000_000}")
+}

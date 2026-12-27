@@ -1,0 +1,697 @@
+/// Runs a parser tool over the files of one repository and reads its stream. The tool reads hostile
+/// text, so it is a process of its own, and nothing it says is trusted. This file keeps what
+/// `.claude/docs/syntax-format.md` asks of a caller under "Running a batch".
+///
+/// The files go to the tool in batches. The caller adds files and takes steps; each step is one short
+/// read of the tool, so the caller does its own work between them, such as a heartbeat, and may stop
+/// at any one. When a run of the tool ends badly, the file it was on is parsed once more alone and
+/// then skipped, so that a file costs itself and no other. A batch's trees are handed out when its
+/// run has ended: a run the sandbox stopped is thrown away whole.
+namespace aleph_worker
+
+/// The tool's own limits for one file and one run (`syntax-format.md` "Running the tool").
+priv const PARSER_MAX_NODES: u64 = 2_000_000
+priv const PARSER_MAX_DEPTH: u64 = 2_000
+priv const PARSER_FILE_TIMEOUT_MS: u64 = 10_000
+priv const PARSER_MAX_MEMORY: u64 = 536_870_912
+
+/// The longest one step waits for the tool.
+priv const PARSER_SLICE_NS: u64 = 50_000_000
+/// How long the tool may take to end after it closed its output, within the batch's time.
+priv const PARSER_EXIT_NS: u64 = 10_000_000_000
+/// The longest the run over one empty file may take, which tells a broken tool from a bad file.
+priv const PARSER_CHECK_NS: u64 = 10_000_000_000
+
+/// What a run may write: the header, then for each file its two lines and its nodes. A node's line
+/// is about 30 bytes and ordinary code has at most a node or two for each byte.
+priv const PARSER_HEADER_BYTES: u64 = 1_048_576
+priv const PARSER_BYTES_PER_FILE: u64 = 4_096
+priv const PARSER_BYTES_PER_BYTE: u64 = 128
+priv const PARSER_SCRATCH_PREFIX: str = "parse-"
+priv const PARSER_SIGXCPU: u8 = 24
+priv const PARSER_SIGSYS: u8 = 31
+
+/// Where the tool and the scratch files are, and what a batch may take.
+pub struct ParserSettings {
+    /// The folder of the parser tools.
+    pub tools: str,
+    /// A folder for this process alone, best a tmpfs: the files are written there for the tool.
+    pub scratch: str,
+    pub max_file_bytes: u64,
+    pub batch_files: u64,
+    /// A batch holds at most this much, and always at least one file.
+    pub batch_bytes: u64,
+    /// A batch may take this long, and `ns_per_mib` more for each MiB of its files.
+    pub batch_ns: u64,
+    pub ns_per_mib: u64,
+    /// The whole run may take this long from its start, what the caller does between steps included.
+    pub job_ns: u64,
+    /// The run ends when more files than this have stopped the tool or run out of its time.
+    pub max_failed: u64,
+}
+
+/// What the worker's container has: the tool in `/usr/local/bin` and a tmpfs on `/scratch`.
+///
+/// A batch costs a start of the tool, which no longer shows from about 50 files on, and the memory for
+/// its files and their trees, which grows with it: up to some 20 MiB of trees for a MiB of the densest
+/// files. Measured over Toadie, Flow and Lettuce.
+pub fn parser_settings() -> ParserSettings {
+    ParserSettings {
+        tools: "/usr/local/bin",
+        scratch: "/scratch",
+        max_file_bytes: 1_048_576,
+        batch_files: 50,
+        batch_bytes: 4_194_304,
+        batch_ns: 60_000_000_000,
+        ns_per_mib: 1_000_000_000,
+        job_ns: 1_800_000_000_000,
+        max_failed: 100,
+    }
+}
+
+/// One file of the repository.
+pub struct ParserFile {
+    pub path: str,
+    pub blob: str,
+    pub bytes: Vec<u8>,
+}
+
+/// Why a file has no tree. The log may say which; what is stored and served is its `word`.
+@derive(Eq, Show, Copy)
+pub enum ParserSkip {
+    /// Over the size limit, so it never reached the tool.
+    TooLarge
+    /// Over the tool's time limit, or the processor time behind it.
+    Timeout
+    TooDeep
+    TooManyNodes
+    /// The tool died on it, out of memory included.
+    Crashed
+    /// The tool was still on it when the batch ran out of time.
+    Hung
+    /// The tool wrote more than a run may.
+    Flooded
+    /// The tool wrote something that is not the stream of the files it was given.
+    Garbled
+    /// The tool made a system call its sandbox stops: the file may have taken it over.
+    ForbiddenCall
+}
+
+/// The API's word for it (`SkipReason` in `openapi/documentation.yaml`).
+pub fn ParserSkip.word(reason: ParserSkip) -> str {
+    match reason {
+        .TooLarge => "TOO_LARGE",
+        .Timeout | .Hung => "TIMEOUT",
+        .TooDeep => "TOO_DEEP",
+        .TooManyNodes => "TOO_MANY_NODES",
+        .Crashed | .Flooded | .Garbled | .ForbiddenCall => "PARSER_FAILED",
+    }
+}
+
+pub enum ParserStep {
+    /// Nothing to hand out yet: take another step.
+    Working
+    /// Nothing to do until a file is added or the input ends. After `end`, the run is over.
+    Idle
+    Parsed { file: ParserFile, tree: aleph.core.SyntaxTree }
+    Skipped { file: ParserFile, reason: ParserSkip }
+}
+
+/// Why the run cannot go on. No file is at fault.
+@derive(Eq, Show, Copy)
+pub enum ParserFault {
+    /// The tool is not there or cannot be started.
+    NoTool
+    /// Its stream is not the format or the language the plugin reads, or changed during the run.
+    WrongTool
+    /// The tool could not install its sandbox.
+    Sandbox
+    /// The sandbox stopped the tool a second time: a second batch, or a second file by itself.
+    ForbiddenCall
+    /// The run has used up its time.
+    TooLong
+    /// More files failed than a run may have.
+    TooManyFailures
+    /// The scratch files cannot be written, read or removed.
+    Scratch
+    /// The tool cannot even parse an empty file, or stopped before it began on any.
+    Broken
+}
+
+@derive(Eq, Show)
+pub struct ParserError {
+    pub fault: ParserFault,
+    /// What happened, for the log. Nothing in it comes from the tool's output or the repository.
+    pub detail: str,
+}
+
+/// One run of the tool.
+priv linear struct Batch {
+    /// Gone once the run has ended.
+    child: Option<std.sys.IoChild>,
+    reader: aleph.core.SyntaxReader,
+    /// The tool said that it cannot read a file, which the worker had just written for it.
+    unreadable: bool,
+    directory: str,
+    /// The files without a tree, the next one first, each with its id in the list.
+    files: std.VecDeque<(u64, ParserFile)>,
+    /// The files with their trees, held until the run has ended.
+    done: std.VecDeque<(ParserFile, aleph.core.SyntaxTree)>,
+    /// One file, parsed again after it failed: failing now is final.
+    retry: bool,
+    deadline: u64,
+    /// The stream has named a file.
+    opened: bool,
+    /// The tool closed its output and has yet to end.
+    closed: bool,
+    written: u64,
+    most_written: u64,
+}
+
+/// How a run ended.
+@derive(Copy)
+priv struct End {
+    /// Why it was killed, when it was.
+    killed: Option<ParserSkip>,
+    /// How it ended by itself, when it did.
+    exit: Option<std.sys.Exit>,
+}
+
+/// A run over the files of one repository. It is closed when done, and after a failure.
+pub linear struct Parser {
+    priv settings: ParserSettings,
+    priv program: str,
+    priv language: str,
+    priv waiting: std.VecDeque<ParserFile>,
+    priv waiting_bytes: u64,
+    /// Files to parse one per run before anything else, each with whether this is its second try.
+    priv single: std.VecDeque<(ParserFile, bool)>,
+    priv ready: std.VecDeque<ParserStep>,
+    priv batch: Option<Batch>,
+    priv ended: bool,
+    priv next_id: u64,
+    /// The batches of several files, and the files by themselves, that the sandbox stopped the tool on.
+    priv stopped_batches: u64,
+    priv stopped_files: u64,
+    priv failed: u64,
+    /// When the run's time is up.
+    priv stop_at: u64,
+    /// The reader of the first run: its grammar and tool version are those of every run.
+    priv header: aleph.core.SyntaxReader,
+}
+
+/// Starts a run for one plugin's files, after the tool has parsed an empty file: a missing tool, one
+/// of another format or language, or one that cannot install its sandbox fails here, before any file
+/// of the repository is read. What an earlier process left in the scratch folder is removed.
+pub fn Parser.open(move settings: ParserSettings, plugin: aleph.core.Plugin) -> Parser
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ParserError } {
+    let .Some(contract) = plugin.syntax else { fail parser_error(.WrongTool, "the plugin reads no syntax trees") }
+    if contract.format != "aleph-syntax" || "${contract.version}" != aleph.core.STREAM_FORMAT {
+        fail parser_error(.WrongTool, "the worker does not read this stream format")
+    }
+    let parser = Parser {
+        program: "${settings.tools}/${contract.tool}",
+        language: plugin.id.clone(),
+        stop_at: std.sys.Clock.now() + settings.job_ns,
+        settings,
+        waiting: std.VecDeque.new(),
+        waiting_bytes: 0,
+        single: std.VecDeque.new(),
+        ready: std.VecDeque.new(),
+        batch: .None,
+        ended: false,
+        next_id: 1,
+        stopped_batches: 0,
+        stopped_files: 0,
+        failed: 0,
+        header: aleph.core.SyntaxReader.new(std.BTreeMap.new()),
+    }
+    let started: Result<(), ParserError> = try {
+        parser_clear_scratch(parser.settings.scratch)?
+        let reader = check_tool(parser.program, parser.settings.scratch, parser.language)?
+        parser.header = reader
+    }
+    if started is .Err(e) {
+        let fault = e.fault
+        let detail = e.detail.clone()
+        parser.close()
+        fail parser_error(fault, detail)
+    }
+    parser
+}
+
+/// The grammar of the tool, which gives the symbols of every tree, and the version to store.
+pub fn Parser.grammar(p: Parser) -> view aleph.core.Grammar from { p } { p.header.grammar }
+
+/// Queues a file. One over the size limit is answered as skipped and never reaches the tool.
+pub fn Parser.add(mut p: Parser, move file: ParserFile) {
+    if file.bytes.len() > p.settings.max_file_bytes {
+        p.ready.push_back(.Skipped { file, reason: .TooLarge })
+        return
+    }
+    p.waiting_bytes += file.bytes.len()
+    p.waiting.push_back(file)
+}
+
+/// Says that no file will follow, so that what waits is parsed.
+pub fn Parser.end(mut p: Parser) { p.ended = true }
+
+/// One result, or one short read of the tool.
+pub fn Parser.step(mut p: Parser) -> ParserStep
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ParserError } {
+    if p.ready.pop_front() is .Some(step) { return step }
+    let unfinished = p.batch is .Some || p.single.len() > 0 || p.waiting.len() > 0
+    if unfinished && std.sys.Clock.now() >= p.stop_at { fail parser_error(.TooLong, "the run's time is up") }
+    if p.batch is .None {
+        if !start_next(mut p)? { return .Idle }
+        return .Working
+    }
+    let .Some(batch) = p.batch.take() else { return .Working }
+    let trees: Vec<aleph.core.SyntaxTree> = []
+    let ended = batch.pump(p.language, p.header.grammar.tool, mut trees)
+    // A tree of the wrong file: whatever else the run says cannot be followed.
+    if !batch.accept(trees) { ended = .Some(End { killed: .Some(.Garbled), exit: .None }) }
+    if ended is .Some(end) {
+        finish(mut p, batch, end)?
+    } else {
+        put_back(mut p, batch)
+    }
+    p.ready.pop_front() ?? .Working
+}
+
+/// Kills the tool if it runs, and removes the scratch files.
+pub fn Parser.close(move p: Parser) needs { std.sys.Fs, std.sys.Process } {
+    let Parser {
+        settings: _, program: _, language: _, waiting: _, waiting_bytes: _, single: _, ready: _, batch, ended: _,
+        next_id: _, stopped_batches: _, stopped_files: _, failed: _, stop_at: _, header: _,
+    } = move p
+    match batch {
+        .Some(running) => running.drop(),
+        .None => {},
+    }
+}
+
+priv fn parser_error(fault: ParserFault, detail: str) -> ParserError {
+    ParserError { fault, detail: detail.clone() }
+}
+
+/// Removes what an earlier run, or a process that was killed, left in the scratch folder. The folder
+/// is one process's own, and one run's at a time.
+pub fn parser_clear_scratch(root: str) needs { std.sys.Fs } fails { ParserError } {
+    let cleared: Result<(), std.sys.IoError> = try {
+        for entry in std.sys.Fs.list(root)? {
+            if entry.name.starts_with(PARSER_SCRATCH_PREFIX) { std.sys.Fs.remove_tree("$root/${entry.name}")? }
+        }
+    }
+    if cleared is .Err(_) { fail parser_error(.Scratch, "the scratch folder cannot be cleared") }
+}
+
+/// The files of a new run under a new directory, each named by its id and nothing else, and their list.
+priv fn write_scratch(directory: str, files: std.VecDeque<(u64, ParserFile)>) -> str
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.create_dir_mode(directory, 448)?
+    let list = ""
+    for i in 0..files.len() {
+        if files.get(i) is .Some(entry) {
+            std.sys.Fs.write_atomic("$directory/${entry.0}", entry.1.bytes.view_of())?
+            list.push("${entry.0}\t$directory/${entry.0}\n")
+        }
+    }
+    let path = "$directory/list"
+    let text: [u8] = list
+    std.sys.Fs.write_atomic(path, text)?
+    path
+}
+
+/// Starts the tool on the files: with nothing of this process's environment, no input, its stream on
+/// a pipe and its messages thrown away. The library would hold up to 128 MiB of them in memory.
+priv fn parser_start(
+    program: str, scratch: str, max_file_bytes: u64, move files: std.VecDeque<(u64, ParserFile)>, retry: bool,
+    limit_ns: u64, most_written: u64,
+) -> Batch needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ParserError } {
+    let (pid, nonce) = std.sys.Fs.temp_seed("parser")
+    let directory = "$scratch/$PARSER_SCRATCH_PREFIX$pid-$nonce"
+    let written: Result<str, std.sys.IoError> = try write_scratch(directory, files)
+    let list = match written {
+        .Ok(path) => path,
+        .Err(_) => {
+            remove_directory(directory)
+            fail parser_error(.Scratch, "a scratch file cannot be written")
+        },
+    }
+    let command = std.sys.command(program)
+    command.args = [
+        "--files-from", list, "--max-bytes", "$max_file_bytes", "--max-nodes", "$PARSER_MAX_NODES",
+        "--max-depth", "$PARSER_MAX_DEPTH", "--timeout-ms", "$PARSER_FILE_TIMEOUT_MS", "--max-memory",
+        "$PARSER_MAX_MEMORY",
+    ]
+    command.env = .Some(["LC_ALL=C.UTF-8"])
+    let options = std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true, detached: false,
+    }
+    let spawned: Result<std.sys.IoChild, std.sys.IoError> = try std.sys.spawn_io(command, options)
+    match spawned {
+        .Ok(child) => Batch {
+            child: .Some(child), reader: reader_of(files), unreadable: false, directory, files,
+            done: std.VecDeque.new(), retry, deadline: std.sys.Clock.now() + limit_ns, opened: false, closed: false,
+            written: 0, most_written,
+        },
+        .Err(_) => {
+            remove_directory(directory)
+            fail parser_error(.NoTool, "the parser tool cannot be started: $program")
+        },
+    }
+}
+
+/// A reader for one run: it takes only the files of the run, each with the size that was written for
+/// it, and trees within the limits the tool was given.
+priv fn reader_of(files: std.VecDeque<(u64, ParserFile)>) -> aleph.core.SyntaxReader {
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for i in 0..files.len() {
+        if files.get(i) is .Some(entry) { sizes.insert(entry.0, entry.1.bytes.len()) }
+    }
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    reader.max_nodes = PARSER_MAX_NODES
+    reader.max_depth = PARSER_MAX_DEPTH
+    reader
+}
+
+/// Removing is retried by the next run of the worker, so a failure here is not one of the run.
+priv fn remove_directory(directory: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove_tree(directory) ?? ()
+}
+
+/// Kills the tool if it runs, and removes its files. Never `close`, which first reads the pipe dry:
+/// a tool that writes without end would hold it for ever.
+priv fn Batch.drop(move b: Batch) needs { std.sys.Fs, std.sys.Process } {
+    let Batch {
+        child, reader: _, unreadable: _, directory, files: _, done: _, retry: _, deadline: _, opened: _,
+        closed: _, written: _, most_written: _,
+    } = move b
+    match child {
+        .Some(running) => running.abort(),
+        .None => {},
+    }
+    remove_directory(directory)
+}
+
+/// Keeps the child for the next step.
+priv fn Batch.keep(mut b: Batch, move child: std.sys.IoChild) needs { std.sys.Process } {
+    let old = std.mem.replace(mut b.child, .Some(child))
+    match old {
+        .Some(stray) => stray.abort(),
+        .None => {},
+    }
+}
+
+/// One short read of the tool. Trees that are complete go to `trees`. `Some` when the run is over:
+/// then the child is gone.
+priv fn Batch.pump(mut b: Batch, language: str, tool: str, mut trees: Vec<aleph.core.SyntaxTree>) -> Option<End>
+    needs { std.sys.Process, std.sys.Clock } {
+    let .Some(child) = b.child.take() else { return .Some(End { killed: .None, exit: .None }) }
+    let killed: Option<ParserSkip> = .None
+    let exit: Option<std.sys.Exit> = .None
+    if !b.closed {
+        killed = b.read(mut child, language, tool, mut trees)
+    } else {
+        // Its output is over, so only its end is awaited, a slice at a time.
+        let waited: Result<Option<std.sys.Exit>, std.sys.IoError> = try child.wait_within(PARSER_SLICE_NS)
+        if waited is .Ok(ended) { exit = ended }
+    }
+    if killed is .None && exit is .None && std.sys.Clock.now() >= b.deadline { killed = .Some(.Hung) }
+    if killed is .None && exit is .None {
+        b.keep(child)
+        return .None
+    }
+    child.abort()
+    .Some(End { killed, exit })
+}
+
+/// Reads what the tool wrote, and says why to kill it, if there is a reason.
+priv fn Batch.read(
+    mut b: Batch, mut child: std.sys.IoChild, language: str, tool: str, mut trees: Vec<aleph.core.SyntaxTree>,
+) -> Option<ParserSkip> needs { std.sys.Clock } {
+    let chunk = std.bytes.Bytes.new()
+    let read: Result<u64, std.sys.IoError> = try child.read_stdout_within(mut chunk, PARSER_SLICE_NS)
+    match read {
+        .Ok(got) => {
+            if got == 0 {
+                b.closed = true
+                b.deadline = std.num.min(b.deadline, std.sys.Clock.now() + PARSER_EXIT_NS)
+                return .None
+            }
+            b.written += got
+            if b.written > b.most_written { return .Some(.Flooded) }
+            let pushed: Result<(), aleph.core.StreamError> = try b.reader.push(chunk.view_of(), mut trees)
+            // Both answers hold after a failed push too.
+            if b.reader.open_file() is .Some(_) || trees.len() > 0 { b.opened = true }
+            if pushed is .Err(e) {
+                // A file that is not one of the run's is a file named all the same.
+                if e.problem is .UnknownFile { b.opened = true }
+                b.unreadable = e.problem is .Unreadable
+                return .Some(.Garbled)
+            }
+            if !b.reader.speaks(language, tool) { return .Some(.Garbled) }
+            .None
+        },
+        // A slice without a byte is the ordinary case; any other failure of a pipe ends the run.
+        .Err(e) => if e.kind is .TimedOut { .None } else { .Some(.Crashed) },
+    }
+}
+
+/// Matches the trees to the files of the run, in the order of the list, and holds them. False at a
+/// tree that is not of the next file.
+priv fn Batch.accept(mut b: Batch, move trees: Vec<aleph.core.SyntaxTree>) -> bool {
+    for tree in move trees {
+        let expected = match b.files.front() {
+            .Some(next) => tree.file == next.0,
+            .None => false,
+        }
+        if !expected { return false }
+        let .Some(next) = b.files.pop_front() else { return false }
+        let (_, file) = next
+        b.done.push_back((file, tree))
+    }
+    true
+}
+
+/// Whether the header, once it is there, is of the plugin's language and, after the first run, of the
+/// same tool version.
+priv fn aleph.core.SyntaxReader.speaks(r: aleph.core.SyntaxReader, language: str, tool: str) -> bool {
+    !r.ready() || (r.grammar.language == language && (tool == "" || r.grammar.tool == tool))
+}
+
+/// Runs the tool on one empty file. It answers the reader, which holds the grammar.
+priv fn check_tool(program: str, scratch: str, language: str) -> aleph.core.SyntaxReader
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ParserError } {
+    let files: std.VecDeque<(u64, ParserFile)> = std.VecDeque.new()
+    files.push_back((1, ParserFile { path: "", blob: "", bytes: [] }))
+    let most = PARSER_HEADER_BYTES + PARSER_BYTES_PER_FILE
+    let batch = parser_start(program, scratch, 1, files, true, PARSER_CHECK_NS, most)?
+    let trees: Vec<aleph.core.SyntaxTree> = []
+    let end = loop {
+        if batch.pump(language, "", mut trees) is .Some(end) { break end }
+    }
+    let Batch {
+        child, reader, unreadable, directory, files: _, done: _, retry: _, deadline: _, opened: _, closed: _,
+        written: _, most_written: _,
+    } = move batch
+    match child {
+        .Some(running) => running.abort(),
+        .None => {},
+    }
+    remove_directory(directory)
+    let complete: Result<(), aleph.core.StreamError> = try reader.finish()
+    let parsed = trees.len() == 1 && trees[0].status == .Parsed
+    if complete is .Ok(_) && parsed && end.killed is .None { return reader }
+    let fault: ParserFault = if unreadable {
+        .Scratch
+    } else if end.exit is .Some(.Code { code: 3 }) {
+        .Sandbox
+    } else if end.killed is .Some(.Garbled) {
+        .WrongTool
+    } else {
+        .Broken
+    }
+    fail parser_error(fault, told(end))
+}
+
+/// How a run ended, for the log.
+priv fn told(end: End) -> str {
+    let how = match end.exit {
+        .Some(.Code { code }) => "exit $code",
+        .Some(.Signal { number }) => "signal $number",
+        .Some(.Unknown) => "ended",
+        .None => "killed by the worker",
+    }
+    how.clone()
+}
+
+/// Starts the next run, when there is one: a file that goes by itself, or enough waiting files, or the
+/// rest once the input has ended.
+priv fn start_next(mut p: Parser) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ParserError } {
+    let files: std.VecDeque<(u64, ParserFile)> = std.VecDeque.new()
+    let bytes: u64 = 0
+    let retry = false
+    if p.single.pop_front() is .Some(entry) {
+        let (file, again) = entry
+        retry = again
+        bytes = file.bytes.len()
+        files.push_back((p.next_id, file))
+        p.next_id += 1
+    } else {
+        let full = p.waiting.len() >= p.settings.batch_files || p.waiting_bytes >= p.settings.batch_bytes
+        if !full && !(p.ended && p.waiting.len() > 0) { return false }
+        while files.len() < p.settings.batch_files {
+            let fits = match p.waiting.front() {
+                .Some(next) => files.len() == 0 || bytes + next.bytes.len() <= p.settings.batch_bytes,
+                .None => false,
+            }
+            if !fits { break }
+            let .Some(file) = p.waiting.pop_front() else { break }
+            bytes += file.bytes.len()
+            p.waiting_bytes -= file.bytes.len()
+            files.push_back((p.next_id, file))
+            p.next_id += 1
+        }
+    }
+    let limit_ns = p.settings.batch_ns + bytes * p.settings.ns_per_mib / 1_048_576
+    let most = PARSER_HEADER_BYTES + files.len() * PARSER_BYTES_PER_FILE + bytes * PARSER_BYTES_PER_BYTE
+    let batch = parser_start(p.program, p.settings.scratch, p.settings.max_file_bytes, files, retry, limit_ns, most)?
+    put_back(mut p, batch)
+    true
+}
+
+priv fn put_back(mut p: Parser, move batch: Batch) needs { std.sys.Fs, std.sys.Process } {
+    let old = std.mem.replace(mut p.batch, .Some(batch))
+    match old {
+        .Some(stray) => stray.drop(),
+        .None => {},
+    }
+}
+
+/// A file that gets no tree. Too many that cost a run or its time end the job.
+priv fn skip(mut p: Parser, move file: ParserFile, reason: ParserSkip) fails { ParserError } {
+    let failed = match reason {
+        .TooLarge | .TooDeep | .TooManyNodes => false,
+        _ => true,
+    }
+    p.ready.push_back(.Skipped { file, reason })
+    if failed { p.failed += 1 }
+    if p.failed > p.settings.max_failed { fail parser_error(.TooManyFailures, "too many files failed") }
+}
+
+/// Hands out what a run parsed.
+priv fn parser_release(mut p: Parser, move done: std.VecDeque<(ParserFile, aleph.core.SyntaxTree)>) fails { ParserError } {
+    while done.pop_front() is .Some(entry) {
+        let (file, tree) = entry
+        match tree.status {
+            .Parsed | .Faulty => p.ready.push_back(.Parsed { file, tree }),
+            .TooLarge => skip(mut p, file, .TooLarge)?,
+            .Timeout => skip(mut p, file, .Timeout)?,
+            .TooDeep => skip(mut p, file, .TooDeep)?,
+            .TooManyNodes => skip(mut p, file, .TooManyNodes)?,
+            // The stream has no word for it, so the reader never gives it.
+            .Failed => skip(mut p, file, .Garbled)?,
+        }
+    }
+}
+
+/// Settles a run that is over: which file is at fault, what is parsed again, and whether the job can
+/// go on.
+priv fn finish(mut p: Parser, move batch: Batch, end: End) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ParserError } {
+    let Batch {
+        child, reader, unreadable, directory, files, done, retry, deadline: _, opened, closed: _, written: _,
+        most_written: _,
+    } = move batch
+    match child {
+        .Some(running) => running.abort(),
+        .None => {},
+    }
+    remove_directory(directory)
+    if unreadable { fail parser_error(.Scratch, "the tool cannot read a scratch file") }
+    if !reader.speaks(p.language, p.header.grammar.tool) {
+        fail parser_error(.WrongTool, "the tool is not the one the run started with")
+    }
+    let total = files.len() + done.len()
+    // A tool that never named a file leaves none at fault. It holds all of a batch's files at once, so
+    // smaller batches may pass; one file that still ends like this ends the run.
+    if !opened {
+        if end.exit is .Some(.Code { code: 3 }) { fail parser_error(.Sandbox, told(end)) }
+        if total > 1 {
+            p.settings.batch_files = total / 2
+            give_back(mut p, files)
+            return
+        }
+        fail parser_error(.Broken, told(end))
+    }
+    let reason = blame(end)
+    // A call the sandbox stops means a file may have taken the tool over, and it need not be the file
+    // the tool was on: nothing this run said can be used.
+    if reason == .ForbiddenCall {
+        if total > 1 {
+            p.stopped_batches += 1
+            if p.stopped_batches > 1 { fail parser_error(.ForbiddenCall, told(end)) }
+            while files.pop_back() is .Some(entry) {
+                let (_, file) = entry
+                p.single.push_front((file, false))
+            }
+            while done.pop_back() is .Some(entry) {
+                let (file, _) = entry
+                p.single.push_front((file, false))
+            }
+            return
+        }
+        p.stopped_files += 1
+        if p.stopped_files > 1 { fail parser_error(.ForbiddenCall, told(end)) }
+        let _ = check_tool(p.program, p.settings.scratch, p.language)?
+        while done.pop_front() is .Some(entry) {
+            let (file, _) = entry
+            skip(mut p, file, reason)?
+        }
+        while files.pop_front() is .Some(entry) {
+            let (_, file) = entry
+            skip(mut p, file, reason)?
+        }
+        return
+    }
+    parser_release(mut p, done)?
+    // Every file has its result: how the run ended afterwards does not matter.
+    if files.len() == 0 { return }
+    // The tool gives up with exit 3 before it parses, or with the file it was about to parse named.
+    // Without one, it is no file's doing.
+    if end.killed is .None && end.exit is .Some(.Code { code: 3 }) && reader.open_file() is .None {
+        fail parser_error(.Sandbox, told(end))
+    }
+    let .Some(first) = files.pop_front() else { return }
+    let (_, file) = first
+    give_back(mut p, files)
+    if !retry {
+        p.single.push_front((file, true))
+        return
+    }
+    // The file failed twice by itself. If the tool cannot parse an empty one either, it is the tool and
+    // not the file, and the run ends.
+    let _ = check_tool(p.program, p.settings.scratch, p.language)?
+    skip(mut p, file, reason)?
+}
+
+/// Puts unparsed files back at the head of the queue, in their order.
+priv fn give_back(mut p: Parser, move files: std.VecDeque<(u64, ParserFile)>) {
+    while files.pop_back() is .Some(entry) {
+        let (_, file) = entry
+        p.waiting_bytes += file.bytes.len()
+        p.waiting.push_front(file)
+    }
+}
+
+/// What a run that did not finish says about the file it was on.
+priv fn blame(end: End) -> ParserSkip {
+    if end.killed is .Some(reason) { return reason }
+    if end.exit is .Some(.Signal { number }) {
+        if number == PARSER_SIGSYS { return .ForbiddenCall }
+        if number == PARSER_SIGXCPU { return .Timeout }
+    }
+    if end.exit is .Some(.Code { code: 0 }) { return .Garbled }
+    .Crashed
+}

@@ -1,0 +1,292 @@
+/// What Kotlin gives a file without an import, and what the calls of its standard library hand
+/// back, as far as inferring a receiver's type needs it. Data for the platform's lookup.
+namespace aleph.lang.kotlin
+
+priv fn add_names(mut out: Vec<aleph.core.Named>, under: str, names: str) {
+    for name in names.split(" ") {
+        if name != "" { out.push(aleph.core.Named { name: name.clone(), full: "$under.$name" }) }
+    }
+}
+
+priv fn words(under: str, names: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in names.split(" ") {
+        if name != "" { out.push("$under.$name") }
+    }
+    out
+}
+
+priv fn default_types() -> Vec<aleph.core.Named> {
+    let out: Vec<aleph.core.Named> = []
+    add_names(
+        mut out, "kotlin",
+        "Any Unit Nothing String Int Long Short Byte Double Float Boolean Char Number UInt ULong UShort UByte CharSequence Comparable Enum Annotation Throwable Array IntArray LongArray ShortArray ByteArray DoubleArray FloatArray BooleanArray CharArray Pair Triple Lazy LazyThreadSafetyMode Result Function Suppress Deprecated DeprecationLevel ReplaceWith OptIn RequiresOptIn SinceKotlin DslMarker PublishedApi UnsafeVariance AutoCloseable NotImplementedError",
+    )
+    add_names(
+        mut out, "kotlin",
+        "Exception RuntimeException Error AssertionError IllegalArgumentException IllegalStateException IndexOutOfBoundsException UnsupportedOperationException ArithmeticException NumberFormatException NullPointerException ClassCastException NoSuchElementException ConcurrentModificationException Comparator",
+    )
+    add_names(
+        mut out, "java.lang",
+        "Object Class ClassLoader Thread Runnable Process ProcessBuilder Runtime System Math StackTraceElement InterruptedException SecurityException StackOverflowError OutOfMemoryError ClassNotFoundException ReflectiveOperationException ThreadLocal Void Integer Character Cloneable Record Readable Override",
+    )
+    add_names(
+        mut out, "kotlin.collections",
+        "Iterable MutableIterable Collection MutableCollection List MutableList Set MutableSet Map MutableMap Iterator MutableIterator ListIterator ArrayList LinkedHashMap HashMap LinkedHashSet HashSet ArrayDeque IndexedValue Grouping AbstractList AbstractMap AbstractSet AbstractMutableList AbstractMutableMap RandomAccess",
+    )
+    add_names(mut out, "kotlin.text", "Regex RegexOption MatchResult MatchGroup StringBuilder Charsets CharCategory Appendable")
+    add_names(mut out, "kotlin.sequences", "Sequence SequenceScope")
+    add_names(mut out, "kotlin.ranges", "ClosedRange IntRange LongRange CharRange IntProgression")
+    add_names(
+        mut out, "kotlin.jvm", "JvmStatic JvmField JvmName JvmOverloads JvmInline Synchronized Throws Transient Strictfp Volatile",
+    )
+    out
+}
+
+priv fn default_callables() -> Vec<aleph.core.Named> {
+    let out: Vec<aleph.core.Named> = []
+    add_names(
+        mut out, "kotlin",
+        "require requireNotNull check checkNotNull error TODO run with apply also let takeIf takeUnless repeat lazy lazyOf runCatching to assert synchronized enumValues enumValueOf suspend arrayOf arrayOfNulls emptyArray intArrayOf longArrayOf byteArrayOf charArrayOf booleanArrayOf doubleArrayOf floatArrayOf shortArrayOf",
+    )
+    add_names(mut out, "kotlin.io", "println print readln readLine use")
+    add_names(
+        mut out, "kotlin.collections",
+        "listOf listOfNotNull mutableListOf arrayListOf emptyList buildList setOf setOfNotNull mutableSetOf hashSetOf linkedSetOf sortedSetOf emptySet buildSet mapOf mutableMapOf hashMapOf linkedMapOf sortedMapOf emptyMap buildMap",
+    )
+    add_names(mut out, "kotlin.sequences", "sequenceOf sequence emptySequence generateSequence iterator")
+    add_names(
+        mut out, "kotlin.comparisons",
+        "maxOf minOf compareBy compareByDescending compareValues compareValuesBy naturalOrder reverseOrder nullsFirst nullsLast",
+    )
+    add_names(mut out, "kotlin.ranges", "until downTo step")
+    add_names(mut out, "kotlin.text", "buildString")
+    out
+}
+
+priv fn on_every_value() -> Vec<aleph.core.Named> {
+    let out: Vec<aleph.core.Named> = []
+    add_names(mut out, "kotlin.Any", "toString hashCode equals")
+    add_names(mut out, "kotlin", "let also apply run takeIf takeUnless to")
+    add_names(mut out, "kotlin.jvm", "javaClass")
+    out
+}
+
+priv fn wider_types() -> Vec<aleph.core.Wider> {
+    let c = "kotlin.collections"
+    let out: Vec<aleph.core.Wider> = []
+    for row in [
+        ("$c.List", words(c, "Collection Iterable")), ("$c.Set", words(c, "Collection Iterable")),
+        ("$c.MutableList", words(c, "List Collection Iterable MutableCollection")),
+        ("$c.MutableSet", words(c, "Set Collection Iterable MutableCollection")), ("$c.Collection", words(c, "Iterable")),
+        ("$c.MutableMap", words(c, "Map")), ("kotlin.String", words("kotlin", "CharSequence Comparable")),
+    ] {
+        out.push(aleph.core.Wider { name: row.0.clone(), also: row.1.clone() })
+    }
+    out
+}
+
+priv struct Shared {
+    on: aleph.core.Holder,
+    gives: aleph.core.Yield,
+    container: str,
+    takes: Vec<aleph.core.Yield>,
+    lambda_on: aleph.core.Yield,
+}
+
+/// One rule for each of the names.
+priv fn rules_for(mut out: Vec<aleph.core.LibraryRule>, names: str, how: Shared) {
+    for name in names.split(" ") {
+        if name == "" { continue }
+        out.push(aleph.core.LibraryRule {
+            name: name.clone(), on: how.on, gives: how.gives, container: how.container.clone(), takes: how.takes.clone(),
+            lambda_on: how.lambda_on,
+        })
+    }
+}
+
+priv fn gives(on: aleph.core.Holder, what: aleph.core.Yield, container: str) -> Shared {
+    Shared { on, gives: what, container: container.clone(), takes: [], lambda_on: .Absent }
+}
+
+priv fn passing(
+    on: aleph.core.Holder, what: aleph.core.Yield, container: str, move takes: Vec<aleph.core.Yield>,
+    lambda_on: aleph.core.Yield,
+) -> Shared {
+    Shared { on, gives: what, container: container.clone(), takes, lambda_on }
+}
+
+/// Functions called without a receiver.
+priv fn free_rules(mut out: Vec<aleph.core.LibraryRule>) {
+    let list = "kotlin.collections.List"
+    let set = "kotlin.collections.Set"
+    let map = "kotlin.collections.Map"
+    let text = "kotlin.text.StringBuilder"
+    rules_for(
+        mut out, "listOf listOfNotNull mutableListOf arrayListOf arrayOf emptyList ArrayList ArrayDeque",
+        gives(.None, .OfArguments, list),
+    )
+    rules_for(
+        mut out, "setOf setOfNotNull mutableSetOf hashSetOf linkedSetOf emptySet HashSet LinkedHashSet",
+        gives(.None, .OfArguments, set),
+    )
+    rules_for(
+        mut out, "mapOf mutableMapOf hashMapOf linkedMapOf emptyMap HashMap LinkedHashMap",
+        gives(.None, .OfArguments, map),
+    )
+    // A builder gets the collection to fill as its receiver.
+    rules_for(mut out, "buildList", passing(.None, .OfArguments, list, [], .Unknown))
+    rules_for(mut out, "buildSet", passing(.None, .OfArguments, set, [], .Unknown))
+    rules_for(mut out, "buildMap", passing(.None, .OfArguments, map, [], .Unknown))
+    rules_for(mut out, "requireNotNull checkNotNull", gives(.None, .FirstArgument, ""))
+    rules_for(mut out, "run synchronized", gives(.None, .Result, ""))
+    rules_for(mut out, "lazy", gives(.None, .OfResult, "kotlin.Lazy"))
+    rules_for(mut out, "coroutineScope runBlocking withContext", passing(.None, .Result, "", [], .Unknown))
+    rules_for(mut out, "with", passing(.None, .Result, "", [], .FirstArgument))
+    rules_for(mut out, "error TODO exitProcess", gives(.None, .Fixed, "kotlin.Nothing"))
+    rules_for(mut out, "buildString", passing(.None, .Fixed, "kotlin.String", [], .Unknown))
+    rules_for(mut out, "StringBuilder", gives(.None, .Fixed, text))
+}
+
+/// Functions every value has.
+priv fn value_rules(mut out: Vec<aleph.core.LibraryRule>) {
+    rules_for(mut out, "also takeIf takeUnless", passing(.Any, .Receiver, "", [.Receiver], .Absent))
+    rules_for(mut out, "apply", passing(.Any, .Receiver, "", [], .Receiver))
+    rules_for(mut out, "let use", passing(.Any, .Result, "", [.Receiver], .Absent))
+    rules_for(mut out, "run", passing(.Any, .Result, "", [], .Receiver))
+    rules_for(mut out, "copy", gives(.Any, .Receiver, ""))
+    rules_for(mut out, "toString joinToString", passing(.Any, .Fixed, "kotlin.String", [.Item], .Absent))
+}
+
+priv fn item_rules(mut out: Vec<aleph.core.LibraryRule>) {
+    let list = "kotlin.collections.List"
+    let map = "kotlin.collections.Map"
+    rules_for(
+        mut out,
+        "first firstOrNull last lastOrNull single singleOrNull find findLast maxByOrNull minByOrNull maxBy minBy removeFirst removeLast elementAt random get getOrNull",
+        passing(.Sequence, .Item, "", [.Item], .Absent),
+    )
+    rules_for(
+        mut out,
+        "filter filterNot sortedBy sortedWith sorted sortedByDescending distinct distinctBy reversed take drop takeWhile dropWhile toList toMutableList asSequence filterNotNull asReversed plus minus onEach takeLast dropLast shuffled subList",
+        passing(.Sequence, .OfItem, list, [.Item], .Absent),
+    )
+    rules_for(mut out, "toSet toMutableSet", gives(.Sequence, .OfItem, "kotlin.collections.Set"))
+    rules_for(mut out, "map mapNotNull", passing(.Sequence, .OfResult, list, [.Item], .Absent))
+    rules_for(mut out, "mapIndexed", passing(.Sequence, .OfResult, list, [.Unknown, .Item], .Absent))
+    rules_for(mut out, "flatMap firstNotNullOf", passing(.Sequence, .Result, "", [.Item], .Absent))
+    rules_for(mut out, "associateBy", passing(.Sequence, .ByResult, map, [.Item], .Absent))
+    rules_for(mut out, "associateWith", passing(.Sequence, .FromItem, map, [.Item], .Absent))
+    rules_for(
+        mut out,
+        "forEach any all none count sumOf associate indexOfFirst indexOfLast removeAll removeIf partition maxOf minOf maxOfOrNull minOfOrNull retainAll sortBy groupingBy mapTo filterTo flatMapTo mapNotNullTo associateTo firstNotNullOfOrNull",
+        passing(.Sequence, .Unknown, "", [.Item], .Absent),
+    )
+    // What a chunk is given to gets the chunk.
+    rules_for(mut out, "chunked", passing(.Sequence, .Unknown, "", [.Unknown], .Absent))
+    rules_for(mut out, "forEachIndexed filterIndexed fold", passing(.Sequence, .Unknown, "", [.Unknown, .Item], .Absent))
+    rules_for(mut out, "size lastIndex", gives(.Sequence, .Fixed, "kotlin.Int"))
+    out.push(aleph.core.LibraryRule {
+        name: "groupBy", on: .Sequence, gives: .Groups, container: map.clone(), takes: [.Item], lambda_on: .Absent,
+        inner: list.clone(),
+    })
+}
+
+priv fn pair_rules(mut out: Vec<aleph.core.LibraryRule>) {
+    let set = "kotlin.collections.Set"
+    rules_for(mut out, "get getValue getOrPut getOrDefault getOrElse remove", gives(.Map, .Value, ""))
+    rules_for(mut out, "filter filterKeys filterValues toMap toMutableMap plus minus toSortedMap", gives(.Map, .Receiver, ""))
+    // Written with two parameters, `forEach` gives the key and the value.
+    out.push(aleph.core.LibraryRule {
+        name: "forEach", on: .Map, gives: .Unknown, container: "", takes: [.Item], lambda_on: .Absent,
+        takes_apart: [.Key, .Value],
+    })
+    rules_for(mut out, "any all none count", passing(.Map, .Unknown, "", [.Item], .Absent))
+    rules_for(mut out, "map mapNotNull", passing(.Map, .OfResult, "kotlin.collections.List", [.Item], .Absent))
+    rules_for(mut out, "keys", gives(.Map, .OfKey, set))
+    rules_for(mut out, "values", gives(.Map, .OfValue, "kotlin.collections.Collection"))
+    rules_for(mut out, "entries", gives(.Map, .OfItem, set))
+    rules_for(mut out, "size", gives(.Map, .Fixed, "kotlin.Int"))
+    rules_for(mut out, "key first", gives(.Pair, .Key, ""))
+    rules_for(mut out, "value second", gives(.Pair, .Value, ""))
+}
+
+priv fn text_rules(mut out: Vec<aleph.core.LibraryRule>) {
+    rules_for(
+        mut out,
+        "trim trimStart trimEnd lowercase uppercase substring removePrefix removeSuffix replace substringBefore substringAfter take drop",
+        gives(.Text, .Receiver, ""),
+    )
+    rules_for(mut out, "length", gives(.Text, .Fixed, "kotlin.Int"))
+}
+
+/// A whole number written as such is also a `Long` and the other widths, where one of them is wanted.
+priv fn literal_widths() -> Vec<aleph.core.Wider> {
+    [aleph.core.Wider { name: "kotlin.Int", also: words("kotlin", "Long Short Byte UInt ULong UShort UByte") }]
+}
+
+/// Functions whose passed function is known to have no implicit receiver, so that the names in it
+/// mean what they mean around it. They come last: nothing else is told about them here.
+priv fn plain_blocks(mut out: Vec<aleph.core.LibraryRule>) {
+    rules_for(
+        mut out, "repeat require check assert measureTimeMillis measureNanoTime runCatching compareBy compareByDescending generateSequence",
+        gives(.None, .Unknown, ""),
+    )
+    // Written like a constructor of what they make.
+    rules_for(mut out, "List", passing(.None, .Fixed, "kotlin.collections.List", [], .Absent))
+    rules_for(mut out, "MutableList", passing(.None, .Fixed, "kotlin.collections.MutableList", [], .Absent))
+    rules_for(mut out, "Array", passing(.None, .Fixed, "kotlin.Array", [], .Absent))
+    rules_for(
+        mut out, "zip zipWithNext windowed reduce reduceOrNull flatMapIndexed mapValues mapKeys getOrPut getOrElse ifEmpty ifBlank useLines forEachLine compareBy thenBy thenByDescending sumBy reduceIndexed foldRight scan runningFold",
+        passing(.Any, .Unknown, "", [], .Absent),
+    )
+    rules_for(mut out, "runCatching", passing(.Any, .Unknown, "", [], .Receiver))
+}
+
+/// What the compiler writes into a declaration: the members of a data class and of an enum.
+priv fn generated() -> Vec<aleph.core.Generated> {
+    [
+        aleph.core.Generated {
+            kind: "", modifier: "data",
+            names: [
+                "copy", "component1", "component2", "component3", "component4", "component5", "component6",
+                "component7", "component8",
+            ],
+            supertypes: [],
+        },
+        aleph.core.Generated {
+            kind: "kotlin.enum_class", modifier: "",
+            names: ["values", "valueOf", "entries", "name", "ordinal", "compareTo"],
+            supertypes: ["kotlin.Enum", "kotlin.Comparable"],
+        },
+    ]
+}
+
+/// The library as data the platform reads.
+pub fn library() -> aleph.core.Library {
+    let c = "kotlin.collections"
+    let rules: Vec<aleph.core.LibraryRule> = []
+    free_rules(mut rules)
+    value_rules(mut rules)
+    item_rules(mut rules)
+    pair_rules(mut rules)
+    text_rules(mut rules)
+    plain_blocks(mut rules)
+    let sequences = words(
+        c, "Iterable Collection List Set MutableList MutableSet MutableCollection ArrayList HashSet LinkedHashSet ArrayDeque",
+    )
+    sequences.push("kotlin.sequences.Sequence")
+    sequences.push("kotlin.Array")
+    sequences.push("kotlinx.coroutines.flow.Flow")
+    let pairs = words(c, "Map.Entry MutableMap.Entry HashMap.Entry LinkedHashMap.Entry")
+    pairs.push("kotlin.Pair")
+    pairs.push("kotlin.Triple")
+    let closed = words("kotlin", "String Int Long Short Byte Double Float Boolean Char UInt ULong UByte UShort Unit")
+    for name in words(c, "List Set Map Collection MutableList MutableMap MutableSet") { closed.push(name.clone()) }
+    aleph.core.Library {
+        file_kind: "kotlin.file", types: default_types(), callables: default_callables(), on_any: on_every_value(),
+        sequences, maps: words(c, "Map MutableMap HashMap LinkedHashMap"), pairs, texts: words("kotlin", "String"),
+        wider: wider_types(), closed, root: "kotlin.Any", bottom: "kotlin.Nothing", literals: literal_widths(), rules,
+        generated: generated(),
+    }
+}

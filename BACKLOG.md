@@ -89,11 +89,23 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Deeper analysis
 
+- [new] **Resolve members of implicit supertypes**, such as an enum entry's `name`. They are `NotFound` today.
+- [new] **Keep the type argument of a generic supertype.** In `class A : Base<Product>`, an inherited member loses it.
+- [new] **Offer imported extensions from libraries as candidates** when the receiver's type is unknown.
 - [new] **Decide whether to analyse data flow inside functions.** Variable lifetimes, captured mutable state and mixed
   side effects need more than syntax. The proposal is to park this until the query language and rules ship.
 
 ## Operation
 
+- [new] **Measure a whole job at the design size, and hold less in the second pass.** Calculated, not measured, 50,000
+  files need about 3.5 GB against the worker's 3 GB (`indexing.md`). The names, qualified names, keys and details of the
+  elements are needed again only when their rows are written, after the second pass, which also gives them their counts.
+  Holding less means writing the elements first and their counts later, or keeping the text in scratch files.
+- [new] **Say what a revision's notes and faults were.** A revision keeps their number by coarse reason, the API serves
+  neither, and the lines are dropped. A rule of its own on each finding would let a view say which check of which kind
+  failed.
+- [new] **Check what the indexes of `elements` earn.** On three real projects they take 61 MB of the table's 85, more than
+  twice its rows. Look once the API serves the lists and the graph, and drop what no query uses.
 - [new] **Limit sign-in attempts per caller.** About seven attempts a second keep the API busy, because it answers one
   request at a time and each attempt costs a password hash. Needed before Aleph is reachable from other machines.
 

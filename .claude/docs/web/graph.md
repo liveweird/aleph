@@ -1,13 +1,49 @@
 # The dependency graph (`web/`)
 
 The canvas and its layout worker, ported from Toadie. It draws plain data and knows no language: the neutral category of
-an element drives its colour and shape, and the exact kind is only ever shown as words. No page draws it yet.
+an element drives its colour and shape, and the exact kind is only ever shown as words. Its page is
+`/repositories/:id/graph`.
+
+## The page (`pages/RepositoryGraph.tsx`, `components/RepositoryGraphView.tsx`)
+
+- **It is one of a repository's pages**: `RepositoryFrame` and `IndexStateNotice` around it, like the others.
+- **The canvas takes what the window has left**, at least 24rem; so every filter, the categories included, is in the
+  filter panel, closed until asked for, its toggle on the row of the breadcrumbs and the level.
+- **It opens on packages.** Without a scope the levels are modules, packages and files; inside one, only those finer
+  than the scope's own (`utils/graphScope.ts`). A click selects an element, a double click drills into it, and a click
+  on a neighbour outside the scope moves the scope to it.
+- **The address holds the scope, the level and the revision** (`hooks/useGraphScope.ts`), so Back works and a link
+  reopens. An element id belongs to one revision: an address of another one returns to the top and says so.
+- **Libraries and test code start switched off** (`hooks/useGraphFilterState.ts`): the first view is there to show the
+  product. With them the package graphs of three real projects had about 200 elements, without them about 35. The filter
+  badge counts differences from that default, and the reset button returns to it.
+- **Filters are stored on the device**, not in the address. External and test code are sent only when switched off.
+- **What is missing is always said** (`components/GraphCompleteness.tsx`): that libraries or test code are left out, with
+  a link that switches them on; cut elements, neighbours and lines; and how many references stayed unresolved out of how
+  many. The way past a cut or a dense picture is to drill in or to narrow; there is no control for the limit of 300.
+  It also asks for the revision: how many files were read without their references, and, where nothing was bound, that
+  dependencies were not looked for, in place of any count of them.
+- **More than 100 files are not drawn unasked** (`components/GraphPackageChoice.tsx`): at the file level of the whole
+  repository or of a module, the reader chooses a package first, or asks for all of them. 300 files with 1,700
+  dependencies took 7 s and could not be read. The packages offered are the repository's, and the chooser says so inside
+  a module: they lie under its source sets, which `parentId` cannot ask through. A list of more than 100 says it is cut.
+- **A picture on its way says so**: the one before stays, dimmed, under a spinner. A file picture too large to read that
+  nobody asked for is not shown meanwhile. A picture also stays, under the error, when asking for it again fails.
+- **A move made on the page keeps the keyboard's place** (`hooks/useFocusAfterMove.ts`): after a drill-in, a breadcrumb
+  or a chosen package the current breadcrumb takes the focus.
+- **A selected dependency** opens `components/DependencyDrawer.tsx`: both ends, the counts, and the places in the code
+  under the same level, scope and filters: without the `scopeId`, an end outside the scope would stand for less than in
+  the picture, and fewer places would be listed than the edge counts. `components/CertaintyBadge.tsx` explains exact,
+  container and candidate.
+- **A panel waits 300 ms** after the selection, so that a double click reaches the element and not the panel's overlay.
+  Closing it keeps the selection and gives the focus back.
 
 ## What a page passes in (`components/DependencyGraph.tsx`)
 
 The types are in `utils/graphModel.ts`.
 
-- `nodes`: `id`, `name`, `kind` (`<plugin>.<word>`), `category`, `external`, `test`, `parent?: {id, name}`, and
+- `nodes`: `id`, `name`, `kind` (`<plugin>.<word>`), `kindLabel?`, `qualifiedName?`, `category`, `external`, `test`,
+  `parent?: {id, name}`, and
   `context?: true` for an element outside the asked scope (drawn dashed; a click opens it instead of selecting it).
 - `edges`: `sourceId`, `targetId`, `counts: {category, certainty, count}[]`. Rows for one ordered pair are merged; a
   dependency with an end that is not drawn, or on itself, is left out.
@@ -64,15 +100,42 @@ Measured in Chromium in a container (2026-12-27), worker time from request to re
 ## The canvas (`components/GraphCanvas.tsx`)
 
 - Positions are fixed: nothing is dragged or connected, and no layout is saved.
+- **A box shows the telling part of a name** (`utils/graphNames.ts`). A long container name keeps its last two segments
+  (`…shop.config`), split by whatever separates its qualified name; two boxes that would read alike get segments back.
+  Then it takes two lines, and only past those is it cut in the middle. The tooltip and accessible name hold it whole;
+  the name of a box cut in the middle starts with what the box reads (WCAG 2.5.3).
+- **A frame of packages says what their names begin with** (`server · dev.aleph.shop`), and the boxes leave it off. The
+  package that is that beginning keeps its name. Such a frame is drawn even where it is the only one.
 - A small graph is fitted at most at 100%, with 40 px around it for the frames. React Flow 13 reads a bare `padding`
   number as pixels, not as a fraction.
 - The zoom floor is 0.05, or React Flow would clamp the fit. A very dense graph is wider than that shows.
 - Above 300 drawn elements React Flow mounts only what is in view. Never declare node sizes beside it: React Flow then
   skips measuring, and edges lose their handles.
+- **An edge leaves and enters by the sides that face each other** (`utils/graphEdgeCurve.ts`), computed from the boxes'
+  positions, not from React Flow's left and right handles: in a grid half the edges go backwards, and those would run
+  round the picture behind the boxes. Two opposite edges run 18 px above and below the middle.
 - Edges: solid is exact, dotted a container target, dashed a candidate; the surest certainty draws the line and the label
-  counts the others. Width grows with the count.
-- Up to 40 edges all are labelled; above that only the selection's, if they are no more than 40. A label wraps at 140 px
-  (`ranksep` leaves room for it) and slides along its curve off nodes and other labels (`utils/graphLabelPlacement.ts`).
+  counts the others.
+- **Boxes come before lines** (`utils/graphStyles.ts`). Width and opacity grow with what an edge counts (exact and
+  container; candidates only where there is nothing else) against the heaviest drawn, so that the few heavy ones stand out. With something selected its edges are drawn in full and the others
+  fade almost away.
+- Up to 40 edges all are labelled; above that none at rest. A label wraps at 140 px and slides along its curve off nodes
+  and other labels (`utils/graphLabelPlacement.ts`).
+- **With something selected, a label is shown only while it fits**, the heaviest first: whole, else as its count alone
+  (the grid's columns are too close for the words), else not at all. Pointing at an edge or at the other element, or
+  focusing that element, shows the whole label; the panel lists everything.
+
+## The first view
+
+A name is 14 px in its box and is to be at least 9 px on screen, which is a zoom of 0.65 (`READABLE_ZOOM`).
+
+- **A layout too wide or too tall for that is re-packed into a grid** (`utils/graphWrap.ts`): each frame's elements
+  together, column by column in dagre's left-to-right order. It is judged against the canvas at 1440 x 900
+  (`FIRST_VIEW`), so the same picture comes out on every screen. Dagre alone made 30 to 37 densely connected packages
+  3,300 to 6,800 px wide at any spacing or ranker, which showed names at 1.4 to 2.6 px. In the grid three real projects
+  show them at 11 px.
+- **What still cannot be read whole opens on its most connected element** at that zoom (`utils/graphOpening.ts`). The
+  controls fit everything.
 
 ## Colour and shape
 
@@ -91,7 +154,8 @@ check), so there are three hues, and containers are grey: they never share a lev
 
 The three hues pass the `dataviz` skill's palette validator for all pairs (lightness, chroma, colour-vision and
 normal-vision separation, 3:1 on the surface); run it again when changing one. `themeContrast.test.tsx` checks glyphs and
-lines at 3:1 and the words at 4.5:1. Accent purple means selection and focus only.
+lines at 3:1 and the words at 4.5:1. A light edge at rest is drawn fainter than that on purpose: selecting an element
+gives its edges in full. Accent purple means selection and focus only.
 
 ## Keyboard
 

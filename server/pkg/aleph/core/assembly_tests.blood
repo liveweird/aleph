@@ -1,0 +1,82 @@
+namespace aleph.core
+
+priv fn named(name: str, parent: Option<u64>, file: Option<u64>) -> Element {
+    let out = empty_element()
+    out.kind = "toy.thing"
+    out.name = name.clone()
+    out.parent = parent
+    out.file = file
+    out
+}
+
+priv fn layout_text(a: Assembly) -> str {
+    let out = ""
+    for i in 0..a.elements.len() {
+        let parent = if a.elements[i].parent is .Some(p) { "$p" } else { "-" }
+        let file = if a.elements[i].file is .Some(f) { "$f" } else { "-" }
+        out.push("$i:${a.elements[i].name}<$parent,$file> ")
+    }
+    for place in a.files {
+        let file = if place.file is .Some(f) { "$f" } else { "-" }
+        out.push("[$file")
+        for d in place.declarations { out.push(" $d") }
+        out.push("]")
+    }
+    out
+}
+
+test "a parent's children follow it, and the places point where the elements went" {
+    // Two tops first, as a platform makes them, then what they hold.
+    let a = Assembly {
+        elements: [
+            named("app", .None, .None), named("lib", .None, .None), named("p", .Some(1), .None),
+            named("q", .Some(0), .None), named("b.x", .Some(2), .Some(4)), named("T", .Some(4), .Some(4)),
+            named("a.x", .Some(3), .Some(6)), named("f", .Some(6), .Some(6)), named("m", .Some(5), .Some(4)),
+        ],
+        files: [
+            FilePlace { file: .Some(4), declarations: [5, 8] }, FilePlace { file: .Some(6), declarations: [7] },
+            FilePlace { file: .None, declarations: [] },
+        ],
+        notes: [],
+    }
+    let last = a.number_in_preorder()
+    assert layout_text(a) == "0:app<-,-> 1:q<0,-> 2:a.x<1,2> 3:f<2,2> 4:lib<-,-> 5:p<4,-> 6:b.x<5,6> 7:T<6,6> 8:m<7,6> [6 7 8][2 3][-]"
+    assert last == [3, 3, 3, 3, 8, 8, 8, 8, 8]
+}
+
+test "a numbering already in pre-order stays, and nothing at all is fine" {
+    let a = Assembly {
+        elements: [named("a", .None, .None), named("b", .Some(0), .None), named("c", .None, .None)],
+        files: [], notes: [],
+    }
+    assert a.number_in_preorder() == [1, 1, 2]
+    assert layout_text(a) == "0:a<-,-> 1:b<0,-> 2:c<-,-> "
+    let none = Assembly { elements: [], files: [], notes: [] }
+    assert none.number_in_preorder() == []
+    assert none.elements.len() == 0
+}
+
+test "what is inside an element is as many ids after it as it has inside" {
+    // A tree in which every element hangs under an earlier one chosen by rule.
+    let elements: Vec<Element> = [named("root", .None, .None)]
+    for i in 1u64..300 { elements.push(named("$i", .Some((i * 7919) % i), .None)) }
+    let a = Assembly { elements, files: [], notes: [] }
+    let last = a.number_in_preorder()
+    let inside: Vec<u64> = []
+    for _ in 0..300u64 { inside.push(0) }
+    let i = 299u64
+    while i > 0 {
+        let parent = a.elements[i].parent ?? i
+        assert parent < i
+        inside[parent] += inside[i] + 1
+        i -= 1
+    }
+    for one in 0..300u64 {
+        assert last[one] == one + inside[one]
+        for other in (one + 1)..300u64 {
+            let at = other
+            while a.elements[at].parent is .Some(p) && at > one { at = p }
+            assert (at == one) == (other <= one + inside[one])
+        }
+    }
+}

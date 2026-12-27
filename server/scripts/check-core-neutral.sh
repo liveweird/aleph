@@ -1,13 +1,17 @@
 #!/bin/sh
 # The core knows no platform, language or framework: everything about one is data in its plugin.
-# This fails when a file of the core names one. The names are the directories under pkg/aleph/lang
+# The worker, and the parts of `plugins` that only put platforms together and name what a platform
+# must answer, know none either. This fails when a file of these names one; the tests of the last
+# three may, since they need a language to run. The names are the directories under pkg/aleph/lang
 # and a few that have no package yet, together with every file extension a manifest or a fixture
 # claims on one line. check-core-neutral_test.sh shows what is caught and what is not.
 #
 # Usage: check-core-neutral.sh [workspace directory]
 set -eu
 cd "${1:-.}"
-[ -d pkg/aleph/core ] && [ -d pkg/aleph/lang ] && [ -d pkg/aleph/plugins ] ||
+between='pkg/aleph/plugins/join.blood pkg/aleph/plugins/toolbox.blood'
+[ -d pkg/aleph/core ] && [ -d pkg/aleph/lang ] && [ -d apps/aleph-worker ] &&
+    [ -f pkg/aleph/plugins/join.blood ] && [ -f pkg/aleph/plugins/toolbox.blood ] ||
     { echo 'core check: no core and plugins here' >&2; exit 2; }
 
 # Lines of input, escaped and joined into one regular-expression alternation.
@@ -32,10 +36,19 @@ long=$(printf '%s\n' "$extensions" | grep -E '^.{2,}$' | alternation)
 single=$(printf '%s\n' "$extensions" | grep -E '^.$' | alternation)
 [ -z "$single" ] || pattern="$pattern|(?<=[\"\`*])\\.(?:$single)(?![A-Za-z0-9_])"
 
+# $1 is the exit status of a search.
+judge() {
+    case $1 in
+        0) echo 'core check: the core names a plugin' >&2; exit 1 ;;
+        1) ;;
+        *) echo 'core check: the search failed' >&2; exit 2 ;;
+    esac
+}
+
 status=0
 grep -rnP --exclude-dir=.blood -- "$pattern" pkg/aleph/core || status=$?
-case $status in
-    0) echo 'core check: the core names a plugin' >&2; exit 1 ;;
-    1) echo 'ok: the core names no plugin' ;;
-    *) echo 'core check: the search failed' >&2; exit 2 ;;
-esac
+judge "$status"
+status=0
+grep -rnP --exclude-dir=.blood --exclude='*_tests.blood' -- "$pattern" apps/aleph-worker $between || status=$?
+judge "$status"
+echo 'ok: the core names no plugin'

@@ -1,0 +1,130 @@
+/// The roll-up over two shapes the vocabulary has to hold: wiring that lands inside its target, as a
+/// framework makes it, and modules nested in files.
+namespace aleph.plugins
+
+priv fn ranked(t: aleph.core.DependencyTotals) -> u64 { t.exact + t.container }
+
+priv fn shaped(kind: str, name: str, parent: Option<u64>, file: Option<u64>) -> aleph.core.Element {
+    aleph.core.Element {
+        kind: kind.clone(), name: name.clone(), qualified_name: name.clone(), key: "$kind:$name", detail: "",
+        modifiers: [], parent, file, line_start: 1, line_end: 1, properties: aleph.core.Properties {},
+        origin: .Written, is_test: false, evidence: "",
+    }
+}
+
+priv fn stated(source: u64, target: u64, kind: str, certainty: aleph.core.Certainty, count: u64) -> aleph.core.Dependency {
+    aleph.core.Dependency { source, target, kind: kind.clone(), certainty, count, lines: [1], note: "" }
+}
+
+priv fn shown(done: aleph.core.RolledUp, rows: Vec<aleph.core.Rolled>) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in rows {
+        let sure = match row.certainty {
+            .Exact => "exact",
+            .Container => "container",
+            .Candidate => "candidate",
+        }
+        out.push("${row.source}>${row.target} ${done.kinds[row.kind.to_u64()]} $sure ${row.count}")
+    }
+    out
+}
+
+/// A controller in one package is given a service declared in another, by an interface.
+priv fn wired() -> Vec<aleph.core.Element> {
+    [
+        // 0 to 2: the module.
+        shaped("jvm.gradle_module", "shop", .None, .None),
+        shaped("jvm.source_set", "main", .Some(0), .None),
+        shaped("jvm.package", "web", .Some(1), .None),
+        // 3 to 6: the controller.
+        shaped("java.file", "OrderController.java", .Some(2), .Some(3)),
+        shaped("java.class", "OrderController", .Some(3), .Some(3)),
+        shaped("java.constructor", "OrderController", .Some(4), .Some(3)),
+        shaped("java.method", "place", .Some(4), .Some(3)),
+        // 7 to 10: the service's contract.
+        shaped("jvm.package", "service", .Some(1), .None),
+        shaped("java.file", "Orders.java", .Some(7), .Some(8)),
+        shaped("java.interface", "Orders", .Some(8), .Some(8)),
+        shaped("java.method", "save", .Some(9), .Some(8)),
+        // 11 to 13: what implements it, which the framework makes an object of.
+        shaped("java.file", "StoredOrders.java", .Some(7), .Some(11)),
+        shaped("java.class", "StoredOrders", .Some(11), .Some(11)),
+        shaped("spring.bean", "storedOrders", .Some(12), .Some(11)),
+    ]
+}
+
+test "wiring that lands inside its target is counted beside what is exact, and its bean is no element" {
+    let valid = wired()
+    valid[13].evidence = "@Service"
+    assert aleph.core.check_revision(with_fixtures(), valid) == []
+    let rollup = aleph.core.Rollup.new(with_fixtures(), wired())
+    rollup.add_dependencies([
+        stated(5, 9, "java.parameter_type", .Exact, 1), stated(6, 10, "java.calls", .Exact, 2),
+        stated(12, 9, "java.implements", .Exact, 1),
+    ])
+    // The framework's rows come after those of the files.
+    let injects = stated(5, 13, "spring.injects", .Container, 1)
+    injects.note = "constructor parameter"
+    rollup.add_dependencies([injects])
+    let done = rollup.finish()
+    // By namespace.
+    assert shown(done, done.levels[1].edges) == [
+        "2>7 java.calls exact 2", "2>7 java.parameter_type exact 1", "2>7 spring.injects container 1",
+    ]
+    assert shown(done, done.levels[1].inner) == ["7>7 java.implements exact 1"]
+    // By file, the bean is in the file of its class.
+    assert shown(done, done.levels[2].edges) == [
+        "3>8 java.calls exact 2", "3>8 java.parameter_type exact 1", "3>11 spring.injects container 1",
+        "11>8 java.implements exact 1",
+    ]
+    assert done.weights[12].used_by == aleph.core.DependencyTotals { container: 1 }
+    assert ranked(done.weights[12].used_by) == 1 && done.weights[12].size == 0
+    assert done.weights[4].depends_on == aleph.core.DependencyTotals { exact: 3, container: 1 }
+    assert done.weights[2].depends_on == done.weights[4].depends_on
+    assert done.weights[7].used_by == done.weights[4].depends_on && ranked(done.weights[7].depends_on) == 0
+    // Types: the controller, the interface and the class; the bean is no value.
+    assert done.elements[3].count == 3 && done.elements[6].count == 0
+}
+
+/// A crate with a file that declares functions and modules, one module inside another.
+priv fn nested() -> Vec<aleph.core.Element> {
+    [
+        shaped("rust.cargo_package", "shop", .None, .None),
+        shaped("rust.crate", "shop", .Some(0), .None),
+        // 2: the crate's file, under no module.
+        shaped("rust.file", "lib.rs", .Some(1), .Some(2)),
+        shaped("rust.function", "main", .Some(2), .Some(2)),
+        // 4 to 7: `mod order { mod price { fn total() } struct Order }`.
+        shaped("rust.module", "order", .Some(2), .Some(2)),
+        shaped("rust.module", "price", .Some(4), .Some(2)),
+        shaped("rust.function", "total", .Some(5), .Some(2)),
+        shaped("rust.struct", "Order", .Some(4), .Some(2)),
+    ]
+}
+
+test "modules nested in one file are nodes of their own by namespace and one node by file" {
+    assert aleph.core.check_revision(with_fixtures(), nested()) == []
+    let rollup = aleph.core.Rollup.new(with_fixtures(), nested())
+    rollup.add_dependencies([
+        stated(3, 6, "rust.calls", .Exact, 1), stated(6, 7, "rust.parameter_type", .Exact, 2),
+        stated(4, 5, "rust.imports", .Exact, 1), stated(2, 7, "rust.imports", .Exact, 1),
+    ])
+    let done = rollup.finish()
+    // The function outside every module stands for the crate; so does the file's own import, since
+    // a file is not coarser than a namespace.
+    assert shown(done, done.levels[1].edges) == [
+        "1>4 rust.imports exact 1", "1>5 rust.calls exact 1", "4>5 rust.imports exact 1", "5>4 rust.parameter_type exact 2",
+    ]
+    assert shown(done, done.levels[2].edges) == []
+    // The module `order` is a namespace inside a file, so what it writes is drawn at that file.
+    assert shown(done, done.levels[2].inner) == [
+        "2>2 rust.calls exact 1", "2>2 rust.imports exact 2", "2>2 rust.parameter_type exact 2",
+    ]
+    assert shown(done, done.levels[0].inner) == [
+        "1>1 rust.calls exact 1", "1>1 rust.imports exact 2", "1>1 rust.parameter_type exact 2",
+    ]
+    // A module holds its nested one: what goes between them stays inside it.
+    assert ranked(done.weights[4].depends_on) == 0 && ranked(done.weights[4].used_by) == 2
+    assert ranked(done.weights[5].depends_on) == 2 && ranked(done.weights[5].used_by) == 2
+    assert done.weights[4].size == 3 && done.weights[2].size == 5
+}

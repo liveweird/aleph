@@ -1,0 +1,145 @@
+/// What the writer decides by itself. That its statements fit the tables is tested with the whole
+/// job (`passes_tests.blood`).
+namespace aleph_worker
+
+test "a text of the repository is stored without what a column cannot take" {
+    assert stored_text("name", 10) == "name"
+    assert stored_text("a\u{0}b", 10) == "a b"
+    let long = stored_text("x".repeat(400), NAME_LIMIT)
+    assert long.len() <= NAME_LIMIT && long.starts_with("xxx") && long != "x".repeat(NAME_LIMIT)
+    let none: Vec<str> = []
+    assert text_array(none.view_of()) == "{}"
+    let words: Vec<str> = ["data", "a \"b\"", "c\\d", "e,f}", "g\u{0}h"]
+    assert text_array(words.view_of()) == r##"{"data","a \"b\"","c\\d","e,f}","gh"}"##
+    let numbers: Vec<u64> = [3, 14]
+    assert number_array(numbers.view_of()) == "{3,14}"
+}
+
+test "the counts of a revision name categories and outcomes, and leave out what is zero" {
+    provide { std.sys.SystemFs } {
+        let script = four_files()?
+        script.second_skips.insert("$MAIN/kinds.kt", "PARSER_FAILED")
+        script.first_skips.insert("$MAIN/properties.kt", "TIMEOUT")
+        let commit = commit_of(script)
+        let done = analyzed(mut script, move commit)?
+
+        let words: Vec<str> = []
+        for i in 0..done.files.len() { words.push(file_status_word(done.files[i])) }
+        assert words == ["INDEXED", "INDEXED", "SKIPPED", "SYNTAX_ERRORS"]
+
+        let about = ElementRows.new(aleph.plugins.all().view_of(), done)
+        assert about.files.len() == 4
+        for i in 0..4u64 {
+            let element = done.files[i].element ?? 0
+            assert about.files.get_cloned(element) == .Some(i)
+            assert done.elements[element].kind.ends_with(".file")
+        }
+
+        let references: u64 = 0
+        let outcomes: u64 = 0
+        let files: u64 = 0
+        let marked: u64 = 0
+        for count in result_counts(done) {
+            if count.metric == "analysis" && count.key == "passes" { marked += count.value }
+            assert count.value > 0 && count.key.len() <= COMPONENT_LIMIT
+            if count.metric == "resolution.references" {
+                references += count.value
+            } else if count.metric.starts_with("resolution.") {
+                outcomes += count.value
+            }
+            if count.metric == "elements" && count.key == "FILE" { files = count.value }
+        }
+        assert references == done.tally.references && outcomes == references && files == 4 && marked == 1
+    }
+}
+
+/// What each of the five writers answers the claim, one after another.
+priv fn all_writers(
+    claim: Claim, revision: i64, done: Analysis, rows: [aleph.core.Dependency], unresolved: [Numbered], paths: [str],
+) -> Vec<bool> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let plugins = aleph.plugins.all()
+    let kinds = record_kinds(plugins.view_of())?
+    let about = ElementRows.new(plugins.view_of(), done)
+    let ids: Vec<u64> = []
+    for i in 0..done.elements.len() { ids.push(i) }
+    let counts = result_counts(done)
+    let components: Vec<Component> = [Component { component: "parser.kotlin", version: "1" }]
+    let now = now_ms()
+    [
+        write_dependencies(claim, revision, rows, kinds, now, 60_000)?,
+        write_unresolved(claim, revision, unresolved, kinds, now, 60_000)?,
+        write_elements(claim, revision, done, about, paths, kinds, ids.view_of(), now, 60_000)?,
+        write_rollups(
+            claim, revision, done.rolled.levels[0].level, done.rolled.kinds.view_of(), kinds,
+            done.rolled.levels[0].edges.view_of(), now, 60_000,
+        )?,
+        write_counts(claim, revision, counts.view_of(), components.view_of(), now, 60_000)?,
+    ]
+}
+
+/// The rows the writers leave behind, table by table.
+priv fn written_rows() -> str needs { sql.Db } fails { sql.Error } {
+    said(sql"SELECT concat_ws(' ', (SELECT count(*) FROM dependencies), (SELECT count(*) FROM unresolved_references), (SELECT count(*) FROM elements), (SELECT count(*) FROM dependency_rollups), (SELECT count(*) FROM revision_counts), (SELECT count(*) FROM revision_components))")?
+}
+
+@tag("db")
+test "no writer of the results writes for a claim that was overtaken or cancelled" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_writers")?) } {
+            migrated("t_writers")?
+            let _ = queued("a", 10)?
+            let claim = claimed("w", now_ms())?
+            let revision = building(claim)?
+            let script = four_files()?
+            let commit = commit_of(script)
+            let paths: Vec<str> = []
+            for file in commit.files { paths.push(file.path.clone()) }
+            let done = analyzed(mut script, move commit)?
+            let unresolved: Vec<Numbered> = []
+            for row in script.unresolved { unresolved.push(Numbered { id: unresolved.len(), row: row.clone() }) }
+            let rows = script.dependencies.clone()
+
+            let refused: Vec<bool> = [false, false, false, false, false]
+            // Another worker has taken the job.
+            let _ = sql"UPDATE index_jobs SET attempt = attempt + 1".exec()?
+            assert all_writers(claim, revision, done, rows.view_of(), unresolved.view_of(), paths.view_of())? == refused
+            assert written_rows()? == "0 0 0 0 0 0"
+            let _ = sql"UPDATE index_jobs SET attempt = attempt - 1, cancel_requested_at = 1".exec()?
+            assert all_writers(claim, revision, done, rows.view_of(), unresolved.view_of(), paths.view_of())? == refused
+            assert written_rows()? == "0 0 0 0 0 0"
+            // The same rows from the claim that holds the job: each of them was there to be written.
+            let _ = sql"UPDATE index_jobs SET cancel_requested_at = NULL".exec()?
+            assert all_writers(claim, revision, done, rows.view_of(), unresolved.view_of(), paths.view_of())? == [true, true, true, true, true]
+            assert said(sql"SELECT concat_ws(' ', (SELECT count(*) > 0 FROM dependencies), (SELECT count(*) > 0 FROM unresolved_references), (SELECT count(*) > 0 FROM elements), (SELECT count(*) > 0 FROM dependency_rollups), (SELECT count(*) > 0 FROM revision_counts), (SELECT count(*) > 0 FROM revision_components))")? == "t t t t t t"
+            sql.exec_script("DROP SCHEMA t_writers CASCADE")?
+        }
+    }
+}
+
+test "an element of a kind with no stored id is found before it is written" {
+    provide { std.sys.SystemFs } {
+        let script = four_files()?
+        let commit = commit_of(script)
+        let done = analyzed(mut script, move commit)?
+        let none = KindIds { elements: std.BTreeMap.new(), dependencies: std.BTreeMap.new(), changed: [] }
+        let rows = none.unknown_elements(done)
+        assert rows.len() == done.elements.len() && rows[0] == "element=0 has an unknown kind"
+        for element in done.elements { none.elements.insert(element.kind.clone(), 1) }
+        assert none.unknown_elements(done).len() == 0
+    }
+}
+
+test "notes and faults are counted by their reason" {
+    provide { std.sys.SystemFs } {
+        let script = four_files()?
+        let commit = commit_of(script)
+        let done = analyzed(mut script, move commit)?
+        done.note_reasons.insert("PLATFORM", 2)
+        done.fault_reasons.insert("TREES", 3)
+        let said_of: Vec<str> = []
+        for count in result_counts(done) {
+            if count.metric == "notes" || count.metric == "faults" { said_of.push("${count.metric} ${count.key} ${count.value}") }
+        }
+        assert said_of == ["notes PLATFORM 2", "faults TREES 3"]
+    }
+}

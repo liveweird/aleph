@@ -1,0 +1,607 @@
+/// The symbol table of a revision: what every file declares, by the names another file can use, and
+/// of what is written about each declaration only what resolving needs. A file's references are
+/// resolved against it afterwards, one file at a time.
+namespace aleph.lang.jvm
+
+/// Declarations of one name in one place that are still told apart. A larger group is treated as a
+/// whole, so that no lookup costs as much as the group is large.
+const MAX_GROUP: u64 = 64
+/// How deep a written type or an expression of a signature is followed.
+const MAX_SIGNATURE_DEPTH: u64 = 24
+/// Parts of a package or an import that are looked at; no honest name is longer.
+const MAX_PARTS: u64 = 32
+const MAX_WILDCARDS: u64 = 64
+/// Parameters and type parameters of one declaration that are looked at.
+const MAX_PARAMETERS: u64 = 64
+/// Companions of one type; a language that has them allows one.
+const MAX_COMPANIONS: u64 = 4
+
+/// The declarations of one name in one place.
+struct Group {
+    /// At most `MAX_GROUP`; `count` says how many there are.
+    ids: Vec<u64>,
+    count: u64,
+    /// The declaration or file that holds all of them, where one does.
+    owner: Option<u64>,
+    file: u64,
+    one_owner: bool,
+    one_file: bool,
+}
+
+struct Named {
+    name: str,
+    type_ref: Option<u64>,
+    has_default: bool,
+    is_variadic: bool,
+}
+
+/// One declaration.
+struct Symbol {
+    name: str,
+    element: u64,
+    category: aleph.core.ElementCategory,
+    form: aleph.core.Form,
+    /// The index of its file.
+    file: u64,
+    owner: Option<u64>,
+    /// Where what is written in its header is looked up.
+    frame: u64,
+    receiver: Option<u64>,
+    result: Option<u64>,
+    body: Option<u64>,
+    supertypes: Vec<u64>,
+    parameters: Vec<Named>,
+    type_parameters: Vec<str>,
+    companions: Vec<u64>,
+    constructors: Vec<u64>,
+    is_private: bool,
+    /// Only its build module sees it.
+    is_internal: bool,
+    /// It belongs to the type, not to a value of it.
+    is_static: bool,
+    /// It replaces what a type above declares.
+    is_override: bool,
+    /// A value of it has one of the type around it.
+    is_inner: bool,
+    is_mutable: bool,
+    is_contract: bool,
+    is_functional: bool,
+    is_singleton: bool,
+    is_companion: bool,
+    is_alias: bool,
+    is_entry: bool,
+    /// Another type may take it over, so that a check can show one of its values to be that.
+    is_open: bool,
+    /// The row of its library that says what the language adds to it.
+    generated: Option<u64>,
+}
+
+/// Where a name is written: a declaration or a function passed to a call, inside another frame.
+@derive(Copy)
+struct Frame {
+    parent: Option<u64>,
+    symbol: Option<u64>,
+    /// The term of the implicit receiver.
+    receiver: Option<u64>,
+    file: u64,
+}
+
+struct FileInfo {
+    /// The elements of the file, its source set and its module.
+    element: u64,
+    set: u64,
+    module: u64,
+    package: str,
+    /// Which library's names need no import.
+    library: u64,
+    /// The symbol of its first declaration; the others follow.
+    first: u64,
+    declarations: u64,
+    frame: u64,
+    /// It is test code, which other code does not see.
+    is_test: bool,
+    top: std.BTreeMap<str, Group>,
+    /// By the name the file uses, the full names imported under it.
+    imports: std.BTreeMap<str, Vec<str>>,
+    wildcards: Vec<str>,
+}
+
+struct PackageNames {
+    names: std.BTreeMap<str, Group>,
+    /// One for each source set that has the package.
+    elements: Vec<Held>,
+}
+
+/// The element of a package in one source set.
+@derive(Copy)
+struct Held {
+    set: u64,
+    module: u64,
+    element: u64,
+    is_test: bool,
+}
+
+pub struct Table {
+    libraries: Vec<aleph.core.Library>,
+    symbols: Vec<Symbol>,
+    files: Vec<FileInfo>,
+    packages: std.BTreeMap<str, PackageNames>,
+    /// Every package and every leading part of one.
+    heads: std.BTreeSet<str>,
+    /// What a declaration declares, by name; only those that declare anything have an entry.
+    members: std.BTreeMap<u64, std.BTreeMap<str, Group>>,
+    types: Vec<aleph.core.TypeRef>,
+    terms: Vec<aleph.core.Term>,
+    frames: Vec<Frame>,
+}
+
+pub fn Table.new(move libraries: Vec<aleph.core.Library>) -> Table {
+    Table {
+        libraries, symbols: [], files: [], packages: std.BTreeMap.new(), heads: std.BTreeSet.new(), members: std.BTreeMap.new(),
+        types: [], terms: [], frames: [],
+    }
+}
+
+/// Room kept behind the signatures for the file being resolved. Memory that is never written to
+/// costs nothing, and a list that grows is held twice while it does.
+const SPARE: u64 = 262_144
+
+/// Makes room for a revision of this size at once.
+fn Table.reserve(mut t: Table, outlines: [aleph.core.FileFacts]) {
+    let declarations: u64 = 0
+    let types: u64 = 0
+    let terms: u64 = 0
+    for i in 0..outlines.len() {
+        declarations += outlines[i].declarations.len()
+        types += outlines[i].types.len()
+        terms += outlines[i].terms.len()
+    }
+    t.files.reserve(outlines.len())
+    t.symbols.reserve(declarations)
+    t.frames.reserve(declarations + outlines.len() + SPARE)
+    t.types.reserve(types + SPARE)
+    t.terms.reserve(terms + SPARE)
+}
+
+/// How many declarations the table holds, and of how many files.
+pub fn Table.size(t: Table) -> (u64, u64) { (t.symbols.len(), t.files.len()) }
+
+priv fn empty_group(owner: Option<u64>, file: u64) -> Group {
+    Group { ids: [], count: 0, owner, file, one_owner: true, one_file: true }
+}
+
+priv fn join_group(mut group: Group, id: u64, owner: Option<u64>, file: u64) {
+    if group.owner != owner { group.one_owner = false }
+    if group.file != file { group.one_file = false }
+    group.count += 1
+    if group.ids.len() < MAX_GROUP { group.ids.push(id) }
+}
+
+priv fn put(mut names: std.BTreeMap<str, Group>, name: str, id: u64, owner: Option<u64>, file: u64) {
+    if names.contains(name) {
+        // Taken out and put back, to change it in place.
+        if names.remove(name) is .Some(group) {
+            join_group(mut group, id, owner, file)
+            names.insert(name.clone(), group)
+        }
+    } else {
+        let group = empty_group(owner, file)
+        join_group(mut group, id, owner, file)
+        names.insert(name.clone(), group)
+    }
+}
+
+/// The source set and module elements above a file.
+priv fn places_of(elements: [aleph.core.Element], file: u64) -> (u64, u64) {
+    let package = if file < elements.len() { elements[file].parent ?? file } else { file }
+    let set = if package < elements.len() { elements[package].parent ?? package } else { package }
+    let module = if set < elements.len() { elements[set].parent ?? set } else { set }
+    (set, module)
+}
+
+priv fn add_package(mut t: Table, package: str, place: Held) {
+    if !t.packages.contains(package) {
+        t.packages.insert(package.clone(), PackageNames { names: std.BTreeMap.new(), elements: [] })
+        let parts = package.split(".")
+        let head = ""
+        for i in 0..parts.len() {
+            if i >= MAX_PARTS { break }
+            if i > 0 { head.push(".") }
+            head.push(parts[i])
+            let _ = t.heads.insert(head.clone())
+        }
+    }
+    if t.packages.remove(package) is .Some(held) {
+        let known = false
+        for e in held.elements {
+            if e.element == place.element { known = true }
+        }
+        if !known && held.elements.len() < 256 { held.elements.push(place) }
+        t.packages.insert(package.clone(), held)
+    }
+}
+
+/// The row of the library for what the language adds to a declaration.
+priv fn generated_row(t: Table, library: u64, facts: aleph.core.FileFacts, d: u64) -> Option<u64> {
+    if library >= t.libraries.len() { return .None }
+    for i in 0..t.libraries[library].generated.len() {
+        let kind = t.libraries[library].generated[i].kind.clone()
+        let modifier = t.libraries[library].generated[i].modifier.clone()
+        if kind != "" && facts.declarations[d].kind != kind { continue }
+        if modifier != "" && !facts.declarations[d].modifiers.contains(modifier) { continue }
+        return .Some(i)
+    }
+    .None
+}
+
+priv fn add_imports(mut info: FileInfo, imports: [aleph.core.Import]) {
+    for i in 0..imports.len() {
+        let parts = imports[i].path.len()
+        if parts == 0 { continue }
+        let full = std.text.join(imports[i].path, ".")
+        if imports[i].is_wildcard {
+            if info.wildcards.len() < MAX_WILDCARDS { info.wildcards.push(full) }
+            continue
+        }
+        let name = if imports[i].alias != "" { imports[i].alias.clone() } else { imports[i].path[parts - 1].clone() }
+        let held = info.imports.remove(name) ?? []
+        if held.len() < 8 { held.push(full) }
+        info.imports.insert(name, held)
+    }
+}
+
+priv fn library_for(t: Table, file_kind: str) -> u64 {
+    for i in 0..t.libraries.len() {
+        if t.libraries[i].file_kind == file_kind { return i }
+    }
+    t.libraries.len()
+}
+
+priv fn blank_symbol(file: u64) -> Symbol {
+    Symbol {
+        name: "", element: 0, category: .Value, form: .Ordinary, file, owner: .None, frame: 0, receiver: .None,
+        result: .None, body: .None, supertypes: [], parameters: [], type_parameters: [], companions: [], constructors: [],
+        is_private: false, is_internal: false, is_static: false, is_override: false, is_inner: false, is_mutable: false,
+        is_contract: false, is_functional: false, is_singleton: false, is_companion: false, is_alias: false,
+        is_entry: false, is_open: false, generated: .None,
+    }
+}
+
+/// The symbol of each scope's declaration, or of the nearest scope around it that has one.
+priv fn scope_symbols(facts: aleph.core.FileFacts, first: u64) -> Vec<Option<u64>> {
+    let out: Vec<Option<u64>> = []
+    for i in 0..facts.scopes.len() {
+        let held: Option<u64> = .None
+        if facts.scopes[i].declaration is .Some(d) {
+            held = .Some(first + d)
+        } else if facts.scopes[i].parent is .Some(p) {
+            held = out.get_cloned(p) ?? .None
+        }
+        out.push(held)
+    }
+    out
+}
+
+/// What is copied of one file's written types and expressions.
+priv struct Copying {
+    first: u64,
+    declarations: u64,
+    /// The frame a scope of the facts means.
+    scopes: Vec<Option<u64>>,
+    file_frame: u64,
+    types: std.BTreeMap<u64, u64>,
+    terms: std.BTreeMap<u64, u64>,
+}
+
+priv fn frame_of_scope(t: Table, c: Copying, scope: u64) -> u64 {
+    let held = c.scopes.get_cloned(scope) ?? .None
+    let .Some(symbol) = held else { return c.file_frame }
+    if symbol < t.symbols.len() { t.symbols[symbol].frame } else { c.file_frame }
+}
+
+priv fn copy_type(mut t: Table, facts: aleph.core.FileFacts, at: u64, depth: u64, mut c: Copying) -> u64 {
+    if c.types.get_cloned(at) is .Some(done) { return done }
+    let frame = frame_of_scope(t, c, if at < facts.types.len() { facts.types[at].scope } else { 0 })
+    let copy = aleph.core.TypeRef {
+        sort: .Unknown, name: [], arguments: [], receiver: .None, result: .None, scope: frame,
+    }
+    if at < facts.types.len() && depth < MAX_SIGNATURE_DEPTH {
+        copy.sort = facts.types[at].sort
+        for i in 0..facts.types[at].name.len() {
+            if i < MAX_PARTS { copy.name.push(facts.types[at].name[i].clone()) }
+        }
+        for i in 0..facts.types[at].arguments.len() {
+            if i >= 16 { break }
+            let argument = facts.types[at].arguments[i]
+            copy.arguments.push(copy_type(mut t, facts, argument, depth + 1, mut c))
+        }
+        if facts.types[at].receiver is .Some(r) { copy.receiver = .Some(copy_type(mut t, facts, r, depth + 1, mut c)) }
+        if facts.types[at].result is .Some(r) { copy.result = .Some(copy_type(mut t, facts, r, depth + 1, mut c)) }
+    }
+    let id = t.types.len()
+    t.types.push(copy)
+    c.types.insert(at, id)
+    id
+}
+
+priv fn copy_optional_type(
+    mut t: Table, facts: aleph.core.FileFacts, at: Option<u64>, mut c: Copying,
+) -> Option<u64> {
+    let .Some(i) = at else { return .None }
+    .Some(copy_type(mut t, facts, i, 0, mut c))
+}
+
+priv fn copy_term(mut t: Table, facts: aleph.core.FileFacts, at: u64, depth: u64, mut c: Copying) -> u64 {
+    if c.terms.get_cloned(at) is .Some(done) { return done }
+    let id = t.terms.len()
+    t.terms.push(aleph.core.Term.empty(.Unknown, c.file_frame))
+    c.terms.insert(at, id)
+    if at >= facts.terms.len() || depth >= MAX_SIGNATURE_DEPTH { return id }
+    let frame = frame_of_scope(t, c, facts.terms[at].scope)
+    let term = aleph.core.Term.empty(facts.terms[at].sort, frame)
+    term.name = facts.terms[at].name.clone()
+    term.position = facts.terms[at].position
+    term.argument = facts.terms[at].argument
+    term.arity = facts.terms[at].arity
+    if facts.terms[at].of is .Some(of) { term.of = .Some(copy_term(mut t, facts, of, depth + 1, mut c)) }
+    if facts.terms[at].other is .Some(o) { term.other = .Some(copy_term(mut t, facts, o, depth + 1, mut c)) }
+    if facts.terms[at].type_ref is .Some(r) { term.type_ref = .Some(copy_type(mut t, facts, r, 0, mut c)) }
+    if facts.terms[at].declaration is .Some(d) {
+        if d < c.declarations { term.declaration = .Some(c.first + d) }
+    }
+    if facts.terms[at].call is .Some(_) {
+        let shape = aleph.core.CallShape {
+            count: 0, named: [], has_lambda: false, type_arguments: [], first: .None, result: .None,
+        }
+        let first: Option<u64> = .None
+        let result: Option<u64> = .None
+        let arguments: Vec<u64> = []
+        if facts.terms[at].call is .Some(call) {
+            shape.count = call.count
+            shape.named = call.named.clone()
+            shape.has_lambda = call.has_lambda
+            first = call.first
+            result = call.result
+            for i in 0..call.type_arguments.len() {
+                if i < 8 { arguments.push(call.type_arguments[i]) }
+            }
+        }
+        if first is .Some(f) { shape.first = .Some(copy_term(mut t, facts, f, depth + 1, mut c)) }
+        if result is .Some(r) { shape.result = .Some(copy_term(mut t, facts, r, depth + 1, mut c)) }
+        for a in arguments { shape.type_arguments.push(copy_type(mut t, facts, a, 0, mut c)) }
+        term.call = .Some(shape)
+    }
+    t.terms[id] = term
+    id
+}
+
+/// A constant of the type that holds it: a value with neither a type nor a value of its own.
+priv fn is_constant(facts: aleph.core.FileFacts, at: u64) -> bool {
+    at < facts.shapes.len() && facts.shapes[at].is_instance
+}
+
+priv fn describe(
+    mut t: Table, facts: aleph.core.FileFacts, at: u64, category: aleph.core.ElementCategory, mut c: Copying,
+) {
+    let id = c.first + at
+    if at >= facts.shapes.len() { return }
+    let receiver = copy_optional_type(mut t, facts, facts.shapes[at].receiver, mut c)
+    let result = copy_optional_type(mut t, facts, facts.shapes[at].result, mut c)
+    let body: Option<u64> = .None
+    if result is .None && category != .Type {
+        if facts.shapes[at].body is .Some(value) { body = .Some(copy_term(mut t, facts, value, 0, mut c)) }
+    }
+    let supertypes: Vec<u64> = []
+    for i in 0..facts.shapes[at].supertypes.len() {
+        if i < 16 {
+            let supertype = facts.shapes[at].supertypes[i]
+            supertypes.push(copy_type(mut t, facts, supertype, 0, mut c))
+        }
+    }
+    let parameters: Vec<Named> = []
+    for i in 0..facts.shapes[at].parameters.len() {
+        if i >= MAX_PARAMETERS { break }
+        let type_ref = copy_optional_type(mut t, facts, facts.shapes[at].parameters[i].type_ref, mut c)
+        parameters.push(Named {
+            name: facts.shapes[at].parameters[i].name.clone(), type_ref,
+            has_default: facts.shapes[at].parameters[i].has_default,
+            is_variadic: facts.shapes[at].parameters[i].is_variadic,
+        })
+    }
+    t.symbols[id].receiver = receiver
+    t.symbols[id].result = result
+    t.symbols[id].body = body
+    t.symbols[id].supertypes = supertypes
+    t.symbols[id].parameters = parameters
+    t.symbols[id].is_contract = facts.shapes[at].is_contract
+    t.symbols[id].is_functional = facts.shapes[at].is_functional
+    t.symbols[id].is_singleton = facts.shapes[at].is_singleton
+    t.symbols[id].is_companion = facts.shapes[at].is_companion
+    t.symbols[id].is_inner = facts.shapes[at].is_inner
+    t.symbols[id].is_alias = facts.shapes[at].is_alias
+    t.symbols[id].is_entry = is_constant(facts, at)
+}
+
+/// The names of one file's declarations, each with what holds it.
+priv fn enter_names(mut t: Table, facts: aleph.core.FileFacts, file: u64, mut info: FileInfo) {
+    let first = info.first
+    for d in 0..facts.declarations.len() {
+        let id = first + d
+        let owner = t.symbols[id].owner
+        if t.symbols[id].is_companion {
+            if owner is .Some(o) {
+                if t.symbols[o].companions.len() < MAX_COMPANIONS { t.symbols[o].companions.push(id) }
+            }
+        }
+        if t.symbols[id].form == .Constructor {
+            if owner is .Some(o) {
+                if t.symbols[o].constructors.len() < MAX_GROUP { t.symbols[o].constructors.push(id) }
+            }
+            continue
+        }
+        if t.symbols[id].form == .Initializer { continue }
+        let name = t.symbols[id].name.clone()
+        if name == "" { continue }
+        if owner is .Some(o) {
+            let names = t.members.remove(o) ?? std.BTreeMap.new()
+            put(mut names, name, id, owner, file)
+            t.members.insert(o, names)
+        } else {
+            put(mut info.top, name, id, .None, file)
+            let package = info.package.clone()
+            if t.packages.remove(package) is .Some(held) {
+                put(mut held.names, name, id, .None, file)
+                t.packages.insert(package, held)
+            }
+        }
+    }
+}
+
+/// Adds what one file declares. `placed` is where `assemble` put it; a file it left out is not
+/// added. Returns the index to resolve the file's references with.
+pub fn Table.add(
+    mut t: Table, facts: aleph.core.FileFacts, plugins: std.BTreeMap<str, aleph.core.ElementCategory>,
+    elements: [aleph.core.Element], placed: aleph.core.FilePlace,
+) -> Option<u64> {
+    let .Some(element) = placed.file else { return .None }
+    let file = t.files.len()
+    let first = t.symbols.len()
+    let places = places_of(elements, element)
+    let package = facts.declared_namespace.clone()
+    let holder = if element < elements.len() { elements[element].parent ?? element } else { element }
+    let is_test = places.0 < elements.len() && elements[places.0].is_test
+    add_package(mut t, package, Held { set: places.0, module: places.1, element: holder, is_test })
+    let library = library_for(t, facts.file_kind)
+    let file_frame = t.frames.len()
+    t.frames.push(Frame { parent: .None, symbol: .None, receiver: .None, file })
+    let info = FileInfo {
+        element, set: places.0, module: places.1, package, library, first, is_test,
+        declarations: facts.declarations.len(), frame: file_frame, top: std.BTreeMap.new(), imports: std.BTreeMap.new(),
+        wildcards: [],
+    }
+    add_imports(mut info, facts.imports)
+    for d in 0..facts.declarations.len() {
+        let symbol = blank_symbol(file)
+        symbol.name = facts.declarations[d].name.clone()
+        symbol.element = placed.declarations.get_cloned(d) ?? element
+        symbol.category = plugins.get_cloned(facts.declarations[d].kind) ?? .Value
+        symbol.form = facts.declarations[d].form
+        for p in 0..facts.declarations[d].signature.type_parameters.len() {
+            if p >= MAX_PARAMETERS { break }
+            symbol.type_parameters.push(facts.declarations[d].signature.type_parameters[p].clone())
+        }
+        symbol.is_private = facts.declarations[d].properties.visibility == .Some(.Private)
+        symbol.is_internal = facts.declarations[d].properties.visibility == .Some(.Module)
+        symbol.is_static = facts.declarations[d].properties.is_static == .Some(true)
+        symbol.is_override = facts.declarations[d].modifiers.contains("override")
+        symbol.is_mutable = facts.declarations[d].properties.is_mutable == .Some(true)
+        symbol.generated = generated_row(t, library, facts, d)
+        symbol.is_open = facts.declarations[d].properties.abstractness != .Some(.Final)
+        let around = file_frame
+        if facts.declarations[d].parent is .Some(p) {
+            if p < d {
+                symbol.owner = .Some(first + p)
+                around = t.symbols[first + p].frame
+            }
+        }
+        symbol.frame = t.frames.len()
+        t.frames.push(Frame { parent: .Some(around), symbol: .Some(first + d), receiver: .None, file })
+        t.symbols.push(symbol)
+    }
+    let copying = Copying {
+        first, declarations: facts.declarations.len(), scopes: scope_symbols(facts, first), file_frame,
+        types: std.BTreeMap.new(), terms: std.BTreeMap.new(),
+    }
+    for d in 0..facts.declarations.len() {
+        let category = t.symbols[first + d].category
+        describe(mut t, facts, d, category, mut copying)
+    }
+    enter_names(mut t, facts, file, mut info)
+    t.files.push(info)
+    .Some(file)
+}
+
+/// Where the parts of one file's references went while it is resolved.
+pub struct Loaded {
+    file: u64,
+    types: u64,
+    terms: u64,
+    frames: u64,
+    /// The frame of each scope of the facts.
+    scopes: Vec<u64>,
+}
+
+/// Puts the written types, expressions and scopes of one file after those of the signatures, where
+/// resolving reads them, until `unload`.
+fn Table.load(mut t: Table, facts: aleph.core.FileFacts, file: u64) -> Loaded {
+    let loaded = Loaded { file, types: t.types.len(), terms: t.terms.len(), frames: t.frames.len(), scopes: [] }
+    let first = t.files[file].first
+    let count = t.files[file].declarations
+    for i in 0..facts.scopes.len() {
+        let parent: Option<u64> = .None
+        if facts.scopes[i].parent is .Some(p) { parent = loaded.scopes.get_cloned(p) }
+        let symbol: Option<u64> = .None
+        if facts.scopes[i].declaration is .Some(d) {
+            if d < count { symbol = .Some(first + d) }
+        }
+        let receiver: Option<u64> = .None
+        if facts.scopes[i].receiver is .Some(r) { receiver = .Some(loaded.terms + r) }
+        if parent is .None && symbol is .None {
+            loaded.scopes.push(t.files[file].frame)
+            continue
+        }
+        loaded.scopes.push(t.frames.len())
+        t.frames.push(Frame { parent, symbol, receiver, file })
+    }
+    let fallback = t.files[file].frame
+    for i in 0..facts.types.len() {
+        let copy = aleph.core.TypeRef {
+            sort: facts.types[i].sort, name: [], arguments: [], receiver: .None, result: .None,
+            scope: loaded.scopes.get_cloned(facts.types[i].scope) ?? fallback,
+        }
+        for p in 0..facts.types[i].name.len() {
+            if p < MAX_PARTS { copy.name.push(facts.types[i].name[p].clone()) }
+        }
+        for a in facts.types[i].arguments {
+            if copy.arguments.len() < 16 { copy.arguments.push(loaded.types + a) }
+        }
+        if facts.types[i].receiver is .Some(r) { copy.receiver = .Some(loaded.types + r) }
+        if facts.types[i].result is .Some(r) { copy.result = .Some(loaded.types + r) }
+        t.types.push(copy)
+    }
+    for i in 0..facts.terms.len() {
+        let term = aleph.core.Term.empty(
+            facts.terms[i].sort, loaded.scopes.get_cloned(facts.terms[i].scope) ?? fallback,
+        )
+        term.name = facts.terms[i].name.clone()
+        term.position = facts.terms[i].position
+        term.argument = facts.terms[i].argument
+        term.arity = facts.terms[i].arity
+        if facts.terms[i].of is .Some(of) { term.of = .Some(loaded.terms + of) }
+        if facts.terms[i].other is .Some(o) { term.other = .Some(loaded.terms + o) }
+        if facts.terms[i].type_ref is .Some(r) { term.type_ref = .Some(loaded.types + r) }
+        if facts.terms[i].declaration is .Some(d) {
+            if d < count { term.declaration = .Some(first + d) }
+        }
+        if facts.terms[i].call is .Some(call) {
+            let shape = aleph.core.CallShape {
+                count: call.count, named: call.named.clone(), has_lambda: call.has_lambda, type_arguments: [],
+                first: .None, result: .None,
+            }
+            if call.first is .Some(f) { shape.first = .Some(loaded.terms + f) }
+            if call.result is .Some(r) { shape.result = .Some(loaded.terms + r) }
+            for a in call.type_arguments {
+                if shape.type_arguments.len() < 8 { shape.type_arguments.push(loaded.types + a) }
+            }
+            term.call = .Some(shape)
+        }
+        t.terms.push(term)
+    }
+    loaded
+}
+
+fn Table.unload(mut t: Table, loaded: Loaded) {
+    t.types.truncate(loaded.types)
+    t.terms.truncate(loaded.terms)
+    t.frames.truncate(loaded.frames)
+}

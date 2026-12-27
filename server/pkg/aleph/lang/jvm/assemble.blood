@@ -1,0 +1,228 @@
+/// Puts what the languages of the platform read from each file together into the elements of a
+/// revision: modules, source sets, packages, files and declarations, each with a key that history
+/// can follow. How keys and qualified names are built: `.claude/docs/plugins.md`.
+namespace aleph.lang.jvm
+
+const MAX_NAME: u64 = 256
+const MAX_QUALIFIED: u64 = 700
+const MAX_DETAIL: u64 = 500
+/// The package of files that declare none.
+const DEFAULT_PACKAGE: str = "(default)"
+
+/// Names and paths come from the repository: none goes into an element as it is.
+priv fn clean(text: str, limit: u64) -> str { aleph.core.bounded(aleph.core.readable(text), limit) }
+
+priv fn key_of(sort: str, rest: str) -> str {
+    clean("$sort:${aleph.core.key_escaped(rest)}", aleph.core.MAX_KEY)
+}
+
+/// An element that no file holds.
+priv fn container(
+    kind: str, parent: Option<u64>, name: str, qualified_name: str, is_test: bool, key: str,
+) -> aleph.core.Element {
+    aleph.core.Element {
+        kind: kind.clone(), name: clean(name, MAX_NAME), qualified_name: clean(qualified_name, MAX_QUALIFIED),
+        key: key.clone(), detail: "", modifiers: [], parent, file: .None, line_start: 0, line_end: 0,
+        properties: aleph.core.Properties {}, origin: .Written, is_test, evidence: "",
+    }
+}
+
+priv struct Containers {
+    /// The element of each module of the layout.
+    modules: Vec<u64>,
+    /// By the index of the source set.
+    sets: std.BTreeMap<u64, u64>,
+    /// By the source set's element and the package.
+    packages: std.BTreeMap<str, u64>,
+}
+
+priv fn add_modules(plan: Layout, mut out: aleph.core.Assembly) -> Vec<u64> {
+    let elements: Vec<u64> = []
+    for i in 0..plan.modules.len() {
+        let project = plan.modules[i].project.clone()
+        let name = plan.modules[i].name.clone()
+        let qualified = if project == ":" { name.clone() } else { project.clone() }
+        let parent: Option<u64> = if plan.modules[i].parent is .Some(p) { .Some(elements[p]) } else { .None }
+        elements.push(out.elements.len())
+        let key = key_of("jvm.module", plan.modules[i].directory)
+        out.elements.push(container("jvm.gradle_module", parent, name, qualified, false, key))
+    }
+    elements
+}
+
+priv fn set_element(plan: Layout, set: u64, mut known: Containers, mut out: aleph.core.Assembly) -> u64 {
+    if known.sets.get_cloned(set) is .Some(found) { return found }
+    let loose = plan.source_sets[set].is_loose
+    let directory = plan.source_sets[set].directory.clone()
+    let parent: Option<u64> = .None
+    let holder = ""
+    if plan.source_sets[set].module is .Some(m) {
+        parent = .Some(known.modules[m])
+        holder = "${out.elements[known.modules[m]].qualified_name}/"
+    }
+    let kind = if loose { "jvm.loose_sources" } else { "jvm.source_set" }
+    let name = if loose { "loose sources" } else { plan.source_sets[set].name.clone() }
+    let short = if loose { "loose" } else { name.clone() }
+    let key = key_of(if loose { "jvm.loose" } else { "jvm.set" }, directory)
+    let index = out.elements.len()
+    out.elements.push(container(kind, parent, name, "$holder$short", plan.source_sets[set].is_test, key))
+    known.sets.insert(set, index)
+    index
+}
+
+priv fn package_element(set: u64, namespace_name: str, mut known: Containers, mut out: aleph.core.Assembly) -> u64 {
+    let lookup = "$set|$namespace_name"
+    if known.packages.get_cloned(lookup) is .Some(found) { return found }
+    let name = if namespace_name == "" { DEFAULT_PACKAGE } else { namespace_name.clone() }
+    let key = clean("jvm.package:${out.elements[set].key}|${aleph.core.key_escaped(namespace_name)}", aleph.core.MAX_KEY)
+    let index = out.elements.len()
+    let is_test = out.elements[set].is_test
+    out.elements.push(container("jvm.package", .Some(set), name, name, is_test, key))
+    known.packages.insert(lookup, index)
+    index
+}
+
+/// Whether a directory of the path says that programs write what is in it.
+priv fn in_generated_directory(path: str) -> bool {
+    let parts = path.split("/")
+    for i in 0..parts.len() {
+        if i + 1 < parts.len() && (parts[i] == "generated" || parts[i] == "generated-sources") { return true }
+    }
+    false
+}
+
+priv fn file_name(path: str) -> str {
+    let parts = path.split("/")
+    if parts.len() == 0 { path.clone() } else { parts[parts.len() - 1].clone() }
+}
+
+priv fn add_file(
+    facts: aleph.core.FileFacts, package: u64, is_test: bool, mut out: aleph.core.Assembly,
+) -> u64 {
+    let index = out.elements.len()
+    let generated = facts.origin == .Generated || in_generated_directory(facts.path)
+    let origin: aleph.core.Origin = if generated { .Generated } else { facts.origin }
+    let under_test = is_test || out.elements[package].is_test
+    out.elements.push(aleph.core.Element {
+        kind: facts.file_kind.clone(), name: clean(file_name(facts.path), MAX_NAME),
+        qualified_name: clean(facts.path, MAX_QUALIFIED), key: key_of("file", facts.path),
+        detail: "", modifiers: [], parent: .Some(package), file: .Some(index), line_start: 1, line_end: facts.lines,
+        properties: aleph.core.Properties {}, origin, is_test: under_test, evidence: "",
+        read: .Some(facts.status),
+    })
+    index
+}
+
+priv fn parameter_list(parameters: Vec<aleph.core.Parameter>) -> str {
+    let out = ""
+    for i in 0..parameters.len() {
+        if out.len() > MAX_DETAIL * 4 { break }
+        if i > 0 { out.push(", ") }
+        out.push(parameters[i].type_text)
+        if parameters[i].is_variadic { out.push("...") }
+    }
+    out
+}
+
+/// The written head of a declaration, for a reader.
+priv fn detail_of(category: Option<aleph.core.ElementCategory>, declaration: aleph.core.Declaration) -> str {
+    let takes = category == .Some(.Callable)
+    let is_type = category == .Some(.Type)
+    let signature = declaration.signature
+    let out = ""
+    if signature.context.len() > 0 { out.push("context(${std.text.join(signature.context, ", ")}) ") }
+    if signature.type_parameters.len() > 0 && takes {
+        out.push("<${std.text.join(signature.type_parameters, ", ")}> ")
+    }
+    if signature.receiver != "" { out.push("${signature.receiver}.") }
+    out.push(declaration.name)
+    if signature.type_parameters.len() > 0 && is_type {
+        out.push("<${std.text.join(signature.type_parameters, ", ")}>")
+    }
+    if takes { out.push("(${parameter_list(signature.parameters)})") }
+    if signature.result != "" {
+        out.push(if is_type { " = " } else { ": " })
+        out.push(signature.result)
+    }
+    if signature.bounds.len() > 0 { out.push(" where ${std.text.join(signature.bounds, ", ")}") }
+    clean(out, MAX_DETAIL)
+}
+
+priv fn add_declarations(
+    categories: std.BTreeMap<str, aleph.core.ElementCategory>, facts: aleph.core.FileFacts, file: u64,
+    mut out: aleph.core.Assembly,
+) -> Vec<u64> {
+    let placed: Vec<u64> = []
+    let keys = aleph.core.declaration_keys(categories, facts.declarations)
+    for i in 0..facts.declarations.len() {
+        let holder = file
+        let around = facts.declared_namespace.clone()
+        if facts.declarations[i].parent is .Some(p) {
+            if p < i {
+                holder = placed[p]
+                around = out.elements[holder].qualified_name.clone()
+            }
+        }
+        let name = clean(facts.declarations[i].name, MAX_NAME)
+        let short = if name == "" { "<anonymous>" } else { name.clone() }
+        let qualified = if around == "" { short.clone() } else { "$around.$short" }
+        let inherited = out.elements[holder].origin == .Generated
+        let origin: aleph.core.Origin = if inherited { .Generated } else { facts.declarations[i].origin }
+        let is_test = out.elements[holder].is_test
+        let modifiers: Vec<str> = []
+        for word in facts.declarations[i].modifiers { modifiers.push(clean(word, MAX_NAME)) }
+        let detail = detail_of(categories.get_cloned(facts.declarations[i].kind), facts.declarations[i])
+        placed.push(out.elements.len())
+        out.elements.push(aleph.core.Element {
+            kind: facts.declarations[i].kind.clone(), name,
+            qualified_name: clean(qualified, MAX_QUALIFIED), key: clean(keys[i], aleph.core.MAX_KEY),
+            detail, modifiers, parent: .Some(holder), file: .Some(file), line_start: facts.declarations[i].line_start,
+            line_end: facts.declarations[i].line_end, properties: facts.declarations[i].properties, origin, is_test,
+            evidence: "",
+        })
+    }
+    placed
+}
+
+/// The elements of one revision. `settings` and `paths` are what `layout` takes; `files` is what
+/// the languages of this platform read, one for each source file, in any order.
+pub fn assemble(
+    plugins: [aleph.core.Plugin], settings: [SettingsFile], paths: [str], files: [aleph.core.FileFacts],
+) -> aleph.core.Assembly {
+    let out = aleph.core.Assembly { elements: [], files: [], notes: [] }
+    let categories = aleph.core.categories_of(plugins)
+    // In the order of the paths, so that the same files always give the same elements.
+    let order: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in 0..files.len() {
+        if order.contains(files[i].path) {
+            out.notes.push("${files[i].path} was given twice")
+        } else {
+            order.insert(files[i].path.clone(), i)
+        }
+        out.files.push(aleph.core.FilePlace { file: .None, declarations: [] })
+    }
+    let sources: Vec<str> = []
+    let inputs: Vec<u64> = []
+    for entry in order.entries_cloned() {
+        sources.push(entry.0.clone())
+        inputs.push(entry.1)
+    }
+    let plan = layout(settings, paths, sources)
+    for line in plan.unread { out.notes.push(line.clone()) }
+    let known = Containers { modules: [], sets: std.BTreeMap.new(), packages: std.BTreeMap.new() }
+    known.modules = add_modules(plan, mut out)
+    let unknown_role: u64 = 0
+    for at in 0..inputs.len() {
+        if plan.source_sets[plan.placements[at].set].is_loose && !plan.placements[at].is_test { unknown_role += 1 }
+        let input = inputs[at]
+        let set = set_element(plan, plan.placements[at].set, mut known, mut out)
+        let package = package_element(set, files[input].declared_namespace, mut known, mut out)
+        let file = add_file(files[input], package, plan.placements[at].is_test, mut out)
+        let declarations = add_declarations(categories, files[input], file, mut out)
+        out.files[input] = aleph.core.FilePlace { file: .Some(file), declarations }
+    }
+    if unknown_role > 0 {
+        out.notes.push("$unknown_role files are in no source set: their role is unknown, and they count as production code")
+    }
+    out
+}

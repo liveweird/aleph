@@ -1,0 +1,335 @@
+/// A second language on a second platform, made up for these tests, beside the shipped ones. It is
+/// all it takes to add one: a declaration and an implementation of `Toolbox`. What calls the plugins
+/// sees only that trait, so it needs no change.
+namespace aleph.plugins
+
+priv fn lingo_kind(
+    id: str, category: aleph.core.ElementCategory, at_top: bool, external: bool, move contained_in: Vec<str>,
+) -> aleph.core.ElementKind {
+    aleph.core.ElementKind { id: id.clone(), category, at_top, external, part_of_module: false, contained_in }
+}
+
+priv fn lingoland_manifest() -> aleph.core.Plugin {
+    aleph.core.Plugin {
+        id: "lingoland", role: .Platform, version: 1, builds_on: [], file_extensions: [],
+        element_kinds: [
+            lingo_kind("lingoland.module", .Module, true, false, []),
+            lingo_kind("lingoland.outside_group", .Module, true, true, []),
+            lingo_kind("lingoland.outside_space", .Namespace, false, true, ["lingoland.outside_group"]),
+            lingo_kind("lingoland.outside_function", .Callable, false, true, ["lingoland.outside_space"]),
+        ],
+        dependency_kinds: [], syntax: .None,
+    }
+}
+
+priv fn lingo_manifest() -> aleph.core.Plugin {
+    aleph.core.Plugin {
+        id: "lingo", role: .Language, version: 1, builds_on: ["lingoland"], file_extensions: [".lingo"],
+        element_kinds: [
+            lingo_kind("lingo.file", .File, false, false, ["lingoland.module"]),
+            lingo_kind("lingo.function", .Callable, false, false, ["lingo.file"]),
+        ],
+        dependency_kinds: [aleph.core.DependencyKind { id: "lingo.calls", category: .Call }],
+        syntax: .Some(aleph.core.SyntaxContract { tool: "parse-lingo", format: "aleph-syntax", version: 1 }),
+    }
+}
+
+/// A file of the lingo language: `fn name` declares a function, `call name` calls one from the last
+/// function declared.
+priv fn lingo_facts(path: str, text: str) -> aleph.core.FileFacts {
+    let facts = aleph.core.FileFacts {
+        path: path.clone(), file_kind: "lingo.file", declared_namespace: "", imports: [], declarations: [],
+        lines: 0, origin: .Written, status: .Parsed,
+    }
+    for line in text.lines() {
+        facts.lines += 1
+        let words = line.split(" ")
+        if words.len() != 2 { continue }
+        if words[0] == "fn" {
+            facts.declarations.push(aleph.core.Declaration {
+                kind: "lingo.function", parent: .None, name: words[1].clone(), signature: aleph.core.Signature.none(),
+                modifiers: [], properties: aleph.core.Properties {}, origin: .Written, line_start: facts.lines,
+                line_end: facts.lines,
+            })
+            facts.shapes.push(aleph.core.Shape.none())
+        } else if words[0] == "call" && facts.declarations.len() > 0 {
+            facts.references.push(aleph.core.Reference {
+                source: .Some(facts.declarations.len() - 1), scope: .None, use_as: .Call, kind: "lingo.calls",
+                type_kind: "lingo.calls", value_kind: "lingo.calls", name: words[1].clone(), term: .None, type_ref: .None,
+                import: .None, line: facts.lines,
+            })
+        }
+    }
+    facts
+}
+
+priv fn lingo_element(kind: str, name: str, parent: Option<u64>, file: Option<u64>, key: str) -> aleph.core.Element {
+    aleph.core.Element {
+        kind: kind.clone(), name: name.clone(), qualified_name: name.clone(), key: key.clone(), detail: "",
+        modifiers: [], parent, file, line_start: 0, line_end: 0, properties: aleph.core.Properties {},
+        origin: .Written, is_test: false, evidence: "",
+    }
+}
+
+/// The shipped plugins and the lingo ones.
+priv struct WithLingo {
+    shipped: Shipped,
+    /// The element of each function of the lingo files, and of each name called from outside.
+    functions: std.BTreeMap<str, u64>,
+    imported: std.BTreeMap<str, u64>,
+    /// How many elements the lingo platform has, and its space for what is outside.
+    elements: u64,
+    space: Option<u64>,
+    made: Vec<aleph.core.Element>,
+}
+
+priv fn with_lingo() -> WithLingo {
+    WithLingo {
+        shipped: Shipped.new(), functions: std.BTreeMap.new(), imported: std.BTreeMap.new(), elements: 0,
+        space: .None, made: [],
+    }
+}
+
+priv fn is_lingo(plugin: str) -> bool { plugin == "lingo" || plugin == "lingoland" }
+
+/// The lingo platform lists every file before any function, so that its elements are not in pre-order.
+priv fn lingo_assembly(outlines: [aleph.core.FileFacts]) -> aleph.core.Assembly {
+    let out = aleph.core.Assembly {
+        elements: [lingo_element("lingoland.module", "lingo", .None, .None, "lingo-module:")], files: [], notes: [],
+    }
+    for i in 0..outlines.len() {
+        let path = outlines[i].path.clone()
+        let at = out.elements.len()
+        out.elements.push(lingo_element("lingo.file", path, .Some(0), .Some(at), "lingo-file:$path"))
+        out.elements[at].line_start = 1
+        out.elements[at].line_end = outlines[i].lines
+        out.files.push(aleph.core.FilePlace { file: .Some(at), declarations: [] })
+    }
+    for i in 0..outlines.len() {
+        for declaration in outlines[i].declarations {
+            let file = out.files[i].file ?? 0
+            out.files[i].declarations.push(out.elements.len())
+            let at = out.elements.len()
+            out.elements.push(lingo_element("lingo.function", declaration.name, .Some(file), .Some(file), declaration.name))
+            out.elements[at].line_start = declaration.line_start
+            out.elements[at].line_end = declaration.line_end
+        }
+    }
+    out
+}
+
+/// A function from outside, under the lingo's one space for them, which the first of them makes.
+priv fn lingo_outside(mut t: WithLingo, name: str) -> u64 {
+    if t.space is .None {
+        let group = t.elements
+        t.made.push(lingo_element("lingoland.outside_group", "out", .None, .None, "lingo-outside:"))
+        t.made.push(lingo_element("lingoland.outside_space", "out.there", .Some(group), .None, "lingo-outside:there"))
+        t.space = .Some(group + 1)
+        t.elements += 2
+    }
+    let at = t.elements
+    t.made.push(lingo_element("lingoland.outside_function", name, t.space, .None, "lingo-outside:there.$name"))
+    t.imported.insert(name.clone(), at)
+    t.elements += 1
+    at
+}
+
+impl Toolbox for WithLingo {
+    fn plugins(t: Self) -> Vec<aleph.core.Plugin> {
+        let out = t.shipped.plugins()
+        out.push(lingoland_manifest())
+        out.push(lingo_manifest())
+        out
+    }
+
+    fn project_file(t: Self, platform: str, path: str) -> Option<ProjectFile> {
+        if platform != "lingoland" { return t.shipped.project_file(platform, path) }
+        if path == "lingo.build" { return .Some(.Read) }
+        .None
+    }
+
+    fn open(mut t: Self, language: str, grammar: aleph.core.Grammar) fails { ToolboxError } {
+        if !is_lingo(language) { t.shipped.open(language, grammar)? }
+    }
+
+    fn read(
+        t: Self, language: str, path: str, move source: Vec<u8>, move tree: aleph.core.SyntaxTree,
+    ) -> aleph.core.FileFacts fails { ToolboxError } {
+        if !is_lingo(language) { return t.shipped.read(language, path, move source, move tree)? }
+        lingo_facts(path, std.text.from_utf8_lossy(source.view_of()))
+    }
+
+    fn assemble(
+        t: Self, platform: str, move texts: Vec<ProjectText>, paths: [str], outlines: [aleph.core.FileFacts],
+    ) -> aleph.core.Assembly {
+        if platform != "lingoland" { return t.shipped.assemble(platform, move texts, paths, outlines) }
+        let out = lingo_assembly(outlines)
+        // It is given its own project files and no others.
+        for i in 0..texts.len() { out.notes.push("lingo read ${texts[i].path}") }
+        for i in 0..paths.len() { out.notes.push("lingo heard of ${paths[i]}") }
+        out
+    }
+
+    fn link(
+        mut t: Self, platform: str, elements: [aleph.core.Element], places: [aleph.core.FilePlace],
+        move outlines: Vec<aleph.core.FileFacts>,
+    ) {
+        if platform != "lingoland" {
+            t.shipped.link(platform, elements, places, move outlines)
+            return
+        }
+        t.elements = elements.len()
+        for i in 0..outlines.len() {
+            for d in 0..outlines[i].declarations.len() {
+                t.functions.insert(outlines[i].declarations[d].name.clone(), places[i].declarations[d])
+            }
+        }
+    }
+
+    fn resolve(mut t: Self, platform: str, at: u64, facts: aleph.core.FileFacts) -> aleph.core.FileResolution {
+        if platform != "lingoland" { return t.shipped.resolve(platform, at, facts) }
+        let out = aleph.core.FileResolution { outcomes: [], links: [] }
+        for i in 0..facts.references.len() {
+            let name = facts.references[i].name.clone()
+            let bucket: aleph.core.Bucket = .Exact
+            let target: u64 = 0
+            if t.functions.get_cloned(name) is .Some(found) {
+                target = found
+            } else {
+                target = if t.imported.get_cloned(name) is .Some(seen) { seen } else { lingo_outside(mut t, name) }
+                bucket = .External
+            }
+            out.outcomes.push(aleph.core.Outcome { bucket, reason: .None })
+            out.links.push(aleph.core.Link { reference: i, target, kind: "lingo.calls", certainty: .Exact })
+        }
+        out
+    }
+
+    fn outside(mut t: Self, platform: str) -> Vec<aleph.core.Element> {
+        if platform != "lingoland" { return t.shipped.outside(platform) }
+        let out: Vec<aleph.core.Element> = []
+        std.mem.swap(mut out, mut t.made)
+        out
+    }
+}
+
+priv fn is_around(elements: Vec<aleph.core.Element>, outer: u64, inner: u64) -> bool {
+    let at = inner
+    while elements[at].parent is .Some(p) && at > outer { at = p }
+    at == outer
+}
+
+/// Whether what is inside each element is exactly the elements after it up to its last one.
+priv fn in_preorder(elements: Vec<aleph.core.Element>, last_inside: Vec<u64>) -> bool {
+    if last_inside.len() != elements.len() { return false }
+    for i in 0..elements.len() {
+        for j in (i + 1)..elements.len() {
+            if is_around(elements, i, j) != (j <= last_inside[i]) { return false }
+        }
+    }
+    true
+}
+
+priv const LINGO_A: str = "fn alpha\ncall beta\ncall print\ncall alpha"
+priv const LINGO_B: str = "fn beta\ncall alpha\ncall print\ncall shout"
+
+/// The lingo files and two of Kotlin, mixed, so that each platform's numbers differ from the revision's.
+priv fn mixed_files() -> Vec<aleph.core.FileFacts> needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, aleph.lang.kotlin.MissingSymbol, aleph.lang.kotlin.SourceMismatch,
+    std.NotFound,
+} {
+    [
+        lingo_facts("lingo/a.lingo", LINGO_A), pipeline_facts("dependencies")?, lingo_facts("lingo/b.lingo", LINGO_B),
+        pipeline_facts("kinds")?,
+    ]
+}
+
+priv fn mixed_outlines(files: Vec<aleph.core.FileFacts>) -> Vec<Outlined> {
+    let languages = ["lingo", "kotlin", "lingo", "kotlin"]
+    let out: Vec<Outlined> = []
+    for i in 0..files.len() {
+        out.push(Outlined { language: languages[i].clone(), facts: aleph.core.outline(files[i].clone()) })
+    }
+    out
+}
+
+test "two platforms become one revision, each in pre-order, with what is outside after both" {
+    provide { std.sys.SystemFs } {
+        let tools = with_lingo()
+        let plugins = tools.plugins()
+        assert aleph.core.validate(plugins) == []
+        let files = mixed_files()?
+        let texts: Vec<ProjectText> = [
+            ProjectText { path: "settings.gradle.kts", text: "include(\":app\")" },
+            ProjectText { path: "lingo.build", text: "lingo" },
+        ]
+        let paths: Vec<str> = ["app/build.gradle.kts", "lingo.build"]
+        let (joined, assembly) = join(mut tools, move texts, paths.view_of(), mixed_outlines(files))
+        assert aleph.core.check_revision(plugins, assembly.elements) == []
+        assert in_preorder(assembly.elements, joined.last_inside)
+        assert assembly.notes == ["lingo read lingo.build", "lingo heard of lingo.build"]
+        let declared: u64 = 0
+        for i in 0..files.len() {
+            let place = assembly.files[i].file ?? 0
+            assert assembly.elements[place].qualified_name == files[i].path
+            for d in 0..files[i].declarations.len() {
+                let element = assembly.files[i].declarations[d]
+                assert assembly.elements[element].kind == files[i].declarations[d].kind
+                assert assembly.elements[element].file == .Some(place)
+            }
+            declared += files[i].declarations.len()
+        }
+        assert declared > 0 && assembly.elements.len() > declared
+
+        let repository = assembly.elements.len()
+        let elements = assembly.elements.clone()
+        let checker = aleph.core.Checker.new(plugins)
+        checker.add(elements)
+        let called: Vec<str> = []
+        for i in 0..files.len() {
+            let linked = joined.resolve(mut tools, i, files[i])
+            checker.add(linked.added)
+            for e in linked.added { elements.push(e.clone()) }
+            let place = assembly.files[i].file ?? 0
+            let declarations = assembly.files[i].declarations.clone()
+            assert checker.resolution(files[i], place, declarations, linked.resolution) == []
+            let rows = aleph.core.dependencies(files[i], place, declarations, linked.resolution)
+            assert checker.dependencies(rows) == []
+            for row in rows {
+                if row.kind != "lingo.calls" { continue }
+                let outside = if row.target >= repository { "!" } else { "" }
+                called.push("${elements[row.source].name}>${elements[row.target].name}$outside")
+            }
+        }
+        // The second lingo file calls what the first one brought in, and one thing more.
+        assert called == ["alpha>beta", "alpha>print!", "alpha>alpha", "beta>alpha", "beta>print!", "beta>shout!"]
+        assert aleph.core.check_revision(plugins, elements) == []
+        // Kotlin's file came between the lingo's two, and its elements from outside with it: the last
+        // lingo function still hangs under the lingo's space.
+        let last = elements.len() - 1
+        let shout: u64 = 0
+        for i in repository..elements.len() {
+            if elements[i].name == "shout" { shout = i }
+        }
+        assert elements[elements[shout].parent ?? 0].name == "out.there"
+        let kotlin_between = false
+        for i in repository..shout {
+            if elements[i].kind.starts_with("jvm.external") { kotlin_between = true }
+        }
+        assert kotlin_between && last > shout
+    }
+}
+
+test "a file in a language nobody declares has no element, and a revision may have no files" {
+    let tools = with_lingo()
+    let facts = lingo_facts("a.cob", "fn a\ncall b")
+    let files: Vec<Outlined> = [Outlined { language: "cobol", facts: facts.clone() }]
+    let (joined, assembly) = join(mut tools, [], [], files)
+    assert assembly.elements.len() == 0 && assembly.files[0].file is .None
+    let linked = joined.resolve(mut tools, 0, facts)
+    assert linked.added.len() == 0 && linked.resolution.outcomes.len() == 1 && linked.resolution.links.len() == 0
+    assert joined.resolve(mut tools, 9, facts).resolution.outcomes.len() == 1
+
+    let (_, empty) = join(mut tools, [], [], [])
+    assert empty.elements.len() == 0 && empty.files.len() == 0
+}

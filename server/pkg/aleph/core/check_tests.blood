@@ -1,0 +1,284 @@
+namespace aleph.core
+
+priv fn toy_kind(id: str, category: ElementCategory, move holders: Vec<str>) -> ElementKind {
+    ElementKind { id: id.clone(), category, at_top: false, external: false, part_of_module: false, contained_in: holders }
+}
+
+/// A platform with a module and a part of it, a language, and a framework that derives from it.
+priv fn toys() -> Vec<Plugin> {
+    let module = toy_kind("base.module", .Module, ["base.module"])
+    module.at_top = true
+    let part = toy_kind("base.part", .Module, ["base.module"])
+    part.part_of_module = true
+    let outside = toy_kind("base.outside", .Module, [])
+    outside.at_top = true
+    outside.external = true
+    let outside_space = toy_kind("base.outside_space", .Namespace, ["base.outside"])
+    outside_space.external = true
+    let outside_type = toy_kind("base.outside_type", .Type, ["base.outside_space", "base.outside_type"])
+    outside_type.external = true
+    [
+        Plugin {
+            id: "base", role: .Platform, version: 1, builds_on: [], file_extensions: [],
+            element_kinds: [module, part, toy_kind("base.space", .Namespace, ["base.part"]), outside, outside_space, outside_type],
+            dependency_kinds: [], syntax: .None,
+        },
+        Plugin {
+            id: "toy", role: .Language, version: 1, builds_on: ["base"], file_extensions: [".toy"],
+            element_kinds: [
+                toy_kind("toy.file", .File, ["base.space"]),
+                toy_kind("toy.type", .Type, ["toy.file", "toy.type", "toy.function"]),
+                toy_kind("toy.block", .Extension, ["toy.file"]),
+                toy_kind("toy.function", .Callable, ["toy.file", "toy.type", "toy.block"]),
+                toy_kind("toy.field", .Value, ["toy.type"]),
+                toy_kind("toy.inline", .Namespace, ["toy.file"]),
+            ],
+            dependency_kinds: [DependencyKind { id: "toy.calls", category: .Call }],
+            syntax: .Some(SyntaxContract { tool: "parse-toy", format: "aleph-syntax", version: 1 }),
+        },
+        Plugin {
+            id: "extra", role: .Framework, version: 1, builds_on: ["toy"], file_extensions: [],
+            element_kinds: [toy_kind("extra.bean", .Value, ["toy.type", "toy.file", "extra.settings", "base.outside_type"]), toy_kind("extra.settings", .File, ["base.part"])],
+            dependency_kinds: [DependencyKind { id: "extra.injects", category: .Wiring }],
+            syntax: .None,
+        },
+    ]
+}
+
+priv fn toy_element(kind: str, name: str, parent: Option<u64>) -> Element {
+    Element {
+        kind: kind.clone(), name: name.clone(), qualified_name: name.clone(), key: "$kind:$name", detail: "",
+        modifiers: [], parent, file: .None, line_start: 0, line_end: 0, properties: Properties {},
+        origin: .Written, is_test: false, evidence: "",
+    }
+}
+
+priv fn written(kind: str, name: str, parent: u64, file: u64, start: u64, end: u64) -> Element {
+    let out = toy_element(kind, name, .Some(parent))
+    out.file = .Some(file)
+    out.line_start = start
+    out.line_end = end
+    out
+}
+
+/// 0 module, 1 part, 2 space, 3 file, 4 type, 5 function, 6 field.
+priv fn toy_elements() -> Vec<Element> {
+    [
+        toy_element("base.module", "app", .None),
+        toy_element("base.part", "main", .Some(0)),
+        toy_element("base.space", "a", .Some(1)),
+        written("toy.file", "f", 2, 3, 1, 20),
+        written("toy.type", "T", 3, 3, 2, 10),
+        written("toy.function", "run", 4, 3, 3, 9),
+        written("toy.field", "x", 4, 3, 10, 10),
+    ]
+}
+
+priv fn toy_plugins() -> Vec<Plugin> { toys() }
+
+priv fn reports(move elements: Vec<Element>, problem: str) -> bool {
+    let problems = check_revision(toys(), elements)
+    for p in problems {
+        if p.contains(problem) { return true }
+    }
+    false
+}
+
+test "the toy plugins fit together, and their elements pass" {
+    assert validate(toys()) == []
+    assert check_revision(toys(), toy_elements()) == []
+}
+
+test "an unknown kind, a wrong parent and a parent that comes later are reported" {
+    let unknown = toy_elements()
+    unknown[4].kind = "toy.nothing"
+    assert reports(unknown, "unknown kind")
+    let misplaced = toy_elements()
+    misplaced[6].parent = .Some(3)
+    assert reports(misplaced, "cannot sit in toy.file")
+    let topless = toy_elements()
+    topless[4].parent = .None
+    assert reports(topless, "cannot be at the top")
+    let later = toy_elements()
+    later[4].parent = .Some(5)
+    assert reports(later, "comes before the one around it")
+    let itself = toy_elements()
+    itself[4].parent = .Some(4)
+    assert reports(itself, "comes before the one around it")
+}
+
+test "a key is there once, and a qualified name is not empty" {
+    let twice = toy_elements()
+    twice[6].key = twice[5].key.clone()
+    assert reports(twice, "no key of its own")
+    let none = toy_elements()
+    none[6].key = ""
+    assert reports(none, "no key of its own")
+    let nameless = toy_elements()
+    nameless[2].qualified_name = ""
+    assert reports(nameless, "no qualified name")
+}
+
+test "lines stay inside the element around them, in its file" {
+    let out = toy_elements()
+    out[5].line_end = 11
+    assert reports(out, "lines outside")
+    let backwards = toy_elements()
+    backwards[5].line_start = 9
+    backwards[5].line_end = 3
+    assert reports(backwards, "impossible lines")
+    let elsewhere = toy_elements()
+    elsewhere[5].file = .Some(2)
+    assert reports(elsewhere, "another file")
+    let placeless = toy_elements()
+    placeless[4].file = .None
+    assert reports(placeless, "no place in a file")
+    let file = toy_elements()
+    file[3].file = .None
+    assert reports(file, "is a file and not its own")
+}
+
+test "a property belongs to some categories only" {
+    let space = toy_elements()
+    space[2].properties.visibility = .Some(.Public)
+    assert reports(space, "a namespace cannot have")
+    let type_changes = toy_elements()
+    type_changes[4].properties.is_mutable = .Some(true)
+    assert reports(type_changes, "only a value does")
+    let field = toy_elements()
+    field[6].properties = Properties {
+        visibility: .Some(.Private), abstractness: .Some(.Final), is_mutable: .Some(true), is_static: .Some(false),
+    }
+    assert check_revision(toys(), field) == []
+}
+
+test "test and generated code pass down" {
+    let tests = toy_elements()
+    tests[3].is_test = true
+    assert reports(tests, "is in test code")
+    let generated = toy_elements()
+    generated[3].origin = .Generated
+    assert reports(generated, "is in generated code")
+}
+
+test "a framework's element needs something under it, evidence and a line" {
+    let elements = toy_elements()
+    let bean = written("extra.bean", "b", 4, 3, 2, 2)
+    bean.evidence = "@Component"
+    elements.push(bean)
+    assert check_revision(toys(), elements) == []
+    let bare = toy_elements()
+    bare.push(written("extra.bean", "b", 4, 3, 2, 2))
+    assert reports(bare, "without its evidence")
+    let claimed = toy_elements()
+    claimed[4].evidence = "guess"
+    assert reports(claimed, "only a framework gives")
+    // Under a part of a module, which a platform found, a framework's file is grounded.
+    let config = toy_elements()
+    let file = written("extra.settings", "s", 1, 7, 1, 3)
+    file.evidence = "a settings file"
+    config.push(file)
+    assert check_revision(toys(), config) == []
+}
+
+priv fn toy_declaration(kind: str, parent: Option<u64>, start: u64, end: u64) -> Declaration {
+    Declaration {
+        kind: kind.clone(), parent, name: "n", signature: Signature.none(), modifiers: [],
+        properties: Properties {}, origin: .Written, line_start: start, line_end: end,
+    }
+}
+
+priv fn toy_facts() -> FileFacts {
+    FileFacts {
+        path: "a.toy", file_kind: "toy.file", declared_namespace: "a",
+        imports: [Import { path: ["b", "C"], alias: "", is_wildcard: false, line: 1 }],
+        declarations: [toy_declaration("toy.type", .None, 2, 8), toy_declaration("toy.function", .Some(0), 3, 4)],
+        shapes: [Shape.none(), Shape.none()], types: [], terms: [], scopes: [],
+        references: [Reference {
+            source: .Some(1), scope: .None, use_as: .Call, kind: "toy.calls", type_kind: "", value_kind: "",
+            name: "run", term: .None, type_ref: .None, import: .None, line: 3,
+        }],
+        lines: 9, origin: .Written, status: .Parsed,
+    }
+}
+
+test "what a language read from one file is checked too" {
+    assert check_file(toys(), toy_facts()) == []
+    let file = toy_facts()
+    file.file_kind = "toy.type"
+    assert check_file(toys(), file).contains("toy.type is no kind of file")
+    let wrong = toy_facts()
+    wrong.declarations[1].kind = "toy.field"
+    assert check_file(toys(), wrong) == []
+    wrong.declarations[1].parent = .None
+    assert check_file(toys(), wrong).contains("declaration 1 (toy.field) cannot sit in toy.file")
+    wrong.declarations[1].parent = .Some(1)
+    assert check_file(toys(), wrong).contains("declaration 1 (toy.field) comes before the one around it")
+    let lines = toy_facts()
+    lines.declarations[1].line_end = 9
+    lines.imports[0].line = 10
+    assert check_file(toys(), lines).len() == 2
+    let unknown = toy_facts()
+    unknown.declarations[0].kind = "toy.nothing"
+    unknown.declarations[1].properties.is_mutable = .Some(true)
+    assert check_file(toys(), unknown).len() == 3
+    let refs = toy_facts()
+    refs.references[0].kind = "toy.imagines"
+    refs.references[0].source = .Some(5)
+    refs.references[0].line = 0
+    refs.references[0].name = ""
+    assert check_file(toys(), refs).len() == 4
+    let dangling = toy_facts()
+    dangling.references[0].scope = .Some(0)
+    dangling.references[0].term = .Some(0)
+    dangling.references[0].type_ref = .Some(0)
+    dangling.references[0].import = .Some(1)
+    dangling.references[0].value_kind = "toy.imagines"
+    dangling.shapes = []
+    assert check_file(toys(), dangling).len() == 6
+}
+
+test "the findings are bounded" {
+    let many: Vec<Element> = []
+    for _ in 0..200 { many.push(toy_element("toy.nothing", "x", .None)) }
+    assert check_revision(toys(), many).len() == MAX_PROBLEMS
+}
+
+test "the elements of the repository are numbered so that each holds those right after it" {
+    // Two types of one file, and then a member of the first: what it holds is two ranges.
+    let apart = toy_elements()
+    apart.push(written("toy.type", "U", 3, 3, 12, 20))
+    apart.push(written("toy.field", "late", 4, 3, 8, 8))
+    assert check_revision(toys(), apart) == ["element 8 (toy.field late) is apart from the rest of what element 4 holds"]
+    // A framework's element is inside the range of what holds it, like any other.
+    let framework = toy_elements()
+    let bean = written("extra.bean", "b", 4, 3, 2, 2)
+    bean.evidence = "@Component"
+    framework.push(bean.clone())
+    framework.push(written("toy.field", "late", 4, 3, 10, 10))
+    assert check_revision(toys(), framework) == []
+    let derived_late = toy_elements()
+    derived_late.push(written("toy.type", "U", 3, 3, 12, 20))
+    derived_late.push(bean)
+    assert reports(derived_late, "is apart from the rest of what element 4 holds")
+    // Those from outside follow all of them: one in between breaks the range around it.
+    let outside = toy_elements()
+    outside.push(toy_element("base.outside", "library", .None))
+    assert check_revision(toys(), outside) == []
+    outside.push(written("toy.field", "late", 4, 3, 10, 10))
+    assert reports(outside, "is apart from the rest of what element 4 holds")
+    // What a framework says of a library's type is out there with it.
+    let library = toy_elements()
+    library.push(toy_element("base.outside", "library", .None))
+    library.push(toy_element("base.outside_space", "a", .Some(7)))
+    library.push(toy_element("base.outside_type", "L", .Some(8)))
+    let described = written("extra.bean", "b", 9, 3, 2, 2)
+    described.evidence = "@Bean"
+    library.push(described)
+    assert check_revision(toys(), library) == []
+    // A new element at the top starts afresh.
+    let second = toy_elements()
+    second.push(toy_element("base.module", "other", .None))
+    second.push(toy_element("base.part", "other main", .Some(7)))
+    assert check_revision(toys(), second) == []
+}

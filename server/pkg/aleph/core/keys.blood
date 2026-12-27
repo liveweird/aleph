@@ -1,0 +1,125 @@
+/// The keys history follows elements by, built from what the repository writes: one rule for
+/// every language. A declaration is identified by its file and a local key, which starts after
+/// the file, so that renaming a file changes one key. How they are built: `.claude/docs/plugins.md`.
+namespace aleph.core
+
+/// The longest key.
+pub const MAX_KEY: u64 = 700
+const MAX_SEGMENT: u64 = 300
+
+/// A path or name inside a key. `|` separates the holders, `#` numbers the repeats, `~` marks a
+/// cut and `^` a discriminator.
+pub fn key_escaped(text: str) -> str {
+    text.replace("%", "%25").replace("|", "%7C").replace("#", "%23").replace("~", "%7E").replace("^", "%5E")
+}
+
+/// The element category of every kind.
+pub fn categories_of(plugins: [Plugin]) -> std.BTreeMap<str, ElementCategory> {
+    let out: std.BTreeMap<str, ElementCategory> = std.BTreeMap.new()
+    for p in plugins {
+        for k in p.element_kinds { out.insert(k.id.clone(), k.category) }
+    }
+    out
+}
+
+/// What sort of thing a declaration is, in words no name is read as: a sort stands before the
+/// first `:`.
+priv fn sort_of(categories: std.BTreeMap<str, ElementCategory>, declaration: Declaration) -> str {
+    match declaration.form {
+        .Constructor => "constructor",
+        .Initializer => "initializer",
+        .Ordinary => match categories.get_cloned(declaration.kind) {
+            .Some(.Type) => "type",
+            .Some(.Extension) => "extension",
+            .Some(.Callable) => "callable",
+            .Some(.Value) => "value",
+            _ => "other",
+        },
+    }
+}
+
+/// The parameter types as written; `...` after one that takes any number.
+priv fn parameter_types(parameters: [Parameter]) -> str {
+    let types: Vec<str> = []
+    for p in parameters {
+        types.push(if p.is_variadic { "${p.type_text}..." } else { p.type_text.clone() })
+    }
+    std.text.join(types, ",")
+}
+
+/// The part of a key that tells a declaration from the others around it: its sort, receiver and
+/// name, what it takes and its discriminator. With `full`, also its bounds and context.
+priv fn segment_of(categories: std.BTreeMap<str, ElementCategory>, declaration: Declaration, full: bool) -> str {
+    let sort = sort_of(categories, declaration)
+    let out = "$sort:"
+    if declaration.form is .Ordinary {
+        if declaration.signature.receiver != "" {
+            out.push(key_escaped(declaration.signature.receiver))
+            out.push(".")
+        }
+        out.push(key_escaped(declaration.name))
+    }
+    if sort == "callable" || sort == "constructor" {
+        out.push("(${key_escaped(parameter_types(declaration.signature.parameters))})")
+    }
+    if declaration.discriminator != "" { out.push("^${key_escaped(declaration.discriminator)}") }
+    if full {
+        if declaration.signature.bounds.len() > 0 {
+            out.push("<${key_escaped(std.text.join(declaration.signature.bounds, ","))}>")
+        }
+        if declaration.signature.context.len() > 0 {
+            out.push("{${key_escaped(std.text.join(declaration.signature.context, ","))}}")
+        }
+    }
+    bounded(out, MAX_SEGMENT)
+}
+
+priv fn holder_of(declaration: Declaration, at: u64) -> Option<u64> {
+    let .Some(p) = declaration.parent else { return .None }
+    if p < at { .Some(p) } else { .None }
+}
+
+/// The local key of every declaration of one file, in their order. No two are alike.
+pub fn declaration_keys(
+    categories: std.BTreeMap<str, ElementCategory>, declarations: [Declaration],
+) -> Vec<str> {
+    // How many under one holder have the same head.
+    let heads: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in 0..declarations.len() {
+        let holder = holder_of(declarations[i], i)
+        let head = "$holder|${segment_of(categories, declarations[i], false)}"
+        let count = (heads.get_cloned(head) ?? 0) + 1
+        if count == 1 { heads.insert(head, 1) } else { heads.replace(head, count) }
+    }
+    let keys: Vec<str> = []
+    let used: std.BTreeSet<str> = std.BTreeSet.new()
+    // The last number given to each key that repeats, so that many repeats cost no more.
+    let numbers: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in 0..declarations.len() {
+        let holder = holder_of(declarations[i], i)
+        let segment = segment_of(categories, declarations[i], false)
+        if (heads.get_cloned("$holder|$segment") ?? 0) > 1 { segment = segment_of(categories, declarations[i], true) }
+        let base = if holder is .Some(p) { "${keys[p]}|$segment" } else { segment }
+        let key = bounded(base, MAX_KEY)
+        let number = numbers.get_cloned(key) ?? 1
+        let first = key.clone()
+        while used.contains(key) {
+            number += 1
+            key = bounded("$base#$number", MAX_KEY)
+        }
+        if number > 1 {
+            if numbers.contains(first) { numbers.replace(first, number) } else { numbers.insert(first, number) }
+        }
+        used.insert(key.clone())
+        keys.push(key)
+    }
+    keys
+}
+
+/// The key of an element a framework derived: under the declaration it sits in, or on its own.
+/// `name` tells it from the others there; for one that is itself a file it is the path, because
+/// files of one name are many. `@` starts no sort of a declaration.
+pub fn framework_key(holder: str, kind: str, name: str) -> str {
+    let segment = "@${key_escaped(kind)}:${key_escaped(name)}"
+    bounded(if holder == "" { segment } else { "$holder|$segment" }, MAX_KEY)
+}

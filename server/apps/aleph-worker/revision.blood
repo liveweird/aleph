@@ -41,7 +41,10 @@ pub fn write_files(claim: Claim, revision: i64, rows: [FileRow], done: u64, now:
 }
 
 priv fn insert_files(revision: i64, rows: [FileRow]) needs { sql.Db } fails { sql.Error } {
-    let columns: Vec<str> = ["revision_id", "path", "blob_oid", "bytes", "lines", "plugin", "status", "skip_reason"]
+    let columns: Vec<str> = [
+        "revision_id", "path", "blob_oid", "bytes", "lines", "plugin", "status", "skip_reason", "syntax_errors",
+        "element_id", "references_read",
+    ]
     let _ = sql.insert_many("files", columns.view_of(), rows, |row, mut values| {
         values.push(sql.int(revision))
         values.push(sql.text(row.path))
@@ -51,6 +54,9 @@ priv fn insert_files(revision: i64, rows: [FileRow]) needs { sql.Db } fails { sq
         values.push(match row.plugin { .Some(plugin) => sql.text(plugin), .None => sql.null() })
         values.push(sql.text(row.status))
         values.push(match row.skip_reason { .Some(reason) => sql.text(reason), .None => sql.null() })
+        values.push(match row.syntax_errors { .Some(count) => sql.int(count), .None => sql.null() })
+        values.push(match row.element_id { .Some(id) => sql.int(id), .None => sql.null() })
+        values.push(sql.bool(row.references_read))
     })?
 }
 
@@ -74,13 +80,23 @@ pub fn publish(claim: Claim, revision: i64, listing: Listing, now: i64) -> bool 
     })?
 }
 
+/// Samples `table` anew for the planner, in a transaction of its own. It may take longer than
+/// another statement, since a large table is sampled from all over, and less than a lease lasts.
+/// `table` is a name of Aleph's own: it goes into the statement as it is.
+pub fn analyze_table(table: str) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> () {
+        let _ = tx.exec(sql.unsafe_raw("SET LOCAL statement_timeout = 30000"))?
+        let _ = tx.exec(sql.unsafe_raw("ANALYZE $table"))?
+    })?
+}
+
 /// The counts of a revision, and what produced it. The bytes and lines of the files read, with
 /// syntax errors or not, and the count of files no plugin claims are always there; any other count
 /// that would be zero has no row. `skipped` counts rows by reason; `unlisted` counts the entries
-/// that have no row. `files`/`without_references` counts those among `indexed` that the second
-/// reading did not take.
+/// that have no row. `files`/`without_references` counts those among `indexed` and `syntax_errors`
+/// that the second reading did not take.
 priv fn write_summary(revision: i64, listing: Listing) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) SELECT $revision::BIGINT, 'files', lower(status), count(*) FROM files WHERE revision_id = $revision GROUP BY status UNION ALL SELECT $revision, 'files', 'without_references', count(*) FROM files WHERE revision_id = $revision AND status = 'INDEXED' AND NOT references_read HAVING count(*) > 0 UNION ALL SELECT $revision, 'skipped', skip_reason, count(*) FROM files WHERE revision_id = $revision AND status = 'SKIPPED' GROUP BY skip_reason UNION ALL SELECT $revision, 'plugin', plugin, count(*) FROM files WHERE revision_id = $revision AND status <> 'SKIPPED' GROUP BY plugin UNION ALL SELECT $revision, 'bytes', 'read', COALESCE(sum(bytes), 0)::BIGINT FROM files WHERE revision_id = $revision AND status <> 'SKIPPED' UNION ALL SELECT $revision, 'lines', 'read', COALESCE(sum(lines), 0)::BIGINT FROM files WHERE revision_id = $revision AND status <> 'SKIPPED'".exec()?
+    let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) SELECT $revision::BIGINT, 'files', lower(status), count(*) FROM files WHERE revision_id = $revision GROUP BY status UNION ALL SELECT $revision, 'files', 'without_references', count(*) FROM files WHERE revision_id = $revision AND status IN ('INDEXED', 'SYNTAX_ERRORS') AND NOT references_read HAVING count(*) > 0 UNION ALL SELECT $revision, 'skipped', skip_reason, count(*) FROM files WHERE revision_id = $revision AND status = 'SKIPPED' GROUP BY skip_reason UNION ALL SELECT $revision, 'plugin', plugin, count(*) FROM files WHERE revision_id = $revision AND status <> 'SKIPPED' GROUP BY plugin UNION ALL SELECT $revision, 'bytes', 'read', COALESCE(sum(bytes), 0)::BIGINT FROM files WHERE revision_id = $revision AND status <> 'SKIPPED' UNION ALL SELECT $revision, 'lines', 'read', COALESCE(sum(lines), 0)::BIGINT FROM files WHERE revision_id = $revision AND status <> 'SKIPPED'".exec()?
     let others = listing.without_language.to_i64()
     let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) VALUES ($revision, 'files', 'no_language', $others)".exec()?
     let unlisted: Vec<(str, u64)> = [("NAME_NOT_UTF8", listing.name_not_utf8), ("PATH_TOO_LONG", listing.path_too_long), ("DUPLICATE_NAME", listing.duplicate_name)]

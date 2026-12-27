@@ -1,0 +1,500 @@
+/// From the parser's stream to checked elements: the reader, a language, its platform and the
+/// checks together, on the corpus of the Kotlin plugin.
+namespace aleph.plugins
+
+priv const PIPELINE_CORPUS: str = "pkg/aleph/lang/kotlin/testdata"
+
+/// The text of a corpus file, its tree and the grammar of its stream.
+priv fn parsed_corpus(name: str) -> (Vec<u8>, aleph.core.SyntaxTree, aleph.core.Grammar) needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound,
+} {
+    let source = std.sys.Fs.read("$PIPELINE_CORPUS/corpus/${name}.kt")?
+    let stream = std.sys.Fs.read("$PIPELINE_CORPUS/golden/header.syntax")?
+    for b in std.sys.Fs.read("$PIPELINE_CORPUS/golden/${name}.syntax")? { stream.push(b) }
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, source.len())
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    let done: Vec<aleph.core.SyntaxTree> = []
+    reader.push(stream.view_of(), mut done)?
+    reader.finish()?
+    let tree = done.pop()?
+    (source, tree, reader.grammar.clone())
+}
+
+priv fn pipeline_facts(name: str) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, aleph.lang.kotlin.MissingSymbol, aleph.lang.kotlin.SourceMismatch,
+    std.NotFound,
+} {
+    facts_at(name, "app/src/main/kotlin/shop/${name}.kt")?
+}
+
+/// A file of the corpus, as if it were written at the path.
+priv fn facts_at(name: str, path: str) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, aleph.lang.kotlin.MissingSymbol, aleph.lang.kotlin.SourceMismatch,
+    std.NotFound,
+} {
+    let (source, tree, grammar) = parsed_corpus(name)?
+    let symbols = aleph.lang.kotlin.Symbols.new(grammar)?
+    aleph.lang.kotlin.extract(symbols, path, move source, move tree)?
+}
+
+test "the corpus goes from the parser's stream to elements that pass every check" {
+    provide { std.sys.SystemFs } {
+        let files = [
+            pipeline_facts("kinds")?, pipeline_facts("properties")?, pipeline_facts("generated")?,
+            pipeline_facts("broken")?,
+        ]
+        let declared: u64 = 0
+        for i in 0..files.len() {
+            assert aleph.core.check_file(all(), files[i]) == []
+            declared += files[i].declarations.len()
+        }
+        let settings = [aleph.lang.jvm.SettingsFile { path: "settings.gradle.kts", text: "include(\":app\")" }]
+        let done = aleph.lang.jvm.assemble(all(), settings, ["app/build.gradle.kts"], files)
+        // Numbered in pre-order after the platforms have assembled: only that rule may be broken here.
+        for problem in aleph.core.check_revision(all(), done.elements) { assert problem.contains("apart from the rest") }
+        assert done.notes.len() == 0
+        // The declarations, one file each, and the containers: two modules, a set and four packages.
+        assert done.elements.len() == declared + 4 + 7
+        for p in all() {
+            for kind in p.element_kinds {
+                if p.id != "kotlin" { continue }
+                let found = false
+                for e in done.elements {
+                    if e.kind == kind.id { found = true }
+                }
+                assert found
+            }
+        }
+        let levels = aleph.core.Levels.new(all(), done.elements)
+        for i in 0..done.elements.len() {
+            let drawn = levels.drawn(i, .Module)
+            assert done.elements[drawn].kind == "jvm.gradle_module" || done.elements[i].kind == "jvm.gradle_module"
+        }
+    }
+}
+
+/// `line name bucket`, then each link as `kind target certainty`.
+priv fn resolution_rows(
+    facts: aleph.core.FileFacts, elements: Vec<aleph.core.Element>, resolved: aleph.core.FileResolution,
+) -> Vec<str> {
+    let links: Vec<str> = []
+    for _ in 0..facts.references.len() { links.push("") }
+    for l in resolved.links {
+        let kind = l.kind.replace("kotlin.", "")
+        let certainty = "${l.certainty}".replace("Certainty.", "")
+        links[l.reference].push(" $kind ${elements[l.target].qualified_name} $certainty")
+    }
+    let out: Vec<str> = []
+    for i in 0..facts.references.len() {
+        let bucket = "${resolved.outcomes[i].bucket}".replace("Bucket.", "")
+        if resolved.outcomes[i].reason is .Some(why) { bucket.push(" $why".replace("Unbound.", "")) }
+        out.push("${facts.references[i].line} ${facts.references[i].name} $bucket${links[i]}")
+    }
+    out
+}
+
+test "every name of the corpus ends in one bucket, and the dependencies pass the checks" {
+    provide { std.sys.SystemFs } {
+        let files = [pipeline_facts("dependencies")?, pipeline_facts("kinds")?, pipeline_facts("properties")?]
+        let settings = [aleph.lang.jvm.SettingsFile { path: "settings.gradle.kts", text: "include(\":app\")" }]
+        let outlines: Vec<aleph.core.FileFacts> = []
+        for f in files { outlines.push(aleph.core.outline(f.clone())) }
+        let done = aleph.lang.jvm.assemble(all(), settings, ["app/build.gradle.kts"], outlines)
+        let elements = done.elements.clone()
+        let resolver = aleph.lang.jvm.Resolver.build(
+            [aleph.lang.kotlin.library()], all(), elements, done.files, outlines,
+        )
+        let resolved: Vec<aleph.core.FileResolution> = []
+        for i in 0..files.len() { resolved.push(resolver.resolve(files[i], i)) }
+        for e in resolver.take_external_elements() { elements.push(e.clone()) }
+        let checker = aleph.core.Checker.new(all())
+        checker.add(elements)
+        for i in 0..files.len() {
+            let placed = done.files[i].file ?? 0
+            assert checker.resolution(files[i], placed, done.files[i].declarations, resolved[i]) == []
+            let rows = aleph.core.dependencies(files[i], placed, done.files[i].declarations, resolved[i])
+            assert checker.dependencies(rows) == []
+        }
+        let rows = resolution_rows(files[0], elements, resolved[0])
+        for expected in [
+            "3 shop.orders.Order Exact imports shop.orders.Order Exact", "5 shop.util.* External imports shop.util Exact",
+            "6 kotlin.math.max External imports kotlin.math.max Exact",
+            "11 Long External parameter_type kotlin.Long Exact",
+            "14 Payable Exact extends_interface shop.billing.Payable Exact",
+            "21 owner Exact reads shop.billing.Account.owner Exact", "24 Map External aliases kotlin.collections.Map Exact",
+            "26 Audited Exact annotated_with shop.billing.Audited Exact",
+            "28 Order Exact property_type shop.orders.Order Exact", "31 Account Exact extends shop.billing.Account Exact",
+            "31 order Exact reads shop.billing.Invoice.order Exact", "31 owner Container reads shop.orders.Order Container",
+            "31 Refundable Exact implements shop.billing.Refundable Exact",
+            "33 mutableListOf External calls kotlin.collections.mutableListOf Candidate",
+            "34 round Exact calls shop.billing.Rounding.round Exact", "37 paid Exact writes shop.billing.Invoice.paid Exact",
+            "41 Entry Exact instantiates shop.billing.Entry Exact",
+            "42 add External calls kotlin.collections.MutableList.add Exact",
+            "43 paid Exact reads shop.billing.Invoice.paid Exact writes shop.billing.Invoice.paid Exact",
+            "46 lines Exact writes shop.billing.Journal.lines Exact", "47 max External calls kotlin.math.max Exact",
+            "50 text Exact calls shop.billing.Entry.text Exact",
+            "52 text Exact references_callable shop.billing.Entry.text Exact",
+            "54 summary Exact references_callable shop.billing.Invoice.summary Exact",
+            "56 Entry Exact references_callable shop.billing.Entry Exact",
+            "68 Payable Exact implements_by_delegation shop.billing.Payable Exact",
+            "70 Order Exact extension_of shop.orders.Order Exact",
+            "70 Invoice Exact instantiates shop.billing.Invoice Exact",
+            "73 summary Exact calls shop.billing.Invoice.summary Exact", "76 text Exact calls shop.billing.Entry.text Exact",
+            "77 describe Exact calls shop.billing.Account.describe Exact",
+            "83 invoice Exact calls shop.billing.invoice Exact", "83 pay Exact calls shop.billing.Invoice.pay Exact",
+            "86 message External reads kotlin.IllegalStateException.message Exact",
+            "88 Sale Exact uses_type shop.orders.Order Exact", "89 name Exact reads shop.billing.Journal.name Exact",
+            "91 local Exact calls shop.billing.attempt.local Exact",
+        ] {
+            assert "$expected: ${rows.contains(expected)}" == "$expected: true"
+        }
+        // Nothing in this file is left without a target.
+        for i in 0..resolved[0].outcomes.len() { assert !(resolved[0].outcomes[i].bucket is .Unresolved) }
+    }
+}
+
+/// The rows of the first file, with all of them indexed and bound as a worker would.
+priv fn bound_rows(names: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, aleph.lang.kotlin.MissingSymbol, aleph.lang.kotlin.SourceMismatch,
+    std.NotFound,
+} {
+    let files: Vec<aleph.core.FileFacts> = []
+    let outlines: Vec<aleph.core.FileFacts> = []
+    for name in names {
+        let facts = pipeline_facts(name)?
+        outlines.push(aleph.core.outline(facts.clone()))
+        files.push(facts)
+    }
+    let settings = [aleph.lang.jvm.SettingsFile { path: "settings.gradle.kts", text: "include(\":app\")" }]
+    let done = aleph.lang.jvm.assemble(all(), settings, ["app/build.gradle.kts"], outlines)
+    let elements = done.elements.clone()
+    let resolver = aleph.lang.jvm.Resolver.build([aleph.lang.kotlin.library()], all(), elements, done.files, outlines)
+    let resolved = resolver.resolve(files[0], 0)
+    for e in resolver.take_external_elements() { elements.push(e.clone()) }
+    let checker = aleph.core.Checker.new(all())
+    checker.add(elements)
+    assert checker.resolution(files[0], done.files[0].file ?? 0, done.files[0].declarations, resolved) == []
+    resolution_rows(files[0], elements, resolved)
+}
+
+test "the lookup order and the written types bind a Kotlin file to what another declares" {
+    provide { std.sys.SystemFs } {
+        let rows = bound_rows(["lookup", "lookup_library"])?
+        for expected in [
+            // Members of a type that is taken over, and the constructor of one that is named.
+            "16 Base Exact extends lib.things.Base Exact",
+            "18 inherited Exact calls lib.things.Base.inherited Exact",
+            "19 common Exact reads lib.things.Base.common Exact",
+            // A companion's member, results that are written or are an expression body, an object's members.
+            "23 make Exact calls lib.things.Factory.Companion.make Exact",
+            "24 build Exact calls lib.things.Factory.build Exact", "24 ship Exact calls lib.things.Product.ship Exact",
+            "24 print Exact calls lib.things.Receipt.print Exact",
+            "25 register Exact calls lib.things.Registry.register Exact",
+            "26 size Exact reads lib.things.Registry.size Exact",
+            // A type parameter is what the receiver shows for it.
+            "30 ship Exact calls lib.things.Product.ship Exact", "31 title Exact reads lib.things.Product.title Exact",
+            // The parameters of functions passed to the library, loop variables, scope functions.
+            "35 ship Exact calls lib.things.Product.ship Exact", "36 title Exact reads lib.things.Product.title Exact",
+            "37 ship Exact calls lib.things.Product.ship Exact", "38 ship Exact calls lib.things.Product.ship Exact",
+            "39 ship Exact calls lib.things.Product.ship Exact", "40 title Exact reads lib.things.Product.title Exact",
+            "41 ship Exact calls lib.things.Product.ship Exact", "42 ship Exact calls lib.things.Product.ship Exact",
+            "43 ship Exact calls lib.things.Product.ship Exact",
+            // What a check or a cast says.
+            "47 ship Exact calls lib.things.Product.ship Exact", "49 print Exact calls lib.things.Receipt.print Exact",
+            "52 ship Exact calls lib.things.Product.ship Exact",
+            // The file before the imports of the package; overloads the argument decides; extensions by receiver.
+            "56 shared Exact calls shop.lookup.shared Exact", "57 overloaded Exact calls lib.things.overloaded Exact",
+            "58 describe Exact calls lib.things.describe Exact",
+            // What is outside stays outside, also under a name the repository has.
+            "60 send External calls org.outside.Client.send Exact",
+            "61 ship External calls org.outside.Client.ship Exact",
+            // Private to another file, and declared nowhere.
+            "62 hidden Unresolved NotFound", "63 nowhere Unresolved NotFound",
+            // Nothing shows the receiver: a member is not guessed, an extension is only a candidate.
+            "68 ship Unresolved ReceiverUnknown",
+            // A read on an unknown receiver is not given to an extension property of another type.
+            "70 size Unresolved ReceiverUnknown",
+        ] {
+            assert "$expected: ${rows.contains(expected)}" == "$expected: true"
+        }
+        let candidates: u64 = 0
+        for row in rows {
+            if row.starts_with("69 describe Candidate ") { candidates += row.split(" calls ").len() - 1 }
+        }
+        assert candidates == 2
+    }
+}
+
+test "super, this, enum entries, containers, local declarations and branches are typed" {
+    provide { std.sys.SystemFs } {
+        let rows = bound_rows(["typing", "lookup_library"])?
+        for expected in [
+            // The member taken over, and the own one.
+            "21 greet Exact calls shop.typing.Parent.greet Exact", "21 ship Exact calls lib.things.Product.ship Exact",
+            "22 greet Exact calls shop.typing.Child.greet Exact",
+            // An entry of an enum and what its type has, also on a parameter.
+            "26 FAST Exact reads shop.typing.Mode.FAST Exact", "26 label Exact calls shop.typing.Mode.label Exact",
+            "27 label Exact calls shop.typing.Mode.label Exact",
+            // Safe calls, a map's values in an index, in a loop taken apart and in the library.
+            "28 ship Exact calls lib.things.Product.ship Exact", "29 ship Exact calls lib.things.Product.ship Exact",
+            "30 ship Exact calls lib.things.Product.ship Exact", "31 ship Exact calls lib.things.Product.ship Exact",
+            "32 ship Exact calls lib.things.Product.ship Exact",
+            // An extension property of a known receiver.
+            "33 size Exact reads lib.things.size Exact",
+            // A function and an object declared in a body, a branch, the library's `run`.
+            "38 print Exact calls lib.things.Receipt.print Exact",
+            "42 inner Exact calls shop.typing.Child.locals.<anonymous>.inner Exact",
+            "42 print Exact calls lib.things.Receipt.print Exact", "44 ship Exact calls lib.things.Product.ship Exact",
+            "45 ship Exact calls lib.things.Product.ship Exact",
+            // A read on an unknown receiver names neither an extension function nor an extension property.
+            "50 stamp Unresolved ReceiverUnknown", "51 size Unresolved ReceiverUnknown",
+        ] {
+            assert "$expected: ${rows.contains(expected)}" == "$expected: true"
+        }
+    }
+}
+
+/// Every file as `path | row`, with the links of a row and the rows themselves sorted, then every
+/// element from outside as `kind name`: nothing of it says in which order the files were given.
+priv fn sorted_rows(files: Vec<aleph.core.FileFacts>) -> Vec<str> {
+    let outlines: Vec<aleph.core.FileFacts> = []
+    for f in files { outlines.push(aleph.core.outline(f.clone())) }
+    let settings = [
+        aleph.lang.jvm.SettingsFile { path: "settings.gradle.kts", text: "include(\":app\", \":one\", \":two\")" },
+    ]
+    let builds = ["app/build.gradle.kts", "one/build.gradle.kts", "two/build.gradle.kts"]
+    let done = aleph.lang.jvm.assemble(all(), settings, builds, outlines)
+    let elements = done.elements.clone()
+    let repository = elements.len()
+    let resolver = aleph.lang.jvm.Resolver.build([aleph.lang.kotlin.library()], all(), elements, done.files, outlines)
+    let rows: Vec<str> = []
+    let checker = aleph.core.Checker.new(all())
+    checker.add(elements)
+    for i in 0..files.len() {
+        let resolved = resolver.resolve(files[i], i)
+        let added = resolver.take_external_elements()
+        checker.add(added.view_of())
+        for e in added { elements.push(e.clone()) }
+        assert checker.resolution(files[i], done.files[i].file ?? 0, done.files[i].declarations, resolved) == []
+        for r in 0..files[i].references.len() {
+            let bucket = "${resolved.outcomes[r].bucket}".replace("Bucket.", "")
+            if resolved.outcomes[r].reason is .Some(why) { bucket.push(" $why".replace("Unbound.", "")) }
+            let links: Vec<str> = []
+            for l in resolved.links {
+                if l.reference != r { continue }
+                let kind = l.kind.replace("kotlin.", "")
+                let certainty = "${l.certainty}".replace("Certainty.", "")
+                let written_in = if elements[l.target].file is .Some(f) { elements[f].qualified_name.clone() } else { "" }
+                links.push(" $kind ${elements[l.target].qualified_name} $certainty [$written_in]")
+            }
+            let row = "${files[i].path} | ${files[i].references[r].line} ${files[i].references[r].name} $bucket"
+            links.sort()
+            for one in links { row.push(one) }
+            rows.push(row)
+        }
+    }
+    for i in repository..elements.len() {
+        rows.push("outside ${elements[i].kind} ${elements[i].qualified_name}")
+    }
+    rows.sort()
+    rows
+}
+
+/// Whether some row of the file at the path starts with the text.
+priv fn says(rows: Vec<str>, name: str, start: str) -> bool {
+    let wanted = "$name | $start"
+    for row in rows {
+        if row == wanted || row.starts_with("$wanted [") || row.starts_with("$wanted ") { return true }
+    }
+    false
+}
+
+priv fn expect_rows(rows: Vec<str>, name: str, expected: Vec<str>) {
+    for start in expected {
+        assert "$start: ${says(rows, name, start)}" == "$start: true"
+    }
+}
+
+test "the order of the files changes no row, and what is not sure is not claimed" {
+    provide { std.sys.SystemFs } {
+        let names = [
+            ("unsure", "app"), ("unsure_wildcard", "app"), ("outside_values", "app"), ("gone_import", "app"),
+            ("gone_import_other", "app"), ("circle_state", "app"), ("circle_use", "app"), ("deep_far", "app"),
+            ("deep_near", "app"), ("deep_chain", "app"), ("twin_one", "one"), ("twin_two", "two"), ("twin_use", "app"),
+        ]
+        let forwards: Vec<aleph.core.FileFacts> = []
+        let backwards: Vec<aleph.core.FileFacts> = []
+        for i in 0..names.len() {
+            let name = names[i].0.clone()
+            forwards.push(facts_at(name, "${names[i].1}/src/main/kotlin/shop/$name.kt")?)
+        }
+        for i in 0..names.len() {
+            let at = names.len() - 1 - i
+            let name = names[at].0.clone()
+            backwards.push(facts_at(name, "${names[at].1}/src/main/kotlin/shop/$name.kt")?)
+        }
+        let rows = sorted_rows(forwards)
+        let again = sorted_rows(backwards)
+        for row in rows { assert "$row: ${again.contains(row)}" == "$row: true" }
+        assert rows.len() == again.len()
+        let under = "app/src/main/kotlin/shop"
+        // A member of a type below, after a check, is not claimed to be inside the type above; a
+        // member the type takes over from outside is, and so is one the language writes.
+        expect_rows(
+            rows, "$under/unsure.kt",
+            [
+                "24 Shape.Companion Exact extension_of shop.unsure.Shape.Companion Exact", "28 roll Unresolved NotFound",
+                "29 id Unresolved NotFound", "31 printStackTrace Container calls shop.unsure.Failure Container",
+                "33 radius Unresolved NotFound", "37 copy Container calls shop.unsure.Point Container",
+                "38 component1 Container calls shop.unsure.Point Container",
+                "39 javaClass External reads kotlin.jvm.javaClass Exact",
+                "40 name Container reads shop.unsure.Mode Container", "41 label Exact calls shop.unsure.label Exact",
+                "42 valueOf Container calls shop.unsure.Mode Container",
+                "43 parse Exact calls shop.unsure.parse Exact", "44 absent Unresolved NotFound",
+            ],
+        )
+        expect_rows(rows, "$under/unsure_wildcard.kt", ["8 right External calls arrow.core.right Candidate"])
+        // A constant is a value its type holds, and what a file imports is what it uses.
+        for row in [
+            "outside jvm.external_value java.util.concurrent.TimeUnit.SECONDS",
+            "outside jvm.external_value java.util.concurrent.TimeUnit.MILLISECONDS",
+            "outside jvm.external_value org.lib.Http.OK", "outside jvm.external_value org.lib.level",
+            "outside jvm.external_callable org.lib.start",
+        ] {
+            assert "$row: ${rows.contains(row)}" == "$row: true"
+        }
+        for row in rows {
+            assert "$row: ${row.starts_with("outside jvm.external_type java.util.concurrent.TimeUnit.")}" == "$row: false"
+            assert "$row: ${row == "outside jvm.external_callable org.lib.level"}" == "$row: false"
+        }
+        // An import by name that names nothing is what the name means.
+        expect_rows(
+            rows, "$under/gone_import.kt",
+            [
+                "3 shop.gone.db.Order Unresolved NotFound", "6 Order Unresolved NotFound",
+                "7 total Unresolved ReceiverUnknown", "8 Order Unresolved NotFound", "9 ship Unresolved NotFound",
+            ],
+        )
+        // A header is looked up around its type, so no circle arises and both files agree.
+        expect_rows(
+            rows, "$under/circle_state.kt",
+            [
+                "15 helper Exact calls shop.circle.Base.helper Exact",
+                "20 helper Exact calls shop.circle.Base.helper Exact",
+            ],
+        )
+        expect_rows(rows, "$under/circle_use.kt", ["4 helper Exact calls shop.circle.Base.helper Exact"])
+        // What is too deep to work out stays so, whatever another file made the resolver remember.
+        expect_rows(
+            rows, "$under/deep_far.kt",
+            ["4 last Unresolved ReceiverUnknown", "5 last Exact calls shop.deep.P.last Exact"],
+        )
+        expect_rows(rows, "$under/deep_near.kt", ["4 last Exact calls shop.deep.P.last Exact"])
+        // Of two types of one name in two modules, neither is chosen.
+        let conf = "[one/src/main/kotlin/shop/twin_one.kt]"
+        let other = "[two/src/main/kotlin/shop/twin_two.kt]"
+        let key = "parameter_type shop.twin.Conf.Key Candidate"
+        expect_rows(
+            rows, "$under/twin_use.kt",
+            ["6 Key Candidate $key $conf $key $other", "6 Conf.Key Candidate $key $conf $key $other"],
+        )
+        let packages: u64 = 0
+        for row in rows {
+            if row.starts_with("$under/twin_use.kt | 4 ") { packages += row.split(" imports shop.twin Candidate").len() - 1 }
+        }
+        assert packages == 2
+    }
+}
+
+test "what the arguments, the branches and the receivers do not show is not claimed" {
+    provide { std.sys.SystemFs } {
+        let files: Vec<aleph.core.FileFacts> = []
+        for name in ["choice_far", "choice_near", "branches", "receivers", "type_order", "library_data"] {
+            files.push(facts_at(name, "app/src/main/kotlin/shop/$name.kt")?)
+        }
+        files.push(facts_at("seen_core", "one/src/main/kotlin/shop/seen_core.kt")?)
+        files.push(facts_at("seen_server", "two/src/main/kotlin/shop/seen_server.kt")?)
+        files.push(facts_at("seen_test", "one/src/test/kotlin/shop/seen_test.kt")?)
+        let rows = sorted_rows(files)
+        let under = "app/src/main/kotlin/shop"
+        // The argument decides between declarations of one name, wherever they are written.
+        let far = "[$under/choice_far.kt]"
+        let near = "[$under/choice_near.kt]"
+        expect_rows(
+            rows, "$under/choice_near.kt",
+            [
+                "17 weigh Exact calls shop.choice.weigh Exact $far",
+                "18 print Exact calls shop.choice.print Exact $far",
+                "19 store Exact calls shop.choice.Depot.store Exact $near",
+                "20 store Exact calls shop.choice.Depot.store Exact $near",
+                "21 store Exact calls shop.choice.Dock.store Exact $near",
+                "22 stamp Candidate calls shop.choice.stamp Candidate $far calls shop.choice.stamp Candidate $near",
+                "29 store Exact calls shop.choice.store Exact $near",
+            ],
+        )
+        // A value that comes from one of several ways has what they agree on.
+        expect_rows(
+            rows, "$under/branches.kt",
+            [
+                "31 handle Candidate calls shop.branches.Handler.handle Candidate",
+                "32 handle Candidate calls shop.branches.Handler.handle Candidate",
+                "34 handle Candidate calls shop.branches.Fast.handle Candidate",
+                "36 handle Candidate calls shop.branches.Slow.handle Candidate",
+                "38 handle Exact calls shop.branches.Alone.handle Exact",
+                "40 handle Exact calls shop.branches.Alone.handle Exact",
+                "42 handle Exact calls shop.branches.Alone.handle Exact",
+            ],
+        )
+        // The receivers around a name are tried from the nearest, and one that may have the name
+        // leaves what is further out unsure.
+        expect_rows(
+            rows, "$under/receivers.kt",
+            [
+                "32 validate Exact calls shop.receivers.validate Exact",
+                "36 append Candidate calls shop.receivers.Service.append Candidate",
+                "40 title Candidate calls shop.receivers.Service.title Candidate",
+                "44 validate Exact calls shop.receivers.validate Exact",
+                "48 label Exact reads shop.receivers.label Exact",
+                "53 active Candidate calls shop.receivers.Service.active Candidate",
+                "54 render Candidate calls shop.receivers.Service.render Candidate",
+                "60 commit Exact calls shop.receivers.commit Exact",
+                "61 render Candidate calls shop.receivers.Service.render Candidate",
+                "62 active Candidate calls shop.receivers.Service.active Candidate",
+                "67 render Exact calls shop.receivers.Service.render Exact",
+                "68 render Exact calls shop.receivers.Service.render Exact",
+            ],
+        )
+        // Instance members, companions and supertypes are reached from where Kotlin reaches them.
+        expect_rows(
+            rows, "$under/type_order.kt",
+            [
+                "18 log Exact calls shop.order.log Exact", "24 log Exact calls shop.order.log Exact",
+                "30 log Exact calls shop.order.Outer.log Exact", "41 create Exact calls shop.order.Parent.create Exact",
+                "59 helper Exact calls shop.order.helper Exact",
+                "64 load Exact calls shop.order.Config.Companion.load Exact",
+                "65 load Exact references_callable shop.order.Config.load Exact",
+                "73 shown Exact reads shop.order.Card.shown Exact",
+            ],
+        )
+        // What the library data says of functions that are passed values, and of where its names are.
+        expect_rows(
+            rows, "$under/library_data.kt",
+            [
+                "17 value Exact reads shop.data.Id.value Exact", "21 size Unresolved ReceiverUnknown",
+                "25 value External reads kotlin.Lazy.value Exact",
+                "26 println External calls kotlin.io.println Exact",
+                "26 listOf External calls kotlin.collections.listOf Exact",
+            ],
+        )
+        // Only what the source can see is offered: not the internal of another module, nor a test.
+        expect_rows(
+            rows, "one/src/main/kotlin/shop/seen_core.kt",
+            ["4 put Unresolved ReceiverUnknown", "5 deliver Unresolved NotFound"],
+        )
+        expect_rows(
+            rows, "one/src/test/kotlin/shop/seen_test.kt",
+            ["6 put Exact calls shop.seen.put Exact [one/src/test/kotlin/shop/seen_test.kt]"],
+        )
+    }
+}

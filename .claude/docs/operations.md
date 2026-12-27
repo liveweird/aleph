@@ -50,6 +50,10 @@ services:
     user: "1000:1000" # your `id -u` and `id -g`
 ```
 
+The parser step writes the files of a batch to `/scratch`, a tmpfs of 32 MiB in which nothing may run. It is open to
+any user, so the override above needs no line for it; the folder of a batch is the worker's alone and goes with the
+batch.
+
 ## Index jobs
 
 Registering a repository queues its first job, and the worker takes it within 2 seconds, or after the job it is on.
@@ -78,7 +82,11 @@ the candidates and refused ones among them, the entries left out for their names
 
 Of a job it logs `job=<id>` and then `attempt=<n> claimed`, `problem=<code>`, `closed=<status>` or `ended=` with
 `published`, `released`, `cancelled`, `lost_lease`, `failed` or `abandoned`. `queue=unavailable` is logged once when the
-queue cannot be read, `lease=not_renewed` and `heartbeat=failed` for each write that failed. No path is logged.
+queue cannot be read, `lease=not_renewed` and `heartbeat=failed` for each write that failed. A job that gets through
+its two passes logs the counts of files, elements, references, notes and faults with the time of each pass, and then
+`store_ms`. A parser or a plugin that fails is logged in its own words. A job that ends as `ANALYSIS_FAILED` logs
+`stray_rows=<n>` and up to 10 of those rows as element ids and counts, or `changed_kind=<name>` for each kind stored
+with another category than its plugin declares. No path is logged.
 
 Security events are lines of the form `level=info audit=<area>.<event> key="value"`; the format and the list of events
 are in `security.md`.

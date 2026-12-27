@@ -1,0 +1,354 @@
+/// The whole job over a repository of the golden corpus, with a parser that replays what the real
+/// one wrote for those files.
+namespace aleph_worker
+
+/// A parser tool made of shell. A file of the corpus gets the stream the real parser wrote for it;
+/// any other file is a source file with nothing in it.
+priv const REPLAY: str = r##"#!/bin/sh
+here=${0%/*}
+corpus=$(cat "$here/corpus")
+list=$2
+tab=$(printf '\t')
+cat "$corpus/golden/header.syntax"
+top=$(awk -F'\t' '$1 == "S" && $4 == "source_file" { print $2 }' "$corpus/golden/header.syntax")
+files=0
+while IFS=$tab read -r id path; do
+    files=$((files + 1))
+    found=
+    for source in "$corpus"/corpus/*.kt; do
+        if cmp -s "$source" "$path"; then found=$(basename "$source" .kt); break; fi
+    done
+    if [ -n "$found" ]; then
+        sed -e '/^Z/d' -e "s/^\([FE]\)${tab}1${tab}/\1${tab}${id}${tab}/" "$corpus/golden/$found.syntax"
+    else
+        bytes=$(($(wc -c < "$path")))
+        printf 'F\t%s\t%s\nN\t0\t%s\t0\t0\t%s\t0\nE\t%s\tok\t1\t0\n' "$id" "$bytes" "$top" "$bytes" "$id"
+    fi
+done < "$list"
+printf 'Z\t%s\n' $files
+"##
+
+priv const REPLAY_CORPUS: str = "pkg/aleph/lang/kotlin/testdata"
+
+/// A folder with the replaying tool under `tools/` and an empty `scratch/`.
+priv fn replay_bench() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let root = parser_bench("")?
+    let replay: [u8] = REPLAY
+    std.sys.Fs.write_atomic("$root/tools/replay", replay)?
+    let tool = std.path.OsPath.from_str("$root/tools/parse-kotlin")
+    let file = std.sys.Fs.open_mode_os(tool, .Truncate, 448)?
+    let start: [u8] = "#!/bin/sh\nexec sh \"$${0%/*}/replay\" \"$$@\"\n"
+    let written: Result<(), std.sys.IoError> = try std.sys.Fs.write_all(file, start)
+    std.sys.Fs.close(file)?
+    written?
+    let corpus: [u8] = std.sys.Fs.resolve(REPLAY_CORPUS)?
+    std.sys.Fs.write_atomic("$root/tools/corpus", corpus)?
+    root
+}
+
+priv const SHOP_MAIN: str = "app/src/main/kotlin/shop"
+priv const SHOP_TEST: str = "app/src/test/kotlin/shop"
+
+/// A repository `shop` under a root of its own: one Gradle module with files of the corpus.
+priv fn shop() -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let (pid, nonce) = std.sys.Fs.temp_seed("shop")
+    let root = "/tmp/aleph-shop-$pid-$nonce"
+    let path = "$root/shop"
+    std.sys.Fs.make_dir_all("$path/$SHOP_MAIN")?
+    std.sys.Fs.make_dir_all("$path/$SHOP_TEST")?
+    std.sys.Fs.write("$path/settings.gradle.kts", std.slice.to_vec<u8>("include(\":app\")\n"))?
+    for (name, folder) in [("kinds", SHOP_MAIN), ("properties", SHOP_MAIN), ("broken", SHOP_MAIN), ("dependencies", SHOP_TEST)] {
+        let source = std.sys.Fs.read("$REPLAY_CORPUS/corpus/${name}.kt")?
+        std.sys.Fs.write("$path/$folder/${name}.kt", source)?
+    }
+    let _ = git_in(path, ["init", "-q", "-b", "main"])?
+    let _ = git_in(path, ["add", "-A"])?
+    let _ = git_in(path, ["-c", "user.name=a", "-c", "user.email=a@example.test", "commit", "-qm", "shop"])?
+    root
+}
+
+/// The one text a query answers, empty for none.
+priv fn one(query: str) -> str needs { sql.Db } fails { sql.Error } {
+    let found: Option<str> = sql.unsafe_raw(query).scalar_opt<str>()?
+    found ?? ""
+}
+
+/// What must hold of the stored elements and rows of a revision: a count of what breaks each rule,
+/// and nothing when nothing does.
+priv fn broken_in(revision: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let r = "$revision"
+    let checks: Vec<(str, str)> = [
+        ("dense", "SELECT (max(id) + 1 - count(*))::TEXT FROM elements WHERE revision_id = $r"),
+        ("range", "SELECT count(*)::TEXT FROM elements p JOIN elements c ON c.revision_id = p.revision_id AND c.parent_id = p.id WHERE p.revision_id = $r AND NOT c.is_external AND NOT (c.id > p.id AND c.last_id <= p.last_id)"),
+        ("ends", "SELECT count(*)::TEXT FROM (SELECT source_id, target_id FROM dependencies WHERE revision_id = $r UNION ALL SELECT source_id, target_id FROM dependency_rollups WHERE revision_id = $r) d WHERE NOT EXISTS (SELECT 1 FROM elements e WHERE e.revision_id = $r AND e.id = d.source_id) OR NOT EXISTS (SELECT 1 FROM elements e WHERE e.revision_id = $r AND e.id = d.target_id)"),
+        ("kinds", "SELECT count(*)::TEXT FROM (SELECT kind_id, 'ELEMENT' AS target FROM elements WHERE revision_id = $r UNION ALL SELECT kind_id, 'DEPENDENCY' FROM dependencies WHERE revision_id = $r UNION ALL SELECT kind_id, 'DEPENDENCY' FROM unresolved_references WHERE revision_id = $r UNION ALL SELECT kind_id, 'DEPENDENCY' FROM dependency_rollups WHERE revision_id = $r) u WHERE NOT EXISTS (SELECT 1 FROM kinds k WHERE k.id = u.kind_id AND k.target = u.target)"),
+        ("files", "SELECT count(*)::TEXT FROM files f LEFT JOIN elements e ON e.revision_id = f.revision_id AND e.id = f.element_id WHERE f.revision_id = $r AND f.plugin IS NOT NULL AND (e.path IS DISTINCT FROM f.path OR e.file_status IS DISTINCT FROM f.status)"),
+    ]
+    let out: Vec<str> = []
+    for (name, query) in checks {
+        let found = one(query)?
+        if found != "0" { out.push("$name=$found") }
+    }
+    std.text.join(out, " ")
+}
+
+test "rows the sums could not take fail the job, and the log counts them and names a few" {
+    provide { std.sys.Stdio.Capture } {
+        let rows: Vec<str> = []
+        for i in 0..13u64 { rows.push("unresolved file=1 source=$i") }
+        let failed = stray_failure(7, rows.view_of())
+        assert problem_code(failed.problem) == "ANALYSIS_FAILED" && failed.detail == ""
+        let logged = std.sys.Stdio.CaptureControl.stderr_text()?
+        assert logged.contains("job=7 stray_rows=13") && logged.contains("source=9\"") && !logged.contains("source=10\"")
+    }
+}
+
+@tag("db")
+test "a job stores what both passes found, and the sweeper takes all of it away" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_passes")?) } {
+            migrated("t_passes")?
+            let root = shop()?
+            let job = queued("shop", 10)?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Capture } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                assert run_next(root, Limits.standard(), signals)? is .Published
+                let first = current()?
+                assert broken_in(first)? == ""
+                assert files_of(first)? == "$SHOP_MAIN/broken.kt SYNTAX_ERRORS 138 11, $SHOP_MAIN/kinds.kt INDEXED 1882 91, $SHOP_MAIN/properties.kt INDEXED 1701 84, $SHOP_TEST/dependencies.kt INDEXED 2121 92"
+                assert one("SELECT count(*)::TEXT FROM files WHERE NOT references_read")? == "0"
+                assert one("SELECT concat_ws(' ', count(*) > 40, count(*) FILTER (WHERE is_external) > 0, count(*) FILTER (WHERE category = 'TYPE') > 5) FROM elements")? == "t t t"
+                // The test file is the only test code.
+                assert one("SELECT concat_ws(' ', sum(test_count) > 0, sum(test_count) < sum(count)) FROM dependency_rollups WHERE level = 'MODULE'")? == "t t"
+                assert one("SELECT string_agg(DISTINCT level, ' ' ORDER BY level) FROM dependency_rollups")? == "FILE MODULE NAMESPACE"
+                // The module is named by the settings file, which the job has read.
+                assert one("SELECT string_agg(concat_ws(' ', name, qualified_name), ', ' ORDER BY id) FROM elements WHERE category = 'MODULE' AND NOT is_external")? == "root root, app :app, main :app/main, test :app/test"
+                assert one("SELECT concat_ws(' ', count(*) > 0, min(cardinality(lines)) >= 1) FROM dependencies")? == "t t"
+                assert one("SELECT concat_ws(' ', count(*) > 0, count(*) = count(DISTINCT id)) FROM unresolved_references")? == "t t"
+                assert one("SELECT concat_ws(' ', (SELECT sum(value) FROM revision_counts WHERE metric = 'elements') = (SELECT count(*) FROM elements WHERE NOT is_external), (SELECT sum(value) FROM revision_counts WHERE metric LIKE 'dependencies.%') > 0, (SELECT sum(value) FROM revision_counts WHERE metric = 'resolution.references') = (SELECT sum(value) FROM revision_counts WHERE metric LIKE 'resolution.%' AND metric <> 'resolution.references'))")? == "t t t"
+                assert one("SELECT concat_ws(' ', count(*), min(version) LIKE '%tree-sitter%') FROM revision_components WHERE component = 'parser.kotlin'")? == "1 t"
+                assert job_text(job)? == "SUCCEEDED 1"
+                assert one("SELECT concat_ws(' ', files_done, files_total) FROM index_jobs")? == "4 4"
+                let logged = std.sys.Stdio.CaptureControl.stderr_text()?
+                assert logged.contains("faults=0") && !logged.contains(root) && !logged.contains("shop/")
+
+                // The next job's revision replaces it, and ten minutes on every large row goes.
+                let repository = sql"SELECT id FROM repositories".scalar<i64>()?
+                let _ = another_job(repository, 20)?
+                assert run_next(root, small_batches(), signals)? is .Published
+                let second = current()?
+                assert second != first && broken_in(second)? == ""
+                assert one("SELECT concat_ws(' ', (SELECT count(*) FROM elements WHERE revision_id = $first) = (SELECT count(*) FROM elements WHERE revision_id = $second), (SELECT count(*) FROM dependencies WHERE revision_id = $first) = (SELECT count(*) FROM dependencies WHERE revision_id = $second), (SELECT count(*) FROM dependency_rollups WHERE revision_id = $first) = (SELECT count(*) FROM dependency_rollups WHERE revision_id = $second))")? == "t t t"
+                while sweep(now_ms() + 3_600_000)? {}
+                assert one("SELECT ((SELECT count(*) FROM elements WHERE revision_id = $first) + (SELECT count(*) FROM dependencies WHERE revision_id = $first) + (SELECT count(*) FROM dependency_rollups WHERE revision_id = $first) + (SELECT count(*) FROM unresolved_references WHERE revision_id = $first) + (SELECT count(*) FROM files WHERE revision_id = $first))::TEXT")? == "0"
+                assert one("SELECT status FROM revisions WHERE id = $first")? == "SWEPT"
+                assert broken_in(second)? == ""
+            }
+            std.sys.Fs.remove_tree(root)?
+            sql.exec_script("DROP SCHEMA t_passes CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a job whose parser is missing fails and keeps nothing" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_parser")?) } {
+            migrated("t_parser")?
+            let root = shop()?
+            let job = queued("shop", 10)?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                let duty = Duty.new(root)
+                let bench = parser_bench("")?
+                duty.parser = parser_bench_settings(bench)
+                duty.parser.tools = "/nowhere"
+                let claim = claimed("w", now_ms())?
+                assert duty.index(signals, move claim) is .Failed
+                assert job_text(job)? == "FAILED 1 PARSER_UNAVAILABLE NO_TOOL" && current()? == 0
+                std.sys.Fs.remove_tree(bench)?
+            }
+            std.sys.Fs.remove_tree(root)?
+            sql.exec_script("DROP SCHEMA t_parser CASCADE")?
+        }
+    }
+}
+
+/// Settings files that name 12,000 modules between them, committed to the shop.
+priv fn crowd(root: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let path = "$root/shop"
+    let text = ""
+    for i in 0..4_000u64 { text.push("include(\":p$i\")\n") }
+    for name in ["a", "b", "c"] {
+        std.sys.Fs.make_dir_all("$path/$name")?
+        std.sys.Fs.write("$path/$name/settings.gradle", std.slice.to_vec<u8>(text))?
+    }
+    let _ = git_in(path, ["add", "-A"])?
+    let _ = git_in(path, ["-c", "user.name=a", "-c", "user.email=a@example.test", "commit", "-qm", "crowd"])?
+}
+
+@tag("db")
+test "build files that are too many, too large or name too many modules fail the job, which says which" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_oversize")?) } {
+            migrated("t_oversize")?
+            let root = shop()?
+            crowd(root)?
+            let first = queued("shop", 10)?
+            let _ = sql"UPDATE index_jobs SET status = 'CANCELLED', finished_at = 1 WHERE id = $first".exec()?
+            let repository = sql"SELECT id FROM repositories".scalar<i64>()?
+            let few = Limits.standard()
+            few.project_texts = 3
+            let small = Limits.standard()
+            small.project_text_bytes = 100
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                for (limits, word) in [(few, "PROJECT_FILES"), (small, "PROJECT_TEXT"), (Limits.standard(), "MODULES")] {
+                    let job = another_job(repository, 20)?
+                    assert run_next(root, limits, signals)? is .Failed
+                    assert job_text(job)? == "FAILED 1 BUILD_TOO_LARGE $word"
+                    assert one("SELECT count(*)::TEXT FROM elements")? == "0" && current()? == 0
+                }
+            }
+            std.sys.Fs.remove_tree(root)?
+            sql.exec_script("DROP SCHEMA t_oversize CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a stop, a cancel and a lost lease end a job in the second pass and while its results are written" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_between")?) } {
+            migrated("t_between")?
+            let root = shop()?
+            let bench = replay_bench()?
+            let first = queued("shop", 10)?
+            let _ = sql"UPDATE index_jobs SET status = 'CANCELLED', finished_at = 1 WHERE id = $first".exec()?
+            let repository = sql"SELECT id FROM repositories".scalar<i64>()?
+            sql.exec_script("CREATE FUNCTION cancelled() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN UPDATE index_jobs SET cancel_requested_at = 1 WHERE status = ''RUNNING''; RETURN NULL; END'; CREATE FUNCTION taken() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN UPDATE index_jobs SET lease_owner = ''other'', attempt = attempt + 1 WHERE status = ''RUNNING''; RETURN NULL; END'")?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                // The second pass writes dependencies as it goes; the other three tables follow it.
+                for table in ["dependencies", "elements", "dependency_rollups", "revision_counts"] {
+                    for (deed, left) in [("stop", "PENDING 1"), ("cancelled", "CANCELLED 1"), ("taken", "RUNNING 2")] {
+                        let job = another_job(repository, 20)?
+                        if deed != "stop" {
+                            sql.exec_script("CREATE TRIGGER at_write AFTER INSERT ON $table FOR EACH STATEMENT EXECUTE FUNCTION $deed()")?
+                        }
+                        let duty = Duty.new(root)
+                        duty.limits = small_batches()
+                        duty.parser = parser_bench_settings(bench)
+                        let claim = claimed("w", now_ms())?
+                        let ended: Ended = if deed == "stop" {
+                            provide { Meddle("INSERT INTO \"$table\"", .Stop, root) } { duty.index(signals, move claim) }
+                        } else {
+                            duty.index(signals, move claim)
+                        }
+                        let expected: Ended = if deed == "stop" { .Released } else if deed == "cancelled" { .Cancelled } else { .Lost }
+                        assert "$table $deed ${word_of(ended)}" == "$table $deed ${word_of(expected)}"
+                        assert job_text(job)? == left && current()? == 0
+                        assert std.sys.Fs.list("$bench/scratch")?.len() == 0
+                        sql.exec_script("DROP TRIGGER IF EXISTS at_write ON $table; UPDATE index_jobs SET status = 'CANCELLED', finished_at = 1, lease_owner = NULL, lease_until = NULL, heartbeat_at = NULL, phase = NULL WHERE status IN ('PENDING', 'RUNNING'); UPDATE revisions SET status = 'DISCARDED', discarded_at = 1 WHERE status = 'BUILDING'")?
+                    }
+                }
+            }
+            std.sys.Fs.remove_tree(bench)?
+            std.sys.Fs.remove_tree(root)?
+            sql.exec_script("DROP SCHEMA t_between CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a job leaves the planner knowing the rows of its revision, and publishes when it cannot" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_analyzed")?) } {
+            migrated("t_analyzed")?
+            let root = shop()?
+            let bench = replay_bench()?
+            let first = queued("shop", 10)?
+            let repository = sql"SELECT id FROM repositories".scalar<i64>()?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Capture } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                let duty = Duty.new(root)
+                duty.parser = parser_bench_settings(bench)
+                assert duty.index(signals, claimed("w", now_ms())?) is .Published
+                assert job_text(first)? == "SUCCEEDED 1"
+                let revision = current()?
+                let analyzed_tables = "SELECT string_agg(relname, ' ' ORDER BY relname) FROM pg_stat_user_tables WHERE schemaname = 't_analyzed' AND last_analyze IS NOT NULL"
+                assert one(analyzed_tables)? == "dependencies dependency_rollups elements unresolved_references"
+                // Each was sampled with the rows of the revision in it, not before them.
+                assert one("SELECT string_agg(tablename || ' ' || most_common_vals::TEXT, ', ' ORDER BY tablename) FROM pg_stats WHERE schemaname = 't_analyzed' AND attname = 'revision_id'")? == "dependencies {$revision}, dependency_rollups {$revision}, elements {$revision}, unresolved_references {$revision}"
+
+                let second = another_job(repository, 20)?
+                let claim = claimed("w", now_ms())?
+                let ended: Ended = provide { Meddle("ANALYZE ", .Break, root) } { duty.index(signals, move claim) }
+                assert ended is .Published
+                assert job_text(second)? == "SUCCEEDED 1" && current()? != revision
+                let logged = std.sys.Stdio.CaptureControl.stderr_text()?
+                for table in ["elements", "dependencies", "dependency_rollups", "unresolved_references"] {
+                    assert logged.contains("job=$second analyze=failed table=$table\n")
+                }
+            }
+            std.sys.Fs.remove_tree(bench)?
+            std.sys.Fs.remove_tree(root)?
+            sql.exec_script("DROP SCHEMA t_analyzed CASCADE")?
+        }
+    }
+}
+
+test "each way a parser gives up is a code of the job, with a word where the code has several" {
+    let faults: Vec<ParserFault> = [.TooLong, .TooManyFailures, .ForbiddenCall, .NoTool, .WrongTool, .Sandbox, .Scratch, .Broken]
+    let said_of: Vec<str> = []
+    for fault in faults {
+        let failed = parser_failure(fault)
+        said_of.push("${problem_code(failed.problem)} ${failed.detail}")
+    }
+    assert said_of == [
+        "PARSER_TIME_LIMIT ", "TOO_MANY_FAILED_FILES ", "PARSER_FORBIDDEN_CALL ", "PARSER_UNAVAILABLE NO_TOOL",
+        "PARSER_UNAVAILABLE WRONG_TOOL", "PARSER_UNAVAILABLE SANDBOX", "PARSER_UNAVAILABLE SCRATCH",
+        "PARSER_UNAVAILABLE BROKEN",
+    ]
+}
+
+@tag("db")
+test "an empty file has no line, and a kind stored with another category fails the next job" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_kinds")?) } {
+            migrated("t_kinds")?
+            let root = shop()?
+            let bench = replay_bench()?
+            let path = "$root/shop"
+            let nothing: Vec<u8> = []
+            std.sys.Fs.write("$path/$SHOP_MAIN/empty.kt", nothing)?
+            let _ = git_in(path, ["add", "-A"])?
+            let _ = git_in(path, ["-c", "user.name=a", "-c", "user.email=a@example.test", "commit", "-qm", "empty"])?
+            let first = queued("shop", 10)?
+            let repository = sql"SELECT id FROM repositories".scalar<i64>()?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                let duty = Duty.new(root)
+                duty.parser = parser_bench_settings(bench)
+                assert duty.index(signals, claimed("w", now_ms())?) is .Published
+                assert job_text(first)? == "SUCCEEDED 1"
+                assert one("SELECT concat_ws(' ', f.status, f.lines, e.line_start, e.line_end) FROM files f JOIN elements e ON e.revision_id = f.revision_id AND e.id = f.element_id WHERE f.path LIKE '%empty.kt'")? == "INDEXED 0 1 1"
+                let published = current()?
+                // As if an earlier version of the plugin had declared this kind as a value.
+                assert sql"UPDATE kinds SET category = 'VALUE' WHERE target = 'ELEMENT' AND name = 'kotlin.class'".exec()? == 1
+                let second = another_job(repository, 20)?
+                assert duty.index(signals, claimed("w", now_ms())?) is .Failed
+                assert job_text(second)? == "FAILED 1 ANALYSIS_FAILED" && current()? == published
+            }
+            std.sys.Fs.remove_tree(bench)?
+            std.sys.Fs.remove_tree(root)?
+            sql.exec_script("DROP SCHEMA t_kinds CASCADE")?
+        }
+    }
+}

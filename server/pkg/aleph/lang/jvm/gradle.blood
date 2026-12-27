@@ -1,0 +1,285 @@
+/// What a Gradle settings file says about the projects of a build, read without running Gradle.
+/// It takes the literal forms only: `include`, the root project's name and a `projectDir` of one
+/// string. Whatever else would change the projects is reported as unread, and the build files then
+/// say what the modules are (`layout.blood`). The text is the repository's, so what is taken from
+/// it is bounded.
+namespace aleph.lang.jvm
+
+const MAX_SETTINGS_BYTES: u64 = 1_048_576
+/// More projects, and deeper project paths, than any real build has.
+const MAX_PROJECTS: u64 = 4_000
+const MAX_PATH_PARTS: u64 = 32
+
+/// What one settings file says.
+pub struct Settings {
+    /// `rootProject.name`, or empty.
+    pub root_name: str,
+    /// Included project paths such as `:a:b`, each once, in order of first mention.
+    pub projects: Vec<str>,
+    /// Projects whose directory is not the one their path gives: the path and the written directory.
+    pub directories: Vec<(str, str)>,
+    /// The lines of statements that could not be read.
+    pub unread: Vec<u64>,
+    priv seen: std.BTreeSet<str>,
+}
+
+@derive(Eq, Show, Copy)
+priv enum TokenSort {
+    Word
+    /// A string literal.
+    Text
+    /// A string with something to fill in: its value is not in the file.
+    Template
+    Mark
+}
+
+priv struct Token {
+    sort: TokenSort,
+    text: str,
+    line: u64,
+    /// Whether a line ended between the token before and this one.
+    starts_line: bool,
+}
+
+/// Whether the statement at `at` changes the projects in a way that is not read.
+priv fn is_beyond_reading(tokens: Vec<Token>, at: u64) -> bool {
+    if is_word(tokens, at, "includeFlat") { return true }
+    if is_word(tokens, at, "include") && follows_dot(tokens, at) && at >= 2 && is_word(tokens, at - 2, "settings") {
+        return true
+    }
+    // `apply from: "other.gradle"` and `apply(from = "other.gradle.kts")`.
+    is_word(tokens, at, "apply")
+        && (is_word(tokens, at + 1, "from") || (is_mark(tokens, at + 1, "(") && is_word(tokens, at + 2, "from")))
+}
+
+/// Whether the value that ends before `at` is the whole of its expression.
+priv fn ends_value(tokens: Vec<Token>, at: u64) -> bool {
+    at >= tokens.len() || tokens[at].starts_line || is_mark(tokens, at, ",") || is_mark(tokens, at, ")")
+        || is_mark(tokens, at, ";") || is_mark(tokens, at, "}")
+}
+
+/// Reads a settings file: Kotlin when its path ends in `.kts`, else Groovy.
+pub fn read_settings(path: str, text: str) -> Settings {
+    let out = Settings { root_name: "", projects: [], directories: [], unread: [], seen: std.BTreeSet.new() }
+    if text.len() > MAX_SETTINGS_BYTES {
+        out.unread.push(1)
+        return out
+    }
+    let tokens = tokens_of(text, path.ends_with(".kts"))
+    let at: u64 = 0
+    while at < tokens.len() {
+        if is_beyond_reading(tokens, at) {
+            out.unread.push(tokens[at].line)
+            at += 1
+        } else if is_word(tokens, at, "include") && !follows_dot(tokens, at) {
+            at = read_include(tokens, at, mut out)
+        } else if is_word(tokens, at, "rootProject") && is_mark(tokens, at + 1, ".") && is_word(tokens, at + 2, "name")
+            && is_mark(tokens, at + 3, "=") {
+            if sort_of(tokens, at + 4) == .Some(.Text) && ends_value(tokens, at + 5) {
+                out.root_name = tokens[at + 4].text.clone()
+            } else {
+                out.unread.push(tokens[at].line)
+            }
+            at += 4
+        } else if is_word(tokens, at, "project") && !follows_dot(tokens, at) && is_mark(tokens, at + 1, "(")
+            && sort_of(tokens, at + 2) == .Some(.Text) && is_mark(tokens, at + 3, ")") && is_mark(tokens, at + 4, ".")
+            && is_word(tokens, at + 5, "projectDir") && is_mark(tokens, at + 6, "=") {
+            read_directory(tokens, at, mut out)
+            at += 7
+        } else {
+            at += 1
+        }
+    }
+    out
+}
+
+priv fn sort_of(tokens: Vec<Token>, at: u64) -> Option<TokenSort> {
+    if at < tokens.len() { .Some(tokens[at].sort) } else { .None }
+}
+
+priv fn is_word(tokens: Vec<Token>, at: u64, word: str) -> bool {
+    at < tokens.len() && tokens[at].sort == .Word && tokens[at].text == word
+}
+
+priv fn is_mark(tokens: Vec<Token>, at: u64, mark: str) -> bool {
+    at < tokens.len() && tokens[at].sort == .Mark && tokens[at].text == mark
+}
+
+priv fn follows_dot(tokens: Vec<Token>, at: u64) -> bool { at > 0 && is_mark(tokens, at - 1, ".") }
+
+/// `include(":a", ":b")` and the Groovy `include ':a', ':b'`. Returns where to read on.
+priv fn read_include(tokens: Vec<Token>, at: u64, mut out: Settings) -> u64 {
+    let line = tokens[at].line
+    let next = at + 1
+    if is_mark(tokens, next, "(") {
+        next += 1
+        while next < tokens.len() && !is_mark(tokens, next, ")") {
+            if tokens[next].sort == .Text && (is_mark(tokens, next + 1, ",") || is_mark(tokens, next + 1, ")")) {
+                add_project(tokens[next].text, line, mut out)
+            } else if !is_mark(tokens, next, ",") {
+                out.unread.push(line)
+                return next
+            }
+            next += 1
+        }
+        return next + 1
+    }
+    // A property or a block of that name, not the statement.
+    if next >= tokens.len() || tokens[next].starts_line || is_mark(tokens, next, "=") { return next }
+    while next < tokens.len() && tokens[next].sort == .Text && ends_value(tokens, next + 1) {
+        add_project(tokens[next].text, line, mut out)
+        if !is_mark(tokens, next + 1, ",") { return next + 1 }
+        next += 2
+    }
+    out.unread.push(line)
+    next
+}
+
+/// `:a:b`, with or without its first colon. A part that could not be a directory name is refused.
+priv fn project_path(written: str) -> Option<str> {
+    let path = ""
+    let parts: u64 = 0
+    for part in written.split(":") {
+        if part == "" { continue }
+        if part == "." || part == ".." || part.contains("/") || part.contains("\\") || part.contains("*") {
+            return .None
+        }
+        parts += 1
+        if parts > MAX_PATH_PARTS { return .None }
+        path.push(":")
+        path.push(part)
+    }
+    if path == "" { .None } else { .Some(path) }
+}
+
+priv fn add_project(written: str, line: u64, mut out: Settings) {
+    let .Some(path) = project_path(written) else {
+        out.unread.push(line)
+        return
+    }
+    if out.seen.contains(path) { return }
+    if out.projects.len() >= MAX_PROJECTS {
+        out.unread.push(line)
+        return
+    }
+    out.seen.insert(path.clone())
+    out.projects.push(path)
+}
+
+/// The value of `project(":a").projectDir`: `file("x")`, `File("x")` or `new File(rootDir, "x")`.
+priv fn read_directory(tokens: Vec<Token>, at: u64, mut out: Settings) {
+    let line = tokens[at].line
+    let next = at + 7
+    if is_word(tokens, next, "new") { next += 1 }
+    let call = (is_word(tokens, next, "file") || is_word(tokens, next, "File")) && is_mark(tokens, next + 1, "(")
+    next += 2
+    if (is_word(tokens, next, "rootDir") || is_word(tokens, next, "settingsDir")) && is_mark(tokens, next + 1, ",") {
+        next += 2
+    }
+    let path = project_path(tokens[at + 2].text)
+    if call && sort_of(tokens, next) == .Some(.Text) && is_mark(tokens, next + 1, ")") && path is .Some(_) {
+        if path is .Some(p) { out.directories.push((p.clone(), tokens[next].text.clone())) }
+    } else {
+        out.unread.push(line)
+    }
+}
+
+priv fn is_word_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b >= 128
+}
+
+priv fn starts(bytes: [u8], at: u64, mark: str) -> bool {
+    at <= bytes.len() && bytes.len() - at >= mark.len() && std.bytes.starts_with(bytes[at..bytes.len()], mark)
+}
+
+/// The words, strings and marks of a script, without its comments.
+priv fn tokens_of(text: str, comments_nest: bool) -> Vec<Token> {
+    let bytes: [u8] = text
+    let out: Vec<Token> = []
+    let at: u64 = 0
+    let line: u64 = 1
+    let starts_line = true
+    while at < bytes.len() {
+        let b = bytes[at]
+        if b == '\n' {
+            line += 1
+            starts_line = true
+            at += 1
+        } else if b == ' ' || b == '\t' || b == '\r' {
+            at += 1
+        } else if starts(bytes, at, "//") {
+            at = std.bytes.find_byte(bytes, at, bytes.len(), '\n')
+        } else if starts(bytes, at, "/*") {
+            at = skip_comment(bytes, at, comments_nest, mut line)
+        } else if b == '"' || b == '\'' {
+            let first = line
+            let value: Vec<u8> = []
+            let template = read_string(bytes, mut at, mut line, mut value)
+            let sort = if template { TokenSort.Template } else { TokenSort.Text }
+            out.push(Token { sort, text: std.text.from_utf8_lossy(value.view_of()), line: first, starts_line })
+            starts_line = false
+        } else if is_word_byte(b) {
+            let start = at
+            while at < bytes.len() && is_word_byte(bytes[at]) { at += 1 }
+            let word = std.text.from_utf8_lossy(bytes[start..at])
+            out.push(Token { sort: .Word, text: word, line, starts_line })
+            starts_line = false
+        } else {
+            let mark = std.text.from_utf8_lossy(bytes[at..(at + 1)])
+            out.push(Token { sort: .Mark, text: mark, line, starts_line })
+            starts_line = false
+            at += 1
+        }
+    }
+    out
+}
+
+/// Past a block comment. Kotlin nests them, Groovy does not.
+priv fn skip_comment(bytes: [u8], from: u64, comments_nest: bool, mut line: u64) -> u64 {
+    let at = from
+    let depth: u64 = 0
+    while at < bytes.len() {
+        if starts(bytes, at, "/*") && (comments_nest || depth == 0) {
+            depth += 1
+            at += 2
+        } else if starts(bytes, at, "*/") {
+            depth -= 1
+            at += 2
+            if depth == 0 { return at }
+        } else {
+            if bytes[at] == '\n' { line += 1 }
+            at += 1
+        }
+    }
+    at
+}
+
+/// Reads the string that starts at `at` into `value` and returns whether it has something to fill
+/// in. Three quotes open a string that only three close.
+priv fn read_string(bytes: [u8], mut at: u64, mut line: u64, mut value: Vec<u8>) -> bool {
+    let quote = bytes[at]
+    let triple = at + 2 < bytes.len() && bytes[at + 1] == quote && bytes[at + 2] == quote
+    let width: u64 = if triple { 3 } else { 1 }
+    at += width
+    let template = false
+    while at < bytes.len() {
+        let b = bytes[at]
+        if b == quote && (!triple || (at + 2 < bytes.len() && bytes[at + 1] == quote && bytes[at + 2] == quote)) {
+            at += width
+            return template
+        }
+        if b == '\n' {
+            if !triple { return true }
+            line += 1
+        }
+        if b == '\\' && !triple && at + 1 < bytes.len() && bytes[at + 1] != '\n' {
+            value.push(bytes[at + 1])
+            at += 2
+            continue
+        }
+        if b == '$' && quote == '"' { template = true }
+        value.push(b)
+        at += 1
+    }
+    true
+}

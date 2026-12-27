@@ -70,25 +70,42 @@ highest id, which is the open one if there is one.
   published or swept in between be served half full.
 - The status only moves forward, `SWEEPING` is committed with the first delete, and a published revision's rows never
   change. So statements that each found it readable have each read all of them.
+- What reads the elements, dependencies and unresolved names of a revision takes several statements. It asks once, as
+  the first read of one `REPEATABLE READ` transaction (`one_snapshot`), where every later statement sees the moment of
+  that check.
 - The sweeper takes a revision's row with `FOR UPDATE SKIP LOCKED` and holds it while it deletes, so two workers never
   work on one. It deletes large rows only: the revision, `revision_counts` and `revision_components` stay.
 - `files` has no foreign key, like every large table. Its paths sort by bytes (`COLLATE "C"`).
-- `revision_counts` holds `(metric, key, value)`: `files` by status, `no_language` and `without_references` (the
-  indexed files whose `references_read` is false), `skipped` by reason, `unlisted` by reason, `plugin` by id, `bytes`/`read` and `lines`/`read`. A count that would be zero has no row, except
-  `no_language`, `bytes` and `lines`.
+- `revision_counts` holds `(metric, key, value)`: `files` by status, `no_language` and `without_references` (the files
+  read in the first pass and not in the second), `skipped` by reason, `unlisted` by reason, `plugin` by id,
+  `bytes`/`read` and `lines`/`read`; `elements` by category (external ones are not in it); `dependencies.exact`,
+  `dependencies.container` and `dependencies.candidate` by dependency category; `resolution.references` and one
+  `resolution.<outcome>` for each outcome, by dependency kind; and `analysis`/`passes`, which only a revision whose
+  declarations were read and names bound has; `notes` and `faults` by reason. A count that would be zero has no row,
+  except `no_language`, `bytes` and `lines`. The API leaves `elements`, `dependencies` and `resolution` out of a
+  revision with neither the mark nor a sum.
+- The reasons of `notes`, what could not be read or was left out, are `PROJECT_FILE_UNREAD` (a build file over 1 MiB,
+  for one), `BUILD_NOT_FOLLOWED` (lines of settings files), `DEPENDENCIES_NOT_READ` and `PLATFORM` (the rest of what a
+  platform says, such as files in no source set). Those of `faults`, the mistakes of a plugin, say which check found
+  them: `FILE_FACTS`, `ELEMENTS`, `RESOLUTION`, `DEPENDENCIES` and `TREES`. The lines themselves are not stored or
+  logged, since they name files. The API does not serve either.
 - Whoever locks both a repository and its job takes the repository first.
 - A statement ends after 5 seconds (below), so rows are inserted 500 at a time and deleted 5000 at a time.
 
 ## What a revision found
 
 Migration 6 (`results_tables.blood`) holds `kinds`, `elements`, `dependencies`, `dependency_rollups` and
-`unresolved_references`; nothing writes them yet. The large tables have no foreign keys, and every index starts with
+`unresolved_references`. The index job writes them into its `BUILDING` revision (`apps/aleph-worker/results.blood`):
+dependencies and unresolved names during the second pass, then elements, roll-ups and counts. Each batch is one
+transaction, fenced on the claim. The large tables have no foreign keys, and every index starts with
 `revision_id`, the name search apart. The migration's comment lists what a writer has to keep. The queries depend most
 on this: element ids are dense, and those of the repository are in pre-order, so that the elements inside `id` are
 `id + 1` to `last_id`. `size` counts fewer where a framework declares elements in between. External elements follow them
 and have no such range, so their `last_id` is NULL.
 
-`elements.connections` is what a graph chooses its nodes by. A roll-up row with `source_id` = `target_id` is a sum inside
+The API connects with `jit=off` (`indexing.md` says why).
+
+`elements.connections`, which leaves out what test code writes (`model.md`), is what a graph chooses its nodes by. A roll-up row with `source_id` = `target_id` is a sum inside
 one element: every query of a graph or a list leaves it out.
 
 The lines where a dependency is written are an array on its row, at most 20 of them; their file is the source's. There
@@ -119,3 +136,21 @@ A test tagged `db` works in a schema of its own, `t_<name>`, because all of them
 
 A statement ends after 5 seconds and a lock wait after 2 seconds (`settings.blood`). Both are enforced by PostgreSQL, so
 they do not help when PostgreSQL itself stops answering. The request limit in `apps/aleph-api/app.blood` covers that.
+The one longer limit is the worker's `ANALYZE` after a job's last row, 30 seconds (`revision.blood`).
+
+## Planner statistics
+
+The index job analyzes `elements`, `dependencies`, `dependency_rollups` and `unresolved_references` itself, before it
+publishes. While a table lists every revision it holds in its statistics, which it does up to some 100 of them, a
+revision it has not seen is estimated at one row, and a join of its elements and dependencies becomes a cross product:
+on Toadie and Flow `listDependencySites` then ended after 4 s with 503 and the graph took 1.4 to 2.8 s, against 10 to
+40 ms once analyzed. Autovacuum does the same work only up to a minute later. A failed `ANALYZE` is logged and the
+revision is published.
+
+- `ANALYZE` of the four tables took 180 to 354 ms a job on Toadie, Flow and Lettuce, with up to nine revisions held. It
+  reads a sample of 30,000 rows a table, so it does not grow with the table past that.
+- Sweeping needs no `ANALYZE`: it removes revisions nobody asks for, and the rest stay in the statistics.
+- `revision_id` keeps the default statistics target, 100. Measured with 400 revisions and 6.4 million rows: the list
+  holds 100 values, so a revision not in it gets the average and not one row, a large new one is listed after its
+  `ANALYZE` (90,840 rows estimated, 87,938 there) and a small one is estimated too high, which does no harm. A target
+  of 1,000 estimates every revision well, takes 590 ms instead of 80 ms, and gives one not yet analyzed one row again.

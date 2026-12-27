@@ -1,0 +1,366 @@
+namespace aleph.core
+
+/// Two symbols share the name `call`, as a grammar may have it.
+priv fn header() -> str {
+    "H\taleph-syntax\t1\ttoy\t9.9\nS\t0\t0\tend\nS\t1\t1\troot\nS\t2\t1\tcall\nS\t3\t0\tcall\nS\t5\t1\tcall\nS\t65535\t1\tERROR\nD\t1\tname\nR\n"
+}
+
+priv struct Read {
+    done: Vec<SyntaxTree>,
+    reader: SyntaxReader,
+    problem: Option<StreamProblem>,
+    line: u64,
+}
+
+/// The sizes a stream's own `F` lines give, as if the files sent had been those.
+priv fn sizes_in(stream: [u8]) -> std.BTreeMap<u64, u64> {
+    let out: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for line in std.text.from_utf8_lossy(stream).split("\n") {
+        let parts = line.split("\t")
+        if parts.len() != 3 || parts[0] != "F" { continue }
+        let id = std.text.parse_u64(parts[1]) ?? 0
+        if !out.contains(id) { out.insert(id, std.text.parse_u64(parts[2]) ?? 0) }
+    }
+    out
+}
+
+/// Feeds the stream in pieces of `step` bytes and finishes it.
+priv fn read_in(stream: [u8], step: u64) -> Read { feed(SyntaxReader.new(sizes_in(stream)), stream, step) }
+
+priv fn feed(move reader: SyntaxReader, stream: [u8], step: u64) -> Read {
+    let read = Read { done: [], reader, problem: .None, line: 0 }
+    let at: u64 = 0
+    while at < stream.len() {
+        let end = if stream.len() - at < step { stream.len() } else { at + step }
+        let outcome: Result<(), StreamError> = try read.reader.push(stream[at..end], mut read.done)
+        if outcome is .Err(e) {
+            read.problem = .Some(e.problem)
+            read.line = e.line
+            return read
+        }
+        at = end
+    }
+    let ended: Result<(), StreamError> = try read.reader.finish()
+    if ended is .Err(e) {
+        read.problem = .Some(e.problem)
+        read.line = e.line
+    }
+    read
+}
+
+priv fn read(body: str) -> Read {
+    let text = header()
+    text.push(body)
+    read_in(text, std.u64.MAX)
+}
+
+priv fn refuses(body: str, problem: StreamProblem) {
+    let outcome = read(body)
+    assert outcome.problem == .Some(problem)
+    assert outcome.done.len() == 0
+}
+
+const GOOD: str = "F\t7\t10\nN\t0\t1\t0\t0\t10\t0\nN\t1\t2\t1\t0\t4\t0\nN\t2\t65535\t0\t1\t2\t1\nN\t1\t5\t0\t9\t9\t6\nE\t7\terrors\t4\t2\nZ\t1\n"
+
+test "a tree is read as it was written, whatever pieces it comes in" {
+    let text = header()
+    text.push(GOOD)
+    for step in [1u64, 2, 3, 7, 64, 100_000] {
+        let outcome = read_in(text, step)
+        assert outcome.problem == .None
+        assert outcome.done.len() == 1
+        let t = outcome.done.get(0) ?? empty_tree(0, 0)
+        assert t.file == 7 && t.bytes == 10 && t.status == .Faulty && t.errors == 2
+        assert t.len() == 4
+        assert t.symbol(0) == 1 && t.symbol(1) == 2 && t.symbol(2) == 65535 && t.symbol(3) == 5
+        assert t.start(3) == 9 && t.end(3) == 9
+        // The children of the root are 1 and 3; node 2 is inside 1.
+        assert t.after(0) == 4 && t.after(1) == 3 && t.after(2) == 3 && t.after(3) == 4
+    }
+}
+
+test "an index past the end gives an empty node and still moves on" {
+    let t = empty_tree(1, 0)
+    assert t.len() == 0 && t.symbol(3) == 0 && t.start(3) == 0 && t.end(3) == 0
+    assert t.after(3) == 4
+}
+
+test "the header gives the grammar, and a name means every symbol that has it" {
+    let outcome = read("Z\t0\n")
+    assert outcome.problem == .None && outcome.reader.ready()
+    let g = outcome.reader.grammar.symbols("call", true)
+    assert g == [2, 5]
+    assert outcome.reader.grammar.symbols("call", false) == [3]
+    assert outcome.reader.grammar.symbols("absent", true).len() == 0
+    assert outcome.reader.grammar.size() == 65536
+    assert outcome.reader.grammar.language == "toy" && outcome.reader.grammar.tool == "9.9"
+}
+
+test "escaped names are turned back into text" {
+    let stream = "H\taleph-syntax\t1\ttoy\t1\nS\t1\t0\ta\\\\b\\tc\\nd\\re\nR\nZ\t0\n"
+    let outcome = read_in(stream, std.u64.MAX)
+    assert outcome.problem == .None
+    assert outcome.reader.grammar.symbols("a\\b\tc\nd\re", false) == [1]
+}
+
+test "every status is known, and only a parsed file has nodes" {
+    for name in ["too_large", "timeout", "too_deep", "too_many_nodes"] {
+        let outcome = read("F\t1\t5\nE\t1\t${name}\t0\t0\nZ\t1\n")
+        assert outcome.problem == .None && outcome.done.len() == 1
+        refuses("F\t1\t5\nN\t0\t1\t0\t0\t5\t0\nE\t1\t${name}\t1\t0\n", .CountsDiffer)
+    }
+    // A file the tool cannot read ends the stream, when the line is otherwise what the tool writes.
+    refuses("F\t1\t0\nE\t1\tunreadable\t0\t0\n", .Unreadable)
+    refuses("F\t1\t5\nE\t1\tunreadable\t0\t0\n", .BadStatus)
+    refuses("F\t1\t5\nN\t0\t1\t0\t0\t5\t0\nE\t1\tunreadable\t1\t0\n", .CountsDiffer)
+    refuses("F\t1\t5\nE\t1\tfine\t0\t0\n", .BadStatus)
+    refuses("F\t1\t5\nE\t1\tok\t0\t0\n", .CountsDiffer)
+    refuses("F\t1\t5\nN\t0\t1\t0\t0\t5\t1\nE\t1\tok\t1\t1\n", .CountsDiffer)
+}
+
+test "a stream that stops early names the file it stopped in" {
+    let text = header()
+    text.push("F\t3\t5\nE\t3\ttimeout\t0\t0\nF\t9\t5\nN\t0\t1\t0\t0\t5\t0\nN\t1\t2")
+    let outcome = read_in(text, 5)
+    assert outcome.problem == .Some(.Incomplete)
+    assert outcome.done.len() == 1
+    assert outcome.reader.open_file() == .Some(9)
+    assert read("Z\t0\n").reader.open_file() == .None
+}
+
+test "an empty stream, a stream without its end and a cut line are incomplete" {
+    assert read_in("", 1).problem == .Some(.Incomplete)
+    assert read("").problem == .Some(.Incomplete)
+    assert read("Z\t0").problem == .Some(.Incomplete)
+}
+
+test "a broken header is refused" {
+    for first in [
+        "", "H", "H\taleph-syntax\t2\ttoy\t1", "H\tother\t1\ttoy\t1", "H\taleph-syntax\t1\ttoy", "F\t1\t2",
+        "Hx\taleph-syntax\t1\ttoy\t1",
+    ] {
+        assert read_in("${first}\n", std.u64.MAX).problem == .Some(.BadHeader)
+    }
+    assert read_in("H\taleph-syntax\t1\t\\x\t1\n", std.u64.MAX).problem == .Some(.BadName)
+    let head = "H\taleph-syntax\t1\ttoy\t1\n"
+    for case in [
+        ("S\t1\t2\ta", StreamProblem.BadNumber),
+        ("S\t65536\t1\ta", StreamProblem.BadNumber),
+        ("S\tx\t1\ta", StreamProblem.BadNumber),
+        ("S\t1\t1\ta\\", StreamProblem.BadName),
+        ("S\t1\t1", StreamProblem.BadLine),
+        ("D\t0\ta", StreamProblem.BadNumber),
+        ("D\t1\t", StreamProblem.BadName),
+        ("R\t1", StreamProblem.BadLine),
+        ("F\t1\t2", StreamProblem.BadLine),
+    ] {
+        assert read_in("${head}${case.0}\n", std.u64.MAX).problem == .Some(case.1)
+    }
+    assert read_in("${head}S\t1\t1\ta\nS\t1\t1\tb\n", std.u64.MAX).problem == .Some(.Duplicate)
+    assert read_in("${head}D\t1\ta\nD\t1\tb\n", std.u64.MAX).problem == .Some(.Duplicate)
+}
+
+test "bad nodes are refused" {
+    let file = "F\t1\t10\nN\t0\t1\t0\t0\t10\t0\n"
+    for case in [
+        ("N\t2\t1\t0\t0\t1\t0", StreamProblem.BadDepth),
+        ("N\t0\t1\t0\t0\t1\t0", StreamProblem.BadDepth),
+        ("N\t1\t4\t0\t0\t1\t0", StreamProblem.UnknownSymbol),
+        ("N\t1\t70000\t0\t0\t1\t0", StreamProblem.UnknownSymbol),
+        ("N\t1\t1\t2\t0\t1\t0", StreamProblem.UnknownField),
+        ("N\t1\t1\t0\t5\t4\t0", StreamProblem.BadSpan),
+        ("N\t1\t1\t0\t0\t11\t0", StreamProblem.BadSpan),
+        ("N\t1\t1\t0\t0\t1\t8", StreamProblem.BadFlags),
+        ("N\t1\t1\t0\t0\t1", StreamProblem.BadLine),
+        ("N\t1\t1\t0\t0\t1\t0\t0", StreamProblem.BadLine),
+        ("N\t1\t1\t0\t\t1\t0", StreamProblem.BadNumber),
+        ("N\t1\t1\t0\t-1\t1\t0", StreamProblem.BadNumber),
+        ("N\t1\t1\t0\t0\t18446744073709551616\t0", StreamProblem.BadNumber),
+        ("N\t1\t1\t0\t0\t999999999999999999999\t0", StreamProblem.BadNumber),
+        ("F\t2\t1", StreamProblem.BadLine),
+        ("Z\t1", StreamProblem.BadLine),
+    ] {
+        refuses("${file}${case.0}\n", case.1)
+    }
+    refuses("F\t1\t10\nN\t1\t1\t0\t0\t10\t0\n", .BadDepth)
+    assert read("F\t1\t10\nN\t0\t1\t0\t0\t10\t0\nN\t3\t1\t0\t0\t1\t0\n").line == 12
+}
+
+test "a node stays inside its parent, after its sibling, and a missing one is empty" {
+    let file = "F\t1\t10\nN\t0\t1\t0\t2\t9\t0\nN\t1\t1\t0\t2\t5\t0\n"
+    for case in [
+        // Before the parent, past the parent, before the sibling before, over it.
+        "N\t1\t1\t0\t1\t2\t0", "N\t1\t1\t0\t6\t10\t0", "N\t1\t1\t0\t2\t3\t0", "N\t1\t1\t0\t4\t8\t0",
+        // Outside the sibling that holds it.
+        "N\t2\t1\t0\t5\t6\t0",
+        // Missing, and yet it covers text.
+        "N\t1\t1\t0\t5\t6\t2",
+    ] {
+        refuses("${file}${case}\n", .BadSpan)
+    }
+    for case in ["N\t1\t1\t0\t5\t9\t0", "N\t2\t1\t0\t2\t5\t0", "N\t1\t1\t0\t5\t5\t2"] {
+        assert read("${file}${case}\n").problem == .Some(.Incomplete)
+    }
+    assert read("F\t1\t10\nE\t1\ttimeout\t0\t0\nF\t1\t10\n").problem == .Some(.Duplicate)
+}
+
+test "bad ends are refused" {
+    refuses("F\t1\t10\nE\t2\ttimeout\t0\t0\n", .BadLine)
+    refuses("F\t1\t10\nN\t0\t1\t0\t0\t10\t0\nE\t1\tok\t2\t0\n", .CountsDiffer)
+    refuses("F\t1\t10\nN\t0\t1\t0\t0\t10\t0\nE\t1\terrors\t1\t1\n", .CountsDiffer)
+    refuses("F\t1\t4294967296\n", .TooMany)
+    refuses("F\t1\n", .BadLine)
+    refuses("Z\t1\n", .CountsDiffer)
+    assert read("Z\t0\nZ\t0\n").problem == .Some(.BadLine)
+}
+
+test "a line longer than any the tool writes is refused before it is all held" {
+    let long: Vec<u8> = std.bytes.of_str(header())
+    for _ in 0..(MAX_LINE + 1) { long.push('x') }
+    assert read_in(long.view_of(), 100).problem == .Some(.TooLong)
+    assert read_in(long.view_of(), std.u64.MAX).problem == .Some(.TooLong)
+    long.push('\n')
+    assert read_in(long.view_of(), std.u64.MAX).problem == .Some(.TooLong)
+    let node: str = "F\t1\t10\nN\t0\t1\t0\t0\t10\t"
+    for _ in 0..MAX_NODE_LINE { node.push("0") }
+    refuses("${node}\n", .TooLong)
+}
+
+/// What a parser that has been taken over could write to make the reader trap or swell: each is
+/// an error value.
+test "a forged stream cannot go a level deeper with every node, or hold more nodes than allowed" {
+    let text = header()
+    text.push("F\t1\t9\n")
+    for depth in 0..(MAX_DEPTH + 2) { text.push("N\t$depth\t1\t0\t0\t9\t0\n") }
+    let deep = read_in(text, std.u64.MAX)
+    assert deep.problem == .Some(.TooMany) && deep.reader.open_file() == .Some(1)
+    // At the limit itself it is a tree like any other.
+    let level = header()
+    level.push("F\t1\t9\n")
+    for depth in 0..(MAX_DEPTH + 1) { level.push("N\t$depth\t1\t0\t0\t9\t0\n") }
+    level.push("E\t1\tok\t${MAX_DEPTH + 1}\t0\nZ\t1\n")
+    assert read_in(level, 4_096).problem == .None
+
+    let flat = header()
+    flat.push("F\t1\t9\nN\t0\t1\t0\t0\t9\t0\n")
+    for _ in 0..3 { flat.push("N\t1\t1\t0\t9\t9\t0\n") }
+    let sizes = sizes_in(flat)
+    let reader = SyntaxReader.new(move sizes)
+    reader.max_nodes = 3
+    assert feed(move reader, flat, 100).problem == .Some(.TooMany)
+}
+
+test "a forged number is refused, however long" {
+    let big = "18446744073709551616"
+    let file = "F\t1\t9\nN\t0\t1\t0\t0\t9\t0\n"
+    for body in [
+        "F\t$big\t9\n", "F\t1\t$big\n", "${file}N\t$big\t1\t0\t0\t0\t0\n", "${file}N\t1\t$big\t0\t0\t0\t0\n",
+        "${file}N\t1\t1\t$big\t0\t0\t0\n", "${file}N\t1\t1\t0\t$big\t$big\t0\n", "${file}N\t1\t1\t0\t0\t0\t$big\n",
+        "${file}E\t$big\tok\t1\t0\n", "${file}E\t1\tok\t$big\t0\n", "${file}E\t1\tok\t1\t$big\n", "Z\t$big\n",
+    ] {
+        refuses(body, .BadNumber)
+    }
+    for line in ["S\t$big\t1\ta", "S\t1\t$big\ta", "D\t$big\ta"] {
+        let stream = "H\taleph-syntax\t1\ttoy\t1\n${line}\n"
+        assert read_in(stream, std.u64.MAX).problem == .Some(.BadNumber)
+    }
+}
+
+test "every sort of line has a limit of its length" {
+    let tail = "x".repeat(MAX_LINE + 1)
+    let head = header()
+    for body in [
+        "H\taleph-syntax\t1\t$tail", "S\t9\t1\t$tail", "D\t9\t$tail", "R$tail", "F\t1\t$tail", "E\t1\t$tail", "Z\t$tail",
+        "?$tail",
+    ] {
+        // As the first line, in the header and between files; then in one piece and in many.
+        for before in ["", "H\taleph-syntax\t1\ttoy\t1\n", head.clone(), "${head}F\t1\t9\n"] {
+            let stream = "$before$body\n"
+            assert read_in(stream, std.u64.MAX).problem == .Some(.TooLong)
+            assert read_in(stream, 512).problem == .Some(.TooLong)
+        }
+    }
+}
+
+test "a file that was not sent, or not as large as sent, is refused" {
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, 9)
+    sizes.insert(2, 0)
+    for case in [
+        ("F\t3\t9\n", StreamProblem.UnknownFile),
+        ("F\t1\t8\n", StreamProblem.WrongSize),
+        ("F\t1\t4000000000\n", StreamProblem.WrongSize),
+        // 0 is only what an unreadable file has.
+        ("F\t1\t0\nE\t1\ttimeout\t0\t0\n", StreamProblem.WrongSize),
+        ("F\t1\t0\nN\t0\t1\t0\t0\t0\t0\nE\t1\tok\t1\t0\n", StreamProblem.WrongSize),
+    ] {
+        let text = header()
+        text.push(case.0)
+        let outcome = feed(SyntaxReader.new(sizes.clone()), text, std.u64.MAX)
+        assert outcome.problem == .Some(case.1) && outcome.done.len() == 0
+        // The error is the open file's, where the file is one that was sent.
+        if case.1 == .WrongSize { assert outcome.reader.open_file() == .Some(1) }
+    }
+    let text = header()
+    text.push("F\t2\t0\nE\t2\tok\t0\t0\n")
+    assert feed(SyntaxReader.new(sizes.clone()), text, std.u64.MAX).problem == .Some(.CountsDiffer)
+}
+
+test "the names of a grammar and the labels of a tool are bounded, and no error carries text" {
+    for label in ["a\\nb", "x".repeat(MAX_LABEL + 1), "żółw"] {
+        let stream = "H\taleph-syntax\t1\ttoy\t$label\nR\nZ\t0\n"
+        assert read_in(stream, std.u64.MAX).problem == .Some(.BadName)
+    }
+    let many: str = "H\taleph-syntax\t1\ttoy\t1\n"
+    let name = "n".repeat(4_000)
+    for id in 0..300 { many.push("S\t$id\t1\t$name\n") }
+    assert read_in(many, std.u64.MAX).problem == .Some(.TooMany)
+}
+
+test "after a failure the reader takes nothing more" {
+    let outcome = read("F\t1\n")
+    let again: Result<(), StreamError> = try outcome.reader.push("Z\t0\n", mut outcome.done)
+    assert again is .Err(_)
+    assert outcome.done.len() == 0
+}
+
+test "mangled depths and spans leave an answer and no trap" {
+    let file = "F\t1\t9\n"
+    let read_whole: u64 = 0
+    for depth in ["0", "1", "2", "3", "70000"] {
+        for start in ["0", "4", "9", "10"] {
+            for end in ["0", "4", "9", "10"] {
+                for flags in ["0", "2", "7"] {
+                    let node = "N\t${depth}\t1\t0\t${start}\t${end}\t${flags}\n"
+                    let nodes = "N\t0\t1\t0\t0\t9\t0\nN\t1\t1\t0\t2\t4\t0\n${node}${node}"
+                    let outcome = read("${file}${nodes}E\t1\tok\t4\t0\nZ\t1\n")
+                    if outcome.problem == .None {
+                        read_whole += 1
+                        let t = outcome.done.get(0) ?? empty_tree(0, 0)
+                        for i in 0..t.len() { assert t.start(i) <= t.end(i) && t.end(i) <= 9 && t.after(i) > i }
+                    }
+                }
+            }
+        }
+    }
+    // Some of them keep the rules, so the checks above did run.
+    assert read_whole > 0
+}
+
+test "any byte changed or any cut leaves an answer and no trap" {
+    let text = header()
+    text.push(GOOD)
+    let bytes = std.bytes.of_str(text)
+    for cut in 0..bytes.len() {
+        let outcome = read_in(bytes.view_of()[0..cut], 9)
+        assert outcome.problem == .Some(.Incomplete)
+    }
+    for at in 0..bytes.len() {
+        for other in ["\t", "\n", "9", "x", " ", "\\"] {
+            let changed: Vec<u8> = bytes.clone()
+            changed[at] = other.byte(0)
+            let outcome = read_in(changed.view_of(), 11)
+            assert outcome.done.len() <= 2
+        }
+    }
+}

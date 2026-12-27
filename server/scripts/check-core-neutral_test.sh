@@ -5,23 +5,28 @@ set -eu
 script=$(cd "$(dirname "$0")" && pwd)/check-core-neutral.sh
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/pkg/aleph/core" "$work/pkg/aleph/plugins"
+mkdir -p "$work/pkg/aleph/core" "$work/pkg/aleph/plugins" "$work/apps/aleph-worker"
+: > "$work/pkg/aleph/plugins/join.blood"
+: > "$work/pkg/aleph/plugins/toolbox.blood"
 for name in c go jvm kotlin typescript; do mkdir -p "$work/pkg/aleph/lang/$name"; done
 echo '        file_extensions: [".c", ".h"],' > "$work/pkg/aleph/lang/c/manifest.blood"
 echo '        file_extensions: [".kt"],' > "$work/pkg/aleph/lang/kotlin/manifest.blood"
 echo '        id: "rust", file_extensions: [".rs"],' > "$work/pkg/aleph/plugins/fixture_tests.blood"
 
 failures=0
-# expect hit|miss 'a line of the core'
-expect() {
-    printf '%s\n' "$2" > "$work/pkg/aleph/core/sample.blood"
+# expect_in file hit|miss 'a line of it'
+expect_in() {
+    printf '%s\n' "$3" > "$work/$1"
     status=0
     sh "$script" "$work" > /dev/null 2>&1 || status=$?
-    case "$1:$status" in
+    case "$2:$status" in
         hit:1 | miss:0) ;;
-        *) printf 'core check: expected a %s, got status %s for: %s\n' "$1" "$status" "$2" >&2; failures=1 ;;
+        *) printf 'core check: expected a %s, got status %s for %s: %s\n' "$2" "$status" "$1" "$3" >&2; failures=1 ;;
     esac
+    : > "$work/$1"
 }
+# expect hit|miss 'a line of the core'
+expect() { expect_in pkg/aleph/core/sample.blood "$1" "$2"; }
 
 expect hit '/// Such as a Kotlin package.'
 expect hit 'pub struct KotlinFile {}'
@@ -48,6 +53,12 @@ expect miss 'let springboard = 1'
 expect miss '/// A rusty value.'
 expect miss 'let name = "build.kts"'
 expect miss 'pub contained_in: Vec<str>,'
+
+expect_in apps/aleph-worker/sample.blood hit 'let id = "kotlin.package"'
+expect_in pkg/aleph/plugins/join.blood hit '/// Such as a Gradle module.'
+expect_in pkg/aleph/plugins/toolbox.blood hit 'if isKotlin() {}'
+expect_in apps/aleph-worker/sample_tests.blood miss 'let id = "kotlin.package"'
+expect_in pkg/aleph/plugins/registry.blood miss 'let id = "kotlin"'
 
 [ "$failures" -eq 0 ] || exit 1
 echo 'ok: the core check catches and passes its sample lines'

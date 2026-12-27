@@ -1,0 +1,49 @@
+namespace aleph.lang.kotlin
+
+/// The tree of a corpus file with its source, from the stream the parser wrote for it.
+priv fn corpus_unit(name: str) -> Unit needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, std.NotFound,
+} {
+    let source = std.sys.Fs.read("pkg/aleph/lang/kotlin/testdata/corpus/${name}.kt")?
+    let stream = std.sys.Fs.read("pkg/aleph/lang/kotlin/testdata/golden/header.syntax")?
+    for b in std.sys.Fs.read("pkg/aleph/lang/kotlin/testdata/golden/${name}.syntax")? { stream.push(b) }
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, source.len())
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    let done: Vec<aleph.core.SyntaxTree> = []
+    reader.push(stream.view_of(), mut done)?
+    reader.finish()?
+    let symbols = Symbols.new(reader.grammar)?
+    let tree = done.pop()?
+    Unit.new(symbols, move source, move tree)
+}
+
+/// The first node of the sort whose text starts with `start`.
+priv fn node_starting(unit: Unit, sort: Node, start: str) -> u64 {
+    for i in 0..unit.len() {
+        if unit.node(i) == sort && unit.text(i).starts_with(start) { return i }
+    }
+    assert false
+    0
+}
+
+test "names, lines and written types are read from a node" {
+    provide { std.sys.SystemFs } {
+        let unit = corpus_unit("kinds")?
+        let top = node_starting(unit, .FunctionDeclaration, "fun top")
+        assert unit.name_in(top, .SimpleIdentifier) == "top"
+        assert unit.first_line(top) == 91 && unit.last_line(top) == 91 && unit.lines() == 91
+        assert unit.line_of(0) == 1
+        let alias = node_starting(unit, .TypeAlias, "typealias Orders")
+        assert unit.type_text(.None, unit.written_type(alias)) == "Map<String, List<Order?>>"
+        assert unit.child(top, .ClassBody) == .None && unit.name_in(top, .ClassBody) == ""
+    }
+}
+
+test "a name in backticks loses them" {
+    provide { std.sys.SystemFs } {
+        let unit = corpus_unit("properties")?
+        let named = node_starting(unit, .FunctionDeclaration, "fun `a name")
+        assert unit.name_in(named, .SimpleIdentifier) == "a name with spaces"
+    }
+}

@@ -12,9 +12,11 @@ PARSER_TEST_IMAGE ?= aleph-parser-test
 # Its tests run under what docker-compose.yaml gives the worker that will run it.
 AS_WORKER := --network none --cap-drop ALL --security-opt no-new-privileges:true --read-only --pids-limit 256 \
 	--user 10001 --tmpfs /tmp:exec,mode=1777
-# Its golden streams, written or compared by a container that sees only the parser's tests.
+# Its golden streams, written or compared by a container that sees only the parser's tests and the
+# corpus the Kotlin plugin is tested on.
 GOLDEN = docker run --rm --network none --user $(DEV_UID) -v "$(CURDIR)/tools/aleph-syntax/tests:/tests$(1)" \
-	$(PARSER_IMAGE) sh /tests/golden.sh $(2) /opt/aleph-syntax/out/parse-kotlin /tests
+	-v "$(CURDIR)/server/pkg/aleph/lang/kotlin/testdata:/kotlin$(1)" $(PARSER_IMAGE) sh -c \
+	'for dir in /tests /kotlin; do sh /tests/golden.sh $(2) /opt/aleph-syntax/out/parse-kotlin $$dir || exit 1; done'
 # Docker leaves the empty mount point of the dependency volume in the checkout: remove it and keep
 # the exit status of the command before. `rmdir` never removes a directory that has content.
 UNMOUNT := status=$$?; rmdir web/node_modules 2>/dev/null; exit $$status

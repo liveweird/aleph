@@ -38,7 +38,7 @@ RUN GIT_SHA="$GIT_SHA" GIT_COMMIT_TIME="$GIT_COMMIT_TIME" npm run build
 # ── server-build ───────────────────────────────────────────────────────────────────────────────
 FROM toolchain AS server-build
 COPY --chown=dev server /work/server
-RUN --mount=type=cache,target=/cache/blood,uid=1000 \
+RUN --mount=type=cache,target=/cache/blood,uid=1000,sharing=locked \
     blood pkg fetch && blood check && blood build --release aleph_api.main -o /work/build/aleph-api \
     && blood build --release aleph_worker.main -o /work/build/aleph-worker
 

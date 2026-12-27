@@ -136,6 +136,7 @@ What the worker does (`apps/aleph-worker/parser.blood`):
 | Any other way before the first `F`, exit 2 and a signal included | No file is at fault; the files may not fit in memory together | Smaller batches. One file by itself that still ends so fails the job |
 | `SIGSYS` (159) | The sandbox stopped a call the parser does not make: a file has taken the parser over, and it need not be the open one | Throw away all the run said and parse its files one per process. A file that ends so by itself is recorded as failed. A second batch, or a second such file, fails the job |
 | Exit 3 between two files | The tool cannot go on | Fail the job |
+| A file reported `unreadable` | The worker wrote it, so the fault is not the file's | Fail the job |
 | `SIGABRT` (out of the memory of `--max-memory`, or a fault the program noticed), `SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL`, `SIGXCPU`, `SIGKILL`, exit 1, 2 or 3 with a file open, a malformed stream or one over the cap, the batch's time | The open file crashed | As below |
 
 **The open file crashed** means: parse that one file again alone. If it fails again, record it with the reason,
@@ -236,7 +237,17 @@ sandbox code, look at the running parser from outside, and make each step fail. 
 with no sandbox, where every check must fail. Looking for leaks needs `ptrace`, so it runs without the sandbox too.
 
 A new corpus file is a `.kt` file in `tools/aleph-syntax/tests/corpus/`, written for this repository; `make corpus` adds
-its golden stream.
+its golden stream. The same two targets cover `server/pkg/aleph/lang/kotlin/testdata/`, the corpus the Blood plugin is
+tested on; its tests pin what is read from each file.
+
+## Reading in Blood
+
+`aleph.core.SyntaxReader` takes the stream in chunks of any size and gives one tree per file. It is made with the id
+and size of every file that was sent, checks what this page lists under "What a reader checks" and fails with the line
+and the problem, never with a trap. It does not check the order of the files; the caller does. It also bounds what it
+keeps: a node line at 127 bytes, another line at 4096, 100,000 files, a MiB of names, and for one file 2,000,000 nodes
+and a depth of 2,000 unless the caller sets other limits. A file the tool reports as `unreadable` fails the stream. A
+name maps to every symbol that has it, because a grammar can give one name to several.
 
 ### Changing the pins
 

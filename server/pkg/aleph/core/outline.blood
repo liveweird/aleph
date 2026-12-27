@@ -1,0 +1,166 @@
+/// What of a file the whole revision has to hold together: its declarations, what their heads say
+/// and its imports. The references and everything written in bodies are dropped, and read again
+/// when the file's own references are resolved, so that memory grows with the declarations of a
+/// revision and not with its text.
+namespace aleph.core
+
+/// The new place of each kept entry; `DROPPED` for the others.
+const DROPPED: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+priv struct Keep {
+    types: Vec<bool>,
+    terms: Vec<bool>,
+    scopes: Vec<bool>,
+    /// What is marked and not yet followed.
+    open_types: Vec<u64>,
+    open_terms: Vec<u64>,
+}
+
+priv fn flags(count: u64) -> Vec<bool> {
+    let out: Vec<bool> = []
+    for _ in 0..count { out.push(false) }
+    out
+}
+
+fn Keep.type_at(mut k: Keep, at: Option<u64>) {
+    let .Some(i) = at else { return }
+    if i >= k.types.len() || k.types[i] { return }
+    k.types[i] = true
+    k.open_types.push(i)
+}
+
+fn Keep.term_at(mut k: Keep, at: Option<u64>) {
+    let .Some(i) = at else { return }
+    if i >= k.terms.len() || k.terms[i] { return }
+    k.terms[i] = true
+    k.open_terms.push(i)
+}
+
+/// A scope and those around it.
+fn Keep.scope_at(mut k: Keep, scopes: [Scope], at: u64) {
+    let next = at
+    while next < k.scopes.len() && !k.scopes[next] {
+        k.scopes[next] = true
+        let .Some(parent) = scopes[next].parent else { return }
+        next = parent
+    }
+}
+
+/// Everything the marked types and terms point into.
+priv fn follow(facts: FileFacts, mut k: Keep) {
+    while k.open_types.len() > 0 || k.open_terms.len() > 0 {
+        while k.open_types.len() > 0 {
+            let i = k.open_types[k.open_types.len() - 1]
+            k.open_types.truncate(k.open_types.len() - 1)
+            k.scope_at(facts.scopes.view_of(), facts.types[i].scope)
+            for a in facts.types[i].arguments { k.type_at(.Some(a)) }
+            k.type_at(facts.types[i].receiver)
+            k.type_at(facts.types[i].result)
+        }
+        if k.open_terms.len() > 0 {
+            let i = k.open_terms[k.open_terms.len() - 1]
+            k.open_terms.truncate(k.open_terms.len() - 1)
+            k.scope_at(facts.scopes.view_of(), facts.terms[i].scope)
+            k.term_at(facts.terms[i].of)
+            k.term_at(facts.terms[i].other)
+            k.type_at(facts.terms[i].type_ref)
+            if facts.terms[i].call is .Some(call) {
+                k.term_at(call.first)
+                k.term_at(call.result)
+                for a in call.type_arguments { k.type_at(.Some(a)) }
+            }
+        }
+    }
+}
+
+priv fn places(kept: Vec<bool>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let next: u64 = 0
+    for keep in kept {
+        out.push(if keep { next } else { DROPPED })
+        if keep { next += 1 }
+    }
+    out
+}
+
+priv fn moved(to: Vec<u64>, at: u64) -> u64 { to.get_cloned(at) ?? DROPPED }
+
+priv fn moved_option(to: Vec<u64>, at: Option<u64>) -> Option<u64> {
+    let .Some(i) = at else { return .None }
+    let new = moved(to, i)
+    if new == DROPPED { .None } else { .Some(new) }
+}
+
+priv fn moved_all(to: Vec<u64>, at: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in at { out.push(moved(to, i)) }
+    out
+}
+
+/// The facts without what only resolving the file's own references needs.
+pub fn outline(move facts: FileFacts) -> FileFacts {
+    let keep = Keep {
+        types: flags(facts.types.len()), terms: flags(facts.terms.len()), scopes: flags(facts.scopes.len()),
+        open_types: [], open_terms: [],
+    }
+    for i in 0..facts.shapes.len() {
+        keep.type_at(facts.shapes[i].receiver)
+        keep.type_at(facts.shapes[i].result)
+        // A body is only asked for a result that is not written.
+        if facts.shapes[i].result is .None { keep.term_at(facts.shapes[i].body) }
+        for s in facts.shapes[i].supertypes { keep.type_at(.Some(s)) }
+        for p in 0..facts.shapes[i].parameters.len() { keep.type_at(facts.shapes[i].parameters[p].type_ref) }
+        if facts.shapes[i].scope is .Some(s) { keep.scope_at(facts.scopes.view_of(), s) }
+    }
+    follow(facts, mut keep)
+    let type_to = places(keep.types)
+    let term_to = places(keep.terms)
+    let scope_to = places(keep.scopes)
+
+    let types: Vec<TypeRef> = []
+    for i in 0..facts.types.len() {
+        if !keep.types[i] { continue }
+        let written = facts.types[i].clone()
+        written.arguments = moved_all(type_to, written.arguments)
+        written.receiver = moved_option(type_to, written.receiver)
+        written.result = moved_option(type_to, written.result)
+        written.scope = moved(scope_to, written.scope)
+        types.push(written)
+    }
+    let terms: Vec<Term> = []
+    for i in 0..facts.terms.len() {
+        if !keep.terms[i] { continue }
+        let term = facts.terms[i].clone()
+        term.of = moved_option(term_to, term.of)
+        term.other = moved_option(term_to, term.other)
+        term.type_ref = moved_option(type_to, term.type_ref)
+        term.scope = moved(scope_to, term.scope)
+        if term.call is .Some(call) {
+            let shape = call.clone()
+            shape.first = moved_option(term_to, shape.first)
+            shape.result = moved_option(term_to, shape.result)
+            shape.type_arguments = moved_all(type_to, shape.type_arguments)
+            term.call = .Some(shape)
+        }
+        terms.push(term)
+    }
+    let scopes: Vec<Scope> = []
+    for i in 0..facts.scopes.len() {
+        if !keep.scopes[i] { continue }
+        let scope = facts.scopes[i]
+        scopes.push(Scope { parent: moved_option(scope_to, scope.parent), declaration: scope.declaration, receiver: .None })
+    }
+    for shape in mut facts.shapes {
+        shape.receiver = moved_option(type_to, shape.receiver)
+        shape.body = if shape.result is .None { moved_option(term_to, shape.body) } else { .None }
+        shape.result = moved_option(type_to, shape.result)
+        shape.scope = moved_option(scope_to, shape.scope)
+        shape.supertypes = moved_all(type_to, shape.supertypes)
+        for parameter in mut shape.parameters { parameter.type_ref = moved_option(type_to, parameter.type_ref) }
+    }
+    facts.types = types
+    facts.terms = terms
+    facts.scopes = scopes
+    facts.references = []
+    facts
+}

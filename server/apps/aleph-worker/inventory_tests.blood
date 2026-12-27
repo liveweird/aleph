@@ -45,23 +45,6 @@ priv fn problem_of(path: str, limits: Limits) -> str needs { std.sys.Fs } {
     }
 }
 
-/// The row of the only entry at `path`, as `status reason bytes lines plugin`.
-priv fn row_text(path: str, wanted: str, limits: Limits, stopped: bool) -> str needs { std.sys.Fs } fails { Failure } {
-    let opened = open_head("${path}/.git")?
-    let listing = listed(path, Limits.standard())?
-    for found in listing.found {
-        if found.path != wanted { continue }
-        let row = row_of(found, mut opened, limits, stopped)?
-        assert row.path == wanted && row.blob_oid == found.oid.to_hex()
-        let reason: str = row.skip_reason ?? "-"
-        let plugin: str = row.plugin ?? "-"
-        let bytes: i64 = row.bytes ?? -1
-        let lines: i64 = row.lines ?? -1
-        return "${row.status} ${reason} ${bytes} ${lines} ${plugin}"
-    }
-    "none"
-}
-
 priv fn lines_of(text: str) -> u64 { line_count(std.bytes.of_str(text).view_of()) }
 
 test "the lines of a file, with or without a last line break" {
@@ -126,49 +109,23 @@ test "too many files or entries fail the listing as a whole" {
     }
 }
 
-test "a file is measured unless it is too large, a link, a submodule or the one the worker stopped at" {
+test "a link and a submodule are rows that nobody reads, and project files are set apart" {
     provide { std.sys.SystemFs, std.sys.SystemProcess } {
         let (_, path) = fresh()?
-        sh(path, "ln -s A.kt Link.kt; git add -A; git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),vendor; git commit -qm more")?
-        let limits = Limits.standard()
-        let a = "src/main/kotlin/A.kt"
-        let b = "src/main/kotlin/B.kt"
-        assert row_text(path, a, limits, false)? == "INDEXED - 8 1 kotlin"
-        assert row_text(path, b, limits, false)? == "INDEXED - 15 2 kotlin"
-        limits.max_file_bytes = 15
-        assert row_text(path, b, limits, false)? == "INDEXED - 15 2 kotlin"
-        limits.max_file_bytes = 14
-        assert row_text(path, b, limits, false)? == "SKIPPED TOO_LARGE 15 -1 kotlin"
-        assert row_text(path, "Link.kt", limits, false)? == "SKIPPED SYMLINK -1 -1 -"
-        assert row_text(path, "vendor", limits, false)? == "SKIPPED SUBMODULE -1 -1 -"
-        // Not read at all: not even a missing object is noticed.
-        let oid = git_in(path, ["rev-parse", "HEAD:${a}"])?
-        std.sys.Fs.remove(loose("${path}/.git", oid))?
-        assert row_text(path, a, limits, true)? == "SKIPPED WORKER_STOPPED -1 -1 kotlin"
-        let missing: Result<str, Failure> = try row_text(path, a, limits, false)
-        let .Err(failed) = missing else { assert false; return }
-        assert failed.problem is .Corrupt
-    }
-}
-
-test "a size no column can hold is not stored, and the file is skipped as too large" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
-        let (_, path) = fresh()?
-        let a = "src/main/kotlin/A.kt"
-        let stored = loose("${path}/.git", git_in(path, ["rev-parse", "HEAD:${a}"])?)
-        // A zlib stream of `blob 18446744073709551615` and a NUL: a loose object's header alone.
-        let claim = std.slice.to_vec<u8>([120, 156, 75, 202, 201, 79, 82, 48, 180, 48, 49, 49, 51, 55, 49, 49, 48, 55, 54, 55, 176, 52, 53, 53, 52, 51, 52, 101, 0, 0, 89, 177, 5, 215])
-        std.sys.Fs.remove(stored)?
-        std.sys.Fs.write(stored, claim)?
-        let opened = open_head("${path}/.git")?
-        let seen = false
-        for found in listed(path, Limits.standard())?.found {
-            if found.path != a { continue }
-            let row = row_of(found, mut opened, Limits.standard(), false)?
-            // No size at all, not the -1 the number would be read as.
-            assert row.bytes is .None && row.status == "SKIPPED" && row.skip_reason == .Some("TOO_LARGE")
-            seen = true
+        sh(path, "printf 'x' > build.gradle.kts; mkdir app; printf 'x' > app/settings.gradle; ln -s A.kt Link.kt; ln -s A.kt pom.xml; git add -A; git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),vendor; git commit -qm more")?
+        let listing = listed(path, Limits.standard())?
+        let project: Vec<str> = []
+        for entry in listing.project { project.push(entry.path.clone()) }
+        project.sort()
+        // A link is read by nobody, whatever its name says.
+        assert project == ["app/settings.gradle", "build.gradle.kts"]
+        assert listing.sources() == 2
+        for found in listing.found {
+            if found.kind is .Source { continue }
+            let row = unread_row(found)
+            let reason = row.skip_reason ?? "-"
+            assert row.status == "SKIPPED" && row.bytes is .None && row.lines is .None && !row.references_read
+            assert reason == if found.path == "vendor" { "SUBMODULE" } else { "SYMLINK" }
         }
-        assert seen
     }
 }

@@ -1,0 +1,157 @@
+namespace aleph.lang.jvm
+
+/// Shaped like a plain two-module application: repositories, a version catalog, a plugin block.
+const PLAIN_SETTINGS: str = r#"rootProject.name = "shop"
+
+pluginManagement {
+    repositories {
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    repositories { mavenCentral() }
+    versionCatalogs {
+        create("web").from("example:catalog:1.0")
+    }
+}
+
+plugins {
+    id("org.example.toolchains") version "1.0.0"
+}
+include(":core")
+include(":server")
+"#
+
+/// Shaped like one that reads a property and restricts a repository to some groups.
+const FILTERED_SETTINGS: str = r#"rootProject.name = "tracker"
+
+pluginManagement {
+    val resolver = providers.gradleProperty("resolverVersion").get()
+    plugins { id("org.example.toolchains") version resolver }
+}
+
+dependencyResolutionManagement {
+    repositories {
+        maven {
+            url = uri("https://example.org/m2")
+            content {
+                includeGroup("org.example.toolchains")
+            }
+        }
+    }
+}
+include(":core")
+include(":server")
+"#
+
+/// Shaped like one that checks a lock file before anything else.
+const GUARDED_SETTINGS: str = r#"rootProject.name = "greens"
+
+val lock = file("settings.lockfile")
+check(gradle.startParameter.isWriteDependencyLocks || lock.length() > 0L) {
+    "${lock.name} is missing; regenerate it"
+}
+include(":core", ":server")
+"#
+
+test "the settings files of three real shapes are read in full" {
+    for case in [(PLAIN_SETTINGS, "shop"), (FILTERED_SETTINGS, "tracker"), (GUARDED_SETTINGS, "greens")] {
+        let read = read_settings("settings.gradle.kts", case.0)
+        assert read.root_name == case.1
+        assert read.projects == [":core", ":server"]
+        assert read.unread.len() == 0 && read.directories.len() == 0
+    }
+}
+
+test "Groovy includes are read, on one line or continued after a comma" {
+    let read = read_settings("settings.gradle", "rootProject.name = 'old'\ninclude ':a', ':b:c',\n    'd'\ninclude ':a'\n")
+    assert read.root_name == "old"
+    assert read.projects == [":a", ":b:c", ":d"]
+    assert read.unread.len() == 0
+}
+
+test "comments and strings do not include anything" {
+    let script = "// include(\":no\")\n/* /* nested */ include(\":no\") */\nval help = \"include(':no')\"\n"
+    let read = read_settings("settings.gradle.kts", "${script}val doc = \"\"\"\n  include(\":no\")\n\"\"\"\ninclude(\":yes\") // include(\":no\")\n")
+    assert read.projects == [":yes"]
+    assert read.unread.len() == 0
+}
+
+test "a moved project keeps the directory as written" {
+    let read = read_settings(
+        "settings.gradle", "include(\":a\", \":b\", \":c\")\nproject(\":a\").projectDir = file(\"libs/a\")\nproject(\":b\").projectDir = File(rootDir, \"b2\")\nproject(\":c\").projectDir = new File(settingsDir, '../c')\n",
+    )
+    assert read.directories.len() == 3
+    assert read.directories[0].0 == ":a" && read.directories[0].1 == "libs/a"
+    assert read.directories[1].1 == "b2"
+    assert read.directories[2].1 == "../c"
+    assert read.unread.len() == 0
+}
+
+test "what is computed is reported with its line, and the literal part is kept" {
+    let read = read_settings(
+        "settings.gradle", "rootProject.name = base\ninclude(\":a\", other)\nfile(\"m\").forEach { include(it) }\ninclude(\":$${x}\")\nproject(\":a\").projectDir = dir\ninclude it\ninclude ':z', more\n",
+    )
+    assert read.projects == [":a", ":z"]
+    assert read.unread == [1, 2, 3, 4, 5, 6, 7]
+}
+
+test "a path that could leave its directory is not a project" {
+    for written in ["..", ".", "a/b", "a\\\\b", "**/*Test.class"] {
+        let read = read_settings("settings.gradle", "include(\"${written}\")")
+        assert read.projects.len() == 0 && read.unread == [1]
+    }
+    assert read_settings("settings.gradle", "include(\":\")").projects.len() == 0
+    assert read_settings("settings.gradle", "it.include(\"*.kt\")").unread.len() == 0
+}
+
+test "broken and hostile text is read to its end" {
+    for text in [
+        "include(", "include(\":a\"", "include(\"a", "/* open", "rootProject.name =", "\"\"\"open", "project(\":a\").projectDir =",
+        "include", "include ':a',", "'", "\"$$", "\\",
+    ] {
+        let read = read_settings("settings.gradle.kts", text)
+        assert read.projects.len() <= 1
+    }
+    let huge: Vec<u8> = []
+    for _ in 0..(MAX_SETTINGS_BYTES + 1) { huge.push('x') }
+    assert read_settings("settings.gradle", std.text.from_utf8_lossy(huge.view_of())).unread == [1]
+}
+
+test "a literal counts only when it is the whole argument" {
+    let script = "include(\":a\" + suffix)\ninclude(\":b\", \":c\"\n)\ninclude ':d' + x\nrootProject.name = \"a\" + b\n"
+    let read = read_settings("settings.gradle.kts", script)
+    assert read.projects == [":b", ":c"] && read.root_name == ""
+    assert read.unread == [1, 4, 5]
+}
+
+test "what changes the projects in another way is reported" {
+    for statement in [
+        "includeFlat 'a'", "settings.include(\":a\")", "apply from: \"more.gradle\"", "apply(from = \"more.gradle.kts\")",
+        "include(listOf(\":a\"))", "include([\":a\"])", "include [':a']", "include names",
+    ] {
+        let read = read_settings("settings.gradle", statement)
+        assert read.unread == [1] && read.projects.len() == 0
+    }
+    assert read_settings("settings.gradle", "plugins { apply false }\ninclude = 3\n").unread.len() == 0
+}
+
+test "comments nest in Kotlin and not in Groovy" {
+    let script = "/* /* */ include(\":a\") // */\n"
+    assert read_settings("settings.gradle.kts", script).projects.len() == 0
+    assert read_settings("settings.gradle", script).projects == [":a"]
+}
+
+test "hostile numbers of projects and parts are refused, not taken" {
+    let deep = read_settings("settings.gradle", "include(\"${":a".repeat(100_000)}\")")
+    assert deep.projects.len() == 0 && deep.unread == [1]
+    let many: str = "include("
+    for i in 0..(MAX_PROJECTS + 100) { many.push("':p${i}',") }
+    many.push("':last')")
+    let read = read_settings("settings.gradle", many)
+    assert read.projects.len() == MAX_PROJECTS && read.unread.len() == 101
+    let one = layout([SettingsFile { path: "settings.gradle", text: many }], [], [])
+    assert one.modules.len() == MAX_PROJECTS + 1
+}

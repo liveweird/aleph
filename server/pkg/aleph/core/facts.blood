@@ -1,0 +1,410 @@
+/// What is found in code, in two steps. A language reads one file and says what it declares and
+/// names (`FileFacts`). Its platform puts the files of a revision together into elements
+/// (`Element`), with their places, keys and names. Contract and rules: `.claude/docs/plugins.md`.
+namespace aleph.core
+
+/// Who can see an element.
+@derive(Eq, Show, Copy)
+pub enum Visibility {
+    Public
+    /// Its build module.
+    Module
+    /// Its namespace.
+    Namespace
+    /// The types that take it over.
+    Subtypes
+    /// The type or file that declares it.
+    Private
+}
+
+/// Whether an element can be taken over or replaced.
+@derive(Eq, Show, Copy)
+pub enum Abstractness {
+    Abstract
+    Open
+    Final
+}
+
+/// Who wrote an element.
+@derive(Eq, Show, Copy)
+pub enum Origin {
+    /// By hand.
+    Written
+    /// By a program, into the repository.
+    Generated
+    /// Declared by a rule of the language or a framework, with no text of its own.
+    Synthesized
+}
+
+/// The properties that mean the same in every language. None says that the question does not apply
+/// to the element, or that its language does not answer it.
+@derive(Eq, Show, Copy)
+pub struct Properties {
+    pub visibility: Option<Visibility> = .None,
+    pub abstractness: Option<Abstractness> = .None,
+    pub is_mutable: Option<bool> = .None,
+    pub is_static: Option<bool> = .None,
+}
+
+/// A value a callable takes, with its type as written.
+@derive(Eq, Show)
+pub struct Parameter {
+    pub type_text: str,
+    pub has_default: bool,
+    /// Takes any number of arguments.
+    pub is_variadic: bool,
+}
+
+/// What a declaration's head writes. Types are kept as written, without comments and with one
+/// spacing, so that reformatting changes nothing.
+@derive(Eq, Show)
+pub struct Signature {
+    pub type_parameters: Vec<str>,
+    /// The type an extension adds to; empty for none.
+    pub receiver: str,
+    pub parameters: Vec<Parameter>,
+    /// The written type of a value or of a callable's result; empty when none is written.
+    pub result: str,
+    /// What the type parameters must be, as `name:type`.
+    pub bounds: Vec<str> = [],
+    /// The types the caller has to provide without writing them.
+    pub context: Vec<str> = [],
+}
+
+pub fn Signature.none() -> Signature {
+    Signature { type_parameters: [], receiver: "", parameters: [], result: "" }
+}
+
+/// What a declaration is beyond its kind: the two sorts no name can stand for.
+@derive(Eq, Show, Copy)
+pub enum Form {
+    Ordinary
+    Constructor
+    /// Code that runs when the type or the program is set up.
+    Initializer
+}
+
+@derive(Eq, Show)
+pub struct Declaration {
+    /// An element kind of the language.
+    pub kind: str,
+    /// The declaration around this one, an earlier one in the list; none for the file.
+    pub parent: Option<u64>,
+    /// Empty when it has none, as an anonymous type.
+    pub name: str,
+    pub signature: Signature,
+    /// The language's own words, such as `sealed` or `override`.
+    pub modifiers: Vec<str>,
+    pub properties: Properties,
+    pub origin: Origin,
+    /// The lines it covers, from 1.
+    pub line_start: u64,
+    pub line_end: u64,
+    pub form: Form = .Ordinary,
+    /// What tells it from a declaration with the same head, as the contract an implementation block
+    /// is for, or the types an anonymous one takes over.
+    pub discriminator: str = "",
+}
+
+@derive(Eq, Show)
+pub struct Import {
+    /// The parts of the written name.
+    pub path: Vec<str>,
+    /// Another name for what is imported; empty for none.
+    pub alias: str,
+    /// Everything in the path, not the path itself.
+    pub is_wildcard: bool,
+    pub line: u64,
+}
+
+/// A written type. Every list in this file that points into another does it by index.
+@derive(Eq, Show, Copy)
+pub enum TypeSort {
+    /// `name.parts<arguments>`.
+    Named
+    /// Takes `arguments`, on `receiver` if it has one, and gives `result`.
+    Function
+    /// A type parameter in scope, which names nothing.
+    Parameter
+    Unknown
+}
+
+@derive(Eq, Show)
+pub struct TypeRef {
+    pub sort: TypeSort,
+    pub name: Vec<str>,
+    pub arguments: Vec<u64>,
+    pub receiver: Option<u64>,
+    pub result: Option<u64>,
+    /// Where it is written.
+    pub scope: u64,
+}
+
+/// What an expression is, as far as its file says. A language resolves its locals itself, so a
+/// term never names one: it holds what the local was given instead.
+@derive(Eq, Show, Copy)
+pub enum TermSort {
+    Unknown
+    /// `name`, looked up where it is written.
+    Name
+    /// `of.name`.
+    Member
+    /// `name(..)` or `of.name(..)`.
+    Call
+    /// The implicit or written receiver; `name` is its label.
+    This
+    /// The type that is taken over, seen from inside.
+    Super
+    /// A value of the written type `type_ref`.
+    Typed
+    /// A value of the type whose full name is `name`, as a literal is.
+    Literal
+    /// One item of the sequence `of`.
+    Element
+    /// Part number `position` of `of`, taken apart.
+    Component
+    /// `of`, or else `other`.
+    Either
+    /// An object written in place: the declaration.
+    Object
+    /// Parameter `position` of a function written where an argument of the call `of` is.
+    Parameter
+    /// The implicit receiver of such a function.
+    Receiver
+    /// A function declared inside a body: the declaration.
+    Local
+}
+
+@derive(Eq, Show)
+pub struct CallShape {
+    /// Arguments passed, a function written after the parentheses included.
+    pub count: u64,
+    /// The names of those passed by name.
+    pub named: Vec<str>,
+    /// Whether a function is written after the parentheses.
+    pub has_lambda: bool,
+    pub type_arguments: Vec<u64>,
+    /// The term of the argument written first.
+    pub first: Option<u64>,
+    /// The value of the last expression of the function passed last.
+    pub result: Option<u64>,
+}
+
+@derive(Eq, Show)
+pub struct Term {
+    pub sort: TermSort,
+    pub name: str,
+    pub of: Option<u64>,
+    pub other: Option<u64>,
+    pub type_ref: Option<u64>,
+    pub declaration: Option<u64>,
+    pub position: u64,
+    /// The position of the argument a function is written at; none after the parentheses.
+    pub argument: Option<u64>,
+    pub call: Option<CallShape>,
+    /// Where it is written.
+    pub scope: u64,
+    /// The parameters the function declares, for one of them; 0 where that says nothing.
+    pub arity: u64 = 0,
+}
+
+pub fn Term.empty(sort: TermSort, scope: u64) -> Term {
+    Term {
+        sort, name: "", of: .None, other: .None, type_ref: .None, declaration: .None, position: 0,
+        argument: .None, call: .None, scope,
+    }
+}
+
+/// Where a name is looked up from: the declarations around it and, between them, the functions
+/// written in place, which can bring a receiver.
+@derive(Eq, Show, Copy)
+pub struct Scope {
+    pub parent: Option<u64>,
+    pub declaration: Option<u64>,
+    /// The term of the receiver a function written in place may have.
+    pub receiver: Option<u64>,
+}
+
+@derive(Eq, Show)
+pub struct ParameterShape {
+    pub name: str,
+    pub type_ref: Option<u64>,
+    pub has_default: bool,
+    pub is_variadic: bool,
+}
+
+/// What a declaration's head says that resolving names needs; one for each declaration.
+@derive(Eq, Show)
+pub struct Shape {
+    /// The type an extension adds to.
+    pub receiver: Option<u64>,
+    pub parameters: Vec<ParameterShape>,
+    /// The written type of a value or of a callable's result, or what an alias stands for.
+    pub result: Option<u64>,
+    /// The term a result that is not written can be taken from.
+    pub body: Option<u64>,
+    pub supertypes: Vec<u64>,
+    /// The scope inside the declaration.
+    pub scope: Option<u64>,
+    /// A type that promises and implements nothing by itself.
+    pub is_contract: bool,
+    /// A contract with one method, which a function can stand for.
+    pub is_functional: bool,
+    /// A type with one instance, which its name stands for.
+    pub is_singleton: bool,
+    /// Its members are also reached through the type around it.
+    pub is_companion: bool,
+    /// A constant that is an instance of the type holding it.
+    pub is_instance: bool,
+    pub is_alias: bool,
+    /// A type inside a type whose instances have one of that type around them.
+    pub is_inner: bool = false,
+}
+
+pub fn Shape.none() -> Shape {
+    Shape {
+        receiver: .None, parameters: [], result: .None, body: .None, supertypes: [], scope: .None,
+        is_contract: false, is_functional: false, is_singleton: false, is_companion: false, is_instance: false, is_alias: false,
+    }
+}
+
+/// How a name is used. With the kind of what it turns out to name, this decides the dependency.
+@derive(Eq, Show, Copy)
+pub enum Use {
+    Import
+    /// Written as a type, `kind`.
+    Type
+    /// Written as a supertype: `kind` for a contract, `type_kind` for anything else.
+    Supertype
+    /// Invoked: `kind` for a callable, `type_kind` for a type, `value_kind` for a value.
+    Call
+    /// Read: `kind` for a value, `type_kind` for a type that is not a value.
+    Value
+    /// Assigned: `kind` for a value that can change, `value_kind` for one that cannot.
+    Write
+    /// Read and assigned in one: `value_kind`, and `kind` when the value can change.
+    Update
+    /// Named without being invoked: `kind` for a callable or a type, `value_kind` for a value.
+    CallableRef
+}
+
+/// A name that may become a dependency. The platform decides what it names.
+@derive(Eq, Show)
+pub struct Reference {
+    /// The innermost declaration around the text, by its place in the list; none for the file.
+    pub source: Option<u64>,
+    pub scope: Option<u64>,
+    pub use_as: Use,
+    /// Dependency kinds of the language; see `Use`.
+    pub kind: str,
+    pub type_kind: str,
+    pub value_kind: str,
+    /// The name as written.
+    pub name: str,
+    /// What is named, for an expression.
+    pub term: Option<u64>,
+    /// What is named, for a written type.
+    pub type_ref: Option<u64>,
+    /// The import this is, by its place in the list.
+    pub import: Option<u64>,
+    pub line: u64,
+}
+
+/// What one file declares and names, found from its text alone.
+@derive(Eq, Show)
+pub struct FileFacts {
+    /// Relative to the repository root.
+    pub path: str,
+    /// The element kind of the file.
+    pub file_kind: str,
+    /// The namespace the file declares; empty for none.
+    pub declared_namespace: str,
+    pub imports: Vec<Import>,
+    /// In document order, a declaration after the one around it.
+    pub declarations: Vec<Declaration>,
+    /// What resolving names needs: one shape for each declaration, and what they point into.
+    pub shapes: Vec<Shape> = [],
+    pub types: Vec<TypeRef> = [],
+    pub terms: Vec<Term> = [],
+    pub scopes: Vec<Scope> = [],
+    pub references: Vec<Reference> = [],
+    pub lines: u64,
+    pub origin: Origin,
+    /// Whether the file was read. A file that was not has no declarations, which says nothing
+    /// about what is in it.
+    pub status: FileStatus,
+}
+
+/// One element of a revision.
+@derive(Eq, Show)
+pub struct Element {
+    pub kind: str,
+    pub name: str,
+    pub qualified_name: str,
+    /// For a declaration, its key within its file (`keys.blood`); else unique in the revision.
+    pub key: str,
+    /// The written signature, for a reader.
+    pub detail: str,
+    pub modifiers: Vec<str>,
+    /// An earlier element; none only for one at the top.
+    pub parent: Option<u64>,
+    /// The file element it is written in, itself for a file.
+    pub file: Option<u64>,
+    /// 0 when it is not written in a file.
+    pub line_start: u64,
+    pub line_end: u64,
+    pub properties: Properties,
+    pub origin: Origin,
+    pub is_test: bool,
+    /// Why a framework derived it; empty for what a language or a platform found.
+    pub evidence: str,
+    /// Whether a file was read; none for everything but a file.
+    pub read: Option<FileStatus> = .None,
+}
+
+/// `text` when it is at most `limit` bytes; else its start and a digest of the whole, so that two
+/// long texts stay apart. Names come from the repository, and one can be a megabyte long.
+pub fn bounded(text: str, limit: u64) -> str {
+    if text.len() <= limit { return text.clone() }
+    let digest = std.crypto.sha256(text)
+    let mark = "~"
+    for i in 0..16 {
+        mark.push(hex_digit(digest[i] >> 4))
+        mark.push(hex_digit(digest[i] & 15))
+    }
+    if limit <= mark.len() {
+        let bytes: [u8] = mark
+        return std.text.from_utf8_lossy(bytes[0..limit])
+    }
+    let keep = limit - mark.len()
+    let bytes: [u8] = text
+    // Never in the middle of a character.
+    while keep > 0 && (bytes[keep] & 192) == 128 { keep -= 1 }
+    let out = std.text.from_utf8_lossy(bytes[0..keep])
+    out.push(mark)
+    out
+}
+
+priv fn hex_digit(n: u8) -> str {
+    let digits: [u8] = "0123456789abcdef"
+    let at = n.to_u64()
+    std.text.from_utf8_lossy(digits[at..(at + 1)])
+}
+
+/// `text` without the character no database takes.
+pub fn readable(text: str) -> str {
+    let bytes: [u8] = text
+    if std.bytes.find_byte(bytes, 0, bytes.len(), 0) == bytes.len() { return text.clone() }
+    let out: Vec<u8> = []
+    for b in bytes {
+        if b != 0 {
+            out.push(b)
+            continue
+        }
+        // U+FFFD.
+        out.push(239)
+        out.push(191)
+        out.push(189)
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

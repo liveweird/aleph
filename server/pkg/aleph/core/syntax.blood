@@ -1,0 +1,520 @@
+/// The reader of the syntax-tree stream a parser tool writes (`.claude/docs/syntax-format.md`).
+/// The stream comes from a program that reads hostile text, so nothing in it is trusted: every
+/// number, id and offset is checked before it is used, what is kept is bounded, and bad input is a
+/// `StreamError`, never a trap. An error names a line and a problem and carries no text of the stream.
+namespace aleph.core
+
+/// The stream format this reader understands: the third column of the `H` line.
+pub const STREAM_FORMAT: str = "1"
+
+/// The longest `N` line, without its newline.
+const MAX_NODE_LINE: u64 = 127
+/// The longest line of any other sort, without its newline.
+const MAX_LINE: u64 = 4_096
+/// The parser tool's own default limits; a caller that passes it others sets them on the reader.
+const MAX_NODES: u64 = 2_000_000
+const MAX_DEPTH: u64 = 2_000
+const MAX_FILES: u64 = 100_000
+/// All symbol and field names of a grammar together; a real one needs a few thousand bytes.
+const MAX_NAMES: u64 = 1_048_576
+/// The language and the version of the tool, which a caller may store and log.
+const MAX_LABEL: u64 = 200
+/// A file's offsets are kept in 32 bits.
+const MAX_BYTES: u64 = 4_294_967_295
+const MAX_ID: u64 = 65_535
+
+/// What the tool made of one file. A file has nodes only when it was parsed.
+@derive(Eq, Show, Copy)
+pub enum FileStatus {
+    /// Status `ok`.
+    Parsed
+    /// Status `errors`: all nodes are there, and some stand for text the grammar cannot take.
+    Faulty
+    TooLarge
+    Timeout
+    TooDeep
+    TooManyNodes
+    /// The tool failed on it: it died, hung or wrote what is not its stream. The stream has no word
+    /// for this; it is the caller's.
+    Failed
+}
+
+@derive(Eq, Show, Copy)
+pub enum StreamProblem {
+    /// The first line is not the header of a stream this reader understands.
+    BadHeader
+    /// A line of an unknown sort, with the wrong number of columns, or out of place.
+    BadLine
+    TooLong
+    BadNumber
+    /// A name that is not escaped UTF-8 text.
+    BadName
+    /// A symbol, field or file id listed twice.
+    Duplicate
+    /// A file that was not sent to the parser.
+    UnknownFile
+    /// A file whose size is not the size of what was sent.
+    WrongSize
+    UnknownSymbol
+    UnknownField
+    /// A node more than one level below the one before, or a second root.
+    BadDepth
+    /// Offsets that are not inside the file and the parent, or before the sibling before, or a
+    /// missing node that covers text.
+    BadSpan
+    BadFlags
+    BadStatus
+    /// A count in an `E` or `Z` line differs from what came before it.
+    CountsDiffer
+    /// More nodes, levels, files or names than the reader takes.
+    TooMany
+    /// The stream stops before its `Z` line.
+    Incomplete
+    /// The tool could not read a file it was given.
+    Unreadable
+}
+
+@derive(Eq, Show, Copy)
+pub struct StreamError {
+    /// Counted from 1.
+    pub line: u64,
+    pub problem: StreamProblem,
+}
+
+/// The symbols and fields of the grammar, as the header lists them.
+pub struct Grammar {
+    pub language: str,
+    /// The version of the tool that wrote the stream, to be stored with what was read from it.
+    pub tool: str,
+    priv names: Vec<str>,
+    priv named: Vec<bool>,
+    priv listed: Vec<bool>,
+    priv fields: Vec<str>,
+}
+
+/// One more than the highest symbol id.
+pub fn Grammar.size(g: Grammar) -> u64 { g.names.len() }
+
+/// Every symbol id with this name. A grammar can have several, and a reader that took only the
+/// first would lose nodes without a word.
+pub fn Grammar.symbols(g: Grammar, name: str, named: bool) -> Vec<u64> {
+    let found: Vec<u64> = []
+    for id in 0..g.names.len() {
+        if g.listed[id] && g.named[id] == named && g.names[id] == name { found.push(id) }
+    }
+    found
+}
+
+/// The tree of one file: every node in document order, a node before its children. The children
+/// of node `i` start at `i + 1`; each next one is at `after` of the one before, up to `after(i)`.
+/// An index past the end gives an empty node.
+pub struct SyntaxTree {
+    /// The id the caller gave the file.
+    pub file: u64,
+    pub bytes: u64,
+    pub status: FileStatus,
+    pub errors: u64,
+    priv symbols: Vec<u16>,
+    priv starts: Vec<u32>,
+    priv ends: Vec<u32>,
+    priv flags: Vec<u8>,
+    priv afters: Vec<u32>,
+}
+
+fn empty_tree(file: u64, bytes: u64) -> SyntaxTree {
+    SyntaxTree {
+        file, bytes, status: .Parsed, errors: 0,
+        symbols: [], starts: [], ends: [], flags: [], afters: [],
+    }
+}
+
+pub fn SyntaxTree.len(t: SyntaxTree) -> u64 { t.symbols.len() }
+
+pub fn SyntaxTree.symbol(t: SyntaxTree, i: u64) -> u64 { (t.symbols.get_cloned(i) ?? 0).to_u64() }
+
+/// The first byte of the node.
+pub fn SyntaxTree.start(t: SyntaxTree, i: u64) -> u64 { (t.starts.get_cloned(i) ?? 0).to_u64() }
+
+/// The first byte after the node.
+pub fn SyntaxTree.end(t: SyntaxTree, i: u64) -> u64 { (t.ends.get_cloned(i) ?? 0).to_u64() }
+
+
+/// The index of the node after this one and everything in it. It is always greater than `i`.
+pub fn SyntaxTree.after(t: SyntaxTree, i: u64) -> u64 {
+    let after = (t.afters.get_cloned(i) ?? 0).to_u64()
+    if after > i { after } else { i + 1 }
+}
+
+@derive(Eq, Show, Copy)
+priv enum Phase {
+    Start
+    Header
+    Between
+    File
+    Done
+    Failed
+}
+
+/// Reads a stream piece by piece, as it comes from the tool. Each file is handed over when it is
+/// complete, so only one tree is held at a time.
+pub struct SyntaxReader {
+    /// Complete once `ready` says so.
+    pub grammar: Grammar,
+    /// The most nodes one file may have, and the deepest one of them may be, the root being 0.
+    pub max_nodes: u64,
+    pub max_depth: u64,
+    /// The size of every file that was sent, by its id.
+    priv sizes: std.BTreeMap<u64, u64>,
+    priv names_taken: u64,
+    priv phase: Phase,
+    priv line: u64,
+    /// The start of a line whose end has not come yet.
+    priv pending: Vec<u8>,
+    priv tree: SyntaxTree,
+    /// The nodes of the current file whose subtree has not ended, the root first.
+    priv open: Vec<u64>,
+    /// Where the last child of each open node ends.
+    priv taken: Vec<u64>,
+    priv in_file: bool,
+    priv files: u64,
+    /// The ids of the files so far.
+    priv ids: std.BTreeSet<u64>,
+}
+
+/// A reader for what the parser writes about the files `sizes` lists: the id each was sent with
+/// and how many bytes it has.
+pub fn SyntaxReader.new(move sizes: std.BTreeMap<u64, u64>) -> SyntaxReader {
+    SyntaxReader {
+        grammar: Grammar { language: "", tool: "", names: [], named: [], listed: [], fields: [] },
+        max_nodes: MAX_NODES,
+        max_depth: MAX_DEPTH,
+        sizes,
+        names_taken: 0,
+        phase: .Start,
+        line: 0,
+        pending: [],
+        tree: empty_tree(0, 0),
+        open: [],
+        taken: [],
+        in_file: false,
+        files: 0,
+        ids: std.BTreeSet.new(),
+    }
+}
+
+/// Whether the header has been read.
+pub fn SyntaxReader.ready(r: SyntaxReader) -> bool { r.phase is .Between | .File | .Done }
+
+/// The file the stream stopped in: after a crash or a kill of the tool, the file that caused it.
+pub fn SyntaxReader.open_file(r: SyntaxReader) -> Option<u64> {
+    if r.in_file { .Some(r.tree.file) } else { .None }
+}
+
+/// Takes the next bytes of the stream, cut anywhere. Files that are complete go to `done`, also
+/// when a later line fails. After a failure the reader takes nothing more.
+pub fn SyntaxReader.push(mut r: SyntaxReader, chunk: [u8], mut done: Vec<SyntaxTree>) fails { StreamError } {
+    if r.phase is .Failed { fail StreamError { line: r.line, problem: .Incomplete } }
+    let outcome: Result<(), StreamError> = try take_lines(mut r, chunk, mut done)
+    if outcome is .Err(e) {
+        r.phase = .Failed
+        fail StreamError { line: e.line, problem: e.problem }
+    }
+}
+
+/// Fails unless the stream was complete.
+pub fn SyntaxReader.finish(r: SyntaxReader) fails { StreamError } {
+    if !(r.phase is .Done) || r.pending.len() > 0 { fail StreamError { line: r.line, problem: .Incomplete } }
+}
+
+priv fn take_lines(mut r: SyntaxReader, chunk: [u8], mut done: Vec<SyntaxTree>) fails { StreamError } {
+    let at: u64 = 0
+    while at < chunk.len() {
+        let end = std.bytes.find_byte(chunk, at, chunk.len(), '\n')
+        if end == chunk.len() {
+            keep(mut r, chunk[at..end])?
+            return
+        }
+        if r.pending.len() == 0 {
+            take_line(mut r, chunk[at..end], mut done)?
+        } else {
+            keep(mut r, chunk[at..end])?
+            let line = std.mem.take(mut r.pending)
+            take_line(mut r, line.view_of(), mut done)?
+        }
+        at = end + 1
+    }
+}
+
+priv fn keep(mut r: SyntaxReader, part: [u8]) fails { StreamError } {
+    if r.pending.len() + part.len() > MAX_LINE { fail StreamError { line: r.line + 1, problem: .TooLong } }
+    for b in part { r.pending.push(b) }
+}
+
+priv fn take_line(mut r: SyntaxReader, line: [u8], mut done: Vec<SyntaxTree>) fails { StreamError } {
+    r.line += 1
+    let problem = read_line(mut r, line, mut done)
+    if problem is .Some(p) { fail StreamError { line: r.line, problem: p } }
+}
+
+/// The column that starts at `at`; `at` moves past the tab that ends it.
+priv fn column(line: [u8], mut at: u64) -> [u8] {
+    if at > line.len() { return line[0..0] }
+    let start = at
+    let end = std.bytes.find_byte(line, start, line.len(), '\t')
+    at = end + 1
+    line[start..end]
+}
+
+priv fn columns(line: [u8]) -> u64 {
+    let count: u64 = 1
+    for b in line {
+        if b == '\t' { count += 1 }
+    }
+    count
+}
+
+/// Digits only, and no more than 64 bits.
+priv fn number(text: [u8]) -> Option<u64> {
+    if text.len() == 0 || text.len() > 20 { return .None }
+    let value: u64 = 0
+    for b in text {
+        if b < '0' || b > '9' { return .None }
+        let digit = (b - '0').to_u64()
+        if value > (std.u64.MAX - digit) / 10 { return .None }
+        value = value * 10 + digit
+    }
+    .Some(value)
+}
+
+/// A name with `\\`, `\t`, `\n` and `\r` turned back into the bytes they stand for.
+priv fn unescape(text: [u8]) -> Option<str> {
+    let bytes: Vec<u8> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let b = text[at]
+        if b != '\\' {
+            bytes.push(b)
+            at += 1
+            continue
+        }
+        if at + 1 >= text.len() { return .None }
+        let next = text[at + 1]
+        if next == '\\' {
+            bytes.push('\\')
+        } else if next == 't' {
+            bytes.push('\t')
+        } else if next == 'n' {
+            bytes.push('\n')
+        } else if next == 'r' {
+            bytes.push('\r')
+        } else {
+            return .None
+        }
+        at += 2
+    }
+    if !std.bytes.is_valid_utf8(bytes.view_of()) { return .None }
+    .Some(std.text.from_utf8_lossy(bytes.view_of()))
+}
+
+priv fn is_tag(line: [u8], tag: u8) -> bool {
+    line.len() > 0 && line[0] == tag && (line.len() == 1 || line[1] == '\t')
+}
+
+priv fn read_line(mut r: SyntaxReader, line: [u8], mut done: Vec<SyntaxTree>) -> Option<StreamProblem> {
+    let node = r.phase is .File && is_tag(line, 'N')
+    let limit = if node { MAX_NODE_LINE } else { MAX_LINE }
+    if line.len() > limit { return .Some(.TooLong) }
+    match r.phase {
+        .Start => read_start(mut r, line),
+        .Header => read_header(mut r, line),
+        .Between => read_between(mut r, line),
+        .File => if node { read_node(mut r, line) } else { read_end_of_file(mut r, line, mut done) },
+        .Done => .Some(.BadLine),
+        .Failed => .Some(.Incomplete),
+    }
+}
+
+/// Printable ASCII of a bounded length, so that a caller can put it in a log line as it is.
+priv fn is_label(text: str) -> bool {
+    let bytes: [u8] = text
+    if bytes.len() > MAX_LABEL { return false }
+    for b in bytes {
+        if b < ' ' || b > '~' { return false }
+    }
+    true
+}
+
+/// `H aleph-syntax <format> <language> <tool version>`
+priv fn read_start(mut r: SyntaxReader, line: [u8]) -> Option<StreamProblem> {
+    if !is_tag(line, 'H') || columns(line) != 5 { return .Some(.BadHeader) }
+    let at: u64 = 2
+    if !std.bytes.eq(column(line, mut at), "aleph-syntax") { return .Some(.BadHeader) }
+    if !std.bytes.eq(column(line, mut at), STREAM_FORMAT) { return .Some(.BadHeader) }
+    let .Some(language) = unescape(column(line, mut at)) else { return .Some(.BadName) }
+    let .Some(tool) = unescape(column(line, mut at)) else { return .Some(.BadName) }
+    if !is_label(language) || !is_label(tool) { return .Some(.BadName) }
+    r.grammar.language = language
+    r.grammar.tool = tool
+    r.phase = .Header
+    .None
+}
+
+/// `S <id> <named> <name>`, `D <id> <name>` and the closing `R`.
+priv fn read_header(mut r: SyntaxReader, line: [u8]) -> Option<StreamProblem> {
+    if is_tag(line, 'S') && columns(line) == 4 { return read_symbol(mut r, line) }
+    if is_tag(line, 'D') && columns(line) == 3 { return read_field(mut r, line) }
+    if !is_tag(line, 'R') || line.len() != 1 { return .Some(.BadLine) }
+    r.phase = .Between
+    .None
+}
+
+priv fn read_symbol(mut r: SyntaxReader, line: [u8]) -> Option<StreamProblem> {
+    let at: u64 = 2
+    let .Some(id) = number(column(line, mut at)) else { return .Some(.BadNumber) }
+    let .Some(named) = number(column(line, mut at)) else { return .Some(.BadNumber) }
+    if id > MAX_ID || named > 1 { return .Some(.BadNumber) }
+    let .Some(name) = unescape(column(line, mut at)) else { return .Some(.BadName) }
+    while r.grammar.names.len() <= id {
+        r.grammar.names.push("")
+        r.grammar.named.push(false)
+        r.grammar.listed.push(false)
+    }
+    if r.grammar.listed[id] { return .Some(.Duplicate) }
+    r.names_taken += name.len()
+    if r.names_taken > MAX_NAMES { return .Some(.TooMany) }
+    r.grammar.listed[id] = true
+    r.grammar.named[id] = named == 1
+    r.grammar.names[id] = name
+    .None
+}
+
+priv fn read_field(mut r: SyntaxReader, line: [u8]) -> Option<StreamProblem> {
+    let at: u64 = 2
+    let .Some(id) = number(column(line, mut at)) else { return .Some(.BadNumber) }
+    if id == 0 || id > MAX_ID { return .Some(.BadNumber) }
+    let .Some(name) = unescape(column(line, mut at)) else { return .Some(.BadName) }
+    if name == "" { return .Some(.BadName) }
+    let need = id + 1
+    if r.grammar.fields.len() < need { r.grammar.fields.reserve(need - r.grammar.fields.len()) }
+    for _ in r.grammar.fields.len()..need { r.grammar.fields.push("") }
+    if r.grammar.fields[id] != "" { return .Some(.Duplicate) }
+    r.names_taken += name.len()
+    if r.names_taken > MAX_NAMES { return .Some(.TooMany) }
+    r.grammar.fields[id] = name
+    .None
+}
+
+/// `F <file id> <bytes>`, or the closing `Z <files>`.
+priv fn read_between(mut r: SyntaxReader, line: [u8]) -> Option<StreamProblem> {
+    let at: u64 = 2
+    if is_tag(line, 'F') && columns(line) == 3 {
+        let .Some(id) = number(column(line, mut at)) else { return .Some(.BadNumber) }
+        let .Some(bytes) = number(column(line, mut at)) else { return .Some(.BadNumber) }
+        if bytes > MAX_BYTES || r.files >= MAX_FILES { return .Some(.TooMany) }
+        let .Some(sent) = r.sizes.get_cloned(id) else { return .Some(.UnknownFile) }
+        if !r.ids.insert(id) { return .Some(.Duplicate) }
+        r.tree = empty_tree(id, bytes)
+        r.open.clear()
+        r.taken.clear()
+        r.in_file = true
+        // 0 is what the tool says of a file it cannot read; the `E` line has to agree.
+        if bytes != sent && bytes != 0 { return .Some(.WrongSize) }
+        r.files += 1
+        r.phase = .File
+        return .None
+    }
+    if !is_tag(line, 'Z') || columns(line) != 2 { return .Some(.BadLine) }
+    let .Some(files) = number(column(line, mut at)) else { return .Some(.BadNumber) }
+    if files != r.files { return .Some(.CountsDiffer) }
+    r.phase = .Done
+    .None
+}
+
+/// `N <depth> <symbol id> <field id or 0> <start byte> <end byte> <flags>`
+priv fn read_node(mut r: SyntaxReader, line: [u8]) -> Option<StreamProblem> {
+    if columns(line) != 7 { return .Some(.BadLine) }
+    let at: u64 = 2
+    let .Some(depth) = number(column(line, mut at)) else { return .Some(.BadNumber) }
+    let .Some(symbol) = number(column(line, mut at)) else { return .Some(.BadNumber) }
+    let .Some(field) = number(column(line, mut at)) else { return .Some(.BadNumber) }
+    let .Some(start) = number(column(line, mut at)) else { return .Some(.BadNumber) }
+    let .Some(end) = number(column(line, mut at)) else { return .Some(.BadNumber) }
+    let .Some(flags) = number(column(line, mut at)) else { return .Some(.BadNumber) }
+    let count = r.tree.len()
+    if count >= r.max_nodes || depth > r.max_depth { return .Some(.TooMany) }
+    let fits = if count == 0 { depth == 0 } else { depth >= 1 && depth <= r.open.len() }
+    if !fits { return .Some(.BadDepth) }
+    if symbol >= r.grammar.names.len() || !r.grammar.listed[symbol] { return .Some(.UnknownSymbol) }
+    if field != 0 && (field >= r.grammar.fields.len() || r.grammar.fields[field] == "") { return .Some(.UnknownField) }
+    if start > end || end > r.tree.bytes { return .Some(.BadSpan) }
+    if flags > 7 { return .Some(.BadFlags) }
+    if (flags & 2) != 0 && start != end { return .Some(.BadSpan) }
+    close_to(mut r, depth)
+    if depth > 0 {
+        let parent = r.open[depth - 1]
+        if start < r.taken[depth - 1] || end > r.tree.ends[parent].to_u64() { return .Some(.BadSpan) }
+        r.taken[depth - 1] = end
+    }
+    r.open.push(count)
+    // The first child may start where its parent does, never before.
+    r.taken.push(start)
+    r.tree.symbols.push(symbol.to_u16())
+    r.tree.starts.push(start.to_u32())
+    r.tree.ends.push(end.to_u32())
+    r.tree.flags.push(flags.to_u8())
+    r.tree.afters.push(0)
+    if (flags & 3) != 0 { r.tree.errors += 1 }
+    .None
+}
+
+/// Ends the subtrees of the open nodes at `depth` and below it.
+priv fn close_to(mut r: SyntaxReader, depth: u64) {
+    let after = r.tree.len().to_u32()
+    while r.open.len() > depth {
+        let node = r.open[r.open.len() - 1]
+        r.open.truncate(r.open.len() - 1)
+        r.taken.truncate(r.open.len())
+        r.tree.afters[node] = after
+    }
+}
+
+priv fn status_of(text: [u8]) -> Option<FileStatus> {
+    if std.bytes.eq(text, "ok") { return .Some(.Parsed) }
+    if std.bytes.eq(text, "errors") { return .Some(.Faulty) }
+    if std.bytes.eq(text, "too_large") { return .Some(.TooLarge) }
+    if std.bytes.eq(text, "timeout") { return .Some(.Timeout) }
+    if std.bytes.eq(text, "too_deep") { return .Some(.TooDeep) }
+    if std.bytes.eq(text, "too_many_nodes") { return .Some(.TooManyNodes) }
+    .None
+}
+
+/// `E <file id> <status> <nodes> <errors>`
+priv fn read_end_of_file(mut r: SyntaxReader, line: [u8], mut done: Vec<SyntaxTree>) -> Option<StreamProblem> {
+    if !is_tag(line, 'E') || columns(line) != 5 { return .Some(.BadLine) }
+    let at: u64 = 2
+    let .Some(id) = number(column(line, mut at)) else { return .Some(.BadNumber) }
+    let word = column(line, mut at)
+    // A file the tool cannot read has no status: the stream fails.
+    let unreadable = std.bytes.eq(word, "unreadable")
+    let found: Option<FileStatus> = if unreadable { .None } else { status_of(word) }
+    if !unreadable && found is .None { return .Some(.BadStatus) }
+    let .Some(nodes) = number(column(line, mut at)) else { return .Some(.BadNumber) }
+    let .Some(errors) = number(column(line, mut at)) else { return .Some(.BadNumber) }
+    if id != r.tree.file { return .Some(.BadLine) }
+    if nodes != r.tree.len() || errors != r.tree.errors { return .Some(.CountsDiffer) }
+    if found is .Some(.Parsed) | .Some(.Faulty) {
+        if nodes == 0 || (found is .Some(.Parsed) && errors > 0) { return .Some(.CountsDiffer) }
+    } else if nodes != 0 {
+        return .Some(.CountsDiffer)
+    }
+    let .Some(status) = found else {
+        return if r.tree.bytes == 0 { .Some(.Unreadable) } else { .Some(.BadStatus) }
+    }
+    if r.tree.bytes != (r.sizes.get_cloned(id) ?? 0) { return .Some(.WrongSize) }
+    close_to(mut r, 0)
+    r.tree.status = status
+    done.push(std.mem.replace(mut r.tree, empty_tree(id, 0)))
+    r.in_file = false
+    r.phase = .Between
+    .None
+}

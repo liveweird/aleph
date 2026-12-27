@@ -1,0 +1,143 @@
+/// What a platform makes of the files of its languages, and how the elements of a revision are
+/// numbered.
+namespace aleph.core
+
+/// Where the parts of one input file ended up.
+pub struct FilePlace {
+    /// None for a file that was left out.
+    pub file: Option<u64>,
+    /// The element of each declaration, in the order of the facts.
+    pub declarations: Vec<u64>,
+}
+
+pub struct Assembly {
+    /// A container comes before what it holds.
+    pub elements: Vec<Element>,
+    /// One for each file, in the order they were given.
+    pub files: Vec<FilePlace>,
+    /// What could not be read or was left out.
+    pub notes: Vec<str>,
+    /// Which limit the repository is over, as a word of Aleph's own. Then nothing was assembled.
+    pub over_limit: Option<str> = .None,
+    /// The lines of build files that were not followed. Each has its note as well.
+    pub unfollowed: u64 = 0,
+}
+
+/// No element: what ends a list of children.
+const NO_ELEMENT: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+/// The first child of each element and the sibling after it, each list in the order of the ids,
+/// and the first element of the top.
+priv struct Children {
+    first: Vec<u64>,
+    next: Vec<u64>,
+    top: u64,
+}
+
+priv fn children_of(elements: Vec<Element>) -> Children {
+    let out = Children { first: [], next: [], top: NO_ELEMENT }
+    for _ in 0..elements.len() {
+        out.first.push(NO_ELEMENT)
+        out.next.push(NO_ELEMENT)
+    }
+    // From the last, each put before those already there.
+    let i = elements.len()
+    while i > 0 {
+        i -= 1
+        let parent = elements[i].parent ?? i
+        if parent < i {
+            out.next[i] = out.first[parent]
+            out.first[parent] = i
+        } else {
+            out.next[i] = out.top
+            out.top = i
+        }
+    }
+    out
+}
+
+/// The new number of every element: each comes right before all that is inside it.
+priv fn preorder_numbers(elements: Vec<Element>) -> Vec<u64> {
+    let tree = children_of(elements)
+    let numbers: Vec<u64> = []
+    for _ in 0..elements.len() { numbers.push(0) }
+    let count: u64 = 0
+    let at = tree.top
+    while at != NO_ELEMENT {
+        numbers[at] = count
+        count += 1
+        if tree.first[at] != NO_ELEMENT {
+            at = tree.first[at]
+            continue
+        }
+        // Back up to the nearest one with a sibling still to come.
+        while tree.next[at] == NO_ELEMENT {
+            let parent = elements[at].parent ?? at
+            if parent >= at { break }
+            at = parent
+        }
+        at = tree.next[at]
+    }
+    numbers
+}
+
+priv fn renumbered(numbers: Vec<u64>, element: Option<u64>) -> Option<u64> {
+    let .Some(i) = element else { return .None }
+    numbers.get_cloned(i)
+}
+
+priv fn empty_element() -> Element {
+    Element {
+        kind: "", name: "", qualified_name: "", key: "", detail: "", modifiers: [], parent: .None, file: .None,
+        line_start: 0, line_end: 0, properties: Properties {}, origin: .Written, is_test: false, evidence: "",
+    }
+}
+
+/// Moves every element to its new number, following each circle of moves with one element in hand,
+/// so that the list is not held twice.
+priv fn move_to(mut elements: Vec<Element>, numbers: Vec<u64>) {
+    let moved: Vec<bool> = []
+    for _ in 0..elements.len() { moved.push(false) }
+    let held = empty_element()
+    for first in 0..elements.len() {
+        if moved[first] { continue }
+        std.mem.swap(mut held, mut elements[first])
+        let to = numbers[first]
+        loop {
+            std.mem.swap(mut held, mut elements[to])
+            moved[to] = true
+            if to == first { break }
+            to = numbers[to]
+        }
+    }
+}
+
+/// The last element inside each one, or itself when it holds none. Parents come first.
+priv fn last_inside(elements: Vec<Element>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..elements.len() { out.push(i) }
+    let i = elements.len()
+    while i > 0 {
+        i -= 1
+        let parent = elements[i].parent ?? i
+        if parent < i && out[i] > out[parent] { out[parent] = out[i] }
+    }
+    out
+}
+
+/// Numbers the elements in pre-order, so that what is inside element `i` is the elements right
+/// after it, up to the one returned at `i`: itself when it holds none. The top and the children of
+/// each element keep their order.
+pub fn Assembly.number_in_preorder(mut a: Assembly) -> Vec<u64> {
+    let numbers = preorder_numbers(a.elements)
+    for element in mut a.elements {
+        element.parent = renumbered(numbers, element.parent)
+        element.file = renumbered(numbers, element.file)
+    }
+    for place in mut a.files {
+        place.file = renumbered(numbers, place.file)
+        for declaration in mut place.declarations { declaration = numbers.get_cloned(declaration) ?? 0 }
+    }
+    move_to(mut a.elements, numbers)
+    last_inside(a.elements)
+}

@@ -1,11 +1,13 @@
 # Plugins
 
 Everything Aleph knows about a platform, a language or a framework is in its plugin. The core
-(`server/pkg/aleph/core`) names none of them: `server/scripts/check-core-neutral.sh`, part of `make lint`, fails when
-a file there does.
+(`server/pkg/aleph/core`) names none of them, and neither do the worker and the two files that only put platforms
+together and say what one must answer (`plugins/join.blood`, `plugins/toolbox.blood`):
+`server/scripts/check-core-neutral.sh`, part of `make lint`, fails when one of these does. Tests outside the core may.
 
-**Built** is the vocabulary: the declarations below and the rules that check them. Nothing is indexed yet. Everything
-under "Planned" is a design, not code.
+**Built**: the vocabulary and the rules that check it, the reader of the syntax stream, the Gradle layout, Kotlin
+declarations and references, their assembly into elements and the binding of names to them. The worker and the database
+are next. Everything under "Planned" is a design, not code.
 
 ## Roles
 
@@ -116,6 +118,315 @@ plugins that share a root, so `java.module` and `rust.module` may differ. The re
 
 `server/pkg/aleph/plugins/conformance_tests.blood` runs the same rules over the shipped plugins and the Java, Rust and
 Spring fixtures together. It also requires that every category has some plugin's construct.
+
+## From files to elements
+
+A language reads one file at a time and says what it declares: `aleph.core.FileFacts`. Its platform puts the files of a
+revision together: `aleph.core.Element`. A language without a platform does both.
+
+| Step | Function | Owner |
+|---|---|---|
+| Stream to trees | `aleph.core.SyntaxReader` ([syntax-format.md](syntax-format.md)) | Core |
+| One tree to facts | `aleph.lang.kotlin.extract(symbols, path, source, tree)` | Language |
+| Facts to the part the whole revision needs | `aleph.core.outline` | Core |
+| Settings and build files to modules and source sets | `aleph.lang.jvm.layout` | Platform |
+| Facts of all files to elements | `aleph.lang.jvm.assemble` | Platform |
+| Elements and outlines to a symbol table | `aleph.lang.jvm.Resolver.build` | Platform |
+| The references of one file to outcomes and links | `aleph.lang.jvm.Resolver.resolve` | Platform |
+| Links to stored rows, and what proves them | `aleph.core.dependencies`, `unresolved`, `Checker` | Core |
+| Keys of declarations and of a framework's elements | `aleph.core.declaration_keys`, `framework_key` | Core |
+| Faults of a plugin | `aleph.core.check_file`, `check_revision` | Core |
+| An element at a level | `aleph.core.Levels` ([model.md](model.md)) | Core |
+| Sums at the levels, weights and totals of a revision | `aleph.core.Rollup` ([model.md](model.md)) | Core |
+
+### `FileFacts`
+
+The path, the file's element kind, the declared namespace (empty for none), the imports, the declarations, what
+resolving names needs, the references, the number of lines, the origin of the whole file and its **read status**.
+
+A file that was not read (`timeout`, `too_deep`, `too_large`, `too_many_nodes`, `failed`) has no declarations, and
+so does a file that declares nothing. The status tells them apart, on the facts and on the file's element (`read`), and
+`errors` says that some text was not understood. History never reads a file that was not read as everything deleted.
+
+A **declaration** has a kind, the declaration around it (an earlier one, or the file), a name (empty when anonymous), a
+signature (type parameters and their bounds, receiver, context parameters, parameters with type, default and variadic,
+result), its form (ordinary, constructor or initializer), a discriminator where two declarations can have one head (the
+trait of a Rust `impl`, the supertypes of an anonymous object), the language's own modifier words, the neutral
+properties, an origin and its lines. Types are the text written, without comments and annotations,
+with one spacing, so that reformatting changes nothing. A declaration is put under the nearest one around it whose kind
+can hold its kind: broken text can write one where the language allows none.
+
+A **reference** is a name that may become a dependency; see "From names to dependencies".
+
+Every text from the repository is bounded: a long one is cut and ends in `~` and 128 bits of a digest of the whole
+(`aleph.core.bounded`). U+0000, which no database takes, becomes U+FFFD (`aleph.core.readable`).
+
+### Neutral properties
+
+A property says the same in every language; none means that the question does not apply or is not answered.
+
+| Property | On | Values |
+|---|---|---|
+| `visibility` | types, callables, values | Public, Module, Namespace, Subtypes, Private |
+| `abstractness` | types, callables, values | Abstract, Open, Final |
+| `is_static` | callables, values | Whether it needs no instance |
+| `is_mutable` | values | |
+| `origin` | every element | Written, Generated, Synthesized |
+| `is_test` | every element | From its source set and path; everything inside a test container is test |
+
+How Kotlin answers:
+
+- Visibility as written; otherwise public. An `override` that writes none has that of what it replaces, so the answer
+  is none. `internal` is Module, `protected` Subtypes. What is declared directly in a
+  function, lambda, initializer or accessor is Private, and so is an anonymous object; the members of such a class are
+  as written. The constructor of an enum class is Private, of a sealed class Subtypes.
+- An interface, an `abstract` and a `sealed` class are Abstract. A member of an interface without a body is Abstract,
+  with one Open. An `override` is Open in an open or abstract class unless `final`. A type alias, a constructor, an
+  initializer and an enum entry have none.
+- Static: top-level declarations, members of an object or companion object, enum entries. Members of a class are not,
+  and local declarations are not.
+- `var` is mutable, `val` is not.
+- Generated: a comment before everything else that says `@generated`, `Code generated` or `DO NOT EDIT`, an annotation
+  of the declaration or the file named `Generated`, or a `generated` directory in the path. What is inside a generated element is generated.
+
+### Layout
+
+No Gradle is run. A module is every project that `settings.gradle(.kts)` includes and every directory with a build file.
+What a settings file computes, and what it changes in ways that are not read (`includeFlat`, `settings.include`, lists,
+`apply from`), is listed as unread with its file and line. At most 4,000 projects of one file and 32 parts of one project
+path are taken.
+
+A source set is `src/<name>/kotlin` or `src/<name>/java` of a module. `test`, `*Test`, `*Tests`, `*-test` and `test`
+before a capital (`testFixtures`) are test sets, and everything under `src/<test set>/` is test code. Other files of a
+module are its loose sources, and a file outside every module is in loose sources at the top. Whether a loose file is
+test code is unknown: it counts as production code, and the assembly says how many there are. Build and settings files
+inside sources or resources are data.
+
+### Stable keys
+
+History follows an element by its key, so a key is built from what the repository writes, by one rule for every language
+(`aleph.core`, `keys.blood`). **A declaration is identified by its file and a local key.** The local key starts after the
+file: it names what holds the declaration inside the file, and the declaration. Containers have keys of their own. In a
+part of a key, `%`, `|`, `#`, `~` and `^` are written `%25`, `%7C`, `%23`, `%7E` and `%5E`.
+
+| Element | Key | Unique in |
+|---|---|---|
+| module | `<platform>.module:<directory>` (the root: `jvm.module:`) | the revision |
+| source set | `<platform>.set:<module directory>/src/<name>` | the revision |
+| loose sources | `<platform>.loose:<module directory>` | the revision |
+| package | `<platform>.package:<source set key>\|<package>` | the revision |
+| file | `file:<path>` | the revision |
+| declaration | `<key of the declaration around it>\|<segment>`, or the segment alone | its file |
+| framework element | `@<kind>:<name>`, after `<key of the declaration>\|` when it is in one | as its file |
+
+A container key starts with its platform, so that the root of a Gradle build and the root of a Cargo workspace stay two
+elements. Elements from outside do the same (`jvm.external-package:…`).
+
+**A framework gives `framework_key` the path of an element that is itself a file**, never its name: two
+`application.properties` are two elements. For anything else the name is what tells it from the others in its file.
+
+A segment is `<sort>:<receiver.><name>`, for a callable with `(<parameter types>)`, then `^<discriminator>`.
+
+- The **sort** is `type`, `extension`, `callable` or `value`, after the category: a class that becomes an interface stays
+  itself. Constructors and initializers have sorts of their own, `constructor:(…)` and `initializer:`, which no name can
+  produce: `fun init()` is `callable:init()`.
+- **Overloads** differ by the parameter types as written, with `...` after a variadic one. A return type, a modifier or a
+  default does not count. Where two segments are still alike, **bounds** (`<T:Number>`) and **context parameters**
+  (`{Logger}`) are added.
+- **Extension functions and properties** carry the receiver type before the name.
+- **Local and anonymous declarations** are keyed under the declaration around them; a lambda is no element. An anonymous
+  object has its supertypes as discriminator. When a segment still occurs twice under one holder, the later ones get
+  `#2`, `#3` in document order, so adding one before them renumbers them.
+- **Two files declaring one name** stay apart, because the file is part of the identity. That includes private top-level
+  declarations and **`expect` and `actual`**, which are two elements; the link between them is not stored.
+- Neither the package nor the source set is part of it, so a change to how the layout is read does not change it.
+- A segment over 300 bytes and a key over 700 bytes are cut and end in a digest. No two keys of one file are alike,
+  whatever a plugin reports.
+
+**What history has to do.** It finds a file again by its path, or by the rename Git reports, and then its declarations by
+their local keys, so a renamed file changes one key, its own. A declaration moved to another file is a new element. A
+file that was not read keeps what was last read from it.
+
+A **qualified name** is for people and need not be unique: the Gradle project path of a module (its name for the root),
+`<module>/<set>`, the package (`(default)` for none), the path of a file, and for a declaration the package and the
+names of what holds it (`<anonymous>` for one without). A receiver is not part of it.
+
+### Numbering
+
+The elements of the repository are numbered from 0 **in pre-order**, a framework's among them: what is inside an
+element is the elements right after it, up to its last one, which the database reads as one range of ids.
+`check_revision` refuses anything else. Elements from outside follow all of them and are inside no range, and neither is
+what a framework puts in one. `size` counts no element of a framework, so it is not the length of the range.
+
+### A framework and the numbering
+
+No framework is built; this is the contract for the first one, with Spring as the example. It rests on one rule that
+already holds: **a platform's ids are its own**. Its resolver links by the numbers it was built over, and `join`
+translates every link into the revision's numbers. So the numbering may move without any platform noticing.
+
+**Every element of a framework exists before the numbering; its dependencies come after it.**
+
+| Step | What happens | Spring |
+|---|---|---|
+| 1. Pass 1, per file | The framework reads the `FileFacts`, references still there, and keeps a note of what may matter to it | Declarations annotated `@Service`, `@Bean`, `@GetMapping`, `@Entity`; calls of `bean`, `registerBean` |
+| 2. Per platform | `assemble`, then `link` | |
+| 3. Elements | `derive_elements` from the notes and the project files it asked for. It may ask the platform what a written name means, and have the files resolved that only resolution can decide: a language reads them once more | A bean under each `@Service` class; an endpoint under each handler; `application.properties` by its path; is this `@Repo` meta-annotated with `@Component`; which type does `bean<Foo>()` name |
+| 4. Numbering | The elements are added to the platform's assembly, each under its holder, and everything is numbered in pre-order. `join` keeps the permutation, and translates a platform's links by it | |
+| 5. `check_revision`, elements stored | | |
+| 6. Pass 2, per file | References resolved and translated; elements from outside follow all others | |
+| 7. Dependencies | `derive_dependencies` from the resolved dependencies and the notes, in the revision's numbers | `spring.injects` from each constructor parameter's type to the beans that provide it; `spring.reads_property` |
+
+- **Nothing is renumbered after a row is written**, and no room is left in the numbering: ids stay dense.
+- What only pass 2 would reveal is missed, not inserted later. A framework therefore names in step 1 every file that
+  step 3 has to resolve.
+- One exception: an element inside an element from outside (a bean that a library declares) has no range to be in. It
+  may be added with the outside ones, at any time.
+- A resolver never links to a framework's element, because no name in the code means one. So a platform's numbers need
+  no place for them.
+- **What it costs today: nothing.** Without a framework there are no notes, no third reading and no element added, and
+  `join` moves a platform's numbers by an offset as it does now. With the first one, step 4 goes between `assemble` and
+  the numbering, the numbering hands out its permutation, and the offset becomes a lookup in it.
+- Missing for Spring: `FileFacts` does not keep the constant arguments of an annotation or a call, which an endpoint's
+  path and a property's key are written as.
+
+### Text in rows
+
+Every text from the repository is cut to its column before it becomes a key of anything: a long one ends in `~` and a
+digest, so that two stay two. That holds for names, qualified names, keys and signatures of elements, outside ones
+included, and for the names of unresolved references.
+
+## From names to dependencies
+
+Three parties, one question each:
+
+- The **language** says what is written: a `Reference`, and the terms, written types, scopes and declaration heads
+  (`Shape`) it points into. It decides nothing about what a name means.
+- The **platform** decides what it means: one symbol table and one lookup order for every language on it, so that Java
+  will share both with Kotlin and see Kotlin's declarations.
+- The **core** holds what every platform has to answer: the buckets, the certainties, the rows and the checks.
+
+A language also hands over `aleph.core.Library`, which is data: the names that need no import, what the functions of
+its standard library give back, and what its compiler writes into some declarations (`generated`: for a kind or a
+modifier, the names of members and the supertypes that are not written). Kotlin's is `aleph.lang.kotlin.library()`.
+
+### Two passes
+
+Memory has to grow with the declarations of a revision, not with its text, so every file is parsed twice.
+
+1. For every file: `extract`, `check_file`, `outline` (keeps the declarations, the imports and what the heads point
+   into). Then once: `assemble`, the numbering of the elements in pre-order, `check_revision`, `Resolver.build` over the outlines and `Checker.new` / `add` over the
+   elements. The elements are not stored yet: external ones join them in the second pass, and what each weighs is known
+   only at the end, so every element is inserted once, after the roll-up.
+2. For every file again: `extract`, `resolver.resolve(facts, at)`, `resolver.take_external_elements()` into
+   `checker.add`, `checker.resolution(..)`, `dependencies` / `unresolved`, `checker.dependencies(..)`, store.
+
+`assemble` and `Resolver.build` take the files in one order, and `at` is a file's place in it. Elements of the repository
+have the ids `0..n-1`; elements from outside follow, in the order they are handed over. The worker compares the read
+status of both readings; `resolve` answers `NotFound` for every reference of a file whose declarations are not those the
+table took.
+
+### A reference
+
+A `Reference` names its source declaration, its scope, the name, the term or written type that is named, the line, how
+the name is used and up to three dependency kinds. The use and what the target turns out to be pick the kind:
+
+| Use | Written as | `kind` | `type_kind` | `value_kind` |
+|---|---|---|---|---|
+| `Import` | an import | the import | | |
+| `Type` | a type | the type use | | |
+| `Supertype` | a supertype | for a contract | for anything else | |
+| `Call` | `name(..)` | a callable | a type that is created | a value that is invoked |
+| `Value` | a read | a value | a type that is not a value | |
+| `Write` | an assignment | a value that can change | | one that cannot |
+| `Update` | `+=`, `++` | also, when the value can change | | the read |
+| `CallableRef` | `::name` | a callable | a type | a value |
+
+Locals and parameters are not references. What a local was given is kept as a term, which is how its type is known.
+
+### What `resolve` answers
+
+One outcome for every reference, in the file's order, and the links those give.
+
+| Bucket | Targets | It says |
+|---|---|---|
+| Exact | one element of the repository | This one |
+| Container | a type or a file | Something inside it: overloads of one holder, a member the language writes into it, a name it does not declare while it takes something over from outside |
+| Candidate | 1 to 8 | One of these |
+| External | 1 to 8 external elements | Outside the repository; `Candidate` certainty where that is a guess |
+| Unresolved | none, with a reason | `NotFound`, `ReceiverUnknown` or `TooMany` |
+| Prefix | none | Part of a longer qualified name, which names nothing by itself |
+
+The rules of the contract:
+
+- **Certainty is never invented.** A rule that cannot prove its case yields a candidate, or nothing. Losing a
+  dependency is acceptable, a wrong exact or container is not.
+- **No result depends on the order of the files.** What is remembered between references costs a reader the same
+  whoever asked first, and nothing that reached a bound or went round in a circle is remembered between files. What was
+  found past a bound or in a circle is a candidate at most.
+- `TooMany` means more than eight declarations fit, or telling which would have cost more than one reference may
+  (20,000 steps, and 2,000,000 plus 200 per reference for a whole file). A search that was cut short claims nothing.
+- `checker.resolution` proves that there is one outcome for every reference, that the buckets add up and that the links
+  say what the outcomes say and nothing surer. `checker.dependencies` checks the rows.
+- A row is one source, target, kind and certainty, with the count and the first 20 lines.
+
+### The lookup order of the JVM platform
+
+For a name with nothing before it:
+
+1. A local of the body, which the language settles. The supertypes in a declaration's header are looked up around it,
+   not among its own members.
+2. The implicit receivers around the place, innermost first, each in turn: the members of it and of its supertypes, then
+   the extensions that certainly take it. A type around the place is a receiver twice, as a value and then as what its
+   name reaches (nested types, entries, its companions); past a type inside it that is not an inner one, only the second.
+   A value that holds a function, when invoked, and types declared in a body are found on the way.
+3. What the file sees without a full name, in three places: its imports by name; what it declares together with its
+   package (the same source set first, then the same module); its wildcard imports. An import by name that points into
+   the repository and names nothing there, as that of generated code does, ends the search: the name stays unresolved. A
+   wildcard import of a type brings in what the type itself declares.
+4. The language's library, then wildcard imports from outside. A default import is exact, and a candidate where the file
+   has a wildcard import from outside, which comes first.
+
+A receiver of a type from outside, or of a type nothing shows, may have a member of any name, so a member found further
+out is then a candidate. A function written where nothing shows the receiver, one passed to a function from outside, may
+have one. It has none where the library data or every declaration that may be called says so.
+
+**The arguments choose.** The declarations of a name are taken place by place. A place with one that certainly takes the
+arguments ends the search; else all that may take them are kept, and more than one of them is a candidate. Only the
+type of the first argument is compared: it rules a declaration out, or, where it is the only argument, shows that the
+declaration takes the call. A literal may also be a wider number. A member that replaces one of a supertype hides it.
+Where all are ruled out, they are candidates: a type may be wrong.
+
+**Only what the source can see is offered.** A private declaration is seen in its file, an internal one in its build
+module, and a declaration of test code only by test code.
+
+For `a.name`, the type of `a` decides: a member of it or of a supertype; else an extension that takes it, or that takes
+its companion where `a` names the type; else a function every value has. A name found by none of these is `Container` on
+the type only where the language writes it there, or where the type takes something over from outside and, for a value of
+a type that can be taken over, no type below it and no contract of the repository declares the name. Else a call takes it
+from a wildcard import from outside as a candidate, and everything else stays unresolved. Where `a` is from outside, an
+extension in scope, else the member of that type, outside. A read names a property, never an extension function without parentheses. Where nothing shows the
+type, a **call** takes the extensions of the nearest level as candidates, and a **read** stays `ReceiverUnknown`, because
+a property of the unknown type is far likelier than one added to another. A member is never guessed by its name.
+
+Where several declarations have the name of an outer type, as two modules may give, the names inside it are looked for
+in all of them, and more than one finding is a candidate. A wildcard import of a package that several modules have means
+the one of the file's source set, else those of its module, else all of them, as candidates.
+
+Outside the repository only full names are known. A capital starts a type, so `a.b.Type.Name` is a type in a type, except
+where the file reads it as a value: then it is a value the type holds, as `TimeUnit.SECONDS` is, unless something is named
+after it and it is not written as a constant is. An import from outside is the element the file's own use of it makes.
+
+A type is known only from what is written or follows simply: a written type, a constructor call, the result of a
+function, a literal, a cast or a type check, the parameter of a function passed to the library, a loop variable. There
+is no inference of generics beyond what the receiver's type arguments show. What comes from one of several ways, as an
+`if`, a `when` or `?:` gives it, has their type where they agree; else what both take over, or the first, unsure. So is
+the type of the items of a collection made from several arguments, and whatever is taken from an unsure value.
+
+### What is bounded
+
+A file made to be expensive costs itself, never the run: steps per reference and per file, depth 48 for types of terms,
+64 supertypes, 24 levels of a written signature, 64 declarations of one name weighed (more make the name crowded), 8
+alias hops, 64 parameters and type parameters, 4 companions and 64 wildcard imports per file.
 
 ## Kind tables
 
@@ -268,10 +579,24 @@ derived from.
 | Construct | Exact kind kept | Neutral view shows | Lost or approximate |
 |---|---|---|---|
 | Kotlin top-level function | `kotlin.function` in a file | A callable | Its JVM facade class; matters only when Java calls it |
-| Kotlin type alias | `kotlin.type_alias` | A type with an `aliases` type use | Member lookup follows one step |
+| Kotlin type alias | `kotlin.type_alias` | A type with an `aliases` type use | Member lookup follows up to eight aliases |
 | Kotlin extension function | `kotlin.function` and `extension_of` | A callable that extends a type, not folded into it | Whether a member shadows it |
-| Kotlin `expect` and `actual` | Modifiers (planned) | Two unrelated elements | The link between them |
-| Kotlin operator and implicit-receiver calls | none | Nothing, or an unresolved name | Invisible in syntax |
+| Kotlin `expect` and `actual` | Modifier words | Two unrelated elements | The link between them |
+| Kotlin destructuring declaration | a `kotlin.property` per name | Values | That one expression gives them all |
+| Kotlin getter or setter on its own line | The grammar puts it beside the property; the reader puts it back | A property | |
+| Kotlin operator calls (`a + b`, `a[i]`, `by`, `for`, destructuring) | none | Nothing | The function behind them is invisible in syntax |
+| Kotlin members of implicit supertypes (`name` of an enum entry, `toString` called bare) | none | An unresolved name | The supertype is not written |
+| Kotlin generic member inherited from a generic supertype | the written type | An unresolved receiver | Only the receiver's own type arguments are applied |
+| Kotlin smart casts beyond `is` and `as` in one branch, and contracts | none | A candidate or an unresolved member, never `Container` where the repository declares the name below | Flow typing is the compiler's |
+| Kotlin receiver of a function type that a library of the repository declares | the written type | Members of the receiver | A DSL from outside gives no receiver |
+| Kotlin function passed to a function from outside | none | Members of the types around are candidates in it | Whether it has a receiver, and what that has |
+| Kotlin overloads that only the second argument or a later one tells apart | `kotlin.function` | Candidates, or the holder | The types of further arguments are not compared |
+| Java overloads that differ by argument types only | `java.method` | `Container`, the type that holds them | Which one; needs types of arguments |
+| Java static imports, inner-class visibility, checked exceptions | `java.imports`, `java.throws` | The same | The lookup order differs from Kotlin's where both see a name |
+| Java with Lombok or records | `java.class`, `.record` | Calls end at the type (`Container`) | What is generated is not declared |
+| Rust method call on a generic bound | `rust.calls` | The trait's method, else a candidate | Which `impl` runs |
+| Rust paths (`crate::`, `super::`), `use` trees and macro-made items | `rust.imports` | An import edge | A platform of its own: the JVM lookup order does not apply |
+| Kotlin override without written visibility | none | Unknown visibility | What it replaces says |
 | Kotlin extension function inside a class | `kotlin.function` and `extension_of` | A member of the class and of the receiver | A sum over types counts it twice |
 | Code in accessors, initialisers, enum entries, class headers | the element's kind | Code in a value or a type | A measure over callables alone misses it |
 | Constructors and `init` blocks | `kotlin.constructor`, `.initializer` | Callables with no incoming `Call`, which points at the type | They are not unused |
@@ -279,7 +604,7 @@ derived from.
 | Enum entry, record component | their kinds | A value | Fields counted by category include them |
 | Anonymous object, companion object, type alias | their kinds | A type | Types counted by category include them |
 | Java sealed type | `java.permits` | TypeUse from the parent to the child | With the child's `implements` it looks like a cycle |
-| Java package-private, `protected` | Modifier words (planned) | Namespace and subtype visibility | `protected` also reaches the package |
+| Java package-private, `protected` | Visibility Namespace and Subtypes | The same | `protected` also reaches the package |
 | Java annotation processors | `java.annotated_with` | An annotation edge | What the processor generates |
 | Java module (`module-info`) | not modelled | Nothing | A deployment unit declared in a source file |
 | Rust `impl` | `rust.impl` | An extension block beside the type | Readers expect the methods under the type |
@@ -293,6 +618,7 @@ derived from.
 | Spring bean | `spring.bean` | A value under its class | It is a run-time object |
 | Spring entity | `spring.entity` | A type under its class | The same class seen as a table; type counts must take language kinds only |
 | Conditional and library beans | `spring.injects` | A candidate or unresolved dependency (planned) | Profiles and auto-configuration |
+| Spring and Ktor calls by name or string (`getBean`, attributes, routes) | none | An unresolved or external call | The framework plugin adds the wiring; the platform knows no framework |
 
 ## Open design questions
 
@@ -307,43 +633,23 @@ Settled, for whoever builds the Kotlin plugin:
   and of what their default values use. `kotlin.instantiates` still points at the type.
 - A framework's dependencies are part of neutral counts and graphs, unlike its elements. An end that is a framework
   element counts for the language element that holds it.
-- A framework's element may sit in an external one, for example to describe a bean that a library declares.
+- A framework's element may sit in an external one, for example to describe a bean that a library declares. It is then
+  numbered with the elements from outside.
 
 ## Planned
 
-None of this exists in code. Each part lands with its first production caller, because `make lint` fails on anything
-only tests use.
-
-**The plugin's functions**
+None of this exists in code. Each part lands with its first production caller.
 
 | Part | Form | Owner |
 |---|---|---|
-| Default-import tables, visibility words | Data in the plugin's package | Language |
-| `extract(file, tree) -> FileFacts` | Pure function, one file, no other input | Language |
-| `layout`, `declare`, `link`, `resolve` | Pure functions over the `FileFacts` of every language on the platform | Platform |
-| `derive(facts) -> facts` | Pure function over stored facts, not trees | Framework |
+| `derive_elements`, `derive_dependencies` | Pure functions over facts and what was resolved, never trees ("A framework and the numbering") | Framework |
 | Binding a plugin id to its functions | An `if` chain in `plugins/registry.blood` | Registry |
 
-`FileFacts` will be the core's contract between a language and its platform: namespace, imports, declarations and
-references. A language without a platform supplies the platform's functions itself. No `dyn` is needed: the platform's
-symbol table is a concrete type wrapped in an enum in the registry, and a second platform adds a variant.
+A platform's symbol table is a concrete type wrapped in an enum in the registry, so no `dyn` is needed and a second
+platform adds a variant. A second JVM language adds its extractor and library data; the table and the lookup order get
+the rules that are its own (Java's order of imports, static members and overloads).
 
-**Vocabulary that is not yet declared**
-
-| Planned enum | Values | What it says |
-|---|---|---|
-| `Visibility` | Public, Module, Namespace, Subtypes, Private | Who can see an element |
-| `Abstractness` | Abstract, Open, Final | Whether it can be extended or overridden |
-| `Origin` | Written, Generated, Synthesized | Written by hand, generated into the repository, or declared by a rule and without source (a dependency too) |
-| `Certainty` | Exact, Container, Candidate | The target, something inside the target, or one of several targets |
-| `Unbound` | NotFound, ReceiverUnknown, TooMany | Why a reference stayed unresolved |
-| `Level` | Module, Namespace, File, Declaration, Member | The level a graph is drawn at |
-
-Each element will also carry `is_mutable`, `is_static`, `is_test` and the language's own modifiers.
-
-**Later checks:** `check_file` and `check_revision` on the facts of every index (kind declared, parent kind allowed,
-keys unique, no more than eight candidates, framework facts with evidence), and a corpus beside each language with one
-test per kind-table row. Measures that count syntax (complexity) will read a table from syntax node types to neutral
+**Later checks:** measures that count syntax (complexity) will read a table from syntax node types to neutral
 constructs, declared by the plugin.
 
 ## Adding a language or framework
@@ -351,11 +657,15 @@ constructs, declared by the plugin.
 1. Write its kind table here first, with what fits badly. Do not force a construct into a category that says something
    else; say so in the table instead.
 2. Create the package under `server/pkg/aleph/lang/` with `caps: []`, a `manifest()` and a test file that states the
-   whole table. Languages that share modules and packages share a platform.
+   whole table. Languages that share modules and packages share a platform. Its extractor comes with a corpus in
+   `testdata/corpus/` that has every element kind and every dependency kind of the table, and the streams the parser
+   writes for it. It emits references and hands its `Library` data to the platform.
 3. Set the role, `builds_on`, version 1, and for a language its file extensions and syntax contract.
 4. Name the kinds by the rules under "Naming kinds": the same relation keeps the name it already has.
 5. Add it to `server/pkg/aleph/plugins/registry.blood` and that package's dependencies. It is the only file that names
-   concrete plugins.
+   concrete plugins: its manifest in `all()`, a variant of `Language` or `Platform`, and the arms of `Shipped` that the
+   compiler then asks for. `Shipped` answers the `Toolbox` trait, which is all the worker knows of a plugin. A new
+   parser is a tool `parse-<language>` in the runtime image.
 6. When a language or framework that exists as test data is built, move its fixture into the package and delete the
    fixture.
 7. Run `make backend-gate`.

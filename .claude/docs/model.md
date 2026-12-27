@@ -10,7 +10,7 @@ the same facts, so every fact keeps its exact kind and the lines it came from.
 The numbers come from rough scripts run on Toadie's Kotlin code in December 2026. They test whether an idea is useful;
 they are not Aleph's results.
 
-## 1. Elements, containers, dependencies (built: the vocabulary; planned: the index)
+## 1. Elements, containers, dependencies (built: the vocabulary, roll-up, weights and the index)
 
 **Elements and containment (built).** An element is something the code declares. It has one of seven categories: module,
 namespace, file, type, extension, callable or value. Each plugin declares its own kinds and maps them to these
@@ -34,12 +34,18 @@ elsewhere gets a dependency of category extension on that type, never a second p
 
 Nothing is stored twice. An extension function declared inside a class is a member of that class and of its receiver.
 
-**Certainty (planned).** Every stored dependency will say how sure it is: **exact**; **container**, the reference lands
+**Certainty.** Every dependency says how sure it is: **exact**; **container**, the reference lands
 inside the target but the member is not in the source; or **candidate**, one of several it may reach. A name that syntax
 alone cannot resolve stays visible as unresolved, with the reason. Aleph never guesses by matching names.
 
-**Levels and roll-up (planned).** A dependency between two containers is the sum of the dependencies between what they
-contain, so one graph serves every level. A level groups by the nearest ancestor:
+**Container** is claimed only where the text shows why the member is inside the target: overloads of one holder that
+syntax cannot tell apart, a member the language writes into a declaration (`copy` of a data class, `name` of an enum),
+or a name a type does not declare while it takes something over from outside the repository. A name that may as well come
+from somewhere else, such as a member of a type below after a check or an extension from a library, is a candidate or
+stays unresolved. When in doubt Aleph says so: it is better to find less than to claim a wrong exact or container.
+
+**Levels and roll-up (built: the sums; planned: storing them).** A dependency between two containers is the sum of the
+dependencies between what they contain, so one graph serves every level. A level groups by the nearest ancestor:
 
 - module: the nearest module, the element itself included, that is not only a part of another; where there is none,
   the outermost module. So a source set counts as its Gradle module, and test code is told apart by `is_test`, not by a
@@ -51,25 +57,81 @@ contain, so one graph serves every level. A level groups by the nearest ancestor
 An end with nothing at the asked level is drawn at the nearest coarser one. A dependency whose source is coarser than
 the level is left out, so imports appear from the file level up. Counts stay separate per kind and certainty.
 
-Elements are ranked and sorted by their exact and container dependencies. Candidates are counted beside them and never
-added in.
+The sums at the module, namespace and file levels are made when a revision is indexed (`aleph.core.Rollup`); the finer
+levels are counted when they are asked for.
+
+- **Written coarser** means that the source has nothing at the level and is itself of a coarser sort: a module at the
+  namespace level, a module or a namespace at the file level. Any other source with nothing at the level is drawn coarser
+  like a target: at the namespace level, a function in a file that sits directly in a module counts for the module.
+- A namespace written inside a file, such as a nested module, has a file around it and is drawn there.
+- **Inside one node.** A dependency whose two ends are drawn at one node is no edge. It is summed apart, per level, node,
+  kind and certainty, and no graph draws it. It is what cohesion will be measured from. It includes what an element says
+  about itself, such as recursion.
+- A framework's element is grouped like any other, so one inside a class counts for the file of the class. A file that a
+  framework declares is still a file at the file level; whether it should count as one is open ([plugins.md](plugins.md)).
+
+**Weights (built).** Each element carries numbers over itself and everything inside it, by containment:
+
+- **depends on:** places inside it that state a dependency on something outside it;
+- **used by:** places outside it that state a dependency on something inside it;
+- a dependency with both ends inside the element is neither. A method that uses its own class depends on it; the class,
+  which holds both, does not;
+- what is outside includes external and test code. These numbers are not filtered;
+- **size:** the elements inside it, at any depth. A framework's elements are not counted. An external element counts what
+  is inside it, which never adds to an element of the repository;
+- **unresolved** and **references:** the references written inside it that stayed unresolved, and all of them, however
+  they ended. A reference counts once, whatever its targets; a framework's dependency is no reference.
+
+The counts of depends on and used by are per target, as the stored rows are. A reference with three candidates outside
+an element adds three to its candidates: that number counts possibilities, not places. Exact and container have one
+target each, so they count places.
+
+A weight follows containment, not a level: a module's numbers include its nested modules, which are nodes of their own in
+the module graph. So a node's numbers need not be the sum of the edges drawn at it.
+
+**Ranked by connections inside the repository; the displayed numbers count everything.** The most connected elements are
+those with the most `connections`: exact and container places, in either direction, that join something inside the
+element to something outside it, where both ends are elements of the repository and the place is not written in test
+code. Candidates are never added in. Without the first rule the packages that call `String` and `List` most would come
+first, which says little about the structure of the repository. An external element has no connections.
+
+Elements with as many connections are ordered by exact and container **used by**, then by id, so that a level that holds
+only test code still has an order. Every number shown, **used by** and **depends on** included, counts test code, so
+`connections` is not a difference or a part of them that a reader can work out.
+
+*Found (2026-12-27):* in three projects 69 to 72% of all places were written in test code, which was a little over half of
+the files and about 65% of the lines. With tests counted, three of the six most connected types of Toadie were test
+helpers; without them all six are types of the product (`EntityService`, `ConformanceService`, `Entities`, `UserService`,
+`TelemetryMetrics`, `BlueprintService`).
 
 **The inventory (built).** For each indexed commit: the files a plugin claims, with their bytes and lines, by language;
 links, submodules and skipped files with a reason; and the number of files no plugin claims. A line ends at a line
 break, and text after the last one is a line too. The totals count the files that were read, never the skipped ones.
 [indexing.md](indexing.md) has the rules.
 
-**Identity and revisions (planned).** An element is known by its containment path and, for a callable, its parameter
-types, so it keeps its identity while its declaration keeps its place and signature. Facts belong to one revision of a
-repository. Every result records the versions of the parser, the plugins and the rules, so a changed formula never looks
-like a change in the code.
+**Totals of a revision (built).** Elements by category, without external ones and a framework's; test and generated code
+are in. Dependencies by category and certainty: every stored row, also those inside one element and a framework's.
 
-**What syntax cannot see (measured with a prototype).** Types that are never written, many calls on the result of another
-call, the receivers of DSLs, operator calls and members inherited from outside the repository stay unresolved. On three
-real projects the prototype found 84 to 88% of the dependencies between classes and 79 to 91% of the calls, and almost
-everything it called exact was right. About a fifth of Toadie's call sites stayed unresolved. So graphs of packages,
-files and types will be close to complete, and the graph of calls will be partial and has to say so. The numbers and the
-rules are in [indexing.md](indexing.md).
+**Identity and revisions (built).** A declaration is known by its file and a local key: its containment
+path inside the file and, for a callable, its parameter types. It keeps its identity while its declaration keeps its
+file, place and signature, and a renamed file keeps its declarations ([plugins.md](plugins.md) "Stable keys"). Facts
+belong to one revision of a repository. Every result records the versions of the parser, the plugins and the rules, so
+a changed formula never looks like a change in the code.
+
+**What syntax cannot see (measured).** Types that are never written, many calls on the result of another call, the
+receivers of DSLs, operator calls and members inherited from outside the repository stay unresolved. On three real
+projects Aleph found 83 to 89% of the dependencies between classes and 66 to 89% of the calls between declarations, and
+almost everything it called exact was right. The low figure is a project written largely inside DSL blocks: what a
+receiver from outside may have leaves the members of the surrounding types as candidates. A fifth to a third of the call sites stayed unresolved. So graphs of
+packages, files and types will be close to complete, and the graph of calls will be partial and has to say so. The
+numbers and the rules are in [indexing.md](indexing.md).
+
+Those three projects are by one author, and they did not cover overload sets, sealed hierarchies, wildcard imports or
+generated code. A review with code written for these found links called exact or container that were wrong, none of which
+the three projects had shown. So the figures say how Aleph does on code like that, not how far a certainty can be
+trusted elsewhere. The wrong links by overloads, branches, implicit receivers, the order inside a type and the library
+data are corrected and kept as test cases; some of what the review found is still open (`super<B>`, the body of an
+expression function seen from another file, a function passed by name).
 
 ## 2. Complexity (planned)
 

@@ -1,0 +1,117 @@
+namespace aleph_worker
+
+priv const FED_A: str = "src/main/kotlin/A.kt"
+priv const FED_B: str = "src/main/kotlin/B.kt"
+
+/// The files at `paths` of the commit at `path`; `stopped` names one the worker stopped at.
+priv fn wanted(path: str, paths: [str], stopped: str) -> Vec<Wanted> needs { std.sys.Fs } fails { Failure } {
+    let opened = open_head("${path}/.git")?
+    let listing = Listing.new(opened.tree, Limits.standard())
+    while listing.step(mut opened)? {}
+    let out: Vec<Wanted> = []
+    for i in 0..paths.len() {
+        for found in listing.found {
+            if found.path == paths[i] {
+                out.push(Wanted { path: found.path.clone(), oid: found.oid, stopped: found.path == stopped })
+            }
+        }
+    }
+    out
+}
+
+/// What a feed gives, a line each as `path what size`, sorted.
+priv fn fed(repo: str, move files: Vec<Wanted>, max_file_bytes: u64) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, Failure, ParserError } {
+    let root = parser_bench("")?
+    let settings = parser_bench_settings(root)
+    settings.max_file_bytes = max_file_bytes
+    let opened = open_head("${repo}/.git")?
+    let feed = Feed.open(settings, parser_kotlin(), move files, false)?
+    defer feed.close()
+    let out: Vec<str> = []
+    loop {
+        match move feed.step(mut opened)? {
+            .Waiting => {},
+            .Taking { .. } => { assert false },
+            .Over => break,
+            .Given { read, size } => {
+                let bytes: str = match size { .Some(n) => "$n", .None => "-" }
+                out.push(match read {
+                    .Parsed { path, source, .. } => "$path parsed $bytes ${source.len()}",
+                    .Skipped { path, reason, .. } => "$path $reason $bytes",
+                })
+            },
+        }
+    }
+    assert std.sys.Fs.list("$root/scratch")?.len() == 0
+    std.sys.Fs.remove_tree(root)?
+    out.sort()
+    out
+}
+
+test "a file reaches the parser unless it is too large or the one the worker stopped at" {
+    provide { std.sys.Host } {
+        let (_, path) = fresh()?
+        let both = [FED_A, FED_B]
+        let a = FED_A
+        let b = FED_B
+        assert fed(path, wanted(path, both, "")?, 15)? == ["$a parsed 8 8", "$b parsed 15 15"]
+        assert fed(path, wanted(path, both, "")?, 14)? == ["$a parsed 8 8", "$b TOO_LARGE 15"]
+        // Not read at all: not even a missing object is noticed.
+        let files = wanted(path, both, FED_A)?
+        std.sys.Fs.remove(loose("${path}/.git", git_in(path, ["rev-parse", "HEAD:${a}"])?))?
+        assert fed(path, move files, 15)? == ["$a WORKER_STOPPED -", "$b parsed 15 15"]
+        let missing: str = try {
+            let _ = fed(path, wanted(path, both, "")?, 15)?
+            "read"
+        } catch {
+            Failure { problem, .. } => problem_code(problem),
+            std.sys.IoError { .. } => "io",
+            ParserError { .. } => "parser",
+        }
+        assert missing == "REPOSITORY_CORRUPT"
+    }
+}
+
+test "a size no file can have is a file too large" {
+    provide { std.sys.Host } {
+        let (_, path) = fresh()?
+        let a = FED_A
+        let files = wanted(path, [FED_A], "")?
+        let stored = loose("${path}/.git", git_in(path, ["rev-parse", "HEAD:${a}"])?)
+        // A zlib stream of `blob 18446744073709551615` and a NUL: a loose object's header alone.
+        let claim = std.slice.to_vec<u8>([120, 156, 75, 202, 201, 79, 82, 48, 180, 48, 49, 49, 51, 55, 49, 49, 48, 55, 54, 55, 176, 52, 53, 53, 52, 51, 52, 101, 0, 0, 89, 177, 5, 215])
+        std.sys.Fs.remove(stored)?
+        std.sys.Fs.write(stored, claim)?
+        assert fed(path, move files, 15)? == ["$a TOO_LARGE 18446744073709551615"]
+    }
+}
+
+test "a feed that goes one by one names each file before it reads it, and none that it leaves out" {
+    provide { std.sys.Host } {
+        let (_, path) = fresh()?
+        let both = [FED_A, FED_B]
+        let root = parser_bench("")?
+        let opened = open_head("${path}/.git")?
+        let feed = Feed.open(parser_bench_settings(root), parser_kotlin(), wanted(path, both, FED_A)?, true)?
+        defer feed.close()
+        let said_in_order: Vec<str> = []
+        loop {
+            match move feed.step(mut opened)? {
+                .Waiting => {},
+                .Over => break,
+                .Taking { path } => { said_in_order.push("taking $path") },
+                .Given { read, size: _ } => {
+                    said_in_order.push(match read {
+                        .Parsed { path, .. } => "parsed $path",
+                        .Skipped { path, reason, .. } => "$reason $path",
+                    })
+                },
+            }
+        }
+        let a = FED_A
+        let b = FED_B
+        assert said_in_order == ["WORKER_STOPPED $a", "taking $b", "parsed $b"]
+        std.sys.Fs.remove_tree(root)?
+    }
+}

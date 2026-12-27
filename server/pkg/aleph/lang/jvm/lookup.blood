@@ -1,0 +1,1559 @@
+/// What a name stands for, in the order a JVM compiler looks: the declarations around it, the
+/// file, its imports, its package, the wildcard imports, the names that need no import, and the
+/// full name. A language's own lists come from its `Library`; nothing here is about one language.
+namespace aleph.lang.jvm
+
+/// Frames and supertypes followed from one name.
+const MAX_CHAIN: u64 = 64
+const MAX_SUPERTYPES: u64 = 64
+/// Declarations of one name that are looked through for one below a type; more are taken to have one.
+const MAX_DECLARERS: u64 = 64
+
+/// What a name was found to mean.
+struct Hit {
+    /// Declarations that fit; more than `MAX_CANDIDATES` says nothing about any.
+    symbols: Vec<u64>,
+    /// A group too large to tell apart: the one declaration or file that holds all of it.
+    crowd_owner: Option<u64>,
+    crowd_file: Option<u64>,
+    crowded: bool,
+    /// Full names outside the repository.
+    outside: Vec<str>,
+    /// The declaration the name is inside, when the name itself is not found there.
+    inside: Option<u64>,
+    reason: Option<aleph.core.Unbound>,
+    sure: bool,
+    /// Part of a package's name.
+    prefix: bool,
+}
+
+priv fn nothing() -> Hit {
+    Hit {
+        symbols: [], crowd_owner: .None, crowd_file: .None, crowded: false, outside: [], inside: .None, reason: .None,
+        sure: true, prefix: false,
+    }
+}
+
+priv fn unbound(reason: aleph.core.Unbound) -> Hit {
+    let hit = nothing()
+    hit.reason = .Some(reason)
+    hit
+}
+
+priv fn found_one(symbol: u64) -> Hit {
+    let hit = nothing()
+    hit.symbols.push(symbol)
+    hit
+}
+
+priv fn found_outside(full: str, sure: bool) -> Hit {
+    let hit = nothing()
+    hit.outside.push(full.clone())
+    hit.sure = sure
+    hit
+}
+
+priv fn found_inside(owner: u64) -> Hit {
+    let hit = nothing()
+    hit.inside = .Some(owner)
+    hit
+}
+
+priv fn is_empty(hit: Hit) -> bool {
+    hit.symbols.len() == 0 && !hit.crowded && hit.outside.len() == 0 && hit.inside is .None && !hit.prefix
+}
+
+/// Keeps more than can be told apart, so that narrowing them down does not depend on their order.
+priv fn take_in(mut hit: Hit, id: u64) {
+    if hit.symbols.len() < MAX_GROUP && !hit.symbols.contains(id) { hit.symbols.push(id) }
+}
+
+/// What of a group a lookup wants.
+@derive(Eq, Copy)
+priv enum Want {
+    Types
+    /// Functions, and types as what constructs them.
+    Callables
+    /// Values, objects and types used as values.
+    Values
+    /// Functions and values with a receiver.
+    Extensions
+    /// Values with a receiver: what a read can name among extensions.
+    Properties
+    Any
+}
+
+/// A call, as far as choosing among declarations needs it; `any` for what passes nothing, a read or
+/// a reference to a function.
+priv struct Call {
+    count: u64,
+    named: Vec<str>,
+    has_lambda: bool,
+    any: bool,
+    /// The term of the argument written first.
+    first: Option<u64> = .None,
+    /// Written as `::name`, which reaches what a value has also from the name of its type.
+    is_reference: bool = false,
+}
+
+priv fn any_call() -> Call { Call { count: 0, named: [], has_lambda: false, any: true } }
+
+priv fn reference_call() -> Call { Call { count: 0, named: [], has_lambda: false, any: true, is_reference: true } }
+
+// --- what a declaration is
+
+priv fn is_type(t: Table, s: u64) -> bool { t.symbols[s].category is .Type }
+
+priv fn has_receiver(t: Table, s: u64) -> bool { t.symbols[s].receiver is .Some(_) }
+
+priv fn is_function(t: Table, s: u64) -> bool {
+    t.symbols[s].category is .Callable && t.symbols[s].form == .Ordinary
+}
+
+/// Whether so many arguments, with these names, can be passed to these parameters.
+priv fn accepts(t: Table, mut w: Work, s: u64, call: Call) -> bool {
+    if call.any { return true }
+    if !w.spend(1 + t.symbols[s].parameters.len()) { return false }
+    let required: u64 = 0
+    let variadic = false
+    for i in 0..t.symbols[s].parameters.len() {
+        if t.symbols[s].parameters[i].is_variadic {
+            variadic = true
+        } else if !t.symbols[s].parameters[i].has_default {
+            required += 1
+        }
+    }
+    let total = t.symbols[s].parameters.len()
+    if call.count < required || (!variadic && call.count > total) { return false }
+    for name in call.named {
+        if !w.spend(total) { return false }
+        let known = false
+        for i in 0..total {
+            if t.symbols[s].parameters[i].name == name { known = true }
+        }
+        if !known { return false }
+    }
+    if !call.has_lambda || total == 0 || t.symbols[s].parameters[total - 1].is_variadic { return true }
+    // A function cannot be passed where a number or a text is written.
+    let .Some(last) = t.symbols[s].parameters[total - 1].type_ref else { return true }
+    if t.types[last].sort != .Named || t.types[last].name.len() != 1 { return true }
+    let library = t.files[t.symbols[s].file].library
+    if library >= t.libraries.len() { return true }
+    let name = t.types[last].name[0].clone()
+    for named in t.libraries[library].types {
+        if named.name == name { return !t.libraries[library].closed.contains(named.full) }
+    }
+    true
+}
+
+/// Whether the type can be constructed, or for a contract of one function, made from a function.
+priv fn constructs(t: Table, mut w: Work, s: u64, call: Call) -> bool {
+    if t.symbols[s].is_alias {
+        let .Some(target) = aliased(t, mut w, s) else { return true }
+        if target >= t.symbols.len() || t.symbols[target].is_alias { return true }
+        return constructs_plain(t, mut w, target, call)
+    }
+    constructs_plain(t, mut w, s, call)
+}
+
+priv fn constructs_plain(t: Table, mut w: Work, s: u64, call: Call) -> bool {
+    if t.symbols[s].is_singleton { return false }
+    if t.symbols[s].is_contract { return t.symbols[s].is_functional && (call.any || call.count == 1) }
+    if t.symbols[s].constructors.len() == 0 { return call.any || call.count == 0 }
+    for c in t.symbols[s].constructors {
+        if accepts(t, mut w, c, call) { return true }
+    }
+    false
+}
+
+/// Whether the value can be invoked: it is written as a function.
+priv fn is_function_value(t: Table, s: u64) -> bool {
+    if !(t.symbols[s].category is .Value) { return false }
+    let .Some(written) = t.symbols[s].result else { return false }
+    t.types[written].sort == .Function
+}
+
+priv fn wanted(t: Table, mut w: Work, s: u64, want: Want, call: Call) -> bool {
+    match want {
+        .Types => is_type(t, s),
+        .Callables => if is_type(t, s) {
+            constructs(t, mut w, s, call)
+        } else {
+            is_function(t, s) && !has_receiver(t, s) && accepts(t, mut w, s, call)
+        },
+        .Values => (t.symbols[s].category is .Value && !has_receiver(t, s)) || is_type(t, s),
+        .Extensions => has_receiver(t, s) && (t.symbols[s].category is .Value || (is_function(t, s) && accepts(t, mut w, s, call))),
+        .Properties => has_receiver(t, s) && t.symbols[s].category is .Value,
+        .Any => true,
+    }
+}
+
+/// Values win over objects and objects over types, where a name is read.
+priv fn prefer_values(t: Table, move hit: Hit) -> Hit {
+    let values: Vec<u64> = []
+    let singletons: Vec<u64> = []
+    for s in hit.symbols {
+        if t.symbols[s].category is .Value { values.push(s) }
+        if t.symbols[s].is_singleton { singletons.push(s) }
+    }
+    if values.len() > 0 {
+        hit.symbols = values
+    } else if singletons.len() > 0 {
+        hit.symbols = singletons
+    }
+    hit
+}
+
+/// Adds those of a group that are wanted; a group too large is taken as a whole.
+priv fn choose(
+    t: Table, mut w: Work, group: Group, file: u64, want: Want, call: Call, mut hit: Hit,
+) {
+    if group.count > MAX_GROUP {
+        hit.crowded = true
+        if group.one_owner { hit.crowd_owner = group.owner }
+        if group.one_file { hit.crowd_file = .Some(group.file) }
+        return
+    }
+    for id in group.ids {
+        if !w.spend(1) { break }
+        if visible_in(t, id, file) && wanted(t, mut w, id, want, call) { take_in(mut hit, id) }
+    }
+}
+
+/// A private declaration is seen in its own file, an internal one in its module, and test code only
+/// by test code.
+priv fn visible_in(t: Table, s: u64, file: u64) -> bool {
+    let other = t.symbols[s].file
+    if other == file { return true }
+    if t.symbols[s].is_private { return false }
+    if t.symbols[s].is_internal && t.files[other].module != t.files[file].module { return false }
+    !t.files[other].is_test || t.files[file].is_test
+}
+
+// --- choosing by the arguments
+
+/// Whether a declaration takes the arguments of a call: certainly, perhaps, or not.
+@derive(Eq, Copy)
+priv enum Fit {
+    Certain
+    Possible
+    Rejected
+}
+
+/// What the types say, where the number of arguments already fits.
+priv fn fit(t: Table, mut w: Work, s: u64, call: Call) -> Fit {
+    if call.any || call.count == 0 { return .Certain }
+    if is_type(t, s) { return fit_type(t, mut w, s, call) }
+    // What a value that holds a function takes is not looked into.
+    if t.symbols[s].category is .Value { return .Possible }
+    fit_parameters(t, mut w, s, call)
+}
+
+priv fn fit_type(t: Table, mut w: Work, s: u64, call: Call) -> Fit {
+    let target = if t.symbols[s].is_alias { aliased(t, mut w, s) ?? s } else { s }
+    if t.symbols[target].is_alias || t.symbols[target].is_contract { return .Possible }
+    if t.symbols[target].constructors.len() == 0 { return .Possible }
+    let out: Fit = .Rejected
+    for c in t.symbols[target].constructors {
+        if !accepts(t, mut w, c, call) { continue }
+        let found = fit_parameters(t, mut w, c, call)
+        if found == .Certain { return .Certain }
+        if found == .Possible { out = .Possible }
+    }
+    out
+}
+
+/// Only the first argument's type is known. It rules a declaration out, or, where it is the only
+/// argument, shows that the declaration takes the call.
+priv fn fit_parameters(t: Table, mut w: Work, s: u64, call: Call) -> Fit {
+    let .Some(first) = call.first else { return .Possible }
+    if call.named.len() > 0 || t.symbols[s].parameters.len() == 0 { return .Possible }
+    if t.symbols[s].parameters[0].is_variadic || !w.spend(1) { return .Possible }
+    let .Some(written) = t.symbols[s].parameters[0].type_ref else { return .Possible }
+    let .Some(wanted_type) = written_type(t, mut w, written) else { return .Possible }
+    let .Some(found) = type_of(t, mut w, first) else { return .Possible }
+    let given = if w.tys[found].sort == .Static && is_value_of_type(t, w, found) {
+        intern(mut w, ty_of(.Instance, w.tys[found].symbol))
+    } else {
+        found
+    }
+    let sure = w.tys[found].sure
+    let file = t.symbols[s].file
+    match is_a(t, mut w, given, wanted_type, file) {
+        .Some(taken) => if taken {
+            if call.count == 1 && sure { .Certain } else { .Possible }
+        } else if !sure || widens(t, w, first, given, wanted_type, file) {
+            .Possible
+        } else {
+            .Rejected
+        },
+        .None => .Possible,
+    }
+}
+
+/// Whether a literal can also be written as the type that is wanted.
+priv fn widens(t: Table, w: Work, term: u64, given: u64, wanted_type: u64, file: u64) -> bool {
+    if term >= t.terms.len() || t.terms[term].sort != .Literal { return false }
+    let library = t.files[file].library
+    if library >= t.libraries.len() { return false }
+    for row in t.libraries[library].literals {
+        if row.name == w.tys[given].name && row.also.contains(w.tys[wanted_type].name) { return true }
+    }
+    false
+}
+
+/// Whether the finding is of members that a member of a nearer receiver would take the place of.
+/// Types, objects and entries are not: a receiver from outside has no member that is named so.
+priv fn can_be_shadowed(t: Table, hit: Hit) -> bool {
+    for s in hit.symbols {
+        if !is_type(t, s) && !t.symbols[s].is_entry && !has_receiver(t, s) { return true }
+    }
+    false
+}
+
+/// The declarations of one name a call may mean, taken place by place in the order Kotlin and Java
+/// look. A place that certainly takes the arguments ends the search; else all that may are kept.
+priv struct Gather {
+    taken: Vec<u64>,
+    outside: Vec<str>,
+    /// Those the arguments rule out, of the first place that had any.
+    refused: Vec<u64>,
+    crowd: Option<Hit>,
+    sure: bool,
+}
+
+priv fn gather() -> Gather { Gather { taken: [], outside: [], refused: [], crowd: .None, sure: true } }
+
+priv fn has_found(g: Gather) -> bool { g.taken.len() > 0 || g.outside.len() > 0 || g.crowd is .Some(_) }
+
+/// Whether the member of a type above is the one a member below already replaces.
+priv fn replaced(t: Table, taken: Vec<u64>, s: u64) -> bool {
+    if t.symbols[s].owner is .None { return false }
+    for d in taken {
+        if t.symbols[d].owner is .None || t.symbols[d].owner == t.symbols[s].owner { continue }
+        if t.symbols[d].parameters.len() != t.symbols[s].parameters.len() { continue }
+        let same = true
+        for i in 0..t.symbols[d].parameters.len() {
+            let .Some(a) = t.symbols[d].parameters[i].type_ref else { continue }
+            let .Some(b) = t.symbols[s].parameters[i].type_ref else { continue }
+            if t.types[a].sort == t.types[b].sort && t.types[a].name == t.types[b].name { continue }
+            // What overrides a generic member writes the type that was a parameter.
+            if t.symbols[d].is_override && t.types[b].sort == .Parameter { continue }
+            same = false
+        }
+        if same { return true }
+    }
+    false
+}
+
+/// Takes what one place has, and says whether the search ends there. `types` are those the
+/// receivers around have: an extension none of them certainly takes is not certain.
+priv fn offer(t: Table, mut w: Work, mut g: Gather, place: Hit, call: Call, types: Vec<u64>) -> bool {
+    if place.crowded {
+        if has_found(g) { g.sure = false } else { g.crowd = .Some(place.clone()) }
+        return true
+    }
+    if place.symbols.len() == 0 && place.outside.len() == 0 { return false }
+    if !place.sure { g.sure = false }
+    let certain = false
+    let refused: Vec<u64> = []
+    for s in place.symbols {
+        if g.taken.contains(s) || replaced(t, g.taken, s) { continue }
+        let found = fit(t, mut w, s, call)
+        if found == .Rejected {
+            refused.push(s)
+            continue
+        }
+        if g.taken.len() < MAX_GROUP { g.taken.push(s) }
+        if found == .Certain && (!has_receiver(t, s) || certainly_takes(t, mut w, types, s)) { certain = true }
+    }
+    if g.refused.len() == 0 && g.taken.len() == 0 { g.refused = refused }
+    for full in place.outside {
+        if g.outside.len() < aleph.core.MAX_CANDIDATES && !g.outside.contains(full) { g.outside.push(full.clone()) }
+    }
+    certain || place.symbols.len() == 0 || g.taken.len() >= MAX_GROUP
+}
+
+priv fn settled(move g: Gather) -> Hit {
+    if g.crowd is .Some(crowd) { return crowd }
+    let hit = nothing()
+    if g.taken.len() > 0 {
+        hit.symbols = g.taken
+        hit.sure = g.sure && g.outside.len() == 0
+    } else if g.outside.len() > 0 {
+        hit.outside = g.outside
+        hit.sure = g.sure
+    } else if g.refused.len() > 0 {
+        // Nothing takes the arguments as far as they can be told: that may be wrong.
+        hit.symbols = g.refused
+        hit.sure = false
+    }
+    hit
+}
+
+// --- full names
+
+/// What a full dotted name is: declarations of the repository, one that should be there and is
+/// not, or a name outside.
+priv struct Full {
+    hit: Hit,
+    repository: bool,
+}
+
+priv fn full_name(t: Table, mut w: Work, full: str, file: u64, want: Want, call: Call) -> Full {
+    let parts = full.split(".")
+    if parts.len() <= MAX_PARTS && parts.len() > 0 {
+        let at = parts.len()
+        while at > 0 {
+            at -= 1
+            // The default package holds only names of one part.
+            if at == 0 && parts.len() > 1 { break }
+            let package = joined(parts, at)
+            if !t.packages.contains(package) { continue }
+            return Full { hit: in_package(t, mut w, package, parts, at, file, want, call), repository: true }
+        }
+    }
+    Full { hit: found_outside(full, true), repository: false }
+}
+
+priv fn joined(parts: Vec<str>, count: u64) -> str {
+    let out = ""
+    for i in 0..count {
+        if i > 0 { out.push(".") }
+        out.push(parts[i])
+    }
+    out
+}
+
+/// `parts[at]` in the package, and the parts after it as members.
+priv fn in_package(
+    t: Table, mut w: Work, package: str, parts: Vec<str>, at: u64, file: u64, want: Want, call: Call,
+) -> Hit {
+    let hit = nothing()
+    let last = at + 1 == parts.len()
+    let name = parts[at].clone()
+    let sought: Want = if last { want } else { .Types }
+    if t.packages.get_view(package) is .Some(held) {
+        if held.names.get_view(name) is .Some(group) { choose(t, mut w, group, file, sought, call, mut hit) }
+    }
+    nearest_files(t, file, mut hit)
+    let next = at + 1
+    while next < parts.len() {
+        if hit.symbols.len() == 0 { break }
+        let inner = parts[next].clone()
+        let deeper: Want = if next + 1 == parts.len() { want } else { .Types }
+        hit = inner_of(t, mut w, hit, inner, file, deeper, call)
+        next += 1
+    }
+    if is_empty(hit) { return unbound(.NotFound) }
+    hit
+}
+
+/// The member of a name that each declaration found for the outer name holds. Which of several
+/// outer ones is meant is not known, so neither is what was found in one of them.
+priv fn inner_of(t: Table, mut w: Work, outer: Hit, name: str, file: u64, want: Want, call: Call) -> Hit {
+    if outer.symbols.len() == 1 {
+        let found = member_hit(t, mut w, outer.symbols[0], name, file, want, call)
+        if !outer.sure { found.sure = false }
+        return found
+    }
+    let hit = nothing()
+    hit.sure = false
+    for owner in outer.symbols {
+        if !w.spend(1) { break }
+        let found = member_hit(t, mut w, owner, name, file, want, call)
+        if found.crowded { return found }
+        for s in found.symbols { take_in(mut hit, s) }
+    }
+    hit
+}
+
+// --- members and supertypes
+
+/// The declarations of a name a declaration itself holds.
+priv fn own(t: Table, mut w: Work, owner: u64, name: str, file: u64, want: Want, call: Call) -> Hit {
+    let hit = nothing()
+    if !w.spend(1) { return hit }
+    if t.members.get_view(owner) is .Some(names) {
+        if names.get_view(name) is .Some(group) { choose(t, mut w, group, file, want, call, mut hit) }
+    }
+    hit
+}
+
+priv fn nothing_above() -> Above { Above { ids: [], outside: false, unclear: true } }
+
+/// The types a declaration's header takes over, directly and further up, nearest first.
+priv fn supertypes_of(t: Table, mut w: Work, s: u64) -> Vec<u64> { ancestry(t, mut w, s).ids }
+
+priv fn ancestry(t: Table, mut w: Work, s: u64) -> Above {
+    // Nothing to work out, and so nothing to charge or remember.
+    if t.symbols[s].supertypes.len() == 0 { return Above { ids: [], outside: false, unclear: false } }
+    if w.supertypes.get_cloned(s) is .Some(known) {
+        return if w.again(known.cost) { known.above } else { nothing_above() }
+    }
+    let aside = w.set_aside()
+    let above = Above { ids: [], outside: false, unclear: false }
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    let _ = seen.insert(s)
+    let queue: Vec<u64> = [s]
+    let at: u64 = 0
+    while at < queue.len() && above.ids.len() < MAX_SUPERTYPES && w.spend(1) {
+        let current = queue[at]
+        at += 1
+        let direct = direct_supertypes(t, mut w, current)
+        if direct.outside { above.outside = true }
+        if direct.unclear { above.unclear = true }
+        for found in direct.ids {
+            if seen.insert(found) && above.ids.len() < MAX_SUPERTYPES {
+                above.ids.push(found)
+                queue.push(found)
+            }
+        }
+    }
+    if at < queue.len() { above.unclear = true }
+    let done = w.come_back(aside)
+    if done.0 { w.supertypes.insert(s, KnownAbove { above: above.clone(), cost: done.1 }) }
+    above
+}
+
+/// Where the names of a declaration's header are looked up: around it, since neither its own
+/// members nor what it takes over are there to name.
+priv fn header_scope(t: Table, s: u64, scope: u64) -> u64 {
+    if scope < t.frames.len() && t.frames[scope].symbol == .Some(s) { return t.frames[scope].parent ?? scope }
+    scope
+}
+
+priv fn direct_supertypes(t: Table, mut w: Work, s: u64) -> Above {
+    if t.symbols[s].supertypes.len() == 0 { return Above { ids: [], outside: false, unclear: false } }
+    if w.direct.get_cloned(s) is .Some(known) {
+        return if w.again(known.cost) { known.above } else { nothing_above() }
+    }
+    // A type that takes itself over, through others or not, ends here.
+    if !w.busy.insert("supertypes $s") {
+        w.cut = true
+        return nothing_above()
+    }
+    let aside = w.set_aside()
+    let above = Above { ids: [], outside: false, unclear: false }
+    for written in t.symbols[s].supertypes {
+        if t.types[written].sort != .Named { continue }
+        let scope = header_scope(t, s, t.types[written].scope)
+        let hit = type_name(t, mut w, t.types[written].name, scope)
+        if hit.symbols.len() == 1 {
+            let target = hit.symbols[0]
+            if !hit.sure { above.unclear = true }
+            if !t.symbols[target].is_alias {
+                above.ids.push(target)
+            } else if aliased(t, mut w, target) is .Some(real) {
+                above.ids.push(real)
+            } else {
+                above.ids.push(target)
+                above.outside = true
+            }
+        } else if hit.symbols.len() == 0 && !hit.crowded {
+            above.outside = true
+        } else {
+            above.unclear = true
+        }
+    }
+    let _ = w.busy.remove("supertypes $s")
+    if w.cut { above.unclear = true }
+    let done = w.come_back(aside)
+    if done.0 { w.direct.insert(s, KnownAbove { above: above.clone(), cost: done.1 }) }
+    above
+}
+
+/// Whether something a type takes over is outside the repository or could not be told apart, so
+/// that it may have members and supertypes nothing here shows.
+priv fn has_unknown_supertype(t: Table, mut w: Work, s: u64) -> bool {
+    let above = ancestry(t, mut w, s)
+    above.outside || above.unclear
+}
+
+/// Whether the language gives the declaration this supertype without its being written.
+priv fn takes_over_unwritten(t: Table, s: u64, name: str) -> bool {
+    let .Some(row) = t.symbols[s].generated else { return false }
+    let library = t.files[t.symbols[s].file].library
+    t.libraries[library].generated[row].supertypes.contains(name)
+}
+
+/// Whether the language writes a member of this name into the declaration.
+priv fn generates(t: Table, s: u64, name: str) -> bool {
+    let .Some(row) = t.symbols[s].generated else { return false }
+    let library = t.files[t.symbols[s].file].library
+    t.libraries[library].generated[row].names.contains(name)
+}
+
+/// What a type alias is another name for.
+priv fn aliased(t: Table, mut w: Work, s: u64) -> Option<u64> {
+    let at = s
+    for _ in 0..8 {
+        if !t.symbols[at].is_alias { return .Some(at) }
+        let .Some(written) = t.symbols[at].result else { return .None }
+        if t.types[written].sort != .Named { return .None }
+        if !w.busy.insert("alias $at") {
+            w.cut = true
+            return .None
+        }
+        let hit = type_name(t, mut w, t.types[written].name, t.types[written].scope)
+        let _ = w.busy.remove("alias $at")
+        if hit.symbols.len() != 1 { return .None }
+        at = hit.symbols[0]
+    }
+    .None
+}
+
+/// A member of a name of a declaration or of what it takes over; its companion's and the nested
+/// types come after what a value of it has.
+priv fn member_hit(t: Table, mut w: Work, owner: u64, name: str, file: u64, want: Want, call: Call) -> Hit {
+    let hit = own(t, mut w, owner, name, file, want, call)
+    if !is_empty(hit) { return hit }
+    for companion in t.symbols[owner].companions {
+        hit = own(t, mut w, companion, name, file, want, call)
+        if !is_empty(hit) { return hit }
+    }
+    for up in supertypes_of(t, mut w, owner) {
+        hit = inherited(t, own(t, mut w, up, name, file, want, call))
+        if !is_empty(hit) { return hit }
+        for companion in t.symbols[up].companions {
+            hit = own(t, mut w, companion, name, file, want, call)
+            if !is_empty(hit) { return hit }
+        }
+    }
+    nothing()
+}
+
+/// What a type below has of what a type above declares.
+priv fn inherited(t: Table, move hit: Hit) -> Hit {
+    let kept: Vec<u64> = []
+    for s in hit.symbols {
+        if !t.symbols[s].is_private { kept.push(s) }
+    }
+    hit.symbols = kept
+    hit
+}
+
+/// Adds the declarations of another place to one, keeping the first of a crowd.
+priv fn add_to(mut hit: Hit, more: Hit) {
+    if more.crowded && !hit.crowded {
+        hit.crowded = true
+        hit.crowd_owner = more.crowd_owner
+        hit.crowd_file = more.crowd_file
+    }
+    for s in more.symbols { take_in(mut hit, s) }
+}
+
+/// What a value of the type has: its own members and all it takes over, no nested types. They are
+/// one place to look: which of them a call means is told by the arguments, not by how near they are.
+priv fn instance_hit(t: Table, mut w: Work, owner: u64, name: str, file: u64, want: Want, call: Call) -> Hit {
+    let hit = without_types(t, own(t, mut w, owner, name, file, want, call))
+    for up in supertypes_of(t, mut w, owner) {
+        let more = without_types(t, inherited(t, own(t, mut w, up, name, file, want, call)))
+        let kept: Vec<u64> = []
+        for s in more.symbols {
+            if !replaced(t, hit.symbols, s) { kept.push(s) }
+        }
+        more.symbols = kept
+        add_to(mut hit, more)
+    }
+    hit
+}
+
+/// What the name of the type reaches besides a value of it: nested types, entries, what is static,
+/// and what its companion has.
+priv fn type_hit(t: Table, mut w: Work, owner: u64, name: str, file: u64, want: Want, call: Call) -> Hit {
+    let hit = own(t, mut w, owner, name, file, want, call)
+    let kept: Vec<u64> = []
+    for s in hit.symbols {
+        if is_type(t, s) || t.symbols[s].is_entry || t.symbols[s].is_static { kept.push(s) }
+    }
+    hit.symbols = kept
+    for companion in t.symbols[owner].companions { add_to(mut hit, own(t, mut w, companion, name, file, want, call)) }
+    if !is_empty(hit) { return hit }
+    for up in supertypes_of(t, mut w, owner) {
+        let more = own(t, mut w, up, name, file, want, call)
+        let held: Vec<u64> = []
+        for s in more.symbols {
+            if is_type(t, s) || t.symbols[s].is_static { held.push(s) }
+        }
+        more.symbols = held
+        for companion in t.symbols[up].companions { add_to(mut more, own(t, mut w, companion, name, file, want, call)) }
+        if !is_empty(more) { return more }
+    }
+    nothing()
+}
+
+priv fn without_types(t: Table, move hit: Hit) -> Hit {
+    let kept: Vec<u64> = []
+    for s in hit.symbols {
+        if !is_type(t, s) { kept.push(s) }
+    }
+    hit.symbols = kept
+    hit
+}
+
+// --- type names
+
+/// A type named in the frame, among the declarations around it.
+priv fn enclosing_type(t: Table, mut w: Work, name: str, frame: u64, file: u64) -> Hit {
+    let at: Option<u64> = .Some(frame)
+    for _ in 0..MAX_CHAIN {
+        let .Some(f) = at else { break }
+        if f >= t.frames.len() || !w.spend(1) { break }
+        if t.frames[f].symbol is .Some(s) {
+            if is_type(t, s) && t.symbols[s].name == name && !t.symbols[s].is_companion { return found_one(s) }
+            let hit = if is_type(t, s) {
+                member_hit(t, mut w, s, name, file, .Types, any_call())
+            } else {
+                own(t, mut w, s, name, file, .Types, any_call())
+            }
+            if !is_empty(hit) { return hit }
+        }
+        at = t.frames[f].parent
+    }
+    nothing()
+}
+
+/// The declarations of a name at each level a file sees without a full name: what it imports by
+/// name, what it declares, its package, and its wildcard imports. An import by name that names
+/// nothing at all, in a place of the repository, leaves the reason in an empty hit: the name then
+/// means what is missing, and no later level.
+priv fn level(t: Table, mut w: Work, name: str, file: u64, at: u64, want: Want, call: Call) -> Hit {
+    let hit = nothing()
+    if at == 0 {
+        let imported = t.files[file].imports.get_cloned(name) ?? []
+        let missing: u64 = 0
+        for full in imported {
+            if !w.spend(1) { break }
+            let found = full_name(t, mut w, full, file, want, call)
+            if found.repository {
+                if !found.hit.sure { hit.sure = false }
+                if found.hit.crowded {
+                    hit.crowded = true
+                    hit.crowd_owner = found.hit.crowd_owner
+                    hit.crowd_file = found.hit.crowd_file
+                }
+                for s in found.hit.symbols { take_in(mut hit, s) }
+                if found.hit.reason is .Some(_) && is_empty(full_name(t, mut w, full, file, .Any, any_call()).hit) {
+                    missing += 1
+                }
+            } else {
+                hit.outside.push(full.clone())
+            }
+        }
+        if missing > 0 && missing == imported.len() { hit.reason = .Some(.NotFound) }
+        return hit
+    }
+    if at == 1 {
+        if t.files[file].top.get_view(name) is .Some(group) { choose(t, mut w, group, file, want, call, mut hit) }
+        return hit
+    }
+    if at == 2 {
+        let package = t.files[file].package.clone()
+        if t.packages.get_view(package) is .Some(held) {
+            if held.names.get_view(name) is .Some(group) {
+                choose(t, mut w, group, file, want, call, mut hit)
+                nearest_files(t, file, mut hit)
+            }
+        }
+        return hit
+    }
+    for i in 0..t.files[file].wildcards.len() {
+        if !w.spend(1) { break }
+        let wildcard = t.files[file].wildcards[i].clone()
+        if t.packages.get_view(wildcard) is .Some(held) {
+            if held.names.get_view(name) is .Some(group) { choose(t, mut w, group, file, want, call, mut hit) }
+        } else {
+            imported_members(t, mut w, wildcard, name, file, want, call, mut hit)
+        }
+    }
+    hit
+}
+
+/// Whether the file imports the name by itself and the import names nothing.
+priv fn import_gone(t: Table, mut w: Work, name: str, file: u64) -> bool {
+    level(t, mut w, name, file, 0, .Any, any_call()).reason is .Some(_)
+}
+
+/// What a wildcard import of a type of the repository brings in: what the type declares itself.
+priv fn imported_members(
+    t: Table, mut w: Work, wildcard: str, name: str, file: u64, want: Want, call: Call, mut hit: Hit,
+) {
+    let found = full_name(t, mut w, wildcard, file, .Types, any_call())
+    if !found.repository { return }
+    for owner in found.hit.symbols {
+        if !w.spend(1) { break }
+        let members = own(t, mut w, owner, name, file, want, call)
+        if members.symbols.len() == 0 {
+            for companion in t.symbols[owner].companions {
+                for s in own(t, mut w, companion, name, file, want, call).symbols { take_in(mut members, s) }
+            }
+        }
+        for s in members.symbols { take_in(mut hit, s) }
+        if members.symbols.len() > 0 && (found.hit.symbols.len() > 1 || !found.hit.sure) { hit.sure = false }
+    }
+}
+
+/// Of several declarations of one name in a package: those of the same source set, else of the
+/// same module, else all.
+priv fn nearest_files(t: Table, file: u64, mut hit: Hit) {
+    if hit.symbols.len() < 2 { return }
+    for by_set in [true, false] {
+        let near: Vec<u64> = []
+        for s in hit.symbols {
+            let other = t.symbols[s].file
+            let same = if by_set {
+                t.files[other].set == t.files[file].set
+            } else {
+                t.files[other].module == t.files[file].module
+            }
+            if same { near.push(s) }
+        }
+        if near.len() > 0 {
+            hit.symbols = near
+            return
+        }
+    }
+}
+
+/// The wildcard imports of a file that lead outside the repository.
+priv fn outward_wildcards(t: Table, mut w: Work, file: u64) -> Vec<str> {
+    if w.outward.get_cloned(file) is .Some(known) {
+        return if w.spend(1) { known } else { [] }
+    }
+    let aside = w.set_aside()
+    let out: Vec<str> = []
+    for i in 0..t.files[file].wildcards.len() {
+        if !w.spend(1) { break }
+        let wildcard = t.files[file].wildcards[i].clone()
+        if t.packages.contains(wildcard) || t.heads.contains(wildcard) { continue }
+        // A type of the repository brings in only what it declares.
+        let owner = full_name(t, mut w, wildcard, file, .Types, any_call())
+        if owner.repository && owner.hit.symbols.len() > 0 { continue }
+        out.push(wildcard)
+    }
+    if w.come_back(aside).0 { w.outward.insert(file, out.clone()) }
+    out
+}
+
+/// The full names `name` could have where the wildcard imports from outside lead.
+priv fn outside_wildcards(t: Table, mut w: Work, file: u64, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for wildcard in outward_wildcards(t, mut w, file) {
+        if out.len() < aleph.core.MAX_CANDIDATES { out.push("$wildcard.$name") }
+    }
+    out
+}
+
+priv fn library_type(t: Table, file: u64, name: str) -> Option<str> {
+    let library = t.files[file].library
+    if library >= t.libraries.len() { return .None }
+    for named in t.libraries[library].types {
+        if named.name == name { return .Some(named.full.clone()) }
+    }
+    .None
+}
+
+/// A full path written where it is used, as `a.b.Name`, after the levels found nothing.
+priv fn written_path(t: Table, mut w: Work, parts: Vec<str>, file: u64) -> Option<(Hit, u64)> {
+    let count = if parts.len() < MAX_PARTS { parts.len() } else { MAX_PARTS }
+    let at = count
+    while at > 1 {
+        at -= 1
+        let package = joined(parts, at)
+        if !t.packages.contains(package) { continue }
+        let hit = nothing()
+        let name = parts[at].clone()
+        if t.packages.get_view(package) is .Some(held) {
+            if held.names.get_view(name) is .Some(group) { choose(t, mut w, group, file, .Types, any_call(), mut hit) }
+        }
+        if is_empty(hit) { return .None }
+        return .Some((hit, at + 1))
+    }
+    .None
+}
+
+priv fn starts_lowercase(name: str) -> bool {
+    let bytes: [u8] = name
+    bytes.len() > 0 && bytes[0] >= 'a' && bytes[0] <= 'z'
+}
+
+/// What the written name of a type means where the frame is.
+priv fn type_name(t: Table, mut w: Work, parts: Vec<str>, frame: u64) -> Hit {
+    if parts.len() == 0 || frame >= t.frames.len() || !w.enter() { return unbound(.NotFound) }
+    let hit = type_name_at(t, mut w, parts, frame)
+    w.leave()
+    hit
+}
+
+priv fn type_name_at(t: Table, mut w: Work, parts: Vec<str>, frame: u64) -> Hit {
+    let file = t.frames[frame].file
+    let head = parts[0].clone()
+    let rest: u64 = 1
+    let hit = enclosing_type(t, mut w, head, frame, file)
+    let at: u64 = 0
+    while is_empty(hit) && hit.reason is .None && at < 4 {
+        let found = level(t, mut w, head, file, at, .Types, any_call())
+        if !is_empty(found) || found.reason is .Some(_) { hit = found }
+        at += 1
+    }
+    if is_empty(hit) && hit.reason is .None {
+        if library_type(t, file, head) is .Some(full) {
+            hit = found_outside(full, true)
+        } else if parts.len() > 1 && starts_lowercase(head) {
+            if written_path(t, mut w, parts, file) is .Some(found) {
+                rest = found.1
+                hit = found.0
+            } else {
+                return found_outside(std.text.join(parts, "."), true)
+            }
+        } else {
+            let names = outside_wildcards(t, mut w, file, head)
+            if names.len() == 0 { return unbound(.NotFound) }
+            hit.outside = names
+            hit.sure = false
+        }
+    }
+    // The names after the first are types inside it.
+    let i = rest
+    while i < parts.len() && i < MAX_PARTS {
+        if hit.outside.len() > 0 {
+            for full in mut hit.outside { full.push(".${parts[i]}") }
+        } else if hit.symbols.len() > 0 {
+            let inner = inner_of(t, mut w, hit, parts[i], file, .Types, any_call())
+            if is_empty(inner) {
+                if hit.symbols.len() > 1 || !hit.sure { return unbound(.NotFound) }
+                // Only what the type takes over from outside can put a type inside it.
+                let above = ancestry(t, mut w, hit.symbols[0])
+                return if above.outside && !above.unclear { found_inside(hit.symbols[0]) } else { unbound(.NotFound) }
+            }
+            hit = inner
+        }
+        i += 1
+    }
+    hit
+}
+
+// --- names used as callables and values
+
+/// What a receiver around a name offers.
+@derive(Eq, Copy)
+priv enum Offers {
+    /// What a value of a type of the repository has.
+    Members
+    /// What the name of a type of the repository reaches.
+    Statics
+    /// A type from outside: what it has is not known.
+    Outside
+    /// A type that nothing shows.
+    Hidden
+}
+
+@derive(Copy)
+priv struct Around {
+    /// The type of the repository, where it offers members.
+    holder: u64,
+    offers: Offers,
+    /// The type of the receiver, where known.
+    ty: Option<u64>,
+    frame: u64,
+}
+
+/// The implicit receivers around a frame, nearest first.
+priv struct Implicit {
+    receivers: Vec<Around>,
+    /// The types the receivers are, also those outside the repository.
+    types: Vec<u64>,
+    /// One of them is of a type nothing here shows.
+    hidden: bool,
+}
+
+/// A receiver of a known type.
+priv fn receiving(t: Table, mut w: Work, mut out: Implicit, ty: u64, frame: u64) {
+    out.types.push(ty)
+    let offers: Offers = if is_value_of_type(t, w, ty) {
+        .Members
+    } else if w.tys[ty].sort == .External {
+        .Outside
+    } else {
+        .Hidden
+    }
+    let holder = if offers == .Members { w.tys[ty].symbol } else { 0 }
+    out.receivers.push(Around { holder, offers, ty: .Some(ty), frame })
+}
+
+priv fn implicit(t: Table, mut w: Work, frame: u64) -> Implicit {
+    let out = Implicit { receivers: [], types: [], hidden: false }
+    let at: Option<u64> = .Some(frame)
+    // Past a type that has no value of the type around it, only what its name reaches is left.
+    let outer_values = true
+    for _ in 0..MAX_CHAIN {
+        let .Some(f) = at else { break }
+        if f >= t.frames.len() || !w.spend(1) { break }
+        if t.frames[f].receiver is .Some(term) {
+            if type_of(t, mut w, term) is .Some(found) {
+                receiving(t, mut w, mut out, found, f)
+            } else if !has_no_receiver(t, mut w, term) {
+                out.hidden = true
+                out.receivers.push(Around { holder: 0, offers: .Hidden, ty: .None, frame: f })
+            }
+        }
+        if t.frames[f].symbol is .Some(s) {
+            if t.symbols[s].receiver is .Some(written) {
+                if written_type(t, mut w, written) is .Some(found) {
+                    receiving(t, mut w, mut out, found, f)
+                } else {
+                    out.hidden = true
+                    out.receivers.push(Around { holder: 0, offers: .Hidden, ty: .None, frame: f })
+                }
+            }
+            if is_type(t, s) {
+                let ty = intern(mut w, ty_of(.Instance, s))
+                if outer_values || t.symbols[s].is_singleton {
+                    out.receivers.push(Around { holder: s, offers: .Members, ty: .Some(ty), frame: f })
+                    out.types.push(ty)
+                }
+                out.receivers.push(Around { holder: s, offers: .Statics, ty: .None, frame: f })
+                if t.symbols[s].owner is .Some(around) {
+                    if is_type(t, around) && t.symbols[s].name != "" && !t.symbols[s].is_inner { outer_values = false }
+                }
+            }
+        }
+        at = t.frames[f].parent
+    }
+    out
+}
+
+/// Whether the type is that of a value, as an object's name is one.
+priv fn is_value_of_type(t: Table, w: Work, ty: u64) -> bool {
+    w.tys[ty].sort == .Instance || (w.tys[ty].sort == .Static && t.symbols[w.tys[ty].symbol].is_singleton)
+}
+
+/// Drops the extensions none of the receivers around can have.
+priv fn fitting_extensions(t: Table, mut w: Work, around: Implicit, mut hit: Hit) {
+    if around.hidden { return }
+    let kept: Vec<u64> = []
+    for s in hit.symbols {
+        if !has_receiver(t, s) {
+            kept.push(s)
+            continue
+        }
+        let fits = false
+        for ty in around.types {
+            if takes(t, mut w, ty, s) != .Some(false) { fits = true }
+        }
+        if fits { kept.push(s) }
+    }
+    hit.symbols = kept
+}
+
+/// Whether the extension certainly has one of these receivers.
+priv fn certainly_takes(t: Table, mut w: Work, types: Vec<u64>, s: u64) -> bool {
+    for ty in types {
+        if takes(t, mut w, ty, s) == .Some(true) { return true }
+    }
+    false
+}
+
+/// Whether the extension is for a value of this type, where that can be told.
+priv fn takes(t: Table, mut w: Work, ty: u64, extension: u64) -> Option<bool> {
+    if !w.spend(1) { return .None }
+    let .Some(written) = t.symbols[extension].receiver else { return .None }
+    let .Some(wanted_type) = written_type(t, mut w, written) else { return .None }
+    is_a(t, mut w, ty, wanted_type, t.symbols[extension].file)
+}
+
+/// Declarations a level gives a call or a read, extensions among them.
+priv fn level_of(t: Table, mut w: Work, name: str, file: u64, at: u64, want: Want, call: Call) -> Hit {
+    let hit = level(t, mut w, name, file, at, .Any, call)
+    let kept: Vec<u64> = []
+    for s in hit.symbols {
+        let fits = if has_receiver(t, s) {
+            wanted(t, mut w, s, if want == .Values { .Properties } else { .Extensions }, call)
+        } else {
+            wanted(t, mut w, s, want, call) || (want == .Callables && is_function_value(t, s))
+        }
+        if fits && (want == .Values || !(t.symbols[s].category is .Value) || is_function_value(t, s)) { kept.push(s) }
+    }
+    hit.symbols = kept
+    hit
+}
+
+/// A bare name that is invoked.
+priv fn plain_call(t: Table, mut w: Work, name: str, call: Call, frame: u64) -> Hit {
+    if frame >= t.frames.len() || !w.enter() { return unbound(.NotFound) }
+    let hit = plain_call_at(t, mut w, name, call, frame)
+    w.leave()
+    hit
+}
+
+/// The extensions of each place that one receiver certainly takes, offered in their order.
+priv fn offer_extensions(
+    t: Table, mut w: Work, mut g: Gather, places: Vec<Hit>, ty: u64, call: Call,
+) -> bool {
+    for i in 0..places.len() {
+        let fitting = nothing()
+        fitting.sure = places[i].sure
+        for s in places[i].symbols {
+            if takes(t, mut w, ty, s) == .Some(true) { take_in(mut fitting, s) }
+        }
+        if offer(t, mut w, mut g, fitting, call, [ty]) { return true }
+    }
+    false
+}
+
+/// What one implicit receiver has for a call: its members, then the extensions it takes.
+priv fn offer_receiver(
+    t: Table, mut w: Work, mut g: Gather, around: Implicit, at: u64, name: str, file: u64, call: Call,
+    places: Vec<Hit>, shadowed: bool,
+) -> bool {
+    let holder = around.receivers[at].holder
+    let offers = around.receivers[at].offers
+    if offers == .Members || offers == .Statics {
+        let hit = if offers == .Members {
+            instance_hit(t, mut w, holder, name, file, .Callables, call)
+        } else {
+            type_hit(t, mut w, holder, name, file, .Callables, call)
+        }
+        if offers == .Statics { fitting_extensions(t, mut w, around, mut hit) }
+        if is_empty(hit) && offers == .Members { hit = function_values(t, mut w, holder, name, file) }
+        if shadowed && can_be_shadowed(t, hit) { hit.sure = false }
+        if offer(t, mut w, mut g, hit, call, around.types) { return true }
+    }
+    if around.receivers[at].ty is .Some(ty) {
+        if offer_extensions(t, mut w, mut g, places, ty, call) { return true }
+    }
+    false
+}
+
+priv fn plain_call_at(t: Table, mut w: Work, name: str, call: Call, frame: u64) -> Hit {
+    let file = t.frames[frame].file
+    let around = implicit(t, mut w, frame)
+    let places: Vec<Hit> = []
+    extensions_in_scope(t, mut w, name, call, .Extensions, frame, mut places)
+    let g = gather()
+    // A receiver of a type nothing here shows may have a member of this name.
+    let shadowed = false
+    let at: Option<u64> = .Some(frame)
+    for _ in 0..MAX_CHAIN {
+        let .Some(f) = at else { break }
+        if f >= t.frames.len() { break }
+        for i in 0..around.receivers.len() {
+            if around.receivers[i].frame != f || !w.spend(1) { continue }
+            if offer_receiver(t, mut w, mut g, around, i, name, file, call, places, shadowed) { return settled(g) }
+            let offers = around.receivers[i].offers
+            if offers == .Outside || offers == .Hidden { shadowed = true }
+        }
+        // A type declared inside a body.
+        if t.frames[f].symbol is .Some(s) {
+            if !is_type(t, s) {
+                let local = own(t, mut w, s, name, file, .Types, call)
+                if offer(t, mut w, mut g, local, call, around.types) { return settled(g) }
+            }
+        }
+        at = t.frames[f].parent
+    }
+    // What is imported by name; then the file and its package, which are one scope; then wildcards.
+    for n in [0u64, 1, 3] {
+        let hit = level_of(t, mut w, name, file, n, .Callables, call)
+        if n == 1 { add_to(mut hit, level_of(t, mut w, name, file, 2, .Callables, call)) }
+        if n == 1 { nearest_files(t, file, mut hit) }
+        fitting_extensions(t, mut w, around, mut hit)
+        if n == 0 && hit.reason is .Some(_) && is_empty(hit) && !has_found(g) { return hit }
+        if offer(t, mut w, mut g, hit, call, around.types) { return settled(g) }
+    }
+    if has_found(g) { return settled(g) }
+    let given = library_call(t, mut w, file, name)
+    if is_empty(given) { return if g.refused.len() > 0 { settled(g) } else { given } }
+    if g.refused.len() > 0 { given.sure = false }
+    given
+}
+
+/// A function a language gives without an import, or one a wildcard import from outside may give.
+priv fn library_call(t: Table, mut w: Work, file: u64, name: str) -> Hit {
+    let library = t.files[file].library
+    let names = outside_wildcards(t, mut w, file, name)
+    if library < t.libraries.len() {
+        if library_type(t, file, name) is .Some(full) { return found_outside(full, true) }
+        for named in t.libraries[library].callables {
+            // A wildcard import from outside comes before what needs no import.
+            if named.name == name { return found_outside(named.full, names.len() == 0) }
+        }
+    }
+    if names.len() == 0 { return unbound(.NotFound) }
+    let hit = nothing()
+    hit.outside = names
+    hit.sure = false
+    hit
+}
+
+priv fn function_values(t: Table, mut w: Work, holder: u64, name: str, file: u64) -> Hit {
+    let found = member_hit(t, mut w, holder, name, file, .Values, any_call())
+    let kept: Vec<u64> = []
+    for s in found.symbols {
+        if is_function_value(t, s) { kept.push(s) }
+    }
+    found.symbols = kept
+    if kept_nothing(found) { return nothing() }
+    found
+}
+
+priv fn kept_nothing(hit: Hit) -> bool { hit.symbols.len() == 0 && !hit.crowded }
+
+/// A bare name that is read or written.
+priv fn plain_value(t: Table, mut w: Work, name: str, frame: u64) -> Hit {
+    if frame >= t.frames.len() || !w.enter() { return unbound(.NotFound) }
+    let hit = plain_value_at(t, mut w, name, frame)
+    w.leave()
+    hit
+}
+
+/// The extension properties one receiver certainly has.
+priv fn properties_of(t: Table, mut w: Work, places: Vec<Hit>, ty: u64) -> Hit {
+    for i in 0..places.len() {
+        let fitting = nothing()
+        fitting.sure = places[i].sure
+        for s in places[i].symbols {
+            if takes(t, mut w, ty, s) == .Some(true) { take_in(mut fitting, s) }
+        }
+        if !is_empty(fitting) { return fitting }
+    }
+    nothing()
+}
+
+priv fn plain_value_at(t: Table, mut w: Work, name: str, frame: u64) -> Hit {
+    let file = t.frames[frame].file
+    let around = implicit(t, mut w, frame)
+    let places: Vec<Hit> = []
+    extensions_in_scope(t, mut w, name, any_call(), .Properties, frame, mut places)
+    let shadowed = false
+    let at: Option<u64> = .Some(frame)
+    for _ in 0..MAX_CHAIN {
+        let .Some(f) = at else { break }
+        if f >= t.frames.len() { break }
+        for i in 0..around.receivers.len() {
+            if around.receivers[i].frame != f || !w.spend(1) { continue }
+            let holder = around.receivers[i].holder
+            let offers = around.receivers[i].offers
+            if offers == .Members || offers == .Statics {
+                let hit = if offers == .Members {
+                    instance_hit(t, mut w, holder, name, file, .Values, any_call())
+                } else {
+                    type_hit(t, mut w, holder, name, file, .Values, any_call())
+                }
+                if !is_empty(hit) {
+                    if shadowed && can_be_shadowed(t, hit) { hit.sure = false }
+                    return prefer_values(t, hit)
+                }
+            }
+            if around.receivers[i].ty is .Some(ty) {
+                let property = properties_of(t, mut w, places, ty)
+                if !is_empty(property) { return property }
+            }
+            if offers == .Outside || offers == .Hidden { shadowed = true }
+        }
+        if t.frames[f].symbol is .Some(s) {
+            if is_type(t, s) && t.symbols[s].name == name && !t.symbols[s].is_companion { return found_one(s) }
+            if !is_type(t, s) {
+                let local = own(t, mut w, s, name, file, .Types, any_call())
+                if !is_empty(local) { return local }
+            }
+        }
+        at = t.frames[f].parent
+    }
+    for n in 0..4 {
+        let hit = level_of(t, mut w, name, file, n, .Values, any_call())
+        let extension = hit.symbols.len() > 0 && has_receiver(t, hit.symbols[0])
+        fitting_extensions(t, mut w, around, mut hit)
+        if n == 0 && hit.reason is .Some(_) && is_empty(hit) { return hit }
+        if !is_empty(hit) {
+            // A property for a receiver that is not written is a guess.
+            if extension { hit.sure = false }
+            return prefer_values(t, hit)
+        }
+    }
+    if library_type(t, file, name) is .Some(full) { return found_outside(full, true) }
+    if t.heads.contains(name) {
+        let hit = nothing()
+        hit.prefix = true
+        return hit
+    }
+    let names = outside_wildcards(t, mut w, file, name)
+    if names.len() == 0 { return unbound(.NotFound) }
+    let hit = nothing()
+    hit.outside = names
+    hit.sure = false
+    hit
+}
+
+// --- names after a receiver
+
+/// Extensions of a name that are in scope: those of the types around, then those the levels give.
+priv fn extensions_in_scope(
+    t: Table, mut w: Work, name: str, call: Call, want: Want, frame: u64, mut each: Vec<Hit>,
+) {
+    let file = t.frames[frame].file
+    let at: Option<u64> = .Some(frame)
+    for _ in 0..MAX_CHAIN {
+        let .Some(f) = at else { break }
+        if f >= t.frames.len() { break }
+        if t.frames[f].symbol is .Some(s) {
+            if is_type(t, s) {
+                let hit = member_hit(t, mut w, s, name, file, want, call)
+                if !is_empty(hit) { each.push(hit) }
+            }
+        }
+        at = t.frames[f].parent
+    }
+    for n in 0..4 {
+        let hit = level(t, mut w, name, file, n, want, call)
+        if n == 0 && hit.reason is .Some(_) && is_empty(hit) { break }
+        if hit.symbols.len() > 0 || hit.outside.len() > 0 || hit.crowded { each.push(hit) }
+    }
+}
+
+/// The extensions a receiver of the type has or may have, place by place: certain ones, else
+/// possible ones, else what is imported from outside.
+priv fn extensions_for(
+    t: Table, mut w: Work, name: str, call: Call, want: Want, frame: u64, receiver: u64,
+) -> Vec<Hit> {
+    let levels: Vec<Hit> = []
+    extensions_in_scope(t, mut w, name, call, want, frame, mut levels)
+    let out: Vec<Hit> = []
+    for i in 0..levels.len() {
+        let certain: Vec<u64> = []
+        let possible: Vec<u64> = []
+        for s in levels[i].symbols {
+            let fits = takes(t, mut w, receiver, s)
+            if fits == .Some(true) { certain.push(s) }
+            if fits is .None { possible.push(s) }
+        }
+        let hit = nothing()
+        hit.sure = levels[i].sure
+        if certain.len() > 0 {
+            hit.symbols = certain
+        } else if possible.len() > 0 {
+            hit.symbols = possible
+            hit.sure = false
+        } else if levels[i].symbols.len() == 0 && levels[i].outside.len() > 0 {
+            hit.outside = levels[i].outside.clone()
+        }
+        if !is_empty(hit) { out.push(hit) }
+    }
+    out
+}
+
+/// Offers the extensions for a receiver, and says whether one of their places ended the search.
+priv fn offer_for(
+    t: Table, mut w: Work, mut g: Gather, name: str, call: Call, want: Want, frame: u64, receiver: u64,
+) -> bool {
+    for place in extensions_for(t, mut w, name, call, want, frame, receiver) {
+        if offer(t, mut w, mut g, place, call, [receiver]) { return true }
+    }
+    false
+}
+
+/// `a.name` and `a.name(...)`, with the type of `a` where it is known.
+priv fn member_name(
+    t: Table, mut w: Work, name: str, call: Call, is_call: bool, receiver: Option<u64>, frame: u64,
+) -> Hit {
+    if frame >= t.frames.len() || !w.enter() { return unbound(.NotFound) }
+    let hit = member_name_at(t, mut w, name, call, is_call, receiver, frame)
+    w.leave()
+    hit
+}
+
+/// What was gathered for `a.name`, as sure as the type of `a` is.
+priv fn after_receiver(t: Table, move g: Gather, sure: bool, is_call: bool) -> Hit {
+    let hit = settled(g)
+    if !sure { hit.sure = false }
+    if is_call { hit } else { prefer_values(t, hit) }
+}
+
+/// `a.name` where `a` is a type of the repository or a value of one.
+priv fn on_declared(
+    t: Table, mut w: Work, name: str, call: Call, is_call: bool, base: u64, frame: u64,
+) -> Hit {
+    let file = t.frames[frame].file
+    let want: Want = if is_call { .Callables } else { .Values }
+    // What is read can only be a property where it is an extension.
+    let added: Want = if is_call { .Extensions } else { .Properties }
+    let sort = w.tys[base].sort
+    let owner = w.tys[base].symbol
+    let sure = w.tys[base].sure
+    let g = gather()
+    let has_value = sort == .Instance || (sort == .Static && t.symbols[owner].is_singleton)
+    let members = on_type(t, mut w, owner, sort, name, file, want, call)
+    if is_call && is_empty(members) { members = function_values(t, mut w, owner, name, file) }
+    if offer(t, mut w, mut g, members, call, [base]) { return after_receiver(t, g, sure, is_call) }
+    if has_value {
+        let value = if sort == .Static { intern(mut w, ty_of(.Instance, owner)) } else { base }
+        if offer_for(t, mut w, mut g, name, call, added, frame, value) { return after_receiver(t, g, sure, is_call) }
+    }
+    // An extension of a companion is called on the name of the type.
+    if !has_value && sort == .Static {
+        for companion in t.symbols[owner].companions {
+            let value = intern(mut w, ty_of(.Instance, companion))
+            if offer_for(t, mut w, mut g, name, call, added, frame, value) {
+                return after_receiver(t, g, sure, is_call)
+            }
+        }
+    }
+    if has_found(g) { return after_receiver(t, g, sure, is_call) }
+    if from_any(t, file, name) is .Some(full) { return found_outside(full, sure && g.refused.len() == 0) }
+    if g.refused.len() > 0 { return after_receiver(t, g, sure, is_call) }
+    if sort == .Super && direct_supertypes(t, mut w, owner).ids.len() == 0 { return unbound(.ReceiverUnknown) }
+    not_held(t, mut w, name, is_call, owner, sort, sure, file)
+}
+
+priv fn member_name_at(
+    t: Table, mut w: Work, name: str, call: Call, is_call: bool, receiver: Option<u64>, frame: u64,
+) -> Hit {
+    let file = t.frames[frame].file
+    let want: Want = if is_call { .Callables } else { .Values }
+    let added: Want = if is_call { .Extensions } else { .Properties }
+    let .Some(base) = receiver else { return unknown_receiver(t, mut w, name, call, is_call, frame) }
+    let sort = w.tys[base].sort
+    if sort == .Parameter { return unknown_receiver(t, mut w, name, call, is_call, frame) }
+    if sort == .Package { return in_named_package(t, mut w, w.tys[base].name, name, file, want, call) }
+    if sort is .Instance | .Static | .Super { return on_declared(t, mut w, name, call, is_call, base, frame) }
+    // A receiver from outside the repository.
+    let g = gather()
+    let _ = offer_for(t, mut w, mut g, name, call, added, frame, base)
+    if has_found(g) || g.refused.len() > 0 { return after_receiver(t, g, w.tys[base].sure, true) }
+    if sort == .Function { return unbound(.ReceiverUnknown) }
+    found_outside("${w.tys[base].name}.$name", w.tys[base].sure)
+}
+
+/// A name that a type of the repository does not declare. It is claimed to be inside the type only
+/// where the text shows why: the language writes it there, or the type takes something over from
+/// outside. Else it may be a member of a type below after a check, or an extension from outside.
+priv fn not_held(
+    t: Table, mut w: Work, name: str, is_call: bool, owner: u64, sort: Sort, sure: bool, file: u64,
+) -> Hit {
+    if import_gone(t, mut w, name, file) { return unbound(.NotFound) }
+    if sure && lands_inside(t, mut w, owner, sort, name) { return found_inside(owner) }
+    if is_call {
+        let names: Vec<str> = []
+        for full in outside_wildcards(t, mut w, file, name) {
+            // A Java package holds no function.
+            if !full.starts_with("java.") && !full.starts_with("javax.") { names.push(full.clone()) }
+        }
+        if names.len() > 0 {
+            let hit = nothing()
+            hit.outside = names
+            hit.sure = false
+            return hit
+        }
+    }
+    unbound(.NotFound)
+}
+
+priv fn lands_inside(t: Table, mut w: Work, owner: u64, sort: Sort, name: str) -> bool {
+    if generates(t, owner, name) { return true }
+    // A name of a type reaches what is taken over only where the type is its own value.
+    if sort == .Static && !t.symbols[owner].is_singleton { return false }
+    let above = ancestry(t, mut w, owner)
+    if !above.outside || above.unclear { return false }
+    // Only a value of a type that can be taken over can be shown to be more than it is written as.
+    sort != .Instance || !t.symbols[owner].is_open || !declared_below(t, mut w, owner, name)
+}
+
+/// Whether the repository declares the name where a value of the type could turn out to have it
+/// after a check: in a type below it or in a contract, or for one of those.
+priv fn declared_below(t: Table, mut w: Work, owner: u64, name: str) -> bool {
+    if !w.has_declarers {
+        w.has_declarers = true
+        for s in 0..t.symbols.len() {
+            let is_member = if t.symbols[s].owner is .Some(o) { is_type(t, o) } else { false }
+            if !is_member && !has_receiver(t, s) { continue }
+            let named = t.symbols[s].name.clone()
+            if named == "" { continue }
+            let held = w.declarers.remove(named) ?? []
+            if held.len() <= MAX_DECLARERS { held.push(s) }
+            w.declarers.insert(named, held)
+        }
+    }
+    let .Some(held) = w.declarers.get_cloned(name) else { return false }
+    if held.len() > MAX_DECLARERS { return true }
+    for s in held {
+        if !w.spend(1) { return true }
+        let holder: Option<u64> = if t.symbols[s].receiver is .Some(written) {
+            instance_of(t, mut w, written)
+        } else {
+            t.symbols[s].owner
+        }
+        let .Some(h) = holder else { continue }
+        if h != owner && (t.symbols[h].is_contract || supertypes_of(t, mut w, h).contains(owner)) { return true }
+    }
+    false
+}
+
+/// The type of the repository a written type is a value of.
+priv fn instance_of(t: Table, mut w: Work, written: u64) -> Option<u64> {
+    let .Some(found) = written_type(t, mut w, written) else { return .None }
+    if w.tys[found].sort == .Instance { .Some(w.tys[found].symbol) } else { .None }
+}
+
+priv fn on_type(
+    t: Table, mut w: Work, owner: u64, sort: Sort, name: str, file: u64, want: Want, call: Call,
+) -> Hit {
+    if sort == .Instance { return instance_hit(t, mut w, owner, name, file, want, call) }
+    if sort == .Super {
+        for up in direct_supertypes(t, mut w, owner).ids {
+            let hit = instance_hit(t, mut w, up, name, file, want, call)
+            if !is_empty(hit) { return hit }
+        }
+        return nothing()
+    }
+    // The name of an object is its value, and `::` reaches what a value has from the name of a type.
+    if t.symbols[owner].is_singleton || call.is_reference {
+        return member_hit(t, mut w, owner, name, file, want, call)
+    }
+    type_hit(t, mut w, owner, name, file, want, call)
+}
+
+/// A function every value has.
+priv fn from_any(t: Table, file: u64, name: str) -> Option<str> {
+    let library = t.files[file].library
+    if library >= t.libraries.len() { return .None }
+    for named in t.libraries[library].on_any {
+        if named.name == name { return .Some(named.full.clone()) }
+    }
+    .None
+}
+
+priv fn in_named_package(
+    t: Table, mut w: Work, package: str, name: str, file: u64, want: Want, call: Call,
+) -> Hit {
+    let hit = nothing()
+    if t.packages.get_view(package) is .Some(held) {
+        if held.names.get_view(name) is .Some(group) { choose(t, mut w, group, file, want, call, mut hit) }
+    }
+    if !is_empty(hit) { return hit }
+    if t.heads.contains("$package.$name") {
+        hit.prefix = true
+        return hit
+    }
+    if t.packages.contains(package) { return unbound(.NotFound) }
+    found_outside("$package.$name", true)
+}
+
+/// Nothing shows what the receiver is: every extension in scope that fits a call could be meant. A
+/// name that is only read stays unresolved, because a property of the unknown type is far likelier
+/// than a property added to some other one.
+priv fn unknown_receiver(t: Table, mut w: Work, name: str, call: Call, is_call: bool, frame: u64) -> Hit {
+    if !is_call { return unbound(.ReceiverUnknown) }
+    let levels: Vec<Hit> = []
+    extensions_in_scope(t, mut w, name, call, .Extensions, frame, mut levels)
+    for i in 0..levels.len() {
+        let hit = nothing()
+        for s in levels[i].symbols {
+            if fit(t, mut w, s, call) != .Rejected { take_in(mut hit, s) }
+        }
+        hit.crowded = levels[i].crowded
+        hit.sure = false
+        if !is_empty(hit) { return hit }
+    }
+    unbound(.ReceiverUnknown)
+}

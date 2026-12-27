@@ -1,0 +1,40 @@
+namespace aleph.lang.kotlin
+
+/// A stream's header for a made-up grammar with these symbols, and no file.
+priv fn made_up(symbols: str) -> aleph.core.Grammar fails { aleph.core.StreamError } {
+    let reader = aleph.core.SyntaxReader.new(std.BTreeMap.new())
+    let done: Vec<aleph.core.SyntaxTree> = []
+    let text = "H\taleph-syntax\t1\tkotlin\t1\n${symbols}R\nZ\t0\n"
+    let bytes: [u8] = text
+    reader.push(bytes, mut done)?
+    reader.finish()?
+    reader.grammar
+}
+
+test "a grammar without a name the plugin reads is refused, and says which" {
+    let grammar = made_up("S\t1\t1\tsource_file\n")?
+    let missing = ""
+    try {
+        let _ = Symbols.new(grammar)?
+    } catch {
+        MissingSymbol { name } => { missing = name.clone() },
+    }
+    assert missing == "ERROR"
+}
+
+test "every symbol with a name means the node of that name, and the rest nothing" {
+    let lines = ""
+    let id: u64 = 0
+    for entry in table() {
+        id += 1
+        lines.push("S\t$id\t${if entry.named { 1u64 } else { 0 }}\t${entry.name}\n")
+    }
+    let again = id + 1
+    lines.push("S\t$again\t1\tfunction_declaration\n")
+    let unknown = again + 1
+    lines.push("S\t$unknown\t1\tsomething_new\n")
+    let symbols = Symbols.new(made_up(lines)?)?
+    assert symbols.node(again) == .FunctionDeclaration
+    assert symbols.node(unknown) == .Other
+    assert symbols.node(65_535) == .Other
+}

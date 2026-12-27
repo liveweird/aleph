@@ -1,0 +1,92 @@
+namespace aleph.core
+
+priv fn keyed() -> std.BTreeMap<str, ElementCategory> {
+    let out: std.BTreeMap<str, ElementCategory> = std.BTreeMap.new()
+    out.insert("toy.type", .Type)
+    out.insert("toy.call", .Callable)
+    out.insert("toy.value", .Value)
+    out.insert("toy.extension", .Extension)
+    out
+}
+
+priv fn keyed_declaration(kind: str, parent: Option<u64>, name: str) -> Declaration {
+    Declaration {
+        kind: kind.clone(), parent, name: name.clone(), signature: Signature.none(), modifiers: [],
+        properties: Properties {}, origin: .Written, line_start: 1, line_end: 1,
+    }
+}
+
+priv fn keyed_call(name: str, types: [str], variadic: bool) -> Declaration {
+    let d = keyed_declaration("toy.call", .None, name)
+    for t in types { d.signature.parameters.push(Parameter { type_text: t.clone(), has_default: false, is_variadic: variadic }) }
+    d
+}
+
+test "a key says the sort, the receiver, the name and what is taken" {
+    let extension = keyed_call("add", ["Int", "String"], false)
+    extension.signature.receiver = "List<T>"
+    let made = keyed_declaration("toy.call", .Some(0), "constructor")
+    made.form = .Constructor
+    let block = keyed_declaration("toy.call", .Some(0), "init")
+    block.form = .Initializer
+    let adds = keyed_declaration("toy.extension", .None, "Order")
+    adds.discriminator = "Display"
+    let all = [
+        keyed_declaration("toy.type", .None, "Order"), keyed_declaration("toy.value", .Some(0), "id"), made, block,
+        keyed_call("init", [], false), keyed_call("constructor", [], false), extension,
+        keyed_call("many", ["Int"], true), adds,
+    ]
+    assert declaration_keys(keyed(), all) == [
+        "type:Order", "type:Order|value:id", "type:Order|constructor:()", "type:Order|initializer:", "callable:init()",
+        "callable:constructor()", "callable:List<T>.add(Int,String)", "callable:many(Int...)", "extension:Order^Display",
+    ]
+}
+
+test "separators in a name cannot make one key out of two" {
+    let keys = declaration_keys(keyed(), [
+        keyed_declaration("toy.type", .None, "a|b"), keyed_declaration("toy.type", .None, "a"),
+        keyed_declaration("toy.type", .Some(1), "b"), keyed_declaration("toy.type", .None, "x#2"),
+        keyed_declaration("toy.type", .None, "x"), keyed_declaration("toy.type", .None, "x"),
+        keyed_declaration("toy.type", .None, "y~^%"),
+    ])
+    assert keys == [
+        "type:a%7Cb", "type:a", "type:a|type:b", "type:x%232", "type:x", "type:x#2", "type:y%7E%5E%25",
+    ]
+}
+
+test "bounds and context count only between declarations that are otherwise alike" {
+    let narrow = keyed_call("same", ["T"], false)
+    narrow.signature.bounds = ["T:Number"]
+    let wide = keyed_call("same", ["T"], false)
+    wide.signature.bounds = ["T:CharSequence"]
+    let asked = keyed_call("same", ["T"], false)
+    asked.signature.context = ["Logger"]
+    let alone = keyed_call("alone", ["T"], false)
+    alone.signature.bounds = ["T:Number"]
+    assert declaration_keys(keyed(), [narrow, wide, asked, alone]) == [
+        "callable:same(T)<T:Number>", "callable:same(T)<T:CharSequence>", "callable:same(T){Logger}", "callable:alone(T)",
+    ]
+}
+
+test "keys stay bounded, apart and unlike each other whatever a plugin says" {
+    let long = "x".repeat(2_000)
+    let all: Vec<Declaration> = [keyed_declaration("toy.type", .None, "${long}1")]
+    all.push(keyed_declaration("toy.type", .None, "${long}2"))
+    for i in 0..40 { all.push(keyed_declaration("toy.type", if i == 0 { .Some(0u64) } else { .Some(i + 1) }, long)) }
+    // A parent that is no earlier declaration is no holder.
+    all.push(keyed_declaration("toy.type", .Some(999), "stray"))
+    let keys = declaration_keys(keyed(), all)
+    let seen: std.BTreeSet<str> = std.BTreeSet.new()
+    for key in keys { assert key.len() <= MAX_KEY && seen.insert(key.clone()) }
+    assert keys[keys.len() - 1] == "type:stray"
+    let thousand: Vec<Declaration> = []
+    for _ in 0..2_000 { thousand.push(keyed_call("f", [], false)) }
+    let many = declaration_keys(keyed(), thousand)
+    assert many[0] == "callable:f()" && many[1_999] == "callable:f()#2000"
+}
+
+test "an element a framework derived is keyed under what holds it" {
+    assert framework_key("", "toy.bean", "a|b") == "@toy.bean:a%7Cb"
+    assert framework_key("type:Orders", "toy.endpoint", "POST /o#1") == "type:Orders|@toy.endpoint:POST /o%231"
+    assert framework_key("", "toy.bean", "x".repeat(5_000)).len() == MAX_KEY
+}

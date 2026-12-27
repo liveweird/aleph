@@ -1,0 +1,442 @@
+/// Dependencies summed up at the coarser levels, how much every element weighs, and the totals of a
+/// revision. Rows come file by file and none of them is kept, only the sums. What each number counts:
+/// `.claude/docs/model.md`, "Levels and roll-up" and "Weights".
+///
+/// With n elements nested d deep, r rows and s distinct sums at the levels (never more than 3r):
+/// `Rollup.new` is O(n), `Rollup.add_elements` O(d) for each element, a row costs O(log d + log s)
+/// amortised, `Rollup.finish` O(n + s log s), and memory is O(n + s). Nothing here recurses, and no sum can trap: it stops at the largest number.
+namespace aleph.core
+
+/// New rows a level takes before it sums them into what it has.
+const MIN_ROOM: u64 = 65536
+
+/// The levels summed when a revision is indexed. The finer ones are counted when they are asked for.
+pub fn rolled_levels() -> Vec<Level> { [.Module, .Namespace, .File] }
+
+/// Places in the code that state a dependency, by how sure the dependency is. The three are never
+/// added into one.
+@derive(Eq, Show, Copy)
+pub struct DependencyTotals {
+    pub exact: u64 = 0,
+    pub container: u64 = 0,
+    pub candidate: u64 = 0,
+}
+
+priv fn DependencyTotals.count(mut t: DependencyTotals, certainty: Certainty, count: u64) {
+    match certainty {
+        .Exact => { t.exact = t.exact.saturating_add(count) },
+        .Container => { t.container = t.container.saturating_add(count) },
+        .Candidate => { t.candidate = t.candidate.saturating_add(count) },
+    }
+}
+
+priv fn DependencyTotals.plus(t: DependencyTotals, other: DependencyTotals) -> DependencyTotals {
+    DependencyTotals {
+        exact: t.exact.saturating_add(other.exact),
+        container: t.container.saturating_add(other.container),
+        candidate: t.candidate.saturating_add(other.candidate),
+    }
+}
+
+priv fn DependencyTotals.minus(t: DependencyTotals, other: DependencyTotals) -> DependencyTotals {
+    DependencyTotals {
+        exact: t.exact.saturating_sub(other.exact),
+        container: t.container.saturating_sub(other.container),
+        candidate: t.candidate.saturating_sub(other.candidate),
+    }
+}
+
+/// One element with everything inside it.
+@derive(Eq, Show)
+pub struct Weight {
+    /// The elements inside it, at any depth, those of a framework left out.
+    pub size: u64 = 0,
+    /// From inside it to outside it.
+    pub depends_on: DependencyTotals = DependencyTotals {},
+    /// From outside it to inside it.
+    pub used_by: DependencyTotals = DependencyTotals {},
+    /// References written inside it that stayed unresolved.
+    pub unresolved: u64 = 0,
+    /// All references written inside it.
+    pub references: u64 = 0,
+    /// What elements are ranked by: exact and container places, in either direction, that join
+    /// something inside it to something outside it, both of them in the repository. A place written
+    /// in test code is not among them, so that tests do not lead every overview.
+    pub connections: u64 = 0,
+}
+
+/// The dependencies of one kind and certainty from one element of a level to another, or inside one.
+@derive(Eq, Ord, Show, Copy)
+pub struct Rolled {
+    pub source: u32,
+    pub target: u32,
+    /// The place of the kind in `RolledUp.kinds`.
+    pub kind: u32,
+    pub certainty: Certainty,
+    pub count: u64,
+    /// How many of `count` are written in test code.
+    pub test_count: u64 = 0,
+}
+
+/// What one level says, both lists sorted by source, target, kind and certainty.
+pub struct LevelRows {
+    pub level: Level,
+    /// Between two elements.
+    pub edges: Vec<Rolled>,
+    /// Between things one element groups, so that `source` is `target`. No graph draws these; they are
+    /// what cohesion will be measured from.
+    pub inner: Vec<Rolled>,
+}
+
+@derive(Eq, Show, Copy)
+pub struct CategoryCount {
+    pub category: ElementCategory,
+    pub count: u64,
+}
+
+@derive(Eq, Show, Copy)
+pub struct CategoryTotals {
+    pub category: DependencyCategory,
+    pub totals: DependencyTotals,
+}
+
+pub struct RolledUp {
+    /// The dependency kinds the plugins declare, in the order of their names.
+    pub kinds: Vec<str>,
+    /// One for each of `rolled_levels`, in that order.
+    pub levels: Vec<LevelRows>,
+    /// One for each element, at its place in the revision.
+    pub weights: Vec<Weight>,
+    /// Elements of the repository, one entry for every category.
+    pub elements: Vec<CategoryCount>,
+    /// All dependencies, one entry for every category.
+    pub dependencies: Vec<CategoryTotals>,
+}
+
+/// The containment tree with one jump pointer for each element, which finds the nearest element
+/// around two others in a number of steps that grows with the logarithm of their depth.
+priv struct Tree {
+    /// An element at the top is its own parent.
+    parents: Vec<u64>,
+    depths: Vec<u64>,
+    jumps: Vec<u64>,
+}
+
+priv fn Tree.add(mut t: Tree, parent: Option<u64>) {
+    let at = t.parents.len()
+    let above = parent ?? at
+    if above >= at {
+        t.parents.push(at)
+        t.depths.push(0)
+        t.jumps.push(at)
+        return
+    }
+    let jump = t.jumps[above]
+    let next = t.jumps[jump]
+    let even = t.depths[above] - t.depths[jump] == t.depths[jump] - t.depths[next]
+    t.parents.push(above)
+    t.depths.push(t.depths[above] + 1)
+    t.jumps.push(if even { next } else { above })
+}
+
+/// The nearest element that is around both or is one of them; none for two that share no top.
+priv fn Tree.common(t: Tree, one: u64, other: u64) -> Option<u64> {
+    let a = one
+    let b = other
+    if t.depths[a] < t.depths[b] {
+        a = other
+        b = one
+    }
+    let depth = t.depths[b]
+    while t.depths[a] > depth {
+        a = if t.depths[t.jumps[a]] >= depth { t.jumps[a] } else { t.parents[a] }
+    }
+    // Both are as deep now, and so are their jumps and their parents.
+    while a != b {
+        if t.depths[a] == 0 { return .None }
+        if t.jumps[a] != t.jumps[b] {
+            a = t.jumps[a]
+            b = t.jumps[b]
+        } else {
+            a = t.parents[a]
+            b = t.parents[b]
+        }
+    }
+    .Some(a)
+}
+
+/// The sums of one level. New rows are appended and summed in once they are as many as the sums
+/// already there, so it never holds more than twice the distinct rows, or `MIN_ROOM`.
+priv struct Sums {
+    rows: Vec<Rolled>,
+    room: u64,
+}
+
+priv fn Sums.push(mut s: Sums, row: Rolled) {
+    s.rows.push(row)
+    if s.rows.len() < s.room { return }
+    s.sum()
+    let twice = s.rows.len().saturating_mul(2)
+    s.room = if twice > MIN_ROOM { twice } else { MIN_ROOM }
+}
+
+/// Sorts the rows and makes one of those that differ only in their counts.
+priv fn Sums.sum(mut s: Sums) {
+    s.rows.sort()
+    let kept: u64 = 0
+    for i in 0..s.rows.len() {
+        let row = s.rows[i]
+        if kept > 0 {
+            let last = s.rows[kept - 1]
+            if last.source == row.source && last.target == row.target && last.kind == row.kind && last.certainty == row.certainty {
+                s.rows[kept - 1].count = last.count.saturating_add(row.count)
+                s.rows[kept - 1].test_count = last.test_count.saturating_add(row.test_count)
+                continue
+            }
+        }
+        s.rows[kept] = row
+        kept += 1
+    }
+    s.rows.truncate(kept)
+}
+
+/// What the dependencies between two things inside an element would add to it, taken off again.
+@derive(Copy)
+priv struct Inside {
+    depends_on: DependencyTotals,
+    used_by: DependencyTotals,
+    connections: u64,
+}
+
+/// The roll-up of one revision while its rows come in.
+pub struct Rollup {
+    priv known: std.BTreeMap<str, Known>,
+    priv levels: Levels,
+    priv tree: Tree,
+    priv frameworks: Vec<bool>,
+    priv externals: Vec<bool>,
+    /// Whether each element is test code.
+    priv tests: Vec<bool>,
+    priv kinds: Vec<str>,
+    priv kind_places: std.BTreeMap<str, u64>,
+    priv kind_categories: Vec<DependencyCategory>,
+    priv kind_totals: Vec<DependencyTotals>,
+    priv placed: Vec<Placed>,
+    priv sums: Vec<Sums>,
+    priv weights: Vec<Weight>,
+    priv inside: Vec<Inside>,
+    priv elements: Vec<CategoryCount>,
+}
+
+priv fn element_categories() -> Vec<ElementCategory> {
+    [.Module, .Namespace, .File, .Type, .Extension, .Callable, .Value]
+}
+
+priv fn dependency_categories() -> Vec<DependencyCategory> {
+    [.Import, .Inheritance, .Realization, .Extension, .TypeUse, .Call, .Access, .Annotation, .Wiring]
+}
+
+/// Everything about the next element but its places at the levels.
+priv fn Rollup.take(mut r: Rollup, element: Element) {
+    r.tree.add(element.parent)
+    r.tests.push(element.is_test)
+    r.weights.push(Weight {})
+    r.inside.push(Inside { depends_on: DependencyTotals {}, used_by: DependencyTotals {}, connections: 0 })
+    let category: Option<ElementCategory> = .None
+    let part = false
+    let framework = false
+    let external = false
+    if r.known.get_view(element.kind) is .Some(known) {
+        category = .Some(known.category)
+        part = known.part_of_module
+        framework = known.framework
+        external = known.external
+    }
+    r.levels.add(element.parent, category, part)
+    r.frameworks.push(framework)
+    r.externals.push(external)
+    if framework || external { return }
+    let .Some(counted) = category else { return }
+    for i in 0..r.elements.len() {
+        if r.elements[i].category == counted { r.elements[i].count += 1 }
+    }
+}
+
+/// `elements` are those of the revision known from the start, each after the one around it.
+pub fn Rollup.new(plugins: [Plugin], elements: [Element]) -> Rollup {
+    let out = Rollup {
+        known: known_kinds(plugins), levels: Levels { parents: [], categories: [], parts: [] },
+        tree: Tree { parents: [], depths: [], jumps: [] }, frameworks: [], externals: [], tests: [], kinds: [],
+        kind_places: std.BTreeMap.new(), kind_categories: [], kind_totals: [], placed: [], sums: [],
+        weights: [], inside: [], elements: [],
+    }
+    for category in element_categories() { out.elements.push(CategoryCount { category, count: 0 }) }
+    // One entry for each element in every list: asked for at once, none is copied while it grows.
+    let count = elements.len()
+    out.tree.parents.reserve(count)
+    out.tree.depths.reserve(count)
+    out.tree.jumps.reserve(count)
+    out.frameworks.reserve(count)
+    out.externals.reserve(count)
+    out.tests.reserve(count)
+    out.weights.reserve(count)
+    out.inside.reserve(count)
+    for element in elements { out.take(element) }
+    for level in rolled_levels() {
+        out.placed.push(out.levels.place(level))
+        out.sums.push(Sums { rows: [], room: MIN_ROOM })
+    }
+    let declared: std.BTreeMap<str, DependencyCategory> = std.BTreeMap.new()
+    for p in plugins {
+        for k in p.dependency_kinds { declared.insert(k.id.clone(), k.category) }
+    }
+    for entry in declared.entries_cloned() {
+        let (kind, category) = entry
+        out.kind_places.insert(kind.clone(), out.kinds.len())
+        out.kinds.push(kind.clone())
+        out.kind_categories.push(category)
+        out.kind_totals.push(DependencyTotals {})
+    }
+    out
+}
+
+/// Takes elements found later, such as those from outside the repository that resolving makes. They
+/// follow those already taken, and rows can point at them from then on. Placing one costs the depth
+/// it is at, so the elements of the repository belong in `new`.
+pub fn Rollup.add_elements(mut r: Rollup, elements: [Element]) {
+    let levels = rolled_levels()
+    for element in elements {
+        let at = r.weights.len()
+        r.take(element)
+        for i in 0..levels.len() {
+            let drawn = r.levels.drawn(at, levels[i])
+            let coarser = r.levels.is_coarser(at, levels[i])
+            r.placed[i].drawn.push(drawn)
+            r.placed[i].coarser.push(coarser)
+        }
+    }
+}
+
+/// Takes the dependencies of one file, or any other part of a revision's. A row that points
+/// nowhere, counts nothing or has a kind no plugin declares is left out of everything, and its place
+/// in `rows` is answered: the sums lack it, so whoever stores them must not.
+pub fn Rollup.add_dependencies(mut r: Rollup, rows: [Dependency]) -> Vec<u64> {
+    let elements = r.weights.len()
+    let left_out: Vec<u64> = []
+    for i in 0..rows.len() {
+        let source = rows[i].source
+        let target = rows[i].target
+        let count = rows[i].count
+        let kind: Option<u64> = r.kind_places.get_cloned(rows[i].kind)
+        if source >= elements || target >= elements || count == 0 || kind is .None {
+            left_out.push(i)
+            continue
+        }
+        let kind = kind ?? 0
+        let certainty = rows[i].certainty
+        r.kind_totals[kind].count(certainty, count)
+        for level in 0..r.placed.len() {
+            if r.placed[level].coarser[source] { continue }
+            r.sums[level].push(Rolled {
+                source: r.placed[level].drawn[source].to_u32(),
+                target: r.placed[level].drawn[target].to_u32(),
+                kind: kind.to_u32(), certainty, count, test_count: if r.tests[source] { count } else { 0 },
+            })
+        }
+        // It leaves every element around the source, and enters every element around the target.
+        // Those around both are told to take it off again.
+        r.weights[source].depends_on.count(certainty, count)
+        r.weights[target].used_by.count(certainty, count)
+        // Ranking leaves out guesses, what only reaches a library and what test code writes.
+        let ranks = !(certainty is .Candidate) && !r.externals[source] && !r.externals[target] && !r.tests[source]
+        if ranks {
+            r.weights[source].connections = r.weights[source].connections.saturating_add(count)
+            r.weights[target].connections = r.weights[target].connections.saturating_add(count)
+        }
+        if r.tree.common(source, target) is .Some(both) {
+            r.inside[both].depends_on.count(certainty, count)
+            r.inside[both].used_by.count(certainty, count)
+            // Both ends added it, so both are taken off.
+            if ranks { r.inside[both].connections = r.inside[both].connections.saturating_add(count.saturating_add(count)) }
+        }
+    }
+    left_out
+}
+
+/// Takes the unresolved references of one file, as `unresolved` gives them. A row whose source is
+/// nowhere or whose kind no plugin declares is left out, and its place in `rows` is answered.
+pub fn Rollup.add_unresolved(mut r: Rollup, rows: [Unresolved]) -> Vec<u64> {
+    let left_out: Vec<u64> = []
+    for i in 0..rows.len() {
+        let source = rows[i].source
+        if source >= r.weights.len() || r.kind_places.get_cloned(rows[i].kind) is .None {
+            left_out.push(i)
+            continue
+        }
+        r.weights[source].unresolved = r.weights[source].unresolved.saturating_add(rows[i].count)
+    }
+    left_out
+}
+
+/// Counts every reference of one file, however it ended. `file` and `declarations` are the elements
+/// the file and its declarations became, as for `dependencies`.
+pub fn Rollup.add_references(mut r: Rollup, facts: FileFacts, file: u64, declarations: [u64]) {
+    for i in 0..facts.references.len() {
+        let source = source_of(facts, i, file, declarations)
+        if source >= r.weights.len() { continue }
+        r.weights[source].references = r.weights[source].references.saturating_add(1)
+    }
+}
+
+/// What has been added, summed over the levels and the tree. The roll-up is used up by it.
+pub fn Rollup.finish(move r: Rollup) -> RolledUp {
+    let levels: Vec<LevelRows> = []
+    let summed = rolled_levels()
+    for i in 0..r.sums.len() {
+        r.sums[i].sum()
+        let inner: Vec<Rolled> = []
+        for row in r.sums[i].rows {
+            if row.source == row.target { inner.push(row) }
+        }
+        let edges: Vec<Rolled> = []
+        std.mem.swap(mut edges, mut r.sums[i].rows)
+        edges.retain(|row: Rolled| row.source != row.target)
+        levels.push(LevelRows { level: summed[i], edges, inner })
+    }
+    r.gather()
+    let dependencies: Vec<CategoryTotals> = []
+    for category in dependency_categories() {
+        let totals = DependencyTotals {}
+        for i in 0..r.kind_totals.len() {
+            if r.kind_categories[i] == category { totals = totals.plus(r.kind_totals[i]) }
+        }
+        dependencies.push(CategoryTotals { category, totals })
+    }
+    RolledUp { kinds: r.kinds, levels, weights: r.weights, elements: r.elements, dependencies }
+}
+
+/// Adds every element to the one around it, from the last to the first: all that is inside an
+/// element comes after it, so each is complete when its turn comes.
+priv fn Rollup.gather(mut r: Rollup) {
+    let i = r.weights.len()
+    while i > 0 {
+        i -= 1
+        let depends_on = r.weights[i].depends_on.minus(r.inside[i].depends_on)
+        let used_by = r.weights[i].used_by.minus(r.inside[i].used_by)
+        let connections = r.weights[i].connections.saturating_sub(r.inside[i].connections)
+        r.weights[i].depends_on = depends_on
+        r.weights[i].used_by = used_by
+        r.weights[i].connections = connections
+        let parent = r.tree.parents[i]
+        if parent == i { continue }
+        let size = r.weights[i].size.saturating_add(if r.frameworks[i] { 0 } else { 1 })
+        let unresolved = r.weights[i].unresolved
+        let references = r.weights[i].references
+        r.weights[parent].size = r.weights[parent].size.saturating_add(size)
+        r.weights[parent].depends_on = r.weights[parent].depends_on.plus(depends_on)
+        r.weights[parent].used_by = r.weights[parent].used_by.plus(used_by)
+        r.weights[parent].unresolved = r.weights[parent].unresolved.saturating_add(unresolved)
+        r.weights[parent].references = r.weights[parent].references.saturating_add(references)
+        r.weights[parent].connections = r.weights[parent].connections.saturating_add(connections)
+    }
+}

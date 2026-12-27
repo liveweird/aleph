@@ -13,6 +13,12 @@ pub struct Found {
     pub plugin: Option<str>,
 }
 
+/// A file that says how the repository is laid out.
+pub struct ProjectEntry {
+    pub path: str,
+    pub oid: git.Oid,
+}
+
 /// Every tree of one commit. `step` reads one tree, so the caller can do other work between.
 pub struct Listing {
     /// The trees to read, and the path of each, in the order found.
@@ -24,6 +30,10 @@ pub struct Listing {
     /// Each file extension a plugin claims, with the plugin.
     priv extensions: Vec<(str, str)>,
     pub found: Vec<Found>,
+    /// The files some platform has a use for (`Toolbox.project_file`), whatever language they are in.
+    pub project: Vec<ProjectEntry>,
+    priv platforms: Vec<str>,
+    priv tools: aleph.plugins.Shipped,
     /// Files no plugin claims.
     pub without_language: u64,
     /// Entries, files or folders, that have no row because their path cannot be stored.
@@ -34,13 +44,23 @@ pub struct Listing {
 
 pub fn Listing.new(tree: git.Oid, limits: Limits) -> Listing {
     let extensions: Vec<(str, str)> = []
+    let platforms: Vec<str> = []
     for plugin in aleph.plugins.all() {
+        platforms.push(plugin.id.clone())
         for extension in plugin.file_extensions { extensions.push((extension.clone(), plugin.id.clone())) }
     }
     Listing {
         trees: [tree], paths: [""], next: 0, entries: 0, limits: limits.clone(), extensions, found: [],
+        project: [], platforms, tools: aleph.plugins.Shipped.new(),
         without_language: 0, name_not_utf8: 0, path_too_long: 0, duplicate_name: 0,
     }
+}
+
+priv fn is_project_file(listing: Listing, path: str) -> bool {
+    for platform in listing.platforms {
+        if listing.tools.project_file(platform, path) is .Some(_) { return true }
+    }
+    false
 }
 
 /// The plugin whose language a file of this name is written in.
@@ -86,6 +106,10 @@ pub fn Listing.step(mut listing: Listing, mut opened: Opened) -> bool needs { st
             listing.paths.push(path)
             continue
         }
+        if !child.is_symlink() && !child.is_gitlink() && is_project_file(listing, path) {
+            if listing.project.len() >= listing.limits.files { fail failure(.TooManyFiles, "") }
+            listing.project.push(ProjectEntry { path: path.clone(), oid: child.oid })
+        }
         // A link or a submodule is read by no language, whatever its name.
         let plugin: Option<str> = if child.is_symlink() || child.is_gitlink() { .None } else { language_of(listing, child.name) }
         // An executable is a file like any other.
@@ -114,41 +138,23 @@ pub struct FileRow {
     pub plugin: Option<str>,
     pub status: str,
     pub skip_reason: Option<str>,
+    pub syntax_errors: Option<i64> = .None,
+    pub element_id: Option<i64> = .None,
+    /// Whether the second pass read it.
+    pub references_read: bool = false,
 }
 
-/// The largest size a row can hold.
-priv const LARGEST_STORED_SIZE: u64 = 9_223_372_036_854_775_807
-
-/// The row for `found`, reading the file when it is one to record. `stopped` says that the worker
-/// stopped twice while reading it, so it is not read again.
-pub fn row_of(found: Found, mut opened: Opened, limits: Limits, stopped: bool) -> FileRow needs { std.sys.Fs } fails { Failure } {
-    let row = FileRow {
+/// The row of a link or a submodule, which are recorded and never read.
+pub fn unread_row(found: Found) -> FileRow {
+    let reason: Option<str> = match found.kind {
+        .Link => .Some("SYMLINK"),
+        .Submodule => .Some("SUBMODULE"),
+        .Source => .None,
+    }
+    FileRow {
         path: found.path.clone(), blob_oid: found.oid.to_hex(), bytes: .None, lines: .None,
-        plugin: found.plugin.clone(), status: "SKIPPED", skip_reason: .None,
+        plugin: found.plugin.clone(), status: "SKIPPED", skip_reason: reason,
     }
-    match found.kind {
-        .Link => row.skip_reason = .Some("SYMLINK"),
-        .Submodule => row.skip_reason = .Some("SUBMODULE"),
-        .Source => if stopped {
-            row.skip_reason = .Some("WORKER_STOPPED")
-        } else {
-            match opened.header(found.oid)? {
-                .None => row.skip_reason = .Some("TOO_LARGE"),
-                .Some(header) => {
-                    if !(header.kind is .Blob) { fail failure(.Corrupt, "") }
-                    // A header may claim any size; one the column cannot hold is not kept.
-                    if header.size <= LARGEST_STORED_SIZE { row.bytes = .Some(header.size.to_i64()) }
-                    if header.size > limits.max_file_bytes {
-                        row.skip_reason = .Some("TOO_LARGE")
-                    } else {
-                        row.lines = .Some(line_count(opened.blob(found.oid)?.view_of()).to_i64())
-                        row.status = "INDEXED"
-                    }
-                },
-            }
-        },
-    }
-    row
 }
 
 /// The lines of a text; a last one without a line break counts.

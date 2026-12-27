@@ -1,0 +1,134 @@
+/// Code outside the repository that something depends on, as elements: the package, the type and
+/// the member a full name shows, grouped by its first two parts. Only names are known, so which
+/// part is a type follows the convention that types start with a capital.
+namespace aleph.lang.jvm
+
+/// The elements made so far. Their ids follow those of the repository's elements.
+struct Externals {
+    /// Of the file being resolved: the names from outside it reads as values, those it uses
+    /// otherwise, and the expressions something is named after.
+    read: std.BTreeSet<str>,
+    used: std.BTreeSet<str>,
+    receivers: std.BTreeSet<u64>,
+    base: u64,
+    count: u64,
+    /// Those not yet handed over.
+    elements: Vec<aleph.core.Element>,
+    index: std.BTreeMap<str, u64>,
+}
+
+priv fn new_externals(base: u64) -> Externals {
+    Externals {
+        base, count: 0, elements: [], index: std.BTreeMap.new(), read: std.BTreeSet.new(), used: std.BTreeSet.new(),
+        receivers: std.BTreeSet.new(),
+    }
+}
+
+fn Externals.start_file(mut x: Externals, facts: aleph.core.FileFacts) {
+    x.read.clear()
+    x.used.clear()
+    x.receivers.clear()
+    for i in 0..facts.terms.len() {
+        if !(facts.terms[i].sort is .Member | .Call) { continue }
+        if facts.terms[i].of is .Some(of) { let _ = x.receivers.insert(of) }
+    }
+}
+
+priv fn made(
+    mut x: Externals, kind: str, sort: str, parent: Option<u64>, name: str, qualified_name: str,
+) -> u64 {
+    let key = key_of("jvm.external-$sort", qualified_name)
+    if x.index.get_cloned(key) is .Some(at) { return at }
+    let at = x.base + x.count
+    let element = container(kind, parent, name, qualified_name, false, key)
+    x.elements.push(element)
+    x.count += 1
+    x.index.insert(key, at)
+    at
+}
+
+priv fn capitalized(part: str) -> bool {
+    let bytes: [u8] = part
+    bytes.len() > 0 && bytes[0] >= 'A' && bytes[0] <= 'Z'
+}
+
+priv fn dotted(parts: Vec<str>, from: u64, to: u64) -> str {
+    let out = ""
+    for i in from..to {
+        if i > from { out.push(".") }
+        out.push(parts[i])
+    }
+    out
+}
+
+/// The package element of a name, inside the group of its first two parts.
+priv fn package_of(mut x: Externals, package: str) -> u64 {
+    let name = if package == "" { DEFAULT_PACKAGE } else { package.clone() }
+    let parts = name.split(".")
+    let shared = if parts.len() < 2 { name.clone() } else { dotted(parts, 0, 2) }
+    let group = made(mut x, "jvm.external_group", "group", .None, shared, shared)
+    made(mut x, "jvm.external_package", "package", .Some(group), name, name)
+}
+
+/// Whether the name is written as a constant is: capitals, digits and underscores, two or more.
+priv fn constant_shaped(part: str) -> bool {
+    let bytes: [u8] = part
+    if bytes.len() < 2 { return false }
+    let letters = false
+    for i in 0..bytes.len() {
+        let c = bytes[i]
+        if c >= 'A' && c <= 'Z' {
+            letters = true
+        } else if !(c == '_' || (c >= '0' && c <= '9')) {
+            return false
+        }
+    }
+    letters
+}
+
+/// Whether the full name is a constant held by a type, whose own type no name shows.
+priv fn is_constant_of_a_type(full: str) -> bool {
+    let parts = full.split(".")
+    let count = parts.len()
+    count > 1 && constant_shaped(parts[count - 1]) && capitalized(parts[count - 2])
+}
+
+/// The element a full name outside the repository means. `is_value` tells what is read as a value
+/// from what is invoked or named as a type; `is_package` says the whole name is a package.
+priv fn outside_element(mut x: Externals, full: str, is_value: bool, is_package: bool) -> u64 {
+    let parts = full.split(".")
+    // A name of absurdly many parts is kept as one.
+    if parts.len() > MAX_PARTS {
+        return package_of(mut x, full)
+    }
+    let first: u64 = 0
+    while first < parts.len() && !capitalized(parts[first]) { first += 1 }
+    if first == parts.len() {
+        if is_package || parts.len() == 1 { return package_of(mut x, full) }
+        let package = package_of(mut x, dotted(parts, 0, parts.len() - 1))
+        return member_element(mut x, package, parts[parts.len() - 1], full, is_value)
+    }
+    let after = first
+    while after < parts.len() && capitalized(parts[after]) { after += 1 }
+    let package = package_of(mut x, dotted(parts, 0, first))
+    // A value read after a type is a value the type holds, not a type.
+    if is_value && after == parts.len() && after - first > 1 {
+        let holder = made(
+            mut x, "jvm.external_type", "type", .Some(package), dotted(parts, first, after - 1),
+            dotted(parts, 0, after - 1),
+        )
+        return member_element(mut x, holder, parts[after - 1], full, true)
+    }
+    let type_name = dotted(parts, first, after)
+    let declared = made(mut x, "jvm.external_type", "type", .Some(package), type_name, dotted(parts, 0, after))
+    if after == parts.len() { return declared }
+    member_element(mut x, declared, parts[parts.len() - 1], full, is_value)
+}
+
+priv fn member_element(mut x: Externals, holder: u64, name: str, full: str, is_value: bool) -> u64 {
+    if is_value {
+        made(mut x, "jvm.external_value", "value", .Some(holder), name, full)
+    } else {
+        made(mut x, "jvm.external_callable", "callable", .Some(holder), name, full)
+    }
+}

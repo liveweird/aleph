@@ -20,6 +20,8 @@ section == "header" && $1 == "D" { if (NF != 3 || !number($2) || ($2 in field)) 
 section == "header" && $1 == "R" { if (NF != 1) bad("bad R"); section = "between"; next }
 section == "between" && $1 == "F" {
     if (NF != 3 || !number($2) || !number($3)) bad("bad F")
+    if ($2 in ids) bad("a file id twice")
+    ids[$2] = 1
     id = $2; bytes = $3 + 0; nodes = 0; errors = 0; depth = -1; section = "file"; files++
     split("", upto)
     next
@@ -32,6 +34,11 @@ section == "file" && $1 == "N" {
     if ($4 != "0" && !($4 in field)) bad("unknown field " $4)
     if ($5 + 0 > $6 + 0 || $6 + 0 > bytes) bad("offsets outside the file")
     if ($7 + 0 > 7) bad("unknown flag")
+    if (int($7 / 2) % 2 == 1 && $5 + 0 != $6 + 0) bad("a missing node covers text")
+    if (nodes > 0 && ($5 + 0 < taken[$2 - 1] || $6 + 0 > ends[$2 - 1])) bad("outside its parent or before its sibling")
+    if (nodes > 0) taken[$2 - 1] = $6 + 0
+    ends[$2 + 0] = $6 + 0
+    taken[$2 + 0] = $5 + 0
     depth = $2 + 0; nodes++
     # A child lies inside its parent; a node starts where its sibling before ended, or later. `upto`
     # holds, for each depth, where the latest node there ended, while its parent is the latest above.
@@ -50,6 +57,7 @@ section == "file" && $1 == "E" {
     } else if ($3 ~ /^(too_large|timeout|too_deep|too_many_nodes|unreadable)$/) {
         if (nodes != 0 || $4 != 0 || $5 != 0) bad("a discarded file has nodes")
     } else bad("unknown status " $3)
+    if ($3 == "unreadable" && bytes != 0) bad("an unreadable file with a size")
     section = "between"
     next
 }

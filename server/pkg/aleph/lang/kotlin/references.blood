@@ -1,0 +1,1764 @@
+/// What one Kotlin file names, read from its syntax tree: every written type, call, read and
+/// write, with what the file alone says about the expression around it. Locals and parameters are
+/// settled here and are no references; what a name stands for outside the file is the platform's.
+/// The walk keeps its own stack, because the tree can be thousands of levels deep.
+namespace aleph.lang.kotlin
+
+/// The most names passed by name that one call keeps.
+const MAX_NAMED: u64 = 32
+
+@derive(Copy)
+priv struct Ctx {
+    scope: u64,
+    /// The declaration around what is read; none for the file.
+    owner: Option<u64>,
+    /// Whether what is read is inside a body, where a function declared is a local.
+    in_body: bool,
+    /// The class whose constructor parameters can be read here.
+    initializing: Option<u64>,
+}
+
+@derive(Copy)
+priv enum Step {
+    Enter
+    Leave
+    /// Declares what the node binds, between its children.
+    Bind
+    /// Forgets the locals and type parameters bound since its job was made.
+    Restore
+}
+
+@derive(Copy)
+priv struct Job {
+    node: u64,
+    ctx: Ctx,
+    step: Step,
+}
+
+priv fn either_of(first: Option<u64>, second: Option<u64>) -> Option<u64> {
+    if first is .Some(_) { first } else { second }
+}
+
+priv fn job(node: u64, ctx: Ctx, step: Step) -> Job { Job { node, ctx, step } }
+
+/// What a written type is for.
+priv struct Role {
+    use_as: aleph.core.Use,
+    kind: str,
+    type_kind: str,
+}
+
+priv fn role_of(kind: str) -> Role { Role { use_as: .Type, kind: kind.clone(), type_kind: "" } }
+
+/// A name a body binds, over any of the same name before it.
+priv struct Local {
+    name: str,
+    term: u64,
+    previous: Option<u64>,
+    /// A constructor parameter, readable only while its class is being set up.
+    ctor_of: Option<u64>,
+    /// The declaration, for a local function: calling it is a reference.
+    function: Option<u64>,
+    /// Only the type is new: the name still means what it did.
+    narrowed: bool,
+}
+
+priv struct Build {
+    types: Vec<aleph.core.TypeRef>,
+    terms: Vec<aleph.core.Term>,
+    scopes: Vec<aleph.core.Scope>,
+    shapes: Vec<aleph.core.Shape>,
+    references: Vec<aleph.core.Reference>,
+    /// By node: the term of an expression and the written type, each one more than its place.
+    term_of: Vec<u64>,
+    type_of: Vec<u64>,
+    /// Identifiers that are names, not expressions, and navigations that something else reads.
+    taken: Vec<bool>,
+    /// By lambda: the call it is an argument of, and at which place.
+    lambdas: std.BTreeMap<u64, (u64, Option<u64>)>,
+    /// By lambda: the term of its last expression.
+    results: std.BTreeMap<u64, u64>,
+    locals: Vec<Local>,
+    bound: std.BTreeMap<str, u64>,
+    type_names: Vec<str>,
+    type_bound: std.BTreeMap<str, u64>,
+    /// The subject of each `when` around.
+    subjects: Vec<str>,
+    /// How many locals and type parameters there were when each restoring job was made. The jobs
+    /// run in the reverse order of their making.
+    marks: Vec<(u64, u64)>,
+}
+
+priv fn empty_build(nodes: u64, declarations: u64) -> Build {
+    let b = Build {
+        types: [], terms: [], scopes: [], shapes: [], references: [], term_of: [], type_of: [], taken: [],
+        lambdas: std.BTreeMap.new(), results: std.BTreeMap.new(), locals: [], bound: std.BTreeMap.new(), type_names: [],
+        type_bound: std.BTreeMap.new(), subjects: [], marks: [],
+    }
+    b.term_of.reserve(nodes)
+    b.type_of.reserve(nodes)
+    b.taken.reserve(nodes)
+    for _ in 0..nodes {
+        b.term_of.push(0)
+        b.type_of.push(0)
+        b.taken.push(false)
+    }
+    for _ in 0..declarations { b.shapes.push(aleph.core.Shape.none()) }
+    b
+}
+
+// --- terms, scopes and locals
+
+priv fn new_term(mut b: Build, sort: aleph.core.TermSort, ctx: Ctx) -> u64 {
+    b.terms.push(aleph.core.Term.empty(sort, ctx.scope))
+    b.terms.len() - 1
+}
+
+priv fn named_term(mut b: Build, sort: aleph.core.TermSort, name: str, of: Option<u64>, ctx: Ctx) -> u64 {
+    let at = new_term(mut b, sort, ctx)
+    b.terms[at].name = name.clone()
+    b.terms[at].of = of
+    at
+}
+
+priv fn typed_term(mut b: Build, type_ref: Option<u64>, ctx: Ctx) -> u64 {
+    let at = new_term(mut b, if type_ref is .Some(_) { aleph.core.TermSort.Typed } else { .Unknown }, ctx)
+    b.terms[at].type_ref = type_ref
+    at
+}
+
+priv fn new_scope(mut b: Build, parent: u64, declaration: Option<u64>, receiver: Option<u64>) -> u64 {
+    b.scopes.push(aleph.core.Scope { parent: .Some(parent), declaration, receiver })
+    b.scopes.len() - 1
+}
+
+priv fn term_at(b: Build, node: u64) -> Option<u64> {
+    let held = b.term_of.get_cloned(node) ?? 0
+    if held == 0 { .None } else { .Some(held - 1) }
+}
+
+priv fn type_at(b: Build, node: u64) -> Option<u64> {
+    let held = b.type_of.get_cloned(node) ?? 0
+    if held == 0 { .None } else { .Some(held - 1) }
+}
+
+priv fn hold(mut b: Build, node: u64, term: u64) { if node < b.term_of.len() { b.term_of[node] = term + 1 } }
+
+priv fn take(mut b: Build, node: u64) { if node < b.taken.len() { b.taken[node] = true } }
+
+priv fn is_taken(b: Build, node: u64) -> bool { b.taken.get_cloned(node) ?? false }
+
+/// The term of the expression at the node, or one that says nothing.
+priv fn value_of(mut b: Build, node: Option<u64>, ctx: Ctx) -> u64 {
+    if node is .Some(n) {
+        if term_at(b, n) is .Some(t) { return t }
+    }
+    new_term(mut b, .Unknown, ctx)
+}
+
+priv fn bind(mut b: Build, name: str, term: u64, ctor_of: Option<u64>, function: Option<u64>, narrowed: bool) {
+    if name == "" || name == "_" { return }
+    let previous = b.bound.get_cloned(name)
+    let at = b.locals.len()
+    if previous is .Some(_) {
+        let _ = b.bound.replace(name.clone(), at)
+    } else {
+        b.bound.insert(name.clone(), at)
+    }
+    b.locals.push(Local { name: name.clone(), term, previous, ctor_of, function, narrowed })
+}
+
+priv fn declare_local(mut b: Build, name: str, term: u64) { bind(mut b, name, term, .None, .None, false) }
+
+/// The local a name means here.
+priv fn local_named(b: Build, name: str, ctx: Ctx) -> Option<u64> {
+    let at = b.bound.get_cloned(name)
+    loop {
+        let .Some(i) = at else { return .None }
+        if b.locals[i].ctor_of is .None || b.locals[i].ctor_of == ctx.initializing { return .Some(i) }
+        at = b.locals[i].previous
+    }
+}
+
+priv fn declare_type_name(mut b: Build, name: str) {
+    let count = b.type_bound.get_cloned(name) ?? 0
+    if count == 0 { b.type_bound.insert(name.clone(), 1) } else { let _ = b.type_bound.replace(name.clone(), count + 1) }
+    b.type_names.push(name.clone())
+}
+
+priv fn restore(mut b: Build) {
+    if b.marks.len() == 0 { return }
+    let mark = b.marks[b.marks.len() - 1]
+    b.marks.truncate(b.marks.len() - 1)
+    let locals = mark.0
+    let params = mark.1
+    while b.locals.len() > locals {
+        let i = b.locals.len() - 1
+        let name = b.locals[i].name.clone()
+        if b.locals[i].previous is .Some(p) {
+            let _ = b.bound.replace(name, p)
+        } else {
+            let _ = b.bound.remove(name)
+        }
+        b.locals.truncate(i)
+    }
+    while b.type_names.len() > params {
+        let i = b.type_names.len() - 1
+        let name = b.type_names[i].clone()
+        let count = b.type_bound.get_cloned(name) ?? 1
+        if count <= 1 { let _ = b.type_bound.remove(name) } else { let _ = b.type_bound.replace(name, count - 1) }
+        b.type_names.truncate(i)
+    }
+}
+
+// --- references
+
+/// The dependency kinds a use can turn into: as written, for a target that is a type, and for one
+/// that is a value.
+priv fn kinds_of(use_as: aleph.core.Use) -> (str, str, str) {
+    match use_as {
+        .Value => ("kotlin.reads", "kotlin.uses_type", "kotlin.reads"),
+        .Call => ("kotlin.calls", "kotlin.instantiates", "kotlin.reads"),
+        .CallableRef => ("kotlin.references_callable", "kotlin.references_callable", "kotlin.reads"),
+        _ => ("kotlin.writes", "kotlin.uses_type", "kotlin.reads"),
+    }
+}
+
+priv fn refer(
+    unit: Unit, mut b: Build, node: u64, ctx: Ctx, use_as: aleph.core.Use, name: str, term: Option<u64>,
+) {
+    if name == "" { return }
+    let kinds = kinds_of(use_as)
+    b.references.push(aleph.core.Reference {
+        source: ctx.owner, scope: .Some(ctx.scope), use_as, kind: kinds.0.clone(), type_kind: kinds.1.clone(),
+        value_kind: kinds.2.clone(), name: name.clone(), term, type_ref: .None, import: .None,
+        line: unit.first_line(node),
+    })
+}
+
+priv fn refer_value(unit: Unit, mut b: Build, node: u64, ctx: Ctx, name: str, term: u64) {
+    refer(unit, mut b, node, ctx, .Value, name, .Some(term))
+}
+
+priv fn refer_call(unit: Unit, mut b: Build, node: u64, ctx: Ctx, name: str, term: u64) {
+    refer(unit, mut b, node, ctx, .Call, name, .Some(term))
+}
+
+priv fn refer_callable(unit: Unit, mut b: Build, node: u64, ctx: Ctx, name: str, term: u64) {
+    refer(unit, mut b, node, ctx, .CallableRef, name, .Some(term))
+}
+
+/// A write, or with `update` a read and a write.
+priv fn refer_write(unit: Unit, mut b: Build, node: u64, ctx: Ctx, name: str, term: u64, update: bool) {
+    let use_as: aleph.core.Use = if update { .Update } else { .Write }
+    refer(unit, mut b, node, ctx, use_as, name, .Some(term))
+}
+
+/// A name standing alone where a value is read: a local has its term, anything else is a reference.
+priv fn read_name(unit: Unit, mut b: Build, node: u64, ctx: Ctx, name: str) {
+    // `"$this"` is the only place where the word reads as a name.
+    if name == "this" { return }
+    if local_named(b, name, ctx) is .Some(i) {
+        hold(mut b, node, b.locals[i].term)
+        if !b.locals[i].narrowed { return }
+        refer_value(unit, mut b, node, ctx, name, b.locals[i].term)
+        return
+    }
+    let term = named_term(mut b, .Name, name, .None, ctx)
+    hold(mut b, node, term)
+    refer_value(unit, mut b, node, ctx, name, term)
+}
+
+// --- written types
+
+@derive(Copy)
+priv struct TypeJob {
+    node: u64,
+    expanded: bool,
+    outer: bool,
+}
+
+/// The written types directly inside a written type, in order.
+priv fn inner_types(unit: Unit, node: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let sort = unit.node(node)
+    if sort == .UserType {
+        let arguments: Option<u64> = .None
+        for c in unit.children(node) {
+            if unit.node(c) == .TypeArguments { arguments = .Some(c) }
+        }
+        let .Some(list) = arguments else { return out }
+        for projection in unit.children(list) {
+            if unit.node(projection) != .TypeProjection { continue }
+            if unit.written_type(projection) is .Some(t) { out.push(t) }
+        }
+        return out
+    }
+    for c in unit.children(node) {
+        if is_written_type(unit.node(c)) { out.push(c) }
+        // The receiver of a function type, as in `T.() -> R`, is wrapped.
+        if unit.node(c) == .ReceiverType {
+            for t in unit.children(c) {
+                if is_written_type(unit.node(t)) { out.push(t) }
+            }
+        }
+        if unit.node(c) != .FunctionTypeParameters { continue }
+        for p in unit.children(c) {
+            if is_written_type(unit.node(p)) { out.push(p) }
+            if unit.node(p) == .Parameter {
+                if unit.written_type(p) is .Some(t) { out.push(t) }
+            }
+        }
+    }
+    out
+}
+
+priv fn make_type(mut b: Build, sort: aleph.core.TypeSort, ctx: Ctx) -> u64 {
+    b.types.push(aleph.core.TypeRef {
+        sort, name: [], arguments: [], receiver: .None, result: .None, scope: ctx.scope,
+    })
+    b.types.len() - 1
+}
+
+/// The function type at the node, from the types built inside it.
+priv fn function_type(unit: Unit, mut b: Build, node: u64, ctx: Ctx) -> u64 {
+    let at = make_type(mut b, .Function, ctx)
+    let after_parameters = false
+    for c in unit.children(node) {
+        if unit.node(c) == .FunctionTypeParameters {
+            after_parameters = true
+            for p in unit.children(c) {
+                let written: Option<u64> = if unit.node(p) == .Parameter { unit.written_type(p) } else { .Some(p) }
+                if written is .Some(t) {
+                    if type_at(b, t) is .Some(found) { b.types[at].arguments.push(found) }
+                }
+            }
+        } else if unit.node(c) == .ReceiverType {
+            for t in unit.children(c) {
+                if is_written_type(unit.node(t)) { b.types[at].receiver = type_at(b, t) }
+            }
+        } else if is_written_type(unit.node(c)) {
+            if after_parameters { b.types[at].result = type_at(b, c) } else { b.types[at].receiver = type_at(b, c) }
+        }
+    }
+    at
+}
+
+/// Reads the written type at `root` once: one `TypeRef` for each name in it, each with its
+/// reference. The outer name has the role, those inside are any other use of a type.
+priv fn build_type(unit: Unit, mut b: Build, root: u64, role: Role, ctx: Ctx) -> Option<u64> {
+    if type_at(b, root) is .Some(found) { return .Some(found) }
+    let stack: Vec<TypeJob> = [TypeJob { node: root, expanded: false, outer: true }]
+    while stack.len() > 0 {
+        let last = stack.len() - 1
+        let node = stack[last].node
+        let outer = stack[last].outer
+        let expanded = stack[last].expanded
+        let sort = unit.node(node)
+        if !expanded {
+            stack[last].expanded = true
+            // A nullable or bracketed type passes its role on.
+            let passes = outer && (sort == .NullableType || sort == .WrappedType)
+            let inner = inner_types(unit, node)
+            let at = inner.len()
+            while at > 0 {
+                at -= 1
+                stack.push(TypeJob { node: inner[at], expanded: false, outer: passes })
+            }
+            continue
+        }
+        stack.truncate(last)
+        if sort == .NullableType || sort == .WrappedType {
+            if unit.written_type(node) is .Some(t) {
+                if type_at(b, t) is .Some(found) { b.type_of[node] = found + 1 }
+            }
+        } else if sort == .FunctionType {
+            b.type_of[node] = function_type(unit, mut b, node, ctx) + 1
+        } else if sort == .UserType {
+            let parts = unit.parts(node)
+            if parts.len() == 0 { continue }
+            let parameter = parts.len() == 1 && b.type_bound.contains(parts[0])
+            let at = make_type(mut b, if parameter { aleph.core.TypeSort.Parameter } else { .Named }, ctx)
+            for t in inner_types(unit, node) {
+                if type_at(b, t) is .Some(found) { b.types[at].arguments.push(found) }
+            }
+            b.types[at].name = parts
+            b.type_of[node] = at + 1
+            if parameter { continue }
+            let use_as: aleph.core.Use = if outer { role.use_as } else { .Type }
+            b.references.push(aleph.core.Reference {
+                source: ctx.owner, scope: .Some(ctx.scope), use_as,
+                kind: if outer { role.kind.clone() } else { "kotlin.uses_type" },
+                type_kind: if outer { role.type_kind.clone() } else { "" }, value_kind: "",
+                name: std.text.join(b.types[at].name, "."), term: .None, type_ref: .Some(at), import: .None,
+                line: unit.first_line(node),
+            })
+        } else {
+            b.type_of[node] = make_type(mut b, .Unknown, ctx) + 1
+        }
+    }
+    type_at(b, root)
+}
+
+/// The written type after the `:` among the children of the node, read with the role.
+priv fn type_after(unit: Unit, mut b: Build, node: u64, role: Role, ctx: Ctx) -> Option<u64> {
+    let colon = false
+    for c in unit.children(node) {
+        if unit.node(c) == .Colon {
+            colon = true
+        } else if colon && is_written_type(unit.node(c)) {
+            return build_type(unit, mut b, c, role, ctx)
+        }
+    }
+    .None
+}
+
+priv fn receiver_type(unit: Unit, mut b: Build, node: u64, ctx: Ctx) -> Option<u64> {
+    for c in unit.children(node) {
+        if unit.node(c) != .ReceiverType { continue }
+        for t in unit.children(c) {
+            if is_written_type(unit.node(t)) {
+                return build_type(unit, mut b, t, role_of("kotlin.extension_of"), ctx)
+            }
+        }
+    }
+    .None
+}
+
+priv fn annotation_types(unit: Unit, mut b: Build, node: u64, ctx: Ctx) {
+    for c in unit.children(node) {
+        let named: Option<u64> = if unit.node(c) == .ConstructorInvocation { unit.written_type(c) } else { .Some(c) }
+        if named is .Some(t) {
+            if is_written_type(unit.node(t)) {
+                let _ = build_type(unit, mut b, t, role_of("kotlin.annotated_with"), ctx)
+            }
+        }
+    }
+}
+
+// --- the walk
+
+/// Jobs that enter the nodes in the order given.
+priv fn push_all(nodes: [u64], ctx: Ctx, mut stack: Vec<Job>) {
+    let at = nodes.len()
+    while at > 0 {
+        at -= 1
+        stack.push(job(nodes[at], ctx, .Enter))
+    }
+}
+
+/// Jobs that run in the order given.
+priv fn push_jobs(jobs: [Job], mut stack: Vec<Job>) {
+    let at = jobs.len()
+    while at > 0 {
+        at -= 1
+        stack.push(jobs[at])
+    }
+}
+
+priv fn restoring(mut b: Build, ctx: Ctx) -> Job {
+    b.marks.push((b.locals.len(), b.type_names.len()))
+    job(0, ctx, .Restore)
+}
+
+/// Reads what the file names, given where the declarations were found, and puts it on the facts.
+pub fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: aleph.core.FileFacts) {
+    let b = empty_build(unit.len(), facts.declarations.len())
+    b.scopes.push(aleph.core.Scope { parent: .None, declaration: .None, receiver: .None })
+    for i in 0..facts.imports.len() {
+        let name = std.text.join(facts.imports[i].path, ".")
+        if facts.imports[i].is_wildcard { name.push(".*") }
+        b.references.push(aleph.core.Reference {
+            source: .None, scope: .None, use_as: .Import, kind: "kotlin.imports", type_kind: "", value_kind: "",
+            name: aleph.core.bounded(name, 512), term: .None, type_ref: .None, import: .Some(i),
+            line: facts.imports[i].line,
+        })
+    }
+    let top = Ctx { scope: 0, owner: .None, in_body: false, initializing: .None }
+    let stack: Vec<Job> = []
+    if unit.len() > 0 { stack.push(job(0, top, .Enter)) }
+    while stack.len() > 0 {
+        let next = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        match next.step {
+            .Enter => enter(unit, nodes, next.node, next.ctx, mut b, mut stack),
+            .Leave => leave(unit, nodes, next.node, next.ctx, mut b),
+            .Bind => bind_between(unit, next.node, next.ctx, mut b),
+            .Restore => restore(mut b),
+        }
+    }
+    facts.shapes = std.mem.take(mut b.shapes)
+    facts.types = std.mem.take(mut b.types)
+    facts.terms = std.mem.take(mut b.terms)
+    facts.scopes = std.mem.take(mut b.scopes)
+    facts.references = std.mem.take(mut b.references)
+}
+
+/// Enters the children, then leaves the node.
+priv fn through(unit: Unit, node: u64, ctx: Ctx, mut stack: Vec<Job>) {
+    stack.push(job(node, ctx, .Leave))
+    push_all(unit.children(node), ctx, mut stack)
+}
+
+/// The same with locals of the node's own.
+priv fn framed(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+    stack.push(restoring(mut b, ctx))
+    through(unit, node, ctx, mut stack)
+}
+
+priv fn enter(
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>,
+) {
+    let sort = unit.node(node)
+    if is_written_type(sort) {
+        let _ = build_type(unit, mut b, node, role_of("kotlin.uses_type"), ctx)
+        return
+    }
+    match sort {
+        .PackageHeader | .ImportHeader | .LineComment | .BlockComment | .Shebang | .Label => {},
+        .SimpleIdentifier | .Interpolated => {
+            if !is_taken(b, node) { read_name(unit, mut b, node, ctx, unit.name(node)) }
+        },
+        .Annotation | .FileAnnotation => {
+            annotation_types(unit, mut b, node, ctx)
+            push_all(unit.children(node), ctx, mut stack)
+        },
+        .ClassDeclaration | .ObjectDeclaration | .CompanionObject | .ObjectLiteral | .EnumEntry =>
+            enter_type(unit, nodes, node, ctx, mut b, mut stack),
+        .TypeAlias => enter_alias(unit, nodes, node, ctx, mut b, mut stack),
+        .PrimaryConstructor | .SecondaryConstructor => enter_constructor(unit, nodes, node, ctx, mut b, mut stack),
+        .Delegation => read_delegation(unit, node, ctx, mut b, mut stack),
+        .VariableDeclaration | .Parameter | .ClassParameter | .SetterParameter => {
+            if unit.child(node, .SimpleIdentifier) is .Some(name) { take(mut b, name) }
+            through(unit, node, ctx, mut stack)
+        },
+        .Initializer => {
+            let declared = nodes.get_cloned(node)
+            let inside = Ctx {
+                scope: new_scope(mut b, ctx.scope, declared, .None), owner: either_of(declared, ctx.owner), in_body: true,
+                initializing: ctx.owner,
+            }
+            framed(unit, node, inside, mut b, mut stack)
+        },
+        .FunctionDeclaration => enter_function(unit, nodes, node, ctx, mut b, mut stack),
+        .PropertyDeclaration => enter_property(unit, nodes, node, ctx, mut b, mut stack),
+        .Getter | .Setter => enter_accessor(unit, nodes, node, ctx, mut b, mut stack),
+        .Lambda => enter_lambda(unit, node, ctx, mut b, mut stack),
+        .AnonymousFunction => enter_anonymous(unit, node, ctx, mut b, mut stack),
+        .CallExpression => enter_call(unit, node, ctx, mut b, mut stack),
+        .ValueArgument => {
+            if argument_name(unit, node) is .Some(name) { take(mut b, name) }
+            through(unit, node, ctx, mut stack)
+        },
+        .Navigation => {
+            if unit.child(node, .NavigationSuffix) is .Some(suffix) {
+                if unit.child(suffix, .SimpleIdentifier) is .Some(name) { take(mut b, name) }
+            }
+            through(unit, node, ctx, mut stack)
+        },
+        .Infix => {
+            let children = unit.children(node)
+            if children.len() == 3 { take(mut b, children[1]) }
+            through(unit, node, ctx, mut stack)
+        },
+        .Assignment => {
+            if unit.child(node, .Assignable) is .Some(target) { take_target(unit, mut b, target) }
+            through(unit, node, ctx, mut stack)
+        },
+        .Postfix | .Prefix => {
+            if steps(unit, node) is .Some(operand) { take_target(unit, mut b, operand) }
+            through(unit, node, ctx, mut stack)
+        },
+        .CallableReference => {
+            for c in unit.children(node) {
+                if unit.node(c) is .SimpleIdentifier | .TypeIdentifier { take(mut b, c) }
+            }
+            through(unit, node, ctx, mut stack)
+        },
+        .Statements => framed(unit, node, ctx, mut b, mut stack),
+        .If => enter_if(unit, node, ctx, mut b, mut stack),
+        .Conjunction => {
+            let children = unit.children(node)
+            if children.len() == 3 {
+                push_jobs([
+                    job(children[0], ctx, .Enter), job(node, ctx, .Bind), job(children[2], ctx, .Enter), restoring(mut b, ctx),
+                    job(node, ctx, .Leave),
+                ], mut stack)
+            } else {
+                through(unit, node, ctx, mut stack)
+            }
+        },
+        .For => enter_for(unit, node, ctx, mut b, mut stack),
+        .When => {
+            b.subjects.push("")
+            framed(unit, node, ctx, mut b, mut stack)
+        },
+        .WhenEntry => enter_entry(unit, node, ctx, mut b, mut stack),
+        .CatchBlock => enter_catch(unit, node, ctx, mut b, mut stack),
+        .ThisExpression => {
+            let label = unit.name_in(node, .TypeIdentifier)
+            let term = named_term(mut b, .This, label, .None, ctx)
+            hold(mut b, node, term)
+        },
+        .SuperExpression => {
+            let term = new_term(mut b, .Super, ctx)
+            hold(mut b, node, term)
+            push_all(unit.children(node), ctx, mut stack)
+        },
+        .Number => literal(mut b, node, "kotlin.Int", ctx),
+        .LongNumber => literal(mut b, node, "kotlin.Long", ctx),
+        .RealNumber => literal(mut b, node, "kotlin.Double", ctx),
+        .Truth => literal(mut b, node, "kotlin.Boolean", ctx),
+        .Character => literal(mut b, node, "kotlin.Char", ctx),
+        .Text => {
+            literal(mut b, node, "kotlin.String", ctx)
+            push_all(unit.children(node), ctx, mut stack)
+        },
+        _ => through(unit, node, ctx, mut stack),
+    }
+}
+
+priv fn literal(mut b: Build, node: u64, type_name: str, ctx: Ctx) {
+    let term = named_term(mut b, .Literal, type_name, .None, ctx)
+    hold(mut b, node, term)
+}
+
+/// The children that are not tokens or comments.
+priv fn parts_of(unit: Unit, node: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for c in unit.children(node) {
+        let sort = unit.node(c)
+        if sort is .LineComment | .BlockComment { continue }
+        if sort == .Other && unit.after(c) == c + 1 { continue }
+        out.push(c)
+    }
+    out
+}
+
+/// The expression after the `=` among the children.
+priv fn after_equals(unit: Unit, node: u64) -> Option<u64> {
+    let equals = false
+    for c in unit.children(node) {
+        if unit.node(c) == .Equals {
+            equals = true
+        } else if equals && !(unit.node(c) is .LineComment | .BlockComment) {
+            return .Some(c)
+        }
+    }
+    .None
+}
+
+priv fn argument_name(unit: Unit, node: u64) -> Option<u64> {
+    let parts = unit.children(node)
+    if parts.len() > 1 && unit.node(parts[0]) == .SimpleIdentifier && unit.node(parts[1]) == .Equals {
+        .Some(parts[0])
+    } else {
+        .None
+    }
+}
+
+/// What `++`, `--` and an assignment write: the identifier, or the name of a navigation.
+priv fn take_target(unit: Unit, mut b: Build, target: u64) {
+    if unit.node(target) == .SimpleIdentifier {
+        take(mut b, target)
+        return
+    }
+    let parts = parts_of(unit, target)
+    if parts.len() == 1 && unit.node(target) == .Assignable {
+        take_target(unit, mut b, parts[0])
+        return
+    }
+    if unit.node(target) == .Navigation { take(mut b, target) }
+    for c in unit.children(target) {
+        if unit.node(c) != .NavigationSuffix { continue }
+        if unit.child(c, .SimpleIdentifier) is .Some(name) { take(mut b, name) }
+    }
+}
+
+/// The operand of `++` or `--`, if the node is one.
+priv fn steps(unit: Unit, node: u64) -> Option<u64> {
+    let operand: Option<u64> = .None
+    let stepping = false
+    for c in unit.children(node) {
+        let text = if unit.after(c) == c + 1 { unit.text(c) } else { "" }
+        if text == "++" || text == "--" {
+            stepping = true
+        } else if !(unit.node(c) is .LineComment | .BlockComment) {
+            operand = .Some(c)
+        }
+    }
+    if stepping { operand } else { .None }
+}
+
+priv fn declare_type_parameters(unit: Unit, mut b: Build, node: u64) {
+    let .Some(list) = unit.child(node, .TypeParameters) else { return }
+    for child in unit.children(list) {
+        if unit.node(child) == .TypeParameter { declare_type_name(mut b, unit.name_in(child, .TypeIdentifier)) }
+    }
+}
+
+/// A class, interface, object, anonymous object or enum entry.
+priv fn enter_type(
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>,
+) {
+    let .Some(declared) = nodes.get_cloned(node) else {
+        through(unit, node, ctx, mut stack)
+        return
+    }
+    let sort = unit.node(node)
+    let frame = restoring(mut b, ctx)
+    declare_type_parameters(unit, mut b, node)
+    let scope = new_scope(mut b, ctx.scope, .Some(declared), .None)
+    let contract = sort == .ClassDeclaration && unit.child(node, .InterfaceWord) is .Some(_)
+    b.shapes[declared].scope = .Some(scope)
+    b.shapes[declared].is_contract = contract
+    b.shapes[declared].is_functional = contract && unit.child(node, .FunWord) is .Some(_)
+    b.shapes[declared].is_singleton = sort is .ObjectDeclaration | .CompanionObject
+    b.shapes[declared].is_companion = sort == .CompanionObject
+    b.shapes[declared].is_instance = sort == .EnumEntry
+    if unit.child(node, .Modifiers) is .Some(list) {
+        for c in unit.children(list) {
+            if unit.node(c) == .Modifier && unit.text(c) == "inner" { b.shapes[declared].is_inner = true }
+        }
+    }
+    if sort == .ObjectLiteral {
+        let term = new_term(mut b, .Object, ctx)
+        b.terms[term].declaration = .Some(declared)
+        hold(mut b, node, term)
+    }
+    let outside = Ctx { scope: ctx.scope, owner: .Some(declared), in_body: ctx.in_body, initializing: .None }
+    let header = Ctx { scope, owner: .Some(declared), in_body: false, initializing: .None }
+    // What is passed to a supertype sees the class, whose supertypes are named outside it.
+    let setting_up = Ctx { scope, owner: .Some(declared), in_body: true, initializing: .Some(declared) }
+    // Constructor parameters that are no properties can be read while the class is set up.
+    if unit.child(node, .PrimaryConstructor) is .Some(constructor) {
+        let owner = nodes.get_cloned(constructor) ?? declared
+        let inside = Ctx { scope, owner: .Some(owner), in_body: true, initializing: .Some(declared) }
+        for p in unit.children(constructor) {
+            if unit.node(p) != .ClassParameter || unit.child(p, .BindingKind) is .Some(_) { continue }
+            let written = type_after(unit, mut b, p, role_of("kotlin.parameter_type"), inside)
+            let term = typed_term(mut b, written, inside)
+            bind(mut b, unit.name_in(p, .SimpleIdentifier), term, .Some(declared), .None, false)
+        }
+    }
+    let jobs: Vec<Job> = []
+    for c in unit.children(node) {
+        match unit.node(c) {
+            .Delegation => jobs.push(job(c, setting_up, .Enter)),
+            .ClassBody | .EnumClassBody => jobs.push(job(c, header, .Enter)),
+            .PrimaryConstructor => jobs.push(job(c, header, .Enter)),
+            .Modifiers | .ValueArguments => jobs.push(job(c, outside, .Enter)),
+            .TypeIdentifier | .SimpleIdentifier => {},
+            _ => jobs.push(job(c, header, .Enter)),
+        }
+    }
+    jobs.push(frame)
+    push_jobs(jobs, mut stack)
+}
+
+/// One supertype of the class that owns the context, with what is passed to it.
+priv fn read_delegation(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+    let .Some(declared) = ctx.owner else { return }
+    let contract = b.shapes[declared].is_contract
+    let outer = Ctx { scope: b.scopes[ctx.scope].parent ?? 0, owner: ctx.owner, in_body: false, initializing: .None }
+    for c in unit.children(node) {
+        let sort = unit.node(c)
+        let written: Option<u64> = if sort is .ConstructorInvocation | .ExplicitDelegation {
+            unit.written_type(c)
+        } else if is_written_type(sort) {
+            .Some(c)
+        } else {
+            .None
+        }
+        if written is .Some(t) {
+            let role = if sort == .ConstructorInvocation {
+                role_of("kotlin.extends")
+            } else if sort == .ExplicitDelegation {
+                role_of("kotlin.implements_by_delegation")
+            } else {
+                Role {
+                    use_as: .Supertype,
+                    kind: if contract { "kotlin.extends_interface" } else { "kotlin.implements" },
+                    type_kind: "kotlin.extends",
+                }
+            }
+            if build_type(unit, mut b, t, role, outer) is .Some(found) { b.shapes[declared].supertypes.push(found) }
+        }
+        if sort is .ConstructorInvocation | .ExplicitDelegation { push_all(unit.children(c), ctx, mut stack) }
+    }
+}
+
+priv fn enter_alias(
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>,
+) {
+    let .Some(declared) = nodes.get_cloned(node) else { return }
+    let frame = restoring(mut b, ctx)
+    declare_type_parameters(unit, mut b, node)
+    let scope = new_scope(mut b, ctx.scope, .Some(declared), .None)
+    let inside = Ctx { scope, owner: .Some(declared), in_body: false, initializing: .None }
+    b.shapes[declared].scope = .Some(scope)
+    b.shapes[declared].is_alias = true
+    if unit.written_type(node) is .Some(t) {
+        b.shapes[declared].result = build_type(unit, mut b, t, role_of("kotlin.aliases"), inside)
+    }
+    let jobs: Vec<Job> = []
+    for c in unit.children(node) {
+        if unit.node(c) is .Modifiers | .TypeParameters { jobs.push(job(c, inside, .Enter)) }
+    }
+    jobs.push(frame)
+    push_jobs(jobs, mut stack)
+}
+
+/// One parameter of a constructor or function: its type, its shape and the local it binds.
+priv fn read_parameter(
+    unit: Unit, mut b: Build, node: u64, ctx: Ctx, declared: u64, variadic: bool, mut jobs: Vec<Job>,
+) {
+    let name = unit.name_in(node, .SimpleIdentifier)
+    let written = type_after(unit, mut b, node, role_of("kotlin.parameter_type"), ctx)
+    b.shapes[declared].parameters.push(aleph.core.ParameterShape {
+        name: name.clone(), type_ref: written, has_default: unit.child(node, .Equals) is .Some(_), is_variadic: variadic,
+    })
+    let term = if variadic { variadic_term(mut b, written, ctx) } else { typed_term(mut b, written, ctx) }
+    declare_local(mut b, name, term)
+}
+
+/// A parameter that takes any number of values is an array of them inside.
+priv fn variadic_term(mut b: Build, element: Option<u64>, ctx: Ctx) -> u64 {
+    let array = make_type(mut b, .Named, ctx)
+    b.types[array].name = ["kotlin", "Array"]
+    if element is .Some(e) { b.types[array].arguments.push(e) }
+    typed_term(mut b, .Some(array), ctx)
+}
+
+priv fn is_vararg(unit: Unit, modifiers: u64) -> bool {
+    for word in unit.children(modifiers) {
+        if unit.node(word) == .Modifier && unit.text(word) == "vararg" { return true }
+    }
+    false
+}
+
+/// The parameters of a list, with the modifiers and the default that stand around each.
+priv fn read_parameters(unit: Unit, mut b: Build, list: u64, ctx: Ctx, declared: u64, mut jobs: Vec<Job>) {
+    let variadic = false
+    for c in unit.children(list) {
+        let sort = unit.node(c)
+        if sort == .ParameterModifiers {
+            variadic = is_vararg(unit, c)
+            jobs.push(job(c, ctx, .Enter))
+        } else if sort == .Parameter {
+            read_parameter(unit, mut b, c, ctx, declared, variadic, mut jobs)
+            jobs.push(job(c, ctx, .Leave))
+            if unit.child(c, .Modifiers) is .Some(m) { jobs.push(job(m, ctx, .Enter)) }
+            variadic = false
+        } else if sort == .Equals {
+            if b.shapes[declared].parameters.len() > 0 {
+                let last = b.shapes[declared].parameters.len() - 1
+                b.shapes[declared].parameters[last].has_default = true
+            }
+        } else if !(sort == .Other && unit.after(c) == c + 1) {
+            // A default stands after its parameter.
+            jobs.push(job(c, ctx, .Enter))
+        }
+    }
+}
+
+priv fn enter_constructor(
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>,
+) {
+    let .Some(declared) = nodes.get_cloned(node) else {
+        through(unit, node, ctx, mut stack)
+        return
+    }
+    let around = ctx.scope
+    let class_of = b.scopes[around].declaration
+    let scope = new_scope(mut b, around, .Some(declared), .None)
+    let inside = Ctx { scope, owner: .Some(declared), in_body: true, initializing: class_of }
+    b.shapes[declared].scope = .Some(scope)
+    let frame = restoring(mut b, ctx)
+    let jobs: Vec<Job> = []
+    if unit.node(node) == .SecondaryConstructor {
+        for c in unit.children(node) {
+            if unit.node(c) == .FunctionParameters {
+                read_parameters(unit, mut b, c, inside, declared, mut jobs)
+            } else {
+                jobs.push(job(c, inside, .Enter))
+            }
+        }
+    } else {
+        for c in unit.children(node) {
+            if unit.node(c) == .ClassParameter {
+                read_class_parameter(unit, nodes, c, inside, declared, mut b, mut jobs)
+            } else if unit.node(c) == .Modifiers {
+                jobs.push(job(c, inside, .Enter))
+            }
+        }
+    }
+    jobs.push(frame)
+    push_jobs(jobs, mut stack)
+}
+
+/// A constructor parameter; with `val` or `var` also a property, which then owns the type.
+priv fn read_class_parameter(
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, constructor: u64, mut b: Build, mut jobs: Vec<Job>,
+) {
+    let name = unit.name_in(node, .SimpleIdentifier)
+    let property: Option<u64> = if unit.child(node, .BindingKind) is .Some(_) { nodes.get_cloned(node) } else { .None }
+    let owner = property ?? constructor
+    let role = role_of(if property is .Some(_) { "kotlin.property_type" } else { "kotlin.parameter_type" })
+    let own = Ctx { scope: ctx.scope, owner: .Some(owner), in_body: true, initializing: ctx.initializing }
+    let written = type_after(unit, mut b, node, role, own)
+    let variadic = false
+    if unit.child(node, .Modifiers) is .Some(m) {
+        jobs.push(job(m, own, .Enter))
+        variadic = is_vararg(unit, m)
+    }
+    b.shapes[constructor].parameters.push(aleph.core.ParameterShape {
+        name: name.clone(), type_ref: written, has_default: unit.child(node, .Equals) is .Some(_), is_variadic: variadic,
+    })
+    if property is .Some(p) {
+        b.shapes[p].result = written
+        b.shapes[p].scope = .Some(ctx.scope)
+    }
+    if after_equals(unit, node) is .Some(value) { jobs.push(job(value, ctx, .Enter)) }
+}
+
+priv fn enter_function(
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>,
+) {
+    let .Some(declared) = nodes.get_cloned(node) else {
+        through(unit, node, ctx, mut stack)
+        return
+    }
+    // A local function is a name in the body around it, also inside itself.
+    if ctx.in_body {
+        let term = new_term(mut b, .Local, ctx)
+        b.terms[term].declaration = .Some(declared)
+        bind(mut b, unit.name_in(node, .SimpleIdentifier), term, .None, .Some(declared), false)
+    }
+    let frame = restoring(mut b, ctx)
+    declare_type_parameters(unit, mut b, node)
+    let scope = new_scope(mut b, ctx.scope, .Some(declared), .None)
+    let inside = Ctx { scope, owner: .Some(declared), in_body: false, initializing: .None }
+    let body = Ctx { scope, owner: .Some(declared), in_body: true, initializing: .None }
+    b.shapes[declared].scope = .Some(scope)
+    b.shapes[declared].receiver = receiver_type(unit, mut b, node, inside)
+    let jobs: Vec<Job> = []
+    let colon = false
+    for c in unit.children(node) {
+        let sort = unit.node(c)
+        if sort == .FunctionParameters {
+            read_parameters(unit, mut b, c, inside, declared, mut jobs)
+        } else if sort == .Colon {
+            colon = true
+        } else if colon && is_written_type(sort) {
+            b.shapes[declared].result = build_type(unit, mut b, c, role_of("kotlin.return_type"), inside)
+            colon = false
+        } else if sort == .FunctionBody {
+            jobs.push(job(c, body, .Enter))
+        } else if !(sort is .SimpleIdentifier | .ReceiverType) {
+            jobs.push(job(c, inside, .Enter))
+        }
+    }
+    jobs.push(job(node, body, .Leave))
+    jobs.push(frame)
+    push_jobs(jobs, mut stack)
+}
+
+priv fn enter_property(
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>,
+) {
+    let declared = nodes.get_cloned(node)
+    let jobs: Vec<Job> = []
+    if declared is .Some(first) {
+        let frame = restoring(mut b, ctx)
+        declare_type_parameters(unit, mut b, node)
+        let scope = new_scope(mut b, ctx.scope, .Some(first), .None)
+        let class_of = b.scopes[ctx.scope].declaration
+        let inside = Ctx { scope, owner: .Some(first), in_body: false, initializing: class_of }
+        let value = Ctx { scope, owner: .Some(first), in_body: true, initializing: class_of }
+        b.shapes[first].receiver = receiver_type(unit, mut b, node, inside)
+        let at = first
+        for variable in variables_of(unit, node) {
+            if unit.name_in(variable, .SimpleIdentifier) == "" || at >= b.shapes.len() { continue }
+            let own = Ctx { scope, owner: .Some(at), in_body: false, initializing: class_of }
+            b.shapes[at].result = type_after(unit, mut b, variable, role_of("kotlin.property_type"), own)
+            b.shapes[at].scope = .Some(scope)
+            at += 1
+        }
+        for c in unit.children(node) {
+            let sort = unit.node(c)
+            if sort is .VariableDeclaration | .MultiVariableDeclaration {
+                for m in unit.children(c) {
+                    if unit.node(m) == .Modifiers { jobs.push(job(m, inside, .Enter)) }
+                }
+            } else if sort is .Getter | .Setter {
+                jobs.push(job(c, ctx, .Enter))
+            } else if sort == .PropertyDelegate {
+                jobs.push(job(c, value, .Enter))
+            } else if !(sort is .ReceiverType | .BindingKind) {
+                jobs.push(job(c, value, .Enter))
+            }
+        }
+        jobs.push(job(node, value, .Leave))
+        jobs.push(frame)
+    } else {
+        // A local: its names are bound when its value has been read.
+        for variable in variables_of(unit, node) {
+            let _ = type_after(unit, mut b, variable, role_of("kotlin.uses_type"), ctx)
+        }
+        for c in unit.children(node) {
+            if !(unit.node(c) is .VariableDeclaration | .MultiVariableDeclaration | .BindingKind) {
+                jobs.push(job(c, ctx, .Enter))
+            }
+        }
+        jobs.push(job(node, ctx, .Leave))
+    }
+    push_jobs(jobs, mut stack)
+}
+
+/// The expression a property's value comes from: what follows `=`, or what `lazy` gives.
+priv fn value_node(unit: Unit, node: u64) -> Option<(u64, bool)> {
+    if after_equals(unit, node) is .Some(value) { return .Some((value, false)) }
+    let .Some(delegate) = unit.child(node, .PropertyDelegate) else { return .None }
+    for c in unit.children(delegate) {
+        if unit.node(c) != .CallExpression { continue }
+        let parts = unit.children(c)
+        if parts.len() > 0 && unit.node(parts[0]) == .SimpleIdentifier && unit.name(parts[0]) == "lazy" {
+            return .Some((c, true))
+        }
+    }
+    .None
+}
+
+/// The term of a property's value, where it can be told.
+priv fn property_term(unit: Unit, b: Build, node: u64) -> Option<u64> {
+    let .Some(found) = value_node(unit, node) else { return .None }
+    let .Some(term) = term_at(b, found.0) else { return .None }
+    if !found.1 { return .Some(term) }
+    // `by lazy` has the value of the function passed to it.
+    if b.terms[term].call is .Some(shape) { return shape.result }
+    .None
+}
+
+priv fn leave_property(unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build) {
+    let term = property_term(unit, b, node)
+    if nodes.get_cloned(node) is .Some(first) {
+        if b.shapes[first].result is .None && variables_of(unit, node).len() == 1 { b.shapes[first].body = term }
+        return
+    }
+    let names = variables_of(unit, node)
+    let apart = unit.child(node, .MultiVariableDeclaration) is .Some(_)
+    let whole = term ?? new_term(mut b, .Unknown, ctx)
+    let position: u64 = 0
+    for variable in names {
+        let name = unit.name_in(variable, .SimpleIdentifier)
+        let held = if type_at_child(unit, b, variable) is .Some(written) {
+            typed_term(mut b, .Some(written), ctx)
+        } else if apart {
+            let part = named_term(mut b, .Component, "", .Some(whole), ctx)
+            b.terms[part].position = position
+            part
+        } else {
+            whole
+        }
+        declare_local(mut b, name, held)
+        position += 1
+    }
+}
+
+priv fn type_at_child(unit: Unit, b: Build, node: u64) -> Option<u64> {
+    let .Some(written) = unit.written_type(node) else { return .None }
+    type_at(b, written)
+}
+
+priv fn enter_accessor(
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>,
+) {
+    let declared = nodes.get_cloned(node)
+    let owner = either_of(declared, ctx.owner)
+    let scope = new_scope(mut b, ctx.scope, owner, .None)
+    let inside = Ctx { scope, owner, in_body: true, initializing: .None }
+    let frame = restoring(mut b, ctx)
+    let written: Option<u64> = if declared is .Some(p) { b.shapes[p].result } else { .None }
+    // The backing field.
+    let field = typed_term(mut b, written, inside)
+    declare_local(mut b, "field", field)
+    for c in unit.children(node) {
+        if unit.node(c) != .SetterParameter { continue }
+        let given = type_after(unit, mut b, c, role_of("kotlin.parameter_type"), inside)
+        let term = typed_term(mut b, either_of(given, written), inside)
+        declare_local(mut b, unit.name_in(c, .SimpleIdentifier), term)
+    }
+    let jobs: Vec<Job> = []
+    for c in unit.children(node) {
+        if unit.node(c) != .SetterParameter { jobs.push(job(c, inside, .Enter)) }
+    }
+    if unit.node(node) == .Getter { jobs.push(job(node, inside, .Leave)) }
+    jobs.push(frame)
+    push_jobs(jobs, mut stack)
+}
+
+priv fn expression_body(unit: Unit, b: Build, node: u64) -> Option<u64> {
+    let .Some(body) = unit.child(node, .FunctionBody) else { return .None }
+    let .Some(value) = after_equals(unit, body) else { return .None }
+    term_at(b, value)
+}
+
+/// The parameters of a lambda or a loop, each bound to what `whole` gives at its place.
+priv fn bind_variable(
+    unit: Unit, mut b: Build, variable: u64, ctx: Ctx, whole: u64,
+) {
+    let name = unit.name_in(variable, .SimpleIdentifier)
+    let written = type_after(unit, mut b, variable, role_of("kotlin.uses_type"), ctx)
+    let term = if written is .Some(_) { typed_term(mut b, written, ctx) } else { whole }
+    declare_local(mut b, name, term)
+}
+
+priv fn bind_apart(unit: Unit, mut b: Build, list: u64, ctx: Ctx, whole: u64) {
+    let position: u64 = 0
+    for variable in unit.children(list) {
+        if unit.node(variable) != .VariableDeclaration { continue }
+        let part = named_term(mut b, .Component, "", .Some(whole), ctx)
+        b.terms[part].position = position
+        bind_variable(unit, mut b, variable, ctx, part)
+        position += 1
+    }
+}
+
+priv fn parameter_term(mut b: Build, call: Option<u64>, position: u64, argument: Option<u64>, ctx: Ctx) -> u64 {
+    let term = new_term(mut b, if call is .Some(_) { aleph.core.TermSort.Parameter } else { .Unknown }, ctx)
+    b.terms[term].of = call
+    b.terms[term].position = position
+    b.terms[term].argument = argument
+    term
+}
+
+priv fn enter_lambda(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+    let frame = restoring(mut b, ctx)
+    let place = b.lambdas.get_cloned(node)
+    let call: Option<u64> = if place is .Some(p) { .Some(p.0) } else { .None }
+    let argument: Option<u64> = if place is .Some(p) { p.1 } else { .None }
+    let scope = ctx.scope
+    if call is .Some(_) {
+        let receiver = new_term(mut b, .Receiver, ctx)
+        b.terms[receiver].of = call
+        b.terms[receiver].argument = argument
+        scope = new_scope(mut b, ctx.scope, .None, .Some(receiver))
+    }
+    let inside = Ctx { scope, owner: ctx.owner, in_body: true, initializing: ctx.initializing }
+    if unit.child(node, .LambdaParameters) is .Some(list) {
+        let arity: u64 = 0
+        for c in unit.children(list) {
+            if unit.node(c) is .VariableDeclaration | .MultiVariableDeclaration { arity += 1 }
+        }
+        let position: u64 = 0
+        for c in unit.children(list) {
+            if unit.node(c) == .VariableDeclaration {
+                let whole = parameter_term(mut b, call, position, argument, ctx)
+                b.terms[whole].arity = arity
+                bind_variable(unit, mut b, c, inside, whole)
+                position += 1
+            } else if unit.node(c) == .MultiVariableDeclaration {
+                let whole = parameter_term(mut b, call, position, argument, ctx)
+                b.terms[whole].arity = arity
+                bind_apart(unit, mut b, c, inside, whole)
+                position += 1
+            }
+        }
+    } else if call is .Some(_) {
+        let it = parameter_term(mut b, call, 0, argument, ctx)
+        declare_local(mut b, "it", it)
+    }
+    let jobs: Vec<Job> = []
+    for c in unit.children(node) {
+        if unit.node(c) != .LambdaParameters { jobs.push(job(c, inside, .Enter)) }
+    }
+    jobs.push(job(node, inside, .Leave))
+    jobs.push(frame)
+    push_jobs(jobs, mut stack)
+}
+
+priv fn enter_anonymous(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+    let frame = restoring(mut b, ctx)
+    let inside = Ctx { scope: ctx.scope, owner: ctx.owner, in_body: true, initializing: ctx.initializing }
+    let jobs: Vec<Job> = []
+    for c in unit.children(node) {
+        if unit.node(c) != .FunctionParameters {
+            jobs.push(job(c, inside, .Enter))
+            continue
+        }
+        for p in unit.children(c) {
+            if unit.node(p) != .Parameter { continue }
+            let written = type_after(unit, mut b, p, role_of("kotlin.uses_type"), inside)
+            let term = typed_term(mut b, written, inside)
+            declare_local(mut b, unit.name_in(p, .SimpleIdentifier), term)
+        }
+    }
+    jobs.push(frame)
+    push_jobs(jobs, mut stack)
+}
+
+/// The lambda an argument is, past a label or annotation.
+priv fn lambda_at(unit: Unit, node: u64) -> Option<u64> {
+    let at = node
+    loop {
+        if unit.node(at) == .Lambda { return .Some(at) }
+        let found: Option<u64> = .None
+        for c in unit.children(at) {
+            if unit.node(c) is .Lambda | .AnnotatedLambda { found = .Some(c) }
+        }
+        let .Some(next) = found else { return .None }
+        at = next
+    }
+}
+
+/// The value of an argument: what follows its name and `*`, if it has them.
+priv fn argument_value(unit: Unit, node: u64) -> Option<u64> {
+    let parts = parts_of(unit, node)
+    if parts.len() == 0 { return .None }
+    let last = parts[parts.len() - 1]
+    .Some(last)
+}
+
+priv fn arguments_of(unit: Unit, call: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let .Some(suffix) = unit.child(call, .CallSuffix) else { return out }
+    let .Some(list) = unit.child(suffix, .ValueArguments) else { return out }
+    for c in unit.children(list) {
+        if unit.node(c) == .ValueArgument { out.push(c) }
+    }
+    out
+}
+
+priv fn trailing_lambda(unit: Unit, call: u64) -> Option<u64> {
+    let .Some(suffix) = unit.child(call, .CallSuffix) else { return .None }
+    let .Some(written) = unit.child(suffix, .AnnotatedLambda) else { return .None }
+    lambda_at(unit, written)
+}
+
+priv fn enter_call(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+    let term = new_term(mut b, .Call, ctx)
+    hold(mut b, node, term)
+    let parts = parts_of(unit, node)
+    if parts.len() > 0 && unit.node(parts[0]) is .SimpleIdentifier | .Navigation { take(mut b, parts[0]) }
+    let arguments = arguments_of(unit, node)
+    for i in 0..arguments.len() {
+        if argument_value(unit, arguments[i]) is .Some(value) {
+            if lambda_at(unit, value) is .Some(lambda) { b.lambdas.insert(lambda, (term, .Some(i))) }
+        }
+    }
+    if trailing_lambda(unit, node) is .Some(lambda) { b.lambdas.insert(lambda, (term, .None)) }
+    through(unit, node, ctx, mut stack)
+}
+
+priv fn call_shape(unit: Unit, mut b: Build, node: u64, ctx: Ctx) -> aleph.core.CallShape {
+    let shape = aleph.core.CallShape {
+        count: 0, named: [], has_lambda: false, type_arguments: [], first: .None, result: .None,
+    }
+    let arguments = arguments_of(unit, node)
+    for i in 0..arguments.len() {
+        let a = arguments[i]
+        if argument_name(unit, a) is .Some(name) {
+            if shape.named.len() < MAX_NAMED { shape.named.push(unit.name(name)) }
+        }
+        let value = argument_value(unit, a)
+        if i == 0 && value is .Some(v) { shape.first = term_at(b, v) }
+        if value is .Some(v) {
+            if lambda_at(unit, v) is .Some(lambda) { shape.result = b.results.get_cloned(lambda) }
+        }
+    }
+    shape.count = arguments.len()
+    if trailing_lambda(unit, node) is .Some(lambda) {
+        shape.count += 1
+        shape.has_lambda = true
+        shape.result = b.results.get_cloned(lambda)
+    }
+    if unit.child(node, .CallSuffix) is .Some(suffix) {
+        if unit.child(suffix, .TypeArguments) is .Some(list) {
+            for projection in unit.children(list) {
+                if unit.node(projection) != .TypeProjection { continue }
+                if type_at_child(unit, b, projection) is .Some(t) { shape.type_arguments.push(t) }
+            }
+        }
+    }
+    shape
+}
+
+/// The receiver and the name of `a.name`, with whether it is `a::name`.
+@derive(Copy)
+priv struct Navigated {
+    receiver: Option<u64>,
+    name: u64,
+    is_reference: bool,
+}
+
+priv fn navigated(unit: Unit, node: u64) -> Option<Navigated> {
+    let .Some(suffix) = unit.child(node, .NavigationSuffix) else { return .None }
+    let .Some(name) = unit.child(suffix, .SimpleIdentifier) else { return .None }
+    let parts = parts_of(unit, node)
+    let receiver: Option<u64> = if parts.len() > 1 { .Some(parts[0]) } else { .None }
+    let is_reference = false
+    for c in unit.children(suffix) {
+        if unit.after(c) == c + 1 && unit.text(c) == "::" { is_reference = true }
+    }
+    .Some(Navigated { receiver, name, is_reference })
+}
+
+priv fn leave_call(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
+    let .Some(term) = term_at(b, node) else { return }
+    let shape = call_shape(unit, mut b, node, ctx)
+    b.terms[term].call = .Some(shape)
+    let parts = parts_of(unit, node)
+    if parts.len() == 0 { return }
+    let callee = parts[0]
+    if unit.node(callee) == .SimpleIdentifier {
+        let name = unit.name(callee)
+        if local_named(b, name, ctx) is .Some(i) {
+            if b.locals[i].function is .Some(f) {
+                b.terms[term].name = name.clone()
+                b.terms[term].declaration = .Some(f)
+                refer_call(unit, mut b, callee, ctx, name, term)
+                return
+            }
+            if !b.locals[i].narrowed {
+                // The local itself is invoked.
+                b.terms[term].of = .Some(b.locals[i].term)
+                return
+            }
+        }
+        b.terms[term].name = name.clone()
+        refer_call(unit, mut b, callee, ctx, name, term)
+        return
+    }
+    if unit.node(callee) == .Navigation {
+        if navigated(unit, callee) is .Some(found) {
+            let receiver = value_of(mut b, found.receiver, ctx)
+            let name = unit.name(found.name)
+            b.terms[term].name = name.clone()
+            b.terms[term].of = .Some(receiver)
+            refer_call(unit, mut b, found.name, ctx, name, term)
+            return
+        }
+    }
+    let invoked = value_of(mut b, .Some(callee), ctx)
+    b.terms[term].of = .Some(invoked)
+}
+
+priv fn leave_navigation(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
+    if is_taken(b, node) { return }
+    let .Some(found) = navigated(unit, node) else { return }
+    let receiver = value_of(mut b, found.receiver, ctx)
+    let name = unit.name(found.name)
+    let term = named_term(mut b, .Member, name, .Some(receiver), ctx)
+    hold(mut b, node, term)
+    if found.is_reference {
+        refer_callable(unit, mut b, found.name, ctx, name, term)
+    } else {
+        refer_value(unit, mut b, found.name, ctx, name, term)
+    }
+}
+
+/// `::name`, `Type::name`, `value::name` and `Type::class`.
+priv fn leave_callable_reference(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
+    let left: Option<u64> = .None
+    let right: Option<u64> = .None
+    let colons = false
+    for c in unit.children(node) {
+        if unit.after(c) == c + 1 && unit.text(c) == "::" {
+            colons = true
+        } else if colons {
+            right = .Some(c)
+        } else if !(unit.node(c) is .LineComment | .BlockComment) {
+            left = .Some(c)
+        }
+    }
+    let .Some(named) = right else { return }
+    let is_class = unit.text(named) == "class"
+    let receiver: Option<u64> = .None
+    if left is .Some(l) {
+        if is_written_type(unit.node(l)) {
+            receiver = .Some(typed_term(mut b, type_at(b, l), ctx))
+        } else {
+            let text = unit.name(l)
+            if local_named(b, text, ctx) is .Some(i) {
+                receiver = .Some(b.locals[i].term)
+            } else if is_class {
+                // The class of a type: the name is a type here.
+                let at = make_type(mut b, .Named, ctx)
+                b.types[at].name = [text.clone()]
+                b.references.push(aleph.core.Reference {
+                    source: ctx.owner, scope: .Some(ctx.scope), use_as: .Type, kind: "kotlin.uses_type", type_kind: "",
+                    value_kind: "", name: text, term: .None, type_ref: .Some(at), import: .None, line: unit.first_line(l),
+                })
+                return
+            } else {
+                let term = named_term(mut b, .Name, text, .None, ctx)
+                receiver = .Some(term)
+                refer_value(unit, mut b, l, ctx, text, term)
+            }
+        }
+    }
+    if is_class { return }
+    let name = unit.name(named)
+    if receiver is .None {
+        if local_named(b, name, ctx) is .Some(i) {
+            if b.locals[i].function is .Some(_) { refer_callable(unit, mut b, named, ctx, name, b.locals[i].term) }
+            return
+        }
+    }
+    let term = if receiver is .Some(r) {
+        named_term(mut b, .Member, name, .Some(r), ctx)
+    } else {
+        named_term(mut b, .Name, name, .None, ctx)
+    }
+    hold(mut b, node, term)
+    refer_callable(unit, mut b, named, ctx, name, term)
+}
+
+/// What an assignment or `++` writes, as a reference; a local and an item of something are none.
+priv fn write_target(unit: Unit, target: u64, ctx: Ctx, update: bool, mut b: Build) {
+    let at = target
+    while unit.node(at) == .Assignable && parts_of(unit, at).len() == 1 { at = parts_of(unit, at)[0] }
+    if unit.node(at) == .SimpleIdentifier {
+        let name = unit.name(at)
+        if local_named(b, name, ctx) is .Some(i) {
+            if !b.locals[i].narrowed { return }
+        }
+        let term = named_term(mut b, .Name, name, .None, ctx)
+        refer_write(unit, mut b, at, ctx, name, term, update)
+        return
+    }
+    let suffix = unit.child(at, .NavigationSuffix)
+    let .Some(s) = suffix else { return }
+    let .Some(named) = unit.child(s, .SimpleIdentifier) else { return }
+    let parts = parts_of(unit, at)
+    let receiver: Option<u64> = if parts.len() > 1 { .Some(parts[0]) } else { .None }
+    let of = value_of(mut b, receiver, ctx)
+    let name = unit.name(named)
+    let term = named_term(mut b, .Member, name, .Some(of), ctx)
+    refer_write(unit, mut b, named, ctx, name, term, update)
+}
+
+priv fn enter_if(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+    let condition: Option<u64> = .None
+    let then: Option<u64> = .None
+    let otherwise: Option<u64> = .None
+    let after_else = false
+    for c in unit.children(node) {
+        if unit.after(c) == c + 1 && unit.text(c) == "else" {
+            after_else = true
+        } else if unit.node(c) == .ControlBody {
+            if after_else { otherwise = .Some(c) } else { then = .Some(c) }
+        } else if condition is .None && !(unit.after(c) == c + 1 && unit.node(c) == .Other) {
+            condition = .Some(c)
+        }
+    }
+    let jobs: Vec<Job> = []
+    if condition is .Some(c) { jobs.push(job(c, ctx, .Enter)) }
+    let frame = restoring(mut b, ctx)
+    jobs.push(job(node, ctx, .Bind))
+    if then is .Some(c) { jobs.push(job(c, ctx, .Enter)) }
+    jobs.push(frame)
+    if otherwise is .Some(c) { jobs.push(job(c, ctx, .Enter)) }
+    jobs.push(job(node, ctx, .Leave))
+    push_jobs(jobs, mut stack)
+}
+
+priv fn enter_for(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+    let frame = restoring(mut b, ctx)
+    let jobs: Vec<Job> = []
+    let in_seen = false
+    for c in unit.children(node) {
+        let sort = unit.node(c)
+        if unit.after(c) == c + 1 && unit.text(c) == "in" {
+            in_seen = true
+        } else if sort == .ControlBody {
+            jobs.push(job(c, ctx, .Enter))
+        } else if in_seen && !(sort == .Other && unit.after(c) == c + 1) {
+            jobs.push(job(c, ctx, .Enter))
+            jobs.push(job(node, ctx, .Bind))
+            in_seen = false
+        }
+    }
+    jobs.push(frame)
+    push_jobs(jobs, mut stack)
+}
+
+/// The expression a loop walks over.
+priv fn walked(unit: Unit, node: u64) -> Option<u64> {
+    let in_seen = false
+    for c in unit.children(node) {
+        if unit.after(c) == c + 1 && unit.text(c) == "in" {
+            in_seen = true
+        } else if in_seen {
+            return .Some(c)
+        }
+    }
+    .None
+}
+
+priv fn enter_entry(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+    let jobs: Vec<Job> = []
+    let frame = restoring(mut b, ctx)
+    for c in unit.children(node) {
+        if unit.node(c) == .ControlBody { jobs.push(job(node, ctx, .Bind)) }
+        jobs.push(job(c, ctx, .Enter))
+    }
+    jobs.push(frame)
+    push_jobs(jobs, mut stack)
+}
+
+priv fn enter_catch(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+    let frame = restoring(mut b, ctx)
+    let name = unit.child(node, .SimpleIdentifier)
+    if name is .Some(n) {
+        take(mut b, n)
+        let written = type_after(unit, mut b, node, role_of("kotlin.uses_type"), ctx)
+        let term = typed_term(mut b, written, ctx)
+        declare_local(mut b, unit.name(n), term)
+    }
+    let jobs: Vec<Job> = []
+    for c in unit.children(node) { jobs.push(job(c, ctx, .Enter)) }
+    jobs.push(frame)
+    push_jobs(jobs, mut stack)
+}
+
+/// `x is T`: inside what follows, `x` is a `T` as well as what it was.
+priv fn narrow(unit: Unit, check: u64, ctx: Ctx, mut b: Build) {
+    let sort = unit.node(check)
+    if sort == .Parenthesized || sort == .Conjunction {
+        let parts = parts_of(unit, check)
+        if parts.len() > 0 { narrow(unit, parts[0], ctx, mut b) }
+        return
+    }
+    if sort != .Check { return }
+    let children = unit.children(check)
+    if children.len() < 3 || unit.node(children[0]) != .SimpleIdentifier || unit.text(children[1]) != "is" { return }
+    let name = unit.name(children[0])
+    if type_at_child(unit, b, check) is .Some(written) { narrow_name(mut b, name, written, ctx) }
+}
+
+priv fn narrow_name(mut b: Build, name: str, written: u64, ctx: Ctx) {
+    let term = typed_term(mut b, .Some(written), ctx)
+    // A local stays one; any other name still is a reference.
+    let narrowed = if local_named(b, name, ctx) is .Some(i) { b.locals[i].narrowed } else { true }
+    bind(mut b, name, term, .None, .None, narrowed)
+}
+
+priv fn bind_between(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
+    match unit.node(node) {
+        .Conjunction => {
+            let parts = parts_of(unit, node)
+            if parts.len() > 0 { narrow(unit, parts[0], ctx, mut b) }
+        },
+        .If => {
+            for c in unit.children(node) {
+                if unit.node(c) is .Check | .Conjunction | .Parenthesized { narrow(unit, c, ctx, mut b) }
+                if unit.node(c) == .ControlBody { break }
+            }
+        },
+        .For => {
+            let source = value_of(mut b, walked(unit, node), ctx)
+            let item = named_term(mut b, .Element, "", .Some(source), ctx)
+            for c in unit.children(node) {
+                if unit.node(c) == .VariableDeclaration { bind_variable(unit, mut b, c, ctx, item) }
+                if unit.node(c) == .MultiVariableDeclaration { bind_apart(unit, mut b, c, ctx, item) }
+            }
+        },
+        .WhenEntry => {
+            let subject = if b.subjects.len() > 0 { b.subjects[b.subjects.len() - 1].clone() } else { "" }
+            let conditions: Vec<u64> = []
+            for c in unit.children(node) {
+                if unit.node(c) == .WhenCondition { conditions.push(c) }
+            }
+            if subject == "" || conditions.len() != 1 { return }
+            let .Some(check) = unit.child(conditions[0], .TypeTest) else { return }
+            let parts = unit.children(check)
+            if parts.len() < 2 || unit.text(parts[0]) != "is" { return }
+            if type_at_child(unit, b, check) is .Some(written) { narrow_name(mut b, subject, written, ctx) }
+        },
+        _ => {},
+    }
+}
+
+/// The term of the last statement or of the one expression in a body.
+priv fn last_value(unit: Unit, b: Build, node: u64) -> Option<u64> {
+    let parts = parts_of(unit, node)
+    if parts.len() == 0 { return .None }
+    term_at(b, parts[parts.len() - 1])
+}
+
+priv fn either(mut b: Build, first: Option<u64>, second: Option<u64>, ctx: Ctx) -> Option<u64> {
+    let .Some(a) = first else { return second }
+    let .Some(other) = second else { return first }
+    let term = named_term(mut b, .Either, "", .Some(a), ctx)
+    b.terms[term].other = .Some(other)
+    .Some(term)
+}
+
+/// What one of the ways a value can come from gives: its term, or one that shows nothing where the
+/// text of the branch cannot be told. None where the branch gives no value at all, as a `return`,
+/// or only `null`.
+priv fn branch(unit: Unit, mut b: Build, node: u64, ctx: Ctx) -> Option<u64> {
+    if term_at(b, node) is .Some(found) { return .Some(found) }
+    let at = node
+    while unit.node(at) is .ControlBody | .Statements {
+        let parts = parts_of(unit, at)
+        if parts.len() == 0 { break }
+        at = parts[parts.len() - 1]
+    }
+    if unit.node(at) is .Jump { return .None }
+    // `null` adds nothing to what the other ways give.
+    if unit.tree.end(at) - unit.tree.start(at) == 4 && unit.mentions(at, "null", 4) { return .None }
+    .Some(new_term(mut b, .Unknown, ctx))
+}
+
+/// The one of any number of ways, paired so that the depth grows with the logarithm of their number.
+priv fn one_of(mut b: Build, move values: Vec<u64>, ctx: Ctx) -> Option<u64> {
+    while values.len() > 1 {
+        let next: Vec<u64> = []
+        let i: u64 = 0
+        while i < values.len() {
+            if i + 1 < values.len() {
+                if either(mut b, .Some(values[i]), .Some(values[i + 1]), ctx) is .Some(both) { next.push(both) }
+            } else {
+                next.push(values[i])
+            }
+            i += 2
+        }
+        values = next
+    }
+    values.get_cloned(0)
+}
+
+priv fn pass(mut b: Build, node: u64, value: Option<u64>) {
+    if value is .Some(t) { hold(mut b, node, t) }
+}
+
+priv fn leave(unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build) {
+    match unit.node(node) {
+        .CallExpression => leave_call(unit, node, ctx, mut b),
+        .Navigation => leave_navigation(unit, node, ctx, mut b),
+        .CallableReference => leave_callable_reference(unit, node, ctx, mut b),
+        .FunctionDeclaration => {
+            if nodes.get_cloned(node) is .Some(declared) {
+                if b.shapes[declared].result is .None {
+                    b.shapes[declared].body = expression_body(unit, b, node)
+                }
+            }
+        },
+        .Getter => {
+            if ctx.owner is .Some(declared) {
+                if b.shapes[declared].result is .None && b.shapes[declared].body is .None {
+                    b.shapes[declared].body = expression_body(unit, b, node)
+                }
+            }
+        },
+        .PropertyDeclaration => leave_property(unit, nodes, node, ctx, mut b),
+        .Parameter => {},
+        .Lambda => {
+            if unit.child(node, .Statements) is .Some(body) {
+                if last_value(unit, b, body) is .Some(t) { b.results.insert(node, t) }
+            }
+        },
+        .Assignment => {
+            let update = false
+            for c in unit.children(node) {
+                if unit.after(c) != c + 1 { continue }
+                let written = unit.text(c)
+                if written == "+=" || written == "-=" || written == "*=" || written == "/=" || written == "%=" { update = true }
+            }
+            if unit.child(node, .Assignable) is .Some(target) { write_target(unit, target, ctx, update, mut b) }
+        },
+        .Postfix | .Prefix => {
+            if steps(unit, node) is .Some(operand) {
+                write_target(unit, operand, ctx, true, mut b)
+            } else {
+                let parts = parts_of(unit, node)
+                if parts.len() > 0 { pass(mut b, node, term_at(b, parts[parts.len() - 1])) }
+            }
+        },
+        .Infix => {
+            let children = unit.children(node)
+            if children.len() != 3 || unit.node(children[1]) != .SimpleIdentifier { return }
+            let receiver = value_of(mut b, .Some(children[0]), ctx)
+            let name = unit.name(children[1])
+            let term = named_term(mut b, .Call, name, .Some(receiver), ctx)
+            b.terms[term].call = .Some(aleph.core.CallShape {
+                count: 1, named: [], has_lambda: false, type_arguments: [], first: term_at(b, children[2]), result: .None,
+            })
+            hold(mut b, node, term)
+            refer_call(unit, mut b, children[1], ctx, name, term)
+        },
+        .Elvis => {
+            let parts = parts_of(unit, node)
+            if parts.len() > 1 {
+                let first = branch(unit, mut b, parts[0], ctx)
+                let second = branch(unit, mut b, parts[parts.len() - 1], ctx)
+                let value = either(mut b, first, second, ctx)
+                pass(mut b, node, value)
+            }
+        },
+        .Cast => {
+            let written = type_at_child(unit, b, node)
+            let term = typed_term(mut b, written, ctx)
+            hold(mut b, node, term)
+        },
+        .Check | .Comparison | .Disjunction | .Conjunction => literal(mut b, node, "kotlin.Boolean", ctx),
+        .Range => literal(mut b, node, "kotlin.ranges.IntRange", ctx),
+        .Parenthesized | .Additive => {
+            let parts = parts_of(unit, node)
+            if parts.len() > 0 { pass(mut b, node, term_at(b, parts[0])) }
+        },
+        .Indexing => {
+            let parts = parts_of(unit, node)
+            if parts.len() > 0 {
+                let of = value_of(mut b, .Some(parts[0]), ctx)
+                let term = named_term(mut b, .Element, "", .Some(of), ctx)
+                b.terms[term].position = 1
+                hold(mut b, node, term)
+            }
+        },
+        .Statements => pass(mut b, node, last_value(unit, b, node)),
+        .ControlBody => pass(mut b, node, last_value(unit, b, node)),
+        .If => {
+            let bodies: Vec<u64> = []
+            for c in unit.children(node) {
+                if unit.node(c) == .ControlBody { bodies.push(c) }
+            }
+            if bodies.len() == 2 {
+                let first = branch(unit, mut b, bodies[0], ctx)
+                let second = branch(unit, mut b, bodies[1], ctx)
+                let value = either(mut b, first, second, ctx)
+                pass(mut b, node, value)
+            }
+        },
+        .WhenSubject => {
+            let name = ""
+            let value = after_equals(unit, node)
+            if unit.child(node, .VariableDeclaration) is .Some(variable) {
+                name = unit.name_in(variable, .SimpleIdentifier)
+                let whole = value_of(mut b, value, ctx)
+                bind_variable(unit, mut b, variable, ctx, whole)
+            } else {
+                let parts = parts_of(unit, node)
+                if parts.len() == 1 && unit.node(parts[0]) == .SimpleIdentifier { name = unit.name(parts[0]) }
+            }
+            if b.subjects.len() > 0 {
+                let last = b.subjects.len() - 1
+                b.subjects[last] = name
+            }
+        },
+        .When => {
+            if b.subjects.len() > 0 { b.subjects.truncate(b.subjects.len() - 1) }
+            let values: Vec<u64> = []
+            for c in unit.children(node) {
+                if unit.node(c) != .WhenEntry { continue }
+                let .Some(body) = unit.child(c, .ControlBody) else { continue }
+                if branch(unit, mut b, body, ctx) is .Some(t) { values.push(t) }
+            }
+            if one_of(mut b, values, ctx) is .Some(value) { pass(mut b, node, .Some(value)) }
+        },
+        _ => {},
+    }
+}

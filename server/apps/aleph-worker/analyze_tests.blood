@@ -1,0 +1,403 @@
+namespace aleph_worker
+
+priv const CORPUS: str = "pkg/aleph/lang/kotlin/testdata"
+
+priv const MAIN: str = "app/src/main/kotlin/shop"
+priv const TESTS: str = "app/src/test/kotlin/shop"
+
+/// What a parser would hand out for one file of the corpus.
+priv struct Tree {
+    path: str,
+    source: Vec<u8>,
+    tree: aleph.core.SyntaxTree,
+    grammar: aleph.core.Grammar,
+}
+
+priv fn corpus_tree(directory: str, name: str) -> Tree needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound,
+} {
+    let source = std.sys.Fs.read("$CORPUS/corpus/${name}.kt")?
+    let stream = std.sys.Fs.read("$CORPUS/golden/header.syntax")?
+    for b in std.sys.Fs.read("$CORPUS/golden/${name}.syntax")? { stream.push(b) }
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, source.len())
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    let done: Vec<aleph.core.SyntaxTree> = []
+    reader.push(stream.view_of(), mut done)?
+    reader.finish()?
+    let tree = done.pop()?
+    Tree { path: "$directory/${name}.kt", source, tree, grammar: reader.grammar.clone() }
+}
+
+/// What a parser would answer in one analysis, and what the analysis gave back.
+priv struct Script {
+    trees: Vec<Tree>,
+    /// By the path: why the first pass, and the second, get no tree.
+    first_skips: std.BTreeMap<str, str>,
+    second_skips: std.BTreeMap<str, str>,
+    /// Paths never handed out, and a path handed out though nobody asked.
+    silent: Vec<str>,
+    unasked: str,
+    /// What the second pass asked for, and the rows it gave.
+    linked: Vec<str>,
+    dependencies: Vec<aleph.core.Dependency>,
+    unresolved: Vec<aleph.core.Unresolved>,
+}
+
+priv fn script_of(move trees: Vec<Tree>) -> Script {
+    Script {
+        trees, first_skips: std.BTreeMap.new(), second_skips: std.BTreeMap.new(), silent: [], unasked: "",
+        linked: [], dependencies: [], unresolved: [],
+    }
+}
+
+/// A parser answers in any order: here from the last path to the first.
+priv fn answers(script: Script, paths: [str], skips: std.BTreeMap<str, str>) -> Vec<Read> {
+    let wanted: Vec<str> = []
+    for i in 0..paths.len() { wanted.push(paths[i].clone()) }
+    if script.unasked != "" { wanted.push(script.unasked.clone()) }
+    let out: Vec<Read> = []
+    let at = wanted.len()
+    while at > 0 {
+        at -= 1
+        let path = wanted[at].clone()
+        if script.silent.contains(path) { continue }
+        for i in 0..script.trees.len() {
+            if script.trees[i].path != path { continue }
+            let source = script.trees[i].source.clone()
+            if skips.get_cloned(path) is .Some(reason) {
+                out.push(Read.Skipped { path: path.clone(), source, reason })
+            } else {
+                out.push(Read.Parsed { path: path.clone(), source, tree: script.trees[i].tree.clone() })
+            }
+        }
+    }
+    out
+}
+
+/// The two passes as the job runs them, with the script for the parser and the repository.
+priv fn analyzed(mut script: Script, move commit: Commit) -> Analysis fails { aleph.plugins.ToolboxError, Stray, Oversize } {
+    let tools = aleph.plugins.Shipped.new()
+    let outlining = Outlining.new(tools, move commit)
+    for ask in outlining.asks() {
+        tools.open(ask.language, script.trees[0].grammar.clone())?
+        for read in move answers(script, ask.paths.view_of(), script.first_skips) {
+            outlining.take(mut tools, ask.language, move read)?
+        }
+    }
+    let texts: Vec<aleph.plugins.ProjectText> = []
+    for path in outlining.project_files(tools) {
+        if path == "settings.gradle.kts" {
+            texts.push(aleph.plugins.ProjectText { path: path.clone(), text: "include(\":app\")" })
+        }
+    }
+    let linking = outlining.join(mut tools, move texts)?
+    for ask in linking.asks() {
+        for path in ask.paths { script.linked.push(path.clone()) }
+        tools.open(ask.language, script.trees[0].grammar.clone())?
+        for read in move answers(script, ask.paths.view_of(), script.second_skips) {
+            let taken = linking.take(mut tools, ask.language, move read)?
+            for row in taken.dependencies { script.dependencies.push(row.clone()) }
+            for row in taken.unresolved { script.unresolved.push(row.clone()) }
+        }
+    }
+    linking.finish()
+}
+
+/// The files of the script, all of one language, with the build files of their module.
+priv fn commit_of(script: Script) -> Commit {
+    let out = Commit { files: [], project: ["settings.gradle.kts", "app/build.gradle.kts"] }
+    for i in 0..script.trees.len() {
+        out.files.push(SourceFile { path: script.trees[i].path.clone(), language: "kotlin" })
+    }
+    out
+}
+
+priv fn four_files() -> Script needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound,
+} {
+    // The one with the most to resolve is test code.
+    script_of([
+        corpus_tree(MAIN, "kinds")?, corpus_tree(TESTS, "dependencies")?, corpus_tree(MAIN, "properties")?,
+        corpus_tree(MAIN, "broken")?,
+    ])
+}
+
+priv fn is_around(elements: Vec<aleph.core.Element>, outer: u64, inner: u64) -> bool {
+    let at = inner
+    while elements[at].parent is .Some(p) && at > outer { at = p }
+    at == outer
+}
+
+/// How many names a language finds in the files of the script, read on their own.
+priv fn references_of(script: Script) -> u64 fails { aleph.plugins.ToolboxError } {
+    let tools = aleph.plugins.Shipped.new()
+    tools.open("kotlin", script.trees[0].grammar.clone())?
+    let out: u64 = 0
+    for i in 0..script.trees.len() {
+        let source = script.trees[i].source.clone()
+        let tree = script.trees[i].tree.clone()
+        out += tools.read("kotlin", script.trees[i].path, move source, move tree)?.references.len()
+    }
+    out
+}
+
+/// The sums of rows added one batch at a time, with every element there from the start, against what
+/// the passes made as the elements and the rows came.
+priv fn same_sums(done: Analysis, rows: Vec<aleph.core.Dependency>) -> bool {
+    let rollup = aleph.core.Rollup.new(aleph.plugins.all().view_of(), done.elements.view_of())
+    rollup.add_dependencies(rows.view_of())
+    let expected = rollup.finish()
+    for i in 0..done.elements.len() {
+        if expected.weights[i].depends_on != done.rolled.weights[i].depends_on { return false }
+        if expected.weights[i].used_by != done.rolled.weights[i].used_by { return false }
+        if expected.weights[i].connections != done.rolled.weights[i].connections { return false }
+        if expected.weights[i].size != done.rolled.weights[i].size { return false }
+    }
+    for at in 0..expected.levels.len() {
+        if expected.levels[at].edges != done.rolled.levels[at].edges { return false }
+        if expected.levels[at].inner != done.rolled.levels[at].inner { return false }
+    }
+    expected.dependencies == done.rolled.dependencies
+}
+
+test "two passes turn the parser's trees into a revision, with its rows handed over file by file" {
+    provide { std.sys.SystemFs } {
+        let script = four_files()?
+        let commit = commit_of(script)
+        let references = references_of(script)?
+        let done = analyzed(mut script, commit_of(script))?
+        assert std.text.join(done.faults, "; ") == ""
+        assert done.notes == []
+        assert aleph.core.check_revision(aleph.plugins.all().view_of(), done.elements.view_of()) == []
+
+        assert done.files.len() == 4
+        for i in 0..4u64 {
+            let status = done.files[i].status
+            assert status == if i == 3 { .Faulty } else { .Parsed }
+            assert done.files[i].skip_reason is .None && done.files[i].references_read
+            assert done.files[i].lines is .Some(_)
+            assert (done.files[i].syntax_errors > 0) == (i == 3)
+            let element = done.files[i].element ?? 0
+            assert done.elements[element].qualified_name == commit.files[i].path
+        }
+
+        // The repository's elements first, in pre-order; what is outside after them.
+        assert done.repository > 4 && done.elements.len() > done.repository
+        for i in 0..done.elements.len() {
+            assert done.elements[i].kind.starts_with("jvm.external") == (i >= done.repository)
+        }
+        assert done.last_inside.len() == done.repository
+        for i in 0..done.repository {
+            for j in (i + 1)..done.repository {
+                assert is_around(done.elements, i, j) == (j <= done.last_inside[i])
+            }
+        }
+
+        assert references > 0 && done.tally.references == references
+        assert done.tally.exact > 0 && done.tally.external > 0
+
+        // By kind they add up to the same.
+        let by_kind: u64 = 0
+        let exact: u64 = 0
+        for (_, tally) in done.kind_tallies.entries_cloned() {
+            by_kind += tally.references
+            exact += tally.exact
+        }
+        assert by_kind == references && exact == done.tally.exact
+
+        let rows = script.dependencies.clone()
+        assert rows.len() > 0 && script.unresolved.len() > 0
+        let outside = false
+        for row in rows {
+            if row.target >= done.repository { outside = true }
+            assert row.source < done.repository && done.elements[row.source].file is .Some(_)
+        }
+        assert outside
+        assert same_sums(done, rows)
+        assert done.rolled.weights.len() == done.elements.len()
+
+        // The test file is the only test code, and its share is told apart.
+        let in_tests: u64 = 0
+        let in_all: u64 = 0
+        for row in done.rolled.levels[0].edges {
+            in_tests += row.test_count
+            in_all += row.count
+        }
+        for row in done.rolled.levels[0].inner {
+            in_tests += row.test_count
+            in_all += row.count
+        }
+        assert in_tests > 0 && in_tests < in_all
+
+        // Each file twice.
+        assert script.linked.len() == 4
+    }
+}
+
+test "a file that is not parsed keeps its place, and one skipped late keeps its elements" {
+    provide { std.sys.SystemFs } {
+        let script = four_files()?
+        script.first_skips.insert("$MAIN/properties.kt", "TIMEOUT")
+        script.second_skips.insert("$MAIN/kinds.kt", "PARSER_FAILED")
+        let commit = commit_of(script)
+        let done = analyzed(mut script, move commit)?
+        assert std.text.join(done.faults, "; ") == ""
+        assert done.notes == ["$MAIN/kinds.kt: its dependencies were not read (PARSER_FAILED)"]
+        assert done.note_reasons.entries_cloned() == [("DEPENDENCIES_NOT_READ", 1)]
+        assert aleph.core.check_revision(aleph.plugins.all().view_of(), done.elements.view_of()) == []
+
+        // Never read: its element says so, and holds nothing.
+        let never = done.files[2].element ?? 0
+        assert done.files[2].status == .Timeout && done.files[2].skip_reason == .Some("TIMEOUT")
+        assert done.files[2].lines is .Some(_) && !done.files[2].references_read
+        assert done.elements[never].read == .Some(.Timeout) && done.last_inside[never] == never
+
+        // Read once: its elements stay, and no row comes from any of them.
+        let once = done.files[0].element ?? 0
+        assert done.files[0].status == .Parsed && done.files[0].skip_reason is .None && !done.files[0].references_read
+        assert done.last_inside[once] > once
+        for row in script.dependencies {
+            assert row.source < once || row.source > done.last_inside[once]
+        }
+        assert done.rolled.weights[once].references == 0
+        assert done.files[1].references_read && done.files[3].references_read
+
+        // The file never read is not asked for again.
+        assert script.linked.len() == 3 && !script.linked.contains("$MAIN/properties.kt")
+    }
+}
+
+test "a tree nobody asked for and a tree that never comes are faults, and the file stays" {
+    provide { std.sys.SystemFs } {
+        let script = four_files()?
+        script.silent.push("$MAIN/properties.kt")
+        script.unasked = "$MAIN/nowhere.kt"
+        script.trees.push(corpus_tree(MAIN, "generated")?)
+        let commit = commit_of(script)
+        commit.files.truncate(4)
+        commit.files.push(SourceFile { path: "a.cob", language: "cobol" })
+        commit.project.push("gone/settings.gradle.kts")
+        script.unasked = "$MAIN/generated.kt"
+        let done = analyzed(mut script, move commit)?
+        assert done.faults == [
+            "a tree came that was not asked for", "no tree came for a file", "no tree came for a file",
+            "a tree came that was not asked for",
+        ]
+        assert done.notes.contains("gone/settings.gradle.kts could not be read")
+        assert done.note_reasons.get_cloned("PROJECT_FILE_UNREAD") == .Some(1)
+        assert done.fault_reasons.entries_cloned() == [("TREES", 4)]
+        assert done.files[2].status == .Failed && done.files[2].skip_reason == .Some("PARSER_FAILED")
+        assert done.files[2].lines is .None && done.files[2].element is .Some(_)
+        // Nobody reads a language no plugin declares: its file has no element.
+        assert done.files[4].element is .None && !done.files[4].references_read
+    }
+}
+
+/// The shipped plugins, except that one thing they answer points at no element: the first link of
+/// a file, or with `orphan` the parent of each element from outside.
+priv struct Astray {
+    inner: aleph.plugins.Shipped,
+    orphan: bool,
+}
+
+impl aleph.plugins.Toolbox for Astray {
+    fn plugins(t: Self) -> Vec<aleph.core.Plugin> { t.inner.plugins() }
+
+    fn project_file(t: Self, platform: str, path: str) -> Option<aleph.plugins.ProjectFile> {
+        t.inner.project_file(platform, path)
+    }
+
+    fn open(mut t: Self, language: str, grammar: aleph.core.Grammar) fails { aleph.plugins.ToolboxError } {
+        t.inner.open(language, grammar)?
+    }
+
+    fn read(
+        t: Self, language: str, path: str, move source: Vec<u8>, move tree: aleph.core.SyntaxTree,
+    ) -> aleph.core.FileFacts fails { aleph.plugins.ToolboxError } {
+        t.inner.read(language, path, move source, move tree)?
+    }
+
+    fn assemble(
+        t: Self, platform: str, move texts: Vec<aleph.plugins.ProjectText>, paths: [str], outlines: [aleph.core.FileFacts],
+    ) -> aleph.core.Assembly {
+        t.inner.assemble(platform, move texts, paths, outlines)
+    }
+
+    fn link(
+        mut t: Self, platform: str, elements: [aleph.core.Element], places: [aleph.core.FilePlace],
+        move outlines: Vec<aleph.core.FileFacts>,
+    ) {
+        t.inner.link(platform, elements, places, move outlines)
+    }
+
+    fn resolve(mut t: Self, platform: str, at: u64, facts: aleph.core.FileFacts) -> aleph.core.FileResolution {
+        let out = t.inner.resolve(platform, at, facts)
+        let links: Vec<aleph.core.Link> = []
+        for link in out.links {
+            let target = if links.len() == 0 && !t.orphan { 999_999 } else { link.target }
+            links.push(aleph.core.Link { reference: link.reference, target, kind: link.kind.clone(), certainty: link.certainty })
+        }
+        aleph.core.FileResolution { outcomes: out.outcomes.clone(), links }
+    }
+
+    fn outside(mut t: Self, platform: str) -> Vec<aleph.core.Element> {
+        let out = t.inner.outside(platform)
+        if t.orphan {
+            for element in mut out { element.parent = .Some(999_999) }
+        }
+        out
+    }
+}
+
+/// The rows the second pass is stopped with when the plugins answer as [[Astray]] does.
+priv fn stray_of(orphan: bool) -> Vec<str> needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, aleph.plugins.ToolboxError, Oversize,
+} {
+    let script = four_files()?
+    let commit = commit_of(script)
+    let grammar = script.trees[0].grammar.clone()
+    let tools = aleph.plugins.Shipped.new()
+    let outlining = Outlining.new(tools, move commit)
+    for ask in outlining.asks() {
+        tools.open(ask.language, grammar)?
+        for read in move answers(script, ask.paths.view_of(), script.first_skips) {
+            outlining.take(mut tools, ask.language, move read)?
+        }
+    }
+    let none: Vec<aleph.plugins.ProjectText> = []
+    let linking = outlining.join(mut tools, move none)?
+    let astray = Astray { inner: move tools, orphan }
+    let found: Vec<str> = []
+    for ask in linking.asks() {
+        astray.open(ask.language, grammar)?
+        for read in move answers(script, ask.paths.view_of(), script.second_skips) {
+            if found.len() > 0 { continue }
+            try { let _ = linking.take(mut astray, ask.language, move read)? } catch {
+                Stray { rows } => { for row in rows { found.push(row.clone()) } },
+                aleph.plugins.ToolboxError { .. } => { assert false },
+            }
+        }
+    }
+    found
+}
+
+test "a row that points at no element stops the second pass and is named by numbers" {
+    provide { std.sys.SystemFs } {
+        let found = stray_of(false)?
+        assert found.len() > 0
+        for row in found {
+            assert row.starts_with("dependency file=") && row.contains(" target=18446744073709551615 ") && !row.contains("shop")
+        }
+    }
+}
+
+test "an element from outside whose parent is not there stops the second pass as well" {
+    provide { std.sys.SystemFs } {
+        let found = stray_of(true)?
+        assert found.len() > 0
+        for row in found {
+            assert row.starts_with("element file=") && row.ends_with(" has no parent before it") && !row.contains("shop")
+        }
+    }
+}

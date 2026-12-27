@@ -1,0 +1,452 @@
+namespace aleph.lang.kotlin
+
+/// The corpus is beside this package; a test starts in the workspace root.
+priv const CORPUS: str = "pkg/aleph/lang/kotlin/testdata"
+
+/// The facts of one corpus file, from the stream the parser wrote for it.
+priv fn sample(name: str) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, SourceMismatch, std.NotFound,
+} {
+    let source = std.sys.Fs.read("$CORPUS/corpus/${name}.kt")?
+    let stream = std.sys.Fs.read("$CORPUS/golden/header.syntax")?
+    for b in std.sys.Fs.read("$CORPUS/golden/${name}.syntax")? { stream.push(b) }
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, source.len())
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    let done: Vec<aleph.core.SyntaxTree> = []
+    reader.push(stream.view_of(), mut done)?
+    reader.finish()?
+    let symbols = Symbols.new(reader.grammar)?
+    let tree = done.pop()?
+    extract(symbols, "${name}.kt", move source, move tree)?
+}
+
+priv fn flag(value: Option<bool>, set: str, clear: str) -> str {
+    let .Some(v) = value else { return "" }
+    if v { set.clone() } else { clear.clone() }
+}
+
+/// `lines kind name(detail) < holder [properties] {modifiers}`, one row for each declaration.
+priv fn rows(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..facts.declarations.len() {
+        let kind = facts.declarations[i].kind.replace("kotlin.", "")
+        let holder = if facts.declarations[i].parent is .Some(p) { facts.declarations[p].name.clone() } else { "" }
+        let cells: Vec<str> = []
+        if facts.declarations[i].properties.visibility is .Some(v) { cells.push("$v".replace("Visibility.", "")) }
+        if facts.declarations[i].properties.abstractness is .Some(a) { cells.push("$a".replace("Abstractness.", "")) }
+        let mutable = flag(facts.declarations[i].properties.is_mutable, "Var", "Val")
+        if mutable != "" { cells.push(mutable) }
+        let fixed = flag(facts.declarations[i].properties.is_static, "Static", "")
+        if fixed != "" { cells.push(fixed) }
+        if facts.declarations[i].origin is .Generated { cells.push("Generated") }
+        let signature = written(facts.declarations[i].signature)
+        let lines = "${facts.declarations[i].line_start}-${facts.declarations[i].line_end}"
+        out.push("$lines $kind ${facts.declarations[i].name}$signature < $holder [${std.text.join(cells, " ")}]")
+    }
+    out
+}
+
+priv fn written(signature: aleph.core.Signature) -> str {
+    let out = ""
+    if signature.type_parameters.len() > 0 { out.push("<${std.text.join(signature.type_parameters, ",")}>") }
+    if signature.receiver != "" { out.push(" on ${signature.receiver}") }
+    if signature.parameters.len() > 0 {
+        let values: Vec<str> = []
+        for p in signature.parameters {
+            let many = if p.is_variadic { "vararg " } else { "" }
+            let default_mark = if p.has_default { "=" } else { "" }
+            values.push("$many${p.type_text}$default_mark")
+        }
+        out.push(" (${std.text.join(values, "; ")})")
+    }
+    if signature.result != "" { out.push(" : ${signature.result}") }
+    out
+}
+
+priv fn findings(facts: aleph.core.FileFacts) -> Vec<str> {
+    aleph.core.check_file([manifest()], facts)
+}
+
+test "types, callables and values of every kind are read where they can be written" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("kinds")?
+        assert findings(facts) == []
+        assert rows(facts) == [
+            "8-8 property LIMIT <  [Public Final Val Static]",
+            "10-10 annotation_class Audited <  [Public Final]",
+            "10-10 constructor constructor (Int=) < Audited [Public]",
+            "10-10 property level : Int < Audited [Public Final Val]",
+            "12-14 interface Port <  [Public Abstract]",
+            "13-13 function send (String) < Port [Public Abstract]",
+            "16-18 interface Check <  [Public Abstract]",
+            "17-17 function passes (Int) : Boolean < Check [Public Abstract]",
+            "20-26 object Registry <  [Public Final]",
+            "21-21 property count < Registry [Private Final Var Static]",
+            "23-25 function send (String) < Registry [Final Static]",
+            "28-63 class Order <  [Public Final]",
+            "28-28 constructor constructor (Long; String=; Int=) < Order [Public]",
+            "28-28 property id : Long < Order [Public Final Val]",
+            "28-28 property note : String < Order [Public Final Var]",
+            "28-28 anonymous_object  < Order [Private Final]",
+            "28-30 anonymous_object  < Order [Private Final]",
+            "29-29 function send (String) <  [Final]",
+            "31-33 initializer init < Order []",
+            "35-35 constructor constructor (Long) < Order [Public]",
+            "37-37 type_alias Lines : List<String> < Order [Public]",
+            "39-41 companion_object Factory < Order [Public Final]",
+            "40-40 function empty : Order < Factory [Public Final Static]",
+            "43-43 class Line < Order [Public Final]",
+            "43-43 constructor constructor (String=) < Line [Public]",
+            "43-43 property text : String < Line [Public Final Val]",
+            "43-43 anonymous_object  < constructor [Private Final]",
+            "43-43 property dash <  [Public Final Val]",
+            "45-51 property listener < Order [Public Final Val]",
+            "45-51 anonymous_object  < listener [Private Final]",
+            "46-50 function run <  [Final]",
+            "47-47 function log (String) < run [Private Final]",
+            "48-48 class Local < run [Private Final]",
+            "48-48 constructor constructor (Long) < Local [Public]",
+            "48-48 property at : Long < Local [Public Final Val]",
+            "53-62 function total : Int < Order [Public Final]",
+            "54-56 anonymous_object  < total [Private Final]",
+            "55-55 function passes (Int) <  [Final]",
+            "58-58 function doubled < total [Private Final]",
+            "65-83 enum_class Kind <  [Public Final]",
+            "65-65 constructor constructor (Int) < Kind [Private]",
+            "65-65 property corners : Int < Kind [Public Final Val]",
+            "66-66 enum_entry TRIANGLE < Kind [Public Static]",
+            "67-75 enum_entry SQUARE < Kind [Public Static]",
+            "68-70 initializer init < SQUARE []",
+            "72-72 property half < SQUARE [Public Final Val]",
+            "74-74 function area (Int) < SQUARE [Final]",
+            "76-78 enum_entry OTHER < Kind [Public Static]",
+            "76-78 anonymous_object  < OTHER [Private Final]",
+            "77-77 function passes (Int) <  [Final]",
+            "80-80 function area (Int) < Kind [Public Open]",
+            "82-82 companion_object Companion < Kind [Public Final]",
+            "85-85 class Empty <  [Public Final]",
+            "87-87 class Parenthesised <  [Public Final]",
+            "87-87 constructor constructor < Parenthesised [Public]",
+            "89-89 type_alias Orders : Map<String, List<Order?>> <  [Public]",
+            "91-91 function top (suspend (Int) -> Unit=) : Unit <  [Public Final Static]",
+        ]
+        assert facts.declared_namespace == "shop.orders" && facts.lines == 91 && facts.origin == .Written
+    }
+}
+
+test "every element kind of the table but the file is read from the corpus" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("kinds")?
+        let seen: Vec<str> = ["kotlin.file"]
+        for d in facts.declarations { seen.push(d.kind.clone()) }
+        for k in manifest().element_kinds { assert seen.contains(k.id) }
+    }
+}
+
+test "visibility, abstractness, mutability, static, origin and signatures" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("properties")?
+        assert findings(facts) == []
+        assert rows(facts) == [
+            "3-25 class Shape <  [Public Abstract]",
+            "3-3 constructor constructor (Int) < Shape [Subtypes]",
+            "3-3 property sides : Int < Shape [Public Final Val]",
+            "4-4 property area : Double < Shape [Public Abstract Val]",
+            "5-5 property name : String < Shape [Public Open Val]",
+            "6-6 property fixed < Shape [Public Final Val]",
+            "7-7 property hidden < Shape [Subtypes Final Var]",
+            "8-8 property later : String < Shape [Module Final Var]",
+            "9-10 property counted : Int < Shape [Public Final Var]",
+            "11-12 property computed : Int < Shape [Public Final Val]",
+            "13-17 property written : Int < Shape [Public Final Var]",
+            "18-18 property inline : Int < Shape [Public Final Val]",
+            "19-19 property lazily < Shape [Public Final Val]",
+            "19-19 anonymous_object  < lazily [Private Final]",
+            "19-19 function run <  [Final]",
+            "21-21 function draw < Shape [Public Open]",
+            "22-22 function erase < Shape [Public Final]",
+            "23-23 function secret < Shape [Private Final]",
+            "24-24 function measure : Double < Shape [Subtypes Abstract]",
+            "27-32 class Square <  [Public Final]",
+            "28-28 property area < Square [Final Val]",
+            "29-29 property name < Square [Final Val]",
+            "30-30 function draw < Square [Final]",
+            "31-31 function measure < Square [Final]",
+            "34-36 class Figure <  [Public Abstract]",
+            "35-35 class Frame < Figure [Public Open]",
+            "38-46 interface Named <  [Public Abstract]",
+            "39-39 property id : Long < Named [Public Abstract Val]",
+            "40-41 property label : String < Named [Public Open Val]",
+            "42-42 property alias : String < Named [Public Abstract Var]",
+            "43-43 function rename (String) < Named [Public Abstract]",
+            "44-44 function greet < Named [Public Open]",
+            "45-45 function helper < Named [Private Final]",
+            "48-49 property lastChar on String : Char <  [Public Final Val Static]",
+            "51-51 property counter <  [Public Final Var Static]",
+            "53-53 function orNothing<T> on List<T>? : List<T> <  [Public Final Static]",
+            "55-55 function times on Int (String; vararg String; String=) : String <  [Public Final Static]",
+            "57-57 function load (String) <  [Public Final Static]",
+            "59-59 function load (String; Int) <  [Public Final Static]",
+            "61-63 function load (Map<String, List<Int>>) <  [Public Final Static]",
+            "65-65 function platform : String <  [Public Final Static]",
+            "67-67 function current : String <  [Public Final Static]",
+            "69-69 function a name with spaces <  [Public Final Static]",
+            "71-71 object Hidden <  [Private Final]",
+            "73-73 class Id <  [Public Final]",
+            "73-73 constructor constructor (Long) < Id [Public]",
+            "73-73 property value : Long < Id [Public Final Val]",
+            "75-77 class Service <  [Public Final]",
+            "75-75 constructor constructor (Store) < Service [Private]",
+            "75-75 property store : Store < Service [Private Final Val]",
+            "76-76 constructor constructor < Service [Public]",
+            "79-79 enum_class Level <  [Public Final]",
+            "79-79 enum_entry LOW < Level [Public Static]",
+            "79-79 enum_entry HIGH < Level [Public Static]",
+            "81-84 class Stub <  [Public Final Generated]",
+            "83-83 property id < Stub [Public Final Val]",
+        ]
+    }
+}
+
+test "modifiers keep the language's words" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("properties")?
+        let words: Vec<str> = []
+        for d in facts.declarations {
+            if d.modifiers.len() > 0 && !words.contains(std.text.join(d.modifiers, " ")) {
+                words.push(std.text.join(d.modifiers, " "))
+            }
+        }
+        for expected in ["sealed", "abstract", "open", "protected", "internal lateinit", "final override", "expect", "actual", "private data", "value"] {
+            assert words.contains(expected)
+        }
+    }
+}
+
+test "the package and the imports are read" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("kinds")?
+        let imports: Vec<str> = []
+        for i in facts.imports {
+            let star = if i.is_wildcard { ".*" } else { "" }
+            imports.push("${i.line} ${std.text.join(i.path, ".")}${star} ${i.alias}")
+        }
+        assert imports == ["4 kotlin.math.PI ", "5 kotlin.math.sqrt root", "6 shop.util.* "]
+    }
+}
+
+test "a header comment marks a whole file as generated, and an annotation one declaration" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("generated")?
+        assert facts.origin == .Generated && facts.declarations.len() == 1
+        assert facts.declarations[0].origin == .Generated
+    }
+}
+
+test "text the grammar cannot take keeps what can be read" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("broken")?
+        assert findings(facts) == []
+        let names: Vec<str> = []
+        for d in facts.declarations { names.push(d.name.clone()) }
+        assert names == ["Half", "constructor", "id", "missing", "open", "after"]
+    }
+}
+
+test "reading a file twice gives the same facts" {
+    provide { std.sys.SystemFs } {
+        for name in ["kinds", "properties", "broken"] { assert sample(name)? == sample(name)? }
+    }
+}
+
+/// The stream with every node given another symbol: a tree the grammar never makes.
+priv fn shuffled(stream: Vec<u8>, step: u64) -> str {
+    let out: Vec<str> = []
+    for line in std.text.from_utf8_lossy(stream.view_of()).split("\n") {
+        let cells = line.split("\t")
+        if cells.len() < 3 || cells[0] != "N" {
+            out.push(line.clone())
+            continue
+        }
+        let symbol = std.text.parse_u64(cells[2]) ?? 0
+        if symbol != 65535 { let _ = cells.replace(2, "${(symbol + step) % 300}") ?? "" }
+        out.push(std.text.join(cells, "\t"))
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn mangled(step: u64) -> Vec<str> needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, SourceMismatch, std.NotFound,
+} {
+    let source = std.sys.Fs.read("$CORPUS/corpus/kinds.kt")?
+    let stream = std.sys.Fs.read("$CORPUS/golden/header.syntax")?
+    for b in std.sys.Fs.read("$CORPUS/golden/kinds.syntax")? { stream.push(b) }
+    let text = shuffled(stream, step)
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, source.len())
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    let done: Vec<aleph.core.SyntaxTree> = []
+    let bytes: [u8] = text
+    reader.push(bytes, mut done)?
+    reader.finish()?
+    let symbols = Symbols.new(reader.grammar)?
+    let tree = done.pop()?
+    findings(extract(symbols, "kinds.kt", move source, move tree)?)
+}
+
+priv fn kinds_keys() -> Vec<str> {
+    [
+        "value:LIMIT", "type:Audited", "type:Audited|constructor:(Int)", "type:Audited|value:level", "type:Port",
+        "type:Port|callable:send(String)", "type:Check", "type:Check|callable:passes(Int)", "type:Registry",
+        "type:Registry|value:count", "type:Registry|callable:send(String)", "type:Order",
+        "type:Order|constructor:(Long,String,Int)", "type:Order|value:id", "type:Order|value:note",
+        "type:Order|type:^Marker", "type:Order|type:^Port", "type:Order|type:^Port|callable:send(String)",
+        "type:Order|initializer:", "type:Order|constructor:(Long)", "type:Order|type:Lines",
+        "type:Order|type:Factory", "type:Order|type:Factory|callable:empty()", "type:Order|type:Line",
+        "type:Order|type:Line|constructor:(String)", "type:Order|type:Line|value:text",
+        "type:Order|type:Line|constructor:(String)|type:",
+        "type:Order|type:Line|constructor:(String)|type:|value:dash", "type:Order|value:listener",
+        "type:Order|value:listener|type:^Runnable", "type:Order|value:listener|type:^Runnable|callable:run()",
+        "type:Order|value:listener|type:^Runnable|callable:run()|callable:log(String)",
+        "type:Order|value:listener|type:^Runnable|callable:run()|type:Local",
+        "type:Order|value:listener|type:^Runnable|callable:run()|type:Local|constructor:(Long)",
+        "type:Order|value:listener|type:^Runnable|callable:run()|type:Local|value:at",
+        "type:Order|callable:total()", "type:Order|callable:total()|type:^Check",
+        "type:Order|callable:total()|type:^Check|callable:passes(Int)",
+        "type:Order|callable:total()|callable:doubled()", "type:Kind", "type:Kind|constructor:(Int)",
+        "type:Kind|value:corners", "type:Kind|value:TRIANGLE", "type:Kind|value:SQUARE",
+        "type:Kind|value:SQUARE|initializer:", "type:Kind|value:SQUARE|value:half",
+        "type:Kind|value:SQUARE|callable:area(Int)", "type:Kind|value:OTHER", "type:Kind|value:OTHER|type:^Check",
+        "type:Kind|value:OTHER|type:^Check|callable:passes(Int)", "type:Kind|callable:area(Int)",
+        "type:Kind|type:Companion", "type:Empty", "type:Parenthesised", "type:Parenthesised|constructor:()",
+        "type:Orders", "callable:top(suspend (Int) -> Unit)",
+    ]
+}
+
+priv fn properties_keys() -> Vec<str> {
+    [
+        "type:Shape", "type:Shape|constructor:(Int)", "type:Shape|value:sides", "type:Shape|value:area",
+        "type:Shape|value:name", "type:Shape|value:fixed", "type:Shape|value:hidden", "type:Shape|value:later",
+        "type:Shape|value:counted", "type:Shape|value:computed", "type:Shape|value:written",
+        "type:Shape|value:inline", "type:Shape|value:lazily", "type:Shape|value:lazily|type:^Runnable",
+        "type:Shape|value:lazily|type:^Runnable|callable:run()", "type:Shape|callable:draw()",
+        "type:Shape|callable:erase()", "type:Shape|callable:secret()", "type:Shape|callable:measure()",
+        "type:Square", "type:Square|value:area", "type:Square|value:name", "type:Square|callable:draw()",
+        "type:Square|callable:measure()", "type:Figure", "type:Figure|type:Frame", "type:Named",
+        "type:Named|value:id", "type:Named|value:label", "type:Named|value:alias",
+        "type:Named|callable:rename(String)", "type:Named|callable:greet()", "type:Named|callable:helper()",
+        "value:String.lastChar", "value:counter", "callable:List<T>?.orNothing()",
+        "callable:Int.times(String,String...,String)", "callable:load(String)", "callable:load(String,Int)",
+        "callable:load(Map<String, List<Int>>)", "callable:platform()", "callable:current()",
+        "callable:a name with spaces()", "type:Hidden", "type:Id", "type:Id|constructor:(Long)",
+        "type:Id|value:value", "type:Service", "type:Service|constructor:(Store)", "type:Service|value:store",
+        "type:Service|constructor:()", "type:Level", "type:Level|value:LOW", "type:Level|value:HIGH", "type:Stub",
+        "type:Stub|value:id",
+    ]
+}
+
+priv fn keys_of(name: str) -> Vec<str> needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, SourceMismatch, std.NotFound,
+} {
+    let categories = aleph.core.categories_of([manifest()])
+    aleph.core.declaration_keys(categories, sample(name)?.declarations)
+}
+
+// History follows elements by these: a change here renames rows in every stored revision.
+test "the keys of the corpus are pinned" {
+    provide { std.sys.SystemFs } {
+        assert keys_of("kinds")? == kinds_keys()
+        assert keys_of("properties")? == properties_keys()
+    }
+}
+
+test "reformatting and comments change no key, inside types neither" {
+    provide { std.sys.SystemFs } {
+        assert keys_of("reformatted")? == properties_keys()
+        let before = sample("properties")?
+        let after = sample("reformatted")?
+        for i in 0..before.declarations.len() {
+            assert before.declarations[i].signature == after.declarations[i].signature
+            assert before.declarations[i].line_start != after.declarations[i].line_start
+        }
+    }
+}
+
+test "overloads that differ in bounds or context alone keep keys of their own" {
+    provide { std.sys.SystemFs } {
+        let keys = keys_of("overloads")?
+        for expected in [
+            "callable:same(T)<T:Number>", "callable:same(T)<T:CharSequence>", "callable:alone(T)",
+            "callable:note(String){Logger}", "callable:note(String){Metrics}", "callable:named()", "callable:any(dynamic)",
+            "callable:documented(String)", "callable:spread(String...)", "callable:init()", "type:Holder|initializer:",
+            "type:Holder|constructor:()", "type:Holder|callable:constructor()",
+        ] {
+            assert keys.contains(expected)
+        }
+    }
+}
+
+test "what a reader could take for something else is told apart" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("overloads")?
+        // A file that only has a generated name in its Java facade was written by hand.
+        assert facts.origin == .Written && facts.status == .Parsed
+        let long: Vec<str> = []
+        for d in facts.declarations {
+            if d.name == "first" { long.push(d.signature.parameters[0].type_text.clone()) }
+            if d.name == "toString" { assert d.properties.visibility is .None }
+            if d.name == "hashCode" { assert d.properties.visibility == .Some(.Public) }
+            if d.name == "documented" { assert !d.signature.parameters[0].is_variadic }
+            if d.name == "spread" { assert d.signature.parameters[0].is_variadic }
+            if d.name == "named" { assert d.signature.context == ["Logger"] }
+        }
+        // Types that differ only after the cut stay apart.
+        assert long.len() == 2 && long[0] != long[1] && long[0].len() <= 200
+    }
+}
+
+test "a file that was not read says so" {
+    provide { std.sys.SystemFs } {
+        let stream = std.sys.Fs.read("$CORPUS/golden/header.syntax")?
+        for b in std.bytes.of_str("F\t1\t10\nE\t1\ttoo_deep\t0\t0\nZ\t1\n") { stream.push(b) }
+        let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+        sizes.insert(1, 10)
+        let reader = aleph.core.SyntaxReader.new(move sizes)
+        let done: Vec<aleph.core.SyntaxTree> = []
+        reader.push(stream.view_of(), mut done)?
+        let symbols = Symbols.new(reader.grammar)?
+        let tree = done.pop()?
+        let source: Vec<u8> = std.bytes.of_str("fun a() {}")
+        let facts = extract(symbols, "a.kt", move source, move tree)?
+        assert facts.status == .TooDeep && facts.declarations.len() == 0
+    }
+}
+
+test "a source that is not the text of the tree is refused" {
+    provide { std.sys.SystemFs } {
+        let stream = std.sys.Fs.read("$CORPUS/golden/header.syntax")?
+        for b in std.sys.Fs.read("$CORPUS/golden/kinds.syntax")? { stream.push(b) }
+        let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+        sizes.insert(1, std.sys.Fs.read("$CORPUS/corpus/kinds.kt")?.len())
+        let reader = aleph.core.SyntaxReader.new(move sizes)
+        let done: Vec<aleph.core.SyntaxTree> = []
+        reader.push(stream.view_of(), mut done)?
+        let symbols = Symbols.new(reader.grammar)?
+        let tree = done.pop()?
+        let parsed = tree.bytes
+        let source = std.sys.Fs.read("$CORPUS/corpus/kinds.kt")?
+        source.truncate(source.len() - 1)
+        let outcome: Result<aleph.core.FileFacts, SourceMismatch> = try extract(symbols, "kinds.kt", move source, move tree)
+        match outcome {
+            .Err(e) => assert e.parsed_bytes == parsed && e.source_bytes == parsed - 1,
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+test "a tree and a text the grammar would never give are read without a trap, into sound facts" {
+    provide { std.sys.SystemFs } {
+        for step in 1..60 { assert mangled(step * 7)? == [] }
+    }
+}

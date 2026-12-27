@@ -10,8 +10,9 @@
 - The API and the worker talk only through PostgreSQL. The worker records the repositories it finds; the API registers
   one of those and queues its index job (`persistence.md`).
 - **Parser tools** (`tools/`; Kotlin is built, [syntax-format.md](syntax-format.md)): one per language, not called yet.
-  The worker will run them as subprocesses with a time limit and read
-  a syntax-tree stream from their standard output. A tool that crashes or hangs costs one file batch, not the worker.
+  The worker's runner for them (`apps/aleph-worker/parser.blood`) starts them as subprocesses over a batch of files and
+  reads a syntax-tree stream from their standard output. A file that crashes or hangs a tool costs that file, not the
+  worker.
 
 ## Vocabulary
 
@@ -27,6 +28,9 @@ A plugin is a **platform** (modules, packages and name resolution, shared by the
 file that names them. Shipped: the `jvm` platform and `kotlin`.
 
 `aleph.core.validate` checks that the plugins fit together; the API and the worker refuse to start when they do not.
+
+A language reads one file into facts; its platform assembles the facts of all files into elements ([plugins.md](plugins.md)
+"From files to elements"). Both are pure functions that no process calls yet.
 
 The contract, the categories, the kind tables and the steps for adding a language or framework are in
 [plugins.md](plugins.md).

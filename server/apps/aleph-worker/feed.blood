@@ -1,0 +1,108 @@
+/// The files of one language on their way through the parser. Each is taken from the commit when
+/// the parser has room for it, so the text of no more than a batch is held.
+namespace aleph_worker
+
+/// A source file to be parsed.
+pub struct Wanted {
+    pub path: str,
+    pub oid: git.Oid,
+    /// The worker stopped twice while reading it, so it is not read again.
+    pub stopped: bool,
+}
+
+/// A run of one parser over the files of one language. It is closed when done, and after a failure.
+pub linear struct Feed {
+    priv parser: Parser,
+    priv files: Vec<Wanted>,
+    priv next: u64,
+    priv ended: bool,
+    priv max_file_bytes: u64,
+    /// A batch is one file, and each is named before it is read.
+    priv one_by_one: bool,
+    /// Whether the next file has been named.
+    priv announced: bool,
+}
+
+/// One step of a feed.
+pub enum Fed {
+    /// A file, parsed or not, with its size where the commit says it.
+    Given { read: Read, size: Option<u64> },
+    /// The file that the next step reads from the repository, said only of a feed that goes one by
+    /// one: whoever records it then knows what the worker was at, should it stop there.
+    Taking { path: str },
+    /// Nothing yet: take another step.
+    Waiting,
+    /// Every file has been given.
+    Over,
+}
+
+pub fn Feed.open(
+    move settings: ParserSettings, plugin: aleph.core.Plugin, move files: Vec<Wanted>, one_by_one: bool,
+) -> Feed needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ParserError } {
+    let fitted = move settings
+    if one_by_one { fitted.batch_files = 1 }
+    let max_file_bytes = fitted.max_file_bytes
+    Feed { parser: Parser.open(fitted, plugin)?, files, next: 0, ended: false, max_file_bytes, one_by_one, announced: false }
+}
+
+/// What names the kinds of the nodes of this feed's trees.
+pub fn Feed.grammar(f: Feed) -> aleph.core.Grammar { f.parser.grammar().to_owned() }
+
+/// Skipped without reaching the parser.
+priv fn left_out(wanted_path: str, reason: str, size: Option<u64>) -> Fed {
+    let none: Vec<u8> = []
+    Fed.Given { read: Read.Skipped { path: wanted_path.clone(), source: none, reason: reason.clone() }, size }
+}
+
+/// Takes the next file to the parser.
+priv fn Feed.add_next(mut f: Feed, mut opened: Opened) -> Fed needs { std.sys.Fs } fails { Failure } {
+    let at = f.next
+    f.next += 1
+    let path = f.files[at].path.clone()
+    let oid = f.files[at].oid
+    if f.files[at].stopped { return left_out(path, "WORKER_STOPPED", .None) }
+    let .Some(header) = opened.header(oid)? else { return left_out(path, "TOO_LARGE", .None) }
+    if !(header.kind is .Blob) { fail failure(.Corrupt, "") }
+    if header.size > f.max_file_bytes { return left_out(path, "TOO_LARGE", .Some(header.size)) }
+    let bytes = opened.blob(oid)?
+    f.parser.add(ParserFile { path, blob: oid.to_hex(), bytes })
+    .Waiting
+}
+
+/// One file, or one short wait for the parser.
+pub fn Feed.step(mut f: Feed, mut opened: Opened) -> Fed
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ParserError, Failure } {
+    match move f.parser.step()? {
+        .Working => .Waiting,
+        .Idle => {
+            if f.next < f.files.len() {
+                if f.one_by_one && !f.announced && !f.files[f.next].stopped {
+                    f.announced = true
+                    return .Taking { path: f.files[f.next].path.clone() }
+                }
+                f.announced = false
+                return f.add_next(mut opened)?
+            }
+            if f.ended { return .Over }
+            f.ended = true
+            f.parser.end()
+            .Waiting
+        },
+        .Parsed { file, tree } => {
+            let ParserFile { path, blob: _, bytes } = move file
+            let size = bytes.len()
+            Fed.Given { read: Read.Parsed { path, source: bytes, tree }, size: .Some(size) }
+        },
+        .Skipped { file, reason } => {
+            let ParserFile { path, blob: _, bytes } = move file
+            let size = bytes.len()
+            Fed.Given { read: Read.Skipped { path, source: bytes, reason: reason.word() }, size: .Some(size) }
+        },
+    }
+}
+
+/// Kills the parser if it runs, and removes its files.
+pub fn Feed.close(move f: Feed) needs { std.sys.Fs, std.sys.Process } {
+    let Feed { parser, files: _, next: _, ended: _, max_file_bytes: _, one_by_one: _, announced: _ } = move f
+    parser.close()
+}

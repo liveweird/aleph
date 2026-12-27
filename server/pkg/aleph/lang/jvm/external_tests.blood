@@ -1,0 +1,36 @@
+namespace aleph.lang.jvm
+
+test "a name from outside becomes a group, a package, a type and a member, each once" {
+    let x = new_externals(10)
+    let builder = outside_element(mut x, "org.jetbrains.exposed.sql.Table.Dual.select", false, false)
+    let again = outside_element(mut x, "org.jetbrains.exposed.sql.Table.Dual.select", false, false)
+    assert builder == again
+    let names: Vec<str> = []
+    for e in x.elements { names.push("${e.kind} ${e.qualified_name}") }
+    assert names == [
+        "jvm.external_group org.jetbrains", "jvm.external_package org.jetbrains.exposed.sql",
+        "jvm.external_type org.jetbrains.exposed.sql.Table.Dual",
+        "jvm.external_callable org.jetbrains.exposed.sql.Table.Dual.select",
+    ]
+    let function = outside_element(mut x, "kotlin.math.max", false, false)
+    let package = outside_element(mut x, "io.ktor.server.routing", false, true)
+    assert x.elements[function - 10].kind == "jvm.external_callable"
+    assert x.elements[package - 10].kind == "jvm.external_package"
+    let long = "a.".repeat(MAX_PARTS + 5)
+    let whole = outside_element(mut x, long, false, false)
+    assert x.elements[whole - 10].kind == "jvm.external_package"
+}
+
+test "a value read after a type is a value the type holds, and a type or a function otherwise" {
+    let x = new_externals(0)
+    let constant = outside_element(mut x, "java.util.concurrent.TimeUnit.SECONDS", true, false)
+    assert x.elements[constant].kind == "jvm.external_value"
+    assert x.elements[x.elements[constant].parent ?? 0].qualified_name == "java.util.concurrent.TimeUnit"
+    let property = outside_element(mut x, "kotlinx.coroutines.Dispatchers.IO", true, false)
+    assert x.elements[property].kind == "jvm.external_value"
+    let object_alone = outside_element(mut x, "kotlin.math.PI", true, false)
+    assert x.elements[object_alone].kind == "jvm.external_type"
+    assert constant_shaped("MAX_VALUE") && constant_shaped("UTF_8") && !constant_shaped("Get") && !constant_shaped("T")
+    assert is_constant_of_a_type("java.math.BigDecimal.ZERO")
+    assert !is_constant_of_a_type("kotlin.math.PI") && !is_constant_of_a_type("a.Outer.Inner")
+}

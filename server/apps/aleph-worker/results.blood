@@ -1,0 +1,530 @@
+/// Writing what a revision found: kinds, elements, dependencies, unresolved names, sums and counts.
+/// What the tables ask of a writer is in the comment of migration 6 (`results_tables.blood`). Every
+/// batch is one transaction, fenced on the claim as in `revision.blood`, with a renewed lease; false,
+/// and nothing written, when the job may not go on.
+namespace aleph_worker
+
+/// The most characters each text column holds; a longer one keeps its start and a digest.
+priv const NAME_LIMIT: u64 = 256
+priv const QUALIFIED_LIMIT: u64 = 700
+priv const DETAIL_LIMIT: u64 = 500
+priv const COMPONENT_LIMIT: u64 = 50
+
+/// The stored ids of the kinds the plugins declare, by their names.
+pub struct KindIds {
+    pub elements: std.BTreeMap<str, i64>,
+    pub dependencies: std.BTreeMap<str, i64>,
+    /// The names of the kinds stored with another category than a plugin declares for them.
+    pub changed: Vec<str>,
+}
+
+/// What a kind of element says about every element of it.
+@derive(Copy)
+priv struct ElementShape {
+    category: aleph.core.ElementCategory,
+    external: bool,
+}
+
+@derive(sql.Row)
+priv struct KindRow {
+    id: i64,
+    target: str,
+    name: str,
+    category: str,
+}
+
+pub fn element_category_word(category: aleph.core.ElementCategory) -> str {
+    match category {
+        .Module => "MODULE",
+        .Namespace => "NAMESPACE",
+        .File => "FILE",
+        .Type => "TYPE",
+        .Extension => "EXTENSION",
+        .Callable => "CALLABLE",
+        .Value => "VALUE",
+    }
+}
+
+pub fn dependency_category_word(category: aleph.core.DependencyCategory) -> str {
+    match category {
+        .Import => "IMPORT",
+        .Inheritance => "INHERITANCE",
+        .Realization => "REALIZATION",
+        .Extension => "EXTENSION",
+        .TypeUse => "TYPE_USE",
+        .Call => "CALL",
+        .Access => "ACCESS",
+        .Annotation => "ANNOTATION",
+        .Wiring => "WIRING",
+    }
+}
+
+priv fn certainty_word(certainty: aleph.core.Certainty) -> str {
+    match certainty {
+        .Exact => "EXACT",
+        .Container => "CONTAINER",
+        .Candidate => "CANDIDATE",
+    }
+}
+
+priv fn reason_word(reason: aleph.core.Unbound) -> str {
+    match reason {
+        .NotFound => "NOT_FOUND",
+        .ReceiverUnknown => "RECEIVER_UNKNOWN",
+        .TooMany => "TOO_MANY",
+    }
+}
+
+priv fn level_word(level: aleph.core.Level) -> str {
+    match level {
+        .Module => "MODULE",
+        .Namespace => "NAMESPACE",
+        .File => "FILE",
+        .Declaration => "DECLARATION",
+        .Member => "MEMBER",
+    }
+}
+
+priv fn visibility_word(visibility: aleph.core.Visibility) -> str {
+    match visibility {
+        .Public => "PUBLIC",
+        .Module => "MODULE",
+        .Namespace => "NAMESPACE",
+        .Subtypes => "SUBTYPES",
+        .Private => "PRIVATE",
+    }
+}
+
+priv fn abstractness_word(abstractness: aleph.core.Abstractness) -> str {
+    match abstractness {
+        .Abstract => "ABSTRACT",
+        .Open => "OPEN",
+        .Final => "FINAL",
+    }
+}
+
+priv fn origin_word(origin: aleph.core.Origin) -> str {
+    match origin {
+        .Written => "WRITTEN",
+        .Generated => "GENERATED",
+        .Synthesized => "SYNTHESIZED",
+    }
+}
+
+/// A text of the repository as a column takes it: PostgreSQL stores no NUL, and no more than
+/// `limit`.
+pub fn stored_text(text: str, limit: u64) -> str {
+    if !text.contains("\u{0}") { return aleph.core.bounded(text, limit) }
+    let out = ""
+    for c in text.chars() { std.text.push_char(mut out, if c == std.text.Char(0) { std.text.Char(32) } else { c }) }
+    aleph.core.bounded(out, limit)
+}
+
+/// The text PostgreSQL reads as an array of these words.
+pub fn text_array(words: [str]) -> str {
+    let out = "{"
+    for i in 0..words.len() {
+        if i > 0 { out.push(",") }
+        out.push("\"")
+        for c in words[i].chars() {
+            if c == std.text.Char(34) || c == std.text.Char(92) { out.push("\\") }
+            if c != std.text.Char(0) { std.text.push_char(mut out, c) }
+        }
+        out.push("\"")
+    }
+    out.push("}")
+    out
+}
+
+priv fn number_array(numbers: [u64]) -> str {
+    let out = "{"
+    for i in 0..numbers.len() {
+        if i > 0 { out.push(",") }
+        out.push("${numbers[i]}")
+    }
+    out.push("}")
+    out
+}
+
+/// Renews the lease of a job that may go on. The writes of a transaction follow it.
+priv fn held(claim: Claim, now: i64, lease_ms: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let until = now + lease_ms
+    let found: Option<i64> = sql"UPDATE index_jobs SET running_ms = running_ms + GREATEST(0, $now - heartbeat_at), heartbeat_at = $now, lease_until = $until WHERE id = ${claim.job} AND lease_owner = ${claim.owner} AND attempt = ${claim.attempt} AND status = 'RUNNING' AND cancel_requested_at IS NULL RETURNING id".scalar_opt<i64>()?
+    found is .Some(_)
+}
+
+/// Says how many files of the phase are done.
+pub fn progress(claim: Claim, done: u64, now: i64, lease_ms: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let files = done.to_i64()
+    let until = now + lease_ms
+    sql"UPDATE index_jobs SET files_done = $files, current_path = NULL, running_ms = running_ms + GREATEST(0, $now - heartbeat_at), heartbeat_at = $now, lease_until = $until WHERE id = ${claim.job} AND lease_owner = ${claim.owner} AND attempt = ${claim.attempt} AND status = 'RUNNING' AND cancel_requested_at IS NULL".exec()? == 1
+}
+
+/// Starts the second pass over `total` files.
+pub fn resolving(claim: Claim, total: u64) -> bool needs { sql.Db } fails { sql.Error } {
+    let files = total.to_i64()
+    sql"UPDATE index_jobs SET phase = 'RESOLVING', files_total = $files, files_done = 0 WHERE id = ${claim.job} AND lease_owner = ${claim.owner} AND attempt = ${claim.attempt} AND status = 'RUNNING' AND cancel_requested_at IS NULL".exec()? == 1
+}
+
+/// Records the kinds the plugins declare, where they are new, and reads their ids. A kind keeps
+/// its category for good, since the rows of earlier revisions point to it: one stored with another
+/// category than a plugin declares now is answered in `changed`, and nothing is written with it.
+pub fn record_kinds(plugins: [aleph.core.Plugin]) -> KindIds needs { sql.Db } fails { sql.Error } {
+    for i in 0..plugins.len() {
+        for k in plugins[i].element_kinds {
+            let word = element_category_word(k.category)
+            let _ = sql"INSERT INTO kinds (target, name, plugin, category) VALUES ('ELEMENT', ${k.id}, ${plugins[i].id}, $word) ON CONFLICT (target, name) DO NOTHING".exec()?
+        }
+        for k in plugins[i].dependency_kinds {
+            let word = dependency_category_word(k.category)
+            let _ = sql"INSERT INTO kinds (target, name, plugin, category) VALUES ('DEPENDENCY', ${k.id}, ${plugins[i].id}, $word) ON CONFLICT (target, name) DO NOTHING".exec()?
+        }
+    }
+    let declared: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for i in 0..plugins.len() {
+        for k in plugins[i].element_kinds { declared.insert("ELEMENT ${k.id}", element_category_word(k.category)) }
+        for k in plugins[i].dependency_kinds { declared.insert("DEPENDENCY ${k.id}", dependency_category_word(k.category)) }
+    }
+    let out = KindIds { elements: std.BTreeMap.new(), dependencies: std.BTreeMap.new(), changed: [] }
+    for row in sql"SELECT id::BIGINT AS id, target, name, category FROM kinds ORDER BY target, name".query_as<KindRow>()? {
+        if declared.get_cloned("${row.target} ${row.name}") is .Some(category) {
+            if category != row.category { out.changed.push(row.name.clone()) }
+        }
+        if row.target == "ELEMENT" {
+            out.elements.insert(row.name.clone(), row.id)
+        } else {
+            out.dependencies.insert(row.name.clone(), row.id)
+        }
+    }
+    out
+}
+
+/// One line for each element of a kind that has no id, in numbers only. Dependencies and names
+/// of such a kind are already refused by the sums.
+pub fn KindIds.unknown_elements(ids: KindIds, analysis: Analysis) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..analysis.elements.len() {
+        if !ids.elements.contains(analysis.elements[i].kind) { out.push("element=$i has an unknown kind") }
+    }
+    out
+}
+
+/// Adds dependencies to the revision.
+pub fn write_dependencies(
+    claim: Claim, revision: i64, rows: [aleph.core.Dependency], ids: KindIds, now: i64, lease_ms: i64,
+) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> bool {
+        provide { sql.InTx(tx.id()) } {
+            if held(claim, now, lease_ms)? {
+                insert_dependencies(revision, rows, ids)?
+                true
+            } else {
+                false
+            }
+        }
+    })?
+}
+
+priv fn insert_dependencies(revision: i64, rows: [aleph.core.Dependency], ids: KindIds) needs { sql.Db } fails { sql.Error } {
+    let columns: Vec<str> = ["revision_id", "source_id", "target_id", "kind_id", "certainty", "count", "lines", "note"]
+    let _ = sql.insert_many("dependencies", columns.view_of(), rows, |row, mut values| {
+        values.push(sql.int(revision))
+        values.push(sql.int(row.source.to_i64()))
+        values.push(sql.int(row.target.to_i64()))
+        values.push(sql.int(ids.dependencies.get_cloned(row.kind) ?? 0))
+        values.push(sql.text(certainty_word(row.certainty)))
+        values.push(sql.int(row.count.to_i64()))
+        values.push(sql.text(number_array(row.lines.view_of())))
+        values.push(if row.note == "" { sql.null() } else { sql.text(stored_text(row.note, DETAIL_LIMIT)) })
+    })?
+}
+
+/// An unresolved row with its id in the revision.
+pub struct Numbered {
+    pub id: u64,
+    pub row: aleph.core.Unresolved,
+}
+
+/// Adds the names that nothing was found for.
+pub fn write_unresolved(
+    claim: Claim, revision: i64, rows: [Numbered], ids: KindIds, now: i64, lease_ms: i64,
+) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> bool {
+        provide { sql.InTx(tx.id()) } {
+            if held(claim, now, lease_ms)? {
+                insert_unresolved(revision, rows, ids)?
+                true
+            } else {
+                false
+            }
+        }
+    })?
+}
+
+priv fn insert_unresolved(revision: i64, rows: [Numbered], ids: KindIds) needs { sql.Db } fails { sql.Error } {
+    let columns: Vec<str> = ["revision_id", "id", "source_id", "kind_id", "reason", "count", "first_line", "name"]
+    let _ = sql.insert_many("unresolved_references", columns.view_of(), rows, |numbered, mut values| {
+        values.push(sql.int(revision))
+        values.push(sql.int(numbered.id.to_i64()))
+        values.push(sql.int(numbered.row.source.to_i64()))
+        values.push(sql.int(ids.dependencies.get_cloned(numbered.row.kind) ?? 0))
+        values.push(sql.text(reason_word(numbered.row.reason)))
+        values.push(sql.int(numbered.row.count.to_i64()))
+        values.push(sql.int(numbered.row.line.to_i64()))
+        values.push(sql.text(stored_text(numbered.row.name, NAME_LIMIT)))
+    })?
+}
+
+/// What a row of `elements` needs beside its element: what the levels, the kinds and the source
+/// files say about each. `analysis` holds the rest.
+pub struct ElementRows {
+    priv shapes: std.BTreeMap<str, ElementShape>,
+    priv levels: aleph.core.Levels,
+    /// For a file element, the place of its source file among `paths`.
+    priv files: std.BTreeMap<u64, u64>,
+}
+
+/// `analysis.files` are those of `paths`, in the same order.
+pub fn ElementRows.new(plugins: [aleph.core.Plugin], analysis: Analysis) -> ElementRows {
+    let shapes: std.BTreeMap<str, ElementShape> = std.BTreeMap.new()
+    for i in 0..plugins.len() {
+        for k in plugins[i].element_kinds {
+            shapes.insert(k.id.clone(), ElementShape { category: k.category, external: k.external })
+        }
+    }
+    let files: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for i in 0..analysis.files.len() {
+        if analysis.files[i].element is .Some(element) { files.insert(element, i) }
+    }
+    ElementRows { shapes, levels: aleph.core.Levels.new(plugins, analysis.elements.view_of()), files }
+}
+
+/// The word of a source file in `files` and on its element.
+pub fn file_status_word(read: FileRead) -> str {
+    if read.skip_reason is .Some(_) { return "SKIPPED" }
+    if read.status is .Faulty { "SYNTAX_ERRORS" } else { "INDEXED" }
+}
+
+priv fn number(found: Option<u64>) -> sql.Val {
+    match found {
+        .Some(n) => sql.int(n.to_i64()),
+        .None => sql.null(),
+    }
+}
+
+/// Line 0 means none.
+priv fn line_value(line: u64) -> sql.Val {
+    if line == 0 { sql.null() } else { sql.int(line.to_i64()) }
+}
+
+priv fn flag(found: Option<bool>) -> sql.Val {
+    match found {
+        .Some(b) => sql.bool(b),
+        .None => sql.null(),
+    }
+}
+
+/// Adds the elements `ids` of the analysis. `paths` are those of the source files.
+pub fn write_elements(
+    claim: Claim, revision: i64, analysis: Analysis, about: ElementRows, paths: [str], kinds: KindIds, ids: [u64],
+    now: i64, lease_ms: i64,
+) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> bool {
+        provide { sql.InTx(tx.id()) } {
+            if held(claim, now, lease_ms)? {
+                insert_elements(revision, analysis, about, paths, kinds, ids)?
+                true
+            } else {
+                false
+            }
+        }
+    })?
+}
+
+priv fn insert_elements(
+    revision: i64, analysis: Analysis, about: ElementRows, paths: [str], kinds: KindIds, ids: [u64],
+) needs { sql.Db } fails { sql.Error } {
+    let columns: Vec<str> = [
+        "revision_id", "id", "parent_id", "size", "last_id", "kind_id", "category", "is_external", "is_test",
+        "is_mutable", "is_static", "origin", "visibility", "abstractness", "file_status", "module_id",
+        "namespace_id", "file_id", "declaration_id", "line_start", "line_end", "out_exact", "out_container",
+        "out_candidate", "in_exact", "in_container", "in_candidate", "connections", "refs", "unresolved", "name",
+        "qualified_name", "path", "key", "detail", "modifiers", "evidence",
+    ]
+    let _ = sql.insert_many("elements", columns.view_of(), ids, |id, mut values| {
+        let i = id
+        let source: Option<u64> = about.files.get_cloned(i)
+        let shape = about.shapes.get_cloned(analysis.elements[i].kind) ?? ElementShape { category: .Value, external: false }
+        let weight = analysis.rolled.weights[i].clone()
+        values.push(sql.int(revision))
+        values.push(sql.int(i.to_i64()))
+        values.push(number(analysis.elements[i].parent))
+        values.push(sql.int(weight.size.to_i64()))
+        values.push(if i < analysis.last_inside.len() { sql.int(analysis.last_inside[i].to_i64()) } else { sql.null() })
+        values.push(sql.int(kinds.elements.get_cloned(analysis.elements[i].kind) ?? 0))
+        values.push(sql.text(element_category_word(shape.category)))
+        values.push(sql.bool(shape.external))
+        values.push(sql.bool(analysis.elements[i].is_test))
+        values.push(flag(analysis.elements[i].properties.is_mutable))
+        values.push(flag(analysis.elements[i].properties.is_static))
+        values.push(sql.text(origin_word(analysis.elements[i].origin)))
+        values.push(match analysis.elements[i].properties.visibility {
+            .Some(v) => sql.text(visibility_word(v)),
+            .None => sql.null(),
+        })
+        values.push(match analysis.elements[i].properties.abstractness {
+            .Some(a) => sql.text(abstractness_word(a)),
+            .None => sql.null(),
+        })
+        values.push(match source {
+            .Some(at) => sql.text(file_status_word(analysis.files[at])),
+            .None => sql.null(),
+        })
+        values.push(number(about.levels.at(i, .Module)))
+        values.push(number(about.levels.at(i, .Namespace)))
+        values.push(number(about.levels.at(i, .File)))
+        values.push(number(about.levels.at(i, .Declaration)))
+        values.push(line_value(analysis.elements[i].line_start))
+        values.push(line_value(analysis.elements[i].line_end))
+        values.push(sql.int(weight.depends_on.exact.to_i64()))
+        values.push(sql.int(weight.depends_on.container.to_i64()))
+        values.push(sql.int(weight.depends_on.candidate.to_i64()))
+        values.push(sql.int(weight.used_by.exact.to_i64()))
+        values.push(sql.int(weight.used_by.container.to_i64()))
+        values.push(sql.int(weight.used_by.candidate.to_i64()))
+        values.push(sql.int(if shape.external { 0 } else { weight.connections.to_i64() }))
+        values.push(sql.int(weight.references.to_i64()))
+        values.push(sql.int(weight.unresolved.to_i64()))
+        values.push(sql.text(stored_text(analysis.elements[i].name, NAME_LIMIT)))
+        values.push(sql.text(stored_text(analysis.elements[i].qualified_name, QUALIFIED_LIMIT)))
+        values.push(match source {
+            .Some(at) => sql.text(paths[at].clone()),
+            .None => sql.null(),
+        })
+        values.push(sql.text(stored_text(analysis.elements[i].key, QUALIFIED_LIMIT)))
+        values.push(if analysis.elements[i].detail == "" {
+            sql.null()
+        } else {
+            sql.text(stored_text(analysis.elements[i].detail, DETAIL_LIMIT))
+        })
+        values.push(sql.text(text_array(analysis.elements[i].modifiers.view_of())))
+        values.push(if analysis.elements[i].evidence == "" {
+            sql.null()
+        } else {
+            sql.text(stored_text(analysis.elements[i].evidence, DETAIL_LIMIT))
+        })
+    })?
+}
+
+/// Adds sums of one level.
+pub fn write_rollups(
+    claim: Claim, revision: i64, level: aleph.core.Level, kind_names: [str], kinds: KindIds,
+    rows: [aleph.core.Rolled], now: i64, lease_ms: i64,
+) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> bool {
+        provide { sql.InTx(tx.id()) } {
+            if held(claim, now, lease_ms)? {
+                insert_rollups(revision, level, kind_names, kinds, rows)?
+                true
+            } else {
+                false
+            }
+        }
+    })?
+}
+
+priv fn insert_rollups(
+    revision: i64, level: aleph.core.Level, kind_names: [str], kinds: KindIds, rows: [aleph.core.Rolled],
+) needs { sql.Db } fails { sql.Error } {
+    let columns: Vec<str> = [
+        "revision_id", "level", "source_id", "target_id", "kind_id", "certainty", "count", "test_count",
+    ]
+    let word = level_word(level)
+    let _ = sql.insert_many("dependency_rollups", columns.view_of(), rows, |row, mut values| {
+        values.push(sql.int(revision))
+        values.push(sql.text(word.clone()))
+        values.push(sql.int(row.source.to_i64()))
+        values.push(sql.int(row.target.to_i64()))
+        values.push(sql.int(kinds.dependencies.get_cloned(kind_names[row.kind.to_u64()]) ?? 0))
+        values.push(sql.text(certainty_word(row.certainty)))
+        values.push(sql.int(row.count.to_i64()))
+        values.push(sql.int(row.test_count.to_i64()))
+    })?
+}
+
+/// One count of a revision.
+pub struct Count {
+    pub metric: str,
+    pub key: str,
+    pub value: u64,
+}
+
+priv fn add_count(mut out: Vec<Count>, metric: str, key: str, value: u64) {
+    if value > 0 { out.push(Count { metric: metric.clone(), key: stored_text(key, COMPONENT_LIMIT), value }) }
+}
+
+/// The counts that only the passes know; a count that is zero has no row. `elements` is by
+/// category, `dependencies.<certainty>` by dependency category, `resolution.<outcome>` by
+/// dependency kind, and `notes` and `faults` by reason. `analysis`/`passes` says that the passes
+/// ran, so that a revision that declares or refers to nothing is told from one made without them.
+pub fn result_counts(analysis: Analysis) -> Vec<Count> {
+    let out: Vec<Count> = [Count { metric: "analysis", key: "passes", value: 1 }]
+    for one in analysis.rolled.elements { add_count(mut out, "elements", element_category_word(one.category), one.count) }
+    for one in analysis.rolled.dependencies {
+        let category = dependency_category_word(one.category)
+        add_count(mut out, "dependencies.exact", category, one.totals.exact)
+        add_count(mut out, "dependencies.container", category, one.totals.container)
+        add_count(mut out, "dependencies.candidate", category, one.totals.candidate)
+    }
+    for (kind, tally) in analysis.kind_tallies.entries_cloned() {
+        add_count(mut out, "resolution.references", kind, tally.references)
+        add_count(mut out, "resolution.exact", kind, tally.exact)
+        add_count(mut out, "resolution.container", kind, tally.container)
+        add_count(mut out, "resolution.candidate", kind, tally.candidate)
+        add_count(mut out, "resolution.external", kind, tally.external)
+        add_count(mut out, "resolution.prefix", kind, tally.prefix)
+        add_count(mut out, "resolution.not_found", kind, tally.not_found)
+        add_count(mut out, "resolution.receiver_unknown", kind, tally.receiver_unknown)
+        add_count(mut out, "resolution.too_many", kind, tally.too_many)
+    }
+    for (reason, count) in analysis.note_reasons.entries_cloned() { add_count(mut out, "notes", reason, count) }
+    for (reason, count) in analysis.fault_reasons.entries_cloned() { add_count(mut out, "faults", reason, count) }
+    out
+}
+
+/// What produced the results, beside the worker and the plugins: a component and its version.
+pub struct Component {
+    pub component: str,
+    pub version: str,
+}
+
+/// Adds the counts of the passes and what made them.
+pub fn write_counts(
+    claim: Claim, revision: i64, counts: [Count], components: [Component], now: i64, lease_ms: i64,
+) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> bool {
+        provide { sql.InTx(tx.id()) } {
+            if held(claim, now, lease_ms)? {
+                insert_counts(revision, counts, components)?
+                true
+            } else {
+                false
+            }
+        }
+    })?
+}
+
+priv fn insert_counts(revision: i64, counts: [Count], components: [Component]) needs { sql.Db } fails { sql.Error } {
+    let columns: Vec<str> = ["revision_id", "metric", "key", "value"]
+    let _ = sql.insert_many("revision_counts", columns.view_of(), counts, |count, mut values| {
+        values.push(sql.int(revision))
+        values.push(sql.text(count.metric))
+        values.push(sql.text(count.key))
+        values.push(sql.int(count.value.to_i64()))
+    })?
+    for i in 0..components.len() {
+        let name = stored_text(components[i].component, COMPONENT_LIMIT)
+        let version = stored_text(components[i].version, COMPONENT_LIMIT)
+        let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, $name, $version)".exec()?
+    }
+}

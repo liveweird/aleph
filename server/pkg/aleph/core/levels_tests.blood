@@ -1,0 +1,122 @@
+namespace aleph.core
+
+/// The toy elements with a type declared inside the function, and a type of a library.
+priv fn deeper() -> Vec<Element> {
+    let elements = toy_elements()
+    // 6: a local type in the function, before the field of the type around it.
+    let local = elements[4].parent
+    elements.truncate(6)
+    elements.push(Element {
+        kind: "toy.type", name: "Local", qualified_name: "Local", key: "Local", detail: "", modifiers: [],
+        parent: .Some(5), file: .Some(3), line_start: 4, line_end: 4, properties: Properties {},
+        origin: .Written, is_test: false, evidence: "",
+    })
+    elements.push(written("toy.field", "x", 4, 3, 10, 10))
+    // 8, 9 and 10: a library, its namespace and a type in it.
+    elements.push(Element {
+        kind: "base.outside", name: "lib", qualified_name: "lib", key: "lib", detail: "", modifiers: [],
+        parent: .None, file: .None, line_start: 0, line_end: 0, properties: Properties {},
+        origin: .Written, is_test: false, evidence: "",
+    })
+    elements.push(Element {
+        kind: "base.outside_space", name: "lib.a", qualified_name: "lib.a", key: "lib.a", detail: "", modifiers: [],
+        parent: .Some(8), file: .None, line_start: 0, line_end: 0, properties: Properties {},
+        origin: .Written, is_test: false, evidence: "",
+    })
+    elements.push(Element {
+        kind: "base.outside_type", name: "L", qualified_name: "lib.L", key: "lib.L", detail: "", modifiers: [],
+        parent: .Some(9), file: .None, line_start: 0, line_end: 0, properties: Properties {},
+        origin: .Written, is_test: false, evidence: "",
+    })
+    assert local == .Some(3)
+    elements
+}
+
+priv fn row(levels: Levels, element: u64) -> str {
+    let cells: Vec<str> = []
+    let all: Vec<Level> = [.Module, .Namespace, .File, .Declaration, .Member]
+    for level in all {
+        if levels.at(element, level) is .Some(found) { cells.push("$found") } else { cells.push("-") }
+    }
+    std.text.join(cells, " ")
+}
+
+priv fn drawn(levels: Levels, element: u64) -> str {
+    let cells: Vec<str> = []
+    let all: Vec<Level> = [.Module, .Namespace, .File, .Declaration, .Member]
+    for level in all { cells.push("${levels.drawn(element, level)}") }
+    std.text.join(cells, " ")
+}
+
+test "each level takes its ancestor, and the module level looks past a part of a module" {
+    let levels = Levels.new(toy_plugins(), deeper())
+    assert row(levels, 6) == "0 2 3 4 6"
+    // The outermost declaration around the local type is the outer type.
+    assert row(levels, 7) == "0 2 3 4 7"
+    assert row(levels, 4) == "0 2 3 4 4"
+    assert row(levels, 3) == "0 2 3 - 3"
+    assert row(levels, 1) == "0 - - - 1"
+    assert row(levels, 0) == "0 - - - 0"
+}
+
+test "an end with nothing at a level is drawn at the nearest coarser one" {
+    let levels = Levels.new(toy_plugins(), deeper())
+    assert drawn(levels, 2) == "0 2 2 2 2"
+    assert drawn(levels, 10) == "8 9 9 10 10"
+    assert drawn(levels, 0) == "0 0 0 0 0"
+    assert check_revision(toy_plugins(), deeper()) == []
+}
+
+test "where there is no whole module, the outermost part stands for it" {
+    let elements = toy_elements()
+    elements[0].kind = "base.part"
+    let levels = Levels.new(toy_plugins(), elements)
+    assert levels.at(6, .Module) == .Some(0)
+}
+
+test "a namespace inside a file groups what is in it, whatever the order of the categories" {
+    let elements = toy_elements()
+    elements[4].kind = "toy.inline"
+    let levels = Levels.new(toy_plugins(), elements)
+    assert levels.at(6, .Namespace) == .Some(4)
+    assert levels.at(6, .File) == .Some(3)
+    assert levels.at(6, .Declaration) == .Some(6)
+}
+
+test "an element that is not there has no level, and a bad parent ends the walk" {
+    let elements = toy_elements()
+    elements[4].parent = .Some(6)
+    elements[5].kind = "toy.nothing"
+    let levels = Levels.new(toy_plugins(), elements)
+    assert levels.at(99, .Member) == .None
+    assert levels.drawn(99, .File) == 99
+    assert levels.at(6, .File) == .None
+}
+
+test "every element's place found in one pass is the one found by walking up from it" {
+    let all: Vec<Level> = [.Module, .Namespace, .File, .Declaration, .Member]
+    for seed in 0..150 {
+        let dice = Dice { state: seed }
+        let size = 1 + throw_die(mut dice, 30)
+        let elements = any_tree(mut dice, size)
+        // A parent that is not earlier ends the walk, whichever way it is made.
+        if seed % 10 == 0 { elements[0].parent = .Some(size - 1) }
+        let levels = Levels.new(toy_plugins(), elements)
+        for level in all {
+            let placed = levels.place(level)
+            assert placed.drawn.len() == size && placed.coarser.len() == size
+            for i in 0..size {
+                assert placed.drawn[i] == levels.drawn(i, level)
+                if placed.coarser[i] { assert levels.at(i, level) is .None }
+            }
+        }
+    }
+}
+
+test "a dependency is left out only when it is written in a coarser sort of element" {
+    let levels = Levels.new(toy_plugins(), deeper())
+    assert levels.place(.Module).coarser == [false, false, false, false, false, false, false, false, false, false, false]
+    // The modules, and at the file level the namespaces too; the library's are the last three.
+    assert levels.place(.Namespace).coarser == [true, true, false, false, false, false, false, false, true, false, false]
+    assert levels.place(.File).coarser == [true, true, true, false, false, false, false, false, true, true, false]
+}

@@ -1,0 +1,508 @@
+namespace aleph.core
+
+/// The toy elements (module 0, part 1, space 2, file 3, type 4, function 5, field 6) with a second
+/// file in the same space, a second module and a library.
+priv fn two_modules() -> Vec<Element> {
+    let out = toy_elements()
+    out.push(written("toy.file", "g", 2, 7, 1, 20))
+    out.push(written("toy.type", "U", 7, 7, 2, 10))
+    out.push(written("toy.function", "go", 8, 7, 3, 9))
+    // 10 to 15: the second module.
+    out.push(toy_element("base.module", "lib", .None))
+    out.push(toy_element("base.part", "main", .Some(10)))
+    out.push(toy_element("base.space", "b", .Some(11)))
+    out.push(written("toy.file", "h", 12, 13, 1, 20))
+    out.push(written("toy.type", "V", 13, 13, 2, 10))
+    out.push(written("toy.function", "stop", 14, 13, 3, 9))
+    // 16, 17 and 18: what is outside the repository, a tree of its own.
+    out.push(toy_element("base.outside", "out", .None))
+    out.push(toy_element("base.outside_space", "out.a", .Some(16)))
+    out.push(toy_element("base.outside_type", "L", .Some(17)))
+    out
+}
+
+priv fn calls(source: u64, target: u64, count: u64) -> Dependency { toy_dependency(source, target, .Exact, count) }
+
+priv fn toy_dependency(source: u64, target: u64, certainty: Certainty, count: u64) -> Dependency {
+    Dependency { source, target, kind: "toy.calls", certainty, count, lines: [1], note: "" }
+}
+
+priv fn rolled_of(move elements: Vec<Element>, rows: Vec<Dependency>) -> RolledUp {
+    let rollup = Rollup.new(toy_plugins(), elements)
+    rollup.add_dependencies(rows)
+    rollup.finish()
+}
+
+priv fn certainty_word(certainty: Certainty) -> str {
+    match certainty {
+        .Exact => "Exact",
+        .Container => "Container",
+        .Candidate => "Candidate",
+    }
+}
+
+/// `source>target kind certainty count`, in the order given.
+priv fn lines_of(done: RolledUp, rows: Vec<Rolled>) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in rows {
+        out.push("${row.source}>${row.target} ${done.kinds[row.kind.to_u64()]} ${certainty_word(row.certainty)} ${row.count}")
+    }
+    out
+}
+
+priv fn totals_text(t: DependencyTotals) -> str { "${t.exact}/${t.container}/${t.candidate}" }
+
+/// `size dependsOn usedBy unresolved references`.
+priv fn weight_text(w: Weight) -> str {
+    "${w.size} ${totals_text(w.depends_on)} ${totals_text(w.used_by)} ${w.unresolved} ${w.references}"
+}
+
+test "rows sum up at each level, and what stays inside one node is kept apart from the edges" {
+    let done = rolled_of(two_modules(), [
+        calls(5, 9, 2), calls(5, 15, 1), calls(5, 6, 4), calls(4, 9, 3), toy_dependency(9, 4, .Candidate, 1),
+        Dependency { source: 5, target: 14, kind: "extra.injects", certainty: .Container, count: 1, lines: [1], note: "why" },
+    ])
+    assert done.levels.len() == 3
+    assert done.levels[0].level == .Module && done.levels[1].level == .Namespace && done.levels[2].level == .File
+    assert lines_of(done, done.levels[0].edges) == ["0>10 extra.injects Container 1", "0>10 toy.calls Exact 1"]
+    assert lines_of(done, done.levels[0].inner) == ["0>0 toy.calls Exact 9", "0>0 toy.calls Candidate 1"]
+    assert lines_of(done, done.levels[1].edges) == ["2>12 extra.injects Container 1", "2>12 toy.calls Exact 1"]
+    assert lines_of(done, done.levels[1].inner) == ["2>2 toy.calls Exact 9", "2>2 toy.calls Candidate 1"]
+    assert lines_of(done, done.levels[2].edges) == [
+        "3>7 toy.calls Exact 5", "3>13 extra.injects Container 1", "3>13 toy.calls Exact 1", "7>3 toy.calls Candidate 1",
+    ]
+    assert lines_of(done, done.levels[2].inner) == ["3>3 toy.calls Exact 4"]
+}
+
+test "a dependency written above a level is left out of it, and every other count keeps it" {
+    // From the module and from the space to a type of the second module.
+    let done = rolled_of(two_modules(), [calls(0, 14, 1), calls(2, 14, 10), calls(3, 14, 100)])
+    assert lines_of(done, done.levels[0].edges) == ["0>10 toy.calls Exact 111"]
+    assert lines_of(done, done.levels[1].edges) == ["2>12 toy.calls Exact 110"]
+    assert lines_of(done, done.levels[2].edges) == ["3>13 toy.calls Exact 100"]
+    assert done.weights[0].depends_on.exact == 111
+    assert done.weights[14].used_by.exact == 111
+}
+
+test "an end with nothing at a level is drawn coarser, whichever end it is" {
+    let elements = two_modules()
+    // 19 and 20: a file with no namespace around it, and a function in it.
+    elements.push(written("toy.file", "root", 1, 19, 1, 5))
+    elements.push(written("toy.function", "main", 19, 19, 2, 3))
+    let done = rolled_of(elements, [calls(20, 15, 1), calls(5, 18, 2), calls(5, 20, 3)])
+    assert lines_of(done, done.levels[1].edges) == ["0>12 toy.calls Exact 1", "2>0 toy.calls Exact 3", "2>17 toy.calls Exact 2"]
+    // The library has no file: its type is drawn at its namespace.
+    assert lines_of(done, done.levels[2].edges) == ["3>17 toy.calls Exact 2", "3>19 toy.calls Exact 3", "19>13 toy.calls Exact 1"]
+    assert lines_of(done, done.levels[0].edges) == ["0>10 toy.calls Exact 1", "0>16 toy.calls Exact 2"]
+}
+
+test "an element depends on and is used by only what is on the other side of its edge" {
+    let done = rolled_of(two_modules(), [
+        calls(5, 6, 1), calls(5, 4, 2), calls(4, 5, 3), calls(5, 9, 4), calls(15, 5, 5), calls(6, 6, 7),
+    ])
+    let found: Vec<str> = []
+    for w in done.weights { found.push("${w.depends_on.exact}/${w.used_by.exact}") }
+    assert found == [
+        // module, part, space, file
+        "0/5", "0/5", "0/5", "4/5",
+        // type, function, field
+        "4/5", "7/8", "0/1",
+        // the second file of the space: its file, type and function
+        "0/4", "0/4", "0/4",
+        // the second module, down to the function that calls into the first
+        "5/0", "5/0", "5/0", "5/0", "5/0", "5/0",
+        "0/0", "0/0", "0/0",
+    ]
+}
+
+test "what two elements with no common top depend on counts for every element around each end" {
+    let done = rolled_of(two_modules(), [calls(5, 18, 3)])
+    for i in [0u64, 1, 2, 3, 4, 5] { assert done.weights[i].depends_on.exact == 3 }
+    for i in [16u64, 17, 18] { assert done.weights[i].used_by.exact == 3 && done.weights[i].depends_on.exact == 0 }
+    assert done.weights[6].depends_on.exact == 0
+}
+
+test "the certainties stay apart, a candidate counts for each target, and ranking leaves them out" {
+    let done = rolled_of(two_modules(), [
+        calls(5, 9, 2), toy_dependency(5, 9, .Container, 3), toy_dependency(5, 9, .Candidate, 1),
+        // The same written call may also reach these.
+        toy_dependency(5, 15, .Candidate, 1), toy_dependency(5, 6, .Candidate, 1),
+    ])
+    assert totals_text(done.weights[5].depends_on) == "2/3/3"
+    assert done.weights[5].depends_on.exact + done.weights[5].depends_on.container == 5
+    // One of the three targets is inside the type, so two cross its edge.
+    assert totals_text(done.weights[4].depends_on) == "2/3/2"
+    assert totals_text(done.weights[9].used_by) == "2/3/1"
+    assert lines_of(done, done.levels[2].edges) == [
+        "3>7 toy.calls Exact 2", "3>7 toy.calls Container 3", "3>7 toy.calls Candidate 1", "3>13 toy.calls Candidate 1",
+    ]
+}
+
+test "ranking counts what joins an element to the rest of the repository, and no library or guess" {
+    let done = rolled_of(two_modules(), [
+        calls(5, 9, 2), toy_dependency(5, 9, .Container, 1), toy_dependency(5, 9, .Candidate, 70), calls(15, 5, 3),
+        calls(5, 6, 4), calls(5, 18, 100), calls(9, 18, 100),
+    ])
+    let found: Vec<u64> = []
+    for i in [5u64, 6, 4, 9, 2, 0, 10, 18] { found.push(done.weights[i].connections) }
+    // The function, the field, their type, the other function, the space, both modules, the library.
+    assert found == [10, 4, 6, 3, 3, 3, 3, 0]
+    // What is shown still counts the library.
+    assert totals_text(done.weights[5].depends_on) == "106/1/70"
+    assert done.weights[18].used_by.exact == 200
+    // Only the repository uses an element of the repository, so what it depends on inside is the rest.
+    let used_by = done.weights[5].used_by
+    assert done.weights[5].connections - (used_by.exact + used_by.container) == 7
+}
+
+test "each sum says how much of it is written in test code, by the source" {
+    let elements = two_modules()
+    // The second module is test code, and so is the function of the second file.
+    for i in [10u64, 11, 12, 13, 14, 15, 9] { elements[i].is_test = true }
+    let done = rolled_of(elements, [calls(5, 9, 2), calls(9, 5, 3), calls(15, 5, 4), calls(5, 15, 1), calls(15, 14, 6)])
+    let found: Vec<str> = []
+    for row in done.levels[0].edges { found.push("${row.source}>${row.target} ${row.count}/${row.test_count}") }
+    for row in done.levels[0].inner { found.push("${row.source}=${row.target} ${row.count}/${row.test_count}") }
+    assert found == ["0>10 1/0", "10>0 4/4", "0=0 5/3", "10=10 6/6"]
+    // Weights are not split, and test code is in them. Ranking has only what the other code writes:
+    // the two calls from 5 and the one into the second module.
+    assert done.weights[5].used_by.exact == 7 && done.weights[5].connections == 3
+}
+
+test "ranking leaves out what test code writes, and the numbers shown keep it" {
+    let elements = two_modules()
+    // The second module is test code.
+    for i in [10u64, 11, 12, 13, 14, 15] { elements[i].is_test = true }
+    let done = rolled_of(elements, [calls(5, 9, 2), calls(15, 5, 50), calls(15, 9, 4)])
+    let found: Vec<u64> = []
+    for i in [5u64, 9, 15, 10] { found.push(done.weights[i].connections) }
+    assert found == [2, 2, 0, 0]
+    assert done.weights[5].used_by.exact == 50 && done.weights[15].depends_on.exact == 54
+}
+
+test "elements added later are placed and counted as if they had been there from the start" {
+    for seed in 0..150 {
+        let dice = Dice { state: seed + 1000 }
+        let size = 3 + throw_die(mut dice, 40)
+        let elements = any_tree(mut dice, size)
+        let rows = any_rows(mut dice, size, throw_die(mut dice, 120))
+        let whole = rolled_of(elements_copy(elements), rows_copy(rows))
+        let known = throw_die(mut dice, size)
+        let first: Vec<Element> = []
+        for i in 0..known { first.push(element_copy(elements[i])) }
+        let rollup = Rollup.new(toy_plugins(), first)
+        // A few elements at a time, each followed by the rows it completes.
+        let have = known
+        for i in 0..rows.len() {
+            if rows[i].source < have && rows[i].target < have { rollup.add_dependencies([row_copy(rows[i])]) }
+        }
+        while have < size {
+            let next = have + 1 + throw_die(mut dice, 4)
+            if next > size { next = size }
+            let added: Vec<Element> = []
+            for i in have..next { added.push(element_copy(elements[i])) }
+            rollup.add_elements(added)
+            for i in 0..rows.len() {
+                let last = if rows[i].source > rows[i].target { rows[i].source } else { rows[i].target }
+                if last >= have && last < next { rollup.add_dependencies([row_copy(rows[i])]) }
+            }
+            have = next
+        }
+        let done = rollup.finish()
+        assert done.weights == whole.weights && done.elements == whole.elements
+        assert done.dependencies == whole.dependencies
+        for at in 0..whole.levels.len() {
+            assert done.levels[at].edges == whole.levels[at].edges && done.levels[at].inner == whole.levels[at].inner
+        }
+    }
+}
+
+test "size, unresolved references and all references add up over everything inside" {
+    let elements = two_modules()
+    // 19: a framework's element, which no size counts.
+    elements.push(written("extra.bean", "b", 4, 3, 2, 2))
+    let rollup = Rollup.new(toy_plugins(), elements)
+    rollup.add_unresolved([
+        Unresolved { source: 5, kind: "toy.calls", name: "f", reason: .NotFound, count: 2, line: 3 },
+        Unresolved { source: 3, kind: "toy.calls", name: "g", reason: .TooMany, count: 1, line: 1 },
+        Unresolved { source: 99, kind: "toy.calls", name: "g", reason: .TooMany, count: 1, line: 1 },
+    ])
+    let facts = bound_facts()
+    facts.references[1].source = .Some(0)
+    // Two references written in the file itself and one in its first declaration.
+    rollup.add_references(facts, 3, [5])
+    rollup.add_dependencies([calls(19, 9, 1)])
+    let done = rollup.finish()
+    assert weight_text(done.weights[5]) == "0 0/0/0 0/0/0 2 1"
+    // What a framework's element depends on counts for what holds it.
+    assert weight_text(done.weights[19]) == "0 1/0/0 0/0/0 0 0"
+    assert weight_text(done.weights[4]) == "2 1/0/0 0/0/0 2 1"
+    assert weight_text(done.weights[3]) == "3 1/0/0 0/0/0 3 3"
+    assert done.weights[0].size == 9 && done.weights[0].references == 3 && done.weights[0].unresolved == 3
+    assert done.weights[10].size == 5
+    // A library's elements have a size of their own, and add to nothing of the repository.
+    assert done.weights[16].size == 2
+}
+
+test "the totals of a revision take what is in the repository, by category" {
+    let elements = two_modules()
+    elements.push(written("extra.bean", "b", 4, 3, 2, 2))
+    let done = rolled_of(elements, [
+        calls(5, 9, 2), toy_dependency(5, 18, .Candidate, 4),
+        Dependency { source: 5, target: 14, kind: "extra.injects", certainty: .Container, count: 1, lines: [1], note: "why" },
+    ])
+    let counted: Vec<str> = []
+    for c in done.elements { counted.push("${category_word(c.category)} ${c.count}") }
+    assert counted == ["module 4", "namespace 2", "file 3", "type 3", "extension 0", "callable 3", "value 1"]
+    let found: Vec<str> = []
+    let categories: Vec<DependencyCategory> = []
+    for d in done.dependencies {
+        categories.push(d.category)
+        found.push(totals_text(d.totals))
+    }
+    assert categories == [
+        .Import, .Inheritance, .Realization, .Extension, .TypeUse, .Call, .Access, .Annotation, .Wiring,
+    ]
+    assert found == ["0/0/0", "0/0/0", "0/0/0", "0/0/0", "0/0/0", "2/0/4", "0/0/0", "0/0/0", "0/1/0"]
+    assert done.kinds == ["extra.injects", "toy.calls"]
+}
+
+test "a row that points nowhere or has an unknown kind is left out and answered, and no sum overflows" {
+    let most = 18446744073709551615u64
+    let rollup = Rollup.new(toy_plugins(), two_modules())
+    let left_out = rollup.add_dependencies([
+        calls(99, 5, 1), calls(5, 99, 1), calls(5, 9, 0),
+        Dependency { source: 5, target: 9, kind: "toy.imagines", certainty: .Exact, count: 1, lines: [1], note: "" },
+        calls(5, 9, most), calls(5, 9, most), calls(6, 9, most),
+    ])
+    assert left_out == [0, 1, 2, 3]
+    let unnamed = rollup.add_unresolved([
+        Unresolved { source: 5, kind: "toy.calls", name: "f", reason: .NotFound, count: 1, line: 1 },
+        Unresolved { source: 99, kind: "toy.calls", name: "f", reason: .NotFound, count: 1, line: 1 },
+        Unresolved { source: 5, kind: "toy.imagines", name: "f", reason: .NotFound, count: 1, line: 1 },
+    ])
+    assert unnamed == [1, 2]
+    let done = rollup.finish()
+    assert done.weights[5].unresolved == 1
+    assert lines_of(done, done.levels[2].edges) == ["3>7 toy.calls Exact $most"]
+    assert done.weights[4].depends_on.exact == most
+    // All of them stay inside the module.
+    assert done.weights[0].depends_on.exact == 0
+}
+
+test "more rows than a level takes at once come out as if they had been summed together" {
+    let rollup = Rollup.new(toy_plugins(), two_modules())
+    for i in 0..100000 {
+        rollup.add_dependencies([calls(5, 9, 1), toy_dependency(9, 5, .Candidate, 1), calls(5, 6, 1)])
+    }
+    let done = rollup.finish()
+    assert lines_of(done, done.levels[2].edges) == ["3>7 toy.calls Exact 100000", "7>3 toy.calls Candidate 100000"]
+    assert lines_of(done, done.levels[2].inner) == ["3>3 toy.calls Exact 100000"]
+    assert done.weights[5].depends_on.exact == 200000
+}
+
+test "elements nested two hundred thousand deep cost a few steps each, and no stack" {
+    let elements = toy_elements()
+    let depth: u64 = 200000
+    // Types one inside another under the file, from 7 on.
+    elements.push(written("toy.type", "n", 3, 3, 1, 20))
+    for i in 8..(7 + depth) { elements.push(written("toy.type", "n", i - 1, 3, 1, 20)) }
+    let last = 6 + depth
+    let rows: Vec<Dependency> = []
+    // From the deepest to each of the others on the way up, and to a field beside the whole chain.
+    for i in 7..last { rows.push(calls(last, i, 1)) }
+    rows.push(calls(last, 6, 1))
+    let done = rolled_of(elements, rows)
+    // Every one of them depends on the field, and the deepest on all that is around it.
+    assert done.weights[last].depends_on.exact == depth
+    assert done.weights[7].depends_on.exact == 1
+    // The one under the outermost has one row that leaves it: to the outermost, and to the field.
+    assert done.weights[8].depends_on.exact == 2
+    assert done.weights[7].size == depth - 1
+    assert lines_of(done, done.levels[2].inner) == ["3>3 toy.calls Exact $depth"]
+    assert done.weights[3].depends_on.exact == 0
+}
+
+/// A generator that needs no capability and repeats itself from one seed.
+@derive(Copy)
+priv struct Dice {
+    state: u64,
+}
+
+fn throw_die(mut d: Dice, n: u64) -> u64 {
+    d.state = d.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (d.state >> 33) % n
+}
+
+/// Elements of any kind under any earlier one, so that the levels meet every order of categories.
+priv fn any_tree(mut dice: Dice, size: u64) -> Vec<Element> {
+    let kinds: Vec<str> = []
+    for p in toy_plugins() {
+        for k in p.element_kinds { kinds.push(k.id.clone()) }
+    }
+    let out: Vec<Element> = []
+    for i in 0..size {
+        let parent: Option<u64> = .None
+        // Mostly the one just before or near it, so that the tree gets deep.
+        if i > 0 && throw_die(mut dice, 8) > 0 {
+            let back = if throw_die(mut dice, 2) == 0 { 0 } else { throw_die(mut dice, i) }
+            parent = .Some(i - 1 - back)
+        }
+        out.push(toy_element(kinds[throw_die(mut dice, kinds.len())], "e", parent))
+        out[i].is_test = throw_die(mut dice, 3) == 0
+    }
+    out
+}
+
+priv fn any_rows(mut dice: Dice, elements: u64, count: u64) -> Vec<Dependency> {
+    let kinds = ["toy.calls", "extra.injects"]
+    let certainties: Vec<Certainty> = [.Exact, .Container, .Candidate]
+    let out: Vec<Dependency> = []
+    for _ in 0..count {
+        out.push(Dependency {
+            source: throw_die(mut dice, elements), target: throw_die(mut dice, elements), kind: kinds[throw_die(mut dice, 2)].clone(),
+            certainty: certainties[throw_die(mut dice, 3)], count: 1 + throw_die(mut dice, 3), lines: [1], note: "",
+        })
+    }
+    out
+}
+
+priv fn is_within(elements: Vec<Element>, element: u64, around: u64) -> bool {
+    let at = element
+    loop {
+        if at == around { return true }
+        let .Some(parent) = elements[at].parent else { return false }
+        at = parent
+    }
+}
+
+priv fn rank_of(category: ElementCategory) -> u64 {
+    match category {
+        .Module => 0,
+        .Namespace => 1,
+        .File => 2,
+        _ => 3,
+    }
+}
+
+priv fn slow_add(totals: DependencyTotals, row: Dependency) -> DependencyTotals {
+    let out = totals
+    match row.certainty {
+        .Exact => { out.exact += row.count },
+        .Container => { out.container += row.count },
+        .Candidate => { out.candidate += row.count },
+    }
+    out
+}
+
+priv fn is_library(elements: Vec<Element>, element: u64) -> bool { elements[element].kind.starts_with("base.outside") }
+
+/// The weights by looking at every row for every element.
+priv fn slow_weights(elements: Vec<Element>, rows: Vec<Dependency>) -> Vec<Weight> {
+    let out: Vec<Weight> = []
+    for e in 0..elements.len() {
+        let weight = Weight {}
+        for i in 0..elements.len() {
+            if i != e && is_within(elements, i, e) && !elements[i].kind.starts_with("extra.") { weight.size += 1 }
+        }
+        for row in rows {
+            let from = is_within(elements, row.source, e)
+            let to = is_within(elements, row.target, e)
+            if from && !to { weight.depends_on = slow_add(weight.depends_on, row) }
+            if to && !from { weight.used_by = slow_add(weight.used_by, row) }
+            let in_repository = !is_library(elements, row.source) && !is_library(elements, row.target)
+            let ranks = in_repository && row.certainty != .Candidate && !elements[row.source].is_test
+            if from != to && ranks { weight.connections += row.count }
+        }
+        out.push(weight)
+    }
+    out
+}
+
+/// The sums of one level, one row at a time: each sum's count, and after it what of it is test code.
+priv fn slow_level(
+    elements: Vec<Element>, rows: Vec<Dependency>, level: Level, level_rank: u64,
+) -> std.BTreeMap<str, str> {
+    let levels = Levels.new(toy_plugins(), elements_copy(elements))
+    let categories = categories_of(toy_plugins())
+    let sums: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let tests: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for row in rows {
+        let category = categories.get_cloned(elements[row.source].kind) ?? .Value
+        if levels.at(row.source, level) is .None && rank_of(category) < level_rank { continue }
+        let key = "${levels.drawn(row.source, level)}>${levels.drawn(row.target, level)} ${row.kind} ${row.certainty}"
+        let sum = (sums.get_cloned(key) ?? 0) + row.count
+        let in_tests = (tests.get_cloned(key) ?? 0) + if elements[row.source].is_test { row.count } else { 0 }
+        let _ = sums.replace(key.clone(), sum)
+        let _ = tests.replace(key, in_tests)
+    }
+    let out: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for entry in sums.entries_cloned() {
+        out.insert(entry.0.clone(), "${entry.1}/${tests.get_cloned(entry.0) ?? 0}")
+    }
+    out
+}
+
+priv fn element_copy(e: Element) -> Element {
+    let out = toy_element(e.kind, "e", e.parent)
+    out.is_test = e.is_test
+    out
+}
+
+priv fn elements_copy(elements: Vec<Element>) -> Vec<Element> {
+    let out: Vec<Element> = []
+    for e in elements { out.push(element_copy(e)) }
+    out
+}
+
+priv fn row_copy(row: Dependency) -> Dependency {
+    let out = toy_dependency(row.source, row.target, row.certainty, row.count)
+    out.kind = row.kind.clone()
+    out
+}
+
+priv fn rows_copy(rows: Vec<Dependency>) -> Vec<Dependency> {
+    let out: Vec<Dependency> = []
+    for row in rows { out.push(row_copy(row)) }
+    out
+}
+
+/// The rows of one list by what they sum, checked to be sorted and in the list they belong to.
+priv fn note_rows(done: RolledUp, rows: Vec<Rolled>, inner: bool, mut found: std.BTreeMap<str, str>) {
+    for i in 0..rows.len() {
+        let row = rows[i]
+        assert (row.source == row.target) == inner
+        if i > 0 { assert rows[i - 1] < row }
+        let key = "${row.source}>${row.target} ${done.kinds[row.kind.to_u64()]} ${row.certainty}"
+        found.insert(key, "${row.count}/${row.test_count}")
+    }
+}
+
+test "on any tree and any rows the sums are those of the slow way" {
+    let levels: Vec<Level> = rolled_levels()
+    for seed in 0..150 {
+        let dice = Dice { state: seed }
+        let size = 2 + throw_die(mut dice, 40)
+        let elements = any_tree(mut dice, size)
+        let rows = any_rows(mut dice, size, throw_die(mut dice, 120))
+        let rollup = Rollup.new(toy_plugins(), elements_copy(elements))
+        // A few rows at a time, as files give them.
+        let batch: Vec<Dependency> = []
+        for i in 0..rows.len() {
+            batch.push(row_copy(rows[i]))
+            if batch.len() == 7 || i + 1 == rows.len() {
+                rollup.add_dependencies(batch)
+                batch.clear()
+            }
+        }
+        let done = rollup.finish()
+        let expected = slow_weights(elements, rows)
+        for e in 0..size { assert done.weights[e] == expected[e] }
+        for at in 0..levels.len() {
+            let found: std.BTreeMap<str, str> = std.BTreeMap.new()
+            note_rows(done, done.levels[at].edges, false, mut found)
+            note_rows(done, done.levels[at].inner, true, mut found)
+            assert found.entries_cloned() == slow_level(elements, rows, levels[at], at).entries_cloned()
+        }
+    }
+}

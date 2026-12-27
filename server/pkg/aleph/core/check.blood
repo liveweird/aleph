@@ -1,0 +1,261 @@
+/// The rules every index must keep, whatever languages made it. A finding is a fault in a plugin,
+/// never in the repository it read.
+namespace aleph.core
+
+/// More findings than this say nothing new.
+const MAX_PROBLEMS: u64 = 100
+
+priv struct Known {
+    category: ElementCategory,
+    at_top: bool,
+    external: bool,
+    part_of_module: bool,
+    framework: bool,
+    holders: Vec<str>,
+}
+
+priv fn known_kinds(plugins: [Plugin]) -> std.BTreeMap<str, Known> {
+    let kinds: std.BTreeMap<str, Known> = std.BTreeMap.new()
+    for p in plugins {
+        for k in p.element_kinds {
+            kinds.insert(k.id.clone(), Known {
+                category: k.category,
+                at_top: k.at_top,
+                external: k.external,
+                part_of_module: k.part_of_module,
+                framework: p.role is .Framework,
+                holders: copy_of(k.contained_in),
+            })
+        }
+    }
+    kinds
+}
+
+priv fn note(mut problems: Vec<str>, move problem: str) {
+    if problems.len() < MAX_PROBLEMS { problems.push(problem) }
+}
+
+priv fn is_declaration(category: ElementCategory) -> bool {
+    category is .Type | .Extension | .Callable | .Value
+}
+
+/// Each property belongs to some categories only.
+priv fn check_properties(label: str, category: ElementCategory, p: Properties, mut problems: Vec<str>) {
+    let member = category is .Type | .Callable | .Value
+    if !member && (p.visibility is .Some(_) || p.abstractness is .Some(_) || p.is_static is .Some(_)) {
+        note(mut problems, "$label has a property that a ${category_word(category)} cannot have")
+    }
+    if !(category is .Value) && p.is_mutable is .Some(_) {
+        note(mut problems, "$label says whether it can change, and only a value does")
+    }
+}
+
+priv fn category_word(category: ElementCategory) -> str {
+    match category {
+        .Module => "module",
+        .Namespace => "namespace",
+        .File => "file",
+        .Type => "type",
+        .Extension => "extension",
+        .Callable => "callable",
+        .Value => "value",
+    }
+}
+
+/// The findings about what a language read from one file.
+pub fn check_file(plugins: [Plugin], facts: FileFacts) -> Vec<str> {
+    let problems: Vec<str> = []
+    let kinds = known_kinds(plugins)
+    let file = kinds.get_view(facts.file_kind)
+    if file is .Some(k) {
+        if !(k.category is .File) { note(mut problems, "${facts.file_kind} is no kind of file") }
+    } else {
+        note(mut problems, "unknown kind ${facts.file_kind}")
+    }
+    for i in 0..facts.declarations.len() { check_declaration(kinds, facts, i, mut problems) }
+    check_references(plugins, facts, mut problems)
+    for import in facts.imports {
+        if import.line < 1 || import.line > facts.lines { note(mut problems, "an import is outside the file") }
+    }
+    problems
+}
+
+priv fn check_declaration(kinds: std.BTreeMap<str, Known>, facts: FileFacts, i: u64, mut problems: Vec<str>) {
+    let kind = facts.declarations[i].kind.clone()
+    let label = "declaration $i ($kind)"
+    let .Some(known) = kinds.get_view(kind) else {
+        note(mut problems, "$label has an unknown kind")
+        return
+    }
+    let holder = facts.file_kind.clone()
+    let from: u64 = 1
+    let to = facts.lines
+    if facts.declarations[i].parent is .Some(p) {
+        if p >= i {
+            note(mut problems, "$label comes before the one around it")
+            return
+        }
+        holder = facts.declarations[p].kind.clone()
+        from = facts.declarations[p].line_start
+        to = facts.declarations[p].line_end
+    }
+    if !known.holders.contains(holder) { note(mut problems, "$label cannot sit in $holder") }
+    let start = facts.declarations[i].line_start
+    let end = facts.declarations[i].line_end
+    if start < from || end > to || start > end { note(mut problems, "$label has lines outside the one around it") }
+    check_properties(label, known.category, facts.declarations[i].properties, mut problems)
+}
+
+priv fn check_references(plugins: [Plugin], facts: FileFacts, mut problems: Vec<str>) {
+    let kinds: std.BTreeSet<str> = std.BTreeSet.new()
+    for p in plugins {
+        for k in p.dependency_kinds { let _ = kinds.insert(k.id.clone()) }
+    }
+    // Facts without references need no shapes.
+    if facts.shapes.len() != facts.declarations.len() && (facts.shapes.len() > 0 || facts.references.len() > 0) {
+        note(mut problems, "the declarations and their shapes do not match")
+    }
+    for i in 0..facts.references.len() {
+        let label = "reference $i"
+        for kind in [facts.references[i].kind.clone(), facts.references[i].type_kind.clone(), facts.references[i].value_kind.clone()] {
+            if kind != "" && !kinds.contains(kind) { note(mut problems, "$label has an unknown kind $kind") }
+        }
+        if facts.references[i].kind == "" { note(mut problems, "$label has no kind") }
+        if facts.references[i].source is .Some(source) {
+            if source >= facts.declarations.len() { note(mut problems, "$label has no such source") }
+        }
+        if facts.references[i].scope is .Some(scope) {
+            if scope >= facts.scopes.len() { note(mut problems, "$label has no such scope") }
+        }
+        if facts.references[i].term is .Some(term) {
+            if term >= facts.terms.len() { note(mut problems, "$label has no such term") }
+        }
+        if facts.references[i].type_ref is .Some(written) {
+            if written >= facts.types.len() { note(mut problems, "$label has no such type") }
+        }
+        if facts.references[i].import is .Some(import) {
+            if import >= facts.imports.len() { note(mut problems, "$label has no such import") }
+        }
+        let line = facts.references[i].line
+        if line < 1 || line > facts.lines { note(mut problems, "$label is outside the file") }
+        if facts.references[i].name == "" { note(mut problems, "$label names nothing") }
+    }
+}
+
+/// The findings about the elements of a revision.
+pub fn check_revision(plugins: [Plugin], elements: [Element]) -> Vec<str> {
+    let problems: Vec<str> = []
+    let kinds = known_kinds(plugins)
+    let keys: std.BTreeSet<str> = std.BTreeSet.new()
+    // Whether something a language or a platform found is around each element.
+    let grounded: Vec<bool> = []
+    // The elements of the repository whose insides may still go on: each holds the one after it.
+    let open: Vec<u64> = []
+    for i in 0..elements.len() {
+        let above = false
+        if elements[i].parent is .Some(p) {
+            if p < i {
+                above = grounded[p]
+                if kinds.get_view(elements[p].kind) is .Some(holder) {
+                    if !holder.framework { above = true }
+                }
+            }
+        }
+        grounded.push(above)
+        let label = "element $i (${elements[i].kind} ${elements[i].name})"
+        // A declaration's key is unique within its file, any other key within the revision.
+        let local: Option<u64> = if elements[i].file == .Some(i) { .None } else { elements[i].file }
+        if elements[i].key == "" || !keys.insert("$local ${elements[i].key}") {
+            note(mut problems, "$label has no key of its own: ${elements[i].key}")
+        }
+        if elements[i].qualified_name == "" { note(mut problems, "$label has no qualified name") }
+        let .Some(known) = kinds.get_view(elements[i].kind) else {
+            note(mut problems, "$label has an unknown kind")
+            continue
+        }
+        // One from outside is inside no range, and so is what a framework puts in one.
+        if known.external || held_outside(kinds, elements, i) {
+            open.clear()
+        } else {
+            check_order(elements, i, label, mut open, mut problems)
+        }
+        check_place(known, elements, i, label, mut problems)
+        check_position(known, elements, i, label, mut problems)
+        check_properties(label, known.category, elements[i].properties, mut problems)
+        check_origin(known, elements[i], above, label, mut problems)
+    }
+    problems
+}
+
+priv fn held_outside(kinds: std.BTreeMap<str, Known>, elements: [Element], i: u64) -> bool {
+    let .Some(p) = elements[i].parent else { return false }
+    if p >= i { return false }
+    let .Some(holder) = kinds.get_view(elements[p].kind) else { return false }
+    holder.external
+}
+
+/// What is inside an element of the repository is the elements right after it: queries read them
+/// as one range of ids, and would answer wrongly without a word where they are not.
+priv fn check_order(elements: [Element], i: u64, label: str, mut open: Vec<u64>, mut problems: Vec<str>) {
+    if elements[i].parent is .Some(p) {
+        while open.len() > 0 && open[open.len() - 1] != p { open.truncate(open.len() - 1) }
+        // A parent that comes later is another finding.
+        if open.len() == 0 && p < i { note(mut problems, "$label is apart from the rest of what element $p holds") }
+    } else {
+        open.clear()
+    }
+    open.push(i)
+}
+
+/// The parent is earlier and of a kind that can hold this one, and what holds for it holds below.
+priv fn check_place(known: Known, elements: [Element], i: u64, label: str, mut problems: Vec<str>) {
+    let .Some(p) = elements[i].parent else {
+        if !known.at_top { note(mut problems, "$label cannot be at the top") }
+        return
+    }
+    if p >= i {
+        note(mut problems, "$label comes before the one around it")
+        return
+    }
+    if !known.holders.contains(elements[p].kind) {
+        note(mut problems, "$label cannot sit in ${elements[p].kind}")
+    }
+    if elements[p].is_test && !elements[i].is_test { note(mut problems, "$label is in test code and does not say so") }
+    if elements[p].origin is .Generated && elements[i].origin is .Written {
+        note(mut problems, "$label is in generated code and does not say so")
+    }
+}
+
+/// A declaration is written in a file, on lines inside the one around it.
+priv fn check_position(known: Known, elements: [Element], i: u64, label: str, mut problems: Vec<str>) {
+    let start = elements[i].line_start
+    let end = elements[i].line_end
+    if start > end || (start == 0 && end != 0) { note(mut problems, "$label has impossible lines") }
+    if known.category is .File {
+        if elements[i].file != .Some(i) || start != 1 { note(mut problems, "$label is a file and not its own") }
+        return
+    }
+    if elements[i].parent is .Some(p) {
+        if p < i && elements[p].file is .Some(_) {
+            if elements[i].file != elements[p].file { note(mut problems, "$label is in another file than its parent") }
+            if start < elements[p].line_start || end > elements[p].line_end {
+                note(mut problems, "$label has lines outside the one around it")
+            }
+        }
+    }
+    if !known.external && is_declaration(known.category) && (elements[i].file is .None || start == 0) {
+        note(mut problems, "$label is a declaration with no place in a file")
+    }
+}
+
+/// A framework derives from what a language found, and says why.
+priv fn check_origin(known: Known, element: Element, grounded: bool, label: str, mut problems: Vec<str>) {
+    if !known.framework {
+        if element.evidence != "" { note(mut problems, "$label has evidence, which only a framework gives") }
+        return
+    }
+    if !grounded { note(mut problems, "$label is a framework's element with nothing it was derived from") }
+    if element.evidence == "" || element.line_start == 0 {
+        note(mut problems, "$label is a framework's element without its evidence and line")
+    }
+}

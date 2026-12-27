@@ -37,12 +37,25 @@ priv fn sweep_revision(now: i64) -> bool needs { sql.Db } fails { sql.Error } {
     })?
 }
 
-/// Deletes up to [[SWEEP_ROWS]] of each large table of a revision, and says whether none is left.
-/// A new large table is added here and nowhere else. The revision, its counts and its components
-/// stay, as the history a trend over time is made of.
+/// Deletes up to [[SWEEP_ROWS]] of a revision's large rows, table by table, and says whether none
+/// is left. A step ends at the first table that may have more, and each statement takes its rows
+/// by the primary key, so that a table already emptied is never read through. A new large table is
+/// added here and nowhere else. The revision, its counts and its components stay, as the history
+/// a trend over time is made of.
 priv fn delete_large_rows(revision: i64) -> bool needs { sql.Db } fails { sql.Error } {
-    let files = sql"DELETE FROM files WHERE revision_id = $revision AND path IN (SELECT path FROM files WHERE revision_id = $revision ORDER BY path LIMIT $SWEEP_ROWS)".exec()?
-    files < SWEEP_ROWS
+    if sql"DELETE FROM files WHERE revision_id = $revision AND path IN (SELECT path FROM files WHERE revision_id = $revision ORDER BY path LIMIT $SWEEP_ROWS)".exec()? >= SWEEP_ROWS {
+        return false
+    }
+    if sql"DELETE FROM elements WHERE ctid = ANY(ARRAY(SELECT ctid FROM elements WHERE revision_id = $revision ORDER BY id LIMIT $SWEEP_ROWS))".exec()? >= SWEEP_ROWS {
+        return false
+    }
+    if sql"DELETE FROM dependencies WHERE ctid = ANY(ARRAY(SELECT ctid FROM dependencies WHERE revision_id = $revision ORDER BY source_id, target_id, kind_id, certainty LIMIT $SWEEP_ROWS))".exec()? >= SWEEP_ROWS {
+        return false
+    }
+    if sql"DELETE FROM dependency_rollups WHERE ctid = ANY(ARRAY(SELECT ctid FROM dependency_rollups WHERE revision_id = $revision ORDER BY level, source_id, target_id, kind_id, certainty LIMIT $SWEEP_ROWS))".exec()? >= SWEEP_ROWS {
+        return false
+    }
+    sql"DELETE FROM unresolved_references WHERE ctid = ANY(ARRAY(SELECT ctid FROM unresolved_references WHERE revision_id = $revision ORDER BY id LIMIT $SWEEP_ROWS))".exec()? < SWEEP_ROWS
 }
 
 /// Discards the current revision of a removed repository: the API no longer serves it.

@@ -1,0 +1,180 @@
+namespace aleph.lang.jvm
+
+priv fn settings(path: str, text: str) -> SettingsFile { SettingsFile { path: path.clone(), text: text.clone() } }
+
+/// `directory project name parent`, one row for each module.
+priv fn module_rows(l: Layout) -> Vec<str> {
+    let rows: Vec<str> = []
+    for m in l.modules {
+        let parent = if m.parent is .Some(p) { l.modules[p].project.clone() } else { "-" }
+        rows.push("[${m.directory}] ${m.project} ${m.name} $parent")
+    }
+    rows
+}
+
+/// `source project/set`, with `test` where the source is test code.
+priv fn source_rows(l: Layout, sources: [str]) -> Vec<str> {
+    let rows: Vec<str> = []
+    for i in 0..sources.len() {
+        let p = l.placements[i]
+        let set = l.source_sets[p.set].name.clone()
+        let shown = if l.source_sets[p.set].is_loose { "loose" } else { set }
+        let module = if l.source_sets[p.set].module is .Some(m) { l.modules[m].project.clone() } else { "-" }
+        let test_mark = if p.is_test { " test" } else { "" }
+        rows.push("${sources[i]} $module $shown$test_mark")
+    }
+    rows
+}
+
+test "a multiplatform core beside a server" {
+    let sources = [
+        "server/src/main/kotlin/a/App.kt", "server/src/test/kotlin/a/AppTest.kt",
+        "core/src/commonMain/kotlin/a/Model.kt", "core/src/jvmMain/kotlin/a/Actual.kt",
+        "core/src/jvmTest/java/a/ActualTest.java", "scripts/Tool.kt",
+    ]
+    let l = layout(
+        [settings("settings.gradle.kts", "rootProject.name = \"shop\"\ninclude(\":core\")\ninclude(\":server\")")],
+        ["build.gradle.kts", "core/build.gradle.kts", "server/build.gradle.kts", "server/readme.md"],
+        sources,
+    )
+    assert module_rows(l) == ["[] : shop -", "[core] :core core :", "[server] :server server :"]
+    assert source_rows(l, sources) == [
+        "server/src/main/kotlin/a/App.kt :server main",
+        "server/src/test/kotlin/a/AppTest.kt :server test test",
+        "core/src/commonMain/kotlin/a/Model.kt :core commonMain",
+        "core/src/jvmMain/kotlin/a/Actual.kt :core jvmMain",
+        "core/src/jvmTest/java/a/ActualTest.java :core jvmTest test",
+        "scripts/Tool.kt : loose",
+    ]
+    assert l.unread.len() == 0
+}
+
+test "nested projects, moved directories and projects only a path names" {
+    let l = layout(
+        [settings(
+            "settings.gradle",
+            "include ':libs:util', ':app'\nproject(':app').projectDir = file('apps/the-app')",
+        )],
+        ["libs/util/build.gradle"],
+        [],
+    )
+    assert module_rows(l) == [
+        "[] : root -",
+        "[apps/the-app] :app app :",
+        "[libs] :libs libs :",
+        "[libs/util] :libs:util util :libs",
+    ]
+}
+
+test "a build file makes a module the settings file does not name" {
+    let l = layout(
+        [settings("settings.gradle.kts", "val names = listOf(\"a\")\nnames.forEach { include(it) }")],
+        ["a/build.gradle.kts", "a/b/build.gradle", "buildSrc/build.gradle.kts"],
+        ["a/b/src/main/kotlin/X.kt", "a/src/main/scala/Y.kt"],
+    )
+    assert module_rows(l) == [
+        "[] : root -", "[a] :a a :", "[a/b] :a:b b :a", "[buildSrc] :buildSrc buildSrc :",
+    ]
+    assert source_rows(l, ["a/b/src/main/kotlin/X.kt", "a/src/main/scala/Y.kt"]) == [
+        "a/b/src/main/kotlin/X.kt :a:b main",
+        "a/src/main/scala/Y.kt :a loose",
+    ]
+    assert l.unread == ["settings.gradle.kts:2"]
+}
+
+test "several builds in one repository keep their own project paths" {
+    let l = layout(
+        [
+            settings("one/settings.gradle.kts", "rootProject.name = \"first\"\ninclude(\":lib\")"),
+            settings("two/settings.gradle.kts", "include(\":lib\")"),
+            settings("two/settings.gradle", "include ':groovy'"),
+        ],
+        ["two/groovy/build.gradle", "two/extra/build.gradle"],
+        [],
+    )
+    assert module_rows(l) == [
+        "[one] : first -", "[one/lib] :lib lib :", "[two] : two -", "[two/extra] :extra extra :",
+        "[two/groovy] :groovy groovy :",
+    ]
+}
+
+test "a project outside the repository is reported, not made" {
+    let l = layout(
+        [settings("settings.gradle.kts", "include(\":x\")\nproject(\":x\").projectDir = file(\"../x\")")], [], [],
+    )
+    assert module_rows(l) == ["[] : root -"]
+    assert l.unread == ["settings.gradle.kts: :x is outside the repository"]
+}
+
+test "build files among a set's sources and resources are not builds" {
+    let l = layout(
+        [settings("src/test/resources/sample/settings.gradle.kts", "include(\":ghost\")")],
+        ["build.gradle.kts", "src/main/resources/template/build.gradle.kts", "src/test/fixtures/build.gradle"],
+        [],
+    )
+    assert module_rows(l) == ["[] : root -"]
+}
+
+test "without build files everything is loose, and test directories are still seen" {
+    let sources = ["src/main/java/a/A.java", "src/test/java/a/ATest.java", "Main.kt"]
+    let l = layout([], ["pom.xml"], sources)
+    assert l.modules.len() == 0 && l.source_sets.len() == 1
+    assert source_rows(l, sources) == [
+        "src/main/java/a/A.java - loose", "src/test/java/a/ATest.java - loose test", "Main.kt - loose",
+    ]
+}
+
+test "only settings files have their text read" {
+    assert is_settings_file("settings.gradle") && is_settings_file("a/settings.gradle.kts")
+    assert !is_settings_file("build.gradle.kts") && !is_settings_file("a/my-settings.gradle")
+}
+
+test "the directory helpers keep to the repository" {
+    assert resolved("a/b", "../c") == .Some("a/c")
+    assert resolved("a", "./x//y") == .Some("a/x/y")
+    assert resolved("", "..") == .None
+    assert resolved("a", "/etc") == .None
+    assert directory_of("a/b/c") == "a/b" && directory_of("c") == ""
+    assert last_part("a/żółw") == "żółw" && last_part("c") == "c"
+}
+
+test "test sets are known by their names, and everything in them is test code" {
+    let sources = [
+        "a/src/integrationTests/kotlin/A.kt", "a/src/smoke-test/kotlin/B.kt", "a/src/testFixtures/kotlin/C.kt",
+        "a/src/testing/kotlin/D.kt", "a/src/test/resources/E.kt", "a/src/jvmTest/snippets/F.kt",
+    ]
+    let l = layout([], ["a/build.gradle"], sources)
+    assert source_rows(l, sources) == [
+        "a/src/integrationTests/kotlin/A.kt :a integrationTests test", "a/src/smoke-test/kotlin/B.kt :a smoke-test test",
+        "a/src/testFixtures/kotlin/C.kt :a testFixtures test", "a/src/testing/kotlin/D.kt :a testing",
+        "a/src/test/resources/E.kt :a loose test", "a/src/jvmTest/snippets/F.kt :a loose test",
+    ]
+    // A directory of that name can hold a real module.
+    assert module_rows(layout([], ["src/testing/core/build.gradle"], [])) == ["[src/testing/core] :src:testing:core core -"]
+}
+
+test "more modules than the limit are said, and no more are collected than it takes to know" {
+    let paths: Vec<str> = []
+    for i in 0..10_000u64 { paths.push("m$i/build.gradle") }
+    assert !check_build([], paths.view_of()).too_many_modules
+    for i in 10_000..10_050u64 { paths.push("m$i/build.gradle") }
+    assert check_build([], paths.view_of()).too_many_modules
+    assert layout([], paths.view_of(), []).modules.len() == 10_001
+    // What settings files include counts as well, all files together.
+    let files: Vec<SettingsFile> = []
+    for name in ["a", "b", "c"] {
+        let text = ""
+        for i in 0..3_500u64 { text.push("include(\":p$i\")\n") }
+        files.push(SettingsFile { path: "$name/settings.gradle", text })
+    }
+    assert check_build(files.view_of(), []).too_many_modules
+    files.truncate(2)
+    assert !check_build(files.view_of(), []).too_many_modules
+}
+
+test "the lines of settings files that are not followed are counted, as `layout` says them" {
+    let files = [SettingsFile { path: "settings.gradle", text: "include(name)\ninclude(\":a\")\ninclude(\":..:away\")\n" }]
+    let said = layout(files, [], []).unread
+    assert said.len() > 0
+    assert check_build(files, []).unfollowed == said.len()
+}

@@ -1,0 +1,187 @@
+/// The levels a graph is drawn at. A level groups each element under its nearest ancestor of a
+/// sort (`.claude/docs/model.md`). Categories need not nest in one order, so this looks at the
+/// whole chain and never assumes what is above what.
+namespace aleph.core
+
+@derive(Eq, Show, Copy)
+pub enum Level {
+    Module
+    Namespace
+    File
+    /// The outermost declaration, which keeps functions that are in no type.
+    Declaration
+    Member
+}
+
+/// What the levels need to know about the elements of one revision.
+pub struct Levels {
+    priv parents: Vec<Option<u64>>,
+    priv categories: Vec<Option<ElementCategory>>,
+    priv parts: Vec<bool>,
+}
+
+pub fn Levels.new(plugins: [Plugin], elements: [Element]) -> Levels {
+    let kinds = known_kinds(plugins)
+    let out = Levels { parents: [], categories: [], parts: [] }
+    for element in elements {
+        let category: Option<ElementCategory> = .None
+        let part = false
+        if kinds.get_view(element.kind) is .Some(k) {
+            category = .Some(k.category)
+            part = k.part_of_module
+        }
+        out.add(element.parent, category, part)
+    }
+    out
+}
+
+/// The next element, after the one around it.
+fn Levels.add(mut levels: Levels, parent: Option<u64>, category: Option<ElementCategory>, part: bool) {
+    levels.parents.push(parent)
+    levels.categories.push(category)
+    levels.parts.push(part)
+}
+
+/// The element and everything around it, from the element outwards.
+priv fn chain(levels: Levels, element: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = element
+    while at < levels.parents.len() {
+        out.push(at)
+        // A parent is earlier than its child, so this ends.
+        let .Some(parent) = levels.parents[at] else { break }
+        if parent >= at { break }
+        at = parent
+    }
+    out
+}
+
+priv fn belongs(level: Level, category: ElementCategory) -> bool {
+    match level {
+        .Module => category is .Module,
+        .Namespace => category is .Namespace,
+        .File => category is .File,
+        .Declaration => is_declaration(category),
+        .Member => true,
+    }
+}
+
+/// The element that stands for `element` at the level, or none when nothing around it is of that
+/// sort. The module level looks past a module that only splits the one around it.
+pub fn Levels.at(levels: Levels, element: u64, level: Level) -> Option<u64> {
+    if element >= levels.parents.len() { return .None }
+    if level == .Member { return .Some(element) }
+    let found: Option<u64> = .None
+    for node in chain(levels, element) {
+        let .Some(category) = levels.categories[node] else { continue }
+        if !belongs(level, category) { continue }
+        if level == .Declaration {
+            found = .Some(node)
+        } else if level != .Module || !levels.parts[node] {
+            return .Some(node)
+        } else {
+            // Kept in case no whole module is around: then the outermost one stands.
+            found = .Some(node)
+        }
+    }
+    found
+}
+
+priv fn coarser(level: Level) -> Option<Level> {
+    match level {
+        .Module => .None,
+        .Namespace => .Some(.Module),
+        .File => .Some(.Namespace),
+        .Declaration => .Some(.File),
+        .Member => .Some(.Declaration),
+    }
+}
+
+/// Where an end of a dependency is drawn: at the level, or at the nearest coarser one it has, as an
+/// external declaration shows as its package at the file level.
+pub fn Levels.drawn(levels: Levels, element: u64, level: Level) -> u64 {
+    let at = level
+    loop {
+        if levels.at(element, at) is .Some(found) { return found }
+        let .Some(next) = coarser(at) else { return element }
+        at = next
+    }
+}
+
+/// Where the two ends of a dependency are drawn at one level, for every element.
+pub struct Placed {
+    /// What `drawn` gives.
+    pub drawn: Vec<u64>,
+    /// Whether a dependency written in the element is left out: the element is of a coarser sort
+    /// than the level and has nothing at it.
+    pub coarser: Vec<bool>,
+}
+
+/// Whether elements of the category group at a level above this one.
+priv fn above(level: Level, category: ElementCategory) -> bool {
+    match level {
+        .Module => false,
+        .Namespace => category is .Module,
+        .File => category is .Module | .Namespace,
+        .Declaration => category is .Module | .Namespace | .File,
+        .Member => false,
+    }
+}
+
+/// What `at` gives for every element, in one pass, so that the cost does not grow with how deep
+/// the elements nest.
+priv fn found_all(levels: Levels, level: Level) -> Vec<Option<u64>> {
+    let out: Vec<Option<u64>> = []
+    // The outermost module or declaration around each element, the element itself included.
+    let outermost: Vec<Option<u64>> = []
+    for i in 0..levels.parents.len() {
+        let own = levels.categories[i] is .Some(category) && belongs(level, category)
+        let near: Option<u64> = .None
+        let far: Option<u64> = .None
+        if levels.parents[i] is .Some(parent) {
+            if parent < i {
+                near = out[parent]
+                far = outermost[parent]
+            }
+        }
+        if far is .None && own { far = .Some(i) }
+        outermost.push(far)
+        let is_itself = level == .Member || (own && !(level == .Module && levels.parts[i]))
+        out.push(if is_itself { .Some(i) } else { near })
+    }
+    if level == .Declaration { return outermost }
+    // Where no whole module is around, the outermost part stands.
+    if level == .Module {
+        for i in 0..out.len() {
+            if out[i] is .None { out[i] = outermost[i] }
+        }
+    }
+    out
+}
+
+/// Whether the element is of a coarser sort than the level and has nothing at it.
+fn Levels.is_coarser(levels: Levels, element: u64, level: Level) -> bool {
+    let .Some(category) = levels.categories[element] else { return false }
+    above(level, category) && levels.at(element, level) is .None
+}
+
+/// Every element's place at a level, as `drawn` gives it, in time linear in the elements.
+pub fn Levels.place(levels: Levels, level: Level) -> Placed {
+    let drawn = found_all(levels, level)
+    let coarse: Vec<bool> = []
+    for i in 0..levels.parents.len() {
+        let is_above = levels.categories[i] is .Some(category) && above(level, category)
+        coarse.push(is_above && drawn[i] is .None)
+    }
+    let at = level
+    while coarser(at) is .Some(next) {
+        at = next
+        let wider = found_all(levels, at)
+        for i in 0..drawn.len() {
+            if drawn[i] is .None { drawn[i] = wider[i] }
+        }
+    }
+    let ends: Vec<u64> = []
+    for i in 0..drawn.len() { ends.push(drawn[i] ?? i) }
+    Placed { drawn: ends, coarser: coarse }
+}

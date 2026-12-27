@@ -92,3 +92,51 @@ test "a half swept revision goes first, and one whose row another sweeper holds 
         }
     }
 }
+
+@tag("db")
+test "a revision is not swept while any one of its large tables has rows left" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_sweep_all")?) } {
+            migrated("t_sweep_all")?
+            let _ = queued("a", 10)?
+            // One revision for each table, so that no other table can be what keeps it unfinished.
+            for (table, rows) in [
+                ("elements", "INSERT INTO elements (revision_id, id, size, last_id, kind_id, category, is_external, is_test, origin, connections, name, qualified_name, key) SELECT @, n, 0, n, 1, 'VALUE', FALSE, FALSE, 'WRITTEN', 0, 'n', 'n', 'k' || n FROM generate_series(0, 5000) n"),
+                ("dependencies", "INSERT INTO dependencies (revision_id, source_id, target_id, kind_id, certainty, count, lines) SELECT @, n, 0, 1, 'EXACT', 1, ARRAY[1] FROM generate_series(0, 5000) n"),
+                ("dependency_rollups", "INSERT INTO dependency_rollups (revision_id, level, source_id, target_id, kind_id, certainty, count, test_count) SELECT @, 'FILE', n, 0, 1, 'EXACT', 1, 0 FROM generate_series(0, 5000) n"),
+                ("unresolved_references", "INSERT INTO unresolved_references (revision_id, id, source_id, kind_id, reason, count, first_line, name) SELECT @, n, n, 1, 'NOT_FOUND', 1, 1, 'n' FROM generate_series(0, 5000) n"),
+            ] {
+                let revision = stored("DISCARDED", 1_000, 0)?
+                let _ = sql.unsafe_raw(rows.replace("@", "$revision")).exec()?
+                let count = "SELECT count(*) FROM $table WHERE revision_id = $revision"
+                assert sweep(601_000)?
+                assert sql.unsafe_raw(count).scalar<i64>()? == 1
+                assert said(sql"SELECT status FROM revisions WHERE id = $revision")? == "SWEEPING"
+                assert sweep(601_000)?
+                assert sql.unsafe_raw(count).scalar<i64>()? == 0
+                assert said(sql"SELECT status FROM revisions WHERE id = $revision")? == "SWEPT"
+            }
+            sql.exec_script("DROP SCHEMA t_sweep_all CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a step ends at the first table that may have more, so the later ones wait" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_sweep_order")?) } {
+            migrated("t_sweep_order")?
+            let _ = queued("a", 10)?
+            let revision = stored("DISCARDED", 1_000, 0)?
+            let _ = sql"INSERT INTO elements (revision_id, id, size, last_id, kind_id, category, is_external, is_test, origin, connections, name, qualified_name, key) SELECT $revision, n, 0, n, 1, 'VALUE', FALSE, FALSE, 'WRITTEN', 0, 'n', 'n', 'k' || n FROM generate_series(0, 5000) n".exec()?
+            let _ = sql"INSERT INTO unresolved_references (revision_id, id, source_id, kind_id, reason, count, first_line, name) SELECT $revision, n, n, 1, 'NOT_FOUND', 1, 1, 'n' FROM generate_series(0, 5000) n".exec()?
+            let left = "SELECT concat_ws(' ', (SELECT count(*) FROM elements), (SELECT count(*) FROM unresolved_references))"
+            for expected in ["1 5001", "0 1", "0 0"] {
+                assert sweep(601_000)?
+                assert said(sql.unsafe_raw(left))? == expected
+            }
+            assert said(sql"SELECT status FROM revisions")? == "SWEPT"
+            sql.exec_script("DROP SCHEMA t_sweep_order CASCADE")?
+        }
+    }
+}

@@ -24,7 +24,7 @@ pub fn wait_for_schema(signals: std.sys.SignalWatcher, attempts: u64, pause_ns: 
 /// Works until a stop signal: a sign of life every 15 seconds, the index jobs of the repositories
 /// under `repos_root` as they are requested, and a scan of that folder every 60 seconds while no
 /// job waits. A database outage is logged and does not end the worker.
-pub fn run(signals: std.sys.SignalWatcher, repos_root: str) needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn run(signals: std.sys.SignalWatcher, repos_root: str) needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
     let duty = Duty.new(repos_root)
     while duty.turn(signals)? is .Some(pause) {
         if std.sys.Signals.wait(signals, .Some(pause))? is .Some(_) { return }
@@ -36,6 +36,8 @@ pub struct Duty {
     pub repos_root: str,
     /// What a job reads and writes at most.
     pub limits: Limits,
+    /// Where the parsers are, and what a batch of theirs may take.
+    pub parser: ParserSettings,
     priv started_at: i64,
     priv beat_due: u64,
     priv scan_due: u64,
@@ -52,23 +54,33 @@ pub struct Duty {
 
 /// What one look at the queue led to.
 @derive(Copy, Eq, Show)
-priv enum Work { Idle, More, Stopped }
+priv enum Work {
+    Idle
+    /// A job was run or closed: the next may already wait.
+    More
+    /// No job waits, and a step of the sweep left more to do.
+    Swept
+    Stopped
+}
 
 /// Everything is due at once.
 pub fn Duty.new(repos_root: str) -> Duty needs { std.sys.Clock } {
-    Duty { repos_root: repos_root.clone(), limits: Limits.standard(), started_at: now_ms(), beat_due: 0, scan_due: 0, summary: "", poll_due: 0, queue_down: false, sweep_down: false, stopping: false }
+    Duty { repos_root: repos_root.clone(), limits: Limits.standard(), parser: parser_settings(), started_at: now_ms(), beat_due: 0, scan_due: 0, summary: "", poll_due: 0, queue_down: false, sweep_down: false, stopping: false }
 }
 
 /// Does what is due. Answers the nanoseconds until something else is, or `None` on a stop signal.
-pub fn Duty.turn(mut duty: Duty, signals: std.sys.SignalWatcher) -> Option<u64> needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn Duty.turn(mut duty: Duty, signals: std.sys.SignalWatcher) -> Option<u64> needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
     if duty.tick(signals)? { return .None }
     // The queue comes before the scan: a folder that takes very long to list, or ends the worker,
     // must not keep the waiting jobs from running.
+    let sweeping = false
     if std.sys.Clock.now() >= duty.poll_due {
         match duty.work(signals) {
             .Stopped => return .None,
             // Still due, so the next turn follows at once.
             .More => return .Some(0),
+            // Still due as well, but a long sweep must not keep the folder from being scanned.
+            .Swept => sweeping = true,
             .Idle => duty.poll_due = std.sys.Clock.now() + POLL_NS,
         }
     }
@@ -76,13 +88,14 @@ pub fn Duty.turn(mut duty: Duty, signals: std.sys.SignalWatcher) -> Option<u64> 
         if !duty.scan(signals)? { return .None }
         duty.scan_due = std.sys.Clock.now() + SCAN_NS
     }
+    if sweeping { return .Some(0) }
     let due = if duty.beat_due < duty.scan_due { duty.beat_due } else { duty.scan_due }
     let next = if duty.poll_due < due { duty.poll_due } else { due }
     .Some(next.saturating_sub(std.sys.Clock.now()))
 }
 
 /// Runs the next job, or when none waits, sweeps a step.
-priv fn Duty.work(mut duty: Duty, signals: std.sys.SignalWatcher) -> Work needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } {
+priv fn Duty.work(mut duty: Duty, signals: std.sys.SignalWatcher) -> Work needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
     try {
         // One claim is told from another by its attempt; the owner tells one run from the next.
         let claimed = claim("worker-${duty.started_at}", now_ms(), duty.limits)?
@@ -117,7 +130,7 @@ priv fn Duty.tidy(mut duty: Duty) -> Work needs { sql.Db, std.sys.Clock, std.sys
         return .Idle
     }
     duty.sweep_down = false
-    if swept is .Ok(true) { .More } else { .Idle }
+    if swept is .Ok(true) { .Swept } else { .Idle }
 }
 
 /// Beats when a beat is due, and says whether a stop signal arrived. Long work calls it between

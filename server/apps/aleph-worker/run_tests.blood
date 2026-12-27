@@ -23,7 +23,7 @@ test "waiting for the schema ends after its attempts, or at once on a signal" {
 }
 
 test "a stop signal ends the worker even while the database is down" {
-    provide { std.sys.Signals.Test, std.sys.Clock.Live, std.sys.SystemFs, std.sys.Stdio.Null, DbDown } {
+    provide { std.sys.Signals.Test, std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Stdio.Null, DbDown } {
         let signals = std.sys.Signals.open([.Term])?
         defer signals.close() ?? ()
         std.sys.Signals.TestControl.inject(.Term)
@@ -43,7 +43,7 @@ priv fn mounted() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
 }
 
 test "a scan beats between folders when a beat is due, and survives a database that is down" {
-    provide { std.sys.SystemFs, std.sys.Signals.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, DbDown } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Signals.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, DbDown } {
         let signals = std.sys.Signals.open([.Term])?
         defer signals.close() ?? ()
         let duty = Duty.new(mounted()?)
@@ -59,7 +59,7 @@ test "a scan beats between folders when a beat is due, and survives a database t
 }
 
 test "a scan's summary is logged when it changes, and a stop signal ends it unrecorded" {
-    provide { std.sys.SystemFs, std.sys.Signals.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, DbDown } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Signals.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, DbDown } {
         let signals = std.sys.Signals.open([.Term])?
         defer signals.close() ?? ()
         let root = mounted()?
@@ -125,6 +125,7 @@ test "a turn runs the waiting job, and a stop signal during it ends the worker e
                 let signals = std.sys.Signals.open([.Term])?
                 defer signals.close() ?? ()
                 let duty = Duty.new(root)
+                duty.parser = parser_bench_settings(replay_bench()?)
                 // More may be waiting: the next turn follows at once.
                 assert (duty.turn(signals)? ?? 1) == 0
                 assert job_text(job)? == "SUCCEEDED 1"
@@ -186,6 +187,7 @@ test "a waiting job runs before the folder is scanned" {
                 let signals = std.sys.Signals.open([.Term])?
                 defer signals.close() ?? ()
                 let duty = Duty.new(root)
+                duty.parser = parser_bench_settings(replay_bench()?)
                 assert (duty.turn(signals)? ?? 1) == 0
                 assert said(sql"SELECT count(*)::TEXT FROM repository_candidates")? == "0"
                 // The queue is empty now, so the folder is looked at.
@@ -195,6 +197,32 @@ test "a waiting job runs before the folder is scanned" {
                 assert logged.contains("ended=published") && logged.contains("scan=done")
             }
             sql.exec_script("DROP SCHEMA t_order CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a scan that is due runs between the steps of a long sweep" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_between_steps")?) } {
+            migrated("t_between_steps")?
+            let (root, _) = fresh()?
+            let job = queued("repo", 10)?
+            let _ = sql"UPDATE index_jobs SET status = 'CANCELLED', finished_at = 1 WHERE id = $job".exec()?
+            // Discarded long ago, with files for three steps.
+            let _ = sql"INSERT INTO revisions (repository_id, job_id, commit_oid, commit_time, commit_summary, status, indexed_at, discarded_at) SELECT repository_id, id, 'abc', 1, 's', 'DISCARDED', 1, -1000000000000000 FROM index_jobs".exec()?
+            let _ = sql"INSERT INTO files (revision_id, path, blob_oid, status, skip_reason) SELECT v.id, 'f' || n, 'abc', 'SKIPPED', 'SYMLINK' FROM revisions v, generate_series(1, 10001) n".exec()?
+            provide { std.sys.Signals.Test, std.sys.Clock.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                let duty = Duty.new(root)
+                assert (duty.turn(signals)? ?? 1) == 0
+                assert said(sql"SELECT status FROM revisions")? == "SWEEPING"
+                assert said(sql"SELECT count(*)::TEXT FROM repository_candidates")? == "1"
+                for _ in 0..2 { assert (duty.turn(signals)? ?? 1) == 0 }
+                assert said(sql"SELECT status FROM revisions")? == "SWEPT"
+            }
+            sql.exec_script("DROP SCHEMA t_between_steps CASCADE")?
         }
     }
 }

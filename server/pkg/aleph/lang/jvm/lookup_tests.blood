@@ -1,0 +1,50 @@
+namespace aleph.lang.jvm
+
+test "a private declaration of another file is not seen" {
+    let a = toy_file("a.toy", "shop", [("toy.callable", .None, "hidden")])
+    a.declarations[0].properties = aleph.core.Properties { visibility: .Some(.Private) }
+    let user = toy_file("b.toy", "shop", [])
+    toy_call(mut user, "hidden", .None, 0)
+    assert toy_resolve([a, user])[1] == ["Unresolved NotFound"]
+}
+
+test "a member is found in what a type takes over, and types that take each other over end" {
+    let a = toy_file("a.toy", "shop", [
+        ("toy.type", .None, "Base"), ("toy.callable", .Some(0), "shared"), ("toy.type", .None, "Child"),
+        ("toy.callable", .Some(2), "use"), ("toy.type", .None, "Loop"), ("toy.type", .None, "Pool"),
+        ("toy.callable", .Some(4), "spin"),
+    ])
+    let base = toy_type(mut a, "Base", 0)
+    a.shapes[2].supertypes = [base]
+    let pool = toy_type(mut a, "Pool", 0)
+    let loop_type = toy_type(mut a, "Loop", 0)
+    a.shapes[4].supertypes = [pool]
+    a.shapes[5].supertypes = [loop_type]
+    toy_call(mut a, "shared", .None, 4)
+    toy_call(mut a, "missing", .None, 7)
+    assert toy_resolve([a])[0] == ["Exact toy.calls shop.Base.shared Exact", "Unresolved NotFound"]
+}
+
+test "aliases that name each other are no type and end" {
+    let a = toy_file("a.toy", "shop", [("toy.type", .None, "One"), ("toy.type", .None, "Two")])
+    let two = toy_type(mut a, "Two", 0)
+    let one = toy_type(mut a, "One", 0)
+    a.shapes[0].is_alias = true
+    a.shapes[0].result = .Some(two)
+    a.shapes[1].is_alias = true
+    a.shapes[1].result = .Some(one)
+    toy_call(mut a, "One", .None, 0)
+    toy_named_type(mut a, "Two", 0)
+    let rows = toy_resolve([a])[0]
+    assert rows.len() == 2 && rows[1] == "Exact toy.uses shop.Two Exact"
+}
+
+test "a wildcard import of the repository binds the package and its types" {
+    let a = toy_file("a.toy", "shop.parts", [("toy.type", .None, "Wheel")])
+    let user = toy_file("b.toy", "shop", [])
+    toy_import(mut user, ["shop", "parts"], true)
+    toy_named_type(mut user, "Wheel", 0)
+    assert toy_resolve([a, user])[1] == [
+        "Exact toy.imports shop.parts Exact", "Exact toy.uses shop.parts.Wheel Exact",
+    ]
+}

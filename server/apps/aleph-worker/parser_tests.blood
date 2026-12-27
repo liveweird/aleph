@@ -1,0 +1,447 @@
+namespace aleph_worker
+
+/// A parser tool made of shell. The first line of each file says what it does with that file; the
+/// file `mode` beside it says what it does before any file.
+priv const PARSER_FAKE: str = r##"#!/bin/sh
+here=${0%/*}
+list=$2
+tab=$(printf '\t')
+mode=$(cat "$here/mode" 2> /dev/null)
+case $mode in
+    sandbox) echo "aleph-syntax: the sandbox cannot filter system calls (errno 22)" >&2; exit 3 ;;
+    broken) kill -SEGV $$ ;;
+    silent) exit 0 ;;
+    nonsense) echo "usage: something else"; exit 0 ;;
+    small) if [ "$(wc -l < "$list")" -gt 2 ]; then exit 2; fi ;;
+esac
+language=kotlin
+format=1
+[ "$mode" = rust ] && language=rust
+[ "$mode" = newer ] && format=2
+[ "$mode" = blind ] && blind=yes
+printf 'H\taleph-syntax\t%s\t%s\tfake+1\nS\t1\t1\tsource_file\nR\n' $format $language
+# Dies before it names a file, as long as the list has that file in it.
+if [ "$mode" = early ]; then
+    while IFS=$tab read -r id path; do
+        if [ "$(head -n 1 "$path")" = early ]; then kill -SEGV $$; fi
+    done < "$list"
+fi
+many=$(($(wc -l < "$list")))
+files=0
+while IFS=$tab read -r id path; do
+    what=$(head -n 1 "$path")
+    bytes=$(($(wc -c < "$path")))
+    files=$((files + 1))
+    opened() { printf 'F\t%s\t%s\n' "$id" "$bytes"; }
+    parsed() { printf 'N\t0\t1\t0\t0\t%s\t0\nE\t%s\tok\t1\t0\n' "$bytes" "$id"; }
+    [ -e "$here/every" ] && what=crash
+    [ "$blind" ] && what=unreadable
+    case $what in
+        crash) opened; kill -SEGV $$ ;;
+        abort) opened; kill -ABRT $$ ;;
+        xcpu) opened; kill -XCPU $$ ;;
+        kill) opened; kill -KILL $$ ;;
+        sys*) opened; kill -SYS $$ ;;
+        exit1) opened; exit 1 ;;
+        exit2) opened; exit 2 ;;
+        exit3) opened; exit 3 ;;
+        # As the tool gives up when it cannot go on between two files.
+        between) opened; parsed; exit 3 ;;
+        # From here on the tool cannot install its sandbox.
+        unsandboxable) opened; echo sandbox > "$here/mode"; exit 3 ;;
+        # A file that takes the tool over lies about the files of its run, and one of them is then
+        # stopped by the sandbox. Alone, both are ordinary.
+        liar) opened; if [ $many -gt 1 ]; then printf 'N\t0\t1\t0\t0\t%s\t1\nE\t%s\terrors\t1\t1\n' "$bytes" "$id"; else parsed; fi ;;
+        trap) opened; if [ $many -gt 1 ]; then kill -SYS $$; fi; parsed ;;
+        hang) opened; echo $$ > "$here/pid"; exec sleep 30 ;;
+        closed) opened; exec > /dev/null; exec sleep 30 ;;
+        garbage) opened; echo "not a line of the stream" ;;
+        # The line that names the file and the fault, in one write.
+        burst) printf 'F\t%s\t%s\nnot a line of the stream\n' "$id" "$bytes" ;;
+        half) opened; printf 'N\t0\t1'; exit 0 ;;
+        forged) printf 'F\t999999\t%s\n' "$bytes"; printf 'N\t0\t1\t0\t0\t0\t0\nE\t999999\tok\t1\t0\n' ;;
+        resized) printf 'F\t%s\t%s\n' "$id" $((bytes + 1)); parsed ;;
+        # The tree of the next file of the run in place of this one's.
+        swap) printf 'F\t%s\t%s\nN\t0\t1\t0\t0\t%s\t0\nE\t%s\tok\t1\t0\n' $((id + 1)) "$bytes" "$bytes" $((id + 1)); exec sleep 30 ;;
+        unreadable) printf 'F\t%s\t0\nE\t%s\tunreadable\t0\t0\n' "$id" "$id" ;;
+        flood) opened; printf 'N\t0\t1\t0\t0\t0\t0\n'; exec yes "N${tab}1${tab}1${tab}0${tab}0${tab}0${tab}0" ;;
+        noise) head -c 200000000 /dev/zero >&2; opened; parsed ;;
+        once) opened; if [ ! -e "$here/seen" ]; then : > "$here/seen"; kill -SEGV $$; fi; parsed ;;
+        # From here on the tool dies on every file, an empty one too, after a header as usual.
+        breaks) opened; : > "$here/every"; kill -SEGV $$ ;;
+        errors) opened; printf 'N\t0\t1\t0\t0\t%s\t1\nE\t%s\terrors\t1\t1\n' "$bytes" "$id" ;;
+        timeout | too_deep | too_many_nodes | too_large) opened; printf 'E\t%s\t%s\t0\t0\n' "$id" "$what" ;;
+        look)
+            { tr '\0' '\n' < /proc/$$/environ; echo ---; ls -l /proc/$$/fd; echo ---; cat "$list"; } > "$here/seen-by-tool"
+            opened; parsed ;;
+        *) opened; parsed ;;
+    esac
+done < "$list"
+printf 'Z\t%s\n' $files
+"##
+
+/// A folder with the fake tool under `tools/` and an empty `scratch/`.
+priv fn parser_bench(mode: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (pid, nonce) = std.sys.Fs.temp_seed("parser-test")
+    let root = "/tmp/aleph-parser-test-$pid-$nonce"
+    std.sys.Fs.make_dir_all("$root/tools")?
+    std.sys.Fs.make_dir_all("$root/scratch")?
+    let tool = std.path.OsPath.from_str("$root/tools/parse-kotlin")
+    let file = std.sys.Fs.open_mode_os(tool, .Truncate, 448)?
+    let script: [u8] = PARSER_FAKE
+    let written: Result<(), std.sys.IoError> = try std.sys.Fs.write_all(file, script)
+    std.sys.Fs.close(file)?
+    written?
+    let text: [u8] = mode
+    std.sys.Fs.write_atomic("$root/tools/mode", text)?
+    root
+}
+
+priv fn parser_bench_settings(root: str) -> ParserSettings {
+    let settings = parser_settings()
+    settings.tools = "$root/tools"
+    settings.scratch = "$root/scratch"
+    settings.batch_files = 3
+    settings.batch_ns = 3_000_000_000
+    settings
+}
+
+priv fn parser_kotlin() -> aleph.core.Plugin {
+    let found = aleph.core.Plugin {
+        id: "kotlin", role: .Language, version: 1, builds_on: [], file_extensions: [], element_kinds: [],
+        dependency_kinds: [],
+        syntax: .Some(aleph.core.SyntaxContract { tool: "parse-kotlin", format: "aleph-syntax", version: 1 }),
+    }
+    found
+}
+
+priv fn parser_file(at: u64, text: str) -> ParserFile {
+    ParserFile { path: "src/$at.kt", blob: "blob-$at", bytes: std.slice.to_vec<u8>(text) }
+}
+
+/// `ParserFault.Sandbox` as `Sandbox`.
+priv fn parser_name<T: std.Show>(value: T) -> str {
+    let parts = std.text.split("$value", ".")
+    parts[parts.len() - 1].clone()
+}
+
+priv fn parser_word(step: ParserStep) -> str {
+    match step {
+        .Parsed { file, tree } => "${file.path} ${parser_name(tree.status)}",
+        .Skipped { file, reason } => "${file.path} ${parser_name(reason)}",
+        _ => "",
+    }
+}
+
+/// The results of one run over files with these texts, a line each, sorted by path; then the fault
+/// that ended the run, if one did.
+priv fn parser_run(move settings: ParserSettings, texts: [str]) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let results: Vec<str> = []
+    let opened: Result<Parser, ParserError> = try Parser.open(settings, parser_kotlin())
+    match opened {
+        .Err(e) => results.push("fault ${parser_name(e.fault)}"),
+        .Ok(parser) => {
+            let next: u64 = 0
+            loop {
+                let stepped: Result<ParserStep, ParserError> = try parser.step()
+                match stepped {
+                    .Err(e) => {
+                        results.push("fault ${parser_name(e.fault)}")
+                        break
+                    },
+                    .Ok(.Idle) => {
+                        if next < texts.len() {
+                            parser.add(parser_file(next, texts[next]))
+                            next += 1
+                        } else if next == texts.len() {
+                            parser.end()
+                            next += 1
+                        } else {
+                            break
+                        }
+                    },
+                    .Ok(.Working) => {},
+                    .Ok(step) => results.push(parser_word(step)),
+                }
+            }
+            parser.close()
+        },
+    }
+    results.sort()
+    results
+}
+
+/// The same over a bench of its own, with everything the run wrote removed.
+priv fn parser_over(mode: str, texts: [str]) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let root = parser_bench(mode)?
+    let results = parser_run(parser_bench_settings(root), texts)
+    // Every scratch file is gone.
+    assert std.sys.Fs.list("$root/scratch")?.len() == 0
+    std.sys.Fs.remove_tree(root)?
+    results
+}
+
+test "parser: each reason for a skip has the API's word for it" {
+    let reasons: Vec<ParserSkip> = [
+        .TooLarge, .Timeout, .Hung, .TooDeep, .TooManyNodes, .Crashed, .Flooded, .Garbled, .ForbiddenCall,
+    ]
+    let words: Vec<str> = []
+    for reason in reasons { words.push(reason.word()) }
+    assert words == [
+        "TOO_LARGE", "TIMEOUT", "TIMEOUT", "TOO_DEEP", "TOO_MANY_NODES", "PARSER_FAILED", "PARSER_FAILED",
+        "PARSER_FAILED", "PARSER_FAILED",
+    ]
+}
+
+test "parser: every file gets its tree, whatever the size of the batch" {
+    provide { std.sys.Host } {
+        let texts = ["a", "b", "errors", "c", "d", "e", "f"]
+        let results = parser_over("", texts)?
+        assert results == [
+            "src/0.kt Parsed", "src/1.kt Parsed", "src/2.kt Faulty", "src/3.kt Parsed", "src/4.kt Parsed",
+            "src/5.kt Parsed", "src/6.kt Parsed",
+        ]
+    }
+}
+
+test "parser: a file that stops the tool costs itself and no other" {
+    provide { std.sys.Host } {
+        let results = parser_over("", ["a", "crash", "b", "abort", "c", "xcpu", "kill", "d", "exit1", "e"])?
+        assert results == [
+            "src/0.kt Parsed", "src/1.kt Crashed", "src/2.kt Parsed", "src/3.kt Crashed", "src/4.kt Parsed",
+            "src/5.kt Timeout", "src/6.kt Crashed", "src/7.kt Parsed", "src/8.kt Crashed", "src/9.kt Parsed",
+        ]
+    }
+}
+
+test "parser: a stop that does not happen again alone costs nothing" {
+    provide { std.sys.Host } {
+        assert parser_over("", ["a", "once", "b"])? == ["src/0.kt Parsed", "src/1.kt Parsed", "src/2.kt Parsed"]
+    }
+}
+
+test "parser: a usage error or a given-up sandbox after a file was named is that file's crash" {
+    provide { std.sys.Host } {
+        let results = parser_over("", ["a", "exit2", "b", "exit3", "c"])?
+        assert results == [
+            "src/0.kt Parsed", "src/1.kt Crashed", "src/2.kt Parsed", "src/3.kt Crashed", "src/4.kt Parsed",
+        ]
+    }
+}
+
+test "parser: what the tool cannot be believed about is garbled" {
+    provide { std.sys.Host } {
+        let results = parser_over("", ["garbage", "half", "forged", "resized", "a", "burst"])?
+        assert results == [
+            "src/0.kt Garbled", "src/1.kt Garbled", "src/2.kt Garbled", "src/3.kt Garbled", "src/4.kt Parsed",
+            "src/5.kt Garbled",
+        ]
+        // Two files of one size, so that only the order tells their trees apart.
+        assert parser_over("", ["swap", "next"])? == ["src/0.kt Garbled", "src/1.kt Parsed"]
+    }
+}
+
+test "parser: a file the tool cannot read is the worker's fault, and ends the run" {
+    provide { std.sys.Host } {
+        assert parser_over("", ["a", "unreadable", "b"])? == ["fault Scratch"]
+    }
+}
+
+test "parser: a flood on the stream is cut off, and the tool's messages are not collected" {
+    provide { std.sys.Host } {
+        // `noise` writes more to standard error than the library would hold.
+        let results = parser_over("", ["flood", "a", "noise", "b"])?
+        assert results == ["src/0.kt Flooded", "src/1.kt Parsed", "src/2.kt Parsed", "src/3.kt Parsed"]
+    }
+}
+
+test "parser: a hang ends with the batch's time, also when the output is closed" {
+    provide { std.sys.Host } {
+        let results = parser_over("", ["a", "hang", "closed", "b"])?
+        assert results == ["src/0.kt Parsed", "src/1.kt Hung", "src/2.kt Hung", "src/3.kt Parsed"]
+    }
+}
+
+test "parser: the tool's own reasons are passed on, and a file over the limit never reaches it" {
+    provide { std.sys.Host } {
+        let root = parser_bench("")?
+        let settings = parser_bench_settings(root)
+        settings.max_file_bytes = 20
+        let results = parser_run(settings, ["timeout", "too_deep", "too_many_nodes", "too_large", "crash, but longer than the limit"])
+        assert results == [
+            "src/0.kt Timeout", "src/1.kt TooDeep", "src/2.kt TooManyNodes", "src/3.kt TooLarge",
+            "src/4.kt TooLarge",
+        ]
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "parser: a run the sandbox stops is thrown away, and its files are parsed one by one" {
+    provide { std.sys.Host } {
+        // Without the stop the lie would stand.
+        assert parser_over("", ["a", "liar", "b"])? == ["src/0.kt Parsed", "src/1.kt Faulty", "src/2.kt Parsed"]
+        assert parser_over("", ["a", "liar", "trap"])? == ["src/0.kt Parsed", "src/1.kt Parsed", "src/2.kt Parsed"]
+    }
+}
+
+test "parser: a second batch, or a second file alone, that the sandbox stops ends the run" {
+    provide { std.sys.Host } {
+        assert parser_over("", ["a", "sys", "b"])? == ["src/0.kt Parsed", "src/1.kt ForbiddenCall", "src/2.kt Parsed"]
+        let files = parser_over("", ["sys one", "a", "sys two", "b"])?
+        assert files == ["fault ForbiddenCall", "src/0.kt ForbiddenCall", "src/1.kt Parsed"]
+        let batches = parser_over("", ["a", "trap", "b", "c", "trap", "d"])?
+        assert batches == ["fault ForbiddenCall", "src/0.kt Parsed", "src/1.kt Parsed", "src/2.kt Parsed"]
+    }
+}
+
+test "parser: a tool that is missing, different or unable ends the run before any file" {
+    provide { std.sys.Host } {
+        let cases = [
+            ("sandbox", "fault Sandbox"), ("broken", "fault Broken"), ("silent", "fault Broken"),
+            ("nonsense", "fault WrongTool"), ("rust", "fault WrongTool"), ("newer", "fault WrongTool"),
+            ("blind", "fault Scratch"),
+        ]
+        for case in cases {
+            // `open` itself fails, so no file of the repository is read for such a tool.
+            let bench = parser_bench(case.0)?
+            let opened: Result<Parser, ParserError> = try Parser.open(parser_bench_settings(bench), parser_kotlin())
+            match opened {
+                .Ok(parser) => {
+                    parser.close()
+                    assert false
+                },
+                .Err(e) => assert "fault ${parser_name(e.fault)}" == case.1,
+            }
+            assert std.sys.Fs.list("$bench/scratch")?.len() == 0
+            std.sys.Fs.remove_tree(bench)?
+        }
+        let root = parser_bench("")?
+        let settings = parser_bench_settings(root)
+        settings.tools = "$root/nowhere"
+        assert parser_run(settings, ["a"]) == ["fault NoTool"]
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "parser: a sandbox or a tool that stops working ends the run rather than lose files one by one" {
+    provide { std.sys.Host } {
+        // What was parsed before it stands.
+        assert parser_over("", ["a", "unsandboxable", "b"])? == ["fault Sandbox", "src/0.kt Parsed"]
+        assert parser_over("", ["between", "a"])? == ["fault Sandbox"]
+        // No file is skipped for a tool that now dies on an empty one too.
+        assert parser_over("", ["breaks", "a", "b"])? == ["fault Broken"]
+    }
+}
+
+test "parser: a tool that dies before it names a file gets smaller batches, then the run ends" {
+    provide { std.sys.Host } {
+        let results = parser_over("early", ["a", "b", "early", "c"])?
+        assert results == ["fault Broken", "src/0.kt Parsed", "src/1.kt Parsed"]
+    }
+}
+
+test "parser: a run has only so many failed files, and limits are no failures" {
+    provide { std.sys.Host } {
+        let root = parser_bench("")?
+        let settings = parser_bench_settings(root)
+        settings.max_failed = 1
+        let results = parser_run(settings, ["crash", "a", "crash"])
+        assert results == ["fault TooManyFailures", "src/0.kt Crashed", "src/1.kt Parsed"]
+        let none = parser_bench_settings(root)
+        none.max_failed = 0
+        let limits = parser_run(none, ["too_deep", "too_many_nodes", "too_large", "a"])
+        assert limits == ["src/0.kt TooDeep", "src/1.kt TooManyNodes", "src/2.kt TooLarge", "src/3.kt Parsed"]
+        let slow = parser_bench_settings(root)
+        slow.max_failed = 0
+        assert parser_run(slow, ["timeout"]) == ["fault TooManyFailures"]
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "parser: a run has only so much time" {
+    provide { std.sys.Host } {
+        let root = parser_bench("")?
+        let settings = parser_bench_settings(root)
+        settings.job_ns = 1_000_000_000
+        settings.batch_ns = 25_000_000_000
+        let started = std.sys.Clock.now()
+        assert parser_run(settings, ["hang"]) == ["fault TooLong"]
+        assert std.sys.Clock.now() - started < 10_000_000_000
+        assert std.sys.Fs.list("$root/scratch")?.len() == 0
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "parser: files that do not fit in memory together go in smaller batches" {
+    provide { std.sys.Host } {
+        assert parser_over("small", ["a", "b", "c"])? == ["src/0.kt Parsed", "src/1.kt Parsed", "src/2.kt Parsed"]
+    }
+}
+
+test "parser: the tool sees only the locale, its own three descriptors and names that say nothing" {
+    provide { std.sys.Host } {
+        let root = parser_bench("")?
+        // Descriptors the worker holds open: a file and a socket must not reach the tool.
+        let address = std.sys.SocketAddr.parse("127.0.0.1:0")?
+        let listener = std.sys.Net.listen(address, .{})?
+        let secret: Result<std.os.Fd, std.sys.IoError> = try std.sys.Fs.open("$root/tools/mode", .Read)
+        let results = parser_run(parser_bench_settings(root), ["look"])
+        match secret {
+            .Ok(file) => std.sys.Fs.close_quiet(file),
+            .Err(_) => assert false,
+        }
+        std.sys.Net.close(listener)?
+        assert results == ["src/0.kt Parsed"]
+        let seen = std.sys.Fs.read_text("$root/tools/seen-by-tool")?
+        // This process has an environment to leak, and the tool sees none of it.
+        assert std.sys.Env.var("PATH") is .Some(_)
+        assert seen.starts_with("LC_ALL=C.UTF-8\n---\n")
+        assert seen.contains("pipe:") && seen.contains(" 2 -> /dev/null\n")
+        assert !seen.contains("socket:")
+        assert !seen.contains("tools/mode")
+        assert !seen.contains("src/") && !seen.contains("blob-")
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "parser: closing in the middle of a file kills the tool and removes what it was given" {
+    provide { std.sys.Host } {
+        let root = parser_bench("")?
+        let parser = Parser.open(parser_bench_settings(root), parser_kotlin())?
+        let version = parser.grammar().tool.clone()
+        parser.add(parser_file(0, "hang"))
+        parser.end()
+        let pid = ""
+        for _ in 0..200 {
+            let stepped: Result<ParserStep, ParserError> = try parser.step()
+            if !(stepped is .Ok(.Working)) { break }
+            let read: Option<str> = try std.sys.Fs.read_text("$root/tools/pid")
+            if read is .Some(text) && text.ends_with("\n") {
+                pid = std.text.trim(text).clone()
+                break
+            }
+        }
+        let ran: Option<bool> = try std.sys.Fs.exists("/proc/$pid")
+        parser.close()
+        // The version of the tool, as its header gives it.
+        assert version == "fake+1"
+        assert pid != ""
+        assert ran == .Some(true)
+        assert !std.sys.Fs.exists("/proc/$pid")?
+        assert std.sys.Fs.list("$root/scratch")?.len() == 0
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "parser: what a killed process left behind is removed at the next start, and nothing else" {
+    provide { std.sys.Host } {
+        let root = parser_bench("")?
+        std.sys.Fs.make_dir_all("$root/scratch/parse-99-1")?
+        std.sys.Fs.make_dir_all("$root/scratch/other")?
+        assert parser_run(parser_bench_settings(root), ["a"]) == ["src/0.kt Parsed"]
+        let left = std.sys.Fs.list("$root/scratch")?
+        assert left.len() == 1 && left[0].name == "other"
+        std.sys.Fs.remove_tree(root)?
+    }
+}

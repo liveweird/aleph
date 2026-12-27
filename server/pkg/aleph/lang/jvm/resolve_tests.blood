@@ -1,0 +1,229 @@
+namespace aleph.lang.jvm
+
+/// A made-up language on the platform, so that the lookup rules are tested without a real one.
+priv fn toy_plugin() -> aleph.core.Plugin {
+    let kinds: Vec<aleph.core.ElementKind> = [element("toy.file", .File, ["jvm.package"])]
+    let holders: Vec<str> = ["toy.file", "toy.type", "toy.callable"]
+    kinds.push(element("toy.type", .Type, holders.clone()))
+    kinds.push(element("toy.callable", .Callable, holders.clone()))
+    kinds.push(element("toy.value", .Value, holders))
+    let uses: Vec<aleph.core.DependencyKind> = []
+    for pair in [
+        ("toy.imports", aleph.core.DependencyCategory.Import), ("toy.implements", .Realization),
+        ("toy.extends", .Inheritance), ("toy.uses", .TypeUse), ("toy.calls", .Call), ("toy.makes", .Call),
+        ("toy.reads", .Access), ("toy.writes", .Access),
+    ] {
+        uses.push(aleph.core.DependencyKind { id: pair.0.clone(), category: pair.1 })
+    }
+    aleph.core.Plugin {
+        id: "toy", role: .Language, version: 1, builds_on: ["jvm"], file_extensions: [], element_kinds: kinds,
+        dependency_kinds: uses, syntax: .None,
+    }
+}
+
+priv fn toy_plugins() -> Vec<aleph.core.Plugin> { [manifest(), toy_plugin()] }
+
+/// A file whose declarations each have a scope of their own: scope 0 is the file, scope `d + 1`
+/// that of declaration `d`.
+priv fn toy_file(path: str, package: str, declared: Vec<(str, Option<u64>, str)>) -> aleph.core.FileFacts {
+    let facts = aleph.core.FileFacts {
+        path: path.clone(), file_kind: "toy.file", declared_namespace: package.clone(), imports: [], declarations: [],
+        lines: 100, origin: .Written, status: .Parsed,
+    }
+    facts.scopes.push(aleph.core.Scope { parent: .None, declaration: .None, receiver: .None })
+    for i in 0..declared.len() {
+        let parent = declared[i].1
+        facts.declarations.push(aleph.core.Declaration {
+            kind: declared[i].0.clone(), parent, name: declared[i].2.clone(), signature: aleph.core.Signature.none(),
+            modifiers: [], properties: aleph.core.Properties {}, origin: .Written, line_start: i + 1, line_end: i + 1,
+        })
+        facts.shapes.push(aleph.core.Shape.none())
+        let around: u64 = if parent is .Some(p) { p + 1 } else { 0 }
+        facts.scopes.push(aleph.core.Scope { parent: .Some(around), declaration: .Some(i), receiver: .None })
+    }
+    facts
+}
+
+/// A written type of one name, seen from the scope; returns its place.
+priv fn toy_type(mut facts: aleph.core.FileFacts, name: str, scope: u64) -> u64 {
+    facts.types.push(aleph.core.TypeRef {
+        sort: .Named, name: [name.clone()], arguments: [], receiver: .None, result: .None, scope,
+    })
+    facts.types.len() - 1
+}
+
+priv fn toy_reference(
+    mut facts: aleph.core.FileFacts, use_as: aleph.core.Use, kind: str, name: str, term: Option<u64>,
+    type_ref: Option<u64>, import: Option<u64>,
+) {
+    facts.references.push(aleph.core.Reference {
+        source: .None, scope: .Some(0), use_as, kind: kind.clone(), type_kind: "toy.makes", value_kind: "toy.reads",
+        name: name.clone(), term, type_ref, import, line: 1,
+    })
+}
+
+priv fn toy_term(mut facts: aleph.core.FileFacts, sort: aleph.core.TermSort, name: str, of: Option<u64>, scope: u64) -> u64 {
+    let term = aleph.core.Term.empty(sort, scope)
+    term.name = name.clone()
+    term.of = of
+    if sort == .Call {
+        term.call = .Some(aleph.core.CallShape {
+            count: 0, named: [], has_lambda: false, type_arguments: [], first: .None, result: .None,
+        })
+    }
+    facts.terms.push(term)
+    facts.terms.len() - 1
+}
+
+/// A call of a name, from the scope; with `of`, of the member of what that term is.
+priv fn toy_call(mut facts: aleph.core.FileFacts, name: str, of: Option<u64>, scope: u64) {
+    let term = toy_term(mut facts, .Call, name, of, scope)
+    toy_reference(mut facts, .Call, "toy.calls", name, .Some(term), .None, .None)
+}
+
+priv fn toy_named_type(mut facts: aleph.core.FileFacts, name: str, scope: u64) {
+    let type_ref = toy_type(mut facts, name, scope)
+    toy_reference(mut facts, .Type, "toy.uses", name, .None, .Some(type_ref), .None)
+}
+
+priv fn toy_import(mut facts: aleph.core.FileFacts, move path: Vec<str>, is_wildcard: bool) {
+    facts.imports.push(aleph.core.Import { path, alias: "", is_wildcard, line: 1 })
+    let at = facts.imports.len() - 1
+    toy_reference(mut facts, .Import, "toy.imports", "import", .None, .None, .Some(at))
+}
+
+/// Indexes the files and resolves them all, checking every one; returns for each file one row for
+/// each reference: its bucket, the reason, and each target with its certainty.
+priv fn toy_resolve(files: Vec<aleph.core.FileFacts>) -> Vec<Vec<str>> {
+    let plugins = toy_plugins()
+    let no_settings: Vec<SettingsFile> = []
+    let no_paths: Vec<str> = []
+    let outlines: Vec<aleph.core.FileFacts> = []
+    for f in files { outlines.push(aleph.core.outline(f.clone())) }
+    let done = assemble(plugins, no_settings, no_paths, outlines)
+    let elements = done.elements.clone()
+    let resolver = Resolver.build(
+        [aleph.core.Library.empty("toy.file")], plugins, elements, done.files, outlines,
+    )
+    let checker = aleph.core.Checker.new(plugins)
+    checker.add(elements)
+    let out: Vec<Vec<str>> = []
+    for i in 0..files.len() {
+        let resolved = resolver.resolve(files[i], i)
+        let outside = resolver.take_external_elements()
+        checker.add(outside)
+        for e in outside { elements.push(e.clone()) }
+        let placed = done.files[i].file ?? 0
+        assert checker.resolution(files[i], placed, done.files[i].declarations, resolved) == []
+        let rows: Vec<str> = []
+        for r in 0..resolved.outcomes.len() {
+            let row = "${resolved.outcomes[r].bucket}".replace("Bucket.", "")
+            if resolved.outcomes[r].reason is .Some(reason) { row.push(" $reason".replace("Unbound.", "")) }
+            for l in resolved.links {
+                if l.reference != r { continue }
+                let certainty = "${l.certainty}".replace("Certainty.", "")
+                row.push(" ${l.kind} ${elements[l.target].qualified_name} $certainty")
+            }
+            rows.push(row)
+        }
+        out.push(rows)
+    }
+    out
+}
+
+test "a name of the package binds, one imported from outside is external, and nothing is invented" {
+    let a = toy_file("a.toy", "shop", [("toy.callable", .None, "run")])
+    toy_import(mut a, ["lib", "tool", "help"], false)
+    toy_call(mut a, "greet", .None, 1)
+    toy_call(mut a, "help", .None, 1)
+    toy_call(mut a, "nowhere", .None, 1)
+    let unknown = toy_term(mut a, .Unknown, "", .None, 1)
+    toy_call(mut a, "greet", .Some(unknown), 1)
+    let b = toy_file("b.toy", "shop", [("toy.callable", .None, "greet")])
+    let rows = toy_resolve([a, b])
+    assert rows[0] == [
+        "External toy.imports lib.tool.help Exact", "Exact toy.calls shop.greet Exact",
+        "External toy.calls lib.tool.help Exact", "Unresolved NotFound", "Unresolved ReceiverUnknown",
+    ]
+}
+
+test "overloads of one file make a dependency on the file, and a crowd too large to tell apart still does" {
+    for count in [2u64, 200] {
+        let declared: Vec<(str, Option<u64>, str)> = []
+        for _ in 0..count { declared.push(("toy.callable", .None, "many")) }
+        let many = toy_file("many.toy", "shop", declared)
+        let user = toy_file("user.toy", "shop", [])
+        toy_call(mut user, "many", .None, 0)
+        assert toy_resolve([many, user])[1] == ["Container toy.calls many.toy Container"]
+    }
+}
+
+test "a name that thousands of files declare says nothing about any of them" {
+    let files: Vec<aleph.core.FileFacts> = []
+    for i in 0..300 { files.push(toy_file("f$i.toy", "shop", [("toy.callable", .None, "same")])) }
+    let user = toy_file("user.toy", "shop", [])
+    toy_call(mut user, "same", .None, 0)
+    files.push(user)
+    assert toy_resolve(files)[300] == ["Unresolved TooMany"]
+}
+
+test "facts that are not the ones the table was built from leave every reference unresolved" {
+    let a = toy_file("a.toy", "shop", [("toy.callable", .None, "run")])
+    toy_call(mut a, "run", .None, 1)
+    let outlines: Vec<aleph.core.FileFacts> = [aleph.core.outline(a.clone())]
+    let done = assemble(toy_plugins(), [], [], outlines)
+    let resolver = Resolver.build([], toy_plugins(), done.elements, done.files, outlines)
+    let again = toy_file("a.toy", "shop", [])
+    toy_call(mut again, "run", .None, 0)
+    assert resolver.resolve(again, 0).links.len() == 0
+    assert resolver.resolve(a, 1).links.len() == 0
+    assert resolver.resolve(a, 0).links.len() == 1
+}
+
+/// Sixty-four types of one name, each with sixty-four constructors of as many parameters, and calls
+/// that name an argument none of them has: telling that would take millions of steps each.
+priv fn crowd_of_constructors() -> Vec<aleph.core.FileFacts> {
+    let files: Vec<aleph.core.FileFacts> = []
+    let parameters: Vec<aleph.core.ParameterShape> = []
+    let names: Vec<str> = []
+    for p in 0..64 {
+        parameters.push(aleph.core.ParameterShape { name: "p$p", type_ref: .None, has_default: true, is_variadic: false })
+        if p > 0 { names.push("p$p") }
+    }
+    names.push("absent")
+    for i in 0..64 {
+        let declared: Vec<(str, Option<u64>, str)> = [("toy.type", .None, "Crowd")]
+        for _ in 0..64 { declared.push(("toy.callable", .Some(0), "Crowd")) }
+        let file = toy_file("c$i.toy", "shop", declared)
+        for c in 1..65 {
+            file.declarations[c].form = .Constructor
+            file.shapes[c].parameters = parameters.clone()
+        }
+        files.push(file)
+    }
+    let user = toy_file("user.toy", "shop", [("toy.callable", .None, "run")])
+    for _ in 0..2_000 {
+        toy_call(mut user, "Crowd", .None, 1)
+        let call = user.terms.len() - 1
+        user.terms[call].call = .Some(aleph.core.CallShape {
+            count: 64, named: names.clone(), has_lambda: false, type_arguments: [], first: .None, result: .None,
+        })
+    }
+    toy_call(mut user, "run", .None, 1)
+    files.push(user)
+    files
+}
+
+test "a reference that would cost too much is left unresolved, and a file's references stay bounded" {
+    let files = crowd_of_constructors()
+    let done = assemble(toy_plugins(), [], [], files)
+    let outlines: Vec<aleph.core.FileFacts> = []
+    for f in files { outlines.push(aleph.core.outline(f.clone())) }
+    let resolver = Resolver.build([], toy_plugins(), done.elements, done.files, outlines)
+    let resolved = resolver.resolve(files[64], 64)
+    let tally = aleph.core.Tally {}
+    for o in resolved.outcomes { tally.add(o) }
+    // Nothing is claimed for a search that was cut short, and the cheap name after them still binds.
+    assert tally.too_many == 2_000 && tally.exact == 1 && resolved.links.len() == 1
+    assert resolver.work.left == 0
+}

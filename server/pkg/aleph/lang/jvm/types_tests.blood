@@ -1,0 +1,28 @@
+namespace aleph.lang.jvm
+
+test "a member of a receiver is found by the written type, also through an expression body" {
+    let a = toy_file("a.toy", "shop", [
+        ("toy.type", .None, "Order"), ("toy.callable", .Some(0), "total"), ("toy.callable", .None, "make"),
+        ("toy.callable", .None, "latest"), ("toy.callable", .None, "use"),
+    ])
+    let order = toy_type(mut a, "Order", 0)
+    a.shapes[2].result = .Some(order)
+    // `latest` has no written type: its body calls `make`.
+    let body = toy_term(mut a, .Call, "make", .None, 4)
+    a.shapes[3].body = .Some(body)
+    let latest = toy_term(mut a, .Call, "latest", .None, 5)
+    toy_call(mut a, "total", .Some(latest), 5)
+    assert toy_resolve([a])[0] == ["Exact toy.calls shop.Order.total Exact"]
+}
+
+test "expressions thousands deep and bodies that call each other end without a trap" {
+    let a = toy_file("a.toy", "shop", [("toy.callable", .None, "ping"), ("toy.callable", .None, "pong")])
+    let first = toy_term(mut a, .Call, "pong", .None, 1)
+    let second = toy_term(mut a, .Call, "ping", .None, 2)
+    a.shapes[0].body = .Some(first)
+    a.shapes[1].body = .Some(second)
+    let at = toy_term(mut a, .Call, "ping", .None, 0)
+    for _ in 0..5_000 { at = toy_term(mut a, .Member, "next", .Some(at), 0) }
+    toy_call(mut a, "last", .Some(at), 0)
+    assert toy_resolve([a])[0] == ["Unresolved ReceiverUnknown"]
+}

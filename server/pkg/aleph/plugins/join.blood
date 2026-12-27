@@ -1,0 +1,202 @@
+/// Puts the platforms of a revision together. Each assembles and resolves its own files and numbers
+/// its own elements; here they become the elements of one revision: each platform's in pre-order,
+/// one platform after the other, and after all of them the elements from outside, as they are found.
+namespace aleph.plugins
+
+/// The part of a file no platform takes.
+const NO_PART: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+/// One source file, as its language outlined it.
+pub struct Outlined {
+    /// The id of its language.
+    pub language: str,
+    pub facts: aleph.core.FileFacts,
+}
+
+/// What a platform resolved in one file.
+pub struct Linked {
+    /// Its links point at the revision's numbers.
+    pub resolution: aleph.core.FileResolution,
+    /// The elements from outside that this file was the first to name: the next of the revision.
+    pub added: Vec<aleph.core.Element>,
+}
+
+priv struct Part {
+    platform: str,
+    /// The revision's number of the platform's first element, and how many it assembled.
+    offset: u64,
+    count: u64,
+    /// The revision's number of each element from outside it has made.
+    outside: Vec<u64>,
+}
+
+/// Where a file went: its platform, and its place among that platform's files.
+@derive(Copy)
+priv struct Held {
+    part: u64,
+    at: u64,
+}
+
+/// What it takes to resolve the files of an assembled revision.
+pub struct Joined {
+    /// For each element of the repository, the last element inside it, or itself. Those from outside
+    /// have none: they are numbered as they are found.
+    pub last_inside: Vec<u64>,
+    priv parts: Vec<Part>,
+    priv files: Vec<Held>,
+    /// How many elements the revision has.
+    priv total: u64,
+}
+
+/// No element has this number.
+priv const NOWHERE: u64 = 18446744073709551615
+
+/// The revision's number of an element the platform numbers `local`, as a link's target or as a
+/// parent. One it never made is [[NOWHERE]], so that whoever takes it sees that and refuses.
+priv fn Part.global(p: Part, local: u64) -> u64 {
+    if local < p.count { return p.offset + local }
+    p.outside.get_cloned(local - p.count) ?? NOWHERE
+}
+
+/// The platform a language's files are put together by: the one it builds on, or the language itself
+/// when it is its own root.
+priv fn root_of(plugins: Vec<aleph.core.Plugin>, language: str) -> Option<str> {
+    for p in plugins {
+        if p.id != language || !(p.role is .Language) { continue }
+        if p.builds_on.len() == 0 { return .Some(p.id.clone()) }
+        return .Some(p.builds_on[0].clone())
+    }
+    .None
+}
+
+/// The platforms with a file, in the order their languages are declared.
+priv fn parts_of(plugins: Vec<aleph.core.Plugin>, files: Vec<Outlined>) -> Vec<Part> {
+    let used: std.BTreeSet<str> = std.BTreeSet.new()
+    for one in files { let _ = used.insert(one.language.clone()) }
+    let out: Vec<Part> = []
+    let taken: std.BTreeSet<str> = std.BTreeSet.new()
+    for p in plugins {
+        if !used.contains(p.id) { continue }
+        let .Some(platform) = root_of(plugins, p.id) else { continue }
+        if !taken.insert(platform.clone()) { continue }
+        out.push(Part { platform, offset: 0, count: 0, outside: [] })
+    }
+    out
+}
+
+priv fn shifted(element: Option<u64>, offset: u64) -> Option<u64> {
+    let .Some(i) = element else { return .None }
+    .Some(i + offset)
+}
+
+/// Adds what one platform assembled after what is there, and gives the places of its files.
+priv fn append(
+    mut all: aleph.core.Assembly, mut made: aleph.core.Assembly,
+) -> Vec<aleph.core.FilePlace> {
+    let offset = all.elements.len()
+    let elements: Vec<aleph.core.Element> = []
+    std.mem.swap(mut elements, mut made.elements)
+    for element in move elements {
+        element.parent = shifted(element.parent, offset)
+        element.file = shifted(element.file, offset)
+        all.elements.push(element)
+    }
+    for note in made.notes { all.notes.push(note.clone()) }
+    all.unfollowed += made.unfollowed
+    let places: Vec<aleph.core.FilePlace> = []
+    for place in made.files {
+        let declarations: Vec<u64> = []
+        for d in place.declarations { declarations.push(d + offset) }
+        places.push(aleph.core.FilePlace { file: shifted(place.file, offset), declarations })
+    }
+    places
+}
+
+/// Assembles and links every platform that has a file. `texts` and `paths` are the project files of
+/// the repository; `files` are its sources. The places of the assembly are those of `files`, in their
+/// order. When the assembly says a limit is passed, there is nothing else in either answer.
+pub fn join<T: Toolbox>(
+    mut tools: T, move texts: Vec<ProjectText>, paths: [str], move files: Vec<Outlined>,
+) -> (Joined, aleph.core.Assembly) {
+    let plugins = tools.plugins()
+    let out = Joined { last_inside: [], parts: parts_of(plugins, files), files: [], total: 0 }
+    let outlines: Vec<Vec<aleph.core.FileFacts>> = []
+    for _ in 0..out.parts.len() { outlines.push([]) }
+    for one in move files {
+        let held = Held { part: NO_PART, at: 0 }
+        if root_of(plugins, one.language) is .Some(platform) {
+            for i in 0..out.parts.len() {
+                if out.parts[i].platform != platform { continue }
+                held = Held { part: i, at: outlines[i].len() }
+            }
+        }
+        if held.part != NO_PART { outlines[held.part].push(one.facts) }
+        out.files.push(held)
+    }
+    let all = aleph.core.Assembly { elements: [], files: [], notes: [] }
+    let places: Vec<Vec<aleph.core.FilePlace>> = []
+    // Each text goes to the platform that reads it, and is copied only for one more.
+    let unread = move texts
+    for i in 0..out.parts.len() {
+        let platform = out.parts[i].platform.clone()
+        let read: Vec<ProjectText> = []
+        let offered: Vec<ProjectText> = []
+        std.mem.swap(mut offered, mut unread)
+        for one in move offered {
+            if !(tools.project_file(platform, one.path) is .Some(.Read)) {
+                unread.push(one)
+                continue
+            }
+            for later in (i + 1)..out.parts.len() {
+                if tools.project_file(out.parts[later].platform, one.path) is .Some(.Read) {
+                    unread.push(ProjectText { path: one.path.clone(), text: one.text.clone() })
+                    break
+                }
+            }
+            read.push(one)
+        }
+        let listed: Vec<str> = []
+        for p in 0..paths.len() {
+            if tools.project_file(platform, paths[p]) is .Some(_) { listed.push(paths[p].clone()) }
+        }
+        let held: Vec<aleph.core.FileFacts> = []
+        std.mem.swap(mut held, mut outlines[i])
+        let made = tools.assemble(platform, move read, listed.view_of(), held.view_of())
+        if made.over_limit is .Some(word) {
+            all.over_limit = .Some(word.clone())
+            return (out, all)
+        }
+        let last = made.number_in_preorder()
+        tools.link(platform, made.elements.view_of(), made.files.view_of(), move held)
+        out.parts[i].offset = all.elements.len()
+        out.parts[i].count = made.elements.len()
+        for one in last { out.last_inside.push(one + out.parts[i].offset) }
+        places.push(append(mut all, mut made))
+    }
+    out.total = all.elements.len()
+    for held in out.files {
+        let place = aleph.core.FilePlace { file: .None, declarations: [] }
+        if held.part != NO_PART { std.mem.swap(mut place, mut places[held.part][held.at]) }
+        all.files.push(place)
+    }
+    (out, all)
+}
+
+/// Resolves the references of the file at `file` in the list given to `join`, read again in full.
+pub fn Joined.resolve<T: Toolbox>(mut j: Joined, mut tools: T, file: u64, facts: aleph.core.FileFacts) -> Linked {
+    let part = if file < j.files.len() { j.files[file].part } else { NO_PART }
+    if part >= j.parts.len() { return Linked { resolution: nothing_resolved(facts), added: [] } }
+    let at = j.files[file].at
+    let platform = j.parts[part].platform.clone()
+    let resolution = tools.resolve(platform, at, facts)
+    let added: Vec<aleph.core.Element> = []
+    for element in tools.outside(platform) {
+        let copy = element.clone()
+        j.parts[part].outside.push(j.total)
+        j.total += 1
+        if copy.parent is .Some(parent) { copy.parent = .Some(j.parts[part].global(parent)) }
+        added.push(copy)
+    }
+    for link in mut resolution.links { link.target = j.parts[part].global(link.target) }
+    Linked { resolution, added }
+}

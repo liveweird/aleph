@@ -21,14 +21,14 @@ pub enum Ended {
     Abandoned,
 }
 
-priv struct Running {
+struct Running {
     claim: Claim,
     limits: Limits,
     renew_due: u64,
 }
 
 /// Records the files of the claimed job's repository, and closes the job accordingly.
-pub fn Duty.index(mut duty: Duty, signals: std.sys.SignalWatcher, move claim: Claim) -> Ended needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } {
+pub fn Duty.index(mut duty: Duty, signals: std.sys.SignalWatcher, move claim: Claim) -> Ended needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
     let limits = duty.limits
     let running = Running { claim, limits, renew_due: std.sys.Clock.now() + limits.renew_ns }
     let job = running.claim.job
@@ -87,18 +87,34 @@ priv fn word_of(ended: Ended) -> str {
     }
 }
 
-priv fn Duty.build(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running) needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+priv fn Duty.build(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running) needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
     let checked = duty.inspect(signals, mut running)?
     let opened = open_head(checked.git_dir)?
     let .Some(revision) = start(running.claim, opened, now_ms())? else { fail halt_of(running)? }
     let listing = Listing.new(opened.tree, running.limits)
     while listing.step(mut opened)? { duty.keep(signals, mut running)? }
-    if !expect_files(running.claim, listing.found.len())? { fail halt_of(running)? }
-    duty.read_files(signals, mut running, revision, listing, mut opened)?
+    if !expect_files(running.claim, listing.sources())? { fail halt_of(running)? }
+    let passed = duty.analyze(signals, mut running, revision, listing, mut opened)?
+    duty.store(signals, mut running, revision, listing, passed)?
+    duty.refresh_statistics(signals, mut running)?
     // The folder was checked before it was read; it must still be what was checked.
     let again = duty.inspect(signals, mut running)?
     if !checked.same_as(again) { fail failure(.Changed, "") }
     if !publish(running.claim, revision, listing, now_ms())? { fail halt_of(running)? }
+}
+
+/// Tells the planner about the rows just written. Autovacuum does so only after a while, and until
+/// then the planner takes a new revision to have next to no rows: a query that joins its elements
+/// and dependencies then runs past the time a request may take. A table that cannot be analyzed is
+/// logged, and the revision is published all the same.
+priv fn Duty.refresh_statistics(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, std.sys.IoError } {
+    let started = std.sys.Clock.now()
+    for table in ["elements", "dependencies", "dependency_rollups", "unresolved_references"] {
+        duty.keep(signals, mut running)?
+        let done: Result<(), sql.Error> = try analyze_table(table)
+        if done is .Err(_) { std.sys.Stdio.eprintln("level=warn job=${running.claim.job} analyze=failed table=${table}") }
+    }
+    std.sys.Stdio.eprintln("level=info job=${running.claim.job} analyze_ms=${(std.sys.Clock.now() - started) / 1_000_000}")
 }
 
 priv fn Duty.inspect(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running) -> Inspection needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, std.sys.IoError } {
@@ -106,37 +122,6 @@ priv fn Duty.inspect(mut duty: Duty, signals: std.sys.SignalWatcher, mut running
     while inspection.step() { duty.keep(signals, mut running)? }
     if inspection.problem is .Some(found) { fail failure(found.problem, found.detail) }
     inspection
-}
-
-priv fn Duty.read_files(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64, listing: Listing, mut opened: Opened) needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
-    let batch: Vec<FileRow> = []
-    let done: u64 = 0
-    let failed: u64 = 0
-    for found in listing.found {
-        duty.keep(signals, mut running)?
-        let stopped = running.claim.skips.contains(found.path)
-        // Only a job that already failed once pays a write for each file.
-        if running.claim.attempt >= 2 && found.kind is .Source && !stopped {
-            if !mark_reading(running.claim, found.path)? { fail halt_of(running)? }
-        }
-        let row = row_of(found, mut opened, running.limits, stopped)?
-        if breaks_reading(row) { failed += 1 }
-        if failed > running.limits.max_failed_files { fail failure(.TooManyFailedFiles, "") }
-        batch.push(row)
-        done += 1
-        if batch.len() >= running.limits.batch_rows || done == listing.found.len() {
-            if !write_files(running.claim, revision, batch.view_of(), done, now_ms(), running.limits.lease_ms)? { fail halt_of(running)? }
-            batch.clear()
-        }
-    }
-}
-
-/// Whether the file is one that broke the reading. The parser step adds its reasons here.
-priv fn breaks_reading(row: FileRow) -> bool {
-    match row.skip_reason {
-        .Some(reason) => reason == "WORKER_STOPPED",
-        .None => false,
-    }
 }
 
 /// Beats and renews the lease when they are due, and ends a job that has used up its time. A
@@ -161,6 +146,6 @@ pub fn Duty.keep(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Ru
 }
 
 /// Why a fenced write was refused.
-priv fn halt_of(running: Running) -> Halt needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+fn halt_of(running: Running) -> Halt needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     if renew(running.claim, now_ms(), running.limits)? is .Cancelled { .Cancelled } else { .Lost }
 }

@@ -1,0 +1,326 @@
+/// The modules and source sets of a repository, from its Gradle files and the usual directories.
+/// The settings files say which projects there are; every directory with a build file is one too,
+/// which covers what a settings file computes. All paths are relative to the repository root, with
+/// `/` between the parts, and the root itself is the empty path.
+namespace aleph.lang.jvm
+
+/// The most modules a repository may have. Each becomes elements, and a few small settings files can
+/// name millions.
+priv const MAX_MODULES: u64 = 10_000
+
+pub struct SettingsFile {
+    pub path: str,
+    pub text: str,
+}
+
+pub struct Module {
+    pub directory: str,
+    pub name: str,
+    /// Gradle's project path, such as `:a:b`; `:` for the root of a build.
+    pub project: str,
+    /// The index of the nearest module whose directory holds this one.
+    pub parent: Option<u64>,
+}
+
+/// A set of sources under `src/<name>`, or the files of a module that are outside every set.
+pub struct SourceSet {
+    /// The index of its module; none for files that are in no module at all.
+    pub module: Option<u64>,
+    /// The directory name, such as `main`; empty for loose files.
+    pub name: str,
+    /// `<module>/src/<name>`, or the module's directory for loose files.
+    pub directory: str,
+    pub is_loose: bool,
+    pub is_test: bool,
+}
+
+/// Where one source file belongs.
+@derive(Eq, Show, Copy)
+pub struct Placement {
+    pub set: u64,
+    pub is_test: bool,
+}
+
+pub struct Layout {
+    /// A module comes before the modules inside it.
+    pub modules: Vec<Module>,
+    pub source_sets: Vec<SourceSet>,
+    /// One for each source, in the order they were given.
+    pub placements: Vec<Placement>,
+    /// What in the settings files could not be read, as `path:line`.
+    pub unread: Vec<str>,
+}
+
+/// Whether the text of this file is needed to lay out the repository.
+pub fn is_settings_file(path: str) -> bool {
+    let name = last_part(path)
+    name == "settings.gradle" || name == "settings.gradle.kts"
+}
+
+/// Whether the file stands for a build unit. Only its path is needed.
+pub fn is_build_file(path: str) -> bool {
+    let name = last_part(path)
+    name == "build.gradle" || name == "build.gradle.kts"
+}
+
+/// A source set is for tests when its name says so, as `test`, `jvmTest`, `integrationTests`,
+/// `smoke-test` or `testFixtures` do. `testing` is just a word.
+priv fn is_test_name(name: str) -> bool {
+    if name == "test" || name.ends_with("Test") || name.ends_with("Tests") || name.ends_with("-test") { return true }
+    let bytes: [u8] = name
+    name.starts_with("test") && bytes.len() > 4 && bytes[4] >= 'A' && bytes[4] <= 'Z'
+}
+
+priv fn slice_of(text: str, from: u64, to: u64) -> str {
+    let bytes: [u8] = text
+    std.text.from_utf8_lossy(bytes[from..to])
+}
+
+/// The position of the last `/`, if any.
+priv fn last_slash(path: str) -> Option<u64> {
+    let bytes: [u8] = path
+    let at = bytes.len()
+    while at > 0 {
+        at -= 1
+        if bytes[at] == '/' { return .Some(at) }
+    }
+    .None
+}
+
+priv fn directory_of(path: str) -> str {
+    if last_slash(path) is .Some(at) { slice_of(path, 0, at) } else { "" }
+}
+
+priv fn last_part(path: str) -> str {
+    if last_slash(path) is .Some(at) { slice_of(path, at + 1, path.len()) } else { path.clone() }
+}
+
+priv fn under(directory: str, rest: str) -> str {
+    if directory == "" { rest.clone() } else if rest == "" { directory.clone() } else { "$directory/$rest" }
+}
+
+/// A directory written relative to `base`, with `.` and `..` resolved. None when it leaves the
+/// repository or is absolute.
+priv fn resolved(base: str, written: str) -> Option<str> {
+    if written.starts_with("/") { return .None }
+    let parts: Vec<str> = []
+    for part in under(base, written).split("/") {
+        if part == "" || part == "." { continue }
+        if part != ".." {
+            parts.push(part.clone())
+        } else if parts.len() > 0 {
+            parts.truncate(parts.len() - 1)
+        } else {
+            return .None
+        }
+    }
+    .Some(std.text.join(parts, "/"))
+}
+
+/// The set name when the path goes through `src/<name>/kotlin` or `src/<name>/java` at `from`.
+priv fn set_at(parts: Vec<str>, from: u64) -> Option<str> {
+    if parts.len() > from + 3 && parts[from] == "src" && (parts[from + 2] == "kotlin" || parts[from + 2] == "java") {
+        .Some(parts[from + 1].clone())
+    } else {
+        .None
+    }
+}
+
+/// Whether the path is under `src/<a test set>/`, wherever that is and whatever is in it.
+priv fn in_test_set(path: str) -> bool {
+    let parts = path.split("/")
+    for at in 0..parts.len() {
+        if parts[at] == "src" && at + 2 < parts.len() && is_test_name(parts[at + 1]) { return true }
+    }
+    false
+}
+
+/// A build or settings file among the sources or resources of a set is test data or a template,
+/// not a build of this repository.
+priv fn inside_a_source_set(path: str) -> bool {
+    let parts = path.split("/")
+    for at in 0..parts.len() {
+        if parts[at] != "src" || at + 3 >= parts.len() { continue }
+        let kind = parts[at + 2].clone()
+        if kind == "kotlin" || kind == "java" || kind == "groovy" || kind == "resources" { return true }
+        if is_test_name(parts[at + 1]) { return true }
+    }
+    false
+}
+
+priv struct Draft {
+    name: str,
+    project: str,
+}
+
+priv struct Build {
+    directory: str,
+    /// The settings file that counts here.
+    file: str,
+    settings: Settings,
+}
+
+/// The settings files that count, one for each directory: Gradle takes `settings.gradle` first.
+priv fn builds_of(settings: [SettingsFile], mut unread: Vec<str>) -> Vec<Build> {
+    let chosen: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in 0..settings.len() {
+        let path = settings[i].path.clone()
+        if !is_settings_file(path) || inside_a_source_set(path) { continue }
+        let directory = directory_of(path)
+        let taken = chosen.get_cloned(directory)
+        if taken is .None {
+            chosen.insert(directory, i)
+        } else if taken is .Some(other) {
+            if path.len() < settings[other].path.len() { chosen.replace(directory, i) }
+        }
+    }
+    let out: Vec<Build> = []
+    for entry in chosen.entries_cloned() {
+        let file = entry.1
+        let read = read_settings(settings[file].path, settings[file].text)
+        for line in read.unread { unread.push("${settings[file].path}:$line") }
+        out.push(Build { directory: entry.0.clone(), file: settings[file].path.clone(), settings: read })
+    }
+    out
+}
+
+priv fn add_module(mut modules: std.BTreeMap<str, Draft>, directory: str, name: str, project: str) {
+    if modules.len() <= MAX_MODULES && !modules.contains(directory) {
+        modules.insert(directory.clone(), Draft { name: name.clone(), project: project.clone() })
+    }
+}
+
+priv fn root_name(build: Build) -> str {
+    if build.settings.root_name != "" { build.settings.root_name.clone() } else { directory_name(build.directory) }
+}
+
+priv fn directory_name(directory: str) -> str {
+    if directory == "" { "root" } else { last_part(directory) }
+}
+
+/// The projects one build includes, with the ones their paths pass through, as Gradle makes them.
+priv fn add_included(build: Build, mut modules: std.BTreeMap<str, Draft>, mut unread: Vec<str>) {
+    let moved: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for entry in build.settings.directories {
+        if moved.contains(entry.0) {
+            moved.replace(entry.0.clone(), entry.1.clone())
+        } else {
+            moved.insert(entry.0.clone(), entry.1.clone())
+        }
+    }
+    for included in build.settings.projects {
+        if modules.len() > MAX_MODULES { return }
+        let project = ""
+        for part in included.split(":") {
+            if part == "" { continue }
+            project.push(":")
+            project.push(part)
+            let written = project.replace(":", "/")
+            let directory = resolved(build.directory, slice_of(written, 1, written.len()))
+            if moved.get_cloned(project) is .Some(written) { directory = resolved(build.directory, written) }
+            if directory is .Some(at) {
+                add_module(mut modules, at, part, project)
+            } else {
+                unread.push("${build.file}: $project is outside the repository")
+            }
+        }
+    }
+}
+
+/// The project path a directory has in the nearest build above it.
+priv fn project_of(builds: std.BTreeSet<str>, directory: str) -> str {
+    let above = directory.clone()
+    loop {
+        if builds.contains(above) {
+            if above == directory { return ":" }
+            let from = if above == "" { 0 } else { above.len() + 1 }
+            return ":${slice_of(directory, from, directory.len()).replace("/", ":")}"
+        }
+        if above == "" { return ":${directory.replace("/", ":")}" }
+        above = directory_of(above)
+    }
+}
+
+priv fn modules_of(builds: Vec<Build>, paths: [str], mut unread: Vec<str>) -> std.BTreeMap<str, Draft> {
+    let modules: std.BTreeMap<str, Draft> = std.BTreeMap.new()
+    for build in builds { add_module(mut modules, build.directory, root_name(build), ":") }
+    for build in builds { add_included(build, mut modules, mut unread) }
+    let roots: std.BTreeSet<str> = std.BTreeSet.new()
+    for build in builds { let _ = roots.insert(build.directory.clone()) }
+    for path in paths {
+        if modules.len() > MAX_MODULES { break }
+        if !is_build_file(path) || inside_a_source_set(path) { continue }
+        let directory = directory_of(path)
+        add_module(mut modules, directory, directory_name(directory), project_of(roots, directory))
+    }
+    modules
+}
+
+/// The index of the module in this directory or the nearest one above it.
+priv fn nearest(index: std.BTreeMap<str, u64>, directory: str) -> Option<u64> {
+    let at = directory.clone()
+    loop {
+        if index.get_cloned(at) is .Some(found) { return .Some(found) }
+        if at == "" { return .None }
+        at = directory_of(at)
+    }
+}
+
+/// Which source set of its module a file is in; an empty name for none.
+priv fn set_of(module: str, path: str) -> str {
+    let from = if module == "" { 0 } else { module.len() + 1 }
+    let parts = slice_of(path, from, path.len()).split("/")
+    set_at(parts, 0) ?? ""
+}
+
+/// What to know of a build before it is laid out.
+@derive(Copy)
+pub struct BuildCheck {
+    /// The repository has more modules than Aleph takes: `layout` stops collecting them at one over
+    /// the limit.
+    pub too_many_modules: bool,
+    /// The lines of settings files that are not followed, those naming a project outside the
+    /// repository included: as many as `layout` says in `unread`.
+    pub unfollowed: u64,
+}
+
+pub fn check_build(settings: [SettingsFile], paths: [str]) -> BuildCheck {
+    let unread: Vec<str> = []
+    let builds = builds_of(settings, mut unread)
+    let modules = modules_of(builds, paths, mut unread)
+    BuildCheck { too_many_modules: modules.len() > MAX_MODULES, unfollowed: unread.len() }
+}
+
+/// Lays out a repository. `settings` are the files `is_settings_file` names, with their text;
+/// `paths` may be every path of the repository, and only build files matter among them; `sources`
+/// are the files of the languages on this platform.
+pub fn layout(settings: [SettingsFile], paths: [str], sources: [str]) -> Layout {
+    let out = Layout { modules: [], source_sets: [], placements: [], unread: [] }
+    let builds = builds_of(settings, mut out.unread)
+    let drafts = modules_of(builds, paths, mut out.unread)
+    let index: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for entry in drafts.entries_cloned() {
+        let directory = entry.0.clone()
+        let parent: Option<u64> = if directory == "" { .None } else { nearest(index, directory_of(directory)) }
+        index.insert(directory.clone(), out.modules.len())
+        out.modules.push(Module { directory, name: entry.1.name.clone(), project: entry.1.project.clone(), parent })
+    }
+    let sets: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for path in sources {
+        let module = nearest(index, directory_of(path))
+        let home = if module is .Some(m) { out.modules[m].directory.clone() } else { "" }
+        let name = if module is .Some(_) { set_of(home, path) } else { "" }
+        let is_loose = name == ""
+        let directory = if is_loose { home.clone() } else { under(home, "src/$name") }
+        let key = "${if is_loose { "loose" } else { "set" }}:$directory"
+        let known = sets.get_cloned(key)
+        let set = known ?? out.source_sets.len()
+        if known is .None {
+            sets.insert(key, set)
+            let is_test = !is_loose && is_test_name(name)
+            out.source_sets.push(SourceSet { module, name, directory, is_loose, is_test })
+        }
+        out.placements.push(Placement { set, is_test: out.source_sets[set].is_test || in_test_set(path) })
+    }
+    out
+}

@@ -16,6 +16,8 @@ Every test runs in a container through `make`. Put a test on the lowest level th
 
 - Each source file needs a sibling `<name>_tests.blood`. Blood has no line-coverage tool; this rule and the ban on dead
   code stand in for one.
+- A language's extractor is tested on its corpus, `server/pkg/aleph/lang/<language>/testdata/`: source files and the
+  streams the parser writes for them (`make corpus` rewrites them, `make check-corpus` compares).
 - One test: `make shell-blood`, then `blood test -k 'part of the test name'`.
 - A test tagged `db` works in a schema of its own: `persistence.md` "Tests".
 - To interrupt an index job at a known point, `index_tests.blood` puts a layer over the database that stops, breaks or
@@ -44,6 +46,12 @@ because every test makes its own accounts. After a server change, `make e2e-up` 
 refuse. `contract/repositories.test.mjs` and the journeys compare what the API lists with what the script made: a change
 to the script changes those lists.
 
+The `shared` repository is a small Kotlin code base (`fixtures/shared`) with a known answer beside it
+(`fixtures/shared.expected.mjs`): elements, every dependency with its certainty, and the package and module edges. It is
+counted by hand from the source and from what Kotlin says, never copied from what Aleph answered, so a change to a file
+there changes the data by hand. `contract/shared-answer.test.mjs` holds the API to it; a test there is skipped while
+`openapi/pending-operations.json` names an operation it reads.
+
 The `fixtures` service empties and fills that folder each time it runs, and `docker compose start worker` runs it again,
 because the worker depends on it. To keep what you changed in the folder, start the stopped worker container itself with
 `docker start`.
@@ -55,6 +63,7 @@ A location is registered once at a time and the files run side by side, so each 
 | `plain`, `bare.git`, `group/nested`, `with space` | `repositories.test.mjs` | not touch it |
 | `scratch` | `index-jobs.test.mjs`, which changes its jobs and removes it | not touch it |
 | `shared` | whoever calls `sharedRepository()` (`support.mjs`) first; it stays registered | read it |
+| `empty` | `repositories.spec.ts`; nothing is committed in it, so it never has a revision | not touch it |
 
 `sharedRepository()` waits until the repository has a revision, so a test of anything a revision holds starts there.
 

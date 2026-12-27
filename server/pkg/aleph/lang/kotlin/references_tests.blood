@@ -1,0 +1,98 @@
+namespace aleph.lang.kotlin
+
+priv fn term_text(facts: aleph.core.FileFacts, at: u64, depth: u64) -> str {
+    if depth > 6 { return ".." }
+    let sort = "${facts.terms[at].sort}".replace("TermSort.", "")
+    let out = "$sort:${facts.terms[at].name}"
+    if facts.terms[at].of is .Some(of) { out.push("(${term_text(facts, of, depth + 1)})") }
+    if facts.terms[at].other is .Some(o) { out.push("|(${term_text(facts, o, depth + 1)})") }
+    if facts.terms[at].type_ref is .Some(t) { out.push("[${std.text.join(facts.types[t].name, ".")}]") }
+    if facts.terms[at].declaration is .Some(d) { out.push("{${facts.declarations[d].name}}") }
+    if facts.terms[at].call is .Some(call) { out.push("#${call.count}${if call.has_lambda { "L" } else { "" }}") }
+    out
+}
+
+/// `line kind name <declaration it is written in> what is known of it`, one row for each.
+priv fn reference_rows(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in facts.references {
+        let from = if r.source is .Some(i) { facts.declarations[i].name.clone() } else { "-" }
+        let about = if r.term is .Some(t) { " ${term_text(facts, t, 0)}" } else { "" }
+        let kind = r.kind.replace("kotlin.", "")
+        let use_as = "${r.use_as}".replace("Use.", "")
+        out.push("${r.line} $use_as $kind ${r.name} <$from>$about")
+    }
+    out
+}
+
+test "what a file names is read with its line, its source and what the file says of it" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("dependencies")?
+        assert findings(facts) == []
+        let rows = reference_rows(facts)
+        for expected in [
+            "3 Import imports shop.orders.Order <->", "5 Import imports shop.util.* <->",
+            "14 Supertype extends_interface Payable <Refundable>", "20 Type property_type String <owner>",
+            "21 Value reads owner <describe> Name:owner", "24 Type aliases Map <Ledger>", "24 Type uses_type Account <Ledger>",
+            "26 Type annotated_with Audited <Invoice>", "28 Type property_type Order <order>", "30 Type parameter_type Long <constructor>",
+            "31 Type extends Account <Invoice>", "31 Value reads owner <Invoice> Member:owner(Name:order)",
+            "31 Supertype implements Refundable <Invoice>", "33 Call calls mutableListOf <history> Call:mutableListOf#0",
+            "34 Call calls round <lazyTotal> Call:round(Name:rounding)#1", "37 Write writes paid <init> Name:paid",
+            "41 Call calls Entry <pay> Call:Entry#1", "43 Update writes paid <pay> Name:paid",
+            "44 Update writes paid <pay> Name:paid", "45 Value reads history <pay> Name:history",
+            "46 Write writes lines <pay> Member:lines(Name:Journal)", "47 Call calls max <pay> Call:max#2",
+            "50 Call calls text <summary> Call:text(Parameter:(Call:joinToString(Name:history)#1L))#0",
+            "52 CallableRef references_callable text <texts> Member:text(Name:Entry)",
+            "54 CallableRef references_callable summary <printer> Name:summary",
+            "56 CallableRef references_callable Entry <maker> Name:Entry", "68 Type implements_by_delegation Payable <Forwarding>",
+            "68 Value reads target <Forwarding> Name:target", "70 Type extension_of Order <invoice>",
+            "73 Call calls summary <label> Call:summary(Typed:[Invoice])#0", "74 Type uses_type Account <label>",
+            "76 Call calls text <label> Call:text(Typed:[Entry])#0", "77 Call calls describe <label> Call:describe(Typed:[Account])#0",
+            "83 Call calls invoice <attempt> Call:invoice(Element:(Typed:[List]))#0", "85 Type uses_type IllegalStateException <attempt>",
+            "86 Value reads message <attempt> Member:message(Typed:[IllegalStateException])", "89 Value reads name <attempt> Name:name",
+            "90 Value reads lines <local> Member:lines(Name:Journal)", "91 Call calls local <attempt> Call:local{local}#1",
+        ] {
+            assert "$expected: ${rows.contains(expected)}" == "$expected: true"
+        }
+        // Parameters, locals, `it` and a destructured name are no references.
+        for row in rows {
+            for name in ["amount <pay>", "entry <pay>", "account <label>", "value <label>", "order <attempt>", "id <", "it <"] {
+                assert "$row: ${row.contains("reads $name")}" == "$row: false"
+            }
+        }
+    }
+}
+
+test "every dependency kind of the table is written somewhere in the corpus" {
+    provide { std.sys.SystemFs } {
+        let seen: std.BTreeSet<str> = std.BTreeSet.new()
+        for r in sample("dependencies")?.references {
+            let _ = seen.insert(r.kind.clone())
+            let _ = seen.insert(r.type_kind.clone())
+        }
+        for kind in manifest().dependency_kinds {
+            assert "${kind.id}: ${seen.contains(kind.id)}" == "${kind.id}: true"
+        }
+    }
+}
+
+test "every type, term, scope and reference points at something that is there" {
+    provide { std.sys.SystemFs } {
+        for name in ["broken", "dependencies", "generated", "kinds", "overloads", "properties", "reformatted"] {
+            let facts = sample(name)?
+            assert findings(facts) == []
+            assert facts.shapes.len() == facts.declarations.len()
+            for i in 0..facts.types.len() {
+                assert facts.types[i].scope < facts.scopes.len()
+                for a in facts.types[i].arguments { assert a < i }
+            }
+            for i in 0..facts.terms.len() {
+                assert facts.terms[i].scope < facts.scopes.len()
+                if facts.terms[i].of is .Some(of) { assert of < facts.terms.len() && of != i }
+            }
+            for i in 0..facts.scopes.len() {
+                if facts.scopes[i].parent is .Some(p) { assert p < i }
+            }
+        }
+    }
+}

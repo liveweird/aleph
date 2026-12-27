@@ -1,0 +1,69 @@
+namespace aleph.core
+
+priv fn bound_facts() -> FileFacts {
+    let facts = FileFacts {
+        path: "a.toy", file_kind: "toy.file", declared_namespace: "", imports: [], declarations: [], lines: 9,
+        origin: .Written, status: .Parsed,
+    }
+    for line in [3u64, 4, 5] {
+        facts.references.push(Reference {
+            source: .None, scope: .None, use_as: .Call, kind: "toy.calls", type_kind: "", value_kind: "", name: "f",
+            term: .None, type_ref: .None, import: .None, line,
+        })
+    }
+    facts
+}
+
+test "links of one source and target make one dependency with its sites, and what is unbound is grouped" {
+    let resolved = FileResolution {
+        outcomes: [
+            Outcome { bucket: .Exact, reason: .None }, Outcome { bucket: .Exact, reason: .None },
+            Outcome { bucket: .Unresolved, reason: .Some(.NotFound) },
+        ],
+        links: [
+            Link { reference: 0, target: 7, kind: "toy.calls", certainty: .Exact },
+            Link { reference: 1, target: 7, kind: "toy.calls", certainty: .Exact },
+        ],
+    }
+    let rows = dependencies(bound_facts(), 2, [], resolved)
+    assert rows.len() == 1 && rows[0].source == 2 && rows[0].target == 7 && rows[0].count == 2
+    assert rows[0].lines == [3, 4] && rows[0].note == ""
+    let open = unresolved(bound_facts(), 2, [], resolved)
+    assert open.len() == 1 && open[0].reason == .NotFound && open[0].count == 1 && open[0].line == 5
+}
+
+test "the name of an unresolved reference fits its column, and long names stay apart" {
+    let facts = bound_facts()
+    facts.references[0].name = "x".repeat(2_000)
+    facts.references[1].name = "${"x".repeat(1_999)}y"
+    // Characters of two bytes, none of which is cut in half.
+    facts.references[2].name = "ą".repeat(600)
+    let outcome = Outcome { bucket: .Unresolved, reason: .Some(.NotFound) }
+    let resolved = FileResolution { outcomes: [outcome, outcome, outcome], links: [] }
+    let rows = unresolved(facts, 2, [], resolved)
+    assert rows.len() == 3 && rows[0].name != rows[1].name
+    for row in rows { assert row.name.len() <= 256 }
+}
+
+test "every bucket is counted once" {
+    let tally = Tally {}
+    for outcome in [
+        Outcome { bucket: .Exact, reason: .None }, Outcome { bucket: .Container, reason: .None },
+        Outcome { bucket: .Candidate, reason: .None }, Outcome { bucket: .External, reason: .None },
+        Outcome { bucket: .Prefix, reason: .None }, Outcome { bucket: .Unresolved, reason: .Some(.NotFound) },
+        Outcome { bucket: .Unresolved, reason: .Some(.ReceiverUnknown) },
+        Outcome { bucket: .Unresolved, reason: .Some(.TooMany) },
+    ] {
+        tally.add(outcome)
+    }
+    assert tally == Tally {
+        references: 8, exact: 1, container: 1, candidate: 1, external: 1, prefix: 1, not_found: 1,
+        receiver_unknown: 1, too_many: 1,
+    }
+}
+
+test "a resolution that leaves a reference out, or claims a target it has not, is refused" {
+    let none: Vec<Plugin> = []
+    let short = FileResolution { outcomes: [], links: [] }
+    assert Checker.new(none).resolution(bound_facts(), 0, [], short).len() == 1
+}

@@ -1,0 +1,490 @@
+/// The two passes over the files of one commit: first the elements they declare, then what each file
+/// depends on. Nothing here takes a file from the repository, starts a parser or writes a row: the
+/// job asks each pass what to have parsed, hands it the trees one at a time, and stores what comes
+/// back. So the passes run the same without a parser and a database. It names no language:
+/// `aleph.plugins` answers for them.
+namespace aleph_worker
+
+/// More faults of a plugin than this say nothing new.
+const MAX_FAULTS: u64 = 100
+
+/// One source file as a pass takes it.
+pub enum Read {
+    Parsed { path: str, source: Vec<u8>, tree: aleph.core.SyntaxTree },
+    /// Not parsed, with the reason as the API words it (`SkipReason`). `source` is empty when the
+    /// file was not taken from the repository.
+    Skipped { path: str, source: Vec<u8>, reason: str },
+}
+
+/// The files of one language that a pass wants trees of.
+pub struct Ask {
+    pub language: str,
+    pub paths: Vec<str>,
+}
+
+pub struct SourceFile {
+    pub path: str,
+    /// The id of its language.
+    pub language: str,
+}
+
+/// What of a commit is analyzed.
+pub struct Commit {
+    /// Each path once.
+    pub files: Vec<SourceFile>,
+    /// The paths some platform has a use for (`Toolbox.project_file`).
+    pub project: Vec<str>,
+}
+
+/// How one source file was read.
+pub struct FileRead {
+    pub status: aleph.core.FileStatus,
+    /// Why it was not read; none when it was.
+    pub skip_reason: Option<str>,
+    /// Its lines; none when its text was not seen.
+    pub lines: Option<u64>,
+    /// The places the parser could not take.
+    pub syntax_errors: u64,
+    /// The element it became; none for one that was left out.
+    pub element: Option<u64>,
+    /// Whether the second pass read it, so that its dependencies are known.
+    pub references_read: bool,
+}
+
+/// Everything about a commit that is not handed to `Rows` while the passes run.
+pub struct Analysis {
+    /// Each at its id: those of the repository in pre-order, then those from outside.
+    pub elements: Vec<aleph.core.Element>,
+    /// How many of them are the repository's.
+    pub repository: u64,
+    /// For each of the repository's, the last one inside it, or itself.
+    pub last_inside: Vec<u64>,
+    /// One for each source file, in the order given.
+    pub files: Vec<FileRead>,
+    pub rolled: aleph.core.RolledUp,
+    /// Where every reference ended, and those of each dependency kind it gave or would have given.
+    pub tally: aleph.core.Tally,
+    pub kind_tallies: std.BTreeMap<str, aleph.core.Tally>,
+    /// What could not be read or was left out.
+    pub notes: Vec<str>,
+    /// What the checks found wrong: faults of a plugin, not of the repository.
+    pub faults: Vec<str>,
+    /// How many notes and faults there are of each reason, a word of Aleph's own, none left out.
+    /// The lines above name files of the repository; these do not.
+    pub note_reasons: std.BTreeMap<str, u64>,
+    pub fault_reasons: std.BTreeMap<str, u64>,
+}
+
+/// What the first pass gathers: for each source file what it declares, once it is given.
+priv struct Outlines {
+    languages: Vec<str>,
+    at: std.BTreeMap<str, u64>,
+    facts: Vec<Option<aleph.core.FileFacts>>,
+    files: Vec<FileRead>,
+    faults: Vec<str>,
+    fault_reasons: std.BTreeMap<str, u64>,
+}
+
+priv fn count_reason(mut reasons: std.BTreeMap<str, u64>, reason: str, more: u64) {
+    if more > 0 { reasons.insert(reason.clone(), (reasons.get_cloned(reason) ?? 0) + more) }
+}
+
+priv fn note_faults(mut faults: Vec<str>, mut reasons: std.BTreeMap<str, u64>, reason: str, move found: Vec<str>) {
+    count_reason(mut reasons, reason, found.len())
+    for fault in move found {
+        if faults.len() < MAX_FAULTS { faults.push(fault) }
+    }
+}
+
+priv fn note_fault(mut faults: Vec<str>, mut reasons: std.BTreeMap<str, u64>, reason: str, move fault: str) {
+    count_reason(mut reasons, reason, 1)
+    if faults.len() < MAX_FAULTS { faults.push(fault) }
+}
+
+/// The status of a file that was not parsed, by the reason given for it.
+priv fn status_of(reason: str) -> aleph.core.FileStatus {
+    if reason == "TOO_LARGE" { return .TooLarge }
+    if reason == "TIMEOUT" { return .Timeout }
+    if reason == "TOO_DEEP" { return .TooDeep }
+    if reason == "TOO_MANY_NODES" { return .TooManyNodes }
+    .Failed
+}
+
+/// The reason to give for a status; none for a file that was read.
+priv fn reason_of(status: aleph.core.FileStatus) -> Option<str> {
+    match status {
+        .Parsed | .Faulty => .None,
+        .TooLarge => .Some("TOO_LARGE"),
+        .Timeout => .Some("TIMEOUT"),
+        .TooDeep => .Some("TOO_DEEP"),
+        .TooManyNodes => .Some("TOO_MANY_NODES"),
+        .Failed => .Some("PARSER_FAILED"),
+    }
+}
+
+/// The kind a language gives a file: its own, or one of what it builds on.
+priv fn file_kind(plugins: Vec<aleph.core.Plugin>, language: str) -> str {
+    let names: Vec<str> = [language.clone()]
+    for p in plugins {
+        if p.id != language { continue }
+        for base in p.builds_on { names.push(base.clone()) }
+    }
+    for name in names {
+        for p in plugins {
+            if p.id != name { continue }
+            for kind in p.element_kinds {
+                if kind.category is .File { return kind.id.clone() }
+            }
+        }
+    }
+    ""
+}
+
+/// A file that was not read declares nothing, and its element says so.
+priv fn unread_facts(path: str, kind: str, source: Vec<u8>, status: aleph.core.FileStatus) -> aleph.core.FileFacts {
+    let lines = line_count(source.view_of())
+    aleph.core.FileFacts {
+        path: path.clone(), file_kind: kind.clone(), declared_namespace: "", imports: [], declarations: [],
+        lines: if lines == 0 { 1 } else { lines }, origin: .Written, status,
+    }
+}
+
+priv fn Outlines.unread(
+    mut o: Outlines, plugins: Vec<aleph.core.Plugin>, i: u64, path: str, source: Vec<u8>, reason: str,
+) {
+    let status = status_of(reason)
+    o.files[i].status = status
+    o.files[i].skip_reason = .Some(reason.clone())
+    if source.len() > 0 { o.files[i].lines = .Some(line_count(source.view_of())) }
+    o.facts[i] = .Some(unread_facts(path, file_kind(plugins, o.languages[i]), source, status))
+}
+
+/// The place of a file of the language being read, if it has one and is still awaited.
+priv fn Outlines.awaited(mut o: Outlines, language: str, path: str) -> Option<u64> {
+    if o.at.get_cloned(path) is .Some(i) {
+        if o.languages[i] == language && o.facts[i] is .None { return .Some(i) }
+    }
+    note_fault(mut o.faults, mut o.fault_reasons, "TREES", "a tree came that was not asked for")
+    .None
+}
+
+/// The languages of the files, in the order the plugins declare them.
+priv fn languages_of(plugins: Vec<aleph.core.Plugin>, files: Vec<SourceFile>) -> Vec<str> {
+    let used: std.BTreeSet<str> = std.BTreeSet.new()
+    for file in files { let _ = used.insert(file.language.clone()) }
+    let out: Vec<str> = []
+    for p in plugins {
+        if p.role is .Language && used.contains(p.id) { out.push(p.id.clone()) }
+    }
+    out
+}
+
+/// The first pass while the trees come in.
+pub struct Outlining {
+    priv commit: Commit,
+    priv plugins: Vec<aleph.core.Plugin>,
+    priv found: Outlines,
+}
+
+pub fn Outlining.new<T: aleph.plugins.Toolbox>(tools: T, move commit: Commit) -> Outlining {
+    let found = Outlines { languages: [], at: std.BTreeMap.new(), facts: [], files: [], faults: [], fault_reasons: std.BTreeMap.new() }
+    for i in 0..commit.files.len() {
+        found.languages.push(commit.files[i].language.clone())
+        found.at.insert(commit.files[i].path.clone(), i)
+        found.facts.push(.None)
+        found.files.push(FileRead {
+            status: .Failed, skip_reason: .None, lines: .None, syntax_errors: 0, element: .None,
+            references_read: false,
+        })
+    }
+    Outlining { commit, plugins: tools.plugins(), found }
+}
+
+/// Every file of every language that a plugin declares, to be parsed and given to `take`.
+pub fn Outlining.asks(o: Outlining) -> Vec<Ask> {
+    let out: Vec<Ask> = []
+    for language in languages_of(o.plugins, o.commit.files) {
+        let paths: Vec<str> = []
+        for file in o.commit.files {
+            if file.language == language { paths.push(file.path.clone()) }
+        }
+        out.push(Ask { language: language.clone(), paths })
+    }
+    out
+}
+
+/// One file of the language last opened in `tools`, outlined. Only what it declares is kept.
+pub fn Outlining.take<T: aleph.plugins.Toolbox>(
+    mut o: Outlining, mut tools: T, language: str, move read: Read,
+) fails { aleph.plugins.ToolboxError } {
+    match move read {
+        .Parsed { path, source, tree } => {
+            let .Some(i) = o.found.awaited(language, path) else { return }
+            let errors = tree.errors
+            let empty = source.len() == 0
+            let facts = tools.read(language, path, move source, move tree)?
+            note_faults(mut o.found.faults, mut o.found.fault_reasons, "FILE_FACTS", aleph.core.check_file(o.plugins.view_of(), facts))
+            o.found.files[i].status = facts.status
+            o.found.files[i].skip_reason = reason_of(facts.status)
+            // An empty file has no line, though its element sits on the first.
+            o.found.files[i].lines = .Some(if empty { 0 } else { facts.lines })
+            o.found.files[i].syntax_errors = errors
+            o.found.facts[i] = .Some(aleph.core.outline(move facts))
+        },
+        .Skipped { path, source, reason } => {
+            let .Some(i) = o.found.awaited(language, path) else { return }
+            o.found.unread(o.plugins, i, path, source, reason)
+        },
+    }
+}
+
+/// The paths of the project files whose text some platform reads.
+pub fn Outlining.project_files<T: aleph.plugins.Toolbox>(o: Outlining, tools: T) -> Vec<str> {
+    let out: Vec<str> = []
+    for path in o.commit.project {
+        let wanted = false
+        for p in o.plugins {
+            if tools.project_file(p.id, path) is .Some(.Read) { wanted = true }
+        }
+        if wanted { out.push(path.clone()) }
+    }
+    out
+}
+
+/// What the second pass needs: the assembled elements, and what is gathered about them.
+pub struct Linking {
+    priv commit: Commit,
+    priv plugins: Vec<aleph.core.Plugin>,
+    priv at: std.BTreeMap<str, u64>,
+    priv languages: Vec<str>,
+    priv files: Vec<FileRead>,
+    /// Whether the second pass has had its answer for each file.
+    priv answered: Vec<bool>,
+    priv joined: aleph.plugins.Joined,
+    priv elements: Vec<aleph.core.Element>,
+    priv repository: u64,
+    priv places: Vec<aleph.core.FilePlace>,
+    priv checker: aleph.core.Checker,
+    priv rollup: aleph.core.Rollup,
+    priv tally: aleph.core.Tally,
+    priv kind_tallies: std.BTreeMap<str, aleph.core.Tally>,
+    priv notes: Vec<str>,
+    priv faults: Vec<str>,
+    priv note_reasons: std.BTreeMap<str, u64>,
+    priv fault_reasons: std.BTreeMap<str, u64>,
+}
+
+/// Ends the first pass: puts the elements of the revision together. `texts` are those of
+/// `project_files`; one that is missing is noted. A file that never came is a fault of whoever
+/// gave the trees, and is still a file of the repository.
+pub fn Outlining.join<T: aleph.plugins.Toolbox>(
+    move o: Outlining, mut tools: T, move texts: Vec<aleph.plugins.ProjectText>,
+) -> Linking fails { Oversize } {
+    let notes: Vec<str> = []
+    let read: std.BTreeSet<str> = std.BTreeSet.new()
+    for i in 0..texts.len() { let _ = read.insert(texts[i].path.clone()) }
+    let note_reasons: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for path in o.project_files(tools) {
+        if read.contains(path) { continue }
+        count_reason(mut note_reasons, "PROJECT_FILE_UNREAD", 1)
+        notes.push("$path could not be read")
+    }
+    let Outlining { commit, plugins, found } = move o
+    for i in 0..commit.files.len() {
+        if found.facts[i] is .Some(_) { continue }
+        note_fault(mut found.faults, mut found.fault_reasons, "TREES", "no tree came for a file")
+        let none: Vec<u8> = []
+        found.unread(plugins, i, commit.files[i].path, none, "PARSER_FAILED")
+    }
+    let outlined: Vec<aleph.plugins.Outlined> = []
+    for i in 0..commit.files.len() {
+        let slot: Option<aleph.core.FileFacts> = .None
+        std.mem.swap(mut slot, mut found.facts[i])
+        if move slot is .Some(facts) {
+            outlined.push(aleph.plugins.Outlined { language: commit.files[i].language.clone(), facts })
+        }
+    }
+    let (joined, assembly) = aleph.plugins.join(mut tools, move texts, commit.project.view_of(), move outlined)
+    if assembly.over_limit is .Some(what) { fail Oversize { what: what.clone() } }
+    count_reason(mut note_reasons, "BUILD_NOT_FOLLOWED", assembly.unfollowed)
+    count_reason(mut note_reasons, "PLATFORM", assembly.notes.len().saturating_sub(assembly.unfollowed))
+    for note in assembly.notes { notes.push(note.clone()) }
+    let Outlines { languages, at, facts: _, files, faults, fault_reasons } = move found
+    note_faults(mut faults, mut fault_reasons, "ELEMENTS", aleph.core.check_revision(plugins.view_of(), assembly.elements.view_of()))
+    let answered: Vec<bool> = []
+    for i in 0..files.len() {
+        files[i].element = assembly.files[i].file
+        answered.push(false)
+    }
+    let checker = aleph.core.Checker.new(plugins.view_of())
+    checker.add(assembly.elements.view_of())
+    let rollup = aleph.core.Rollup.new(plugins.view_of(), assembly.elements.view_of())
+    let elements: Vec<aleph.core.Element> = []
+    std.mem.swap(mut elements, mut assembly.elements)
+    let places: Vec<aleph.core.FilePlace> = []
+    std.mem.swap(mut places, mut assembly.files)
+    let repository = elements.len()
+    Linking {
+        commit, plugins, at, languages, files, answered, joined, elements, repository, places, checker,
+        rollup, tally: aleph.core.Tally {}, kind_tallies: std.BTreeMap.new(), notes, faults, note_reasons,
+        fault_reasons,
+    }
+}
+
+/// Whether the second pass reads the file at `i`: one that was parsed and has its element.
+priv fn Linking.wants(l: Linking, i: u64) -> bool {
+    l.files[i].skip_reason is .None && l.files[i].element is .Some(_)
+}
+
+/// The files of the first pass that are read again.
+pub fn Linking.asks(l: Linking) -> Vec<Ask> {
+    let out: Vec<Ask> = []
+    for language in languages_of(l.plugins, l.commit.files) {
+        let paths: Vec<str> = []
+        for i in 0..l.files.len() {
+            if l.commit.files[i].language == language && l.wants(i) { paths.push(l.commit.files[i].path.clone()) }
+        }
+        if paths.len() > 0 { out.push(Ask { language: language.clone(), paths }) }
+    }
+    out
+}
+
+/// What one file adds to the dependencies of the revision, ready to be stored.
+pub struct Taken {
+    pub dependencies: Vec<aleph.core.Dependency>,
+    pub unresolved: Vec<aleph.core.Unresolved>,
+}
+
+/// Rows that the sums could not take: they point nowhere, count nothing or have a kind no plugin
+/// declares. That is a mistake of Aleph's own, and a revision stored with them would be short of
+/// them without saying so.
+@derive(Eq, Show)
+pub struct Stray {
+    /// One line for each, of numbers only: nothing of the repository is in it.
+    pub rows: Vec<str>,
+}
+
+/// The rows of one file that the sums left out, named for the log.
+priv fn stray_rows(
+    file: u64, dependencies: [aleph.core.Dependency], lost: [u64], unresolved: [aleph.core.Unresolved], unnamed: [u64],
+) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..lost.len() {
+        let at = lost[i]
+        out.push("dependency file=$file source=${dependencies[at].source} target=${dependencies[at].target} count=${dependencies[at].count}")
+    }
+    for i in 0..unnamed.len() {
+        let at = unnamed[i]
+        out.push("unresolved file=$file source=${unresolved[at].source}")
+    }
+    out
+}
+
+/// One line for each element from outside whose parent is not an element before it. `count` is how
+/// many elements there are before those added.
+priv fn orphan_rows(file: u64, count: u64, added: [aleph.core.Element]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..added.len() {
+        if added[i].parent is .Some(parent) {
+            if parent >= count + i { out.push("element file=$file number=${count + i} has no parent before it") }
+        }
+    }
+    out
+}
+
+/// The repository is over a limit of what a platform puts together.
+@derive(Eq, Show)
+pub struct Oversize {
+    /// Which, as a word of Aleph's own.
+    pub what: str,
+}
+
+/// The place of a file the second pass still waits for, which is then answered.
+priv fn Linking.awaited(mut l: Linking, language: str, path: str) -> Option<u64> {
+    if l.at.get_cloned(path) is .Some(i) {
+        if !l.answered[i] && l.languages[i] == language && l.wants(i) {
+            l.answered[i] = true
+            return .Some(i)
+        }
+    }
+    note_fault(mut l.faults, mut l.fault_reasons, "TREES", "a tree came that was not asked for")
+    .None
+}
+
+/// Counts where each reference ended, in all and by the kind it gave or would have given.
+priv fn Linking.count(mut l: Linking, facts: aleph.core.FileFacts, resolved: aleph.core.FileResolution) {
+    let linked: std.BTreeMap<u64, str> = std.BTreeMap.new()
+    for link in resolved.links { linked.insert(link.reference, link.kind.clone()) }
+    for i in 0..resolved.outcomes.len() {
+        let outcome = resolved.outcomes[i]
+        l.tally.add(outcome)
+        if i >= facts.references.len() { continue }
+        let kind = linked.get_cloned(i) ?? facts.references[i].kind.clone()
+        let tally = l.kind_tallies.get_cloned(kind) ?? aleph.core.Tally {}
+        tally.add(outcome)
+        l.kind_tallies.insert(kind, move tally)
+    }
+}
+
+/// One file of the language last opened in `tools`, read again in full: its references resolved,
+/// checked and summed up. A file not parsed this time keeps the elements the first pass gave it,
+/// and no dependency is taken from it.
+pub fn Linking.take<T: aleph.plugins.Toolbox>(
+    mut l: Linking, mut tools: T, language: str, move read: Read,
+) -> Taken fails { aleph.plugins.ToolboxError, Stray } {
+    match move read {
+        .Parsed { path, source, tree } => {
+            let .Some(i) = l.awaited(language, path) else { return Taken { dependencies: [], unresolved: [] } }
+            let element = l.files[i].element ?? 0
+            let facts = tools.read(language, path, move source, move tree)?
+            let linked = l.joined.resolve(mut tools, i, facts)
+            // What is added sits in an element that is there already. Anything else is refused here:
+            // the sums and the stored rows both take that for granted.
+            let orphans = orphan_rows(element, l.elements.len(), linked.added.view_of())
+            if orphans.len() > 0 { fail Stray { rows: orphans.clone() } }
+            l.checker.add(linked.added.view_of())
+            l.rollup.add_elements(linked.added.view_of())
+            for added in linked.added { l.elements.push(added.clone()) }
+            let declarations = l.places[i].declarations.view_of()
+            note_faults(mut l.faults, mut l.fault_reasons, "RESOLUTION", l.checker.resolution(facts, element, declarations, linked.resolution))
+            let dependencies = aleph.core.dependencies(facts, element, declarations, linked.resolution)
+            note_faults(mut l.faults, mut l.fault_reasons, "DEPENDENCIES", l.checker.dependencies(dependencies.view_of()))
+            let unresolved = aleph.core.unresolved(facts, element, declarations, linked.resolution)
+            let lost = l.rollup.add_dependencies(dependencies.view_of())
+            let unnamed = l.rollup.add_unresolved(unresolved.view_of())
+            if lost.len() > 0 || unnamed.len() > 0 {
+                fail Stray {
+                    rows: stray_rows(element, dependencies.view_of(), lost.view_of(), unresolved.view_of(), unnamed.view_of()),
+                }
+            }
+            l.rollup.add_references(facts, element, declarations)
+            l.count(facts, linked.resolution)
+            l.files[i].references_read = true
+            Taken { dependencies, unresolved }
+        },
+        .Skipped { path, source: _, reason } => {
+            if l.awaited(language, path) is .Some(_) {
+                count_reason(mut l.note_reasons, "DEPENDENCIES_NOT_READ", 1)
+                l.notes.push("$path: its dependencies were not read ($reason)")
+            }
+            Taken { dependencies: [], unresolved: [] }
+        },
+    }
+}
+
+/// Sums up what the files gave. The passes are used up by it.
+pub fn Linking.finish(move l: Linking) -> Analysis {
+    for i in 0..l.files.len() {
+        if l.wants(i) && !l.answered[i] { note_fault(mut l.faults, mut l.fault_reasons, "TREES", "no tree came for a file") }
+    }
+    let Linking {
+        commit: _, plugins: _, at: _, languages: _, files, answered: _, joined, elements, repository,
+        places: _, checker: _, rollup, tally, kind_tallies, notes, faults, note_reasons, fault_reasons,
+    } = move l
+    let last_inside: Vec<u64> = []
+    std.mem.swap(mut last_inside, mut joined.last_inside)
+    Analysis {
+        elements, repository, last_inside, files, rolled: rollup.finish(), tally, kind_tallies, notes, faults,
+        note_reasons, fault_reasons,
+    }
+}

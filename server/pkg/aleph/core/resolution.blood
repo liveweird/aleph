@@ -1,0 +1,348 @@
+/// What the names of a file were bound to: one outcome for every reference, the dependencies those
+/// give, and the checks that nothing was lost or claimed without ground.
+namespace aleph.core
+
+/// More targets than this and a reference says nothing about any of them.
+pub const MAX_CANDIDATES: u64 = 8
+/// Sites kept for one dependency; its count keeps the truth.
+const MAX_SITES: u64 = 20
+/// The longest name of an unresolved reference.
+const MAX_UNRESOLVED_NAME: u64 = 256
+
+/// How sure a dependency is, the surest first.
+@derive(Eq, Ord, Show, Copy)
+pub enum Certainty {
+    /// This target.
+    Exact
+    /// Something inside the target; which member is not in the source.
+    Container
+    /// One of several targets.
+    Candidate
+}
+
+/// Why a reference has no target.
+@derive(Eq, Show, Copy)
+pub enum Unbound {
+    NotFound
+    /// The type of what stands before the name is not known.
+    ReceiverUnknown
+    /// More than `MAX_CANDIDATES` declarations fit, or telling which would have cost more than one
+    /// reference may.
+    TooMany
+}
+
+/// Where a reference ended. Every reference ends in exactly one.
+@derive(Eq, Show, Copy)
+pub enum Bucket {
+    Exact
+    Container
+    Candidate
+    /// Outside the repository.
+    External
+    Unresolved
+    /// Part of a longer qualified name, which names nothing by itself.
+    Prefix
+}
+
+@derive(Eq, Show, Copy)
+pub struct Outcome {
+    pub bucket: Bucket,
+    pub reason: Option<Unbound>,
+}
+
+/// One target of a reference.
+@derive(Eq, Show)
+pub struct Link {
+    pub reference: u64,
+    /// The element depended on.
+    pub target: u64,
+    pub kind: str,
+    pub certainty: Certainty,
+}
+
+@derive(Eq, Show)
+pub struct FileResolution {
+    /// One for each reference of the file, in its order.
+    pub outcomes: Vec<Outcome>,
+    pub links: Vec<Link>,
+}
+
+/// How many references ended where.
+@derive(Eq, Show)
+pub struct Tally {
+    pub references: u64 = 0,
+    pub exact: u64 = 0,
+    pub container: u64 = 0,
+    pub candidate: u64 = 0,
+    pub external: u64 = 0,
+    pub prefix: u64 = 0,
+    pub not_found: u64 = 0,
+    pub receiver_unknown: u64 = 0,
+    pub too_many: u64 = 0,
+}
+
+pub fn Tally.add(mut t: Tally, outcome: Outcome) {
+    t.references += 1
+    match outcome.bucket {
+        .Exact => { t.exact += 1 },
+        .Container => { t.container += 1 },
+        .Candidate => { t.candidate += 1 },
+        .External => { t.external += 1 },
+        .Prefix => { t.prefix += 1 },
+        .Unresolved => match outcome.reason {
+            .Some(.ReceiverUnknown) => { t.receiver_unknown += 1 },
+            .Some(.TooMany) => { t.too_many += 1 },
+            _ => { t.not_found += 1 },
+        },
+    }
+}
+
+/// Every reference of one source to one target of one kind and certainty, with the lines.
+@derive(Eq, Show)
+pub struct Dependency {
+    pub source: u64,
+    pub target: u64,
+    pub kind: str,
+    pub certainty: Certainty,
+    pub count: u64,
+    /// The first lines it is written on, at most `MAX_SITES`.
+    pub lines: Vec<u64>,
+    /// Why a framework derived it; empty for what a name in the code says.
+    pub note: str,
+}
+
+/// The references of one source that stayed unresolved, one row for each name, kind and reason.
+@derive(Eq, Show)
+pub struct Unresolved {
+    pub source: u64,
+    pub kind: str,
+    pub name: str,
+    pub reason: Unbound,
+    pub count: u64,
+    /// The first line.
+    pub line: u64,
+}
+
+/// The element a reference is written in: its declaration's, else the file's.
+priv fn source_of(facts: FileFacts, reference: u64, file: u64, declarations: [u64]) -> u64 {
+    let .Some(d) = facts.references[reference].source else { return file }
+    if d < declarations.len() { declarations[d] } else { file }
+}
+
+/// The links of one file as dependencies: rows ready to be stored, in the order first seen.
+pub fn dependencies(facts: FileFacts, file: u64, declarations: [u64], resolved: FileResolution) -> Vec<Dependency> {
+    let out: Vec<Dependency> = []
+    let index: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in 0..resolved.links.len() {
+        let reference = resolved.links[i].reference
+        if reference >= facts.references.len() { continue }
+        let source = source_of(facts, reference, file, declarations)
+        let target = resolved.links[i].target
+        let kind = resolved.links[i].kind.clone()
+        let certainty = resolved.links[i].certainty
+        let key = "$source $target $certainty $kind"
+        let line = facts.references[reference].line
+        if index.get_cloned(key) is .Some(at) {
+            out[at].count += 1
+            if out[at].lines.len() < MAX_SITES { out[at].lines.push(line) }
+        } else {
+            index.insert(key, out.len())
+            out.push(Dependency { source, target, kind, certainty, count: 1, lines: [line], note: "" })
+        }
+    }
+    out
+}
+
+pub fn unresolved(facts: FileFacts, file: u64, declarations: [u64], resolved: FileResolution) -> Vec<Unresolved> {
+    let out: Vec<Unresolved> = []
+    let index: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let count = if resolved.outcomes.len() < facts.references.len() {
+        resolved.outcomes.len()
+    } else {
+        facts.references.len()
+    }
+    for i in 0..count {
+        let .Some(reason) = resolved.outcomes[i].reason else { continue }
+        let source = source_of(facts, i, file, declarations)
+        let kind = facts.references[i].kind.clone()
+        // Before the key, so that the rows are unique as they are stored.
+        let name = bounded(readable(facts.references[i].name), MAX_UNRESOLVED_NAME)
+        let key = "$source $reason $kind $name"
+        if index.get_cloned(key) is .Some(at) {
+            out[at].count += 1
+        } else {
+            index.insert(key, out.len())
+            out.push(Unresolved { source, kind, name, reason, count: 1, line: facts.references[i].line })
+        }
+    }
+    out
+}
+
+priv struct Declared {
+    /// The dependency kinds, each with whether a framework declares it.
+    kinds: std.BTreeMap<str, bool>,
+    /// The element kinds declared outside the repository.
+    external: std.BTreeSet<str>,
+    /// The element kinds something can be inside.
+    containers: std.BTreeSet<str>,
+}
+
+priv fn declared(plugins: [Plugin]) -> Declared {
+    let out = Declared { kinds: std.BTreeMap.new(), external: std.BTreeSet.new(), containers: std.BTreeSet.new() }
+    for p in plugins {
+        for k in p.dependency_kinds {
+            if !out.kinds.contains(k.id) { out.kinds.insert(k.id.clone(), p.role is .Framework) }
+        }
+        for k in p.element_kinds {
+            if k.external { let _ = out.external.insert(k.id.clone()) }
+            if k.category is .Type | .Extension | .File { let _ = out.containers.insert(k.id.clone()) }
+        }
+    }
+    out
+}
+
+priv fn note_problem(mut problems: Vec<str>, move problem: str) {
+    if problems.len() < 100 { problems.push(problem) }
+}
+
+/// What checking rows needs to know of the elements: the kind of each, so that the elements
+/// themselves can be let go once they are stored.
+pub struct Checker {
+    known: Declared,
+    /// Each kind met, once.
+    names: Vec<str>,
+    index: std.BTreeMap<str, u64>,
+    /// The kind of each element, by its place in `names`.
+    kinds: Vec<u64>,
+}
+
+pub fn Checker.new(plugins: [Plugin]) -> Checker {
+    Checker { known: declared(plugins), names: [], index: std.BTreeMap.new(), kinds: [] }
+}
+
+/// The next elements of the revision, in the order of their ids.
+pub fn Checker.add(mut c: Checker, elements: [Element]) {
+    for i in 0..elements.len() {
+        let kind = elements[i].kind.clone()
+        if c.index.get_cloned(kind) is .Some(at) {
+            c.kinds.push(at)
+            continue
+        }
+        let at = c.names.len()
+        c.names.push(kind.clone())
+        c.index.insert(kind, at)
+        c.kinds.push(at)
+    }
+}
+
+/// The findings about what a platform bound in one file. `file` and `declarations` are the elements
+/// the file and its declarations became.
+pub fn Checker.resolution(
+    c: Checker, facts: FileFacts, file: u64, declarations: [u64], resolved: FileResolution,
+) -> Vec<str> {
+    let problems: Vec<str> = []
+    if resolved.outcomes.len() != facts.references.len() {
+        note_problem(mut problems, "${facts.path}: ${facts.references.len()} references and ${resolved.outcomes.len()} outcomes")
+        return problems
+    }
+    if file >= c.kinds.len() || declarations.len() != facts.declarations.len() {
+        note_problem(mut problems, "${facts.path}: the elements of the file are missing")
+        return problems
+    }
+    let targets: Vec<Vec<u64>> = []
+    for _ in 0..facts.references.len() {
+        let none: Vec<u64> = []
+        targets.push(none)
+    }
+    for i in 0..resolved.links.len() {
+        let reference = resolved.links[i].reference
+        let target = resolved.links[i].target
+        let label = "${facts.path}: link $i"
+        if reference >= targets.len() || target >= c.kinds.len() {
+            note_problem(mut problems, "$label points nowhere")
+            continue
+        }
+        if !c.known.kinds.contains(resolved.links[i].kind) {
+            note_problem(mut problems, "$label has an unknown kind ${resolved.links[i].kind}")
+        }
+        check_link(c.known, c.kind_of(target), resolved.outcomes[reference], resolved.links[i].certainty, label, mut problems)
+        let row = targets.get_cloned(reference) ?? []
+        if !row.contains(target) {
+            row.push(target)
+            let _ = targets.replace(reference, row) ?? []
+        }
+    }
+    let tally = Tally {}
+    for i in 0..resolved.outcomes.len() {
+        let outcome = resolved.outcomes[i]
+        tally.add(outcome)
+        let label = "${facts.path}: reference $i (${facts.references[i].name} at ${facts.references[i].line})"
+        let found = if i < targets.len() { targets[i].len() } else { 0 }
+        let right = match outcome.bucket {
+            .Exact => found == 1,
+            .Container => found == 1,
+            .Candidate => found >= 1 && found <= MAX_CANDIDATES,
+            .External => found >= 1 && found <= MAX_CANDIDATES,
+            .Unresolved => found == 0,
+            .Prefix => found == 0,
+        }
+        if !right { note_problem(mut problems, "$label is ${outcome.bucket} with $found targets") }
+        if (outcome.bucket is .Unresolved) != (outcome.reason is .Some(_)) {
+            note_problem(mut problems, "$label has a reason it should not, or lacks one")
+        }
+    }
+    let sum = tally.exact + tally.container + tally.candidate + tally.external + tally.prefix + tally.not_found
+        + tally.receiver_unknown + tally.too_many
+    if sum != facts.references.len() { note_problem(mut problems, "${facts.path}: the buckets do not add up") }
+    problems
+}
+
+fn Checker.kind_of(c: Checker, element: u64) -> str {
+    let at = c.kinds.get_cloned(element) ?? c.names.len()
+    c.names.get_cloned(at) ?? ""
+}
+
+/// A link says what its reference's outcome says, and nothing surer.
+priv fn check_link(
+    known: Declared, kind: str, outcome: Outcome, certainty: Certainty, label: str,
+    mut problems: Vec<str>,
+) {
+    let outside = known.external.contains(kind)
+    let right = match outcome.bucket {
+        .Exact => certainty == .Exact && !outside,
+        .Container => certainty == .Container && !outside && known.containers.contains(kind),
+        .Candidate => certainty == .Candidate,
+        .External => certainty != .Container && outside,
+        .Unresolved => false,
+        .Prefix => false,
+    }
+    if !right {
+        note_problem(mut problems, "$label is $certainty to $kind for a ${outcome.bucket} reference")
+    }
+}
+
+/// The findings about dependencies that are stored: from a language or derived by a framework.
+pub fn Checker.dependencies(c: Checker, rows: [Dependency]) -> Vec<str> {
+    let problems: Vec<str> = []
+    for i in 0..rows.len() {
+        let label = "dependency $i (${rows[i].kind})"
+        if rows[i].source >= c.kinds.len() || rows[i].target >= c.kinds.len() {
+            note_problem(mut problems, "$label points nowhere")
+            continue
+        }
+        if c.known.external.contains(c.kind_of(rows[i].source)) {
+            note_problem(mut problems, "$label starts outside the repository")
+        }
+        if rows[i].lines.len() == 0 || rows[i].count < rows[i].lines.len() {
+            note_problem(mut problems, "$label has no site, or more sites than it counts")
+        }
+        let .Some(derived) = c.known.kinds.get_cloned(rows[i].kind) else {
+            note_problem(mut problems, "$label has an unknown kind")
+            continue
+        }
+        if derived != (rows[i].note != "") {
+            note_problem(mut problems, "$label: a framework's dependency says why, and no other does")
+        }
+    }
+    problems
+}

@@ -69,3 +69,112 @@ fn rust_fixture() -> aleph.core.Plugin {
         syntax: .Some(aleph.core.SyntaxContract { tool: "parse-rust", format: "aleph-syntax", version: 1 }),
     }
 }
+
+priv fn rust_declaration(
+    kind: str, parent: Option<u64>, name: str, first: u64, last: u64, properties: aleph.core.Properties,
+) -> aleph.core.Declaration {
+    aleph.core.Declaration {
+        kind: kind.clone(), parent, name: name.clone(), signature: aleph.core.Signature.none(), modifiers: [],
+        properties, origin: .Written, line_start: first, line_end: last,
+        discriminator: if kind == "rust.impl" { "Display" } else { "" },
+    }
+}
+
+/// What a Rust reader would say about one file: members added from outside sit in an `impl` block.
+fn rust_facts() -> aleph.core.FileFacts {
+    let shared = aleph.core.Properties { visibility: .Some(.Public) }
+    let hidden = aleph.core.Properties { visibility: .Some(.Private) }
+    let none = aleph.core.Properties {}
+    aleph.core.FileFacts {
+        path: "src/order.rs", file_kind: "rust.file", declared_namespace: "order",
+        imports: [aleph.core.Import { path: ["std", "fmt"], alias: "", is_wildcard: false, line: 1 }],
+        declarations: [
+            rust_declaration("rust.struct", .None, "Order", 2, 4, shared),
+            rust_declaration("rust.field", .Some(0), "id", 3, 3, hidden),
+            rust_declaration("rust.impl", .None, "Order", 5, 9, none),
+            rust_declaration("rust.function", .Some(2), "total", 6, 8, shared),
+            rust_declaration("rust.const", .Some(3), "LIMIT", 7, 7, hidden),
+            rust_declaration("rust.trait", .None, "Port", 10, 12, shared),
+            rust_declaration("rust.function", .Some(5), "send", 11, 11, none),
+            rust_declaration("rust.enum", .None, "Kind", 13, 15, shared),
+            rust_declaration("rust.variant", .Some(7), "Round", 14, 14, none),
+        ],
+        shapes: fixture_shapes(9), references: [
+            aleph.core.Reference {
+                source: .Some(2), scope: .None, use_as: .Type, kind: "rust.implements", type_kind: "", value_kind: "",
+                name: "Port", term: .None, type_ref: .None, import: .None, line: 5,
+            },
+        ],
+        lines: 15, origin: .Written, status: .Parsed,
+    }
+}
+
+priv fn rust_element_of(
+    kind: str, name: str, key: str, parent: Option<u64>, file: Option<u64>, first: u64, last: u64,
+    properties: aleph.core.Properties,
+) -> aleph.core.Element {
+    aleph.core.Element {
+        kind: kind.clone(), name: name.clone(), qualified_name: key.clone(), key: key.clone(), detail: "",
+        modifiers: [], parent, file, line_start: first, line_end: last, properties, origin: .Written,
+        is_test: false, evidence: "",
+    }
+}
+
+/// Rust has no platform, so its plugin would put the elements together itself.
+fn rust_elements() -> Vec<aleph.core.Element> {
+    let facts = rust_facts()
+    let none = aleph.core.Properties {}
+    let out: Vec<aleph.core.Element> = [
+        rust_element_of("rust.cargo_package", "shop", "shop", .None, .None, 0, 0, none),
+        rust_element_of("rust.crate", "shop", "shop/lib", .Some(0), .None, 0, 0, none),
+        rust_element_of("rust.module", "order", "order", .Some(1), .None, 0, 0, none),
+        rust_element_of("rust.file", "order.rs", facts.path, .Some(2), .Some(3), 1, facts.lines, none),
+    ]
+    let first = out.len()
+    let keys = aleph.core.declaration_keys(aleph.core.categories_of(with_fixtures()), facts.declarations)
+    for i in 0..facts.declarations.len() {
+        let holder = if facts.declarations[i].parent is .Some(p) { first + p } else { 3 }
+        out.push(rust_element_of(
+            facts.declarations[i].kind, facts.declarations[i].name, keys[i], .Some(holder), .Some(3),
+            facts.declarations[i].line_start, facts.declarations[i].line_end, facts.declarations[i].properties,
+        ))
+    }
+    out
+}
+
+test "what a Rust file declares fits the facts and the elements, with no platform under it" {
+    assert aleph.core.check_file(with_fixtures(), rust_facts()) == []
+    assert aleph.core.check_revision(with_fixtures(), rust_elements()) == []
+    let levels = aleph.core.Levels.new(with_fixtures(), rust_elements())
+    // The function of the `impl` block: as a declaration it counts with the block that holds it.
+    assert levels.at(7, .Declaration) == .Some(6)
+    assert levels.at(7, .Namespace) == .Some(2)
+    assert levels.at(7, .File) == .Some(3)
+    // Two `impl` blocks of one struct are told apart by their traits.
+    let elements = rust_elements()
+    assert elements[6].key == "extension:Order^Display" && elements[7].key == "extension:Order^Display|callable:total()"
+}
+
+test "a language with no platform under it binds by its own rules, and passes the same checks" {
+    let facts = rust_facts()
+    let elements = rust_elements()
+    // Its plugin would find the trait itself.
+    let resolved = aleph.core.FileResolution {
+        outcomes: [aleph.core.Outcome { bucket: .Exact, reason: .None }],
+        links: [aleph.core.Link { reference: 0, target: 9, kind: "rust.implements", certainty: .Exact }],
+    }
+    let declarations: Vec<u64> = []
+    for i in 0..facts.declarations.len() { declarations.push(4 + i) }
+    assert elements[9].kind == "rust.trait"
+    let checker = aleph.core.Checker.new(with_fixtures())
+    checker.add(elements)
+    assert checker.resolution(facts, 3, declarations, resolved) == []
+    let dependencies = aleph.core.dependencies(facts, 3, declarations, resolved)
+    assert dependencies.len() == 1 && dependencies[0].source == 6
+    assert checker.dependencies(dependencies) == []
+    // A bucket that says more than its links is refused.
+    let claimed = aleph.core.FileResolution {
+        outcomes: [aleph.core.Outcome { bucket: .Exact, reason: .None }], links: [],
+    }
+    assert checker.resolution(facts, 3, declarations, claimed).len() == 1
+}

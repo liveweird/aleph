@@ -1,0 +1,188 @@
+namespace aleph.lang.jvm
+
+/// A language on the platform, made up: the assembly reads only the category of each kind.
+priv fn unit_plugins() -> Vec<aleph.core.Plugin> {
+    let plugin = aleph.core.Plugin {
+        id: "toy", role: .Language, version: 1, builds_on: ["jvm"], file_extensions: [],
+        element_kinds: [
+            unit_kind("toy.file", .File, ["jvm.package"]),
+            unit_kind("toy.type", .Type, ["toy.file", "toy.type", "toy.function"]),
+            unit_kind("toy.function", .Callable, ["toy.file", "toy.type", "toy.function"]),
+            unit_kind("toy.value", .Value, ["toy.file", "toy.type"]),
+        ],
+        dependency_kinds: [], syntax: .None,
+    }
+    [manifest(), plugin]
+}
+
+priv fn unit_kind(id: str, category: aleph.core.ElementCategory, move contained_in: Vec<str>) -> aleph.core.ElementKind {
+    aleph.core.ElementKind {
+        id: id.clone(), category, at_top: false, external: false, part_of_module: false, contained_in,
+    }
+}
+
+priv fn unit_declaration(kind: str, parent: Option<u64>, name: str, types: [str]) -> aleph.core.Declaration {
+    let parameters: Vec<aleph.core.Parameter> = []
+    for t in types { parameters.push(aleph.core.Parameter { type_text: t.clone(), has_default: false, is_variadic: false }) }
+    aleph.core.Declaration {
+        kind: kind.clone(), parent, name: name.clone(),
+        signature: aleph.core.Signature { type_parameters: [], receiver: "", parameters, result: "" },
+        modifiers: [], properties: aleph.core.Properties {}, origin: .Written, line_start: 2, line_end: 2,
+    }
+}
+
+priv fn unit_file(path: str, namespace_name: str, move declarations: Vec<aleph.core.Declaration>) -> aleph.core.FileFacts {
+    aleph.core.FileFacts {
+        path: path.clone(), file_kind: "toy.file", declared_namespace: namespace_name.clone(), imports: [],
+        declarations, lines: 9, origin: .Written, status: .Parsed,
+    }
+}
+
+priv fn keys(elements: Vec<aleph.core.Element>) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in elements { out.push(e.key.clone()) }
+    out
+}
+
+/// `qualified name [flags] < holder's position`.
+priv fn lines_of(elements: Vec<aleph.core.Element>) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in elements {
+        let test_mark = if e.is_test { " test" } else { "" }
+        let generated = if e.origin == .Generated { " generated" } else { "" }
+        let holder = if e.parent is .Some(p) { "$p" } else { "-" }
+        out.push("${e.kind} ${e.qualified_name}$test_mark$generated < $holder")
+    }
+    out
+}
+
+priv fn repository() -> aleph.core.Assembly {
+    let settings = [SettingsFile { path: "settings.gradle.kts", text: "rootProject.name = \"shop\"\ninclude(\":core\")\n" }]
+    let files = [
+        unit_file("core/src/test/kotlin/a/CoreTest.toy", "a", [unit_declaration("toy.type", .None, "CoreTest", [])]),
+        unit_file("core/src/main/kotlin/a/Order.toy", "a", [
+            unit_declaration("toy.type", .None, "Order", []),
+            unit_declaration("toy.function", .Some(0), "add", ["Int"]),
+            unit_declaration("toy.function", .Some(0), "add", ["String"]),
+            unit_declaration("toy.function", .Some(0), "add", ["Int"]),
+            unit_declaration("toy.type", .Some(1), "", []),
+            unit_declaration("toy.type", .Some(1), "", []),
+        ]),
+        unit_file("scripts/tool.toy", "", [unit_declaration("toy.value", .None, "a|b#%", [])]),
+        unit_file("core/src/main/kotlin/a/generated/Wire.toy", "a.generated", [unit_declaration("toy.type", .None, "Wire", [])]),
+    ]
+    assemble(unit_plugins(), settings, ["core/build.gradle.kts"], files)
+}
+
+test "modules, sets, packages, files and declarations are put together" {
+    let done = repository()
+    assert lines_of(done.elements) == [
+        "jvm.gradle_module shop < -",
+        "jvm.gradle_module :core < 0",
+        "jvm.source_set :core/main < 1",
+        "jvm.package a < 2",
+        "toy.file core/src/main/kotlin/a/Order.toy < 3",
+        "toy.type a.Order < 4",
+        "toy.function a.Order.add < 5",
+        "toy.function a.Order.add < 5",
+        "toy.function a.Order.add < 5",
+        "toy.type a.Order.add.<anonymous> < 6",
+        "toy.type a.Order.add.<anonymous> < 6",
+        "jvm.package a.generated < 2",
+        "toy.file core/src/main/kotlin/a/generated/Wire.toy generated < 11",
+        "toy.type a.generated.Wire generated < 12",
+        "jvm.source_set :core/test test < 1",
+        "jvm.package a test < 14",
+        "toy.file core/src/test/kotlin/a/CoreTest.toy test < 15",
+        "toy.type a.CoreTest test < 16",
+        "jvm.loose_sources shop/loose < 0",
+        "jvm.package (default) < 18",
+        "toy.file scripts/tool.toy < 19",
+        "toy.value a|b#% < 20",
+    ]
+    // A revision is numbered in pre-order after its platforms have assembled: only that rule may
+    // be broken here.
+    for problem in aleph.core.check_revision(unit_plugins(), done.elements) { assert problem.contains("apart from the rest") }
+    assert done.notes
+        == ["1 files are in no source set: their role is unknown, and they count as production code"]
+}
+
+test "a key follows the file, the holders and the signature" {
+    let done = repository()
+    let all = keys(done.elements)
+    let file = "file:core/src/main/kotlin/a/Order.toy"
+    assert all[0] == "jvm.module:" && all[1] == "jvm.module:core" && all[2] == "jvm.set:core/src/main"
+    assert all[3] == "jvm.package:jvm.set:core/src/main|a" && all[4] == file
+    assert all[5] == "type:Order"
+    assert all[6] == "type:Order|callable:add(Int)"
+    assert all[7] == "type:Order|callable:add(String)"
+    assert all[8] == "type:Order|callable:add(Int)#2"
+    assert all[9] == "type:Order|callable:add(Int)|type:"
+    assert all[10] == "type:Order|callable:add(Int)|type:#2"
+    assert all[18] == "jvm.loose:" && all[20] == "file:scripts/tool.toy" && all[21] == "value:a%7Cb%23%25"
+}
+
+test "each input file says where its declarations went" {
+    let done = repository()
+    assert done.files.len() == 4
+    assert done.files[0].file == .Some(16) && done.files[0].declarations == [17u64]
+    assert done.files[1].file == .Some(4) && done.files[1].declarations == [5u64, 6, 7, 8, 9, 10]
+    assert done.files[2].file == .Some(20) && done.files[2].declarations == [21u64]
+}
+
+test "the same files in another order give the same elements" {
+    let first = unit_file("a/One.toy", "a", [unit_declaration("toy.type", .None, "One", [])])
+    let second = unit_file("a/Two.toy", "a", [unit_declaration("toy.type", .None, "Two", [])])
+    let no_settings: Vec<SettingsFile> = []
+    let no_paths: Vec<str> = []
+    let one = assemble(unit_plugins(), no_settings, no_paths, [first, second])
+    let other = assemble(unit_plugins(), no_settings, no_paths, [
+        unit_file("a/Two.toy", "a", [unit_declaration("toy.type", .None, "Two", [])]),
+        unit_file("a/One.toy", "a", [unit_declaration("toy.type", .None, "One", [])]),
+    ])
+    assert one.elements == other.elements
+    assert aleph.core.check_revision(unit_plugins(), one.elements) == []
+}
+
+test "a file given twice is taken once, and long names stay bounded and apart" {
+    let long = "x".repeat(5_000)
+    let files = [
+        unit_file("A.toy", "p", [
+            unit_declaration("toy.function", .None, "f", ["${long}1"]),
+            unit_declaration("toy.function", .None, "f", ["${long}2"]),
+        ]),
+        unit_file("A.toy", "p", []),
+    ]
+    let no_settings: Vec<SettingsFile> = []
+    let no_paths: Vec<str> = []
+    let done = assemble(unit_plugins(), no_settings, no_paths, files)
+    assert done.notes.len() == 2 && done.notes[0] == "A.toy was given twice"
+    assert done.files[1].file == .None
+    let last = done.elements.len() - 1
+    assert done.elements[last].key != done.elements[last - 1].key
+    assert done.elements[last].key.len() <= 700 && done.elements[last].detail.len() <= 500
+    assert aleph.core.check_revision(unit_plugins(), done.elements) == []
+}
+
+test "a file that was not read says so, and no name carries what a database refuses" {
+    let unread = unit_file("a/Slow.toy", "a", [])
+    unread.status = .Timeout
+    let bytes: Vec<u8> = std.bytes.of_str("x.y")
+    bytes[1] = 0
+    let odd = std.text.from_utf8_lossy(bytes.view_of())
+    let named = unit_file("a/Odd.toy", odd, [unit_declaration("toy.function", .None, odd, [odd.clone()])])
+    let settings = [SettingsFile { path: "settings.gradle", text: "rootProject.name = '${"n".repeat(5_000)}'" }]
+    let no_paths: Vec<str> = []
+    let done = assemble(unit_plugins(), settings, no_paths, [unread, named])
+    let read: Vec<str> = []
+    for e in done.elements {
+        for text in [e.name.clone(), e.qualified_name.clone(), e.key.clone(), e.detail.clone()] {
+            let held: [u8] = text
+            assert std.bytes.find_byte(held, 0, held.len(), 0) == held.len()
+        }
+        assert e.name.len() <= 256
+        if e.read is .Some(status) { read.push("${e.name} $status") }
+    }
+    assert read == ["Odd.toy FileStatus.Parsed", "Slow.toy FileStatus.Timeout"]
+    assert aleph.core.check_revision(unit_plugins(), done.elements) == []
+}

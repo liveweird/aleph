@@ -49,7 +49,9 @@ above, read every release note in between, then run `make toolchain lock gate`.
 - `Fs.stat` and `Fs.list` do not follow links, but only for the last part of a path. For a nested path, also resolve it
   and check that the result is under the root. `Fs.resolve` succeeds on a dangling link.
 - `Fs.list` leaves out names that are not UTF-8.
-- An `IoChild` must be closed on every path, so no `?` while it is alive: catch the error, close it, then return.
+- An `IoChild` must be consumed on every path, so no `?` while it is alive: catch the error, end the child, then
+  return. End one that may still be writing with `abort`, not `close`: `close` first reads both pipes dry, and a child
+  that writes without end holds it for ever. A struct that holds one is `linear`.
 
 ## Verified building blocks
 
@@ -57,7 +59,7 @@ above, read every release note in between, then run `make toolchain lock gate`.
 |---|---|---|
 | Git history | `pkg/git` | Matches real Git on commits and changed files. No rename detection, no clone. |
 | HTTP and PostgreSQL 18 | `pkg/http`, `pkg/pg` | Works with SCRAM. The first build takes 45 to 105 s, later ones about 4 s. |
-| Running a parser | `std.sys.spawn_io` | Set `timeout_ns`. A crash shows up as `signal(6)` with an incomplete stream; a hang is killed. |
+| Running a tool on hostile input | `std.sys.spawn_io`, `stderr: .Null` | Read in slices with `read_stdout_within`, which appends, to work between them; keep a deadline of your own. With `stderr: .Capture`, reading one pipe collects the other in memory, up to 128 MiB. `env = .None` hands on every secret: give `.Some([..])`. A child that closed its output may still run, so wait in slices too. A crash shows up as a signal with an incomplete stream. See `apps/aleph-worker/parser.blood`. |
 | Kotlin syntax | `fwcd/tree-sitter-kotlin` | Parses all of Toadie without errors. The `tree-sitter-grammars` version fails on 11 files. |
 | Loading many rows | `sql.insert_many` | 250,000 rows of seven columns in about 3 s. `pg.Conn.copy_in` is three to seven times faster. Single inserts without a transaction take minutes. |
 | Large maps | `std.SecureMap` | About 150 bytes per entry with a 44-byte key. Give the size up front. |

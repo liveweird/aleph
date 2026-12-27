@@ -85,3 +85,168 @@ test "an enum constant's body and a field's initialiser hold what Java lets them
     }
     for kind in ["java.method", "java.field", "java.initializer"] { assert java_holds("java.enum_constant", kind) }
 }
+
+priv fn java_declaration(
+    kind: str, parent: Option<u64>, name: str, first: u64, last: u64, properties: aleph.core.Properties,
+) -> aleph.core.Declaration {
+    aleph.core.Declaration {
+        kind: kind.clone(), parent, name: name.clone(), signature: aleph.core.Signature.none(), modifiers: [],
+        properties, origin: .Written, line_start: first, line_end: last,
+        form: if kind == "java.constructor" {
+            aleph.core.Form.Constructor
+        } else if kind == "java.initializer" {
+            aleph.core.Form.Initializer
+        } else {
+            aleph.core.Form.Ordinary
+        },
+        discriminator: if kind == "java.anonymous_class" { "Runnable" } else { "" },
+    }
+}
+
+/// Shapes that say nothing, one for each declaration.
+fn fixture_shapes(count: u64) -> Vec<aleph.core.Shape> {
+    let out: Vec<aleph.core.Shape> = []
+    for _ in 0..count { out.push(aleph.core.Shape.none()) }
+    out
+}
+
+/// What a Java reader would say about one file.
+fn java_facts() -> aleph.core.FileFacts {
+    let shown = aleph.core.Properties { visibility: .Some(.Namespace), abstractness: .Some(.Final) }
+    let constant = aleph.core.Properties { visibility: .Some(.Public), is_static: .Some(true) }
+    let field = aleph.core.Properties { visibility: .Some(.Private), is_mutable: .Some(true), is_static: .Some(false) }
+    let none = aleph.core.Properties {}
+    aleph.core.FileFacts {
+        path: "core/src/main/java/shop/Orders.java", file_kind: "java.file", declared_namespace: "shop",
+        imports: [aleph.core.Import { path: ["java", "util"], alias: "", is_wildcard: true, line: 3 }],
+        declarations: [
+            java_declaration("java.class", .None, "Orders", 5, 30, shown),
+            java_declaration("java.field", .Some(0), "count", 6, 6, field),
+            java_declaration("java.initializer", .Some(0), "init", 7, 7, none),
+            java_declaration("java.constructor", .Some(0), "Orders", 8, 8, none),
+            java_declaration("java.method", .Some(0), "add", 9, 12, shown),
+            java_declaration("java.anonymous_class", .Some(4), "", 10, 11, shown),
+            java_declaration("java.enum", .Some(0), "Kind", 13, 18, shown),
+            java_declaration("java.enum_constant", .Some(6), "ROUND", 14, 16, constant),
+            java_declaration("java.method", .Some(7), "sides", 15, 15, shown),
+            java_declaration("java.record", .Some(0), "Line", 19, 19, shown),
+            java_declaration("java.record_component", .Some(9), "text", 19, 19, none),
+            java_declaration("java.interface", .Some(0), "Port", 20, 20, shown),
+            java_declaration("java.annotation_type", .None, "Audited", 31, 31, shown),
+        ],
+        shapes: fixture_shapes(13), references: [
+            aleph.core.Reference {
+                source: .Some(4), scope: .None, use_as: .Call, kind: "java.calls", type_kind: "", value_kind: "",
+                name: "add", term: .None, type_ref: .None, import: .None, line: 11,
+            },
+        ],
+        lines: 31, origin: .Written, status: .Parsed,
+    }
+}
+
+test "what a Java file declares fits the facts and, on the same packages as Kotlin, the elements" {
+    assert aleph.core.check_file(with_fixtures(), java_facts()) == []
+    let kotlin = aleph.core.FileFacts {
+        path: "core/src/main/kotlin/shop/Ports.kt", file_kind: "kotlin.file", declared_namespace: "shop",
+        imports: [], declarations: [], lines: 1, origin: .Written, status: .Parsed,
+    }
+    let settings = [aleph.lang.jvm.SettingsFile { path: "settings.gradle", text: "include 'core'" }]
+    let done = aleph.lang.jvm.assemble(with_fixtures(), settings, [], [java_facts(), kotlin])
+    assert aleph.core.check_revision(with_fixtures(), done.elements) == []
+    // Java is keyed by the same rule, with no word of it Kotlin's.
+    let keys: Vec<str> = []
+    for d in done.files[0].declarations { keys.push(done.elements[d].key.clone()) }
+    assert keys[0] == "type:Orders" && keys[2] == "type:Orders|initializer:"
+    assert keys[3] == "type:Orders|constructor:()" && keys[5] == "type:Orders|callable:add()|type:^Runnable"
+    let packages: u64 = 0
+    for e in done.elements {
+        if e.kind == "jvm.package" { packages += 1 }
+    }
+    assert packages == 1
+    let levels = aleph.core.Levels.new(with_fixtures(), done.elements)
+    let constant_method = done.files[0].declarations[8]
+    // As a declaration it counts with the outermost type around it.
+    assert levels.at(constant_method, .Declaration) == .Some(done.files[0].declarations[0])
+    assert done.elements[levels.drawn(constant_method, .Module)].kind == "jvm.gradle_module"
+    assert done.elements[levels.drawn(constant_method, .Namespace)].qualified_name == "shop"
+}
+
+/// The names of the file above that a reader would give: an import, a call, two types and a read.
+priv fn java_named(mut facts: aleph.core.FileFacts) {
+    facts.scopes = [
+        aleph.core.Scope { parent: .None, declaration: .None, receiver: .None },
+        aleph.core.Scope { parent: .Some(0), declaration: .Some(0), receiver: .None },
+        aleph.core.Scope { parent: .Some(1), declaration: .Some(4), receiver: .None },
+    ]
+    facts.types = [
+        aleph.core.TypeRef {
+            sort: .Named, name: ["String"], arguments: [], receiver: .None, result: .None, scope: 1,
+        },
+        aleph.core.TypeRef { sort: .Named, name: ["List"], arguments: [0], receiver: .None, result: .None, scope: 1 },
+    ]
+    let call = aleph.core.Term.empty(.Call, 2)
+    call.name = "add"
+    call.call = .Some(aleph.core.CallShape {
+        count: 0, named: [], has_lambda: false, type_arguments: [], first: .None, result: .None,
+    })
+    let read = aleph.core.Term.empty(.Name, 2)
+    read.name = "count"
+    facts.terms = [call, read]
+    facts.references = [
+        aleph.core.Reference {
+            source: .None, scope: .None, use_as: .Import, kind: "java.imports", type_kind: "", value_kind: "",
+            name: "java.util.*", term: .None, type_ref: .None, import: .Some(0), line: 3,
+        },
+        aleph.core.Reference {
+            source: .Some(4), scope: .Some(2), use_as: .Call, kind: "java.calls", type_kind: "java.instantiates",
+            value_kind: "java.reads", name: "add", term: .Some(0), type_ref: .None, import: .None, line: 11,
+        },
+        aleph.core.Reference {
+            source: .Some(1), scope: .Some(1), use_as: .Type, kind: "java.field_type", type_kind: "", value_kind: "",
+            name: "List", term: .None, type_ref: .Some(1), import: .None, line: 6,
+        },
+        aleph.core.Reference {
+            source: .Some(1), scope: .Some(1), use_as: .Type, kind: "java.uses_type", type_kind: "", value_kind: "",
+            name: "String", term: .None, type_ref: .Some(0), import: .None, line: 6,
+        },
+        aleph.core.Reference {
+            source: .Some(4), scope: .Some(2), use_as: .Value, kind: "java.reads", type_kind: "java.uses_type",
+            value_kind: "java.reads", name: "count", term: .Some(1), type_ref: .None, import: .None, line: 10,
+        },
+    ]
+}
+
+priv fn java_library() -> aleph.core.Library {
+    let library = aleph.core.Library.empty("java.file")
+    library.types = [aleph.core.Named { name: "String", full: "java.lang.String" }]
+    library
+}
+
+test "the platform binds a Java file's names by the same rules, through the same contract" {
+    let facts = java_facts()
+    java_named(mut facts)
+    assert aleph.core.check_file(with_fixtures(), facts) == []
+    let settings = [aleph.lang.jvm.SettingsFile { path: "settings.gradle", text: "include 'core'" }]
+    let outlines: Vec<aleph.core.FileFacts> = [aleph.core.outline(facts.clone())]
+    let done = aleph.lang.jvm.assemble(with_fixtures(), settings, [], outlines)
+    let elements = done.elements.clone()
+    let resolver = aleph.lang.jvm.Resolver.build([java_library()], with_fixtures(), elements, done.files, outlines)
+    let resolved = resolver.resolve(facts, 0)
+    for e in resolver.take_external_elements() { elements.push(e.clone()) }
+    let checker = aleph.core.Checker.new(with_fixtures())
+    checker.add(elements)
+    let placed = done.files[0].file ?? 0
+    assert checker.resolution(facts, placed, done.files[0].declarations, resolved) == []
+    let rows: Vec<str> = []
+    for l in resolved.links {
+        rows.push("${l.reference} ${l.kind} ${elements[l.target].qualified_name} ${l.certainty}")
+    }
+    assert rows == [
+        "0 java.imports java.util Certainty.Exact", "1 java.calls shop.Orders.add Certainty.Exact",
+        "2 java.field_type java.util.List Certainty.Candidate", "3 java.uses_type java.lang.String Certainty.Exact",
+        "4 java.reads shop.Orders.count Certainty.Exact",
+    ]
+    let dependencies = aleph.core.dependencies(facts, placed, done.files[0].declarations, resolved)
+    assert checker.dependencies(dependencies) == []
+    assert aleph.core.unresolved(facts, placed, done.files[0].declarations, resolved).len() == 0
+}

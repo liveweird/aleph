@@ -1,0 +1,619 @@
+/// What one Kotlin file declares, read from its syntax tree alone: types, callables and values with
+/// their neutral properties, the package and the imports. The walk keeps its own stack, because the
+/// tree can be thousands of levels deep.
+namespace aleph.lang.kotlin
+
+const FILE_KIND: str = "kotlin.file"
+/// The most values a JVM method can take.
+const MAX_PARAMETERS: u64 = 255
+/// How far into a comment or annotation list the mark of generated code is looked for.
+const HEADER_BYTES: u64 = 2_048
+
+@derive(Copy)
+priv struct Context {
+    /// The declaration around what is read; none for the file.
+    owner: Option<u64>,
+    /// Whether a property written here is a member, not a local variable.
+    members: bool,
+    /// Whether a declaration written here is local to a body.
+    local: bool,
+}
+
+@derive(Copy)
+priv struct Task {
+    node: u64,
+    context: Context,
+    /// For a getter or setter: the property written just before it, which the grammar keeps beside
+    /// the accessor, not around it.
+    property: Option<u64>,
+}
+
+priv struct Walk {
+    facts: aleph.core.FileFacts,
+    /// For each element kind, the kinds that can hold it.
+    holders: std.BTreeMap<str, Vec<str>>,
+    /// The declaration of each property node read so far.
+    properties: std.BTreeMap<u64, u64>,
+    /// The first declaration each node wrote; an accessor's is its property.
+    nodes: std.BTreeMap<u64, u64>,
+}
+
+priv struct Modified {
+    words: Vec<str>,
+    generated: bool,
+    context: Vec<str> = [],
+}
+
+/// The source is not the text the tree was made from.
+@derive(Eq, Show, Copy)
+pub struct SourceMismatch {
+    pub parsed_bytes: u64,
+    pub source_bytes: u64,
+}
+
+/// Reads the declarations of a file. A file the tool did not parse has none, and its status says
+/// so. `source` is the text the tree was made from.
+pub fn extract(
+    symbols: Symbols, path: str, move source: Vec<u8>, move tree: aleph.core.SyntaxTree,
+) -> aleph.core.FileFacts fails { SourceMismatch } {
+    let status = tree.status
+    if source.len() != tree.bytes {
+        fail SourceMismatch { parsed_bytes: tree.bytes, source_bytes: source.len() }
+    }
+    let unit = Unit.new(symbols, source, tree)
+    let holders: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new()
+    for k in manifest().element_kinds { holders.insert(k.id.clone(), k.contained_in.clone()) }
+    let walk = Walk {
+        facts: aleph.core.FileFacts {
+            path: path.clone(), file_kind: FILE_KIND, declared_namespace: "", imports: [], declarations: [],
+            lines: unit.lines(), origin: .Written, status,
+        },
+        holders,
+        properties: std.BTreeMap.new(),
+        nodes: std.BTreeMap.new(),
+    }
+    let stack: Vec<Task> = []
+    if unit.len() > 0 {
+        stack.push(Task { node: 0, context: Context { owner: .None, members: true, local: false }, property: .None })
+    }
+    while stack.len() > 0 {
+        let task = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        if visit(unit, mut walk, task) is .Some(context) { push_children(unit, task.node, context, mut stack) }
+    }
+    let facts = walk.facts
+    let nodes = walk.nodes
+    read_references(unit, nodes, mut facts)
+    facts
+}
+
+/// Stacks the children so that they are read in document order.
+priv fn push_children(unit: Unit, node: u64, context: Context, mut stack: Vec<Task>) {
+    let tasks: Vec<Task> = []
+    let property: Option<u64> = .None
+    for child in unit.children(node) {
+        let sort = unit.node(child)
+        let sibling: Option<u64> = if sort is .Getter | .Setter { property } else { .None }
+        tasks.push(Task { node: child, context, property: sibling })
+        if sort == .PropertyDeclaration {
+            property = .Some(child)
+        } else if sort is .FunctionDeclaration | .ClassDeclaration | .ObjectDeclaration | .CompanionObject
+            | .SecondaryConstructor | .Initializer | .TypeAlias | .EnumEntry {
+            property = .None
+        }
+    }
+    let at = tasks.len()
+    while at > 0 {
+        at -= 1
+        stack.push(tasks[at])
+    }
+}
+
+/// Reads one node. Returns what holds for its children, or none when they say nothing.
+priv fn visit(unit: Unit, mut walk: Walk, task: Task) -> Option<Context> {
+    let node = task.node
+    let context = task.context
+    match unit.node(node) {
+        .SourceFile => {
+            read_header(unit, node, mut walk)
+            .Some(context)
+        },
+        .Error => .Some(context),
+        .PackageHeader => {
+            read_package(unit, node, mut walk)
+            .None
+        },
+        .ImportHeader => {
+            read_import(unit, node, mut walk)
+            .None
+        },
+        .Modifiers | .TypeParameters | .ReceiverType | .UserType | .NullableType | .FunctionType | .WrappedType
+            | .TypeModifiers | .ParameterModifiers
+            | .LineComment | .BlockComment | .FileAnnotation => .None,
+        .ClassDeclaration => read_class(unit, node, context, mut walk),
+        .ObjectDeclaration => read_object(unit, node, context, "kotlin.object", mut walk),
+        .CompanionObject => read_object(unit, node, context, "kotlin.companion_object", mut walk),
+        .ObjectLiteral => read_object(unit, node, context, "kotlin.anonymous_object", mut walk),
+        .TypeAlias => {
+            read_alias(unit, node, context, mut walk)
+            .None
+        },
+        .EnumEntry => read_entry(unit, node, context, mut walk),
+        .PrimaryConstructor => read_constructor(unit, node, context, mut walk),
+        .SecondaryConstructor => read_constructor(unit, node, context, mut walk),
+        .ClassParameter => {
+            read_class_property(unit, node, context, mut walk)
+            .Some(context)
+        },
+        .Initializer => read_initializer(unit, node, context, mut walk),
+        .FunctionDeclaration => read_function(unit, node, context, mut walk),
+        .PropertyDeclaration => read_property(unit, node, context, mut walk),
+        .Getter | .Setter => .Some(read_accessor(unit, node, task, mut walk)),
+        .ClassBody | .EnumClassBody => .Some(Context { owner: context.owner, members: true, local: false }),
+        .Lambda | .AnonymousFunction | .FunctionBody | .Statements =>
+            .Some(Context { owner: context.owner, members: false, local: true }),
+        _ => .Some(Context { owner: context.owner, members: false, local: context.local }),
+    }
+}
+
+/// A comment before everything else, or an annotation of the file, can say that a program wrote it.
+priv fn read_header(unit: Unit, node: u64, mut walk: Walk) {
+    for child in unit.children(node) {
+        let sort = unit.node(child)
+        if sort is .Shebang { continue }
+        if sort is .LineComment | .BlockComment {
+            for mark in ["@generated", "DO NOT EDIT", "Do not edit", "Code generated"] {
+                if unit.mentions(child, mark, HEADER_BYTES) { walk.facts.origin = .Generated }
+            }
+        } else if sort is .FileAnnotation {
+            if annotation_names(unit, child).contains("Generated") { walk.facts.origin = .Generated }
+        } else {
+            return
+        }
+    }
+}
+
+priv fn read_package(unit: Unit, node: u64, mut walk: Walk) {
+    let .Some(name) = unit.child(node, .Identifier) else { return }
+    walk.facts.declared_namespace = aleph.core.bounded(std.text.join(unit.parts(name), "."), 512)
+}
+
+priv fn read_import(unit: Unit, node: u64, mut walk: Walk) {
+    let .Some(name) = unit.child(node, .Identifier) else { return }
+    let alias = ""
+    if unit.child(node, .ImportAlias) is .Some(a) { alias = unit.name_in(a, .TypeIdentifier) }
+    let is_wildcard = unit.child(node, .WildcardImport) is .Some(_)
+    walk.facts.imports.push(aleph.core.Import {
+        path: unit.parts(name), alias, is_wildcard, line: unit.first_line(node),
+    })
+}
+
+/// The words of the declaration's `modifiers`, and whether an annotation says a program wrote it.
+priv fn modifiers_of(unit: Unit, node: u64) -> Modified {
+    let out = Modified { words: [], generated: false }
+    let .Some(list) = unit.child(node, .Modifiers) else { return out }
+    for child in unit.children(list) {
+        let sort = unit.node(child)
+        if sort == .Modifier && out.words.len() < 16 { out.words.push(unit.text(child)) }
+        if sort == .Annotation && annotation_names(unit, child).contains("Generated") { out.generated = true }
+        if sort == .ContextReceiver { read_context(unit, child, mut out.context) }
+    }
+    out
+}
+
+/// The types of a `context(..)` clause, written as parameters or as types alone.
+priv fn read_context(unit: Unit, node: u64, mut out: Vec<str>) {
+    for child in unit.children(node) {
+        if out.len() >= MAX_PARAMETERS { return }
+        if unit.node(child) == .Parameter { out.push(unit.type_after_colon(child)) }
+        if is_written_type(unit.node(child)) { out.push(unit.type_text(.None, .Some(child))) }
+    }
+}
+
+/// The last part of each annotation's name.
+priv fn annotation_names(unit: Unit, node: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for child in unit.children(node) {
+        let named: Option<u64> = if unit.node(child) == .ConstructorInvocation {
+            unit.child(child, .UserType)
+        } else {
+            .Some(child)
+        }
+        let .Some(written) = named else { continue }
+        if unit.node(written) != .UserType { continue }
+        let parts = unit.parts(written)
+        if parts.len() > 0 { out.push(parts[parts.len() - 1].clone()) }
+    }
+    out
+}
+
+priv fn visibility_of(words: Vec<str>, unwritten: aleph.core.Visibility) -> Option<aleph.core.Visibility> {
+    let out = unwritten
+    if words.contains("private") { out = .Private }
+    if words.contains("internal") { out = .Module }
+    if words.contains("protected") { out = .Subtypes }
+    if words.contains("public") { out = .Public }
+    .Some(out)
+}
+
+/// None for an override that writes none: it has the visibility of what it replaces.
+priv fn written_visibility(words: Vec<str>, context: Context) -> Option<aleph.core.Visibility> {
+    let written = words.contains("public") || words.contains("protected") || words.contains("internal")
+        || words.contains("private")
+    if words.contains("override") && !written && !context.local { return .None }
+    let unwritten: aleph.core.Visibility = if context.local { .Private } else { .Public }
+    visibility_of(words, unwritten)
+}
+
+/// The kind of the declaration around, or the file's.
+priv fn kind_of(walk: Walk, owner: Option<u64>) -> str {
+    if owner is .Some(i) { walk.facts.declarations[i].kind.clone() } else { FILE_KIND }
+}
+
+priv fn is_type_kind(kind: str) -> bool {
+    kind == "kotlin.class" || kind == "kotlin.interface" || kind == "kotlin.object" || kind == "kotlin.enum_class"
+        || kind == "kotlin.annotation_class" || kind == "kotlin.companion_object" || kind == "kotlin.anonymous_object"
+}
+
+/// The nearest declaration around that can hold the kind; none when not even the file can. Broken
+/// text can put one declaration where the language allows none of its sort.
+priv fn place(walk: Walk, kind: str, owner: Option<u64>) -> Option<Option<u64>> {
+    let .Some(allowed) = walk.holders.get_view(kind) else { return .None }
+    let at = owner
+    loop {
+        if allowed.contains(kind_of(walk, at)) { return .Some(at) }
+        let .Some(i) = at else { return .None }
+        at = walk.facts.declarations[i].parent
+    }
+}
+
+/// Adds the declaration that `node` writes and returns its place in the list.
+priv fn declare(
+    unit: Unit, node: u64, context: Context, kind: str, name: str, move signature: aleph.core.Signature,
+    move modified: Modified, properties: aleph.core.Properties, mut walk: Walk,
+) -> Option<u64> {
+    let .Some(parent) = place(walk, kind, context.owner) else { return .None }
+    let origin: aleph.core.Origin = if modified.generated { .Generated } else { walk.facts.origin }
+    let form: aleph.core.Form = if kind == "kotlin.constructor" {
+        .Constructor
+    } else if kind == "kotlin.initializer" {
+        .Initializer
+    } else {
+        .Ordinary
+    }
+    signature.context = modified.context
+    walk.facts.declarations.push(aleph.core.Declaration {
+        kind: kind.clone(), parent, name: name.clone(), signature, modifiers: modified.words, properties, origin,
+        line_start: unit.first_line(node), line_end: unit.last_line(node), form,
+    })
+    let index = walk.facts.declarations.len() - 1
+    if !walk.nodes.contains(node) { walk.nodes.insert(node, index) }
+    .Some(index)
+}
+
+/// What holds inside a declaration; broken text that could not be declared keeps what held outside.
+priv fn holding(declared: Option<u64>, context: Context, local: bool) -> Option<Context> {
+    if declared is .Some(i) {
+        .Some(Context { owner: .Some(i), members: false, local })
+    } else {
+        .Some(context)
+    }
+}
+
+priv fn type_parameters_of(unit: Unit, node: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(list) = unit.child(node, .TypeParameters) else { return out }
+    for child in unit.children(list) {
+        if unit.node(child) == .TypeParameter && out.len() < MAX_PARAMETERS { out.push(unit.name_in(child, .TypeIdentifier)) }
+    }
+    out
+}
+
+/// What the type parameters must be: the bounds written with them and in `where`.
+priv fn bounds_of(unit: Unit, node: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for list in unit.children(node) {
+        if !(unit.node(list) is .TypeParameters | .TypeConstraints) { continue }
+        for child in unit.children(list) {
+            if !(unit.node(child) is .TypeParameter | .TypeConstraint) || out.len() >= MAX_PARAMETERS { continue }
+            let bound = unit.type_after_colon(child)
+            if bound != "" { out.push("${unit.name_in(child, .TypeIdentifier)}:$bound") }
+        }
+    }
+    out
+}
+
+/// A signature of a declaration that takes no values.
+priv fn headed(unit: Unit, node: u64, receiver: str, result: str) -> aleph.core.Signature {
+    aleph.core.Signature {
+        type_parameters: type_parameters_of(unit, node), receiver: receiver.clone(), parameters: [],
+        result: result.clone(), bounds: bounds_of(unit, node),
+    }
+}
+
+priv fn read_class(unit: Unit, node: u64, context: Context, mut walk: Walk) -> Option<Context> {
+    let name = unit.name_in(node, .TypeIdentifier)
+    if name == "" { return .Some(context) }
+    let modified = modifiers_of(unit, node)
+    let is_interface = unit.child(node, .InterfaceWord) is .Some(_)
+    let kind = if is_interface {
+        "kotlin.interface"
+    } else if unit.child(node, .EnumWord) is .Some(_) {
+        "kotlin.enum_class"
+    } else if modified.words.contains("annotation") {
+        "kotlin.annotation_class"
+    } else {
+        "kotlin.class"
+    }
+    let abstractness: aleph.core.Abstractness = if is_interface || modified.words.contains("abstract")
+        || modified.words.contains("sealed") {
+        .Abstract
+    } else if modified.words.contains("open") {
+        .Open
+    } else {
+        .Final
+    }
+    let properties = aleph.core.Properties {
+        visibility: written_visibility(modified.words, context), abstractness: .Some(abstractness),
+    }
+    if is_interface && unit.child(node, .FunWord) is .Some(_) { modified.words.push("fun") }
+    let declared = declare(unit, node, context, kind, name, headed(unit, node, "", ""), modified, properties, mut walk)
+    holding(declared, context, context.local)
+}
+
+priv fn read_object(unit: Unit, node: u64, context: Context, kind: str, mut walk: Walk) -> Option<Context> {
+    let anonymous = kind == "kotlin.anonymous_object"
+    let name = unit.name_in(node, .TypeIdentifier)
+    if kind == "kotlin.companion_object" && name == "" { name = "Companion" }
+    if !anonymous && name == "" { return .Some(context) }
+    let modified = modifiers_of(unit, node)
+    let visibility: Option<aleph.core.Visibility> = if anonymous {
+        .Some(.Private)
+    } else {
+        written_visibility(modified.words, context)
+    }
+    let properties = aleph.core.Properties { visibility, abstractness: .Some(.Final) }
+    let declared = declare(unit, node, context, kind, name, aleph.core.Signature.none(), modified, properties, mut walk)
+    if anonymous && declared is .Some(i) { walk.facts.declarations[i].discriminator = supertypes_of(unit, node) }
+    holding(declared, context, context.local)
+}
+
+/// The supertypes as written, which is what tells anonymous objects under one holder apart.
+priv fn supertypes_of(unit: Unit, node: u64) -> str {
+    let out: Vec<str> = []
+    for child in unit.children(node) {
+        if unit.node(child) != .Delegation || out.len() >= MAX_PARAMETERS { continue }
+        for part in unit.children(child) {
+            let named: Option<u64> = if unit.node(part) == .ConstructorInvocation {
+                unit.written_type(part)
+            } else if unit.node(part) == .ExplicitDelegation {
+                unit.written_type(part)
+            } else if is_written_type(unit.node(part)) {
+                .Some(part)
+            } else {
+                .None
+            }
+            if named is .Some(written) { out.push(unit.type_text(.None, .Some(written))) }
+        }
+    }
+    aleph.core.bounded(std.text.join(out, ","), 200)
+}
+
+priv fn read_alias(unit: Unit, node: u64, context: Context, mut walk: Walk) {
+    let name = unit.name_in(node, .TypeIdentifier)
+    if name == "" { return }
+    let modified = modifiers_of(unit, node)
+    let aliased = unit.type_text(unit.child(node, .TypeModifiers), unit.written_type(node))
+    let properties = aleph.core.Properties { visibility: written_visibility(modified.words, context) }
+    let _ = declare(
+        unit, node, context, "kotlin.type_alias", name, headed(unit, node, "", aliased), modified, properties, mut walk,
+    )
+}
+
+priv fn read_entry(unit: Unit, node: u64, context: Context, mut walk: Walk) -> Option<Context> {
+    let name = unit.name_in(node, .SimpleIdentifier)
+    if name == "" { return .Some(context) }
+    let modified = modifiers_of(unit, node)
+    let properties = aleph.core.Properties { visibility: .Some(.Public), is_static: .Some(true) }
+    let declared = declare(
+        unit, node, context, "kotlin.enum_entry", name, aleph.core.Signature.none(), modified, properties, mut walk,
+    )
+    holding(declared, context, false)
+}
+
+/// The values a `function_value_parameters` or `primary_constructor` node takes. A default follows
+/// its parameter, and a parameter's modifiers come before it.
+priv fn parameters_of(unit: Unit, list: u64) -> Vec<aleph.core.Parameter> {
+    let out: Vec<aleph.core.Parameter> = []
+    let variadic = false
+    for child in unit.children(list) {
+        let sort = unit.node(child)
+        if sort == .ParameterModifiers {
+            variadic = false
+            for word in unit.children(child) {
+                if unit.node(word) == .Modifier && unit.text(word) == "vararg" { variadic = true }
+            }
+        } else if (sort == .Parameter || sort == .ClassParameter) && out.len() < MAX_PARAMETERS {
+            if sort == .ClassParameter { variadic = modifiers_of(unit, child).words.contains("vararg") }
+            out.push(aleph.core.Parameter {
+                type_text: unit.type_after_colon(child), has_default: unit.child(child, .Equals) is .Some(_),
+                is_variadic: variadic,
+            })
+            variadic = false
+        } else if sort == .Equals && out.len() > 0 {
+            out[out.len() - 1].has_default = true
+        }
+    }
+    out
+}
+
+/// A primary constructor, where the class header has parentheses, or a secondary one.
+priv fn read_constructor(unit: Unit, node: u64, context: Context, mut walk: Walk) -> Option<Context> {
+    let primary = unit.node(node) == .PrimaryConstructor
+    let parameters: Vec<aleph.core.Parameter> = []
+    if primary {
+        parameters = parameters_of(unit, node)
+    } else if unit.child(node, .FunctionParameters) is .Some(list) {
+        parameters = parameters_of(unit, list)
+    }
+    let modified = modifiers_of(unit, node)
+    let unwritten: aleph.core.Visibility = .Public
+    if context.owner is .Some(i) {
+        if walk.facts.declarations[i].kind == "kotlin.enum_class" { unwritten = .Private }
+        if walk.facts.declarations[i].modifiers.contains("sealed") { unwritten = .Subtypes }
+    }
+    let properties = aleph.core.Properties { visibility: visibility_of(modified.words, unwritten) }
+    let signature = aleph.core.Signature { type_parameters: [], receiver: "", parameters, result: "" }
+    let declared = declare(
+        unit, node, context, "kotlin.constructor", "constructor", signature, modified, properties, mut walk,
+    )
+    holding(declared, context, context.local || !primary)
+}
+
+/// Whether a member can be taken over, from its words and the type that declares it.
+priv fn member_abstractness(
+    walk: Walk, owner: Option<u64>, words: Vec<str>, has_body: bool,
+) -> aleph.core.Abstractness {
+    if words.contains("abstract") { return .Abstract }
+    if words.contains("open") { return .Open }
+    let .Some(i) = owner else { return .Final }
+    if words.contains("final") || words.contains("private") { return .Final }
+    if walk.facts.declarations[i].kind == "kotlin.interface" {
+        return if has_body { .Open } else { .Abstract }
+    }
+    let holder = walk.facts.declarations[i].properties.abstractness
+    if words.contains("override") && (holder == .Some(.Open) || holder == .Some(.Abstract)) { .Open } else { .Final }
+}
+
+/// Top-level declarations and members of an object need no instance.
+priv fn is_static(walk: Walk, owner: Option<u64>, context: Context) -> Option<bool> {
+    let kind = kind_of(walk, owner)
+    .Some(!context.local && (kind == FILE_KIND || kind == "kotlin.object" || kind == "kotlin.companion_object"))
+}
+
+/// The type a member of which is declared here, if it is one.
+priv fn member_of(walk: Walk, owner: Option<u64>) -> Option<u64> {
+    let .Some(i) = owner else { return .None }
+    if is_type_kind(walk.facts.declarations[i].kind) || walk.facts.declarations[i].kind == "kotlin.enum_entry" {
+        .Some(i)
+    } else {
+        .None
+    }
+}
+
+priv fn read_function(unit: Unit, node: u64, context: Context, mut walk: Walk) -> Option<Context> {
+    let name = unit.name_in(node, .SimpleIdentifier)
+    if name == "" { return .Some(context) }
+    let modified = modifiers_of(unit, node)
+    let parameters: Vec<aleph.core.Parameter> = []
+    if unit.child(node, .FunctionParameters) is .Some(list) { parameters = parameters_of(unit, list) }
+    let signature = aleph.core.Signature {
+        type_parameters: type_parameters_of(unit, node), receiver: unit.receiver_of(node), parameters,
+        result: unit.type_after_colon(node), bounds: bounds_of(unit, node),
+    }
+    let has_body = unit.child(node, .FunctionBody) is .Some(_)
+    let owner = place(walk, "kotlin.function", context.owner) ?? .None
+    let properties = aleph.core.Properties {
+        visibility: written_visibility(modified.words, context),
+        abstractness: .Some(member_abstractness(walk, member_of(walk, owner), modified.words, has_body)),
+        is_static: is_static(walk, owner, context),
+    }
+    let declared = declare(unit, node, context, "kotlin.function", name, signature, modified, properties, mut walk)
+    holding(declared, context, true)
+}
+
+priv fn read_initializer(unit: Unit, node: u64, context: Context, mut walk: Walk) -> Option<Context> {
+    let declared = declare(
+        unit, node, context, "kotlin.initializer", "init", aleph.core.Signature.none(),
+        Modified { words: [], generated: false }, aleph.core.Properties {}, mut walk,
+    )
+    holding(declared, context, true)
+}
+
+priv fn is_variable(unit: Unit, node: u64) -> bool {
+    let .Some(kind) = unit.child(node, .BindingKind) else { return false }
+    unit.text(kind) == "var"
+}
+
+/// A `val` or `var` in a primary constructor is a property of the class. Its default value stays
+/// with the constructor.
+priv fn read_class_property(unit: Unit, node: u64, context: Context, mut walk: Walk) {
+    if unit.child(node, .BindingKind) is .None { return }
+    let name = unit.name_in(node, .SimpleIdentifier)
+    let .Some(constructor) = context.owner else { return }
+    let owner = walk.facts.declarations[constructor].parent
+    if name == "" || owner is .None { return }
+    let modified = modifiers_of(unit, node)
+    let properties = aleph.core.Properties {
+        visibility: visibility_of(modified.words, .Public),
+        abstractness: .Some(member_abstractness(walk, owner, modified.words, true)),
+        is_mutable: .Some(is_variable(unit, node)),
+        is_static: .Some(false),
+    }
+    let signature = aleph.core.Signature {
+        type_parameters: [], receiver: "", parameters: [], result: unit.type_after_colon(node),
+    }
+    let in_class = Context { owner, members: true, local: false }
+    let _ = declare(unit, node, in_class, "kotlin.property", name, signature, modified, properties, mut walk)
+}
+
+/// The `variable_declaration` nodes a property names: one, or several when it takes a value apart.
+priv fn variables_of(unit: Unit, node: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for child in unit.children(node) {
+        if unit.node(child) == .VariableDeclaration { out.push(child) }
+        if unit.node(child) == .MultiVariableDeclaration {
+            for part in unit.children(child) {
+                if unit.node(part) == .VariableDeclaration { out.push(part) }
+            }
+        }
+    }
+    out
+}
+
+/// A property of a file or a type. A local variable is no element, and what its value declares
+/// belongs to the declaration around it.
+priv fn read_property(unit: Unit, node: u64, context: Context, mut walk: Walk) -> Option<Context> {
+    if !context.members { return .Some(Context { owner: context.owner, members: false, local: true }) }
+    let modified = modifiers_of(unit, node)
+    let receiver = unit.receiver_of(node)
+    let owner = place(walk, "kotlin.property", context.owner) ?? .None
+    let has_body = unit.child(node, .Getter) is .Some(_)
+    let properties = aleph.core.Properties {
+        visibility: written_visibility(modified.words, context),
+        abstractness: .Some(member_abstractness(walk, member_of(walk, owner), modified.words, has_body)),
+        is_mutable: .Some(is_variable(unit, node)),
+        is_static: is_static(walk, owner, context),
+    }
+    let first: Option<u64> = .None
+    for variable in variables_of(unit, node) {
+        let name = unit.name_in(variable, .SimpleIdentifier)
+        if name == "" { continue }
+        let signature = headed(unit, node, receiver, unit.type_after_colon(variable))
+        let words = Modified { words: modified.words.clone(), generated: modified.generated }
+        let declared = declare(unit, node, context, "kotlin.property", name, signature, words, properties, mut walk)
+        if first is .None { first = declared }
+    }
+    if first is .Some(i) { walk.properties.insert(node, i) }
+    holding(first, context, true)
+}
+
+/// A getter or setter belongs to its property and ends it, also when written after it.
+priv fn read_accessor(unit: Unit, node: u64, task: Task, mut walk: Walk) -> Context {
+    let owner = task.context.owner
+    if task.property is .Some(property) {
+        if walk.properties.get_cloned(property) is .Some(i) {
+            owner = .Some(i)
+            walk.nodes.insert(node, i)
+            let last = unit.last_line(node)
+            if last > walk.facts.declarations[i].line_end { walk.facts.declarations[i].line_end = last }
+            // An interface property with a getter has a body after all.
+            let open = walk.facts.declarations[i].properties.abstractness == .Some(.Abstract)
+                && !walk.facts.declarations[i].modifiers.contains("abstract")
+            if open && unit.node(node) == .Getter && unit.child(node, .FunctionBody) is .Some(_) {
+                walk.facts.declarations[i].properties.abstractness = .Some(.Open)
+            }
+        }
+    }
+    Context { owner, members: false, local: true }
+}
