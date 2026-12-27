@@ -4,6 +4,7 @@ import type { components, paths } from "./schema";
 
 export type Revision = components["schemas"]["Revision"];
 export type ResolutionTally = components["schemas"]["ResolutionTally"];
+export type ScoreSpread = components["schemas"]["ScoreSpread"];
 export type RevisionFile = components["schemas"]["RevisionFile"];
 export type FileStatus = components["schemas"]["FileStatus"];
 export type SkipReason = components["schemas"]["SkipReason"];

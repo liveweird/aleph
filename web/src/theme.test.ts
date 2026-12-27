@@ -78,3 +78,12 @@ describe("the names Mantine does not translate", () => {
     expect(defaults()).toBe("Pokaż hasło");
   });
 });
+
+describe("Mantine's stylesheets", () => {
+  it("are all imported in their layered form, so that the app's own styles win over them", () => {
+    const sources = import.meta.glob("./**/*.tsx", { eager: true, query: "?raw", import: "default" });
+    const imports = Object.values(sources).join("\n").match(/@mantine\/[a-z-]+\/[\w./]*\.css/g) ?? [];
+    expect(imports).toContain("@mantine/charts/styles.layer.css");
+    expect(imports.filter((path) => !path.endsWith(".layer.css"))).toEqual([]);
+  });
+});

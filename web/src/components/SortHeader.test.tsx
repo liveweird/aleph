@@ -28,6 +28,28 @@ describe("SortHeader", () => {
     expect(screen.getByRole("columnheader")).toHaveAttribute("aria-sort", expected);
   });
 
+  test("holds a second control beside its button, and is still named by its label alone", () => {
+    renderWithProviders(
+      <Table>
+        <Table.Thead>
+          <Table.Tr>
+            <SortHeader<Field>
+              field="name"
+              label="Name"
+              activeField="name"
+              activeDir="asc"
+              onToggle={vi.fn()}
+              help={<button type="button">About Name</button>}
+            />
+          </Table.Tr>
+        </Table.Thead>
+      </Table>,
+    );
+    expect(screen.getByRole("columnheader", { name: "Name" })).toContainElement(
+      screen.getByRole("button", { name: "About Name" }),
+    );
+  });
+
   test("its button toggles its field", async () => {
     const onToggle = vi.fn();
     renderHeader("email", "asc", onToggle);

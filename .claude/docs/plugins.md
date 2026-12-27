@@ -138,7 +138,7 @@ revision together: `aleph.core.Element`. A language without a platform does both
 | Keys of declarations and of a framework's elements | `aleph.core.declaration_keys`, `framework_key` | Core |
 | Faults of a plugin | `aleph.core.check_file`, `check_revision` | Core |
 | An element at a level | `aleph.core.Levels` ([model.md](model.md)) | Core |
-| Sums at the levels, weights and totals of a revision | `aleph.core.Rollup` ([model.md](model.md)) | Core |
+| Sums at the levels, weights, fan-in, fan-out and totals of a revision | `aleph.core.Rollup` ([model.md](model.md)) | Core |
 | Constructs to scores, their sums and their spread | `aleph.core.flow_scores`, `Rollup.add_flow` | Core |
 
 ### `FileFacts`
@@ -309,6 +309,10 @@ translates every link into the revision's numbers. So the numbering may move wit
 | 5. `check_revision`, elements stored | | |
 | 6. Pass 2, per file | References resolved and translated; elements from outside follow all others | |
 | 7. Dependencies | `derive_dependencies` from the resolved dependencies and the notes, in the revision's numbers | `spring.injects` from each constructor parameter's type to the beans that provide it; `spring.reads_property` |
+
+Fan-in and fan-out ([model.md](model.md)) count a counterpart of a declaration or a member once for each call that gives
+`Rollup` rows of the source. A framework's rows therefore have to come in one call with the other rows of their source's
+file, or a pair that both the code and the framework join is counted twice.
 
 - **Nothing is renumbered after a row is written**, and no room is left in the numbering: ids stay dense.
 - What only pass 2 would reveal is missed, not inserted later. A framework therefore names in step 1 every file that
@@ -745,8 +749,12 @@ derived from.
 
 One thing fits badly in the store and not in the neutral view. `element_measures` has one row per element, and the
 index job writes it as it reads each file. A language that makes one element of a type written in several files, such as
-a C# partial class, would need that row added to by an upsert. The two groups of a row, the flow and the unrelated
-parts, are written in one insert.
+a C# partial class, would need that row added to by an upsert.
+
+The same element would break fan-in and fan-out. Counterparts of declarations and members are told apart file by file,
+since every row of a declaration comes with its file and no list of pairs is kept. A declaration written in two files
+would count a counterpart once for each file that joins them, and so would the counterpart. No shipped language writes
+one so: a Kotlin extension in another file is an element of its own.
 
 ## Open design questions
 

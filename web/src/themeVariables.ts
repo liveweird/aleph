@@ -7,6 +7,9 @@ import type { CSSVariablesResolver } from "@mantine/core";
  */
 export const ACCENT_INK = { light: "var(--mantine-color-aleph-7)", dark: "var(--mantine-color-aleph-3)" } as const;
 
+/** A chart's one series: the accent, at a step that reads as a filled mark on both surfaces. */
+const CHART_BAR = { light: "var(--mantine-color-aleph-7)", dark: "var(--mantine-color-aleph-4)" } as const;
+
 /*
  * Mantine's own dimmed greys, text reds and light red fill miss 4.5:1. The values below replace
  * them; `themeContrast.test.tsx` checks each against the surfaces it lands on.
@@ -63,12 +66,14 @@ export const cssVariablesResolver: CSSVariablesResolver = () => ({
     ...corrections("light"),
     ...graph("light"),
     "--aleph-accent-ink": ACCENT_INK.light,
+    "--aleph-chart-bar": CHART_BAR.light,
     "--mantine-color-teal-light-color": TEAL_INK,
   },
   dark: {
     ...corrections("dark"),
     ...graph("dark"),
     "--aleph-accent-ink": ACCENT_INK.dark,
+    "--aleph-chart-bar": CHART_BAR.dark,
     "--mantine-color-anchor": ACCENT_INK.dark,
     "--mantine-color-aleph-text": ACCENT_INK.dark,
     "--mantine-color-aleph-outline": ACCENT_INK.dark,

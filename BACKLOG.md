@@ -38,11 +38,7 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Complexity
 
-- [new] **Show each function's complexity with what caused it.** The index job stores each element's score, the
-  cyclomatic figure, the depth, the passed share and the first 50 constructs that add points. No answer and no page
-  shows them yet. To measure where the list is built: "Hardest to read" would be served by an index on
-  `(revision_id, category, cognitive DESC NULLS LAST, id)`, but only with `category = 'CALLABLE'`, not `= ANY(...)`.
-  Parameter count and length are not measured.
+- [new] **Measure how long a function is and how many parameters it takes.** Neither is measured yet.
 - [new] **Score framework constructs as their own elements.** A Ktor route handler is scored separately from the
   function that registers it. Without this, a function that only registers routes tops the list.
 - [new] **Count recursion in rules version 2.** It needs resolved names in a score.
@@ -60,9 +56,10 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   code dependency cross file types, such as `Database.kt` and `application.yaml`.
 - [new] **Require a minimum number of shared changes before ranking co-change.** Lift or PMI alone puts pairs that
   changed together once at the top. Leave out very large commits.
-- [new] **Find files and types that hold unrelated parts.** Link members that call each other or use the same property,
-  property initialisers included, and report only when two parts have at least three members each. On Toadie this
-  flags 14 of 115 files with four or more top-level functions, but only 2 of 90 classes. Properties alone would flag 75.
+- [new] **Try unrelated parts again for files, only where two parts are large.** Of 20 file findings read, asking the
+  second largest part for 30 lines of declarations keeps all 4 that were worth a reader's time, 1 in doubt and 1 not,
+  and leaves 16 of 53. The line was drawn on the findings it is judged by, so read the other 10 of the 16 first. It does
+  not help types, where both good findings are small (`model.md` "Cohesion").
 - [new] **Compare structural cohesion with co-change inside a container.** Keep them as two signals. The useful case is
   where they disagree: connected parts that never change together.
 - [new] **Show how many of a container's dependencies stay inside it, relative to its size.** On Toadie the raw share
@@ -170,8 +167,8 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   largest graph or the places between two modules keeps it from everyone else, and a statement that ran past the 4
   seconds of its request runs on in the database for up to 5.
 - [new] **Keep the element reads quick in a revision without statistics.** At 400,000 elements one element then takes
-  313 ms and a search by name 143 ms, against 1 ms analyzed: `elements/repository.blood` still rests on the
-  statistics.
+  0.3 to 0.7 s, most of it in the walk up to its ancestors, and a search by name 143 ms, against a few ms analyzed:
+  `elements/repository.blood` still rests on the statistics.
 
 ## Web app
 

@@ -110,11 +110,16 @@ on this: element ids are dense, and those of the repository are in pre-order, so
 `id + 1` to `last_id`. `size` counts fewer where a framework declares elements in between. External elements follow them
 and have no such range, so their `last_id` is NULL.
 
-Migration 7 adds what is measured on an element: `elements.cognitive`, `cognitive_in_passed`, `fan_in`, `fan_out`, `fan_in_possible` and
-`fan_out_possible`, and the table `element_measures`, which has a row only for an element that there is something to
-list for: code of its own that adds points, or two parts. NULL there is "not measured" and never 0; a revision made
-before keeps NULL. The migration's comment lists what a writer has to keep. The index job writes `cognitive` and `cognitive_in_passed` with each
-element, after the sums, and the rows of `element_measures` as it reads the files of the second pass.
+Migration 7 adds what is measured on an element: `elements.cognitive`, `cognitive_in_passed`, `fan_in`, `fan_out`,
+`fan_in_possible` and `fan_out_possible`, and the table `element_measures`, which has a row only for an element that
+there is something to list for: code of its own that adds points, or two parts. The index job writes the six columns
+with each element, after the sums, and the rows of `element_measures` as it reads the files of the second pass. Nothing
+writes the columns for parts yet: unrelated parts are held back (`model.md` §5). NULL in any of these is "not measured"
+and never 0; a revision made before keeps NULL. The migration's comment lists what a writer has to keep.
+
+The API answers them (`apps/aleph-api/measures`). Whether a revision was measured is asked of its roots: one of the
+repository has a `cognitive`, or the second reading took no file. Fan numbers were counted where such a root has a
+`fan_in`.
 
 The API connects with `jit=off` and `plan_cache_mode=force_custom_plan` (`indexing.md` says why).
 

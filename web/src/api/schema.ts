@@ -393,8 +393,9 @@ export interface paths {
         };
         /**
          * Fetch a revision
-         * @description Any signed-in user. The commit a revision was made from, what produced it, what it holds and
-         *     how much of it stayed unresolved. A revision that is not there, or not readable, is `404`.
+         * @description Any signed-in user. The commit a revision was made from, what produced it, what it holds, how
+         *     much of it stayed unresolved and, where it was measured, how hard its code is to read
+         *     (`measures`). A revision that is not there, or not readable, is `404`.
          */
         get: operations["getRevision"];
         put?: never;
@@ -445,10 +446,13 @@ export interface paths {
          * List the elements of a revision
          * @description Any signed-in user. A revision that is not there, or not readable, is `404`.
          *
-         *     - Sortable fields: `id`, `name`, `qualifiedName`, `depIn`, `depOut`; one of them. Default is
-         *       `id`; `id` ascending is always appended as a deterministic tiebreaker. `depIn` orders by
-         *       `usedBy.exact` and `usedBy.container` added up, `depOut` by the same of `dependsOn`:
-         *       candidates do not count.
+         *     - Sortable fields: `id`, `name`, `qualifiedName`, `depIn`, `depOut`, `cognitive`, `fanIn`,
+         *       `fanOut`; one of them. Default is `id`; `id` ascending is always appended as a
+         *       deterministic tiebreaker. `depIn` orders by `usedBy.exact` and `usedBy.container` added up,
+         *       `depOut` by the same of `dependsOn`: candidates do not count.
+         *     - `cognitive`, `fanIn` and `fanOut` order by `measures.complexity.cognitive`,
+         *       `measures.fan.fanIn` and `measures.fan.fanOut`; the possible fan numbers do not count.
+         *       An element without the value comes last, whichever way the list is ordered.
          *     - `q`: case-insensitive substring match on the name.
          *     - Filters: `parentId` (the children of one element), `category` and `kind` (lists: any of
          *       them), `external`, `test`, `origin`. An id the revision does not have, or a kind no plugin
@@ -475,7 +479,8 @@ export interface paths {
         };
         /**
          * Fetch an element
-         * @description Any signed-in user. An element with what its declaration says and the elements around it.
+         * @description Any signed-in user. An element with what its declaration says, the elements around it and,
+         *     where it was measured, what its own code adds and what it is made of (`measures`).
          *     A revision that is not there, or not readable, is `404`. So is an element the revision does not have.
          */
         get: operations["getElement"];
@@ -1113,6 +1118,43 @@ export interface components {
                     tally: components["schemas"]["ResolutionTally"];
                 }[];
             };
+            measures?: components["schemas"]["RevisionMeasures"];
+        };
+        /** @description What was measured on the revision. Absent from a revision made without measuring: index the repository again. A group that is absent was not measured, which is never the same as 0. */
+        RevisionMeasures: {
+            /**
+             * Format: int32
+             * @description The version of the rules the scores were made by.
+             */
+            rules: number;
+            /** @description Whether fan-in and fan-out were counted. Where false, no element has `measures.fan`. */
+            fanCounted: boolean;
+            /** @description How the cognitive totals of the callables are spread, apart for those written by hand outside tests (`product`), for test code (`test`) and for generated code (`generated`). Constructors and initialisers are in none of them. A population without a callable is absent. The whole group is absent where nothing could be measured, as when no file was read. */
+            complexity?: {
+                product?: components["schemas"]["ScoreSpread"];
+                test?: components["schemas"]["ScoreSpread"];
+                generated?: components["schemas"]["ScoreSpread"];
+            };
+        };
+        /** @description The cognitive totals of one population of callables. `median`, `p90` and `p98` are the lowest score that at least 50, 90 and 98 per cent of them do not exceed. */
+        ScoreSpread: {
+            /** Format: int64 */
+            callables: number;
+            /** Format: int64 */
+            median: number;
+            /** Format: int64 */
+            p90: number;
+            /** Format: int64 */
+            p98: number;
+            /** Format: int64 */
+            max: number;
+            /** @description Each score that a callable has, the lowest first, with how many have it. */
+            scores: {
+                /** Format: int64 */
+                score: number;
+                /** Format: int64 */
+                callables: number;
+            }[];
         };
         /** @description Every reference ends in exactly one of `exact`, `container`, `candidate`, `external`, `prefix` and `unresolved`, which add up to `references`. */
         ResolutionTally: {
@@ -1200,6 +1242,115 @@ export interface components {
             /** @description Declared outside the repository. */
             external: boolean;
         };
+        /** @description What was measured on an element. Each group is absent where it was not measured, which is never the same as 0. */
+        ElementMeasures: {
+            complexity?: components["schemas"]["ElementComplexity"];
+            fan?: components["schemas"]["ElementFan"];
+        };
+        /** @description How hard the element is to read: its own code and everything inside it. Absent where nothing of it was measured. Where only some was, as in a package with a file that was not read, the sum of that. */
+        ElementComplexity: {
+            /**
+             * Format: int64
+             * @description The cognitive complexity.
+             */
+            cognitive: number;
+            /**
+             * Format: int64
+             * @description The part of `cognitive` that stands in passed functions, such as lambdas. Part of it, never beside it.
+             */
+            inPassed: number;
+        };
+        /** @description How many other elements of the element's own level it is joined to. The `possible` numbers count those joined only by candidates: they are never added to the others, and the truth lies between. */
+        ElementFan: {
+            /**
+             * Format: int32
+             * @description Elements that use it, for sure.
+             */
+            fanIn: number;
+            /**
+             * Format: int32
+             * @description Elements it uses, for sure.
+             */
+            fanOut: number;
+            /**
+             * Format: int32
+             * @description Elements that only may use it.
+             */
+            possibleFanIn: number;
+            /**
+             * Format: int32
+             * @description Elements it only may use.
+             */
+            possibleFanOut: number;
+        };
+        ElementDetailMeasures: components["schemas"]["ElementMeasures"] & {
+            complexity?: components["schemas"]["ElementDetailComplexity"];
+            fan?: components["schemas"]["ElementDetailFan"];
+        };
+        ElementDetailComplexity: components["schemas"]["ElementComplexity"] & {
+            /** @description What the element's own code measures, without the elements inside it. Absent on a module and a package, which hold no code. */
+            own?: {
+                /** Format: int64 */
+                cognitive: number;
+                /**
+                 * Format: int64
+                 * @description The part of `cognitive` that stands in passed functions.
+                 */
+                inPassed: number;
+                /** Format: int32 */
+                cyclomatic: number;
+                /**
+                 * Format: int32
+                 * @description The deepest nesting. Absent where it was not kept, as for code that adds no point, which does not say that it is 0.
+                 */
+                depth?: number;
+            };
+            /**
+             * Format: int32
+             * @description The share of the callables of the `product` spread, in whole per cent rounded down, whose total is lower than this one's. Only on a callable that is counted there.
+             */
+            percentile?: number;
+            /** @description The constructs of the element's own code. Absent where none adds a point. */
+            constructs?: {
+                /**
+                 * Format: int32
+                 * @description All of them.
+                 */
+                total: number;
+                /**
+                 * Format: int32
+                 * @description Those that add to the score.
+                 */
+                withPoints: number;
+                /** @description The first 50 that add to the score, by line. */
+                items: components["schemas"]["FlowConstruct"][];
+            };
+        };
+        FlowConstruct: {
+            /** Format: int32 */
+            line: number;
+            /**
+             * Format: int32
+             * @description The branches, switches, loops, handlers and passed functions around it.
+             */
+            level: number;
+            /**
+             * Format: int32
+             * @description What it adds to the cognitive score.
+             */
+            points: number;
+            /**
+             * @description What it does to the flow. Absent for a construct of a kind that this version of Aleph does not know.
+             * @enum {string}
+             */
+            role?: "BRANCH" | "ALTERNATIVE" | "OTHERWISE" | "SWITCH" | "CASE" | "LOOP" | "HANDLER" | "JUMP" | "OPERATOR" | "FURTHER_OPERATOR" | "PASSED_FUNCTION";
+            /** @description Whether a passed function is around it. */
+            inPassedFunction: boolean;
+        };
+        ElementDetailFan: components["schemas"]["ElementFan"] & {
+            /** @description The element's own level, at which the numbers count. */
+            level: components["schemas"]["Level"];
+        };
         ElementSummary: {
             /**
              * Format: int32
@@ -1241,6 +1392,8 @@ export interface components {
              * @description References written in it, or anything inside it, that stayed unresolved.
              */
             unresolved: number;
+            /** @description Absent where nothing was measured on the element. */
+            measures?: components["schemas"]["ElementMeasures"];
         };
         ElementDetail: components["schemas"]["ElementSummary"] & {
             /** @description The declaration's head as written. Text from the repository. */
@@ -1276,6 +1429,7 @@ export interface components {
             references: number;
             /** @description The elements around it, the outermost first. For display. */
             ancestors: components["schemas"]["ElementRef"][];
+            measures?: components["schemas"]["ElementDetailMeasures"];
         };
         ElementPage: {
             items: components["schemas"]["ElementSummary"][];

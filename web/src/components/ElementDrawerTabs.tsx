@@ -8,6 +8,8 @@ import {
   type ElementSummary,
   type UnresolvedReference,
 } from "../api/elements";
+import type { ElementDetail } from "../api/elements";
+import type { Revision } from "../api/revisions";
 import { useKinds } from "../hooks/useKinds";
 import { formatCount } from "../utils/format";
 import { UNRESOLVED_LABELS } from "../utils/indexLabels";
@@ -15,6 +17,8 @@ import CertainCount from "./CertainCount";
 import CertaintyBadge from "./CertaintyBadge";
 import CodeText from "./CodeText";
 import ElementLink from "./ElementLink";
+import ElementMeasuresTab from "./ElementMeasuresTab";
+import NotComputed from "./NotComputed";
 import PagedList from "./PagedList";
 import SourcePlace from "./SourcePlace";
 
@@ -28,19 +32,10 @@ interface TabProps {
   read: boolean;
 }
 
-function NotComputed() {
-  const { t } = useTranslation();
-  return (
-    <Text size="sm" c="dimmed">
-      {t("elements.drawer.dependenciesNotComputed")}
-    </Text>
-  );
-}
-
 function Dependencies({ revisionId, elementId, onOpenElement, bound, read, direction }: TabProps & { direction: "OUTGOING" | "INCOMING" }) {
   const { t, i18n } = useTranslation();
   const { elementKindLabel, dependencyKindLabel } = useKinds();
-  if (!bound) return <NotComputed />;
+  if (!bound) return <NotComputed>{t("elements.drawer.dependenciesNotComputed")}</NotComputed>;
   const outgoing = direction === "OUTGOING";
   // What uses it is written in other places, so only its own side is unknown when its file's references were not read.
   const nothingOutgoing = read ? "elements.drawer.dependsOnNothing" : "elements.drawer.referencesNotRead";
@@ -87,7 +82,7 @@ function Dependencies({ revisionId, elementId, onOpenElement, bound, read, direc
 function Unresolved({ revisionId, elementId, onOpenElement, bound, read }: TabProps) {
   const { t, i18n } = useTranslation();
   const { dependencyKindLabel } = useKinds();
-  if (!bound) return <NotComputed />;
+  if (!bound) return <NotComputed>{t("elements.drawer.dependenciesNotComputed")}</NotComputed>;
   return (
     <PagedList<UnresolvedReference>
       label={t("elements.drawer.unresolved")}
@@ -164,8 +159,12 @@ function Contains({ revisionId, elementId, onOpenElement, bound, read }: TabProp
   );
 }
 
-/** What an element is connected to and what it holds, each read when its tab is opened. */
-export default function ElementDrawerTabs(props: TabProps) {
+/** What an element is connected to and what it holds, each read when its tab is opened, and what was measured. */
+export default function ElementDrawerTabs({
+  element,
+  revision,
+  ...props
+}: TabProps & { element: ElementDetail; revision: Revision }) {
   const { t } = useTranslation();
   return (
     <Tabs defaultValue="dependsOn" keepMounted={false}>
@@ -174,6 +173,7 @@ export default function ElementDrawerTabs(props: TabProps) {
         <Tabs.Tab value="usedBy">{t("elements.drawer.usedBy")}</Tabs.Tab>
         <Tabs.Tab value="unresolved">{t("elements.drawer.unresolved")}</Tabs.Tab>
         <Tabs.Tab value="contains">{t("elements.drawer.contains")}</Tabs.Tab>
+        <Tabs.Tab value="measures">{t("measures.tab")}</Tabs.Tab>
       </Tabs.List>
       <Tabs.Panel value="dependsOn" pt="sm">
         <Dependencies {...props} direction="OUTGOING" />
@@ -186,6 +186,9 @@ export default function ElementDrawerTabs(props: TabProps) {
       </Tabs.Panel>
       <Tabs.Panel value="contains" pt="sm">
         <Contains {...props} />
+      </Tabs.Panel>
+      <Tabs.Panel value="measures" pt="sm">
+        <ElementMeasuresTab element={element} revision={revision} />
       </Tabs.Panel>
     </Tabs>
   );

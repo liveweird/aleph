@@ -147,7 +147,7 @@ the source shows still comes before a top-level name of the same spelling, which
 corrections, the care about wildcard imports from outside costs most: where a file has one of a package nothing is
 known of, `List` or `Pair` is a candidate, and so is what is called on it.
 
-## 2. Complexity (built: the scores, their sums and their spread; planned: showing them)
+## 2. Complexity (built: the scores, their sums, their spread, the API's answers and the pages that show them)
 
 How hard a function is to read.
 
@@ -240,7 +240,22 @@ functions), how many constructs it has and how many of them add points, and for 
 the level, the points, the role and whether a lambda is around it. Beside each total stands the part of it inside passed
 functions. So both views of a score can be made, with the code in lambdas and without it. Only as built are cyclomatic
 complexity, depth and the spread of scores. A measured element without these has an own score of 0; a lambda with no branch in it is all
-the code of that kind such an element can have, and its depth is not kept. Nothing shows any of it yet.
+the code of that kind such an element can have, and its depth is not kept.
+
+**Answered (built).** `getRevision` says how the totals of the callables are spread, `listElements` gives each element
+its total and sorts by it, and `getElement` adds what its own code measures and lists its constructs. The pages show them
+([web/measures.md](web/measures.md)).
+
+- Two groups, each absent on its own and never 0 where it was not measured: complexity, and fan-in and fan-out. The
+  API reads both from what the index job stored. A revision says whether its fan numbers were counted (`fanCounted`).
+- A revision without `measures` has to be indexed again. One in which no file could be scored has them with the version
+  of the rules alone.
+- **Every score has beside it the part of it inside passed functions.**
+- **Percentile:** the share of the callables of the product's spread, in whole per cent rounded down, whose total is
+  lower. Only a callable that the spread counts has one. The median, the 90th and the 98th percentile of the spread are
+  the lowest score that at least that share of the callables does not exceed.
+- **The level** of the fan numbers is the element's own, as for its list of dependencies. The `possible` numbers count
+  what is joined by candidates only and are never added.
 
 *Found (2026-12-27), on the same three projects:* 6,179 of 61,488 elements have a row (1.6 MB with its index), and these
 list 15,372 constructs out of the 39,033 they hold; the rest add nothing. One function, the highest, has more that add
@@ -258,9 +273,59 @@ to 6.9 and 3.9 to 4.1), and the worker's peak memory was no higher even when eve
   dominate.
 - Renames and moves have to be followed, or history restarts at each of them.
 
-## 4. Coupling (planned)
+## 4. Coupling (built: fan-in and fan-out; planned: showing them, and co-change)
 
-How far a change spreads. Two independent signals:
+How far a change spreads.
+
+**Fan-in and fan-out (built).** Each element of the repository keeps how many others depend on it and how many it
+depends on. This counts elements, not places: a helper called forty times from one class is one counterpart.
+
+- **At the element's own level.** A module, a namespace, a file, a declaration (a type, extension, callable or value
+  inside no other) or a member (one inside another). A counterpart is what the list of the element's dependencies shows,
+  placed by the levels (section 1), so a file can count a package or a module that it names as a whole. The list also
+  shows rows written in test code and rows whose other end is outside the repository, so it can hold more than the
+  number counts.
+- **Each counterpart once,** however many places, kinds and files join the two. A declaration inside no other stands
+  for all it holds, so what its members depend on is its own, and what joins two of them is nobody's. A member stands
+  only for itself, and so does a nested type: what its own members depend on, and what depends on them, is not in its
+  numbers. A member counts every other element, its neighbours in the type included.
+- **Two numbers, never added.** `fan_in` and `fan_out` count the elements joined by at least one exact or container
+  dependency, `fan_in_possible` and `fan_out_possible` those joined only by candidates. Of the names that were resolved,
+  the truth lies between the first number and their sum. What a name that stayed unresolved, or a file whose references
+  were not read, would add is in neither.
+- **Both ends in the repository.** A library is no counterpart.
+- **Test code counts for test code only.** For an element that is not test code, the places written in test code are
+  left out before anything else: what only tests use is used by 0 elements, and a module whose tests surely use
+  something that its other code only may use counts it as possible. An element of test code counts every place. So does
+  a module or a package in which every file is test code, whatever its own flag says: a build's module of integration
+  tests, or a package of sources without a build system whose files are tests by their paths. Only the count treats it
+  so; nothing stored about it changes.
+- **NULL is not measured and never stands for 0.** An element from outside has no numbers, and neither has a part of a
+  module (a source set), which no level draws as itself. Nothing is measured where no file was read among all that the
+  element holds: a skipped file, and a package or module that holds only such. `fan_out` and `fan_out_possible` are also
+  NULL where none was read for its references. A module holds the modules declared inside it, so one whose own files
+  were all unread, but that holds a module that was read, says 0 and not NULL. This way a root that only holds other
+  modules has a value, by which a reader tells that the revision was measured. **0** says that something of the element
+  was read and nothing was found.
+- **A lower bound.** A name that stayed unresolved joins nothing, so both numbers can be short: the element's
+  `unresolved` says by how much at most for fan-out, and the revision's share of resolved names is all there is for
+  fan-in. A file whose references were not read lowers the fan-in of what it uses.
+- **The rules have a version** of their own, `coupling` in `revision_components`. Numbers of two revisions compare only
+  where it is the same.
+
+**What it gave on three projects** (Toadie `3489ed58`, Flow `ca883a2b`, Lettuce `57b7c95b`):
+
+- **Fan-in is led by central services, table objects and test fixtures:** Toadie's `EntityService` 190, Lettuce's
+  `Users` table 183, Flow's `SyncedStubFixture` 158 (test), `MetricsTables` 144 and `Connections` 131. The guessed part
+  of the ten highest on each project is at most 1.
+- **Fan-out is led by test classes:** 6, 8 and 8 of the ten highest types. A list by fan-out should leave test code
+  out. Among product types, `EntityService` leads with 126, then `DataSourceService` with 63 and 7 guessed.
+- **Read against the sources** (five of fan-in, two of fan-out): a second listing from the dependencies gave the stored
+  numbers; every product file that writes the name of a type with a high fan-in has a counterpart in it, except where it
+  declares a type of that name itself; some counterparts never write the name and use the type through what a call
+  gives. The stored numbers of all elements of the three revisions equal those of the slow count in the tests.
+
+Two independent signals in all:
 
 - **Structural:** the dependencies in the code.
 - **Co-change:** files that change in the same commit, or in the same pull request. The two answer different questions
@@ -281,9 +346,49 @@ What they say together:
 
 Whether the parts of a container belong together.
 
-- Link members that call each other or use the same property. Separate groups suggest separate responsibilities.
-- Report only groups of three or more members. Shared properties alone flagged 75 of 90 larger classes; with calls and
-  the minimum size, 2 of 90 classes and 14 of 115 files.
+**Unrelated parts (tried, held back).** The idea: a type or a file whose members fall into two or more groups that have
+nothing to do with one another holds separate responsibilities. It was built and measured on Toadie `3489ed58`, Flow
+`ca883a2b` and Lettuce `57b7c95b`, and left out, because too few findings were worth a reader's time. Nothing looks for
+parts, stores them or shows them, and the columns made for them in `element_measures` stay empty. Looking cost no visible
+indexing time. The numbers were taken before a getter written on the line of its property was read as the property's.
+
+The rule that was tried:
+
+- A member is a declaration directly inside the type or the file. What sets a type up is no member (`sets_up`:
+  constructors and initialisers), since it touches everything.
+- Two members are linked by any dependency between them or what is inside them, in either direction, candidates
+  included. What a member says about what holds it links nothing.
+- A part is a linked group of three members or more, and two parts or more are a finding.
+
+| Variant | Types with parts | Files with parts |
+|---|---|---|
+| Shared properties alone, Toadie's larger classes (an early experiment) | 75 of 90 | not tried |
+| Calls and shared properties, parts of three or more, Toadie (an early experiment) | 2 of 90 | 14 of 115 with four or more top-level functions |
+| Any dependency, parts of three or more, all code | 75 of 5,383 | 84 of 2,020 |
+| The same, in code written by hand outside tests | 14 of 3,609 | 78 of 1,006 |
+| And each part holds a function | 12 of 3,609 | 53 of 1,006 |
+
+Read against the sources, all 14 product types of the fourth row and 20 of the 53 files of the last:
+
+| Read | Worth a reader's time | In doubt | Not worth it |
+|---|---|---|---|
+| 14 types | 2: two registries in one; a rate limit for a log beside counters | 5 | 7 |
+| 20 files | 4: two separate read sides; an outcome mapper beside argument decoding; two files of one report's separate queries | 4 | 12 |
+
+What made findings useless:
+
+- **Settings and maps held side by side on purpose:** an issuer beside the allowed email domains, one map by email and
+  one by login, the lookups of a batch, a span of time as dates and as milliseconds, a store beside its table definitions.
+- **Stores that only forward:** large ones split along reading, writing and purging. True, and built so.
+- **Sibling endpoints in one file:** the same steps for sprints and for epics, both called by the same routes.
+- **Two directions of one thing:** building a request and reading its answer.
+- **Small files of small helpers,** and a shape with its checks, which stand together by habit.
+- **What joins two groups lies outside:** two functions that the same caller always uses together share nothing inside.
+- **Test code:** tests of one class use different helpers by design, and 61 of the 75 types found were test classes.
+
+Asking that the groups be used by different code outside does not repair this by itself: in all four good file findings
+the groups have callers in common. The next thing to try is in `BACKLOG.md`.
+
 - Structure and co-change stay separate here too. The useful case is where they disagree.
 - The share of dependencies that stay inside a package mostly follows its size (0.71), so it is only shown relative to
   size. Shared helpers and facades score low by nature.

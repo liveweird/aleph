@@ -284,4 +284,15 @@ describe("Element drawer", () => {
     });
     expect(await screen.findByText("Load failed (500)")).toBeInTheDocument();
   });
+
+  test("has a tab for what was measured", async () => {
+    stubApi();
+    const user = userEvent.setup();
+    renderWithProviders(<Page />);
+    const drawer = await open();
+
+    await user.click(await within(drawer).findByRole("tab", { name: "Measures" }));
+    // The fixture's revision was made without measuring.
+    expect(within(drawer).getByRole("tabpanel")).toHaveTextContent("Not measured. Index again.");
+  });
 });

@@ -41,8 +41,8 @@ const closeName = () => i18n.t("common.action.close");
 const revealName = () => i18n.t("common.action.showPassword");
 
 // Design language (the sibling apps' "clean enterprise SaaS" posture): the brand purple is the
-// interactive accent — primary CTAs, the active nav item, focus — and NOTHING else: links are
-// dark text with a hover underline, badges are light tints, icon controls are neutral gray. One
+// interactive accent — primary CTAs, the active nav item, focus — and the bars of a chart, and
+// NOTHING else: links are dark text with a hover underline, badges are light tints, icon controls are neutral gray. One
 // colour at one intensity for one job, so the few purple elements on a screen are the ones that
 // matter. The canvas is a quiet near-white (dark: dark-8) that lets white surfaces lift on a soft,
 // diffuse shadow scale. Don't introduce stock-blue actions or stock-green success states.

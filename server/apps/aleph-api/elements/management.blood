@@ -121,6 +121,7 @@ priv struct ElementSummaryResponse {
     @std.Json(rename: "dependsOn") depends_on: DependencyTotals,
     @std.Json(rename: "usedBy") used_by: DependencyTotals,
     unresolved: i64,
+    @std.Json(omit_empty) measures: Option<ElementMeasuresResponse>,
 }
 
 @derive(std.Json)
@@ -148,14 +149,14 @@ priv struct ElementDetailResponse {
     ancestors: Vec<ElementRef>,
 }
 
-priv fn element_summary(element: ElementRecord) -> ElementSummaryResponse {
+priv fn element_summary(element: ElementRecord, move measures: Option<ElementMeasuresResponse>) -> ElementSummaryResponse {
     ElementSummaryResponse {
         id: element.id, parent_id: element.parent_id, name: element.name.clone(), qualified_name: element.qualified_name.clone(),
         kind: element.kind.clone(), category: element.category.clone(), external: element.external, is_test: element.is_test,
         origin: element.origin.clone(), file_status: element.file_status.clone(), path: element.path.clone(), size: element.size,
         depends_on: DependencyTotals { exact: element.out_exact, container: element.out_container, candidate: element.out_candidate },
         used_by: DependencyTotals { exact: element.in_exact, container: element.in_container, candidate: element.in_candidate },
-        unresolved: element.unresolved,
+        unresolved: element.unresolved, measures,
     }
 }
 
@@ -199,7 +200,7 @@ pub fn list_elements(req: http.Request) -> http.Response needs { sql.Db } fails 
         .Ok(found) => found.clone(),
         .Err(refusal) => return move refusal,
     }
-    let page: PageRequest = match page_request_by_one(query, ["id", "name", "qualifiedName", "depIn", "depOut"], "id", false) {
+    let page: PageRequest = match page_request_by_one(query, ["id", "name", "qualifiedName", "depIn", "depOut", "cognitive", "fanIn", "fanOut"], "id", false) {
         .Ok(found) => move found,
         .Err(why) => return bad_request(why),
     }
@@ -215,7 +216,7 @@ pub fn list_elements(req: http.Request) -> http.Response needs { sql.Db } fails 
             let total = count_elements(id, filter)?
             let found = page_of_elements(id, filter, page)?
             let items: Vec<ElementSummaryResponse> = []
-            for element in found.view_of() { items.push(element_summary(element)) }
+            for element in found.view_of() { items.push(element_summary(element, element_measures_of(element))) }
             http.Response.json(200, ElementPageResponse { items, page: page.page, page_size: page.page_size, total })
         }
     })?
@@ -238,8 +239,9 @@ pub fn get_element(req: http.Request) -> http.Response needs { sql.Db } fails { 
             let detail = element_detail(id, element_id)?
             let modifiers = element_modifiers(id, element_id)?
             let ancestors = element_ancestors(id, element_id)?
+            let measures = measures_on_page(id, element)?
             http.Response.json(200, ElementDetailResponse {
-                summary: element_summary(element), signature: detail.detail.clone(), modifiers, visibility: detail.visibility.clone(),
+                summary: element_summary(element, measures), signature: detail.detail.clone(), modifiers, visibility: detail.visibility.clone(),
                 abstractness: detail.abstractness.clone(), is_mutable: detail.is_mutable, is_static: detail.is_static,
                 line_start: detail.line_start, line_end: detail.line_end, evidence: detail.evidence.clone(), references: detail.refs,
                 references_read: detail.references_read, ancestors,

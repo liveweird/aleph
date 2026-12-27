@@ -129,6 +129,7 @@ test title and a `## Scenario:` heading differ, or when a spec has no line here.
 - [Managing accounts, and what a regular user cannot reach](../../e2e/scenarios/users.md)
 - [Adding, renaming and removing repositories](../../e2e/scenarios/repositories.md)
 - [What an indexed repository says: numbers, elements, files, a second index](../../e2e/scenarios/overview.md)
+- [How hard the code is to read: overview, views of the elements, an element's measures](../../e2e/scenarios/measures.md)
 - [Dependency graph](../../e2e/scenarios/graph.md)
 - [English and Polish](../../e2e/scenarios/i18n.md)
 - [Command palette](../../e2e/scenarios/command-palette.md)

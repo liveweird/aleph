@@ -1,0 +1,75 @@
+import { afterEach, describe, expect, test } from "vitest";
+import { revisionMeasures, revisionResponse } from "../test/fixtures";
+import { awaitsMeasures, isElementView, measuredBy, shownSort, storeElementView } from "./elementViews";
+
+const all = { complexity: true, fan: true };
+const unknown = { complexity: undefined, fan: undefined };
+
+describe("the order the element list shows", () => {
+  test("is the one asked for where its measure is there", () => {
+    expect(shownSort("fanIn", "desc", all)).toEqual({ field: "fanIn", dir: "desc" });
+    expect(shownSort("cognitive", "asc", all)).toEqual({ field: "cognitive", dir: "asc" });
+    expect(shownSort("name", "asc", all)).toEqual({ field: "name", dir: "asc" });
+  });
+
+  test("counts places without fan numbers, and elements again once they are there", () => {
+    expect(shownSort("fanIn", "desc", { complexity: true, fan: false })).toEqual({ field: "depIn", dir: "desc" });
+    expect(shownSort("fanOut", "asc", { complexity: true, fan: false })).toEqual({ field: "depOut", dir: "asc" });
+    expect(shownSort("depIn", "desc", all)).toEqual({ field: "fanIn", dir: "desc" });
+    expect(shownSort("depOut", "desc", all)).toEqual({ field: "fanOut", dir: "desc" });
+  });
+
+  test("falls back to the names without scores", () => {
+    expect(shownSort("cognitive", "desc", { complexity: false, fan: true })).toEqual({
+      field: "qualifiedName",
+      dir: "asc",
+    });
+  });
+
+  test("waits only for the measure it depends on", () => {
+    expect(awaitsMeasures("cognitive", unknown)).toBe(true);
+    expect(awaitsMeasures("fanOut", unknown)).toBe(true);
+    expect(awaitsMeasures("depIn", unknown)).toBe(true);
+    expect(awaitsMeasures("name", unknown)).toBe(false);
+    expect(awaitsMeasures("qualifiedName", unknown)).toBe(false);
+    expect(awaitsMeasures("fanIn", all)).toBe(false);
+  });
+});
+
+describe("what a revision has", () => {
+  test("is what it says it has", () => {
+    expect(measuredBy(revisionResponse({ measures: revisionMeasures() }), false)).toEqual(all);
+    expect(measuredBy(revisionResponse({ measures: { rules: 1, fanCounted: false } }), false)).toEqual({
+      complexity: false,
+      fan: false,
+    });
+    expect(measuredBy(revisionResponse(), false)).toEqual({ complexity: false, fan: false });
+  });
+
+  test("is not known before it is read, and is assumed where it cannot be", () => {
+    expect(measuredBy(undefined, false)).toEqual(unknown);
+    expect(measuredBy(undefined, true)).toEqual(all);
+  });
+});
+
+describe("a stored view", () => {
+  afterEach(() => localStorage.clear());
+
+  const stored = (key: string) => JSON.parse(localStorage.getItem(`aleph.viewSettings.elements.${key}`) ?? "null");
+
+  test("replaces the filters and the order, and keeps the page size", () => {
+    localStorage.setItem("aleph.viewSettings.elements.paging", JSON.stringify({ pageSize: 60, sortField: "name" }));
+    storeElementView("hardest");
+
+    expect(stored("filter.categories")).toEqual(["CALLABLE"]);
+    expect(stored("filter.origin")).toBe("WRITTEN");
+    expect(stored("filter.name")).toBe("");
+    expect(stored("paging")).toEqual({ pageSize: 60, sortField: "cognitive", sortDir: "desc" });
+  });
+
+  test("is one of the three", () => {
+    expect(isElementView("reaches")).toBe(true);
+    expect(isElementView("nonsense")).toBe(false);
+    expect(isElementView(null)).toBe(false);
+  });
+});

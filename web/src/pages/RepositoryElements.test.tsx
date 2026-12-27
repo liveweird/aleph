@@ -7,10 +7,12 @@ import type { RepositoryResponse } from "../api/repositories";
 import {
   currentRevision,
   elementDetail,
+  elementMeasures,
   elementSummary,
   indexJob,
   kindList,
   repositoryResponse,
+  revisionMeasures,
   revisionResponse,
 } from "../test/fixtures";
 import { jsonResponse, mockFetch } from "../test/http";
@@ -23,6 +25,8 @@ const REINDEXED = repositoryResponse({ currentRevision: { ...currentRevision, id
 
 interface Answers {
   repository?: () => RepositoryResponse;
+  /** The revision is asked for and no answer comes. */
+  revisionHangs?: boolean;
   revision?: Record<string, unknown>;
   kinds?: unknown;
   elements?: (url: string) => ElementSummary[] | Response | Promise<Response>;
@@ -30,15 +34,23 @@ interface Answers {
   dependencies?: () => Response;
 }
 
+const MEASURED = elementSummary({ measures: elementMeasures() });
+
 function stubApi(answers: Answers = {}) {
   const api = mockFetch([
     { match: "/api/v1/repositories/3", respond: () => jsonResponse(200, answers.repository?.() ?? INDEXED) },
-    { match: /\/api\/v1\/revisions\/\d+$/, respond: () => jsonResponse(200, revisionResponse(answers.revision)) },
+    {
+      match: /\/api\/v1\/revisions\/\d+$/,
+      respond: () =>
+        answers.revisionHangs
+          ? new Promise<Response>(() => {})
+          : jsonResponse(200, revisionResponse({ measures: revisionMeasures(), ...answers.revision })),
+    },
     { match: "/api/v1/kinds", respond: () => jsonResponse(200, answers.kinds ?? kindList) },
     {
       match: /\/api\/v1\/revisions\/\d+\/elements\?/,
       respond: (url) => {
-        const found = answers.elements?.(url) ?? [elementSummary()];
+        const found = answers.elements?.(url) ?? [MEASURED];
         return Array.isArray(found) ? jsonResponse(200, { items: found, page: 1, pageSize: 20, total: found.length }) : found;
       },
     },
@@ -79,7 +91,7 @@ describe("Elements page", () => {
     vi.unstubAllGlobals();
   });
 
-  test("lists the repository's own elements with their sure counts and the candidates beside them", async () => {
+  test("lists the repository's types, the most depended on first, with candidates beside the sure numbers", async () => {
     const api = stubApi();
     renderPage();
     const elements = await table();
@@ -87,17 +99,23 @@ describe("Elements page", () => {
     expect(await within(row).findByText("Class")).toBeInTheDocument();
     const cells = within(row).getAllByRole("cell");
     expect(cells[1]).toHaveTextContent("shop.cart.Cart");
-    expect(cells[3]).toHaveTextContent("9");
-    expect(cells[4]).toHaveTextContent("5 +2 candidate");
-    expect(cells[5]).toHaveTextContent("6");
+    expect(cells[3]).toHaveTextContent("172, of which 160 in lambdas");
+    expect(cells[4]).toHaveTextContent("12 +3 candidate");
+    expect(cells[5]).toHaveTextContent(/^4$/);
+    expect(cells[6]).toHaveTextContent("6");
     expect(screen.getByText(/Only elements declared in this repository\./)).toBeInTheDocument();
     expect(lastQuery(api).get("external")).toBe("false");
-    // The most used first: by name, anonymous objects would fill the first page.
-    expect(lastQuery(api).get("sort")).toBe("-depIn");
-    // What is written in the code, without test code, and said to be only that.
-    expect(lastQuery(api).getAll("category")).toEqual(["TYPE", "EXTENSION", "CALLABLE", "VALUE"]);
+    // What breaks most if it changes.
+    expect(lastQuery(api).get("sort")).toBe("-fanIn");
+    expect(screen.getByRole("button", { name: "Most depended on" })).toHaveAttribute("aria-pressed", "true");
+    // Fan counts whatever stands at a type's level, not types alone; a type inside another stands a level lower.
+    expect(
+      screen.getByText(/Types by how many others use them, counting types and the functions and values that stand in no type/),
+    ).toHaveTextContent("A nested type is counted among members instead.");
+    // Types without test code, and said to be only that.
+    expect(lastQuery(api).getAll("category")).toEqual(["TYPE"]);
     expect(lastQuery(api).get("test")).toBe("false");
-    expect(screen.getByText("Modules, packages, files and test code are left out.")).toBeInTheDocument();
+    expect(screen.getByText("Only types are listed, without test code.")).toBeInTheDocument();
     expect(within(screen.getByRole("navigation", { name: "Repository pages" })).getByRole("link", { name: "Elements" })).toHaveAttribute(
       "aria-current",
       "page",
@@ -107,7 +125,7 @@ describe("Elements page", () => {
   test("says what was not computed, and marks test and external elements", async () => {
     const none = { exact: 0, container: 0, candidate: 0 };
     stubApi({
-      revision: { elements: undefined, dependencies: undefined, resolution: undefined },
+      revision: { elements: undefined, dependencies: undefined, resolution: undefined, measures: undefined },
       elements: () => [elementSummary({ name: "", test: true, external: true, dependsOn: none, usedBy: none, unresolved: 0 })],
     });
     renderPage();
@@ -119,13 +137,16 @@ describe("Elements page", () => {
   });
 
   test("shows a row's own numbers even where the revision does not say they were computed", async () => {
-    stubApi({ revision: { elements: undefined, dependencies: undefined, resolution: undefined } });
+    stubApi({
+      revision: { elements: undefined, dependencies: undefined, resolution: undefined, measures: undefined },
+      elements: () => [elementSummary()],
+    });
     renderPage();
     const elements = await table();
     const row = (await within(elements).findByRole("button", { name: /Cart/ })).closest("tr") as HTMLElement;
     expect(await screen.findByText(/made without reading declarations/)).toBeInTheDocument();
     const cells = within(row).getAllByRole("cell").map((cell) => cell.textContent);
-    expect(cells.slice(3)).toEqual(["9", "5 +2 candidate", "6"]);
+    expect(cells.slice(3)).toEqual(["not measured", "9", "5 +2 candidate", "6"]);
   });
 
   test("sorts by the columns the contract lists", async () => {
@@ -135,9 +156,11 @@ describe("Elements page", () => {
     const elements = await table();
     for (const [name, sort] of [
       ["Qualified name", "qualifiedName"],
-      ["Used by", "depIn"],
-      ["Used by", "-depIn"],
-      ["Depends on", "depOut"],
+      ["Used by", "fanIn"],
+      ["Used by", "-fanIn"],
+      ["Uses", "fanOut"],
+      ["Cognitive", "cognitive"],
+      ["Cognitive", "-cognitive"],
     ]) {
       await user.click(within(elements).getByRole("button", { name }));
       await waitFor(() => expect(lastQuery(api).get("sort")).toBe(sort));
@@ -161,19 +184,36 @@ describe("Elements page", () => {
     const api = stubApi();
     const { user, choose } = await openFilters();
     await user.type(screen.getByRole("textbox", { name: "Name" }), "Ca");
-    // Four are chosen already; choosing one of them again takes it away.
-    await choose("Category", "Extension");
-    await choose("Category", "Value");
+    // Type is chosen already; the other one is added to it.
+    await choose("Category", "Callable");
     await choose("Kind", "Function");
 
     await waitFor(() => expect(lastQuery(api).get("q")).toBe("Ca"));
     expect(lastQuery(api).getAll("category")).toEqual(["TYPE", "CALLABLE"]);
     expect(lastQuery(api).getAll("kind")).toEqual(["kotlin.function"]);
-    expect(screen.queryByText(/Modules, packages/)).not.toBeInTheDocument();
+    expect(screen.getByText("Only these categories are listed: Type, Callable.")).toBeInTheDocument();
+    expect(screen.getByText("Only these kinds are listed: Function.")).toBeInTheDocument();
+    expect(await screen.findByText("Only names with “Ca” are listed.")).toBeInTheDocument();
     expect(screen.getByText("Test code is left out.")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Show test code" }));
+  });
+
+  test.each([
+    ["Show them", ["TYPE", "EXTENSION", "CALLABLE", "VALUE"]],
+    ["Show test code", []],
+  ])("offers %s where no more than that is left out, and keeps to the repository", async (button, categories) => {
+    localStorage.setItem("aleph.viewSettings.elements.filter.categories", JSON.stringify(categories));
+    const api = stubApi();
+    const user = userEvent.setup();
+    renderPage();
+    await table();
+
+    await user.click(screen.getByRole("button", { name: button }));
     await waitFor(() => expect(lastQuery(api).get("test")).toBeNull());
-    expect(lastQuery(api).getAll("category")).toEqual(["TYPE", "CALLABLE"]);
+    expect(lastQuery(api).getAll("category")).toEqual([]);
+    expect(lastQuery(api).get("external")).toBe("false");
+    // What is left is said, with no button to press for it.
+    expect(screen.getByText("Only elements declared in this repository.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Show (them|test code|everything)$/ })).not.toBeInTheDocument();
   });
 
   test("shows what was left out on request, and counts that as a difference from the start", async () => {
@@ -183,12 +223,13 @@ describe("Elements page", () => {
     await table();
     expect(screen.getByRole("button", { name: "Filters" })).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Show them" }));
+    await user.click(screen.getByRole("button", { name: "Show everything" }));
 
     await waitFor(() => expect(lastQuery(api).getAll("category")).toEqual([]));
     expect(lastQuery(api).get("test")).toBeNull();
-    expect(screen.queryByText(/left out/)).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Filters/ })).toHaveTextContent("2");
+    expect(lastQuery(api).get("external")).toBeNull();
+    expect(screen.queryByText(/left out|listed|Only elements/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Filters/ })).toHaveTextContent("3");
   });
 
   test("asks for a chosen kind whatever its category, while the categories are as the list starts", async () => {
@@ -374,4 +415,257 @@ describe("Elements page", () => {
       expect(await screen.findByText(/indexed again, so the panel was closed/)).toBeInTheDocument();
     },
   );
+
+  const row = async () => (await within(await table()).findByRole("button", { name: /Cart/ })).closest("tr") as HTMLElement;
+  const view = (name: string) => screen.getByRole("button", { name, pressed: false });
+  const header = (name: string) => screen.getByRole("columnheader", { name });
+
+  test("asks the hardest to read among the functions written by hand, and says what they are", async () => {
+    const api = stubApi();
+    const user = userEvent.setup();
+    renderPage();
+    await row();
+
+    await user.click(view("Hardest to read"));
+    await waitFor(() => expect(lastQuery(api).get("sort")).toBe("-cognitive"));
+    expect(lastQuery(api).getAll("category")).toEqual(["CALLABLE"]);
+    expect(lastQuery(api).get("origin")).toBe("WRITTEN");
+    // Constructors and initialisers are in this list, though the spread leaves them out.
+    expect(
+      screen.getByText(/^Functions, constructors and initialisers written by hand, by cognitive score/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Only functions are listed, without test code.")).toBeInTheDocument();
+    expect(screen.getByText("Generated and synthesized code is left out.")).toBeInTheDocument();
+    expect(header("Cognitive")).toHaveAttribute("aria-sort", "descending");
+  });
+
+  test("asks what reaches furthest among the types", async () => {
+    const api = stubApi();
+    const user = userEvent.setup();
+    renderPage();
+    await row();
+
+    await user.click(view("Reaches furthest"));
+    await waitFor(() => expect(lastQuery(api).get("sort")).toBe("-fanOut"));
+    expect(lastQuery(api).getAll("category")).toEqual(["TYPE"]);
+    expect(lastQuery(api).get("origin")).toBeNull();
+    expect(screen.getByText(/^Types by how many others they use/)).toHaveTextContent(
+      "A nested type is counted among members instead.",
+    );
+    expect(within(screen.getByRole("group", { name: "Views" })).getAllByRole("button")).toHaveLength(3);
+  });
+
+  const everything = async (api: Api) => {
+    await waitFor(() => expect(lastQuery(api).getAll("category")).toEqual([]));
+    await waitFor(() => expect(lastQuery(api).get("q")).toBeNull());
+    for (const filter of ["test", "origin", "external", "kind"]) {
+      expect(lastQuery(api).get(filter), filter).toBeNull();
+    }
+    expect(screen.queryByText(/left out|listed|Only elements/)).not.toBeInTheDocument();
+  };
+
+  test.each(["Reaches furthest", "Hardest to read"])("shows everything from the view %s", async (name) => {
+    const api = stubApi();
+    const user = userEvent.setup();
+    renderPage();
+    await row();
+    await user.click(view(name));
+
+    await user.click(await screen.findByRole("button", { name: "Show everything" }));
+    await everything(api);
+  });
+
+  test("names every filter set by hand that leaves something out, and takes them all away", async () => {
+    const stored = {
+      name: "Ca",
+      categories: ["TYPE", "VALUE"],
+      kinds: ["kotlin.class"],
+      declared: "external",
+      test: "true",
+      origin: "GENERATED",
+    };
+    for (const [filter, value] of Object.entries(stored)) {
+      localStorage.setItem(`aleph.viewSettings.elements.filter.${filter}`, JSON.stringify(value));
+    }
+    const api = stubApi();
+    const user = userEvent.setup();
+    renderPage();
+    await table();
+
+    for (const sentence of [
+      "Only elements declared outside this repository.",
+      "Only these categories are listed: Type, Value.",
+      "Only test code is listed.",
+      "Only these kinds are listed: Class.",
+      "Only names with “Ca” are listed.",
+      "Only generated code is listed.",
+    ]) {
+      expect(await screen.findByText(sentence)).toBeInTheDocument();
+    }
+    await user.click(screen.getByRole("button", { name: "Show everything" }));
+    await everything(api);
+  });
+
+  test("keeps the order stored before there were fan numbers: by places then, by elements now", async () => {
+    localStorage.setItem(
+      "aleph.viewSettings.elements.paging",
+      JSON.stringify({ sortField: "depIn", sortDir: "desc", pageSize: 20 }),
+    );
+    const api = stubApi();
+    renderPage();
+    await row();
+
+    await waitFor(() => expect(lastQuery(api).get("sort")).toBe("-fanIn"));
+    expect(listed(api).some((url) => url.includes("depIn"))).toBe(false);
+    expect(header("Used by")).toHaveAttribute("aria-sort", "descending");
+    expect(screen.getByRole("button", { name: "Most depended on" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("does not say that nothing matches before it knows what the index measured", async () => {
+    localStorage.setItem("aleph.viewSettings.elements.paging", JSON.stringify({ sortField: "name", sortDir: "asc" }));
+    const api = stubApi({ revisionHangs: true, elements: () => [] });
+    renderPage();
+    await table();
+    await waitFor(() => expect(listed(api)).toHaveLength(1));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+
+    expect(screen.queryByText("No element matches these filters.")).not.toBeInTheDocument();
+  });
+
+  test("does not ask to index again where the references of no file were read", async () => {
+    stubApi({
+      revision: {
+        measures: { rules: 1, fanCounted: false },
+        files: { indexed: 110, syntaxErrors: 4, skipped: 6, noLanguage: 40, withoutReferences: 114 },
+      },
+      elements: () => [elementSummary()],
+    });
+    const user = userEvent.setup();
+    renderPage();
+    await row();
+
+    expect(
+      await screen.findByText("Not measured: the references of no file were read. The list counts places instead of elements."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Index again/)).not.toBeInTheDocument();
+    await user.click(view("Reaches furthest"));
+    await waitFor(() => expect(screen.queryByText(/Index again/)).not.toBeInTheDocument());
+  });
+
+  test("says what a column counts on request, by keyboard too, and closes on Escape", async () => {
+    stubApi();
+    const user = userEvent.setup();
+    renderPage();
+    await row();
+    const words = /^How many other elements of the same level use it/;
+    expect(screen.queryByText(words)).not.toBeInTheDocument();
+
+    const about = within(header("Used by")).getByRole("button", { name: "About Used by" });
+    about.focus();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText(words)).toBeInTheDocument();
+    expect(about).toHaveAttribute("aria-expanded", "true");
+    // The panel's lists show more than this counts, and the words say what.
+    expect(screen.getByText(words)).toHaveTextContent(
+      "Unless it is test code, uses written only in test code are not counted; its panel lists them.",
+    );
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByText(words)).not.toBeInTheDocument());
+
+    await user.click(screen.getByRole("button", { name: "About Uses" }));
+    expect(await screen.findByText(/^How many other elements of the same level it uses/)).toHaveTextContent(
+      "Not counted: elements outside the repository and, unless it is test code, uses written only in test code",
+    );
+    await user.click(screen.getByRole("button", { name: "About Uses" }));
+
+    await user.click(screen.getByRole("button", { name: "About Cognitive" }));
+    expect(await screen.findByText(/^How hard the code is to read/)).toBeInTheDocument();
+    // Pressing it again takes the words away.
+    await user.click(screen.getByRole("button", { name: "About Cognitive" }));
+    await waitFor(() => expect(screen.queryByText(/^How hard the code is to read/)).not.toBeInTheDocument());
+  });
+
+  test("starts with a view asked for in the address", async () => {
+    localStorage.setItem("aleph.viewSettings.elements.filter.name", JSON.stringify("Basket"));
+    const api = stubApi();
+    renderWithProviders(
+      <Routes>
+        <Route path="/repositories/:id/elements" element={<RepositoryElements />} />
+      </Routes>,
+      { route: "/repositories/3/elements?view=hardest" },
+    );
+    await row();
+
+    await waitFor(() => expect(lastQuery(api).get("sort")).toBe("-cognitive"));
+    expect(lastQuery(api).get("q")).toBeNull();
+    expect(screen.getByRole("button", { name: "Hardest to read" })).toHaveAttribute("aria-pressed", "true");
+    // Nothing was asked in another order on the way there.
+    expect(listed(api).every((url) => url.includes("sort=-cognitive"))).toBe(true);
+  });
+
+  test("counts places, under their own names, while the revision has no fan numbers", async () => {
+    const api = stubApi({
+      revision: { measures: revisionMeasures({ fanCounted: false }) },
+      elements: () => [elementSummary({ measures: elementMeasures({ fan: undefined }) })],
+    });
+    const user = userEvent.setup();
+    renderPage();
+    const found = await row();
+
+    await waitFor(() => expect(lastQuery(api).get("sort")).toBe("-depIn"));
+    expect(listed(api).some((url) => url.includes("fanIn"))).toBe(false);
+    expect(screen.getByText(/Used by and Uses are not measured in this index. Index again./)).toBeInTheDocument();
+    expect(header("Used by, places")).toHaveAttribute("aria-sort", "descending");
+    await user.click(screen.getByRole("button", { name: "About Used by, places" }));
+    expect(await screen.findByText(/^In how many places it is used/)).toBeInTheDocument();
+    expect(within(found).getAllByRole("cell")[5]).toHaveTextContent("5 +2 candidate");
+    // The view's words are about elements, which this list does not count.
+    expect(screen.queryByText(/Types by how many others/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Most depended on" })).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(view("Reaches furthest"));
+    await waitFor(() => expect(lastQuery(api).get("sort")).toBe("-depOut"));
+    await user.click(screen.getByRole("button", { name: "Depends on, places" }));
+    await waitFor(() => expect(lastQuery(api).get("sort")).toBe("depOut"));
+  });
+
+  test("says that a revision was not measured, and orders by nothing it does not have", async () => {
+    const api = stubApi({ revision: { measures: undefined }, elements: () => [elementSummary()] });
+    const user = userEvent.setup();
+    renderPage();
+    const found = await row();
+
+    expect(await screen.findByText(/^Not measured. Index again. Until then/)).toBeInTheDocument();
+    expect(within(found).getAllByRole("cell")[3]).toHaveTextContent("not measured");
+    expect(lastQuery(api).get("sort")).toBe("-depIn");
+    expect(screen.queryByRole("button", { name: "Cognitive" })).not.toBeInTheDocument();
+    expect(within(header("Cognitive")).getByRole("button", { name: "About Cognitive" })).toBeInTheDocument();
+
+    await user.click(view("Hardest to read"));
+    await waitFor(() => expect(lastQuery(api).get("sort")).toBe("qualifiedName"));
+    expect(screen.getByText(/the list is ordered by name instead/)).toBeInTheDocument();
+    expect(screen.queryByText(/the hardest to read first/)).not.toBeInTheDocument();
+  });
+
+  test("does not ask to index again where no file could be read", async () => {
+    stubApi({
+      revision: {
+        measures: undefined,
+        files: { indexed: 0, syntaxErrors: 0, skipped: 2, noLanguage: 0, withoutReferences: 0 },
+      },
+      elements: () => [],
+    });
+    renderPage();
+    await table();
+
+    expect(await screen.findByText("Nothing was measured: no file was read.")).toBeInTheDocument();
+    expect(screen.queryByText(/Index again/)).not.toBeInTheDocument();
+  });
+
+  test("says that a package's score is a lower bound where files were not read", async () => {
+    localStorage.setItem("aleph.viewSettings.elements.filter.categories", JSON.stringify(["NAMESPACE"]));
+    stubApi();
+    renderPage();
+    expect(await screen.findByText(/^Files not read: 6\. They are in no score/)).toBeInTheDocument();
+  });
 });

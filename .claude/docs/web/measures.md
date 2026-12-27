@@ -1,0 +1,37 @@
+# Measures in the web app (`web/`)
+
+How the pages of one repository show what was measured: the "Measures" section of the overview, the columns and views of
+the element list, and the "Measures" tab of the element panel. What the numbers mean: [model](../model.md).
+
+## What is said and what is not
+
+- **Not measured is never 0.** `utils/measures.ts` says why a revision has nothing: no file was read, which never asks
+  to index again, or it was not measured. A group absent from an element is "not measured".
+- **A total where files were not read is a lower bound**, and the overview, the element list and the panel say so.
+  Which package holds an unread file is not known, so the words speak of the revision.
+- **Candidates are never added** to the sure numbers. `components/CertainCount.tsx` shows both.
+- **One score per function.** It is always `components/Score.tsx`, which says the part of it that stands in lambdas
+  beside it, unless that is 0.
+- **No verdict.** No colour, word or threshold judges a function; a score is placed within its own repository.
+- **"Index again" only where it would help** (`missingGroupLabel`): where the references of no file were read, another
+  run ends the same way.
+
+## The views of the element list
+
+- `utils/elementViews.ts` holds them: each is filters and an order, and a line saying why an item is where it is. The
+  list starts with "Most depended on": types by fan-in, without test code.
+- `components/ElementsLeftOut.tsx` has a sentence for every filter that leaves something out, set by a view or by hand,
+  and a button. "Show everything" takes all of them away; where only holders of code or test code are left out, the
+  button says that instead. A new filter brings its sentence.
+- What the numbers of a column are is said by `components/ColumnHelp.tsx`, a button in the column's header, so that
+  only two lines stand above the table: what the view shows and what is left out.
+- `?view=` in the address, as the overview's links have it, is put into what the device remembers of the list, once.
+- **A measure the revision lacks** changes what is shown, never silently: without fan numbers (`measures.fanCounted`)
+  the list counts places, under columns of their own; without scores it is ordered by name.
+
+## The chart
+
+- `components/ScoreHistogram.tsx` is a lazy chunk, so that recharts stays out of every other page.
+- One series in `--aleph-chart-bar`, the accent, and no legend. A range with a few functions still shows a sliver.
+- To a screen reader it is one image. Every number in it is also in the text or in a table on request.
+- happy-dom lays nothing out, so a test replaces the chart with `test/chartStub.tsx`.

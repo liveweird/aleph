@@ -24,6 +24,13 @@ describe("usePagedSort", () => {
     expect(result.current.sortParam).toBe("name");
   });
 
+  test("setSort chooses field and direction together", () => {
+    const { result } = renderPagedSort();
+
+    act(() => result.current.setSort("email", "desc"));
+    expect(result.current.sortParam).toBe("-email");
+  });
+
   test("toggleSort on the active field cycles asc → desc → asc; sortParam prefixes '-' for desc", () => {
     const { result } = renderPagedSort();
 

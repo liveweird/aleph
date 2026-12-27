@@ -3,8 +3,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  BROKEN_FILE, DEPENDENCIES, ELEMENTS, HUGE_FILE, INDEXED, MODULE_EDGES, PACKAGE_EDGES, SKIPPED, TEST_ELEMENTS,
-  UNRESOLVED, UNSURE,
+  BROKEN_FILE, DEPENDENCIES, ELEMENTS, FAN, HUGE_FILE, INDEXED, MODULE_EDGES, PACKAGE_EDGES, PAGES,
+  PRODUCT_SPREAD, QUIET, SCORES, SKIPPED, TEST_ELEMENTS, TEST_SPREAD, UNRESOLVED, UNSURE,
 } from "../fixtures/shared.expected.mjs";
 import { loadPending } from "./conformance.mjs";
 import { admin, call, sharedRepository } from "./support.mjs";
@@ -185,3 +185,111 @@ for (const [level, expected] of /** @type {const} */ ([["NAMESPACE", PACKAGE_EDG
     );
   });
 }
+
+/** The elements of the repository whose score the expected answer says: all but what was not read whole. */
+async function scoredElements() {
+  const { own, key } = await theElements();
+  return own
+    .filter((element) => ![BROKEN_FILE, HUGE_FILE].includes(element.path) && element.name !== "(not read)")
+    .map((element) => ({ element, name: key(element.id) }));
+}
+
+/** @param {Record<number, number>} spread */
+const scoreRows = (spread) => Object.entries(spread).map(([score, callables]) => ({ score: Number(score), callables }));
+
+test("every element read has its cognitive total, and what was not read has none", { skip: unserved() }, async () => {
+  const { own } = await theElements();
+  const scored = await scoredElements();
+  assert.deepEqual(
+    Object.fromEntries(scored.map(({ element, name }) => [name, element.measures?.complexity])),
+    Object.fromEntries(scored.map(({ name }) => [name, { cognitive: SCORES[name] ?? 0, inPassed: 0 }])),
+  );
+  const unread = own.filter((element) => element.path === HUGE_FILE || element.name === "(not read)");
+  assert.ok(unread.length > 0);
+  for (const element of unread) assert.equal(element.measures?.complexity, undefined, "not measured is not 0");
+});
+
+test("the list is ordered by score, with what was not measured last either way", { skip: unserved() }, async () => {
+  const { token, id, key } = await theElements();
+  const query = { category: "CALLABLE", test: "false", external: "false", sort: "-cognitive", pageSize: 2 };
+  const { body } = await call("listElements", { token, params: { id }, query, expect: 200 });
+  assert.deepEqual(
+    body.items.map((/** @type {any} */ item) => key(item.id)),
+    Object.keys(PAGES),
+  );
+  for (const sort of ["cognitive", "-cognitive"]) {
+    const items = (await everyRow("listElements", token, { id }, { sort })).items;
+    const scores = items.map((item) => item.measures?.complexity?.cognitive);
+    const measured = scores.filter((score) => score !== undefined);
+    assert.ok(measured.length < scores.length, "what is outside the repository has no score");
+    assert.deepEqual(scores.slice(0, measured.length), measured);
+    const ordered = [...measured].sort((/** @type {number} */ a, /** @type {number} */ b) => (sort === "cognitive" ? a - b : b - a));
+    assert.deepEqual(measured, ordered);
+  }
+});
+
+test("a revision says how the scores of its callables are spread", { skip: unserved("getRevision") }, async () => {
+  const { token, id, own } = await theElements();
+  const { body } = await call("getRevision", { token, params: { id }, expect: 200 });
+  assert.equal(body.measures.rules, 1);
+  assert.equal(typeof body.measures.fanCounted, "boolean");
+  // What the broken file declares is not asserted, and it has nothing that would score.
+  const broken = own.filter((element) => element.path === BROKEN_FILE && element.category === "CALLABLE").length;
+  const product = { ...PRODUCT_SPREAD, 0: PRODUCT_SPREAD[0] + broken };
+  const callables = Object.values(product).reduce((sum, count) => sum + count, 0);
+  assert.deepEqual(body.measures.complexity, {
+    product: { callables, median: 0, p90: 0, p98: 7, max: 7, scores: scoreRows(product) },
+    test: { callables: 1, median: 0, p90: 0, p98: 0, max: 0, scores: scoreRows(TEST_SPREAD) },
+  });
+});
+
+test("the page of an element says what its own code adds, line by line", { skip: unserved("getElement") }, async () => {
+  const { token, id, key } = await theElements();
+  const byName = Object.fromEntries((await scoredElements()).map(({ element, name }) => [name, element]));
+  /** @param {string} name */
+  const page = async (name) => {
+    const { body } = await call("getElement", { token, params: { id, elementId: byName[name].id }, expect: 200 });
+    assert.equal(key(body.id), name);
+    return body.measures.complexity;
+  };
+  // The broken file may add a callable that scores 0, which leaves these percentiles as they are.
+  for (const [name, expected] of Object.entries(PAGES)) {
+    const found = await page(name);
+    assert.deepEqual(found.own, expected.own, name);
+    assert.equal(found.percentile, expected.percentile, name);
+    assert.equal(found.constructs.total, expected.total, name);
+    assert.equal(found.constructs.withPoints, expected.constructs.length, name);
+    const lines = found.constructs.items.map((/** @type {any} */ one) => {
+      assert.equal(one.inPassedFunction, false);
+      return `${one.line} ${one.level} ${one.points} ${one.role}`;
+    });
+    // Two constructs of one line come in either order.
+    assert.deepEqual([...lines].sort(), [...expected.constructs].sort(), name);
+    assert.deepEqual(found.constructs.items.map((/** @type {any} */ one) => one.line), expected.constructs.map((one) => parseInt(one, 10)));
+  }
+  for (const [name, expected] of Object.entries(QUIET)) {
+    const found = await page(name);
+    assert.deepEqual(found.own, { cognitive: 0, inPassed: 0, cyclomatic: 1 }, name);
+    assert.equal(found.percentile, expected.percentile, name);
+    assert.equal(found.constructs, undefined, name);
+  }
+  assert.equal((await page("module:app")).own, undefined, "a module holds no code");
+});
+
+// The index job writes no fan numbers yet. Until it does, what is asserted is that the revision says
+// so and that the group is absent everywhere; from then on, the numbers counted by hand.
+test("fan-in and fan-out count the other elements of a type's level", { skip: unserved("getElement", "getRevision") }, async (t) => {
+  const { token, id, own } = await theElements();
+  const { body: revision } = await call("getRevision", { token, params: { id }, expect: 200 });
+  if (!revision.measures.fanCounted) {
+    assert.ok(own.every((element) => element.measures?.fan === undefined));
+    return t.skip("no fan numbers are written yet");
+  }
+  const byName = Object.fromEntries((await scoredElements()).map(({ element, name }) => [name, element]));
+  for (const [name, expected] of Object.entries(FAN)) {
+    const numbers = { ...expected, possibleFanIn: 0, possibleFanOut: 0 };
+    assert.deepEqual(byName[name].measures.fan, numbers, name);
+    const { body } = await call("getElement", { token, params: { id, elementId: byName[name].id }, expect: 200 });
+    assert.deepEqual(body.measures.fan, { ...numbers, level: "DECLARATION" }, name);
+  }
+});

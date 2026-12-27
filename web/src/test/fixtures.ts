@@ -124,7 +124,7 @@ export function elementSummary(overrides: Partial<Schemas["ElementSummary"]> = {
 
 export function elementDetail(overrides: Partial<Schemas["ElementDetail"]> = {}): Schemas["ElementDetail"] {
   return {
-    ...elementSummary(),
+    ...(elementSummary() as Omit<Schemas["ElementSummary"], "measures">),
     modifiers: ["data"],
     references: 80,
     ancestors: [{ id: 2, name: "cart", qualifiedName: "shop.cart", kind: "jvm.package", category: "NAMESPACE", external: false }],
@@ -133,6 +133,66 @@ export function elementDetail(overrides: Partial<Schemas["ElementDetail"]> = {})
     lineStart: 12,
     lineEnd: 30,
     signature: "data class Cart(val id: Long)",
+    ...overrides,
+  };
+}
+
+/** The spread of a repository whose functions mostly have no branch, with a long tail. */
+export function scoreSpread(overrides: Partial<Schemas["ScoreSpread"]> = {}): Schemas["ScoreSpread"] {
+  return {
+    callables: 1509,
+    median: 0,
+    p90: 5,
+    p98: 18,
+    max: 172,
+    scores: [
+      { score: 0, callables: 900 },
+      { score: 1, callables: 400 },
+      { score: 5, callables: 179 },
+      { score: 18, callables: 29 },
+      { score: 172, callables: 1 },
+    ],
+    ...overrides,
+  };
+}
+
+export function revisionMeasures(overrides: Partial<Schemas["RevisionMeasures"]> = {}): Schemas["RevisionMeasures"] {
+  return {
+    rules: 1,
+    fanCounted: true,
+    complexity: { product: scoreSpread() },
+    ...overrides,
+  };
+}
+
+export function elementMeasures(overrides: Partial<Schemas["ElementMeasures"]> = {}): Schemas["ElementMeasures"] {
+  return {
+    complexity: { cognitive: 172, inPassed: 160 },
+    fan: { fanIn: 12, fanOut: 4, possibleFanIn: 3, possibleFanOut: 0 },
+    ...overrides,
+  };
+}
+
+/** What `getElement` says was measured on a type with a function that registers routes. */
+export function detailMeasures(
+  overrides: Partial<Schemas["ElementDetailMeasures"]> = {},
+): Schemas["ElementDetailMeasures"] {
+  return {
+    complexity: {
+      cognitive: 172,
+      inPassed: 160,
+      own: { cognitive: 14, inPassed: 9, cyclomatic: 8, depth: 3 },
+      percentile: 98,
+      constructs: {
+        total: 9,
+        withPoints: 2,
+        items: [
+          { line: 14, level: 0, points: 1, role: "LOOP", inPassedFunction: false },
+          { line: 16, level: 2, points: 3, inPassedFunction: true },
+        ],
+      },
+    },
+    fan: { fanIn: 12, fanOut: 4, possibleFanIn: 3, possibleFanOut: 1, level: "DECLARATION" },
     ...overrides,
   };
 }

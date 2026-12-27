@@ -184,12 +184,30 @@ was due.
 | Container or candidate only | 1.8% | 1.3% | 2.4% |
 | Not found, or only a prefix found | 1.3% | 1.4% | 1.7% |
 
+## Fan-in and fan-out (2026-12-27)
+
+The same three commits, each indexed by the worker alone (3 GiB, PostgreSQL 18 with default settings in a container of
+its own), on a machine with other work.
+
+| Measure | Toadie | Flow | Lettuce |
+|---|---|---|---|
+| Claimed to published without them, 4 runs | 5.6 to 7.7 s | 6.2 to 11.0 s | 3.6 to 7.0 s |
+| Claimed to published with them, 2 runs | 6.2 to 7.3 s | 6.6 to 8.0 s | 4.4 to 5.6 s |
+| Peak memory without | 91 to 97 MiB | 120 to 121 MiB | 74 to 75 MiB |
+| Peak memory with | 83 to 84 MiB | 116 to 123 MiB | 71 to 74 MiB |
+
+The times differ within the spread of the runs. Peak memory with them is within a few MiB of that without on Flow and
+Lettuce, and 7 to 14 MiB below it on Toadie, for which no cause was looked for.
+The table was taken before getters on the line of their property were read as the property's (version 0.3.0). With
+that, two runs each gave a peak of 100 to 112, 131 to 137 and 85 to 93 MiB, higher with and without fan numbers alike.
+
 ## Roll-ups and weights (2026-12-27)
 
 `aleph.core.Rollup` on generated data, release build, one thread, arm64 container: 527,401 elements (12,201 of them a
 library's), 30,000 files and 3,510,000 dependency rows given file by file, one row in five to the library. Twice each.
 "Local" sends 10 rows in 100 anywhere in the repository, "uniform" all of them, which is the worst case for the sums.
-Measured before a sum also counted its places in test code, which adds 8 bytes to each.
+Measured before a sum also counted its places in test code, which adds 8 bytes to each, and before fan-in and fan-out
+were counted, which adds to each element and, while a file's rows are taken, to each row.
 
 | Measure | Local | Uniform |
 |---|---|---|
@@ -341,6 +359,26 @@ So that they stay this fast:
 - **No sums for the declaration level.** Counted from the dependencies, its graph is inside the limit. Counted with
   plain joins it took 5 s.
 - **Ranges of ids only for the repository.** An external element is walked by `parent_id`.
+
+### Reading what was measured (2026-12-27)
+
+One revision of 400,000 generated elements (200,000 callables, 31,000 rows of measures) beside one of 4,000, on a
+throwaway database in memory, through the API with its session settings, on a machine with a load of 13 to 16. Two runs
+each. "Unknown" is the large revision loaded after the last `ANALYZE`.
+
+| Read | Analyzed | Unknown |
+|---|---|---|
+| "Hardest to read": callables outside tests by `-cognitive` | 28 to 40 ms | 140 to 210 ms |
+| The same, page 500 of 100 rows | 130 to 170 ms | 240 ms |
+| Ascending by `cognitive`, which no index serves | 55 to 85 ms | 280 to 290 ms |
+| The same, page 2,000 | 105 to 145 ms | 400 to 430 ms |
+| Types by `-fanIn` or `-fanOut`, and ascending | 10 to 30 ms | 135 to 270 ms |
+| `getRevision` | 25 to 30 ms | 30 to 40 ms |
+| `getElement` | 2 to 4 ms | 0.3 to 0.7 s |
+
+No index is missing for these. One element of a revision without statistics is slow in the walk up to its ancestors,
+which takes 0.5 s of it; the reads of the measures take under 50 ms each there. `getRevision` was timed while it also
+counted unrelated parts, which the API no longer answers.
 
 ## How far syntax alone gets (2026-12-27)
 

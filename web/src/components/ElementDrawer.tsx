@@ -218,6 +218,8 @@ export default function ElementDrawer({
             {revision.data && (
               <ElementDrawerTabs
                 key={elementId}
+                element={data}
+                revision={revision.data}
                 revisionId={revisionId}
                 elementId={elementId}
                 onOpenElement={onOpenElement}

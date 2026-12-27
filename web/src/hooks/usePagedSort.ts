@@ -68,6 +68,12 @@ export function usePagedSort<F extends string>(
     }
   }
 
+  /** The order chosen by something other than a header, such as a view. */
+  function setSort(field: F, dir: SortDir) {
+    setSortField(field);
+    setSortDir(dir);
+  }
+
   function changePageSize(size: number) {
     setPageSize(size);
     setPage(1);
@@ -82,5 +88,6 @@ export function usePagedSort<F extends string>(
     sortDir,
     sortParam,
     toggleSort,
+    setSort,
   };
 }

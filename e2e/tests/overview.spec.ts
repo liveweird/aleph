@@ -28,26 +28,26 @@ const pages = (page: Page) => page.getByRole("navigation", { name: "Repository p
 
 test("the overview counts what was read and what was not", async ({ adminPage: page }) => {
   await page.goto(`/repositories/${journey.id}`);
-  await expect(fact(page, "Files indexed")).toHaveText("15");
+  await expect(fact(page, "Files indexed")).toHaveText("16");
   await expect(fact(page, "Files with syntax errors")).toHaveText("1");
   await expect(fact(page, "Files skipped")).toHaveText("3");
   await expect(fact(page, "Files no language reads")).toHaveText("3");
-  await expect(fact(page, "Lines read")).toHaveText("105");
+  await expect(fact(page, "Lines read")).toHaveText("147");
   await expect(fact(page, "Message")).toHaveText("A shop");
 
   for (const reason of ["A submodule, which is not read", "A link, which is not followed", "Too large to parse"]) {
     await expect(row(page, "Skipped files by reason", `${reason} 1`)).toBeVisible();
   }
-  for (const counted of ["Module 6", "Type 9", "Callable 20", "Value 4"]) {
+  for (const counted of ["Module 6", "Type 10", "Callable 26", "Value 6"]) {
     await expect(row(page, "Elements", counted)).toBeVisible();
   }
   // Exact, container only, candidate.
-  for (const counted of ["Import 10 0 0", "Inheritance 1 0 0", "Realization 3 0 0", "Extension 1 0 0", "Access 2 0 0"]) {
+  for (const counted of ["Import 10 0 0", "Inheritance 1 0 0", "Realization 3 0 0", "Extension 1 0 0", "Access 10 0 0"]) {
     await expect(row(page, "Dependencies", counted)).toBeVisible();
   }
   const job = page.getByRole("table", { name: "Index jobs" }).getByRole("row").nth(1);
   await expect(job).toContainText("Succeeded");
-  await expect(job).toContainText("16 of 16");
+  await expect(job).toContainText("17 of 17");
 });
 
 test("from an element to what it depends on, and on to the next", async ({ adminPage: page }) => {
@@ -128,7 +128,7 @@ for (const scheme of ["light", "dark"] as const) {
     const page = await newDevice({ colorScheme: scheme, storageState: adminState });
     await page.goto(`/repositories/${journey.id}`);
     await expectScheme(page, scheme);
-    await expect(fact(page, "Lines read")).toHaveText("105");
+    await expect(fact(page, "Lines read")).toHaveText("147");
     await scan(page, "the overview");
 
     await pages(page).getByRole("link", { name: "Elements" }).click();

@@ -4,6 +4,9 @@ import type { components, paths } from "./schema";
 
 export type ElementSummary = components["schemas"]["ElementSummary"];
 export type ElementDetail = components["schemas"]["ElementDetail"];
+export type ElementDetailComplexity = components["schemas"]["ElementDetailComplexity"];
+export type ElementDetailFan = components["schemas"]["ElementDetailFan"];
+export type FlowConstruct = components["schemas"]["FlowConstruct"];
 export type ElementOrigin = components["schemas"]["ElementOrigin"];
 export type DependencyTotals = components["schemas"]["DependencyTotals"];
 export type ElementDependency = components["schemas"]["ElementDependency"];
@@ -14,7 +17,7 @@ type ElementDependencyPage = components["schemas"]["ElementDependencyPage"];
 type UnresolvedReferencePage = components["schemas"]["UnresolvedReferencePage"];
 
 type Query<P extends keyof paths> = paths[P] extends { get: { parameters: { query?: infer Q } } } ? NonNullable<Q> : never;
-type ElementListQuery = Query<"/api/v1/revisions/{id}/elements">;
+export type ElementListQuery = Query<"/api/v1/revisions/{id}/elements">;
 type DependencyListQuery = Query<"/api/v1/revisions/{id}/elements/{elementId}/dependencies">;
 type UnresolvedListQuery = Query<"/api/v1/revisions/{id}/unresolved-references">;
 

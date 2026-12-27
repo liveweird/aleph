@@ -1,0 +1,61 @@
+namespace aleph_api
+
+/// The score of an element's total and the part of it inside passed functions. An element of the
+/// sample that is not named here was not measured.
+priv fn seed_scores(revision: i64) needs { sql.Db } fails { sql.Error } {
+    let scores: [(i64, i64, i64); 13] = [(0, 12, 3), (1, 12, 3), (2, 12, 3), (3, 7, 0), (4, 7, 0), (5, 7, 0), (6, 0, 0), (7, 5, 3), (8, 5, 3), (9, 5, 3), (11, 0, 0), (19, 2, 0), (23, 10, 0)]
+    for (id, total, passed) in scores {
+        let _ = sql"UPDATE elements SET cognitive = ${total}, cognitive_in_passed = ${passed} WHERE revision_id = $revision AND id = $id".exec()?
+    }
+}
+
+/// What the worker would have stored for the sample: scores, fan numbers on some elements and a
+/// flow for two functions.
+priv fn seed_measures(revision: i64) needs { sql.Db } fails { sql.Error } {
+    seed_scores(revision)?
+    // Id, fan-in, fan-out, and what only may be so.
+    let fans: [(i64, i64, i64, i64, i64); 5] = [(0, 0, 1, 0, 0), (4, 2, 0, 1, 0), (5, 1, 0, 0, 2), (8, 0, 1, 0, 3), (23, 0, 2, 0, 0)]
+    for (id, fan_in, fan_out, possible_in, possible_out) in fans {
+        let _ = sql"UPDATE elements SET fan_in = ${fan_in}, fan_out = ${fan_out}, fan_in_possible = ${possible_in}, fan_out_possible = ${possible_out} WHERE revision_id = $revision AND id = $id".exec()?
+    }
+    // Nine constructs, of which three of the five that add are listed; a role nobody knows is last.
+    let _ = sql"INSERT INTO element_measures (revision_id, element_id, own_cognitive, cyclomatic, depth, in_passed, constructs, constructs_with_points, construct_lines, construct_levels, construct_points, construct_roles, construct_passed) VALUES ($revision, 5, 7, 6, 2, 0, 9, 5, CAST('{11,12,13}' AS INTEGER[]), CAST('{0,1,2}' AS INTEGER[]), CAST('{1,2,3}' AS INTEGER[]), CAST('{6,1,99}' AS SMALLINT[]), CAST('{f,f,t}' AS BOOLEAN[])), ($revision, 9, 5, 2, 1, 3, 2, 2, CAST('{16,17}' AS INTEGER[]), CAST('{0,1}' AS INTEGER[]), CAST('{2,3}' AS INTEGER[]), CAST('{9,4}' AS SMALLINT[]), CAST('{f,t}' AS BOOLEAN[]))".exec()?
+}
+
+@tag("db")
+test "what was measured is read from the elements and their rows" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_measure_reads") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_measure_reads")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_sample(revision)?
+
+        // Nothing is measured yet, and an element from outside with a score would not show it.
+        assert !any_measured(revision)?
+        let _ = sql"UPDATE elements SET cognitive = 1, cognitive_in_passed = 0 WHERE revision_id = $revision AND id = 24".exec()?
+        assert !any_measured(revision)?
+
+        // Fan numbers on a member, or outside the repository, do not say that they were counted.
+        assert !any_fan_counted(revision)?
+        let _ = sql"UPDATE elements SET fan_in = 1 WHERE revision_id = $revision AND id IN (5, 24)".exec()?
+        assert !any_fan_counted(revision)?
+
+        seed_measures(revision)?
+        assert any_measured(revision)?
+        assert any_fan_counted(revision)?
+
+        let .Some(flow) = element_measure_row(revision, 5)? else { assert false; return }
+        assert flow.own_cognitive == .Some(7) && flow.cyclomatic == .Some(6) && flow.depth == .Some(2) && flow.in_passed == .Some(0)
+        assert flow.constructs == .Some(9) && flow.constructs_with_points == .Some(5)
+        assert element_measure_row(revision, 6)? is .None
+
+        let listed: Vec<str> = []
+        for one in listed_constructs(revision, 5)? { listed.push("${one.line} ${one.level} ${one.points} ${one.role} ${one.passed}") }
+        assert std.text.join(listed, ", ") == "11 0 1 6 false, 12 1 2 1 false, 13 2 3 99 true"
+        assert listed_constructs(revision, 4)?.len() == 0
+        sql.exec_script("DROP SCHEMA t_measure_reads CASCADE")?
+    }
+}

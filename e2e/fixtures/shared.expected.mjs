@@ -24,11 +24,13 @@ const DISPATCH = `${APP}/Dispatch.kt`;
 const RECEIPT = `${APP}/Receipt.kt`;
 const ARCHIVE = `${APP}/Archive.kt`;
 const AUDIT = `${APP}/Audit.kt`;
+const PRICING = `${APP}/Pricing.kt`;
 const TEST = "app/src/test/kotlin/shop/app/CheckoutTest.kt";
 
 const INT = "external:kotlin.Int";
 const STRING = "external:kotlin.String";
 const BOOLEAN = "external:kotlin.Boolean";
+const INT_ARRAY = "external:kotlin.IntArray";
 const PRINTLN = "external:kotlin.io.println";
 const LIST_OF = "external:kotlin.collections.listOf";
 
@@ -51,7 +53,7 @@ export const SKIPPED = {
 /** The files read as a whole. */
 export const INDEXED = [
   PRICED, ITEM, BOOK, CUSTOMER, ORDER, LABELS,
-  MAIN, ORDER_TEXT, CUSTOMER_TEXT, HANDLERS, DISPATCH, RECEIPT, ARCHIVE, AUDIT, TEST,
+  MAIN, ORDER_TEXT, CUSTOMER_TEXT, HANDLERS, DISPATCH, RECEIPT, ARCHIVE, AUDIT, PRICING, TEST,
 ];
 
 const CONTAINERS = {
@@ -93,6 +95,11 @@ const DECLARED = {
   [RECEIPT]: { Receipt: "class" },
   [ARCHIVE]: { keep: "function" },
   [AUDIT]: { audit: "function" },
+  [PRICING]: {
+    discount: "function", Till: "class", "Till.constructor": "constructor", "Till.cash": "property",
+    "Till.stamps": "property", "Till.pay": "function", "Till.balance": "function", "Till.stamp": "function",
+    "Till.stampCount": "function",
+  },
   [TEST]: { checkoutTotals: "function" },
 };
 
@@ -167,6 +174,23 @@ export const DEPENDENCIES = [
   [`${DISPATCH}#dispatch`, "return_type", INT, 3],
   [`${DISPATCH}#dispatch`, "instantiates", `${HANDLERS}#FastHandler`, 5],
   [`${DISPATCH}#dispatch`, "instantiates", `${HANDLERS}#SlowHandler`, 5],
+  [`${PRICING}#discount`, "parameter_type", INT_ARRAY, 4],
+  [`${PRICING}#discount`, "parameter_type", BOOLEAN, 4],
+  [`${PRICING}#discount`, "return_type", INT, 4],
+  [`${PRICING}#Till.cash`, "property_type", INT, 23],
+  [`${PRICING}#Till.stamps`, "property_type", INT, 24],
+  [`${PRICING}#Till.constructor`, "parameter_type", INT, 26],
+  [`${PRICING}#Till.constructor`, "writes", `${PRICING}#Till.cash`, 27],
+  [`${PRICING}#Till.constructor`, "writes", `${PRICING}#Till.stamps`, 28],
+  [`${PRICING}#Till.pay`, "parameter_type", INT, 31],
+  [`${PRICING}#Till.pay`, "writes", `${PRICING}#Till.cash`, 32],
+  [`${PRICING}#Till.pay`, "reads", `${PRICING}#Till.cash`, 32],
+  [`${PRICING}#Till.balance`, "return_type", INT, 35],
+  [`${PRICING}#Till.balance`, "reads", `${PRICING}#Till.cash`, 35],
+  [`${PRICING}#Till.stamp`, "writes", `${PRICING}#Till.stamps`, 38],
+  [`${PRICING}#Till.stamp`, "reads", `${PRICING}#Till.stamps`, 38],
+  [`${PRICING}#Till.stampCount`, "return_type", INT, 41],
+  [`${PRICING}#Till.stampCount`, "reads", `${PRICING}#Till.stamps`, 41],
   [TEST, "imports", `${BOOK}#Book`, 3],
   [`${TEST}#checkoutTotals`, "calls", LIST_OF, 6],
   [`${TEST}#checkoutTotals`, "instantiates", `${BOOK}#Book`, 7],
@@ -234,3 +258,86 @@ export const PACKAGE_EDGES = [
  * @type {[string, string, Record<string, number>][]}
  */
 export const MODULE_EDGES = [["module:app", "module:core", { IMPORT: 8, CALL: 7, TYPE_USE: 3 }]];
+
+/**
+ * The cognitive total of each element that has one other than 0, under the rules of version 1
+ * (`model.md`, "Complexity"). Every other element of a file that was read, and every module and
+ * package that holds one, has 0. No file of the fixture has a lambda, so no score has a part inside
+ * passed functions.
+ *
+ * `discount` of Pricing.kt: the loop 1, the `if` inside it 2, its run of `&&` 1, the `else if` 1, the
+ * `else` 1 and the `when` 1. `dispatch`: the `if` 1 and its `else` 1.
+ *
+ * @type {Record<string, number>}
+ */
+export const SCORES = {
+  "module:shop": 9,
+  "module:app": 9,
+  "set:app/main": 9,
+  "package:app/main/shop.app": 9,
+  [PRICING]: 7,
+  [`${PRICING}#discount`]: 7,
+  [DISPATCH]: 2,
+  [`${DISPATCH}#dispatch`]: 2,
+};
+
+/**
+ * The callables of the fixture that are counted in the spread of the product, by their score: those
+ * written outside tests that are no constructor, without what the broken file declares. In all 20.
+ *
+ * @type {Record<number, number>}
+ */
+export const PRODUCT_SPREAD = { 0: 18, 2: 1, 7: 1 };
+
+/** The same for test code: `checkoutTotals`. */
+export const TEST_SPREAD = { 0: 1 };
+
+/**
+ * The page of some elements: what its own code adds, where it stands among the 20 callables of the
+ * product, and its constructs as `line level points role`. `dispatch` is above 18 of them (90 in a
+ * hundred) and `discount` above 19 (95).
+ */
+export const PAGES = {
+  [`${PRICING}#discount`]: {
+    own: { cognitive: 7, inPassed: 0, cyclomatic: 6, depth: 2 },
+    percentile: 95,
+    // The seventh is the case of the `when`, which adds nothing to this score.
+    total: 7,
+    constructs: ["6 0 1 LOOP", "7 1 2 BRANCH", "7 1 1 OPERATOR", "9 1 1 ALTERNATIVE", "11 1 1 OTHERWISE", "15 0 1 SWITCH"],
+  },
+  [`${DISPATCH}#dispatch`]: {
+    own: { cognitive: 2, inPassed: 0, cyclomatic: 2, depth: 1 },
+    percentile: 90,
+    total: 2,
+    constructs: ["5 0 1 BRANCH", "5 0 1 OTHERWISE"],
+  },
+};
+
+/** Adds no point: no depth is kept and no construct listed. The percentile is of a callable alone. */
+export const QUIET = /** @type {Record<string, { percentile?: number }>} */ ({
+  [`${PRICING}#Till.pay`]: { percentile: 0 },
+  // A constructor is not counted in the spread, and test code not among the product's.
+  [`${PRICING}#Till.constructor`]: {},
+  [`${TEST}#checkoutTotals`]: {},
+  [`${PRICING}#Till`]: {},
+});
+
+/**
+ * Fan-in and fan-out of types, at the level of declarations: other declarations that are joined to
+ * it for sure, both in the repository, those in test code not counted. An import is written in a
+ * file, so it counts for none.
+ *
+ * `Item`: used by `Book` and `Order`, uses `Priced`. `Book`: used by `main` (and by the test, not
+ * counted), uses `Item`. `Customer`: used by `Order`, `label`, `main`, the `describe` of
+ * CustomerText.kt and `summary`. `Order`: used by `main` and the `describe` of OrderText.kt, uses
+ * `Customer` and `Item`.
+ *
+ * @type {Record<string, { fanIn: number, fanOut: number }>}
+ */
+export const FAN = {
+  [`${ITEM}#Item`]: { fanIn: 2, fanOut: 1 },
+  [`${BOOK}#Book`]: { fanIn: 1, fanOut: 1 },
+  [`${CUSTOMER}#Customer`]: { fanIn: 5, fanOut: 0 },
+  [`${ORDER}#Order`]: { fanIn: 2, fanOut: 2 },
+  [`${PRICING}#Till`]: { fanIn: 0, fanOut: 0 },
+};

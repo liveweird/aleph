@@ -1,0 +1,177 @@
+import type { ReactNode } from "react";
+import { Alert, Anchor, Stack, Text, Title } from "@mantine/core";
+import { useQuery } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
+import { Link as RouterLink } from "react-router-dom";
+import { listElements, type ElementListQuery, type ElementSummary } from "../api/elements";
+import type { Revision } from "../api/revisions";
+import { useElementSelection } from "../hooks/useElementSelection";
+import { useRevisionGone } from "../hooks/useRevisionGone";
+import { ELEMENT_VIEW_NAMES, ELEMENT_VIEWS, shownSort, type ElementViewName } from "../utils/elementViews";
+import { formatCount } from "../utils/format";
+import { missingGroupLabel, UNMEASURED_LABELS, unmeasured, unreadFiles } from "../utils/measures";
+import { loadErrorMessage } from "../utils/saveError";
+import CertainCount from "./CertainCount";
+import CodeText from "./CodeText";
+import ElementLink from "./ElementLink";
+import ElementPanel from "./ElementPanel";
+import Facts from "./Facts";
+import NotComputed from "./NotComputed";
+import Score from "./Score";
+import ScoreSpreadView from "./ScoreSpreadView";
+
+/** What the list is asked for to find the first of a view. */
+function firstOf(name: ElementViewName, fan: boolean): ElementListQuery {
+  const view = ELEMENT_VIEWS[name];
+  const sort = shownSort(view.field, view.dir, { complexity: true, fan });
+  return {
+    page: 1,
+    pageSize: 1,
+    sort: `${sort.dir === "desc" ? "-" : ""}${sort.field}`,
+    category: view.categories,
+    external: false,
+    test: false,
+    origin: view.origin || undefined,
+  };
+}
+
+/** The first element of one question's list, with the number that put it there. */
+function TopElement({
+  revisionId,
+  query,
+  number,
+  onOpen,
+}: {
+  revisionId: number;
+  query: ElementListQuery;
+  number: (element: ElementSummary) => ReactNode;
+  onOpen: (elementId: number) => void;
+}) {
+  const { t } = useTranslation();
+  const { data, isError, error } = useQuery({
+    queryKey: ["elements", revisionId, "first", query],
+    queryFn: () => listElements(revisionId, query),
+  });
+  useRevisionGone(error);
+  if (isError) return <Text size="sm">{loadErrorMessage(error, t)}</Text>;
+  if (!data) return "…";
+  if (data.items.length === 0) return <NotComputed>{t("measures.answer.none")}</NotComputed>;
+  const element = data.items[0];
+  return (
+    <Stack gap={2} align="flex-start">
+      <ElementLink name={element.name} onOpen={() => onOpen(element.id)} />
+      <Text size="xs" c="dimmed">
+        <CodeText text={element.qualifiedName} />
+      </Text>
+      <Text size="sm">{number(element)}</Text>
+    </Stack>
+  );
+}
+
+/** One line per question: the element that leads, and the way to the whole list. */
+function Questions({ revision, onOpen }: { revision: Revision; onOpen: (elementId: number) => void }) {
+  const { t } = useTranslation();
+  const fan = revision.measures?.fanCounted === true;
+
+  const fanNumber = (label: string, way: "fanIn" | "fanOut", possible: "possibleFanIn" | "possibleFanOut") =>
+    function number(element: ElementSummary) {
+      const found = element.measures?.fan;
+      if (!found) return t("measures.notMeasured");
+      return (
+        <>
+          {label}: <CertainCount totals={{ exact: found[way], container: 0, candidate: found[possible] }} computed />
+        </>
+      );
+    };
+  const fanAnswer = (name: ElementViewName, number: (element: ElementSummary) => ReactNode) => {
+    if (!fan) return <NotComputed>{t(missingGroupLabel(revision))}</NotComputed>;
+    return <TopElement revisionId={revision.id} query={firstOf(name, fan)} number={number} onOpen={onOpen} />;
+  };
+
+  const answers: Record<ElementViewName, ReactNode> = {
+    hardest: revision.measures?.complexity ? (
+      <TopElement
+        revisionId={revision.id}
+        query={firstOf("hardest", true)}
+        onOpen={onOpen}
+        number={(element) =>
+          element.measures?.complexity ? (
+            <>
+              {t("measures.answer.score")}: <Score score={element.measures.complexity} />
+            </>
+          ) : (
+            t("measures.notMeasured")
+          )
+        }
+      />
+    ) : (
+      <NotComputed>{t("measures.spread.noComplexity")}</NotComputed>
+    ),
+    dependedOn: fanAnswer("dependedOn", fanNumber(t("elements.usedBy"), "fanIn", "possibleFanIn")),
+    reaches: fanAnswer("reaches", fanNumber(t("measures.column.uses"), "fanOut", "possibleFanOut")),
+  };
+
+  return (
+    <Facts
+      cols={{ base: 1, md: 3 }}
+      items={ELEMENT_VIEW_NAMES.map((name) => {
+        const question = t(ELEMENT_VIEWS[name].label);
+        return {
+          label: question,
+          value: (
+            <Stack gap={4} align="flex-start">
+              {answers[name]}
+              <Anchor
+                component={RouterLink}
+                to={`/repositories/${revision.repositoryId}/elements?view=${name}`}
+                size="xs"
+                underline="always"
+                aria-label={t("measures.answer.showListAria", { question })}
+              >
+                {t("measures.answer.showList")}
+              </Anchor>
+            </Stack>
+          ),
+        };
+      })}
+    />
+  );
+}
+
+function Spread({ revision }: { revision: Revision }) {
+  const { t } = useTranslation();
+  const complexity = revision.measures?.complexity;
+  return (
+    <Stack gap="sm">
+      <Title order={4} size="h5">
+        {t("measures.spread.title")}
+      </Title>
+      {complexity?.product ? (
+        <ScoreSpreadView spread={complexity.product} />
+      ) : (
+        <NotComputed>{t(complexity ? "measures.spread.none" : "measures.spread.noComplexity")}</NotComputed>
+      )}
+    </Stack>
+  );
+}
+
+/** What the measures of a revision say first: who leads each question, and how the difficulty is spread. */
+export default function MeasuresOverview({ revision }: { revision: Revision }) {
+  const { t, i18n } = useTranslation();
+  const selection = useElementSelection(revision.id);
+  const why = unmeasured(revision);
+  if (why) return <NotComputed>{t(UNMEASURED_LABELS[why])}</NotComputed>;
+  const unread = unreadFiles(revision);
+  return (
+    <Stack gap="md">
+      {unread > 0 && (
+        <Alert color="gray" variant="light">
+          {t("measures.notice.lowerBound", { value: formatCount(unread, i18n.resolvedLanguage) })}
+        </Alert>
+      )}
+      <Questions revision={revision} onOpen={selection.open} />
+      <Spread revision={revision} />
+      <ElementPanel revisionId={revision.id} selection={selection} />
+    </Stack>
+  );
+}

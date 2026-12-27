@@ -63,7 +63,16 @@ priv fn seed_large(revision: i64) needs { sql.Db } fails { sql.Error } {
     // module, and what its package and files are numbered after.
     let ends = sql"SELECT d.kind_id, d.certainty, d.count, d.source_id AS s, d.target_id AS t, CASE WHEN d.source_id < ${SECOND_MODULE} THEN 0 WHEN d.source_id < ${LIBRARY} THEN ${SECOND_MODULE} ELSE ${LIBRARY} END AS sm, CASE WHEN d.target_id < ${SECOND_MODULE} THEN 0 WHEN d.target_id < ${LIBRARY} THEN ${SECOND_MODULE} ELSE ${LIBRARY} END AS tm, CASE WHEN d.source_id < ${SECOND_MODULE} THEN 0 WHEN d.source_id < ${LIBRARY} THEN ${SOURCE_SET} ELSE ${LIBRARY} END AS sb, CASE WHEN d.target_id < ${SECOND_MODULE} THEN 0 WHEN d.target_id < ${LIBRARY} THEN ${SOURCE_SET} ELSE ${LIBRARY} END AS tb FROM dependencies AS d WHERE d.revision_id = ${revision}"
     let _ = sql"INSERT INTO dependency_rollups (revision_id, level, source_id, target_id, kind_id, certainty, count, test_count) SELECT ${revision}, l.level, CASE l.level WHEN 'MODULE' THEN e.sm WHEN 'NAMESPACE' THEN e.sb + 1 ELSE CASE WHEN e.sb = ${LIBRARY} THEN ${LIBRARY} + 1 ELSE e.sb + 2 + (e.s - e.sb - 2) / 3 * 3 END END, CASE l.level WHEN 'MODULE' THEN e.tm WHEN 'NAMESPACE' THEN e.tb + 1 ELSE CASE WHEN e.tb = ${LIBRARY} THEN ${LIBRARY} + 1 ELSE e.tb + 2 + (e.t - e.tb - 2) / 3 * 3 END END, e.kind_id, e.certainty, sum(e.count), 0 FROM (${ends}) AS e CROSS JOIN (VALUES ('MODULE'), ('NAMESPACE'), ('FILE')) AS l(level) GROUP BY 2, 3, 4, 5, 6".exec()?
+    seed_large_measures(revision)?
     let _ = sql"INSERT INTO unresolved_references (revision_id, id, source_id, kind_id, reason, count, first_line, name) SELECT ${revision}, i, 4 + 3 * (i % ${STALE_FILES}), k.id, 'NOT_FOUND', 1, 1, 'name' || i FROM generate_series(0, 9999) AS i CROSS JOIN kinds AS k WHERE k.target = 'DEPENDENCY' AND k.name = 'stale.calls'".exec()?
+}
+
+/// A score and fan numbers on everything inside the repository, and what each function's code adds.
+priv fn seed_large_measures(revision: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE elements SET cognitive = id % 23, cognitive_in_passed = 0, fan_in = id % 11, fan_out = id % 7, fan_in_possible = 0, fan_out_possible = 1 WHERE revision_id = ${revision} AND NOT is_external".exec()?
+    let _ = sql"INSERT INTO element_measures (revision_id, element_id, own_cognitive, cyclomatic, depth, in_passed, constructs, constructs_with_points, construct_lines, construct_levels, construct_points, construct_roles, construct_passed) SELECT revision_id, id, cognitive, 2, 1, 0, 1, 1, CAST('{7}' AS INTEGER[]), CAST('{0}' AS INTEGER[]), CAST('{1}' AS INTEGER[]), CAST('{1}' AS SMALLINT[]), CAST('{f}' AS BOOLEAN[]) FROM elements WHERE revision_id = ${revision} AND category = 'CALLABLE' AND cognitive > 0".exec()?
+    let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) SELECT revision_id, 'cognitive.product', CAST(cognitive AS TEXT), count(*) FROM elements WHERE revision_id = ${revision} AND category = 'CALLABLE' AND cognitive IS NOT NULL GROUP BY revision_id, cognitive".exec()?
+    let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES (${revision}, 'measures', '1')".exec()?
 }
 
 /// What the reads of one revision answered: those that failed, and every body in order.
@@ -98,6 +107,14 @@ priv fn read_paths(revision: i64) -> Vec<str> {
         "${base}/elements/${SOURCE_SET}/dependencies?direction=INCOMING",
         "${base}/unresolved-references?pageSize=100&page=100",
         "${base}/unresolved-references?pageSize=100&elementId=0&sort=name",
+        // What was measured: the sorts, the revision and the page of a type and of a function.
+        base.clone(),
+        "${base}/elements?category=CALLABLE&test=false&external=false&sort=-cognitive",
+        "${base}/elements?sort=cognitive&pageSize=100",
+        "${base}/elements?category=TYPE&sort=-fanIn",
+        "${base}/elements?sort=fanOut",
+        "${base}/elements/3",
+        "${base}/elements/4",
     ]
 }
 
@@ -141,7 +158,7 @@ test "the reads of a revision stay quick and whole without its statistics and wi
     provide { std.sys.Host, sql.pg.Open(loading) } {
         fresh_schema("t_statistics")?
         // Nothing but this test may take statistics.
-        for table in ["elements", "dependencies", "dependency_rollups", "unresolved_references"] {
+        for table in ["elements", "element_measures", "dependencies", "dependency_rollups", "unresolved_references"] {
             sql.exec_script("ALTER TABLE ${table} SET (autovacuum_enabled = false)")?
         }
         let admin = add_admin("admin@example.test")?
@@ -150,7 +167,7 @@ test "the reads of a revision stay quick and whole without its statistics and wi
         second = seeded_revision(job_target("two", admin)?, admin, "READY", true)?
         seed_large(first)?
     }
-    let analyze = "ANALYZE elements; ANALYZE dependencies; ANALYZE dependency_rollups; ANALYZE unresolved_references"
+    let analyze = "ANALYZE elements; ANALYZE element_measures; ANALYZE dependencies; ANALYZE dependency_rollups; ANALYZE unresolved_references"
     let never = Answers { failed: "", bodies: [] }
     let stale = Answers { failed: "", bodies: [] }
     // Statistics have never been taken.

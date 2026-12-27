@@ -105,6 +105,7 @@ priv struct RevisionResponse {
     @std.Json(omit_empty) elements: Option<Vec<ElementCount>>,
     @std.Json(omit_empty) dependencies: Option<Vec<CategoryDependencies>>,
     @std.Json(omit_empty) resolution: Option<ResolutionResponse>,
+    @std.Json(omit_empty) measures: Option<RevisionMeasuresResponse>,
 }
 
 @derive(std.Json)
@@ -143,7 +144,8 @@ priv fn analysed(counts: [CountRecord]) -> bool {
     false
 }
 
-priv fn counted(counts: [CountRecord], metric: str, key: str) -> i64 {
+/// The count of `metric` and `key`: what has no row is 0.
+pub fn counted(counts: [CountRecord], metric: str, key: str) -> i64 {
     for count in counts {
         if count.metric == metric && count.key == key { return count.value }
     }
@@ -220,7 +222,9 @@ priv fn resolution_of(counts: [CountRecord]) -> ResolutionResponse {
 }
 
 /// The revision with what `counts` says it holds. A count without a row is zero.
-priv fn revision_response(revision: RevisionRecord, counts: [CountRecord], components: [ComponentRecord]) -> RevisionResponse {
+priv fn revision_response(
+    revision: RevisionRecord, counts: [CountRecord], components: [ComponentRecord], move measures: Option<RevisionMeasuresResponse>,
+) -> RevisionResponse {
     let files = FileTotals { indexed: 0, syntax_errors: 0, skipped: 0, no_language: 0, without_references: 0 }
     let skipped: Vec<ReasonCount> = []
     let unlisted: Vec<ReasonCount> = []
@@ -251,7 +255,7 @@ priv fn revision_response(revision: RevisionRecord, counts: [CountRecord], compo
     RevisionResponse {
         id: revision.id, repository_id: revision.repository_id, job_id: revision.job_id, status: revision.status.clone(), commit,
         indexed_at: revision.indexed_at, discarded_at: revision.discarded_at, components: made_by, files, skipped, unlisted,
-        plugins, bytes, lines, elements, dependencies, resolution,
+        plugins, bytes, lines, elements, dependencies, resolution, measures,
     }
 }
 
@@ -270,10 +274,17 @@ pub fn get_revision(req: http.Request) -> http.Response needs { sql.Db } fails {
         .Ok(found) => found,
         .Err(refusal) => return move refusal,
     }
-    let .Some(revision) = find_revision(id)? else { return no_such_revision() }
-    let counts = revision_counts(id)?
-    let components = revision_components(id)?
-    http.Response.json(200, revision_response(revision, counts.view_of(), components.view_of()))
+    // What was measured is partly read from the elements, which a sweep takes away.
+    sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
+        provide { sql.InTx(tx.id()) } {
+            one_snapshot()?
+            let .Some(revision) = find_revision(id)? else { return no_such_revision() }
+            let counts = revision_counts(id)?
+            let components = revision_components(id)?
+            let measures = revision_measures(id, counts.view_of(), components.view_of())?
+            http.Response.json(200, revision_response(revision, counts.view_of(), components.view_of(), measures))
+        }
+    })?
 }
 
 pub fn list_revision_files(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {

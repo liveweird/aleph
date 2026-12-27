@@ -620,8 +620,9 @@ paths:
       operationId: getRevision
       summary: Fetch a revision
       description: |
-        Any signed-in user. The commit a revision was made from, what produced it, what it holds and
-        how much of it stayed unresolved. A revision that is not there, or not readable, is `404`.
+        Any signed-in user. The commit a revision was made from, what produced it, what it holds, how
+        much of it stayed unresolved and, where it was measured, how hard its code is to read
+        (`measures`). A revision that is not there, or not readable, is `404`.
       responses:
         '200':
           description: OK
@@ -678,10 +679,13 @@ paths:
       description: |
         Any signed-in user. A revision that is not there, or not readable, is `404`.
 
-        - Sortable fields: `id`, `name`, `qualifiedName`, `depIn`, `depOut`; one of them. Default is
-          `id`; `id` ascending is always appended as a deterministic tiebreaker. `depIn` orders by
-          `usedBy.exact` and `usedBy.container` added up, `depOut` by the same of `dependsOn`:
-          candidates do not count.
+        - Sortable fields: `id`, `name`, `qualifiedName`, `depIn`, `depOut`, `cognitive`, `fanIn`,
+          `fanOut`; one of them. Default is `id`; `id` ascending is always appended as a
+          deterministic tiebreaker. `depIn` orders by `usedBy.exact` and `usedBy.container` added up,
+          `depOut` by the same of `dependsOn`: candidates do not count.
+        - `cognitive`, `fanIn` and `fanOut` order by `measures.complexity.cognitive`,
+          `measures.fan.fanIn` and `measures.fan.fanOut`; the possible fan numbers do not count.
+          An element without the value comes last, whichever way the list is ordered.
         - `q`: case-insensitive substring match on the name.
         - Filters: `parentId` (the children of one element), `category` and `kind` (lists: any of
           them), `external`, `test`, `origin`. An id the revision does not have, or a kind no plugin
@@ -733,7 +737,8 @@ paths:
       operationId: getElement
       summary: Fetch an element
       description: |
-        Any signed-in user. An element with what its declaration says and the elements around it.
+        Any signed-in user. An element with what its declaration says, the elements around it and,
+        where it was measured, what its own code adds and what it is made of (`measures`).
         A revision that is not there, or not readable, is `404`. So is an element the revision does not have.
       responses:
         '200':
@@ -1798,6 +1803,57 @@ components:
                 properties:
                   kind: { type: string }
                   tally: { $ref: '#/components/schemas/ResolutionTally' }
+        measures: { $ref: '#/components/schemas/RevisionMeasures' }
+
+    RevisionMeasures:
+      type: object
+      required: [rules, fanCounted]
+      description: >-
+        What was measured on the revision. Absent from a revision made without measuring: index the
+        repository again. A group that is absent was not measured, which is never the same as 0.
+      properties:
+        rules:
+          type: integer
+          format: int32
+          minimum: 1
+          description: The version of the rules the scores were made by.
+        fanCounted:
+          type: boolean
+          description: Whether fan-in and fan-out were counted. Where false, no element has `measures.fan`.
+        complexity:
+          type: object
+          description: >-
+            How the cognitive totals of the callables are spread, apart for those written by hand
+            outside tests (`product`), for test code (`test`) and for generated code (`generated`).
+            Constructors and initialisers are in none of them. A population without a callable is
+            absent. The whole group is absent where nothing could be measured, as when no file was
+            read.
+          properties:
+            product: { $ref: '#/components/schemas/ScoreSpread' }
+            test: { $ref: '#/components/schemas/ScoreSpread' }
+            generated: { $ref: '#/components/schemas/ScoreSpread' }
+
+    ScoreSpread:
+      type: object
+      required: [callables, median, p90, p98, max, scores]
+      description: >-
+        The cognitive totals of one population of callables. `median`, `p90` and `p98` are the lowest
+        score that at least 50, 90 and 98 per cent of them do not exceed.
+      properties:
+        callables: { type: integer, format: int64, minimum: 1 }
+        median: { type: integer, format: int64, minimum: 0 }
+        p90: { type: integer, format: int64, minimum: 0 }
+        p98: { type: integer, format: int64, minimum: 0 }
+        max: { type: integer, format: int64, minimum: 0 }
+        scores:
+          type: array
+          description: Each score that a callable has, the lowest first, with how many have it.
+          items:
+            type: object
+            required: [score, callables]
+            properties:
+              score: { type: integer, format: int64, minimum: 0 }
+              callables: { type: integer, format: int64, minimum: 1 }
 
     ResolutionTally:
       type: object
@@ -1881,6 +1937,131 @@ components:
         category: { $ref: '#/components/schemas/ElementCategory' }
         external: { type: boolean, description: Declared outside the repository. }
 
+    ElementMeasures:
+      type: object
+      description: >-
+        What was measured on an element. Each group is absent where it was not measured, which is
+        never the same as 0.
+      properties:
+        complexity: { $ref: '#/components/schemas/ElementComplexity' }
+        fan: { $ref: '#/components/schemas/ElementFan' }
+
+    ElementComplexity:
+      type: object
+      required: [cognitive, inPassed]
+      description: >-
+        How hard the element is to read: its own code and everything inside it. Absent where nothing
+        of it was measured. Where only some was, as in a package with a file that was not read, the
+        sum of that.
+      properties:
+        cognitive: { type: integer, format: int64, minimum: 0, description: The cognitive complexity. }
+        inPassed:
+          type: integer
+          format: int64
+          minimum: 0
+          description: >-
+            The part of `cognitive` that stands in passed functions, such as lambdas. Part of it,
+            never beside it.
+
+    ElementFan:
+      type: object
+      required: [fanIn, fanOut, possibleFanIn, possibleFanOut]
+      description: >-
+        How many other elements of the element's own level it is joined to. The `possible` numbers
+        count those joined only by candidates: they are never added to the others, and the truth lies
+        between.
+      properties:
+        fanIn: { type: integer, format: int32, minimum: 0, description: "Elements that use it, for sure." }
+        fanOut: { type: integer, format: int32, minimum: 0, description: "Elements it uses, for sure." }
+        possibleFanIn: { type: integer, format: int32, minimum: 0, description: Elements that only may use it. }
+        possibleFanOut: { type: integer, format: int32, minimum: 0, description: Elements it only may use. }
+
+    ElementDetailMeasures:
+      allOf:
+        - $ref: '#/components/schemas/ElementMeasures'
+        - type: object
+          properties:
+            complexity: { $ref: '#/components/schemas/ElementDetailComplexity' }
+            fan: { $ref: '#/components/schemas/ElementDetailFan' }
+
+    ElementDetailComplexity:
+      allOf:
+        - $ref: '#/components/schemas/ElementComplexity'
+        - type: object
+          properties:
+            own:
+              type: object
+              required: [cognitive, inPassed, cyclomatic]
+              description: >-
+                What the element's own code measures, without the elements inside it. Absent on a
+                module and a package, which hold no code.
+              properties:
+                cognitive: { type: integer, format: int64, minimum: 0 }
+                inPassed:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                  description: The part of `cognitive` that stands in passed functions.
+                cyclomatic: { type: integer, format: int32, minimum: 1 }
+                depth:
+                  type: integer
+                  format: int32
+                  minimum: 0
+                  description: >-
+                    The deepest nesting. Absent where it was not kept, as for code that adds no point,
+                    which does not say that it is 0.
+            percentile:
+              type: integer
+              format: int32
+              minimum: 0
+              maximum: 100
+              description: >-
+                The share of the callables of the `product` spread, in whole per cent rounded down,
+                whose total is lower than this one's. Only on a callable that is counted there.
+            constructs:
+              type: object
+              required: [total, withPoints, items]
+              description: >-
+                The constructs of the element's own code. Absent where none adds a point.
+              properties:
+                total: { type: integer, format: int32, minimum: 0, description: All of them. }
+                withPoints: { type: integer, format: int32, minimum: 1, description: Those that add to the score. }
+                items:
+                  type: array
+                  maxItems: 50
+                  description: The first 50 that add to the score, by line.
+                  items: { $ref: '#/components/schemas/FlowConstruct' }
+
+    FlowConstruct:
+      type: object
+      required: [line, level, points, inPassedFunction]
+      properties:
+        line: { type: integer, format: int32, minimum: 1 }
+        level:
+          type: integer
+          format: int32
+          minimum: 0
+          description: The branches, switches, loops, handlers and passed functions around it.
+        points: { type: integer, format: int32, minimum: 1, description: What it adds to the cognitive score. }
+        role:
+          type: string
+          enum:
+            [BRANCH, ALTERNATIVE, OTHERWISE, SWITCH, CASE, LOOP, HANDLER, JUMP, OPERATOR, FURTHER_OPERATOR, PASSED_FUNCTION]
+          description: >-
+            What it does to the flow. Absent for a construct of a kind that this version of Aleph does
+            not know.
+        inPassedFunction: { type: boolean, description: Whether a passed function is around it. }
+
+    ElementDetailFan:
+      allOf:
+        - $ref: '#/components/schemas/ElementFan'
+        - type: object
+          required: [level]
+          properties:
+            level:
+              allOf: [{ $ref: '#/components/schemas/Level' }]
+              description: The element's own level, at which the numbers count.
+
     ElementSummary:
       type: object
       required: [id, name, qualifiedName, kind, category, external, test, origin, size, dependsOn, usedBy, unresolved]
@@ -1920,6 +2101,9 @@ components:
           format: int64
           minimum: 0
           description: References written in it, or anything inside it, that stayed unresolved.
+        measures:
+          allOf: [{ $ref: '#/components/schemas/ElementMeasures' }]
+          description: Absent where nothing was measured on the element.
 
     ElementDetail:
       allOf:
@@ -1964,6 +2148,7 @@ components:
               type: array
               items: { $ref: '#/components/schemas/ElementRef' }
               description: The elements around it, the outermost first. For display.
+            measures: { $ref: '#/components/schemas/ElementDetailMeasures' }
 
     ElementPage:
       type: object

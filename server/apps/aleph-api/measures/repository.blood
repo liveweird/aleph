@@ -1,0 +1,46 @@
+/// What a revision measured, beside the columns of its elements. The caller reads it in one
+/// snapshot (`one_snapshot`), as the elements. These reads hide the revision from the planner, so
+/// that they stay quick in one it has no statistics of.
+namespace aleph_api
+
+/// Whether anything of the repository was measured: a root of it has a score. Elements from outside
+/// are roots too and never have one.
+pub fn any_measured(revision: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS (SELECT 1 FROM elements WHERE revision_id = ${hidden_revision(revision)} AND parent_id IS NULL AND NOT is_external AND cognitive IS NOT NULL)".scalar<bool>()?
+}
+
+/// Whether fan numbers were counted: a root of the repository has them.
+pub fn any_fan_counted(revision: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS (SELECT 1 FROM elements WHERE revision_id = ${hidden_revision(revision)} AND parent_id IS NULL AND NOT is_external AND fan_in IS NOT NULL)".scalar<bool>()?
+}
+
+/// What only the page of one element shows. Each group is whole or absent.
+@derive(sql.Row)
+pub struct MeasureRecord {
+    pub own_cognitive: Option<i64>,
+    pub cyclomatic: Option<i64>,
+    pub depth: Option<i64>,
+    pub in_passed: Option<i64>,
+    pub constructs: Option<i64>,
+    pub constructs_with_points: Option<i64>,
+}
+
+/// The row of an element, which only one that has something to list has.
+pub fn element_measure_row(revision: i64, id: i64) -> Option<MeasureRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT own_cognitive, cyclomatic, depth, in_passed, constructs, constructs_with_points FROM element_measures WHERE revision_id = ${hidden_revision(revision)} AND element_id = $id".query_opt<MeasureRecord>()?
+}
+
+@derive(sql.Row, Copy)
+pub struct ConstructRecord {
+    pub line: i64,
+    pub level: i64,
+    pub points: i64,
+    /// The core's number for what it does.
+    pub role: i64,
+    pub passed: bool,
+}
+
+/// The constructs that are listed for an element, in the order they were stored: by line.
+pub fn listed_constructs(revision: i64, id: i64) -> Vec<ConstructRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT c.line, c.level, c.points, c.role, c.passed FROM element_measures AS m CROSS JOIN LATERAL unnest(m.construct_lines, m.construct_levels, m.construct_points, m.construct_roles, m.construct_passed) WITH ORDINALITY AS c(line, level, points, role, passed, at) WHERE m.revision_id = ${hidden_revision(revision)} AND m.element_id = $id ORDER BY c.at".query_as<ConstructRecord>()?
+}

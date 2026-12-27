@@ -12,6 +12,8 @@ import CodeText from "./CodeText";
 import DataTable from "./DataTable";
 import Facts, { type Fact } from "./Facts";
 import GraphCategoryGlyph from "./GraphCategoryGlyph";
+import MeasuresOverview from "./MeasuresOverview";
+import NotComputed from "./NotComputed";
 import ScrollRegion from "./ScrollRegion";
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -152,14 +154,6 @@ function Coverage({ revision }: { revision: Revision }) {
         </Alert>
       )}
     </Section>
-  );
-}
-
-function NotComputed({ children }: { children: string }) {
-  return (
-    <Text size="sm" c="dimmed">
-      {children}
-    </Text>
   );
 }
 
@@ -348,9 +342,13 @@ function ProducedBy({ revision }: { revision: Revision }) {
 
 /** What one revision holds and how far the reading got: every number beside what it leaves out. */
 export default function RevisionOverview({ revision }: { revision: Revision }) {
+  const { t } = useTranslation();
   return (
     <Stack gap="md">
       <Commit revision={revision} />
+      <Section title={t("measures.title")}>
+        <MeasuresOverview revision={revision} />
+      </Section>
       <Coverage revision={revision} />
       <SimpleGrid cols={{ base: 1, lg: 2 }}>
         <Elements revision={revision} />

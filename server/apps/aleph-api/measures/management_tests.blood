@@ -1,0 +1,215 @@
+namespace aleph_api
+
+priv fn counts_of(rows: [(str, str, i64)]) -> Vec<CountRecord> {
+    let out: Vec<CountRecord> = []
+    for row in rows {
+        let (metric, key, value) = row
+        out.push(CountRecord { metric: metric.clone(), key: key.clone(), value })
+    }
+    out
+}
+
+priv fn measured_element() -> ElementRecord {
+    ElementRecord {
+        id: 5, parent_id: .None, name: "f", qualified_name: "f", kind: "kotlin.function", category: "CALLABLE", external: false,
+        is_test: false, origin: "WRITTEN", file_status: .None, path: .None, size: 0, out_exact: 0, out_container: 0,
+        out_candidate: 0, in_exact: 0, in_container: 0, in_candidate: 0, unresolved: 0, cognitive: .None,
+        cognitive_in_passed: .None, fan_in: .None, fan_out: .None, fan_in_possible: .None, fan_out_possible: .None,
+    }
+}
+
+priv fn written(measures: Option<ElementMeasuresResponse>) -> str {
+    match measures {
+        .Some(found) => std.json.encode(found),
+        .None => "-",
+    }
+}
+
+test "a row says what was measured, each group on its own, and nothing where nothing was" {
+    let element = measured_element()
+    assert written(element_measures_of(element)) == "-"
+    element.cognitive = .Some(0)
+    element.cognitive_in_passed = .Some(0)
+    assert written(element_measures_of(element)) == "{\"complexity\":{\"cognitive\":0,\"inPassed\":0}}"
+    element.fan_in = .Some(0)
+    element.fan_out = .Some(3)
+    element.fan_in_possible = .Some(1)
+    // Three of the four numbers are no group.
+    assert written(element_measures_of(element)) == "{\"complexity\":{\"cognitive\":0,\"inPassed\":0}}"
+    element.fan_out_possible = .Some(0)
+    element.cognitive = .None
+    element.cognitive_in_passed = .None
+    assert written(element_measures_of(element)) == "{\"fan\":{\"fanIn\":0,\"fanOut\":3,\"possibleFanIn\":1,\"possibleFanOut\":0}}"
+}
+
+test "a spread is read in the order of the scores, and its marks are scores that callables have" {
+    let counts = counts_of([("cognitive.product", "0", 5), ("cognitive.product", "10", 1), ("cognitive.product", "2", 2), ("cognitive.product", "5", 1), ("cognitive.product", "7", 1), ("cognitive.test", "3", 1), ("files", "indexed", 4)])
+    let .Some(product) = spread_of(counts.view_of(), "cognitive.product") else { assert false; return }
+    assert product.callables == 10 && product.median == 0 && product.p90 == 7 && product.p98 == 10 && product.max == 10
+    assert product.scores.len() == 5 && product.scores[1].score == 2 && product.scores[4].score == 10
+    let .Some(tests) = spread_of(counts.view_of(), "cognitive.test") else { assert false; return }
+    assert tests.median == 3 && tests.p90 == 3 && tests.p98 == 3 && tests.max == 3
+    assert spread_of(counts.view_of(), "cognitive.generated") is .None
+
+    // Below a score of 7 are 8 of the 10, and nothing is below the lowest.
+    assert percentile_of(counts.view_of(), 7) == .Some(80)
+    assert percentile_of(counts.view_of(), 0) == .Some(0)
+    assert percentile_of(counts.view_of(), 11) == .Some(100)
+    assert percentile_of(counts_of([("cognitive.product", "1", 2), ("cognitive.product", "4", 1)]).view_of(), 4) == .Some(66)
+    assert percentile_of(counts_of([("files", "indexed", 4)]).view_of(), 1) is .None
+}
+
+test "a stored role has its word, and a number this version does not know has none" {
+    assert role_of_code(1) == .Some("BRANCH")
+    assert role_of_code(10) == .Some("FURTHER_OPERATOR")
+    assert role_of_code(11) == .Some("PASSED_FUNCTION")
+    assert role_of_code(12) is .None
+    assert role_of_code(99) is .None
+}
+
+test "the product's spread counts the callables written by hand outside tests that set no type up" {
+    let element = measured_element()
+    assert in_product_spread(element)
+    element.kind = "kotlin.constructor"
+    assert !in_product_spread(element)
+    element.kind = "kotlin.initializer"
+    assert !in_product_spread(element)
+    element.kind = "kotlin.function"
+    element.is_test = true
+    assert !in_product_spread(element)
+    element.is_test = false
+    element.origin = "GENERATED"
+    assert !in_product_spread(element)
+    element.origin = "WRITTEN"
+    element.external = true
+    assert !in_product_spread(element)
+    element.external = false
+    element.category = "TYPE"
+    assert !in_product_spread(element)
+}
+
+test "an element with no row adds no point of its own, and a container of declarations has no own code" {
+    let element = measured_element()
+    let .Some(own) = own_of(element, .None) else { assert false; return }
+    assert own.cognitive == 0 && own.in_passed == 0 && own.cyclomatic == 1 && own.depth is .None
+    // The columns of a row may be empty, each group on its own.
+    let empty = MeasureRecord {
+        own_cognitive: .None, cyclomatic: .None, depth: .None, in_passed: .None, constructs: .None, constructs_with_points: .None,
+    }
+    assert own_of(element, .Some(empty.clone())) is .Some(_)
+    element.external = true
+    assert own_of(element, .Some(empty)) is .None
+    element.external = false
+    element.category = "MODULE"
+    assert own_of(element, .None) is .None
+    element.category = "NAMESPACE"
+    assert own_of(element, .None) is .None
+}
+
+/// The first `measures` object of the answer to `path`, or `-` where it has none. No text in these
+/// answers holds a brace.
+priv fn measures_in(path: str, token: str) -> str needs { http.App } {
+    let body: str = try { send(.Get, path, token, "").body_text()? } catch {
+        std.Malformed { .. } => return "unreadable",
+    }
+    let pieces = std.text.split(body, "\"measures\":")
+    if pieces.len() < 2 { return "-" }
+    let open: u64 = 0
+    let taken: Vec<str> = []
+    for part in std.text.split(pieces[1], "}") {
+        open += std.text.split(part, "{").len() - 1
+        taken.push("${part}}")
+        open -= 1
+        if open == 0 { break }
+    }
+    std.text.join(taken, "")
+}
+
+@tag("db")
+test "a revision, its elements and one element say what was measured" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_measure_operations") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_measure_operations")?
+        let admin = add_admin("admin@example.test")?
+        let token = session_of(admin)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_sample(revision)?
+        let one = "/api/v1/revisions/${revision}"
+        let elements = "${one}/elements"
+        let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) VALUES ($revision, 'files', 'indexed', 4), ($revision, 'files', 'syntax_errors', 1)".exec()?
+
+        // Made before anything was measured: nothing says so, and no number stands in for it.
+        assert measures_in(one, token) == "-"
+        assert measures_in("${elements}/5", token) == "-"
+        assert !std.text.contains(send(.Get, elements, token, "").body_text()?, "\"measures\"")
+        // It names the rules and holds no score, so it has to be indexed again.
+        let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, 'measures', '1')".exec()?
+        assert measures_in(one, token) == "-"
+        // Unless no file was taken by the reading that scores: indexing it again would change nothing.
+        let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) VALUES ($revision, 'files', 'without_references', 5)".exec()?
+        assert measures_in(one, token) == "{\"rules\":1,\"fanCounted\":false}"
+        let _ = sql"DELETE FROM revision_counts WHERE revision_id = $revision AND key = 'without_references'".exec()?
+        // A file with syntax errors is taken by that reading too, so one of those alone would score.
+        let _ = sql"UPDATE revision_counts SET value = 0 WHERE revision_id = $revision AND metric = 'files' AND key = 'indexed'".exec()?
+        assert measures_in(one, token) == "-"
+        let _ = sql"UPDATE revision_counts SET value = 4 WHERE revision_id = $revision AND metric = 'files' AND key = 'indexed'".exec()?
+
+        // Scores, and no fan numbers as long as the worker writes none.
+        seed_scores(revision)?
+        assert measures_in(one, token) == "{\"rules\":1,\"fanCounted\":false,\"complexity\":{}}"
+        let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) VALUES ($revision, 'cognitive.product', '0', 5), ($revision, 'cognitive.product', '10', 1), ($revision, 'cognitive.product', '2', 2), ($revision, 'cognitive.product', '5', 1), ($revision, 'cognitive.product', '7', 1), ($revision, 'cognitive.test', '10', 1), ($revision, 'cognitive.generated', '4', 2)".exec()?
+        let product = "\"product\":{\"callables\":10,\"median\":0,\"p90\":7,\"p98\":10,\"max\":10,\"scores\":[{\"score\":0,\"callables\":5},{\"score\":2,\"callables\":2},{\"score\":5,\"callables\":1},{\"score\":7,\"callables\":1},{\"score\":10,\"callables\":1}]}"
+        let tests = "\"test\":{\"callables\":1,\"median\":10,\"p90\":10,\"p98\":10,\"max\":10,\"scores\":[{\"score\":10,\"callables\":1}]}"
+        let generated = "\"generated\":{\"callables\":2,\"median\":4,\"p90\":4,\"p98\":4,\"max\":4,\"scores\":[{\"score\":4,\"callables\":2}]}"
+        assert measures_in(one, token) == "{\"rules\":1,\"fanCounted\":false,\"complexity\":{${product},${tests},${generated}}}"
+        // Own code that adds nothing, with no depth; no constructs, since none was kept.
+        assert measures_in("${elements}/11", token) == "{\"complexity\":{\"cognitive\":0,\"inPassed\":0,\"own\":{\"cognitive\":0,\"inPassed\":0,\"cyclomatic\":1},\"percentile\":0}}"
+        assert measures_in("${elements}/10", token) == "-"
+
+        let _ = sql"UPDATE elements SET cognitive = NULL, cognitive_in_passed = NULL WHERE revision_id = $revision".exec()?
+        seed_measures(revision)?
+        let measured = "{\"rules\":1,\"fanCounted\":true,\"complexity\":{${product},${tests},${generated}}"
+        assert measures_in(one, token) == "${measured}}"
+
+        // The list: the sorts put what was not measured last either way.
+        assert element_list("${elements}?sort=-cognitive&pageSize=8", token) == "0,1,2,23,3,4,5,7 of 28"
+        assert element_list("${elements}?sort=cognitive&pageSize=8", token) == "6,11,19,7,8,9,3,4 of 28"
+        assert element_list("${elements}?sort=cognitive&pageSize=4&page=4", token) == "2,10,12,13 of 28"
+        assert element_list("${elements}?sort=-cognitive&category=CALLABLE&test=false&external=false", token) == "5,9,19,11,16 of 5"
+        assert element_list("${elements}?sort=-fanIn&pageSize=6", token) == "4,5,0,8,23,1 of 28"
+        assert element_list("${elements}?sort=fanIn&pageSize=6", token) == "0,8,23,5,4,1 of 28"
+        assert element_list("${elements}?sort=-fanOut&pageSize=4", token) == "23,0,8,4 of 28"
+        assert element_list("${elements}?sort=fanOut&pageSize=4", token) == "4,5,0,8 of 28"
+        assert element_list("${elements}?sort=fanin", token) == "status 400"
+        assert measures_in("${elements}?parentId=2&sort=name&pageSize=1", token) == "{\"complexity\":{\"cognitive\":7,\"inPassed\":0}}"
+
+        // A member: its constructs, the one nobody knows without a name, and its own level.
+        let listed = "{\"line\":11,\"level\":0,\"points\":1,\"role\":\"LOOP\",\"inPassedFunction\":false},{\"line\":12,\"level\":1,\"points\":2,\"role\":\"BRANCH\",\"inPassedFunction\":false},{\"line\":13,\"level\":2,\"points\":3,\"inPassedFunction\":true}"
+        let complexity = "\"complexity\":{\"cognitive\":7,\"inPassed\":0,\"own\":{\"cognitive\":7,\"inPassed\":0,\"cyclomatic\":6,\"depth\":2},\"percentile\":80,\"constructs\":{\"total\":9,\"withPoints\":5,\"items\":[${listed}]}}"
+        let fan = "\"fan\":{\"fanIn\":1,\"fanOut\":0,\"possibleFanIn\":0,\"possibleFanOut\":2,\"level\":\"MEMBER\"}"
+        assert measures_in("${elements}/5", token) == "{${complexity},${fan}}"
+        // A type with no flow of its own.
+        let type_complexity = "\"complexity\":{\"cognitive\":7,\"inPassed\":0,\"own\":{\"cognitive\":0,\"inPassed\":0,\"cyclomatic\":1}}"
+        let type_fan = "\"fan\":{\"fanIn\":2,\"fanOut\":0,\"possibleFanIn\":1,\"possibleFanOut\":0,\"level\":\"DECLARATION\"}"
+        assert measures_in("${elements}/4", token) == "{${type_complexity},${type_fan}}"
+        // A module holds no code of its own.
+        assert measures_in("${elements}/0", token) == "{\"complexity\":{\"cognitive\":12,\"inPassed\":3},\"fan\":{\"fanIn\":0,\"fanOut\":1,\"possibleFanIn\":0,\"possibleFanOut\":0,\"level\":\"MODULE\"}}"
+        // Test code has no place in the product's spread.
+        assert measures_in("${elements}/23", token) == "{\"complexity\":{\"cognitive\":10,\"inPassed\":0,\"own\":{\"cognitive\":0,\"inPassed\":0,\"cyclomatic\":1}},\"fan\":{\"fanIn\":0,\"fanOut\":2,\"possibleFanIn\":0,\"possibleFanOut\":0,\"level\":\"DECLARATION\"}}"
+        assert measures_in("${elements}/24", token) == "-"
+
+        // The elements are taken away just before each read of them and put back just after, which the
+        // one snapshot of a revision's answer does not see.
+        let whole = measures_in(one, token)
+        let moved = "UPDATE elements SET revision_id = -revision_id"
+        provide { Meanwhile("FROM elements WHERE", moved, moved) } {
+            // The app is provided inside, so that its statements pass through the other writer.
+            provide { AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+                assert measures_in(one, token) == whole
+            }
+        }
+        sql.exec_script("DROP SCHEMA t_measure_operations CASCADE")?
+    }
+}

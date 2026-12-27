@@ -1,0 +1,293 @@
+/// What was measured, as the answers give it. A group that was not measured is left out of them and
+/// is never 0, and every score has beside it the part of it that stands in passed functions.
+namespace aleph_api
+
+@derive(std.Json, Copy)
+priv struct OwnResponse {
+    cognitive: i64,
+    @std.Json(rename: "inPassed") in_passed: i64,
+    cyclomatic: i64,
+    @std.Json(omit_empty) depth: Option<i64>,
+}
+
+@derive(std.Json)
+priv struct ConstructResponse {
+    line: i64,
+    level: i64,
+    points: i64,
+    @std.Json(omit_empty) role: Option<str>,
+    @std.Json(rename: "inPassedFunction") in_passed_function: bool,
+}
+
+@derive(std.Json)
+priv struct ConstructsResponse {
+    total: i64,
+    @std.Json(rename: "withPoints") with_points: i64,
+    items: Vec<ConstructResponse>,
+}
+
+/// The last three are for the page of one element.
+@derive(std.Json)
+priv struct ComplexityResponse {
+    cognitive: i64,
+    @std.Json(rename: "inPassed") in_passed: i64,
+    @std.Json(omit_empty) own: Option<OwnResponse>,
+    @std.Json(omit_empty) percentile: Option<i64>,
+    @std.Json(omit_empty) constructs: Option<ConstructsResponse>,
+}
+
+@derive(std.Json)
+priv struct FanResponse {
+    @std.Json(rename: "fanIn") fan_in: i64,
+    @std.Json(rename: "fanOut") fan_out: i64,
+    @std.Json(rename: "possibleFanIn") possible_fan_in: i64,
+    @std.Json(rename: "possibleFanOut") possible_fan_out: i64,
+    /// For the page of one element.
+    @std.Json(omit_empty) level: Option<str>,
+}
+
+@derive(std.Json)
+pub struct ElementMeasuresResponse {
+    @std.Json(omit_empty) complexity: Option<ComplexityResponse>,
+    @std.Json(omit_empty) fan: Option<FanResponse>,
+}
+
+@derive(std.Json, Copy)
+priv struct ScoreResponse {
+    score: i64,
+    callables: i64,
+}
+
+@derive(std.Json)
+priv struct SpreadResponse {
+    callables: i64,
+    median: i64,
+    p90: i64,
+    p98: i64,
+    max: i64,
+    scores: Vec<ScoreResponse>,
+}
+
+@derive(std.Json)
+priv struct SpreadsResponse {
+    @std.Json(omit_empty) product: Option<SpreadResponse>,
+    @std.Json(rename: "test", omit_empty) tests: Option<SpreadResponse>,
+    @std.Json(omit_empty) generated: Option<SpreadResponse>,
+}
+
+@derive(std.Json)
+pub struct RevisionMeasuresResponse {
+    rules: i64,
+    @std.Json(rename: "fanCounted") fan_counted: bool,
+    @std.Json(omit_empty) complexity: Option<SpreadsResponse>,
+}
+
+priv fn complexity_of(element: ElementRecord) -> Option<ComplexityResponse> {
+    let .Some(cognitive) = element.cognitive else { return .None }
+    let .Some(in_passed) = element.cognitive_in_passed else { return .None }
+    .Some(ComplexityResponse { cognitive, in_passed, own: .None, percentile: .None, constructs: .None })
+}
+
+priv fn fan_of(element: ElementRecord, move level: Option<str>) -> Option<FanResponse> {
+    let .Some(fan_in) = element.fan_in else { return .None }
+    let .Some(fan_out) = element.fan_out else { return .None }
+    let .Some(possible_fan_in) = element.fan_in_possible else { return .None }
+    let .Some(possible_fan_out) = element.fan_out_possible else { return .None }
+    .Some(FanResponse { fan_in, fan_out, possible_fan_in, possible_fan_out, level })
+}
+
+priv fn measures_of_groups(move complexity: Option<ComplexityResponse>, move fan: Option<FanResponse>) -> Option<ElementMeasuresResponse> {
+    if complexity is .None && fan is .None { return .None }
+    .Some(ElementMeasuresResponse { complexity, fan })
+}
+
+/// What a row of a list says.
+pub fn element_measures_of(element: ElementRecord) -> Option<ElementMeasuresResponse> {
+    measures_of_groups(complexity_of(element), fan_of(element, .None))
+}
+
+priv fn role_name(role: aleph.core.FlowRole) -> str {
+    match role {
+        .Branch => "BRANCH",
+        .Alternative => "ALTERNATIVE",
+        .Otherwise => "OTHERWISE",
+        .Switch => "SWITCH",
+        .Case => "CASE",
+        .Loop => "LOOP",
+        .Handler => "HANDLER",
+        .Jump => "JUMP",
+        .Operator => "OPERATOR",
+        .FurtherOperator => "FURTHER_OPERATOR",
+        .PassedFunction => "PASSED_FUNCTION",
+    }
+}
+
+/// The word for a stored role, none for a number that no role of this version has.
+priv fn role_of_code(code: i64) -> Option<str> {
+    let roles: [aleph.core.FlowRole; 11] = [
+        .Branch, .Alternative, .Otherwise, .Switch, .Case, .Loop, .Handler, .Jump, .Operator, .FurtherOperator, .PassedFunction,
+    ]
+    for role in roles {
+        if aleph.core.flow_code(role).to_i64() == code { return .Some(role_name(role)) }
+    }
+    .None
+}
+
+/// Each score that the callables of the population counted as `metric` have, the lowest first.
+priv fn scores_of(counts: [CountRecord], metric: str) -> Vec<ScoreResponse> {
+    // The keys are numbers as text, which sort otherwise than the numbers.
+    let ordered: std.BTreeMap<i64, i64> = std.BTreeMap.new()
+    for count in counts {
+        if count.metric != metric { continue }
+        if resource_id(count.key) is .Some(score) { ordered.insert(score, count.value) }
+    }
+    let out: Vec<ScoreResponse> = []
+    for entry in ordered.entries_cloned() {
+        let (score, callables) = entry
+        out.push(ScoreResponse { score, callables })
+    }
+    out
+}
+
+priv fn callables_in(scores: [ScoreResponse]) -> i64 {
+    let total: i64 = 0
+    for one in scores { total = total.saturating_add(one.callables) }
+    total
+}
+
+/// The lowest score that at least `percent` in a hundred of `total` callables do not exceed.
+priv fn reached(scores: [ScoreResponse], total: i64, percent: i64) -> i64 {
+    let wanted = total.saturating_mul(percent).saturating_add(99) / 100
+    let so_far: i64 = 0
+    let score: i64 = 0
+    for one in scores {
+        so_far = so_far.saturating_add(one.callables)
+        score = one.score
+        if so_far >= wanted { break }
+    }
+    score
+}
+
+/// None for a population without a callable.
+priv fn spread_of(counts: [CountRecord], metric: str) -> Option<SpreadResponse> {
+    let scores = scores_of(counts, metric)
+    let total = callables_in(scores.view_of())
+    if total == 0 { return .None }
+    let median = reached(scores.view_of(), total, 50)
+    let p90 = reached(scores.view_of(), total, 90)
+    let p98 = reached(scores.view_of(), total, 98)
+    let max = scores[scores.len() - 1].score
+    .Some(SpreadResponse { callables: total, median, p90, p98, max, scores })
+}
+
+/// The share of the product's callables, in whole per cent rounded down, that score less.
+priv fn percentile_of(counts: [CountRecord], score: i64) -> Option<i64> {
+    let scores = scores_of(counts, "cognitive.product")
+    let total = callables_in(scores.view_of())
+    if total == 0 { return .None }
+    let below: i64 = 0
+    for one in scores.view_of() {
+        if one.score < score { below = below.saturating_add(one.callables) }
+    }
+    .Some(below.saturating_mul(100) / total)
+}
+
+/// Whether a kind of element sets a type up, as a constructor does.
+priv fn sets_up(kind: str) -> bool {
+    for plugin in aleph.plugins.all() {
+        for declared in plugin.element_kinds {
+            if declared.id == kind { return declared.sets_up }
+        }
+    }
+    false
+}
+
+/// Whether the element is one of those the product's spread counts (`aleph.core.Rollup`).
+priv fn in_product_spread(element: ElementRecord) -> bool {
+    element.category == "CALLABLE" && !element.external && !element.is_test && element.origin == "WRITTEN" && !sets_up(element.kind)
+}
+
+/// What the element's own code measures. A module or a package holds no code. Anything else with a
+/// score and no row adds no point of its own, and how deep it nests was not kept.
+priv fn own_of(element: ElementRecord, row: Option<MeasureRecord>) -> Option<OwnResponse> {
+    if element.external || element.category == "MODULE" || element.category == "NAMESPACE" { return .None }
+    if row is .Some(found) && found.own_cognitive is .Some(cognitive) {
+        return .Some(OwnResponse { cognitive, in_passed: found.in_passed ?? 0, cyclomatic: found.cyclomatic ?? 1, depth: found.depth })
+    }
+    .Some(OwnResponse { cognitive: 0, in_passed: 0, cyclomatic: 1, depth: .None })
+}
+
+priv fn constructs_of(revision: i64, id: i64, row: Option<MeasureRecord>) -> Option<ConstructsResponse> needs { sql.Db } fails { sql.Error } {
+    let .Some(found) = row else { return .None }
+    let .Some(total) = found.constructs else { return .None }
+    let .Some(with_points) = found.constructs_with_points else { return .None }
+    let items: Vec<ConstructResponse> = []
+    for one in listed_constructs(revision, id)? {
+        items.push(ConstructResponse {
+            line: one.line, level: one.level, points: one.points, role: role_of_code(one.role), in_passed_function: one.passed,
+        })
+    }
+    .Some(ConstructsResponse { total, with_points, items })
+}
+
+priv fn page_complexity(revision: i64, element: ElementRecord, row: Option<MeasureRecord>) -> Option<ComplexityResponse> needs { sql.Db } fails { sql.Error } {
+    let .Some(cognitive) = element.cognitive else { return .None }
+    let .Some(in_passed) = element.cognitive_in_passed else { return .None }
+    let percentile: Option<i64> = if in_product_spread(element) {
+        let counts = revision_counts(revision)?
+        percentile_of(counts.view_of(), cognitive)
+    } else {
+        .None
+    }
+    .Some(ComplexityResponse {
+        cognitive, in_passed, own: own_of(element, row), percentile, constructs: constructs_of(revision, element.id, row)?,
+    })
+}
+
+priv fn page_fan(revision: i64, element: ElementRecord) -> Option<FanResponse> needs { sql.Db } fails { sql.Error } {
+    if element.fan_in is .None { return .None }
+    let .Some(place) = element_place(revision, element.id)? else { return .None }
+    fan_of(element, .Some(level_word(own_level(place))))
+}
+
+/// What the page of one element says: what a row of a list does, and what is behind it.
+pub fn measures_on_page(revision: i64, element: ElementRecord) -> Option<ElementMeasuresResponse> needs { sql.Db } fails { sql.Error } {
+    let row: Option<MeasureRecord> = element_measure_row(revision, element.id)?
+    let complexity = page_complexity(revision, element, row)?
+    let fan = page_fan(revision, element)?
+    measures_of_groups(complexity, fan)
+}
+
+/// The files that the second reading took, which is the one that scores.
+priv fn files_scored(counts: [CountRecord]) -> i64 {
+    let read = counted(counts, "files", "indexed").saturating_add(counted(counts, "files", "syntax_errors"))
+    read.saturating_sub(counted(counts, "files", "without_references"))
+}
+
+/// The version of the rules the scores were made by, none for a revision made without them.
+priv fn rules_of(components: [ComponentRecord]) -> Option<i64> {
+    for one in components {
+        if one.component == "measures" { return resource_id(one.version) }
+    }
+    .None
+}
+
+/// What the revision measured, none where it has to be indexed again. A root with a score shows that
+/// it was measured: some builds named the rules before they stored a score. One in which no file
+/// could be scored has none either, and indexing it again would change nothing.
+pub fn revision_measures(
+    revision: i64, counts: [CountRecord], components: [ComponentRecord],
+) -> Option<RevisionMeasuresResponse> needs { sql.Db } fails { sql.Error } {
+    let .Some(rules) = rules_of(components) else { return .None }
+    let scored = any_measured(revision)?
+    if !scored && files_scored(counts) > 0 { return .None }
+    let complexity: Option<SpreadsResponse> = if scored {
+        .Some(SpreadsResponse {
+            product: spread_of(counts, "cognitive.product"), tests: spread_of(counts, "cognitive.test"),
+            generated: spread_of(counts, "cognitive.generated"),
+        })
+    } else {
+        .None
+    }
+    .Some(RevisionMeasuresResponse { rules, fan_counted: any_fan_counted(revision)?, complexity })
+}

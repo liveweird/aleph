@@ -1,23 +1,30 @@
-import { Alert, Anchor, Group, MultiSelect, Select, Stack, Table, Text } from "@mantine/core";
+import { useEffect, useState } from "react";
+import { Alert, Group, MultiSelect, Select, Stack, Table, Text } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
 import { useQuery } from "@tanstack/react-query";
 import { IconListSearch } from "@tabler/icons-react";
 import type { ParseKeys } from "i18next";
 import { useTranslation } from "react-i18next";
+import { useSearchParams } from "react-router-dom";
 import { listElements, type ElementOrigin, type ElementSummary } from "../api/elements";
 import type { RepositoryResponse } from "../api/repositories";
+import type { Revision } from "../api/revisions";
 import CertainCount from "../components/CertainCount";
 import ClearableTextInput from "../components/ClearableTextInput";
 import CodeText from "../components/CodeText";
+import ColumnHelp from "../components/ColumnHelp";
 import DataTable from "../components/DataTable";
 import ElementLink from "../components/ElementLink";
 import ElementPanel from "../components/ElementPanel";
+import ElementsLeftOut, { type Show } from "../components/ElementsLeftOut";
+import ElementViews from "../components/ElementViews";
 import EmptyState from "../components/EmptyState";
 import FilterPanel from "../components/FilterPanel";
 import GraphCategoryGlyph from "../components/GraphCategoryGlyph";
 import IndexStateNotice from "../components/IndexStateNotice";
 import PaginationBar from "../components/PaginationBar";
 import RepositoryFrame from "../components/RepositoryFrame";
+import Score from "../components/Score";
 import SortHeader from "../components/SortHeader";
 import TableLoadingRow from "../components/TableLoadingRow";
 import { useElementSelection } from "../hooks/useElementSelection";
@@ -26,19 +33,28 @@ import { usePagedSort } from "../hooks/usePagedSort";
 import { useRevision } from "../hooks/useRevision";
 import { useRevisionGone } from "../hooks/useRevisionGone";
 import { isString, isStringArray, useStoredState } from "../hooks/useStoredState";
+import {
+  awaitsMeasures,
+  ELEMENT_SETTINGS_KEY as SETTINGS_KEY,
+  ELEMENT_SORT_FIELDS,
+  ELEMENT_VIEW_NAMES,
+  ELEMENT_VIEWS,
+  isElementView,
+  measuredBy,
+  sameCategories,
+  shownSort,
+  START_VIEW,
+  storeElementView,
+  type ElementSortField,
+  type ElementViewName,
+  type Measured,
+} from "../utils/elementViews";
 import { formatCount } from "../utils/format";
 import { CATEGORY_LABELS } from "../utils/graphLabels";
 import { ELEMENT_CATEGORIES, type ElementCategory } from "../utils/graphModel";
 import { ORIGIN_LABELS } from "../utils/indexLabels";
+import { noReferencesRead, UNMEASURED_LABELS, unmeasured, unreadFiles } from "../utils/measures";
 import { loadErrorMessage } from "../utils/saveError";
-
-const SETTINGS_KEY = "elements";
-/** What is written in the code, not what holds it: the categories the list starts with, without test code. */
-const DECLARATIONS: ElementCategory[] = ["TYPE", "EXTENSION", "CALLABLE", "VALUE"];
-const isDeclarations = (categories: string[]) =>
-  categories.length === DECLARATIONS.length && DECLARATIONS.every((category) => categories.includes(category));
-const SORT_FIELDS = ["name", "qualifiedName", "depIn", "depOut"] as const;
-type SortField = (typeof SORT_FIELDS)[number];
 
 // External elements are there so that a dependency has an end; the list starts with the repository's own.
 const DECLARED = ["own", "external", "any"] as const;
@@ -58,7 +74,7 @@ function useElementFilters() {
   const [name, setName] = useStoredState(`${SETTINGS_KEY}.filter.name`, "", isString);
   const [categories, setCategories] = useStoredState<string[]>(
     `${SETTINGS_KEY}.filter.categories`,
-    DECLARATIONS,
+    START_VIEW.categories,
     isStringArray,
   );
   const [kinds, setKinds] = useStoredState<string[]>(`${SETTINGS_KEY}.filter.kinds`, [], isStringArray);
@@ -88,7 +104,7 @@ function Filters({ filters }: { filters: ReturnType<typeof useElementFilters> })
   const { elementKinds } = useKinds();
   const active = [
     filters.name.trim(),
-    !isDeclarations(filters.categories),
+    !sameCategories(filters.categories, START_VIEW.categories),
     filters.kinds.length > 0,
     filters.declared !== "own",
     filters.test !== "false",
@@ -159,77 +175,76 @@ function Filters({ filters }: { filters: ReturnType<typeof useElementFilters> })
   );
 }
 
-/** What the list leaves out as it starts, said so that nobody takes it for everything, with the way to show it. */
-function LeftOut({ containers, tests, onShow }: { containers: boolean; tests: boolean; onShow: () => void }) {
-  const { t } = useTranslation();
-  if (!containers && !tests) return null;
-  let words: ParseKeys = "elements.leftOut.tests";
-  if (containers) words = tests ? "elements.leftOut.both" : "elements.leftOut.containers";
-  return (
-    <Text size="sm">
-      {t(words)}{" "}
-      <Anchor component="button" type="button" size="sm" underline="always" onClick={onShow}>
-        {t(containers ? "elements.leftOut.show" : "elements.leftOut.showTests")}
-      </Anchor>
-    </Text>
-  );
+/** What this list cannot show of the measures, and why. */
+function MeasuresNotices({
+  revision,
+  measured,
+  byScore,
+  containers,
+}: {
+  revision: Revision;
+  measured: Measured;
+  /** Whether the list is asked to be ordered by the scores. */
+  byScore: boolean;
+  /** Whether packages or modules can be among the rows. */
+  containers: boolean;
+}) {
+  const { t, i18n } = useTranslation();
+  const why = unmeasured(revision);
+  const unread = unreadFiles(revision);
+  const notices: string[] = [];
+  if (why === "NOTHING_READ") {
+    notices.push(t(UNMEASURED_LABELS[why]));
+  } else {
+    // Where the references of no file were read, one notice says it, and none asks to index again.
+    if (noReferencesRead(revision) && (why || measured.fan === false)) {
+      notices.push(t("measures.notice.noReferences"));
+    } else if (why) {
+      notices.push(t("measures.notice.indexAgain"));
+    } else if (measured.fan === false) {
+      notices.push(t("measures.notice.noFan"));
+    }
+    if (byScore && measured.complexity === false) notices.push(t("measures.notice.noComplexity"));
+    if (!why && containers && unread > 0) {
+      notices.push(t("measures.notice.lowerBound", { value: formatCount(unread, i18n.resolvedLanguage) }));
+    }
+  }
+  return notices.map((notice) => (
+    <Alert key={notice} color="gray" variant="light">
+      {notice}
+    </Alert>
+  ));
 }
 
-function Elements({ repositoryId, revisionId }: { repositoryId: number; revisionId: number }) {
+/** A row of the list. `places` says that it counts places, not elements: the revision has no fan numbers. */
+function ElementRow({
+  element,
+  places,
+  bound,
+  resolved,
+  onOpen,
+}: {
+  element: ElementSummary;
+  places: boolean;
+  bound: boolean | undefined;
+  resolved: boolean | undefined;
+  onOpen: () => void;
+}) {
   const { t, i18n } = useTranslation();
-  const filters = useElementFilters();
-  const { elementKinds, elementKindLabel } = useKinds();
-  const [debouncedName] = useDebouncedValue(filters.name, 300);
-  const selection = useElementSelection(revisionId);
-  const revision = useRevision(revisionId);
-  const { categories, declared, test, origin } = filters;
-  // A kind stored on this device that no plugin declares any more would be refused.
-  const kinds = elementKinds
-    ? filters.kinds.filter((value) => elementKinds.some((kind) => kind.kind === value))
-    : filters.kinds;
-  // A kind that is asked for says what is wanted: the categories the list starts with do not narrow it further.
-  const asStarted = isDeclarations(categories);
-  const asked = asStarted && kinds.length > 0 ? [] : categories;
-  const filterKey = [debouncedName, asked.join(), kinds.join(), declared, test, origin];
-
-  // The most used first: by name, the list would start with a page of anonymous objects.
-  const { page, setPage, pageSize, setPageSize, sortField, sortDir, sortParam, toggleSort } = usePagedSort<SortField>(
-    "depIn",
-    [...filterKey, revisionId, repositoryId],
-    { key: SETTINGS_KEY, sortFields: SORT_FIELDS },
-    "desc",
+  const { elementKindLabel } = useKinds();
+  const { complexity, fan } = element.measures ?? {};
+  const notMeasured = (
+    <Text size="sm" c="dimmed">
+      {t("measures.notMeasured")}
+    </Text>
   );
-
-  const { data, isLoading, isError, error } = useQuery({
-    queryKey: ["elements", revisionId, page, pageSize, sortParam, ...filterKey],
-    queryFn: () =>
-      listElements(revisionId, {
-        page,
-        pageSize,
-        sort: sortParam,
-        q: debouncedName || undefined,
-        category: asked,
-        kind: kinds,
-        external: EXTERNAL[declared],
-        test: test === "" ? undefined : test === "true",
-        origin: origin || undefined,
-      }),
-    // Never across revisions: another one numbers its elements anew, so an old row would open the wrong element.
-    placeholderData: (previous, query) => (query?.queryKey[1] === revisionId ? previous : undefined),
-  });
-  useRevisionGone(error);
-  const withoutReferences = revision.data?.files.withoutReferences ?? 0;
-
-  const bound = revision.data && revision.data.dependencies !== undefined;
-  const resolved = revision.data && revision.data.resolution !== undefined;
-  const sortHeader = (field: SortField, label: string) => (
-    <SortHeader field={field} label={label} activeField={sortField} activeDir={sortDir} onToggle={toggleSort} />
+  const counterparts = (sure: number, possible: number) => (
+    <CertainCount totals={{ exact: sure, container: 0, candidate: possible }} computed />
   );
-
-  const renderRow = (element: ElementSummary) => (
-    <Table.Tr key={element.id}>
+  return (
+    <Table.Tr>
       <Table.Td style={{ minWidth: 140 }}>
-        <ElementLink name={element.name} onOpen={() => selection.open(element.id)} />
+        <ElementLink name={element.name} onOpen={onOpen} />
         {(element.test || element.external) && (
           <Text size="xs" c="dimmed">
             {[element.test && t("graph.node.test"), element.external && t("graph.node.external")]
@@ -249,11 +264,14 @@ function Elements({ repositoryId, revisionId }: { repositoryId: number; revision
           <Text size="sm">{elementKindLabel(element.kind)}</Text>
         </Group>
       </Table.Td>
+      <Table.Td>{complexity ? <Score score={complexity} /> : notMeasured}</Table.Td>
       <Table.Td>
-        <CertainCount totals={element.usedBy} computed={bound} />
+        {places && <CertainCount totals={element.usedBy} computed={bound} />}
+        {!places && (fan ? counterparts(fan.fanIn, fan.possibleFanIn) : notMeasured)}
       </Table.Td>
       <Table.Td>
-        <CertainCount totals={element.dependsOn} computed={bound} />
+        {places && <CertainCount totals={element.dependsOn} computed={bound} />}
+        {!places && (fan ? counterparts(fan.fanOut, fan.possibleFanOut) : notMeasured)}
       </Table.Td>
       <Table.Td>
         {resolved === false && element.unresolved === 0 ? (
@@ -266,43 +284,179 @@ function Elements({ repositoryId, revisionId }: { repositoryId: number; revision
       </Table.Td>
     </Table.Tr>
   );
+}
+
+/** A view asked for in the address, as the overview's links do, put into what the list starts with, once. */
+function useViewFromAddress() {
+  const [search, setSearch] = useSearchParams();
+  // Before the filters and the order are read from the device.
+  useState(() => {
+    const view = search.get("view");
+    if (isElementView(view)) storeElementView(view);
+  });
+  useEffect(() => {
+    if (search.has("view")) setSearch({}, { replace: true });
+  }, [search, setSearch]);
+}
+
+function Elements({ repositoryId, revisionId }: { repositoryId: number; revisionId: number }) {
+  const { t, i18n } = useTranslation();
+  useViewFromAddress();
+  const filters = useElementFilters();
+  const { elementKinds, elementKindLabel } = useKinds();
+  const [debouncedName] = useDebouncedValue(filters.name, 300);
+  const selection = useElementSelection(revisionId);
+  const revision = useRevision(revisionId);
+  const { categories, declared, test, origin } = filters;
+  // A kind stored on this device that no plugin declares any more would be refused.
+  const kinds = elementKinds
+    ? filters.kinds.filter((value) => elementKinds.some((kind) => kind.kind === value))
+    : filters.kinds;
+  // A kind that is asked for says what is wanted: the categories the list starts with do not narrow it further.
+  const asked = sameCategories(categories, START_VIEW.categories) && kinds.length > 0 ? [] : categories;
+  const filterKey = [debouncedName, asked.join(), kinds.join(), declared, test, origin];
+
+  // The most depended on first: by name, the list would start with a page of anonymous objects.
+  const { page, setPage, pageSize, setPageSize, sortField, sortDir, setSort } = usePagedSort<ElementSortField>(
+    START_VIEW.field,
+    [...filterKey, revisionId, repositoryId],
+    { key: SETTINGS_KEY, sortFields: ELEMENT_SORT_FIELDS },
+    START_VIEW.dir,
+  );
+  const measured = measuredBy(revision.data, revision.isError);
+  const order = shownSort(sortField, sortDir, measured);
+  const sortParam = `${order.dir === "desc" ? "-" : ""}${order.field}`;
+
+  const { data, isError, error } = useQuery({
+    queryKey: ["elements", revisionId, page, pageSize, sortParam, ...filterKey],
+    queryFn: () =>
+      listElements(revisionId, {
+        page,
+        pageSize,
+        sort: sortParam,
+        q: debouncedName || undefined,
+        category: asked,
+        kind: kinds,
+        external: EXTERNAL[declared],
+        test: test === "" ? undefined : test === "true",
+        origin: origin || undefined,
+      }),
+    enabled: !awaitsMeasures(sortField, measured),
+    // Never across revisions: another one numbers its elements anew, so an old row would open the wrong element.
+    placeholderData: (previous, query) => (query?.queryKey[1] === revisionId ? previous : undefined),
+  });
+  useRevisionGone(error);
+  const withoutReferences = revision.data?.files.withoutReferences ?? 0;
+  const places = measured.fan === false;
+
+  const bound = revision.data && revision.data.dependencies !== undefined;
+  const resolved = revision.data && revision.data.resolution !== undefined;
+  const about = (label: string, words: ParseKeys) => <ColumnHelp column={label}>{t(words)}</ColumnHelp>;
+  const sortHeader = (field: ElementSortField, label: string, help?: ParseKeys) => (
+    <SortHeader
+      help={help && about(label, help)}
+      field={field}
+      label={label}
+      activeField={order.field}
+      activeDir={order.dir}
+      // Against the order that is shown, which is not the stored one where a measure is missing.
+      onToggle={(chosen) => setSort(chosen, chosen === order.field && order.dir === "asc" ? "desc" : "asc")}
+    />
+  );
+
+  const chooseView = (name: ElementViewName) => {
+    const view = ELEMENT_VIEWS[name];
+    filters.setCategories(view.categories);
+    filters.setKinds([]);
+    filters.setDeclared("own");
+    filters.setTest(view.test);
+    filters.setOrigin(view.origin);
+    setSort(view.field, view.dir);
+  };
+  const activeView = ELEMENT_VIEW_NAMES.find((name) => {
+    const view = ELEMENT_VIEWS[name];
+    const wanted = shownSort(view.field, view.dir, measured);
+    return (
+      sameCategories(categories, view.categories) &&
+      kinds.length === 0 &&
+      declared === "own" &&
+      test === view.test &&
+      origin === view.origin &&
+      wanted.field === order.field &&
+      wanted.dir === order.dir
+    );
+  });
+  const explained: Record<ElementViewName, boolean> = {
+    hardest: measured.complexity === true,
+    dependedOn: measured.fan === true,
+    reaches: measured.fan === true,
+  };
 
   const renderBody = () => {
-    if (isLoading && !data) return <TableLoadingRow colSpan={6} />;
-    if (data && data.items.length > 0) return data.items.map(renderRow);
+    if (data && data.items.length > 0) {
+      return data.items.map((element) => (
+        <ElementRow
+          key={element.id}
+          element={element}
+          places={places}
+          bound={bound}
+          resolved={resolved}
+          onOpen={() => selection.open(element.id)}
+        />
+      ));
+    }
     if (isError) return null;
+    // Until the revision is here, what an empty list means is not known.
+    if (!data || revision.isPending) return <TableLoadingRow colSpan={7} />;
     return (
       <Table.Tr>
-        <Table.Td colSpan={6}>
+        <Table.Td colSpan={7}>
           <EmptyState icon={IconListSearch} label={t("elements.noMatch")} />
         </Table.Td>
       </Table.Tr>
     );
   };
+  const show = (what: Show) => {
+    if (what !== "tests") filters.setCategories([]);
+    filters.setTest("");
+    if (what !== "all") return;
+    filters.setName("");
+    filters.setKinds([]);
+    filters.setDeclared("any");
+    filters.setOrigin("");
+  };
 
   return (
     <Stack gap="md">
-      <Text size="sm" c="dimmed">
-        {declared === "own" && `${t("elements.ownOnly")} `}
-        {t("elements.countsHint")}
-      </Text>
+      <ElementViews active={activeView} explained={activeView !== undefined && explained[activeView]} onChoose={chooseView} />
       {revision.data && revision.data.elements === undefined && (
         <Alert color="gray" variant="light">
           {t("indexing.overview.elementsNotComputed")}
         </Alert>
       )}
-      <LeftOut
-        containers={asStarted && kinds.length === 0}
-        tests={test === "false"}
-        onShow={() => {
-          if (asStarted) filters.setCategories([]);
-          if (test === "false") filters.setTest("");
+      <ElementsLeftOut
+        narrowing={{
+          categories: asked,
+          kinds: kinds.map(elementKindLabel),
+          name: debouncedName,
+          declared,
+          test,
+          origin,
         }}
+        onShow={show}
       />
       {withoutReferences > 0 && (
         <Alert color="gray" variant="light">
           {t("elements.withoutReferences", { value: formatCount(withoutReferences, i18n.resolvedLanguage) })}
         </Alert>
+      )}
+      {revision.data && (
+        <MeasuresNotices
+          revision={revision.data}
+          measured={measured}
+          byScore={sortField === "cognitive"}
+          containers={asked.length === 0 || asked.includes("MODULE") || asked.includes("NAMESPACE")}
+        />
       )}
       <Filters filters={filters} />
       {selection.stale && (
@@ -315,15 +469,29 @@ function Elements({ repositoryId, revisionId }: { repositoryId: number; revision
           {loadErrorMessage(error, t)}
         </Alert>
       )}
-      <Table.ScrollContainer minWidth={840}>
+      <Table.ScrollContainer minWidth={960}>
         <DataTable label={t("indexing.nav.elements")}>
           <Table.Thead>
             <Table.Tr>
               {sortHeader("name", t("common.field.name"))}
               {sortHeader("qualifiedName", t("elements.qualifiedName"))}
               <Table.Th>{t("elements.kind")}</Table.Th>
-              {sortHeader("depIn", t("elements.usedBy"))}
-              {sortHeader("depOut", t("elements.dependsOn"))}
+              {measured.complexity === false ? (
+                <Table.Th aria-label={t("measures.column.cognitive")}>
+                  <Group gap={2} wrap="nowrap">
+                    {t("measures.column.cognitive")}
+                    {about(t("measures.column.cognitive"), "measures.explain.cognitive")}
+                  </Group>
+                </Table.Th>
+              ) : (
+                sortHeader("cognitive", t("measures.column.cognitive"), "measures.explain.cognitive")
+              )}
+              {places
+                ? sortHeader("depIn", t("measures.column.usedByPlaces"), "measures.explain.usedByPlaces")
+                : sortHeader("fanIn", t("elements.usedBy"), "measures.explain.usedBy")}
+              {places
+                ? sortHeader("depOut", t("measures.column.dependsOnPlaces"), "measures.explain.dependsOnPlaces")
+                : sortHeader("fanOut", t("measures.column.uses"), "measures.explain.uses")}
               <Table.Th>{t("elements.unresolved")}</Table.Th>
             </Table.Tr>
           </Table.Thead>

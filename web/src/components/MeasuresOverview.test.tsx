@@ -1,0 +1,228 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
+import type { ElementSummary } from "../api/elements";
+import type { Revision } from "../api/revisions";
+import {
+  elementDetail,
+  elementMeasures,
+  elementSummary,
+  kindList,
+  revisionMeasures,
+  revisionResponse,
+  scoreSpread,
+} from "../test/fixtures";
+import { jsonResponse, mockFetch } from "../test/http";
+import { renderWithProviders, screen, waitFor, within } from "../test/render";
+import { signInAsUser } from "../test/session";
+import MeasuresOverview from "./MeasuresOverview";
+
+vi.mock("@mantine/charts", () => import("../test/chartStub"));
+
+const found = (name: string, measures = elementMeasures()) =>
+  elementSummary({ name, qualifiedName: `shop.${name}`, measures });
+
+const list = (items: ElementSummary[]) => jsonResponse(200, { items, page: 1, pageSize: 1, total: items.length });
+
+/** Each question is told from the others by what it asks the list for. */
+function answer(url: string, fanCounted: boolean) {
+  const query = new URLSearchParams(url.split("?")[1]);
+  if (query.get("sort") === "-cognitive") return list([found("registerRoutes")]);
+  const measures = fanCounted ? elementMeasures() : elementMeasures({ fan: undefined });
+  if (query.get("sort") === "-fanOut") return list([found("Checkout", measures)]);
+  return list([found("Cart", measures)]);
+}
+
+function stubApi({ fanCounted = true, elements }: { fanCounted?: boolean; elements?: () => Response } = {}) {
+  const api = mockFetch([
+    { match: "/api/v1/kinds", respond: () => jsonResponse(200, kindList) },
+    { match: "/api/v1/revisions/5", respond: () => jsonResponse(200, revisionResponse()) },
+    { match: "/api/v1/revisions/5/elements", respond: elements ?? ((url) => answer(url, fanCounted)) },
+    { match: "/api/v1/revisions/5/elements/7", respond: () => jsonResponse(200, elementDetail()) },
+  ]);
+  vi.stubGlobal("fetch", api);
+  return api;
+}
+
+const render = (overrides: Partial<Revision> = {}) =>
+  renderWithProviders(
+    <MeasuresOverview revision={revisionResponse({ measures: revisionMeasures(), ...overrides })} />,
+  );
+
+/** The value of one question or number, as the section lists them. */
+const value = (term: string) => screen.getByText(term, { selector: "dt" }).nextElementSibling as HTMLElement;
+
+const asked = (api: ReturnType<typeof stubApi>) =>
+  api.mock.calls.map(([url]) => new URLSearchParams(url.split("?")[1]).toString());
+
+describe("Measures on the overview", () => {
+  beforeEach(() => signInAsUser());
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  test("answers each question with its first element and leads to the list", async () => {
+    const api = stubApi();
+    render();
+
+    const hardest = value("Hardest to read");
+    expect(await within(hardest).findByRole("button", { name: /registerRoutes/ })).toBeInTheDocument();
+    // One score, with the part of it in lambdas beside it.
+    expect(hardest).toHaveTextContent("Cognitive score: 172, of which 160 in lambdas");
+    expect(within(hardest).getByRole("link", { name: "Show the list: Hardest to read" })).toHaveAttribute(
+      "href",
+      "/repositories/3/elements?view=hardest",
+    );
+    const depended = value("Most depended on");
+    expect(await within(depended).findByRole("button", { name: /Cart/ })).toBeInTheDocument();
+    expect(depended).toHaveTextContent("Used by: 12 +3 candidate");
+    const reaches = value("Reaches furthest");
+    expect(await within(reaches).findByRole("button", { name: /Checkout/ })).toBeInTheDocument();
+    expect(reaches).toHaveTextContent("Uses: 4");
+    const queries = asked(api);
+    expect(queries).toContain(
+      "page=1&pageSize=1&sort=-cognitive&category=CALLABLE&external=false&test=false&origin=WRITTEN",
+    );
+    expect(queries).toContain("page=1&pageSize=1&sort=-fanIn&category=TYPE&external=false&test=false");
+    expect(queries).toContain("page=1&pageSize=1&sort=-fanOut&category=TYPE&external=false&test=false");
+    // Three questions, and no list asked for beside theirs.
+    expect(queries.filter((query) => query.startsWith("page=1&pageSize=1&"))).toHaveLength(3);
+  });
+
+  test("opens the element that leads", async () => {
+    stubApi();
+    const user = userEvent.setup();
+    render();
+
+    await user.click(await within(value("Most depended on")).findByRole("button", { name: /Cart/ }));
+    expect(await screen.findByRole("dialog", { name: "Cart" })).toBeInTheDocument();
+  });
+
+  test("shows the spread of the scores with its numbers, in words and as a table", async () => {
+    stubApi();
+    const user = userEvent.setup();
+    render();
+
+    expect(
+      screen.getByText("Functions written by hand outside tests: 1,509. Constructors and initialisers are not counted."),
+    ).toBeInTheDocument();
+    expect(value("Median")).toHaveTextContent("0");
+    expect(value("90th percentile")).toHaveTextContent("5");
+    expect(value("98th percentile")).toHaveTextContent("18");
+    // The highest score stands above, at its function, with the part of it in lambdas: never bare.
+    expect(screen.queryByText("Highest")).not.toBeInTheDocument();
+    const picture = await screen.findByRole("img", { name: /Half of them score 0 or less, and 98% score 18 or less/ });
+    expect(picture.getAttribute("aria-label")).not.toContain("172");
+    const chart = within(picture).getByTestId("bar-chart");
+    // One series, the long tail being the range its label says.
+    expect(chart).toHaveAttribute("data-series", "Functions");
+    expect(chart).toHaveTextContent('{"range":"≥ 20","functions":1}');
+    // One function among thousands is still a bar one can see; a range with none has no bar.
+    const least = chart.getAttribute("data-least")?.split(",") ?? [];
+    expect(least.at(-1)).toBe("3");
+    expect(least).toContain("0");
+
+    const toggle = screen.getByRole("button", { name: "Show the numbers" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(toggle);
+    const table = screen.getByRole("table", { name: "Functions by score" });
+    expect(within(table).getByRole("row", { name: "0 900" })).toBeInTheDocument();
+    expect(within(table).getByRole("row", { name: "≥ 20 1" })).toBeInTheDocument();
+  });
+
+  test("has no open range where the scores end early, and names wider ranges by both ends", async () => {
+    stubApi();
+    const user = userEvent.setup();
+    const short = scoreSpread({ p98: 40, max: 41, scores: [{ score: 41, callables: 2 }] });
+    render({ measures: revisionMeasures({ complexity: { product: short } }) });
+
+    const chart = await screen.findByTestId("bar-chart");
+    expect(chart).not.toHaveTextContent("≥");
+    await user.click(screen.getByRole("button", { name: "Show the numbers" }));
+    expect(screen.getByRole("row", { name: "39–41 2" })).toBeInTheDocument();
+  });
+
+  test("says that a revision was not measured, and asks for nothing", () => {
+    const api = stubApi();
+    renderWithProviders(<MeasuresOverview revision={revisionResponse()} />);
+
+    expect(screen.getByText("Not measured. Index again.")).toBeInTheDocument();
+    expect(api).not.toHaveBeenCalled();
+  });
+
+  test("does not ask to index again where no file could be read", () => {
+    const api = stubApi();
+    render({ files: { indexed: 0, syntaxErrors: 0, skipped: 3, noLanguage: 4, withoutReferences: 0 } });
+
+    expect(screen.getByText("Nothing was measured: no file was read.")).toBeInTheDocument();
+    expect(screen.queryByText(/Index again/)).not.toBeInTheDocument();
+    expect(api).not.toHaveBeenCalled();
+  });
+
+  test("says a measure that is not there is not measured, never that it is none", () => {
+    const api = stubApi();
+    render({ measures: { rules: 1, fanCounted: false } });
+
+    for (const question of ["Most depended on", "Reaches furthest"]) {
+      expect(value(question)).toHaveTextContent("Not measured. Index again.");
+    }
+    expect(value("Hardest to read")).toHaveTextContent("Complexity was not measured.");
+    expect(screen.getByRole("heading", { level: 4, name: "Spread of the scores" }).nextElementSibling).toHaveTextContent(
+      "Complexity was not measured.",
+    );
+    expect(api).not.toHaveBeenCalled();
+  });
+
+  test("does not ask to index again where the references of no file were read", () => {
+    const api = stubApi();
+    render({
+      measures: { rules: 1, fanCounted: false },
+      files: { indexed: 110, syntaxErrors: 4, skipped: 6, noLanguage: 40, withoutReferences: 114 },
+    });
+
+    for (const question of ["Most depended on", "Reaches furthest"]) {
+      expect(value(question)).toHaveTextContent("Not measured: the references of no file were read.");
+    }
+    expect(screen.queryByText(/Index again/)).not.toBeInTheDocument();
+    expect(api).not.toHaveBeenCalled();
+  });
+
+  test("says where no function outside tests was measured", async () => {
+    stubApi();
+    render({ measures: revisionMeasures({ complexity: {} }) });
+
+    expect(screen.getByText("No function written by hand outside tests was measured.")).toBeInTheDocument();
+    expect(await within(value("Most depended on")).findByRole("button", { name: /Cart/ })).toBeInTheDocument();
+  });
+
+  test("says that unread files are in no score, so that a total is a lower bound", () => {
+    stubApi();
+    render({
+      skipped: [
+        { reason: "TOO_LARGE", count: 2 },
+        { reason: "SYMLINK", count: 5 },
+        { reason: "SUBMODULE", count: 1 },
+      ],
+      unlisted: [{ reason: "NAME_NOT_UTF8", count: 1 }],
+    });
+
+    expect(screen.getByText(/^Files not read: 3\. They are in no score/)).toBeInTheDocument();
+  });
+
+  test("says where nothing leads, where a number is missing and where the list cannot be read", async () => {
+    stubApi({ elements: () => list([]) });
+    const first = render();
+    expect(await within(value("Hardest to read")).findByText("No element.")).toBeInTheDocument();
+    first.unmount();
+
+    stubApi({ elements: () => list([elementSummary()]) });
+    const second = render();
+    // A first element without the number, such as one a fan count does not reach.
+    expect(await within(value("Most depended on")).findByText("not measured")).toBeInTheDocument();
+    await waitFor(() => expect(value("Hardest to read")).toHaveTextContent("not measured"));
+    second.unmount();
+
+    stubApi({ elements: () => jsonResponse(500, {}) });
+    render();
+    await waitFor(() => expect(value("Hardest to read")).toHaveTextContent("Load failed (500)"));
+    expect(within(value("Hardest to read")).queryByRole("button")).not.toBeInTheDocument();
+  });
+});

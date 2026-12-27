@@ -15,6 +15,7 @@ import enElements from "./locales/en/elements.json";
 import enGraph from "./locales/en/graph.json";
 import enHome from "./locales/en/home.json";
 import enIndexing from "./locales/en/indexing.json";
+import enMeasures from "./locales/en/measures.json";
 import enRepositories from "./locales/en/repositories.json";
 import enUsers from "./locales/en/users.json";
 
@@ -61,6 +62,7 @@ export const en = {
   graph: enGraph,
   home: enHome,
   indexing: enIndexing,
+  measures: enMeasures,
   repositories: enRepositories,
   users: enUsers,
 };
