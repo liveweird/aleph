@@ -383,12 +383,38 @@ For a name with nothing before it:
    package (the same source set first, then the same module); its wildcard imports. An import by name that points into
    the repository and names nothing there, as that of generated code does, ends the search: the name stays unresolved. A
    wildcard import of a type brings in what the type itself declares.
-4. The language's library, then wildcard imports from outside. A default import is exact, and a candidate where the file
-   has a wildcard import from outside, which comes first.
+4. The language's library, then wildcard imports from outside. A wildcard import from outside comes before what needs no
+   import, so where a file has one, other than of the language's own packages or `java.util`, a default name is a
+   candidate. The basic types (`String`, `Int` and the like) stay exact.
+
+A function that tests or casts `this` (`is`, `!is` or `as`, in a `when` too) has no certain bare name, also where its
+type is read from its body; `this` in the body of an enum entry is not certain either. Smart casts are followed only for
+a plain name tested with `is`. Where a name or a path is tested or cast otherwise (`!is`, `as`, `as?`, a path such as
+`a.b`, `===`, `when` with `is`, `assertIs`), what is reached through it below that place is a candidate, and so is what is
+reached through a local that is assigned again. Places are compared by their text inside one declaration, so a test in one
+branch also doubts what stands after the branch. No other contract than that of `assertIs` is read: after a call of one,
+the member of the written type is still named as certain.
+
+`super<B>` is looked up in `B`, and `super@Outer` above the type so named. The receivers of the functions written in a
+signature's expression are kept for other files, so it is typed there as in its own.
+
+**Operators and passed functions.** A type may give any operator of its own, so what `a + b`, `-a`, `!a` or `a..b` gives
+is a guess. Certain are a text with what is added to it, literals of one numeric sort, and a range between `Int`
+literals. A function passed by name goes to the parameter of that name. A property is what a call of its name runs where
+it holds a function or a value with `invoke`; where nothing shows that, it is a candidate, and what the language or a
+wildcard import gives under the name is offered beside it. A type that takes over a function type may have any such
+`invoke`.
+
+**Guessed receivers.** Inside `with(a - b) { ... }` the receiver may be of another type than the guess, so no bare name
+there is certain. A function passed to a declaration that only may be the one called gets a guessed receiver: what it has
+is a candidate, as is what receivers further out have. A guessed value gives guesses in turn: its members, items, results
+and what it passes to a function.
 
 A receiver of a type from outside, or of a type nothing shows, may have a member of any name, so a member found further
 out is then a candidate. A function written where nothing shows the receiver, one passed to a function from outside, may
-have one. It has none where the library data or every declaration that may be called says so.
+have one. It has none where the library data, or every declaration of a call that is certain, says so. A top-level name
+is not doubted this way: a member of a receiver nothing shows, or one inherited from outside, comes before it in the
+language, and the top-level declaration is still named as certain.
 
 **The arguments choose.** The declarations of a name are taken place by place. A place with one that certainly takes the
 arguments ends the search; else all that may take them are kept, and more than one of them is a candidate. Only the

@@ -242,10 +242,14 @@ priv enum Fit {
 
 /// What the types say, where the number of arguments already fits.
 priv fn fit(t: Table, mut w: Work, s: u64, call: Call) -> Fit {
-    if call.any || call.count == 0 { return .Certain }
+    if call.any { return .Certain }
+    // What a property that is called takes is looked into only where it holds a function and gets
+    // nothing: an `invoke` may want more than is written.
+    if t.symbols[s].category is .Value {
+        return if call.count == 0 && is_function_value(t, s) { .Certain } else { .Possible }
+    }
+    if call.count == 0 { return .Certain }
     if is_type(t, s) { return fit_type(t, mut w, s, call) }
-    // What a value that holds a function takes is not looked into.
-    if t.symbols[s].category is .Value { return .Possible }
     fit_parameters(t, mut w, s, call)
 }
 
@@ -536,7 +540,11 @@ priv fn direct_supertypes(t: Table, mut w: Work, s: u64) -> Above {
     let aside = w.set_aside()
     let above = Above { ids: [], outside: false, unclear: false }
     for written in t.symbols[s].supertypes {
-        if t.types[written].sort != .Named { continue }
+        if t.types[written].sort != .Named {
+            // A function type gives `invoke`, which no declaration shows.
+            above.unclear = true
+            continue
+        }
         let scope = header_scope(t, s, t.types[written].scope)
         let hit = type_name(t, mut w, t.types[written].name, scope)
         if hit.symbols.len() == 1 {
@@ -845,6 +853,25 @@ priv fn outside_wildcards(t: Table, mut w: Work, file: u64, name: str) -> Vec<st
     out
 }
 
+/// Whether a wildcard import from outside may bring a name in place of the one a language gives:
+/// any but those of its own library and of `java.util`.
+priv fn may_be_replaced(t: Table, mut w: Work, file: u64, name: str) -> bool {
+    for full in outside_wildcards(t, mut w, file, name) {
+        if !full.starts_with("kotlin.") && full != "java.util.$name" { return true }
+    }
+    false
+}
+
+/// A name the language gives without an import. A wildcard import from outside comes before it, so
+/// it is a guess there, but for the basic types that no library takes the name of.
+priv fn given_name(t: Table, mut w: Work, file: u64, name: str, full: str) -> Hit {
+    let library = t.files[file].library
+    if library < t.libraries.len() {
+        if t.libraries[library].closed.contains(full) && full == "kotlin.$name" { return found_outside(full, true) }
+    }
+    found_outside(full, !may_be_replaced(t, mut w, file, name))
+}
+
 priv fn library_type(t: Table, file: u64, name: str) -> Option<str> {
     let library = t.files[file].library
     if library >= t.libraries.len() { return .None }
@@ -899,7 +926,7 @@ priv fn type_name_at(t: Table, mut w: Work, parts: Vec<str>, frame: u64) -> Hit 
     }
     if is_empty(hit) && hit.reason is .None {
         if library_type(t, file, head) is .Some(full) {
-            hit = found_outside(full, true)
+            hit = given_name(t, mut w, file, head, full)
         } else if parts.len() > 1 && starts_lowercase(head) {
             if written_path(t, mut w, parts, file) is .Some(found) {
                 rest = found.1
@@ -966,10 +993,14 @@ priv struct Implicit {
     types: Vec<u64>,
     /// One of them is of a type nothing here shows.
     hidden: bool,
+    /// Those of the receivers, by place, that are a guess: what they have is one too.
+    guesses: Vec<u64>,
 }
 
 /// A receiver of a known type.
 priv fn receiving(t: Table, mut w: Work, mut out: Implicit, ty: u64, frame: u64) {
+    // Of a guessed type of the repository, the receiver may be anything, so no bare name is certain.
+    if !w.tys[ty].sure && (w.tys[ty].sort == .Instance || w.tys[ty].sort == .Static) { w.doubted = true }
     out.types.push(ty)
     let offers: Offers = if is_value_of_type(t, w, ty) {
         .Members
@@ -983,7 +1014,7 @@ priv fn receiving(t: Table, mut w: Work, mut out: Implicit, ty: u64, frame: u64)
 }
 
 priv fn implicit(t: Table, mut w: Work, frame: u64) -> Implicit {
-    let out = Implicit { receivers: [], types: [], hidden: false }
+    let out = Implicit { receivers: [], types: [], hidden: false, guesses: [] }
     let at: Option<u64> = .Some(frame)
     // Past a type that has no value of the type around it, only what its name reaches is left.
     let outer_values = true
@@ -991,8 +1022,24 @@ priv fn implicit(t: Table, mut w: Work, frame: u64) -> Implicit {
         let .Some(f) = at else { break }
         if f >= t.frames.len() || !w.spend(1) { break }
         if t.frames[f].receiver is .Some(term) {
+            // The function around tests or casts its receiver, and the language then knows more of
+            // it than is followed here.
+            if t.terms[term].sort == .Unknown { w.doubted = true }
             if type_of(t, mut w, term) is .Some(found) {
-                receiving(t, mut w, mut out, found, f)
+                // What a function written in place receives may be another type than the guess.
+                if !w.tys[found].sure { w.guessed = true }
+                if received_from_a_candidate(t, mut w, term) {
+                    // Else something nothing here shows is called: as for any such function, what is
+                    // further out may be shadowed, and what needs no receiver stays.
+                    let named = w.tys[found].clone()
+                    named.sure = true
+                    let known = intern(mut w, named)
+                    out.guesses.push(out.receivers.len())
+                    receiving(t, mut w, mut out, known, f)
+                    out.receivers.push(Around { holder: 0, offers: .Hidden, ty: .None, frame: f })
+                } else {
+                    receiving(t, mut w, mut out, found, f)
+                }
             } else if !has_no_receiver(t, mut w, term) {
                 out.hidden = true
                 out.receivers.push(Around { holder: 0, offers: .Hidden, ty: .None, frame: f })
@@ -1006,6 +1053,10 @@ priv fn implicit(t: Table, mut w: Work, frame: u64) -> Implicit {
                     out.hidden = true
                     out.receivers.push(Around { holder: 0, offers: .Hidden, ty: .None, frame: f })
                 }
+            }
+            // The body of a constant has members of its own, which come before those of the type.
+            if !is_type(t, s) && t.symbols[s].is_entry {
+                out.receivers.push(Around { holder: s, offers: .Members, ty: .None, frame: f })
             }
             if is_type(t, s) {
                 let ty = intern(mut w, ty_of(.Instance, s))
@@ -1067,22 +1118,45 @@ priv fn takes(t: Table, mut w: Work, ty: u64, extension: u64) -> Option<bool> {
 priv fn level_of(t: Table, mut w: Work, name: str, file: u64, at: u64, want: Want, call: Call) -> Hit {
     let hit = level(t, mut w, name, file, at, .Any, call)
     let kept: Vec<u64> = []
+    let guessed = false
     for s in hit.symbols {
+        let value = want != .Values && t.symbols[s].category is .Value
+        let invoked: Fit = if value { invocable(t, mut w, s) } else { .Rejected }
         let fits = if has_receiver(t, s) {
             wanted(t, mut w, s, if want == .Values { .Properties } else { .Extensions }, call)
         } else {
-            wanted(t, mut w, s, want, call) || (want == .Callables && is_function_value(t, s))
+            wanted(t, mut w, s, want, call) || (want == .Callables && invoked != .Rejected)
         }
-        if fits && (want == .Values || !(t.symbols[s].category is .Value) || is_function_value(t, s)) { kept.push(s) }
+        if fits && (!value || invoked != .Rejected) {
+            if value && invoked == .Possible { guessed = true }
+            kept.push(s)
+        }
     }
     hit.symbols = kept
+    if guessed { hit.sure = false }
     hit
+}
+
+/// What the receivers around leave certain of a bare name.
+priv fn weigh(t: Table, w: Work, mut hit: Hit) {
+    if w.doubted { hit.sure = false }
+    if !w.guessed { return }
+    for s in hit.symbols {
+        if has_receiver(t, s) { hit.sure = false }
+    }
 }
 
 /// A bare name that is invoked.
 priv fn plain_call(t: Table, mut w: Work, name: str, call: Call, frame: u64) -> Hit {
     if frame >= t.frames.len() || !w.enter() { return unbound(.NotFound) }
+    let doubted = w.doubted
+    let guessed = w.guessed
+    w.doubted = false
+    w.guessed = false
     let hit = plain_call_at(t, mut w, name, call, frame)
+    weigh(t, w, mut hit)
+    w.doubted = doubted
+    w.guessed = guessed
     w.leave()
     hit
 }
@@ -1118,6 +1192,7 @@ priv fn offer_receiver(
         if offers == .Statics { fitting_extensions(t, mut w, around, mut hit) }
         if is_empty(hit) && offers == .Members { hit = function_values(t, mut w, holder, name, file) }
         if shadowed && can_be_shadowed(t, hit) { hit.sure = false }
+        if around.guesses.contains(at) { hit.sure = false }
         if offer(t, mut w, mut g, hit, call, around.types) { return true }
     }
     if around.receivers[at].ty is .Some(ty) {
@@ -1162,7 +1237,16 @@ priv fn plain_call_at(t: Table, mut w: Work, name: str, call: Call, frame: u64) 
         if n == 0 && hit.reason is .Some(_) && is_empty(hit) && !has_found(g) { return hit }
         if offer(t, mut w, mut g, hit, call, around.types) { return settled(g) }
     }
-    if has_found(g) { return settled(g) }
+    if has_found(g) {
+        let found = settled(g)
+        if only_may_be_called(t, mut w, found) {
+            found.sure = false
+            for full in library_call(t, mut w, file, name).outside {
+                if found.outside.len() < aleph.core.MAX_CANDIDATES { found.outside.push(full.clone()) }
+            }
+        }
+        return found
+    }
     let given = library_call(t, mut w, file, name)
     if is_empty(given) { return if g.refused.len() > 0 { settled(g) } else { given } }
     if g.refused.len() > 0 { given.sure = false }
@@ -1174,10 +1258,9 @@ priv fn library_call(t: Table, mut w: Work, file: u64, name: str) -> Hit {
     let library = t.files[file].library
     let names = outside_wildcards(t, mut w, file, name)
     if library < t.libraries.len() {
-        if library_type(t, file, name) is .Some(full) { return found_outside(full, true) }
+        if library_type(t, file, name) is .Some(full) { return given_name(t, mut w, file, name, full) }
         for named in t.libraries[library].callables {
-            // A wildcard import from outside comes before what needs no import.
-            if named.name == name { return found_outside(named.full, names.len() == 0) }
+            if named.name == name { return given_name(t, mut w, file, name, named.full) }
         }
     }
     if names.len() == 0 { return unbound(.NotFound) }
@@ -1187,13 +1270,55 @@ priv fn library_call(t: Table, mut w: Work, file: u64, name: str) -> Hit {
     hit
 }
 
+/// Whether all that was found are properties that may or may not be what a call runs.
+priv fn only_may_be_called(t: Table, mut w: Work, hit: Hit) -> bool {
+    if hit.symbols.len() == 0 { return false }
+    for s in hit.symbols {
+        if !(t.symbols[s].category is .Value) || invocable(t, mut w, s) != .Possible { return false }
+    }
+    true
+}
+
+/// Whether a property is what a call of its name runs: it holds a function or a value with `invoke`.
+/// Where nothing shows that, it only may be: a type of the repository, with all that is above it, or
+/// a basic type shows that it cannot.
+priv fn invocable(t: Table, mut w: Work, s: u64) -> Fit {
+    if is_function_value(t, s) { return .Certain }
+    if !(t.symbols[s].category is .Value) || t.symbols[s].is_entry || has_receiver(t, s) { return .Rejected }
+    let .Some(ty) = declared_type(t, mut w, s) else { return .Possible }
+    if !w.tys[ty].sure { return .Possible }
+    // A function type that was given another name.
+    if w.tys[ty].sort == .Function { return .Certain }
+    if w.tys[ty].sort == .External {
+        let library = t.files[t.symbols[s].file].library
+        let basic = library < t.libraries.len() && t.libraries[library].closed.contains(w.tys[ty].name)
+        return if basic && !t.extends_invoke { .Rejected } else { .Possible }
+    }
+    if w.tys[ty].sort != .Instance { return .Possible }
+    let owner = w.tys[ty].symbol
+    let above = ancestry(t, mut w, owner)
+    let types = above.ids.clone()
+    types.push(owner)
+    for one in types {
+        if t.members.get_view(one) is .Some(names) {
+            if names.get_view("invoke") is .Some(_) { return .Certain }
+        }
+    }
+    if above.outside || above.unclear || t.extends_invoke { return .Possible }
+    .Rejected
+}
+
 priv fn function_values(t: Table, mut w: Work, holder: u64, name: str, file: u64) -> Hit {
     let found = member_hit(t, mut w, holder, name, file, .Values, any_call())
     let kept: Vec<u64> = []
+    let guessed = false
     for s in found.symbols {
-        if is_function_value(t, s) { kept.push(s) }
+        let invoked = invocable(t, mut w, s)
+        if invoked == .Possible { guessed = true }
+        if invoked != .Rejected { kept.push(s) }
     }
     found.symbols = kept
+    if guessed { found.sure = false }
     if kept_nothing(found) { return nothing() }
     found
 }
@@ -1203,7 +1328,14 @@ priv fn kept_nothing(hit: Hit) -> bool { hit.symbols.len() == 0 && !hit.crowded 
 /// A bare name that is read or written.
 priv fn plain_value(t: Table, mut w: Work, name: str, frame: u64) -> Hit {
     if frame >= t.frames.len() || !w.enter() { return unbound(.NotFound) }
+    let doubted = w.doubted
+    let guessed = w.guessed
+    w.doubted = false
+    w.guessed = false
     let hit = plain_value_at(t, mut w, name, frame)
+    weigh(t, w, mut hit)
+    w.doubted = doubted
+    w.guessed = guessed
     w.leave()
     hit
 }
@@ -1243,6 +1375,7 @@ priv fn plain_value_at(t: Table, mut w: Work, name: str, frame: u64) -> Hit {
                 }
                 if !is_empty(hit) {
                     if shadowed && can_be_shadowed(t, hit) { hit.sure = false }
+                    if around.guesses.contains(i) { hit.sure = false }
                     return prefer_values(t, hit)
                 }
             }
@@ -1272,7 +1405,7 @@ priv fn plain_value_at(t: Table, mut w: Work, name: str, frame: u64) -> Hit {
             return prefer_values(t, hit)
         }
     }
-    if library_type(t, file, name) is .Some(full) { return found_outside(full, true) }
+    if library_type(t, file, name) is .Some(full) { return given_name(t, mut w, file, name, full) }
     if t.heads.contains(name) {
         let hit = nothing()
         hit.prefix = true

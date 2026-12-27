@@ -132,6 +132,11 @@ struct Work {
     limit: u64,
     /// The steps the file has left.
     left: u64,
+    /// A receiver around the bare name being looked up is of a type of the repository that is only
+    /// guessed, or of nothing that can be told.
+    doubted: bool,
+    /// A receiver around it is of a type from outside that is only guessed.
+    guessed: bool,
 }
 
 priv fn new_work() -> Work {
@@ -140,6 +145,7 @@ priv fn new_work() -> Work {
         own_terms: 0, written: std.BTreeMap.new(), values: std.BTreeMap.new(), direct: std.BTreeMap.new(),
         supertypes: std.BTreeMap.new(), outward: std.BTreeMap.new(), declarers: std.BTreeMap.new(), has_declarers: false,
         busy: std.BTreeSet.new(), depth: 0, peak: 0, cut: false, steps: 0, limit: REFERENCE_STEPS, left: FILE_STEPS,
+        doubted: false, guessed: false,
     }
 }
 
@@ -397,6 +403,17 @@ priv fn substituted(t: Table, mut w: Work, ty: u64, s: u64, receiver: Option<u64
     as_sure_as(mut w, found, receiver)
 }
 
+/// Whether a value's type takes its arguments as the receiver written there does.
+priv fn written_as(t: Table, mut w: Work, written: u64, base: u64, s: u64) -> bool {
+    let .Some(wanted_type) = written_type(t, mut w, written) else { return false }
+    if w.tys[base].sort == .Instance && w.tys[wanted_type].sort == .Instance {
+        return w.tys[base].symbol == w.tys[wanted_type].symbol
+    }
+    // The library's own types keep the place of what they hold.
+    w.tys[base].sort == .External && w.tys[wanted_type].sort == .External
+        && is_a(t, mut w, base, wanted_type, t.symbols[s].file) == .Some(true)
+}
+
 priv fn substitute(t: Table, mut w: Work, ty: u64, s: u64, receiver: Option<u64>) -> Option<u64> {
     let name = w.tys[ty].name.clone()
     let .Some(base) = receiver else { return .None }
@@ -404,7 +421,9 @@ priv fn substitute(t: Table, mut w: Work, ty: u64, s: u64, receiver: Option<u64>
         if t.types[written].sort == .Parameter && std.text.join(t.types[written].name, ".") == name {
             return .Some(base)
         }
-        for i in 0..t.types[written].arguments.len() {
+        // The places of the arguments mean the same only on the very type that is written.
+        let places = if written_as(t, mut w, written, base, s) { t.types[written].arguments.len() } else { 0 }
+        for i in 0..places {
             let argument = t.types[written].arguments[i]
             if t.types[argument].sort == .Parameter && std.text.join(t.types[argument].name, ".") == name {
                 return w.tys[base].arguments.get_cloned(i)
@@ -562,7 +581,8 @@ priv fn rule_gives(
     let inner = t.libraries[rule.0].rules[rule.1].inner.clone()
     let key = yielded(t, mut w, file, .Result, "", base, call)
     let item = item_of(t, mut w, file, base)
-    pair_type(mut w, container, key, of_one(mut w, inner, item))
+    let grouped = pair_type(mut w, container, key, of_one(mut w, inner, item))
+    as_sure_as(mut w, grouped, base)
 }
 
 priv fn pair_type(mut w: Work, container: str, key: Option<u64>, value: Option<u64>) -> Option<u64> {
@@ -646,7 +666,11 @@ priv fn type_of_at(t: Table, mut w: Work, at: u64) -> Option<u64> {
         .Call => call_type(t, mut w, at),
         .This => this_type(t, mut w, t.terms[at].name, scope),
         .Super => {
-            let .Some(owner) = enclosing(t, scope) else { return .None }
+            // `super<B>` is what `B` declares, `super@Outer` what is above the type so named.
+            if t.terms[at].type_ref is .Some(written) { return written_type(t, mut w, written) }
+            let label = t.terms[at].name.clone()
+            let found = if label == "" { enclosing(t, scope) } else { enclosing_named(t, scope, label) }
+            let .Some(owner) = found else { return .None }
             .Some(intern(mut w, ty_of(.Super, owner)))
         },
         .Typed => {
@@ -715,6 +739,17 @@ priv fn as_sure_as(mut w: Work, found: Option<u64>, base: Option<u64>) -> Option
     if w.tys[b].sure { found } else { .Some(unsure(mut w, f)) }
 }
 
+/// The type of this name around a frame.
+priv fn enclosing_named(t: Table, frame: u64, name: str) -> Option<u64> {
+    let at = enclosing(t, frame)
+    for _ in 0..MAX_CHAIN {
+        let .Some(s) = at else { return .None }
+        if t.symbols[s].name == name { return .Some(s) }
+        at = enclosing(t, t.frames[t.symbols[s].frame].parent ?? t.frames.len())
+    }
+    .None
+}
+
 /// The nearest type around a frame.
 priv fn enclosing(t: Table, frame: u64) -> Option<u64> {
     let at: Option<u64> = .Some(frame)
@@ -768,7 +803,10 @@ priv fn member_type(t: Table, mut w: Work, at: u64) -> Option<u64> {
         }
         let file = t.frames[t.terms[at].scope].file
         let .Some(rule) = rule_for(t, mut w, file, name, base) else { return .None }
-        return rule_gives(t, mut w, file, rule, base, .None)
+        let given = rule_gives(t, mut w, file, rule, base, .None)
+        if hit.sure { return given }
+        let .Some(value) = given else { return .None }
+        return .Some(unsure(mut w, value))
     }
     let .Some(found) = hit_type(t, mut w, hit) else { return .None }
     // A property written with a type parameter has what the receiver shows for it.
@@ -810,7 +848,8 @@ priv fn call_type(t: Table, mut w: Work, at: u64) -> Option<u64> {
     if name == "" {
         // A value that is invoked.
         let .Some(b) = base else { return .None }
-        return if w.tys[b].sort == .Function { w.tys[b].result } else { .None }
+        let given: Option<u64> = if w.tys[b].sort == .Function { w.tys[b].result } else { .None }
+        return as_sure_as(mut w, given, base)
     }
     if found.0.symbols.len() == 1 && !found.0.crowded {
         let s = found.0.symbols[0]
@@ -828,10 +867,17 @@ priv fn call_type(t: Table, mut w: Work, at: u64) -> Option<u64> {
             if written_type(t, mut w, a) is .Some(ty) { arguments.push(ty) }
         }
         let full = found.0.outside[0].clone()
-        if rule_for(t, mut w, file, name, base) is .None { return .Some(outside_value(mut w, full, arguments)) }
+        if rule_for(t, mut w, file, name, base) is .None {
+            let made = outside_value(mut w, full, arguments)
+            return .Some(if found.0.sure { made } else { unsure(mut w, made) })
+        }
     }
     let .Some(rule) = rule_for(t, mut w, file, name, base) else { return .None }
-    rule_gives(t, mut w, file, rule, base, .Some(at))
+    let given = rule_gives(t, mut w, file, rule, base, .Some(at))
+    // A name that only may be the library's gives what it does only perhaps.
+    if found.0.sure || found.0.outside.len() == 0 { return given }
+    let .Some(value) = given else { return .None }
+    .Some(unsure(mut w, value))
 }
 
 /// What calling the declaration gives.
@@ -850,7 +896,8 @@ priv fn result_of_call(t: Table, mut w: Work, s: u64, at: u64, base: Option<u64>
     }
     if t.symbols[s].category is .Value {
         let .Some(held) = value_type(t, mut w, s) else { return .None }
-        return if w.tys[held].sort == .Function { w.tys[held].result } else { .None }
+        let given: Option<u64> = if w.tys[held].sort == .Function { w.tys[held].result } else { .None }
+        return as_sure_as(mut w, given, .Some(held))
     }
     let .Some(result) = declared_type(t, mut w, s) else { return .None }
     substituted(t, mut w, result, s, base)
@@ -906,6 +953,11 @@ priv fn this_type(t: Table, mut w: Work, label: str, frame: u64) -> Option<u64> 
             if t.frames[f].receiver is .Some(term) { return type_of(t, mut w, term) }
         }
         if t.frames[f].symbol is .Some(s) {
+            // `this` in the body of a constant has members of its own, which are not looked for by
+            // its type: what the type has may be replaced there.
+            if label == "" && t.symbols[s].is_entry && t.members.get_view(s) is .Some(_) {
+                if t.symbols[s].owner is .Some(owner) { return .Some(unsure(mut w, intern(mut w, ty_of(.Instance, owner)))) }
+            }
             let matches = label == "" || t.symbols[s].name == label
             if matches {
                 if t.symbols[s].receiver is .Some(written) { return written_type(t, mut w, written) }
@@ -918,7 +970,9 @@ priv fn this_type(t: Table, mut w: Work, label: str, frame: u64) -> Option<u64> 
 }
 
 /// The function type a call passes its function to, and the declaration that is called.
-priv fn passed_to(t: Table, mut w: Work, call: u64, argument: Option<u64>) -> Option<(u64, u64, Option<u64>)> {
+priv fn passed_to(
+    t: Table, mut w: Work, call: u64, argument: Option<u64>, named: str,
+) -> Option<(u64, u64, Option<u64>)> {
     let found = callee(t, mut w, call)
     if found.0.symbols.len() != 1 || found.0.crowded { return .None }
     let s = found.0.symbols[0]
@@ -927,12 +981,24 @@ priv fn passed_to(t: Table, mut w: Work, call: u64, argument: Option<u64>) -> Op
     } else {
         s
     }
-    let count = t.symbols[target].parameters.len()
-    if count == 0 { return .None }
-    let place = if argument is .Some(i) { if i < count { i } else { count - 1 } } else { count - 1 }
+    let .Some(place) = parameter_of(t, target, argument, named) else { return .None }
     let .Some(ty) = parameter_type(t, mut w, target, place) else { return .None }
     if w.tys[ty].sort != .Function { return .None }
-    .Some((ty, s, found.1))
+    .Some((if found.0.sure { ty } else { unsure(mut w, ty) }, s, found.1))
+}
+
+/// The parameter an argument is for: the one of its name, else the one at its place; a function
+/// written after the parentheses is for the last.
+priv fn parameter_of(t: Table, target: u64, argument: Option<u64>, named: str) -> Option<u64> {
+    let count = t.symbols[target].parameters.len()
+    if named != "" {
+        for i in 0..count {
+            if t.symbols[target].parameters[i].name == named { return .Some(i) }
+        }
+        return .None
+    }
+    if count == 0 { return .None }
+    .Some(if argument is .Some(i) { if i < count { i } else { count - 1 } } else { count - 1 })
 }
 
 /// The library rule of the call a function is passed to, when no declaration of the repository is
@@ -952,9 +1018,10 @@ priv fn lambda_parameter(t: Table, mut w: Work, at: u64) -> Option<u64> {
     let .Some(call) = t.terms[at].of else { return .None }
     let position = t.terms[at].position
     let argument = t.terms[at].argument
-    if passed_to(t, mut w, call, argument) is .Some(found) {
+    if passed_to(t, mut w, call, argument, t.terms[at].name) is .Some(found) {
         let .Some(written) = w.tys[found.0].arguments.get_cloned(position) else { return .None }
-        return substituted(t, mut w, written, found.1, found.2)
+        let taken = substituted(t, mut w, written, found.1, found.2)
+        return as_sure_as(mut w, taken, .Some(found.0))
     }
     let file = t.frames[t.terms[call].scope].file
     let .Some(rule) = passed_to_library(t, mut w, call) else { return .None }
@@ -972,12 +1039,13 @@ priv fn lambda_parameter(t: Table, mut w: Work, at: u64) -> Option<u64> {
 /// The implicit receiver of a function passed to a call.
 priv fn lambda_receiver(t: Table, mut w: Work, at: u64) -> Option<u64> {
     let .Some(call) = t.terms[at].of else { return .None }
-    if passed_to(t, mut w, call, t.terms[at].argument) is .Some(found) {
+    if passed_to(t, mut w, call, t.terms[at].argument, t.terms[at].name) is .Some(found) {
         let .Some(written) = w.tys[found.0].receiver else {
             // A function without a receiver has none of its own.
             return .None
         }
-        return substituted(t, mut w, written, found.1, found.2)
+        let taken = substituted(t, mut w, written, found.1, found.2)
+        return as_sure_as(mut w, taken, .Some(found.0))
     }
     let file = t.frames[t.terms[call].scope].file
     let .Some(rule) = passed_to_library(t, mut w, call) else { return .None }
@@ -986,19 +1054,30 @@ priv fn lambda_receiver(t: Table, mut w: Work, at: u64) -> Option<u64> {
     yielded(t, mut w, file, gives, container, rule.2, .Some(call))
 }
 
+/// Whether the function written at a receiver term is passed to a declaration that only may be what
+/// is called, and which itself names the type the function receives.
+priv fn received_from_a_candidate(t: Table, mut w: Work, at: u64) -> bool {
+    if t.terms[at].sort != .Receiver { return false }
+    let .Some(call) = t.terms[at].of else { return false }
+    let .Some(found) = passed_to(t, mut w, call, t.terms[at].argument, t.terms[at].name) else { return false }
+    if w.tys[found.0].sure { return false }
+    let .Some(written) = w.tys[found.0].receiver else { return false }
+    w.tys[written].sort != .Parameter && w.tys[written].sure
+}
+
 /// Whether the function written at a receiver term certainly has no implicit receiver.
 priv fn has_no_receiver(t: Table, mut w: Work, at: u64) -> bool {
     if t.terms[at].sort != .Receiver { return false }
     let .Some(call) = t.terms[at].of else { return false }
     let found = callee(t, mut w, call)
     if found.0.crowded { return false }
+    // Something from outside, seen or not, may be what is called.
+    if found.0.symbols.len() > 0 && (!found.0.sure || found.0.outside.len() > 0) { return false }
     if found.0.symbols.len() > 0 {
         // All that may be called take a function without a receiver.
         for s in found.0.symbols {
             let target = if t.symbols[s].category is .Type { t.symbols[s].constructors.get_cloned(0) ?? s } else { s }
-            let count = t.symbols[target].parameters.len()
-            if count == 0 { return false }
-            let place = if t.terms[at].argument is .Some(i) { if i < count { i } else { count - 1 } } else { count - 1 }
+            let .Some(place) = parameter_of(t, target, t.terms[at].argument, t.terms[at].name) else { return false }
             let .Some(ty) = parameter_type(t, mut w, target, place) else { return false }
             if w.tys[ty].sort != .Function || w.tys[ty].receiver is .Some(_) { return false }
         }

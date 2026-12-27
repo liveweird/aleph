@@ -118,7 +118,7 @@ test "every name of the corpus ends in one bucket, and the dependencies pass the
         }
         let rows = resolution_rows(files[0], elements, resolved[0])
         for expected in [
-            "3 shop.orders.Order Exact imports shop.orders.Order Exact", "5 shop.util.* External imports shop.util Exact",
+            "3 shop.orders.Order Exact imports shop.orders.Order Exact", "5 java.util.* External imports java.util Exact",
             "6 kotlin.math.max External imports kotlin.math.max Exact",
             "11 Long External parameter_type kotlin.Long Exact",
             "14 Payable Exact extends_interface shop.billing.Payable Exact",
@@ -127,7 +127,7 @@ test "every name of the corpus ends in one bucket, and the dependencies pass the
             "28 Order Exact property_type shop.orders.Order Exact", "31 Account Exact extends shop.billing.Account Exact",
             "31 order Exact reads shop.billing.Invoice.order Exact", "31 owner Container reads shop.orders.Order Container",
             "31 Refundable Exact implements shop.billing.Refundable Exact",
-            "33 mutableListOf External calls kotlin.collections.mutableListOf Candidate",
+            "33 mutableListOf External calls kotlin.collections.mutableListOf Exact",
             "34 round Exact calls shop.billing.Rounding.round Exact", "37 paid Exact writes shop.billing.Invoice.paid Exact",
             "41 Entry Exact instantiates shop.billing.Entry Exact",
             "42 add External calls kotlin.collections.MutableList.add Exact",
@@ -495,6 +495,121 @@ test "what the arguments, the branches and the receivers do not show is not clai
         expect_rows(
             rows, "one/src/test/kotlin/shop/seen_test.kt",
             ["6 put Exact calls shop.seen.put Exact [one/src/test/kotlin/shop/seen_test.kt]"],
+        )
+    }
+}
+
+test "super with a type or a label, names passed, operators and wildcards are followed or left unsure" {
+    provide { std.sys.SystemFs } {
+        let files: Vec<aleph.core.FileFacts> = [
+            facts_at("gaps", "app/src/main/kotlin/shop/gaps.kt")?,
+            facts_at("gaps_wildcard", "app/src/main/kotlin/shop/gaps_wildcard.kt")?,
+        ]
+        let rows = sorted_rows(files)
+        let here = "app/src/main/kotlin/shop/gaps.kt"
+        expect_rows(
+            rows, here,
+            [
+                "13 hop Exact calls shop.gaps.Right.hop Exact", "14 hop Exact calls shop.gaps.Left.hop Exact",
+                "25 dig Exact calls shop.gaps.Root.dig Exact",
+                // The result of an expression is typed with the receivers it is written under.
+                "47 start Exact calls shop.gaps.Motor.start Exact",
+                // A function passed by name goes to the parameter of that name.
+                "61 show Exact calls shop.gaps.Bad.show Exact", "61 show Exact calls shop.gaps.Good.show Exact",
+                // An operator may give anything, and a type argument of another type is not taken.
+                "75 print Candidate calls shop.gaps.Cash.print Candidate", "85 show Unresolved ReceiverUnknown",
+                // A constant's body has its own members, and a property with `invoke` may be what is called.
+                "93 sym Exact calls shop.gaps.Op.PLUS.sym Exact",
+                "110 task Candidate calls shop.gaps.task Candidate",
+                // Any type may have `not`, `unaryMinus` and `rangeTo`.
+                "123 print Candidate calls shop.gaps.Flag.print Candidate",
+                "124 print Candidate calls shop.gaps.Flag.print Candidate",
+                "136 show Unresolved ReceiverUnknown",
+                // A property of a function type given another name is still what may be called.
+                "147 report Candidate calls shop.gaps.report Candidate",
+                // `this is Square` gives the receiver a second type, which is not followed.
+                "163 side Candidate calls shop.gaps.side Candidate",
+            ],
+        )
+        let other = "app/src/main/kotlin/shop/gaps_wildcard.kt"
+        expect_rows(
+            rows, other,
+            [
+                "5 Record External parameter_type java.lang.Record Candidate",
+                "5 Result External parameter_type kotlin.Result Candidate",
+                "5 String External parameter_type kotlin.String Exact",
+                // What needs no import is a guess under a wildcard import from outside.
+                "8 mutableListOf External calls kotlin.collections.mutableListOf Candidate",
+                // And so is what is called on what a guess gives.
+                "9 isEmpty External calls kotlin.collections.List.isEmpty Candidate",
+                "11 reset External calls org.jooq.Table.reset Candidate",
+            ],
+        )
+    }
+}
+
+test "where a smart cast is not followed, the member of the written type is not claimed" {
+    provide { std.sys.SystemFs } {
+        let files: Vec<aleph.core.FileFacts> = [
+            facts_at("casts", "app/src/main/kotlin/shop/casts.kt")?,
+            facts_at("casts_use", "app/src/main/kotlin/shop/casts_use.kt")?,
+        ]
+        let rows = sorted_rows(files)
+        let here = "app/src/main/kotlin/shop/casts.kt"
+        expect_rows(
+            rows, here,
+            [
+                // After `!is` with an early exit, after `as`, on a path and after an assignment.
+                "31 paint Candidate calls shop.casts.paint Candidate",
+                "36 tint Candidate reads shop.casts.tint Candidate",
+                "40 paint Candidate calls shop.casts.paint Candidate",
+                "46 paint Candidate calls shop.casts.paint Candidate",
+                // A written type is what the name has at its declaration, `is` is followed, and `==`
+                // gives nothing a second type.
+                "51 paint Exact calls shop.casts.paint Exact", "55 paint Exact calls shop.casts.Leaf.paint Exact",
+                "59 paint Exact calls shop.casts.paint Exact",
+            ],
+        )
+        // What an expression body that tests `this` gives is as unsure in another file.
+        let other = "app/src/main/kotlin/shop/casts_use.kt"
+        expect_rows(rows, other, ["4 go Candidate calls shop.casts.Bus.go Candidate"])
+    }
+}
+
+test "a guessed receiver, operand, supertype or literal gives no certain link" {
+    provide { std.sys.SystemFs } {
+        let files: Vec<aleph.core.FileFacts> = [facts_at("guesses", "app/src/main/kotlin/shop/guesses.kt")?]
+        let rows = sorted_rows(files)
+        let here = "app/src/main/kotlin/shop/guesses.kt"
+        expect_rows(
+            rows, here,
+            [
+                // What `with` and `run` receive is what an operator gives, which only is guessed.
+                "18 print Candidate calls shop.guesses.Cash.print Candidate",
+                "21 print Candidate calls shop.guesses.Cash.print Candidate",
+                // A function type above, and a property of a guessed type, may be what is called.
+                "31 report Candidate calls shop.guesses.report Candidate",
+                "49 task Candidate calls shop.guesses.task Candidate",
+                // An expression body that tests `this` is as unsure where its type is inferred.
+                "69 side Candidate calls shop.guesses.side Candidate",
+                "72 start Candidate calls shop.guesses.Car.start Candidate",
+                // Literals of two sorts, two characters and a range to a `Long`.
+                "82 show Candidate calls shop.guesses.show Candidate",
+                "83 show Candidate calls shop.guesses.show Candidate",
+                "84 show Candidate calls shop.guesses.show Candidate",
+                // Any test of `this` in a `when`, and `this` in the body of a constant.
+                "89 side Candidate calls shop.guesses.side Candidate",
+                "100 side Candidate calls shop.guesses.side Candidate",
+                "110 sym Candidate calls shop.guesses.Op.sym Candidate",
+                // A property that may not be callable leaves what the language gives.
+                "119 error Candidate calls kotlin.error Candidate [] reads shop.guesses.State.error Candidate",
+                // What a function receives, or takes, when what it is passed to only may be called.
+                "140 fill Candidate calls shop.guesses.Form.fill Candidate",
+                "143 fill Candidate calls shop.guesses.Form.fill Candidate",
+                "146 refresh Candidate calls shop.guesses.Screen.refresh Candidate",
+                // What invoking a guessed function gives.
+                "160 fill Candidate calls shop.guesses.Form.fill Candidate",
+            ],
         )
     }
 }

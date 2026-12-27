@@ -125,9 +125,9 @@ a changed formula never looks like a change in the code.
 
 **What syntax cannot see (measured).** Types that are never written, many calls on the result of another call, the
 receivers of DSLs, operator calls and members inherited from outside the repository stay unresolved. On three real
-projects Aleph found 83 to 89% of the dependencies between classes and 66 to 89% of the calls between declarations, and
+projects Aleph found 83 to 88% of the dependencies between classes and 66 to 89% of the calls between declarations, and
 almost everything it called exact was right. The low figure is a project written largely inside DSL blocks: what a
-receiver from outside may have leaves the members of the surrounding types as candidates. A fifth to a third of the call sites stayed unresolved. So graphs of
+receiver from outside may have leaves the members of the surrounding types as candidates. A quarter to two fifths of the call sites stayed unresolved. So graphs of
 packages, files and types will be close to complete, and the graph of calls will be partial and has to say so. The
 numbers and the rules are in [indexing.md](indexing.md).
 
@@ -135,8 +135,11 @@ Those three projects are by one author, and they did not cover overload sets, se
 generated code. A review with code written for these found links called exact or container that were wrong, none of which
 the three projects had shown. So the figures say how Aleph does on code like that, not how far a certainty can be
 trusted elsewhere. The wrong links by overloads, branches, implicit receivers, the order inside a type and the library
-data are corrected and kept as test cases; some of what the review found is still open (`super<B>`, the body of an
-expression function seen from another file, a function passed by name).
+data are corrected and kept as test cases, as are those by operators, function types as supertypes, guessed receivers,
+mixed literals and smart casts that are not followed. That is a list of what was tried and no proof: a member nothing in
+the source shows still comes before a top-level name of the same spelling, which is named as certain. Of the last of those
+corrections, the care about wildcard imports from outside costs most: where a file has one, `List` or `Pair` is a
+candidate, and so is what is called on it.
 
 ## 2. Complexity (planned)
 

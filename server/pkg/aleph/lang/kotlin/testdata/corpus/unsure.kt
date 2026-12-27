@@ -23,12 +23,12 @@ fun Enum<*>.label() = 1
 
 fun Shape.Companion.parse(text: String): Shape = Shape()
 
-fun checked(s: Shape, f: Failure): Int {
+fun checked(s: Shape, f: Failure, g: Failure): Int {
     when {
         s is Circle -> s.roll()
         f is Missing -> f.id
     }
-    f.printStackTrace()
+    g.printStackTrace()
     if (s !is Circle) return 0
     return s.radius
 }

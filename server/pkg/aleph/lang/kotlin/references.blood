@@ -7,6 +7,9 @@ namespace aleph.lang.kotlin
 /// The most names passed by name that one call keeps.
 const MAX_NAMED: u64 = 32
 
+/// A longer path is not looked at as a subject of a test.
+const MAX_PATH: u64 = 200
+
 @derive(Copy)
 priv struct Ctx {
     scope: u64,
@@ -61,6 +64,10 @@ priv struct Local {
     function: Option<u64>,
     /// Only the type is new: the name still means what it did.
     narrowed: bool,
+    /// The type is the one a test just before gave it, which is followed.
+    tested: bool,
+    /// Assigned after it was declared, so it may be of a narrower type than it says.
+    assigned: bool,
 }
 
 priv struct Build {
@@ -76,6 +83,8 @@ priv struct Build {
     taken: Vec<bool>,
     /// By lambda: the call it is an argument of, and at which place.
     lambdas: std.BTreeMap<u64, (u64, Option<u64>)>,
+    /// By lambda passed by name: the name of the argument.
+    lambda_names: std.BTreeMap<u64, str>,
     /// By lambda: the term of its last expression.
     results: std.BTreeMap<u64, u64>,
     locals: Vec<Local>,
@@ -84,6 +93,12 @@ priv struct Build {
     type_bound: std.BTreeMap<str, u64>,
     /// The subject of each `when` around.
     subjects: Vec<str>,
+    /// By name or path: its place in `casts`.
+    cast_names: std.BTreeMap<str, u64>,
+    /// Where each name or path is tested or cast, in the order of the nodes.
+    casts: Vec<Vec<u64>>,
+    /// By declaration: its node. A test says something of a name only further down in its body.
+    bodies: std.BTreeMap<u64, u64>,
     /// How many locals and type parameters there were when each restoring job was made. The jobs
     /// run in the reverse order of their making.
     marks: Vec<(u64, u64)>,
@@ -92,8 +107,9 @@ priv struct Build {
 priv fn empty_build(nodes: u64, declarations: u64) -> Build {
     let b = Build {
         types: [], terms: [], scopes: [], shapes: [], references: [], term_of: [], type_of: [], taken: [],
-        lambdas: std.BTreeMap.new(), results: std.BTreeMap.new(), locals: [], bound: std.BTreeMap.new(), type_names: [],
-        type_bound: std.BTreeMap.new(), subjects: [], marks: [],
+        lambdas: std.BTreeMap.new(), lambda_names: std.BTreeMap.new(), results: std.BTreeMap.new(), locals: [], bound: std.BTreeMap.new(), type_names: [],
+        type_bound: std.BTreeMap.new(), subjects: [], cast_names: std.BTreeMap.new(), casts: [],
+        bodies: std.BTreeMap.new(), marks: [],
     }
     b.term_of.reserve(nodes)
     b.type_of.reserve(nodes)
@@ -165,7 +181,7 @@ priv fn bind(mut b: Build, name: str, term: u64, ctor_of: Option<u64>, function:
     } else {
         b.bound.insert(name.clone(), at)
     }
-    b.locals.push(Local { name: name.clone(), term, previous, ctor_of, function, narrowed })
+    b.locals.push(Local { name: name.clone(), term, previous, ctor_of, function, narrowed, tested: false, assigned: false })
 }
 
 priv fn declare_local(mut b: Build, name: str, term: u64) { bind(mut b, name, term, .None, .None, false) }
@@ -259,14 +275,149 @@ priv fn read_name(unit: Unit, mut b: Build, node: u64, ctx: Ctx, name: str) {
     // `"$this"` is the only place where the word reads as a name.
     if name == "this" { return }
     if local_named(b, name, ctx) is .Some(i) {
-        hold(mut b, node, b.locals[i].term)
+        let value = local_value(mut b, i, name, node, ctx)
+        hold(mut b, node, value)
         if !b.locals[i].narrowed { return }
         refer_value(unit, mut b, node, ctx, name, b.locals[i].term)
         return
     }
     let term = named_term(mut b, .Name, name, .None, ctx)
-    hold(mut b, node, term)
+    let value = cast_value(mut b, name, term, node, ctx)
+    hold(mut b, node, value)
     refer_value(unit, mut b, node, ctx, name, term)
+}
+
+// --- smart casts
+
+/// The language gives a name the narrower type that a test, a cast or an assignment shows, which is
+/// followed only right after `is`. Elsewhere in the body the written type is a guess.
+priv fn local_value(mut b: Build, i: u64, name: str, node: u64, ctx: Ctx) -> u64 {
+    let term = b.locals[i].term
+    if b.locals[i].tested { return term }
+    if b.locals[i].assigned { return doubted(mut b, .Some(term), ctx) ?? term }
+    cast_value(mut b, name, term, node, ctx)
+}
+
+priv fn cast_value(mut b: Build, name: str, term: u64, node: u64, ctx: Ctx) -> u64 {
+    if !is_cast(b, name, node, ctx) { return term }
+    doubted(mut b, .Some(term), ctx) ?? term
+}
+
+/// Whether the name or path is tested or cast above the node, within the body around.
+priv fn is_cast(b: Build, name: str, node: u64, ctx: Ctx) -> bool {
+    let .Some(place) = b.cast_names.get_cloned(name) else { return false }
+    let from: u64 = 0
+    if ctx.owner is .Some(owner) { from = b.bodies.get_cloned(owner) ?? 0 }
+    // The first test in the body.
+    let low: u64 = 0
+    let high: u64 = b.casts[place].len()
+    while low < high {
+        let middle = (low + high) / 2
+        if b.casts[place][middle] < from { low = middle + 1 } else { high = middle }
+    }
+    low < b.casts[place].len() && b.casts[place][low] < node
+}
+
+/// The name or the path of an expression a smart cast can be of.
+priv fn cast_subject(unit: Unit, node: u64) -> str {
+    let at = node
+    for _ in 0..8 {
+        if unit.node(at) == .Parenthesized {
+            let parts = parts_of(unit, at)
+            if parts.len() == 0 { return "" }
+            at = parts[0]
+            continue
+        }
+        if unit.node(at) == .SimpleIdentifier { return unit.name(at) }
+        if unit.node(at) == .Navigation { return cast_path(unit.text(at)) }
+        return ""
+    }
+    ""
+}
+
+/// A path as it is compared: without `this.`, `?`, `!!` and line breaks.
+priv fn cast_path(written: str) -> str {
+    if written.len() > MAX_PATH { return "" }
+    let plain = std.text.join(written.split("?"), "")
+    let closed = std.text.join(std.text.join(std.text.join(plain.split("!!"), "").split(" "), "").split("\n"), "")
+    if closed.starts_with("this.") { return std.text.join(closed.split("this."), "") }
+    closed
+}
+
+/// Calls after which their first argument is of the type they are given.
+priv fn asserts_type(name: str) -> bool { name == "assertIs" }
+
+/// Notes every name and path the file tests or casts.
+priv fn read_casts(unit: Unit, mut b: Build) {
+    for node in 0..unit.len() {
+        match unit.node(node) {
+            .Check => {
+                // `!is` is two words.
+                let children = unit.children(node)
+                if has_word(unit, children, "is") { note_cast(mut b, cast_subject(unit, children[0]), node) }
+            },
+            .Cast => {
+                let parts = parts_of(unit, node)
+                if parts.len() > 0 { note_cast(mut b, cast_subject(unit, parts[0]), node) }
+            },
+            .Comparison => {
+                let children = unit.children(node)
+                if children.len() != 3 { continue }
+                let sign = unit.text(children[1])
+                if sign == "===" || sign == "!==" {
+                    note_cast(mut b, cast_subject(unit, children[0]), node)
+                    note_cast(mut b, cast_subject(unit, children[2]), node)
+                }
+            },
+            .When => read_when_cast(unit, mut b, node),
+            .CallExpression => {
+                let parts = parts_of(unit, node)
+                if parts.len() == 0 { continue }
+                let called = cast_subject(unit, parts[0]).split(".")
+                if called.len() == 0 || !asserts_type(called[called.len() - 1]) { continue }
+                let arguments = arguments_of(unit, node)
+                if arguments.len() == 0 { continue }
+                if argument_value(unit, arguments[0]) is .Some(value) { note_cast(mut b, cast_subject(unit, value), node) }
+            },
+            _ => {},
+        }
+    }
+}
+
+/// Whether one of the nodes is the token.
+priv fn has_word(unit: Unit, nodes: [u64], word: str) -> bool {
+    for c in nodes {
+        if unit.after(c) == c + 1 && unit.text(c) == word { return true }
+    }
+    false
+}
+
+/// `when (x)` with an `is` among its entries tests `x`, also for the other entries.
+priv fn read_when_cast(unit: Unit, mut b: Build, node: u64) {
+    let subject = ""
+    let tests = false
+    for c in unit.children(node) {
+        if unit.node(c) == .WhenSubject {
+            let parts = parts_of(unit, c)
+            if parts.len() == 1 { subject = cast_subject(unit, parts[0]) }
+        }
+        if unit.node(c) != .WhenEntry { continue }
+        for condition in unit.children(c) {
+            if unit.node(condition) != .WhenCondition { continue }
+            if unit.child(condition, .TypeTest) is .Some(_) { tests = true }
+        }
+    }
+    if tests { note_cast(mut b, subject, node) }
+}
+
+priv fn note_cast(mut b: Build, name: str, node: u64) {
+    if name == "" || name == "this" { return }
+    if b.cast_names.get_cloned(name) is .None {
+        b.cast_names.insert(name.clone(), b.casts.len())
+        b.casts.push([])
+    }
+    let place = b.cast_names.get_cloned(name) ?? 0
+    b.casts[place].push(node)
 }
 
 // --- written types
@@ -464,6 +615,7 @@ priv fn restoring(mut b: Build, ctx: Ctx) -> Job {
 /// Reads what the file names, given where the declarations were found, and puts it on the facts.
 pub fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: aleph.core.FileFacts) {
     let b = empty_build(unit.len(), facts.declarations.len())
+    read_casts(unit, mut b)
     b.scopes.push(aleph.core.Scope { parent: .None, declaration: .None, receiver: .None })
     for i in 0..facts.imports.len() {
         let name = std.text.join(facts.imports[i].path, ".")
@@ -602,6 +754,12 @@ priv fn enter(
         },
         .SuperExpression => {
             let term = new_term(mut b, .Super, ctx)
+            for c in unit.children(node) {
+                if unit.node(c) == .UserType {
+                    b.terms[term].type_ref = build_type(unit, mut b, c, role_of("kotlin.uses_type"), ctx)
+                }
+                if unit.node(c) == .TypeIdentifier { b.terms[term].name = unit.name(c) }
+            }
             hold(mut b, node, term)
             push_all(unit.children(node), ctx, mut stack)
         },
@@ -940,6 +1098,8 @@ priv fn enter_function(
     let scope = new_scope(mut b, ctx.scope, .Some(declared), .None)
     let inside = Ctx { scope, owner: .Some(declared), in_body: false, initializing: .None }
     let body = Ctx { scope, owner: .Some(declared), in_body: true, initializing: .None }
+    // A local function keeps what the body around it tests.
+    if !ctx.in_body { b.bodies.insert(declared, node) }
     b.shapes[declared].scope = .Some(scope)
     b.shapes[declared].receiver = receiver_type(unit, mut b, node, inside)
     let jobs: Vec<Job> = []
@@ -1138,11 +1298,13 @@ priv fn enter_lambda(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: V
     let place = b.lambdas.get_cloned(node)
     let call: Option<u64> = if place is .Some(p) { .Some(p.0) } else { .None }
     let argument: Option<u64> = if place is .Some(p) { p.1 } else { .None }
+    let named = b.lambda_names.get_cloned(node) ?? ""
     let scope = ctx.scope
     if call is .Some(_) {
         let receiver = new_term(mut b, .Receiver, ctx)
         b.terms[receiver].of = call
         b.terms[receiver].argument = argument
+        b.terms[receiver].name = named.clone()
         scope = new_scope(mut b, ctx.scope, .None, .Some(receiver))
     }
     let inside = Ctx { scope, owner: ctx.owner, in_body: true, initializing: ctx.initializing }
@@ -1156,17 +1318,20 @@ priv fn enter_lambda(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: V
             if unit.node(c) == .VariableDeclaration {
                 let whole = parameter_term(mut b, call, position, argument, ctx)
                 b.terms[whole].arity = arity
+                b.terms[whole].name = named.clone()
                 bind_variable(unit, mut b, c, inside, whole)
                 position += 1
             } else if unit.node(c) == .MultiVariableDeclaration {
                 let whole = parameter_term(mut b, call, position, argument, ctx)
                 b.terms[whole].arity = arity
+                b.terms[whole].name = named.clone()
                 bind_apart(unit, mut b, c, inside, whole)
                 position += 1
             }
         }
     } else if call is .Some(_) {
         let it = parameter_term(mut b, call, 0, argument, ctx)
+        b.terms[it].name = named.clone()
         declare_local(mut b, "it", it)
     }
     let jobs: Vec<Job> = []
@@ -1244,7 +1409,10 @@ priv fn enter_call(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec
     let arguments = arguments_of(unit, node)
     for i in 0..arguments.len() {
         if argument_value(unit, arguments[i]) is .Some(value) {
-            if lambda_at(unit, value) is .Some(lambda) { b.lambdas.insert(lambda, (term, .Some(i))) }
+            if lambda_at(unit, value) is .Some(lambda) {
+                b.lambdas.insert(lambda, (term, .Some(i)))
+                if argument_name(unit, arguments[i]) is .Some(name) { b.lambda_names.insert(lambda, unit.name(name)) }
+            }
         }
     }
     if trailing_lambda(unit, node) is .Some(lambda) { b.lambdas.insert(lambda, (term, .None)) }
@@ -1350,7 +1518,8 @@ priv fn leave_navigation(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
     let receiver = value_of(mut b, found.receiver, ctx)
     let name = unit.name(found.name)
     let term = named_term(mut b, .Member, name, .Some(receiver), ctx)
-    hold(mut b, node, term)
+    let value = if b.casts.len() > 0 { cast_value(mut b, cast_path(unit.text(node)), term, node, ctx) } else { term }
+    hold(mut b, node, value)
     if found.is_reference {
         refer_callable(unit, mut b, found.name, ctx, name, term)
     } else {
@@ -1381,7 +1550,7 @@ priv fn leave_callable_reference(unit: Unit, node: u64, ctx: Ctx, mut b: Build) 
         } else {
             let text = unit.name(l)
             if local_named(b, text, ctx) is .Some(i) {
-                receiver = .Some(b.locals[i].term)
+                receiver = .Some(local_value(mut b, i, text, l, ctx))
             } else if is_class {
                 // The class of a type: the name is a type here.
                 let at = make_type(mut b, .Named, ctx)
@@ -1422,6 +1591,11 @@ priv fn write_target(unit: Unit, target: u64, ctx: Ctx, update: bool, mut b: Bui
     if unit.node(at) == .SimpleIdentifier {
         let name = unit.name(at)
         if local_named(b, name, ctx) is .Some(i) {
+            // `+=` and the like keep the type.
+            if !update {
+                b.locals[i].assigned = true
+                b.locals[i].tested = false
+            }
             if !b.locals[i].narrowed { return }
         }
         let term = named_term(mut b, .Name, name, .None, ctx)
@@ -1523,6 +1697,20 @@ priv fn enter_catch(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Ve
     push_jobs(jobs, mut stack)
 }
 
+/// `this is T` or `this as T` gives the receiver a second type where the language can tell, which is
+/// not followed: nothing is certain about the implicit receivers of the function then.
+priv fn doubt_cast_this(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
+    let parts = parts_of(unit, node)
+    if parts.len() > 0 && unit.node(parts[0]) == .ThisExpression { doubt_receiver(mut b, ctx) }
+}
+
+/// Gives the scope a receiver that nothing shows.
+priv fn doubt_receiver(mut b: Build, ctx: Ctx) {
+    if ctx.scope >= b.scopes.len() { return }
+    let unknown = new_term(mut b, .Unknown, ctx)
+    b.scopes[ctx.scope].receiver = .Some(unknown)
+}
+
 /// `x is T`: inside what follows, `x` is a `T` as well as what it was.
 priv fn narrow(unit: Unit, check: u64, ctx: Ctx, mut b: Build) {
     let sort = unit.node(check)
@@ -1543,6 +1731,7 @@ priv fn narrow_name(mut b: Build, name: str, written: u64, ctx: Ctx) {
     // A local stays one; any other name still is a reference.
     let narrowed = if local_named(b, name, ctx) is .Some(i) { b.locals[i].narrowed } else { true }
     bind(mut b, name, term, .None, .None, narrowed)
+    if name != "" && name != "_" { b.locals[b.locals.len() - 1].tested = true }
 }
 
 priv fn bind_between(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
@@ -1571,11 +1760,20 @@ priv fn bind_between(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
             for c in unit.children(node) {
                 if unit.node(c) == .WhenCondition { conditions.push(c) }
             }
+            // Any test of the receiver gives it a second type, `!is` and one of several conditions too.
+            if subject == "this" {
+                for condition in conditions {
+                    if unit.child(condition, .TypeTest) is .Some(_) { doubt_receiver(mut b, ctx) }
+                }
+                return
+            }
             if subject == "" || conditions.len() != 1 { return }
             let .Some(check) = unit.child(conditions[0], .TypeTest) else { return }
             let parts = unit.children(check)
             if parts.len() < 2 || unit.text(parts[0]) != "is" { return }
-            if type_at_child(unit, b, check) is .Some(written) { narrow_name(mut b, subject, written, ctx) }
+            if type_at_child(unit, b, check) is .Some(written) {
+                narrow_name(mut b, subject, written, ctx)
+            }
         },
         _ => {},
     }
@@ -1594,6 +1792,39 @@ priv fn either(mut b: Build, first: Option<u64>, second: Option<u64>, ctx: Ctx) 
     let term = named_term(mut b, .Either, "", .Some(a), ctx)
     b.terms[term].other = .Some(other)
     .Some(term)
+}
+
+/// What `a + b` and the like give. Only of literals is it known: an operator of a type may give
+/// anything, so elsewhere the type of the first is a guess.
+priv fn operated(unit: Unit, mut b: Build, parts: Vec<u64>, ctx: Ctx) -> Option<u64> {
+    let first = term_at(b, parts[0])
+    if unit.node(parts[0]) == .Text { return first }
+    // Literals of one sort give that sort; of two, the wider one, and two characters give a number.
+    let alike = unit.node(parts[0]) is .Number | .LongNumber | .RealNumber
+    for part in parts {
+        if unit.node(part) != unit.node(parts[0]) { alike = false }
+    }
+    if alike { return first }
+    doubted(mut b, first, ctx)
+}
+
+/// A type that is likely and not sure.
+priv fn doubted(mut b: Build, likely: Option<u64>, ctx: Ctx) -> Option<u64> {
+    let unknown = new_term(mut b, .Unknown, ctx)
+    either(mut b, likely, .Some(unknown), ctx)
+}
+
+/// What an expression with something before it gives: `-a` and `!a` are calls of an operator, but
+/// for literals, and an annotation or a label changes nothing.
+priv fn prefixed(unit: Unit, mut b: Build, node: u64, operand: u64, ctx: Ctx) -> Option<u64> {
+    let value = term_at(b, operand)
+    if unit.node(operand) is .Number | .LongNumber | .RealNumber | .Truth { return value }
+    for c in unit.children(node) {
+        if unit.after(c) != c + 1 { continue }
+        let written = unit.text(c)
+        if written == "-" || written == "+" || written == "!" { return doubted(mut b, value, ctx) }
+    }
+    value
 }
 
 /// What one of the ways a value can come from gives: its term, or one that shows nothing where the
@@ -1675,7 +1906,7 @@ priv fn leave(unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mu
                 write_target(unit, operand, ctx, true, mut b)
             } else {
                 let parts = parts_of(unit, node)
-                if parts.len() > 0 { pass(mut b, node, term_at(b, parts[parts.len() - 1])) }
+                if parts.len() > 0 { pass(mut b, node, prefixed(unit, mut b, node, parts[parts.len() - 1], ctx)) }
             }
         },
         .Infix => {
@@ -1700,15 +1931,37 @@ priv fn leave(unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mu
             }
         },
         .Cast => {
+            doubt_cast_this(unit, node, ctx, mut b)
             let written = type_at_child(unit, b, node)
             let term = typed_term(mut b, written, ctx)
             hold(mut b, node, term)
         },
-        .Check | .Comparison | .Disjunction | .Conjunction => literal(mut b, node, "kotlin.Boolean", ctx),
-        .Range => literal(mut b, node, "kotlin.ranges.IntRange", ctx),
-        .Parenthesized | .Additive => {
+        .Check => {
+            doubt_cast_this(unit, node, ctx, mut b)
+            literal(mut b, node, "kotlin.Boolean", ctx)
+        },
+        .Comparison | .Disjunction | .Conjunction => literal(mut b, node, "kotlin.Boolean", ctx),
+        .Range => {
+            literal(mut b, node, "kotlin.ranges.IntRange", ctx)
+            let parts = parts_of(unit, node)
+            // Only two whole numbers as written show the range: the other end decides between numbers
+            // of different widths, and any type may have `rangeTo`.
+            let numbers = parts.len() > 0
+            for part in parts {
+                if unit.node(part) != .Number { numbers = false }
+            }
+            if !numbers {
+                let value = doubted(mut b, term_at(b, node), ctx)
+                pass(mut b, node, value)
+            }
+        },
+        .Parenthesized => {
             let parts = parts_of(unit, node)
             if parts.len() > 0 { pass(mut b, node, term_at(b, parts[0])) }
+        },
+        .Additive => {
+            let parts = parts_of(unit, node)
+            if parts.len() > 0 { pass(mut b, node, operated(unit, mut b, parts, ctx)) }
         },
         .Indexing => {
             let parts = parts_of(unit, node)
@@ -1743,6 +1996,7 @@ priv fn leave(unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mu
             } else {
                 let parts = parts_of(unit, node)
                 if parts.len() == 1 && unit.node(parts[0]) == .SimpleIdentifier { name = unit.name(parts[0]) }
+                if parts.len() == 1 && unit.node(parts[0]) == .ThisExpression { name = "this" }
             }
             if b.subjects.len() > 0 {
                 let last = b.subjects.len() - 1
