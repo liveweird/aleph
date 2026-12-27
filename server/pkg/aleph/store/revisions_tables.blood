@@ -1,0 +1,95 @@
+/// Migration 5: revisions, the files they hold, and what the index job needs to build one.
+/// Released SQL never changes: add a migration instead.
+namespace aleph.store
+
+/// A revision is one commit of a repository as Aleph recorded it. A job builds it as `BUILDING` in
+/// many small transactions; one last transaction makes it `READY` and the repository's current one.
+/// So a repository has at most one of each, and a reader that follows `current_revision_id` never
+/// sees half of one. The one before is `DISCARDED`, still readable, until the sweeper deletes its
+/// rows and leaves it `SWEPT`.
+///
+/// `files` has no foreign key, like every large table. It holds the files a plugin claims, and the
+/// links and submodules; other files are only counted, in `revision_counts`. `syntax_errors` and
+/// `element_id` are for the parser step; no count means not parsed, which is not zero. `current_path` is the
+/// file a job that already failed once is reading, so that the next attempt can leave it out;
+/// `index_job_skips` is that list. `running_ms` is how long the job has run, all attempts together.
+priv const REVISIONS_TABLES: str = r#"
+CREATE TABLE revisions (
+    id BIGSERIAL PRIMARY KEY,
+    repository_id BIGINT NOT NULL REFERENCES repositories (id),
+    job_id BIGINT NOT NULL REFERENCES index_jobs (id),
+    commit_oid VARCHAR(64) NOT NULL,
+    commit_time BIGINT NOT NULL,
+    commit_summary VARCHAR(500) NOT NULL,
+    status VARCHAR(10) NOT NULL CHECK (status IN ('BUILDING', 'READY', 'DISCARDED', 'SWEPT')),
+    indexed_at BIGINT,
+    discarded_at BIGINT,
+    swept_at BIGINT,
+    CHECK (status <> 'READY' OR indexed_at IS NOT NULL),
+    CHECK (status <> 'BUILDING' OR indexed_at IS NULL),
+    CHECK ((status IN ('DISCARDED', 'SWEPT')) = (discarded_at IS NOT NULL)),
+    CHECK ((status = 'SWEPT') = (swept_at IS NOT NULL))
+);
+
+CREATE INDEX idx_revisions_repository ON revisions (repository_id, id DESC);
+CREATE UNIQUE INDEX uq_revisions_ready_per_repository ON revisions (repository_id) WHERE status = 'READY';
+CREATE UNIQUE INDEX uq_revisions_building_per_repository ON revisions (repository_id) WHERE status = 'BUILDING';
+CREATE INDEX idx_revisions_discarded ON revisions (discarded_at, id) WHERE status = 'DISCARDED';
+
+CREATE TABLE revision_components (
+    revision_id BIGINT NOT NULL REFERENCES revisions (id),
+    component VARCHAR(50) NOT NULL,
+    version VARCHAR(50) NOT NULL,
+    PRIMARY KEY (revision_id, component)
+);
+
+CREATE TABLE revision_counts (
+    revision_id BIGINT NOT NULL REFERENCES revisions (id),
+    metric VARCHAR(30) NOT NULL,
+    key VARCHAR(50) NOT NULL,
+    value BIGINT NOT NULL,
+    PRIMARY KEY (revision_id, metric, key)
+);
+
+CREATE TABLE files (
+    revision_id BIGINT NOT NULL,
+    path VARCHAR(1024) COLLATE "C" NOT NULL,
+    blob_oid VARCHAR(64) NOT NULL,
+    bytes BIGINT,
+    lines BIGINT,
+    plugin VARCHAR(50),
+    status VARCHAR(20) NOT NULL CHECK (status IN ('INDEXED', 'SYNTAX_ERRORS', 'SKIPPED')),
+    skip_reason VARCHAR(30),
+    syntax_errors BIGINT CHECK (syntax_errors >= 0),
+    element_id BIGINT,
+    PRIMARY KEY (revision_id, path),
+    CHECK ((status = 'SKIPPED') = (skip_reason IS NOT NULL)),
+    CHECK (status = 'SKIPPED' OR (bytes IS NOT NULL AND lines IS NOT NULL AND plugin IS NOT NULL))
+);
+
+CREATE INDEX idx_files_status ON files (revision_id, status, path);
+
+CREATE TABLE index_job_skips (
+    job_id BIGINT NOT NULL REFERENCES index_jobs (id),
+    path VARCHAR(1024) COLLATE "C" NOT NULL,
+    reason VARCHAR(30) NOT NULL,
+    PRIMARY KEY (job_id, path)
+);
+
+ALTER TABLE repositories ADD COLUMN current_revision_id BIGINT REFERENCES revisions (id);
+
+ALTER TABLE index_jobs
+    ADD COLUMN running_ms BIGINT NOT NULL DEFAULT 0,
+    ADD COLUMN phase VARCHAR(10) CHECK (phase IN ('LISTING', 'READING')),
+    ADD COLUMN files_done BIGINT NOT NULL DEFAULT 0,
+    ADD COLUMN files_total BIGINT,
+    ADD COLUMN current_path VARCHAR(1024),
+    ADD COLUMN revision_id BIGINT REFERENCES revisions (id);
+
+-- A repository's jobs are listed by time or by id, each with the id to settle a tie.
+DROP INDEX idx_index_jobs_repository_history;
+CREATE INDEX idx_index_jobs_repository_history ON index_jobs (repository_id, requested_at DESC, id);
+CREATE INDEX idx_index_jobs_repository_id ON index_jobs (repository_id, id);
+"#
+
+priv fn revisions_tables() -> sql.Migration { sql.Migration { version: 5, name: "revisions", up: REVISIONS_TABLES.clone() } }

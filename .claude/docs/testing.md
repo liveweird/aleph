@@ -18,6 +18,8 @@ Every test runs in a container through `make`. Put a test on the lowest level th
   code stand in for one.
 - One test: `make shell-blood`, then `blood test -k 'part of the test name'`.
 - A test tagged `db` works in a schema of its own: `persistence.md` "Tests".
+- To interrupt an index job at a known point, `index_tests.blood` puts a layer over the database that stops, breaks or
+  changes the repository when a chosen statement runs, or lets a trigger change the job's row.
 
 ## Web
 

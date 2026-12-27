@@ -7,6 +7,8 @@ pub enum Ready { Yes, Stopped, GaveUp }
 
 priv const BEAT_NS: u64 = 15_000_000_000
 priv const SCAN_NS: u64 = 60_000_000_000
+/// How often an idle worker looks for a job.
+priv const POLL_NS: u64 = 2_000_000_000
 
 /// Waits until the API has migrated the database. The worker never migrates.
 pub fn wait_for_schema(signals: std.sys.SignalWatcher, attempts: u64, pause_ns: u64) -> Ready needs { sql.Db, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
@@ -19,8 +21,9 @@ pub fn wait_for_schema(signals: std.sys.SignalWatcher, attempts: u64, pause_ns: 
     .GaveUp
 }
 
-/// Works until a stop signal: a sign of life every 15 seconds, and a scan of `repos_root` every
-/// 60 seconds. A database outage is logged and does not end the worker.
+/// Works until a stop signal: a sign of life every 15 seconds, the index jobs of the repositories
+/// under `repos_root` as they are requested, and a scan of that folder every 60 seconds while no
+/// job runs. A database outage is logged and does not end the worker.
 pub fn run(signals: std.sys.SignalWatcher, repos_root: str) needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
     let duty = Duty.new(repos_root)
     while duty.turn(signals)? is .Some(pause) {
@@ -30,17 +33,28 @@ pub fn run(signals: std.sys.SignalWatcher, repos_root: str) needs { sql.Db, std.
 
 /// What the worker owes and when. Due times are nanoseconds of the monotonic clock.
 pub struct Duty {
-    priv repos_root: str,
+    pub repos_root: str,
+    /// What a job reads and writes at most.
+    pub limits: Limits,
     priv started_at: i64,
     priv beat_due: u64,
     priv scan_due: u64,
     /// The last scan's summary, logged again only when it changes.
     priv summary: str,
+    priv poll_due: u64,
+    /// The last look at the queue failed; said once until one succeeds.
+    priv queue_down: bool,
+    /// A stop signal arrived. A job that could not put itself back must not keep the worker going.
+    priv stopping: bool,
 }
+
+/// What one look at the queue led to.
+@derive(Copy, Eq, Show)
+priv enum Work { Idle, More, Stopped }
 
 /// Everything is due at once.
 pub fn Duty.new(repos_root: str) -> Duty needs { std.sys.Clock } {
-    Duty { repos_root: repos_root.clone(), started_at: now_ms(), beat_due: 0, scan_due: 0, summary: "" }
+    Duty { repos_root: repos_root.clone(), limits: Limits.standard(), started_at: now_ms(), beat_due: 0, scan_due: 0, summary: "", poll_due: 0, queue_down: false, stopping: false }
 }
 
 /// Does what is due. Answers the nanoseconds until something else is, or `None` on a stop signal.
@@ -50,14 +64,53 @@ pub fn Duty.turn(mut duty: Duty, signals: std.sys.SignalWatcher) -> Option<u64> 
         if !duty.scan(signals)? { return .None }
         duty.scan_due = std.sys.Clock.now() + SCAN_NS
     }
-    let next = if duty.beat_due < duty.scan_due { duty.beat_due } else { duty.scan_due }
+    if std.sys.Clock.now() >= duty.poll_due {
+        match duty.work(signals) {
+            .Stopped => return .None,
+            // Still due, so the next turn follows at once.
+            .More => {},
+            .Idle => duty.poll_due = std.sys.Clock.now() + POLL_NS,
+        }
+    }
+    let due = if duty.beat_due < duty.scan_due { duty.beat_due } else { duty.scan_due }
+    let next = if duty.poll_due < due { duty.poll_due } else { due }
     .Some(next.saturating_sub(std.sys.Clock.now()))
+}
+
+/// Runs the next job, or when none waits, sweeps a step.
+priv fn Duty.work(mut duty: Duty, signals: std.sys.SignalWatcher) -> Work needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } {
+    try {
+        // One claim is told from another by its attempt; the owner tells one run from the next.
+        let claimed = claim("worker-${duty.started_at}", now_ms(), duty.limits)?
+        duty.queue_down = false
+        match claimed {
+            .Nothing => if sweep(now_ms())? { .More } else { .Idle },
+            .Closed { job, status } => {
+                std.sys.Stdio.eprintln("level=info job=${job} closed=${status}")
+                .More
+            },
+            .Job(next) => {
+                std.sys.Stdio.eprintln("level=info job=${next.job} attempt=${next.attempt} claimed")
+                let _ = duty.index(signals, move next)
+                if duty.stopping { .Stopped } else { .More }
+            },
+        }
+    } catch {
+        _ => {
+            if !duty.queue_down { std.sys.Stdio.eprintln("level=warn queue=unavailable") }
+            duty.queue_down = true
+            .Idle
+        },
+    }
 }
 
 /// Beats when a beat is due, and says whether a stop signal arrived. Long work calls it between
 /// its steps.
-priv fn Duty.tick(mut duty: Duty, signals: std.sys.SignalWatcher) -> bool needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
-    if std.sys.Signals.try_recv(signals)? is .Some(_) { return true }
+pub fn Duty.tick(mut duty: Duty, signals: std.sys.SignalWatcher) -> bool needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    if std.sys.Signals.try_recv(signals)? is .Some(_) {
+        duty.stopping = true
+        return true
+    }
     if std.sys.Clock.now() >= duty.beat_due {
         let beaten: Result<(), sql.Error> = try beat(duty.started_at)
         if beaten is .Err(_) { std.sys.Stdio.eprintln("level=warn heartbeat=failed") }

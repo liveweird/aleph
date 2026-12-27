@@ -1,0 +1,288 @@
+namespace aleph_worker
+
+// Real repositories made by `git` in /tmp: what is checked here is what the file system and the
+// Git library do, not what a fake would.
+
+/// Runs `git` in `dir`, with no configuration of the machine's and a fixed author and time.
+priv fn git_in(dir: str, words: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let command: std.sys.Command = std.sys.command("git")
+    for word in ["-C", dir.clone(), "-c", "init.defaultBranch=main", "-c", "core.hooksPath=/dev/null"] { std.sys.arg(mut command, word) }
+    for word in words { std.sys.arg(mut command, word) }
+    command.env = .Some([
+        "PATH=/usr/bin:/bin", "HOME=/tmp", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+        "GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@example.test", "GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@example.test",
+        "GIT_AUTHOR_DATE=1700000000 +0000", "GIT_COMMITTER_DATE=1700000000 +0000",
+    ])
+    let output = std.sys.Process.run_status(command)?
+    let ran = match output.status { .Code(code) => code == 0, _ => false }
+    if !ran { fail std.sys.io(.Invalid, "git ${std.text.join(words, " ")}: ${output.stderr}") }
+    std.text.trim(output.stdout)
+}
+
+/// A new folder to mount.
+priv fn mount() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (pid, nonce) = std.sys.Fs.temp_seed("job")
+    let root = "/tmp/aleph-job-${pid}-${nonce}/root"
+    std.sys.Fs.make_dir_all(root)?
+    root
+}
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, std.slice.to_vec<u8>(text))?
+}
+
+/// A repository at `root/name` with one commit: two Kotlin files, one of them executable, and a
+/// file no plugin claims. Answers its path.
+priv fn sample(root: str, name: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let path = "${root}/${name}"
+    std.sys.Fs.make_dir_all("${path}/src/main/kotlin")?
+    put("${path}/src/main/kotlin/A.kt", "class A\n")?
+    put("${path}/src/main/kotlin/B.kt", "class B\nclass C")?
+    put("${path}/README.md", "# sample\n")?
+    let _ = git_in(path, ["init", "-q"])?
+    let _ = git_in(path, ["add", "-A"])?
+    let _ = git_in(path, ["update-index", "--chmod=+x", "src/main/kotlin/B.kt"])?
+    let _ = git_in(path, ["commit", "-q", "-m", "the first commit"])?
+    path
+}
+
+/// Commits what is in the working tree.
+priv fn commit_all(path: str, message: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let _ = git_in(path, ["add", "-A"])?
+    let _ = git_in(path, ["commit", "-q", "-m", message.clone()])?
+}
+
+/// `PROBLEM` or `PROBLEM detail`, or `OK`.
+priv fn verdict(root: str, location: str) -> str needs { std.sys.Fs } {
+    let inspection = Inspection.new(root, location, 1_000)
+    while inspection.step() {}
+    match inspection.problem {
+        .Some(found) => std.text.trim("${problem_code(found.problem)} ${found.detail}"),
+        .None => "OK",
+    }
+}
+
+/// A new mounted folder with the sample repository `repo` in it.
+priv fn fresh() -> (str, str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let root = mount()?
+    let path = sample(root, "repo")?
+    (root, path)
+}
+
+/// Moves `path` out of the mounted folder and leaves a link to it in its place.
+priv fn link_out(root: str, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let aside = "${root}/../aside-${path.len()}"
+    std.sys.Fs.rename(path, aside)?
+    std.sys.Fs.symlink(aside, path)?
+}
+
+priv fn reads(root: str, location: str) -> str needs { std.sys.Fs } {
+    try { open_head("${root}/${location}")?.commit } catch {
+        Failure { problem, detail } => std.text.trim("${problem_code(problem)} ${detail}"),
+    }
+}
+
+/// The path of the loose object `oid` under `git_dir`.
+priv fn loose(git_dir: str, oid: str) -> str { "${git_dir}/objects/${oid[0..2]}/${oid[2..oid.len()]}" }
+
+test "each problem is stored as its own word" {
+    let problems: Vec<Problem> = [.NotFound, .Unsafe, .Unreadable, .Empty, .Corrupt, .Unsupported, .Changed, .TooManyFiles, .TooManyEntries, .GitDirectoryTooLarge]
+    let words: Vec<str> = []
+    for problem in problems { words.push(problem_code(problem)) }
+    assert words == ["REPOSITORY_NOT_FOUND", "REPOSITORY_UNSAFE", "REPOSITORY_UNREADABLE", "REPOSITORY_EMPTY", "REPOSITORY_CORRUPT", "REPOSITORY_UNSUPPORTED", "REPOSITORY_CHANGED", "TOO_MANY_FILES", "TOO_MANY_ENTRIES", "GIT_DIRECTORY_TOO_LARGE"]
+    assert failure(.Unsafe, "REF").detail == "REF"
+}
+
+test "a commit summary keeps one readable line" {
+    assert summary_of("fix: a thing") == "fix: a thing"
+    assert summary_of("a\tb\u{7}c\u{202E}d\u{2028}e\u{9B}f\u{0}g") == "a b c d e f g"
+    let long = std.text.repeat("ż", 200)
+    assert summary_of(long) == long
+    assert summary_of("${long}x") == "${long}…"
+}
+
+test "a repository is opened at what HEAD names: loose, packed, bare, detached or through a symbolic ref" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let root = mount()?
+        let path = sample(root, "repo")?
+        let head = git_in(path, ["rev-parse", "HEAD"])?
+        assert verdict(root, "repo") == "OK"
+        let opened = open_head("${path}/.git")?
+        assert opened.commit == head && opened.summary == "the first commit" && opened.commit_time == 1_700_000_000_000
+        let _ = git_in(path, ["gc", "-q"])?
+        assert reads(root, "repo/.git") == head
+        let _ = git_in(path, ["checkout", "-q", "--detach"])?
+        assert reads(root, "repo/.git") == head
+        let _ = git_in(path, ["symbolic-ref", "refs/heads/alias", "refs/heads/main"])?
+        put("${path}/.git/HEAD", "ref: refs/heads/alias\n")?
+        assert reads(root, "repo/.git") == head
+        let _ = git_in(root, ["clone", "-q", "--bare", "repo", "bare.git"])?
+        assert verdict(root, "bare.git") == "OK"
+        assert reads(root, "bare.git") == head
+    }
+}
+
+test "a HEAD that leads outside refs, nowhere or in a circle is not followed" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let root = mount()?
+        let path = sample(root, "repo")?
+        let head = git_in(path, ["rev-parse", "HEAD"])?
+        // `hooks` is not looked through, so no ref may lead there, at any step.
+        std.sys.Fs.make_dir_all("${path}/.git/hooks")?
+        put("${root}/../secret", "${head}\n")?
+        std.sys.Fs.symlink("${root}/../secret", "${path}/.git/hooks/x")?
+        put("${path}/.git/HEAD", "ref: hooks/x\n")?
+        assert verdict(root, "repo") == "OK"
+        assert reads(root, "repo/.git") == "REPOSITORY_UNSAFE REF"
+        put("${path}/.git/refs/heads/hop", "ref: hooks/x\n")?
+        put("${path}/.git/HEAD", "ref: refs/heads/hop\n")?
+        assert reads(root, "repo/.git") == "REPOSITORY_UNSAFE REF"
+        put("${path}/.git/HEAD", "ref: config\n")?
+        assert reads(root, "repo/.git") == "REPOSITORY_UNSAFE REF"
+        put("${path}/.git/refs/heads/hop", "ref: refs/heads/hop\n")?
+        put("${path}/.git/HEAD", "ref: refs/heads/hop\n")?
+        assert reads(root, "repo/.git") == "REPOSITORY_CORRUPT REF"
+        put("${path}/.git/HEAD", "ref: refs/heads/unborn\n")?
+        assert reads(root, "repo/.git") == "REPOSITORY_EMPTY"
+        put("${path}/.git/HEAD", "what\n")?
+        assert reads(root, "repo/.git") == "REPOSITORY_CORRUPT"
+        put("${path}/.git/HEAD", "ref: refs/heads/main\n")?
+        std.sys.Fs.remove(loose("${path}/.git", head))?
+        assert reads(root, "repo/.git") == "REPOSITORY_CORRUPT"
+        put("${path}/.git/config", "[core]\n\trepositoryformatversion = 2\n")?
+        assert reads(root, "repo/.git") == "REPOSITORY_UNSUPPORTED"
+    }
+}
+
+test "commondir and alternates that appear after the checks are not followed" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let root = mount()?
+        let path = sample(root, "repo")?
+        let other = sample(root, "other")?
+        put("${other}/extra.kt", "class Extra\n")?
+        commit_all(other, "only in the other")?
+        let theirs = git_in(other, ["rev-parse", "HEAD"])?
+        let mine = git_in(path, ["rev-parse", "HEAD"])?
+        put("${path}/.git/commondir", "${other}/.git\n")?
+        assert reads(root, "repo/.git") == mine
+        put("${path}/.git/objects/info/alternates", "${other}/.git/objects\n")?
+        put("${path}/.git/refs/heads/main", "${theirs}\n")?
+        assert reads(root, "repo/.git") == "REPOSITORY_CORRUPT"
+    }
+}
+
+test "an object that a repack moved is found again" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let root = mount()?
+        let path = sample(root, "repo")?
+        let opened = open_head("${path}/.git")?
+        let _ = git_in(path, ["repack", "-adq"])?
+        assert git_in(path, ["count-objects"])?.starts_with("0 objects")
+        assert opened.entries(opened.tree)?.len() == 2
+    }
+}
+
+test "a location that is no path below the root, or no repository, is refused" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let root = mount()?
+        let _ = sample(root, "group/repo")?
+        std.sys.Fs.make_dir_all("${root}/plain/.git")?
+        assert verdict(root, "group/repo") == "OK"
+        for location in ["..", "group/../..", "/etc", "group//repo", "group/./repo", ""] {
+            assert verdict(root, location) == "REPOSITORY_UNSAFE LOCATION"
+        }
+        for location in ["gone", "group", "plain", "group/repo/README.md"] {
+            assert verdict(root, location) == "REPOSITORY_NOT_FOUND"
+        }
+    }
+}
+
+test "everything the scan refuses is refused again, and a link anywhere on the path" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        for name in ["", "/.git", "/.git/HEAD", "/.git/config", "/.git/objects", "/.git/refs"] {
+            let (root, path) = fresh()?
+            link_out(root, "${path}${name}")?
+            assert verdict(root, "repo") == "REPOSITORY_UNSAFE SYMLINK"
+        }
+        let (root, path) = fresh()?
+        std.sys.Fs.make_dir_all("${path}/.git/objects/info")?
+        put("${path}/.git/objects/info/alternates", "${root}\n")?
+        assert verdict(root, "repo") == "REPOSITORY_UNSAFE ALTERNATES"
+        put("${path}/.git/commondir", "..\n")?
+        assert verdict(root, "repo") == "REPOSITORY_UNSAFE COMMONDIR"
+        std.sys.Fs.rename("${path}/.git", "${root}/../moved")?
+        put("${path}/.git", "gitdir: ${root}/../moved\n")?
+        assert verdict(root, "repo") == "REPOSITORY_UNSAFE GIT_FILE"
+    }
+}
+
+test "a link deep in objects or refs, which no scan looks for, is refused" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (root, path) = fresh()?
+        link_out(root, loose("${path}/.git", git_in(path, ["rev-parse", "HEAD"])?))?
+        assert verdict(root, "repo") == "REPOSITORY_UNSAFE SYMLINK"
+        let (refs_root, refs_path) = fresh()?
+        std.sys.Fs.make_dir_all("${refs_path}/.git/refs/heads/topic")?
+        std.sys.Fs.symlink("/proc/self/environ", "${refs_path}/.git/refs/heads/topic/x")?
+        assert verdict(refs_root, "repo") == "REPOSITORY_UNSAFE SYMLINK"
+        let (info_root, info_path) = fresh()?
+        std.sys.Fs.make_dir_all("${info_path}/.git/objects/info")?
+        std.sys.Fs.symlink(info_root, "${info_path}/.git/objects/info/commit-graph")?
+        assert verdict(info_root, "repo") == "REPOSITORY_UNSAFE SYMLINK"
+        let (pack_root, pack_path) = fresh()?
+        let _ = git_in(pack_path, ["gc", "-q"])?
+        std.sys.Fs.symlink(pack_root, "${pack_path}/.git/objects/pack/pack-x.idx")?
+        assert verdict(pack_root, "repo") == "REPOSITORY_UNSAFE SYMLINK"
+        // Tools link single hooks. Nothing reads them: no ref outside `refs` is followed. The `hooks`
+        // folder itself is an entry of the git directory, where no link is allowed.
+        let (hooks_root, hooks_path) = fresh()?
+        std.sys.Fs.make_dir_all("${hooks_path}/.git/hooks")?
+        std.sys.Fs.symlink(hooks_root, "${hooks_path}/.git/hooks/pre-commit")?
+        assert verdict(hooks_root, "repo") == "OK"
+        std.sys.Fs.remove_tree("${hooks_path}/.git/hooks")?
+        std.sys.Fs.symlink(hooks_root, "${hooks_path}/.git/hooks")?
+        assert verdict(hooks_root, "repo") == "REPOSITORY_UNSAFE SYMLINK"
+    }
+}
+
+test "a git directory that cannot be read or is too large to look through is refused" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let root = mount()?
+        let path = sample(root, "repo")?
+        let inspection = Inspection.new(root, "repo", 3)
+        while inspection.step() {}
+        let .Some(found) = inspection.problem else { assert false; return }
+        assert problem_code(found.problem) == "GIT_DIRECTORY_TOO_LARGE"
+        std.sys.Fs.make_dir_all("${path}/.git/refs/locked")?
+        let chmod: std.sys.Command = std.sys.command("chmod")
+        std.sys.arg(mut chmod, "0")
+        std.sys.arg(mut chmod, "${path}/.git/refs/locked")
+        let _ = std.sys.Process.run_status(chmod)?
+        assert verdict(root, "repo") == "REPOSITORY_UNREADABLE"
+    }
+}
+
+test "a folder that was swapped for another is told apart" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let root = mount()?
+        let path = sample(root, "repo")?
+        let before = Inspection.new(root, "repo", 1_000)
+        let again = Inspection.new(root, "repo", 1_000)
+        assert before.same_as(again)
+        // Should a link appear between the walk and this look: where it leads must be under the
+        // mounted folder, and a folder whose name only begins the same is not.
+        std.sys.Fs.make_dir_all("${root}-beside")?
+        std.sys.Fs.symlink("${root}-beside", "${root}/out")?
+        let outside: Result<Vec<std.sys.FileId>, Failure> = try identity_of(root, "${root}/out")
+        let .Err(found) = outside else { assert false; return }
+        assert problem_code(found.problem) == "REPOSITORY_UNSAFE" && found.detail == "OUTSIDE_ROOT"
+        std.sys.Fs.rename(path, "${root}/../kept")?
+        let _ = git_in(root, ["clone", "-q", "${root}/../kept", "repo"])?
+        let after = Inspection.new(root, "repo", 1_000)
+        assert after.problem.is_none() && !before.same_as(after)
+        // Back in its place, it is the same again: what happened in between is not seen.
+        std.sys.Fs.rename(path, "${root}/../clone")?
+        std.sys.Fs.rename("${root}/../kept", path)?
+        assert before.same_as(Inspection.new(root, "repo", 1_000))
+    }
+}

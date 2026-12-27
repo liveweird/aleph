@@ -1,0 +1,152 @@
+namespace aleph_worker
+
+/// Runs a shell script in `dir`, with the same Git settings as [[git_in]].
+priv fn sh(dir: str, script: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let command: std.sys.Command = std.sys.command("sh")
+    std.sys.arg(mut command, "-c")
+    std.sys.arg(mut command, "set -eu; cd \"$0\"; ${script}")
+    std.sys.arg(mut command, dir)
+    command.env = .Some([
+        "PATH=/usr/bin:/bin", "HOME=/tmp", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+        "GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@example.test", "GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@example.test",
+    ])
+    let output = std.sys.Process.run_status(command)?
+    let ran = match output.status { .Code(code) => code == 0, _ => false }
+    if !ran { fail std.sys.io(.Invalid, "sh: ${output.stderr}") }
+}
+
+/// Makes the tree the last command wrote the next commit of `main`.
+priv const COMMIT_TREE: str = "git update-ref refs/heads/main $(git commit-tree $$tree -m made)"
+
+/// Every row the commit at `path` gets, `kind plugin path`, sorted.
+priv fn listed(path: str, limits: Limits) -> Listing needs { std.sys.Fs } fails { Failure } {
+    let opened = open_head("${path}/.git")?
+    let listing = Listing.new(opened.tree, limits)
+    while listing.step(mut opened)? {}
+    listing
+}
+
+priv fn entries_of(listing: Listing) -> Vec<str> {
+    let out: Vec<str> = []
+    for found in listing.found {
+        let plugin: str = found.plugin ?? "-"
+        out.push("${found.path} ${found.kind} ${plugin}".replace("FoundKind.", ""))
+    }
+    out.sort()
+    out
+}
+
+priv fn problem_of(path: str, limits: Limits) -> str needs { std.sys.Fs } {
+    try {
+        let _ = listed(path, limits)?
+        "OK"
+    } catch {
+        Failure { problem, .. } => problem_code(problem),
+    }
+}
+
+/// The row of the only entry at `path`, as `status reason bytes lines plugin`.
+priv fn row_text(path: str, wanted: str, limits: Limits, stopped: bool) -> str needs { std.sys.Fs } fails { Failure } {
+    let opened = open_head("${path}/.git")?
+    let listing = listed(path, Limits.standard())?
+    for found in listing.found {
+        if found.path != wanted { continue }
+        let row = row_of(found, mut opened, limits, stopped)?
+        assert row.path == wanted && row.blob_oid == found.oid.to_hex()
+        let reason: str = row.skip_reason ?? "-"
+        let plugin: str = row.plugin ?? "-"
+        let bytes: i64 = row.bytes ?? -1
+        let lines: i64 = row.lines ?? -1
+        return "${row.status} ${reason} ${bytes} ${lines} ${plugin}"
+    }
+    "none"
+}
+
+priv fn lines_of(text: str) -> u64 { line_count(std.bytes.of_str(text).view_of()) }
+
+test "the lines of a file, with or without a last line break" {
+    assert lines_of("") == 0
+    assert lines_of("a") == 1
+    assert lines_of("a\n") == 1
+    assert lines_of("a\nb") == 2
+    assert lines_of("\n\n\n") == 3
+}
+
+test "which files have a row is the registry's answer, with links and submodules; the rest is counted" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (_, path) = fresh()?
+        sh(path, "printf 'x' > build.gradle.kts; printf 'x' > notes.kt.txt; printf 'x' > A.KT; ln -s src/main/kotlin/A.kt Link.kt; ln -s src docs; git add -A; git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),vendor/lib; git commit -qm more")?
+        let listing = listed(path, Limits.standard())?
+        assert entries_of(listing) == [
+            "Link.kt Link -", "docs Link -", "src/main/kotlin/A.kt Source kotlin",
+            "src/main/kotlin/B.kt Source kotlin", "vendor/lib Submodule -",
+        ]
+        // README.md, the Gradle script, the text file and the upper-case one.
+        assert listing.without_language == 4
+        for plugin in aleph.plugins.all() {
+            for extension in plugin.file_extensions {
+                let claimed = language_of(listing, "x${extension}")
+                assert claimed == .Some(plugin.id.clone())
+            }
+        }
+    }
+}
+
+test "a path that cannot be stored or is there twice has no row, and is counted" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (_, path) = fresh()?
+        sh(path, "printf 'x' > \"$(printf 'bad\\377.kt')\"; mkdir \"$(printf 'worse\\376')\"; printf 'x' > \"$(printf 'worse\\376/In.kt')\"; git add -A; git commit -qm odd")?
+        let odd = listed(path, Limits.standard())?
+        assert odd.name_not_utf8 == 2 && odd.found.len() == 2
+        let limits = Limits.standard()
+        limits.path_bytes = "src/main/kotlin/A.kt".len()
+        sh(path, "printf 'x' > src/main/kotlin/Longer.kt; git add -A; git commit -qm long")?
+        let short = listed(path, limits)?
+        assert short.path_too_long == 1 && short.found.len() == 2
+        // A tree Git would not write itself: every name of the folder twice.
+        sh(path, "git cat-file tree HEAD:src/main/kotlin > ../t; cat ../t ../t > ../u; tree=$(git hash-object -t tree --literally -w ../u); rm ../t ../u; ${COMMIT_TREE}")?
+        let twice = listed(path, Limits.standard())?
+        assert twice.duplicate_name == 3 && twice.found.len() == 3
+    }
+}
+
+test "too many files or entries fail the listing as a whole" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (_, path) = fresh()?
+        let limits = Limits.standard()
+        limits.files = 2
+        assert problem_of(path, limits) == "OK"
+        limits.files = 1
+        assert problem_of(path, limits) == "TOO_MANY_FILES"
+        // Ten trees, each naming the one before twice: a few objects, 2,046 entries.
+        sh(path, "tree=$(git rev-parse HEAD:src); for _ in 1 2 3 4 5 6 7 8 9 10; do tree=$(printf '040000 tree %s\\ta\\n040000 tree %s\\tb\\n' $$tree $$tree | git mktree); done; ${COMMIT_TREE}")?
+        let bomb = Limits.standard()
+        bomb.entries = 1_000
+        assert problem_of(path, bomb) == "TOO_MANY_ENTRIES"
+    }
+}
+
+test "a file is measured unless it is too large, a link, a submodule or the one the worker stopped at" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (_, path) = fresh()?
+        sh(path, "ln -s A.kt Link.kt; git add -A; git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),vendor; git commit -qm more")?
+        let limits = Limits.standard()
+        let a = "src/main/kotlin/A.kt"
+        let b = "src/main/kotlin/B.kt"
+        assert row_text(path, a, limits, false)? == "INDEXED - 8 1 kotlin"
+        assert row_text(path, b, limits, false)? == "INDEXED - 15 2 kotlin"
+        limits.max_file_bytes = 15
+        assert row_text(path, b, limits, false)? == "INDEXED - 15 2 kotlin"
+        limits.max_file_bytes = 14
+        assert row_text(path, b, limits, false)? == "SKIPPED TOO_LARGE 15 -1 kotlin"
+        assert row_text(path, "Link.kt", limits, false)? == "SKIPPED SYMLINK -1 -1 -"
+        assert row_text(path, "vendor", limits, false)? == "SKIPPED SUBMODULE -1 -1 -"
+        // Not read at all: not even a missing object is noticed.
+        let oid = git_in(path, ["rev-parse", "HEAD:${a}"])?
+        std.sys.Fs.remove(loose("${path}/.git", oid))?
+        assert row_text(path, a, limits, true)? == "SKIPPED WORKER_STOPPED -1 -1 kotlin"
+        let missing: Result<str, Failure> = try row_text(path, a, limits, false)
+        let .Err(failed) = missing else { assert false; return }
+        assert failed.problem is .Corrupt
+    }
+}

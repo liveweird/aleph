@@ -54,6 +54,11 @@ the level is left out, so imports appear from the file level up. Counts stay sep
 Elements are ranked and sorted by their exact and container dependencies. Candidates are counted beside them and never
 added in.
 
+**The inventory (built).** For each indexed commit: the files a plugin claims, with their bytes and lines, by language;
+links, submodules and skipped files with a reason; and the number of files no plugin claims. A line ends at a line
+break, and text after the last one is a line too. The totals count the files that were read, never the skipped ones.
+[indexing.md](indexing.md) has the rules.
+
 **Identity and revisions (planned).** An element is known by its containment path and, for a callable, its parameter
 types, so it keeps its identity while its declaration keeps its place and signature. Facts belong to one revision of a
 repository. Every result records the versions of the parser, the plugins and the rules, so a changed formula never looks

@@ -84,14 +84,25 @@ to nothing or in a circle. Where a link leaves the mounted folder, the worker do
 
 What the scan does not cover:
 
-- Links deeper down, such as one loose object or one ref under `refs/heads`. The library follows them, to a file inside
-  the worker's container. Whatever opens a repository has to check the paths it reads.
-- What `HEAD` and other symbolic refs name. Whatever resolves one, the index step first, has to require that every hop
-  of the chain stays under `refs/`, not only the first or the last.
-- A change after the scan. A row says how a folder looked, so indexing has to check again, every folder on the path
+- Links deeper down, such as one loose object or one ref under `refs/heads`. The library follows them, so the index job
+  looks for them (below).
+- What `HEAD` and other symbolic refs name. The index job resolves it, and follows only names under `refs/`.
+- A change after the scan. A row says how a folder looked, so the index job checks again, every folder on the path
   included.
 - A very large folder is listed whole, in memory, and a filesystem that stops answering stops the worker's only thread,
   its heartbeat with it.
+
+### What the index job checks
+
+Before it reads a byte, the job applies the scan's rules again, walks all of `objects` and `refs` for links, requires
+every step of `HEAD` to stay under `refs/`, and opens the repository so that the library looks nothing up
+(`indexing.md` "What it checks again"). After the last file it checks everything once more, the identity of each folder
+included.
+
+What is left: the library opens files by name after the checks, so whoever can write into the folder during a job can
+swap something in and back before the second check. What that reaches is inside the worker's container. Only what reads
+as a Git object or ref can end up in a revision, and no error text is recorded. Such a writer already chooses what the
+worker reads.
 
 ### What the API takes and shows
 

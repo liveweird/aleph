@@ -34,9 +34,10 @@ Unix epoch milliseconds. Rows past `expires_at` are deleted when a session is op
 
 ## Repositories and index jobs
 
-The API writes `repositories` and queues `index_jobs` (`apps/aleph-api/repositories/repository.blood`); nothing claims
-a job yet. A `location` is relative to the mounted folder, and `.` is the folder itself. A removed repository is only
-marked: the unique indexes on `lower(name)` and `location` hold among active rows.
+The API writes `repositories` and queues `index_jobs` (`apps/aleph-api/repositories/repository.blood`); the worker
+claims them (`apps/aleph-worker/jobs.blood`, `indexing.md`). A `location` is relative to the mounted folder, and `.` is
+the folder itself. A removed repository is only marked: the unique indexes on `lower(name)` and `location` hold among
+active rows.
 
 `repository_candidates` is the last scan and nothing older: the worker deletes all rows and inserts what it found in one
 transaction, so a reader sees one whole scan. Read it without a row lock. A locking read waits for that transaction and
@@ -46,7 +47,20 @@ then finds no row.
 `RUNNING`, a `RUNNING` job must have `lease_owner` and `lease_until`, or nobody could take it over, and a job has
 `finished_at` exactly when it is neither. Registering a repository queues its first job in the same transaction. Removing
 it cancels the open one: a `PENDING` job becomes `CANCELLED`, a `RUNNING` one gets `cancel_requested_at` for its worker
-to act on. The columns for progress and the built revision come with the code that fills them.
+to act on. `phase`, `files_done`, `files_total` and `current_path` are its progress, `running_ms` its running time, and
+`revision_id` the revision it builds: it is the published one only once the job has `SUCCEEDED`.
+
+## Revisions
+
+- At most one revision of a repository is `BUILDING` and one `READY`; two partial unique indexes hold it.
+- A reader starts from `repositories.current_revision_id`. A `BUILDING` revision is half written and a `SWEPT` one has
+  no files left: neither is ever served.
+- `files` has no foreign key, like every large table. Its paths sort by bytes (`COLLATE "C"`).
+- `revision_counts` holds `(metric, key, value)`: `files` by status and `no_language`, `skipped` by reason, `unlisted`
+  by reason, `plugin` by id, `bytes`/`read` and `lines`/`read`. A count that would be zero has no row, except
+  `no_language`, `bytes` and `lines`.
+- Whoever locks both a repository and its job takes the repository first.
+- A statement ends after 5 seconds (below), so rows are inserted 500 at a time and deleted 5000 at a time.
 
 ## Database tests
 

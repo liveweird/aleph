@@ -1,7 +1,114 @@
 # Indexing
 
-How a repository becomes elements and dependencies. **Nothing here is built yet.** This page holds what we measured
-before building it, so that the design rests on numbers. The vocabulary is in `model.md`.
+How a repository becomes elements and dependencies. So far the index job records an **inventory**: the commit, its
+files with their sizes and lines, and what was left out and why. It reads no syntax and binds no names yet. Below the
+job are the numbers measured before the rest is built. The vocabulary is in `model.md`.
+
+## The index job
+
+The worker (`server/apps/aleph-worker`) takes one job at a time: the oldest that is `PENDING`, or `RUNNING` with an
+expired lease. Between jobs it sweeps, a bounded step at a time.
+
+### What it checks again before it reads
+
+The scan's verdict counts for nothing here: the folder may have changed since. Each rule has a test in
+`gitrepo_tests.blood`, the last one in `index_tests.blood` too. A broken rule ends the job as `FAILED`.
+
+| Check | `errorCode`, `errorDetail` |
+|---|---|
+| The location is `.`, or names joined by `/` without `.` and `..` | `REPOSITORY_UNSAFE`, `LOCATION` |
+| Every folder on the way is there and is a real folder, not a link | `REPOSITORY_UNSAFE` `SYMLINK`, `REPOSITORY_NOT_FOUND` or `REPOSITORY_UNREADABLE` |
+| `.git` is a folder, or the folder is a bare repository | `REPOSITORY_UNSAFE` `GIT_FILE`, `REPOSITORY_NOT_FOUND` |
+| The scan's own rules for the git directory (`security.md`): `commondir`, `alternates`, links, unreadable entries | `REPOSITORY_UNSAFE` with that reason |
+| With every link resolved, the git directory is still under the mounted folder | `REPOSITORY_UNSAFE`, `OUTSIDE_ROOT` |
+| Nothing anywhere under `objects` and `refs` is a link, and there are not too many entries to look at | `REPOSITORY_UNSAFE` `SYMLINK`, `GIT_DIRECTORY_TOO_LARGE` |
+| Every step from `HEAD` stays under `refs/`, at most five of them | `REPOSITORY_UNSAFE` `REF`, `REPOSITORY_CORRUPT`, `REPOSITORY_EMPTY` |
+| The object format is one the library reads | `REPOSITORY_UNSUPPORTED` |
+| After the last file, all of the above still holds and the folders are the very same ones | `REPOSITORY_CHANGED` |
+
+The Git library is told where everything is: the repository is named outright, so it discovers nothing and reads no
+`commondir`, and the objects are opened by their folder, so it reads no `alternates`. A commit is read once, by id,
+so a commit made during the job changes nothing. An object that a repack moved is looked for once more.
+
+### What it records
+
+One `revisions` row per commit indexed, with `revision_components` (what produced it) and `revision_counts`.
+
+- A row of `files` for each file a plugin claims by its extension (the registry answers, the worker knows none), and
+  one for each link and submodule, which are never followed. Mode 100755 is a file like any other.
+- A skipped file says why: `TOO_LARGE`, `SYMLINK`, `SUBMODULE` or `WORKER_STOPPED`.
+- Files no plugin claims are only counted (`files`/`no_language`).
+- Entries that cannot have a row are counted under `unlisted`: `NAME_NOT_UTF8`, `PATH_TOO_LONG` (over 1024 bytes),
+  `DUPLICATE_NAME` (a tree naming one thing twice, which Git does not write itself).
+- `files.syntax_errors` and `files.element_id` are empty until the parser step; no count means not parsed.
+
+Paths are stored as the repository writes them, control characters included. Whoever shows one treats it as text from
+the repository.
+
+A revision is built as `BUILDING` in batches of 500 rows. One last transaction adds the counts, marks the one before
+`DISCARDED`, makes the new one `READY` and points `repositories.current_revision_id` at it. A reader that follows that
+column sees one whole revision. A replaced revision stays for 10 minutes, then the sweeper deletes its file rows, 5000
+at a time, and leaves it `SWEPT`. It does the same with the revision of a removed repository.
+
+### The life of a job
+
+A claim holds a job for 60 seconds and is renewed every 5. Every write is fenced on `(id, lease_owner, attempt,
+RUNNING)`, so a worker that lost its claim changes nothing. Between two folders, trees or files the worker beats its
+heartbeat (every 15 seconds), renews, and looks for a stop signal.
+
+| What happens | The job |
+|---|---|
+| Stop signal (`docker compose stop`) | `PENDING` again at once; the attempt counts |
+| Cancel requested, or the repository removed | `CANCELLED`, noticed within 5 seconds and at the last step at the latest |
+| Another claim owns it | Left to that one |
+| The database fails | Left `RUNNING`; claimed again when the lease ends |
+| The worker is killed, or a trap ends it | Claimed again when the lease ends; the half-built revision is discarded |
+| It has run for an hour, all attempts together | `FAILED`, `JOB_TIME_LIMIT` |
+| More than 100 files broke the reading | `FAILED`, `TOO_MANY_FAILED_FILES` |
+| Four attempts used | `FAILED`, `RETRIES_EXHAUSTED` |
+
+From the second attempt on, the worker writes `current_path` before it reads each file. A worker that dies again
+leaves the name behind, and the next attempt records it in `index_job_skips` and leaves that file out
+(`WORKER_STOPPED`). So a file that crashes the worker costs one file. A worker killed for another reason at that
+moment costs an innocent file one revision; the next job reads it again.
+
+`running_ms` is the job's running time: every write that moves the heartbeat adds what passed since the one before. It
+leaves out the waiting between attempts, and a killed worker loses only what followed its last heartbeat.
+
+### Limits
+
+All are in `limits.blood`. None cuts anything silently.
+
+| Limit | Value | Reaching it |
+|---|---|---|
+| Size of a file that is read | 1 MiB | The file is skipped, `TOO_LARGE` |
+| Files and links of a revision | 50,000 | `FAILED`, `TOO_MANY_FILES` |
+| Tree entries of a commit | 500,000 | `FAILED`, `TOO_MANY_ENTRIES` |
+| Path length | 1,024 bytes | Counted as `unlisted` |
+| Entries under `objects` and `refs` | 1,000,000 | `FAILED`, `GIT_DIRECTORY_TOO_LARGE` |
+| Running time of a job | 1 hour | `FAILED`, `JOB_TIME_LIMIT` |
+| Files that broke the reading | 100 | `FAILED`, `TOO_MANY_FAILED_FILES` |
+| Attempts | 4 | `FAILED`, `RETRIES_EXHAUSTED` |
+
+A single read cannot be interrupted. A file is at most 1 MiB; a tree or a commit is bounded only by the Git library.
+The whole list of files is held in memory, and the folder is not scanned while a job runs.
+
+## Measured with the real worker (2026-12-27)
+
+A synthetic repository of 50,000 Kotlin files (160 MB, 4.2 million lines, one 27 MB pack) in the Compose stack on a
+developer's machine. Read the times as rough.
+
+| Measure | Value |
+|---|---|
+| The whole job, not throttled | 1.0 to 1.4 s |
+| The same with the worker held to 0.01 CPU | 90 s, longer than a lease |
+| Longest gap between the job's heartbeats then | 3.6 s; the lease never had less than 58 s left |
+| Longest gap between the worker's heartbeats then | 15.1 s (it beats every 15 s) |
+| A stop signal in mid-job | Stopped in 0.2 s, exit code 0, the job `PENDING` |
+| Killed with `SIGKILL` | Claimed again 60 s later, the previous revision current throughout |
+| Sweeping 181,000 file rows | 2.2 s |
+
+The content is uniform and compresses well, so real code will read more slowly. Nothing was parsed.
 
 ## What the experiments showed (2026-12-27)
 

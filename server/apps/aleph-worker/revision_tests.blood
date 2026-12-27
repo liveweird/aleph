@@ -1,0 +1,107 @@
+namespace aleph_worker
+
+/// What `start` needs to know of an opened repository, taken from a real one.
+priv fn an_opened() -> Opened needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Failure } {
+    let (_, path) = fresh()?
+    open_head("${path}/.git")?
+}
+
+priv fn a_row(path: str, status: str, reason: Option<str>) -> FileRow {
+    let measured = status != "SKIPPED"
+    FileRow {
+        path: path.clone(), blob_oid: "abc", bytes: if measured { .Some(10) } else { .None },
+        lines: if measured { .Some(2) } else { .None }, plugin: .Some("kotlin"), status: status.clone(),
+        skip_reason: reason.clone(),
+    }
+}
+
+priv fn counts_of(revision: i64) -> str needs { sql.Db } fails { sql.Error } {
+    said(sql"SELECT string_agg(metric || '/' || key || '=' || value, ' ' ORDER BY metric, key) FROM revision_counts WHERE revision_id = $revision")?
+}
+
+@tag("db")
+test "a revision is filled in batches and becomes current in one step, with its counts and what made it" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_publish")?) } {
+            migrated("t_publish")?
+            let job = queued("a", 10)?
+            let first = claimed("w", 1_000)?
+            let opened = an_opened()?
+            let .Some(revision) = start(first, opened, 2_000)? else { assert false; return }
+            assert said(sql"SELECT concat_ws(' ', status, commit_oid, commit_time, commit_summary, job_id) FROM revisions WHERE id = $revision")? == "BUILDING ${opened.commit} 1700000000000 the first commit ${job}"
+            assert said(sql"SELECT concat_ws(' ', phase, revision_id) FROM index_jobs WHERE id = $job")? == "LISTING ${revision}"
+            assert expect_files(first, 4)?
+            assert mark_reading(first, "a.kt")?
+            assert write_files(first, revision, [a_row("a.kt", "INDEXED", .None), a_row("b.kt", "INDEXED", .None)], 2, 3_000, 60_000)?
+            assert said(sql"SELECT concat_ws(' ', phase, files_done, files_total, current_path, heartbeat_at, lease_until) FROM index_jobs WHERE id = $job")? == "READING 2 4 3000 63000"
+            assert write_files(first, revision, [a_row("c.kt", "SKIPPED", .Some("TOO_LARGE")), a_row("e.kt", "SYNTAX_ERRORS", .None)], 4, 4_000, 60_000)?
+            // Nobody who follows the repository sees it yet.
+            assert said(sql"SELECT current_revision_id::TEXT FROM repositories")? == ""
+            let listing = Listing.new(opened.tree, Limits.standard())
+            listing.without_language = 7
+            listing.path_too_long = 2
+            assert publish(first, revision, listing, 5_000)?
+            assert said(sql"SELECT concat_ws(' ', status, indexed_at) FROM revisions WHERE id = $revision")? == "READY 5000"
+            assert said(sql"SELECT current_revision_id::TEXT FROM repositories")? == "${revision}"
+            assert job_text(job)? == "SUCCEEDED 1"
+            assert said(sql"SELECT concat_ws(' ', finished_at, files_done, revision_id, lease_owner, phase) FROM index_jobs WHERE id = $job")? == "5000 4 ${revision}"
+            assert counts_of(revision)? == "bytes/read=30 files/indexed=2 files/no_language=7 files/skipped=1 files/syntax_errors=1 lines/read=6 plugin/kotlin=3 skipped/TOO_LARGE=1 unlisted/PATH_TOO_LONG=2"
+            assert said(sql"SELECT string_agg(component || '=' || version, ' ' ORDER BY component) FROM revision_components WHERE revision_id = $revision")? == "inventory=1 plugin.jvm=1 plugin.kotlin=1 worker=${VERSION}"
+
+            // The next one takes its place, and it stays readable.
+            let repository = first.repository
+            let _ = another_job(repository, 20)?
+            let next = claimed("w", 6_000)?
+            let .Some(newer) = start(next, opened, 6_000)? else { assert false; return }
+            assert write_files(next, newer, [a_row("a.kt", "INDEXED", .None)], 1, 6_500, 60_000)?
+            assert said(sql"SELECT current_revision_id::TEXT FROM repositories")? == "${revision}"
+            assert publish(next, newer, Listing.new(opened.tree, Limits.standard()), 7_000)?
+            assert said(sql"SELECT current_revision_id::TEXT FROM repositories")? == "${newer}"
+            assert said(sql"SELECT concat_ws(' ', status, discarded_at) FROM revisions WHERE id = $revision")? == "DISCARDED 7000"
+            assert said(sql"SELECT count(*)::TEXT FROM files WHERE revision_id = $revision")? == "4"
+            sql.exec_script("DROP SCHEMA t_publish CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a cancelled job writes nothing, a removed repository takes no revision, and a failed switch leaves no trace" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_refused")?) } {
+            migrated("t_refused")?
+            let job = queued("a", 10)?
+            let held = claimed("w", 1_000)?
+            let opened = an_opened()?
+            let _ = sql"UPDATE index_jobs SET cancel_requested_at = 1500 WHERE id = $job".exec()?
+            assert start(held, opened, 2_000)? is .None
+            assert said(sql"SELECT count(*)::TEXT FROM revisions")? == "0"
+            let _ = sql"UPDATE index_jobs SET cancel_requested_at = NULL WHERE id = $job".exec()?
+            let .Some(revision) = start(held, opened, 2_000)? else { assert false; return }
+            let listing = Listing.new(opened.tree, Limits.standard())
+            let _ = sql"UPDATE index_jobs SET cancel_requested_at = 2500 WHERE id = $job".exec()?
+            assert !expect_files(held, 1)?
+            assert !mark_reading(held, "a.kt")?
+            assert !write_files(held, revision, [a_row("a.kt", "INDEXED", .None)], 1, 3_000, 60_000)?
+            assert !publish(held, revision, listing, 3_000)?
+            assert said(sql"SELECT count(*)::TEXT FROM files")? == "0"
+            let _ = sql"UPDATE index_jobs SET cancel_requested_at = NULL WHERE id = $job".exec()?
+            let _ = sql"UPDATE repositories SET marked_as_deleted = TRUE".exec()?
+            assert !publish(held, revision, listing, 3_000)?
+            assert revision_status(revision)? == "BUILDING" && job_text(job)? == "RUNNING 1"
+            let _ = sql"UPDATE repositories SET marked_as_deleted = FALSE".exec()?
+            // A batch that cannot be written takes its progress with it.
+            let row = a_row("a.kt", "INDEXED", .None)
+            let twice: Result<bool, sql.Error> = try write_files(held, revision, [row, a_row("a.kt", "INDEXED", .None)], 2, 3_000, 60_000)
+            assert twice is .Err(sql.Error.UniqueViolation)
+            assert said(sql"SELECT files_done::TEXT FROM index_jobs WHERE id = $job")? == "0"
+            // Should the revision not be there to publish, nothing of the switch stays.
+            let _ = sql"UPDATE revisions SET status = 'DISCARDED', discarded_at = 1 WHERE id = $revision".exec()?
+            let lost: Result<bool, sql.Error> = try publish(held, revision, listing, 4_000)
+            assert lost is .Err(sql.Error.NotFound)
+            assert job_text(job)? == "RUNNING 1"
+            assert said(sql"SELECT count(*)::TEXT FROM revision_counts")? == "0"
+            assert said(sql"SELECT count(*)::TEXT FROM revision_components")? == "0"
+            sql.exec_script("DROP SCHEMA t_refused CASCADE")?
+        }
+    }
+}

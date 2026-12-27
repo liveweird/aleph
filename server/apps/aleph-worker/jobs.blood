@@ -1,0 +1,124 @@
+/// The queue of index jobs, ported from Flow's sync jobs. A job is claimed with a lease, and every
+/// later write is fenced on the claim: `(id, lease_owner, attempt, RUNNING)`. A worker that lost
+/// its lease changes nothing.
+///
+/// Closing a job discards the revision it was building, in the same transaction.
+namespace aleph_worker
+
+pub struct Claim {
+    pub job: i64,
+    pub repository: i64,
+    pub location: str,
+    pub attempt: i64,
+    pub owner: str,
+    /// The files to leave out, because the worker stopped twice while reading them.
+    pub skips: Vec<str>,
+}
+
+pub enum Claimed {
+    /// Nothing is waiting.
+    Nothing,
+    /// The next job needed no work: it was cancelled, or has no attempt left.
+    Closed { job: i64, status: str },
+    Job(Claim),
+}
+
+/// Whether a claim still holds, and whether its job should go on. `Overdue` is a claim that
+/// holds on a job that has used up its running time.
+///
+/// `running_ms` is that time: every write that moves the heartbeat forward adds what passed since
+/// the one before, so it counts all the attempts and not the waiting between them. A worker that
+/// is killed loses only what followed its last heartbeat.
+@derive(Copy, Eq, Show)
+pub enum Standing { Held, Cancelled, Lost, Overdue }
+
+@derive(sql.Row)
+priv struct Queued {
+    id: i64,
+    repository_id: i64,
+    location: str,
+    status: str,
+    attempt: i64,
+    max_attempts: i64,
+    cancelled: bool,
+    current_path: Option<str>,
+    running_ms: i64,
+}
+
+@derive(sql.Row)
+priv struct Skip { path: str }
+
+/// Takes the oldest job that is pending, or running with an expired lease. A second worker skips
+/// the row this one holds.
+pub fn claim(owner: str, now: i64, limits: Limits) -> Claimed needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> Claimed {
+        let next: Option<Queued> = tx.query_opt<Queued>(sql"SELECT j.id, j.repository_id, r.location, j.status, j.attempt::BIGINT AS attempt, j.max_attempts::BIGINT AS max_attempts, (j.cancel_requested_at IS NOT NULL OR r.marked_as_deleted) AS cancelled, j.current_path, j.running_ms FROM index_jobs j JOIN repositories r ON r.id = j.repository_id WHERE j.status = 'PENDING' OR (j.status = 'RUNNING' AND j.lease_until < $now) ORDER BY j.requested_at, j.id LIMIT 1 FOR UPDATE OF j SKIP LOCKED")?
+        let .Some(job) = next else { return .Nothing }
+        // What an earlier attempt left half built.
+        let _ = tx.exec(sql"UPDATE revisions SET status = 'DISCARDED', discarded_at = $now WHERE repository_id = ${job.repository_id} AND status = 'BUILDING'")?
+        let overdue = job.running_ms >= limits.max_job_ms
+        if job.cancelled || overdue || job.attempt >= job.max_attempts {
+            let status = if job.cancelled { "CANCELLED" } else { "FAILED" }
+            let code: Option<str> = if job.cancelled {
+                .None
+            } else if overdue {
+                .Some(problem_code(.TimeLimit))
+            } else {
+                .Some("RETRIES_EXHAUSTED")
+            }
+            let _ = tx.exec(sql"UPDATE index_jobs SET status = $status, finished_at = $now, error_code = ${code}, lease_owner = NULL, lease_until = NULL, heartbeat_at = NULL, phase = NULL, current_path = NULL, revision_id = NULL WHERE id = ${job.id}")?
+            return .Closed { job: job.id, status: status.clone() }
+        }
+        // Only a worker that died leaves a running job with the file it was reading.
+        if job.status == "RUNNING" && job.current_path is .Some(_) {
+            let _ = tx.exec(sql"INSERT INTO index_job_skips (job_id, path, reason) VALUES (${job.id}, ${job.current_path}, 'WORKER_STOPPED') ON CONFLICT DO NOTHING")?
+        }
+        let attempt = job.attempt + 1
+        let until = now + limits.lease_ms
+        let _ = tx.exec(sql"UPDATE index_jobs SET status = 'RUNNING', attempt = attempt + 1, lease_owner = $owner, lease_until = $until, heartbeat_at = $now, started_at = COALESCE(started_at, $now), phase = NULL, files_done = 0, files_total = NULL, current_path = NULL, revision_id = NULL, error_code = NULL, error_detail = NULL WHERE id = ${job.id}")?
+        let skips: Vec<str> = []
+        for skip in tx.query_as<Skip>(sql"SELECT path FROM index_job_skips WHERE job_id = ${job.id} ORDER BY path")? { skips.push(skip.path.clone()) }
+        .Job(Claim { job: job.id, repository: job.repository_id, location: job.location.clone(), attempt, owner: owner.clone(), skips })
+    })?
+}
+
+/// Extends the lease, adds to the running time, and says whether the job was cancelled, its
+/// repository removed or its time used up.
+pub fn renew(claim: Claim, now: i64, limits: Limits) -> Standing needs { sql.Db } fails { sql.Error } {
+    let until = now + limits.lease_ms
+    let found: Option<i64> = sql"UPDATE index_jobs j SET running_ms = j.running_ms + GREATEST(0, $now - j.heartbeat_at), heartbeat_at = $now, lease_until = $until WHERE j.id = ${claim.job} AND j.lease_owner = ${claim.owner} AND j.attempt = ${claim.attempt} AND j.status = 'RUNNING' RETURNING (CASE WHEN j.cancel_requested_at IS NOT NULL OR EXISTS (SELECT 1 FROM repositories r WHERE r.id = j.repository_id AND r.marked_as_deleted) THEN 1 WHEN j.running_ms >= ${limits.max_job_ms} THEN 2 ELSE 0 END)::BIGINT".scalar_opt<i64>()?
+    match found {
+        .None => .Lost,
+        .Some(1) => .Cancelled,
+        .Some(2) => .Overdue,
+        .Some(_) => .Held,
+    }
+}
+
+/// Takes back the name of the file being read, for a job left running by a worker that lives: no
+/// file is at fault.
+pub fn forget_reading(claim: Claim) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE index_jobs SET current_path = NULL WHERE id = ${claim.job} AND lease_owner = ${claim.owner} AND attempt = ${claim.attempt} AND status = 'RUNNING'".exec()?
+}
+
+/// Puts a job back in the queue, for a worker that is told to stop. The attempt counts. False
+/// when the claim no longer holds.
+pub fn release(claim: Claim, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> bool {
+        let released: Option<i64> = tx.scalar_opt<i64>(sql"UPDATE index_jobs SET status = 'PENDING', running_ms = running_ms + GREATEST(0, $now - heartbeat_at), lease_owner = NULL, lease_until = NULL, heartbeat_at = NULL, phase = NULL, files_done = 0, files_total = NULL, current_path = NULL, revision_id = NULL WHERE id = ${claim.job} AND lease_owner = ${claim.owner} AND attempt = ${claim.attempt} AND status = 'RUNNING' RETURNING id")?
+        if released is .None { return false }
+        let _ = tx.exec(sql"UPDATE revisions SET status = 'DISCARDED', discarded_at = $now WHERE repository_id = ${claim.repository} AND status = 'BUILDING'")?
+        true
+    })?
+}
+
+/// Ends a job without a revision: `CANCELLED`, or `FAILED` with a code from a fixed list. False
+/// when the claim no longer holds.
+pub fn close(claim: Claim, status: str, code: Option<str>, detail: Option<str>, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> bool {
+        let closed: Option<i64> = tx.scalar_opt<i64>(sql"UPDATE index_jobs SET status = $status, finished_at = $now, error_code = ${code}, error_detail = ${detail}, lease_owner = NULL, lease_until = NULL, heartbeat_at = NULL, phase = NULL, current_path = NULL, revision_id = NULL WHERE id = ${claim.job} AND lease_owner = ${claim.owner} AND attempt = ${claim.attempt} AND status = 'RUNNING' RETURNING id")?
+        if closed is .None { return false }
+        let _ = tx.exec(sql"UPDATE revisions SET status = 'DISCARDED', discarded_at = $now WHERE repository_id = ${claim.repository} AND status = 'BUILDING'")?
+        true
+    })?
+}

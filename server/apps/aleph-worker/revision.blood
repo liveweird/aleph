@@ -1,0 +1,98 @@
+/// Writing one revision: created as `BUILDING`, filled in small batches, and made current by one
+/// last transaction. Every write here is fenced on the claim and refused once the job is cancelled.
+namespace aleph_worker
+
+/// The form of what is recorded. A change to it that a reader must know raises the number.
+priv const INVENTORY_FORMAT: str = "1"
+
+/// Creates the revision of `opened`, and answers its id, or `None` when the job may not go on.
+pub fn start(claim: Claim, opened: Opened, now: i64) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> Option<i64> {
+        let held: Option<i64> = tx.scalar_opt<i64>(sql"UPDATE index_jobs SET phase = 'LISTING' WHERE id = ${claim.job} AND lease_owner = ${claim.owner} AND attempt = ${claim.attempt} AND status = 'RUNNING' AND cancel_requested_at IS NULL RETURNING id")?
+        if held is .None { return .None }
+        let revision: i64 = tx.scalar<i64>(sql"INSERT INTO revisions (repository_id, job_id, commit_oid, commit_time, commit_summary, status) VALUES (${claim.repository}, ${claim.job}, ${opened.commit}, ${opened.commit_time}, ${opened.summary}, 'BUILDING') RETURNING id")?
+        let _ = tx.exec(sql"UPDATE index_jobs SET revision_id = $revision WHERE id = ${claim.job}")?
+        .Some(revision)
+    })?
+}
+
+/// Records how many files are to be read.
+pub fn expect_files(claim: Claim, total: u64) -> bool needs { sql.Db } fails { sql.Error } {
+    let files = total.to_i64()
+    sql"UPDATE index_jobs SET phase = 'READING', files_total = $files WHERE id = ${claim.job} AND lease_owner = ${claim.owner} AND attempt = ${claim.attempt} AND status = 'RUNNING' AND cancel_requested_at IS NULL".exec()? == 1
+}
+
+/// Names the file about to be read, so that the next attempt knows where this one stopped.
+pub fn mark_reading(claim: Claim, path: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE index_jobs SET current_path = $path WHERE id = ${claim.job} AND lease_owner = ${claim.owner} AND attempt = ${claim.attempt} AND status = 'RUNNING' AND cancel_requested_at IS NULL".exec()? == 1
+}
+
+/// Adds a batch of files to the revision, with the progress and a renewed lease. False, and
+/// nothing written, when the job may not go on.
+pub fn write_files(claim: Claim, revision: i64, rows: [FileRow], done: u64, now: i64, lease_ms: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let files = done.to_i64()
+    let until = now + lease_ms
+    sql.tx_write(|mut tx| -> bool {
+        let held: Option<i64> = tx.scalar_opt<i64>(sql"UPDATE index_jobs SET files_done = $files, current_path = NULL, running_ms = running_ms + GREATEST(0, $now - heartbeat_at), heartbeat_at = $now, lease_until = $until WHERE id = ${claim.job} AND lease_owner = ${claim.owner} AND attempt = ${claim.attempt} AND status = 'RUNNING' AND cancel_requested_at IS NULL RETURNING id")?
+        if held is .None { return false }
+        provide { sql.InTx(tx.id()) } { insert_files(revision, rows)? }
+        true
+    })?
+}
+
+priv fn insert_files(revision: i64, rows: [FileRow]) needs { sql.Db } fails { sql.Error } {
+    let columns: Vec<str> = ["revision_id", "path", "blob_oid", "bytes", "lines", "plugin", "status", "skip_reason"]
+    let _ = sql.insert_many("files", columns.view_of(), rows, |row, mut values| {
+        values.push(sql.int(revision))
+        values.push(sql.text(row.path))
+        values.push(sql.text(row.blob_oid))
+        values.push(match row.bytes { .Some(bytes) => sql.int(bytes), .None => sql.null() })
+        values.push(match row.lines { .Some(lines) => sql.int(lines), .None => sql.null() })
+        values.push(match row.plugin { .Some(plugin) => sql.text(plugin), .None => sql.null() })
+        values.push(sql.text(row.status))
+        values.push(match row.skip_reason { .Some(reason) => sql.text(reason), .None => sql.null() })
+    })?
+}
+
+/// Makes the revision the repository's current one and ends the job, in one transaction: the
+/// counts, what produced it, the switch, and the one before discarded. False, and nothing changed,
+/// when the job may not go on or the repository was removed.
+pub fn publish(claim: Claim, revision: i64, listing: Listing, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> bool {
+        // The repository first, then its job: the order in which the API removes one.
+        let present: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM repositories WHERE id = ${claim.repository} AND NOT marked_as_deleted FOR NO KEY UPDATE")?
+        if present is .None { return false }
+        let done: Option<i64> = tx.scalar_opt<i64>(sql"UPDATE index_jobs SET status = 'SUCCEEDED', finished_at = $now, lease_owner = NULL, lease_until = NULL, heartbeat_at = NULL, phase = NULL, current_path = NULL WHERE id = ${claim.job} AND lease_owner = ${claim.owner} AND attempt = ${claim.attempt} AND status = 'RUNNING' AND cancel_requested_at IS NULL RETURNING id")?
+        if done is .None { return false }
+        provide { sql.InTx(tx.id()) } { write_summary(revision, listing)? }
+        let _ = tx.exec(sql"UPDATE revisions SET status = 'DISCARDED', discarded_at = $now WHERE repository_id = ${claim.repository} AND status = 'READY'")?
+        // Gone only if something outside the worker changed it; then nothing above may stand.
+        let ready: Option<i64> = tx.scalar_opt<i64>(sql"UPDATE revisions SET status = 'READY', indexed_at = $now WHERE id = $revision AND status = 'BUILDING' RETURNING id")?
+        if ready is .None { fail sql.Error.NotFound }
+        let _ = tx.exec(sql"UPDATE repositories SET current_revision_id = $revision WHERE id = ${claim.repository}")?
+        true
+    })?
+}
+
+/// The counts of a revision, and what produced it. The bytes and lines of the files read, with
+/// syntax errors or not, and the count of files no plugin claims are always there; any other count
+/// that would be zero has no row. `skipped` counts rows by reason; `unlisted` counts the entries
+/// that have no row.
+priv fn write_summary(revision: i64, listing: Listing) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) SELECT $revision::BIGINT, 'files', lower(status), count(*) FROM files WHERE revision_id = $revision GROUP BY status UNION ALL SELECT $revision, 'skipped', skip_reason, count(*) FROM files WHERE revision_id = $revision AND status = 'SKIPPED' GROUP BY skip_reason UNION ALL SELECT $revision, 'plugin', plugin, count(*) FROM files WHERE revision_id = $revision AND status <> 'SKIPPED' GROUP BY plugin UNION ALL SELECT $revision, 'bytes', 'read', COALESCE(sum(bytes), 0)::BIGINT FROM files WHERE revision_id = $revision AND status <> 'SKIPPED' UNION ALL SELECT $revision, 'lines', 'read', COALESCE(sum(lines), 0)::BIGINT FROM files WHERE revision_id = $revision AND status <> 'SKIPPED'".exec()?
+    let others = listing.without_language.to_i64()
+    let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) VALUES ($revision, 'files', 'no_language', $others)".exec()?
+    let unlisted: Vec<(str, u64)> = [("NAME_NOT_UTF8", listing.name_not_utf8), ("PATH_TOO_LONG", listing.path_too_long), ("DUPLICATE_NAME", listing.duplicate_name)]
+    for (reason, count) in unlisted {
+        if count == 0 { continue }
+        let value = count.to_i64()
+        let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) VALUES ($revision, 'unlisted', $reason, $value)".exec()?
+    }
+    add_component(revision, "worker", VERSION)?
+    add_component(revision, "inventory", INVENTORY_FORMAT)?
+    for plugin in aleph.plugins.all() { add_component(revision, "plugin.${plugin.id}", "${plugin.version}")? }
+}
+
+priv fn add_component(revision: i64, component: str, version: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, $component, $version)".exec()?
+}

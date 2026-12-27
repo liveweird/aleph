@@ -1,0 +1,346 @@
+namespace aleph_worker
+
+/// What happens when the worker runs the statement that holds `marker`.
+@derive(Copy)
+priv enum Deed {
+    /// It is told to stop.
+    Stop,
+    /// The statement fails as if the database were gone.
+    Break,
+    /// The repository is moved away and a link to it put in its place.
+    Link,
+    /// The repository is moved away and a clone of it put in its place.
+    Swap,
+}
+
+/// The database, with something happening to the world at a chosen statement of a job. That is
+/// how a job is interrupted at a known point.
+priv layer Meddle(marker: str, deed: Deed, root: str): sql.Db needs { sql.Db, std.sys.Fs, std.sys.Process, std.sys.Signals.TestControl } {
+    fn dialect() -> sql.Dialect { sql.Db.dialect() }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        if s.contains(marker) {
+            match deed {
+                .Stop => std.sys.Signals.TestControl.inject(.Term),
+                .Break => fail sql.Error.Connection,
+                .Link => if !meddle(root, false) { fail sql.Error.Internal },
+                .Swap => if !meddle(root, true) { fail sql.Error.Internal },
+            }
+        }
+        sql.Db.run(tx, kind, s, params, stmt_id)?
+    }
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } { sql.Db.run_batch(tx, ops)? }
+    fn exec_script(s: str) fails { sql.Error } { sql.Db.exec_script(s)? }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { sql.Db.begin(mode)? }
+    fn commit(tx_id: u64) fails { sql.Error } { sql.Db.commit(tx_id)? }
+    fn rollback(tx_id: u64) fails { sql.Error } { sql.Db.rollback(tx_id)? }
+    fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { sql.Db.run_savepoint(tx_id, op, seq)? }
+}
+
+/// Replaces `root/repo`, once.
+priv fn meddle(root: str, clone: bool) -> bool needs { std.sys.Fs, std.sys.Process } {
+    // Only the first time: then the folder that was moved aside is there.
+    if entry("${root}/../kept") is .Present(_) { return true }
+    let moved: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.rename("${root}/repo", "${root}/../kept")?
+        if clone {
+            let _ = git_in(root, ["clone", "-q", "${root}/../kept", "repo"])?
+        } else {
+            std.sys.Fs.symlink("${root}/../kept", "${root}/repo")?
+        }
+    }
+    moved is .Ok(_)
+}
+
+/// Claims the next job and runs it, as the worker does, with `limits`.
+priv fn run_next(root: str, limits: Limits, signals: std.sys.SignalWatcher) -> Ended needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { sql.Error } {
+    let duty = Duty.new(root)
+    duty.limits = limits.clone()
+    let job = claimed("w", now_ms())?
+    duty.index(signals, move job)
+}
+
+/// One row each batch, so that a job can be interrupted between two files.
+priv fn small_batches() -> Limits {
+    let limits = Limits.standard()
+    limits.batch_rows = 1
+    limits
+}
+
+/// The files of a revision, as `path status reason bytes lines`.
+priv fn files_of(revision: i64) -> str needs { sql.Db } fails { sql.Error } {
+    said(sql"SELECT string_agg(concat_ws(' ', path, status, skip_reason, bytes, lines), ', ' ORDER BY path) FROM files WHERE revision_id = $revision")?
+}
+
+/// The repository's current revision, 0 for none.
+priv fn current() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COALESCE(max(current_revision_id), 0)::BIGINT FROM repositories".scalar<i64>()?
+}
+
+/// `statuses of the revisions, by age`.
+priv fn revisions() -> str needs { sql.Db } fails { sql.Error } {
+    said(sql"SELECT string_agg(status, ' ' ORDER BY id) FROM revisions")?
+}
+
+const SAMPLE_FILES: str = "src/main/kotlin/A.kt INDEXED 8 1, src/main/kotlin/B.kt INDEXED 15 2"
+
+@tag("db")
+test "a job records the commit's files and counts, and the next one replaces its revision" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_index")?) } {
+            migrated("t_index")?
+            let (root, path) = fresh()?
+            let head = git_in(path, ["rev-parse", "HEAD"])?
+            let job = queued("repo", 10)?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Capture } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                assert run_next(root, Limits.standard(), signals)? is .Published
+                let first = current()?
+                assert files_of(first)? == SAMPLE_FILES
+                assert counts_of(first)? == "bytes/read=23 files/indexed=2 files/no_language=1 lines/read=3 plugin/kotlin=2"
+                assert said(sql"SELECT concat_ws(' ', status, commit_oid) FROM revisions WHERE id = $first")? == "READY ${head}"
+                assert job_text(job)? == "SUCCEEDED 1"
+                assert said(sql"SELECT concat_ws(' ', files_done, files_total, revision_id) FROM index_jobs WHERE id = $job")? == "2 2 ${first}"
+                let repository = sql"SELECT id FROM repositories".scalar<i64>()?
+                let second_job = another_job(repository, 20)?
+                assert run_next(root, small_batches(), signals)? is .Published
+                let second = current()?
+                assert second != first && files_of(second)? == SAMPLE_FILES
+                assert revisions()? == "DISCARDED READY"
+                assert job_text(second_job)? == "SUCCEEDED 1"
+                let logged = std.sys.Stdio.CaptureControl.stderr_text()?
+                assert logged.contains("job=${job} ended=published") && !logged.contains(root)
+            }
+            sql.exec_script("DROP SCHEMA t_index CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a stop signal puts the job back, and the next attempt names each file before it reads it" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_stop")?) } {
+            migrated("t_stop")?
+            sql.exec_script("CREATE TABLE named (path TEXT); CREATE FUNCTION note() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN INSERT INTO named VALUES (NEW.current_path); RETURN NEW; END'; CREATE TRIGGER note AFTER UPDATE ON index_jobs FOR EACH ROW WHEN (NEW.current_path IS NOT NULL) EXECUTE FUNCTION note()")?
+            let (root, _) = fresh()?
+            let job = queued("repo", 10)?
+            let named = sql"SELECT string_agg(path, ' ') FROM named"
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                // Once before anything is read, and once between the two files.
+                std.sys.Signals.TestControl.inject(.Term)
+                assert run_next(root, small_batches(), signals)? is .Released
+                assert job_text(job)? == "PENDING 1" && revisions()? == ""
+                provide { Meddle("SET files_done", .Stop, root) } {
+                    assert run_next(root, small_batches(), signals)? is .Released
+                }
+                assert job_text(job)? == "PENDING 2" && revisions()? == "DISCARDED" && current()? == 0
+                assert said(sql"${named}")? == "src/main/kotlin/A.kt"
+                assert run_next(root, small_batches(), signals)? is .Published
+                assert files_of(current()?)? == SAMPLE_FILES
+                assert job_text(job)? == "SUCCEEDED 3"
+                // Stopped by signals, not dead: nothing is left out.
+                assert said(sql"SELECT count(*)::TEXT FROM index_job_skips")? == "0"
+            }
+            sql.exec_script("DROP SCHEMA t_stop CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a job cancelled, taken over or left without a repository stops between two files" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_cancel")?) } {
+            migrated("t_cancel")?
+            // Each happens as the first file is written, for the job named in the table.
+            sql.exec_script("CREATE TABLE meanwhile (change TEXT); CREATE FUNCTION meddle() RETURNS trigger LANGUAGE plpgsql AS 'DECLARE c TEXT; BEGIN DELETE FROM meanwhile RETURNING change INTO c; IF c IS NOT NULL THEN EXECUTE c; END IF; RETURN NEW; END'; CREATE TRIGGER meddle AFTER INSERT ON files FOR EACH ROW EXECUTE FUNCTION meddle()")?
+            let (root, _) = fresh()?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                let cancelled = queued("repo", 10)?
+                let _ = sql"INSERT INTO meanwhile VALUES ('UPDATE index_jobs SET cancel_requested_at = 5')".exec()?
+                assert run_next(root, small_batches(), signals)? is .Cancelled
+                assert job_text(cancelled)? == "CANCELLED 1" && revisions()? == "DISCARDED" && current()? == 0
+                assert said(sql"SELECT count(*)::TEXT FROM files")? == "1"
+
+                let repository = sql"SELECT id FROM repositories".scalar<i64>()?
+                let taken = another_job(repository, 20)?
+                let _ = sql"INSERT INTO meanwhile VALUES ('UPDATE index_jobs SET lease_owner = ''other'', attempt = 2 WHERE status = ''RUNNING''')".exec()?
+                assert run_next(root, small_batches(), signals)? is .Lost
+                // It is the other's job now, and is left as it is.
+                assert job_text(taken)? == "RUNNING 2" && revisions()? == "DISCARDED BUILDING" && current()? == 0
+                assert said(sql"SELECT files_done::TEXT FROM index_jobs WHERE id = $taken")? == "1"
+                let _ = sql"UPDATE index_jobs SET status = 'CANCELLED', finished_at = 1 WHERE id = $taken".exec()?
+
+                // Removed without a word to the job: noticed at the switch.
+                let _ = sql"UPDATE revisions SET status = 'DISCARDED', discarded_at = 1 WHERE status = 'BUILDING'".exec()?
+                let removed = another_job(repository, 30)?
+                let _ = sql"INSERT INTO meanwhile VALUES ('UPDATE repositories SET marked_as_deleted = TRUE')".exec()?
+                assert run_next(root, small_batches(), signals)? is .Cancelled
+                assert job_text(removed)? == "CANCELLED 1" && current()? == 0
+                assert said(sql"SELECT count(*)::TEXT FROM revisions WHERE status IN ('READY', 'BUILDING')")? == "0"
+            }
+            sql.exec_script("DROP SCHEMA t_cancel CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a repository swapped between the scan and the job, or while it is read, gets no revision" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_swap")?) } {
+            migrated("t_swap")?
+            let (root, path) = fresh()?
+            let first = queued("repo", 10)?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                // Between the scan that offered it and the job: now a link.
+                link_out(root, path)?
+                assert run_next(root, Limits.standard(), signals)? is .Failed
+                assert job_text(first)? == "FAILED 1 REPOSITORY_UNSAFE SYMLINK" && revisions()? == ""
+                std.sys.Fs.remove(path)?
+                let repository = sql"SELECT id FROM repositories".scalar<i64>()?
+                let gone = another_job(repository, 20)?
+                assert run_next(root, Limits.standard(), signals)? is .Failed
+                assert job_text(gone)? == "FAILED 1 REPOSITORY_NOT_FOUND"
+
+                // While it is read: another repository under the same name, then a link.
+                for (deed, expected) in [(Deed.Swap, "FAILED 1 REPOSITORY_CHANGED"), (Deed.Link, "FAILED 1 REPOSITORY_UNSAFE SYMLINK")] {
+                    let _ = sample(root, "repo")?
+                    let job = another_job(repository, 30)?
+                    provide { Meddle("SET phase = 'READING'", deed, root) } {
+                        assert run_next(root, Limits.standard(), signals)? is .Failed
+                    }
+                    assert job_text(job)? == expected && current()? == 0
+                    std.sys.Fs.remove_tree(path) catch { std.sys.IoError { .. } => std.sys.Fs.remove(path)? }
+                    std.sys.Fs.remove_tree("${root}/../kept")?
+                }
+                assert revisions()? == "DISCARDED DISCARDED"
+            }
+            sql.exec_script("DROP SCHEMA t_swap CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a job fails with its reason, leaves out what stopped the worker, and is left running when the database fails" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_failures")?) } {
+            migrated("t_failures")?
+            let (root, path) = fresh()?
+            let job = queued("repo", 10)?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Capture } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                let limits = Limits.standard()
+                limits.files = 1
+                assert run_next(root, limits, signals)? is .Failed
+                assert job_text(job)? == "FAILED 1 TOO_MANY_FILES"
+                let repository = sql"SELECT id FROM repositories".scalar<i64>()?
+
+                // The database goes while a second attempt is at a file: the file is not to blame.
+                let broken = another_job(repository, 20)?
+                let _ = sql"UPDATE index_jobs SET attempt = 1 WHERE id = $broken".exec()?
+                provide { Meddle("SET files_done", .Break, root) } {
+                    assert run_next(root, small_batches(), signals)? is .Abandoned
+                }
+                assert job_text(broken)? == "RUNNING 2"
+                assert said(sql"SELECT concat_ws(' ', current_path, files_done) FROM index_jobs WHERE id = $broken")? == "0"
+                assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("job=${broken} ended=abandoned cause=database")
+
+                // A worker that died at a file, twice over.
+                let _ = sql"UPDATE index_jobs SET lease_until = 0, current_path = 'src/main/kotlin/A.kt' WHERE id = $broken".exec()?
+                assert run_next(root, Limits.standard(), signals)? is .Published
+                assert files_of(current()?)? == "src/main/kotlin/A.kt SKIPPED WORKER_STOPPED, src/main/kotlin/B.kt INDEXED 15 2"
+                assert job_text(broken)? == "SUCCEEDED 3"
+
+                let empty = another_job(repository, 30)?
+                std.sys.Fs.remove_tree(path)?
+                std.sys.Fs.make_dir_all(path)?
+                let _ = git_in(path, ["init", "-q"])?
+                assert run_next(root, Limits.standard(), signals)? is .Failed
+                assert job_text(empty)? == "FAILED 1 REPOSITORY_EMPTY"
+                // What was current stays so.
+                assert revisions()? == "DISCARDED DISCARDED READY"
+            }
+            sql.exec_script("DROP SCHEMA t_failures CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a job out of time or with too many files that broke the reading fails with its own code" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_budget")?) } {
+            migrated("t_budget")?
+            let (root, _) = fresh()?
+            let slow = queued("repo", 10)?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                // The time is used up as the first file is written: noticed before the second.
+                sql.exec_script("CREATE FUNCTION spend() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN UPDATE index_jobs SET running_ms = 4000000 WHERE status = ''RUNNING''; RETURN NEW; END'; CREATE TRIGGER spend AFTER INSERT ON files FOR EACH ROW EXECUTE FUNCTION spend()")?
+                let limits = small_batches()
+                limits.renew_ns = 0
+                assert run_next(root, limits, signals)? is .Failed
+                assert job_text(slow)? == "FAILED 1 JOB_TIME_LIMIT" && revisions()? == "DISCARDED" && current()? == 0
+                assert said(sql"SELECT count(*)::TEXT FROM files")? == "1"
+                sql.exec_script("DROP TRIGGER spend ON files")?
+
+                // One file that stopped the worker: allowed up to the limit, not over it.
+                let repository = sql"SELECT id FROM repositories".scalar<i64>()?
+                let broken = another_job(repository, 20)?
+                let _ = sql"INSERT INTO index_job_skips (job_id, path, reason) VALUES ($broken, 'src/main/kotlin/A.kt', 'WORKER_STOPPED'), ($broken, 'gone/C.kt', 'WORKER_STOPPED')".exec()?
+                limits.max_failed_files = 0
+                assert run_next(root, limits, signals)? is .Failed
+                assert job_text(broken)? == "FAILED 1 TOO_MANY_FAILED_FILES" && current()? == 0
+                let allowed = another_job(repository, 30)?
+                let _ = sql"INSERT INTO index_job_skips (job_id, path, reason) VALUES ($allowed, 'src/main/kotlin/A.kt', 'WORKER_STOPPED')".exec()?
+                limits.max_failed_files = 1
+                assert run_next(root, limits, signals)? is .Published
+                assert job_text(allowed)? == "SUCCEEDED 1"
+            }
+            sql.exec_script("DROP SCHEMA t_budget CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a lost claim or a cancel stops the job at its next renewal, with nothing to write" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_keep")?) } {
+            migrated("t_keep")?
+            let job = queued("repo", 10)?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                let duty = Duty.new("/nowhere")
+                let running = Running { claim: claimed("w", now_ms())?, limits: Limits.standard(), renew_due: 0 }
+                assert kept(mut duty, signals, mut running) == "went on"
+                let _ = sql"UPDATE index_jobs SET cancel_requested_at = 1 WHERE id = $job".exec()?
+                running.renew_due = 0
+                assert kept(mut duty, signals, mut running) == "cancelled"
+                let _ = sql"UPDATE index_jobs SET lease_owner = 'other' WHERE id = $job".exec()?
+                running.renew_due = 0
+                assert kept(mut duty, signals, mut running) == "lost"
+            }
+            sql.exec_script("DROP SCHEMA t_keep CASCADE")?
+        }
+    }
+}
+
+priv fn kept(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running) -> str needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
+    try {
+        duty.keep(signals, mut running)?
+        "went on"
+    } catch {
+        Halt.Shutdown => "stopped",
+        Halt.Cancelled => "cancelled",
+        Halt.Lost => "lost",
+        Failure { .. } => "failed",
+        std.sys.IoError { .. } => "io",
+    }
+}

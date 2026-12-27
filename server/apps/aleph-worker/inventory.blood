@@ -1,0 +1,158 @@
+/// What one commit holds: the files a plugin claims, the links and submodules, and counts of the
+/// rest. Which files belong to a language is the plugin registry's answer, never the worker's.
+namespace aleph_worker
+
+@derive(Copy, Eq, Show)
+pub enum FoundKind { Source, Link, Submodule }
+
+/// An entry that gets a row.
+pub struct Found {
+    pub path: str,
+    pub oid: git.Oid,
+    pub kind: FoundKind,
+    pub plugin: Option<str>,
+}
+
+/// Every tree of one commit. `step` reads one tree, so the caller can do other work between.
+pub struct Listing {
+    /// The trees to read, and the path of each, in the order found.
+    priv trees: Vec<git.Oid>,
+    priv paths: Vec<str>,
+    priv next: u64,
+    priv entries: u64,
+    priv limits: Limits,
+    /// Each file extension a plugin claims, with the plugin.
+    priv extensions: Vec<(str, str)>,
+    pub found: Vec<Found>,
+    /// Files no plugin claims.
+    pub without_language: u64,
+    /// Entries, files or folders, that have no row because their path cannot be stored.
+    pub name_not_utf8: u64,
+    pub path_too_long: u64,
+    pub duplicate_name: u64,
+}
+
+pub fn Listing.new(tree: git.Oid, limits: Limits) -> Listing {
+    let extensions: Vec<(str, str)> = []
+    for plugin in aleph.plugins.all() {
+        for extension in plugin.file_extensions { extensions.push((extension.clone(), plugin.id.clone())) }
+    }
+    Listing {
+        trees: [tree], paths: [""], next: 0, entries: 0, limits: limits.clone(), extensions, found: [],
+        without_language: 0, name_not_utf8: 0, path_too_long: 0, duplicate_name: 0,
+    }
+}
+
+/// The plugin whose language a file of this name is written in.
+priv fn language_of(listing: Listing, name: str) -> Option<str> {
+    let longest: u64 = 0
+    let found: Option<str> = .None
+    for (extension, plugin) in listing.extensions {
+        if extension.len() > longest && std.text.ends_with(name, extension) {
+            longest = extension.len()
+            found = .Some(plugin.clone())
+        }
+    }
+    found
+}
+
+/// Reads the next tree. False when there is none left.
+pub fn Listing.step(mut listing: Listing, mut opened: Opened) -> bool needs { std.sys.Fs } fails { Failure } {
+    if listing.next >= listing.trees.len() { return false }
+    let entries = opened.entries(listing.trees[listing.next])?
+    let prefix = listing.paths[listing.next].clone()
+    listing.next += 1
+    let names: std.Set<str> = std.Set.new()
+    for child in entries {
+        listing.entries += 1
+        if listing.entries > listing.limits.entries { fail failure(.TooManyEntries, "") }
+        // A name that is not UTF-8 arrives with replacement characters, and two could look alike.
+        if child.name.contains("\u{FFFD}") {
+            listing.name_not_utf8 += 1
+            continue
+        }
+        if !names.insert(child.name.clone()) {
+            listing.duplicate_name += 1
+            continue
+        }
+        let path = if prefix == "" { child.name.clone() } else { "${prefix}/${child.name}" }
+        if path.len() > listing.limits.path_bytes {
+            listing.path_too_long += 1
+            continue
+        }
+        if child.is_dir() {
+            listing.trees.push(child.oid)
+            listing.paths.push(path)
+            continue
+        }
+        // A link or a submodule is read by no language, whatever its name.
+        let plugin: Option<str> = if child.is_symlink() || child.is_gitlink() { .None } else { language_of(listing, child.name) }
+        // An executable is a file like any other.
+        let kind: FoundKind = if child.is_symlink() {
+            .Link
+        } else if child.is_gitlink() {
+            .Submodule
+        } else if plugin is .Some(_) {
+            .Source
+        } else {
+            listing.without_language += 1
+            continue
+        }
+        if listing.found.len() >= listing.limits.files { fail failure(.TooManyFiles, "") }
+        listing.found.push(Found { path, oid: child.oid, kind, plugin })
+    }
+    true
+}
+
+/// A row of `files`.
+pub struct FileRow {
+    pub path: str,
+    pub blob_oid: str,
+    pub bytes: Option<i64>,
+    pub lines: Option<i64>,
+    pub plugin: Option<str>,
+    pub status: str,
+    pub skip_reason: Option<str>,
+}
+
+/// The row for `found`, reading the file when it is one to record. `stopped` says that the worker
+/// stopped twice while reading it, so it is not read again.
+pub fn row_of(found: Found, mut opened: Opened, limits: Limits, stopped: bool) -> FileRow needs { std.sys.Fs } fails { Failure } {
+    let row = FileRow {
+        path: found.path.clone(), blob_oid: found.oid.to_hex(), bytes: .None, lines: .None,
+        plugin: found.plugin.clone(), status: "SKIPPED", skip_reason: .None,
+    }
+    match found.kind {
+        .Link => row.skip_reason = .Some("SYMLINK"),
+        .Submodule => row.skip_reason = .Some("SUBMODULE"),
+        .Source => if stopped {
+            row.skip_reason = .Some("WORKER_STOPPED")
+        } else {
+            match opened.header(found.oid)? {
+                .None => row.skip_reason = .Some("TOO_LARGE"),
+                .Some(header) => {
+                    if !(header.kind is .Blob) { fail failure(.Corrupt, "") }
+                    row.bytes = .Some(header.size.to_i64())
+                    if header.size > limits.max_file_bytes {
+                        row.skip_reason = .Some("TOO_LARGE")
+                    } else {
+                        row.lines = .Some(line_count(opened.blob(found.oid)?.view_of()).to_i64())
+                        row.status = "INDEXED"
+                    }
+                },
+            }
+        },
+    }
+    row
+}
+
+/// The lines of a text; a last one without a line break counts.
+pub fn line_count(text: [u8]) -> u64 {
+    let lines: u64 = 0
+    let from: u64 = 0
+    while from < text.len() {
+        lines += 1
+        from = std.bytes.find_byte(text, from, text.len(), '\n') + 1
+    }
+    lines
+}

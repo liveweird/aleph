@@ -1,0 +1,314 @@
+/// Opening a repository for a job. What the scan recorded counts for nothing here: the folder may
+/// have changed since, so every rule is checked again, and more closely.
+///
+/// The Git library follows links, `commondir` and `alternates`, and a symbolic ref wherever its
+/// name leads. So the library is given nothing it would have to look up: the repository is named
+/// outright (no discovery, no `commondir`), the objects are opened by their folder (no
+/// `alternates`), and every step of `HEAD` must stay under `refs/`. `.claude/docs/security.md`
+/// says what is left.
+namespace aleph_worker
+
+/// Why a job cannot end with a revision.
+@derive(Copy, Eq, Show)
+pub enum Problem {
+    NotFound,
+    Unsafe,
+    Unreadable,
+    Empty,
+    Corrupt,
+    Unsupported,
+    Changed,
+    TooManyFiles,
+    TooManyEntries,
+    GitDirectoryTooLarge,
+    TimeLimit,
+    TooManyFailedFiles,
+}
+
+/// The stored form of a problem.
+pub fn problem_code(problem: Problem) -> str {
+    match problem {
+        .NotFound => "REPOSITORY_NOT_FOUND",
+        .Unsafe => "REPOSITORY_UNSAFE",
+        .Unreadable => "REPOSITORY_UNREADABLE",
+        .Empty => "REPOSITORY_EMPTY",
+        .Corrupt => "REPOSITORY_CORRUPT",
+        .Unsupported => "REPOSITORY_UNSUPPORTED",
+        .Changed => "REPOSITORY_CHANGED",
+        .TooManyFiles => "TOO_MANY_FILES",
+        .TooManyEntries => "TOO_MANY_ENTRIES",
+        .GitDirectoryTooLarge => "GIT_DIRECTORY_TOO_LARGE",
+        .TimeLimit => "JOB_TIME_LIMIT",
+        .TooManyFailedFiles => "TOO_MANY_FAILED_FILES",
+    }
+}
+
+/// `detail` is one of Aleph's own words or empty: never a path, never the text of an error.
+pub struct Failure {
+    pub problem: Problem,
+    pub detail: str,
+}
+
+pub fn failure(problem: Problem, detail: str) -> Failure { Failure { problem, detail: detail.clone() } }
+
+/// The most symbolic refs followed from `HEAD`.
+priv const MAX_REF_HOPS: u64 = 5
+/// The longest commit summary kept, in characters.
+priv const MAX_SUMMARY_CHARS: u64 = 200
+
+/// The checks of one repository: the path to it, its git directory, and then, a folder per step
+/// so that the job can go on beating, everything under `objects` and `refs`.
+pub struct Inspection {
+    priv folders: Vec<str>,
+    priv next: u64,
+    priv entries: u64,
+    priv max_entries: u64,
+    /// Empty when the checks of the path already failed.
+    pub git_dir: str,
+    /// The folders from the mounted one down to the git directory, as the file system knows them.
+    pub identity: Vec<std.sys.FileId>,
+    pub problem: Option<Failure>,
+}
+
+/// Checks everything but the content of `objects` and `refs`; `step` does those.
+pub fn Inspection.new(root: str, location: str, max_entries: u64) -> Inspection needs { std.sys.Fs } {
+    let inspection = Inspection { folders: [], next: 0, entries: 0, max_entries, git_dir: "", identity: [], problem: .None }
+    try {
+        let git_dir = find_git_dir(root, location)?
+        if refusal_of(git_dir) is .Some(reason) { fail failure(.Unsafe, refusal_code(reason)) }
+        inspection.identity = identity_of(root, git_dir)?
+        inspection.folders = ["${git_dir}/objects", "${git_dir}/refs"]
+        inspection.git_dir = git_dir
+    } catch {
+        Failure { problem, detail } => inspection.problem = .Some(failure(problem, detail)),
+    }
+    inspection
+}
+
+/// Looks at the next folder. False when nothing is left or something is wrong.
+pub fn Inspection.step(mut inspection: Inspection) -> bool needs { std.sys.Fs } {
+    if inspection.problem is .Some(_) || inspection.next >= inspection.folders.len() { return false }
+    let folder = inspection.folders[inspection.next].clone()
+    inspection.next += 1
+    try { inspection.look_at(folder)? } catch {
+        Failure { problem, detail } => inspection.problem = .Some(failure(problem, detail)),
+    }
+    true
+}
+
+priv fn Inspection.look_at(mut inspection: Inspection, folder: str) needs { std.sys.Fs } fails { Failure } {
+    let listed: Result<std.os.DirListing, std.sys.IoError> = try std.sys.Fs.list_lossless(folder)
+    match listed {
+        // Git removes folders it has packed.
+        .Err(e) => if !(e.kind is .NotFound || e.kind is .NotDir) { fail failure(.Unreadable, "") },
+        .Ok(listing) => {
+            if listing.invalid.len() > 0 { fail failure(.Unreadable, "") }
+            inspection.entries += listing.entries.len()
+            if inspection.entries > inspection.max_entries { fail failure(.GitDirectoryTooLarge, "") }
+            for child in listing.entries {
+                let path = "${folder}/${child.name}"
+                // Not every file system says what an entry is.
+                let kind = if child.kind is .Other { kind_of(path)? } else { child.kind }
+                if kind is .Symlink { fail failure(.Unsafe, refusal_code(.Symlink)) }
+                if kind is .Dir { inspection.folders.push(path) }
+            }
+        },
+    }
+}
+
+priv fn kind_of(path: str) -> std.sys.FileKind needs { std.sys.Fs } fails { Failure } {
+    match entry(path) {
+        .Present(kind) => kind,
+        .Absent => .Other,
+        .Unreadable => fail failure(.Unreadable, ""),
+    }
+}
+
+/// The same git directory, reached through the same folders.
+pub fn Inspection.same_as(inspection: Inspection, other: Inspection) -> bool {
+    if inspection.git_dir != other.git_dir || inspection.identity.len() != other.identity.len() { return false }
+    for i in 0..inspection.identity.len() {
+        if inspection.identity[i] != other.identity[i] { return false }
+    }
+    true
+}
+
+/// `.` or names joined by `/`, none of them `.` or `..`.
+priv fn is_location(location: str) -> bool {
+    if location == "." { return true }
+    for part in std.text.split(location, "/") {
+        if part == "" || part == "." || part == ".." { return false }
+    }
+    true
+}
+
+/// The git directory of the repository at `location`, reached through real folders only.
+priv fn find_git_dir(root: str, location: str) -> str needs { std.sys.Fs } fails { Failure } {
+    if !is_location(location) { fail failure(.Unsafe, "LOCATION") }
+    let path = root.clone()
+    if location != "." {
+        for part in std.text.split(location, "/") {
+            path = "${path}/${part}"
+            match entry(path) {
+                .Present(kind) => {
+                    if kind is .Symlink { fail failure(.Unsafe, refusal_code(.Symlink)) }
+                    if !(kind is .Dir) { fail failure(.NotFound, "") }
+                },
+                .Absent => fail failure(.NotFound, ""),
+                .Unreadable => fail failure(.Unreadable, ""),
+            }
+        }
+    }
+    let dot_git = "${path}/.git"
+    match entry(dot_git) {
+        .Present(kind) => {
+            if kind is .Symlink { fail failure(.Unsafe, refusal_code(.Symlink)) }
+            if !(kind is .Dir) { fail failure(.Unsafe, refusal_code(.GitFile)) }
+            // A `.git` folder without a `HEAD` is not a repository, but the folder may be bare.
+            if has_head(dot_git) { return dot_git }
+        },
+        .Absent => {},
+        .Unreadable => fail failure(.Unreadable, ""),
+    }
+    if !looks_bare(path) { fail failure(.NotFound, "") }
+    path
+}
+
+/// The identity of every folder from `root` to `git_dir`, and the proof that the latter lies
+/// under the former once every link is resolved.
+priv fn identity_of(root: str, git_dir: str) -> Vec<std.sys.FileId> needs { std.sys.Fs } fails { Failure } {
+    try {
+        let real_root = std.sys.Fs.resolve(root)?
+        let real = std.sys.Fs.resolve(git_dir)?
+        if real != real_root && !std.text.starts_with(real, "${real_root}/") { fail failure(.Unsafe, "OUTSIDE_ROOT") }
+        let found: Vec<std.sys.FileId> = []
+        let path = root.clone()
+        note_identity(path, mut found)?
+        for part in std.text.split(git_dir[root.len()..git_dir.len()].clone(), "/") {
+            if part == "" { continue }
+            path = "${path}/${part}"
+            note_identity(path, mut found)?
+        }
+        found
+    } catch {
+        Failure { problem, detail } => fail failure(problem, detail),
+        std.sys.IoError { .. } => fail failure(.Unreadable, ""),
+    }
+}
+
+priv fn note_identity(path: str, mut found: Vec<std.sys.FileId>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.stat(path)?.file_id() is .Some(id) { found.push(id) }
+}
+
+/// A repository opened at the commit `HEAD` names.
+pub struct Opened {
+    priv git_dir: str,
+    priv store: git.object.Store,
+    /// The commit's id in hexadecimal.
+    pub commit: str,
+    pub tree: git.Oid,
+    /// When it was committed, in milliseconds since 1970.
+    pub commit_time: i64,
+    pub summary: str,
+}
+
+/// Opens a git directory that an [[Inspection]] passed.
+pub fn open_head(git_dir: str) -> Opened needs { std.sys.Fs } fails { Failure } {
+    try {
+        let repo = repo_at(git_dir)
+        let store = git.object.Store.open_dir(repo.objects_dir(), repo.object_format()?)?
+        let (oid, commit) = store.peel_to_commit(head_of(repo)?)?
+        Opened {
+            git_dir: git_dir.clone(),
+            store,
+            commit: oid.to_hex(),
+            tree: commit.tree,
+            commit_time: commit.committer.timestamp * 1_000,
+            summary: summary_of(commit.summary),
+        }
+    } catch {
+        Failure { problem, detail } => fail failure(problem, detail),
+        std.sys.IoError { .. } => fail failure(.Unreadable, ""),
+        git.Error.UnsupportedFormat => fail failure(.Unsupported, ""),
+        _ => fail failure(.Corrupt, ""),
+    }
+}
+
+/// The bare repository at exactly this folder. Nothing is discovered and no `commondir` is read.
+priv fn repo_at(git_dir: str) -> git.Repo {
+    git.Repo { root: "", git_dir: git_dir.clone(), common_dir: git_dir.clone(), prefix: "", bare: true }
+}
+
+/// What kind of object `oid` is and how large, or `None` for a loose object too large for the
+/// library to look into. Git repacks a repository while it is in use, so an object that is gone is
+/// looked for once more among the files there are now.
+pub fn Opened.header(mut opened: Opened, oid: git.Oid) -> Option<git.object.Header> needs { std.sys.Fs } fails { Failure } {
+    try {
+        try { .Some(opened.store.read_header(oid)?) } catch {
+            git.Error.ObjectNotFound => {
+                let repo = repo_at(opened.git_dir)
+                opened.store = git.object.Store.open_dir(repo.objects_dir(), repo.object_format()?)?
+                .Some(opened.store.read_header(oid)?)
+            },
+            e => fail e,
+        }
+    } catch {
+        std.sys.IoError { .. } => fail failure(.Unreadable, ""),
+        git.Error.ObjectTooLarge { .. } => .None,
+        _ => fail failure(.Corrupt, ""),
+    }
+}
+
+pub fn Opened.entries(mut opened: Opened, oid: git.Oid) -> Vec<git.object.TreeEntry> needs { std.sys.Fs } fails { Failure } {
+    // Only to find the object: a tree too large for the library fails in the read below.
+    let _ = opened.header(oid)?
+    try { opened.store.read_tree(oid)?.entries } catch {
+        std.sys.IoError { .. } => fail failure(.Unreadable, ""),
+        _ => fail failure(.Corrupt, ""),
+    }
+}
+
+/// The content of a blob whose size the caller has checked with [[Opened.header]].
+pub fn Opened.blob(mut opened: Opened, oid: git.Oid) -> Vec<u8> needs { std.sys.Fs } fails { Failure } {
+    try { opened.store.read_blob(oid)? } catch {
+        std.sys.IoError { .. } => fail failure(.Unreadable, ""),
+        _ => fail failure(.Corrupt, ""),
+    }
+}
+
+/// The object `HEAD` names. The library follows a symbolic ref to any file its name leads to, a
+/// link included, so each step must stay under `refs/`, which the inspection has looked through.
+priv fn head_of(repo: git.Repo) -> git.Oid needs { std.sys.Fs } fails { Failure, git.Error, std.sys.IoError } {
+    let format = repo.object_format()?
+    let name = "HEAD"
+    for _ in 0..MAX_REF_HOPS {
+        let found = try { git.refs.read_ref_fmt(repo, format, name)? } catch {
+            git.Error.RefNotFound => fail failure(.Empty, ""),
+            e => fail e,
+        }
+        match found.target {
+            .Direct { oid } => return oid,
+            .Symbolic { target } => {
+                if !std.text.starts_with(target, "refs/") { fail failure(.Unsafe, "REF") }
+                name = target.clone()
+            },
+        }
+    }
+    fail failure(.Corrupt, "REF")
+}
+
+/// The first line of a commit message as it is kept: what could break a line or reorder how it
+/// reads is a space, and a long one ends with an ellipsis.
+pub fn summary_of(line: str) -> str {
+    let out = ""
+    let count: u64 = 0
+    for c in line.chars() {
+        if count == MAX_SUMMARY_CHARS {
+            out.push("…")
+            break
+        }
+        count += 1
+        std.text.push_char(mut out, if aleph.core.is_unprintable(c) { std.text.Char(32) } else { c })
+    }
+    out
+}

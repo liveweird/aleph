@@ -1,0 +1,38 @@
+/// Deleting what nobody reads any more, in bounded steps, while no job is waiting.
+namespace aleph_worker
+
+/// How long a replaced revision stays readable, for a reader that started before the switch.
+priv const KEEP_DISCARDED_MS: i64 = 600_000
+/// The most rows one statement deletes.
+priv const SWEEP_ROWS: i64 = 5_000
+/// The most repositories one step retires the revision of.
+priv const RETIRE_REPOSITORIES: i64 = 100
+
+/// Does one step. True when there may be more to do at once.
+pub fn sweep(now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let retired = retire(now)?
+    let oldest = now - KEEP_DISCARDED_MS
+    let next: Option<i64> = sql"SELECT id FROM revisions WHERE status = 'DISCARDED' AND discarded_at <= $oldest ORDER BY discarded_at, id LIMIT 1".scalar_opt<i64>()?
+    let .Some(revision) = next else { return retired }
+    let gone = sql"DELETE FROM files WHERE revision_id = $revision AND path IN (SELECT path FROM files WHERE revision_id = $revision ORDER BY path LIMIT $SWEEP_ROWS)".exec()?
+    if gone < SWEEP_ROWS { mark_swept(revision, now)? }
+    true
+}
+
+/// Discards the current revision of a removed repository: the API no longer serves it.
+priv fn retire(now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> bool {
+        let retired = tx.exec(sql"UPDATE revisions SET status = 'DISCARDED', discarded_at = $now WHERE status = 'READY' AND repository_id IN (SELECT id FROM repositories WHERE marked_as_deleted AND current_revision_id IS NOT NULL ORDER BY id LIMIT $RETIRE_REPOSITORIES)")?
+        let _ = tx.exec(sql"UPDATE repositories r SET current_revision_id = NULL WHERE r.marked_as_deleted AND r.current_revision_id IN (SELECT id FROM revisions v WHERE v.repository_id = r.id AND v.status = 'DISCARDED')")?
+        retired > 0
+    })?
+}
+
+/// Removes what is left of a revision whose files are gone. Its own row stays, as history.
+priv fn mark_swept(revision: i64, now: i64) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx| {
+        let _ = tx.exec(sql"DELETE FROM revision_counts WHERE revision_id = $revision")?
+        let _ = tx.exec(sql"DELETE FROM revision_components WHERE revision_id = $revision")?
+        let _ = tx.exec(sql"UPDATE revisions SET status = 'SWEPT', swept_at = $now WHERE id = $revision AND status = 'DISCARDED'")?
+    })?
+}

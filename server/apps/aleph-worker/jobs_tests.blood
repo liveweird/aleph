@@ -1,0 +1,237 @@
+namespace aleph_worker
+
+/// The settings for a schema of a test's own, on the throwaway database.
+priv fn settings(schema: str) -> sql.pg.PoolConfig needs { std.sys.Env } fails { sql.Error } {
+    let url: str = std.sys.Env.var("DATABASE_URL") ?? ""
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3D${schema}") else { fail sql.Error.Usage }
+    config
+}
+
+/// Empties `schema`, the first of the settings' search path, and migrates it.
+priv fn migrated(schema: str) needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("DROP SCHEMA IF EXISTS ${schema} CASCADE; CREATE SCHEMA ${schema}")?
+    let _ = sql.migrate(aleph.store.migrations())?
+    let _ = sql"INSERT INTO users (name, email, password_hash) VALUES ('n', 'a@example.test', 'h')".exec()?
+}
+
+/// A repository at `location` with a pending job requested at `requested_at`; the job's id.
+priv fn queued(location: str, requested_at: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    let repository: i64 = sql"INSERT INTO repositories (name, location, created_at, created_by_user_id) SELECT $location, $location, 1, id FROM users LIMIT 1 RETURNING id".scalar<i64>()?
+    another_job(repository, requested_at)?
+}
+
+priv fn another_job(repository: i64, requested_at: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"INSERT INTO index_jobs (repository_id, status, requested_by_user_id, requested_at) SELECT $repository, 'PENDING', id, $requested_at FROM users LIMIT 1 RETURNING id".scalar<i64>()?
+}
+
+/// `status attempt error_code error_detail` of a job.
+priv fn job_text(job: i64) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT concat_ws(' ', status, attempt, error_code, error_detail) FROM index_jobs WHERE id = $job".scalar<str>()?
+}
+
+/// The one text a query answers, empty for no row and for NULL.
+priv fn said(query: sql.Query) -> str needs { sql.Db } fails { sql.Error } {
+    let found: Option<Option<str>> = query.scalar_opt<Option<str>>()?
+    match found {
+        .Some(.Some(text)) => text.clone(),
+        _ => "",
+    }
+}
+
+priv fn claimed(owner: str, now: i64) -> Claim needs { sql.Db } fails { sql.Error } {
+    let next = claim(owner, now, Limits.standard())?
+    let .Job(job) = next else { fail sql.Error.NotFound }
+    job
+}
+
+/// A revision being built by the claim's job, as `start` would leave it.
+priv fn building(claim: Claim) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"INSERT INTO revisions (repository_id, job_id, commit_oid, commit_time, commit_summary, status) VALUES (${claim.repository}, ${claim.job}, 'abc', 1, 's', 'BUILDING') RETURNING id".scalar<i64>()?
+}
+
+priv fn revision_status(revision: i64) -> str needs { sql.Db } fails { sql.Error } {
+    said(sql"SELECT status FROM revisions WHERE id = $revision")?
+}
+
+@tag("db")
+test "the oldest job is claimed with a lease, and an expired one is claimed again with the claim before it fenced off" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_claim")?) } {
+            migrated("t_claim")?
+            assert claim("w", 1_000, Limits.standard())? is .Nothing
+            let second = queued("b", 20)?
+            let first = queued("a", 10)?
+            let one = claimed("w1", 1_000)?
+            assert one.job == first && one.location == "a" && one.attempt == 1 && one.owner == "w1" && one.skips.len() == 0
+            assert said(sql"SELECT concat_ws(' ', lease_owner, lease_until, heartbeat_at, started_at) FROM index_jobs WHERE id = $first")? == "w1 61000 1000 1000"
+            assert claimed("w2", 1_000)?.job == second
+            assert claim("w3", 61_000, Limits.standard())? is .Nothing
+            let revision = building(one)?
+            let again = claimed("w3", 61_001)?
+            assert again.job == first && again.attempt == 2
+            // The same worker, claiming again, is not let through on its earlier claim.
+            let earlier = Claim { job: first, repository: again.repository, location: "a", attempt: 1, owner: "w3", skips: [] }
+            assert renew(earlier, 61_002, Limits.standard())? is .Lost
+            assert !write_files(earlier, revision, [], 0, 61_002, 60_000)?
+            assert !release(earlier, 61_002)? && !close(earlier, "FAILED", .None, .None, 61_002)?
+            // What the first attempt left half built is discarded.
+            assert revision_status(revision)? == "DISCARDED"
+            assert said(sql"SELECT started_at::TEXT FROM index_jobs WHERE id = $first")? == "1000"
+            // The first claim holds nothing any more.
+            assert renew(one, 62_000, Limits.standard())? is .Lost
+            assert !release(one, 62_000)?
+            assert !close(one, "FAILED", .Some("REPOSITORY_CORRUPT"), .None, 62_000)?
+            assert !expect_files(one, 3)?
+            assert !mark_reading(one, "x")?
+            assert !write_files(one, revision, [], 1, 62_000, 60_000)?
+            forget_reading(one)?
+            assert job_text(first)? == "RUNNING 2"
+            // Neither does another owner with the right attempt.
+            let stranger = Claim { job: first, repository: again.repository, location: "a", attempt: 2, owner: "w1", skips: [] }
+            assert renew(stranger, 62_000, Limits.standard())? is .Lost
+            sql.exec_script("DROP SCHEMA t_claim CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a job whose row another worker holds is left alone" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_locked")?) } {
+            migrated("t_locked")?
+            let first = queued("a", 10)?
+            let second = queued("b", 20)?
+            sql.tx_write(|mut tx| {
+                let _ = tx.scalar<i64>(sql"SELECT id FROM index_jobs WHERE id = $first FOR UPDATE")?
+                // On another connection, without waiting for this one.
+                assert claimed("w", 1_000)?.job == second
+                assert claim("w", 1_000, Limits.standard())? is .Nothing
+            })?
+            sql.exec_script("DROP SCHEMA t_locked CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a job that was cancelled, whose repository is gone or that has no attempt left is closed at the claim" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_closed")?) } {
+            migrated("t_closed")?
+            let cancelled = queued("a", 10)?
+            let removed = queued("b", 20)?
+            let spent = queued("c", 30)?
+            let _ = sql"UPDATE index_jobs SET cancel_requested_at = 5 WHERE id = $cancelled".exec()?
+            let _ = sql"UPDATE repositories SET marked_as_deleted = TRUE WHERE location = 'b'".exec()?
+            let _ = sql"UPDATE index_jobs SET status = 'RUNNING', attempt = 4, lease_owner = 'dead', lease_until = 2, current_path = 'x.kt' WHERE id = $spent".exec()?
+            let _ = sql"INSERT INTO revisions (repository_id, job_id, commit_oid, commit_time, commit_summary, status) SELECT repository_id, id, 'abc', 1, 's', 'BUILDING' FROM index_jobs WHERE id = $spent".exec()?
+            for (job, status) in [(cancelled, "CANCELLED"), (removed, "CANCELLED"), (spent, "FAILED")] {
+                let next = claim("w", 1_000, Limits.standard())?
+                let .Closed { job: closed, status: as_status } = next else { assert false; return }
+                assert closed == job && as_status == status
+            }
+            assert claim("w", 1_000, Limits.standard())? is .Nothing
+            assert job_text(cancelled)? == "CANCELLED 0"
+            assert job_text(removed)? == "CANCELLED 0"
+            assert job_text(spent)? == "FAILED 4 RETRIES_EXHAUSTED"
+            assert said(sql"SELECT concat_ws(' ', finished_at, lease_owner, current_path) FROM index_jobs WHERE id = $spent")? == "1000"
+            assert said(sql"SELECT string_agg(status, ' ') FROM revisions")? == "DISCARDED"
+            // A file is only blamed when there is another attempt to leave it out of.
+            assert said(sql"SELECT count(*)::TEXT FROM index_job_skips")? == "0"
+            sql.exec_script("DROP SCHEMA t_closed CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a file that a dead worker was reading is left out; one released or forgotten is not" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_skips")?) } {
+            migrated("t_skips")?
+            let job = queued("a", 10)?
+            let first = claimed("w", 1_000)?
+            assert mark_reading(first, "src/Stopped.kt")?
+            // The lease ran out: the worker died.
+            let second = claimed("w", 100_000)?
+            assert second.skips == ["src/Stopped.kt"]
+            assert said(sql"SELECT concat_ws(' ', path, reason) FROM index_job_skips WHERE job_id = $job")? == "src/Stopped.kt WORKER_STOPPED"
+            assert mark_reading(second, "src/Released.kt")?
+            assert release(second, 101_000)?
+            let third = claimed("w", 102_000)?
+            assert third.skips == ["src/Stopped.kt"] && third.attempt == 3
+            assert mark_reading(third, "src/Forgotten.kt")?
+            forget_reading(third)?
+            let fourth = claimed("w", 500_000)?
+            assert fourth.skips == ["src/Stopped.kt"] && fourth.attempt == 4
+            sql.exec_script("DROP SCHEMA t_skips CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a renewal says when a job was cancelled or its repository removed, and releasing or closing ends the claim" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_renew")?) } {
+            migrated("t_renew")?
+            let job = queued("a", 10)?
+            let first = claimed("w", 1_000)?
+            assert renew(first, 5_000, Limits.standard())? is .Held
+            assert said(sql"SELECT concat_ws(' ', lease_until, heartbeat_at) FROM index_jobs WHERE id = $job")? == "65000 5000"
+            let _ = sql"UPDATE index_jobs SET cancel_requested_at = 6000 WHERE id = $job".exec()?
+            assert renew(first, 7_000, Limits.standard())? is .Cancelled
+            let _ = sql"UPDATE index_jobs SET cancel_requested_at = NULL WHERE id = $job".exec()?
+            let _ = sql"UPDATE repositories SET marked_as_deleted = TRUE".exec()?
+            assert renew(first, 8_000, Limits.standard())? is .Cancelled
+            let _ = sql"UPDATE repositories SET marked_as_deleted = FALSE".exec()?
+            let revision = building(first)?
+            assert release(first, 9_000)?
+            assert job_text(job)? == "PENDING 1"
+            assert said(sql"SELECT concat_ws(' ', lease_owner, lease_until, heartbeat_at, finished_at, phase, revision_id) FROM index_jobs WHERE id = $job")? == ""
+            assert revision_status(revision)? == "DISCARDED"
+            assert renew(first, 9_000, Limits.standard())? is .Lost
+            let second = claimed("w", 10_000)?
+            let half = building(second)?
+            assert close(second, "FAILED", .Some("REPOSITORY_UNSAFE"), .Some("SYMLINK"), 11_000)?
+            assert job_text(job)? == "FAILED 2 REPOSITORY_UNSAFE SYMLINK"
+            assert said(sql"SELECT concat_ws(' ', finished_at, lease_owner, lease_until, revision_id) FROM index_jobs WHERE id = $job")? == "11000"
+            assert revision_status(half)? == "DISCARDED"
+            assert !close(second, "CANCELLED", .None, .None, 12_000)?
+            sql.exec_script("DROP SCHEMA t_renew CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "the running time counts every attempt, not the waiting between them, and ends the job" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_time")?) } {
+            migrated("t_time")?
+            let limits = Limits.standard()
+            limits.max_job_ms = 6_000
+            let job = queued("a", 10)?
+            let time = sql"SELECT running_ms::TEXT FROM index_jobs WHERE id = $job"
+            let first = claimed("w", 1_000)?
+            assert renew(first, 3_000, limits)? is .Held
+            assert said(sql"${time}")? == "2000"
+            assert release(first, 4_000)?
+            assert said(sql"${time}")? == "3000"
+            // An hour in the queue is not running. A clock that went back adds nothing.
+            let second = claimed("w", 3_600_000)?
+            assert renew(second, 3_599_000, limits)? is .Held
+            assert said(sql"${time}")? == "3000"
+            // The worker dies: what followed its last heartbeat is all that is lost.
+            assert renew(second, 3_601_000, limits)? is .Held
+            let third = claimed("w", 3_700_000)?
+            assert said(sql"${time}")? == "5000"
+            assert renew(third, 3_700_999, limits)? is .Held
+            assert renew(third, 3_701_000, limits)? is .Overdue
+            // Claimed again with its time used up, it is closed there and then.
+            assert release(third, 3_701_000)?
+            let _ = sql"UPDATE index_jobs SET max_attempts = 10 WHERE id = $job".exec()?
+            let next = claim("w", 3_702_000, limits)?
+            let .Closed { job: closed, status } = next else { assert false; return }
+            assert closed == job && status == "FAILED"
+            assert job_text(job)? == "FAILED 3 JOB_TIME_LIMIT"
+            sql.exec_script("DROP SCHEMA t_time CASCADE")?
+        }
+    }
+}

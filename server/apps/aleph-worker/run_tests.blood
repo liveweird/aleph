@@ -93,22 +93,56 @@ test "the worker beats every 15 seconds and scans every 60" {
             let signals = std.sys.Signals.open([.Term])?
             defer signals.close() ?? ()
             let duty = Duty.new(root)
-            assert (duty.turn(signals)? ?? 0) == 15_000_000_000
+            // With no job waiting, the queue is looked at again two seconds on.
+            assert (duty.turn(signals)? ?? 0) == 2_000_000_000
             assert sql"${beaten}".scalar<i64>()? == 0
             assert sql"${recorded}".scalar<str>()? == "repo"
             std.sys.Fs.rename("${root}/repo", "${root}/moved")?
-            std.sys.Clock.TestControl.advance(std.time.seconds(10))
-            assert (duty.turn(signals)? ?? 0) == 5_000_000_000
+            std.sys.Clock.TestControl.advance(std.time.seconds(14))
+            assert (duty.turn(signals)? ?? 0) == 1_000_000_000
             assert sql"${beaten}".scalar<i64>()? == 0
-            std.sys.Clock.TestControl.advance(std.time.seconds(49))
+            std.sys.Clock.TestControl.advance(std.time.seconds(45))
             let _ = duty.turn(signals)?
             assert sql"${beaten}".scalar<i64>()? == 59_000
             assert sql"${recorded}".scalar<str>()? == "repo"
             std.sys.Clock.TestControl.advance(std.time.seconds(1))
-            // The scan is due, the next beat only 14 seconds on.
-            assert (duty.turn(signals)? ?? 0) == 14_000_000_000
+            // The scan is due; the queue was looked at a second ago.
+            assert (duty.turn(signals)? ?? 0) == 1_000_000_000
             assert sql"${recorded}".scalar<str>()? == "moved"
         }
         sql.exec_script("DROP SCHEMA t_duty CASCADE")?
+    }
+}
+
+@tag("db")
+test "a turn runs the waiting job, and a stop signal during it ends the worker even if the job cannot be put back" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_turns")?) } {
+            migrated("t_turns")?
+            let (root, _) = fresh()?
+            let job = queued("repo", 10)?
+            provide { std.sys.Signals.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                let duty = Duty.new(root)
+                // More may be waiting: the next turn follows at once.
+                assert (duty.turn(signals)? ?? 1) == 0
+                assert job_text(job)? == "SUCCEEDED 1"
+                assert (duty.turn(signals)? ?? 0) == 2_000_000_000
+                let repository = sql"SELECT id FROM repositories".scalar<i64>()?
+                let next = another_job(repository, 20)?
+                std.sys.Clock.TestControl.advance(std.time.seconds(3))
+                // Told to stop while reading, and the statement that would put the job back fails.
+                provide { Meddle("SET status = 'PENDING'", .Break, root) } {
+                    provide { Meddle("SET phase = 'READING'", .Stop, root) } {
+                        assert duty.turn(signals)? is .None
+                    }
+                }
+                assert job_text(next)? == "RUNNING 1"
+                let logged = std.sys.Stdio.CaptureControl.stderr_text()?
+                assert logged.contains("job=${job} attempt=1 claimed") && logged.contains("job=${next} ended=abandoned")
+            }
+            sql.exec_script("DROP SCHEMA t_turns CASCADE")?
+        }
     }
 }

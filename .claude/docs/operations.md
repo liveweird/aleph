@@ -49,6 +49,14 @@ services:
     user: "1000:1000" # your `id -u` and `id -g`
 ```
 
+## Index jobs
+
+Registering a repository queues its first job, and the worker takes it within 2 seconds, or after the job it is on.
+`indexing.md` says what a job records, what ends one and its limits. None of the limits is configurable.
+
+Stopping the worker is safe at any time: a job it was on goes back to the queue. A job of a worker that was killed is
+claimed again after 60 seconds at most. Each uses one of its four attempts, so a job restarted four times fails.
+
 ## Health checks
 
 `/healthz` never uses the database. `/readyz` needs the database to answer and its schema to be up to date. Neither is in
@@ -61,6 +69,10 @@ repeat data. Every response carries `X-Request-Id`; a safe id sent by the caller
 
 The worker logs a scan when its summary differs from the one before: `level=info scan=done`, then the folders visited,
 the candidates and refused ones among them, the entries left out for their names, and whether a limit cut it off. No folder name is logged.
+
+Of a job it logs `job=<id>` and then `attempt=<n> claimed`, `problem=<code>`, `closed=<status>` or `ended=` with
+`published`, `released`, `cancelled`, `lost_lease`, `failed` or `abandoned`. `queue=unavailable` is logged once when the
+queue cannot be read, `lease=not_renewed` and `heartbeat=failed` for each write that failed. No path is logged.
 
 Security events are lines of the form `level=info audit=<area>.<event> key="value"`; the format and the list of events
 are in `security.md`.

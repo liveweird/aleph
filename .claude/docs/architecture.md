@@ -3,10 +3,10 @@
 ## Processes
 
 - **API** (`server/apps/aleph-api`): serves the HTTP API and the web app. It never runs an analysis.
-- **Worker** (`server/apps/aleph-worker`): will index repositories. It is a separate process because a Blood runtime trap
-  ends the whole process. It waits until the API has migrated the database, then records a heartbeat every 15 seconds and
-  looks for repositories in the mounted folder every 60 (`operations.md`). It is one thread: long work beats between its
-  steps.
+- **Worker** (`server/apps/aleph-worker`): indexes repositories (`indexing.md`). It is a separate process because a Blood
+  runtime trap ends the whole process. It waits until the API has migrated the database, then records a heartbeat every
+  15 seconds, looks for repositories in the mounted folder every 60 and for a waiting job every 2 (`operations.md`). It
+  is one thread: long work beats between its steps.
 - The API and the worker talk only through PostgreSQL. The worker records the repositories it finds; the API registers
   one of those and queues its index job (`persistence.md`).
 - **Parser tools** (`tools/`; Kotlin is built, [syntax-format.md](syntax-format.md)): one per language, not called yet.

@@ -5,6 +5,11 @@ which case the owner may still change it. A reversed decision stays, marked as r
 
 | Date | Decision | Why | By |
 |---|---|---|---|
+| 2026-12-27 | A job may run one hour in all, across its attempts, and may lose 100 files to failures. Beyond that it fails. | One worker serves every repository, so files that hang the parser must not block the others for a day. | Claude |
+| 2026-12-27 | A repository over a limit fails as a whole. | A part of a repository would look like all of it. | Claude |
+| 2026-12-27 | A stop of the worker uses up one of a job's four attempts. | The attempt number keeps two workers apart, so it only ever grows. | Claude |
+| 2026-12-27 | The database itself allows one published and one unfinished revision per repository. | The rule then holds whatever a worker does. | Claude |
+| 2026-12-27 | Files that no plugin reads are counted, not listed. | Most repositories hold many, and nothing more is known about them. | Claude |
 | 2026-12-27 | A filter that takes several values repeats its name (`category=TYPE&category=CALLABLE`). Every other query parameter is still given once. | The graph and the lists filter by any of several categories and kinds, and the guidelines allow a repeated name where an operation documents it. | Claude |
 | 2026-12-27 | The API counts dependencies separately for exact, container and candidate everywhere, and ranks and sorts by exact and container only. | One added number would let guesses pass for facts, and a candidate list of eight would rank an element up for one call. | Claude |
 | 2026-12-27 | The places behind a dependency are asked for with the level the dependency was shown at. | An edge between two packages stands for what the level groups under them, which is not their subtrees: a package may hold other packages. | Claude |

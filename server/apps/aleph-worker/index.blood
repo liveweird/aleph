@@ -1,0 +1,163 @@
+/// One claimed job, from opening the repository to publishing its revision. It gives way between
+/// its steps: a beat and a renewed lease when due, and an end on a stop signal, a cancel or a
+/// lost lease.
+namespace aleph_worker
+
+/// Why a job stops before its end without the repository being at fault.
+@derive(Copy, Eq, Show)
+pub enum Halt { Shutdown, Cancelled, Lost }
+
+/// How a claimed job left the worker.
+@derive(Copy, Eq, Show)
+pub enum Ended {
+    Published,
+    /// Back in the queue, because the worker was told to stop.
+    Released,
+    Cancelled,
+    /// Another claim owns the job now.
+    Lost,
+    Failed,
+    /// Left running: the lease expires and the job is claimed again.
+    Abandoned,
+}
+
+priv struct Running {
+    claim: Claim,
+    limits: Limits,
+    renew_due: u64,
+}
+
+/// Records the files of the claimed job's repository, and closes the job accordingly.
+pub fn Duty.index(mut duty: Duty, signals: std.sys.SignalWatcher, move claim: Claim) -> Ended needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } {
+    let limits = duty.limits
+    let running = Running { claim, limits, renew_due: std.sys.Clock.now() + limits.renew_ns }
+    let job = running.claim.job
+    try {
+        duty.build(signals, mut running)?
+        std.sys.Stdio.eprintln("level=info job=${job} ended=published")
+        .Published
+    } catch {
+        Halt.Shutdown => closed(job, try release(running.claim, now_ms()), .Released),
+        Halt.Cancelled => closed(job, try close(running.claim, "CANCELLED", .None, .None, now_ms()), .Cancelled),
+        Halt.Lost => {
+            std.sys.Stdio.eprintln("level=warn job=${job} ended=lost_lease")
+            .Lost
+        },
+        Failure { problem, detail } => {
+            let code = problem_code(problem)
+            let words: Option<str> = if detail == "" { .None } else { .Some(detail.clone()) }
+            std.sys.Stdio.eprintln("level=warn job=${job} problem=${code}")
+            closed(job, try close(running.claim, "FAILED", .Some(code), words, now_ms()), .Failed)
+        },
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("level=warn job=${job} ended=abandoned cause=signals")
+            .Abandoned
+        },
+        _ => {
+            std.sys.Stdio.eprintln("level=warn job=${job} ended=abandoned cause=database")
+            // Best effort: with the database gone, the next attempt leaves that file out.
+            let _ = (try forget_reading(running.claim)).ok()
+            .Abandoned
+        },
+    }
+}
+
+/// What a closing write means: the job ended as `ended`, was someone else's, or stays running.
+priv fn closed(job: i64, written: Result<bool, sql.Error>, ended: Ended) -> Ended needs { std.sys.Stdio } {
+    let how: Ended = match written {
+        .Ok(true) => ended,
+        .Ok(false) => .Lost,
+        .Err(_) => .Abandoned,
+    }
+    std.sys.Stdio.eprintln("level=info job=${job} ended=${word_of(how)}")
+    how
+}
+
+priv fn word_of(ended: Ended) -> str {
+    match ended {
+        .Published => "published",
+        .Released => "released",
+        .Cancelled => "cancelled",
+        .Lost => "lost_lease",
+        .Failed => "failed",
+        .Abandoned => "abandoned",
+    }
+}
+
+priv fn Duty.build(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running) needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    let checked = duty.inspect(signals, mut running)?
+    let opened = open_head(checked.git_dir)?
+    let .Some(revision) = start(running.claim, opened, now_ms())? else { fail halt_of(running)? }
+    let listing = Listing.new(opened.tree, running.limits)
+    while listing.step(mut opened)? { duty.keep(signals, mut running)? }
+    if !expect_files(running.claim, listing.found.len())? { fail halt_of(running)? }
+    duty.read_files(signals, mut running, revision, listing, mut opened)?
+    // The folder was checked before it was read; it must still be what was checked.
+    let again = duty.inspect(signals, mut running)?
+    if !checked.same_as(again) { fail failure(.Changed, "") }
+    if !publish(running.claim, revision, listing, now_ms())? { fail halt_of(running)? }
+}
+
+priv fn Duty.inspect(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running) -> Inspection needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, std.sys.IoError } {
+    let inspection = Inspection.new(duty.repos_root, running.claim.location, running.limits.git_entries)
+    while inspection.step() { duty.keep(signals, mut running)? }
+    if inspection.problem is .Some(found) { fail failure(found.problem, found.detail) }
+    inspection
+}
+
+priv fn Duty.read_files(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64, listing: Listing, mut opened: Opened) needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    let batch: Vec<FileRow> = []
+    let done: u64 = 0
+    let failed: u64 = 0
+    for found in listing.found {
+        duty.keep(signals, mut running)?
+        let stopped = running.claim.skips.contains(found.path)
+        // Only a job that already failed once pays a write for each file.
+        if running.claim.attempt >= 2 && found.kind is .Source && !stopped {
+            if !mark_reading(running.claim, found.path)? { fail halt_of(running)? }
+        }
+        let row = row_of(found, mut opened, running.limits, stopped)?
+        if breaks_reading(row) { failed += 1 }
+        if failed > running.limits.max_failed_files { fail failure(.TooManyFailedFiles, "") }
+        batch.push(row)
+        done += 1
+        if batch.len() >= running.limits.batch_rows || done == listing.found.len() {
+            if !write_files(running.claim, revision, batch.view_of(), done, now_ms(), running.limits.lease_ms)? { fail halt_of(running)? }
+            batch.clear()
+        }
+    }
+}
+
+/// Whether the file is one that broke the reading. The parser step adds its reasons here.
+priv fn breaks_reading(row: FileRow) -> bool {
+    match row.skip_reason {
+        .Some(reason) => reason == "WORKER_STOPPED",
+        .None => false,
+    }
+}
+
+/// Beats and renews the lease when they are due, and ends a job that has used up its time. A
+/// database that does not answer the renewal is asked again a second later: the fenced writes are
+/// what protect the data.
+pub fn Duty.keep(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, std.sys.IoError } {
+    if duty.tick(signals)? { fail Halt.Shutdown }
+    if std.sys.Clock.now() < running.renew_due { return }
+    let standing: Result<Standing, sql.Error> = try renew(running.claim, now_ms(), running.limits)
+    match standing {
+        .Ok(found) => {
+            if found is .Cancelled { fail Halt.Cancelled }
+            if found is .Lost { fail Halt.Lost }
+            if found is .Overdue { fail failure(.TimeLimit, "") }
+            running.renew_due = std.sys.Clock.now() + running.limits.renew_ns
+        },
+        .Err(_) => {
+            std.sys.Stdio.eprintln("level=warn job=${running.claim.job} lease=not_renewed")
+            running.renew_due = std.sys.Clock.now() + 1_000_000_000
+        },
+    }
+}
+
+/// Why a fenced write was refused.
+priv fn halt_of(running: Running) -> Halt needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if renew(running.claim, now_ms(), running.limits)? is .Cancelled { .Cancelled } else { .Lost }
+}
