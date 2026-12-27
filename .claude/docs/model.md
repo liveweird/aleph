@@ -384,8 +384,7 @@ the repository. Multiplying raw numbers lets one side dominate and hides which o
   conflict. Route lists, wiring, shared enums and migrations are expected here; the question is whether they could be
   split. A squashed or rebased pull request leaves no trace of it.
 
-What still has to be tried: from what size on a commit says nothing about co-change. The values in circulation did not fit
-these projects, as the limit of 20 files shows.
+From what size on a commit says nothing about co-change was tried: more than 50 files (section 4, "Co-change, tried").
 
 ## 4. Coupling (built: fan-in and fan-out, and showing them; planned: co-change)
 
@@ -465,6 +464,34 @@ What they say together:
   modules, with the changes that show it.
 - **What hidden coupling can be:** a rule that both ends know, copied logic, a shared table, or a setting and the code
   that reads it. History shows that something is there, not which of these.
+
+**Co-change, tried, not built yet.** Pairs of files on Toadie `3489ed58`, Flow `ca883a2b` and Lettuce `57b7c95b`, counted
+by a throwaway script from the stored history: by commit, renames followed, without merges, mechanical and comment-only
+changes and lock files. Only files that are still there. "Kotlin pairs" are two parsed files outside tests that no
+dependency joins, not even a possible one.
+
+| | Toadie | Flow | Lettuce |
+|---|---|---|---|
+| Commits of at most 50 files | 799 of 826 | 852 of 887 | 834 of 882 |
+| Pairs that share 5 of them or more | 2,035 | 2,064 | 2,299 |
+| Kotlin pairs among these | 16 | 26 | 39 |
+| Pairs outside tests of which one file at least is not parsed | 1,139 | 1,082 | 1,345 |
+
+- **Few Kotlin pairs are worth a reader's time.** Of the 56 with the most shared commits, up to 20 a project, 6 were:
+  the same import steps for two kinds of things, their routes, two Jira streams that got each fix twice, two reports with
+  one rule for drift written twice, two reports with one query, and two lists of all kinds of notifications. The commits
+  of all 56 were read, the code of about 15; so the 6 are a lower bound. The rest are mostly hubs and sibling routes
+  that broad commits touch together.
+- **Pairs of Kotlin and another language were better.** The four whose code was read were all worth it: limits and
+  grammars copied into the web app, a list of stages, wording that has to match the translations, and labels for each
+  kind of notification. Whether code joins such a pair cannot be told, since only Kotlin is parsed.
+- **Most of the others are known beforehand:** two translations of one text, documents, the changelog and its version,
+  the API's description and what is generated from it. They need a way to be left out.
+- **Order by the weaker of the two confidences,** so that both files have to follow each other. It puts 5 of the 6 among
+  the first five of their project. By shared commits hubs come first, and by lift alone small coincidences do.
+- **At least 5 shared commits, of at most 50 files.** With 30 files 3 of the 6 are lost. With 100 files the lists are 1.3
+  to 2.3 times as long, with 3 shared commits 4 to 8 times, and most finds sink. The lines were drawn on the findings
+  they are judged by.
 
 ## 5. Cohesion (planned)
 
