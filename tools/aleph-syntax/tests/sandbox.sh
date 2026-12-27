@@ -26,13 +26,13 @@ verdict() {
 # The exit status of a probe; the braces keep the shell's own report of a signal out of the output.
 probed() {
     code=0
-    { timeout -s KILL "${2:-20}" "$probe" "$1" < /dev/null > "$work/out" 2> "$work/err" || code=$?; } 2> /dev/null
+    { gnutimeout -s KILL "${2:-20}" "$probe" "$1" < /dev/null > "$work/out" 2> "$work/err" || code=$?; } 2> /dev/null
 }
 holds() { if "$@"; then echo 0; else echo 1; fi; }
 
 # ── calls that must end the process with SIGSYS (159) ──────────────────────────
 forbidden='open socket exec fork ptrace clone3 io_uring kill tgkill write-stdin mmap-executable mmap-shared mmap-growing
-    mmap-fixed mmap-noreserve mremap-fixed mremap-still mprotect rlimit-other rlimit-process writev-stdout
+    mmap-fixed mmap-noreserve mremap-fixed mremap-still madvise-other mprotect rlimit-other rlimit-process writev-stdout
     clock-realtime'
 [ "$(uname -m)" = x86_64 ] && forbidden="$forbidden x32 int80"
 for call in $forbidden; do
@@ -52,13 +52,13 @@ trap - XCPU
 verdict "processor time is limited" "$(holds [ "$code" = 152 ])" "exit $code"
 # The same with that signal blocked, which exec hands down too.
 code=0
-{ timeout -s KILL 15 env --block-signal=XCPU "$probe" cpu < /dev/null > "$work/out" 2> "$work/err" || code=$?; } 2> /dev/null
+{ gnutimeout -s KILL 15 env --block-signal=XCPU "$probe" cpu < /dev/null > "$work/out" 2> "$work/err" || code=$?; } 2> /dev/null
 verdict "a blocked signal does not lift the limit" "$(holds [ "$code" = 152 ])" "exit $code"
 # A program that ignores the signal is killed at the hard limit, about half a minute of processor time
 # for a run of one file, and it cannot raise that limit. Without a sandbox it runs until stopped.
 if [ "$want" = present ]; then patience=120; else patience=3; fi
 code=0
-{ timeout "$patience" "$probe" cpu-hard < /dev/null > "$work/out" 2> "$work/err" || code=$?; } 2> /dev/null
+{ gnutimeout "$patience" "$probe" cpu-hard < /dev/null > "$work/out" 2> "$work/err" || code=$?; } 2> /dev/null
 verdict "the hard limit on processor time kills" "$(holds [ "$code" = 137 ])" "exit $code"
 probed cpu-raise
 verdict "the hard limit cannot be raised" "$(holds [ "$code" = 11 ])" "exit $code"
@@ -72,7 +72,7 @@ if [ "$want" = present ]; then
     probed too-much
     [ "$code" = 11 ] || fail "an allocation over the memory limit: want it to fail, got exit $code"
     checks=$((checks + 1))
-    for how in clocks grow; do
+    for how in clocks grow huge-pages; do
         probed "$how"
         [ "$code" = 0 ] || fail "$how: exit $code: $(cat "$work/err")"
         checks=$((checks + 1))

@@ -164,7 +164,8 @@ The filter lists what is allowed:
 
 - `write` to standard output and standard error, `writev` to standard error;
 - `mmap` of private, anonymous memory that is not executable, with no other flag; `mremap` with `MREMAP_MAYMOVE` and
-  nothing else; `brk`, `munmap`;
+  nothing else; `brk`, `munmap`; `madvise` with `MADV_HUGEPAGE` and nothing else, which glibc 2.43 says of its heap on
+  arm64;
 - `clock_gettime` for `CLOCK_MONOTONIC` and `CLOCK_PROCESS_CPUTIME_ID`, and `prlimit64` for the process's own
   `RLIMIT_CPU`;
 - `getpid`, `gettid`, `rt_sigaction`, `rt_sigprocmask`, `tgkill` of itself: what `abort()` does;
@@ -177,8 +178,10 @@ under Docker's default seccomp profile with every capability dropped. Under an e
 the run ends with exit 3 or is killed by the emulator.
 
 The list is what one C library needs. `__assert_fail` is replaced, because the library's own opens a file, and the image
-build parses with the shipped binary, once as usual and once with too little memory, so an update of the library that
-needs another call fails the build.
+build parses with the shipped binary, so an update of the library that needs another call fails the build: a short text,
+a large file with too little memory, and the same file to its end. Only the last one lets the heap grow, and only it
+found the call that glibc 2.43 added. It speaks for the architecture that builds. The library is Ubuntu's: the unpatched
+2.43 opens a file under `/sys` from inside `malloc`, so another base image needs a look at this again.
 
 The sanitizer build, which never ships, has no memory limit, may call `madvise` and may map with `MAP_FIXED` and
 `MAP_NORESERVE`.

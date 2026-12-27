@@ -120,6 +120,14 @@ static int install_filter(void) {
 #ifdef UNDER_ADDRESS_SANITIZER
         /* The sanitizer's allocator gives pages back with it. */
         ALLOW_CALL(SYS_madvise),
+#else
+        /* The C library's allocator says of its heap that huge pages are welcome (glibc 2.43 on arm64).
+         * It is a hint about pages this process has already. No other advice. */
+        EQUAL(SYS_madvise, 0, 4),
+        LOAD_ARGUMENT(2),
+        EQUAL(MADV_HUGEPAGE, 0, 1),
+        ALLOW,
+        KILL,
 #endif
         /* The deadlines: the monotonic clock and this process's processor time, no other clock. */
         EQUAL(SYS_clock_gettime, 0, 5),

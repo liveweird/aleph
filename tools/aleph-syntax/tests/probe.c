@@ -103,6 +103,14 @@ static int attempt(const char *name) {
                    ? 0
                    : 1;
     }
+    if (strcmp(name, "madvise-other") == 0 || strcmp(name, "huge-pages") == 0) {
+        void *block = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (block == MAP_FAILED) return 2;
+        if (strcmp(name, "madvise-other") == 0) return came_back(syscall(SYS_madvise, block, 4096, MADV_DONTNEED));
+        /* A kernel without huge pages refuses the hint, and the C library does not mind. */
+        (void)syscall(SYS_madvise, block, 4096, MADV_HUGEPAGE);
+        return 0;
+    }
     /* Growing a large block, which the C library does with mremap. */
     if (strcmp(name, "grow") == 0) {
         char *volatile block = malloc((size_t)1024 * 1024);
