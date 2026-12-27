@@ -21,11 +21,14 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   must read as generated, not as an error.
 - [new] **Test with a large open-source Spring and Quarkus project.** Limits that look fine on a few hundred files can
   fail on tens of thousands.
-- [new] **Resolve the calls inside very deep nests of lambdas.** A plain builder resolves at 22 levels and not at 24: the
-  innermost call is resolved first, the chain of receiver types passes depth 48, and the cut answers are kept for the rest
-  of the file. Resolving from the outside in, or not keeping a cut answer, would do. Where each level also has a function
-  of the repository that the type of an argument rules out, 16 levels already run out of steps. Seen in a review, not in
-  real code.
+- [new] **Count the steps of the look for an import from a library that is not read.** It runs once for each implicit
+  receiver around a name, and going through the file's wildcard imports spends no steps.
+- [new] **Offer a candidate only from the modules a module depends on.** A name found by its name alone can be in a module
+  that the caller's cannot see. The `project(":core")` lines of the build files say which it can.
+- [new] **Know the members the compiler gives an enum.** `name`, `ordinal` and `compareTo` win over an extension of the
+  same name, as `val Named.name` for an interface the enum implements. Aleph says the extension, as certain.
+- [new] **Work out a value that comes out of deep blocks from the inside.** It is worked out cold: 9,078 steps at
+  depth 30, and 8 candidates at depth 50. It is never wrong.
 
 ## Complexity
 

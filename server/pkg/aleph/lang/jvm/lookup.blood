@@ -92,6 +92,8 @@ priv struct Call {
     any: bool,
     /// The term of the argument written first.
     first: Option<u64> = .None,
+    /// Those of the arguments after it in the parentheses.
+    rest: Vec<Option<u64>> = [],
     /// Written as `::name`, which reaches what a value has also from the name of its type.
     is_reference: bool = false,
 }
@@ -134,16 +136,6 @@ priv fn accepts(t: Table, mut w: Work, s: u64, call: Call) -> bool {
             if t.symbols[s].parameters[i].name == name { known = true }
         }
         if !known { return false }
-    }
-    if !call.has_lambda || total == 0 || t.symbols[s].parameters[total - 1].is_variadic { return true }
-    // A function cannot be passed where a number or a text is written.
-    let .Some(last) = t.symbols[s].parameters[total - 1].type_ref else { return true }
-    if t.types[last].sort != .Named || t.types[last].name.len() != 1 { return true }
-    let library = t.files[t.symbols[s].file].library
-    if library >= t.libraries.len() { return true }
-    let name = t.types[last].name[0].clone()
-    for named in t.libraries[library].types {
-        if named.name == name { return !t.libraries[library].closed.contains(named.full) }
     }
     true
 }
@@ -269,15 +261,29 @@ priv fn fit_type(t: Table, mut w: Work, s: u64, call: Call) -> Fit {
     out
 }
 
-/// Only the first argument's type is known. It rules a declaration out, or, where it is the only
-/// argument, shows that the declaration takes the call.
+/// The arguments written in the parentheses are compared with the parameters in their places, as far
+/// as the text shows their types. One that is certainly not taken rules the declaration out; only
+/// where every argument of the call is certainly taken does the declaration certainly take it.
 priv fn fit_parameters(t: Table, mut w: Work, s: u64, call: Call) -> Fit {
-    let .Some(first) = call.first else { return .Possible }
-    if call.named.len() > 0 || t.symbols[s].parameters.len() == 0 { return .Possible }
-    if t.symbols[s].parameters[0].is_variadic || !w.spend(1) { return .Possible }
-    let .Some(written) = t.symbols[s].parameters[0].type_ref else { return .Possible }
+    if call.named.len() > 0 { return .Possible }
+    let taken: u64 = 0
+    for i in 0..call.rest.len() + 1 {
+        let given = if i == 0 { call.first } else { call.rest[i - 1] }
+        if i >= t.symbols[s].parameters.len() || t.symbols[s].parameters[i].is_variadic || !w.spend(1) { break }
+        let .Some(term) = given else { continue }
+        match fit_argument(t, mut w, s, i, term) {
+            .Certain => taken += 1,
+            .Possible => {},
+            .Rejected => return .Rejected,
+        }
+    }
+    if taken == call.count { .Certain } else { .Possible }
+}
+
+priv fn fit_argument(t: Table, mut w: Work, s: u64, at: u64, term: u64) -> Fit {
+    let .Some(written) = t.symbols[s].parameters[at].type_ref else { return .Possible }
     let .Some(wanted_type) = written_type(t, mut w, written) else { return .Possible }
-    let .Some(found) = type_of(t, mut w, first) else { return .Possible }
+    let .Some(found) = type_of(t, mut w, term) else { return .Possible }
     let given = if w.tys[found].sort == .Static && is_value_of_type(t, w, found) {
         intern(mut w, ty_of(.Instance, w.tys[found].symbol))
     } else {
@@ -287,8 +293,8 @@ priv fn fit_parameters(t: Table, mut w: Work, s: u64, call: Call) -> Fit {
     let file = t.symbols[s].file
     match is_a(t, mut w, given, wanted_type, file) {
         .Some(taken) => if taken {
-            if call.count == 1 && sure { .Certain } else { .Possible }
-        } else if !sure || widens(t, w, first, given, wanted_type, file) {
+            if sure { .Certain } else { .Possible }
+        } else if !sure || widens(t, w, term, given, wanted_type, file) {
             .Possible
         } else {
             .Rejected
@@ -298,21 +304,138 @@ priv fn fit_parameters(t: Table, mut w: Work, s: u64, call: Call) -> Fit {
 }
 
 /// Whether a function written after the parentheses can be what the last parameter takes: not where
-/// that is a class of the repository or a basic type, which no function stands for.
+/// that is a vararg, a class of the repository, or a type of the language's library that no function
+/// stands for.
 priv fn may_take_function(t: Table, mut w: Work, s: u64) -> bool {
     let count = t.symbols[s].parameters.len()
-    if count == 0 || t.symbols[s].parameters[count - 1].is_variadic { return true }
+    if count == 0 { return true }
+    if t.symbols[s].parameters[count - 1].is_variadic { return false }
     let .Some(written) = t.symbols[s].parameters[count - 1].type_ref else { return true }
-    let .Some(wanted) = written_type(t, mut w, written) else { return true }
+    if written < t.types.len() && t.types[written].sort == .Parameter {
+        return may_be_function(t, mut w, s, written)
+    }
+    let .Some(wanted) = written_type(t, mut w, written) else { return !names_one_never(t, s, written) }
     if w.tys[wanted].sort == .Instance { return t.symbols[w.tys[wanted].symbol].is_contract }
     if w.tys[wanted].sort != .External { return true }
-    let library = t.files[t.symbols[s].file].library
-    library >= t.libraries.len() || !t.libraries[library].closed.contains(w.tys[wanted].name)
+    !never_function(t, t.symbols[s].file, w.tys[wanted].name)
 }
 
-/// Whether a literal can also be written as the type that is wanted.
+/// Whether a type that may mean anything, as under a wildcard import from outside, is written with
+/// the name of a type of the language's library that no function stands for. It most likely is that
+/// one, so the declaration is not claimed to take the function.
+priv fn names_one_never(t: Table, s: u64, written: u64) -> bool {
+    if written >= t.types.len() || t.types[written].sort != .Named || t.types[written].name.len() != 1 {
+        return false
+    }
+    let file = t.symbols[s].file
+    let library = t.files[file].library
+    if library >= t.libraries.len() { return false }
+    let name = t.types[written].name[0].clone()
+    for named in t.libraries[library].types {
+        if named.name == name { return never_function(t, file, named.full) }
+    }
+    false
+}
+
+/// The same for a type parameter of the declaration: what it is bound to decides.
+priv fn may_be_function(t: Table, mut w: Work, s: u64, written: u64) -> bool {
+    let start = "${std.text.join(t.types[written].name, ".")}:"
+    for bound in t.symbols[s].bounds {
+        if !w.spend(1) { return true }
+        if !bound.starts_with(start) { continue }
+        let parts: Vec<str> = []
+        for part in before(before(bound.replace(start, ""), "<"), "?").split(".") { parts.push(part.clone()) }
+        let hit = type_name(t, mut w, parts, t.types[written].scope)
+        if !hit.sure || hit.crowded || hit.inside is .Some(_) { continue }
+        if hit.outside.len() == 1 && never_function(t, t.symbols[s].file, hit.outside[0]) { return false }
+        if hit.symbols.len() == 1 && !t.symbols[hit.symbols[0]].is_alias && !t.symbols[hit.symbols[0]].is_contract {
+            return false
+        }
+    }
+    true
+}
+
+/// The text up to the first of the mark.
+priv fn before(text: str, mark: str) -> str {
+    for piece in text.split(mark) { return piece.clone() }
+    text.clone()
+}
+
+priv fn never_function(t: Table, file: u64, name: str) -> bool {
+    let library = t.files[file].library
+    if library >= t.libraries.len() { return false }
+    t.libraries[library].closed.contains(name) || t.libraries[library].never_function.contains(name)
+}
+
+/// Of several declarations of one place that each certainly take a call, the one whose parameters
+/// are all at least as narrow as those of every other, and one of them narrower, as both languages
+/// choose.
+priv fn most_specific(t: Table, mut w: Work, certain: [u64], all: Vec<u64>, call: Call) -> Option<u64> {
+    if call.any || call.count == 0 || call.has_lambda || call.named.len() > 0 { return .None }
+    for s in certain {
+        let narrowest = for other in all {
+            if other != s && !narrower(t, mut w, s, other, call.count) { break false }
+        } else {
+            true
+        }
+        if narrowest { return .Some(s) }
+    }
+    .None
+}
+
+priv fn narrower(t: Table, mut w: Work, s: u64, other: u64, count: u64) -> bool {
+    for d in [s, other] {
+        if !is_function(t, d) || has_receiver(t, d) || t.symbols[d].parameters.len() < count { return false }
+        // Type arguments are not compared, so which of two such types takes a value is not told.
+        for i in 0..count {
+            let .Some(written) = t.symbols[d].parameters[i].type_ref else { return false }
+            if t.types[written].arguments.len() > 0 { return false }
+        }
+    }
+    let strictly = false
+    for i in 0..count {
+        if !w.spend(1) || t.symbols[s].parameters[i].is_variadic || t.symbols[other].parameters[i].is_variadic {
+            return false
+        }
+        let .Some(own) = t.symbols[s].parameters[i].type_ref else { return false }
+        let .Some(theirs) = t.symbols[other].parameters[i].type_ref else { return false }
+        // Whether an argument may have no value is not followed, so both must say the same of it.
+        if t.types[own].nullable != t.types[theirs].nullable { return false }
+        let .Some(a) = written_type(t, mut w, own) else { return false }
+        let .Some(b) = written_type(t, mut w, theirs) else { return false }
+        // Under another name, as an alias, a type may say what is not seen here.
+        if !named_as_written(t, w, own, a) || !named_as_written(t, w, theirs, b) { return false }
+        let file = t.symbols[s].file
+        let .Some(within) = is_a(t, mut w, a, b, file) else { return false }
+        if !within { return false }
+        if w.tys[a].sort == w.tys[b].sort && w.tys[a].symbol == w.tys[b].symbol && w.tys[a].name == w.tys[b].name {
+            // Of one type with other arguments, neither is narrower as far as this goes.
+            if a != b { return false }
+        } else {
+            strictly = true
+        }
+    }
+    strictly
+}
+
+priv fn named_as_written(t: Table, w: Work, written: u64, ty: u64) -> bool {
+    let parts = t.types[written].name.len()
+    if parts == 0 { return false }
+    let last = t.types[written].name[parts - 1].clone()
+    match w.tys[ty].sort {
+        .Instance => t.symbols[w.tys[ty].symbol].name == last,
+        .External => w.tys[ty].name == last || w.tys[ty].name.ends_with(".$last"),
+        _ => false,
+    }
+}
+
+/// Whether a value that is not taken may all the same be written as the type that is wanted. The
+/// compiler converts an integer that is written where it is passed, through `if`, `when` and blocks
+/// too, and never one that a name holds or that has its type written on it.
 priv fn widens(t: Table, w: Work, term: u64, given: u64, wanted_type: u64, file: u64) -> bool {
-    if term >= t.terms.len() || t.terms[term].sort != .Literal { return false }
+    if term >= t.terms.len() { return false }
+    let sort = t.terms[term].sort
+    if sort == .Name || sort == .Member || sort == .Typed { return false }
     let library = t.files[file].library
     if library >= t.libraries.len() { return false }
     for row in t.libraries[library].literals {
@@ -374,7 +497,8 @@ priv fn offer(t: Table, mut w: Work, mut g: Gather, place: Hit, call: Call, type
     }
     if place.symbols.len() == 0 && place.outside.len() == 0 { return false }
     if !place.sure { g.sure = false }
-    let certain = false
+    let alone = g.taken.len() == 0 && g.outside.len() == 0 && place.outside.len() == 0
+    let certain: Vec<u64> = []
     let refused: Vec<u64> = []
     for s in place.symbols {
         if g.taken.contains(s) || replaced(t, g.taken, s) { continue }
@@ -384,13 +508,16 @@ priv fn offer(t: Table, mut w: Work, mut g: Gather, place: Hit, call: Call, type
             continue
         }
         if g.taken.len() < MAX_GROUP { g.taken.push(s) }
-        if found == .Certain && (!has_receiver(t, s) || certainly_takes(t, mut w, types, s)) { certain = true }
+        if found == .Certain && (!has_receiver(t, s) || certainly_takes(t, mut w, types, s)) { certain.push(s) }
+    }
+    if alone && certain.len() > 1 {
+        if most_specific(t, mut w, certain.view_of(), g.taken, call) is .Some(best) { g.taken = [best] }
     }
     if g.refused.len() == 0 && g.taken.len() == 0 { g.refused = refused }
     for full in place.outside {
         if g.outside.len() < aleph.core.MAX_CANDIDATES && !g.outside.contains(full) { g.outside.push(full.clone()) }
     }
-    certain || place.symbols.len() == 0 || g.taken.len() >= MAX_GROUP
+    certain.len() > 0 || place.symbols.len() == 0 || g.taken.len() >= MAX_GROUP
 }
 
 priv fn settled(move g: Gather) -> Hit {

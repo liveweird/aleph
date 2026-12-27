@@ -387,19 +387,31 @@ three projects are by one author and do not cover overload sets, sealed hierarch
 |---|---|---|---|
 | Calls marked exact that are right | 99.9% | 100.0% | 100.0% |
 | Dependencies between classes that are right, without what bytecode cannot show | 99.9% | 100.0% | 100.0% |
-| Dependencies between classes found | 91.4% (87.9) | 89.3% (86.7) | 91.8% (83.5) |
-| Dependencies between classes found, exact only | 91.1% | 89.2% | 91.0% |
-| References marked container | 1,783 | 1,313 | 1,652 |
-| Container calls and reads the bytecode shows inside the target, elsewhere, not at all | 315, 0, 107 | 355, 0, 219 | 772, 0, 501 |
-| Calls between declarations found, exact only | 95.1% (91.0) | 94.1% (90.6) | 93.9% (78.5) |
-| Reads between declarations found, exact only | 91.5% (83.3) | 91.0% (78.0) | 93.6% (81.6) |
+| Dependencies between classes found | 91.4% (87.9) | 89.4% (86.7) | 91.8% (83.5) |
+| Dependencies between classes found, exact only | 91.1% | 89.2% | 90.9% |
+| References marked container | 1,778 | 1,237 | 1,632 |
+| Container calls and reads the bytecode shows inside the target, elsewhere, not at all | 315, 0, 107 | 332, 0, 219 | 759, 0, 501 |
+| Calls between declarations found, exact only | 95.1% (91.0) | 94.4% (90.6) | 94.1% (78.5) |
+| Reads between declarations found, exact only | 91.4% (83.3) | 91.0% (78.0) | 93.5% (81.6) |
 | Reads marked candidate that are right | 100.0% | 97.7% | 100.0% |
 | Dependencies between packages found, with candidates | 100% | 100% | 100% |
 | Calls unresolved: receiver unknown, not found | 18%, 3% | 24%, 3% | 23%, 1% |
 | Reads unresolved: receiver unknown, not found | 8%, 1% | 9%, 1% | 8%, 0% |
 
-The five calls of Toadie counted as wrong are of an overload that takes a value class, whose compiled name the
-comparison does not read: the link is the right one.
+**What the bytecode does not confirm** was traced on the three projects, and in each case it is the comparison that
+cannot see it:
+
+- 61 reads of a property that the class's own header declares, from that header, an initializer or a setter: the compiled
+  code reads the parameter or the field.
+- 13 enum entries listed as conditions of a `when`, which compiles to a table, and one read of the property of a value
+  class, which is the value itself.
+- Five calls of Toadie of an overload that takes a value class, whose compiled name the comparison does not read, and one
+  local class.
+
+Counted by line, exact calls are confirmed less often with the library data than without: 99.5% against 99.7% on Toadie,
+99.8% against 99.9% on Flow, 99.6% against 99.9% on Lettuce. All that was added is of one sort: a call that the data
+made certain, inside a statement of several lines, to which the compiler gives the number of a later line of that
+statement. The bytecode has the same call in the same declaration.
 
 **What being sure costs.** Nothing shows what a function passed to something from outside receives, so a member of a
 surrounding type is a candidate inside it. Such functions are much of the code of a Ktor or database project. A wildcard

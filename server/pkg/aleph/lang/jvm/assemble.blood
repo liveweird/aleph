@@ -8,6 +8,8 @@ const MAX_QUALIFIED: u64 = 700
 const MAX_DETAIL: u64 = 500
 /// The package of files that declare none.
 const DEFAULT_PACKAGE: str = "(default)"
+/// Where a file that was not read is put: what package it is of is not known.
+const UNREAD_PACKAGE: str = "(not read)"
 
 /// Names and paths come from the repository: none goes into an element as it is.
 priv fn clean(text: str, limit: u64) -> str { aleph.core.bounded(aleph.core.readable(text), limit) }
@@ -78,6 +80,19 @@ priv fn package_element(set: u64, namespace_name: str, mut known: Containers, mu
     let index = out.elements.len()
     let is_test = out.elements[set].is_test
     out.elements.push(container("jvm.package", .Some(set), name, name, is_test, key))
+    known.packages.insert(lookup, index)
+    index
+}
+
+/// What holds the files of a source set that were not read. Its key is one that no name of a
+/// package gives.
+priv fn unread_element(set: u64, mut known: Containers, mut out: aleph.core.Assembly) -> u64 {
+    let lookup = "unread $set"
+    if known.packages.get_cloned(lookup) is .Some(found) { return found }
+    let key = clean("jvm.unread:${out.elements[set].key}", aleph.core.MAX_KEY)
+    let index = out.elements.len()
+    let is_test = out.elements[set].is_test
+    out.elements.push(container("jvm.package", .Some(set), UNREAD_PACKAGE, UNREAD_PACKAGE, is_test, key))
     known.packages.insert(lookup, index)
     index
 }
@@ -216,7 +231,11 @@ pub fn assemble(
         if plan.source_sets[plan.placements[at].set].is_loose && !plan.placements[at].is_test { unknown_role += 1 }
         let input = inputs[at]
         let set = set_element(plan, plan.placements[at].set, mut known, mut out)
-        let package = package_element(set, files[input].declared_namespace, mut known, mut out)
+        let package = if files[input].status is .Parsed | .Faulty {
+            package_element(set, files[input].declared_namespace, mut known, mut out)
+        } else {
+            unread_element(set, mut known, mut out)
+        }
         let file = add_file(files[input], package, plan.placements[at].is_test, mut out)
         let declarations = add_declarations(categories, files[input], file, mut out)
         out.files[input] = aleph.core.FilePlace { file: .Some(file), declarations }

@@ -6,6 +6,8 @@ namespace aleph.lang.kotlin
 
 /// The most names passed by name that one call keeps.
 const MAX_NAMED: u64 = 32
+/// The arguments after the first whose terms are told.
+const MAX_ARGUMENTS: u64 = 7
 
 /// A longer path is not looked at as a subject of a test.
 const MAX_PATH: u64 = 200
@@ -93,6 +95,8 @@ priv struct Build {
     type_bound: std.BTreeMap<str, u64>,
     /// The subject of each `when` around.
     subjects: Vec<str>,
+    /// For each conjunction and pair of parentheses gone through: what stands first in it.
+    firsts: std.BTreeMap<u64, u64>,
     /// By name or path: its place in `casts`.
     cast_names: std.BTreeMap<str, u64>,
     /// Where each name or path is tested or cast, in the order of the nodes.
@@ -108,7 +112,8 @@ priv fn empty_build(nodes: u64, declarations: u64) -> Build {
     let b = Build {
         types: [], terms: [], scopes: [], shapes: [], references: [], term_of: [], type_of: [], taken: [],
         lambdas: std.BTreeMap.new(), lambda_names: std.BTreeMap.new(), results: std.BTreeMap.new(), locals: [], bound: std.BTreeMap.new(), type_names: [],
-        type_bound: std.BTreeMap.new(), subjects: [], cast_names: std.BTreeMap.new(), casts: [],
+        type_bound: std.BTreeMap.new(), subjects: [], firsts: std.BTreeMap.new(),
+        cast_names: std.BTreeMap.new(), casts: [],
         bodies: std.BTreeMap.new(), marks: [],
     }
     b.term_of.reserve(nodes)
@@ -339,14 +344,18 @@ priv fn cast_subject(unit: Unit, node: u64) -> str {
             continue
         }
         if unit.node(at) == .SimpleIdentifier { return unit.name(at) }
-        if unit.node(at) == .Navigation { return cast_path(unit.text(at)) }
+        if unit.node(at) == .Navigation { return cast_path(unit, at) }
         return ""
     }
     ""
 }
 
 /// A path as it is compared: without `this.`, `?`, `!!` and line breaks.
-priv fn cast_path(written: str) -> str {
+priv fn cast_path(unit: Unit, node: u64) -> str {
+    // Looked at before it is copied: a navigation can be as long as its file, and each part of a
+    // long one is a navigation too.
+    if unit.size(node) > MAX_PATH { return "" }
+    let written = unit.text(node)
     if written.len() > MAX_PATH { return "" }
     let plain = std.text.join(written.split("?"), "")
     let closed = std.text.join(std.text.join(std.text.join(plain.split("!!"), "").split(" "), "").split("\n"), "")
@@ -545,7 +554,10 @@ priv fn build_type(unit: Unit, mut b: Build, root: u64, role: Role, ctx: Ctx) ->
         stack.truncate(last)
         if sort == .NullableType || sort == .WrappedType {
             if unit.written_type(node) is .Some(t) {
-                if type_at(b, t) is .Some(found) { b.type_of[node] = found + 1 }
+                if type_at(b, t) is .Some(found) {
+                    b.type_of[node] = found + 1
+                    if sort == .NullableType { b.types[found].nullable = true }
+                }
             }
         } else if sort == .FunctionType {
             b.type_of[node] = function_type(unit, mut b, node, ctx) + 1
@@ -1456,6 +1468,9 @@ priv fn call_shape(unit: Unit, mut b: Build, node: u64, ctx: Ctx) -> aleph.core.
         }
         let value = argument_value(unit, a)
         if i == 0 && value is .Some(v) { shape.first = term_at(b, v) }
+        if i > 0 && i <= MAX_ARGUMENTS {
+            shape.rest.push(if value is .Some(v) { term_at(b, v) } else { .None })
+        }
         if value is .Some(v) {
             if lambda_at(unit, v) is .Some(lambda) { shape.result = b.results.get_cloned(lambda) }
         }
@@ -1543,7 +1558,7 @@ priv fn leave_navigation(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
     let receiver = value_of(mut b, found.receiver, ctx)
     let name = unit.name(found.name)
     let term = named_term(mut b, .Member, name, .Some(receiver), ctx)
-    let value = if b.casts.len() > 0 { cast_value(mut b, cast_path(unit.text(node)), term, node, ctx) } else { term }
+    let value = if b.casts.len() > 0 { cast_value(mut b, cast_path(unit, node), term, node, ctx) } else { term }
     hold(mut b, node, value)
     if found.is_reference {
         refer_callable(unit, mut b, found.name, ctx, name, term)
@@ -1736,15 +1751,31 @@ priv fn doubt_receiver(mut b: Build, ctx: Ctx) {
     b.scopes[ctx.scope].receiver = .Some(unknown)
 }
 
-/// `x is T`: inside what follows, `x` is a `T` as well as what it was.
-priv fn narrow(unit: Unit, check: u64, ctx: Ctx, mut b: Build) {
-    let sort = unit.node(check)
-    if sort == .Parenthesized || sort == .Conjunction {
-        let parts = parts_of(unit, check)
-        if parts.len() > 0 { narrow(unit, parts[0], ctx, mut b) }
-        return
+/// What stands first in the conjunctions and parentheses around it. Each of a long chain is gone
+/// through once: every part of the chain asks the same of all that is before it.
+priv fn first_of(unit: Unit, condition: u64, mut b: Build) -> u64 {
+    let at = condition
+    let passed: Vec<u64> = []
+    loop {
+        if b.firsts.get_cloned(at) is .Some(found) {
+            at = found
+            break
+        }
+        let sort = unit.node(at)
+        if sort != .Parenthesized && sort != .Conjunction { break }
+        let parts = parts_of(unit, at)
+        if parts.len() == 0 { break }
+        passed.push(at)
+        at = parts[0]
     }
-    if sort != .Check { return }
+    for node in passed { b.firsts.insert(node, at) }
+    at
+}
+
+/// `x is T`: inside what follows, `x` is a `T` as well as what it was.
+priv fn narrow(unit: Unit, condition: u64, ctx: Ctx, mut b: Build) {
+    let check = first_of(unit, condition, mut b)
+    if unit.node(check) != .Check { return }
     let children = unit.children(check)
     if children.len() < 3 || unit.node(children[0]) != .SimpleIdentifier || unit.text(children[1]) != "is" { return }
     let name = unit.name(children[0])

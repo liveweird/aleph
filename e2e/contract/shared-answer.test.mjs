@@ -128,7 +128,7 @@ test("each file is read, read in part, or says why it was not", { skip: unserved
 test("the elements are those the code declares, and test code is told apart", { skip: unserved() }, async () => {
   const { own, key } = await theElements();
   // What a file that was not read whole declares, and the package of one never read, are not known.
-  const known = own.filter((element) => ![BROKEN_FILE, HUGE_FILE].includes(element.path) && element.name !== "(default)");
+  const known = own.filter((element) => ![BROKEN_FILE, HUGE_FILE].includes(element.path) && element.name !== "(not read)");
   assert.equal(known.length, Object.keys(ELEMENTS).length);
   assert.deepEqual(Object.fromEntries(known.map((element) => [key(element.id), element.kind])), ELEMENTS);
   const inTests = known.filter((element) => element.test).map((element) => key(element.id));

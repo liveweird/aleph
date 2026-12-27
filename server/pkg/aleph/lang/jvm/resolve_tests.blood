@@ -283,3 +283,34 @@ test "functions passed one into another are read in steps that do not double wit
         assert spent < 20_000
     }
 }
+
+/// How many of the calls of `depth` functions passed one into another are of each certainty.
+priv fn nested_tally(depth: u64, doubted: bool) -> aleph.core.Tally {
+    let file = nested_receivers(depth, doubted)
+    // As a parser lists them: a call after what is written inside it, so the innermost first.
+    let outward = file.references.clone()
+    file.references.clear()
+    for i in 0..outward.len() { file.references.push(outward[outward.len() - 1 - i].clone()) }
+    let files = [file]
+    let done = assemble(toy_plugins(), [], [], files)
+    let outlines: Vec<aleph.core.FileFacts> = []
+    for f in files { outlines.push(aleph.core.outline(f.clone())) }
+    let resolver = Resolver.build([], toy_plugins(), done.elements, done.files, outlines)
+    let resolved = resolver.resolve(files[0], 0)
+    // The links are those of the references in their order, whatever order they were found in.
+    for i in 1..resolved.links.len() { assert resolved.links[i - 1].reference <= resolved.links[i].reference }
+    let tally = aleph.core.Tally {}
+    for o in resolved.outcomes { tally.add(o) }
+    tally
+}
+
+test "a nest of functions deeper than the bound on what is followed is read from the outside in" {
+    // Each level takes two of the levels of depth that one reference may go down.
+    for depth in [24u64, 40, 60] {
+        let sure = nested_tally(depth, false)
+        assert sure.exact == depth + 1
+        // Where the receiver around them all is doubted, none of them is certain.
+        let unsure = nested_tally(depth, true)
+        assert unsure.candidate == depth + 1
+    }
+}

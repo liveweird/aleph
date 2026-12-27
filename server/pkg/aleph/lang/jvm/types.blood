@@ -814,15 +814,54 @@ priv fn joined_type(t: Table, mut w: Work, file: u64, first: Option<u64>, second
         let above = supertypes_of(t, mut w, right)
         above.push(right)
         let climbing = supertypes_of(t, mut w, left)
-        if above.contains(left) { return .Some(unsure(mut w, a)) }
+        let both = w.tys[a].sure && w.tys[b].sure
+        if above.contains(left) {
+            return .Some(if both && only_common(t, mut w, left, right, left) { a } else { unsure(mut w, a) })
+        }
         for up in climbing {
             if above.contains(up) {
                 let common = intern(mut w, ty_of(.Instance, up))
+                if both && only_common(t, mut w, left, right, up) { return .Some(common) }
                 return .Some(unsure(mut w, common))
             }
         }
     }
     .Some(unsure(mut w, a))
+}
+
+/// Whether all that two types of the repository both are is one of them, so that it is the type of
+/// what may be either: not where each takes over a second type the other takes over too, since the
+/// value then is both, and not where the one has type arguments that the two may give differently.
+priv fn only_common(t: Table, mut w: Work, left: u64, right: u64, common: u64) -> bool {
+    if t.symbols[common].type_parameters.len() > 0 { return false }
+    let first = ancestry(t, mut w, left)
+    let second = ancestry(t, mut w, right)
+    let shared = ancestry(t, mut w, common)
+    if first.unclear || second.unclear || (first.outside && second.outside && !shared.outside) { return false }
+    let climbing = first.ids.clone()
+    climbing.push(left)
+    let other = second.ids.clone()
+    other.push(right)
+    for up in climbing {
+        if !w.spend(1) { return false }
+        if up != common && other.contains(up) && !shared.ids.contains(up) { return false }
+    }
+    for name in first.names {
+        if second.names.contains(name) && !shared.names.contains(name) { return false }
+    }
+    !share_unwritten(t, left, right, second.names, shared.names)
+        && !share_unwritten(t, right, left, first.names, shared.names)
+}
+
+/// Whether the language gives one type a supertype without its being written that the other has
+/// too, written or not, and what both are certainly has not: two enum classes are both `Enum`.
+priv fn share_unwritten(t: Table, s: u64, other: u64, above: Vec<str>, shared: Vec<str>) -> bool {
+    let .Some(row) = t.symbols[s].generated else { return false }
+    let library = t.files[t.symbols[s].file].library
+    for name in t.libraries[library].generated[row].supertypes {
+        if !shared.contains(name) && (above.contains(name) || takes_over_unwritten(t, other, name)) { return true }
+    }
+    false
 }
 
 /// What is taken from something unsure is unsure.
@@ -907,16 +946,6 @@ priv fn silent(t: Table, mut w: Work, file: u64, ty: u64, name: str) -> bool {
     !imported_from_elsewhere(t, mut w, file, name)
 }
 
-/// Whether a full name starts with a package of the repository.
-priv fn names_a_package(t: Table, parts: Vec<str>) -> bool {
-    let at = parts.len()
-    while at > 1 {
-        at -= 1
-        if t.packages.contains(joined(parts, at)) { return true }
-    }
-    false
-}
-
 /// Whether the file imports the name from outside the repository and from beside the libraries that
 /// are told of. What it names may then be an extension for a receiver, which no list of what the
 /// receiver answers to holds. A package of Java declares no extension.
@@ -937,7 +966,11 @@ priv fn imported_from_elsewhere(t: Table, mut w: Work, file: u64, name: str) -> 
         let package = joined(parts, parts.len() - 1)
         if own != "" && (package == own || package.starts_with("$own.")) { continue }
         if t.quiet.contains("$library $package") || holds_no_function(t, file, full) { continue }
-        if !names_a_package(t, parts) { return true }
+        // Of the repository is what its own package is, or the package of the type it is in.
+        if t.packages.contains(package) { continue }
+        let n = parts.len()
+        if n > 2 && starts_uppercase(parts[n - 2]) && t.packages.contains(joined(parts, n - 2)) { continue }
+        return true
     }
     false
 }
@@ -978,6 +1011,7 @@ priv fn call_of(t: Table, at: u64) -> Call {
     let call = Call { count: 0, named: [], has_lambda: false, any: false }
     if t.terms[at].call is .Some(shape) {
         call.first = shape.first
+        for one in shape.rest { call.rest.push(one) }
         call.count = shape.count
         for i in 0..shape.named.len() {
             if i >= MAX_PARAMETERS { break }
@@ -1331,6 +1365,12 @@ priv fn has_no_receiver(t: Table, mut w: Work, at: u64) -> bool {
     known
 }
 
+/// Whether the first is a type that nothing but itself is, such as `String`, and the second a class
+/// that a library's jars declare: then no value of either is one of the other.
+priv fn never_one_another(t: Table, library: u64, basic: str, listed: str) -> bool {
+    t.libraries[library].final_types.contains(basic) && t.declared.contains("$library $listed")
+}
+
 /// Whether a value of the first type is one of the second, where that can be told.
 priv fn is_a(t: Table, mut w: Work, value: u64, wanted_type: u64, file: u64) -> Option<bool> {
     let from = w.tys[value].sort
@@ -1354,8 +1394,9 @@ priv fn is_a(t: Table, mut w: Work, value: u64, wanted_type: u64, file: u64) -> 
         for wider in t.libraries[library].wider {
             if wider.name == a && wider.also.contains(b) { return .Some(true) }
         }
-        let both = t.libraries[library].closed.contains(a) && t.libraries[library].closed.contains(b)
-        return if both { .Some(false) } else { .None }
+        if t.libraries[library].closed.contains(a) && t.libraries[library].closed.contains(b) { return .Some(false) }
+        let apart = never_one_another(t, library, a, b) || never_one_another(t, library, b, a)
+        return if apart { .Some(false) } else { .None }
     }
     if from == .Instance && into == .External {
         if takes_over_unwritten(t, w.tys[value].symbol, w.tys[wanted_type].name) { return .Some(true) }

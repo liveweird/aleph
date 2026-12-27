@@ -437,8 +437,8 @@ test "what the arguments, the branches and the receivers do not show is not clai
         expect_rows(
             rows, "$under/branches.kt",
             [
-                "31 handle Candidate calls shop.branches.Handler.handle Candidate",
-                "32 handle Candidate calls shop.branches.Handler.handle Candidate",
+                "31 handle Exact calls shop.branches.Handler.handle Exact",
+                "32 handle Exact calls shop.branches.Handler.handle Exact",
                 "34 handle Candidate calls shop.branches.Fast.handle Candidate",
                 "36 handle Candidate calls shop.branches.Slow.handle Candidate",
                 "38 handle Exact calls shop.branches.Alone.handle Exact",
@@ -881,5 +881,142 @@ test "what is asked for the certainty of a name stays within its bounds sixteen 
         }
         assert launches == 16
         expect_rows(rows, "app/src/main/kotlin/shop/rule_deep.kt", ["31 note Candidate calls shop.nested.note Candidate"])
+    }
+}
+
+test "a declaration that no function written after the parentheses can be passed to is not offered for one" {
+    provide { std.sys.SystemFs } {
+        // A vararg, a class, a type of the language that no function stands for, and a type
+        // parameter bound to one of those. `Any` and a `fun interface` take one, whatever its name.
+        expect_rows(
+            rows_alone("rule_taken")?, "app/src/main/kotlin/shop/rule_taken.kt",
+            [
+                "27 takesVararg Container calls shop.taken.Users Container",
+                "28 takesIterable Container calls shop.taken.Users Container",
+                "29 takesSequence Container calls shop.taken.Users Container",
+                "30 takesArray Container calls shop.taken.Users Container",
+                "31 takesId Container calls shop.taken.Users Container",
+                "32 takesBound Container calls shop.taken.Users Container",
+                "33 takesLateBound Container calls shop.taken.Users Container",
+                "34 takesAny Exact calls shop.taken.takesAny Exact",
+                "35 takesSet Exact calls shop.taken.takesSet Exact",
+            ],
+        )
+    }
+}
+
+test "a package of the repository that begins an import does not make the import its own" {
+    provide { std.sys.SystemFs } {
+        // `shop.vendor.web` is nobody's here; `shop.Tools` is a type of `shop`.
+        expect_rows(
+            rows_alone("rule_prefix")?, "app/src/main/kotlin/shop/rule_prefix.kt",
+            [
+                "15 inject Candidate calls shop.Repo.inject Candidate",
+                "16 made Exact calls shop.Repo.made Exact",
+            ],
+        )
+    }
+}
+
+test "a type that a wildcard may mean otherwise is not claimed to take a function" {
+    provide { std.sys.SystemFs } {
+        // `List` and `Array` are most likely the language's here, and no function stands for them.
+        expect_rows(
+            rows_alone("rule_unsure_type")?, "app/src/main/kotlin/shop/rule_unsure_type.kt",
+            [
+                "12 takesList External calls com.acme.dsl.takesList Candidate []",
+                "13 takesArray External calls com.acme.dsl.takesArray Candidate []",
+            ],
+        )
+    }
+}
+
+/// For each call of a file, `name@line` and the lines of the declarations it is linked to. Overloads
+/// have one name, so only the line tells which was chosen.
+priv fn chosen(file: aleph.core.FileFacts) -> Vec<str> {
+    let files = [file.clone()]
+    let outlines: Vec<aleph.core.FileFacts> = [aleph.core.outline(file.clone())]
+    let settings = [aleph.lang.jvm.SettingsFile { path: "settings.gradle.kts", text: "include(\":app\")" }]
+    let done = aleph.lang.jvm.assemble(all(), settings, ["app/build.gradle.kts"], outlines)
+    let elements = done.elements.clone()
+    let resolver = aleph.lang.jvm.Resolver.build([aleph.lang.kotlin.library()], all(), elements, done.files, outlines)
+    let resolved = resolver.resolve(files[0], 0)
+    for e in resolver.take_external_elements() { elements.push(e.clone()) }
+    let out: Vec<str> = []
+    for r in 0..file.references.len() {
+        if file.references[r].use_as != .Call { continue }
+        let row = "${file.references[r].name}@${file.references[r].line}"
+        for l in resolved.links {
+            if l.reference == r { row.push(" ${elements[l.target].line_start}") }
+        }
+        out.push(row)
+    }
+    out
+}
+
+test "of overloads, the one that all the arguments leave or that is narrowest is chosen" {
+    provide { std.sys.SystemFs } {
+        let rows = chosen(facts_at("overload_choice", "app/src/main/kotlin/shop/overload_choice.kt")?)
+        let expected = [
+            // Told apart by the third argument, or left open where its type is not known: the call is
+            // then one on the class, at line 10, and on neither of the two.
+            "upsert@28 12", "upsert@29 11", "upsert@30 10",
+            // The narrower parameter; a number is no `String`.
+            "keep@31 14", "keep@32 13",
+            // A value that may be none, a type under another name, and one type with other arguments.
+            "opt@33 10", "aliased@34 10", "list@35 10",
+            // No value of a basic type is one of a class that a library declares, nor the other way round.
+            "json@36 21", "json@37 22", "json@38 10",
+            // Type arguments are not compared: neither of two such parameters is the narrower.
+            "take@52 44", "pick@53 44",
+            // An integer written in place may be passed as a wider one, also through `if`, `when` and
+            // a block, so both are left. One that a name holds may not.
+            "count@59 57 65", "count@60 57 65", "count@61 57 65", "count@62 65",
+        ]
+        for wanted in expected { assert "$wanted: ${rows.contains(wanted)}" == "$wanted: true" }
+        // Sixteen calls, one in the arguments of the other, each of two overloads.
+        let nested: u64 = 0
+        for row in rows {
+            if row.starts_with("step@40 ") { nested += 1 }
+            if row.starts_with("step@40 ") { assert row == "step@40 23" }
+        }
+        assert nested == 16
+    }
+}
+
+test "what either of two ways gives is certainly what both are where that is one type" {
+    provide { std.sys.SystemFs } {
+        // One sealed class above both, from `if`, `when`, and seventeen ways in one chain. Not where
+        // both also take over a second type, written or given by the language as `Enum` is to every
+        // enum class, where the type above has type arguments, or where one way is not told.
+        expect_rows(
+            rows_alone("join")?, "app/src/main/kotlin/shop/join.kt",
+            [
+                "43 speak Exact calls shop.join.Animal.speak Exact",
+                "52 speak Exact calls shop.join.Animal.speak Exact",
+                "57 report Exact calls shop.join.Failure.report Exact",
+                "62 feed Candidate calls shop.join.Pet.feed Candidate",
+                "67 sharpen Candidate calls shop.join.Tool.sharpen Candidate",
+                "72 shut Candidate calls shop.join.Box.shut Candidate",
+                "77 speak Candidate calls shop.join.Animal.speak Candidate",
+                "82 speak Exact calls shop.join.Animal.speak Exact",
+                // `Enum` has a `name` of its own, which two enum classes both have.
+                "95 name Candidate reads shop.join.name Candidate",
+                "100 name Exact reads shop.join.name Exact",
+            ],
+        )
+    }
+}
+
+test "a nest of blocks in which a function is refused at every level stays within the steps" {
+    provide { std.sys.SystemFs } {
+        // Each level refuses the repository's `route`, and the name inside asks all of them. Read
+        // from the inside out, this ran out of steps from fourteen levels.
+        let rows = rows_alone("deep_routes")?
+        for row in rows {
+            assert !row.contains("TooMany")
+            assert !row.contains("calls shop.routes.route")
+        }
+        expect_rows(rows, "app/src/main/kotlin/shop/deep_routes.kt", ["27 note Exact calls shop.routes.note Exact"])
     }
 }

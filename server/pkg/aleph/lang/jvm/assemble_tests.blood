@@ -186,3 +186,30 @@ test "a file that was not read says so, and no name carries what a database refu
     assert read == ["Odd.toy FileStatus.Parsed", "Slow.toy FileStatus.Timeout"]
     assert aleph.core.check_revision(unit_plugins(), done.elements) == []
 }
+
+test "what a file that was not read holds as its package is not told" {
+    let slow = unit_file("a/Slow.toy", "", [])
+    slow.status = .Timeout
+    let deep = unit_file("a/Deep.toy", "", [])
+    deep.status = .TooDeep
+    let plain = unit_file("a/Plain.toy", "", [])
+    let faulty = unit_file("a/Faulty.toy", "", [])
+    faulty.status = .Faulty
+    let settings: Vec<SettingsFile> = []
+    let no_paths: Vec<str> = []
+    let done = assemble(unit_plugins(), settings, no_paths, [slow, deep, plain, faulty])
+    let under: Vec<str> = []
+    for e in done.elements {
+        if e.kind != "toy.file" { continue }
+        let .Some(holder) = e.parent else { continue }
+        under.push("${e.name} ${done.elements[holder].name}")
+    }
+    assert under == ["Deep.toy (not read)", "Faulty.toy (default)", "Plain.toy (default)", "Slow.toy (not read)"]
+    let unread: u64 = 0
+    for e in done.elements {
+        if e.name == "(not read)" { unread += 1 }
+    }
+    assert unread == 1
+    let _ = done.number_in_preorder()
+    assert aleph.core.check_revision(unit_plugins(), done.elements) == []
+}

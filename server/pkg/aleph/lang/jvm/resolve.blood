@@ -2,6 +2,9 @@
 /// resolved at a time, against the table of all of them.
 namespace aleph.lang.jvm
 
+/// Functions nested further than this are taken together, as the innermost.
+const MAX_LEVEL: u64 = 64
+
 pub struct Resolver {
     table: Table,
     /// The table's number of each file given to `build`; none for one that was left out.
@@ -59,25 +62,37 @@ pub fn Resolver.resolve(mut r: Resolver, facts: aleph.core.FileFacts, at: u64) -
     let loaded = r.table.load(facts, file)
     r.work.start_file(facts.references.len(), loaded.terms)
     r.outside.start_file(facts)
-    // Imports come last: what one from outside names is shown by how the file uses it.
-    for i in 0..facts.references.len() {
+    // Where the links of each reference start and end, as they are not found in their order.
+    let found: Vec<aleph.core.Link> = []
+    let spans: Vec<(u64, u64)> = []
+    for _ in 0..facts.references.len() {
         out.outcomes.push(missed(.NotFound))
-        if facts.references[i].use_as == .Import { continue }
-        r.work.start_reference()
-        let hit = look_up(r.table, mut r.work, facts, i, loaded)
-        // What was found before the steps ran out may be only a part of what fits.
-        let outcome = if r.work.exhausted() {
-            missed(.TooMany)
-        } else {
-            // Nor is anything certain that was found past a bound or in a circle.
-            if r.work.cut {
-                hit.sure = false
-                hit.inside = .None
+        spans.push((0, 0))
+    }
+    // Imports come last: what one from outside names is shown by how the file uses it.
+    for level in outside_in(facts) {
+        for i in level {
+            r.work.start_reference()
+            let hit = look_up(r.table, mut r.work, facts, i, loaded)
+            let from = found.len()
+            // What was found before the steps ran out may be only a part of what fits.
+            let outcome = if r.work.exhausted() {
+                missed(.TooMany)
+            } else {
+                // Nor is anything certain that was found past a bound or in a circle.
+                if r.work.cut {
+                    hit.sure = false
+                    hit.inside = .None
+                }
+                settle(r.table, mut r.outside, facts, i, hit, mut found)
             }
-            settle(r.table, mut r.outside, facts, i, hit, mut out.links)
+            r.work.end_reference()
+            out.outcomes[i] = outcome
+            spans[i] = (from, found.len())
         }
-        r.work.end_reference()
-        out.outcomes[i] = outcome
+    }
+    for span in spans {
+        for link in span.0..span.1 { out.links.push(found[link].clone()) }
     }
     let imported: Vec<aleph.core.Link> = []
     for i in 0..facts.references.len() {
@@ -89,6 +104,36 @@ pub fn Resolver.resolve(mut r: Resolver, facts: aleph.core.FileFacts, at: u64) -
     }
     r.table.unload(loaded)
     if imported.len() > 0 { out.links = in_order(out.links.view_of(), imported.view_of()) }
+    out
+}
+
+/// The references of a file but its imports, by how many functions written in place that have a
+/// receiver are around each, the outermost first and in their order within a level. What such a
+/// function receives follows from the call it is passed to, which stands a level further out:
+/// taken in this order, each is worked out from one that is remembered. Taken from the inside out,
+/// a deep nest of them would pass the bound of the depth, and what was cut short stays so.
+priv fn outside_in(facts: aleph.core.FileFacts) -> Vec<Vec<u64>> {
+    // A scope is made after the one around it.
+    let levels: Vec<u64> = []
+    for at in 0..facts.scopes.len() {
+        let around = if facts.scopes[at].parent is .Some(p) { levels.get_cloned(p) ?? 0 } else { 0 }
+        let own = if facts.scopes[at].receiver is .Some(_) { 1 } else { 0 }
+        levels.push(if around + own < MAX_LEVEL { around + own } else { MAX_LEVEL })
+    }
+    let out: Vec<Vec<u64>> = []
+    for _ in 0..MAX_LEVEL + 1 { out.push([]) }
+    for i in 0..facts.references.len() {
+        if facts.references[i].use_as == .Import { continue }
+        let scope: Option<u64> = if facts.references[i].term is .Some(term) {
+            if term < facts.terms.len() { .Some(facts.terms[term].scope) } else { .None }
+        } else if facts.references[i].type_ref is .Some(written) {
+            if written < facts.types.len() { .Some(facts.types[written].scope) } else { .None }
+        } else {
+            .None
+        }
+        let level = if scope is .Some(s) { levels.get_cloned(s) ?? 0 } else { 0 }
+        out[level].push(i)
+    }
     out
 }
 

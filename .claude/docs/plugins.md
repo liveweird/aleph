@@ -275,7 +275,7 @@ their local keys, so a renamed file changes one key, its own. A declaration move
 file that was not read keeps what was last read from it.
 
 A **qualified name** is for people and need not be unique: the Gradle project path of a module (its name for the root),
-`<module>/<set>`, the package (`(default)` for none), the path of a file, and for a declaration the package and the
+`<module>/<set>`, the package (`(default)` for none, `(not read)` for the files that were not read), the path of a file, and for a declaration the package and the
 names of what holds it (`<anonymous>` for one without). A receiver is not part of it.
 
 ### Numbering
@@ -484,10 +484,20 @@ named as certain.
 
 **The arguments choose.** The declarations of a name are taken place by place. A place with one that certainly takes the
 arguments ends the search; else all that may take them are kept, and more than one of them is a candidate. A declaration
-whose last parameter is a class of the repository or a basic type takes no function written after the parentheses, and is
-left out like one with too few parameters. Only the type of the first argument is compared: it rules a declaration out, or, where it is the only argument, shows that the
-declaration takes the call. A literal may also be a wider number. A member that replaces one of a supertype hides it.
-Where all are ruled out, they are candidates: a type may be wrong.
+takes no function written after the parentheses where its last parameter is a `vararg`, a class of the repository, a type
+of the language's library that no function stands for (basic types, collections, `Sequence`, arrays and a few more), or a
+type parameter bound to one of these; it is left out like one with too few parameters. Where a wildcard import from
+outside leaves open what such a name means, the language's is assumed, and the declaration is left out as well.
+
+The arguments written in the parentheses, the first eight of them, are compared with the parameters in their places, as
+far as the text shows their types: one that is certainly not taken rules the declaration out, and a declaration certainly
+takes the call only where every argument is certainly taken. Named arguments are not compared. An integer written where
+it is passed, through `if`, `when` and blocks too, may also be a wider number, one that a name holds may not, and no value
+of a basic type is one of a class that a library declares, nor the other way round. Where several certainly take the call,
+the one whose parameters are all at least as narrow as those of every other is chosen, as the compiler does; not where two
+parameters differ in whether they take no value, or one is written under an alias or has type arguments, which are not
+compared. A member that replaces one of a supertype hides it. Where all are ruled out, they are candidates: a type may be
+wrong.
 
 **Only what the source can see is offered.** A private declaration is seen in its file, an internal one in its build
 module, and a declaration of test code only by test code.
@@ -512,14 +522,20 @@ after it and it is not written as a constant is. An import from outside is the e
 A type is known only from what is written or follows simply: a written type, a constructor call, the result of a
 function, a literal, a cast or a type check, the parameter of a function passed to the library, a loop variable. There
 is no inference of generics beyond what the receiver's type arguments show. What comes from one of several ways, as an
-`if`, a `when` or `?:` gives it, has their type where they agree; else what both take over, or the first, unsure. So is
-the type of the items of a collection made from several arguments, and whatever is taken from an unsure value.
+`if`, a `when` or `?:` gives it, has their type where they agree. Else it has what both take over: certainly, where
+each way is certain, the type above has no type arguments, and everything else both take over, written or given by the
+language as `Enum` is to an enum class, is above it too; else it, or the first, unsure. So is the type of the items of a
+collection made from several arguments, and whatever is taken from an unsure value.
 
 ### What is bounded
 
 A file made to be expensive costs itself, never the run: steps per reference and per file, depth 48 for types of terms,
 64 supertypes, 24 levels of a written signature, 64 declarations of one name weighed (more make the name crowded), 8
 alias hops, 64 parameters and type parameters, 4 companions and 64 wildcard imports per file.
+
+The references of a file are resolved from the outside in: those inside more functions that receive something come later.
+What such a function receives follows from a call a level further out, which is then remembered; taken from the inside
+out, a deep nest would pass the bound of the depth.
 
 ## Kind tables
 

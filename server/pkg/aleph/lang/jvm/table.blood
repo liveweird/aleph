@@ -6,6 +6,8 @@ namespace aleph.lang.jvm
 /// Declarations of one name in one place that are still told apart. A larger group is treated as a
 /// whole, so that no lookup costs as much as the group is large.
 const MAX_GROUP: u64 = 64
+/// The arguments of a call that are compared beside the first.
+const MAX_ARGUMENTS: u64 = 7
 /// How deep a written type or an expression of a signature is followed.
 const MAX_SIGNATURE_DEPTH: u64 = 24
 /// Parts of a package or an import that are looked at; no honest name is longer.
@@ -52,6 +54,8 @@ struct Symbol {
     supertypes: Vec<u64>,
     parameters: Vec<Named>,
     type_parameters: Vec<str>,
+    /// What the type parameters must be, as `name:type`.
+    bounds: Vec<str>,
     companions: Vec<u64>,
     constructors: Vec<u64>,
     is_private: bool,
@@ -194,9 +198,6 @@ fn Table.reserve(mut t: Table, outlines: [aleph.core.FileFacts]) {
     t.terms.reserve(terms + SPARE)
 }
 
-/// How many declarations the table holds, and of how many files.
-pub fn Table.size(t: Table) -> (u64, u64) { (t.symbols.len(), t.files.len()) }
-
 priv fn empty_group(owner: Option<u64>, file: u64) -> Group {
     Group { ids: [], count: 0, owner, file, one_owner: true, one_file: true }
 }
@@ -291,7 +292,7 @@ priv fn library_for(t: Table, file_kind: str) -> u64 {
 priv fn blank_symbol(file: u64) -> Symbol {
     Symbol {
         name: "", element: 0, category: .Value, form: .Ordinary, file, owner: .None, frame: 0, receiver: .None,
-        result: .None, body: .None, supertypes: [], parameters: [], type_parameters: [], companions: [], constructors: [],
+        result: .None, body: .None, supertypes: [], parameters: [], type_parameters: [], bounds: [], companions: [], constructors: [],
         is_private: false, is_internal: false, is_static: false, is_override: false, is_inner: false, is_mutable: false,
         is_contract: false, is_functional: false, is_singleton: false, is_companion: false, is_alias: false,
         is_entry: false, is_open: false, generated: .None,
@@ -366,6 +367,7 @@ priv fn copy_type(mut t: Table, facts: aleph.core.FileFacts, at: u64, depth: u64
     }
     if at < facts.types.len() && depth < MAX_SIGNATURE_DEPTH {
         copy.sort = facts.types[at].sort
+        copy.nullable = facts.types[at].nullable
         for i in 0..facts.types[at].name.len() {
             if i < MAX_PARTS { copy.name.push(facts.types[at].name[i].clone()) }
         }
@@ -413,6 +415,7 @@ priv fn copy_term(mut t: Table, facts: aleph.core.FileFacts, at: u64, depth: u64
             count: 0, named: [], has_lambda: false, type_arguments: [], first: .None, result: .None,
         }
         let first: Option<u64> = .None
+        let rest: Vec<Option<u64>> = []
         let result: Option<u64> = .None
         let arguments: Vec<u64> = []
         if facts.terms[at].call is .Some(call) {
@@ -420,12 +423,22 @@ priv fn copy_term(mut t: Table, facts: aleph.core.FileFacts, at: u64, depth: u64
             shape.named = call.named.clone()
             shape.has_lambda = call.has_lambda
             first = call.first
+            for i in 0..call.rest.len() {
+                if i < MAX_ARGUMENTS { rest.push(call.rest[i]) }
+            }
             result = call.result
             for i in 0..call.type_arguments.len() {
                 if i < 8 { arguments.push(call.type_arguments[i]) }
             }
         }
         if first is .Some(f) { shape.first = .Some(copy_term(mut t, facts, f, depth + 1, mut c)) }
+        for one in rest {
+            if one is .Some(a) {
+                shape.rest.push(.Some(copy_term(mut t, facts, a, depth + 1, mut c)))
+            } else {
+                shape.rest.push(.None)
+            }
+        }
         if result is .Some(r) { shape.result = .Some(copy_term(mut t, facts, r, depth + 1, mut c)) }
         for a in arguments { shape.type_arguments.push(copy_type(mut t, facts, a, 0, mut c)) }
         term.call = .Some(shape)
@@ -549,6 +562,10 @@ pub fn Table.add(
             if p >= MAX_PARAMETERS { break }
             symbol.type_parameters.push(facts.declarations[d].signature.type_parameters[p].clone())
         }
+        for p in 0..facts.declarations[d].signature.bounds.len() {
+            if p >= MAX_PARAMETERS { break }
+            symbol.bounds.push(facts.declarations[d].signature.bounds[p].clone())
+        }
         symbol.is_private = facts.declarations[d].properties.visibility == .Some(.Private)
         symbol.is_internal = facts.declarations[d].properties.visibility == .Some(.Module)
         symbol.is_static = facts.declarations[d].properties.is_static == .Some(true)
@@ -619,6 +636,7 @@ fn Table.load(mut t: Table, facts: aleph.core.FileFacts, file: u64) -> Loaded {
         let copy = aleph.core.TypeRef {
             sort: facts.types[i].sort, name: [], arguments: [], receiver: .None, result: .None,
             scope: loaded.scopes.get_cloned(facts.types[i].scope) ?? fallback,
+            nullable: facts.types[i].nullable,
         }
         for p in 0..facts.types[i].name.len() {
             if p < MAX_PARTS { copy.name.push(facts.types[i].name[p].clone()) }
@@ -650,6 +668,10 @@ fn Table.load(mut t: Table, facts: aleph.core.FileFacts, file: u64) -> Loaded {
                 first: .None, result: .None,
             }
             if call.first is .Some(f) { shape.first = .Some(loaded.terms + f) }
+            for one in call.rest {
+                if shape.rest.len() >= MAX_ARGUMENTS { break }
+                if one is .Some(a) { shape.rest.push(.Some(loaded.terms + a)) } else { shape.rest.push(.None) }
+            }
             if call.result is .Some(r) { shape.result = .Some(loaded.terms + r) }
             for a in call.type_arguments {
                 if shape.type_arguments.len() < 8 { shape.type_arguments.push(loaded.types + a) }
