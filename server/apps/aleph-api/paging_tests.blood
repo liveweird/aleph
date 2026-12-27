@@ -55,3 +55,58 @@ test "a parameter is absent, given or unreadable" {
     // Whatever cannot be read may be the parameter a second time.
     assert query_value("name=a&%zz=1", "name") is .Unreadable
 }
+
+/// The one sort key of an accepted query, `refused: why` otherwise.
+priv fn one_key(query: str) -> str {
+    match page_request_by_one(query, ["requestedAt", "id"], "requestedAt", true) {
+        .Ok(page) => {
+            assert page.sort.len() == 1
+            if page.sort[0].descending { "-${page.sort[0].field}" } else { page.sort[0].field.clone() }
+        },
+        .Err(why) => "refused: ${why}",
+    }
+}
+
+test "a list sorted by one field holds one key, its own when none is asked for" {
+    for query in ["", "sort=", "sort=%20", "page=2&pageSize=5"] {
+        assert one_key(query) == "-requestedAt"
+    }
+    assert one_key("sort=requestedAt") == "requestedAt"
+    assert one_key("sort=-requestedAt") == "-requestedAt"
+    assert one_key("sort=id") == "id"
+    assert one_key("sort=-id") == "-id"
+    let .Ok(page) = page_request_by_one("page=2&pageSize=5", ["path"], "path", false) else { assert false; return }
+    assert page.page == 2 && page.page_size == 5 && page.sort[0].field == "path" && !page.sort[0].descending
+}
+
+test "a list sorted by one field refuses two, and what any list refuses" {
+    for query in ["sort=id,requestedAt", "sort=requestedAt,", "sort=id%2Cid"] {
+        assert one_key(query) == "refused: this list is sorted by one field"
+    }
+    for query in ["sort=id&sort=id", "sort=%zz"] {
+        assert one_key(query) == "refused: sort cannot be read or is given twice"
+    }
+    for query in ["sort=status", "sort=-", "page=0", "pageSize=101"] {
+        assert std.text.starts_with(one_key(query), "refused: ")
+    }
+}
+
+test "a text or a choice parameter is taken, left out or refused" {
+    let choices: [str; 2] = ["READY", "DONE"]
+    assert text_param("x=1", "q") is .Ok(.None)
+    let .Ok(.Some(text)) = text_param("q=a%20b", "q") else { assert false; return }
+    assert text == "a b"
+    for query in ["q=a&q=a", "q=%00", "q=%zz"] {
+        let .Err(why) = text_param(query, "q") else { assert false; return }
+        assert why == "q cannot be read or is given twice"
+    }
+    assert choice_param("", "status", choices) is .Ok(.None)
+    let .Ok(.Some(chosen)) = choice_param("status=DONE", "status", choices) else { assert false; return }
+    assert chosen == "DONE"
+    for query in ["status=done", "status=", "status=OTHER", "status=READY,DONE"] {
+        let .Err(why) = choice_param(query, "status", choices) else { assert false; return }
+        assert why == "status is not one of the values this list filters by"
+    }
+    let .Err(twice) = choice_param("status=DONE&status=DONE", "status", choices) else { assert false; return }
+    assert twice == "status cannot be read or is given twice"
+}

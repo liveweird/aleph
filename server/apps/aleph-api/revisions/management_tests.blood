@@ -1,0 +1,55 @@
+namespace aleph_api
+
+@tag("db")
+test "a revision says what it holds, and lists its files" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_revision_operations") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_revision_operations")?
+        let admin = add_admin("admin@example.test")?
+        let person = add_person("Person", "person@example.test")?
+        let token = session_of(admin)?
+        let theirs = session_of(person)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        let job = sql"SELECT job_id FROM revisions WHERE id = $revision".scalar<i64>()?
+        let one = "/api/v1/revisions/${revision}"
+
+        // With no count recorded, everything is zero.
+        let head = "{\"id\":${revision},\"repositoryId\":${repository},\"jobId\":${job},\"status\":\"READY\",\"commit\":{\"id\":\"c0ffee\",\"time\":50,\"summary\":\"A commit\"},\"indexedAt\":100,"
+        assert send(.Get, one, theirs, "").body_text()? == "${head}\"components\":[],\"files\":{\"indexed\":0,\"syntaxErrors\":0,\"skipped\":0,\"noLanguage\":0,\"withoutReferences\":0},\"skipped\":[],\"unlisted\":[],\"plugins\":[],\"bytes\":0,\"lines\":0}"
+        let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) VALUES ($revision, 'files', 'indexed', 6), ($revision, 'files', 'syntax_errors', 2), ($revision, 'files', 'skipped', 3), ($revision, 'files', 'no_language', 4), ($revision, 'files', 'without_references', 1), ($revision, 'skipped', 'TOO_LARGE', 3), ($revision, 'unlisted', 'UNSAFE_PATH', 7), ($revision, 'plugin', 'kotlin', 8), ($revision, 'bytes', '', 900), ($revision, 'lines', '', 80)".exec()?
+        let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, 'worker', '1')".exec()?
+        let full = send(.Get, one, token, "")
+        assert full.status == 200
+        assert full.body_text()? == "${head}\"components\":[{\"component\":\"worker\",\"version\":\"1\"}],\"files\":{\"indexed\":6,\"syntaxErrors\":2,\"skipped\":3,\"noLanguage\":4,\"withoutReferences\":1},\"skipped\":[{\"reason\":\"TOO_LARGE\",\"count\":3}],\"unlisted\":[{\"reason\":\"UNSAFE_PATH\",\"count\":7}],\"plugins\":[{\"plugin\":\"kotlin\",\"files\":8}],\"bytes\":900,\"lines\":80}"
+
+        assert send(.Get, "${one}/files", theirs, "").body_text()? == "{\"items\":[],\"page\":1,\"pageSize\":20,\"total\":0}"
+        seeded_file(revision, "src/A.kt", "INDEXED", .None)?
+        seeded_file(revision, "src/big.kt", "SKIPPED", .Some("TOO_LARGE"))?
+        let a = "{\"path\":\"src/A.kt\",\"status\":\"INDEXED\",\"bytes\":10,\"lines\":10,\"plugin\":\"kotlin\",\"referencesRead\":false}"
+        let big = "{\"path\":\"src/big.kt\",\"status\":\"SKIPPED\",\"skipReason\":\"TOO_LARGE\",\"referencesRead\":false}"
+        assert send(.Get, "${one}/files", theirs, "").body_text()? == "{\"items\":[${a},${big}],\"page\":1,\"pageSize\":20,\"total\":2}"
+        assert send(.Get, "${one}/files?sort=-path&pageSize=1", token, "").body_text()? == "{\"items\":[${big}],\"page\":1,\"pageSize\":1,\"total\":2}"
+        assert send(.Get, "${one}/files?q=a.KT&status=INDEXED", token, "").body_text()? == "{\"items\":[${a}],\"page\":1,\"pageSize\":20,\"total\":1}"
+        for query in ["status=READY", "status=indexed", "sort=bytes", "sort=path,path", "q=a&q=b", "q=%00", "page=0", "pageSize=101"] {
+            assert send(.Get, "${one}/files?${query}", token, "").status == 400
+        }
+
+        for bad in ["abc", "-1", "05", "2147483648"] {
+            assert send(.Get, "/api/v1/revisions/${bad}", token, "").status == 400
+            assert send(.Get, "/api/v1/revisions/${bad}/files", token, "").status == 400
+        }
+        // A replaced one is still served, and says since when; one that is being swept is not.
+        let _ = sql"UPDATE revisions SET status = 'DISCARDED', discarded_at = 200 WHERE id = $revision".exec()?
+        let replaced = send(.Get, one, theirs, "")
+        assert replaced.status == 200 && std.text.contains(replaced.body_text()?, "\"status\":\"DISCARDED\"") && std.text.contains(replaced.body_text()?, "\"indexedAt\":100,\"discardedAt\":200,")
+        assert send(.Get, "${one}/files", theirs, "").status == 200
+        let _ = sql"UPDATE revisions SET status = 'SWEEPING' WHERE id = $revision".exec()?
+        for target in [one.clone(), "${one}/files", "/api/v1/revisions/2147483647", "/api/v1/revisions/2147483647/files"] {
+            let gone = send(.Get, target, token, "")
+            assert gone.status == 404 && std.text.contains(gone.body_text()?, "No such revision")
+        }
+        sql.exec_script("DROP SCHEMA t_revision_operations CASCADE")?
+    }
+}

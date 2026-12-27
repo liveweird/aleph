@@ -1,0 +1,108 @@
+namespace aleph_api
+
+/// A revision in `status` of a new job of the repository, `published` once. The times are those the
+/// status requires.
+priv fn seeded_revision(repository_id: i64, user_id: i64, status: str, published: bool) -> i64 needs { sql.Db } fails { sql.Error } {
+    let job = seeded_job(repository_id, user_id, "SUCCEEDED", 10)?
+    let indexed: Option<i64> = if published { .Some(100) } else { .None }
+    let discarded: Option<i64> = if status == "DISCARDED" || status == "SWEEPING" || status == "SWEPT" { .Some(200) } else { .None }
+    let swept: Option<i64> = if status == "SWEPT" { .Some(300) } else { .None }
+    sql"INSERT INTO revisions (repository_id, job_id, commit_oid, commit_time, commit_summary, status, indexed_at, discarded_at, swept_at) VALUES ($repository_id, $job, 'c0ffee', 50, 'A commit', $status, ${indexed}, ${discarded}, ${swept}) RETURNING id".scalar<i64>()?
+}
+
+/// A file with a plugin, indexed unless `skipped` names why not.
+priv fn seeded_file(revision: i64, path: str, status: str, skipped: Option<str>) needs { sql.Db } fails { sql.Error } {
+    let size: Option<i64> = if status == "SKIPPED" { .None } else { .Some(10) }
+    let plugin: Option<str> = if status == "SKIPPED" { .None } else { .Some("kotlin") }
+    let _ = sql"INSERT INTO files (revision_id, path, blob_oid, bytes, lines, plugin, status, skip_reason) VALUES ($revision, $path, 'b10b', ${size}, ${size}, ${plugin}, $status, ${skipped})".exec()?
+}
+
+priv fn readable_status(id: i64) -> str needs { sql.Db } fails { sql.Error } {
+    match find_revision(id)? {
+        .Some(revision) => revision.status.clone(),
+        .None => "-",
+    }
+}
+
+@tag("db")
+test "a revision is read once published and until it loses rows" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_revision_reads") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_revision_reads")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let repository = job_target("one", admin)?
+        for (status, published, seen) in [("BUILDING", false, "-"), ("READY", true, "READY"), ("DISCARDED", true, "DISCARDED"), ("DISCARDED", false, "-"), ("SWEEPING", true, "-"), ("SWEPT", true, "-")] {
+            assert readable_status(seeded_revision(repository, admin, status, published)?)? == seen
+        }
+        let current = sql"SELECT id FROM revisions WHERE status = 'READY'".scalar<i64>()?
+        let .Some(revision) = find_revision(current)? else { assert false; return }
+        assert revision.repository_id == repository && revision.job_id > 0 && revision.commit_oid == "c0ffee"
+        assert revision.commit_time == 50 && revision.commit_summary == "A commit" && revision.indexed_at == 100 && revision.discarded_at is .None
+        assert find_revision(current + 100)? is .None
+        let _ = sql"UPDATE repositories SET marked_as_deleted = TRUE WHERE id = $repository".exec()?
+        assert readable_status(current)? == "-"
+
+        let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) VALUES ($current, 'skipped', 'TOO_LARGE', 2), ($current, 'files', 'indexed', 5), ($current, 'skipped', 'BINARY', 1)".exec()?
+        let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($current, 'worker', '2'), ($current, 'kotlin', '1')".exec()?
+        let counts: Vec<str> = []
+        for count in revision_counts(current)? { counts.push("${count.metric}.${count.key}=${count.value}") }
+        assert std.text.join(counts, " ") == "files.indexed=5 skipped.BINARY=1 skipped.TOO_LARGE=2"
+        let parts: Vec<str> = []
+        for part in revision_components(current)? { parts.push("${part.component} ${part.version}") }
+        assert std.text.join(parts, ", ") == "kotlin 1, worker 2"
+        assert revision_counts(current + 100)?.len() == 0 && revision_components(current + 100)?.len() == 0
+        sql.exec_script("DROP SCHEMA t_revision_reads CASCADE")?
+    }
+}
+
+/// The paths of a page of files and their number, as `total: path path`.
+priv fn paths(revision: i64, search: Option<str>, status: Option<str>, descending: bool, page: u64, size: u64) -> str needs { sql.Db } fails { sql.Error } {
+    let request = PageRequest { page, page_size: size, sort: [SortKey { field: "path", descending }] }
+    let found = page_of_files(revision, FileFilter { search: search.clone(), status: status.clone() }, request)?
+    let out = "${found.total}:"
+    for file in found.files.view_of() { out.push(" ${file.path}") }
+    out
+}
+
+@tag("db")
+test "the files of a revision are filtered literally, in any case, ordered by their bytes and paged" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_revision_files") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_revision_files")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        let other = seeded_revision(job_target("two", admin)?, admin, "READY", true)?
+        assert paths(revision, .None, .None, false, 1, 20)? == "0:"
+        seeded_file(revision, "b.kt", "INDEXED", .None)?
+        seeded_file(revision, "B.kt", "SYNTAX_ERRORS", .None)?
+        seeded_file(revision, "a_100%.kt", "SKIPPED", .Some("TOO_LARGE"))?
+        seeded_file(revision, "Żółć/Łódź.kt", "INDEXED", .None)?
+        seeded_file(other, "elsewhere.kt", "INDEXED", .None)?
+
+        // By bytes, not by the alphabet: capitals before small letters, accented ones last.
+        assert paths(revision, .None, .None, false, 1, 20)? == "4: B.kt a_100%.kt b.kt Żółć/Łódź.kt"
+        assert paths(revision, .None, .None, true, 1, 20)? == "4: Żółć/Łódź.kt b.kt a_100%.kt B.kt"
+        assert paths(revision, .None, .None, false, 2, 3)? == "4: Żółć/Łódź.kt"
+        assert paths(revision, .None, .None, false, 3, 3)? == "4:"
+        assert paths(revision, .Some("b.KT"), .None, false, 1, 20)? == "2: B.kt b.kt"
+        assert paths(revision, .Some("żÓŁĆ/ł"), .None, false, 1, 20)? == "1: Żółć/Łódź.kt"
+        assert paths(revision, .Some("%"), .None, false, 1, 20)? == "1: a_100%.kt"
+        assert paths(revision, .Some("_"), .None, false, 1, 20)? == "1: a_100%.kt"
+        assert paths(revision, .Some("' OR 1=1 --"), .None, false, 1, 20)? == "0:"
+        assert paths(revision, .None, .Some("INDEXED"), false, 1, 20)? == "2: b.kt Żółć/Łódź.kt"
+        assert paths(revision, .Some("kt"), .Some("SYNTAX_ERRORS"), false, 1, 20)? == "1: B.kt"
+        assert paths(revision, .Some("elsewhere"), .None, false, 1, 20)? == "0:"
+
+        let _ = sql"UPDATE files SET references_read = TRUE, syntax_errors = 0, element_id = 7 WHERE path = 'b.kt'".exec()?
+        let all = page_of_files(revision, FileFilter { search: .None, status: .None }, PageRequest { page: 1, page_size: 20, sort: [SortKey { field: "path", descending: false }] })?
+        let shown: Vec<str> = []
+        for file in all.files.view_of() {
+            shown.push("${file.status} ${file.skip_reason.clone() ?? "-"} ${file.bytes ?? -1} ${file.lines ?? -1} ${file.syntax_errors ?? -1} ${file.plugin.clone() ?? "-"} ${file.element_id ?? -1} ${file.references_read}")
+        }
+        assert std.text.join(shown, "; ") == "SYNTAX_ERRORS - 10 10 -1 kotlin -1 false; SKIPPED TOO_LARGE -1 -1 -1 - -1 false; INDEXED - 10 10 0 kotlin 7 true; INDEXED - 10 10 -1 kotlin -1 false"
+        sql.exec_script("DROP SCHEMA t_revision_files CASCADE")?
+    }
+}

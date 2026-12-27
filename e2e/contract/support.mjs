@@ -4,6 +4,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { appendFileSync } from "node:fs";
+import { setTimeout as pause } from "node:timers/promises";
 import { createContract, loadSpec } from "./conformance.mjs";
 
 export const BASE_URL = process.env.E2E_BASE_URL ?? "http://127.0.0.1:8098";
@@ -13,6 +14,10 @@ export const NO_SUCH_ID = 2_147_483_647;
 export const BOGUS_TOKEN = "not-a-session-token";
 /** Values the contract calls a bad id: not only digits, a leading zero or out of range. */
 export const BAD_IDS = ["abc", "-1", "+5", "05", "2147483648"];
+/** The fixture folder whose repository every test may read and none changes or removes. */
+export const SHARED_LOCATION = "shared";
+/** The fixture folder of the repository that index-jobs.test.mjs registers and changes. */
+export const SCRATCH_LOCATION = "scratch";
 
 const coverageFile = process.env.CONTRACT_COVERAGE_FILE;
 
@@ -91,4 +96,65 @@ export async function deletedUser() {
 export async function readUser(id) {
   const { token } = await admin();
   return (await call("getUser", { token, params: { id }, expect: 200 })).body;
+}
+
+/**
+ * Waits for the worker to have looked at the folder of fixtures: it does at its start, then every
+ * minute.
+ *
+ * @param {string} location
+ */
+export async function candidate(location) {
+  const { token } = await admin();
+  for (let second = 0; second < 70; second += 1) {
+    const { body } = await call("listRepositoryCandidates", { token, expect: 200 });
+    if (body.items.some((/** @type {{ location: string }} */ item) => item.location === location)) return;
+    await pause(1000);
+  }
+  throw new Error(`The worker lists no folder "${location}"`);
+}
+
+/**
+ * Waits until the worker has ended a job.
+ *
+ * @param {number} id
+ * @returns {Promise<any>} The job as it ended.
+ */
+export async function endedJob(id) {
+  const { token } = await admin();
+  for (let attempt = 0; attempt < 600; attempt += 1) {
+    const { body } = await call("getIndexJob", { token, params: { id }, expect: 200 });
+    if (body.status !== "PENDING" && body.status !== "RUNNING") return body;
+    await pause(100);
+  }
+  throw new Error(`Index job ${id} did not end within a minute`);
+}
+
+/** @param {string} location */
+export async function repositoryAt(location) {
+  const { token } = await admin();
+  const { body } = await call("listRepositories", { token, query: { pageSize: 100 }, expect: 200 });
+  return body.items.find((/** @type {{ location: string }} */ repository) => repository.location === location);
+}
+
+/**
+ * The repository of the shared fixture, registered by whoever asks first, once it has a revision.
+ * Test files run side by side, so the registration may be someone else's.
+ *
+ * @returns {Promise<any>} The repository as `getRepository` answers it.
+ */
+export async function sharedRepository() {
+  const { token } = await admin();
+  let found = await repositoryAt(SHARED_LOCATION);
+  if (!found) {
+    await candidate(SHARED_LOCATION);
+    const made = await call("createRepository", { token, body: { name: "E2E shared", location: SHARED_LOCATION } });
+    found = made.status === 201 ? made.body : await repositoryAt(SHARED_LOCATION);
+    if (!found) throw new Error(`The shared repository was not registered: ${made.status}`);
+  }
+  if (!found.currentRevision) {
+    const job = await endedJob(found.latestJob.id);
+    if (job.status !== "SUCCEEDED") throw new Error(`The shared repository was not indexed: ${job.status} ${job.errorCode ?? ""}`);
+  }
+  return (await call("getRepository", { token, params: { id: found.id }, expect: 200 })).body;
 }

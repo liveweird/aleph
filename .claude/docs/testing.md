@@ -41,9 +41,22 @@ own, and runs the tests inside its network namespace. A second `make test-contra
 because every test makes its own accounts. After a server change, `make e2e-up` rebuilds and restarts.
 
 `fixtures/repos.sh` fills the volume the test stack's worker reads with Git repositories, some of which the worker must
-refuse. `contract/repositories.test.mjs` compares the candidates the API lists with what the script made: a change to the
-script changes that list. A location is registered once at a time and the files run side by side, so every test that
-registers a fixture is in that one file.
+refuse. `contract/repositories.test.mjs` and the journeys compare what the API lists with what the script made: a change
+to the script changes those lists.
+
+The `fixtures` service empties and fills that folder each time it runs, and `docker compose start worker` runs it again,
+because the worker depends on it. To keep what you changed in the folder, start the stopped worker container itself with
+`docker start`.
+
+A location is registered once at a time and the files run side by side, so each folder has one owner:
+
+| Folder | Registered by | Others may |
+|---|---|---|
+| `plain`, `bare.git`, `group/nested`, `with space` | `repositories.test.mjs` | not touch it |
+| `scratch` | `index-jobs.test.mjs`, which changes its jobs and removes it | not touch it |
+| `shared` | whoever calls `sharedRepository()` (`support.mjs`) first; it stays registered | read it |
+
+`sharedRepository()` waits until the repository has a revision, so a test of anything a revision holds starts there.
 
 ### What a run checks
 

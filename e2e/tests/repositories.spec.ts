@@ -8,7 +8,7 @@ import { dialog, expect, expectScheme, newUser, rowAction, scan, signIn, test, u
 test.describe.configure({ mode: "default" });
 
 /** What the worker finds and may be added, in the order the list has them. */
-const FIT = ["bare.git", "group/nested", "plain", "with space"];
+const FIT = ["bare.git", "group/nested", "plain", "scratch", "shared", "with space"];
 const REFUSED = 6;
 
 async function removeAll(): Promise<void> {

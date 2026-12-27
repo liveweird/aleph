@@ -1,0 +1,123 @@
+/// The operations on index jobs. Who may call each is in `routes.blood`.
+namespace aleph_api
+
+priv const JOB_STATUSES: [str; 5] = ["PENDING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"]
+priv const JOB_FINISHED: str = "The job has ended, so there is nothing to cancel"
+
+@derive(std.Json)
+pub struct JobResponse {
+    pub id: i64,
+    @std.Json(rename: "repositoryId") pub repository_id: i64,
+    pub status: str,
+    @std.Json(rename: "requestedByUserId") pub requested_by_user_id: i64,
+    @std.Json(rename: "requestedAt") pub requested_at: i64,
+    @std.Json(rename: "startedAt", omit_empty) pub started_at: Option<i64>,
+    @std.Json(rename: "finishedAt", omit_empty) pub finished_at: Option<i64>,
+    pub attempt: i64,
+    @std.Json(rename: "maxAttempts") pub max_attempts: i64,
+    @std.Json(rename: "cancelRequestedAt", omit_empty) pub cancel_requested_at: Option<i64>,
+    @std.Json(omit_empty) pub phase: Option<str>,
+    @std.Json(rename: "filesDone") pub files_done: i64,
+    @std.Json(rename: "filesTotal", omit_empty) pub files_total: Option<i64>,
+    @std.Json(rename: "revisionId", omit_empty) pub revision_id: Option<i64>,
+    @std.Json(rename: "errorCode", omit_empty) pub error_code: Option<str>,
+    @std.Json(rename: "errorDetail", omit_empty) pub error_detail: Option<str>,
+}
+
+@derive(std.Json)
+priv struct JobPage {
+    items: Vec<JobResponse>,
+    page: u64,
+    @std.Json(rename: "pageSize") page_size: u64,
+    total: i64,
+}
+
+@derive(std.Json)
+priv struct JobRequested {
+    job: JobResponse,
+    coalesced: bool,
+}
+
+pub fn job_response(job: JobRecord) -> JobResponse {
+    JobResponse {
+        id: job.id, repository_id: job.repository_id, status: job.status.clone(), requested_by_user_id: job.requested_by_user_id,
+        requested_at: job.requested_at, started_at: job.started_at, finished_at: job.finished_at, attempt: job.attempt,
+        max_attempts: job.max_attempts, cancel_requested_at: job.cancel_requested_at, phase: job.phase.clone(),
+        files_done: job.files_done, files_total: job.files_total, revision_id: job.revision_id,
+        error_code: job.error_code.clone(), error_detail: job.error_detail.clone(),
+    }
+}
+
+priv fn no_such_job() -> http.Response { http.problem(404, "No such index job") }
+
+pub fn list_index_jobs(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let id: i64 = match path_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    let query: str = match query_of(req) {
+        .Ok(found) => found.clone(),
+        .Err(refusal) => return move refusal,
+    }
+    let page: PageRequest = match page_request_by_one(query, ["requestedAt", "id"], "requestedAt", true) {
+        .Ok(found) => move found,
+        .Err(why) => return bad_request(why),
+    }
+    let status: Option<str> = match choice_param(query, "status", JOB_STATUSES) {
+        .Ok(found) => found.clone(),
+        .Err(why) => return bad_request(why),
+    }
+    let .Some(found) = page_of_jobs(id, status, page)? else { return no_such_repository() }
+    let items: Vec<JobResponse> = []
+    for job in found.jobs.view_of() { items.push(job_response(job)) }
+    http.Response.json(200, JobPage { items, page: page.page, page_size: page.page_size, total: found.total })
+}
+
+pub fn get_index_job(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let id: i64 = match path_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    let .Some(job) = find_job(id)? else { return no_such_job() }
+    http.Response.json(200, job_response(job))
+}
+
+pub fn request_index_job(who: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, Audit } fails { sql.Error } {
+    let id: i64 = match path_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    match request_job(id, who.user_id, now_ms())? {
+        .Queued(job) => {
+            Audit.record("index_job.requested", [("by_user_id", "${who.user_id}"), ("repository_id", "${id}"), ("job_id", "${job.id}")])
+            http.Response.json(202, JobRequested { job: job_response(job), coalesced: false })
+        },
+        .Coalesced(job) => http.Response.json(202, JobRequested { job: job_response(job), coalesced: true }),
+        .NotFound => no_such_repository(),
+    }
+}
+
+pub fn cancel_index_job(who: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, Audit } fails { sql.Error } {
+    let id: i64 = match path_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    match cancel_job(id, now_ms())? {
+        .Cancelled(job) => {
+            record_cancel(who, job)
+            http.Response.json(202, job_response(job))
+        },
+        .Asked(job) => {
+            record_cancel(who, job)
+            http.Response.json(202, job_response(job))
+        },
+        .AlreadyAsked(job) => http.Response.json(202, job_response(job)),
+        .Finished => conflict("index-job-finished", JOB_FINISHED),
+        .NotFound => no_such_job(),
+    }
+}
+
+/// `status` tells whether the job ended there and then, or its worker has yet to end it.
+priv fn record_cancel(who: Principal, job: JobRecord) needs { Audit } {
+    Audit.record("index_job.cancel_requested", [("by_user_id", "${who.user_id}"), ("repository_id", "${job.repository_id}"), ("job_id", "${job.id}"), ("status", job.status.clone())])
+}

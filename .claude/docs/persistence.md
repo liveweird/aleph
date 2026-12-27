@@ -54,6 +54,11 @@ it cancels the open one: a `PENDING` job becomes `CANCELLED`, a `RUNNING` one ge
 to act on. `phase`, `files_done`, `files_total` and `current_path` are its progress, `running_ms` its running time, and
 `revision_id` the revision it builds: it is the published one only once the job has `SUCCEEDED`.
 
+The API asks for a job under the repository's row lock, so two requests end up with one job. It cancels under the job's
+row lock, so no worker claims or ends the job in between. Its reads give `phase` only for a `RUNNING` job, `revision_id`
+only for a `SUCCEEDED` one and the error columns only for a `FAILED` one. A repository's latest job is the one with the
+highest id, which is the open one if there is one.
+
 ## Revisions
 
 - At most one revision of a repository is `BUILDING` and one `READY`; two partial unique indexes hold it.

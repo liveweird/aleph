@@ -7,10 +7,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
-import { admin, BAD_IDS, BASE_URL, BOGUS_TOKEN, call, NO_SUCH_ID, newSession, unique } from "./support.mjs";
+import {
+  admin,
+  BAD_IDS,
+  BASE_URL,
+  BOGUS_TOKEN,
+  call,
+  NO_SUCH_ID,
+  newSession,
+  SCRATCH_LOCATION,
+  SHARED_LOCATION,
+  unique,
+} from "./support.mjs";
 
-/** What can be registered. */
+/** What can be registered, and is by this file only. */
 const FIT = ["bare.git", "group/nested", "plain", "with space"];
+/** What can be registered too, and other files do while this one runs. */
+const OTHERS = [SCRATCH_LOCATION, SHARED_LOCATION];
 /** What the worker or the API refuses, and why. */
 const REFUSED = {
   borrowing: "ALTERNATES",
@@ -22,7 +35,16 @@ const REFUSED = {
 };
 
 /** @typedef {{ location: string, status: string, refusal?: string, isRegistered: boolean }} Candidate */
-/** @typedef {{ id: number, name: string, location: string, createdAt: number }} Repository */
+/** @typedef {{ id: number, name: string, location: string, createdAt: number, latestJob?: any, currentRevision?: any }} Repository */
+
+/**
+ * What of a repository stays while the worker indexes it: its jobs and revisions move on.
+ *
+ * @param {Repository} repository
+ */
+function identity({ id, name, location, createdAt }) {
+  return { id, name, location, createdAt };
+}
 
 /** @returns {Promise<Candidate[]>} */
 async function candidates() {
@@ -61,7 +83,7 @@ async function remove(id) {
 test.before(async () => {
   // The worker scans at its start, then every minute.
   for (let second = 0; second < 70; second += 1) {
-    if ((await candidates()).length === FIT.length + Object.keys(REFUSED).length) break;
+    if ((await candidates()).length === FIT.length + OTHERS.length + Object.keys(REFUSED).length) break;
     await pause(1000);
   }
   // A run that was cut short may have left the fixtures registered.
@@ -76,12 +98,12 @@ test("the candidates are what the worker found, those that fit first", async () 
   const { body } = await call("listRepositoryCandidates", { token, expect: 200 });
   const { items, truncated } = /** @type {{ items: Candidate[], truncated: boolean }} */ (body);
   assert.equal(truncated, false);
-  assert.ok(items.every((item) => !item.isRegistered));
+  assert.ok(items.every((item) => OTHERS.includes(item.location) || !item.isRegistered));
   assert.deepEqual(
     items.map((item) => item.status),
-    [...FIT.map(() => "OK"), ...Object.keys(REFUSED).map(() => "REFUSED")],
+    [...FIT, ...OTHERS].map(() => "OK").concat(Object.keys(REFUSED).map(() => "REFUSED")),
   );
-  assert.deepEqual(items.filter((item) => item.status === "OK").map((item) => item.location).sort(), FIT);
+  assert.deepEqual(items.filter((item) => item.status === "OK").map((item) => item.location).sort(), [...FIT, ...OTHERS].sort());
   assert.ok(items.every((item) => (item.status === "OK") === (item.refusal === undefined)));
   const refused = items.filter((item) => item.status === "REFUSED").map((item) => [item.location, item.refusal]);
   assert.deepEqual(Object.fromEntries(refused), REFUSED);
@@ -91,24 +113,29 @@ test("a registered candidate is returned at its Location, without a path of the 
   const { token } = await admin();
   const name = `E2E ${unique()}`;
   const created = await call("createRepository", { token, body: { name: `  ${name} `, location: "with space" }, expect: 201 });
-  const { id, createdAt } = created.body;
+  const { id, createdAt, latestJob } = created.body;
   t.after(() => remove(id));
 
-  assert.deepEqual(created.body, { id, name, location: "with space", createdAt });
+  assert.deepEqual(identity(created.body), { id, name, location: "with space", createdAt });
+  // The first index job is queued with the repository; the worker may have taken it already.
+  assert.equal(latestJob.repositoryId, id);
+  assert.equal(latestJob.requestedAt, createdAt);
   assert.ok(Math.abs(Date.now() - createdAt) < 60_000, "createdAt is now");
   const location = created.headers.get("location");
   assert.ok(location, "201 carries a Location header");
   assert.equal(new URL(location, BASE_URL).pathname, `/api/v1/repositories/${id}`);
-  assert.deepEqual((await call("getRepository", { token, params: { id }, expect: 200 })).body, created.body);
+  assert.deepEqual(identity((await call("getRepository", { token, params: { id }, expect: 200 })).body), identity(created.body));
   // It stays listed, and says that it is registered.
-  const listed = (await candidates()).filter((item) => item.isRegistered);
+  const listed = (await candidates()).filter((item) => item.isRegistered && !OTHERS.includes(item.location));
   assert.deepEqual(listed, [{ location: "with space", status: "OK", isRegistered: true }]);
 
   // Every signed-in user reads.
   const { token: theirs } = await newSession();
-  assert.deepEqual((await call("getRepository", { token: theirs, params: { id }, expect: 200 })).body, created.body);
+  assert.deepEqual(identity((await call("getRepository", { token: theirs, params: { id }, expect: 200 })).body), identity(created.body));
   const found = await call("listRepositories", { token: theirs, query: { q: name.toUpperCase() }, expect: 200 });
-  assert.deepEqual(found.body, { items: [created.body], page: 1, pageSize: 20, total: 1 });
+  const { items, ...page } = found.body;
+  assert.deepEqual(page, { page: 1, pageSize: 20, total: 1 });
+  assert.deepEqual(items.map(identity), [identity(created.body)]);
 });
 
 test("only a candidate with status OK is registered", async (t) => {
@@ -186,7 +213,7 @@ test("a repository is renamed, then removed, and its location is free again", as
   const name = `E2E ${unique()}`;
 
   await call("updateRepository", { token, params, body: { name }, expect: 204 });
-  assert.deepEqual((await call("getRepository", { token, params, expect: 200 })).body, { ...repository, name });
+  assert.deepEqual(identity((await call("getRepository", { token, params, expect: 200 })).body), identity({ ...repository, name }));
   await call("updateRepository", { token, params, body: { name: "  " }, expect: 400 });
   await call("updateRepository", { token, params, rawBody: "{ not json", expect: 400 });
 
@@ -229,5 +256,5 @@ test("a regular user changes nothing and sees no candidates", async (t) => {
   await call("updateRepository", { token, params, body: { name: unique() }, expect: 403 });
   await call("updateRepository", { token, params: { id: "abc" }, rawBody: "{ not json", expect: 403 });
   await call("deleteRepository", { token, params, expect: 403 });
-  assert.deepEqual((await call("getRepository", { token, params, expect: 200 })).body, repository);
+  assert.deepEqual(identity((await call("getRepository", { token, params, expect: 200 })).body), identity(repository));
 });

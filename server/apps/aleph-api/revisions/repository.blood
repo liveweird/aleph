@@ -1,0 +1,124 @@
+/// Revisions as the API reads them: only one that was published, is current or was replaced a short
+/// while ago, and belongs to a repository that was not removed.
+namespace aleph_api
+
+@derive(sql.Row)
+pub struct RevisionSummaryRecord {
+    pub id: i64,
+    pub commit_oid: str,
+    pub commit_time: i64,
+    pub commit_summary: str,
+    pub indexed_at: i64,
+}
+
+@derive(sql.Row)
+pub struct RevisionRecord {
+    pub id: i64,
+    pub repository_id: i64,
+    pub job_id: i64,
+    pub status: str,
+    pub commit_oid: str,
+    pub commit_time: i64,
+    pub commit_summary: str,
+    pub indexed_at: i64,
+    pub discarded_at: Option<i64>,
+}
+
+/// A revision that may be read: `READY`, or replaced and still whole. A `DISCARDED` one without
+/// `indexed_at` was given up half written; a `SWEEPING` or `SWEPT` one has lost rows.
+pub fn find_revision(id: i64) -> Option<RevisionRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT v.id, v.repository_id, v.job_id, v.status, v.commit_oid, v.commit_time, v.commit_summary, v.indexed_at, v.discarded_at FROM revisions AS v JOIN repositories AS r ON r.id = v.repository_id AND NOT r.marked_as_deleted WHERE v.id = $id AND (v.status = 'READY' OR (v.status = 'DISCARDED' AND v.indexed_at IS NOT NULL))".query_opt<RevisionRecord>()?
+}
+
+@derive(sql.Row)
+pub struct CountRecord {
+    pub metric: str,
+    pub key: str,
+    pub value: i64,
+}
+
+@derive(sql.Row)
+pub struct ComponentRecord {
+    pub component: str,
+    pub version: str,
+}
+
+/// What a revision holds and what made it. Both stay when the revision is swept.
+pub fn revision_counts(id: i64) -> Vec<CountRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT metric, key, value FROM revision_counts WHERE revision_id = $id ORDER BY metric, key".query_as<CountRecord>()?
+}
+
+pub fn revision_components(id: i64) -> Vec<ComponentRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT component, version FROM revision_components WHERE revision_id = $id ORDER BY component".query_as<ComponentRecord>()?
+}
+
+@derive(sql.Row)
+pub struct FileRecord {
+    pub path: str,
+    pub status: str,
+    pub skip_reason: Option<str>,
+    pub bytes: Option<i64>,
+    pub lines: Option<i64>,
+    pub syntax_errors: Option<i64>,
+    pub plugin: Option<str>,
+    pub element_id: Option<i64>,
+    pub references_read: bool,
+}
+
+pub struct FileRecords {
+    /// How many match, on every page together.
+    pub total: i64,
+    pub files: Vec<FileRecord>,
+}
+
+/// One row of a page. A page past the end is one row with the total and nothing else.
+@derive(sql.Row)
+priv struct FilePageRow {
+    total: i64,
+    path: Option<str>,
+    status: Option<str>,
+    skip_reason: Option<str>,
+    bytes: Option<i64>,
+    lines: Option<i64>,
+    syntax_errors: Option<i64>,
+    plugin: Option<str>,
+    element_id: Option<i64>,
+    references_read: Option<bool>,
+}
+
+pub struct FileFilter {
+    /// Text the path holds, in any case.
+    pub search: Option<str>,
+    pub status: Option<str>,
+}
+
+/// A page of the files of a revision, ordered by path, byte by byte. `strpos` takes its text
+/// literally; the case is folded by the database's own rules, not by the bytewise ones of the column.
+pub fn page_of_files(revision: i64, filter: FileFilter, page: PageRequest) -> FileRecords needs { sql.Db } fails { sql.Error } {
+    let search: sql.Query = match filter.search {
+        .Some(part) => sql"AND strpos(lower(path COLLATE \"default\"), lower(${part})) > 0",
+        .None => sql.frag(""),
+    }
+    let status: sql.Query = match filter.status {
+        .Some(wanted) => sql"AND status = ${wanted}",
+        .None => sql.frag(""),
+    }
+    let descending = page.sort[0].descending
+    let within: sql.Query = if descending { sql.frag("path DESC") } else { sql.frag("path ASC") }
+    let order: sql.Query = if descending { sql.frag("path DESC") } else { sql.frag("path ASC") }
+    let limit = page.page_size.to_i64()
+    let offset = (page.page - 1).to_i64() * limit
+    let rows: Vec<FilePageRow> = sql"WITH matching AS (SELECT path, status, skip_reason, bytes, lines, syntax_errors, plugin, element_id, references_read FROM files WHERE revision_id = $revision ${search} ${status}), shown AS (SELECT * FROM matching ORDER BY ${within} LIMIT ${limit} OFFSET ${offset}) SELECT counted.total, shown.* FROM (SELECT count(*) AS total FROM matching) AS counted LEFT JOIN shown ON TRUE ORDER BY ${order}".query_as<FilePageRow>()?
+    let total: i64 = 0
+    let files: Vec<FileRecord> = []
+    for row in rows {
+        total = row.total
+        let .Some(path) = row.path else { continue }
+        files.push(FileRecord {
+            path: path.clone(), status: row.status.clone() ?? "", skip_reason: row.skip_reason.clone(), bytes: row.bytes,
+            lines: row.lines, syntax_errors: row.syntax_errors, plugin: row.plugin.clone(), element_id: row.element_id,
+            references_read: row.references_read ?? false,
+        })
+    }
+    FileRecords { total, files }
+}

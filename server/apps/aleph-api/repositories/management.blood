@@ -27,6 +27,8 @@ priv struct RepositoryResponse {
     name: str,
     location: str,
     @std.Json(rename: "createdAt") created_at: i64,
+    @std.Json(rename: "currentRevision", omit_empty) current_revision: Option<RevisionSummaryResponse>,
+    @std.Json(rename: "latestJob", omit_empty) latest_job: Option<JobResponse>,
 }
 
 @derive(std.Json)
@@ -48,8 +50,20 @@ priv struct RepositoryUpdateRequest {
     name: str,
 }
 
-priv fn repository_response(repository: RepositoryRecord) -> RepositoryResponse {
-    RepositoryResponse { id: repository.id, name: repository.name.clone(), location: repository.location.clone(), created_at: repository.created_at }
+priv fn repository_response(overview: RepositoryOverview) -> RepositoryResponse {
+    let repository = overview.repository
+    let current_revision: Option<RevisionSummaryResponse> = match overview.current_revision {
+        .Some(revision) => .Some(revision_summary(revision)),
+        .None => .None,
+    }
+    let latest_job: Option<JobResponse> = match overview.latest_job {
+        .Some(job) => .Some(job_response(job)),
+        .None => .None,
+    }
+    RepositoryResponse {
+        id: repository.id, name: repository.name.clone(), location: repository.location.clone(), created_at: repository.created_at,
+        current_revision, latest_job,
+    }
 }
 
 priv fn no_such_repository() -> http.Response { http.problem(404, "No such repository") }
@@ -72,17 +86,17 @@ pub fn list_repository_candidates() -> http.Response needs { sql.Db } fails { sq
 }
 
 pub fn list_repositories(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
-    let query: str = try { std.bytes.to_str(req.query())? } catch {
-        std.Malformed { .. } => return bad_request("The query cannot be read"),
+    let query: str = match query_of(req) {
+        .Ok(found) => found.clone(),
+        .Err(refusal) => return move refusal,
     }
     let page: PageRequest = match page_request(query, ["id", "name"]) {
         .Ok(found) => move found,
         .Err(why) => return bad_request(why),
     }
-    let search: Option<str> = match query_value(query, "q") {
-        .Absent => .None,
-        .Given(text) => .Some(text.clone()),
-        .Unreadable => return bad_request("q cannot be read or is given twice"),
+    let search: Option<str> = match text_param(query, "q") {
+        .Ok(found) => found.clone(),
+        .Err(why) => return bad_request(why),
     }
     let found = page_of_repositories(search, page)?
     let items: Vec<RepositoryResponse> = []
@@ -108,7 +122,8 @@ pub fn create_repository(who: Principal, req: http.Request) -> http.Response nee
     match register_repository(new)? {
         .Added { id, job_id } => {
             Audit.record("repository.created", [("by_user_id", "${who.user_id}"), ("repository_id", "${id}"), ("name", new.name.clone()), ("location", new.location.clone()), ("job_id", "${job_id}")])
-            let stored = RepositoryRecord { id, name: new.name.clone(), location: new.location.clone(), created_at: new.now }
+            // Read back, so that the answer shows the job that now waits.
+            let .Some(stored) = find_repository(id)? else { return no_such_repository() }
             http.Response.json(201, repository_response(stored)).with_header("Location", "/api/v1/repositories/${id}")
         },
         .NotCandidate => conflict("repository-not-a-candidate", NOT_A_CANDIDATE),

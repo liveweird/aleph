@@ -1,0 +1,174 @@
+/// The operations on revisions. Who may call each is in `routes.blood`. Elements, dependencies and
+/// how references resolved are left out of a revision until the pipeline records them.
+namespace aleph_api
+
+priv const FILE_STATUSES: [str; 3] = ["INDEXED", "SYNTAX_ERRORS", "SKIPPED"]
+
+@derive(std.Json)
+pub struct CommitResponse {
+    pub id: str,
+    pub time: i64,
+    pub summary: str,
+}
+
+@derive(std.Json)
+pub struct RevisionSummaryResponse {
+    pub id: i64,
+    pub commit: CommitResponse,
+    @std.Json(rename: "indexedAt") pub indexed_at: i64,
+}
+
+@derive(std.Json)
+priv struct ComponentResponse {
+    component: str,
+    version: str,
+}
+
+@derive(std.Json, Copy)
+priv struct FileTotals {
+    indexed: i64,
+    @std.Json(rename: "syntaxErrors") syntax_errors: i64,
+    skipped: i64,
+    @std.Json(rename: "noLanguage") no_language: i64,
+    /// A part of `indexed`, not a group of its own.
+    @std.Json(rename: "withoutReferences") without_references: i64,
+}
+
+@derive(std.Json)
+priv struct ReasonCount {
+    reason: str,
+    count: i64,
+}
+
+@derive(std.Json)
+priv struct PluginCount {
+    plugin: str,
+    files: i64,
+}
+
+@derive(std.Json)
+priv struct RevisionResponse {
+    id: i64,
+    @std.Json(rename: "repositoryId") repository_id: i64,
+    @std.Json(rename: "jobId") job_id: i64,
+    status: str,
+    commit: CommitResponse,
+    @std.Json(rename: "indexedAt") indexed_at: i64,
+    @std.Json(rename: "discardedAt", omit_empty) discarded_at: Option<i64>,
+    components: Vec<ComponentResponse>,
+    files: FileTotals,
+    skipped: Vec<ReasonCount>,
+    unlisted: Vec<ReasonCount>,
+    plugins: Vec<PluginCount>,
+    bytes: i64,
+    lines: i64,
+}
+
+@derive(std.Json)
+priv struct FileResponse {
+    path: str,
+    status: str,
+    @std.Json(rename: "skipReason", omit_empty) skip_reason: Option<str>,
+    @std.Json(omit_empty) bytes: Option<i64>,
+    @std.Json(omit_empty) lines: Option<i64>,
+    @std.Json(rename: "syntaxErrors", omit_empty) syntax_errors: Option<i64>,
+    @std.Json(omit_empty) plugin: Option<str>,
+    @std.Json(rename: "elementId", omit_empty) element_id: Option<i64>,
+    @std.Json(rename: "referencesRead") references_read: bool,
+}
+
+@derive(std.Json)
+priv struct FilePage {
+    items: Vec<FileResponse>,
+    page: u64,
+    @std.Json(rename: "pageSize") page_size: u64,
+    total: i64,
+}
+
+pub fn revision_summary(revision: RevisionSummaryRecord) -> RevisionSummaryResponse {
+    let commit = CommitResponse { id: revision.commit_oid.clone(), time: revision.commit_time, summary: revision.commit_summary.clone() }
+    RevisionSummaryResponse { id: revision.id, commit, indexed_at: revision.indexed_at }
+}
+
+/// The revision with what `counts` says it holds. A count without a row is zero.
+priv fn revision_response(revision: RevisionRecord, counts: [CountRecord], components: [ComponentRecord]) -> RevisionResponse {
+    let files = FileTotals { indexed: 0, syntax_errors: 0, skipped: 0, no_language: 0, without_references: 0 }
+    let skipped: Vec<ReasonCount> = []
+    let unlisted: Vec<ReasonCount> = []
+    let plugins: Vec<PluginCount> = []
+    let bytes: i64 = 0
+    let lines: i64 = 0
+    for count in counts {
+        if count.metric == "files" {
+            if count.key == "indexed" { files.indexed = count.value }
+            if count.key == "syntax_errors" { files.syntax_errors = count.value }
+            if count.key == "skipped" { files.skipped = count.value }
+            if count.key == "no_language" { files.no_language = count.value }
+            if count.key == "without_references" { files.without_references = count.value }
+        }
+        if count.metric == "skipped" { skipped.push(ReasonCount { reason: count.key.clone(), count: count.value }) }
+        if count.metric == "unlisted" { unlisted.push(ReasonCount { reason: count.key.clone(), count: count.value }) }
+        if count.metric == "plugin" { plugins.push(PluginCount { plugin: count.key.clone(), files: count.value }) }
+        if count.metric == "bytes" { bytes = count.value }
+        if count.metric == "lines" { lines = count.value }
+    }
+    let made_by: Vec<ComponentResponse> = []
+    for c in components { made_by.push(ComponentResponse { component: c.component.clone(), version: c.version.clone() }) }
+    let commit = CommitResponse { id: revision.commit_oid.clone(), time: revision.commit_time, summary: revision.commit_summary.clone() }
+    RevisionResponse {
+        id: revision.id, repository_id: revision.repository_id, job_id: revision.job_id, status: revision.status.clone(), commit,
+        indexed_at: revision.indexed_at, discarded_at: revision.discarded_at, components: made_by, files, skipped, unlisted,
+        plugins, bytes, lines,
+    }
+}
+
+priv fn file_response(file: FileRecord) -> FileResponse {
+    FileResponse {
+        path: file.path.clone(), status: file.status.clone(), skip_reason: file.skip_reason.clone(), bytes: file.bytes,
+        lines: file.lines, syntax_errors: file.syntax_errors, plugin: file.plugin.clone(), element_id: file.element_id,
+        references_read: file.references_read,
+    }
+}
+
+priv fn no_such_revision() -> http.Response { http.problem(404, "No such revision") }
+
+pub fn get_revision(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let id: i64 = match path_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    let .Some(revision) = find_revision(id)? else { return no_such_revision() }
+    let counts = revision_counts(id)?
+    let components = revision_components(id)?
+    http.Response.json(200, revision_response(revision, counts.view_of(), components.view_of()))
+}
+
+pub fn list_revision_files(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let id: i64 = match path_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    let query: str = match query_of(req) {
+        .Ok(found) => found.clone(),
+        .Err(refusal) => return move refusal,
+    }
+    let page: PageRequest = match page_request_by_one(query, ["path"], "path", false) {
+        .Ok(found) => move found,
+        .Err(why) => return bad_request(why),
+    }
+    let search: Option<str> = match text_param(query, "q") {
+        .Ok(found) => found.clone(),
+        .Err(why) => return bad_request(why),
+    }
+    let status: Option<str> = match choice_param(query, "status", FILE_STATUSES) {
+        .Ok(found) => found.clone(),
+        .Err(why) => return bad_request(why),
+    }
+    // The files first, then whether they may be read: the status only moves forward and leaves
+    // `DISCARDED` with the first file deleted, so a revision still readable now was whole then.
+    let found = page_of_files(id, FileFilter { search, status }, page)?
+    if find_revision(id)? is .None { return no_such_revision() }
+    let items: Vec<FileResponse> = []
+    for file in found.files.view_of() { items.push(file_response(file)) }
+    http.Response.json(200, FilePage { items, page: page.page, page_size: page.page_size, total: found.total })
+}

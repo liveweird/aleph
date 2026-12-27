@@ -1,0 +1,158 @@
+/// The index jobs as the API reads them, asks for them and asks them to stop. The worker claims and
+/// ends them (`apps/aleph-worker/jobs.blood`). A job of a removed repository is not there.
+namespace aleph_api
+
+/// A job as it is shown. A column that means something in one status only is read in that one.
+@derive(sql.Row)
+pub struct JobRecord {
+    pub id: i64,
+    pub repository_id: i64,
+    pub status: str,
+    pub requested_by_user_id: i64,
+    pub requested_at: i64,
+    pub started_at: Option<i64>,
+    pub finished_at: Option<i64>,
+    pub attempt: i64,
+    pub max_attempts: i64,
+    pub cancel_requested_at: Option<i64>,
+    pub phase: Option<str>,
+    pub files_done: i64,
+    pub files_total: Option<i64>,
+    pub revision_id: Option<i64>,
+    pub error_code: Option<str>,
+    pub error_detail: Option<str>,
+}
+
+/// The columns of a [[JobRecord]]. `revision_id` is also set while a job builds its revision, which
+/// nobody may read yet.
+priv const JOB_COLUMNS: str = "id, repository_id, status, requested_by_user_id, requested_at, started_at, finished_at, attempt::BIGINT AS attempt, max_attempts::BIGINT AS max_attempts, cancel_requested_at, CASE WHEN status = 'RUNNING' THEN phase END AS phase, files_done, files_total, CASE WHEN status = 'SUCCEEDED' THEN revision_id END AS revision_id, CASE WHEN status = 'FAILED' THEN error_code END AS error_code, CASE WHEN status = 'FAILED' THEN error_detail END AS error_detail"
+
+pub fn job_columns() -> sql.Query { sql.frag(JOB_COLUMNS) }
+
+priv fn job_by_id(id: i64) -> Option<JobRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT ${job_columns()} FROM index_jobs WHERE id = $id AND repository_id IN (SELECT id FROM repositories WHERE NOT marked_as_deleted)".query_opt<JobRecord>()?
+}
+
+/// A job of a repository that was not removed.
+pub fn find_job(id: i64) -> Option<JobRecord> needs { sql.Db } fails { sql.Error } { job_by_id(id)? }
+
+pub struct JobRecords {
+    /// How many match, on every page together.
+    pub total: i64,
+    pub jobs: Vec<JobRecord>,
+}
+
+/// One row of a page. A page past the end is one row with the total and nothing else.
+@derive(sql.Row)
+priv struct JobPageRow {
+    total: i64,
+    id: Option<i64>,
+    repository_id: Option<i64>,
+    status: Option<str>,
+    requested_by_user_id: Option<i64>,
+    requested_at: Option<i64>,
+    started_at: Option<i64>,
+    finished_at: Option<i64>,
+    attempt: Option<i64>,
+    max_attempts: Option<i64>,
+    cancel_requested_at: Option<i64>,
+    phase: Option<str>,
+    files_done: Option<i64>,
+    files_total: Option<i64>,
+    revision_id: Option<i64>,
+    error_code: Option<str>,
+    error_detail: Option<str>,
+}
+
+/// The only text that reaches `ORDER BY`. Ties are settled by id, ascending, as the indexes on
+/// `(repository_id, requested_at DESC, id)` and `(repository_id, id)` have it.
+priv fn job_order(key: SortKey) -> sql.Query {
+    if key.field == "id" {
+        if key.descending { sql.frag("id DESC") } else { sql.frag("id ASC") }
+    } else {
+        if key.descending { sql.frag("requested_at DESC, id ASC") } else { sql.frag("requested_at ASC, id ASC") }
+    }
+}
+
+/// A page of the jobs of a repository, those with `status` when one is given, or `None` when there
+/// is no such repository. `page.sort` holds one key.
+pub fn page_of_jobs(repository_id: i64, status: Option<str>, page: PageRequest) -> Option<JobRecords> needs { sql.Db } fails { sql.Error } {
+    let present: Option<i64> = sql"SELECT id FROM repositories WHERE id = $repository_id AND NOT marked_as_deleted".scalar_opt<i64>()?
+    if present is .None { return .None }
+    let matching: sql.Query = match status {
+        .Some(wanted) => sql"AND status = ${wanted}",
+        .None => sql.frag(""),
+    }
+    let within = job_order(page.sort[0])
+    let order = job_order(page.sort[0])
+    let limit = page.page_size.to_i64()
+    let offset = (page.page - 1).to_i64() * limit
+    let rows: Vec<JobPageRow> = sql"WITH matching AS (SELECT ${job_columns()} FROM index_jobs WHERE repository_id = $repository_id ${matching}), shown AS (SELECT * FROM matching ORDER BY ${within} LIMIT ${limit} OFFSET ${offset}) SELECT counted.total, shown.* FROM (SELECT count(*) AS total FROM matching) AS counted LEFT JOIN shown ON TRUE ORDER BY ${order}".query_as<JobPageRow>()?
+    let total: i64 = 0
+    let jobs: Vec<JobRecord> = []
+    for row in rows {
+        total = row.total
+        let .Some(id) = row.id else { continue }
+        jobs.push(JobRecord {
+            id, repository_id, status: row.status.clone() ?? "", requested_by_user_id: row.requested_by_user_id ?? 0,
+            requested_at: row.requested_at ?? 0, started_at: row.started_at, finished_at: row.finished_at, attempt: row.attempt ?? 0,
+            max_attempts: row.max_attempts ?? 0, cancel_requested_at: row.cancel_requested_at, phase: row.phase.clone(),
+            files_done: row.files_done ?? 0, files_total: row.files_total, revision_id: row.revision_id,
+            error_code: row.error_code.clone(), error_detail: row.error_detail.clone(),
+        })
+    }
+    .Some(JobRecords { total, jobs })
+}
+
+pub enum Requested {
+    /// A job was queued.
+    Queued(JobRecord),
+    /// The repository already had this open one.
+    Coalesced(JobRecord),
+    NotFound,
+}
+
+/// Queues a job for a repository that has none open. The repository is locked first, as the worker
+/// does when it publishes and the API when it removes one.
+pub fn request_job(repository_id: i64, user_id: i64, now: i64) -> Requested needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> Requested {
+        let present: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM repositories WHERE id = $repository_id AND NOT marked_as_deleted FOR NO KEY UPDATE")?
+        if present is .None { return .NotFound }
+        let open: Option<JobRecord> = tx.query_opt<JobRecord>(sql"SELECT ${job_columns()} FROM index_jobs WHERE repository_id = $repository_id AND status IN ('PENDING', 'RUNNING')")?
+        if open is .Some(job) { return .Coalesced(job) }
+        let queued: Option<JobRecord> = tx.query_opt<JobRecord>(sql"INSERT INTO index_jobs (repository_id, status, requested_by_user_id, requested_at) VALUES ($repository_id, 'PENDING', $user_id, $now) RETURNING ${job_columns()}")?
+        let .Some(job) = queued else { fail sql.Error.NotFound }
+        .Queued(job)
+    })?
+}
+
+pub enum Cancelling {
+    /// It waited, and has ended.
+    Cancelled(JobRecord),
+    /// It runs, and its worker is now asked to stop it.
+    Asked(JobRecord),
+    /// It runs and was asked before.
+    AlreadyAsked(JobRecord),
+    Finished,
+    NotFound,
+}
+
+/// Ends a waiting job, or asks the worker of a running one to end it.
+pub fn cancel_job(id: i64, now: i64) -> Cancelling needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> Cancelling {
+        // The row is locked, so no worker claims or ends the job in between.
+        let found: Option<JobRecord> = tx.query_opt<JobRecord>(sql"SELECT ${job_columns()} FROM index_jobs WHERE id = $id AND repository_id IN (SELECT id FROM repositories WHERE NOT marked_as_deleted) FOR UPDATE")?
+        let .Some(job) = found else { return .NotFound }
+        if job.status == "RUNNING" && job.cancel_requested_at is .Some(_) { return .AlreadyAsked(job.clone()) }
+        let change: sql.Query = if job.status == "PENDING" {
+            sql"UPDATE index_jobs SET status = 'CANCELLED', finished_at = $now, cancel_requested_at = COALESCE(cancel_requested_at, $now) WHERE id = $id RETURNING ${job_columns()}"
+        } else if job.status == "RUNNING" {
+            sql"UPDATE index_jobs SET cancel_requested_at = $now WHERE id = $id RETURNING ${job_columns()}"
+        } else {
+            return .Finished
+        }
+        let changed: Option<JobRecord> = tx.query_opt<JobRecord>(change)?
+        let .Some(after) = changed else { fail sql.Error.NotFound }
+        if after.status == "CANCELLED" { .Cancelled(after.clone()) } else { .Asked(after.clone()) }
+    })?
+}

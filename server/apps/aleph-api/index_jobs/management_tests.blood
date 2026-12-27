@@ -1,0 +1,115 @@
+namespace aleph_api
+
+priv fn job_from(res: http.TestRes) -> JobResponse {
+    let parsed: Result<JobResponse, std.json.Bad> = try { std.json.decode<JobResponse>(res.body_text() ?? "")? }
+    let .Ok(job) = parsed else { assert false; return job_response(absent_job()) }
+    job
+}
+
+priv fn absent_job() -> JobRecord {
+    JobRecord {
+        id: 0, repository_id: 0, status: "", requested_by_user_id: 0, requested_at: 0, started_at: .None, finished_at: .None, attempt: 0,
+        max_attempts: 0, cancel_requested_at: .None, phase: .None, files_done: 0, files_total: .None, revision_id: .None,
+        error_code: .None, error_detail: .None,
+    }
+}
+
+priv fn request_from(res: http.TestRes) -> JobRequested {
+    let parsed: Result<JobRequested, std.json.Bad> = try { std.json.decode<JobRequested>(res.body_text() ?? "")? }
+    let .Ok(requested) = parsed else { assert false; return JobRequested { job: job_response(absent_job()), coalesced: false } }
+    requested
+}
+
+@tag("db")
+test "an administrator queues an index job and cancels it, and everybody reads the jobs" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_job_operations") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_job_operations")?
+        let admin = add_admin("admin@example.test")?
+        let person = add_person("Person", "person@example.test")?
+        let token = session_of(admin)?
+        let theirs = session_of(person)?
+        let repository = job_target("one", admin)?
+        let jobs = "/api/v1/repositories/${repository}/index-jobs"
+
+        assert send(.Get, jobs, theirs, "").body_text()? == "{\"items\":[],\"page\":1,\"pageSize\":20,\"total\":0}"
+        let accepted = send(.Post, jobs, token, "")
+        assert accepted.status == 202
+        let queued = request_from(accepted)
+        let id = queued.job.id
+        let at = sql"SELECT requested_at FROM index_jobs WHERE id = $id".scalar<i64>()?
+        assert at > 0
+        let waiting = "{\"id\":${id},\"repositoryId\":${repository},\"status\":\"PENDING\",\"requestedByUserId\":${admin},\"requestedAt\":${at},\"attempt\":0,\"maxAttempts\":4,\"filesDone\":0}"
+        assert accepted.body_text()? == "{\"job\":${waiting},\"coalesced\":false}"
+        assert send(.Get, "/api/v1/index-jobs/${id}", theirs, "").body_text()? == waiting
+        assert send(.Get, jobs, theirs, "").body_text()? == "{\"items\":[${waiting}],\"page\":1,\"pageSize\":20,\"total\":1}"
+        let same = send(.Post, jobs, token, "")
+        assert same.status == 202
+        assert same.body_text()? == "{\"job\":${waiting},\"coalesced\":true}"
+
+        let cancelled = send(.Post, "/api/v1/index-jobs/${id}/cancel", token, "")
+        assert cancelled.status == 202
+        let ended = job_from(cancelled)
+        assert ended.status == "CANCELLED" && ended.finished_at is .Some(_) && ended.cancel_requested_at == ended.finished_at
+        let again = send(.Post, "/api/v1/index-jobs/${id}/cancel", token, "")
+        assert again.status == 409
+        assert std.text.contains(again.body_text()?, "\"type\":\"urn:aleph:problem:index-job-finished\"")
+
+        // A running job is asked once; further requests and a new index request only show it.
+        let running = request_from(send(.Post, jobs, token, "")).job.id
+        assert running != id
+        let _ = sql"UPDATE index_jobs SET status = 'RUNNING', lease_owner = 'w', lease_until = 2, started_at = 3, attempt = 1, phase = 'READING', files_done = 5, files_total = 9 WHERE id = $running".exec()?
+        let asked = send(.Post, "/api/v1/index-jobs/${running}/cancel", token, "")
+        assert asked.status == 202
+        let asked_job = job_from(asked)
+        assert asked_job.status == "RUNNING" && asked_job.finished_at is .None && asked_job.cancel_requested_at is .Some(_)
+        assert asked_job.phase == .Some("READING") && asked_job.files_done == 5 && asked_job.files_total == .Some(9)
+        assert asked_job.started_at == .Some(3) && asked_job.attempt == 1
+        let repeated = send(.Post, "/api/v1/index-jobs/${running}/cancel", token, "")
+        assert repeated.status == 202
+        assert repeated.body_text()? == asked.body_text()?
+        let joined = send(.Post, jobs, token, "")
+        assert joined.status == 202
+        assert joined.body_text()? == "{\"job\":${asked.body_text()?},\"coalesced\":true}"
+        // Newest first unless asked otherwise, and the status filters.
+        let listed: JobPage = send(.Get, jobs, theirs, "").json<JobPage>()?
+        assert listed.total == 2 && listed.items.view_of()[0].id == running && listed.items.view_of()[1].id == id
+        let oldest: JobPage = send(.Get, "${jobs}?sort=requestedAt&pageSize=1", theirs, "").json<JobPage>()?
+        assert oldest.total == 2 && oldest.page_size == 1 && oldest.items.len() == 1 && oldest.items.view_of()[0].id == id
+        let over: JobPage = send(.Get, "${jobs}?status=CANCELLED", theirs, "").json<JobPage>()?
+        assert over.total == 1 && over.items.view_of()[0].id == id
+        for query in ["status=DONE", "status=pending", "status=PENDING&status=RUNNING", "sort=status", "sort=id,requestedAt", "page=0", "pageSize=101", "status=%00"] {
+            assert send(.Get, "${jobs}?${query}", theirs, "").status == 400
+        }
+
+        // Only an administrator asks for anything.
+        assert send(.Post, jobs, theirs, "").status == 403
+        assert send(.Post, "/api/v1/index-jobs/${running}/cancel", theirs, "").status == 403
+        for bad in ["abc", "-1", "05", "2147483648"] {
+            assert send(.Get, "/api/v1/repositories/${bad}/index-jobs", theirs, "").status == 400
+            assert send(.Post, "/api/v1/repositories/${bad}/index-jobs", token, "").status == 400
+            assert send(.Get, "/api/v1/index-jobs/${bad}", theirs, "").status == 400
+            assert send(.Post, "/api/v1/index-jobs/${bad}/cancel", token, "").status == 400
+        }
+        for res in [send(.Get, "/api/v1/repositories/2147483647/index-jobs", theirs, ""), send(.Post, "/api/v1/repositories/2147483647/index-jobs", token, "")] {
+            assert res.status == 404 && std.text.contains(res.body_text()?, "No such repository")
+        }
+        let _ = sql"UPDATE repositories SET marked_as_deleted = TRUE WHERE id = $repository".exec()?
+        assert send(.Get, jobs, token, "").status == 404
+        assert send(.Post, jobs, token, "").status == 404
+        for res in [send(.Get, "/api/v1/index-jobs/${id}", token, ""), send(.Post, "/api/v1/index-jobs/${running}/cancel", token, ""), send(.Get, "/api/v1/index-jobs/2147483647", token, "")] {
+            assert res.status == 404 && std.text.contains(res.body_text()?, "No such index job")
+        }
+
+        // One line for each change, none for an answer that changed nothing.
+        let lines = audit_text()
+        assert std.text.contains(lines, "audit=index_job.requested by_user_id=\"${admin}\" repository_id=\"${repository}\" job_id=\"${id}\"")
+        assert std.text.contains(lines, "audit=index_job.requested by_user_id=\"${admin}\" repository_id=\"${repository}\" job_id=\"${running}\"")
+        assert std.text.split_views(lines, "audit=index_job.requested").len() == 3
+        assert std.text.contains(lines, "audit=index_job.cancel_requested by_user_id=\"${admin}\" repository_id=\"${repository}\" job_id=\"${id}\" status=\"CANCELLED\"")
+        assert std.text.contains(lines, "audit=index_job.cancel_requested by_user_id=\"${admin}\" repository_id=\"${repository}\" job_id=\"${running}\" status=\"RUNNING\"")
+        assert std.text.split_views(lines, "audit=index_job.cancel_requested").len() == 3
+        sql.exec_script("DROP SCHEMA t_job_operations CASCADE")?
+    }
+}

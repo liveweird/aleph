@@ -25,8 +25,11 @@ repository() {
   git -C "$1" commit --quiet -m 'A greeter'
 }
 
-# What can be indexed: plain, two folders down, with a space in its name, and bare.
+# What can be indexed: plain, two folders down, with a space in its name, and bare. The contract
+# tests keep `shared` registered and only read it, and `scratch` is the one whose jobs they change.
 repository plain
+repository shared
+repository scratch
 repository group/nested
 repository 'with space'
 git clone --quiet --bare --no-hardlinks plain bare.git

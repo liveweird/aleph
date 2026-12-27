@@ -15,7 +15,8 @@ pub struct SortKey {
 pub struct PageRequest {
     pub page: u64,
     pub page_size: u64,
-    /// Never empty: the leftmost wins, and `id` is in it, which makes the order total.
+    /// Never empty: the leftmost wins, and `id` is in it, which makes the order total. A list sorted
+    /// by one field only ([[page_request_by_one]]) holds just that key.
     pub sort: Vec<SortKey>,
 }
 
@@ -78,6 +79,41 @@ priv fn is_one_of(value: str, allowed: [str]) -> bool {
         if value == candidate { return true }
     }
     false
+}
+
+/// The page asked of a list that is sorted by one field only: `sort` holds that one key, `fallback`
+/// when the query names none. The list settles ties itself.
+pub fn page_request_by_one(query: str, sortable: [str], fallback: str, descending: bool) -> Result<PageRequest, str> {
+    let spec: str = match query_value(query, "sort") {
+        .Absent => "",
+        .Given(text) => text.clone(),
+        .Unreadable => return .Err("sort cannot be read or is given twice"),
+    }
+    if std.text.contains(spec, ",") { return .Err("this list is sorted by one field") }
+    let page: PageRequest = page_request(query, sortable)?
+    // `page_request` adds `id`, to put behind what was asked for.
+    let key = if std.text.trim_view(spec).len() == 0 {
+        SortKey { field: fallback.clone(), descending }
+    } else {
+        SortKey { field: page.sort[0].field.clone(), descending: page.sort[0].descending }
+    }
+    .Ok(PageRequest { page: page.page, page_size: page.page_size, sort: [key] })
+}
+
+/// The text of the parameter `name`, or why the query is refused.
+pub fn text_param(query: str, name: str) -> Result<Option<str>, str> {
+    match query_value(query, name) {
+        .Absent => .Ok(.None),
+        .Given(text) => .Ok(.Some(text.clone())),
+        .Unreadable => .Err("${name} cannot be read or is given twice"),
+    }
+}
+
+/// The parameter `name`, which takes one of `allowed`, or why the query is refused.
+pub fn choice_param(query: str, name: str, allowed: [str]) -> Result<Option<str>, str> {
+    let given: Option<str> = text_param(query, name)?
+    if given is .Some(value) && !is_one_of(value, allowed) { return .Err("${name} is not one of the values this list filters by") }
+    .Ok(given)
 }
 
 /// The parameter as a number from 1 to `most`, `fallback` when it is absent, `None` otherwise.

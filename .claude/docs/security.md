@@ -327,3 +327,5 @@ are not signed in. Never record a password, a hash, a token or a database URL.
 | `repository.created` | `by_user_id`, `repository_id`, `name`, `location`, `job_id` | An administrator registered a repository, which queued its first index job |
 | `repository.renamed` | `by_user_id`, `repository_id`, `name_from`, `name_to` | A repository got another name |
 | `repository.deleted` | `by_user_id`, `repository_id`, and `cancelled_job_id` when an index job was open | A repository was removed |
+| `index_job.requested` | `by_user_id`, `repository_id`, `job_id` | An administrator queued an index job. A request answered with the open job writes nothing |
+| `index_job.cancel_requested` | `by_user_id`, `repository_id`, `job_id`, `status` (`CANCELLED`, `RUNNING`) | An administrator cancelled a waiting job, or asked a running one to stop. Asking again writes nothing |

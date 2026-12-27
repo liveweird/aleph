@@ -6,8 +6,17 @@ priv struct Shape {
 }
 
 priv layer Echo: http.App {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add(.Post, "/", 0u32)? }
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Post, "/", 0u32)?
+        b.add(.Get, "/query", 1u32)?
+    }
     fn handle(mut req: http.Request) -> http.Response {
+        if req.path() == b"/query" {
+            return match query_of(req) {
+                .Ok(query) => http.Response.text(200, query.clone()),
+                .Err(refusal) => move refusal,
+            }
+        }
         match json_body<Shape>(req) {
             .Some(shape) => http.Response.text(200, shape.name.clone()),
             .None => conflict("example", "why"),
@@ -31,6 +40,13 @@ test "an id is a number from 0 to the int32 maximum" {
     assert (resource_id("10") ?? -1) == 10
     for text in ["", "abc", "-1", "+5", "+0", "05", "00", "1_0", "2147483648", "1.5", " 1", "99999999999999999999999"] {
         assert resource_id(text) is .None
+    }
+}
+
+test "a query that is not text is refused" {
+    provide { Echo } {
+        assert http.call_req(http.TestReq.get("/query?q=a")).body_text()? == "q=a"
+        assert http.call_req(http.TestReq.get("/query")).body_text()? == ""
     }
 }
 

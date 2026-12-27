@@ -255,3 +255,54 @@ test "the repositories are searched literally, sorted and paged" {
         sql.exec_script("DROP SCHEMA t_repositories_list CASCADE")?
     }
 }
+
+/// `latestJob` as `status/id` and `currentRevision` as its id, `-` when absent.
+priv fn holds(res: http.TestRes) -> str {
+    let parsed: Result<RepositoryResponse, std.json.Bad> = try { std.json.decode<RepositoryResponse>(res.body_text() ?? "")? }
+    let .Ok(repository) = parsed else { assert false; return "" }
+    let job = match repository.latest_job {
+        .Some(latest) => "${latest.status}/${latest.id}",
+        .None => "-",
+    }
+    let revision = match repository.current_revision {
+        .Some(current) => "${current.id}",
+        .None => "-",
+    }
+    "${job} ${revision}"
+}
+
+@tag("db")
+test "a repository shows its latest job and its current revision, on its own and in a list" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_repository_overview") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_repository_overview")?
+        let admin = add_admin("admin@example.test")?
+        let token = session_of(admin)?
+        let bare = stored_repository("bare", admin)?
+        let busy = stored_repository("busy", admin)?
+        let done = stored_repository("done", admin)?
+        // The latest job is the one requested last by id, whatever the clock said.
+        let _ = seeded_job(busy, admin, "FAILED", 90)?
+        let running = seeded_job(busy, admin, "RUNNING", 80)?
+        let revision = seeded_revision(done, admin, "READY", true)?
+        let built = sql"SELECT job_id FROM revisions WHERE id = $revision".scalar<i64>()?
+        let _ = sql"UPDATE index_jobs SET revision_id = $revision WHERE id = $built".exec()?
+        let _ = sql"UPDATE repositories SET current_revision_id = $revision WHERE id = $done".exec()?
+
+        assert holds(send(.Get, "/api/v1/repositories/${bare}", token, "")) == "- -"
+        assert holds(send(.Get, "/api/v1/repositories/${busy}", token, "")) == "RUNNING/${running} -"
+        assert holds(send(.Get, "/api/v1/repositories/${done}", token, "")) == "SUCCEEDED/${built} ${revision}"
+        let whole = send(.Get, "/api/v1/repositories/${done}", token, "").body_text()?
+        assert std.text.contains(whole, "\"currentRevision\":{\"id\":${revision},\"commit\":{\"id\":\"c0ffee\",\"time\":50,\"summary\":\"A commit\"},\"indexedAt\":100},\"latestJob\":{\"id\":${built},")
+        assert std.text.contains(whole, "\"revisionId\":${revision}")
+        // The list shows each as its own read does.
+        let all: Vec<str> = []
+        for id in [bare, busy, done] { all.push(send(.Get, "/api/v1/repositories/${id}", token, "").body_text()?.clone()) }
+        assert send(.Get, "/api/v1/repositories?sort=name", token, "").body_text()? == "{\"items\":[${std.text.join(all, ",")}],\"page\":1,\"pageSize\":20,\"total\":3}"
+        // Only a published revision is current.
+        let _ = sql"UPDATE revisions SET status = 'DISCARDED', discarded_at = 200 WHERE id = $revision".exec()?
+        assert holds(send(.Get, "/api/v1/repositories/${done}", token, "")) == "SUCCEEDED/${built} -"
+        sql.exec_script("DROP SCHEMA t_repository_overview CASCADE")?
+    }
+}

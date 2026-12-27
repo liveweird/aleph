@@ -305,7 +305,8 @@ export interface paths {
          * Index a repository again
          * @description ADMIN only. Queues a job for the repository. A repository has at most one open job
          *     (`PENDING` or `RUNNING`): when it has one, that job is answered, with `coalesced` true, and
-         *     nothing is queued.
+         *     nothing is queued. A running job whose cancellation is already requested is still the open
+         *     one: it ends `CANCELLED`, so look at `cancelRequestedAt`, and ask again once it has ended.
          */
         post: operations["requestIndexJob"];
         delete?: never;
@@ -885,11 +886,57 @@ export interface components {
              */
             revisionId?: number;
             /**
-             * @description Why it `FAILED`. Absent otherwise.
+             * @description Why it `FAILED`. Absent otherwise. A failed job leaves the revision of the one before
+             *     current, and is not tried again by itself: `requestIndexJob` queues a new one. What
+             *     happened, and what a user can do, by code:
+             *
+             *     - `REPOSITORY_NOT_FOUND`: the folder is gone, or holds no Git repository. Put it back,
+             *       or remove the repository and register it where it now is.
+             *     - `REPOSITORY_UNSAFE`: the folder breaks a rule of what Aleph reads; `errorDetail` names
+             *       the rule. Change the folder as that says.
+             *     - `REPOSITORY_UNREADABLE`: a folder or file of it could not be read. Give the worker the
+             *       right to read it.
+             *     - `REPOSITORY_EMPTY`: the branch that `HEAD` names has no commit. Commit, or check out a
+             *       branch that has one.
+             *     - `REPOSITORY_CORRUPT`: a part of the Git data is missing or broken. Repair it, for
+             *       example by cloning the repository again.
+             *     - `REPOSITORY_UNSUPPORTED`: the repository uses a format Aleph cannot read, such as
+             *       SHA-256 object ids. A new job ends the same way.
+             *     - `REPOSITORY_CHANGED`: the folder was replaced or rewired while it was read (a new
+             *       commit or `git gc` does not do this). Ask again once nothing is doing so.
+             *     - `TOO_MANY_FILES`: the commit has over 50,000 source files, links and submodules. A new
+             *       job of it ends the same way.
+             *     - `TOO_MANY_ENTRIES`: the commit has over 500,000 tree entries. A new job of it ends the
+             *       same way.
+             *     - `GIT_DIRECTORY_TOO_LARGE`: there are over 1,000,000 entries under `objects` and `refs`,
+             *       or over 1,000 pack indexes or 512 MiB of them. Run `git gc` in the repository.
+             *     - `JOB_TIME_LIMIT`: the job ran for an hour, all attempts together. A new job of the same
+             *       commit is likely to end the same way.
+             *     - `TOO_MANY_FAILED_FILES`: more than 100 files broke the reading, so nothing was
+             *       published. The worker's log helps to report it.
+             *     - `RETRIES_EXHAUSTED`: four attempts ended unfinished, because the worker was stopped or
+             *       killed or lost the database. Look at its log, then ask again.
+             *     - `PARSER_UNAVAILABLE`: a parser is missing or does not start. Nothing is wrong with the
+             *       repository: the installation of the worker needs repair, then ask again.
              * @enum {string}
              */
-            errorCode?: "REPOSITORY_NOT_FOUND" | "REPOSITORY_UNSAFE" | "REPOSITORY_UNREADABLE" | "REPOSITORY_EMPTY" | "REPOSITORY_CORRUPT" | "REPOSITORY_UNSUPPORTED" | "REPOSITORY_CHANGED" | "TOO_MANY_FILES" | "TOO_MANY_ENTRIES" | "GIT_DIRECTORY_TOO_LARGE" | "JOB_TIME_LIMIT" | "TOO_MANY_FAILED_FILES" | "RETRIES_EXHAUSTED";
-            /** @description A word of Aleph's own that narrows `errorCode`, such as why a repository is unsafe. Never a path or the text of an error. */
+            errorCode?: "REPOSITORY_NOT_FOUND" | "REPOSITORY_UNSAFE" | "REPOSITORY_UNREADABLE" | "REPOSITORY_EMPTY" | "REPOSITORY_CORRUPT" | "REPOSITORY_UNSUPPORTED" | "REPOSITORY_CHANGED" | "TOO_MANY_FILES" | "TOO_MANY_ENTRIES" | "GIT_DIRECTORY_TOO_LARGE" | "JOB_TIME_LIMIT" | "TOO_MANY_FAILED_FILES" | "RETRIES_EXHAUSTED" | "PARSER_UNAVAILABLE";
+            /**
+             * @description A word of Aleph's own that narrows `errorCode`; never a path or the text of an error.
+             *     Absent when there is nothing to add, which is so for every code but two. With
+             *     `REPOSITORY_UNSAFE` it is one of:
+             *
+             *     - `SYMLINK`: a link on the way to the repository or inside its Git directory.
+             *     - `GIT_FILE`: `.git` is not a folder, as in a linked worktree or a submodule.
+             *     - `COMMONDIR`: the Git directory points to another one.
+             *     - `ALTERNATES`: it borrows objects from another repository.
+             *     - `UNREADABLE`: a part of the Git directory that the rules look at cannot be read.
+             *     - `LOCATION`: the stored location is not a plain path under the mounted folder.
+             *     - `OUTSIDE_ROOT`: with its links resolved, it leads out of the mounted folder.
+             *     - `REF`: `HEAD` leads to something that is not under `refs/`.
+             *
+             *     With `REPOSITORY_CORRUPT` it may be `REF`: `HEAD` goes through too many symbolic refs.
+             */
             errorDetail?: string;
         };
         IndexJobPage: {
@@ -937,7 +984,7 @@ export interface components {
             /** Format: int32 */
             jobId: number;
             /**
-             * @description `DISCARDED` has been replaced, and stops being readable soon.
+             * @description `DISCARDED` has been replaced by a newer one, and stays readable for at least ten minutes.
              * @enum {string}
              */
             status: "READY" | "DISCARDED";
@@ -957,12 +1004,22 @@ export interface components {
                 component: string;
                 version: string;
             }[];
+            /** @description The files of the commit, each counted in exactly one of `indexed`, `syntaxErrors`, `skipped` and `noLanguage`. */
             files: {
-                /** Format: int64 */
+                /**
+                 * Format: int64
+                 * @description Read as a whole, without syntax errors.
+                 */
                 indexed: number;
-                /** Format: int64 */
+                /**
+                 * Format: int64
+                 * @description Read with syntax errors; not counted in `indexed`.
+                 */
                 syntaxErrors: number;
-                /** Format: int64 */
+                /**
+                 * Format: int64
+                 * @description Not read, symbolic links and submodules included.
+                 */
                 skipped: number;
                 /**
                  * Format: int64
@@ -1074,7 +1131,7 @@ export interface components {
             lines?: number;
             /**
              * Format: int64
-             * @description The places the parser could not take. Present with `SYNTAX_ERRORS`.
+             * @description The places the parser could not take. Absent when the file was not parsed, which is not `0`.
              */
             syntaxErrors?: number;
             /** @description The language that reads it. Absent for a link or a submodule. */

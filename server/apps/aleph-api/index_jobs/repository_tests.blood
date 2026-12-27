@@ -1,0 +1,171 @@
+namespace aleph_api
+
+/// A repository without a folder behind it, which is all a job row needs.
+priv fn job_target(name: str, user_id: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"INSERT INTO repositories (name, location, created_at, created_by_user_id) VALUES ($name, $name, 1, $user_id) RETURNING id".scalar<i64>()?
+}
+
+/// A job in `status`, with every column that only some statuses have, so that a read that shows one
+/// in the wrong status is seen.
+priv fn seeded_job(repository_id: i64, user_id: i64, status: str, requested_at: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    let open = status == "PENDING" || status == "RUNNING"
+    let finished: Option<i64> = if open { .None } else { .Some(requested_at + 1) }
+    sql"INSERT INTO index_jobs (repository_id, status, requested_by_user_id, requested_at, finished_at, lease_owner, lease_until, phase, files_done, files_total, error_code, error_detail) VALUES ($repository_id, $status, $user_id, $requested_at, ${finished}, 'w', 2, 'READING', 3, 4, 'TOO_LARGE', 'detail') RETURNING id".scalar<i64>()?
+}
+
+priv fn ask_again(job_id: i64) -> str needs { sql.Db } fails { sql.Error } {
+    match cancel_job(job_id, 900)? {
+        .Cancelled(job) => "cancelled ${job.status} ${job.finished_at ?? -1} ${job.cancel_requested_at ?? -1}",
+        .Asked(job) => "asked ${job.status} ${job.finished_at ?? -1} ${job.cancel_requested_at ?? -1}",
+        .AlreadyAsked(job) => "already ${job.status} ${job.finished_at ?? -1} ${job.cancel_requested_at ?? -1}",
+        .Finished => "finished",
+        .NotFound => "not found",
+    }
+}
+
+/// `queued` or `coalesced`, then the job.
+priv fn asked_for(repository_id: i64, user_id: i64, now: i64) -> str needs { sql.Db } fails { sql.Error } {
+    match request_job(repository_id, user_id, now)? {
+        .Queued(job) => "queued ${job.id} ${job.status} ${job.requested_at} ${job.cancel_requested_at ?? -1}",
+        .Coalesced(job) => "coalesced ${job.id} ${job.status} ${job.requested_at} ${job.cancel_requested_at ?? -1}",
+        .NotFound => "not found",
+    }
+}
+
+priv fn job_count() -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT count(*) FROM index_jobs".scalar<i64>()? }
+
+@tag("db")
+test "a repository has one open job, which a second request is answered with" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_jobs_requests") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_jobs_requests")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let second = insert_admin("Second", "second@example.test", "unused", false)?
+        let repository = job_target("one", admin)?
+        let other = job_target("two", admin)?
+
+        assert asked_for(repository + 100, admin, 5)? == "not found"
+        assert job_count()? == 0
+        let queued = asked_for(repository, admin, 10)?
+        let first = sql"SELECT id FROM index_jobs WHERE repository_id = $repository AND requested_by_user_id = $admin".scalar<i64>()?
+        assert queued == "queued ${first} PENDING 10 -1"
+        // Whoever asks while it waits or runs gets the same job.
+        assert asked_for(repository, second, 11)? == "coalesced ${first} PENDING 10 -1"
+        let _ = sql"UPDATE index_jobs SET status = 'RUNNING', lease_owner = 'w', lease_until = 2 WHERE id = $first".exec()?
+        assert asked_for(repository, second, 12)? == "coalesced ${first} RUNNING 10 -1"
+        // Also one that is about to end as cancelled, which the answer shows.
+        let _ = sql"UPDATE index_jobs SET cancel_requested_at = 13 WHERE id = $first".exec()?
+        assert asked_for(repository, second, 14)? == "coalesced ${first} RUNNING 10 13"
+        assert job_count()? == 1
+        // Each repository has its own.
+        assert std.text.starts_with(asked_for(other, admin, 15)?, "queued ")
+        // Once it has ended, whatever way, the next request queues another.
+        for (status, at) in [("SUCCEEDED", 20i64), ("FAILED", 30i64), ("CANCELLED", 40i64)] {
+            let _ = sql"UPDATE index_jobs SET status = $status, finished_at = 1 WHERE repository_id = $repository AND status IN ('PENDING', 'RUNNING')".exec()?
+            assert std.text.starts_with(asked_for(repository, second, at)?, "queued ")
+        }
+        let _ = sql"UPDATE repositories SET marked_as_deleted = TRUE WHERE id = $repository".exec()?
+        let before = job_count()?
+        assert asked_for(repository, admin, 50)? == "not found"
+        assert job_count()? == before
+        sql.exec_script("DROP SCHEMA t_jobs_requests CASCADE")?
+    }
+}
+
+@tag("db")
+test "a waiting job ends at once, and a running one is asked to" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_jobs_cancel") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_jobs_cancel")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let waiting = seeded_job(job_target("waiting", admin)?, admin, "PENDING", 10)?
+        let running = seeded_job(job_target("running", admin)?, admin, "RUNNING", 10)?
+        let ended: Vec<i64> = []
+        for status in ["SUCCEEDED", "FAILED", "CANCELLED"] {
+            ended.push(seeded_job(job_target(status, admin)?, admin, status, 10)?)
+        }
+        let removed_repository = job_target("removed", admin)?
+        let removed = seeded_job(removed_repository, admin, "PENDING", 10)?
+        let _ = sql"UPDATE repositories SET marked_as_deleted = TRUE WHERE id = $removed_repository".exec()?
+
+        assert ask_again(waiting)? == "cancelled CANCELLED 900 900"
+        assert ask_again(waiting)? == "finished"
+        assert ask_again(running)? == "asked RUNNING -1 900"
+        // The time it was first asked stays.
+        let _ = sql"UPDATE index_jobs SET cancel_requested_at = 800 WHERE id = $running".exec()?
+        assert ask_again(running)? == "already RUNNING -1 800"
+        for id in ended.view_of() {
+            assert ask_again(id)? == "finished"
+        }
+        assert sql"SELECT count(*) FROM index_jobs WHERE cancel_requested_at IS NOT NULL".scalar<i64>()? == 2
+        assert ask_again(removed)? == "not found"
+        assert ask_again(removed + 100)? == "not found"
+        assert sql"SELECT status FROM index_jobs WHERE id = $removed".scalar<str>()? == "PENDING"
+        sql.exec_script("DROP SCHEMA t_jobs_cancel CASCADE")?
+    }
+}
+
+/// What only some statuses show, as `phase revision error detail`.
+priv fn conditional(job: JobRecord) -> str {
+    "${job.phase.clone() ?? "-"} ${if job.revision_id is .Some(_) { "revision" } else { "-" }} ${job.error_code.clone() ?? "-"} ${job.error_detail.clone() ?? "-"}"
+}
+
+/// The jobs of a page and their number, as `total: id id`.
+priv fn job_ids(repository_id: i64, status: Option<str>, field: str, descending: bool, page: u64, size: u64) -> str needs { sql.Db } fails { sql.Error } {
+    let request = PageRequest { page, page_size: size, sort: [SortKey { field: field.clone(), descending }] }
+    let .Some(found) = page_of_jobs(repository_id, status, request)? else { return "none" }
+    let out = "${found.total}:"
+    for job in found.jobs.view_of() { out.push(" ${job.id}") }
+    out
+}
+
+@tag("db")
+test "a job shows what its status has, and the jobs of a repository are filtered, sorted and paged" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_jobs_list") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_jobs_list")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let repository = job_target("one", admin)?
+        let other = job_target("two", admin)?
+        assert job_ids(repository, .None, "requestedAt", true, 1, 20)? == "0:"
+        // Two asked for at the same instant, and one with an earlier time than the job before it.
+        let a = seeded_job(repository, admin, "SUCCEEDED", 20)?
+        let b = seeded_job(repository, admin, "FAILED", 30)?
+        let c = seeded_job(repository, admin, "CANCELLED", 30)?
+        let d = seeded_job(repository, admin, "FAILED", 10)?
+        let e = seeded_job(repository, admin, "RUNNING", 40)?
+        let theirs = seeded_job(other, admin, "PENDING", 50)?
+        let built = sql"INSERT INTO revisions (repository_id, job_id, commit_oid, commit_time, commit_summary, status) VALUES ($repository, $a, 'a', 1, 's', 'BUILDING') RETURNING id".scalar<i64>()?
+        let _ = sql"UPDATE index_jobs SET revision_id = $built".exec()?
+
+        for (id, shown) in [(a, "- revision - -"), (b, "- - TOO_LARGE detail"), (c, "- - - -"), (e, "READING - - -"), (theirs, "- - - -")] {
+            let .Some(job) = find_job(id)? else { assert false; return }
+            assert conditional(job) == shown
+            assert job.files_done == 3 && job.files_total == .Some(4) && job.attempt == 0 && job.max_attempts == 4
+        }
+        let .Some(page) = page_of_jobs(repository, .None, PageRequest { page: 1, page_size: 20, sort: [SortKey { field: "id", descending: false }] })? else { assert false; return }
+        let listed: Vec<str> = []
+        for job in page.jobs.view_of() { listed.push(conditional(job)) }
+        assert std.text.join(listed, "; ") == "- revision - -; - - TOO_LARGE detail; - - - -; - - TOO_LARGE detail; READING - - -"
+
+        assert job_ids(repository, .None, "requestedAt", true, 1, 20)? == "5: ${e} ${b} ${c} ${a} ${d}"
+        assert job_ids(repository, .None, "requestedAt", false, 1, 20)? == "5: ${d} ${a} ${b} ${c} ${e}"
+        assert job_ids(repository, .None, "id", true, 1, 20)? == "5: ${e} ${d} ${c} ${b} ${a}"
+        assert job_ids(repository, .None, "id", false, 1, 20)? == "5: ${a} ${b} ${c} ${d} ${e}"
+        assert job_ids(repository, .None, "requestedAt", true, 2, 2)? == "5: ${c} ${a}"
+        assert job_ids(repository, .None, "requestedAt", true, 4, 2)? == "5:"
+        assert job_ids(repository, .Some("FAILED"), "requestedAt", true, 1, 20)? == "2: ${b} ${d}"
+        assert job_ids(repository, .Some("PENDING"), "requestedAt", true, 1, 20)? == "0:"
+        assert job_ids(other, .None, "requestedAt", true, 1, 20)? == "1: ${theirs}"
+        assert job_ids(other + 100, .None, "requestedAt", true, 1, 20)? == "none"
+
+        let _ = sql"UPDATE repositories SET marked_as_deleted = TRUE WHERE id = $other".exec()?
+        assert job_ids(other, .None, "requestedAt", true, 1, 20)? == "none"
+        assert find_job(theirs)? is .None
+        assert find_job(theirs + 100)? is .None
+        sql.exec_script("DROP SCHEMA t_jobs_list CASCADE")?
+    }
+}
