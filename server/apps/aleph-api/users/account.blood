@@ -53,8 +53,18 @@ pub fn change_user_password(who: Principal, req: http.Request) -> http.Response 
         .None
     }
     let hash = new_password_hash(request.password)?
-    if !set_password(id, hash, checked)? {
-        return if own { forbidden("The account changed meanwhile: sign in again") } else { no_such_user() }
+    let stored = set_password(id, hash, checked)?
+    password_outcome(who, id, stored)
+}
+
+/// The answer once the new password was to be stored. It is not stored when the account was deleted
+/// or, for your own password, changed since the current one was checked.
+priv fn password_outcome(who: Principal, id: i64, stored: bool) -> http.Response needs { Audit } {
+    let own = id == who.user_id
+    if !stored {
+        if !own { return no_such_user() }
+        Audit.record("password.change_denied", [("by_user_id", "${who.user_id}"), ("user_id", "${id}"), ("reason", "account_changed")])
+        return forbidden("The account changed meanwhile: sign in again")
     }
     Audit.record("password.changed", [("by_user_id", "${who.user_id}"), ("user_id", "${id}"), ("self", "${own}")])
     http.Response.no_content()

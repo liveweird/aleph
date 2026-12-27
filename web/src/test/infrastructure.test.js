@@ -9,7 +9,7 @@ import { parse } from "yaml";
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const read = (file) => readFileSync(resolve(repoRoot, file), "utf8");
 // `!reset` is Compose's own tag; the parser keeps the value and would only warn about it.
-const yaml = (file) => parse(read(file), { logLevel: "silent" });
+const yaml = (file) => parse(read(file), { logLevel: "silent", merge: true });
 
 const base = yaml("docker-compose.yaml");
 const composeFiles = ["docker-compose.yaml", "docker-compose.tools.yaml", "e2e/compose.e2e.yaml"];
@@ -45,6 +45,33 @@ describe("containers", () => {
 
   it.each(services)("$id uses a pinned image or one built here", ({ service }) => {
     expect(service.image).toMatch(/@sha256:[0-9a-f]{64}$|^aleph(-[\w-]+)?$/);
+  });
+
+  it.each(services)("$id has no capability, cannot gain one and has bounded logs and processes", ({ service }) => {
+    expect(service.cap_drop).toEqual(["ALL"]);
+    expect(service).not.toHaveProperty("cap_add");
+    expect(service).not.toHaveProperty("privileged");
+    expect(service.security_opt).toEqual(["no-new-privileges:true"]);
+    expect(service.logging.options).toHaveProperty("max-size");
+    expect(service.pids_limit).toBeGreaterThan(0);
+  });
+
+  it("runs no service of the stack as root, and keeps the server's file systems read-only", () => {
+    // `api` and `worker` take the image's own user.
+    for (const name of ["net", "postgres"]) expect(base.services[name].user).toBeDefined();
+    for (const name of ["api", "worker"]) expect(base.services[name].read_only).toBe(true);
+    expect(read("Dockerfile")).toMatch(/^USER 10001$/m);
+  });
+
+  const databases = services.filter(({ service }) => service.environment?.POSTGRES_USER);
+
+  it.each(databases)("$id listens on loopback inside its namespace", ({ service }) => {
+    expect(service.command).toEqual(["postgres", "-c", "listen_addresses=127.0.0.1"]);
+  });
+
+  it("publishes no database port", () => {
+    expect(databases).not.toHaveLength(0);
+    for (const port of base.services.net.ports) expect(port).not.toMatch(/:5432$/);
   });
 
   it.each(dockerfiles)("%s builds on pinned images only", (_, text) => {

@@ -1,0 +1,208 @@
+/// What a request passes before it is routed: the host name it was sent to and, under `/api/`,
+/// the site it comes from and what its body claims to be.
+///
+/// The host check stops DNS rebinding: a page on the attacker's name, resolved to this machine,
+/// still sends that name. The other two stop a foreign page from posting to the API at all, so it
+/// cannot lock accounts or keep the server busy.
+namespace aleph_api
+
+/// The names this machine always answers to.
+priv const LOCAL_HOSTS: [str; 3] = ["127.0.0.1", "localhost", "[::1]"]
+priv const REPORT_MS: u64 = 60_000
+/// The most characters of a caller's value that reach the audit trail.
+priv const MAX_LOGGED: u64 = 100
+priv const REFUSALS: [Refusal; 3] = [Refusal.Host, Refusal.CrossSite, Refusal.MediaType]
+
+@derive(Copy, Eq, Show)
+pub enum Refusal { Host, CrossSite, MediaType }
+
+/// The host name of `authority`, which is a `Host` value or the part of an origin after `://`:
+/// without the port, in lower case and without one trailing dot. `None` when it is not one.
+pub fn host_name(authority: str) -> Option<str> {
+    let chars: Vec<std.text.Char> = []
+    for c in authority.chars() { chars.push(c) }
+    // Where the name ends: after the bracket of an IPv6 address, otherwise at the first colon.
+    let bracketed = chars.len() > 0 && chars[0] == '['
+    let end: u64 = chars.len()
+    for i in 0..chars.len() {
+        if bracketed && chars[i] == ']' {
+            end = i + 1
+            break
+        }
+        if !bracketed && chars[i] == ':' {
+            end = i
+            break
+        }
+    }
+    if bracketed && chars[end - 1] != ']' { return .None }
+    if !is_port(chars.view_of(), end) { return .None }
+    if !bracketed && end > 0 && chars[end - 1] == '.' { end = end - 1 }
+    let name = ""
+    for i in 0..end { std.text.push_char(mut name, std.text.lower_char(chars[i])) }
+    if name.len() == 0 || !is_name_text(name) { .None } else { .Some(name) }
+}
+
+/// Whether `chars` from `at` on is nothing, or a colon followed by digits.
+priv fn is_port(chars: [std.text.Char], at: u64) -> bool {
+    if at >= chars.len() { return true }
+    if chars[at] != ':' { return false }
+    for i in at + 1..chars.len() {
+        if chars[i] < '0' || chars[i] > '9' { return false }
+    }
+    true
+}
+
+/// The host name of an `Origin` value. `None` for `null` and for anything that is not an origin.
+pub fn origin_host(origin: str) -> Option<str> {
+    let at: u64 = try { std.text.find(origin, "://")? } catch { std.NotFound { .. } => return .None }
+    host_name(origin[at + 3..].clone())
+}
+
+/// The names of `ALEPH_ALLOWED_HOSTS`, separated by commas. `None` when one of them is not a host
+/// name, for example because it has a port or a scheme.
+pub fn allowed_host_names(text: str) -> Option<Vec<str>> {
+    let names: Vec<str> = []
+    for part in std.text.split_views(text, ",") {
+        let given: str = std.text.trim(part).clone()
+        if given.len() == 0 { continue }
+        let .Some(name) = host_name(given) else { return .None }
+        // A port would be dropped silently, so it is refused instead.
+        let written = ""
+        for c in given.chars() { std.text.push_char(mut written, std.text.lower_char(c)) }
+        if written != name && written != "${name}." { return .None }
+        names.push(name)
+    }
+    .Some(names)
+}
+
+/// Letters, digits, `-`, `.` and `_`, or a bracketed IPv6 address.
+priv fn is_name_text(name: str) -> bool {
+    let bracketed = std.text.starts_with(name, "[")
+    for c in name.chars() {
+        let plain = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.'
+        let extra = if bracketed { c == '[' || c == ']' || c == ':' } else { c == '-' || c == '_' }
+        if !plain && !extra { return false }
+    }
+    true
+}
+
+priv fn is_served(host: Option<str>, extra: [str]) -> bool {
+    let .Some(name) = host else { return false }
+    for local in LOCAL_HOSTS {
+        if name == local { return true }
+    }
+    for listed in extra {
+        if name == listed { return true }
+    }
+    false
+}
+
+/// The media type of a `Content-Type` value, in lower case and without its parameters.
+priv fn media_type(content_type: str) -> str {
+    let out = ""
+    for c in content_type.chars() {
+        if c == ';' { break }
+        std.text.push_char(mut out, std.text.lower_char(c))
+    }
+    std.text.trim(out).clone()
+}
+
+/// Why `req` is refused, with the caller's value to record. `api` says that it is under `/api/`.
+pub fn screen(req: http.Request, api: bool, extra: [str]) -> Option<(Refusal, str)> {
+    let host: Option<str> = host_name(req.header("Host") ?? "")
+    if !is_served(host, extra) { return .Some((.Host, host ?? "unreadable")) }
+    if !api { return .None }
+    let origin: Option<str> = req.header("Origin")
+    let from: Option<str> = origin_host(origin.clone() ?? "")
+    let foreign: bool = origin is .Some && !is_served(from, extra)
+    if foreign || media_type(req.header("Sec-Fetch-Site") ?? "") == "cross-site" {
+        let sender: str = if origin is .Some { from ?? "unreadable" } else { "none" }
+        return .Some((.CrossSite, sender))
+    }
+    let kind = media_type(req.header("Content-Type") ?? "")
+    if req.body_bytes().len() > 0 && kind != "application/json" { return .Some((.MediaType, kind)) }
+    .None
+}
+
+/// The problem a refused request gets.
+pub fn refusal_response(refusal: Refusal) -> http.Response {
+    match refusal {
+        .Host => http.Response.problem_json(421, http.ProblemDetails { title: "Misdirected Request", status: .Some(421), detail: "This server does not answer to that host name" }),
+        .CrossSite => forbidden("Requests from other sites are refused"),
+        .MediaType => http.problem(415, "The body must be application/json"),
+    }
+}
+
+@derive(Copy)
+priv struct Window { until: u64, pending: u64 }
+
+/// Keeps a flood of refused requests from filling the audit trail: for each reason the first is
+/// recorded at once, and those of the next minute are counted and recorded together.
+pub struct RefusalLog {
+    /// One for each reason, at `window_of`.
+    priv windows: Vec<Window>,
+}
+
+pub fn RefusalLog.new() -> RefusalLog {
+    let windows: Vec<Window> = []
+    for _refusal in REFUSALS { windows.push(Window { until: 0, pending: 0 }) }
+    RefusalLog { windows }
+}
+
+priv fn window_of(refusal: Refusal) -> u64 {
+    match refusal {
+        .Host => 0,
+        .CrossSite => 1,
+        .MediaType => 2,
+    }
+}
+
+/// Counts a refusal. True when it is to be recorded now; otherwise [[RefusalLog.due]] reports it.
+pub fn RefusalLog.note(mut log: RefusalLog, refusal: Refusal, now: u64) -> bool {
+    let at = window_of(refusal)
+    let window: Window = log.windows[at]
+    // A count nobody has collected yet keeps its place, so it is not lost.
+    let first = now >= window.until && window.pending == 0
+    log.windows[at] = if first { Window { until: now + REPORT_MS, pending: 0 } } else { Window { until: window.until, pending: window.pending + 1 } }
+    first
+}
+
+/// The counts whose minute is over. Each is reported once.
+pub fn RefusalLog.due(mut log: RefusalLog, now: u64) -> Vec<(Refusal, u64)> {
+    let out: Vec<(Refusal, u64)> = []
+    for refusal in REFUSALS {
+        let at = window_of(refusal)
+        let window: Window = log.windows[at]
+        if window.pending > 0 && now >= window.until {
+            out.push((refusal, window.pending))
+            log.windows[at] = Window { until: now + REPORT_MS, pending: 0 }
+        }
+    }
+    out
+}
+
+priv fn reason_name(refusal: Refusal) -> str {
+    match refusal {
+        .Host => "host",
+        .CrossSite => "cross_site",
+        .MediaType => "media_type",
+    }
+}
+
+/// The audit event of one refusal, with what the caller sent.
+pub fn record_refusal(refusal: Refusal, value: str) needs { Audit } {
+    let field: str = if refusal == Refusal.MediaType { "media_type" } else { "host" }
+    let shown = ""
+    for c in value.chars() {
+        if shown.len() >= MAX_LOGGED { break }
+        std.text.push_char(mut shown, c)
+    }
+    Audit.record("request.refused", [("reason", reason_name(refusal)), ("count", "1"), (field, shown)])
+}
+
+/// The audit event of the refusals counted since the last one.
+pub fn record_refusals(counted: [(Refusal, u64)]) needs { Audit } {
+    for (refusal, count) in counted {
+        Audit.record("request.refused", [("reason", reason_name(refusal)), ("count", "${count}")])
+    }
+}

@@ -3,7 +3,7 @@ namespace aleph_api
 priv const NEW_PASSWORD: str = "a long enough password"
 
 priv fn send(method: http.Method, path: str, token: str, body: str) -> http.TestRes needs { http.App } {
-    http.call_req(http.TestReq.new(method, path).bearer(token).body_text(body))
+    http.call_req(http.TestReq.new(method, path).bearer(token).body_json(body))
 }
 
 priv fn add_admin(email: str) -> i64 needs { sql.Db } fails { sql.Error } {
@@ -34,7 +34,7 @@ priv fn new_body(email: str, extra: str) -> str {
 test "an administrator creates, reads, changes and deletes an account" {
     let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
     let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_users_lifecycle") else { assert false; return }
-    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
         fresh_schema("t_users_lifecycle")?
         let admin = add_admin("admin@example.test")?
         let token = session_of(admin)?
@@ -100,7 +100,7 @@ test "an administrator creates, reads, changes and deletes an account" {
 test "a taken email and the last administrator are told apart, and nobody deletes themself" {
     let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
     let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_users_conflicts") else { assert false; return }
-    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
         fresh_schema("t_users_conflicts")?
         let admin = add_admin("admin@example.test")?
         let person = add_person("Person", "person@example.test")?
@@ -120,6 +120,9 @@ test "a taken email and the last administrator are told apart, and nobody delete
         assert active_admin_count()? == 1 && version_of(admin)? == 0
         assert send(.Delete, "/api/v1/users/${admin}", token, "").status == 403
         assert active_admin_count()? == 1
+        let refused = std.text.join(AuditTrail.lines(), "\n")
+        assert std.text.contains(refused, "audit=user.update_denied by_user_id=\"${admin}\" user_id=\"${admin}\" reason=\"last_administrator\"")
+        assert std.text.contains(refused, "audit=user.delete_denied by_user_id=\"${admin}\" user_id=\"${admin}\" reason=\"own_account\"")
 
         // With a second administrator, demoting yourself works and ends your session.
         let _ = add_admin("second@example.test")?
@@ -134,7 +137,7 @@ test "a taken email and the last administrator are told apart, and nobody delete
 test "only an administrator manages accounts, and a bad request changes nothing" {
     let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
     let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_users_refused") else { assert false; return }
-    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
         fresh_schema("t_users_refused")?
         let admin = add_admin("admin@example.test")?
         let person = add_person("Person", "person@example.test")?
@@ -203,7 +206,7 @@ priv fn listed(query: str, token: str) -> Vec<i64> needs { http.App } {
 test "the list is filtered literally, sorted and paged" {
     let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
     let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_users_list") else { assert false; return }
-    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
         fresh_schema("t_users_list")?
         let admin = add_admin("root@example.test")?
         let percent = add_person("Zed 100%", "c@example.test")?

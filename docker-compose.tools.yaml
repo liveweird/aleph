@@ -4,8 +4,20 @@
 # address pools are often used up by other projects.
 name: aleph-tools
 
+# What every service runs with. No capability, no way to gain one, and logs that cannot fill the disk.
+x-hardening: &hardening
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
 services:
   blood:
+    <<: *hardening
+    pids_limit: 4096 # the compiler and the tests run many threads
     build:
       context: .
       target: toolchain
@@ -22,7 +34,11 @@ services:
 
   # PostgreSQL for the tests tagged `db`. Its data lives in memory and no port is published.
   testdb:
+    <<: *hardening
     image: postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+    user: postgres
+    command: ["postgres", "-c", "listen_addresses=127.0.0.1"]
+    pids_limit: 256
     network_mode: bridge
     environment:
       POSTGRES_DB: aleph
@@ -50,6 +66,8 @@ services:
   # openapi/, api-guidelines/, web/ and build/); dependencies live on a volume over
   # web/node_modules, never in the checkout.
   node:
+    <<: *hardening
+    pids_limit: 4096
     build:
       context: ./docker
       # A new volume copies the owner of the directory it covers, so the host user can install.

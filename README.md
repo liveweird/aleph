@@ -5,7 +5,7 @@ how tightly they are coupled, what changes together, and who knows which part. K
 are plugins.
 
 Early development. The back end is written in [Blood](https://blood-lang.org/), a pre-alpha language, so Aleph runs in
-containers and listens on `127.0.0.1` only.
+containers and publishes its port on `127.0.0.1` only. It is not meant for a network: see `.claude/docs/security.md`.
 
 ## Development
 

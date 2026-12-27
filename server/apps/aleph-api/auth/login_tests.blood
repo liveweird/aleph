@@ -17,7 +17,7 @@ priv fn credentials(email: str, password: str) -> str {
 }
 
 priv fn sign_in(body: str) -> http.TestRes needs { http.App } {
-    http.call_req(http.TestReq.post("/api/v1/login").body_text(body))
+    http.call_req(http.TestReq.post("/api/v1/login").body_json(body))
 }
 
 priv fn sign_out(token: str) -> http.TestRes needs { http.App } {
@@ -33,7 +33,7 @@ priv fn add_login(email: str, password: str) -> i64 needs { sql.Db, std.sys.Rand
 test "sign-in gives a working session and sign-out ends it" {
     let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
     let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_login_session") else { assert false; return }
-    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
         fresh_schema("t_login_session")?
         let user = add_login("a@example.test", PASSWORD)?
         // The address is taken in any case and with space around it, and extra properties are ignored.
@@ -72,7 +72,7 @@ test "sign-in gives a working session and sign-out ends it" {
 test "a wrong password, an unknown address and a deleted account get the same answer" {
     let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
     let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_login_refused") else { assert false; return }
-    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
         fresh_schema("t_login_refused")?
         let _ = add_login("a@example.test", PASSWORD)?
         let gone = add_login("gone@example.test", PASSWORD)?
@@ -110,7 +110,7 @@ test "a wrong password, an unknown address and a deleted account get the same an
 test "five failures lock an address, whether or not it has an account" {
     let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
     let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_login_lockout") else { assert false; return }
-    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
         fresh_schema("t_login_lockout")?
         let _ = add_login("a@example.test", PASSWORD)?
         for email in ["a@example.test", "nobody@example.test"] {
@@ -148,7 +148,7 @@ test "the throttle's verdict becomes a 429, and a full map is audited once" {
 test "an over-long password is refused without being counted" {
     let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
     let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_login_long") else { assert false; return }
-    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
         fresh_schema("t_login_long")?
         let _ = add_login("a@example.test", PASSWORD)?
         let long = std.text.repeat("x", 1025)
@@ -173,7 +173,7 @@ test "the configured limits apply, an unknown address costs a hash and a locked 
     let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
     let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_login_policy") else { assert false; return }
     let auth = AuthPolicy { sessions: SessionPolicy { idle_ms: 0, max_ms: 43_200_000 }, lockout: LockoutPolicy { threshold: 2, lockout_ms: 900_000 } }
-    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), auth) } {
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), auth, []) } {
         fresh_schema("t_login_policy")?
         let user = add_login("a@example.test", PASSWORD)?
         let _ = sql"UPDATE users SET role = 'USER' WHERE id = $user".exec()?

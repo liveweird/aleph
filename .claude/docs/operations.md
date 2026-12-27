@@ -14,8 +14,13 @@
 | `SESSION_MAX_SECONDS` | `43200` | A session ends this long after sign-in. 120 to 2592000. |
 | `LOGIN_LOCKOUT_THRESHOLD` | `5` | Failed sign-ins in a row that lock an address. 1 to 1000. |
 | `LOGIN_LOCKOUT_DURATION_SECONDS` | `900` | How long the address stays locked. 1 to 86400. |
+| `ALEPH_ALLOWED_HOSTS` | none | More host names the API answers to, besides `127.0.0.1`, `localhost` and `[::1]`: names without ports, separated by commas. Any other `Host` gets 421 (`security.md`). |
 
 A bad value stops the process at startup. Every problem is reported at once, without the value.
+
+A variable passed through Compose, `ADMIN_INITIAL_PASSWORD` included, stays readable in the container's configuration
+(`docker inspect aleph-api`) until the container is recreated. So unset it after the first start and run `make up`
+again, or change the password once signed in.
 
 ## Health checks
 
@@ -35,3 +40,9 @@ are in `security.md`.
 The `net` service only holds the network namespace and publishes the ports; the others join it. It has to be separate:
 when the owner of a namespace restarts, the services that joined it stay cut off. PostgreSQL owned it at first, and
 restarting it made the API unreachable.
+
+PostgreSQL publishes no port and listens only inside the namespace. To query it:
+
+```sh
+docker exec -it aleph-postgres psql -U aleph -d aleph
+```

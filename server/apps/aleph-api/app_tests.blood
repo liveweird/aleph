@@ -28,26 +28,55 @@ priv layer DbFrozen: sql.Db needs { std.tasks.Tasks } {
 }
 
 test "healthz answers while the database is down" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, AuditLog, std.sys.Stdio.Null, std.tasks.PoolTasks, DbDown, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, AuditLog, std.sys.Stdio.Null, std.tasks.PoolTasks, DbDown, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
         let res = http.call_req(http.TestReq.get("/healthz"))
         assert res.status == 200
         assert res.body_text()? == "OK"
     }
 }
 
-test "every response carries the security headers and a request id" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, AuditLog, std.sys.Stdio.Null, std.tasks.PoolTasks, DbDown, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
-        for path in ["/healthz", "/readyz", "/nowhere"] {
-            let res = http.call_req(http.TestReq.get(path))
-            assert res.has_header("Content-Security-Policy")
-            assert res.has_header("X-Content-Type-Options")
+/// Every header the app adds, with its exact value.
+priv fn security_headers() -> Vec<(str, str)> {
+    [
+        ("X-Content-Type-Options", "nosniff"),
+        ("X-Frame-Options", "DENY"),
+        ("Referrer-Policy", "no-referrer"),
+        ("Permissions-Policy", "geolocation=(), camera=(), microphone=(), payment=()"),
+        ("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"),
+        ("Cross-Origin-Opener-Policy", "same-origin"),
+        ("Cross-Origin-Resource-Policy", "same-origin"),
+    ]
+}
+
+test "an API answer, a 404 and a page carry exactly these headers" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, AuditMemory, std.sys.Stdio.Null, std.tasks.PoolTasks, DbDown, AlephApp(std.time.seconds(5), .Some("/web"), route_table(), AuthPolicy {}, []) } {
+        std.sys.Fs.make_dir_all("/web")?
+        std.sys.Fs.write("/web/index.html", std.slice.to_vec<u8>("<title>Aleph</title>"))?
+        // What is asked, the status, and the `Cache-Control` it gets.
+        for (req, status, caching) in [
+            (http.TestReq.get("/api/v1/users"), 401u16, "no-store"),
+            (http.TestReq.get("/api/v1/nothing"), 404u16, "no-store"),
+            (http.TestReq.get("/api/v1/users").header("Host", "evil.example"), 421u16, "no-store"),
+            (http.TestReq.get("/api/v1/users").header("Sec-Fetch-Site", "cross-site"), 403u16, "no-store"),
+            (http.TestReq.post("/api/v1/login").body_text("x"), 415u16, "no-store"),
+            (http.TestReq.post("/api/v1/login").body_json("{}"), 400u16, "no-store"),
+            (http.TestReq.get("/"), 200u16, "no-cache"),
+            (http.TestReq.get("/assets/gone.js"), 404u16, ""),
+            (http.TestReq.get("/healthz"), 200u16, ""),
+        ] {
+            let res = http.call_req(req)
+            assert res.status == status
+            for (name, value) in security_headers() {
+                assert (res.header(name) ?? "") == value
+            }
+            assert (res.header("Cache-Control") ?? "") == caching
             assert res.has_header("X-Request-Id")
         }
     }
 }
 
 test "a safe request id is echoed and an unsafe one is replaced" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, AuditLog, std.sys.Stdio.Null, std.tasks.PoolTasks, DbDown, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, AuditLog, std.sys.Stdio.Null, std.tasks.PoolTasks, DbDown, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
         let kept = http.call_req(http.TestReq.get("/healthz").header("X-Request-Id", "abc-123_X"))
         assert (kept.header("X-Request-Id") ?? "") == "abc-123_X"
         let replaced = http.call_req(http.TestReq.get("/healthz").header("X-Request-Id", "a b=c"))
@@ -56,7 +85,7 @@ test "a safe request id is echoed and an unsafe one is replaced" {
 }
 
 test "unknown paths and wrong methods answer with a problem" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, AuditLog, std.sys.Stdio.Null, std.tasks.PoolTasks, DbDown, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, AuditLog, std.sys.Stdio.Null, std.tasks.PoolTasks, DbDown, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
         let missing = http.call_req(http.TestReq.get("/api/v1/nothing"))
         assert missing.status == 404
         assert (missing.content_type() ?? "") == "application/problem+json"
@@ -68,8 +97,8 @@ test "unknown paths and wrong methods answer with a problem" {
 }
 
 test "an unexpected database error is a 500 without detail, logged by its name" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, AuditLog, std.sys.Stdio.Capture, std.tasks.PoolTasks, DbDown, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
-        let req = http.TestReq.post("/api/v1/login").header("X-Request-Id", "req-500").body_text("{\"email\": \"a@example.test\", \"password\": \"a password here\"}")
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, AuditLog, std.sys.Stdio.Capture, std.tasks.PoolTasks, DbDown, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        let req = http.TestReq.post("/api/v1/login").header("X-Request-Id", "req-500").body_json("{\"email\": \"a@example.test\", \"password\": \"a password here\"}")
         let res = http.call_req(req)
         assert res.status == 500
         assert (res.content_type() ?? "") == "application/problem+json"
@@ -82,7 +111,7 @@ test "an unexpected database error is a 500 without detail, logged by its name" 
 }
 
 test "a request that waits for a frozen database is ended" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, AuditLog, std.sys.Stdio.Null, std.tasks.PoolTasks, DbFrozen, AlephApp(std.time.millis(50), .None, route_table(), AuthPolicy {}) } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, AuditLog, std.sys.Stdio.Null, std.tasks.PoolTasks, DbFrozen, AlephApp(std.time.millis(50), .None, route_table(), AuthPolicy {}, []) } {
         assert http.call_req(http.TestReq.get("/readyz")).status == 503
         assert http.call_req(http.TestReq.get("/healthz")).status == 200
     }

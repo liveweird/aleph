@@ -14,9 +14,11 @@ pub struct AuthPolicy {
 
 /// Requests run one at a time, so `limit` ends one that waits for a database that stopped
 /// answering. The database's own statement timeout cannot help then. `web_dir` holds the web build.
-/// `table` is `route_table()`, except in tests that add a route.
-pub layer AlephApp(limit: std.time.Duration, move web_dir: Option<str>, move table: Vec<RouteSpec>, auth: AuthPolicy): http.App needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, Audit } fails { std.sys.IoError } {
+/// `table` is `route_table()`, except in tests that add a route. `hosts` are the names of
+/// `ALEPH_ALLOWED_HOSTS`, answered besides the local ones.
+pub layer AlephApp(limit: std.time.Duration, move web_dir: Option<str>, move table: Vec<RouteSpec>, auth: AuthPolicy, move hosts: Vec<str>): http.App needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, Audit } fails { std.sys.IoError } {
     let throttle: std.sync.Mutex<Throttle> = new_throttle(auth)?
+    let refusals: std.sync.Mutex<RefusalLog> = new_refusal_log()
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         for i in 0..table.len() { b.add(table[i].method, table[i].path, i.to_u32())? }
@@ -24,20 +26,44 @@ pub layer AlephApp(limit: std.time.Duration, move web_dir: Option<str>, move tab
 
     fn handle(mut req: http.Request) -> http.Response {
         let request_id = request_id_for(req.header("X-Request-Id"))
-        let answer: http.Response = match table.get_view(req.route_id().to_u64()) {
-            .Some(route) => try { with_timeout(limit) { dispatch(route, req, throttle, auth.sessions)? } } catch {
-                std.tasks.Timeout { .. } => {
-                    std.sys.Stdio.eprintln("level=error request=${request_id} op=${route.name} error=timeout")
-                    http.problem(503, "The request took too long")
-                },
-                std.os.Errno { .. } => server_error(request_id, route.name, "no_random_bytes"),
-                HashingFailed { .. } => server_error(request_id, route.name, "password_hashing"),
-                e => server_error(request_id, route.name, error_name(e)),
-            },
-            .None => web_app(web_dir, req) ?? unmatched(req),
+        let now = std.sys.Clock.now() / 1_000_000
+        record_refusals(refusals.with(|mut log: RefusalLog| -> Vec<(Refusal, u64)> { log.due(now) }).view_of())
+        // By the path and by the matched route, so that neither spelling gets past the checks.
+        let route_path: str = match table.get_view(req.route_id().to_u64()) {
+            .Some(route) => route.path.clone(),
+            .None => "",
         }
-        with_common_headers(move answer, request_id)
+        let api = is_api(req.path(), route_path)
+        let answer: http.Response = match screen(req, api, hosts.view_of()) {
+            .Some(found) => refused(found.0, found.1, refusals, now),
+            .None => match table.get_view(req.route_id().to_u64()) {
+                .Some(route) => try { with_timeout(limit) { dispatch(route, req, throttle, auth.sessions)? } } catch {
+                    std.tasks.Timeout { .. } => {
+                        std.sys.Stdio.eprintln("level=error request=${request_id} op=${route.name} error=timeout")
+                        http.problem(503, "The request took too long")
+                    },
+                    std.os.Errno { .. } => server_error(request_id, route.name, "no_random_bytes"),
+                    HashingFailed { .. } => server_error(request_id, route.name, "password_hashing"),
+                    e => server_error(request_id, route.name, error_name(e)),
+                },
+                .None => web_app(web_dir, req) ?? unmatched(req),
+            },
+        }
+        with_common_headers(move answer, api, request_id)
     }
+}
+
+priv fn new_refusal_log() -> std.sync.Mutex<RefusalLog> { std.sync.Mutex.new(RefusalLog.new()) }
+
+priv fn is_api(path: [u8], route_path: str) -> bool {
+    let text: str = try { std.bytes.to_str(path)? } catch { std.Malformed { .. } => return true }
+    text == "/api" || std.text.starts_with(text, "/api/") || std.text.starts_with(route_path, "/api/")
+}
+
+/// The answer to a request the checks before routing turned away.
+priv fn refused(refusal: Refusal, value: str, log: std.sync.Mutex<RefusalLog>, now: u64) -> http.Response needs { Audit } {
+    if log.with(|mut l: RefusalLog| -> bool { l.note(refusal, now) }) { record_refusal(refusal, value) }
+    refusal_response(refusal)
 }
 
 priv fn new_throttle(auth: AuthPolicy) -> std.sync.Mutex<Throttle> needs { std.sys.Random } fails { std.sys.IoError } {
@@ -87,8 +113,12 @@ priv fn unmatched(req: http.Request) -> http.Response {
     }
 }
 
-priv fn with_common_headers(move answer: http.Response, request_id: str) -> http.Response {
-    (move answer)
+priv fn with_common_headers(move answer: http.Response, api: bool, request_id: str) -> http.Response {
+    // An API answer can hold a token or an account, so no cache keeps it. The web files set their own.
+    let kept: http.Response = if api { (move answer).with_header("Cache-Control", "no-store") } else { move answer }
+    (move kept)
+        .with_header("Cross-Origin-Opener-Policy", "same-origin")
+        .with_header("Cross-Origin-Resource-Policy", "same-origin")
         .with_header("X-Request-Id", request_id)
         .with_header("X-Content-Type-Options", "nosniff")
         .with_header("X-Frame-Options", "DENY")

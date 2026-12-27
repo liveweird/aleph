@@ -2,9 +2,60 @@
 
 Blood's cryptography, argon2 and SHA-256 included, is unaudited, so Aleph is for the local machine only.
 
+## Who can reach what
+
+| What | Who can reach it |
+|---|---|
+| The API and web app, port 8098 | Processes and browsers on this machine, through the published port. **Every other container on Docker's default bridge**, directly |
+| Vite, port 5184, only while `make dev-web` runs | The same two |
+| PostgreSQL, port 5432 | Only the services of the stack: it listens on 127.0.0.1 inside their shared network namespace, and no port is published |
+| The worker | Nobody: it listens on nothing |
+
 Compose publishes its ports on 127.0.0.1 only. That is not the same as the API listening there: inside Docker it listens
-on 0.0.0.0, so other containers on Docker's default bridge can reach port 8098 directly, whatever the host publishes.
-Outside Docker the API listens on 127.0.0.1 unless `ALEPH_HTTP_ADDR` says otherwise.
+on 0.0.0.0, or the published port would not reach it. A container on the default bridge can send any `Host` and
+`Origin` it likes, so the request checks below do not stop it: sign-in does. Outside Docker the API listens on 127.0.0.1
+unless `ALEPH_HTTP_ADDR` says otherwise.
+
+The database password is in this public repository. It protects nothing: what protects the database is that only the
+stack's own services can connect. Whoever can run `docker exec` on this machine can read and change everything.
+
+## Requests refused before routing
+
+`apps/aleph-api/perimeter.blood` runs before the router and before the static files. The answers are problems with the
+usual headers.
+
+| Check | Where | Answer |
+|---|---|---|
+| The `Host` name is `127.0.0.1`, `localhost`, `[::1]` or listed in `ALEPH_ALLOWED_HOSTS` | every path | 421 |
+| `Sec-Fetch-Site` is not `cross-site`, and an `Origin`, if sent, names an allowed host | `/api/` | 403 |
+| A request with a body says `Content-Type: application/json` | `/api/` | 415 |
+
+- The first stops DNS rebinding: a page on a foreign name that resolves to this machine still sends that name. Names are
+  compared without the port, without regard to case and with one trailing dot dropped. The HTTP server itself refuses
+  two `Host` headers, or none in HTTP/1.1, with a 400.
+- The other two stop a foreign page from posting to the API, so it cannot lock accounts out or keep the server busy. A
+  form can only send other media types, and a script that sends JSON across origins needs a preflight, which the API
+  never grants.
+- A page on another port of this machine passes the `Origin` check, which compares host names only. The media type rule
+  and the missing CORS headers still keep it from posting.
+- A request without these headers, from a script or a command line, passes. It is not a browser acting for somebody
+  else.
+
+Each reason is recorded at once, then at most once a minute with the number of requests refused since. A count is
+written with the first request after its minute, so the health check brings it out within seconds.
+
+## Response headers
+
+Every response the app answers carries `Content-Security-Policy` (`app.blood`), `X-Content-Type-Options`,
+`X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy` and
+`Cross-Origin-Resource-Policy`, and everything under `/api/` `Cache-Control: no-store`. `app_tests.blood` pins the
+values.
+
+## Containers
+
+Every service drops all capabilities, cannot gain new privileges, and has a limit on processes and on log size. The API
+and the worker run as uid 10001 with a read-only file system, the database as its own user, and the namespace holder as
+`nobody`. `web/src/test/infrastructure.test.js` holds the Compose files to this.
 
 ## Password storage
 
@@ -43,6 +94,16 @@ A session ends:
 
 Expired rows are deleted at the next sign-in. There is no cookie, so there is nothing for another site to send along.
 
+### Where the browser keeps the token
+
+The web app keeps the token, the session id, the user id and the roles in `localStorage` (`web/src/api/session.ts`). Any
+script that runs on the app's origin can read them: an injected script could copy the token and use it from elsewhere
+until the session ends, at most 12 hours after sign-in and after an hour unused. It could also act as the user directly,
+change their language or, knowing it, their password, and as an administrator manage every account. What stands against
+injection is that React escapes what it renders and that the `Content-Security-Policy` runs scripts from this origin
+only and lets the page connect nowhere else. A token kept out of scripts' reach would need a cookie, and with it a
+defence against other sites sending it along.
+
 ## Sign-in
 
 - An unknown address, a wrong password and a deleted account get the same 401. Each costs one argon2 verification at
@@ -53,7 +114,8 @@ Expired rows are deleted at the next sign-in. There is no cookie, so there is no
 - After `LOGIN_LOCKOUT_THRESHOLD` (5) failures in a row, an address is refused with 429 for
   `LOGIN_LOCKOUT_DURATION_SECONDS` (900), whether or not it has an account. A locked address costs no hashing. A
   success forgets the failures.
-- Anyone who can reach the API can lock an account out by guessing wrong at its address.
+- Anyone who can reach the API can lock an account out by guessing wrong at its address. A web page on another site
+  cannot (see "Requests refused before routing").
 
 ### The throttle fails closed
 
@@ -72,8 +134,8 @@ nobody whose address is not tracked can sign in until entries run out.
 The API handles one request at a time, and a verification takes about 130 ms. So about seven sign-in attempts a second
 fill it, and while somebody sends more than that, everyone else waits, signed-in users included. The throttle does not
 prevent this: it counts per address, and a new address each time is never locked. What limits the damage is that only
-a client on this machine or on Docker's default bridge can reach the API. There is no limit per caller. Do not expose
-the API to a network you do not trust.
+a client on this machine or on Docker's default bridge can reach the API, and that a foreign page in a browser is
+refused before anything is hashed. There is no limit per caller. Do not expose the API to a network you do not trust.
 
 ## Accounts
 
@@ -89,8 +151,8 @@ the API to a network you do not trust.
 
 ## Guards
 
-Every route declares its `Access` in `routes.blood`, and `auth/guard.blood` enforces it before anything reads the body:
-the route (404, 405), then the session (401), then the role (403), and only then decoding and validation (400) and the
+Every route declares its `Access` in `routes.blood`, and `auth/guard.blood` enforces it before anything reads the body.
+After the checks above come the route (404, 405), then the session (401), then the role (403), and only then decoding and validation (400) and the
 action. A regular user with a bad id therefore gets 403, and an administrator 400. `auth/guard_tests.blood` checks the
 order on every route in the table. `routes_tests.blood` pins the access of each operation, because `make check-routes`
 cannot tell a signed-in route from an administrator's.
@@ -155,10 +217,13 @@ database URL.
 | `logout` | `user_id`, `session_id` | A sign-out |
 | `session.rejected` | `reason` (`unknown_token`, `expired`, `idle`, `account_deleted`, `account_changed`), and `user_id`, `session_id` when the session exists | A token that signs nobody in |
 | `access.denied` | `user_id`, `operation` | A signed-in caller without the right to it |
+| `request.refused` | `reason` (`host`, `cross_site`, `media_type`), `count`, and on the first `host` or `media_type` | A request refused before routing. At most one a minute for each reason |
 | `user.created` | `by_user_id`, `user_id`, `email`, `roles`, `language` | An administrator created an account |
 | `user.updated` | `by_user_id`, `user_id`, and `name_from`, `name_to`, `email_from`, `email_to` for what changed | A name or email changed |
 | `user.roles_changed` | `by_user_id`, `user_id`, `roles_from`, `roles_to` | A role changed |
 | `user.deleted` | `by_user_id`, `user_id` | An account was deleted |
+| `user.delete_denied` | `by_user_id`, `user_id`, `reason` (`own_account`) | An administrator tried to delete their own account |
+| `user.update_denied` | `by_user_id`, `user_id`, `reason` (`last_administrator`) | The last administrator was to be demoted |
 | `user.language_changed` | `by_user_id`, `user_id`, `from`, `to` | A language changed |
 | `password.changed` | `by_user_id`, `user_id`, `self` | A password was set |
-| `password.change_denied` | `by_user_id`, `user_id`, `reason` | The current password was missing or wrong |
+| `password.change_denied` | `by_user_id`, `user_id`, `reason` (`wrong_current_password`, `account_changed`) | A change of your own password was refused |

@@ -1,0 +1,125 @@
+namespace aleph_api
+
+priv const LOGIN: str = "{\"email\": \"a@example.test\", \"password\": \"a password here\"}"
+
+priv fn get(path: str, name: str, value: str) -> u16 needs { http.App } {
+    http.call_req(http.TestReq.get(path).header(name, value)).status
+}
+
+/// A sign-in attempt with one header more. The database is down, so 500 means it was let through.
+priv fn post(name: str, value: str) -> u16 needs { http.App } {
+    http.call_req(http.TestReq.post("/api/v1/login").body_json(LOGIN).header(name, value)).status
+}
+
+test "a host name loses its port, its case and one trailing dot" {
+    for (given, want) in [("localhost", "localhost"), ("LocalHost:8098", "localhost"), ("localhost.", "localhost"), ("localhost.:8098", "localhost"), ("127.0.0.1:1", "127.0.0.1"), ("[::1]", "[::1]"), ("[::1]:8098", "[::1]"), ("example.test:", "example.test")] {
+        assert (host_name(given) ?? "") == want
+    }
+    for given in ["", ".", ":80", "[::1", "[::1]x", "::1", "localhost:80a", "localhost:80:80", "[::1]."] {
+        assert host_name(given) is .None
+    }
+    assert (origin_host("http://LOCALHOST:5184") ?? "") == "localhost"
+    assert (origin_host("https://evil.example") ?? "") == "evil.example"
+    for origin in ["null", "", "localhost", "http://", "http://localhost/path"] {
+        assert origin_host(origin) is .None
+    }
+}
+
+test "the listed names are host names without ports" {
+    let .Some(names) = allowed_host_names(" Aleph.Local , aleph.internal.,[fd00::1],,my_host ") else { assert false; return }
+    assert std.text.join(names, " ") == "aleph.local aleph.internal [fd00::1] my_host"
+    let .Some(none) = allowed_host_names("") else { assert false; return }
+    assert none.len() == 0
+    for text in ["aleph.local:8098", "http://aleph.local", "aleph.local/x", "*", "*.local", "a b", "[::1]:80", "::1", "a..b:1", "ąę"] {
+        assert allowed_host_names(text) is .None
+    }
+}
+
+test "only the local names and the listed ones are served" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, AuditMemory, std.sys.Stdio.Null, std.tasks.PoolTasks, DbDown, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, ["aleph.local"]) } {
+        for host in ["127.0.0.1", "127.0.0.1:8098", "localhost:5184", "LOCALHOST", "localhost.", "[::1]:8098", "aleph.local", "Aleph.Local.:80"] {
+            assert get("/healthz", "Host", host) == 200
+        }
+        for host in ["evil.example", "127.0.0.1.evil.example", "localhost.evil.example:8098", "127.0.0.2", "0.0.0.0:8098", "aleph.local.evil.example", "local"] {
+            for path in ["/healthz", "/", "/api/v1/users", "/api/v1/nothing"] {
+                assert get(path, "Host", host) == 421
+            }
+        }
+        // The server itself refuses a repeated one before the app sees it.
+        assert http.call_req(http.TestReq.get("/healthz").header("Host", "localhost").header("Host", "evil.example")).status == 400
+        let refused = http.call_req(http.TestReq.get("/api/v1/users").header("Host", "evil.example"))
+        assert (refused.content_type() ?? "") == "application/problem+json"
+        assert std.text.contains(refused.body_text()?, "\"title\":\"Misdirected Request\"")
+        // One line for all of them, with the first name.
+        assert std.text.join(AuditTrail.lines(), "\n") == "level=info audit=request.refused reason=\"host\" count=\"1\" host=\"evil.example\""
+    }
+}
+
+test "a request from another site never reaches the API" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, AuditMemory, std.sys.Stdio.Null, std.tasks.PoolTasks, DbDown, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        assert post("Sec-Fetch-Site", "cross-site") == 403
+        assert post("Sec-Fetch-Site", "Cross-Site") == 403
+        for origin in ["http://evil.example", "https://evil.example:8098", "null", "http://localhost.evil.example"] {
+            assert post("Origin", origin) == 403
+        }
+        for (name, value) in [("Sec-Fetch-Site", "same-origin"), ("Sec-Fetch-Site", "same-site"), ("Sec-Fetch-Site", "none"), ("Origin", "http://127.0.0.1:8098"), ("Origin", "http://localhost:5184")] {
+            assert post(name, value) == 500
+        }
+        // Reads, unknown paths and a spelling the router decodes are held to the same rule.
+        assert get("/api/v1/users", "Origin", "http://evil.example") == 403
+        assert get("/api/v1/nothing", "Sec-Fetch-Site", "cross-site") == 403
+        assert get("/api", "Sec-Fetch-Site", "cross-site") == 403
+        assert get("/%61pi/v1/users", "Sec-Fetch-Site", "cross-site") != 401
+        // Pages may be linked to from anywhere.
+        assert get("/healthz", "Sec-Fetch-Site", "cross-site") == 200
+        assert std.text.contains(std.text.join(AuditTrail.lines(), "\n"), "reason=\"cross_site\" count=\"1\" host=\"none\"")
+        assert AuditTrail.lines().len() == 1
+    }
+}
+
+test "a body under /api/ has to say that it is JSON" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, AuditMemory, std.sys.Stdio.Null, std.tasks.PoolTasks, DbDown, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        assert http.call_req(http.TestReq.post("/api/v1/login").body_text(LOGIN)).status == 415
+        for kind in ["text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x", "application/problem+json", "application/jsonx", "text/plain; a=application/json", ""] {
+            assert http.call_req(http.TestReq.post("/api/v1/login").body_text(LOGIN).header("Content-Type", kind)).status == 415
+        }
+        for kind in ["application/json", "Application/JSON", "application/json; charset=utf-8", "application/json ;charset=utf-8"] {
+            assert http.call_req(http.TestReq.post("/api/v1/login").body_text(LOGIN).header("Content-Type", kind)).status == 500
+        }
+        // Without a body there is nothing to label.
+        assert http.call_req(http.TestReq.post("/api/v1/logout").header("Content-Type", "text/plain")).status == 401
+        assert http.call_req(http.TestReq.post("/healthz").body_text("x")).status == 405
+        assert std.text.contains(AuditTrail.lines()[0], "reason=\"media_type\" count=\"1\" media_type=\"\"")
+    }
+}
+
+test "a flood of refusals is one line a minute for each reason" {
+    let log = RefusalLog.new()
+    assert log.note(.Host, 1_000)
+    for i in 0..500 { assert !log.note(.Host, 1_000 + i) }
+    // Another reason has its own line.
+    assert log.note(.CrossSite, 1_500)
+    assert log.due(60_999).len() == 0
+    let due = log.due(61_000)
+    assert due.len() == 1
+    assert due[0].0 == Refusal.Host && due[0].1 == 500
+    assert log.due(61_000).len() == 0
+    assert !log.note(.Host, 61_001)
+    assert log.due(121_000).len() == 1
+    assert log.due(181_000).len() == 0
+    assert log.note(.Host, 200_000)
+    // A count nobody has collected yet is not lost to a later refusal.
+    assert !log.note(.Host, 200_001)
+    assert !log.note(.Host, 400_000)
+    assert log.due(400_000)[0].1 == 2
+}
+
+test "the audit line names the reason and cuts a long value" {
+    provide { AuditMemory } {
+        record_refusal(.MediaType, std.text.repeat("x", 500))
+        record_refusals([(Refusal.CrossSite, 7u64)])
+        let lines = AuditTrail.lines()
+        assert lines[0] == "level=info audit=request.refused reason=\"media_type\" count=\"1\" media_type=\"${std.text.repeat("x", 100)}\""
+        assert lines[1] == "level=info audit=request.refused reason=\"cross_site\" count=\"7\""
+    }
+}

@@ -5,6 +5,11 @@ which case the owner may still change it. A reversed decision stays, marked as r
 
 | Date | Decision | Why | By |
 |---|---|---|---|
+| 2026-12-27 | The API answers only to local host names and those in `ALEPH_ALLOWED_HOSTS`. | Without it a web page could reach the API by DNS rebinding. | Claude |
+| 2026-12-27 | Under `/api/`, cross-site requests are refused and a body must be JSON. | A foreign page could otherwise lock accounts out or keep the server busy. | Claude |
+| 2026-12-27 | Refused requests are audited once a minute for each reason, with a count. | A flood must not fill the log. | Claude |
+| 2026-12-27 | PostgreSQL listens on 127.0.0.1 inside the stack's namespace and publishes no port. | Every container on the default bridge could reach it, with a password from this repository. | Claude |
+| 2026-12-27 | Containers drop every capability and cannot gain one. | Nothing Aleph runs needs one. | Claude |
 | 2026-12-27 | A framework's dependencies count in neutral graphs, at the language element that holds their end. Its elements do not count. | A bean injected into another is real coupling; the bean itself is a class that is already counted. | Claude |
 | 2026-12-27 | An element kind says whether it is external. Neutral counts take only non-external elements of languages and platforms. | External elements exist to end a dependency. Counting them, or a framework's beans as fields, would distort sizes and coupling. | Claude |
 | 2026-12-27 | The module level is the nearest module that is not only a part of another, so a source set counts as its Gradle module. Test code is told apart by `is_test`. | Otherwise one module shows as several nodes with its dependencies split between them. | Claude |

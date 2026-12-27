@@ -7,6 +7,7 @@ test "only the database URL is required" {
         let .Ok(config) = load_config() else { assert false; return }
         assert config.port == 8098
         assert config.addr == http.LOOPBACK
+        assert config.allowed_hosts.len() == 0
     }
 }
 
@@ -93,5 +94,19 @@ test "a limit that is not a number in its range is reported by name" {
         for name in ["SESSION_IDLE_SECONDS", "SESSION_MAX_SECONDS", "LOGIN_LOCKOUT_THRESHOLD", "LOGIN_LOCKOUT_DURATION_SECONDS"] {
             assert std.text.contains(all, name)
         }
+    }
+}
+
+test "more host names can be listed, and a bad one is reported without its value" {
+    let given = std.sys.EnvMap.from([("DATABASE_URL", URL), ("ALEPH_ALLOWED_HOSTS", "aleph.local, Aleph.Internal")])?
+    provide { std.sys.Env.Fixed(move given) } {
+        let .Ok(config) = load_config() else { assert false; return }
+        assert std.text.join(config.allowed_hosts, " ") == "aleph.local aleph.internal"
+    }
+    let bad = std.sys.EnvMap.from([("DATABASE_URL", URL), ("ALEPH_ALLOWED_HOSTS", "secret.local:8098")])?
+    provide { std.sys.Env.Fixed(move bad) } {
+        let .Bad(problems) = load_config() else { assert false; return }
+        assert problems.len() == 1
+        assert std.text.contains(problems[0], "ALEPH_ALLOWED_HOSTS") && !std.text.contains(problems[0], "secret")
     }
 }

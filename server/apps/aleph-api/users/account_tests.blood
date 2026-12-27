@@ -17,14 +17,14 @@ priv fn with_current(current: str, next: str) -> str {
 }
 
 priv fn login_status(email: str, password: str) -> u16 needs { http.App } {
-    http.call_req(http.TestReq.post("/api/v1/login").body_text("{\"email\": \"${email}\", \"password\": \"${password}\"}")).status
+    http.call_req(http.TestReq.post("/api/v1/login").body_json("{\"email\": \"${email}\", \"password\": \"${password}\"}")).status
 }
 
 @tag("db")
 test "a language is set by its owner or an administrator, and audited when it changes" {
     let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
     let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_users_language") else { assert false; return }
-    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
         fresh_schema("t_users_language")?
         let admin = add_admin("admin@example.test")?
         let person = add_person("Person", "person@example.test")?
@@ -56,7 +56,7 @@ test "a language is set by its owner or an administrator, and audited when it ch
 test "your own password needs the current one, and a change ends every session" {
     let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
     let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_users_password") else { assert false; return }
-    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
         fresh_schema("t_users_password")?
         for role in ["USER", "ADMIN"] {
             let email = "${role}@example.test"
@@ -91,7 +91,7 @@ test "your own password needs the current one, and a change ends every session" 
 test "an administrator sets somebody else's password without knowing it" {
     let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
     let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_users_reset") else { assert false; return }
-    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
         fresh_schema("t_users_reset")?
         let admin = add_admin("admin@example.test")?
         let person = add_with_password("person@example.test", "USER")?
@@ -108,5 +108,15 @@ test "an administrator sets somebody else's password without knowing it" {
         let _ = sql"UPDATE users SET marked_as_deleted = TRUE WHERE id = $person".exec()?
         assert change(person, token, "{\"password\": \"${NEXT}\"}") == 404
         sql.exec_script("DROP SCHEMA t_users_reset CASCADE")?
+    }
+}
+
+test "a password that could not be stored is told apart, and audited for your own account" {
+    provide { AuditMemory } {
+        let who = Principal { user_id: 7, session_id: "s", admin: true }
+        assert password_outcome(who, 7, false).status == 403
+        assert password_outcome(who, 8, false).status == 404
+        assert AuditTrail.lines().len() == 1
+        assert AuditTrail.lines()[0] == "level=info audit=password.change_denied by_user_id=\"7\" user_id=\"7\" reason=\"account_changed\""
     }
 }
