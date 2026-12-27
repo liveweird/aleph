@@ -1,0 +1,54 @@
+/// Migration 11: which files of a revision keep changing together. Released SQL never changes: add a
+/// migration instead.
+namespace aleph.store
+
+/// These rows follow from the history, the dependencies and the rules, and a migration may drop them.
+///
+/// What whoever writes them has to keep:
+///
+/// - They belong to a revision, and count only when it has the component `co_changes`.
+/// - A pair has the files by the paths they have in the revision's commit, the first being the one that sorts
+///   first in byte order. `id` is its place among the pairs of the revision, from 0, the strongest first.
+/// - `shared` counts the commits that changed both, `first_changes` and `second_changes` those that changed
+///   either. All three count the same commits: `co_changes.commits` `counted` in `revision_counts` says how
+///   many there are, and `too_large` how many were left out for their size.
+/// - Pairs with few shared commits have no row, so a pair that is not there is not known to be unrelated. When
+///   there were too many, the weakest were left out, and `co_changes.pairs` `left_out` says how many.
+/// - An element is the file's own, and NULL for a file that is not parsed.
+/// - `dependency` says what the code has between the two, in either direction: one that is sure, only possible
+///   ones, or none. NULL means that it cannot be told, because one of them was not read for its references.
+/// - `aside` says why a pair is no finding for most readers, and is NULL for the others.
+/// - `co_change_commits` has the counted commits of each file that is in a pair, by its path of today. Those
+///   behind a pair are the ones both files have.
+priv const CO_CHANGES_TABLES: str = r#"
+CREATE TABLE co_changes (
+    revision_id BIGINT NOT NULL,
+    id INTEGER NOT NULL CHECK (id >= 0),
+    first_path_id BIGINT NOT NULL,
+    second_path_id BIGINT NOT NULL,
+    first_element_id INTEGER,
+    second_element_id INTEGER,
+    shared INTEGER NOT NULL CHECK (shared > 0),
+    first_changes INTEGER NOT NULL,
+    second_changes INTEGER NOT NULL,
+    dependency VARCHAR(8) CHECK (dependency IN ('SURE', 'POSSIBLE', 'NONE')),
+    aside VARCHAR(11) CHECK (aside IN ('TEST', 'DOCUMENT', 'TRANSLATION', 'GENERATED')),
+    PRIMARY KEY (revision_id, id),
+    UNIQUE (revision_id, first_path_id, second_path_id),
+    CHECK (first_path_id <> second_path_id),
+    CHECK (shared <= first_changes AND shared <= second_changes),
+    CHECK (dependency IS NULL OR num_nulls(first_element_id, second_element_id) = 0)
+);
+
+CREATE INDEX idx_co_changes_first ON co_changes (revision_id, first_element_id, id) WHERE first_element_id IS NOT NULL;
+CREATE INDEX idx_co_changes_second ON co_changes (revision_id, second_element_id, id) WHERE second_element_id IS NOT NULL;
+
+CREATE TABLE co_change_commits (
+    revision_id BIGINT NOT NULL,
+    path_id BIGINT NOT NULL,
+    commit_id BIGINT NOT NULL,
+    PRIMARY KEY (revision_id, path_id, commit_id)
+);
+"#
+
+priv fn co_changes_tables() -> sql.Migration { sql.Migration { version: 11, name: "co_changes", up: CO_CHANGES_TABLES.clone() } }

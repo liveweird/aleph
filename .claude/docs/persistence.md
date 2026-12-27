@@ -177,6 +177,17 @@ comes to for the elements of a revision. Its comment lists what a writer has to 
 - A commit can have half a million of them, so the sweeper takes a commit's in steps of 5,000, each a transaction. The
   commit's reading goes with the first, so a commit that is reached again in between is read again.
 
+Migration 11 (`co_changes_tables.blood`) holds the files that keep changing together. Its comment lists what a writer
+has to keep.
+
+- `co_changes` has a pair in each row, and its `id` is its rank, so the primary key gives the list in order.
+  `co_change_commits` has the counted commits of each file in a pair: those behind a pair are the ones both files have.
+- Both belong to a revision, are swept with it, and count only with the component `co_changes`. How many commits were
+  counted, and how many pairs were left out, is in `revision_counts` (`co_changes.commits`, `co_changes.pairs`).
+- `dependency` is `NULL` where it cannot be told. The API says `UNKNOWN`.
+- `CO_CHANGE_RULES` (`co_changes.blood`) is the version of the counting: raise it when the same history would give other
+  pairs, or set others aside.
+
 ### Name search and `pg_trgm`
 
 Element names are searched through a trigram index, so the database needs the extension `pg_trgm`. The migration

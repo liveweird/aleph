@@ -1,0 +1,21 @@
+namespace aleph.store
+
+@tag("db")
+test "the tables of what changes together refuse rows that contradict themselves" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = pool_config("${url}&options=-c%20search_path%3Dt_store_together") else { assert false; return }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, sql.pg.Open(config) } {
+        sql.exec_script("DROP SCHEMA IF EXISTS t_store_together CASCADE; CREATE SCHEMA t_store_together")?
+        let _ = sql.migrate(migrations())?
+        assert sql"INSERT INTO co_changes VALUES (1, 0, 1, 2, 5, 6, 5, 5, 9, 'NONE', NULL), (1, 1, 1, 3, 5, NULL, 5, 5, 5, NULL, 'DOCUMENT'), (1, 2, 2, 3, 6, 7, 5, 9, 5, NULL, NULL)".exec()? == 3
+        assert (try sql"INSERT INTO co_changes VALUES (1, 3, 1, 2, 5, 6, 5, 5, 9, 'NONE', NULL)".exec()) is .Err(sql.Error.UniqueViolation)
+        // More together than one of them alone, a file with itself, and a dependency of a file that was not parsed.
+        assert refused(sql"INSERT INTO co_changes VALUES (1, 3, 4, 5, NULL, NULL, 6, 5, 9, NULL, NULL)")
+        assert refused(sql"INSERT INTO co_changes VALUES (1, 3, 4, 4, NULL, NULL, 5, 5, 9, NULL, NULL)")
+        assert refused(sql"INSERT INTO co_changes VALUES (1, 3, 4, 5, 8, NULL, 5, 5, 9, 'NONE', NULL)")
+        assert refused(sql"INSERT INTO co_changes VALUES (1, 3, 4, 5, 8, 9, 5, 5, 9, 'OTHER', NULL)")
+        assert refused(sql"INSERT INTO co_changes VALUES (1, 3, 4, 5, NULL, NULL, 5, 5, 9, NULL, 'OTHER')")
+        assert sql"INSERT INTO co_change_commits VALUES (1, 1, 1), (1, 1, 2), (2, 1, 1)".exec()? == 3
+        sql.exec_script("DROP SCHEMA t_store_together CASCADE")?
+    }
+}
