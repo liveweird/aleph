@@ -23,8 +23,8 @@ priv struct Context {
 priv struct Task {
     node: u64,
     context: Context,
-    /// For a getter or setter: the property written just before it, which the grammar keeps beside
-    /// the accessor, not around it.
+    /// For a getter or setter: its property. The grammar keeps one written on the line of the
+    /// property inside it, and one written further down beside it.
     property: Option<u64>,
 }
 
@@ -91,11 +91,11 @@ pub fn extract(
 /// Stacks the children so that they are read in document order.
 priv fn push_children(unit: Unit, node: u64, context: Context, mut stack: Vec<Task>) {
     let tasks: Vec<Task> = []
-    let property: Option<u64> = .None
+    let property: Option<u64> = if unit.node(node) == .PropertyDeclaration { .Some(node) } else { .None }
     for child in unit.children(node) {
         let sort = unit.node(child)
-        let sibling: Option<u64> = if sort is .Getter | .Setter { property } else { .None }
-        tasks.push(Task { node: child, context, property: sibling })
+        let of: Option<u64> = if sort is .Getter | .Setter { property } else { .None }
+        tasks.push(Task { node: child, context, property: of })
         if sort == .PropertyDeclaration {
             property = .Some(child)
         } else if sort is .FunctionDeclaration | .ClassDeclaration | .ObjectDeclaration | .CompanionObject
@@ -579,10 +579,10 @@ priv fn read_property(unit: Unit, node: u64, context: Context, mut walk: Walk) -
     let modified = modifiers_of(unit, node)
     let receiver = unit.receiver_of(node)
     let owner = place(walk, "kotlin.property", context.owner) ?? .None
-    let has_body = unit.child(node, .Getter) is .Some(_)
+    // A getter with a body opens a property of an interface; it says so when it is read.
     let properties = aleph.core.Properties {
         visibility: written_visibility(modified.words, context),
-        abstractness: .Some(member_abstractness(walk, member_of(walk, owner), modified.words, has_body)),
+        abstractness: .Some(member_abstractness(walk, member_of(walk, owner), modified.words, false)),
         is_mutable: .Some(is_variable(unit, node)),
         is_static: is_static(walk, owner, context),
     }

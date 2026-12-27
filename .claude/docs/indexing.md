@@ -455,6 +455,26 @@ only in part:
   71% of Flow's candidate reads were right.
 - A property written with a type parameter has what the receiver shows for it, as a function's result has.
 
+### Getters on the line of their property
+
+The figures above were measured while a getter written on the line of its property (`val port: Int get() = ..`) was
+read as code of the type or file around: its references named that as their source, a property without a written type
+got none from it, and an extension property's receiver was not implicit in it. Kotlin plugin 3 reads it as it reads one
+written further down. Measured 2026-12-27 on the same three projects, reference by reference before and after; the
+comparison with the compiled classes was not run again.
+
+| Measure | Toadie | Flow | Lettuce |
+|---|---|---|---|
+| Getters on the line of their property, of all getters and setters | 155 of 172 | 132 of 155 | 38 of 66 |
+| References that changed their source, now the property | 335 | 366 | 100 |
+| Places of dependencies that moved with them | 330 | 343 | 93 |
+| References that gained an exact link | 687 | 121 | 70 |
+| Exact places, before and after | 198,459 to 199,146 | 229,877 to 229,998 | 138,533 to 138,603 |
+| Exact links lost | 0 | 0 | 0 |
+
+Most of what is gained is outside the accessors: what reads a property now has the type its getter shows. No element and
+no score of complexity changed.
+
 ### Time and memory
 
 Release build on a busy machine; the parser tool's time is not included. Pass 1 reads, extracts and checks every file;

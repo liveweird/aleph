@@ -29,6 +29,12 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   same name, as `val Named.name` for an interface the enum implements. Aleph says the extension, as certain.
 - [new] **Work out a value that comes out of deep blocks from the inside.** It is worked out cold: 9,078 steps at
   depth 30, and 8 candidates at depth 50. It is never wrong.
+- [new] **Keep a call named `set` or `get` that follows a local `val`.** The grammar reads `set(x) { }` or `get() { }` on
+  the line after one as an accessor, so the call is lost. None of Toadie, Flow and Lettuce writes it.
+- [new] **Read an accessor after an initialiser without a `;`.** The grammar reads `var x = 0 private set` as an infix
+  call. kotlinc refuses the line too, so only code that does not compile is affected.
+- [new] **Follow what `this[0]` gives on a `List<T>` receiver.** A member of it stays unresolved, although the bound of
+  `T` shows what it is.
 
 ## Complexity
 
@@ -110,6 +116,8 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Operation
 
+- [new] **Keep the tests that hash passwords or read many rows from failing on a busy machine.** Two tests tagged `db` (the
+  password change and the reads without statistics) ran into their time limits while other gates ran beside them.
 - [new] **Test the parser on arm64 in CI.** The C library makes other calls there, and 26.04 broke the parser on arm64 only.
   CI runs on x86-64, so just the image build on a developer's machine sees it.
 - [new] **Ship a smaller image.** The three programs need only the C library, and most of the image's 333 MB is Ubuntu

@@ -1020,3 +1020,136 @@ test "a nest of blocks in which a function is refused at every level stays withi
         expect_rows(rows, "app/src/main/kotlin/shop/deep_routes.kt", ["27 note Exact calls shop.routes.note Exact"])
     }
 }
+
+/// What `accessors.kt` states with its targets in the repository, `source kind target certainty`
+/// without the package, then each name that was left unresolved.
+priv fn accessor_rows() -> Vec<str> needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, aleph.lang.kotlin.MissingSymbol, aleph.lang.kotlin.SourceMismatch,
+    std.NotFound,
+} {
+    let files: Vec<aleph.core.FileFacts> = [pipeline_facts("accessors")?]
+    let outlines: Vec<aleph.core.FileFacts> = [aleph.core.outline(files[0].clone())]
+    let settings = [aleph.lang.jvm.SettingsFile { path: "settings.gradle.kts", text: "include(\":app\")" }]
+    let done = aleph.lang.jvm.assemble(all(), settings, ["app/build.gradle.kts"], outlines)
+    let elements = done.elements.clone()
+    let repository = elements.len()
+    let resolver = aleph.lang.jvm.Resolver.build([aleph.lang.kotlin.library()], all(), elements, done.files, outlines)
+    let resolved = resolver.resolve(files[0], 0)
+    for e in resolver.take_external_elements() { elements.push(e.clone()) }
+    let checker = aleph.core.Checker.new(all())
+    checker.add(elements)
+    let placed = done.files[0].file ?? 0
+    assert checker.resolution(files[0], placed, done.files[0].declarations, resolved) == []
+    let stated = aleph.core.dependencies(files[0], placed, done.files[0].declarations, resolved)
+    assert checker.dependencies(stated) == []
+    let rows: Vec<str> = []
+    for d in stated {
+        let from = elements[d.source].qualified_name.replace("shop.access.", "")
+        // Every name of the file is written in a declaration that can hold code.
+        let sort = elements[d.source].kind.clone()
+        if sort != "kotlin.property" && sort != "kotlin.function" && sort != "kotlin.constructor" {
+            rows.push("held by $from: ${d.kind}")
+        }
+        if d.target >= repository { continue }
+        let kind = d.kind.replace("kotlin.", "")
+        let certainty = "${d.certainty}".replace("Certainty.", "")
+        rows.push("$from $kind ${elements[d.target].qualified_name.replace("shop.access.", "")} $certainty")
+    }
+    for r in aleph.core.unresolved(files[0], placed, done.files[0].declarations, resolved) {
+        rows.push("unresolved ${elements[r.source].qualified_name.replace("shop.access.", "")} ${r.name}")
+    }
+    rows.sort()
+    rows
+}
+
+test "a getter or setter is its property's, on the line of it and further down" {
+    provide { std.sys.SystemFs } {
+        let expected: Vec<str> = []
+        // Read off `accessors.kt` by hand: what each property names in its accessors.
+        let through_server = ["Gate.sameLine", "Gate.ownLine", "Gate.typed", "Gate.spaced", "Gate.marked", "Gate.markedBelow"]
+        for from in through_server {
+            expected.push("$from reads Gate.server Exact")
+            expected.push("$from reads Server.port Exact")
+        }
+        for from in ["Gate.block", "Gate.noted", "Gate.hidden"] {
+            expected.push("$from reads Gate.server Exact")
+            expected.push("$from calls Server.open Exact")
+        }
+        for from in ["Gate.marked", "Gate.markedBelow"] { expected.push("$from annotated_with Mark Exact") }
+        for one in ["reads Gate.server", "reads Server.port", "calls Server.open"] { expected.push("Gate.kept $one Exact") }
+        for from in ["Scores.branched", "Scores.branchedBelow"] {
+            for one in ["reads Scores.server", "reads Server.port", "calls Server.open"] { expected.push("$from $one Exact") }
+        }
+        for from in ["Scores.looped", "Scores.passed", "Scores.chosen"] {
+            for one in ["reads Scores.server", "reads Server.port"] { expected.push("$from $one Exact") }
+        }
+        for one in ["reads Gate.server", "reads Server.port", "calls Server.close"] { expected.push("Gate.both $one Exact") }
+        for one in ["reads Gate.server", "writes Server.limit", "calls Server.open"] {
+            expected.push("Gate.setFirst $one Exact")
+        }
+        // A property with no written type has that of its getter.
+        for from in ["Gate.inferred", "Gate.inferredBelow", "Gate.started"] {
+            expected.push("$from instantiates Server Exact")
+        }
+        for one in ["reads Gate.inferred", "reads Gate.inferredBelow", "reads Gate.started", "calls Server.open", "calls Server.close"] {
+            expected.push("Gate.use $one Exact")
+        }
+        // `field` and the setter's parameter.
+        for from in ["Gate.sink", "Gate.sinkBelow"] {
+            for one in ["property_type Server", "instantiates Server", "calls Server.close", "reads Server.port"] {
+                expected.push("$from $one Exact")
+            }
+        }
+        for one in ["property_type Server", "instantiates Server", "parameter_type Server", "calls Server.open"] {
+            expected.push("Gate.named $one Exact")
+        }
+        for one in [
+            "Gate.built calls Gate.built.twice", "Gate.built.twice reads Gate.server", "Gate.built.twice reads Server.port",
+            "Gate.anonymous.<anonymous>.use reads Gate.server", "Gate.anonymous.<anonymous>.use calls Server.open",
+        ] {
+            expected.push("$one Exact")
+        }
+        // Extension properties: the receiver is implicit in the accessors.
+        for from in ["doubled", "doubledBelow"] {
+            for one in ["extension_of Server", "reads Server.port", "calls Server.open"] { expected.push("$from $one Exact") }
+        }
+        for one in ["extension_of Server", "reads Server.limit", "writes Server.limit"] { expected.push("swapped $one Exact") }
+        for from in ["bound", "boundBelow"] {
+            for one in ["extension_of Server", "reads Server.limit", "writes Server.limit", "calls Server.close"] {
+                expected.push("$from $one Exact")
+            }
+        }
+        // What `this[0]` gives on a `List<T>` is not followed, in either form.
+        for from in ["head", "headBelow"] {
+            expected.push("$from uses_type Server Exact")
+            expected.push("unresolved $from port")
+        }
+        expected.push("Door.label reads Door.id Exact")
+        for one in ["property_type Server", "instantiates Server"] { expected.push("Yard.gate $one Exact") }
+        // A `val` of the primary constructor is a property of its class.
+        for from in ["Gate.server", "Slim.server", "Scores.server"] { expected.push("$from property_type Server Exact") }
+        expected.push("Slim.port reads Slim.server Exact")
+        expected.push("Slim.port reads Server.port Exact")
+        for from in ["Held.Companion.shared", "Side.LEFT.width", "top", "topVar"] {
+            for one in ["reads Yard", "reads Yard.gate", "reads Server.port"] { expected.push("$from $one Exact") }
+        }
+        for one in ["reads Yard", "reads Yard.gate", "calls Server.open"] {
+            expected.push("outer.<anonymous>.inner $one Exact")
+        }
+        expected.sort()
+        assert accessor_rows()? == expected
+    }
+}
+
+test "a type written on a getter is its property's, whatever the getter's expression makes" {
+    provide { std.sys.SystemFs } {
+        let expected: Vec<str> = []
+        // The calls on `sameLine`, then on `below`: what `Base` says, as for any value of that type.
+        for first in [34u64, 40] {
+            expected.push("$first m Exact calls shop.typed.Base.m Exact")
+            expected.push("${first + 1} only Exact calls shop.typed.only Exact")
+            expected.push("${first + 2} left Exact calls shop.typed.Left.left Exact")
+        }
+        expect_rows(rows_alone("accessor_types")?, "app/src/main/kotlin/shop/accessor_types.kt", expected)
+    }
+}

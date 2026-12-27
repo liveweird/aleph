@@ -103,6 +103,8 @@ priv struct Build {
     casts: Vec<Vec<u64>>,
     /// By declaration: its node. A test says something of a name only further down in its body.
     bodies: std.BTreeMap<u64, u64>,
+    /// By declaration: the node of a property with type parameters, which its accessors see too.
+    generics: std.BTreeMap<u64, u64>,
     /// How many locals and type parameters there were when each restoring job was made. The jobs
     /// run in the reverse order of their making.
     marks: Vec<(u64, u64)>,
@@ -114,7 +116,7 @@ priv fn empty_build(nodes: u64, declarations: u64) -> Build {
         lambdas: std.BTreeMap.new(), lambda_names: std.BTreeMap.new(), results: std.BTreeMap.new(), locals: [], bound: std.BTreeMap.new(), type_names: [],
         type_bound: std.BTreeMap.new(), subjects: [], firsts: std.BTreeMap.new(),
         cast_names: std.BTreeMap.new(), casts: [],
-        bodies: std.BTreeMap.new(), marks: [],
+        bodies: std.BTreeMap.new(), generics: std.BTreeMap.new(), marks: [],
     }
     b.term_of.reserve(nodes)
     b.type_of.reserve(nodes)
@@ -1166,6 +1168,7 @@ priv fn enter_property(
     if declared is .Some(first) {
         let frame = restoring(mut b, ctx)
         declare_type_parameters(unit, mut b, node)
+        if unit.child(node, .TypeParameters) is .Some(_) { b.generics.insert(first, node) }
         let scope = new_scope(mut b, ctx.scope, .Some(first), .None)
         let class_of = b.scopes[ctx.scope].declaration
         let inside = Ctx { scope, owner: .Some(first), in_body: false, initializing: class_of }
@@ -1237,7 +1240,11 @@ priv fn property_term(unit: Unit, b: Build, node: u64) -> Option<u64> {
 priv fn leave_property(unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build) {
     let term = property_term(unit, b, node)
     if nodes.get_cloned(node) is .Some(first) {
-        if b.shapes[first].result is .None && variables_of(unit, node).len() == 1 { b.shapes[first].body = term }
+        // A getter on the line of the property has been read by now. What it told stays, unless the
+        // property has a value of its own.
+        if term is .Some(_) && b.shapes[first].result is .None && variables_of(unit, node).len() == 1 {
+            b.shapes[first].body = term
+        }
         return
     }
     let names = variables_of(unit, node)
@@ -1273,6 +1280,10 @@ priv fn enter_accessor(
     let scope = new_scope(mut b, ctx.scope, owner, .None)
     let inside = Ctx { scope, owner, in_body: true, initializing: .None }
     let frame = restoring(mut b, ctx)
+    // One written further down is read after its property, whose type parameters are gone by then.
+    if declared is .Some(p) {
+        if b.generics.get_cloned(p) is .Some(property) { declare_type_parameters(unit, mut b, property) }
+    }
     let written: Option<u64> = if declared is .Some(p) { b.shapes[p].result } else { .None }
     // The backing field.
     let field = typed_term(mut b, written, inside)
@@ -1937,6 +1948,10 @@ priv fn leave(unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mu
         },
         .Getter => {
             if ctx.owner is .Some(declared) {
+                // A type written on the getter is the property's, whatever its expression makes.
+                if b.shapes[declared].result is .None && unit.written_type(node) is .Some(_) {
+                    b.shapes[declared].result = type_at_child(unit, b, node)
+                }
                 if b.shapes[declared].result is .None && b.shapes[declared].body is .None {
                     b.shapes[declared].body = expression_body(unit, b, node)
                 }

@@ -706,7 +706,7 @@ derived from.
 | Kotlin extension function | `kotlin.function` and `extension_of` | A callable that extends a type, not folded into it | Whether a member shadows it |
 | Kotlin `expect` and `actual` | Modifier words | Two unrelated elements | The link between them |
 | Kotlin destructuring declaration | a `kotlin.property` per name | Values | That one expression gives them all |
-| Kotlin getter or setter on its own line | The grammar puts it beside the property; the reader puts it back | A property | |
+| Kotlin getter or setter | The grammar puts one written on the line of its property inside it and one further down beside it; the reader reads both as the property's | A property | |
 | Kotlin operator calls (`a + b`, `a[i]`, `by`, `for`, destructuring) | none | Nothing | The function behind them is invisible in syntax |
 | Kotlin members of implicit supertypes (`name` of an enum entry, `toString` called bare) | none | An unresolved name | The supertype is not written |
 | Kotlin generic member inherited from a generic supertype | the written type | An unresolved receiver | Only the receiver's own type arguments are applied |
