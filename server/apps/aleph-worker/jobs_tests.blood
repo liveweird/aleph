@@ -73,14 +73,14 @@ test "the oldest job is claimed with a lease, and an expired one is claimed agai
             let earlier = Claim { job: first, repository: again.repository, location: "a", attempt: 1, owner: "w3", skips: [] }
             assert renew(earlier, 61_002, Limits.standard())? is .Lost
             assert !write_files(earlier, revision, [], 0, 61_002, 60_000)?
-            assert !release(earlier, 61_002)? && !close(earlier, "FAILED", .None, .None, 61_002)?
+            assert release(earlier, 61_002)? is .None && close(earlier, "FAILED", .None, .None, 61_002)? is .None
             // What the first attempt left half built is discarded.
             assert revision_status(revision)? == "DISCARDED"
             assert said(sql"SELECT started_at::TEXT FROM index_jobs WHERE id = $first")? == "1000"
             // The first claim holds nothing any more.
             assert renew(one, 62_000, Limits.standard())? is .Lost
-            assert !release(one, 62_000)?
-            assert !close(one, "FAILED", .Some("REPOSITORY_CORRUPT"), .None, 62_000)?
+            assert release(one, 62_000)? is .None
+            assert close(one, "FAILED", .Some("REPOSITORY_CORRUPT"), .None, 62_000)? is .None
             assert !expect_files(one, 3)?
             assert !mark_reading(one, "x")?
             assert !write_files(one, revision, [], 1, 62_000, 60_000)?
@@ -157,7 +157,7 @@ test "a file that a dead worker was reading is left out; one released or forgott
             assert second.skips == ["src/Stopped.kt"]
             assert said(sql"SELECT concat_ws(' ', path, reason) FROM index_job_skips WHERE job_id = $job")? == "src/Stopped.kt WORKER_STOPPED"
             assert mark_reading(second, "src/Released.kt")?
-            assert release(second, 101_000)?
+            assert release(second, 101_000)? == .Some("PENDING")
             let third = claimed("w", 102_000)?
             assert third.skips == ["src/Stopped.kt"] && third.attempt == 3
             assert mark_reading(third, "src/Forgotten.kt")?
@@ -185,19 +185,45 @@ test "a renewal says when a job was cancelled or its repository removed, and rel
             assert renew(first, 8_000, Limits.standard())? is .Cancelled
             let _ = sql"UPDATE repositories SET marked_as_deleted = FALSE".exec()?
             let revision = building(first)?
-            assert release(first, 9_000)?
+            assert release(first, 9_000)? == .Some("PENDING")
             assert job_text(job)? == "PENDING 1"
             assert said(sql"SELECT concat_ws(' ', lease_owner, lease_until, heartbeat_at, finished_at, phase, revision_id) FROM index_jobs WHERE id = $job")? == ""
             assert revision_status(revision)? == "DISCARDED"
             assert renew(first, 9_000, Limits.standard())? is .Lost
             let second = claimed("w", 10_000)?
             let half = building(second)?
-            assert close(second, "FAILED", .Some("REPOSITORY_UNSAFE"), .Some("SYMLINK"), 11_000)?
+            assert close(second, "FAILED", .Some("REPOSITORY_UNSAFE"), .Some("SYMLINK"), 11_000)? == .Some("FAILED")
             assert job_text(job)? == "FAILED 2 REPOSITORY_UNSAFE SYMLINK"
             assert said(sql"SELECT concat_ws(' ', finished_at, lease_owner, lease_until, revision_id) FROM index_jobs WHERE id = $job")? == "11000"
             assert revision_status(half)? == "DISCARDED"
-            assert !close(second, "CANCELLED", .None, .None, 12_000)?
+            assert close(second, "CANCELLED", .None, .None, 12_000)? is .None
             sql.exec_script("DROP SCHEMA t_renew CASCADE")?
+        }
+    }
+}
+
+/// The cancel may arrive after the worker last looked, when it is about to fail the job or put it
+/// back in the queue.
+@tag("db")
+test "a job that was asked to stop ends as cancelled, whatever the worker meant to write" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_asked")?) } {
+            migrated("t_asked")?
+            let failing = queued("a", 10)?
+            let stopping = queued("b", 20)?
+            let one = claimed("w", 1_000)?
+            let two = claimed("w", 1_000)?
+            let half = building(one)?
+            let _ = sql"UPDATE index_jobs SET cancel_requested_at = 2000".exec()?
+            assert close(one, "FAILED", .Some("REPOSITORY_UNSAFE"), .Some("SYMLINK"), 3_000)? == .Some("CANCELLED")
+            assert job_text(failing)? == "CANCELLED 1"
+            assert revision_status(half)? == "DISCARDED"
+            assert release(two, 4_000)? == .Some("CANCELLED")
+            assert job_text(stopping)? == "CANCELLED 1"
+            assert said(sql"SELECT string_agg(concat_ws(' ', finished_at, error_code, error_detail, lease_owner), ', ' ORDER BY id) FROM index_jobs")? == "3000, 4000"
+            // Neither is taken again.
+            assert claim("w", 100_000, Limits.standard())? is .Nothing
+            sql.exec_script("DROP SCHEMA t_asked CASCADE")?
         }
     }
 }
@@ -214,7 +240,7 @@ test "the running time counts every attempt, not the waiting between them, and e
             let first = claimed("w", 1_000)?
             assert renew(first, 3_000, limits)? is .Held
             assert said(sql"${time}")? == "2000"
-            assert release(first, 4_000)?
+            assert release(first, 4_000)? == .Some("PENDING")
             assert said(sql"${time}")? == "3000"
             // An hour in the queue is not running. A clock that went back adds nothing.
             let second = claimed("w", 3_600_000)?
@@ -227,7 +253,7 @@ test "the running time counts every attempt, not the waiting between them, and e
             assert renew(third, 3_700_999, limits)? is .Held
             assert renew(third, 3_701_000, limits)? is .Overdue
             // Claimed again with its time used up, it is closed there and then.
-            assert release(third, 3_701_000)?
+            assert release(third, 3_701_000)? == .Some("PENDING")
             let _ = sql"UPDATE index_jobs SET max_attempts = 10 WHERE id = $job".exec()?
             let next = claim("w", 3_702_000, limits)?
             let .Closed { job: closed, status } = next else { assert false; return }

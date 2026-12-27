@@ -110,8 +110,9 @@ more ends the worker, not the machine.
 
 ### What the API takes and shows
 
-- Every signed-in user lists and reads repositories. Only an administrator sees the candidates and registers, renames and
-  removes a repository.
+- Every signed-in user lists and reads repositories, their index jobs and their revisions, with the paths of the files
+  and the first line of the commit message. Only an administrator sees the candidates, registers, renames and removes a
+  repository, and requests and cancels index jobs.
 - A repository is registered with the location of a candidate with status `OK`, compared as stored; any other is a 409
   (`repository-not-a-candidate`). So the API takes no path of the host and none of its own making, and answers only with
   locations relative to the mounted folder.

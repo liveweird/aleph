@@ -101,24 +101,26 @@ pub fn forget_reading(claim: Claim) needs { sql.Db } fails { sql.Error } {
     let _ = sql"UPDATE index_jobs SET current_path = NULL WHERE id = ${claim.job} AND lease_owner = ${claim.owner} AND attempt = ${claim.attempt} AND status = 'RUNNING'".exec()?
 }
 
-/// Puts a job back in the queue, for a worker that is told to stop. The attempt counts. False
-/// when the claim no longer holds.
-pub fn release(claim: Claim, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
-    sql.tx_write(|mut tx| -> bool {
-        let released: Option<i64> = tx.scalar_opt<i64>(sql"UPDATE index_jobs SET status = 'PENDING', running_ms = running_ms + GREATEST(0, $now - heartbeat_at), lease_owner = NULL, lease_until = NULL, heartbeat_at = NULL, phase = NULL, files_done = 0, files_total = NULL, current_path = NULL, revision_id = NULL WHERE id = ${claim.job} AND lease_owner = ${claim.owner} AND attempt = ${claim.attempt} AND status = 'RUNNING' RETURNING id")?
-        if released is .None { return false }
+/// Puts a job back in the queue, for a worker that is told to stop, or ends it as `CANCELLED` when
+/// it was asked to stop. The attempt counts. Answers the status written, or `None` when the claim no
+/// longer holds.
+pub fn release(claim: Claim, now: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> Option<str> {
+        let released: Option<str> = tx.scalar_opt<str>(sql"UPDATE index_jobs SET status = CASE WHEN cancel_requested_at IS NULL THEN 'PENDING' ELSE 'CANCELLED' END, finished_at = CASE WHEN cancel_requested_at IS NOT NULL THEN ${now} END, running_ms = running_ms + GREATEST(0, $now - heartbeat_at), lease_owner = NULL, lease_until = NULL, heartbeat_at = NULL, phase = NULL, files_done = 0, files_total = NULL, current_path = NULL, revision_id = NULL WHERE id = ${claim.job} AND lease_owner = ${claim.owner} AND attempt = ${claim.attempt} AND status = 'RUNNING' RETURNING status")?
+        let .Some(written) = released else { return .None }
         let _ = tx.exec(sql"UPDATE revisions SET status = 'DISCARDED', discarded_at = $now WHERE repository_id = ${claim.repository} AND status = 'BUILDING'")?
-        true
+        .Some(written.clone())
     })?
 }
 
-/// Ends a job without a revision: `CANCELLED`, or `FAILED` with a code from a fixed list. False
-/// when the claim no longer holds.
-pub fn close(claim: Claim, status: str, code: Option<str>, detail: Option<str>, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
-    sql.tx_write(|mut tx| -> bool {
-        let closed: Option<i64> = tx.scalar_opt<i64>(sql"UPDATE index_jobs SET status = $status, finished_at = $now, error_code = ${code}, error_detail = ${detail}, lease_owner = NULL, lease_until = NULL, heartbeat_at = NULL, phase = NULL, current_path = NULL, revision_id = NULL WHERE id = ${claim.job} AND lease_owner = ${claim.owner} AND attempt = ${claim.attempt} AND status = 'RUNNING' RETURNING id")?
-        if closed is .None { return false }
+/// Ends a job without a revision: `CANCELLED`, or `FAILED` with a code from a fixed list. A job
+/// that was asked to stop ends `CANCELLED` whatever the worker meant, without a code. Answers the
+/// status written, or `None` when the claim no longer holds.
+pub fn close(claim: Claim, status: str, code: Option<str>, detail: Option<str>, now: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> Option<str> {
+        let closed: Option<str> = tx.scalar_opt<str>(sql"UPDATE index_jobs SET status = CASE WHEN cancel_requested_at IS NULL THEN ${status} ELSE 'CANCELLED' END, finished_at = $now, error_code = CASE WHEN cancel_requested_at IS NULL THEN ${code} END, error_detail = CASE WHEN cancel_requested_at IS NULL THEN ${detail} END, lease_owner = NULL, lease_until = NULL, heartbeat_at = NULL, phase = NULL, current_path = NULL, revision_id = NULL WHERE id = ${claim.job} AND lease_owner = ${claim.owner} AND attempt = ${claim.attempt} AND status = 'RUNNING' RETURNING status")?
+        let .Some(written) = closed else { return .None }
         let _ = tx.exec(sql"UPDATE revisions SET status = 'DISCARDED', discarded_at = $now WHERE repository_id = ${claim.repository} AND status = 'BUILDING'")?
-        true
+        .Some(written.clone())
     })?
 }

@@ -24,10 +24,21 @@ pub struct RevisionRecord {
     pub discarded_at: Option<i64>,
 }
 
-/// A revision that may be read: `READY`, or replaced and still whole. A `DISCARDED` one without
-/// `indexed_at` was given up half written; a `SWEEPING` or `SWEPT` one has lost rows.
+/// The row of revision `id` when it may be read, none otherwise: its repository was not removed,
+/// and it is `READY`, or replaced and still whole. A `DISCARDED` one without `indexed_at` was given
+/// up half written; a `SWEEPING` or `SWEPT` one has lost rows.
+///
+/// A statement that reads what a revision holds starts with it, as
+/// `WITH readable AS (${readable_revision(id)})`, takes rows only when that has one, and answers
+/// whether it has. One statement sees one moment: asked before or after instead, a revision
+/// published or swept in between would be served half full. The rows of a readable revision never
+/// change, so several such statements that all found it readable agree.
+pub fn readable_revision(id: i64) -> sql.Query {
+    sql"SELECT v.id, v.repository_id, v.job_id, v.status, v.commit_oid, v.commit_time, v.commit_summary, v.indexed_at, v.discarded_at FROM revisions AS v JOIN repositories AS r ON r.id = v.repository_id AND NOT r.marked_as_deleted WHERE v.id = $id AND (v.status = 'READY' OR (v.status = 'DISCARDED' AND v.indexed_at IS NOT NULL))"
+}
+
 pub fn find_revision(id: i64) -> Option<RevisionRecord> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT v.id, v.repository_id, v.job_id, v.status, v.commit_oid, v.commit_time, v.commit_summary, v.indexed_at, v.discarded_at FROM revisions AS v JOIN repositories AS r ON r.id = v.repository_id AND NOT r.marked_as_deleted WHERE v.id = $id AND (v.status = 'READY' OR (v.status = 'DISCARDED' AND v.indexed_at IS NOT NULL))".query_opt<RevisionRecord>()?
+    sql"${readable_revision(id)}".query_opt<RevisionRecord>()?
 }
 
 @derive(sql.Row)
@@ -74,6 +85,7 @@ pub struct FileRecords {
 /// One row of a page. A page past the end is one row with the total and nothing else.
 @derive(sql.Row)
 priv struct FilePageRow {
+    readable: bool,
     total: i64,
     path: Option<str>,
     status: Option<str>,
@@ -92,9 +104,10 @@ pub struct FileFilter {
     pub status: Option<str>,
 }
 
-/// A page of the files of a revision, ordered by path, byte by byte. `strpos` takes its text
-/// literally; the case is folded by the database's own rules, not by the bytewise ones of the column.
-pub fn page_of_files(revision: i64, filter: FileFilter, page: PageRequest) -> FileRecords needs { sql.Db } fails { sql.Error } {
+/// A page of the files of a revision, ordered by path, byte by byte, or `None` when the revision may
+/// not be read ([[readable_revision]]). `strpos` takes its text literally; the case is folded by the
+/// database's own rules, not by the bytewise ones of the column.
+pub fn page_of_files(revision: i64, filter: FileFilter, page: PageRequest) -> Option<FileRecords> needs { sql.Db } fails { sql.Error } {
     let search: sql.Query = match filter.search {
         .Some(part) => sql"AND strpos(lower(path COLLATE \"default\"), lower(${part})) > 0",
         .None => sql.frag(""),
@@ -108,10 +121,11 @@ pub fn page_of_files(revision: i64, filter: FileFilter, page: PageRequest) -> Fi
     let order: sql.Query = if descending { sql.frag("path DESC") } else { sql.frag("path ASC") }
     let limit = page.page_size.to_i64()
     let offset = (page.page - 1).to_i64() * limit
-    let rows: Vec<FilePageRow> = sql"WITH matching AS (SELECT path, status, skip_reason, bytes, lines, syntax_errors, plugin, element_id, references_read FROM files WHERE revision_id = $revision ${search} ${status}), shown AS (SELECT * FROM matching ORDER BY ${within} LIMIT ${limit} OFFSET ${offset}) SELECT counted.total, shown.* FROM (SELECT count(*) AS total FROM matching) AS counted LEFT JOIN shown ON TRUE ORDER BY ${order}".query_as<FilePageRow>()?
+    let rows: Vec<FilePageRow> = sql"WITH readable AS (${readable_revision(revision)}), matching AS (SELECT path, status, skip_reason, bytes, lines, syntax_errors, plugin, element_id, references_read FROM files WHERE revision_id = $revision AND EXISTS (SELECT 1 FROM readable) ${search} ${status}), shown AS (SELECT * FROM matching ORDER BY ${within} LIMIT ${limit} OFFSET ${offset}) SELECT EXISTS (SELECT 1 FROM readable) AS readable, counted.total, shown.* FROM (SELECT count(*) AS total FROM matching) AS counted LEFT JOIN shown ON TRUE ORDER BY ${order}".query_as<FilePageRow>()?
     let total: i64 = 0
     let files: Vec<FileRecord> = []
     for row in rows {
+        if !row.readable { return .None }
         total = row.total
         let .Some(path) = row.path else { continue }
         files.push(FileRecord {
@@ -120,5 +134,5 @@ pub fn page_of_files(revision: i64, filter: FileFilter, page: PageRequest) -> Fi
             references_read: row.references_read ?? false,
         })
     }
-    FileRecords { total, files }
+    .Some(FileRecords { total, files })
 }

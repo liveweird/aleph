@@ -18,11 +18,11 @@ test "a revision says what it holds, and lists its files" {
         // With no count recorded, everything is zero.
         let head = "{\"id\":${revision},\"repositoryId\":${repository},\"jobId\":${job},\"status\":\"READY\",\"commit\":{\"id\":\"c0ffee\",\"time\":50,\"summary\":\"A commit\"},\"indexedAt\":100,"
         assert send(.Get, one, theirs, "").body_text()? == "${head}\"components\":[],\"files\":{\"indexed\":0,\"syntaxErrors\":0,\"skipped\":0,\"noLanguage\":0,\"withoutReferences\":0},\"skipped\":[],\"unlisted\":[],\"plugins\":[],\"bytes\":0,\"lines\":0}"
-        let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) VALUES ($revision, 'files', 'indexed', 6), ($revision, 'files', 'syntax_errors', 2), ($revision, 'files', 'skipped', 3), ($revision, 'files', 'no_language', 4), ($revision, 'files', 'without_references', 1), ($revision, 'skipped', 'TOO_LARGE', 3), ($revision, 'unlisted', 'UNSAFE_PATH', 7), ($revision, 'plugin', 'kotlin', 8), ($revision, 'bytes', '', 900), ($revision, 'lines', '', 80)".exec()?
-        let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, 'worker', '1')".exec()?
+        let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) VALUES ($revision, 'files', 'indexed', 6), ($revision, 'files', 'syntax_errors', 2), ($revision, 'files', 'skipped', 3), ($revision, 'files', 'no_language', 4), ($revision, 'files', 'without_references', 1), ($revision, 'skipped', 'TOO_LARGE', 3), ($revision, 'unlisted', 'PATH_TOO_LONG', 7), ($revision, 'plugin', 'kotlin', 8), ($revision, 'bytes', 'read', 900), ($revision, 'lines', 'read', 80)".exec()?
+        let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, 'worker', '0.1.0')".exec()?
         let full = send(.Get, one, token, "")
         assert full.status == 200
-        assert full.body_text()? == "${head}\"components\":[{\"component\":\"worker\",\"version\":\"1\"}],\"files\":{\"indexed\":6,\"syntaxErrors\":2,\"skipped\":3,\"noLanguage\":4,\"withoutReferences\":1},\"skipped\":[{\"reason\":\"TOO_LARGE\",\"count\":3}],\"unlisted\":[{\"reason\":\"UNSAFE_PATH\",\"count\":7}],\"plugins\":[{\"plugin\":\"kotlin\",\"files\":8}],\"bytes\":900,\"lines\":80}"
+        assert full.body_text()? == "${head}\"components\":[{\"component\":\"worker\",\"version\":\"0.1.0\"}],\"files\":{\"indexed\":6,\"syntaxErrors\":2,\"skipped\":3,\"noLanguage\":4,\"withoutReferences\":1},\"skipped\":[{\"reason\":\"TOO_LARGE\",\"count\":3}],\"unlisted\":[{\"reason\":\"PATH_TOO_LONG\",\"count\":7}],\"plugins\":[{\"plugin\":\"kotlin\",\"files\":8}],\"bytes\":900,\"lines\":80}"
 
         assert send(.Get, "${one}/files", theirs, "").body_text()? == "{\"items\":[],\"page\":1,\"pageSize\":20,\"total\":0}"
         seeded_file(revision, "src/A.kt", "INDEXED", .None)?
@@ -51,5 +51,53 @@ test "a revision says what it holds, and lists its files" {
             assert gone.status == 404 && std.text.contains(gone.body_text()?, "No such revision")
         }
         sql.exec_script("DROP SCHEMA t_revision_operations CASCADE")?
+    }
+}
+
+/// `404`, or `200` and the total of a page of files.
+priv fn answered(res: http.TestRes) -> str {
+    if res.status != 200 { return "${res.status}" }
+    let parsed: Result<FilePage, std.json.Bad> = try { std.json.decode<FilePage>(res.body_text() ?? "")? }
+    let .Ok(page) = parsed else { assert false; return "" }
+    "200 ${page.total}"
+}
+
+/// Somebody else runs `before` and `after` around the statement that reads the files.
+@tag("db")
+test "the files of a revision published or swept while they are asked for are never served half full" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_revision_meanwhile") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory } {
+        fresh_schema("t_revision_meanwhile")?
+        let admin = add_admin("admin@example.test")?
+        let token = session_of(admin)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "BUILDING", false)?
+        seeded_file(revision, "A.kt", "INDEXED", .None)?
+        let files = "/api/v1/revisions/${revision}/files"
+        let publish = "UPDATE revisions SET status = 'READY', indexed_at = 100 WHERE id = ${revision}"
+        let sweep = "UPDATE revisions SET status = 'SWEEPING', discarded_at = 200 WHERE id = ${revision}; DELETE FROM files WHERE revision_id = ${revision}"
+
+        // Half written when it is read, published right after.
+        provide { Meanwhile("FROM files", "", publish.clone()) } {
+            provide { AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+                assert answered(send(.Get, files, token, "")) == "404"
+            }
+        }
+        // Published by now. Replaced and swept right after it is read: what was read was whole.
+        provide { Meanwhile("FROM files", "", sweep.clone()) } {
+            provide { AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+                assert answered(send(.Get, files, token, "")) == "200 1"
+            }
+        }
+        // Swept right before it is read.
+        let _ = sql"UPDATE revisions SET status = 'DISCARDED' WHERE id = $revision".exec()?
+        seeded_file(revision, "A.kt", "INDEXED", .None)?
+        provide { Meanwhile("FROM files", sweep.clone(), "") } {
+            provide { AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+                assert answered(send(.Get, files, token, "")) == "404"
+            }
+        }
+        sql.exec_script("DROP SCHEMA t_revision_meanwhile CASCADE")?
     }
 }

@@ -351,8 +351,8 @@ export interface paths {
         /**
          * Cancel an index job
          * @description ADMIN only. A waiting job is cancelled at once. A running one is asked to stop and keeps
-         *     status `RUNNING`, with `cancelRequestedAt` set, until the worker ends it. Asking again
-         *     changes nothing.
+         *     status `RUNNING`, with `cancelRequestedAt` set, until the worker ends it, always as
+         *     `CANCELLED`. Asking again changes nothing. A job that has already ended is a `409`.
          */
         post: operations["cancelIndexJob"];
         delete?: never;
@@ -984,7 +984,7 @@ export interface components {
             /** Format: int32 */
             jobId: number;
             /**
-             * @description `DISCARDED` has been replaced by a newer one, and stays readable for at least ten minutes.
+             * @description `DISCARDED` has been replaced by a newer one, and stays readable for at least ten minutes, unless its repository is removed.
              * @enum {string}
              */
             status: "READY" | "DISCARDED";

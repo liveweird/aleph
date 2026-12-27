@@ -43,10 +43,19 @@ test "an id is a number from 0 to the int32 maximum" {
     }
 }
 
-test "a query that is not text is refused" {
+test "a handler reads the query as text, and a byte outside ASCII never reaches it" {
     provide { Echo } {
         assert http.call_req(http.TestReq.get("/query?q=a")).body_text()? == "q=a"
         assert http.call_req(http.TestReq.get("/query")).body_text()? == ""
+        // The server refuses such a target itself, so `query_of` cannot be made to fail from outside.
+        // A test request is built from text, so the byte that is none is sent as it is.
+        let wire: Vec<u8> = []
+        for byte in b"GET /query?q=?" { wire.push(byte) }
+        wire[wire.len() - 1] = 0xffu8
+        for byte in b" HTTP/1.1\r\nHost: localhost\r\n\r\n" { wire.push(byte) }
+        let refused = http.call_raw(wire.view_of(), http.Config {})
+        assert refused.status == 400
+        assert !std.text.contains(refused.body_text()?, "The query cannot be read")
     }
 }
 

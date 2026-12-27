@@ -34,6 +34,60 @@ priv fn asked_for(repository_id: i64, user_id: i64, now: i64) -> str needs { sql
 
 priv fn job_count() -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT count(*) FROM index_jobs".scalar<i64>()? }
 
+/// The database, with `before` and `after` run on another connection around each statement that
+/// holds `marker`: that is how somebody else is put between two steps of an operation. Either may be
+/// empty.
+priv layer Meanwhile(marker: str, before: str, after: str): sql.Db needs { sql.Db } {
+    fn dialect() -> sql.Dialect { sql.Db.dialect() }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        let hit = s.contains(marker)
+        if hit && before != "" { sql.Db.exec_script(before)? }
+        let out = sql.Db.run(tx, kind, s, params, stmt_id)?
+        if hit && after != "" { sql.Db.exec_script(after)? }
+        move out
+    }
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } { sql.Db.run_batch(tx, ops)? }
+    fn exec_script(s: str) fails { sql.Error } { sql.Db.exec_script(s)? }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { sql.Db.begin(mode)? }
+    fn commit(tx_id: u64) fails { sql.Error } { sql.Db.commit(tx_id)? }
+    fn rollback(tx_id: u64) fails { sql.Error } { sql.Db.rollback(tx_id)? }
+    fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { sql.Db.run_savepoint(tx_id, op, seq)? }
+}
+
+/// Writes down in `probe` how many rows of `locked` another connection could take now.
+priv fn probe_of(locked: str) -> str { "WITH free AS (${locked} SKIP LOCKED) INSERT INTO probe SELECT count(*) FROM free" }
+
+@tag("db")
+test "a job is requested and cancelled while the rows the worker takes are locked" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_jobs_locks") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_jobs_locks")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let repository = job_target("one", admin)?
+        sql.exec_script("CREATE TABLE probe (free BIGINT)")?
+        // A worker that publishes takes the repository like this, and one that claims takes the job.
+        let taking_repository = probe_of("SELECT id FROM repositories WHERE id = ${repository} FOR NO KEY UPDATE")
+        // With nobody holding it, the probe does find the row.
+        sql.exec_script(taking_repository)?
+        provide { Meanwhile("INSERT INTO index_jobs", taking_repository.clone(), "") } {
+            assert std.text.starts_with(asked_for(repository, admin, 10)?, "queued ")
+        }
+        let job = sql"SELECT id FROM index_jobs".scalar<i64>()?
+        let taking_job = probe_of("SELECT id FROM index_jobs WHERE id = ${job} FOR UPDATE")
+        let _ = sql"UPDATE index_jobs SET status = 'RUNNING', lease_owner = 'w', lease_until = 2".exec()?
+        provide { Meanwhile("UPDATE index_jobs SET", taking_job.clone(), "") } {
+            assert std.text.starts_with(ask_again(job)?, "asked ")
+        }
+        let _ = sql"UPDATE index_jobs SET status = 'PENDING', cancel_requested_at = NULL".exec()?
+        provide { Meanwhile("UPDATE index_jobs SET", taking_job.clone(), "") } {
+            assert std.text.starts_with(ask_again(job)?, "cancelled ")
+        }
+        assert sql"SELECT string_agg(free::TEXT, ' ') FROM probe".scalar<str>()? == "1 0 0 0"
+        sql.exec_script("DROP SCHEMA t_jobs_locks CASCADE")?
+    }
+}
+
 @tag("db")
 test "a repository has one open job, which a second request is answered with" {
     let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }

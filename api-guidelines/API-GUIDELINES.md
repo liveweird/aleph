@@ -670,7 +670,7 @@ so they never fail a lint. Remove an entry when the gap is closed.
 | API-RATE-001 | No `Retry-After` / `RateLimit-*` headers on `429`s. The only limit is the per-account login lockout; there is no per-IP limit | The lockout knows its window: set `Retry-After` there and declare it on the `TooManyRequests` response |
 | API-CACHE-001/002 | No `ETag`/`304`. API responses all say `Cache-Control: no-store` | Add validators when a read becomes worth caching |
 | API-CACHE-003 | No `If-Match`/`ETag`/`412` conditional writes (see the inventory below) | Add `ETag` + `If-Match`, or an explicit revision guard, where contention materializes |
-| API-IDEM-001 | No `Idempotency-Key` handling | A double-submit of either create operation is a `409`: the duplicate email of a user, the taken name or location of a repository. Adopt the header if retrying clients appear |
+| API-IDEM-001 | No `Idempotency-Key` handling | A double-submit of either create operation is a `409`: the duplicate email of a user, the taken name or location of a repository. A repeated `requestIndexJob` answers the open job and queues nothing. Adopt the header if retrying clients appear |
 | API-SEC-001 | Deliberate: plain HTTP, no TLS and no `Strict-Transport-Security`. Published ports bind to `127.0.0.1` only | Required before Aleph listens anywhere but loopback: TLS at a proxy, HSTS, and explicit forwarded-header handling |
 | API-HTTP-001 | HTTP/1.1 only; no HTTP/2 edge | Configure HTTP/2 at the TLS-terminating proxy when one exists |
 | API-META-001/002 | No `x-sla`, no `info.termsOfService` in the spec | Add both to `openapi/documentation.yaml` when commitments and terms exist to publish |
@@ -688,3 +688,6 @@ Per API-CACHE-003, each concurrency-sensitive write documents its defense:
   duplicate active email answers `409`. So does a repository name (whatever its case) or location
   that another repository holds. A repository and its first index job are written in one
   transaction, and so are its removal and the end of its open job; removing it twice is a `404`.
+  A repository has at most one open index job: asking for one while it has one answers that job,
+  with `coalesced` true. Cancelling a job again while it runs changes nothing, and cancelling one
+  that has ended is a `409` (`index-job-finished`).

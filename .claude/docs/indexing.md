@@ -70,7 +70,7 @@ heartbeat (every 15 seconds), renews, and looks for a stop signal.
 | What happens | The job |
 |---|---|
 | Stop signal (`docker compose stop`) | `PENDING` again at once; the attempt counts |
-| Cancel requested, or the repository removed | `CANCELLED`, noticed within 5 seconds and at the last step at the latest |
+| Cancel requested, or the repository removed | `CANCELLED`, noticed within 5 seconds and at the last step at the latest. A job that was asked to stop ends so also when it then fails or is put back |
 | Another claim owns it | Left to that one |
 | The database fails | Left `RUNNING`; claimed again when the lease ends |
 | The worker is killed, or a trap ends it | Claimed again when the lease ends; the half-built revision is discarded |

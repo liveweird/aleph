@@ -65,8 +65,11 @@ highest id, which is the open one if there is one.
 - A revision is readable when it is `READY`, or `DISCARDED` with `indexed_at`. A `BUILDING` one is half written, a
   `DISCARDED` one without `indexed_at` was given up half written, and a `SWEEPING` or `SWEPT` one has lost rows: none
   of these is ever served. A reader starts from `repositories.current_revision_id`.
-- The status only moves forward, and `SWEEPING` is committed with the first delete. So a reader that reads the rows and
-  then finds the revision still readable has read all of them.
+- A reader of what a revision holds asks whether it is readable in the statement that reads the rows
+  (`readable_revision`, `aleph-api/revisions/repository.blood`). A check before or after it lets a revision that is
+  published or swept in between be served half full.
+- The status only moves forward, `SWEEPING` is committed with the first delete, and a published revision's rows never
+  change. So statements that each found it readable have each read all of them.
 - The sweeper takes a revision's row with `FOR UPDATE SKIP LOCKED` and holds it while it deletes, so two workers never
   work on one. It deletes large rows only: the revision, `revision_counts` and `revision_components` stay.
 - `files` has no foreign key, like every large table. Its paths sort by bytes (`COLLATE "C"`).
