@@ -1,14 +1,15 @@
 # Frontend (`web/`)
 
 Vite + React 19 + TypeScript SPA with Mantine, ported from Toadie. Today it has sign-in, the authenticated shell, the
-repository pages (list, overview with index jobs and measures, elements, files, the element panel), user administration,
-password change, an empty Home page, the changelog and the not-found page. Port, don't reinvent: when a page needs
-something Toadie already has, copy it with its tests and trim it.
+repository pages (list, overview with index jobs and measures, elements, co-changes, files, the element panel), user
+administration, password change, an empty Home page, the changelog and the not-found page. Port, don't reinvent: when
+a page needs something Toadie already has, copy it with its tests and trim it.
 
 Sign-in, roles and the account rules as the user meets them:
 [sign-in and accounts](../.claude/docs/web/sign-in-and-accounts.md).
 The graph page and the canvas under it: [the dependency graph](../.claude/docs/web/graph.md).
 The measures of the overview, the element list and the element panel: [measures](../.claude/docs/web/measures.md).
+Files that keep changing together, on their page and in the element panel: [co-changes](../.claude/docs/web/co-changes.md).
 
 ## Running it
 

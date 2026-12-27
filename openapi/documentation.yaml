@@ -829,6 +829,92 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
+  /api/v1/revisions/{id}/co-changes:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [revisions]
+      operationId: listCoChanges
+      summary: List the files that keep changing together
+      description: |
+        Any signed-in user. Pairs of files, of any type, that at least 5 commits changed together. A pair that is
+        not listed may still have changed together less often, so nothing follows from its absence.
+
+        Counted are the commits that `history.coChanges` of the revision describes: not merges, not commits that
+        changed more than 50 files, and no change of a file that is only comments, layout, imports or new names, of
+        a lock file, or that deletes the file. Such changes do not count towards the 50 either. Links and
+        submodules are no files here. A file is followed through its renames and listed by its path in this revision.
+
+        - The strongest come first, and there is no other order: by the smaller of `shared / first.changes` and
+          `shared / second.changes`, then by `shared`, then by the larger of the two.
+        - `q`: case-insensitive substring match on either path.
+        - Filters: `elementId` (the pairs of one file), `dependency` and `setAside` (lists: any of them).
+
+        Empty where they were not counted: `history.coChanges` tells that from none. A revision that is not
+        there, or not readable, is `404`.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Q'
+        - name: elementId
+          in: query
+          required: false
+          schema: { type: integer, format: int32, minimum: 0 }
+          description: The element of a file. Only a file in a language that Aleph reads has one.
+        - name: dependency
+          in: query
+          required: false
+          schema:
+            type: array
+            items: { $ref: '#/components/schemas/FileDependency' }
+        - name: setAside
+          in: query
+          required: false
+          schema:
+            type: array
+            items: { $ref: '#/components/schemas/SetAside' }
+      responses:
+        '200':
+          description: A page of pairs
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CoChangePage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+
+  /api/v1/revisions/{id}/co-changes/{coChangeId}/commits:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+      - name: coChangeId
+        in: path
+        required: true
+        # int32, written like `ResourceId`. The id of a pair belongs to one revision.
+        schema: { type: integer, format: int32, minimum: 0 }
+    get:
+      tags: [revisions]
+      operationId: listCoChangeCommits
+      summary: List the commits that changed both files of a pair
+      description: |
+        Any signed-in user. The commits that `shared` counts, the latest first. For a revision that is no longer
+        the current one, commits are missing that the repository has given up since. A revision that is not there,
+        or not readable, is `404`. So is a pair the revision does not have. The names and addresses of authors are
+        not served.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: A page of commits
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ElementCommitPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+
   /api/v1/revisions/{id}/dependency-sites:
     parameters:
       - $ref: '#/components/parameters/ResourceId'
@@ -1933,6 +2019,28 @@ components:
                       description: >-
                         The commits with too many or too large files to compare all of them, so that some
                         renames may be missing.
+            coChanges:
+              type: object
+              required: [commits, tooLarge, leftOut]
+              description: >-
+                What `listCoChanges` was counted from. Absent where it was not counted, which takes a complete
+                history. The rules have the version of the component `co_changes`.
+              properties:
+                commits:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                  description: The commits counted, each of which changed at least one file.
+                tooLarge:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                  description: The commits left out because they changed more than 50 files.
+                leftOut:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                  description: The weakest pairs, left out because there were more than Aleph stores.
         resolution:
           type: object
           required: [total, byKind]
@@ -2147,6 +2255,66 @@ components:
         authoredAt: { type: integer, format: int64, description: Milliseconds since 1970. }
         kind: { $ref: '#/components/schemas/CommitKind' }
         summary: { type: string, description: The first line of the message. Text from the repository. }
+
+    FileDependency:
+      type: string
+      enum: [SURE, POSSIBLE, NONE, UNKNOWN]
+      description: |
+        What the code has between two files, in either direction.
+
+        - `SURE`: at least one dependency that is `EXACT` or `CONTAINER`.
+        - `POSSIBLE`: only `CANDIDATE` ones.
+        - `NONE`: both were read as a whole, and nothing was found. A name that stayed unresolved may still hide
+          a dependency (`listUnresolvedReferences`).
+        - `UNKNOWN`: it cannot be told, because one of them was not read for its references, or has parts that
+          could not be parsed. That is so for every file in a language Aleph does not read.
+
+    SetAside:
+      type: string
+      enum: [NONE, TEST, DOCUMENT, TRANSLATION, GENERATED]
+      description: |
+        Why a pair is no finding for most readers; the first that holds. Told from the paths, the kind of code and
+        the first lines of a file, so it may be wrong.
+
+        - `NONE`: nothing sets it aside.
+        - `TEST`: one of the two is test code.
+        - `DOCUMENT`: one is written for people, such as a readme or a changelog.
+        - `TRANSLATION`: the two hold one text in two languages.
+        - `GENERATED`: a tool writes one of the two.
+
+    CoChangedFile:
+      type: object
+      required: [path, changes]
+      properties:
+        path: { type: string, description: The path in this revision. Text from the repository. }
+        elementId:
+          type: integer
+          format: int32
+          minimum: 0
+          description: Absent for a file in a language Aleph does not read.
+        changes: { type: integer, format: int64, minimum: 1, description: The counted commits that changed the file. }
+
+    CoChange:
+      type: object
+      required: [id, first, second, shared, dependency, setAside]
+      properties:
+        id: { type: integer, format: int32, minimum: 0, description: Of the pair in this revision. }
+        first: { $ref: '#/components/schemas/CoChangedFile' }
+        second: { $ref: '#/components/schemas/CoChangedFile' }
+        shared: { type: integer, format: int64, minimum: 1, description: The counted commits that changed both. }
+        dependency: { $ref: '#/components/schemas/FileDependency' }
+        setAside: { $ref: '#/components/schemas/SetAside' }
+
+    CoChangePage:
+      type: object
+      required: [items, page, pageSize, total]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/CoChange' }
+        page: { $ref: '#/components/schemas/PageNumber' }
+        pageSize: { $ref: '#/components/schemas/PageSizeValue' }
+        total: { type: integer, format: int64, minimum: 0, description: Pairs before pagination. }
 
     ElementCommitPage:
       type: object

@@ -7,6 +7,7 @@ const PAGES: { path: string; label: ParseKeys }[] = [
   { path: "", label: "indexing.nav.overview" },
   { path: "/graph", label: "indexing.nav.graph" },
   { path: "/elements", label: "indexing.nav.elements" },
+  { path: "/co-changes", label: "indexing.nav.coChanges" },
   { path: "/files", label: "indexing.nav.files" },
 ];
 

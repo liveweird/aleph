@@ -1,0 +1,47 @@
+import { Group, Stack, Text } from "@mantine/core";
+import type { QueryKey } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
+import type { ElementCommit } from "../api/elements";
+import { formatDate } from "../utils/dateTime";
+import { COMMIT_KIND_LABELS } from "../utils/indexLabels";
+import CodeText from "./CodeText";
+import PagedList from "./PagedList";
+
+/** Commits, the latest first: the first line, the kind, the date and the id of each. No authors. */
+export default function CommitList({
+  label,
+  queryKey,
+  load,
+}: {
+  label: string;
+  queryKey: QueryKey;
+  load: (page: number, pageSize: number) => Promise<{ items: ElementCommit[]; total: number }>;
+}) {
+  const { t, i18n } = useTranslation();
+  return (
+    <PagedList<ElementCommit>
+      label={label}
+      queryKey={queryKey}
+      load={load}
+      emptyLabel={t("measures.changes.noCommits")}
+      itemKey={(row) => row.commit}
+    >
+      {(row) => (
+        <Stack gap={2}>
+          <Text size="sm">
+            <CodeText text={row.summary} />
+          </Text>
+          <Group gap="md">
+            <Text size="xs">{t(COMMIT_KIND_LABELS[row.kind])}</Text>
+            <Text size="xs" c="dimmed">
+              {formatDate(row.authoredAt, i18n.resolvedLanguage)}
+            </Text>
+            <Text size="xs" c="dimmed" ff="monospace">
+              {row.commit.slice(0, 8)}
+            </Text>
+          </Group>
+        </Stack>
+      )}
+    </PagedList>
+  );
+}

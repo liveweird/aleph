@@ -7,11 +7,16 @@ import { jsonResponse, mockFetch } from "../test/http";
 import { renderWithProviders, screen, within } from "../test/render";
 import ElementMeasuresTab from "./ElementMeasuresTab";
 
-function render(element: Partial<ElementDetail> = {}, revision: Partial<Revision> = {}) {
+function render(
+  element: Partial<ElementDetail> = {},
+  revision: Partial<Revision> = {},
+  onOpenElement: (elementId: number) => void = () => {},
+) {
   return renderWithProviders(
     <ElementMeasuresTab
       element={elementDetail({ measures: detailMeasures(), ...element })}
       revision={revisionResponse({ measures: revisionMeasures(), ...revision })}
+      onOpenElement={onOpenElement}
     />,
   );
 }

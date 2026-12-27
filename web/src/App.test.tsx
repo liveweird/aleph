@@ -75,6 +75,7 @@ describe("App shell", () => {
       ["/repositories", "Repositories"],
       ["/repositories/3", "Shop"],
       ["/repositories/3/elements", "Shop"],
+      ["/repositories/3/co-changes", "Shop"],
       ["/repositories/3/files", "Shop"],
       ["/users", "Users"],
       ["/users/new", "New user"],

@@ -1,0 +1,120 @@
+/// The operations on files that keep changing together. Who may call each is in `routes.blood`.
+namespace aleph_api
+
+priv const FILE_DEPENDENCIES: [str; 4] = ["SURE", "POSSIBLE", "NONE", "UNKNOWN"]
+priv const ASIDES: [str; 5] = ["NONE", "TEST", "DOCUMENT", "TRANSLATION", "GENERATED"]
+
+@derive(std.Json)
+priv struct CoChangedFileResponse {
+    path: str,
+    @std.Json(rename: "elementId", omit_empty) element_id: Option<i64>,
+    changes: i64,
+}
+
+@derive(std.Json)
+priv struct CoChangeResponse {
+    id: i64,
+    first: CoChangedFileResponse,
+    second: CoChangedFileResponse,
+    shared: i64,
+    dependency: str,
+    @std.Json(rename: "setAside") set_aside: str,
+}
+
+@derive(std.Json)
+priv struct CoChangePageResponse {
+    items: Vec<CoChangeResponse>,
+    page: u64,
+    @std.Json(rename: "pageSize") page_size: u64,
+    total: i64,
+}
+
+/// What the pairs of a revision were counted from.
+@derive(std.Json, Copy)
+pub struct CoChangeCounts {
+    commits: i64,
+    @std.Json(rename: "tooLarge") too_large: i64,
+    @std.Json(rename: "leftOut") left_out: i64,
+}
+
+/// None where they were not counted, which is not the same as none that change together.
+pub fn co_change_counts(counts: [CountRecord], components: [ComponentRecord]) -> Option<CoChangeCounts> {
+    for c in components {
+        if c.component != "co_changes" { continue }
+        return .Some(CoChangeCounts {
+            commits: counted(counts, "co_changes.commits", "counted"), too_large: counted(counts, "co_changes.commits", "too_large"),
+            left_out: counted(counts, "co_changes.pairs", "left_out"),
+        })
+    }
+    .None
+}
+
+priv fn co_change_filter(query: str) -> Result<CoChangeFilter, str> {
+    let element: Option<i64> = id_param(query, "elementId")?
+    let search: Option<str> = text_param(query, "q")?
+    let dependencies: Vec<str> = choices_param(query, "dependency", FILE_DEPENDENCIES)?
+    let asides: Vec<str> = choices_param(query, "setAside", ASIDES)?
+    .Ok(CoChangeFilter { element, search, dependencies, asides })
+}
+
+pub fn list_co_changes(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let id: i64 = match path_id(req) {
+        .Ok(n) => n,
+        .Err(refusal) => return move refusal,
+    }
+    let query: str = match query_of(req) {
+        .Ok(text) => text.clone(),
+        .Err(refusal) => return move refusal,
+    }
+    let page: PageRequest = match page_request(query, []) {
+        .Ok(found) => move found,
+        .Err(why) => return bad_request(why),
+    }
+    let filter: CoChangeFilter = match co_change_filter(query) {
+        .Ok(found) => move found,
+        .Err(why) => return bad_request(why),
+    }
+    sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
+        provide { sql.InTx(tx.id()) } {
+            one_snapshot()?
+            if find_revision(id)? is .None { return no_such_revision() }
+            let rows = page_of_co_changes(id, filter, page)?
+            let total: i64 = if rows.len() > 0 { rows[0].total } else { 0 }
+            let items: Vec<CoChangeResponse> = []
+            for row in rows.view_of() {
+                let .Some(pair) = row.id else { continue }
+                items.push(CoChangeResponse {
+                    id: pair,
+                    first: CoChangedFileResponse { path: text_or(row.first_path, ""), element_id: row.first_element, changes: row.first_changes ?? 0 },
+                    second: CoChangedFileResponse { path: text_or(row.second_path, ""), element_id: row.second_element, changes: row.second_changes ?? 0 },
+                    shared: row.shared ?? 0, dependency: text_or(row.dependency, "UNKNOWN"), set_aside: text_or(row.aside, "NONE"),
+                })
+            }
+            http.Response.json(200, CoChangePageResponse { items, page: page.page, page_size: page.page_size, total })
+        }
+    })?
+}
+
+pub fn list_co_change_commits(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let id: i64 = match path_id(req) {
+        .Ok(n) => n,
+        .Err(refusal) => return move refusal,
+    }
+    let .Some(pair) = resource_id(req.param(1) ?? "") else { return bad_request("The id of the pair must be a number from 0 to 2147483647") }
+    let query: str = match query_of(req) {
+        .Ok(text) => text.clone(),
+        .Err(refusal) => return move refusal,
+    }
+    let page: PageRequest = match page_request(query, []) {
+        .Ok(found) => move found,
+        .Err(why) => return bad_request(why),
+    }
+    sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
+        provide { sql.InTx(tx.id()) } {
+            one_snapshot()?
+            if find_revision(id)? is .None { return no_such_revision() }
+            if !has_co_change(id, pair)? { return http.problem(404, "No such pair of files") }
+            commit_page(commits_of_co_change(id, pair, page)?, page)
+        }
+    })?
+}

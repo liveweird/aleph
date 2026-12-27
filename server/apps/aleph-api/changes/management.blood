@@ -18,11 +18,25 @@ priv struct ElementCommitPageResponse {
     total: i64,
 }
 
-priv fn text_or(text: Option<str>, otherwise: str) -> str {
+pub fn text_or(text: Option<str>, otherwise: str) -> str {
     match text {
         .Some(found) => found.clone(),
         .None => otherwise.clone(),
     }
+}
+
+/// The answer with a page of commits.
+pub fn commit_page(rows: Vec<ElementCommitRecord>, page: PageRequest) -> http.Response {
+    let total: i64 = if rows.len() > 0 { rows[0].total } else { 0 }
+    let items: Vec<ElementCommitResponse> = []
+    for row in rows.view_of() {
+        let .Some(commit) = row.oid else { continue }
+        items.push(ElementCommitResponse {
+            commit: commit.clone(), authored_at: row.authored_at ?? 0, kind: text_or(row.kind, "UNKNOWN"),
+            summary: text_or(row.summary, ""),
+        })
+    }
+    http.Response.json(200, ElementCommitPageResponse { items, page: page.page, page_size: page.page_size, total })
 }
 
 pub fn list_element_commits(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
@@ -47,17 +61,7 @@ pub fn list_element_commits(req: http.Request) -> http.Response needs { sql.Db }
             one_snapshot()?
             if find_revision(id)? is .None { return no_such_revision() }
             if find_element(id, element_id)? is .None { return no_such_element() }
-            let rows = commits_of_element(id, element_id, page)?
-            let total: i64 = if rows.len() > 0 { rows[0].total } else { 0 }
-            let items: Vec<ElementCommitResponse> = []
-            for row in rows.view_of() {
-                let .Some(commit) = row.oid else { continue }
-                items.push(ElementCommitResponse {
-                    commit: commit.clone(), authored_at: row.authored_at ?? 0, kind: text_or(row.kind, "UNKNOWN"),
-                    summary: text_or(row.summary, ""),
-                })
-            }
-            http.Response.json(200, ElementCommitPageResponse { items, page: page.page, page_size: page.page_size, total })
+            commit_page(commits_of_element(id, element_id, page)?, page)
         }
     })?
 }

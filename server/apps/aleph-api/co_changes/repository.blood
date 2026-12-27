@@ -1,0 +1,62 @@
+/// Files that keep changing together, and the commits behind a pair of them. The caller reads them in one snapshot
+/// (`one_snapshot`), as the elements.
+namespace aleph_api
+
+/// Which pairs a list holds: those with this file, those with the text in either path, and those of these kinds.
+/// `UNKNOWN` and `NONE` stand for what has no value in the row (`co_changes_tables.blood`).
+pub struct CoChangeFilter {
+    pub element: Option<i64>,
+    pub search: Option<str>,
+    pub dependencies: Vec<str>,
+    pub asides: Vec<str>,
+}
+
+/// One pair of a page, with the total. A page past the end is one row with the total and nothing else.
+@derive(sql.Row)
+pub struct CoChangeRecord {
+    pub total: i64,
+    pub id: Option<i64>,
+    pub first_path: Option<str>,
+    pub first_element: Option<i64>,
+    pub second_path: Option<str>,
+    pub second_element: Option<i64>,
+    pub shared: Option<i64>,
+    pub first_changes: Option<i64>,
+    pub second_changes: Option<i64>,
+    pub dependency: Option<str>,
+    pub aside: Option<str>,
+}
+
+/// The pairs of a revision whose pairs are all there.
+priv fn whole_co_changes(revision: i64) -> sql.Query {
+    sql"EXISTS (SELECT 1 FROM revision_components AS m WHERE m.revision_id = ${hidden_revision(revision)} AND m.component = 'co_changes')"
+}
+
+/// The strongest first: that is the order of their ids.
+pub fn page_of_co_changes(revision: i64, filter: CoChangeFilter, page: PageRequest) -> Vec<CoChangeRecord> needs { sql.Db } fails { sql.Error } {
+    let element: sql.Query = match filter.element {
+        .Some(id) => sql"AND (p.first_element_id = $id OR p.second_element_id = $id)",
+        .None => sql.frag(""),
+    }
+    // The case is folded by the database's own collation, as for the list of files.
+    let search: sql.Query = match filter.search {
+        .Some(part) => sql"AND EXISTS (SELECT 1 FROM history_paths AS h WHERE h.id IN (p.first_path_id, p.second_path_id) AND strpos(lower(h.path COLLATE \"default\"), lower(${part})) > 0)",
+        .None => sql.frag(""),
+    }
+    let dependencies: sql.Query = if filter.dependencies.len() == 0 { sql.frag("") } else { sql"AND coalesce(p.dependency, 'UNKNOWN') = ANY(CAST(${word_array(filter.dependencies)} AS TEXT[]))" }
+    let asides: sql.Query = if filter.asides.len() == 0 { sql.frag("") } else { sql"AND coalesce(p.aside, 'NONE') = ANY(CAST(${word_array(filter.asides)} AS TEXT[]))" }
+    let size = page.page_size
+    let offset = (page.page - 1) * size
+    sql"WITH found AS MATERIALIZED (SELECT p.* FROM co_changes AS p WHERE p.revision_id = ${hidden_revision(revision)} AND ${whole_co_changes(revision)} ${element} ${search} ${dependencies} ${asides}), page AS (SELECT * FROM found ORDER BY id LIMIT ${size} OFFSET ${offset}) SELECT n.total, p.id, a.path AS first_path, p.first_element_id AS first_element, b.path AS second_path, p.second_element_id AS second_element, p.shared, p.first_changes, p.second_changes, p.dependency, p.aside FROM (SELECT count(*) AS total FROM found) AS n LEFT JOIN page AS p ON TRUE LEFT JOIN history_paths AS a ON a.id = p.first_path_id LEFT JOIN history_paths AS b ON b.id = p.second_path_id ORDER BY p.id".query_as<CoChangeRecord>()?
+}
+
+pub fn has_co_change(revision: i64, id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS (SELECT 1 FROM co_changes WHERE revision_id = $revision AND id = $id) AND ${whole_co_changes(revision)}".scalar<bool>()?
+}
+
+/// The commits that changed both files of a pair, the latest first, without those the repository has given up since.
+pub fn commits_of_co_change(revision: i64, id: i64, page: PageRequest) -> Vec<ElementCommitRecord> needs { sql.Db } fails { sql.Error } {
+    let size = page.page_size
+    let offset = (page.page - 1) * size
+    sql"WITH behind AS MATERIALIZED (SELECT x.commit_id FROM co_changes AS p JOIN co_change_commits AS x ON x.revision_id = p.revision_id AND x.path_id = p.first_path_id JOIN co_change_commits AS y ON y.revision_id = p.revision_id AND y.path_id = p.second_path_id AND y.commit_id = x.commit_id JOIN commits AS c ON c.id = x.commit_id AND c.unreachable_since IS NULL WHERE p.revision_id = ${hidden_revision(revision)} AND p.id = $id), page AS (SELECT commit_id FROM behind ORDER BY commit_id DESC LIMIT ${size} OFFSET ${offset}) SELECT n.total, c.oid, c.authored_at, r.kind, c.summary FROM (SELECT count(*) AS total FROM behind) AS n LEFT JOIN page AS p ON TRUE LEFT JOIN commits AS c ON c.id = p.commit_id LEFT JOIN commit_readings AS r ON r.commit_id = c.id ORDER BY c.id DESC".query_as<ElementCommitRecord>()?
+}

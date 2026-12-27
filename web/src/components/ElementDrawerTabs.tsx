@@ -188,7 +188,7 @@ export default function ElementDrawerTabs({
         <Contains {...props} />
       </Tabs.Panel>
       <Tabs.Panel value="measures" pt="sm">
-        <ElementMeasuresTab element={element} revision={revision} />
+        <ElementMeasuresTab element={element} revision={revision} onOpenElement={props.onOpenElement} />
       </Tabs.Panel>
     </Tabs>
   );

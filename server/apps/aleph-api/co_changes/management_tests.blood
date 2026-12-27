@@ -1,0 +1,44 @@
+namespace aleph_api
+
+@tag("db")
+test "files that change together are served with what the code has between them and the commits" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_pair_operations") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_pair_operations")?
+        let admin = add_admin("admin@example.test")?
+        let token = session_of(admin)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_sample(revision)?
+        seed_changes(revision, repository)?
+        seed_co_changes(revision, repository)?
+        let one = "/api/v1/revisions/${revision}"
+        let pairs = "${one}/co-changes"
+        // Not counted is told from none by the revision alone.
+        assert (send(.Get, pairs, token, "").body_text() ?? "") == "{\"items\":[],\"page\":1,\"pageSize\":20,\"total\":0}"
+        assert !std.text.contains(send(.Get, one, token, "").body_text() ?? "", "coChanges")
+        assert send(.Get, "${pairs}/1/commits", token, "").status == 404
+        let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, 'co_changes', '1')".exec()?
+        let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) VALUES ($revision, 'co_changes.commits', 'counted', 40), ($revision, 'co_changes.commits', 'too_large', 2)".exec()?
+        assert std.text.contains(send(.Get, one, token, "").body_text() ?? "", "\"coChanges\":{\"commits\":40,\"tooLarge\":2,\"leftOut\":0}")
+
+        let first = "{\"id\":0,\"first\":{\"path\":\"Order.kt\",\"elementId\":9,\"changes\":5},\"second\":{\"path\":\"src/Order.kt\",\"elementId\":3,\"changes\":6},\"shared\":5,\"dependency\":\"NONE\",\"setAside\":\"NONE\"}"
+        assert (send(.Get, "${pairs}?pageSize=1", token, "").body_text() ?? "") == "{\"items\":[${first}],\"page\":1,\"pageSize\":1,\"total\":3}"
+        let last = "{\"id\":2,\"first\":{\"path\":\"Notes.md\",\"changes\":9},\"second\":{\"path\":\"settings.yaml\",\"changes\":7},\"shared\":5,\"dependency\":\"UNKNOWN\",\"setAside\":\"DOCUMENT\"}"
+        assert (send(.Get, "${pairs}?setAside=DOCUMENT&setAside=TEST&dependency=UNKNOWN", token, "").body_text() ?? "") == "{\"items\":[${last}],\"page\":1,\"pageSize\":20,\"total\":1}"
+        assert std.text.contains(send(.Get, "${pairs}?elementId=3&q=yaml", token, "").body_text() ?? "", "\"total\":1}")
+        let commits = send(.Get, "${pairs}/1/commits?pageSize=1", token, "").body_text() ?? ""
+        assert commits == "{\"items\":[{\"commit\":\"c4\",\"authoredAt\":4000,\"kind\":\"UNKNOWN\",\"summary\":\"does 4\"}],\"page\":1,\"pageSize\":1,\"total\":2}"
+
+        for bad in ["${pairs}?elementId=x", "${pairs}?dependency=SOME", "${pairs}?setAside=x", "${pairs}?page=0", "${pairs}/x/commits", "${pairs}/1/commits?page=0", "/api/v1/revisions/x/co-changes"] {
+            assert send(.Get, bad, token, "").status == 400
+        }
+        for gone in ["/api/v1/revisions/999/co-changes", "/api/v1/revisions/999/co-changes/1/commits", "${pairs}/3/commits"] {
+            assert send(.Get, gone, token, "").status == 404
+        }
+        assert send(.Get, pairs, "none", "").status == 401
+        assert send(.Get, "${pairs}/1/commits", "none", "").status == 401
+        sql.exec_script("DROP SCHEMA t_pair_operations CASCADE")?
+    }
+}

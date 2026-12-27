@@ -16,6 +16,8 @@ export const BOGUS_TOKEN = "not-a-session-token";
 export const BAD_IDS = ["abc", "-1", "+5", "05", "2147483648"];
 /** The fixture folder whose repository every test may read and none changes or removes. */
 export const SHARED_LOCATION = "shared";
+/** The fixture folder of the repository whose files change together. Read, never changed, as `shared`. */
+export const HABITS_LOCATION = "habits";
 /** The fixture folder of the repository that index-jobs.test.mjs registers and changes. */
 export const SCRATCH_LOCATION = "scratch";
 
@@ -137,24 +139,31 @@ export async function repositoryAt(location) {
   return body.items.find((/** @type {{ location: string }} */ repository) => repository.location === location);
 }
 
+/** The repository of the shared fixture, once it has a revision. */
+export const sharedRepository = () => indexedRepository(SHARED_LOCATION);
+
+/** The repository whose files change together, once it has a revision. */
+export const habitsRepository = () => indexedRepository(HABITS_LOCATION);
+
 /**
- * The repository of the shared fixture, registered by whoever asks first, once it has a revision.
+ * A repository that tests only read, registered by whoever asks first, once it has a revision.
  * Test files run side by side, so the registration may be someone else's.
  *
+ * @param {string} location
  * @returns {Promise<any>} The repository as `getRepository` answers it.
  */
-export async function sharedRepository() {
+async function indexedRepository(location) {
   const { token } = await admin();
-  let found = await repositoryAt(SHARED_LOCATION);
+  let found = await repositoryAt(location);
   if (!found) {
-    await candidate(SHARED_LOCATION);
-    const made = await call("createRepository", { token, body: { name: "E2E shared", location: SHARED_LOCATION } });
-    found = made.status === 201 ? made.body : await repositoryAt(SHARED_LOCATION);
-    if (!found) throw new Error(`The shared repository was not registered: ${made.status}`);
+    await candidate(location);
+    const made = await call("createRepository", { token, body: { name: `E2E ${location}`, location } });
+    found = made.status === 201 ? made.body : await repositoryAt(location);
+    if (!found) throw new Error(`The repository ${location} was not registered: ${made.status}`);
   }
   if (!found.currentRevision) {
     const job = await endedJob(found.latestJob.id);
-    if (job.status !== "SUCCEEDED") throw new Error(`The shared repository was not indexed: ${job.status} ${job.errorCode ?? ""}`);
+    if (job.status !== "SUCCEEDED") throw new Error(`The repository ${location} was not indexed: ${job.status} ${job.errorCode ?? ""}`);
   }
   return (await call("getRepository", { token, params: { id: found.id }, expect: 200 })).body;
 }

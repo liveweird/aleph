@@ -21,6 +21,7 @@ const CreateUser = lazy(() => import("./pages/CreateUser"));
 const EditUser = lazy(() => import("./pages/EditUser"));
 const Repositories = lazy(() => import("./pages/Repositories"));
 const RepositoryDetails = lazy(() => import("./pages/RepositoryDetails"));
+const RepositoryCoChanges = lazy(() => import("./pages/RepositoryCoChanges"));
 const RepositoryElements = lazy(() => import("./pages/RepositoryElements"));
 const RepositoryFiles = lazy(() => import("./pages/RepositoryFiles"));
 const RepositoryGraph = lazy(() => import("./pages/RepositoryGraph"));
@@ -143,6 +144,7 @@ export default function App() {
             <Route path="repositories" element={<Repositories />} />
             <Route path="repositories/:id" element={<RepositoryDetails />} />
             <Route path="repositories/:id/elements" element={<RepositoryElements />} />
+            <Route path="repositories/:id/co-changes" element={<RepositoryCoChanges />} />
             <Route path="repositories/:id/files" element={<RepositoryFiles />} />
             <Route path="repositories/:id/graph" element={<RepositoryGraph />} />
             <Route path="users" element={<Users />} />

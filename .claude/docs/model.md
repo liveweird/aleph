@@ -317,8 +317,8 @@ thus rare here, about 3 %. A second script written apart from it agrees on 7,343
   taken for a rename.
 
 - **A very large commit** is not mechanical because it is large, and no measure of a single piece leaves it out. Only
-  co-change does: a commit of 500 files would make 125,000 pairs that say little. Where that line lies has to be tried;
-  20 files is too strict.
+  co-change does: a commit of 500 files would make 125,000 pairs that say little. The line is drawn at 50
+  files (section 4).
 - **The unit of change** is the commit or the pull request. A pull request is taken from the merge that brought it in:
   285 merges in Toadie, 425 in Flow and 135 in Lettuce name one. Where pull requests are squashed, the commit is the
   pull request, and its co-authors are in the message. What is counted by one unit is never mixed with what is counted
@@ -386,7 +386,7 @@ the repository. Multiplying raw numbers lets one side dominate and hides which o
 
 From what size on a commit says nothing about co-change was tried: more than 50 files (section 4, "Co-change, tried").
 
-## 4. Coupling (built: fan-in and fan-out, and showing them; planned: co-change)
+## 4. Coupling (built: fan-in and fan-out, showing them, and co-change by commit)
 
 How far a change spreads.
 
@@ -465,7 +465,20 @@ What they say together:
 - **What hidden coupling can be:** a rule that both ends know, copied logic, a shared table, or a setting and the code
   that reads it. History shows that something is there, not which of these.
 
-**Co-change, tried, not built yet.** Pairs of files on Toadie `3489ed58`, Flow `ca883a2b` and Lettuce `57b7c95b`, counted
+**Co-change by commit (built)** for files of every type. By pull request, and of functions, packages or modules, it is
+not.
+
+- **What is counted:** the commits that changed both files under any of their names, where the change is one of code or
+  of a file that is not parsed. Not merges, not commits of more than 50 files, and no pair with fewer than 5.
+- **What the code has between two files** is one of four: a sure dependency, only possible ones, none, or it cannot be
+  told. None is said only where both files were read as a whole: not where a part could not be parsed. A name that stayed
+  unresolved can still hide one.
+- **Set aside,** with the reason, and hidden at first: a pair with test code, with a document, of two translations of
+  one text, or with a file that a tool writes. Told from the paths and the first lines, so it can be wrong.
+- **Two lists,** because they answer different questions: pairs without a dependency, and pairs for which it cannot be
+  told. The second is some ten times as long: 322 beside 16 in Toadie, 262 beside 26 in Flow, 534 beside 39 in Lettuce.
+
+**Co-change, tried before it was built.** Pairs of files on Toadie `3489ed58`, Flow `ca883a2b` and Lettuce `57b7c95b`, counted
 by a throwaway script from the stored history: by commit, renames followed, without merges, mechanical and comment-only
 changes and lock files. Only files that are still there. "Kotlin pairs" are two parsed files outside tests that no
 dependency joins, not even a possible one.

@@ -1,0 +1,67 @@
+namespace aleph_api
+
+/// Three pairs of the seeded paths and commits (`seed_changes`), the second between a source file and one that is not
+/// parsed. Its commits are 3, 4 and 5, the last of which the repository has given up.
+priv fn seed_co_changes(revision: i64, repository: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO history_paths (id, repository_id, path) VALUES (3, $repository, 'settings.yaml'), (4, $repository, 'Notes.md')".exec()?
+    let _ = sql"INSERT INTO co_changes VALUES ($revision, 0, 2, 1, 9, 3, 5, 5, 6, 'NONE', NULL), ($revision, 1, 3, 1, NULL, 3, 5, 7, 6, NULL, NULL), ($revision, 2, 4, 3, NULL, NULL, 5, 9, 7, NULL, 'DOCUMENT')".exec()?
+    let _ = sql"INSERT INTO co_change_commits SELECT $revision, p, n FROM generate_series(3, 5) n, unnest(ARRAY[1, 3]) p".exec()?
+    let _ = sql"INSERT INTO co_change_commits VALUES ($revision, 1, 6), ($revision, 3, 2)".exec()?
+}
+
+/// The pairs of a page and the total: `0 1 of 3`.
+priv fn listed_pairs(revision: i64, filter: CoChangeFilter, page: u64, page_size: u64) -> str needs { sql.Db } fails { sql.Error } {
+    let ids: Vec<str> = []
+    let total: i64 = 0
+    for row in page_of_co_changes(revision, filter, PageRequest { page, page_size, sort: [] })? {
+        total = row.total
+        if row.id is .Some(id) { ids.push("$id") }
+    }
+    let joined = std.text.join(ids, " ")
+    "${joined} of ${total}"
+}
+
+priv fn any_pair() -> CoChangeFilter { CoChangeFilter { element: .None, search: .None, dependencies: [], asides: [] } }
+
+@tag("db")
+test "pairs are listed by strength and by each filter, and only when all of them are there" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_pair_reads") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_pair_reads")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_sample(revision)?
+        seed_changes(revision, repository)?
+        seed_co_changes(revision, repository)?
+        assert listed_pairs(revision, any_pair(), 1, 10)? == " of 0" && !has_co_change(revision, 1)?
+        let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, 'co_changes', '1')".exec()?
+        assert listed_pairs(revision, any_pair(), 1, 10)? == "0 1 2 of 3"
+        assert listed_pairs(revision, any_pair(), 2, 2)? == "2 of 3" && listed_pairs(revision, any_pair(), 3, 2)? == " of 3"
+        assert has_co_change(revision, 1)? && !has_co_change(revision, 3)? && !has_co_change(revision + 1, 1)?
+        let by_file: [(i64, str); 3] = [(3, "0 1 of 2"), (9, "0 of 1"), (4, " of 0")]
+        for (element, listed) in by_file {
+            let filter = any_pair()
+            filter.element = .Some(element)
+            assert listed_pairs(revision, filter, 1, 10)? == listed
+        }
+        // In either path, in any case, and taken literally.
+        let by_text: [(str, str); 3] = [("SETTINGS", "1 2 of 2"), ("notes", "2 of 1"), ("%", " of 0")]
+        for (part, listed) in by_text {
+            let filter = any_pair()
+            filter.search = .Some(part.clone())
+            assert listed_pairs(revision, filter, 1, 10)? == listed
+        }
+        let filter = any_pair()
+        filter.dependencies = ["UNKNOWN", "SURE"]
+        assert listed_pairs(revision, filter, 1, 10)? == "1 2 of 2"
+        filter.asides = ["NONE"]
+        assert listed_pairs(revision, filter, 1, 10)? == "1 of 1"
+
+        let oids: Vec<str> = []
+        for row in commits_of_co_change(revision, 1, PageRequest { page: 1, page_size: 10, sort: [] })? { if row.oid is .Some(oid) { oids.push(oid.clone()) } }
+        assert oids == ["c4", "c3"]
+        sql.exec_script("DROP SCHEMA t_pair_reads CASCADE")?
+    }
+}

@@ -166,6 +166,25 @@ export function revisionMeasures(overrides: Partial<Schemas["RevisionMeasures"]>
   };
 }
 
+/** What the history of a revision says of the files that change together. */
+export const coChangeHistory: NonNullable<Schemas["Revision"]["history"]> = {
+  state: "COMPLETE",
+  coChanges: { commits: 200, tooLarge: 3, leftOut: 0 },
+};
+
+/** A pair in two languages: of the first file's 10 changes and the second's 20, 8 were shared. */
+export function coChange(overrides: Partial<Schemas["CoChange"]> = {}): Schemas["CoChange"] {
+  return {
+    id: 1,
+    first: { path: "src/main/kotlin/shop/cart/Cart.kt", elementId: 7, changes: 10 },
+    second: { path: "web/src/cart.ts", changes: 20 },
+    shared: 8,
+    dependency: "NONE",
+    setAside: "NONE",
+    ...overrides,
+  };
+}
+
 export function elementMeasures(overrides: Partial<Schemas["ElementMeasures"]> = {}): Schemas["ElementMeasures"] {
   return {
     complexity: { cognitive: 172, inPassed: 160 },
