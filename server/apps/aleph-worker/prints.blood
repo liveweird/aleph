@@ -9,6 +9,10 @@ priv const PAIRS_AT_ONCE: u64 = 250
 /// left.
 priv const KEPT_PRINTS: u64 = 5_000
 priv const KEPT_PRINT_BYTES: u64 = 134_217_728
+/// The bytes from which on a version is kept without its declarations: only generated files come to it.
+priv const MOST_PRINT_BYTES: u64 = 402_653_184
+/// The changes of declarations after which the commits that are done are stored before more are compared.
+priv const HELD_PIECES: u64 = 200_000
 /// The names that one commit may declare anew or no longer, in bytes. With more, none of its changes is
 /// taken for a rename.
 priv const DECLARED_BYTES: u64 = 67_108_864
@@ -49,83 +53,158 @@ pub fn Prints.place(p: Prints, language: str, oid: str) -> Option<u64> {
 pub fn Prints.is_full(p: Prints) -> bool { p.places.len() > KEPT_PRINTS || p.bytes > KEPT_PRINT_BYTES }
 
 pub fn Prints.add(mut p: Prints, key: str, move print: aleph.core.Fingerprint) {
+    if p.bytes + print.weight() > MOST_PRINT_BYTES {
+        print.pieces = []
+        print.pieced = false
+    }
     p.bytes += print.weight()
     p.places.insert(key.clone(), .Some(p.prints.len()))
     p.prints.push(print)
 }
 
-/// Compares the versions that were planned. Where only names differ, all source files of the commit are
-/// read, to see whether a declaration was renamed.
-pub fn Duty.compare(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, mut opened: Opened, mut batch: Vec<Reading>, languages: Vec<(str, str)>, mut prints: Prints, until: u64) needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, std.sys.IoError } {
-    // Each pair by its commit and its place there.
-    let pairs: Vec<(u64, u64)> = []
-    for i in 0..batch.len() { for k in 0..batch[i].pairs.len() { pairs.push((i, k)) } }
-    // The pairs in which only names differ, by commit.
-    let renamed: std.BTreeMap<u64, Vec<(u64, u64)>> = std.BTreeMap.new()
-    let from: u64 = 0
-    while from < pairs.len() {
-        let to = slice_end(from, pairs.len(), PAIRS_AT_ONCE)
-        duty.take_prints(signals, mut running, mut opened, versions_of(batch, pairs[from..to]), mut prints, until)?
-        for (i, k) in pairs[from..to] {
-            let at = batch[i].pairs[k].at
-            match prints.differ(batch[i].pairs[k]) {
-                .None => {},
-                .Some(.Layout) => batch[i].natures.insert(at, .Layout),
-                .Some(.Comments) => batch[i].natures.insert(at, .Comments),
-                .Some(.Imports) => batch[i].natures.insert(at, .Imports),
-                .Some(.More) => batch[i].natures.insert(at, .Real),
-                .Some(.Names { .. }) => {
-                    let of_commit = renamed.remove(i) ?? []
-                    of_commit.push((i, k))
-                    renamed.insert(i, of_commit)
-                },
-            }
-        }
-        from = to
-    }
-    for (_, of_commit) in renamed.entries_cloned() {
-        duty.tell_renames(signals, mut running, mut opened, mut batch, of_commit, languages, mut prints, until)?
-    }
+/// The source files of one language in one commit, as far as they were compared.
+priv struct Compared {
+    language: str,
+    pieces: aleph.core.PieceChanges,
+    declared: Declared,
+    /// The changes in which only names differ, by their places, with what was replaced.
+    names: Vec<(u64, Vec<(str, str)>)>,
 }
 
-/// Settles the changes of one commit in which only names differ: renamed, or something else is used now.
-priv fn Duty.tell_renames(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, mut opened: Opened, mut batch: Vec<Reading>, pairs: Vec<(u64, u64)>, languages: Vec<(str, str)>, mut prints: Prints, until: u64) needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, std.sys.IoError } {
-    let known: std.BTreeMap<str, Declared> = std.BTreeMap.new()
-    for (i, k) in pairs {
-        let language = batch[i].pairs[k].language.clone()
-        if known.contains(language) { continue }
-        let declared = duty.declared_anew(signals, mut running, mut opened, batch[i], language, languages, mut prints, until)?
-        known.insert(language, declared)
-    }
+/// Compares the versions that were planned, from the commit at `first` on, and says what became of each
+/// declaration in them. Gives the place of the first commit it did not come to, which is after the last one
+/// unless it holds much by then.
+pub fn Duty.compare(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, mut opened: Opened, mut batch: Vec<Reading>, mut prints: Prints, first: u64, until: u64) -> u64 needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, std.sys.IoError } {
+    // Each pair by its commit and its place there, one commit after the other.
+    let pairs: Vec<(u64, u64)> = []
+    for i in first..batch.len() { for k in 0..batch[i].pairs.len() { pairs.push((i, k)) } }
+    let open: Vec<Compared> = []
+    let of_commit = first
+    let holding: u64 = 0
     let from: u64 = 0
     while from < pairs.len() {
         let to = slice_end(from, pairs.len(), PAIRS_AT_ONCE)
-        // They are there still, unless the files of the commit pushed them out.
         duty.take_prints(signals, mut running, mut opened, versions_of(batch, pairs[from..to]), mut prints, until)?
         for (i, k) in pairs[from..to] {
-            let .Some(.Names { replaced }) = prints.differ(batch[i].pairs[k]) else { continue }
-            let .Some(declared) = known.get_view(batch[i].pairs[k].language) else { continue }
-            let at = batch[i].pairs[k].at
-            batch[i].natures.insert(at, if declared.renames(replaced) { .Names } else { .Real })
+            if i != of_commit {
+                settle(mut batch[of_commit], mut open, running.limits)
+                holding += batch[of_commit].pieces.len()
+                if holding > HELD_PIECES { return i }
+                of_commit = i
+            }
+            compare_pair(mut batch[i], k, prints, mut open, running.limits.commit_pieces)
         }
         from = to
+        duty.keep(signals, mut running)?
+        in_time(until)?
+    }
+    if pairs.len() > 0 { settle(mut batch[of_commit], mut open, running.limits) }
+    batch.len()
+}
+
+/// Takes in one file of a commit. Of one that could not be read on a side it has, only that is noted. Once
+/// the declarations are more than `most`, none of the commit's are kept.
+priv fn compare_pair(mut reading: Reading, k: u64, prints: Prints, mut open: Vec<Compared>, most: u64) {
+    let pair = reading.pairs[k].clone()
+    let slot = open.len()
+    for n in 0..open.len() { if open[n].language == pair.language { slot = n } }
+    if slot == open.len() {
+        open.push(Compared { language: pair.language.clone(), pieces: aleph.core.PieceChanges.new(), declared: Declared.new(), names: [] })
+    }
+    let file = reading.changes[pair.at].path_id
+    let nothing: std.BTreeSet<str> = std.BTreeSet.new()
+    let before: Option<u64> = match pair.before { .Some(oid) => prints.place(pair.language, oid), .None => .None }
+    let after: Option<u64> = match pair.after { .Some(oid) => prints.place(pair.language, oid), .None => .None }
+    if (pair.before is .Some(_) && before is .None) || (pair.after is .Some(_) && after is .None) {
+        let _ = reading.gaps.insert(pair.at)
+        return
+    }
+    if before is .Some(at) && !prints.prints[at].pieced { let _ = reading.gaps.insert(pair.at) }
+    if after is .Some(at) && !prints.prints[at].pieced { let _ = reading.gaps.insert(pair.at) }
+    let known = reading.whole && !reading.gaps.contains(pair.at)
+    if before is .Some(old) && after is .Some(new) {
+        if known { open[slot].pieces.compare(reading.changes[pair.earlier].path_id, prints.prints[old], file, prints.prints[new]) }
+        limit_pieces(mut reading, mut open, most)
+        if prints.prints[old].named && prints.prints[new].named { open[slot].declared.add(prints.prints[old].declared, prints.prints[new].declared) }
+        if reading.natures.contains(pair.at) { return }
+        match aleph.core.difference(prints.prints[old], prints.prints[new]) {
+            .Layout => reading.natures.insert(pair.at, .Layout),
+            .Comments => reading.natures.insert(pair.at, .Comments),
+            .Imports => reading.natures.insert(pair.at, .Imports),
+            .More => reading.natures.insert(pair.at, .Real),
+            .Names { replaced } => open[slot].names.push((pair.at, replaced)),
+        }
+        return
+    }
+    if after is .Some(new) {
+        if known { open[slot].pieces.whole(file, prints.prints[new], true) }
+        if prints.prints[new].named { open[slot].declared.add(nothing, prints.prints[new].declared) }
+    }
+    if before is .Some(old) {
+        if known { open[slot].pieces.whole(file, prints.prints[old], false) }
+        if prints.prints[old].named { open[slot].declared.add(prints.prints[old].declared, nothing) }
+    }
+    limit_pieces(mut reading, mut open, most)
+}
+
+/// Lets go of the declarations of a commit once there are too many: a part of them would look complete.
+priv fn limit_pieces(mut reading: Reading, mut open: Vec<Compared>, most: u64) {
+    let size: u64 = 0
+    for one in open { size += one.pieces.size() }
+    if size <= most { return }
+    reading.whole = false
+    for one in mut open { one.pieces = aleph.core.PieceChanges.new() }
+}
+
+/// Ends a commit. Where only names differ it is known now whether they were renamed or something else is
+/// used, since every source file of the commit was seen.
+priv fn settle(mut reading: Reading, mut open: Vec<Compared>, limits: Limits) {
+    let compared: Vec<Compared> = []
+    std.mem.swap(mut compared, mut open)
+    for one in move compared {
+        for (at, replaced) in one.names { reading.natures.insert(at, if one.declared.renames(replaced) { .Names } else { .Real }) }
+        if !reading.whole { continue }
+        let renamed: Vec<u64> = []
+        for (row, replaced) in one.pieces.names { if one.declared.renames(replaced) { renamed.push(row) } }
+        for row in renamed { one.pieces.only_renamed(row) }
+        one.pieces.finish()
+        if one.pieces.partial { reading.partial = true }
+        if reading.pieces.len() + one.pieces.rows.len() > limits.commit_pieces {
+            reading.whole = false
+            reading.pieces = []
+            continue
+        }
+        for row in move one.pieces.rows { reading.pieces.push(row) }
+    }
+    if reading.whole { add_files(mut reading) }
+}
+
+/// The source files themselves, as pieces with an empty key: what changes of one is any of its real code. One
+/// that could not be read counts as changed.
+priv fn add_files(mut reading: Reading) {
+    for k in 0..reading.pairs.len() {
+        let pair = reading.pairs[k].clone()
+        let file = reading.changes[pair.at].path_id
+        let nature = reading.natures.get_cloned(pair.at)
+        let untouched = pair.earlier == pair.at && (nature == .Some(.Layout) || nature == .Some(.Comments) || nature == .Some(.Imports))
+        let gap = reading.gaps.contains(pair.at) && !untouched
+        let changed = pair.before is .Some(_) && pair.after is .Some(_) && (nature == .Some(.Real) || (gap && nature is .None))
+        let (fate, from): (aleph.core.Fate, Option<(i64, str)>) = if pair.before is .None { (.Added, .None) }
+            else if pair.after is .None { (.Removed, .None) }
+            else if pair.earlier != pair.at { (.Moved, .Some((reading.changes[pair.earlier].path_id, ""))) }
+            else if changed || gap { (.Modified, .None) } else { continue }
+        if gap { let _ = reading.unread.insert(file) }
+        reading.pieces.push(aleph.core.PieceChange { file, key: "", fate, from, changed })
     }
 }
 
 priv fn versions_of(batch: Vec<Reading>, pairs: [(u64, u64)]) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     for (i, k) in pairs {
-        out.push((batch[i].pairs[k].language.clone(), batch[i].pairs[k].before.clone()))
-        out.push((batch[i].pairs[k].language.clone(), batch[i].pairs[k].after.clone()))
+        if batch[i].pairs[k].before is .Some(id) { out.push((batch[i].pairs[k].language.clone(), id.clone())) }
+        if batch[i].pairs[k].after is .Some(id) { out.push((batch[i].pairs[k].language.clone(), id.clone())) }
     }
     out
-}
-
-/// None where one of the two could not be read.
-priv fn Prints.differ(p: Prints, pair: Pair) -> Option<aleph.core.Difference> {
-    let .Some(before) = p.place(pair.language, pair.before) else { return .None }
-    let .Some(after) = p.place(pair.language, pair.after) else { return .None }
-    .Some(aleph.core.difference(p.prints[before], p.prints[after]))
 }
 
 /// The names that some file of a commit no longer declares, and those that some file declares anew.
@@ -143,40 +222,6 @@ pub fn Declared.renames(d: Declared, replaced: Vec<(str, str)>) -> bool {
     if d.bytes > DECLARED_BYTES { return false }
     for (old, new) in replaced { if !d.gone.contains(old) || !d.come.contains(new) { return false } }
     true
-}
-
-priv fn Duty.declared_anew(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, mut opened: Opened, reading: Reading, language: str, languages: Vec<(str, str)>, mut prints: Prints, until: u64) -> Declared needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, std.sys.IoError } {
-    let changed: Vec<u64> = []
-    for at in 0..reading.changes.len() {
-        if reading.changes[at].entry == "FILE" && is_in(languages, reading.changes[at].path, language) { changed.push(at) }
-    }
-    let declared = Declared.new()
-    let from: u64 = 0
-    while from < changed.len() && declared.bytes <= DECLARED_BYTES {
-        let to = slice_end(from, changed.len(), PAIRS_AT_ONCE)
-        let wanted: Vec<(str, str)> = []
-        for at in changed[from..to] {
-            for oid in [reading.changes[at].before_oid.clone(), reading.changes[at].after_oid.clone()] {
-                if oid is .Some(id) { wanted.push((language.clone(), id.clone())) }
-            }
-        }
-        duty.take_prints(signals, mut running, mut opened, wanted, mut prints, until)?
-        for at in changed[from..to] {
-            let .Some(before) = prints.declared(language, reading.changes[at].before_oid) else { continue }
-            let .Some(after) = prints.declared(language, reading.changes[at].after_oid) else { continue }
-            declared.add(before, after)
-        }
-        from = to
-    }
-    declared
-}
-
-/// Nothing for a file that is not there; None for one whose names are not known.
-priv fn Prints.declared(p: Prints, language: str, oid: Option<str>) -> Option<std.BTreeSet<str>> {
-    let .Some(id) = oid else { return .Some(std.BTreeSet.new()) }
-    let .Some(place) = p.place(language, id) else { return .None }
-    if !p.prints[place].named { return .None }
-    .Some(p.prints[place].declared.clone())
 }
 
 /// Reads the versions that have no fingerprint yet, each a language and a content id. Those asked for are
@@ -201,9 +246,13 @@ priv fn Duty.take_prints(mut duty: Duty, signals: std.sys.SignalWatcher, mut run
             ParserError { detail, .. } => fail no_parser(running.claim.job, detail),
         }
         defer feed.close()
-        let symbols = match aleph.core.ChangeSymbols.new(feed.grammar(), words) {
+        let symbols = match aleph.core.ChangeSymbols.new(feed.grammar(), words, plugin) {
             .Ok(found) => found,
             .Err(name) => fail no_parser(running.claim.job, "the grammar has no symbol $name"),
+        }
+        let tools = aleph.plugins.Shipped.new()
+        try { tools.open(plugin.id, feed.grammar())? } catch {
+            aleph.plugins.ToolboxError { problem, .. } => fail no_parser(running.claim.job, problem),
         }
         loop {
             duty.keep(signals, mut running)?
@@ -223,7 +272,10 @@ priv fn Duty.take_prints(mut duty: Duty, signals: std.sys.SignalWatcher, mut run
                 .Over => break,
                 .Given { read, .. } => {
                     let .Parsed { path, source, tree } = move read else { continue }
-                    let .Some(print) = aleph.core.fingerprint(symbols, source.view_of(), tree) else { continue }
+                    let written = try { tools.declared_in(plugin.id, source.clone(), tree.clone())? } catch {
+                        aleph.plugins.ToolboxError { problem, .. } => fail no_parser(running.claim.job, problem),
+                    }
+                    let .Some(print) = aleph.core.fingerprint(symbols, source.view_of(), tree, written) else { continue }
                     prints.add("${plugin.id} $path", print)
                 },
             }

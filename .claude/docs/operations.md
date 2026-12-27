@@ -99,7 +99,9 @@ Of a job it logs `job=<id>` and then `attempt=<n> claimed`, `problem=<code>`, `c
 `published`, `released`, `cancelled`, `lost_lease`, `failed` or `abandoned`. `queue=unavailable` is logged once when the
 queue cannot be read, `lease=not_renewed` and `heartbeat=failed` for each write that failed. A job that gets through
 its two passes logs the counts of files, elements, references, notes and faults with the time of each pass, then
-`store_ms`, and for the history `history=<state> added= gone= history_ms=` and `history_rules=<done or not_done> rules_ms=`. A parser or a plugin that fails is logged in its own words. A job that ends as `ANALYSIS_FAILED` logs
+`store_ms`, and for the history `history=<state> added= gone= history_ms=` and `history_rules=<done or not_done> rules_ms=`, then
+`changes=<done or not_done> changes_ms=` for the changes of each element. `cause=timeout`, `cause=constraint` or
+`cause=too_many` before it says what kept them away. A parser or a plugin that fails is logged in its own words. A job that ends as `ANALYSIS_FAILED` logs
 `stray_rows=<n>` and up to 10 of those rows as element ids and counts, or `changed_kind=<name>` for each kind stored
 with another category than its plugin declares. No path is logged.
 

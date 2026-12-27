@@ -1,0 +1,315 @@
+namespace aleph_worker
+
+priv fn event(piece: i64, from: i64, what: str) -> PieceEvent {
+    PieceEvent {
+        commit_id: 1, piece_id: piece, moved_from: if from > 0 { .Some(from) } else { .None }, added: what == "added",
+        removed: what == "removed", changed: what == "changed" || what == "unread", unread: what == "unread",
+    }
+}
+
+test "a piece hands its history on when it moves, and a branch may go on changing it where it was" {
+    let lines = Lineage.new()
+    assert lines.step([event(1, 0, "added"), event(2, 0, "added")]) == [0, 1]
+    assert lines.step([event(3, 1, "moved")]) == [0]
+    // On a branch that split off before the move.
+    assert lines.step([event(1, 0, "changed")]) == [0]
+    assert lines.line(3) == .Some(0) && lines.line(1) == .Some(0)
+    // Something else is added where it was.
+    assert lines.step([event(1, 0, "added")]) == [2]
+    assert lines.step([event(3, 0, "changed"), event(1, 0, "changed")]) == [0, 2]
+}
+
+test "what is added on two branches is one, and what comes back after it was removed is another" {
+    let lines = Lineage.new()
+    assert lines.step([event(1, 0, "added")]) == [0]
+    assert lines.step([event(1, 0, "added")]) == [0]
+    assert lines.step([event(1, 0, "removed")]) == [0]
+    assert lines.step([event(1, 0, "added")]) == [1]
+    // One whose beginning nobody saw has a history from there on.
+    assert lines.step([event(5, 0, "changed")]) == [2]
+    assert lines.step([event(7, 6, "moved")]) == [3]
+    // Those two are known not to be all there.
+    assert lines.torn.to_vec_cloned() == [2, 3]
+}
+
+/// Goes over commits of one change each, from commit 1 on, and gives the spans of the only element, `first-last`.
+priv fn spans_of(events: Vec<PieceEvent>, line: u64) -> str {
+    let commits: Vec<ReachedCommit> = []
+    for i in 0..events.len() { commits.push(a_commit(i.to_i64() + 1, "FIX")) }
+    let owners: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    owners.insert(line, 0)
+    let tallies = Tallies.new()
+    tallies.add(.None, true)
+    let lines = Lineage.new()
+    let spans: Vec<Span> = []
+    let places: std.BTreeMap<i64, (u64, u64)> = std.BTreeMap.new()
+    let at: u64 = 0
+    for i in 0..events.len() {
+        let one = events[i]
+        one.commit_id = i.to_i64() + 1
+        let _ = take_commit(commits, mut at, [one], std.BTreeMap.new(), mut lines, owners, mut tallies, mut spans, mut places, 0)
+    }
+    let out: Vec<str> = []
+    for span in spans { out.push("${span.piece}:${span.first}-${span.last}") }
+    std.text.join(out, " ")
+}
+
+test "a piece that comes back has two spans, so that nothing of what was there in between is taken in" {
+    let events: Vec<PieceEvent> = [event(1, 0, "added"), event(1, 0, "changed"), event(2, 1, "moved"), event(1, 0, "added"), event(1, 0, "changed"), event(1, 0, "removed"), event(1, 2, "moved"), event(1, 0, "changed")]
+    assert spans_of(events, 0) == "1:1-2 2:3-3 1:7-8"
+    assert spans_of(events, 1) == "1:4-6"
+}
+
+test "a file version that could not be read leaves the histories of what is in it open" {
+    let lines = Lineage.new()
+    let tallies = Tallies.new()
+    let spans: Vec<Span> = []
+    let places: std.BTreeMap<i64, (u64, u64)> = std.BTreeMap.new()
+    let beside: std.BTreeMap<i64, Vec<i64>> = std.BTreeMap.new()
+    beside.insert(10, [1, 2, 3])
+    // Piece 2 has moved out of the file before, and 3 is added after.
+    let _ = lines.step([event(10, 0, "added"), event(1, 0, "added"), event(2, 0, "added")])
+    let _ = lines.step([event(4, 2, "moved")])
+    let at: u64 = 0
+    let looked = take_commit([a_commit(1, "FIX")], mut at, [event(10, 0, "unread")], beside, mut lines, std.BTreeMap.new(), mut tallies, mut spans, mut places, 0)
+    let _ = lines.step([event(3, 0, "added")])
+    assert looked == 3 && lines.torn.to_vec_cloned() == [1]
+}
+
+test "two pieces that change places in one commit keep their histories" {
+    let lines = Lineage.new()
+    let _ = lines.step([event(1, 0, "added"), event(2, 0, "added")])
+    assert lines.step([event(1, 2, "moved"), event(2, 1, "moved")]) == [1, 0]
+    assert lines.line(1) == .Some(1) && lines.line(2) == .Some(0)
+}
+
+test "a change counts half after 90 days, and one from the future as one of today" {
+    assert weight_of(0) == 1_000_000 && weight_of(-5) == 1_000_000
+    assert weight_of(HALF_LIFE_MS) == 500_000 && weight_of(2 * HALF_LIFE_MS) == 250_000
+    let half_way = weight_of(HALF_LIFE_MS / 2)
+    assert half_way > 707_000 && half_way < 707_200
+    let month = weight_of(HALF_LIFE_MS / 3)
+    assert month > 793_000 && month < 794_800
+    assert weight_of(HALF_LIFE_MS * 40) == 0
+}
+
+priv fn a_commit(id: i64, kind: str) -> ReachedCommit {
+    ReachedCommit { id, authored_at: 0, fix: kind == "FIX", unclear: kind == "UNKNOWN", pieces: .Some(1) }
+}
+
+test "a commit counts once for what an element is in, and never for what it creates" {
+    // A package, a file, a type and two functions.
+    let t = Tallies.new()
+    t.add(.None, false)
+    t.add(.Some(0), true)
+    t.add(.Some(1), true)
+    t.add(.Some(2), true)
+    t.add(.Some(2), true)
+    for element in 1u64..4 { t.create(element, 1) }
+    for element in 1u64..4 { t.bump(element, a_commit(1, "FEATURE"), 100) }
+    let after_first: Vec<i64> = []
+    for count in t.counts { after_first.push(count.changes) }
+    assert after_first == [0, 0, 0, 0, 0] && t.counts[0].met && !t.counts[4].met
+    // The second function is new, which is a change of all it is in; the first is repaired as well.
+    t.create(4, 2)
+    t.bump(4, a_commit(2, "FIX"), 60)
+    t.bump(3, a_commit(2, "FIX"), 60)
+    t.bump(3, a_commit(3, "UNKNOWN"), 40)
+    let changes: Vec<i64> = []
+    for count in t.counts { changes.push(count.changes) }
+    assert changes == [2, 2, 2, 2, 0]
+    assert t.counts[2].recent == 100 && t.counts[2].fixes == 1 && t.counts[2].unclear == 1
+}
+
+test "a hotspot has the lower of its two ranks, and only what is ranked has one" {
+    assert ranks([5, 1, 1, 9]) == [500, 0, 0, 750]
+    let elements: Vec<CountedElement> = []
+    let t = Tallies.new()
+    for i in 0i64..4 {
+        elements.push(CountedElement { id: i, parent_id: .None, piece: .Some(i), ranked: i < 3, cognitive: .Some(10 * i) })
+        t.add(.None, true)
+        t.create(i.to_u64(), 1)
+    }
+    t.bump(0, a_commit(2, "FIX"), 1_000_000)
+    t.bump(2, a_commit(2, "FIX"), 1_000_000)
+    let hotspots: Vec<Option<i64>> = []
+    for row in count_rows(elements, t, std.BTreeSet.new()) { hotspots.push(row.hotspot) }
+    assert hotspots == [.Some(0), .Some(0), .Some(333), .None]
+}
+
+/// What the current revision says of the elements in the package: `name changes recent fixes unknown`, by name.
+priv fn changes_now() -> str needs { sql.Db } fails { sql.Error } {
+    said(sql"SELECT string_agg(concat_ws(' ', e.name, c.changes, c.recent, c.fixes, c.unknown), ', ' ORDER BY e.name, e.id) FROM repositories r JOIN revision_components p ON p.revision_id = r.current_revision_id AND p.component = 'changes' JOIN elements e ON e.revision_id = r.current_revision_id JOIN element_changes c ON c.revision_id = e.revision_id AND c.element_id = e.id WHERE e.category IN ('FILE', 'TYPE', 'CALLABLE') AND e.name NOT IN ('A.kt', 'B.kt', 'constructor')")?
+}
+
+@tag("db")
+test "a function is followed through a move beside a change, a new name and a rewritten history" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_changes")?) } {
+            migrated("t_changes")?
+            let (root, path) = fresh()?
+            put("$path/Prices.kt", version("base")?)?
+            saved_all(path, "feat: prices")?
+            put("$path/Prices.kt", version("code")?)?
+            saved_all(path, "fix: gross")?
+            // One branch moves the file, and the other goes on changing it where it was.
+            let _ = git_in(path, ["checkout", "-q", "-b", "side"])?
+            std.sys.Fs.make_dir_all("$path/money")?
+            let _ = git_in(path, ["mv", "Prices.kt", "money/Prices.kt"])?
+            saved_all(path, "refactor: a folder")?
+            let _ = git_in(path, ["checkout", "-q", "main"])?
+            put("$path/Prices.kt", version("base")?)?
+            saved_all(path, "back again")?
+            let _ = git_in(path, ["merge", "-q", "--no-ff", "-m", "both", "side"])?
+            // Neither a comment nor a renaming is a change.
+            put("$path/money/Prices.kt", version("comments")?)?
+            saved_all(path, "docs: prices")?
+            put("$path/money/Prices.kt", version("base")?)?
+            saved_all(path, "docs: prices, again")?
+            let _ = queued("repo", 10)?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                assert run_next(root, Limits.standard(), signals)? is .Published
+                let first = changes_now()?
+                assert first == "Prices 2 2000 1 1, Prices.kt 2 2000 1 1, gross 2 2000 1 1, label 0 0 0 0"
+                // Every element says what it was called before.
+                assert said(sql"SELECT string_agg(h.path, ' ' ORDER BY s.first_commit, h.path) FROM repositories r JOIN elements e ON e.revision_id = r.current_revision_id AND e.name = 'gross' JOIN element_pieces s ON s.revision_id = e.revision_id AND s.element_id = e.id JOIN pieces p ON p.id = s.piece_id JOIN history_paths h ON h.id = p.path_id")? == "Prices.kt money/Prices.kt"
+                put("$path/money/Prices.kt", version("names")?)?
+                saved_all(path, "refactor: names")?
+                assert again(root, 20, Limits.standard(), signals)? is .Published
+                assert changes_now()? == "Prices 2 2000 1 1, Prices.kt 2 2000 1 1, label 0 0 0 0, total 2 2000 1 1"
+                put("$path/money/Prices.kt", version("code")?)?
+                saved_all(path, "fix: more")?
+                assert again(root, 30, Limits.standard(), signals)? is .Published
+                let fixed = changes_now()?
+                let _ = git_in(path, ["commit", "-q", "--amend", "-m", "feat: more"])?
+                assert again(root, 40, Limits.standard(), signals)? is .Published
+                let amended = changes_now()?
+                assert fixed.contains("Prices.kt 3 3000 2 1") && amended.contains("Prices.kt 3 3000 1 1")
+                // The same revision again counts the same.
+                assert again(root, 50, Limits.standard(), signals)? is .Published
+                assert changes_now()? == amended
+            }
+            sql.exec_script("DROP SCHEMA t_changes CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "with too many changes of declarations there are no numbers, and the rest is there" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_changes_most")?) } {
+            migrated("t_changes_most")?
+            let (root, path) = fresh()?
+            put("$path/Prices.kt", version("base")?)?
+            saved_all(path, "feat: prices")?
+            put("$path/Prices.kt", version("code")?)?
+            saved_all(path, "fix: gross")?
+            let _ = queued("repo", 10)?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                let limits = Limits.standard()
+                // The commits have 2, 6 and 3 of them.
+                limits.piece_changes = 8
+                assert run_next(root, limits, signals)? is .Published
+                assert changes_now()? == "" && std.text.ends_with(sums_now()?, " rules 2")
+                assert said(sql"SELECT count(*)::TEXT FROM element_changes")? == "0"
+                assert said(sql"SELECT string_agg(concat_ws(' ', key, value), ', ') FROM revision_counts WHERE metric = 'history.pieces'")? == "too_many 1"
+                assert said(sql"SELECT string_agg(COALESCE(piece_changes::TEXT, 'none'), ' ' ORDER BY commit_id) FROM commit_readings")? == "2 6 none"
+                let _ = sql"DELETE FROM commit_readings".exec()?
+                assert again(root, 20, Limits.standard(), signals)? is .Published
+                assert changes_now()? == "Prices 1 1000 1 0, Prices.kt 1 1000 1 0, gross 1 1000 1 0, label 0 0 0 0"
+                // The one commit with too many keeps none of them, and is read again only by other rules.
+                let _ = sql"DELETE FROM commit_readings".exec()?
+                let small = Limits.standard()
+                small.commit_pieces = 3
+                assert again(root, 30, small, signals)? is .Published
+                assert changes_now()? == "" && std.text.ends_with(sums_now()?, " rules 2")
+                assert said(sql"SELECT string_agg(COALESCE(piece_changes::TEXT, 'none'), ' ' ORDER BY commit_id) FROM commit_readings")? == "2 none 3"
+            }
+            sql.exec_script("DROP SCHEMA t_changes_most CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "what lost its beginning in a merge is not measured, rather than measured too low" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_changes_torn")?) } {
+            migrated("t_changes_torn")?
+            let (root, path) = fresh()?
+            put("$path/Prices.kt", version("base")?)?
+            saved_all(path, "feat: prices")?
+            put("$path/Prices.kt", version("code")?)?
+            saved_all(path, "fix: gross")?
+            // One branch renames a function where it was, while the other moves the file.
+            let _ = git_in(path, ["checkout", "-q", "-b", "side"])?
+            std.sys.Fs.make_dir_all("$path/money")?
+            let _ = git_in(path, ["mv", "Prices.kt", "money/Prices.kt"])?
+            saved_all(path, "refactor: a folder")?
+            let _ = git_in(path, ["checkout", "-q", "main"])?
+            put("$path/Prices.kt", version("names")?)?
+            saved_all(path, "refactor: names")?
+            let _ = git_in(path, ["merge", "-q", "--no-ff", "-m", "both", "side"])?
+            let _ = queued("repo", 10)?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                assert run_next(root, Limits.standard(), signals)? is .Published
+                let first = changes_now()?
+                assert first == "Prices 2 2000 1 0, Prices.kt 2 2000 1 0, label 0 0 0 0"
+                put("$path/money/Prices.kt", version("base")?)?
+                saved_all(path, "feat: gross again")?
+                put("$path/money/Prices.kt", version("code")?)?
+                saved_all(path, "fix: gross again")?
+                assert again(root, 20, Limits.standard(), signals)? is .Published
+                let second = changes_now()?
+                assert second == "Prices 3 3000 2 0, Prices.kt 3 3000 2 0, label 0 0 0 0"
+            }
+            sql.exec_script("DROP SCHEMA t_changes_torn CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a job that is stopped or too slow while it counts costs only the numbers, and the next one has them all" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_changes_stop")?) } {
+            migrated("t_changes_stop")?
+            let (root, path) = fresh()?
+            put("$path/Prices.kt", version("base")?)?
+            saved_all(path, "feat: prices")?
+            put("$path/Prices.kt", version("code")?)?
+            saved_all(path, "fix: gross")?
+            let whole = "Prices 1 1000 1 0, Prices.kt 1 1000 1 0, gross 1 1000 1 0, label 0 0 0 0"
+            let _ = queued("repo", 10)?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                // First while the pieces are stored, then while the counts are.
+                provide { Meddle("INSERT INTO \"piece_changes\"", .Stop, root) } {
+                    assert run_next(root, Limits.standard(), signals)? is .Released
+                }
+                assert run_next(root, Limits.standard(), signals)? is .Published
+                assert changes_now()? == ""
+                assert again(root, 20, Limits.standard(), signals)? is .Published
+                assert changes_now()? == whole
+                provide { Meddle("INSERT INTO \"element_changes\"", .Stop, root) } {
+                    assert again(root, 30, Limits.standard(), signals)? is .Released
+                }
+                assert run_next(root, Limits.standard(), signals)? is .Published
+                assert changes_now()? == ""
+                // The code is shown all the same, in the same attempt.
+                provide { Meddle("INSERT INTO \"element_changes\"", .Slow, root) } {
+                    assert again(root, 40, Limits.standard(), signals)? is .Published
+                }
+                assert changes_now()? == "" && std.text.ends_with(sums_now()?, " rules 2")
+                assert again(root, 50, Limits.standard(), signals)? is .Published
+                assert changes_now()? == whole
+            }
+            sql.exec_script("DROP SCHEMA t_changes_stop CASCADE")?
+        }
+    }
+}

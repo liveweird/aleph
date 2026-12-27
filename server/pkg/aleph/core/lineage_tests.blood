@@ -1,0 +1,133 @@
+namespace aleph.core
+
+/// A version of `holder|name(parameters)=code` pieces; a code of 12 letters or more is telling.
+priv fn version(rows: [str]) -> Fingerprint {
+    let out = Fingerprint { whole: "", code: "", body: "", shape: "", names: ["old", "new"], declared: std.BTreeSet.new(), named: true, pieces: [], pieced: true }
+    let places: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for row in rows {
+        let halves = std.text.split(row, "=")
+        let key = halves[0].clone()
+        let parts = std.text.split(key, "|")
+        let segment = parts[parts.len() - 1].clone()
+        let parent: Option<u64> = if parts.len() > 1 { places.get_cloned(key[0..key.len() - segment.len() - 1].clone()) } else { .None }
+        let name = std.text.split(segment, "(")[0].clone()
+        places.insert(key.clone(), out.pieces.len())
+        let code = halves[1].clone()
+        // A code that ends in a name has the shape of what stands before it.
+        let named: Vec<u32> = if std.text.ends_with(code, "old") { [0] } else if std.text.ends_with(code, "new") { [1] } else { [] }
+        let shape = if named.len() > 0 { code[0..code.len() - 3].clone() } else { code.clone() }
+        out.pieces.push(Piece { head: Head { key, segment, loose: name, parent }, code: code.clone(), shape, names: named, leaves: code.len() })
+    }
+    out
+}
+
+/// `fate file key < file key` for each row, with `!` for one that changed.
+priv fn told(c: PieceChanges) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in c.rows {
+        let from = if row.from is .Some((file, key)) { " < $file $key" } else { "" }
+        let mark = if row.changed { "!" } else { "" }
+        out.push("${row.fate}$mark ${row.file} ${row.key}$from".replace("Fate.", ""))
+    }
+    out.sort()
+    out
+}
+
+priv fn between_versions(old: [str], new: [str]) -> Vec<str> {
+    let c = PieceChanges.new()
+    c.compare(1, version(old), 1, version(new))
+    c.finish()
+    told(c)
+}
+
+test "what stays the same says nothing, and another body is a change of what it is in too" {
+    assert between_versions(["A=a", "A|f()=x"], ["A=a", "A|f()=x"]).len() == 0
+    assert between_versions(["A=a", "A|f()=x"], ["A=a", "A|f()=y"]) == ["Modified! 1 A", "Modified! 1 A|f()"]
+}
+
+test "a function keeps its history when its parameters change, and not where two could be it" {
+    assert between_versions(["f(Int)=x"], ["f(Int,Str)=y"]) == ["Moved! 1 f(Int,Str) < 1 f(Int)"]
+    assert between_versions(["f(Int)=x", "f(Str)=y"], ["f(Long)=z"]) == ["Added 1 f(Long)", "Removed 1 f(Int)", "Removed 1 f(Str)"]
+    // The one that stayed is not in question.
+    assert between_versions(["f(Int)=x", "f(Str)=y"], ["f(Int)=x", "f(Long)=z"]) == ["Moved! 1 f(Long) < 1 f(Str)"]
+}
+
+test "a new name is found by the code, if there is enough of it" {
+    assert between_versions(["f()=abcdefghijkl"], ["g()=abcdefghijkl"]) == ["Moved 1 g() < 1 f()"]
+    assert between_versions(["f()=abc"], ["g()=abc"]) == ["Added 1 g()", "Removed 1 f()"]
+    // Renamed with something in it.
+    assert between_versions(["f()=abcdefghij old"], ["g()=abcdefghij new"]) == ["Moved! 1 g() < 1 f()"]
+}
+
+test "the members of a renamed type go with it" {
+    let found = between_versions(["A=abcdefghijkl", "A|f()=x", "A|g()=y"], ["B=abcdefghijkl", "B|f()=x", "B|g()=z"])
+    assert found == ["Moved 1 B|f() < 1 A|f()", "Moved! 1 B < 1 A", "Moved! 1 B|g() < 1 A|g()"]
+}
+
+test "a type changes when something is added to it, removed from it or moved out of it" {
+    assert between_versions(["A=a"], ["A=a", "A|f()=x"]) == ["Added 1 A|f()", "Modified! 1 A"]
+    assert between_versions(["A=a", "A|f()=x"], ["A=a"]) == ["Modified! 1 A", "Removed 1 A|f()"]
+    let found = between_versions(["A=a", "A|f()=x", "B=b"], ["A=a", "B=b", "B|f()=x"])
+    assert found == ["Modified! 1 A", "Modified! 1 B", "Moved 1 B|f() < 1 A|f()"]
+    // A new type with its members is one addition for each, and no change of any.
+    assert between_versions([], ["A=a", "A|f()=x"]) == ["Added 1 A", "Added 1 A|f()"]
+}
+
+test "what moves to another file takes its members along" {
+    let c = PieceChanges.new()
+    c.compare(1, version(["A=a", "A|f()=x", "A|g()=y", "h()=z"]), 1, version(["h()=z"]))
+    c.whole(2, version(["A=a", "A|f()=x", "A|g()=other"]), true)
+    c.finish()
+    assert told(c) == ["Moved 2 A|f() < 1 A|f()", "Moved! 2 A < 1 A", "Moved! 2 A|g() < 1 A|g()"]
+    assert !c.partial
+}
+
+test "in a renamed file everything moved, and a removed file loses everything" {
+    let c = PieceChanges.new()
+    c.compare(1, version(["A=a", "A|f()=x"]), 2, version(["A=a", "A|f()=y"]))
+    c.whole(3, version(["k()=k"]), false)
+    c.finish()
+    assert told(c) == ["Moved! 2 A < 1 A", "Moved! 2 A|f() < 1 A|f()", "Removed 3 k()"]
+}
+
+test "two alike are not told apart" {
+    let c = PieceChanges.new()
+    c.whole(1, version(["f()=abcdefghijkl"]), false)
+    c.whole(2, version(["f()=abcdefghijkl"]), true)
+    c.whole(3, version(["f()=abcdefghijkl"]), true)
+    c.finish()
+    assert told(c) == ["Added 2 f()", "Added 3 f()", "Removed 1 f()"]
+}
+
+test "a change of names alone is told, and taken back where they were renamed" {
+    let c = PieceChanges.new()
+    c.compare(1, version(["f()=call old", "g()=call old"]), 1, version(["f()=call new", "g()=other new"]))
+    assert c.names.len() == 1
+    let (row, replaced) = c.names[0].clone()
+    assert replaced.len() == 1 && replaced[0] == ("old", "new")
+    c.only_renamed(row)
+    c.finish()
+    assert told(c) == ["Modified! 1 g()"]
+}
+
+test "with too many strays none is looked for elsewhere" {
+    let c = PieceChanges.new()
+    c.bytes = STRAY_BYTES
+    c.compare(1, version(["A=a", "f()=abcdefghijkl"]), 1, version(["A=a", "A|k()=x"]))
+    c.whole(2, version(["f()=abcdefghijkl"]), true)
+    c.finish()
+    assert c.partial
+    assert told(c) == ["Added 1 A|k()", "Added 2 f()", "Modified! 1 A", "Removed 1 f()"]
+}
+
+test "what holds a changed declaration changed as well, at every level, and not where only names were renamed" {
+    let c = PieceChanges.new()
+    c.compare(1, version(["A=a", "A|B=b", "A|B|f()=short", "A|B|g()=same old"]), 1, version(["A=a", "A|B=b", "A|B|f()=other", "A|B|g()=same old"]))
+    c.finish()
+    assert told(c) == ["Modified! 1 A", "Modified! 1 A|B", "Modified! 1 A|B|f()"]
+    let renamed = PieceChanges.new()
+    renamed.compare(1, version(["A=a", "A|B=b", "A|B|g()=same old"]), 1, version(["A=a", "A|B=b", "A|B|g()=same new"]))
+    for (row, _) in renamed.names.clone() { renamed.only_renamed(row) }
+    renamed.finish()
+    assert told(renamed).len() == 0
+}

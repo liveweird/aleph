@@ -40,6 +40,25 @@ pub struct Shipped {
 
 pub fn Shipped.new() -> Shipped { Shipped { kotlin: [], jvm: [] } }
 
+/// What a version of a file of the past declares, by a language that was `open`ed.
+pub fn Shipped.declared_in(
+    t: Shipped, language: str, move source: Vec<u8>, move tree: aleph.core.SyntaxTree,
+) -> aleph.core.DeclaredNodes fails { ToolboxError } {
+    let .Some(known) = language_of(language) else { fail no_code(language) }
+    match known {
+        .Kotlin => {
+            if t.kotlin.len() == 0 { fail not_opened(language) }
+            try { aleph.lang.kotlin.declared_in(t.kotlin[0], move source, move tree)? } catch {
+                aleph.lang.kotlin.SourceMismatch { parsed_bytes, source_bytes } => fail mismatch(language, parsed_bytes, source_bytes),
+            }
+        },
+    }
+}
+
+priv fn mismatch(language: str, parsed: u64, given: u64) -> ToolboxError {
+    ToolboxError { plugin: language.clone(), problem: "a tree of $parsed bytes came with a text of $given" }
+}
+
 impl Toolbox for Shipped {
     fn plugins(t: Self) -> Vec<aleph.core.Plugin> { all() }
 
@@ -77,9 +96,7 @@ impl Toolbox for Shipped {
             .Kotlin => {
                 if t.kotlin.len() == 0 { fail not_opened(language) }
                 try { aleph.lang.kotlin.extract(t.kotlin[0], path, move source, move tree)? } catch {
-                    aleph.lang.kotlin.SourceMismatch { parsed_bytes, source_bytes } => fail ToolboxError {
-                        plugin: language.clone(), problem: "a tree of $parsed_bytes bytes came with a text of $source_bytes",
-                    },
+                    aleph.lang.kotlin.SourceMismatch { parsed_bytes, source_bytes } => fail mismatch(language, parsed_bytes, source_bytes),
                 }
             },
         }

@@ -266,7 +266,7 @@ of those hold only lambdas without a branch; 4,570 nest them 2 to 8 deep, a dept
 as long as before the scores were stored (Toadie 5.8 s, Flow 6.8 s and Lettuce 3.9 s in one run each; before, 5.7, 6.7
 to 6.9 and 3.9 to 4.1), and the worker's peak memory was no higher even when every construct was listed.
 
-## 3. Change over time (built: the commits, what they changed and what that means; planned: the measures)
+## 3. Change over time (built: the commits, what they mean, and how often each piece of code changed; planned: the rest)
 
 **The history (built).** Every commit the indexed one descends from: who wrote it and with whom, when, the first line of
 its message, its parents, and each file of any type that it changed, with the content before and after. A merge has only
@@ -282,11 +282,11 @@ every commit, parent, author, date, path, kind and content id was the same as `g
 - **A limit of 20 files for a large commit is too strict here:** it would leave out 20 to 22 % of the commits that are no
   merges, and one of 50 files 4 to 6 %.
 
-The rest of this section is planned. The questions it is to answer:
+The questions this section is to answer:
 
 | Question | Signals, side by side | Where |
 |---|---|---|
-| Which code is likely to break? | Complexity, recent change frequency, share of fixes | Hotspots, below |
+| Which code is likely to break? | Complexity, recent change frequency, share of fixes | Hotspots, below (built) |
 | Which code never gets finished? | Share of fixes, repeated edits of one place, complexity that rises with the fixes | Patch magnets, below |
 | Where do people get in each other's way? | Files changed on both sides of a merge, conflicts | Parallel work, below |
 | What belongs together, or does not, against what the structure says? | Co-change beside dependencies | Sections 4 and 5 |
@@ -325,25 +325,56 @@ thus rare here, about 3 %. A second script written apart from it agrees on 7,343
   by the other.
 - **One piece of code through time.** Renames and moves have to be followed, or its history restarts at each of them.
 
-**Measures of a piece of code (planned).** A piece is a function where the language is parsed, otherwise a file. They
-roll up through the containers like any other measure.
+**Measures of a piece of code (built, unless a point says otherwise).** A piece is a declaration of a file that is parsed,
+or the file itself. They roll up through the containers like any other measure. Files of other languages have none yet.
 
-- **Change frequency:** the commits that changed it, mechanical ones left out. Per function, because a count per file
-  gives every function in a large file the same value.
-- **Recent change frequency:** the same with each commit weighted by its age, halved every 90 days. The 90 days are a
-  first guess. It stands beside the plain count: one says what is worked on now, the other what never settled.
-- **Size of the changes:** lines added and removed, and the number of separate places in the file. It is context and not
+- **What changed in a function** is told from its own code: without comments and layout, and without the declarations
+  nested in it, which have a history of their own. Comment-only and mechanical changes do not count, and neither does the
+  commit that created it. Merges are left out, even those with content of their own.
+- **Followed** through renamed files, and within one commit: where only its parameters changed (same name and holder, and
+  one candidate), where its code is the same under a new name or in another file, and where it was renamed together with
+  what it uses, so that its code is the same but for the names. The last two need 12 leaves of syntax, because short
+  functions are alike by chance. A body that is only similar starts a new history.
+- **What holds a changed piece changed too**, at every level, also when the piece is gone today. A package or module does
+  not count what happened in files that are gone.
+- **Where the beginning is not known, nothing is measured.** That is so for what was written inside a merge, for what was
+  added or renamed on one branch while the other renamed the file, and for what is in a file of which an old version could
+  not be read. A count from the middle on would look like a whole one.
+- **Change frequency:** the commits that changed it. A type, a file or a package counts distinct commits, not the sum of
+  its functions.
+- **Recent change frequency:** the same with each commit weighted by its age, halved every 90 days and counted back from
+  the date of the indexed commit, so that the same revision always says the same. It stands
+  beside the plain count: one says what is worked on now, the other what never settled.
+- **Not measured is not 0:** without a complete history, read whole by the present rules, there are no numbers.
+- **Size of the changes (planned):** lines added and removed, and the number of separate places in the file. It is context and not
   a weight, because one large paste would count more than ten careful edits.
 - **Share of fixes:** the fixes and reverts among the commits that changed it and whose kind is known. It is about the
   code, never about who wrote it. It is shown with the number of commits it rests on and the number of unknown ones, and
-  not at all below a minimum.
-- **Complexity trend:** its cognitive score after each commit that changed it.
+  not below 5 commits of a known kind.
+- **Complexity trend (planned):** its cognitive score after each commit that changed it.
 
-**Patterns to look for (planned).** Each is a list of places with the signals beside them, ranked by percentiles within
+Tried on Toadie, Flow and Lettuce, over their whole history:
+
+- **Against `git log -L`,** 300 functions: of 1,191 commits that Aleph counts, 1,151 are in Git's list. The rest are of
+  functions that moved to another file, where Git stops. What Git lists beyond that was read by sample: comments,
+  neighbouring lines, pure moves, a renamed type.
+- **Counted again** by a second program from the same rows: the same for all 9,856 ranked functions.
+- **Not measured:** 71 of 24,928 functions, 8 types and one file. All of them begin in a merge.
+- **The 90 days:** with 30, 180 or no halving at all, 19 or 20 of the first 20 hotspots stay the same, and 16 for Lettuce
+  with 30. So the exact number matters little, and 90 stays.
+- **The minimum for a share of fixes:** from 5 commits on, no function has only fixes. At 5 the share still spreads by
+  about 0.28 by chance alone, so it is a hint and not a rate.
+- **The hotspots, read in the source:** at the top is code worth reading: a job that does everything in one function, a
+  lookup with many cases, and route functions of 200 to 530 lines changed 24 to 50 times.
+  After about the 20th place the list thins out.
+- **A known weakness:** a function that registers routes or wires things up changes with every handler passed to it. Its
+  points sit in those, and so does what changes. Following each passed function on its own would tell them apart.
+
+**Patterns to look for (built: hotspots; planned: the rest).** Each is a list of places with the signals beside them, ranked by percentiles within
 the repository. Multiplying raw numbers lets one side dominate and hides which one it was.
 
-- **Hotspot:** complex, and changed often of late. It is ranked by these two. The plain count and the share of fixes stand
-  beside them.
+- **Hotspot:** complex, and changed often of late. It is ranked by the lower of its two percentiles within the
+  repository, so it has to be high in both. The plain count and the share of fixes stand beside them.
 - **Patch magnet:** a place that gets small repairs again and again. A high share of fixes, several commits that touch
   the same lines or function within weeks, and a complexity that rises with the fixes. It is often not the largest or
   the most complex code, so a list of hotspots can miss it.
@@ -353,9 +384,8 @@ the repository. Multiplying raw numbers lets one side dominate and hides which o
   conflict. Route lists, wiring, shared enums and migrations are expected here; the question is whether they could be
   split. A squashed or rebased pull request leaves no trace of it.
 
-What has to be tried before any of it is shown: the 90 days, the minimum number of commits, how well the kinds are
-recognised, what tells a mechanical change, and from what size on a commit says nothing about co-change. The values in
-circulation did not fit these projects, as the limit of 20 files shows.
+What still has to be tried: from what size on a commit says nothing about co-change. The values in circulation did not fit
+these projects, as the limit of 20 files shows.
 
 ## 4. Coupling (built: fan-in and fan-out, and showing them; planned: co-change)
 

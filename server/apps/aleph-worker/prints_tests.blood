@@ -7,7 +7,7 @@ priv fn a_print(names: [str]) -> aleph.core.Fingerprint {
         let _ = declared.insert(name.clone())
         listed.push(name.clone())
     }
-    aleph.core.Fingerprint { whole: "", code: "", body: "", shape: "", names: listed, declared, named: true }
+    aleph.core.Fingerprint { whole: "", code: "", body: "", shape: "", names: listed, declared, named: true, pieces: [], pieced: true }
 }
 
 test "a name is renamed only where the commit drops the old one and declares the new one" {
@@ -36,4 +36,96 @@ test "what is kept of earlier versions is bounded by their number and their byte
 test "only a run that ended for its files leaves them out" {
     assert blames_files(.TooManyFailures) && blames_files(.ForbiddenCall)
     for fault in [ParserFault.NoTool, .WrongTool, .Sandbox, .TooLong, .Scratch, .Broken] { assert !blames_files(fault) }
+}
+
+/// A version with that many declarations, each of its own code.
+priv fn declaring(count: u64, code: str) -> aleph.core.Fingerprint {
+    let out = a_print([])
+    out.whole = code.clone()
+    out.code = code.clone()
+    out.body = code.clone()
+    out.shape = code.clone()
+    for i in 0..count {
+        let key = "callable:f$i()"
+        out.pieces.push(aleph.core.Piece {
+            head: aleph.core.Head { key: key.clone(), segment: key.clone(), loose: key, parent: .None }, code: "$code$i", shape: "$code$i", names: [], leaves: 1,
+        })
+    }
+    out
+}
+
+/// A commit that changed `files` source files, the version `old` to `new` in each.
+priv fn a_reading(files: u64) -> Reading {
+    let out = Reading {
+        commit: 1, kind: .Fix, changes: [], moved: [], partial: false, pairs: [], natures: std.BTreeMap.new(), pieces: [], whole: true,
+        gaps: std.BTreeSet.new(), unread: std.BTreeSet.new(),
+    }
+    for at in 0..files {
+        out.changes.push(ReadableChange { commit_id: 1, path_id: at.to_i64() + 1, path: "$at.kt", kind: "MODIFIED", entry: "FILE", before_oid: .Some("old"), after_oid: .Some("new") })
+        out.pairs.push(Pair { at, earlier: at, language: "kotlin", before: .Some("old"), after: .Some("new") })
+    }
+    out
+}
+
+test "a file that could not be read counts as changed, and is marked as unread" {
+    let prints = Prints.new()
+    prints.add("kotlin old", declaring(2, "a"))
+    let open: Vec<Compared> = []
+    let reading = a_reading(1)
+    compare_pair(mut reading, 0, prints, mut open, 100)
+    settle(mut reading, mut open, Limits.standard())
+    assert reading.whole && reading.pieces.len() == 1 && reading.pieces[0].key == "" && reading.pieces[0].changed
+    assert reading.unread.to_vec_cloned() == [1]
+    // With only its comments changed, nothing in it did.
+    reading = a_reading(1)
+    reading.natures.insert(0, .Comments)
+    compare_pair(mut reading, 0, prints, mut open, 100)
+    settle(mut reading, mut open, Limits.standard())
+    assert reading.whole && reading.pieces.len() == 0 && reading.unread.len() == 0
+}
+
+test "a file that declares too much and in which only names were renamed is unread, and did not change" {
+    let prints = Prints.new()
+    for (id, name) in [("old", "one"), ("new", "two")] {
+        let print = a_print([name.clone()])
+        print.whole = id.clone()
+        print.code = id.clone()
+        print.body = id.clone()
+        print.pieced = false
+        prints.add("kotlin $id", print)
+    }
+    let open: Vec<Compared> = []
+    let reading = a_reading(1)
+    compare_pair(mut reading, 0, prints, mut open, 100)
+    settle(mut reading, mut open, Limits.standard())
+    assert reading.natures.get_cloned(0) == .Some(.Names) && reading.pieces.len() == 1 && !reading.pieces[0].changed
+    assert reading.unread.to_vec_cloned() == [1]
+}
+
+test "a commit with too many declarations keeps none, however many files they are in" {
+    let prints = Prints.new()
+    prints.add("kotlin old", declaring(3, "a"))
+    prints.add("kotlin new", declaring(3, "b"))
+    let open: Vec<Compared> = []
+    let reading = a_reading(50)
+    for k in 0..50 {
+        compare_pair(mut reading, k, prints, mut open, 10)
+        // It is let go as it passes the limit, and not at the end.
+        assert open[0].pieces.size() <= 10
+    }
+    settle(mut reading, mut open, Limits.standard())
+    assert !reading.whole && reading.pieces.len() == 0
+    reading = a_reading(3)
+    for k in 0..3 { compare_pair(mut reading, k, prints, mut open, 10) }
+    settle(mut reading, mut open, Limits.standard())
+    assert reading.whole && reading.pieces.len() == 12
+}
+
+test "a version for which there is no room left is kept without its declarations" {
+    let prints = Prints.new()
+    prints.add("kotlin 1", declaring(3, "a"))
+    prints.bytes = MOST_PRINT_BYTES - 600
+    prints.add("kotlin 2", declaring(3, "a"))
+    assert prints.prints[0].pieced && prints.prints[0].pieces.len() == 3
+    assert !prints.prints[1].pieced && prints.prints[1].pieces.len() == 0 && prints.bytes < MOST_PRINT_BYTES
 }
