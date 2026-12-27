@@ -74,6 +74,21 @@ test("an administrator renames an account and makes it an administrator", async 
   await expect(theirs.getByRole("group", { name: "Administration" })).toBeVisible();
 });
 
+test("a name with a character that cannot be seen is refused on the form", async ({ adminPage: page }) => {
+  await page.goto("/users/new");
+  const name = page.getByRole("textbox", { name: "Name" });
+  await name.fill("Ali\u200bce");
+  await page.getByRole("textbox", { name: "Email" }).fill(`${unique()}@e2e.test`);
+  // Refused before anything is sent: a request would be answered 400, which the watch would report.
+  await page.getByRole("button", { name: "Create" }).click();
+  await expect(name).toHaveAccessibleDescription("Name must not hold characters that cannot be seen or that reorder text");
+  await name.fill("\u200d");
+  await expect(name).toHaveValue("\u200d");
+  await page.getByRole("button", { name: "Create" }).click();
+  await expect(name).toHaveAccessibleDescription("Name needs at least one visible character");
+  await expect(page).toHaveURL(/\/users\/new$/);
+});
+
 test("an email that another account uses is refused on create and on edit", async ({
   adminPage: page,
   problems,

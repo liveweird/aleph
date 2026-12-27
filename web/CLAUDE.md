@@ -79,6 +79,7 @@ In this order: `PageHeader` with the one create button, `FilterPanel`, the load-
 - A successful edit shows `showSuccessToast` with fixed text (never a name or an entered value) and returns to the list.
 - An edit page loads through `EditPageLoadState` and fills the form once, when the data arrives.
 - A password field also gets `aria-invalid` (Mantine does not set it).
+- A name of a user or a repository is checked and trimmed by `utils/name.ts`, which agrees with the server's rule.
 
 ## API layer (`src/api/`)
 

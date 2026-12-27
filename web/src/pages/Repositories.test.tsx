@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test, vi, type MockInstance } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { notifications } from "@mantine/notifications";
-import { REPOSITORY_LOCATION_TAKEN, REPOSITORY_NAME_TAKEN, type RepositoryCandidate, type RepositoryResponse } from "../api/repositories";
+import {
+  REPOSITORY_LOCATION_TAKEN,
+  REPOSITORY_NAME_TAKEN,
+  REPOSITORY_NOT_A_CANDIDATE,
+  type RepositoryCandidate,
+  type RepositoryResponse,
+} from "../api/repositories";
 import { repositoryResponse } from "../test/fixtures";
 import { jsonResponse, mockFetch, type MockRoute } from "../test/http";
 import { renderWithProviders, screen, waitFor, within } from "../test/render";
@@ -9,8 +15,9 @@ import { signInAsAdmin, signInAsUser } from "../test/session";
 import Repositories from "./Repositories";
 
 const SHOP = repositoryResponse();
-const fit = (location: string): RepositoryCandidate => ({ location, status: "OK" });
-const unfit = (location: string, refusal: RepositoryCandidate["refusal"]): RepositoryCandidate => ({ location, status: "REFUSED", refusal });
+const fit = (location: string): RepositoryCandidate => ({ location, status: "OK", isRegistered: false });
+const unfit = (location: string, refusal: RepositoryCandidate["refusal"]): RepositoryCandidate => ({ location, status: "REFUSED", refusal, isRegistered: false });
+const added = (location: string): RepositoryCandidate => ({ ...fit(location), isRegistered: true });
 
 const pageOf = (items: RepositoryResponse[], total = items.length) => jsonResponse(200, { items, page: 1, pageSize: 20, total });
 const list = (respond: (url: string) => Response): MockRoute => ({ match: "/api/v1/repositories", respond });
@@ -177,6 +184,38 @@ describe("Repositories page", () => {
       expect(within(dialog).queryByText(/more folders were found/i)).not.toBeInTheDocument();
     });
 
+    test("lists the folders already added after those that can be, apart from the refused ones", async () => {
+      stubApi(
+        list(() => pageOf([SHOP])),
+        found(() => [added("kotlin/shop"), fit("plain"), unfit("linked", "SYMLINK"), { ...unfit("old", "ALTERNATES"), isRegistered: true }]),
+      );
+      renderPage();
+      const { dialog } = await openAdd();
+
+      expect(await within(dialog).findByRole("radio", { name: "plain" })).toBeInTheDocument();
+      expect(within(dialog).getAllByRole("radio")).toHaveLength(1);
+      const registered = within(dialog).getByRole("list", { name: "Already added" });
+      expect(within(registered).getAllByRole("listitem").map((row) => row.textContent)).toEqual(["kotlin/shop", "old"]);
+      const refused = within(dialog).getByRole("list", { name: "Folders that cannot be added" });
+      expect(within(refused).getAllByRole("listitem")).toHaveLength(1);
+      const headings = within(dialog).getAllByText(/^(Folders that can be added|Already added|Folders that cannot be added)$/);
+      expect(headings.map((heading) => heading.textContent)).toEqual(["Folders that can be added", "Already added", "Folders that cannot be added"]);
+    });
+
+    test.each([
+      ["all are added", [added("plain"), added("tools")]],
+      ["all that can be are added", [added("plain"), unfit("linked", "SYMLINK")]],
+    ])("says so, and offers nothing to send, when %s", async (_when, items) => {
+      stubApi(list(() => pageOf([SHOP])), found(() => items));
+      renderPage();
+      const { dialog } = await openAdd();
+      expect(await within(dialog).findByText(/^Every folder that can be added has been added\./)).toBeInTheDocument();
+      expect(within(dialog).queryByRole("radio")).not.toBeInTheDocument();
+      expect(within(dialog).queryByRole("textbox", { name: "Name" })).not.toBeInTheDocument();
+      expect(within(dialog).queryByRole("button", { name: "Add" })).not.toBeInTheDocument();
+      expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+    });
+
     test("narrows a long list, keeping the chosen folder, and says when it was cut", async () => {
       stubApi(list(() => pageOf([SHOP])), found(() => Array.from({ length: 11 }, (_, index) => fit(`repo-${index}`)), true));
       renderPage();
@@ -228,11 +267,21 @@ describe("Repositories page", () => {
       expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
     });
 
-    test("a taken folder is marked on the folders", async () => {
-      stubApi(list(() => pageOf([SHOP])), found(() => [fit("plain")]), add(problem(409, REPOSITORY_LOCATION_TAKEN)));
+    test("a folder that someone else added meanwhile is marked, and moves to those already added", async () => {
+      let items = [fit("plain"), fit("tools")];
+      stubApi(
+        list(() => pageOf([SHOP])),
+        found(() => items),
+        add(() => {
+          items = [fit("tools"), added("plain")];
+          return jsonResponse(409, { type: REPOSITORY_LOCATION_TAKEN });
+        }),
+      );
       renderPage();
       const { dialog } = await register("plain", "Plain");
       await waitFor(() => expect(folders(dialog)).toHaveAccessibleDescription("This folder has already been added."));
+      expect(within(dialog).queryByRole("radio", { name: "plain" })).not.toBeInTheDocument();
+      expect(within(dialog).getByRole("list", { name: "Already added" })).toHaveTextContent("plain");
     });
 
     test("a folder that is gone by now is marked on the folders, and leaves the list", async () => {
@@ -242,7 +291,7 @@ describe("Repositories page", () => {
         found(() => items),
         add(() => {
           items = [fit("tools")];
-          return jsonResponse(400, {});
+          return jsonResponse(409, { type: REPOSITORY_NOT_A_CANDIDATE });
         }),
       );
       renderPage();
@@ -260,7 +309,7 @@ describe("Repositories page", () => {
         found(() => items),
         add(() => {
           items = [];
-          return jsonResponse(400, {});
+          return jsonResponse(409, { type: REPOSITORY_NOT_A_CANDIDATE });
         }),
       );
       renderPage();
@@ -270,26 +319,21 @@ describe("Repositories page", () => {
       expect(within(dialog).queryByRole("button", { name: "Add" })).not.toBeInTheDocument();
     });
 
-    test("a 400 about a folder that is still fit is marked on the name", async () => {
-      stubApi(list(() => pageOf([SHOP])), found(() => [fit("plain")]), add(problem(400)));
+    test("a 400 is marked on the name", async () => {
+      const api = stubApi(list(() => pageOf([SHOP])), found(() => [fit("plain")]), add(problem(400)));
       renderPage();
       const { dialog } = await register("plain", "Plain");
       await waitFor(() => expect(nameField(dialog)).toHaveAccessibleDescription("This name cannot be used. Choose another."));
+      // Nothing is wrong with the folders, so they are not asked for again.
+      expect(asked(api)).toBe(1);
     });
 
-    test("a 400 whose folders cannot be asked for again is said below the form", async () => {
-      let status = 200;
-      stubApi(
-        list(() => pageOf([SHOP])),
-        { match: "/api/v1/repository-candidates", respond: () => jsonResponse(status, { items: [fit("plain")] }) },
-        add(() => {
-          status = 500;
-          return jsonResponse(400, {});
-        }),
-      );
+    test("a name with a character that cannot be seen is refused before sending", async () => {
+      const api = stubApi(list(() => pageOf([SHOP])), found(() => [fit("plain")]));
       renderPage();
-      const { dialog } = await register("plain", "Plain");
-      expect(await within(dialog).findByText("Create failed (400)")).toBeInTheDocument();
+      const { dialog } = await register("plain", "Pl\u200bain");
+      expect(nameField(dialog)).toHaveAccessibleDescription("Name must not hold characters that cannot be seen or that reorder text");
+      expect(sent(api, "POST")).toEqual([]);
     });
 
     test("stays open while the request is under way", async () => {

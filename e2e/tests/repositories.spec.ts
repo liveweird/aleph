@@ -100,6 +100,15 @@ test("an administrator adds a repository, and everyone can read it", async ({ ad
   await expect(open).toBeHidden();
   await expect(page.getByRole("row").filter({ hasText: name })).toContainText("group/nested");
 
+  // The folder is now listed as added, and is not to be chosen again.
+  await page.getByRole("button", { name: "Add repository" }).click();
+  const again = await dialog(page, "Add repository");
+  await expect(again.getByRole("list", { name: "Already added" }).getByRole("listitem")).toHaveText(["group/nested"]);
+  await expect(again.getByRole("radio")).toHaveCount(FIT.length - 1);
+  await expect(again.getByRole("radio", { name: "group/nested" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(again).toBeHidden();
+
   const user = await newUser();
   const theirs = await newDevice();
   await signIn(theirs, user.email, user.password);
@@ -112,24 +121,45 @@ test("an administrator adds a repository, and everyone can read it", async ({ ad
 });
 
 test("a name or a folder that is already used is refused on its field", async ({ adminPage: page, problems }) => {
-  const taken = await register("plain");
+  const taken = await register("bare.git");
   await page.goto("/repositories");
   await page.getByRole("button", { name: "Add repository" }).click();
   const open = await dialog(page, "Add repository");
   const name = open.getByRole("textbox", { name: "Name" });
   const folders = open.getByRole("radiogroup", { name: "Folders that can be added" });
 
-  problems.expectFailure(409, "/api/v1/repositories");
+  // Refused before anything is sent: a request would be answered 400, which the watch would report.
   await open.getByRole("radio", { name: "with space" }).check();
+  await name.fill("Sh\u200bop");
+  await open.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(name).toHaveAccessibleDescription("Name must not hold characters that cannot be seen or that reorder text");
+
+  problems.expectFailure(409, "/api/v1/repositories");
   await name.fill(taken.name);
   await open.getByRole("button", { name: "Add", exact: true }).click();
   await expect(name).toHaveAccessibleDescription("Another repository has this name.");
 
+  // Someone else adds the folder while the dialog still offers it.
   await open.getByRole("radio", { name: "plain" }).check();
   await name.fill(`Other ${unique()}`);
+  await register("plain");
   await open.getByRole("button", { name: "Add", exact: true }).click();
   await expect(folders).toHaveAccessibleDescription("This folder has already been added.");
-  await expect(open).toBeVisible();
+  await expect(open.getByRole("radio", { name: "plain" })).toHaveCount(0);
+  await expect(open.getByRole("list", { name: "Already added" })).toContainText("plain");
+});
+
+test("once every folder that can be added is added, the dialog says so", async ({ adminPage: page }) => {
+  for (const location of FIT) await register(location);
+  await page.goto("/repositories");
+  await page.getByRole("button", { name: "Add repository" }).click();
+  const open = await dialog(page, "Add repository");
+
+  await expect(open.getByText("Every folder that can be added has been added.")).toBeVisible();
+  await expect(open.getByRole("list", { name: "Already added" }).getByRole("listitem")).toHaveText(FIT);
+  await expect(open.getByRole("list", { name: "Folders that cannot be added" }).getByRole("listitem")).toHaveCount(REFUSED);
+  await expect(open.getByRole("radio")).toHaveCount(0);
+  await expect(open.getByRole("button", { name: "Add", exact: true })).toHaveCount(0);
 });
 
 test("an administrator renames a repository by keyboard", async ({ adminPage: page, problems }) => {
@@ -194,7 +224,7 @@ test("a repository that someone else removed is reported as gone", async ({ admi
 
 for (const scheme of ["light", "dark"] as const) {
   test(`the repository pages pass axe in the ${scheme} scheme`, async ({ newDevice, adminState }) => {
-    test.slow(); // five scans
+    test.slow(); // six scans
     const repository = await register("group/nested");
     const page = await newDevice({ colorScheme: scheme, storageState: adminState });
     await page.goto("/repositories");
@@ -218,6 +248,13 @@ for (const scheme of ["light", "dark"] as const) {
       await open.getByRole("button", { name: "Cancel" }).click();
       await expect(open).toBeHidden();
     }
+
+    await page.getByRole("button", { name: "Add repository" }).click();
+    const adding = await dialog(page, "Add repository");
+    await expect(adding.getByRole("list", { name: "Already added" })).toBeVisible();
+    await scan(page, "the folders, one of them added");
+    await page.keyboard.press("Escape");
+    await expect(adding).toBeHidden();
 
     await page.getByRole("link", { name: repository.name }).click();
     await expect(page.getByRole("heading", { name: repository.name })).toBeVisible();

@@ -75,11 +75,11 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(open).toBeHidden();
     }
 
-    // Only repositories.spec.ts registers anything; here the folders are only looked at.
+    // Only repositories.spec.ts adds repositories, so here only the refused folders are sure to stay as they are.
     await page.goto("/repositories");
     await page.getByRole("button", { name: "Add repository" }).click();
     const adding = await dialog(page, "Add repository");
-    await expect(adding.getByRole("radio", { name: "plain" })).toBeVisible();
+    await expect(adding.getByRole("list", { name: "Folders that cannot be added" })).toBeVisible();
     await scan(page, "the folders to add");
     await page.keyboard.press("Escape");
     await expect(adding).toBeHidden();

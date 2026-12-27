@@ -20,9 +20,12 @@ describe("userFormValidation", () => {
     expect(rules.name("  padded  ")).toBeNull();
     expect(rules.name("a".repeat(MAX_USER_NAME_LENGTH))).toBeNull();
 
-    expect(rules.name("")).toBe(t("users.validation.nameLength"));
-    expect(rules.name("   ")).toBe(t("users.validation.nameLength"));
-    expect(rules.name("a".repeat(MAX_USER_NAME_LENGTH + 1))).toBe(t("users.validation.nameLength"));
+    expect(rules.name("")).toBe(t("common.validation.nameLength", { max: MAX_USER_NAME_LENGTH }));
+    expect(rules.name("   ")).toBe(t("common.validation.nameLength", { max: MAX_USER_NAME_LENGTH }));
+    expect(rules.name("a".repeat(MAX_USER_NAME_LENGTH + 1))).toBe(t("common.validation.nameLength", { max: MAX_USER_NAME_LENGTH }));
+    // The rule of every name (name.test.ts).
+    expect(rules.name("Ali\u200bce")).toBe(t("common.validation.nameUnprintable"));
+    expect(rules.name("\u200d")).toBe(t("common.validation.nameInvisible"));
   });
 
   test.each([

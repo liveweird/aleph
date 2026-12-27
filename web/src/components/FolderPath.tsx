@@ -7,9 +7,12 @@ import classes from "../theme.module.css";
 // or ends a name, which cannot be seen either. The capturing group makes `split` keep the matches.
 const INVISIBLE = /(^ | $|[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u2800]|(?! )\p{Zs})/gu;
 
+/** As the API writes them: `\uXXXX`, and a character above U+FFFF as the two halves of its surrogate pair. */
 function escapeOf(character: string): string {
-  const hex = (character.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0");
-  return hex.length > 4 ? `\\u{${hex}}` : `\\u${hex}`;
+  return character
+    .split("")
+    .map((unit) => `\\u${unit.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}`)
+    .join("");
 }
 
 /** One name of a path, with what cannot be seen written out. */

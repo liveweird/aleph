@@ -35,7 +35,7 @@ describe("FolderPath", () => {
     ["a soft hyphen", "sh\u00adop", "sh\\u00ADop"],
     ["a no-break space", "my\u00a0shop", "my\\u00A0shop"],
     ["a blank Braille cell", "shop\u2800", "shop\\u2800"],
-    ["a tag character beyond the basic plane", "shop\u{e0041}", "shop\\u{E0041}"],
+    ["a tag character beyond the basic plane", "shop\u{e0041}", "shop\\uDB40\\uDC41"],
   ])("writes out %s", (_what, location, text) => {
     expect(shown(location).text).toBe(text);
   });

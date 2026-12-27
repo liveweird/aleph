@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { Alert, Button, Group, Modal, Stack, TextInput } from "@mantine/core";
 import type { useRenameRepository } from "../hooks/useRenameRepository";
-import { MAX_REPOSITORY_NAME_LENGTH } from "../utils/repositoryName";
+import { MAX_REPOSITORY_NAME_LENGTH } from "../utils/name";
 
 /** The dialog driven by useRenameRepository. A repository's folder never changes, so only its name is asked. */
 export default function RenameRepositoryModal({ rename }: { rename: ReturnType<typeof useRenameRepository> }) {

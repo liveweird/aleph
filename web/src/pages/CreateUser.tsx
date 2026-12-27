@@ -11,6 +11,7 @@ import OneTimePasswordModal from "../components/OneTimePasswordModal";
 import PageHeader from "../components/PageHeader";
 import UserFormFields from "../components/UserFormFields";
 import { FORM_MAX_WIDTH } from "../utils/layout";
+import { trimmedName } from "../utils/name";
 import { generatePassword } from "../utils/password";
 import { saveErrorMessage } from "../utils/saveError";
 import { EMPTY_USER_FORM, rolesOf, userFormValidation, type UserFormValues } from "../utils/userForm";
@@ -39,7 +40,7 @@ export default function CreateUser() {
     const password = generatePassword();
     const email = values.email.trim();
     try {
-      await createUser({ name: values.name.trim(), email, password, roles: rolesOf(values), language: values.language });
+      await createUser({ name: trimmedName(values.name), email, password, roles: rolesOf(values), language: values.language });
       // A password is never revealed to a later sign-in than the one that asked for it.
       if (!ownsCurrentSession(owner)) return;
       setCreated({ email: email.toLowerCase(), password });

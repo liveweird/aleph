@@ -5,15 +5,14 @@ import type { components, paths } from "./schema";
 export type RepositoryResponse = components["schemas"]["RepositoryResponse"];
 export type RepositoryCandidate = components["schemas"]["RepositoryCandidate"];
 export type Refusal = NonNullable<RepositoryCandidate["refusal"]>;
-// `truncated`: more folders were found than the list holds. Announced for the contract, and optional here
-// until `schema.ts` carries it.
-type RepositoryCandidateList = components["schemas"]["RepositoryCandidateList"] & { truncated?: boolean };
+type RepositoryCandidateList = components["schemas"]["RepositoryCandidateList"];
 type RepositoryPage = components["schemas"]["RepositoryPage"];
 type RepositoryCreateBody = components["schemas"]["RepositoryCreateRequest"];
 type RepositoryUpdateBody = components["schemas"]["RepositoryUpdateRequest"];
 type RepositoryListQuery = NonNullable<paths["/api/v1/repositories"]["get"]["parameters"]["query"]>;
 
 /** The problem `type`s of the 409s the contract documents for `createRepository` and `updateRepository`. */
+export const REPOSITORY_NOT_A_CANDIDATE = "urn:aleph:problem:repository-not-a-candidate";
 export const REPOSITORY_NAME_TAKEN = "urn:aleph:problem:repository-name-taken";
 export const REPOSITORY_LOCATION_TAKEN = "urn:aleph:problem:repository-location-taken";
 

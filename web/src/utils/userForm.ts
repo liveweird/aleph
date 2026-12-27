@@ -1,5 +1,6 @@
 import type { TFunction } from "i18next";
 import type { SupportedLanguage } from "../i18n";
+import { nameError } from "./name";
 import { utf8ByteLength } from "./password";
 
 // The contract's limits (openapi/documentation.yaml), mirrored client-side.
@@ -39,10 +40,7 @@ export const EMPTY_USER_FORM: UserFormValues = { name: "", email: "", admin: fal
 /** Validation rules shared by the create and edit user pages. */
 export function userFormValidation(t: TFunction) {
   return {
-    name: (value: string) => {
-      const length = [...value.trim()].length;
-      return length >= 1 && length <= MAX_USER_NAME_LENGTH ? null : t("users.validation.nameLength");
-    },
+    name: (value: string) => nameError(t, value, MAX_USER_NAME_LENGTH),
     email: (value: string) => {
       const v = value.trim();
       if (v.length > MAX_EMAIL_LENGTH) return t("users.validation.emailTooLong");

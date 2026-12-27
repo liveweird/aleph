@@ -4,7 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { REPOSITORY_NAME_TAKEN, updateRepository, type RepositoryResponse } from "../api/repositories";
 import { ApiError } from "../api/http";
-import { repositoryNameError } from "../utils/repositoryName";
+import { MAX_REPOSITORY_NAME_LENGTH, nameError, trimmedName } from "../utils/name";
 import { saveErrorMessage } from "../utils/saveError";
 import { showSuccessToast } from "../utils/toast";
 
@@ -65,9 +65,9 @@ export function useRenameRepository() {
   function submit() {
     if (!target) return;
     setFailure(null);
-    const error = repositoryNameError(t, form.values.name);
+    const error = nameError(t, form.values.name, MAX_REPOSITORY_NAME_LENGTH);
     form.setErrors({ name: error });
-    if (!error) mutation.mutate({ id: target.id, name: form.values.name.trim() });
+    if (!error) mutation.mutate({ id: target.id, name: trimmedName(form.values.name) });
   }
 
   return { target, opened, form, failure, pending: mutation.isPending, request, cancel, submit };

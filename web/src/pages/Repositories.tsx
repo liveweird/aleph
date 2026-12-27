@@ -83,6 +83,8 @@ export default function Repositories() {
     onSuccess: () => {
       // The last row of a later page leaves that page empty.
       if (page > 1 && data?.items.length === 1) setPage(page - 1);
+      // The folder can be added again.
+      void queryClient.invalidateQueries({ queryKey: ["repository-candidates"] });
       return refresh();
     },
     successMessage: t("repositories.toast.removed"),

@@ -31,15 +31,25 @@ The journeys run one after another, and each leaves no repository behind.
 
 1. The administrator chooses a folder, names it with spaces around the name, and adds it.
    - *Expected*: "Repository added", and the list shows the name and the folder.
-2. A regular user opens the list and then the repository.
+2. They open "Add repository" again.
+   - *Expected*: the folder is under "Already added" and cannot be chosen.
+3. A regular user opens the list and then the repository.
    - *Expected*: no row actions; the repository's page shows the folder, with "Repositories" marked in the sidebar.
 
 ## Scenario: a name or a folder that is already used is refused on its field
 
-1. The administrator adds another folder under a name that is taken.
+1. The administrator names a folder with a character that cannot be seen.
+   - *Expected*: the name is refused on the form, and nothing is sent.
+2. They give it a name that is taken.
    - *Expected*: "Another repository has this name." on the name.
-2. They choose the folder that is already added, with a new name.
-   - *Expected*: "This folder has already been added." on the folders, and the dialog stays.
+3. They choose a folder that someone else adds while the dialog is open, and add it.
+   - *Expected*: "This folder has already been added." on the folders, and the folder moves to "Already added".
+
+## Scenario: once every folder that can be added is added, the dialog says so
+
+1. With all four folders added, the administrator opens "Add repository".
+   - *Expected*: it says that every folder that can be added has been added, lists the four as added and the six refused
+     with their reasons, and offers nothing to send.
 
 ## Scenario: an administrator renames a repository by keyboard
 
@@ -66,6 +76,6 @@ The journeys run one after another, and each leaves no repository behind.
 
 ## Scenario: the repository pages pass axe in the <scheme> scheme
 
-1. An administrator opens the list, a row's menu, the rename and remove dialogs and a repository's page, in each colour
-   scheme.
+1. An administrator opens the list, a row's menu, the rename and remove dialogs, the dialog that adds one, with a folder
+   already added, and a repository's page, in each colour scheme.
    - *Expected*: no violation of the WCAG 2.0 and 2.1 A and AA rules.

@@ -23,6 +23,13 @@
 3. They sign in again.
    - *Expected*: the sidebar has the Administration section.
 
+## Scenario: a name with a character that cannot be seen is refused on the form
+
+1. The administrator creates an account whose name holds a zero width space.
+   - *Expected*: "Name must not hold characters that cannot be seen or that reorder text", and nothing is sent.
+2. They give a name made of a zero width joiner only.
+   - *Expected*: "Name needs at least one visible character".
+
 ## Scenario: an email that another account uses is refused on create and on edit
 
 1. The administrator creates an account with another account's email, in capitals.

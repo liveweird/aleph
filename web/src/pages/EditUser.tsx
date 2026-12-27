@@ -12,6 +12,7 @@ import EditPageLoadState from "../components/EditPageLoadState";
 import PageHeader from "../components/PageHeader";
 import UserFormFields from "../components/UserFormFields";
 import { FORM_MAX_WIDTH } from "../utils/layout";
+import { trimmedName } from "../utils/name";
 import { loadErrorMessage, saveErrorMessage } from "../utils/saveError";
 import { showSuccessToast } from "../utils/toast";
 import { EMPTY_USER_FORM, rolesOf, userFormValidation, type UserFormValues } from "../utils/userForm";
@@ -75,7 +76,7 @@ export default function EditUser() {
     // has to go first: after the update this session could no longer send it.
     const endsOwnSession = self && (changes.email || changes.role);
     if (endsOwnSession) await saveLanguage();
-    await updateUser(id, { name: values.name.trim(), email: values.email.trim(), roles: rolesOf(values) });
+    await updateUser(id, { name: trimmedName(values.name), email: values.email.trim(), roles: rolesOf(values) });
     // Otherwise it goes after the update, so that a refused update changes nothing.
     if (!endsOwnSession) await saveLanguage();
   }
