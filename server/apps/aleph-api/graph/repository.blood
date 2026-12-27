@@ -9,7 +9,7 @@ pub enum GraphLevel { Module, Namespace, File, Declaration, Member }
 
 /// The most context nodes and edges an answer holds.
 priv const MAX_CONTEXT: i64 = 100
-priv const MAX_EDGES: i64 = 5000
+pub const MAX_EDGES: i64 = 5000
 
 /// The column that says what stands for an element `o` at the level, with the coarser ones it is
 /// drawn at when nothing does.
@@ -45,6 +45,22 @@ priv fn of_level(level: GraphLevel) -> sql.Query {
     }
 }
 
+priv fn coarseness(level: GraphLevel) -> i64 {
+    match level {
+        .Module => 4,
+        .Namespace => 3,
+        .File => 2,
+        .Declaration => 1,
+        .Member => 0,
+    }
+}
+
+/// The level an end outside a scope is drawn at: the scope's, unless the graph's own is coarser, as
+/// a graph of the namespaces inside a file is.
+pub fn coarser(level: GraphLevel, scope_level: GraphLevel) -> GraphLevel {
+    if coarseness(scope_level) > coarseness(level) { scope_level } else { level }
+}
+
 /// The element a graph is drawn inside of.
 pub struct GraphScope {
     pub id: i64,
@@ -52,7 +68,7 @@ pub struct GraphScope {
     /// lists what is inside it.
     pub last: i64,
     pub walked: Option<str>,
-    /// The level the scope is itself at, where the ends outside it are drawn.
+    /// The level the scope is itself at; see [[coarser]] for the ends outside it.
     pub level: GraphLevel,
     pub refs: i64,
     pub unresolved: i64,
@@ -226,14 +242,15 @@ priv fn summed_test(level: GraphLevel, test_code: Option<bool>) -> sql.Query {
 }
 
 /// The rows of one level: those among the nodes, and inside a scope those that leave it or come
-/// into it, their outside end drawn at the scope's own level.
+/// into it, their outside end drawn at the scope's level or the graph's, the coarser one.
 priv fn summed_rows(revision: i64, level: GraphLevel, scope: Option<GraphScope>, filter: GraphFilter) -> sql.Query {
     let among = sql"SELECT r.source_id, r.target_id, r.kind_id, r.certainty, ${summed_count(level, filter.test_code)} AS count, CAST(NULL AS INTEGER) AS context FROM nodes AS n JOIN ${summed_table(level)} r.revision_id = $revision AND r.source_id = n.id WHERE r.target_id IN (SELECT id FROM nodes) ${summed_test(level, filter.test_code)} ${counted_rows(filter)}"
     let .Some(inside) = scope else { return among }
-    let leaving = sql"SELECT r.source_id, ${drawn_at(inside.level)}, r.kind_id, r.certainty, ${summed_count(level, filter.test_code)}, ${drawn_at(inside.level)} FROM nodes AS n JOIN ${summed_table(level)} r.revision_id = $revision AND r.source_id = n.id JOIN elements AS o ON o.revision_id = r.revision_id AND o.id = r.target_id WHERE r.target_id NOT BETWEEN ${inside.id} AND ${inside.last} ${summed_test(level, filter.test_code)} ${counted_rows(filter)}"
+    let beyond = coarser(level, inside.level)
+    let leaving = sql"SELECT r.source_id, ${drawn_at(beyond)}, r.kind_id, r.certainty, ${summed_count(level, filter.test_code)}, ${drawn_at(beyond)} FROM nodes AS n JOIN ${summed_table(level)} r.revision_id = $revision AND r.source_id = n.id JOIN elements AS o ON o.revision_id = r.revision_id AND o.id = r.target_id WHERE r.target_id NOT BETWEEN ${inside.id} AND ${inside.last} ${summed_test(level, filter.test_code)} ${counted_rows(filter)}"
     // The sums leave these sources out already; the dependencies themselves hold them.
     let written: sql.Query = if level == .Member { written_at(level) } else { sql.frag("") }
-    let coming = sql"SELECT ${drawn_at(inside.level)}, r.target_id, r.kind_id, r.certainty, ${summed_count(level, filter.test_code)}, ${drawn_at(inside.level)} FROM nodes AS n JOIN ${summed_table(level)} r.revision_id = $revision AND r.target_id = n.id JOIN elements AS o ON o.revision_id = r.revision_id AND o.id = r.source_id WHERE r.source_id NOT BETWEEN ${inside.id} AND ${inside.last} ${written} ${summed_test(level, filter.test_code)} ${counted_rows(filter)}"
+    let coming = sql"SELECT ${drawn_at(beyond)}, r.target_id, r.kind_id, r.certainty, ${summed_count(level, filter.test_code)}, ${drawn_at(beyond)} FROM nodes AS n JOIN ${summed_table(level)} r.revision_id = $revision AND r.target_id = n.id JOIN elements AS o ON o.revision_id = r.revision_id AND o.id = r.source_id WHERE r.source_id NOT BETWEEN ${inside.id} AND ${inside.last} ${written} ${summed_test(level, filter.test_code)} ${counted_rows(filter)}"
     sql"${among} UNION ALL ${leaving} UNION ALL ${coming}"
 }
 
@@ -254,19 +271,20 @@ priv fn declaration_edges(revision: i64, scope: GraphScope, nodes: [i64], filter
         .None => sql.frag(""),
     }
     let before = sql"RECURSIVE nodes AS MATERIALIZED (SELECT unnest(CAST(${id_array(nodes)} AS INTEGER[])) AS id), ${members}, leaving AS MATERIALIZED (SELECT m.node, r.target_id, r.kind_id, r.certainty, sum(r.count) AS count FROM members AS m CROSS JOIN LATERAL (SELECT * FROM dependencies AS r WHERE r.revision_id = $revision AND r.source_id = m.id ${counted_rows(filter)} OFFSET 0) AS r WHERE TRUE ${test_leaving} GROUP BY m.node, r.target_id, r.kind_id, r.certainty),"
+    let beyond = coarser(.Declaration, scope.level)
     let inside = sql"o.id BETWEEN ${scope.id} AND ${scope.last}"
-    let target: sql.Query = sql"CASE WHEN ${inside} THEN ${drawn_at(.Declaration)} ELSE ${drawn_at(scope.level)} END"
+    let target: sql.Query = sql"CASE WHEN ${inside} THEN ${drawn_at(.Declaration)} ELSE ${drawn_at(beyond)} END"
     let inside_too = sql"o.id BETWEEN ${scope.id} AND ${scope.last}"
-    let context: sql.Query = sql"CASE WHEN ${inside_too} THEN NULL ELSE ${drawn_at(scope.level)} END"
+    let context: sql.Query = sql"CASE WHEN ${inside_too} THEN NULL ELSE ${drawn_at(beyond)} END"
     let out = sql"SELECT l.node AS source_id, ${target} AS target_id, l.kind_id, l.certainty, l.count, ${context} AS context FROM leaving AS l JOIN elements AS o ON o.revision_id = $revision AND o.id = l.target_id"
-    let below = coming_rows(revision, scope.level, sql"r.source_id < ${scope.id}", test_coming, filter)
-    let above = coming_rows(revision, scope.level, sql"r.source_id > ${scope.last}", test_coming, filter)
+    let below = coming_rows(revision, beyond, sql"r.source_id < ${scope.id}", test_coming, filter)
+    let above = coming_rows(revision, beyond, sql"r.source_id > ${scope.last}", test_coming, filter)
     ranked_edges(revision, before, sql"${out} UNION ALL ${below} UNION ALL ${above}", filter)?
 }
 
 /// What comes into the declarations from one side of the scope.
-priv fn coming_rows(revision: i64, scope_level: GraphLevel, side: sql.Query, test_coming: sql.Query, filter: GraphFilter) -> sql.Query {
-    sql"SELECT ${drawn_at(scope_level)}, m.node, r.kind_id, r.certainty, r.count, ${drawn_at(scope_level)} FROM members AS m CROSS JOIN LATERAL (SELECT * FROM dependencies AS r WHERE r.revision_id = $revision AND r.target_id = m.id AND ${side} ${counted_rows(filter)} OFFSET 0) AS r JOIN elements AS o ON o.revision_id = $revision AND o.id = r.source_id WHERE TRUE ${written_at(.Declaration)} ${test_coming}"
+priv fn coming_rows(revision: i64, beyond: GraphLevel, side: sql.Query, test_coming: sql.Query, filter: GraphFilter) -> sql.Query {
+    sql"SELECT ${drawn_at(beyond)}, m.node, r.kind_id, r.certainty, r.count, ${drawn_at(beyond)} FROM members AS m CROSS JOIN LATERAL (SELECT * FROM dependencies AS r WHERE r.revision_id = $revision AND r.target_id = m.id AND ${side} ${counted_rows(filter)} OFFSET 0) AS r JOIN elements AS o ON o.revision_id = $revision AND o.id = r.source_id WHERE TRUE ${written_at(.Declaration)} ${test_coming}"
 }
 
 /// Adds the rows up by pair and category, keeps the heaviest ends outside the scope, and ranks the

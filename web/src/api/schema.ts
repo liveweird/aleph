@@ -507,6 +507,10 @@ export interface paths {
          *     which no level draws, counts what it holds and leaves out its own module. Dependencies that
          *     stay inside the element do not count. A revision that is not there, or not readable, is `404`.
          *
+         *     `INCOMING` has no row for what is written in an element coarser than the level, as a graph
+         *     draws no edge from one. A file's import of a class counts in the class's `usedBy` and is in
+         *     no row, so the rows of an element can add up to less than its `usedBy`.
+         *
          *     - Sortable fields: `count` (the `exact` and `container` counts together), `name`; one of
          *       them. Default is `-count`; the other element's `id` ascending is always appended as a
          *       deterministic tiebreaker.
@@ -535,13 +539,18 @@ export interface paths {
          *     `listElementDependencies`: the dependencies from `sourceId` to `targetId` at `level`, so
          *     that an element stands for everything that level draws as it. For an edge of a graph drawn
          *     with a `scopeId`, send it here too: an end outside that scope is a context node, and stands
-         *     for everything that the scope's level draws as it, such as all of a package among the
-         *     context nodes of a `FILE` graph of a namespace. So `totals` is the edge's counts added up by
-         *     certainty, under the same filters. At most 20 places are kept for
+         *     for everything that the scope's level draws as it, apart from what the scope holds, such as
+         *     all of a package among the context nodes of a `FILE` graph of a namespace. So `totals` is
+         *     the edge's counts added up by certainty, under the same filters.
+         *
+         *     An end that the level does not draw is `400`, as no totals would read as no dependency: a
+         *     class at `FILE`, or a source set against the module it is part of. A source set is otherwise
+         *     an end at `MODULE`, as in its own list. At most 20 places are kept for
          *     a dependency between two elements; `totals` counts them all. A revision that is not there, or not readable, is `404`.
          *
-         *     The order is fixed: by the source element's id, then the target's, the kind, the certainty
-         *     and the line.
+         *     The order is fixed, as the code is read: by file, then line, across the elements in the
+         *     file. Places of one line are ordered by the source element's id, the target's, the kind and
+         *     the certainty.
          */
         get: operations["listDependencySites"];
         put?: never;
@@ -613,8 +622,8 @@ export interface paths {
          *     here, so an external element has none. Places written in test code do not count, so that
          *     tests do not lead an overview; `dependsOn`, `usedBy` and the edges count them like any
          *     other. Elements with as many connections are ordered by how much uses them. An end outside
-         *     the scope is drawn at the scope's own level, as one of at most 100 `contextNodes`. There
-         *     are at most 5000 `edges`, the heaviest.
+         *     the scope is drawn at the scope's level, or the graph's where that is coarser, as one of at
+         *     most 100 `contextNodes`. There are at most 5000 `edges`, the heaviest.
          *
          *     `category`, `kind` and `certainty` (lists) choose which dependencies are counted, never which
          *     elements are drawn. `external` and `test` choose both. A dependency is test code when its
@@ -1217,7 +1226,7 @@ export interface components {
             path?: string;
             /**
              * Format: int64
-             * @description The elements inside it, at any depth.
+             * @description The elements inside it, at any depth. Those a framework declares are not counted.
              */
             size: number;
             /** @description What it, or anything inside it, depends on outside it. */
@@ -2427,9 +2436,9 @@ export interface operations {
                 pageSize?: components["parameters"]["PageSize"];
                 /** @description The level the dependencies are summed at. */
                 level: components["parameters"]["Level"];
-                /** @description The element the dependencies start from. One the revision does not have is `400`. */
+                /** @description The element the dependencies start from. One the revision does not have, or that the level does not draw, is `400`. */
                 sourceId: number;
-                /** @description The element they lead to. One the revision does not have is `400`. */
+                /** @description The element they lead to. One the revision does not have, or that the level does not draw, is `400`. */
                 targetId: number;
                 /** @description The `scopeId` of the graph the edge is from. Left out for a graph without one, and for a row of `listElementDependencies`. */
                 scopeId?: number;

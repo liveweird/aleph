@@ -161,6 +161,9 @@ priv struct SitePageResponse {
     total: i64,
 }
 
+/// A class at `FILE`, say: nothing is drawn there under its name, and no totals would read as none.
+priv fn not_an_end(name: str) -> http.Response { bad_request("${name} names an element that no dependency ends at, at this level") }
+
 priv fn read_sites(id: i64, asked: SiteRequest) -> http.Response needs { sql.Db } fails { sql.Error } {
     let .Some(source) = element_place(id, asked.source_id)? else { return unknown_element("sourceId") }
     let .Some(target) = element_place(id, asked.target_id)? else { return unknown_element("targetId") }
@@ -172,13 +175,11 @@ priv fn read_sites(id: i64, asked: SiteRequest) -> http.Response needs { sql.Db 
         },
         .None => .None,
     }
-    let edge = Edge {
-        level: asked.level,
-        source,
-        source_drawn: end_level(id, source, asked.level, scope)?,
-        target,
-        target_drawn: end_level(id, target, asked.level, scope)?,
-    }
+    let source_drawn = end_drawn(id, source, asked.level, scope)?
+    let target_drawn = end_drawn(id, target, asked.level, scope)?
+    if !can_end(source, source_drawn, target) { return not_an_end("sourceId") }
+    if !can_end(target, target_drawn, source) { return not_an_end("targetId") }
+    let edge = Edge { level: asked.level, source, source_drawn, target, target_drawn, scope }
     let totals = no_totals()
     let listed: i64 = 0
     for found in site_totals(id, edge, asked.filter)?.view_of() {

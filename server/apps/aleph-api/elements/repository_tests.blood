@@ -5,6 +5,35 @@ namespace aleph_api
 /// library. The level columns, ranges, sums and weights are computed here from the elements and
 /// dependencies, so that a test states only what is in the code.
 priv fn seed_sample(revision: i64) needs { sql.Db } fails { sql.Error } {
+    sample_rows(revision)?
+    sample_sums(revision)?
+}
+
+/// The sample with a third module whose files hold modules of their own, as Rust's `mod` makes
+/// them: a namespace inside a file. Its ids follow the sample's.
+priv fn seed_nested(revision: i64) needs { sql.Db } fails { sql.Error } {
+    sample_rows(revision)?
+    seeded_kind("ELEMENT", "rust.module", "NAMESPACE")?
+    let nested: [(i64, i64, str, str, str); 10] = [(28, -1, "jvm.gradle_module", "edge", "edge"), (29, 28, "jvm.package", "a", "a"), (30, 29, "rust.file", "a.rs", "a/a.rs"), (31, 30, "rust.module", "inner", "a::inner"), (32, 31, "rust.function", "f", "a::inner::f"), (33, 28, "jvm.package", "b", "b"), (34, 33, "rust.file", "b.rs", "b/b.rs"), (35, 34, "rust.function", "g", "b::g"), (36, 34, "rust.module", "inner", "b::inner"), (37, 36, "rust.function", "h", "b::inner::h")]
+    for (id, parent, kind, name, qualified) in nested {
+        sample_element(revision, id, parent, kind, name, qualified, false, false)?
+    }
+    let calls: [(i64, i64, str, str, i64, str); 5] = [(35, 32, "rust.calls", "EXACT", 1, "{3}"), (37, 32, "rust.calls", "EXACT", 2, "{9,10}"), (32, 35, "rust.calls", "CANDIDATE", 1, "{5}"), (37, 35, "rust.calls", "EXACT", 1, "{11}"), (34, 31, "kotlin.imports", "EXACT", 1, "{1}")]
+    for (source, target, kind, certainty, places, lines) in calls {
+        sample_dependency(revision, source, target, kind, certainty, places, lines)?
+    }
+    sample_sums(revision)?
+}
+
+priv fn sample_element(revision: i64, id: i64, parent: i64, kind: str, name: str, qualified: str, external: bool, in_tests: bool) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO elements (revision_id, id, parent_id, size, last_id, kind_id, category, is_external, is_test, origin, connections, name, qualified_name, key) SELECT ${revision}, ${id}, nullif(${parent}, -1), 0, CASE WHEN ${external} THEN NULL ELSE CAST(${id} AS INTEGER) END, k.id, k.category, ${external}, ${in_tests}, 'WRITTEN', 0, ${name}, ${qualified}, ${qualified} FROM kinds AS k WHERE k.target = 'ELEMENT' AND k.name = ${kind}".exec()?
+}
+
+priv fn sample_dependency(revision: i64, source: i64, target: i64, kind: str, certainty: str, places: i64, lines: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO dependencies (revision_id, source_id, target_id, kind_id, certainty, count, lines) SELECT ${revision}, ${source}, ${target}, k.id, ${certainty}, ${places}, CAST(${lines} AS INTEGER[]) FROM kinds AS k WHERE k.target = 'DEPENDENCY' AND k.name = ${kind}".exec()?
+}
+
+priv fn sample_rows(revision: i64) needs { sql.Db } fails { sql.Error } {
     for (name, category) in [("jvm.gradle_module", "MODULE"), ("jvm.source_set", "MODULE"), ("jvm.package", "NAMESPACE"), ("jvm.external_group", "MODULE"), ("jvm.external_package", "NAMESPACE"), ("jvm.external_type", "TYPE"), ("jvm.external_callable", "CALLABLE"), ("kotlin.file", "FILE"), ("kotlin.class", "TYPE"), ("kotlin.function", "CALLABLE"), ("kotlin.property", "VALUE"), ("spring.endpoint", "VALUE"), ("rust.file", "FILE"), ("rust.trait", "TYPE"), ("rust.struct", "TYPE"), ("rust.impl", "EXTENSION"), ("rust.function", "CALLABLE")] {
         seeded_kind("ELEMENT", name, category)?
     }
@@ -14,19 +43,21 @@ priv fn seed_sample(revision: i64) needs { sql.Db } fails { sql.Error } {
     // Id, parent (-1 for none), kind, name, qualified name, test code.
     let seeded_elements: [(i64, i64, str, str, str, bool); 28] = [(0, -1, "jvm.gradle_module", "app", "app", false), (1, 0, "jvm.source_set", "main", "app.main", false), (2, 1, "jvm.package", "shop", "shop", false), (3, 2, "kotlin.file", "Order.kt", "shop/Order.kt", false), (4, 3, "kotlin.class", "Order", "shop.Order", false), (5, 4, "kotlin.function", "total", "shop.Order.total", false), (6, 4, "kotlin.property", "id", "shop.Order.id", false), (7, 2, "kotlin.file", "OrderService.kt", "shop/OrderService.kt", false), (8, 7, "kotlin.class", "OrderService", "shop.OrderService", false), (9, 8, "kotlin.function", "place", "shop.OrderService.place", false), (10, 9, "spring.endpoint", "POST /orders", "shop.OrderService.place.endpoint", false), (11, 7, "kotlin.function", "help_me", "shop.help_me", false), (12, -1, "jvm.gradle_module", "core", "core", false), (13, 12, "jvm.package", "bank", "bank", false), (14, 13, "rust.file", "ledger.rs", "bank/ledger.rs", false), (15, 14, "rust.trait", "Ledger", "bank::Ledger", false), (16, 15, "rust.function", "post", "bank::Ledger::post", false), (17, 14, "rust.struct", "Account", "bank::Account", false), (18, 14, "rust.impl", "impl Ledger for Account", "bank::impl#1", false), (19, 18, "rust.function", "post", "bank::Account::post", false), (20, 12, "jvm.source_set", "test", "core.test", true), (21, 20, "jvm.package", "bank", "core.test.bank", true), (22, 21, "rust.file", "tests.rs", "bank/tests.rs", true), (23, 22, "rust.function", "checks_post", "bank::checks_post", true), (24, -1, "jvm.external_group", "org.springframework", "org.springframework", false), (25, 24, "jvm.external_package", "web", "org.springframework.web", false), (26, 25, "jvm.external_type", "RestController", "org.springframework.web.RestController", false), (27, 26, "jvm.external_callable", "build", "org.springframework.web.RestController.build", false)]
     for (id, parent, kind, name, qualified, in_tests) in seeded_elements {
-        let external = id >= 24
-        let _ = sql"INSERT INTO elements (revision_id, id, parent_id, size, last_id, kind_id, category, is_external, is_test, origin, connections, name, qualified_name, key) SELECT ${revision}, ${id}, nullif(${parent}, -1), 0, CASE WHEN ${external} THEN NULL ELSE CAST(${id} AS INTEGER) END, k.id, k.category, ${external}, ${in_tests}, 'WRITTEN', 0, ${name}, ${qualified}, ${qualified} FROM kinds AS k WHERE k.target = 'ELEMENT' AND k.name = ${kind}".exec()?
+        sample_element(revision, id, parent, kind, name, qualified, id >= 24, in_tests)?
     }
     // Source, target, kind, certainty, places, their lines.
-    let seeded_dependencies: [(i64, i64, str, str, i64, str); 19] = [(8, 26, "kotlin.annotated_with", "EXACT", 1, "{3}"), (8, 4, "kotlin.property_type", "EXACT", 2, "{5,6}"), (9, 5, "kotlin.calls", "EXACT", 3, "{10,11,12}"), (9, 6, "kotlin.reads", "CANDIDATE", 1, "{13}"), (9, 4, "kotlin.instantiates", "CONTAINER", 1, "{14}"), (10, 15, "spring.injects", "EXACT", 1, "{9}"), (11, 8, "kotlin.calls", "EXACT", 1, "{30}"), (7, 4, "kotlin.imports", "EXACT", 1, "{1}"), (3, 13, "kotlin.imports", "EXACT", 1, "{2}"), (5, 16, "kotlin.calls", "CANDIDATE", 2, "{20,21}"), (5, 19, "kotlin.calls", "CANDIDATE", 2, "{20,21}"), (9, 27, "kotlin.calls", "EXACT", 1, "{15}"), (9, 9, "kotlin.calls", "EXACT", 1, "{16}"), (18, 15, "rust.implements", "EXACT", 1, "{4}"), (18, 17, "rust.extension_of", "EXACT", 1, "{4}"), (19, 17, "rust.writes", "EXACT", 4, "{6,7,8,9}"), (23, 19, "rust.calls", "EXACT", 2, "{3,4}"), (23, 15, "rust.uses_type", "EXACT", 1, "{2}"), (16, 4, "rust.uses_type", "EXACT", 1, "{8}")]
+    let seeded_dependencies: [(i64, i64, str, str, i64, str); 20] = [(8, 26, "kotlin.annotated_with", "EXACT", 1, "{3}"), (8, 4, "kotlin.property_type", "EXACT", 2, "{5,6}"), (9, 5, "kotlin.calls", "EXACT", 3, "{10,11,12}"), (9, 6, "kotlin.reads", "CANDIDATE", 1, "{13}"), (9, 4, "kotlin.instantiates", "CONTAINER", 1, "{14}"), (10, 15, "spring.injects", "EXACT", 1, "{9}"), (11, 8, "kotlin.calls", "EXACT", 1, "{30}"), (7, 4, "kotlin.imports", "EXACT", 1, "{1}"), (3, 13, "kotlin.imports", "EXACT", 1, "{2}"), (5, 16, "kotlin.calls", "CANDIDATE", 2, "{20,21}"), (5, 19, "kotlin.calls", "CANDIDATE", 2, "{20,21}"), (9, 27, "kotlin.calls", "EXACT", 1, "{15}"), (9, 9, "kotlin.calls", "EXACT", 1, "{16}"), (18, 15, "rust.implements", "EXACT", 1, "{4}"), (18, 17, "rust.extension_of", "EXACT", 1, "{4}"), (19, 17, "rust.writes", "EXACT", 4, "{6,7,8,9}"), (23, 19, "rust.calls", "EXACT", 2, "{3,4}"), (23, 15, "rust.uses_type", "EXACT", 1, "{2}"), (16, 4, "rust.uses_type", "EXACT", 1, "{8}"), (23, 23, "rust.calls", "EXACT", 5, "{20,21,22,23,24}")]
     for (source, target, kind, certainty, places, lines) in seeded_dependencies {
-        let _ = sql"INSERT INTO dependencies (revision_id, source_id, target_id, kind_id, certainty, count, lines) SELECT ${revision}, ${source}, ${target}, k.id, ${certainty}, ${places}, CAST(${lines} AS INTEGER[]) FROM kinds AS k WHERE k.target = 'DEPENDENCY' AND k.name = ${kind}".exec()?
+        sample_dependency(revision, source, target, kind, certainty, places, lines)?
     }
     let _ = sql"UPDATE dependencies SET note = 'by type' WHERE revision_id = $revision AND source_id = 10".exec()?
     let seeded_unresolved: [(i64, i64, str, str, i64, i64, str); 3] = [(0, 9, "kotlin.calls", "NOT_FOUND", 2, 20, "sendMail"), (1, 19, "rust.calls", "RECEIVER_UNKNOWN", 1, 5, "push"), (2, 23, "rust.calls", "TOO_MANY", 1, 6, "assert_eq")]
     for (id, source, kind, reason, places, line, name) in seeded_unresolved {
         let _ = sql"INSERT INTO unresolved_references (revision_id, id, source_id, kind_id, reason, count, first_line, name) SELECT ${revision}, ${id}, ${source}, k.id, ${reason}, ${places}, ${line}, ${name} FROM kinds AS k WHERE k.target = 'DEPENDENCY' AND k.name = ${kind}".exec()?
     }
+}
+
+priv fn sample_sums(revision: i64) needs { sql.Db } fails { sql.Error } {
     derive_columns(revision)?
     let _ = sql"UPDATE elements SET path = 'src/' || name, file_status = CASE WHEN id = 22 THEN 'SYNTAX_ERRORS' ELSE 'INDEXED' END WHERE revision_id = $revision AND category = 'FILE'".exec()?
     // The second pass did not read `ledger.rs`.
@@ -77,6 +108,10 @@ test "elements are searched for text as it is written, and filtered by kind" {
             filter.search = .Some(part.clone())
             assert count_elements(revision, filter)? == 0
         }
+        // Case is folded beyond ASCII, which the columns' own collation would not do.
+        let _ = sql"UPDATE elements SET name = 'Żółw' WHERE revision_id = $revision AND id = 5".exec()?
+        filter.search = .Some("żÓŁ")
+        assert count_elements(revision, filter)? == 1
         filter.search = .None
         filter.kinds = ["rust.impl", "kotlin.object"]
         assert count_elements(revision, filter)? == 1

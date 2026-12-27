@@ -304,6 +304,12 @@ dependencies, 72,000 unresolved rows and 54,000 roll-up rows, so about three min
 
 What the queries need, so that they stay this fast:
 
+- **Every statement planned for its values.** From the sixth run of a prepared statement PostgreSQL may keep one plan
+  for every value, which knows neither the range of ids nor the size of an array, so the API's connections set
+  `plan_cache_mode=force_custom_plan`. A review at 500,000 elements saw the places between two modules go from 0.3 s to
+  0.8 s without it. On 250,000 generated elements the FILE graph of 500 nodes took 10 ms with it and 260 ms without;
+  the NAMESPACE graph of a module was the same within the noise of a busy machine (8 ms more on a quiet one), and the
+  places between two large modules were slower with it, up to 0.4 s against 0.2 s.
 - **JIT off.** The planner cannot tell how many rows a range of ids holds, expects millions, and then spends 1 s
   compiling a query that runs for 0.6 s. The times above hold only with `jit=off` on the API's connections, which the
   API sets itself.

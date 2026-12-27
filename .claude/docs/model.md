@@ -64,6 +64,11 @@ levels are counted when they are asked for.
   namespace level, a module or a namespace at the file level. Any other source with nothing at the level is drawn coarser
   like a target: at the namespace level, a function in a file that sits directly in a module counts for the module.
 - A namespace written inside a file, such as a nested module, has a file around it and is drawn there.
+- **Outside a scope.** An end outside the scope of a graph is drawn at the scope's level, or the graph's where that is
+  coarser, and stands for nothing the scope holds: a module around a source set counts without the set. A graph that
+  reads the stored sums draws in two steps, so in the file graph of a package a dependency on a namespace written inside
+  a file counts for the namespace of that file. The declaration and member graphs of the same scope name the inner
+  namespace: they count from the dependencies themselves. No plugin shipped today nests a namespace in a file.
 - **Inside one node.** A dependency whose two ends are drawn at one node is no edge. It is summed apart, per level, node,
   kind and certainty, and no graph draws it. It is what cohesion will be measured from. It includes what an element says
   about itself, such as recursion.

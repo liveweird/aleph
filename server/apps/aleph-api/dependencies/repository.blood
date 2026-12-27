@@ -11,6 +11,8 @@ pub struct Placed {
     pub walked: Option<str>,
     pub category: str,
     pub module_id: Option<i64>,
+    pub namespace_id: Option<i64>,
+    pub file_id: Option<i64>,
     pub declaration_id: Option<i64>,
 }
 
@@ -19,17 +21,19 @@ priv struct PlaceRecord {
     last_id: Option<i64>,
     category: str,
     module_id: Option<i64>,
+    namespace_id: Option<i64>,
+    file_id: Option<i64>,
     declaration_id: Option<i64>,
 }
 
 pub fn element_place(revision: i64, id: i64) -> Option<Placed> needs { sql.Db } fails { sql.Error } {
-    let found: Option<PlaceRecord> = sql"SELECT last_id, category, module_id, declaration_id FROM elements WHERE revision_id = $revision AND id = $id".query_opt<PlaceRecord>()?
+    let found: Option<PlaceRecord> = sql"SELECT last_id, category, module_id, namespace_id, file_id, declaration_id FROM elements WHERE revision_id = $revision AND id = $id".query_opt<PlaceRecord>()?
     let .Some(element) = found else { return .None }
     let walked: Option<str> = match element.last_id {
         .Some(_) => .None,
         .None => .Some(id_array(ids_inside(revision, id)?)),
     }
-    .Some(Placed { id, last: element.last_id ?? id, walked, category: element.category.clone(), module_id: element.module_id, declaration_id: element.declaration_id })
+    .Some(Placed { id, last: element.last_id ?? id, walked, category: element.category.clone(), module_id: element.module_id, namespace_id: element.namespace_id, file_id: element.file_id, declaration_id: element.declaration_id })
 }
 
 /// The level an element is itself at.
@@ -51,20 +55,18 @@ pub fn held_by(element: Placed, column: sql.Query) -> sql.Query {
     }
 }
 
-priv fn coarseness(level: GraphLevel) -> i64 {
-    match level {
-        .Module => 4,
-        .Namespace => 3,
-        .File => 2,
-        .Declaration => 1,
-        .Member => 0,
-    }
+/// How an end of an edge is drawn.
+@derive(Copy)
+pub struct Drawn {
+    /// The edge's own level, except for a context node, which is drawn at the scope's level where
+    /// that is coarser.
+    pub level: GraphLevel,
+    /// Outside the scope of the graph.
+    pub outside: bool,
 }
 
-/// The level an end of an edge is drawn at. It is the edge's own, except for a context node: an end
-/// outside the scope of the graph, which is drawn at the scope's level where that is coarser.
-pub fn end_level(revision: i64, end: Placed, level: GraphLevel, scope: Option<Placed>) -> GraphLevel needs { sql.Db } fails { sql.Error } {
-    let .Some(around) = scope else { return level }
+pub fn end_drawn(revision: i64, end: Placed, level: GraphLevel, scope: Option<Placed>) -> Drawn needs { sql.Db } fails { sql.Error } {
+    let .Some(around) = scope else { return Drawn { level, outside: false } }
     let inside: bool = match around.walked {
         .Some(_) => {
             let found = false
@@ -75,16 +77,50 @@ pub fn end_level(revision: i64, end: Placed, level: GraphLevel, scope: Option<Pl
         },
         .None => end.id >= around.id && end.id <= around.last,
     }
-    let at = own_level(around)
-    if !inside && coarseness(at) > coarseness(level) { at } else { level }
+    if inside { return Drawn { level, outside: false } }
+    Drawn { level: coarser(level, own_level(around)), outside: true }
 }
 
-/// The elements `o` that the element stands for: those `drawn` draws as it, and for a part of a
-/// module all it holds.
-priv fn stood_for(element: Placed, drawn: GraphLevel) -> sql.Query {
+/// What stands for the element at the level: what [[drawn_at]] is of its row.
+priv fn stand_in(element: Placed, level: GraphLevel) -> i64 {
+    match level {
+        .Module => element.module_id ?? element.id,
+        .Namespace => element.namespace_id ?? element.module_id ?? element.id,
+        .File => element.file_id ?? element.namespace_id ?? element.module_id ?? element.id,
+        .Declaration => element.declaration_id ?? element.file_id ?? element.namespace_id ?? element.module_id ?? element.id,
+        .Member => element.id,
+    }
+}
+
+/// Whether a dependency drawn or listed at its level can end at this element: it stands for itself
+/// there. A source set, which no level draws, ends the rows of its own list, at `MODULE`, where the
+/// other end is not the module it is part of.
+pub fn can_end(element: Placed, drawn: Drawn, other: Placed) -> bool {
+    if is_part(element) {
+        return drawn.level == .Module && !is_part(other) && element.module_id != .Some(other.id)
+    }
+    stand_in(element, drawn.level) == element.id
+}
+
+/// The elements `o` that an end of an edge stands for: those its level draws as it, and for a part
+/// of a module all it holds. An end outside the scope of the graph is drawn as the graph draws it.
+/// Where the graph reads stored sums, that is in two steps: an element is drawn at the edge's level,
+/// and what stands for it there at the end's, so that a file with a namespace in it is counted in the
+/// namespace of the file. What the scope holds has its own nodes, and is not the end's.
+priv fn stood_for(revision: i64, element: Placed, drawn: Drawn, level: GraphLevel, scope: Option<Placed>) -> sql.Query {
     let inside = held_by(element, sql.frag("o.id"))
     if is_part(element) { return inside }
-    sql"${inside} AND ${drawn_at(drawn)} = ${element.id}"
+    let summed = level == .Module || level == .Namespace || level == .File
+    let as_it: sql.Query = if drawn.outside && summed && drawn.level != level {
+        let held = held_by(element, sql.frag("o.id"))
+        sql"${drawn_at(level)} IN (SELECT o.id FROM elements AS o WHERE o.revision_id = $revision AND ${held} AND ${drawn_at(drawn.level)} = ${element.id})"
+    } else {
+        sql"${drawn_at(drawn.level)} = ${element.id}"
+    }
+    let .Some(around) = scope else { return sql"${inside} AND ${as_it}" }
+    if !drawn.outside { return sql"${inside} AND ${as_it}" }
+    let counted: sql.Query = if summed { drawn_at(level) } else { sql.frag("o.id") }
+    sql"${inside} AND ${as_it} AND NOT (${held_by(around, counted)})"
 }
 
 /// The end of a dependency that is the element asked about, and the other one.
@@ -154,10 +190,11 @@ pub fn element_neighbours(revision: i64, element: Placed, outgoing: bool, page: 
 pub struct Edge {
     pub level: GraphLevel,
     pub source: Placed,
-    /// The level the source is drawn at, and below the target's (`end_level`).
-    pub source_drawn: GraphLevel,
+    pub source_drawn: Drawn,
     pub target: Placed,
-    pub target_drawn: GraphLevel,
+    pub target_drawn: Drawn,
+    /// The scope of the graph the edge is of.
+    pub scope: Option<Placed>,
 }
 
 /// The dependencies `r` from what the source stands for to what the target stands for, the sources
@@ -168,7 +205,7 @@ priv fn between(revision: i64, edge: Edge, filter: GraphFilter) -> sql.Query {
         .None => sql.frag(""),
     }
     let itself: sql.Query = if edge.source.id == edge.target.id { sql.frag("AND FALSE") } else { sql.frag("") }
-    sql"(SELECT o.id, o.file_id FROM elements AS o WHERE o.revision_id = $revision AND ${stood_for(edge.source, edge.source_drawn)} ${written_at(edge.level)} ${tested}) AS s JOIN dependencies AS r ON r.revision_id = $revision AND r.source_id = s.id JOIN (SELECT o.id FROM elements AS o WHERE o.revision_id = $revision AND ${stood_for(edge.target, edge.target_drawn)}) AS t ON t.id = r.target_id ${itself} ${counted_rows(filter)}"
+    sql"(SELECT o.id, o.file_id FROM elements AS o WHERE o.revision_id = $revision AND ${stood_for(revision, edge.source, edge.source_drawn, edge.level, edge.scope)} ${written_at(edge.level)} ${tested}) AS s JOIN dependencies AS r ON r.revision_id = $revision AND r.source_id = s.id JOIN (SELECT o.id FROM elements AS o WHERE o.revision_id = $revision AND ${stood_for(revision, edge.target, edge.target_drawn, edge.level, edge.scope)}) AS t ON t.id = r.target_id ${itself} ${counted_rows(filter)}"
 }
 
 @derive(sql.Row, Copy)
@@ -200,5 +237,5 @@ pub struct SiteRecord {
 pub fn page_of_sites(revision: i64, edge: Edge, filter: GraphFilter, page: PageRequest) -> Vec<SiteRecord> needs { sql.Db } fails { sql.Error } {
     let found = between(revision, edge, filter)
     let offset = (page.page - 1) * page.page_size
-    sql"SELECT r.source_id, r.target_id, k.name AS kind, k.category, r.certainty, coalesce(f.path, '') AS path, CAST(u.line AS BIGINT) AS line, r.note FROM ${found} JOIN kinds AS k ON k.id = r.kind_id CROSS JOIN LATERAL unnest(r.lines) WITH ORDINALITY AS u(line, at) LEFT JOIN elements AS f ON f.revision_id = $revision AND f.id = s.file_id ORDER BY r.source_id, r.target_id, k.name, r.certainty, u.at LIMIT ${page.page_size} OFFSET ${offset}".query_as<SiteRecord>()?
+    sql"SELECT r.source_id, r.target_id, k.name AS kind, k.category, r.certainty, coalesce(f.path, '') AS path, CAST(u.line AS BIGINT) AS line, r.note FROM ${found} JOIN kinds AS k ON k.id = r.kind_id CROSS JOIN LATERAL unnest(r.lines) AS u(line) LEFT JOIN elements AS f ON f.revision_id = $revision AND f.id = s.file_id ORDER BY path, line, r.source_id, r.target_id, k.name, r.certainty LIMIT ${page.page_size} OFFSET ${offset}".query_as<SiteRecord>()?
 }

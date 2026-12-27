@@ -85,14 +85,14 @@ test "a graph is drawn at each level, whole or in a scope, with what its filters
         assert drawn("${packages}&test=true", token) == "21 [] "
         // The most connected first, and the answer says it was cut.
         let one = send(.Get, "${packages}&limit=1", token, "").body_text()?
-        assert std.text.contains(one, "\"nodes\":[{\"id\":13,") && std.text.ends_with(one, "\"edges\":[],\"totalNodes\":4,\"truncated\":true,\"contextTruncated\":false,\"edgesTruncated\":false,\"references\":32,\"unresolved\":4}")
+        assert std.text.contains(one, "\"nodes\":[{\"id\":13,") && std.text.ends_with(one, "\"edges\":[],\"totalNodes\":4,\"truncated\":true,\"contextTruncated\":false,\"edgesTruncated\":false,\"references\":37,\"unresolved\":4}")
 
         // Inside a module, what is outside it is drawn as modules.
         assert drawn("${packages}&scopeId=12", token) == "13,21 [0] 21>13 CALL/EXACT=2 TYPE_USE/EXACT=1; 0>13 CALL/CANDIDATE=4 IMPORT/EXACT=1 WIRING/EXACT=1; 13>0 TYPE_USE/EXACT=1"
         assert drawn("${packages}&scopeId=12&external=true", token) == " [] "
         let inside = send(.Get, "${packages}&scopeId=12", token, "").body_text()?
         assert std.text.starts_with(inside, "{\"level\":\"NAMESPACE\",\"scopeId\":12,\"nodes\":[{\"id\":13,\"name\":\"bank\",\"qualifiedName\":\"bank\",\"kind\":\"jvm.package\",\"category\":\"NAMESPACE\",\"external\":false,\"test\":false,\"parent\":{\"id\":12,\"name\":\"core\"},\"dependsOn\":{\"exact\":1,\"container\":0,\"candidate\":0},\"usedBy\":{\"exact\":5,\"container\":0,\"candidate\":4},\"unresolved\":1},")
-        assert std.text.ends_with(inside, "\"totalNodes\":2,\"truncated\":false,\"contextTruncated\":false,\"edgesTruncated\":false,\"references\":12,\"unresolved\":2}")
+        assert std.text.ends_with(inside, "\"totalNodes\":2,\"truncated\":false,\"contextTruncated\":false,\"edgesTruncated\":false,\"references\":17,\"unresolved\":2}")
 
         // Files. A library package is no file, so no edge reaches it at this level.
         assert drawn("${graph}?level=FILE", token) == "3,7,14,22 [] 7>3 ACCESS/CANDIDATE=1 CALL/CONTAINER=1 CALL/EXACT=3 IMPORT/EXACT=1 TYPE_USE/EXACT=2; 22>14 CALL/EXACT=2 TYPE_USE/EXACT=1; 7>14 WIRING/EXACT=1; 14>3 TYPE_USE/EXACT=1; 3>14 CALL/CANDIDATE=4"
@@ -139,15 +139,15 @@ test "a graph is bounded, and says what it left out" {
         seeded_kind("ELEMENT", "jvm.package", "NAMESPACE")?
         seeded_kind("DEPENDENCY", "kotlin.imports", "IMPORT")?
         let _ = sql"INSERT INTO elements (revision_id, id, size, last_id, kind_id, category, is_external, is_test, origin, namespace_id, connections, name, qualified_name, key) SELECT ${revision}, g, 0, g, k.id, k.category, FALSE, FALSE, 'WRITTEN', g, CASE WHEN g = 1 THEN 1000 ELSE 1 END, 'p' || g, 'p' || g, 'p' || g FROM generate_series(1, 102) AS g JOIN kinds AS k ON k.name = 'jvm.package'".exec()?
-        let _ = sql"INSERT INTO dependency_rollups (revision_id, level, source_id, target_id, kind_id, certainty, count, test_count) SELECT ${revision}, 'NAMESPACE', g, 1, k.id, 'EXACT', g, 0 FROM generate_series(2, 102) AS g JOIN kinds AS k ON k.name = 'kotlin.imports'".exec()?
+        let _ = sql"INSERT INTO dependency_rollups (revision_id, level, source_id, target_id, kind_id, certainty, count, test_count) SELECT ${revision}, 'NAMESPACE', g, 1, k.id, 'EXACT', 104 - g, 0 FROM generate_series(2, 102) AS g JOIN kinds AS k ON k.name = 'kotlin.imports'".exec()?
         let graph = "/api/v1/revisions/${revision}/graph?level=NAMESPACE"
 
-        // Package 1 has 101 users outside itself: the lightest one is left out.
+        // Package 1 has 101 users outside itself: the lightest one, which has the highest id, is left out.
         let res = send(.Get, "${graph}&scopeId=1", token, "")
         let scoped = res.json<GraphBody>()?
         assert scoped.nodes.len() == 1 && scoped.context_nodes.len() == 100 && scoped.edges.len() == 100
         assert scoped.context_truncated && !scoped.edges_truncated && !scoped.truncated
-        assert scoped.edges[0].source_id == 102 && scoped.edges[99].source_id == 3
+        assert scoped.edges[0].source_id == 2 && scoped.edges[99].source_id == 101
 
         let _ = sql"INSERT INTO dependency_rollups (revision_id, level, source_id, target_id, kind_id, certainty, count, test_count) SELECT ${revision}, 'NAMESPACE', a, b, k.id, 'CONTAINER', 1, 0 FROM generate_series(2, 73) AS a CROSS JOIN generate_series(2, 73) AS b JOIN kinds AS k ON k.name = 'kotlin.imports' WHERE a <> b".exec()?
         let whole = send(.Get, graph, token, "")
@@ -155,6 +155,36 @@ test "a graph is bounded, and says what it left out" {
         assert all.nodes.len() == 102 && all.context_nodes.len() == 0 && all.edges.len() == 5000
         assert all.edges_truncated && !all.context_truncated && !all.truncated && all.total_nodes == 102
         sql.exec_script("DROP SCHEMA t_graph_bounds CASCADE")?
+    }
+}
+
+/// A statement that fails inside the read transaction answers `500`, and the connection is fit for
+/// the next request: more failures than the pool has connections, then a whole answer.
+@tag("db")
+test "a read that fails part way leaves no connection behind" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_read_failures") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_read_failures")?
+        let admin = add_admin("admin@example.test")?
+        let token = session_of(admin)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_sample(revision)?
+        let path = "/api/v1/revisions/${revision}/dependency-sites?level=DECLARATION&sourceId=8&targetId=4"
+        let whole = send(.Get, path, token, "").body_text()?
+        // The table is gone for the statement that counts the places, after others have read.
+        provide { Meanwhile("SELECT CAST(CASE r.certainty", "ALTER TABLE dependencies RENAME TO gone", "") } {
+            provide { AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+                for _ in 0..12 {
+                    assert send(.Get, path, token, "").status == 500
+                    sql.exec_script("ALTER TABLE gone RENAME TO dependencies")?
+                }
+            }
+        }
+        let res = send(.Get, path, token, "")
+        assert res.status == 200 && res.body_text()? == whole
+        sql.exec_script("DROP SCHEMA t_read_failures CASCADE")?
     }
 }
 
@@ -187,6 +217,20 @@ test "an answer is whole when the revision is swept while it is being read" {
             }
             // The other writer did run: the next request finds the revision gone.
             assert send(.Get, path, token, "").status == 404
+        }
+        // The lists of dependencies, of places and of unresolved names read in one snapshot too: the
+        // rows a statement reads are taken away just before it, and put back just after.
+        for (marker, table, path) in [("WITH rows AS MATERIALIZED", "dependencies", "${base}/elements/5/dependencies?direction=INCOMING"), ("SELECT CAST(CASE r.certainty", "dependencies", "${base}/dependency-sites?level=DECLARATION&sourceId=8&targetId=4"), ("SELECT count(*) FROM unresolved_references", "unresolved_references", "${base}/unresolved-references")] {
+            sql.exec_script(readable)?
+            let whole = send(.Get, path, token, "").body_text()?
+            let taken = "CREATE TABLE kept AS SELECT * FROM ${table}; DELETE FROM ${table}"
+            let back = "INSERT INTO ${table} SELECT * FROM kept; DROP TABLE kept"
+            provide { Meanwhile(marker, taken, back) } {
+                provide { AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+                    let res = send(.Get, path, token, "")
+                    assert res.status == 200 && res.body_text()? == whole
+                }
+            }
         }
         // Rows deleted under the reader are still read, not only a status passed over.
         sql.exec_script(readable)?

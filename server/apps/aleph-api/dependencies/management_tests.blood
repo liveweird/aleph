@@ -172,6 +172,8 @@ test "the places behind a dependency are listed in order, with their totals" {
         let repository = job_target("one", admin)?
         let revision = seeded_revision(repository, admin, "READY", true)?
         seed_sample(revision)?
+        // The places are listed by file and line, whatever order the lines are stored in.
+        let _ = sql"UPDATE dependencies SET lines = CAST('{12,10,11}' AS INTEGER[]) WHERE revision_id = $revision AND source_id = 9 AND target_id = 5".exec()?
         let sites = "/api/v1/revisions/${revision}/dependency-sites"
         let pair = "${sites}?level=DECLARATION&sourceId=8&targetId=4"
 
@@ -179,11 +181,11 @@ test "the places behind a dependency are listed in order, with their totals" {
         let made = "9>4 kotlin.instantiates CONTAINER src/OrderService.kt:14"
         let called = "9>5 kotlin.calls EXACT src/OrderService.kt:10; 9>5 kotlin.calls EXACT src/OrderService.kt:11; 9>5 kotlin.calls EXACT src/OrderService.kt:12"
         let read = "9>6 kotlin.reads CANDIDATE src/OrderService.kt:13"
-        assert place_line(pair, token) == "${typed}; ${made}; ${called}; ${read} [5/1/1 of 7]"
-        assert place_line("${pair}&pageSize=2&page=2", token) == "${made}; 9>5 kotlin.calls EXACT src/OrderService.kt:10 [5/1/1 of 7]"
-        assert place_line("${pair}&category=CALL", token) == "${made}; ${called} [3/1/0 of 4]"
+        assert place_line(pair, token) == "${typed}; ${called}; ${read}; ${made} [5/1/1 of 7]"
+        assert place_line("${pair}&pageSize=2&page=2", token) == "9>5 kotlin.calls EXACT src/OrderService.kt:10; 9>5 kotlin.calls EXACT src/OrderService.kt:11 [5/1/1 of 7]"
+        assert place_line("${pair}&category=CALL", token) == "${called}; ${made} [3/1/0 of 4]"
         assert place_line("${pair}&certainty=CANDIDATE", token) == "${read} [0/0/1 of 1]"
-        assert place_line("${pair}&kind=kotlin.reads&kind=kotlin.instantiates", token) == "${made}; ${read} [0/1/1 of 2]"
+        assert place_line("${pair}&kind=kotlin.reads&kind=kotlin.instantiates", token) == "${read}; ${made} [0/1/1 of 2]"
         assert place_line("${pair}&test=true", token) == " [0/0/0 of 0]"
         // Nothing leads from an element to itself, and nothing the other way.
         assert place_line("${sites}?level=DECLARATION&sourceId=8&targetId=8", token) == " [0/0/0 of 0]"
@@ -196,14 +198,26 @@ test "the places behind a dependency are listed in order, with their totals" {
 
         // Only so many lines are kept; the totals count every place.
         let _ = sql"UPDATE dependencies SET count = 30 WHERE revision_id = $revision AND source_id = 9 AND target_id = 5".exec()?
-        assert place_line("${pair}&category=CALL", token) == "${made}; ${called} [30/1/0 of 4]"
+        assert place_line("${pair}&category=CALL", token) == "${called}; ${made} [30/1/0 of 4]"
+        // Across the elements of the two ends, the files of a pair come one after another.
+        let imported = "3>13 kotlin.imports EXACT src/Order.kt:2"
+        let posted = "5>16 kotlin.calls CANDIDATE src/Order.kt:20; 5>19 kotlin.calls CANDIDATE src/Order.kt:20; 5>16 kotlin.calls CANDIDATE src/Order.kt:21; 5>19 kotlin.calls CANDIDATE src/Order.kt:21"
+        assert place_line("${sites}?level=MODULE&sourceId=0&targetId=12", token) == "${imported}; ${posted}; 10>15 spring.injects EXACT src/OrderService.kt:9 [2/0/4 of 6]"
 
-        for query in ["", "level=DECLARATION", "level=DECLARATION&sourceId=8", "level=DECLARATION&targetId=4", "sourceId=8&targetId=4", "level=CLASS&sourceId=8&targetId=4", "level=FILE&sourceId=x&targetId=4", "level=FILE&sourceId=8&targetId=4&sort=line", "level=FILE&sourceId=8&targetId=4&kind=rust.impl", "level=FILE&sourceId=8&targetId=4&test=1"] {
+        for query in ["", "level=DECLARATION", "level=DECLARATION&sourceId=8", "level=DECLARATION&targetId=4", "sourceId=8&targetId=4", "level=CLASS&sourceId=8&targetId=4", "level=FILE&sourceId=x&targetId=4", "level=FILE&sourceId=8&targetId=4&kind=rust.impl", "level=FILE&sourceId=8&targetId=4&test=1"] {
             assert place_line("${sites}?${query}", token) == "status 400"
         }
         for (query, name) in [("sourceId=99&targetId=4", "sourceId"), ("sourceId=8&targetId=99", "targetId"), ("sourceId=8&targetId=4&scopeId=99", "scopeId")] {
             assert refusal_of("${sites}?level=FILE&${query}", token) == "400 {\"title\":\"Bad Request\",\"status\":400,\"detail\":\"${name} names no element of this revision\"}"
         }
+        // An end the level does not draw is refused: no totals would read as no dependency.
+        for (query, name) in [("level=FILE&sourceId=8&targetId=4", "sourceId"), ("level=FILE&sourceId=7&targetId=4", "targetId"), ("level=DECLARATION&sourceId=9&targetId=4", "sourceId"), ("level=MODULE&sourceId=1&targetId=0", "sourceId"), ("level=MODULE&sourceId=0&targetId=1", "targetId"), ("level=FILE&sourceId=20&targetId=3", "sourceId")] {
+            assert refusal_of("${sites}?${query}", token) == "400 {\"title\":\"Bad Request\",\"status\":400,\"detail\":\"${name} names an element that no dependency ends at, at this level\"}"
+        }
+        // A source set ends the rows of its own list, against other modules.
+        assert send(.Get, "${sites}?level=MODULE&sourceId=20&targetId=0", token, "").status == 200
+        // The list has one order, so `sort` is a parameter it does not know.
+        assert place_line("${pair}&sort=line", token) == place_line(pair, token)
         assert place_line("/api/v1/revisions/2147483647/dependency-sites?level=FILE&sourceId=8&targetId=4", token) == "status 404"
         assert send(.Get, pair, "none", "").status == 401
         sql.exec_script("DROP SCHEMA t_places CASCADE")?
@@ -222,11 +236,11 @@ test "the places add up to every edge of a graph and every row of a list" {
         let token = session_of(admin)?
         let repository = job_target("one", admin)?
         let revision = seeded_revision(repository, admin, "READY", true)?
-        seed_sample(revision)?
+        seed_nested(revision)?
 
         let edges = 0
         for level in ["MODULE", "NAMESPACE", "FILE", "DECLARATION", "MEMBER"] {
-            for scope in -1i64..28i64 {
+            for scope in -1i64..38i64 {
                 let scoped: str = if scope < 0 { "level=${level}" } else { "level=${level}&scopeId=${scope}" }
                 match edges_checked(revision, scoped, scoped, token) {
                     .Ok(n) => edges += n,
@@ -238,7 +252,7 @@ test "the places add up to every edge of a graph and every row of a list" {
 
         let filtered = 0
         for level in ["MODULE", "NAMESPACE", "FILE", "DECLARATION", "MEMBER"] {
-            for scope in ["", "&scopeId=2", "&scopeId=3", "&scopeId=4", "&scopeId=12", "&scopeId=25"] {
+            for scope in ["", "&scopeId=2", "&scopeId=3", "&scopeId=4", "&scopeId=12", "&scopeId=20", "&scopeId=25", "&scopeId=33", "&scopeId=34"] {
                 for filter in ["&certainty=CANDIDATE", "&certainty=EXACT&certainty=CONTAINER", "&category=CALL&category=TYPE_USE", "&kind=kotlin.imports&kind=kotlin.calls", "&test=true", "&test=false", "&external=false"] {
                     let asked = "level=${level}${scope}"
                     match edges_checked(revision, "${asked}${filter}", "${asked}${filter}", token) {
@@ -251,7 +265,7 @@ test "the places add up to every edge of a graph and every row of a list" {
         assert filtered > 300
 
         let rows: i64 = 0
-        for id in 0i64..28i64 {
+        for id in 0i64..38i64 {
             for direction in ["OUTGOING", "INCOMING"] {
                 let res = send(.Get, "/api/v1/revisions/${revision}/elements/${id}/dependencies?direction=${direction}&pageSize=100", token, "")
                 let page = res.json<NeighbourPageBody>()?

@@ -103,7 +103,7 @@ on this: element ids are dense, and those of the repository are in pre-order, so
 `id + 1` to `last_id`. `size` counts fewer where a framework declares elements in between. External elements follow them
 and have no such range, so their `last_id` is NULL.
 
-The API connects with `jit=off` (`indexing.md` says why).
+The API connects with `jit=off` and `plan_cache_mode=force_custom_plan` (`indexing.md` says why).
 
 `elements.connections`, which leaves out what test code writes (`model.md`), is what a graph chooses its nodes by. A roll-up row with `source_id` = `target_id` is a sum inside
 one element: every query of a graph or a list leaves it out.

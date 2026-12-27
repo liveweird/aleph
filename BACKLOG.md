@@ -129,6 +129,12 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Audit dependencies and scan for secrets in CI.** Only the operating system packages of the image are scanned.
 - [new] **Send unknown requests at the public endpoints in CI.** A Blood trap ends the whole API, so the test looks for
   input that causes one.
+- [new] **Limit the heavy reads of one signed-in user.** The API answers one request at a time, so a loop over the
+  largest graph or the places between two modules keeps it from everyone else, and a statement that ran past the 4
+  seconds of its request runs on in the database for up to 5.
+- [new] **Keep the queries fast when the statistics of a revision are missing or old.** The index job takes them before
+  it publishes, but that can fail, and a restored dump has none. A revision the statistics do not know is estimated as
+  one row, and some reads of the graph, the places and the unresolved names then take more than their 5 seconds.
 
 ## Web app
 
