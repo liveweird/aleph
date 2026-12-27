@@ -293,14 +293,17 @@ pub fn Duty.record_history(mut duty: Duty, signals: std.sys.SignalWatcher, mut r
             duty.sum_readings(signals, mut running, revision, ended)?
         } catch {
             NoHistory { .. } => false,
-            sql.Error.UniqueViolation => unread(running.claim.job),
-            sql.Error.ForeignKeyViolation => unread(running.claim.job),
-            sql.Error.Constraint => unread(running.claim.job),
-            sql.Error.Timeout => too_slow(running.claim.job),
+            sql.Error.UniqueViolation => unread(running.claim.job, "history_rules"),
+            sql.Error.ForeignKeyViolation => unread(running.claim.job, "history_rules"),
+            sql.Error.Constraint => unread(running.claim.job, "history_rules"),
+            sql.Error.Timeout => too_slow(running.claim.job, "history_rules"),
             _ => ?,
         }
         std.sys.Stdio.eprintln("level=info job=${running.claim.job} history_rules=${if done { "done" } else { "not_done" }} rules_ms=${(std.sys.Clock.now() - reading) / 1_000_000}")
-        if done { duty.record_changes(signals, mut running, revision, ended, started + budget)? }
+        if done {
+            duty.record_changes(signals, mut running, revision, ended, started + budget)?
+            duty.record_co_changes(signals, mut running, mut opened, revision, ended, started + budget)?
+        }
     }
     ended
 }
@@ -313,23 +316,41 @@ priv fn Duty.record_changes(mut duty: Duty, signals: std.sys.SignalWatcher, mut 
     duty.gather_statistics(signals, mut running, ["elements", "history_paths", "pieces", "piece_changes"])?
     let counted_all = try { duty.count_changes(signals, mut running, revision, ended, until)? } catch {
         NoHistory { .. } => false,
-        sql.Error.UniqueViolation => unread(running.claim.job),
-        sql.Error.ForeignKeyViolation => unread(running.claim.job),
-        sql.Error.Constraint => unread(running.claim.job),
-        sql.Error.Timeout => too_slow(running.claim.job),
+        sql.Error.UniqueViolation => unread(running.claim.job, "changes"),
+        sql.Error.ForeignKeyViolation => unread(running.claim.job, "changes"),
+        sql.Error.Constraint => unread(running.claim.job, "changes"),
+        sql.Error.Timeout => too_slow(running.claim.job, "changes"),
         _ => ?,
     }
     std.sys.Stdio.eprintln("level=info job=${running.claim.job} changes=${if counted_all { "done" } else { "not_done" }} changes_ms=${(std.sys.Clock.now() - started) / 1_000_000}")
 }
 
+/// Counts the files that change together. Without them the revision has all else that the history gives.
+priv fn Duty.record_co_changes(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, mut opened: Opened, revision: i64, ended: HistoryEnd, until: u64) needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    let started = std.sys.Clock.now()
+    duty.gather_statistics(signals, mut running, ["files", "history_paths", "commit_changes", "commit_readings", "change_readings", "dependency_rollups"])?
+    let done = try {
+        duty.count_co_changes(signals, mut running, mut opened, revision, ended, until)?
+        true
+    } catch {
+        NoHistory { .. } => false,
+        sql.Error.UniqueViolation => unread(running.claim.job, "co_changes"),
+        sql.Error.ForeignKeyViolation => unread(running.claim.job, "co_changes"),
+        sql.Error.Constraint => unread(running.claim.job, "co_changes"),
+        sql.Error.Timeout => too_slow(running.claim.job, "co_changes"),
+        _ => ?,
+    }
+    std.sys.Stdio.eprintln("level=info job=${running.claim.job} co_changes=${if done { "done" } else { "not_done" }} co_changes_ms=${(std.sys.Clock.now() - started) / 1_000_000}")
+}
+
 /// The same statement may be fast enough at the next index, and the code is shown until then.
-priv fn too_slow(job: i64) -> bool needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("level=warn job=${job} history_rules=refused cause=timeout")
+priv fn too_slow(job: i64, step: str) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("level=warn job=${job} ${step}=refused cause=timeout")
     false
 }
 
-priv fn unread(job: i64) -> bool needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("level=error job=${job} history_rules=refused cause=constraint")
+priv fn unread(job: i64, step: str) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("level=error job=${job} ${step}=refused cause=constraint")
     false
 }
 

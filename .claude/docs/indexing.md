@@ -124,6 +124,16 @@ through twice, oldest first, once to find which history each element has and onc
   the log says `changes=not_counted`. A statement that takes too long costs the numbers and not the job.
 - Commits are stored before their batch is done once 200,000 changes of declarations are held.
 
+**Files that change together** are counted last (`co_changes.blood`; the rules are in `model.md` section 4). The changes
+of all commits are gone through once, oldest first, and each file of the commit's tree, of any type, gets the commits of
+its history.
+
+- The pairs of one file are counted at a time, so memory follows the changes and the pairs kept, never all pairs.
+- Above the limit the weakest pairs are left out, and the revision says how many.
+- What fails or runs out of time costs the pairs and nothing else: the log says `co_changes=not_done`.
+- Why a pair is set aside is told from the paths (`asides.blood`). Only for pairs that nothing else sets aside are the
+  first 1,000 bytes of the files read, for a mark that a tool wrote them.
+
 The history is not meant to cost the revision. What keeps it from being stored is recorded as `revisions.history`, and the
 revision is published without one, never with a part of it:
 
@@ -188,6 +198,7 @@ only from the last 64 KiB of its message.
 | Changes of declarations in one commit | 500,000 | No element has numbers of changes |
 | The same of all commits that the history reaches | 20,000,000 | The same |
 | Declarations of one file version | 20,000 | What is in the file is not measured |
+| Pairs of files that change together | 200,000 | The weakest are left out, and the revision says how many |
 | Settings files of a revision | 1,000 | `FAILED`, `BUILD_TOO_LARGE` `PROJECT_FILES` |
 | Their text together | 8 MiB | `FAILED`, `BUILD_TOO_LARGE` `PROJECT_TEXT` |
 | Modules of a revision | 10,000 | `FAILED`, `BUILD_TOO_LARGE` `MODULES` |
@@ -299,6 +310,18 @@ work on the machine:
 The three projects have 60,361 pieces and 84,437 changes of them, 26 MB with their indexes. The worker's container was
 seen at no more than 150 MiB. A repository that starts with one commit of the design size, some 1.4 million elements, is
 over the limit of one commit and gets no numbers.
+
+**Files that change together** (two runs of Lettuce and one of the others, on a machine with a load of 30 to 50):
+
+| Measure | Toadie | Flow | Lettuce |
+|---|---|---|---|
+| Pairs | 2,035 | 2,064 | 2,299 |
+| Counted and stored | 0.29 s | 0.29 s | 0.29 to 0.34 s |
+
+A revision takes about 1.1 MB with its indexes, and the worker's container was seen at no more than 116 MiB. All 6,398
+pairs, with their numbers and what the code has between them, are those of the script written before
+(`model.md` section 4). With 200,000 pairs in a revision, made up for the test, the API answers
+a page in 0.05 s and a search in the paths in 0.22 s. Counting a history at the size of the limits was not tried.
 
 **At the size of the limits** only the tables were tried, with 200,000 generated commits and 5 million changes: 1.0 GB,
 most of it `commit_changes`. Marking 5,000 commits took 1.2 s, so 2,000 go in one statement. A rewrite that leaves all

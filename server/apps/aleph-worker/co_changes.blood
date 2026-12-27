@@ -1,0 +1,426 @@
+/// Which files of a revision keep changing together, and what the code has between them
+/// (`.claude/docs/model.md` section 4). It follows from what the commits did to the files of every type
+/// (`history_tables.blood`, `readings_tables.blood`), gone through once, oldest first.
+namespace aleph_worker
+
+/// The version of what is counted here, on the revision. Raised when the same commits would give others.
+pub const CO_CHANGE_RULES: str = "1"
+
+/// A commit that changes more files says little about any two of them, and fewer shared commits are chance.
+/// Both were tried on real projects.
+priv const MOST_FILES: u64 = 50
+priv const FEWEST_SHARED: u64 = 5
+
+/// The counted commits of the history, and the files that each changed.
+pub struct Together {
+    /// The commits, and where the files of each start in `lines`. Those of one end where the next start.
+    priv commits: Vec<i64>,
+    priv starts: Vec<u64>,
+    /// The files, each by its history, once for each commit.
+    priv lines: Vec<u64>,
+    priv too_large: i64,
+}
+
+pub fn Together.new() -> Together { Together { commits: [], starts: [], lines: [], too_large: 0 } }
+
+/// Takes in a commit that changed the files of these histories.
+pub fn Together.add(mut t: Together, commit: i64, changed: std.BTreeSet<u64>) {
+    if changed.len() == 0 { return }
+    if changed.len() > MOST_FILES {
+        t.too_large += 1
+        return
+    }
+    t.commits.push(commit)
+    t.starts.push(t.lines.len())
+    for line in changed.to_vec_cloned() { t.lines.push(line) }
+}
+
+priv fn Together.files_of(t: Together, at: u64) -> (u64, u64) {
+    (t.starts[at], if at + 1 < t.starts.len() { t.starts[at + 1] } else { t.lines.len() })
+}
+
+/// A file of the revision's commit.
+priv struct FileNow { path: str, oid: git.Oid, path_id: i64 }
+
+/// Two files by their places, the first the lower.
+@derive(Copy, Eq, Show)
+pub struct PairFound { first: u64, second: u64, shared: u64, first_changes: u64, second_changes: u64 }
+
+/// By the weaker of the two shares: how much of the changes of each came with the other. A file that everything
+/// changes with is thus not in front. Then by the commits they share, and by the stronger share.
+pub fn stronger(a: PairFound, b: PairFound) -> std.Ordering {
+    let (a_more, a_less) = more_and_less(a)
+    let (b_more, b_less) = more_and_less(b)
+    let weaker = (b.shared * a_more).cmp(a.shared * b_more)
+    if !(weaker is .Equal) { return weaker }
+    if a.shared != b.shared { return b.shared.cmp(a.shared) }
+    if a_less != b_less { return a_less.cmp(b_less) }
+    if a.first != b.first { return a.first.cmp(b.first) }
+    a.second.cmp(b.second)
+}
+
+priv fn more_and_less(pair: PairFound) -> (u64, u64) {
+    if pair.first_changes > pair.second_changes { (pair.first_changes, pair.second_changes) } else { (pair.second_changes, pair.first_changes) }
+}
+
+/// The file that each history belongs to, by its place in `ids`. Two files share one when two branches renamed the same
+/// file to different names: it is that of the one that did not leave, and of none when both are still there, because the
+/// commits of the one would count for the other.
+priv fn owners_of(lines: Lineage, ids: Vec<i64>) -> std.BTreeMap<u64, u64> {
+    let owners: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    let shared: std.BTreeSet<u64> = std.BTreeSet.new()
+    for i in 0..ids.len() {
+        let .Some(line) = lines.line(ids[i]) else { continue }
+        if owners.get_cloned(line) is .Some(holder) {
+            if lines.left.contains(ids[i]) { continue }
+            if !lines.left.contains(ids[holder]) { let _ = shared.insert(line) }
+            let _ = owners.remove(line)
+        }
+        owners.insert(line, i)
+    }
+    for line in shared.to_vec_cloned() { let _ = owners.remove(line) }
+    owners
+}
+
+/// The commits of each file, by its place in the order of the files, as places in `Together.commits`.
+priv fn commits_of_files(t: Together, owners: std.BTreeMap<u64, u64>, files: u64) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    for _ in 0..files { out.push([]) }
+    for at in 0..t.commits.len() {
+        let (from, to) = t.files_of(at)
+        for i in from..to { if owners.get_cloned(t.lines[i]) is .Some(file) { out[file].push(at) } }
+    }
+    out
+}
+
+/// Counts for one file the later ones it changed with. `seen` holds a 0 for each file, before and after.
+priv fn pairs_of(file: u64, t: Together, owners: std.BTreeMap<u64, u64>, commits: Vec<Vec<u64>>, mut seen: Vec<u64>, mut out: Vec<PairFound>) {
+    if commits[file].len() < FEWEST_SHARED { return }
+    let met: Vec<u64> = []
+    for at in commits[file] {
+        let (from, to) = t.files_of(at)
+        for i in from..to {
+            let .Some(other) = owners.get_cloned(t.lines[i]) else { continue }
+            if other <= file || commits[other].len() < FEWEST_SHARED { continue }
+            if seen[other] == 0 { met.push(other) }
+            seen[other] += 1
+        }
+    }
+    for other in met {
+        if seen[other] >= FEWEST_SHARED {
+            out.push(PairFound { first: file, second: other, shared: seen[other], first_changes: commits[file].len(), second_changes: commits[other].len() })
+        }
+        seen[other] = 0
+    }
+}
+
+/// Keeps the strongest `most`, in order, and says how many it dropped.
+priv fn keep_strongest(mut pairs: Vec<PairFound>, most: u64) -> u64 {
+    pairs.sort_by(|a: PairFound, b: PairFound| -> std.Ordering { stronger(a, b) })
+    if pairs.len() <= most { return 0 }
+    let dropped = pairs.len() - most
+    let kept: Vec<PairFound> = []
+    for i in 0..most { kept.push(pairs[i]) }
+    pairs = kept
+    dropped
+}
+
+/// Counts the files that change together and stores them, the component that makes them count at last.
+pub fn Duty.count_co_changes(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, mut opened: Opened, revision: i64, ended: HistoryEnd, until: u64) needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, sql.Error, std.sys.IoError } {
+    let lines = Lineage.new()
+    let together = duty.replay_files(signals, mut running, ended, mut lines, until)?
+    let files = duty.files_now(signals, mut running, mut opened, until)?
+    let ids: Vec<i64> = []
+    for file in files { ids.push(file.path_id) }
+    let owners = owners_of(lines, ids)
+    let commits = commits_of_files(together, owners, files.len())
+    let seen: Vec<u64> = []
+    for _ in 0..files.len() { seen.push(0) }
+    let most = running.limits.co_changes
+    let pairs: Vec<PairFound> = []
+    let dropped: u64 = 0
+    for file in 0..files.len() {
+        duty.keep(signals, mut running)?
+        in_time(until)?
+        pairs_of(file, together, owners, commits, mut seen, mut pairs)
+        if pairs.len() > 2 * most { dropped += keep_strongest(mut pairs, most) }
+    }
+    dropped += keep_strongest(mut pairs, most)
+    let facts = duty.facts_of_pairs(signals, mut running, mut opened, revision, files, pairs, until)?
+    duty.write_co_changes(signals, mut running, revision, files, together, commits, pairs, facts, until)?
+    let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) SELECT $revision, m, k, v FROM (VALUES ('co_changes.commits', 'counted', ${together.commits.len().to_i64()}::BIGINT), ('co_changes.commits', 'too_large', ${together.too_large}), ('co_changes.pairs', 'left_out', ${dropped.to_i64()})) AS c (m, k, v) WHERE v > 0 OR k = 'counted'".exec()?
+    let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, 'co_changes', $CO_CHANGE_RULES)".exec()?
+    std.sys.Stdio.eprintln("level=info job=${running.claim.job} pairs=${pairs.len()} left_out=$dropped")
+}
+
+/// Goes through what all commits did to the files, following each through its renames. Merges are left out: what
+/// they bring together is in the commits they merge.
+priv fn Duty.replay_files(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, ended: HistoryEnd, mut lines: Lineage, until: u64) -> Together needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, sql.Error, std.sys.IoError } {
+    let commits = duty.reached_commits(signals, mut running, ended, until)?
+    let together = Together.new()
+    let from: u64 = 0
+    while from < commits.len() {
+        let to = slice_end(from, commits.len(), COMMITS_AT_ONCE)
+        let ids: Vec<i64> = []
+        for commit in commits[from..to] { ids.push(commit.id) }
+        let chosen = id_array(ids.view_of())
+        let events: Vec<PieceEvent> = []
+        let last: (i64, i64) = (0, 0)
+        loop {
+            duty.keep(signals, mut running)?
+            in_time(until)?
+            let (commit, path) = last
+            // Links and submodules are no files. A change without a reading was not compared, so it counts: only what is known to be mechanical does not.
+            let page = sql"SELECT x.commit_id, x.path_id AS piece_id, r.moved_from, (x.kind = 'ADDED' AND r.moved_from IS NULL) AS added, x.kind = 'DELETED' AS removed, (x.kind <> 'DELETED' AND x.entry = 'FILE' AND COALESCE(r.nature, 'REAL') = 'REAL') AS changed, FALSE AS unread FROM commit_changes x JOIN commit_readings k ON k.commit_id = x.commit_id AND k.kind <> 'MERGE' LEFT JOIN change_readings r ON r.commit_id = x.commit_id AND r.path_id = x.path_id WHERE x.commit_id = ANY(CAST($chosen AS BIGINT[])) AND (x.commit_id, x.path_id) > ($commit, $path) ORDER BY x.commit_id, x.path_id LIMIT $CHANGE_PAGE".query_as<PieceEvent>()?
+            for event in page {
+                if events.len() > 0 && events[0].commit_id != event.commit_id {
+                    take_files(events, mut lines, mut together)
+                    events.clear()
+                }
+                events.push(event)
+                last = (event.commit_id, event.piece_id)
+            }
+            if page.len().to_i64() < CHANGE_PAGE { break }
+        }
+        if events.len() > 0 { take_files(events, mut lines, mut together) }
+        from = to
+    }
+    together
+}
+
+/// Takes in what one commit did.
+priv fn take_files(events: Vec<PieceEvent>, mut lines: Lineage, mut together: Together) {
+    let of = lines.step(events.view_of())
+    let changed: std.BTreeSet<u64> = std.BTreeSet.new()
+    for i in 0..events.len() { if events[i].changed { let _ = changed.insert(of[i]) } }
+    together.add(events[0].commit_id, changed)
+}
+
+/// The files of any type in the revision's commit, by path.
+priv fn Duty.files_now(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, mut opened: Opened, until: u64) -> Vec<FileNow> needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, sql.Error, std.sys.IoError } {
+    // Against nothing, a tree adds all its files.
+    let all = Comparison.new(opened.tree, [], running.limits)
+    while all.step(mut opened)? {
+        duty.keep(signals, mut running)?
+        in_time(until)?
+    }
+    let oids: std.BTreeMap<str, git.Oid> = std.BTreeMap.new()
+    let paths: Vec<str> = []
+    for change in all.changes {
+        let .Some(oid) = change.after else { continue }
+        if !(change.entry is .File) { continue }
+        if oids.contains(change.path) { continue }
+        oids.insert(change.path.clone(), oid)
+        paths.push(change.path.clone())
+    }
+    paths.sort()
+    let repository = running.claim.repository
+    let files: Vec<FileNow> = []
+    let from: u64 = 0
+    while from < paths.len() {
+        duty.keep(signals, mut running)?
+        in_time(until)?
+        let to = slice_end(from, paths.len(), running.limits.batch_rows)
+        let asked = text_array(paths[from..to])
+        // One that no commit names came with something the history could not list, and has no changes.
+        for row in sql"SELECT id, path FROM history_paths WHERE repository_id = $repository AND path = ANY(CAST($asked AS TEXT[])) ORDER BY path".query_as<PathRow>()? {
+            let .Some(oid) = oids.get_cloned(row.path) else { continue }
+            files.push(FileNow { path: row.path.clone(), oid, path_id: row.id })
+        }
+        from = to
+    }
+    files
+}
+
+@derive(sql.Row)
+priv struct ParsedFile { path: str, element_id: Option<i64>, whole: bool, is_test: bool, generated: bool }
+
+@derive(sql.Row, Copy)
+priv struct Joined { place: i64, sure: bool }
+
+/// What is known of the files in pairs, by place, and of the pairs, in their order.
+priv struct PairFacts {
+    elements: std.BTreeMap<u64, i64>,
+    dependencies: Vec<Option<str>>,
+    asides: Vec<Option<Aside>>,
+}
+
+priv fn Duty.facts_of_pairs(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, mut opened: Opened, revision: i64, files: Vec<FileNow>, pairs: Vec<PairFound>, until: u64) -> PairFacts needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, sql.Error, std.sys.IoError } {
+    let places = files_in(pairs)
+    let by_path: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let paths: Vec<str> = []
+    for place in places {
+        by_path.insert(files[place].path.clone(), place)
+        paths.push(files[place].path.clone())
+    }
+    let facts = PairFacts { elements: std.BTreeMap.new(), dependencies: [], asides: [] }
+    let parsed: std.BTreeSet<u64> = std.BTreeSet.new()
+    let read: std.BTreeSet<u64> = std.BTreeSet.new()
+    let tests: std.BTreeSet<u64> = std.BTreeSet.new()
+    let generated: std.BTreeSet<u64> = std.BTreeSet.new()
+    let from: u64 = 0
+    while from < paths.len() {
+        duty.keep(signals, mut running)?
+        in_time(until)?
+        let to = slice_end(from, paths.len(), running.limits.batch_rows)
+        let asked = text_array(paths[from..to])
+        for row in sql"SELECT f.path, f.element_id, (f.references_read AND f.status = 'INDEXED') AS whole, e.is_test, e.origin = 'GENERATED' AS generated FROM files f JOIN elements e ON e.revision_id = f.revision_id AND e.id = f.element_id WHERE f.revision_id = $revision AND f.path = ANY(CAST($asked AS TEXT[]))".query_as<ParsedFile>()? {
+            let .Some(place) = by_path.get_cloned(row.path) else { continue }
+            let .Some(element) = row.element_id else { continue }
+            facts.elements.insert(place, element)
+            let _ = parsed.insert(place)
+            // What stands in a part that could not be parsed is not known.
+            if row.whole { let _ = read.insert(place) }
+            if row.is_test { let _ = tests.insert(place) }
+            if row.generated { let _ = generated.insert(place) }
+        }
+        from = to
+    }
+    for place in places { if !parsed.contains(place) && is_test_path(files[place].path) { let _ = tests.insert(place) } }
+    // Whether a tool wrote a file is asked only where nothing else sets the pair aside, and once.
+    let asked: std.BTreeSet<u64> = std.BTreeSet.new()
+    for pair in pairs {
+        let (one, other) = (files[pair.first].path.clone(), files[pair.second].path.clone())
+        let aside: Option<Aside> = if tests.contains(pair.first) || tests.contains(pair.second) {
+            .Some(.Test)
+        } else if is_document(one) || is_document(other) {
+            .Some(.Document)
+        } else if are_translations(one, other) {
+            .Some(.Translation)
+        } else {
+            for place in [pair.first, pair.second] {
+                if !asked.insert(place) { continue }
+                duty.keep(signals, mut running)?
+                in_time(until)?
+                if is_generated(mut opened, files[place].oid, running.limits.max_file_bytes)? { let _ = generated.insert(place) }
+            }
+            if generated.contains(pair.first) || generated.contains(pair.second) { .Some(.Generated) } else { .None }
+        }
+        facts.asides.push(aside)
+        let told = read.contains(pair.first) && read.contains(pair.second)
+        facts.dependencies.push(if told { .Some("NONE") } else { .None })
+    }
+    from = 0
+    while from < pairs.len() {
+        duty.keep(signals, mut running)?
+        in_time(until)?
+        let to = slice_end(from, pairs.len(), running.limits.batch_rows)
+        let numbers: Vec<i64> = []
+        let sources: Vec<i64> = []
+        let targets: Vec<i64> = []
+        for i in from..to {
+            let .Some(one) = facts.elements.get_cloned(pairs[i].first) else { continue }
+            let .Some(other) = facts.elements.get_cloned(pairs[i].second) else { continue }
+            for (source, target) in [(one, other), (other, one)] {
+                numbers.push(i.to_i64())
+                sources.push(source)
+                targets.push(target)
+            }
+        }
+        for row in joined_by_code(revision, numbers, sources, targets)? {
+            facts.dependencies[row.place.to_u64()] = .Some(if row.sure { "SURE" } else { "POSSIBLE" })
+        }
+        from = to
+    }
+    facts
+}
+
+/// Which of these pairs of files a dependency leads through, from the source to the target, and whether one is sure.
+priv fn joined_by_code(revision: i64, places: Vec<i64>, sources: Vec<i64>, targets: Vec<i64>) -> Vec<Joined> needs { sql.Db } fails { sql.Error } {
+    let (all_places, all_sources, all_targets) = (id_array(places.view_of()), id_array(sources.view_of()), id_array(targets.view_of()))
+    sql"SELECT p.place, bool_or(d.certainty <> 'CANDIDATE') AS sure FROM unnest(CAST($all_places AS BIGINT[]), CAST($all_sources AS INTEGER[]), CAST($all_targets AS INTEGER[])) AS p (place, source, target) JOIN dependency_rollups d ON d.revision_id = $revision AND d.level = 'FILE' AND d.source_id = p.source AND d.target_id = p.target GROUP BY p.place ORDER BY p.place".query_as<Joined>()?
+}
+
+/// The files that are in some pair, by place.
+priv fn files_in(pairs: Vec<PairFound>) -> Vec<u64> {
+    let places: std.BTreeSet<u64> = std.BTreeSet.new()
+    for pair in pairs {
+        let _ = places.insert(pair.first)
+        let _ = places.insert(pair.second)
+    }
+    places.to_vec_cloned()
+}
+
+/// Whether a file says that a tool wrote it. One that is too large to be read, damaged, or no file at all does not.
+priv fn is_generated(mut opened: Opened, oid: git.Oid, most: u64) -> bool needs { std.sys.Fs } fails { NoHistory } {
+    let size = match undamaged(try opened.header(oid))? { .Some(.Some(found)) => found.size, _ => return false }
+    if size > most { return false }
+    match undamaged(try opened.blob(oid))? { .Some(content) => says_generated(content.view_of()), .None => false }
+}
+
+/// A commit of a file, by its path of today.
+@derive(Copy)
+priv struct FileCommit { path: i64, commit: i64 }
+
+priv fn Duty.write_co_changes(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64, files: Vec<FileNow>, together: Together, commits: Vec<Vec<u64>>, pairs: Vec<PairFound>, facts: PairFacts, until: u64) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, sql.Error, std.sys.IoError } {
+    let most = running.limits.batch_rows
+    let rows: Vec<FileCommit> = []
+    for place in files_in(pairs) {
+        for at in commits[place] {
+            rows.push(FileCommit { path: files[place].path_id, commit: together.commits[at] })
+            if rows.len() < most { continue }
+            duty.keep(signals, mut running)?
+            in_time(until)?
+            if !write_file_commits(running, revision, rows)? { fail halt_of(running)? }
+            rows.clear()
+        }
+    }
+    if rows.len() > 0 && !write_file_commits(running, revision, rows)? { fail halt_of(running)? }
+    let from: u64 = 0
+    while from < pairs.len() {
+        duty.keep(signals, mut running)?
+        in_time(until)?
+        let to = slice_end(from, pairs.len(), most)
+        if !write_pairs(running, revision, files, pairs, facts, from, to)? { fail halt_of(running)? }
+        from = to
+    }
+}
+
+priv fn write_file_commits(running: Running, revision: i64, rows: Vec<FileCommit>) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> bool {
+        provide { sql.InTx(tx.id()) } {
+            if !held(running.claim, now_ms(), running.limits.lease_ms)? { return false }
+            insert_file_commits(revision, rows)?
+        }
+        true
+    })?
+}
+
+priv fn insert_file_commits(revision: i64, rows: Vec<FileCommit>) needs { sql.Db } fails { sql.Error } {
+    let columns: Vec<str> = ["revision_id", "path_id", "commit_id"]
+    let _ = sql.insert_many("co_change_commits", columns.view_of(), rows.view_of(), |row, mut values| {
+        values.push(sql.int(revision))
+        values.push(sql.int(row.path))
+        values.push(sql.int(row.commit))
+    })?
+}
+
+priv fn write_pairs(running: Running, revision: i64, files: Vec<FileNow>, pairs: Vec<PairFound>, facts: PairFacts, from: u64, to: u64) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> bool {
+        provide { sql.InTx(tx.id()) } {
+            if !held(running.claim, now_ms(), running.limits.lease_ms)? { return false }
+            insert_pairs(revision, files, pairs, facts, from, to)?
+        }
+        true
+    })?
+}
+
+priv fn insert_pairs(revision: i64, files: Vec<FileNow>, pairs: Vec<PairFound>, facts: PairFacts, from: u64, to: u64) needs { sql.Db } fails { sql.Error } {
+    let columns: Vec<str> = ["revision_id", "id", "first_path_id", "second_path_id", "first_element_id", "second_element_id", "shared", "first_changes", "second_changes", "dependency", "aside"]
+    let ids: Vec<u64> = []
+    for i in from..to { ids.push(i) }
+    let _ = sql.insert_many("co_changes", columns.view_of(), ids.view_of(), |i, mut values| {
+        let pair = pairs[i]
+        values.push(sql.int(revision))
+        values.push(sql.int(i.to_i64()))
+        values.push(sql.int(files[pair.first].path_id))
+        values.push(sql.int(files[pair.second].path_id))
+        values.push(match facts.elements.get_cloned(pair.first) { .Some(id) => sql.int(id), .None => sql.null() })
+        values.push(match facts.elements.get_cloned(pair.second) { .Some(id) => sql.int(id), .None => sql.null() })
+        values.push(sql.int(pair.shared.to_i64()))
+        values.push(sql.int(pair.first_changes.to_i64()))
+        values.push(sql.int(pair.second_changes.to_i64()))
+        values.push(match facts.dependencies[i] { .Some(word) => sql.text(word), .None => sql.null() })
+        values.push(match facts.asides[i] { .Some(aside) => sql.text(aside_word(aside)), .None => sql.null() })
+    })?
+}
