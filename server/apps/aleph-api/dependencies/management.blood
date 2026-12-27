@@ -180,27 +180,30 @@ priv fn read_sites(id: i64, asked: SiteRequest) -> http.Response needs { sql.Db 
     if !can_end(source, source_drawn, target) { return not_an_end("sourceId") }
     if !can_end(target, target_drawn, source) { return not_an_end("targetId") }
     let edge = Edge { level: asked.level, source, source_drawn, target, target_drawn, scope }
+    let sites = page_of_sites(id, edge, asked.filter, asked.page)?
     let totals = no_totals()
     let listed: i64 = 0
-    for found in site_totals(id, edge, asked.filter)?.view_of() {
-        let certainty: str = if found.certainty_rank == 0 { "EXACT" } else if found.certainty_rank == 1 { "CONTAINER" } else { "CANDIDATE" }
-        totals = added(totals, certainty, found.places)
-        listed += found.listed
+    // Every row carries the totals, and there is always one.
+    if sites.len() > 0 {
+        totals = DependencyTotals { exact: sites[0].exact_places, container: sites[0].container_places, candidate: sites[0].candidate_places }
+        listed = sites[0].listed
     }
-    let sites = page_of_sites(id, edge, asked.filter, asked.page)?
     let ids: std.BTreeSet<i64> = std.BTreeSet.new()
     let wanted: Vec<i64> = []
     for site in sites.view_of() {
-        for end in [site.source_id, site.target_id] {
-            if ids.insert(end) { wanted.push(end) }
+        for found in [site.source_id, site.target_id] {
+            if found is .Some(end) && ids.insert(end) { wanted.push(end) }
         }
     }
     let refs: Vec<ElementRef> = if wanted.len() > 0 { element_refs(id, wanted)? } else { [] }
     let items: Vec<SiteResponse> = []
     for site in sites.view_of() {
+        let .Some(from) = site.source_id else { continue }
+        let .Some(to) = site.target_id else { continue }
         items.push(SiteResponse {
-            source: ref_of(refs.view_of(), site.source_id), target: ref_of(refs.view_of(), site.target_id), kind: site.kind.clone(),
-            category: site.category.clone(), certainty: site.certainty.clone(), path: site.path.clone(), line: site.line, note: site.note.clone(),
+            source: ref_of(refs.view_of(), from), target: ref_of(refs.view_of(), to), kind: site.kind.clone() ?? "",
+            category: site.category.clone() ?? "", certainty: site.certainty.clone() ?? "", path: site.path.clone() ?? "",
+            line: site.line ?? 0, note: site.note.clone(),
         })
     }
     http.Response.json(200, SitePageResponse { items, totals, page: asked.page.page, page_size: asked.page.page_size, total: listed })

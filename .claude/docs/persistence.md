@@ -146,7 +146,10 @@ publishes. While a table lists every revision it holds in its statistics, which 
 revision it has not seen is estimated at one row, and a join of its elements and dependencies becomes a cross product:
 on Toadie and Flow `listDependencySites` then ended after 4 s with 503 and the graph took 1.4 to 2.8 s, against 10 to
 40 ms once analyzed. Autovacuum does the same work only up to a minute later. A failed `ANALYZE` is logged and the
-revision is published.
+revision is published. The graph, the places, the lists of dependencies and the unresolved names do not
+rest on these statistics ("What the queries need" in `indexing.md`). The reads of the elements themselves still do: at
+400,000 elements one element took 313 ms and a search by name 143 ms in a revision the statistics did not know, against
+1 ms analyzed.
 
 - `ANALYZE` of the four tables took 180 to 354 ms a job on Toadie, Flow and Lettuce, with up to nine revisions held. It
   reads a sample of 30,000 rows a table, so it does not grow with the table past that.

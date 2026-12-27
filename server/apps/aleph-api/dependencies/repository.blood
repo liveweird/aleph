@@ -9,6 +9,8 @@ pub struct Placed {
     /// lists what is inside it.
     pub last: i64,
     pub walked: Option<str>,
+    /// How many ids [[held_by]] allows: the element and what is inside it.
+    pub size: i64,
     pub category: str,
     pub module_id: Option<i64>,
     pub namespace_id: Option<i64>,
@@ -27,13 +29,19 @@ priv struct PlaceRecord {
 }
 
 pub fn element_place(revision: i64, id: i64) -> Option<Placed> needs { sql.Db } fails { sql.Error } {
-    let found: Option<PlaceRecord> = sql"SELECT last_id, category, module_id, namespace_id, file_id, declaration_id FROM elements WHERE revision_id = $revision AND id = $id".query_opt<PlaceRecord>()?
+    let found: Option<PlaceRecord> = sql"SELECT last_id, category, module_id, namespace_id, file_id, declaration_id FROM elements WHERE revision_id = ${hidden_revision(revision)} AND id = $id".query_opt<PlaceRecord>()?
     let .Some(element) = found else { return .None }
+    let last = element.last_id ?? id
+    let size: i64 = last - id + 1
     let walked: Option<str> = match element.last_id {
         .Some(_) => .None,
-        .None => .Some(id_array(ids_inside(revision, id)?)),
+        .None => {
+            let found = ids_inside(revision, id)?
+            size = found.len().to_i64()
+            .Some(id_array(found))
+        },
     }
-    .Some(Placed { id, last: element.last_id ?? id, walked, category: element.category.clone(), module_id: element.module_id, namespace_id: element.namespace_id, file_id: element.file_id, declaration_id: element.declaration_id })
+    .Some(Placed { id, last, walked, size, category: element.category.clone(), module_id: element.module_id, namespace_id: element.namespace_id, file_id: element.file_id, declaration_id: element.declaration_id })
 }
 
 /// The level an element is itself at.
@@ -112,8 +120,9 @@ priv fn stood_for(revision: i64, element: Placed, drawn: Drawn, level: GraphLeve
     if is_part(element) { return inside }
     let summed = level == .Module || level == .Namespace || level == .File
     let as_it: sql.Query = if drawn.outside && summed && drawn.level != level {
+        // What stands for `o` at the edge's level is read by its id, and stands in turn at the end's.
         let held = held_by(element, sql.frag("o.id"))
-        sql"${drawn_at(level)} IN (SELECT o.id FROM elements AS o WHERE o.revision_id = $revision AND ${held} AND ${drawn_at(drawn.level)} = ${element.id})"
+        sql"EXISTS (SELECT 1 FROM (SELECT * FROM elements AS e WHERE e.revision_id = ${hidden_revision(revision)} AND e.id = ${drawn_at(level)} OFFSET 0) AS o WHERE ${held} AND ${drawn_at(drawn.level)} = ${element.id})"
     } else {
         sql"${drawn_at(drawn.level)} = ${element.id}"
     }
@@ -141,7 +150,7 @@ priv fn neighbour_rows(revision: i64, element: Placed, outgoing: bool) -> sql.Qu
             _ => sql.frag("r.level = 'FILE'"),
         }
         let (_, far) = end_columns(outgoing)
-        return sql"SELECT ${other} AS other, r.kind_id, r.certainty, sum(r.count) AS places FROM dependency_rollups AS r WHERE r.revision_id = $revision AND ${summed} AND ${own} = ${element.id} AND ${far} <> ${element.id} GROUP BY 1, 2, 3"
+        return sql"SELECT ${other} AS other, r.kind_id, r.certainty, sum(r.count) AS places FROM dependency_rollups AS r WHERE r.revision_id = ${hidden_revision(revision)} AND ${summed} AND ${own} = ${element.id} AND ${far} <> ${element.id} GROUP BY 1, 2, 3"
     }
     // A member stands for itself; a declaration and a part of a module for all they hold.
     let alone = level == .Member && !part
@@ -152,7 +161,7 @@ priv fn neighbour_rows(revision: i64, element: Placed, outgoing: bool) -> sql.Qu
         .Some(module) if part => sql"AND ${drawn_at(level)} <> ${module}",
         _ => sql.frag(""),
     }
-    sql"SELECT ${drawn_at(level)} AS other, r.kind_id, r.certainty, sum(r.count) AS places FROM dependencies AS r JOIN elements AS o ON o.revision_id = r.revision_id AND o.id = ${other} WHERE r.revision_id = $revision AND ${mine} AND ${theirs} ${written} ${beside} GROUP BY 1, 2, 3"
+    sql"SELECT ${drawn_at(level)} AS other, r.kind_id, r.certainty, sum(r.count) AS places FROM dependencies AS r JOIN elements AS o ON o.revision_id = r.revision_id AND o.id = ${other} WHERE r.revision_id = ${hidden_revision(revision)} AND ${mine} AND ${theirs} ${written} ${beside} GROUP BY 1, 2, 3"
 }
 
 /// One certainty and kind of one row of the list. A page past the end is one row with the total and
@@ -181,7 +190,7 @@ pub fn element_neighbours(revision: i64, element: Placed, outgoing: bool, page: 
     let key = page.sort[0]
     let by_name = key.field == "name"
     // The names are read only when they sort the list.
-    let named: sql.Query = if by_name { sql"JOIN elements AS e ON e.revision_id = $revision AND e.id = p.other" } else { sql.frag("") }
+    let named: sql.Query = if by_name { sql"JOIN elements AS e ON e.revision_id = ${hidden_revision(revision)} AND e.id = p.other" } else { sql.frag("") }
     let offset = (page.page - 1) * page.page_size
     sql"WITH rows AS MATERIALIZED (${rows}), per AS MATERIALIZED (SELECT other, coalesce(sum(places) FILTER (WHERE certainty <> 'CANDIDATE'), 0) AS firm FROM rows GROUP BY other), page AS MATERIALIZED (SELECT p.other, row_number() OVER (ORDER BY ${neighbour_order(key)}) AS at FROM per AS p ${named} ORDER BY ${neighbour_order(key)} LIMIT ${page.page_size} OFFSET ${offset}) SELECT t.total, p.other, k.name AS kind, k.category, d.certainty, CAST(d.places AS BIGINT) AS places FROM (SELECT count(*) AS total FROM per) AS t LEFT JOIN page AS p ON TRUE LEFT JOIN rows AS d ON d.other = p.other LEFT JOIN kinds AS k ON k.id = d.kind_id ORDER BY p.at, k.category, k.name, d.certainty".query_as<NeighbourRecord>()?
 }
@@ -199,43 +208,61 @@ pub struct Edge {
 
 /// The dependencies `r` from what the source stands for to what the target stands for, the sources
 /// `s` with them. Nothing leads from an element to itself.
+///
+/// The end that can stand for fewer elements drives: its elements are listed, each is probed for its
+/// dependencies with the other end, and each dependency is probed for whether the other end stands
+/// for it. So the work follows the smaller end and what is found, and no list of one end has to be
+/// built and searched, which PostgreSQL does quickly only while the list fits its memory.
 priv fn between(revision: i64, edge: Edge, filter: GraphFilter) -> sql.Query {
+    let by_source = edge.source.size <= edge.target.size
+    let other = if by_source { edge.target } else { edge.source }
+    // A range of ids narrows the probe's index to the other end. A walked list would be searched
+    // through it id by id, so it is left to the probe of each dependency.
+    let toward: sql.Query = match other.walked {
+        .Some(_) => sql.frag(""),
+        .None => {
+            let column: sql.Query = if by_source { sql.frag("r.target_id") } else { sql.frag("r.source_id") }
+            sql"AND ${held_by(other, column)}"
+        },
+    }
     let tested: sql.Query = match filter.test_code {
         .Some(wanted) => sql"AND o.is_test = ${wanted}",
         .None => sql.frag(""),
     }
+    let sources = sql"elements AS o WHERE o.revision_id = ${hidden_revision(revision)}"
+    let source_stands = stood_for(revision, edge.source, edge.source_drawn, edge.level, edge.scope)
+    let target_stands = stood_for(revision, edge.target, edge.target_drawn, edge.level, edge.scope)
     let itself: sql.Query = if edge.source.id == edge.target.id { sql.frag("AND FALSE") } else { sql.frag("") }
-    sql"(SELECT o.id, o.file_id FROM elements AS o WHERE o.revision_id = $revision AND ${stood_for(revision, edge.source, edge.source_drawn, edge.level, edge.scope)} ${written_at(edge.level)} ${tested}) AS s JOIN dependencies AS r ON r.revision_id = $revision AND r.source_id = s.id JOIN (SELECT o.id FROM elements AS o WHERE o.revision_id = $revision AND ${stood_for(revision, edge.target, edge.target_drawn, edge.level, edge.scope)}) AS t ON t.id = r.target_id ${itself} ${counted_rows(filter)}"
+    let kept = sql"${itself} ${toward} ${counted_rows(filter)}"
+    if by_source {
+        return sql"(SELECT o.id, o.file_id FROM ${sources} AND ${source_stands} ${written_at(edge.level)} ${tested} ORDER BY o.id OFFSET 0) AS s CROSS JOIN LATERAL (SELECT * FROM dependencies AS r WHERE r.revision_id = ${hidden_revision(revision)} AND r.source_id = s.id ${kept} ORDER BY r.source_id, r.target_id OFFSET 0) AS r CROSS JOIN LATERAL (SELECT o.id FROM elements AS o WHERE o.revision_id = ${hidden_revision(revision)} AND o.id = r.target_id AND (${target_stands}) IS TRUE ORDER BY o.id OFFSET 0) AS t"
+    }
+    sql"(SELECT o.id FROM ${sources} AND ${target_stands} ORDER BY o.id OFFSET 0) AS t CROSS JOIN LATERAL (SELECT * FROM dependencies AS r WHERE r.revision_id = ${hidden_revision(revision)} AND r.target_id = t.id ${kept} ORDER BY r.target_id, r.source_id OFFSET 0) AS r CROSS JOIN LATERAL (SELECT o.id, o.file_id FROM elements AS o WHERE o.revision_id = ${hidden_revision(revision)} AND o.id = r.source_id AND (${source_stands}) IS TRUE ${written_at(edge.level)} ${tested} ORDER BY o.id OFFSET 0) AS s"
 }
 
-@derive(sql.Row, Copy)
-pub struct SiteTotal {
-    pub certainty_rank: i64,
-    pub places: i64,
-    /// The places whose line is kept, which are the ones listed.
-    pub listed: i64,
-}
-
-/// The places behind the dependencies asked for, by certainty: 0 exact, 1 container, 2 candidate.
-pub fn site_totals(revision: i64, edge: Edge, filter: GraphFilter) -> Vec<SiteTotal> needs { sql.Db } fails { sql.Error } {
-    let found = between(revision, edge, filter)
-    sql"SELECT CAST(CASE r.certainty WHEN 'EXACT' THEN 0 WHEN 'CONTAINER' THEN 1 ELSE 2 END AS BIGINT) AS certainty_rank, CAST(sum(r.count) AS BIGINT) AS places, CAST(sum(cardinality(r.lines)) AS BIGINT) AS listed FROM ${found} GROUP BY r.certainty".query_as<SiteTotal>()?
-}
-
+/// One place of a page, with the totals of all of them. A page that lists no place is one row with
+/// the totals and nothing else.
 @derive(sql.Row)
 pub struct SiteRecord {
-    pub source_id: i64,
-    pub target_id: i64,
-    pub kind: str,
-    pub category: str,
-    pub certainty: str,
-    pub path: str,
-    pub line: i64,
+    pub exact_places: i64,
+    pub container_places: i64,
+    pub candidate_places: i64,
+    /// The places whose line is kept, which are the ones listed.
+    pub listed: i64,
+    pub source_id: Option<i64>,
+    pub target_id: Option<i64>,
+    pub kind: Option<str>,
+    pub category: Option<str>,
+    pub certainty: Option<str>,
+    pub path: Option<str>,
+    pub line: Option<i64>,
     pub note: Option<str>,
 }
 
+/// The places behind the dependencies asked for, a page of them by file and line. One statement
+/// finds the dependencies once: PostgreSQL holds them, and only the totals and the page leave it.
 pub fn page_of_sites(revision: i64, edge: Edge, filter: GraphFilter, page: PageRequest) -> Vec<SiteRecord> needs { sql.Db } fails { sql.Error } {
     let found = between(revision, edge, filter)
     let offset = (page.page - 1) * page.page_size
-    sql"SELECT r.source_id, r.target_id, k.name AS kind, k.category, r.certainty, coalesce(f.path, '') AS path, CAST(u.line AS BIGINT) AS line, r.note FROM ${found} JOIN kinds AS k ON k.id = r.kind_id CROSS JOIN LATERAL unnest(r.lines) AS u(line) LEFT JOIN elements AS f ON f.revision_id = $revision AND f.id = s.file_id ORDER BY path, line, r.source_id, r.target_id, k.name, r.certainty LIMIT ${page.page_size} OFFSET ${offset}".query_as<SiteRecord>()?
+    sql"WITH found AS MATERIALIZED (SELECT r.source_id, r.target_id, r.kind_id, r.certainty, r.count, r.lines, r.note, s.file_id FROM ${found}), totals AS (SELECT CAST(coalesce(sum(count) FILTER (WHERE certainty = 'EXACT'), 0) AS BIGINT) AS exact_places, CAST(coalesce(sum(count) FILTER (WHERE certainty = 'CONTAINER'), 0) AS BIGINT) AS container_places, CAST(coalesce(sum(count) FILTER (WHERE certainty = 'CANDIDATE'), 0) AS BIGINT) AS candidate_places, CAST(coalesce(sum(cardinality(lines)), 0) AS BIGINT) AS listed FROM found), page AS (SELECT r.source_id, r.target_id, k.name AS kind, k.category, r.certainty, coalesce(f.path, '') AS path, CAST(u.line AS BIGINT) AS line, r.note FROM found AS r JOIN kinds AS k ON k.id = r.kind_id CROSS JOIN LATERAL unnest(r.lines) AS u(line) LEFT JOIN LATERAL (SELECT f.path FROM elements AS f WHERE f.revision_id = ${hidden_revision(revision)} AND f.id = r.file_id ORDER BY f.id OFFSET 0) AS f ON TRUE ORDER BY path, line, r.source_id, r.target_id, k.name, r.certainty LIMIT ${page.page_size} OFFSET ${offset}) SELECT t.exact_places, t.container_places, t.candidate_places, t.listed, p.source_id, p.target_id, p.kind, p.category, p.certainty, p.path, p.line, p.note FROM totals AS t LEFT JOIN page AS p ON TRUE ORDER BY p.path, p.line, p.source_id, p.target_id, p.kind, p.certainty".query_as<SiteRecord>()?
 }

@@ -1,5 +1,12 @@
 /// The graph of a revision: which elements stand for it at a level, and the dependencies between
 /// them. The queries are shaped by measurements (`.claude/docs/indexing.md`).
+///
+/// PostgreSQL estimates a revision it has no statistics of as one row, and would then read a table
+/// again for every row joined to it. So the revision is hidden from the planner
+/// ([[hidden_revision]]), and every join of the large tables is written as `LATERAL (... OFFSET 0)`,
+/// which keeps each row a probe of its own, whatever number of rows the planner expects. Which index
+/// a probe takes is still the planner's choice. An `ORDER BY` steers it only on a column the probe
+/// does not fix by equality.
 namespace aleph_api
 
 /// How elements are grouped. Each element stands at its nearest ancestor of the sort, itself
@@ -84,7 +91,7 @@ priv struct ScopeRecord {
 }
 
 pub fn graph_scope(revision: i64, id: i64) -> Option<GraphScope> needs { sql.Db } fails { sql.Error } {
-    let found: Option<ScopeRecord> = sql"SELECT last_id, category, declaration_id, refs, unresolved FROM elements WHERE revision_id = $revision AND id = $id".query_opt<ScopeRecord>()?
+    let found: Option<ScopeRecord> = sql"SELECT last_id, category, declaration_id, refs, unresolved FROM elements WHERE revision_id = ${hidden_revision(revision)} AND id = $id".query_opt<ScopeRecord>()?
     let .Some(element) = found else { return .None }
     let level: GraphLevel = if element.category == "MODULE" {
         .Module
@@ -106,7 +113,7 @@ pub fn graph_scope(revision: i64, id: i64) -> Option<GraphScope> needs { sql.Db 
 
 /// An external element and everything inside it, found parent by parent.
 pub fn ids_inside(revision: i64, id: i64) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
-    ids_of(sql"WITH RECURSIVE inside AS (SELECT $id::integer AS id UNION ALL SELECT e.id FROM inside AS i JOIN elements AS e ON e.revision_id = $revision AND e.parent_id = i.id) SELECT id FROM inside".query_as<IdRecord>()?)
+    ids_of(sql"WITH RECURSIVE inside AS (SELECT $id::integer AS id UNION ALL SELECT e.id FROM inside AS i CROSS JOIN LATERAL (SELECT e.id FROM elements AS e WHERE e.revision_id = ${hidden_revision(revision)} AND e.parent_id = i.id ORDER BY e.parent_id, e.id OFFSET 0) AS e) SELECT id FROM inside".query_as<IdRecord>()?)
 }
 
 /// What a graph is asked to show and count.
@@ -142,12 +149,12 @@ priv fn shown_elements(filter: GraphFilter, alias_is_context: bool) -> sql.Query
 }
 
 pub fn count_graph_nodes(revision: i64, level: GraphLevel, scope: Option<GraphScope>, filter: GraphFilter) -> i64 needs { sql.Db } fails { sql.Error } {
-    sql"SELECT count(*) FROM elements AS e WHERE e.revision_id = $revision ${inside_scope(scope)} ${of_level(level)} ${shown_elements(filter, false)}".scalar<i64>()?
+    sql"SELECT count(*) FROM elements AS e WHERE e.revision_id = ${hidden_revision(revision)} ${inside_scope(scope)} ${of_level(level)} ${shown_elements(filter, false)}".scalar<i64>()?
 }
 
 /// The `limit` nodes with the most connections inside the repository.
 pub fn most_connected(revision: i64, level: GraphLevel, scope: Option<GraphScope>, filter: GraphFilter, limit: i64) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
-    ids_of(sql"SELECT e.id FROM elements AS e WHERE e.revision_id = $revision ${inside_scope(scope)} ${of_level(level)} ${shown_elements(filter, false)} ORDER BY e.connections DESC, e.dep_in DESC, e.id LIMIT ${limit}".query_as<IdRecord>()?)
+    ids_of(sql"SELECT e.id FROM elements AS e WHERE e.revision_id = ${hidden_revision(revision)} ${inside_scope(scope)} ${of_level(level)} ${shown_elements(filter, false)} ORDER BY e.connections DESC, e.dep_in DESC, e.id LIMIT ${limit}".query_as<IdRecord>()?)
 }
 
 @derive(sql.Row)
@@ -173,7 +180,7 @@ pub struct NodeRecord {
 
 /// The elements `ids`, each with the element of a coarser level a graph can frame it in.
 pub fn graph_elements(revision: i64, ids: [i64]) -> Vec<NodeRecord> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT e.id, e.name, e.qualified_name, k.name AS kind, e.category, e.is_external AS external, e.is_test, up.id AS parent_id, up.name AS parent_name, e.file_status, e.out_exact, e.out_container, e.out_candidate, e.in_exact, e.in_container, e.in_candidate, e.unresolved FROM elements AS e JOIN kinds AS k ON k.id = e.kind_id LEFT JOIN elements AS up ON up.revision_id = e.revision_id AND up.id = CASE e.category WHEN 'MODULE' THEN NULL WHEN 'NAMESPACE' THEN e.module_id WHEN 'FILE' THEN coalesce(e.namespace_id, e.module_id) ELSE coalesce(nullif(e.declaration_id, e.id), e.file_id, e.namespace_id, e.module_id) END WHERE e.revision_id = $revision AND e.id = ANY(CAST(${id_array(ids)} AS INTEGER[])) ORDER BY e.connections DESC, e.dep_in DESC, e.id".query_as<NodeRecord>()?
+    sql"SELECT e.id, e.name, e.qualified_name, k.name AS kind, e.category, e.is_external AS external, e.is_test, up.id AS parent_id, up.name AS parent_name, e.file_status, e.out_exact, e.out_container, e.out_candidate, e.in_exact, e.in_container, e.in_candidate, e.unresolved FROM elements AS e JOIN kinds AS k ON k.id = e.kind_id LEFT JOIN LATERAL (SELECT u.id, u.name FROM elements AS u WHERE u.revision_id = ${hidden_revision(revision)} AND u.id = CASE e.category WHEN 'MODULE' THEN NULL WHEN 'NAMESPACE' THEN e.module_id WHEN 'FILE' THEN coalesce(e.namespace_id, e.module_id) ELSE coalesce(nullif(e.declaration_id, e.id), e.file_id, e.namespace_id, e.module_id) END ORDER BY u.id OFFSET 0) AS up ON TRUE WHERE e.revision_id = ${hidden_revision(revision)} AND e.id = ANY(CAST(${id_array(ids)} AS INTEGER[])) ORDER BY e.connections DESC, e.dep_in DESC, e.id".query_as<NodeRecord>()?
 }
 
 /// The places between two nodes of one category and certainty.
@@ -209,18 +216,29 @@ pub fn counted_rows(filter: GraphFilter) -> sql.Query {
 pub fn graph_edges(revision: i64, level: GraphLevel, scope: Option<GraphScope>, nodes: [i64], filter: GraphFilter) -> Vec<EdgeRecord> needs { sql.Db } fails { sql.Error } {
     if level == .Declaration && scope is .Some(inside) { return declaration_edges(revision, inside, nodes, filter)? }
     let chosen = sql"nodes AS MATERIALIZED (SELECT unnest(CAST(${id_array(nodes)} AS INTEGER[])) AS id),"
-    ranked_edges(revision, chosen, summed_rows(revision, level, scope, filter), filter)?
+    ranked_edges(revision, chosen, summed_rows(revision, level, scope, nodes, filter), filter)?
 }
 
-/// Where the rows of a level are and what they count: a sum per pair for the three coarse levels,
-/// the dependencies themselves for members.
-priv fn summed_table(level: GraphLevel) -> sql.Query {
-    match level {
-        .Module => sql.frag("dependency_rollups AS r ON r.level = 'MODULE' AND"),
-        .Namespace => sql.frag("dependency_rollups AS r ON r.level = 'NAMESPACE' AND"),
-        .File => sql.frag("dependency_rollups AS r ON r.level = 'FILE' AND"),
-        .Declaration | .Member => sql.frag("dependencies AS r ON"),
+/// The rows `r` of one level that start or end at `node`: a sum per pair for the three coarse
+/// levels, the dependencies themselves for members. The condition on that end leads into its index.
+priv fn rows_at(revision: i64, level: GraphLevel, node: sql.Query, by_source: bool, filter: GraphFilter) -> sql.Query {
+    let table: sql.Query = match level {
+        .Module => sql.frag("dependency_rollups AS r WHERE r.level = 'MODULE' AND"),
+        .Namespace => sql.frag("dependency_rollups AS r WHERE r.level = 'NAMESPACE' AND"),
+        .File => sql.frag("dependency_rollups AS r WHERE r.level = 'FILE' AND"),
+        .Declaration | .Member => sql.frag("dependencies AS r WHERE"),
     }
+    let (end, order): (sql.Query, sql.Query) = if by_source {
+        (sql.frag("r.source_id"), sql.frag("r.source_id, r.target_id"))
+    } else {
+        (sql.frag("r.target_id"), sql.frag("r.target_id, r.source_id"))
+    }
+    sql"CROSS JOIN LATERAL (SELECT * FROM ${table} r.revision_id = ${hidden_revision(revision)} AND ${end} = ${node} ${summed_test(level, filter.test_code)} ${counted_rows(filter)} ORDER BY ${order} OFFSET 0) AS r"
+}
+
+/// The element `column` names, as `o`: `drawn` is what stands for it at the level.
+priv fn drawn_end(revision: i64, column: sql.Query, level: GraphLevel, written: sql.Query) -> sql.Query {
+    sql"CROSS JOIN LATERAL (SELECT ${drawn_at(level)} AS drawn FROM elements AS o WHERE o.revision_id = ${hidden_revision(revision)} AND o.id = ${column} ${written} ORDER BY o.id OFFSET 0) AS o"
 }
 
 priv fn summed_count(level: GraphLevel, test_code: Option<bool>) -> sql.Query {
@@ -236,21 +254,23 @@ priv fn summed_count(level: GraphLevel, test_code: Option<bool>) -> sql.Query {
 priv fn summed_test(level: GraphLevel, test_code: Option<bool>) -> sql.Query {
     let .Some(wanted) = test_code else { return sql.frag("") }
     if level == .Declaration || level == .Member {
-        return sql"AND EXISTS (SELECT 1 FROM elements AS w WHERE w.revision_id = r.revision_id AND w.id = r.source_id AND w.is_test = ${wanted})"
+        return sql"AND (SELECT w.is_test FROM elements AS w WHERE w.revision_id = r.revision_id AND w.id = r.source_id ORDER BY w.id) = ${wanted}"
     }
     if wanted { sql.frag("AND r.test_count > 0") } else { sql.frag("AND r.count > r.test_count") }
 }
 
 /// The rows of one level: those among the nodes, and inside a scope those that leave it or come
 /// into it, their outside end drawn at the scope's level or the graph's, the coarser one.
-priv fn summed_rows(revision: i64, level: GraphLevel, scope: Option<GraphScope>, filter: GraphFilter) -> sql.Query {
-    let among = sql"SELECT r.source_id, r.target_id, r.kind_id, r.certainty, ${summed_count(level, filter.test_code)} AS count, CAST(NULL AS INTEGER) AS context FROM nodes AS n JOIN ${summed_table(level)} r.revision_id = $revision AND r.source_id = n.id WHERE r.target_id IN (SELECT id FROM nodes) ${summed_test(level, filter.test_code)} ${counted_rows(filter)}"
+priv fn summed_rows(revision: i64, level: GraphLevel, scope: Option<GraphScope>, nodes: [i64], filter: GraphFilter) -> sql.Query {
+    // The nodes are tested as an array, not joined: the test must not turn into a join the planner
+    // chooses a method for.
+    let among = sql"SELECT r.source_id, r.target_id, r.kind_id, r.certainty, ${summed_count(level, filter.test_code)} AS count, CAST(NULL AS INTEGER) AS context FROM nodes AS n ${rows_at(revision, level, sql.frag("n.id"), true, filter)} WHERE r.target_id = ANY(CAST(${id_array(nodes)} AS INTEGER[]))"
     let .Some(inside) = scope else { return among }
     let beyond = coarser(level, inside.level)
-    let leaving = sql"SELECT r.source_id, ${drawn_at(beyond)}, r.kind_id, r.certainty, ${summed_count(level, filter.test_code)}, ${drawn_at(beyond)} FROM nodes AS n JOIN ${summed_table(level)} r.revision_id = $revision AND r.source_id = n.id JOIN elements AS o ON o.revision_id = r.revision_id AND o.id = r.target_id WHERE r.target_id NOT BETWEEN ${inside.id} AND ${inside.last} ${summed_test(level, filter.test_code)} ${counted_rows(filter)}"
+    let leaving = sql"SELECT r.source_id, o.drawn, r.kind_id, r.certainty, ${summed_count(level, filter.test_code)}, o.drawn FROM nodes AS n ${rows_at(revision, level, sql.frag("n.id"), true, filter)} ${drawn_end(revision, sql.frag("r.target_id"), beyond, sql.frag(""))} WHERE r.target_id NOT BETWEEN ${inside.id} AND ${inside.last}"
     // The sums leave these sources out already; the dependencies themselves hold them.
     let written: sql.Query = if level == .Member { written_at(level) } else { sql.frag("") }
-    let coming = sql"SELECT ${drawn_at(beyond)}, r.target_id, r.kind_id, r.certainty, ${summed_count(level, filter.test_code)}, ${drawn_at(beyond)} FROM nodes AS n JOIN ${summed_table(level)} r.revision_id = $revision AND r.target_id = n.id JOIN elements AS o ON o.revision_id = r.revision_id AND o.id = r.source_id WHERE r.source_id NOT BETWEEN ${inside.id} AND ${inside.last} ${written} ${summed_test(level, filter.test_code)} ${counted_rows(filter)}"
+    let coming = sql"SELECT o.drawn, r.target_id, r.kind_id, r.certainty, ${summed_count(level, filter.test_code)}, o.drawn FROM nodes AS n ${rows_at(revision, level, sql.frag("n.id"), false, filter)} ${drawn_end(revision, sql.frag("r.source_id"), beyond, written)} WHERE r.source_id NOT BETWEEN ${inside.id} AND ${inside.last}"
     sql"${among} UNION ALL ${leaving} UNION ALL ${coming}"
 }
 
@@ -259,8 +279,8 @@ priv fn summed_rows(revision: i64, level: GraphLevel, scope: Option<GraphScope>,
 priv fn declaration_edges(revision: i64, scope: GraphScope, nodes: [i64], filter: GraphFilter) -> Vec<EdgeRecord> needs { sql.Db } fails { sql.Error } {
     // An external declaration's members have no range: they are found parent by parent.
     let members: sql.Query = match scope.walked {
-        .None => sql"members AS MATERIALIZED (SELECT e.id, n.id AS node, e.is_test FROM elements AS n JOIN elements AS e ON e.revision_id = n.revision_id AND e.id BETWEEN n.id AND n.last_id WHERE n.revision_id = $revision AND n.id = ANY(CAST(${id_array(nodes)} AS INTEGER[])))",
-        .Some(_) => sql"members AS (SELECT e.id, e.id AS node, e.is_test FROM elements AS e WHERE e.revision_id = $revision AND e.id = ANY(CAST(${id_array(nodes)} AS INTEGER[])) UNION ALL SELECT e.id, m.node, e.is_test FROM members AS m JOIN elements AS e ON e.revision_id = $revision AND e.parent_id = m.id)",
+        .None => sql"members AS MATERIALIZED (SELECT e.id, n.id AS node, e.is_test FROM (SELECT d.id, d.last_id FROM elements AS d WHERE d.revision_id = ${hidden_revision(revision)} AND d.id = ANY(CAST(${id_array(nodes)} AS INTEGER[])) ORDER BY d.id OFFSET 0) AS n CROSS JOIN LATERAL (SELECT e.id, e.is_test FROM elements AS e WHERE e.revision_id = ${hidden_revision(revision)} AND e.id BETWEEN n.id AND n.last_id ORDER BY e.id OFFSET 0) AS e)",
+        .Some(_) => sql"members AS (SELECT e.id, e.id AS node, e.is_test FROM elements AS e WHERE e.revision_id = ${hidden_revision(revision)} AND e.id = ANY(CAST(${id_array(nodes)} AS INTEGER[])) UNION ALL SELECT e.id, m.node, e.is_test FROM members AS m CROSS JOIN LATERAL (SELECT e.id, e.is_test FROM elements AS e WHERE e.revision_id = ${hidden_revision(revision)} AND e.parent_id = m.id ORDER BY e.parent_id, e.id OFFSET 0) AS e)",
     }
     let test_leaving: sql.Query = match filter.test_code {
         .Some(wanted) => sql"AND m.is_test = ${wanted}",
@@ -270,13 +290,13 @@ priv fn declaration_edges(revision: i64, scope: GraphScope, nodes: [i64], filter
         .Some(wanted) => sql"AND o.is_test = ${wanted}",
         .None => sql.frag(""),
     }
-    let before = sql"RECURSIVE nodes AS MATERIALIZED (SELECT unnest(CAST(${id_array(nodes)} AS INTEGER[])) AS id), ${members}, leaving AS MATERIALIZED (SELECT m.node, r.target_id, r.kind_id, r.certainty, sum(r.count) AS count FROM members AS m CROSS JOIN LATERAL (SELECT * FROM dependencies AS r WHERE r.revision_id = $revision AND r.source_id = m.id ${counted_rows(filter)} OFFSET 0) AS r WHERE TRUE ${test_leaving} GROUP BY m.node, r.target_id, r.kind_id, r.certainty),"
+    let before = sql"RECURSIVE nodes AS MATERIALIZED (SELECT unnest(CAST(${id_array(nodes)} AS INTEGER[])) AS id), ${members}, leaving AS MATERIALIZED (SELECT m.node, r.target_id, r.kind_id, r.certainty, sum(r.count) AS count FROM members AS m CROSS JOIN LATERAL (SELECT * FROM dependencies AS r WHERE r.revision_id = ${hidden_revision(revision)} AND r.source_id = m.id ${counted_rows(filter)} ORDER BY r.source_id, r.target_id OFFSET 0) AS r WHERE TRUE ${test_leaving} GROUP BY m.node, r.target_id, r.kind_id, r.certainty),"
     let beyond = coarser(.Declaration, scope.level)
-    let inside = sql"o.id BETWEEN ${scope.id} AND ${scope.last}"
-    let target: sql.Query = sql"CASE WHEN ${inside} THEN ${drawn_at(.Declaration)} ELSE ${drawn_at(beyond)} END"
-    let inside_too = sql"o.id BETWEEN ${scope.id} AND ${scope.last}"
-    let context: sql.Query = sql"CASE WHEN ${inside_too} THEN NULL ELSE ${drawn_at(beyond)} END"
-    let out = sql"SELECT l.node AS source_id, ${target} AS target_id, l.kind_id, l.certainty, l.count, ${context} AS context FROM leaving AS l JOIN elements AS o ON o.revision_id = $revision AND o.id = l.target_id"
+    let held = sql"l.target_id BETWEEN ${scope.id} AND ${scope.last}"
+    let target: sql.Query = sql"CASE WHEN ${held} THEN ${drawn_at(.Declaration)} ELSE ${drawn_at(beyond)} END"
+    let held_too = sql"l.target_id BETWEEN ${scope.id} AND ${scope.last}"
+    let context: sql.Query = sql"CASE WHEN ${held_too} THEN NULL ELSE ${drawn_at(beyond)} END"
+    let out = sql"SELECT l.node AS source_id, o.target_id, l.kind_id, l.certainty, l.count, o.context FROM leaving AS l CROSS JOIN LATERAL (SELECT ${target} AS target_id, ${context} AS context FROM elements AS o WHERE o.revision_id = ${hidden_revision(revision)} AND o.id = l.target_id ORDER BY o.id OFFSET 0) AS o"
     let below = coming_rows(revision, beyond, sql"r.source_id < ${scope.id}", test_coming, filter)
     let above = coming_rows(revision, beyond, sql"r.source_id > ${scope.last}", test_coming, filter)
     ranked_edges(revision, before, sql"${out} UNION ALL ${below} UNION ALL ${above}", filter)?
@@ -284,14 +304,15 @@ priv fn declaration_edges(revision: i64, scope: GraphScope, nodes: [i64], filter
 
 /// What comes into the declarations from one side of the scope.
 priv fn coming_rows(revision: i64, beyond: GraphLevel, side: sql.Query, test_coming: sql.Query, filter: GraphFilter) -> sql.Query {
-    sql"SELECT ${drawn_at(beyond)}, m.node, r.kind_id, r.certainty, r.count, ${drawn_at(beyond)} FROM members AS m CROSS JOIN LATERAL (SELECT * FROM dependencies AS r WHERE r.revision_id = $revision AND r.target_id = m.id AND ${side} ${counted_rows(filter)} OFFSET 0) AS r JOIN elements AS o ON o.revision_id = $revision AND o.id = r.source_id WHERE TRUE ${written_at(.Declaration)} ${test_coming}"
+    let written = written_at(.Declaration)
+    sql"SELECT o.drawn, m.node, r.kind_id, r.certainty, r.count, o.drawn FROM members AS m CROSS JOIN LATERAL (SELECT * FROM dependencies AS r WHERE r.revision_id = ${hidden_revision(revision)} AND r.target_id = m.id AND ${side} ${counted_rows(filter)} ORDER BY r.target_id, r.source_id OFFSET 0) AS r ${drawn_end(revision, sql.frag("r.source_id"), beyond, sql"${written} ${test_coming}")}"
 }
 
 /// Adds the rows up by pair and category, keeps the heaviest ends outside the scope, and ranks the
 /// pairs that are left. Each pair's weight is summed by a window, not by joining the rows with their
 /// own ranking, which PostgreSQL plans as a comparison of every row with every pair.
 priv fn ranked_edges(revision: i64, before: sql.Query, raw: sql.Query, filter: GraphFilter) -> Vec<EdgeRecord> needs { sql.Db } fails { sql.Error } {
-    sql"WITH ${before} raw AS (${raw}), agg AS MATERIALIZED (SELECT a.source_id, a.target_id, k.category, a.certainty, a.context, sum(a.count) AS places FROM raw AS a JOIN kinds AS k ON k.id = a.kind_id WHERE a.source_id <> a.target_id GROUP BY a.source_id, a.target_id, k.category, a.certainty, a.context), outside AS MATERIALIZED (SELECT a.context AS id, coalesce(sum(a.places) FILTER (WHERE a.certainty <> 'CANDIDATE'), 0) AS firm FROM agg AS a JOIN elements AS c ON c.revision_id = $revision AND c.id = a.context WHERE TRUE ${shown_elements(filter, true)} GROUP BY a.context), kept AS MATERIALIZED (SELECT id FROM outside ORDER BY firm DESC, id LIMIT ${MAX_CONTEXT}), weighed AS (SELECT a.source_id, a.target_id, a.category, a.certainty, a.places, coalesce(sum(a.places) FILTER (WHERE a.certainty <> 'CANDIDATE') OVER pair, 0) AS firm, sum(a.places) OVER pair AS every FROM agg AS a WHERE (a.source_id IN (SELECT id FROM nodes) OR a.source_id IN (SELECT id FROM kept)) AND (a.target_id IN (SELECT id FROM nodes) OR a.target_id IN (SELECT id FROM kept)) WINDOW pair AS (PARTITION BY a.source_id, a.target_id)), numbered AS MATERIALIZED (SELECT w.*, dense_rank() OVER (ORDER BY w.firm DESC, w.every DESC, w.source_id, w.target_id) AS at FROM weighed AS w) SELECT source_id, target_id, category, certainty, CAST(places AS BIGINT) AS places, (SELECT count(*) FROM outside) AS outside_total, (SELECT max(at) FROM numbered) AS pair_total FROM numbered WHERE at <= ${MAX_EDGES} ORDER BY at, category, certainty".query_as<EdgeRecord>()?
+    sql"WITH ${before} raw AS (${raw}), agg AS MATERIALIZED (SELECT a.source_id, a.target_id, k.category, a.certainty, a.context, sum(a.count) AS places FROM raw AS a JOIN kinds AS k ON k.id = a.kind_id WHERE a.source_id <> a.target_id GROUP BY a.source_id, a.target_id, k.category, a.certainty, a.context), outside AS MATERIALIZED (SELECT a.context AS id, coalesce(sum(a.places) FILTER (WHERE a.certainty <> 'CANDIDATE'), 0) AS firm FROM agg AS a CROSS JOIN LATERAL (SELECT c.id FROM elements AS c WHERE c.revision_id = ${hidden_revision(revision)} AND c.id = a.context ${shown_elements(filter, true)} ORDER BY c.id OFFSET 0) AS c GROUP BY a.context), kept AS MATERIALIZED (SELECT id FROM outside ORDER BY firm DESC, id LIMIT ${MAX_CONTEXT}), weighed AS (SELECT a.source_id, a.target_id, a.category, a.certainty, a.places, coalesce(sum(a.places) FILTER (WHERE a.certainty <> 'CANDIDATE') OVER pair, 0) AS firm, sum(a.places) OVER pair AS every FROM agg AS a WHERE (a.source_id IN (SELECT id FROM nodes) OR a.source_id IN (SELECT id FROM kept)) AND (a.target_id IN (SELECT id FROM nodes) OR a.target_id IN (SELECT id FROM kept)) WINDOW pair AS (PARTITION BY a.source_id, a.target_id)), numbered AS MATERIALIZED (SELECT w.*, dense_rank() OVER (ORDER BY w.firm DESC, w.every DESC, w.source_id, w.target_id) AS at FROM weighed AS w) SELECT source_id, target_id, category, certainty, CAST(places AS BIGINT) AS places, (SELECT count(*) FROM outside) AS outside_total, (SELECT max(at) FROM numbered) AS pair_total FROM numbered WHERE at <= ${MAX_EDGES} ORDER BY at, category, certainty".query_as<EdgeRecord>()?
 }
 
 @derive(sql.Row, Copy)
@@ -302,5 +323,5 @@ pub struct ReferenceTotals {
 
 /// The references of the whole revision: those of the elements at the top cover all of them.
 pub fn revision_references(revision: i64) -> ReferenceTotals needs { sql.Db } fails { sql.Error } {
-    sql"SELECT CAST(coalesce(sum(refs), 0) AS BIGINT) AS refs, CAST(coalesce(sum(unresolved), 0) AS BIGINT) AS unresolved FROM elements WHERE revision_id = $revision AND parent_id IS NULL AND NOT is_external".query_one<ReferenceTotals>()?
+    sql"SELECT CAST(coalesce(sum(refs), 0) AS BIGINT) AS refs, CAST(coalesce(sum(unresolved), 0) AS BIGINT) AS unresolved FROM elements WHERE revision_id = ${hidden_revision(revision)} AND parent_id IS NULL AND NOT is_external".query_one<ReferenceTotals>()?
 }

@@ -151,9 +151,9 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Limit the heavy reads of one signed-in user.** The API answers one request at a time, so a loop over the
   largest graph or the places between two modules keeps it from everyone else, and a statement that ran past the 4
   seconds of its request runs on in the database for up to 5.
-- [new] **Keep the queries fast when the statistics of a revision are missing or old.** The index job takes them before
-  it publishes, but that can fail, and a restored dump has none. A revision the statistics do not know is estimated as
-  one row, and some reads of the graph, the places and the unresolved names then take more than their 5 seconds.
+- [new] **Keep the element reads quick in a revision without statistics.** At 400,000 elements one element then takes
+  313 ms and a search by name 143 ms, against 1 ms analyzed: `elements/repository.blood` still rests on the
+  statistics.
 
 ## Web app
 

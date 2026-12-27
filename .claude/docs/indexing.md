@@ -304,14 +304,33 @@ One revision takes about 1.9 GB: dependencies 620 MB, roll-ups 700 MB, elements 
 Inserted 500 rows a statement over one connection, with every index in place: 10,000 elements a second, 67,000
 dependencies, 72,000 unresolved rows and 54,000 roll-up rows, so about three minutes for a revision of this size.
 
-What the queries need, so that they stay this fast:
+### What the queries need
+
+So that they stay this fast:
 
 - **Every statement planned for its values.** From the sixth run of a prepared statement PostgreSQL may keep one plan
   for every value, which knows neither the range of ids nor the size of an array, so the API's connections set
-  `plan_cache_mode=force_custom_plan`. A review at 500,000 elements saw the places between two modules go from 0.3 s to
-  0.8 s without it. On 250,000 generated elements the FILE graph of 500 nodes took 10 ms with it and 260 ms without;
-  the NAMESPACE graph of a module was the same within the noise of a busy machine (8 ms more on a quiet one), and the
-  places between two large modules were slower with it, up to 0.4 s against 0.2 s.
+  `plan_cache_mode=force_custom_plan`. On 217,000 and 250,000 generated elements the FILE graph of 500 nodes took about
+  10 ms with it and 20 to 40 ms without, and the places between two large modules took the same either way. While the
+  statements of the places left the joins to the planner, the setting made such a read anything from twice as fast to
+  twice as slow, depending on the data and on which module was the source.
+- **Nothing that rests on the statistics of the revision.** PostgreSQL expects one row of a revision it has no
+  statistics of (a failed `ANALYZE`, a restored dump), and would read a table again for every row joined to it. So the
+  graph, the places, the lists of dependencies and the unresolved names hide the revision from the planner
+  (`(SELECT CAST(... AS BIGINT))`), and where that is not enough probe one index for each row, `LATERAL (... OFFSET 0)`.
+  At 400,000 elements in a revision loaded after the statistics were taken, most of the graph, places and dependency
+  reads ran past their 5 s before; in this form the slowest took under 0.5 s.
+- **No list of one end of a dependency to search.** PostgreSQL searches `IN (SELECT ...)` quickly only while it expects
+  the list to fit `work_mem`, and past that reads the list for every row: with 270,000 elements as the target one read
+  did not end in 5 s. So the places are read from the end whose range of ids is smaller, one probe for each element and
+  one for each dependency. The cost follows the smaller end, however large the
+  other is.
+  `statistics_tests.blood` reads a revision of 23,000 elements under a limit of 1.5 s, without statistics, with stale
+  ones and with a `work_mem` of 64 kB.
+- **The places are found once.** The totals and the page come from one statement, which holds the dependencies it found
+  in PostgreSQL and sends only those two. Between modules of 500,000 and 1.35 million elements, in 2 million, a request
+  takes 1.7 to 1.8 s, against 1.1 to 1.3 s for two statements with joins the planner chooses while its statistics are
+  good. Found twice, with one probe a row, it took 2.7 to 2.9 s.
 - **JIT off.** The planner cannot tell how many rows a range of ids holds, expects millions, and then spends 1 s
   compiling a query that runs for 0.6 s. The times above hold only with `jit=off` on the API's connections, which the
   API sets itself.

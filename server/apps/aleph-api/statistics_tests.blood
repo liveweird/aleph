@@ -1,0 +1,183 @@
+/// The reads of a revision's graph whose cost rests on what PostgreSQL expects: under statistics that
+/// do not know the revision it expects next to no rows of it, and with little memory for a hash it
+/// searches a list row by row. A statement that leaves either to chance reads a table again for every
+/// row: seconds here, where the statements as written take milliseconds. The answers have to be the
+/// ones fresh statistics give.
+///
+/// Not every read below fails with every form that was wrong, and which end of the places drives is a
+/// matter of speed that a revision of this size does not show.
+namespace aleph_api
+
+/// Ids of the revision below: two modules, each with a package of `STALE_FILES` files of one type and
+/// one function, the second holding its package in a source set; then a library large enough that
+/// reading its list for every row shows.
+priv const STALE_FILES: i64 = 2500
+
+priv const SECOND_MODULE: i64 = 7502
+
+/// The one child of the second module. What it holds is numbered after it as the first module's is
+/// after that module.
+priv const SOURCE_SET: i64 = 7503
+
+priv const LIBRARY: i64 = 15005
+
+/// Enough rows that reading one table again for each row of another takes longer than a statement
+/// may, and few enough to load in a moment.
+priv fn seed_large(revision: i64) needs { sql.Db } fails { sql.Error } {
+    for (name, category) in [("stale.module", "MODULE"), ("stale.package", "NAMESPACE"), ("stale.file", "FILE"), ("stale.class", "TYPE"), ("stale.function", "CALLABLE")] {
+        seeded_kind("ELEMENT", name, category)?
+    }
+    seeded_kind("DEPENDENCY", "stale.calls", "CALL")?
+    let last = STALE_FILES - 1
+    let size = SECOND_MODULE - 1
+    let end = SOURCE_SET + size
+    // `id` is what the package and the files are numbered after.
+    let modules = sql.frag("(VALUES (0, 0), (7503, 7502)) AS m(id, module)")
+    let each = sql"${modules} CROSS JOIN generate_series(0, ${last}) AS i"
+    let rows: Vec<sql.Query> = [
+        sql"SELECT 0 AS id, CAST(NULL AS INTEGER) AS parent, ${size} AS last, 'stale.module' AS kind, FALSE AS external, 0 AS module, CAST(NULL AS INTEGER) AS space, CAST(NULL AS INTEGER) AS file, CAST(NULL AS INTEGER) AS declaration",
+        sql"SELECT ${SECOND_MODULE}, NULL, ${end}, 'stale.module', FALSE, ${SECOND_MODULE}, NULL, NULL, NULL",
+        sql"SELECT ${SOURCE_SET}, ${SECOND_MODULE}, ${end}, 'stale.module', FALSE, ${SECOND_MODULE}, NULL, NULL, NULL",
+        sql"SELECT m.id + 1, m.id, m.id + ${size}, 'stale.package', FALSE, m.module, m.id + 1, NULL, NULL FROM ${modules}",
+        sql"SELECT m.id + 2 + 3 * i, m.id + 1, m.id + 4 + 3 * i, 'stale.file', FALSE, m.module, m.id + 1, m.id + 2 + 3 * i, NULL FROM ${each}",
+        sql"SELECT m.id + 3 + 3 * i, m.id + 2 + 3 * i, m.id + 4 + 3 * i, 'stale.class', FALSE, m.module, m.id + 1, m.id + 2 + 3 * i, m.id + 3 + 3 * i FROM ${each}",
+        sql"SELECT m.id + 4 + 3 * i, m.id + 3 + 3 * i, m.id + 4 + 3 * i, 'stale.function', FALSE, m.module, m.id + 1, m.id + 2 + 3 * i, m.id + 3 + 3 * i FROM ${each}",
+        sql"SELECT ${LIBRARY}, NULL, NULL, 'stale.module', TRUE, ${LIBRARY}, NULL, NULL, NULL",
+        sql"SELECT ${LIBRARY} + 1, ${LIBRARY}, NULL, 'stale.package', TRUE, ${LIBRARY}, ${LIBRARY} + 1, NULL, NULL",
+        sql"SELECT ${LIBRARY} + 2 + i, ${LIBRARY} + 1, NULL, 'stale.class', TRUE, ${LIBRARY}, ${LIBRARY} + 1, NULL, ${LIBRARY} + 2 + i FROM generate_series(0, 7999) AS i",
+    ]
+    let elements = sql.join_queries(rows, " UNION ALL ")
+    let _ = sql"INSERT INTO elements (revision_id, id, parent_id, size, last_id, kind_id, category, is_external, is_test, origin, module_id, namespace_id, file_id, declaration_id, connections, name, qualified_name, key) SELECT ${revision}, r.id, r.parent, 0, r.last, k.id, k.category, r.external, FALSE, 'WRITTEN', r.module, r.space, r.file, r.declaration, r.id % 97, 'e' || r.id, 'e' || r.id, 'e' || r.id FROM (${elements}) AS r JOIN kinds AS k ON k.target = 'ELEMENT' AND k.name = r.kind".exec()?
+
+    // Each function of the first module calls its own module, the second one, one type of it that
+    // all call, and the library; each function of the second calls back.
+    let calls: Vec<sql.Query> = [
+        sql"SELECT 4 + 3 * i AS source, CASE j % 4 WHEN 0 THEN ${SOURCE_SET} + 4 + 3 * ((i * 7 + j) % ${STALE_FILES}) WHEN 1 THEN ${SOURCE_SET} + 3 + 3 * ((i * 11 + j) % ${STALE_FILES}) WHEN 2 THEN ${LIBRARY} + 2 + (i * 13 + j) % 8000 ELSE 4 + 3 * ((i + j) % ${STALE_FILES}) END AS target FROM generate_series(0, ${last}) AS i CROSS JOIN generate_series(1, 20) AS j",
+        sql"SELECT 4 + 3 * i, ${SOURCE_SET} + 3 FROM generate_series(0, ${last}) AS i",
+        sql"SELECT ${SOURCE_SET} + 4 + 3 * i, 4 + 3 * i FROM generate_series(0, ${last}) AS i",
+    ]
+    let made = sql.join_queries(calls, " UNION ")
+    let _ = sql"INSERT INTO dependencies (revision_id, source_id, target_id, kind_id, certainty, count, lines) SELECT ${revision}, c.source, c.target, k.id, 'EXACT', 1, CAST('{7}' AS INTEGER[]) FROM (${made}) AS c JOIN kinds AS k ON k.target = 'DEPENDENCY' AND k.name = 'stale.calls' WHERE c.source <> c.target".exec()?
+
+    // The sums are worked out from the ids, so that loading needs no join of its own: each end's
+    // module, and what its package and files are numbered after.
+    let ends = sql"SELECT d.kind_id, d.certainty, d.count, d.source_id AS s, d.target_id AS t, CASE WHEN d.source_id < ${SECOND_MODULE} THEN 0 WHEN d.source_id < ${LIBRARY} THEN ${SECOND_MODULE} ELSE ${LIBRARY} END AS sm, CASE WHEN d.target_id < ${SECOND_MODULE} THEN 0 WHEN d.target_id < ${LIBRARY} THEN ${SECOND_MODULE} ELSE ${LIBRARY} END AS tm, CASE WHEN d.source_id < ${SECOND_MODULE} THEN 0 WHEN d.source_id < ${LIBRARY} THEN ${SOURCE_SET} ELSE ${LIBRARY} END AS sb, CASE WHEN d.target_id < ${SECOND_MODULE} THEN 0 WHEN d.target_id < ${LIBRARY} THEN ${SOURCE_SET} ELSE ${LIBRARY} END AS tb FROM dependencies AS d WHERE d.revision_id = ${revision}"
+    let _ = sql"INSERT INTO dependency_rollups (revision_id, level, source_id, target_id, kind_id, certainty, count, test_count) SELECT ${revision}, l.level, CASE l.level WHEN 'MODULE' THEN e.sm WHEN 'NAMESPACE' THEN e.sb + 1 ELSE CASE WHEN e.sb = ${LIBRARY} THEN ${LIBRARY} + 1 ELSE e.sb + 2 + (e.s - e.sb - 2) / 3 * 3 END END, CASE l.level WHEN 'MODULE' THEN e.tm WHEN 'NAMESPACE' THEN e.tb + 1 ELSE CASE WHEN e.tb = ${LIBRARY} THEN ${LIBRARY} + 1 ELSE e.tb + 2 + (e.t - e.tb - 2) / 3 * 3 END END, e.kind_id, e.certainty, sum(e.count), 0 FROM (${ends}) AS e CROSS JOIN (VALUES ('MODULE'), ('NAMESPACE'), ('FILE')) AS l(level) GROUP BY 2, 3, 4, 5, 6".exec()?
+    let _ = sql"INSERT INTO unresolved_references (revision_id, id, source_id, kind_id, reason, count, first_line, name) SELECT ${revision}, i, 4 + 3 * (i % ${STALE_FILES}), k.id, 'NOT_FOUND', 1, 1, 'name' || i FROM generate_series(0, 9999) AS i CROSS JOIN kinds AS k WHERE k.target = 'DEPENDENCY' AND k.name = 'stale.calls'".exec()?
+}
+
+/// What the reads of one revision answered: those that failed, and every body in order.
+priv struct Answers {
+    failed: str,
+    bodies: Vec<str>,
+}
+
+priv fn read_paths(revision: i64) -> Vec<str> {
+    let base = "/api/v1/revisions/${revision}"
+    let sites = "${base}/dependency-sites?level=MODULE&sourceId=0&targetId="
+    // A package outside a scope, at a level finer than it: its ends are drawn in two steps.
+    let scoped = "${base}/dependency-sites?level=FILE&scopeId=1"
+    [
+        "${scoped}&sourceId=2&targetId=${SOURCE_SET + 1}",
+        "${scoped}&sourceId=${SOURCE_SET + 1}&targetId=2",
+        // Module to module, to a source set and back, and to a library.
+        "${sites}${SECOND_MODULE}",
+        "${sites}${LIBRARY}",
+        "${sites}${SOURCE_SET}",
+        "${base}/dependency-sites?level=MODULE&sourceId=${SOURCE_SET}&targetId=0",
+        // One type of the library, whose ids are walked.
+        "${base}/dependency-sites?level=DECLARATION&sourceId=3&targetId=${LIBRARY + 4}",
+        "${base}/graph?level=NAMESPACE&scopeId=0",
+        "${base}/graph?level=FILE",
+        "${base}/graph?level=FILE&scopeId=1",
+        "${base}/graph?level=DECLARATION&scopeId=1",
+        "${base}/graph?level=DECLARATION&scopeId=0",
+        "${base}/graph?level=MEMBER&scopeId=1",
+        "${base}/elements/${SOURCE_SET + 3}/dependencies?direction=INCOMING",
+        "${base}/elements/${SOURCE_SET + 3}/dependencies?direction=INCOMING&sort=name",
+        "${base}/elements/${SOURCE_SET}/dependencies?direction=INCOMING",
+        "${base}/unresolved-references?pageSize=100&page=100",
+        "${base}/unresolved-references?pageSize=100&elementId=0&sort=name",
+    ]
+}
+
+/// Every read of the revision that joins its tables.
+priv fn large_reads(revision: i64, token: str) -> Answers needs { http.App } {
+    let failed: Vec<str> = []
+    let bodies: Vec<str> = []
+    for path in read_paths(revision) {
+        let res = send(.Get, path, token, "")
+        let body: str = res.body_text() ?? ""
+        // A read that lists nothing would agree with itself whatever it left out.
+        if res.status != 200 || std.text.contains(body, "\"total\":0}") { failed.push("${res.status} ${path}") }
+        bodies.push(body)
+    }
+    Answers { failed: std.text.join(failed, "; "), bodies }
+}
+
+/// The reads of the revision whose answers differ.
+priv fn differing(revision: i64, found: Answers, wanted: Answers) -> str {
+    let paths = read_paths(revision)
+    let out: Vec<str> = []
+    for i in 0..paths.len() {
+        if found.bodies[i] != wanted.bodies[i] { out.push(paths[i].clone()) }
+    }
+    std.text.join(out, "; ")
+}
+
+@tag("db")
+test "the reads of a revision stay quick and whole without its statistics and with little memory" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let schema = "${url}&options=-c%20search_path%3Dt_statistics"
+    let .Some(loading) = aleph.store.pool_config(schema) else { assert false; return }
+    // The reads may take far less than the API allows them, so that a slow plan is a failure here.
+    let limited = "${schema}%20-c%20jit%3Doff%20-c%20statement_timeout%3D1500"
+    let .Some(reading) = aleph.store.pool_config(limited) else { assert false; return }
+    // Too little memory to hash a list of a few thousand ids, as a far larger revision has with more.
+    let .Some(cramped) = aleph.store.pool_config("${limited}%20-c%20work_mem%3D64kB") else { assert false; return }
+    let first: i64 = 0
+    let second: i64 = 0
+    let token = ""
+    provide { std.sys.Host, sql.pg.Open(loading) } {
+        fresh_schema("t_statistics")?
+        // Nothing but this test may take statistics.
+        for table in ["elements", "dependencies", "dependency_rollups", "unresolved_references"] {
+            sql.exec_script("ALTER TABLE ${table} SET (autovacuum_enabled = false)")?
+        }
+        let admin = add_admin("admin@example.test")?
+        token = session_of(admin)?
+        first = seeded_revision(job_target("one", admin)?, admin, "READY", true)?
+        second = seeded_revision(job_target("two", admin)?, admin, "READY", true)?
+        seed_large(first)?
+    }
+    let analyze = "ANALYZE elements; ANALYZE dependencies; ANALYZE dependency_rollups; ANALYZE unresolved_references"
+    let never = Answers { failed: "", bodies: [] }
+    let stale = Answers { failed: "", bodies: [] }
+    // Statistics have never been taken.
+    provide { std.sys.Host, sql.pg.Open(reading), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(30), .None, route_table(), AuthPolicy {}, []) } {
+        never = large_reads(first, token)
+    }
+    // They were taken before the second revision was loaded.
+    provide { std.sys.Host, sql.pg.Open(loading) } {
+        sql.exec_script(analyze)?
+        seed_large(second)?
+    }
+    provide { std.sys.Host, sql.pg.Open(reading), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(30), .None, route_table(), AuthPolicy {}, []) } {
+        stale = large_reads(second, token)
+    }
+    provide { std.sys.Host, sql.pg.Open(loading) } {
+        sql.exec_script(analyze)?
+    }
+    provide { std.sys.Host, sql.pg.Open(reading), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(30), .None, route_table(), AuthPolicy {}, []) } {
+        let known = large_reads(first, token)
+        assert known.failed == ""
+        assert never.failed == ""
+        assert differing(first, never, known) == ""
+    }
+    provide { std.sys.Host, sql.pg.Open(cramped), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(30), .None, route_table(), AuthPolicy {}, []) } {
+        let little = large_reads(second, token)
+        assert little.failed == ""
+        assert stale.failed == ""
+        assert differing(second, stale, little) == ""
+    }
+}
