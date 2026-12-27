@@ -8,7 +8,7 @@ Every test runs in a container through `make`. Put a test on the lowest level th
 | Database | SQL, migrations, and rules that depend on stored rows | the same files, tests tagged `db` | `make test-db` |
 | Web | The single-page app, and checks on the repository itself (spec, docs, translations) | `web/src` | `make web-gate` |
 | Black-box contract | The running stack keeps `openapi/documentation.yaml` over real HTTP | `e2e/contract` | see below |
-| Browser journeys | What a person does in a browser | not written yet | none |
+| Browser journeys | What a person does in a browser, against the running stack | `e2e/tests` | see below |
 
 `make gate` runs the first three levels and the other gates. It does not start the black-box stack.
 
@@ -65,3 +65,52 @@ returned without anything about its password.
 The last active administrator can be neither deleted nor demoted. Only the seed administrator could be the last one, and
 the suite never changes it, so the server's database tests cover demotion. Deleting needs no such rule: the caller is an
 active administrator and cannot delete themself, so another one always remains.
+
+## Browser journeys
+
+```sh
+make e2e-up                                        # build and start the test stack
+make test-e2e                                      # every journey
+make test-e2e E2E_ARGS="tests/users.spec.ts"       # one spec; E2E_ARGS goes to Playwright
+make e2e-down
+```
+
+Playwright drives Chromium inside the test stack's network namespace. The HTML report lands in `e2e/playwright-report`,
+and a failed test leaves its trace and screenshot in `e2e/test-results/playwright`. `make e2e-static` type-checks the
+journeys, checks their scenarios and tests their two helpers, without a stack.
+
+The browsers set the pace, not the server. Measured 2026-12-27 with 24 tests on an 18-core arm64 machine that other work
+was loading, so pessimistic: one worker took 122 s from `make` to exit, two 71 s, four 64 s, six 52 s, eight 43 s. The
+default is three, which leaves a shared machine and a small CI runner room; `E2E_ARGS="--workers=8"` overrides it. The
+two accessibility tests that scan many states are marked slow, which triples their time limit.
+
+### Coverage map
+
+Every spec has a scenario file that says in plain words what each test does and expects. `make e2e-static` fails when a
+test title and a `## Scenario:` heading differ, or when a spec has no line here.
+
+- [Signing in, signing out, your own password](../../e2e/scenarios/auth.md)
+- [Managing accounts, and what a regular user cannot reach](../../e2e/scenarios/users.md)
+- [English and Polish](../../e2e/scenarios/i18n.md)
+- [Command palette](../../e2e/scenarios/command-palette.md)
+- [Changelog and what's new](../../e2e/scenarios/changelog.md)
+- [Accessibility, light and dark](../../e2e/scenarios/accessibility.md)
+
+### Writing a journey
+
+- Make your own accounts (`newUser` from `helpers.ts`, through the API). Tests run in any order and at the same time.
+- The seed administrator only reads and creates: use `adminPage`, one sign-in per worker. Never sign it out, change it or
+  switch its language.
+- No page may log a console error, throw or break its Content Security Policy; `watch.ts` fails the test. When a journey
+  provokes an error answer, name it first with `problems.expectFailure(status, path)`.
+- Open a second person or device with `newDevice`, so that the watch covers it.
+- Wait for what the user would see, never for a time. A dialog is ready once `dialog()` says so.
+
+### Waived accessibility findings
+
+`accessibility.spec.ts` waives two findings until the web app fixes them:
+
+- **Contrast of the component library's own colours**: dimmed text (3.1 to 4.3 to 1), red error text and the red delete
+  button (3.3 to 4.1 to 1), where AA asks for 4.5 to 1. Waived by colour, so any other low contrast still fails.
+- **A menu's children** (`aria-required-children`): the library puts a focus placeholder inside every menu, and the
+  account menu holds the theme switcher's radio buttons.

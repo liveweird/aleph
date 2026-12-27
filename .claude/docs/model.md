@@ -4,6 +4,9 @@ What Aleph measures, how each measure is defined, and what we learned when we tr
 exists. **Planned** means the definition is settled enough to build, and the work is in `BACKLOG.md`. Change this file
 in the same commit as the code it describes.
 
+The goal is to comprehend a codebase and measure it. Checking code against rules and conventions comes later and uses
+the same facts, so every fact keeps its exact kind and the lines it came from.
+
 The numbers come from rough scripts run on Toadie's Kotlin code in December 2026. They test whether an idea is useful;
 they are not Aleph's results.
 

@@ -15,7 +15,7 @@ UNMOUNT_E2E := status=$$?; rmdir e2e/node_modules 2>/dev/null; exit $$status
 .PHONY: help toolchain fetch lock check lint check-tests test build shell-blood backend-gate gate \
 	test-db routes up down logs dev-web image-check \
 	web-install contract-gate web-gate gen-api check-routes \
-	e2e-up test-contract e2e-down e2e-static
+	e2e-up test-contract test-e2e e2e-down e2e-static
 
 help: ## List the targets
 	@grep -hE '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -83,8 +83,11 @@ e2e-up: ## Build and start the isolated test stack (publishes no port)
 test-contract: ## Black-box contract tests against the test stack (needs `make e2e-up`)
 	$(E2E) run --rm -T --build e2e sh -c 'sh scripts/ensure-deps.sh && npm run test:contract'; $(UNMOUNT_E2E)
 
-e2e-static: ## Typecheck e2e and test its contract helper (needs no stack)
-	$(E2E) run --rm -T --build e2e-static sh -c 'sh scripts/ensure-deps.sh && npm run typecheck && npm run test:unit'; $(UNMOUNT_E2E)
+test-e2e: ## Browser journeys against the test stack (needs `make e2e-up`; E2E_ARGS goes to Playwright)
+	$(E2E) run --rm -T --build e2e sh -c 'sh scripts/ensure-deps.sh && npx playwright test $(E2E_ARGS)'; $(UNMOUNT_E2E)
+
+e2e-static: ## Typecheck e2e, check its scenarios and test its helpers (needs no stack)
+	$(E2E) run --rm -T --build e2e-static sh -c 'sh scripts/ensure-deps.sh && npm run typecheck && npm run check:scenarios && npm run test:unit'; $(UNMOUNT_E2E)
 
 e2e-down: ## Remove the test stack and its volumes
 	$(E2E) down --volumes --remove-orphans

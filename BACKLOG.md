@@ -85,11 +85,6 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Choose a public Kotlin repository with many contributors as test data.** A repository with one author cannot
   exercise these features.
 
-## Rules
-
-- [new] **Ship ready-made rules next to user-defined ones.** Candidates: direct use of clocks, globals or the network in
-  business logic. Do not repeat what detekt already checks, such as swallowed exceptions.
-
 ## Deeper analysis
 
 - [new] **Decide whether to analyse data flow inside functions.** Variable lifetimes, captured mutable state and mixed
@@ -99,3 +94,10 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 - [new] **Limit sign-in attempts per caller.** About seven attempts a second keep the API busy, because it answers one
   request at a time and each attempt costs a password hash. Needed before Aleph is reachable from other machines.
+
+## Rules (after comprehension and measurement)
+
+- [parked] **Let users define rules and conventions, and check whether the code meets them.** For example, which
+  packages may depend on which, by dependency kind. A violation points at the lines that break the rule.
+- [parked] **Ship ready-made rules next to user-defined ones.** Candidates: direct use of clocks, globals or the network
+  in business logic. Do not repeat what detekt already checks, such as swallowed exceptions.

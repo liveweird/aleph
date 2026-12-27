@@ -5,6 +5,7 @@ which case the owner may still change it. A reversed decision stays, marked as r
 
 | Date | Decision | Why | By |
 |---|---|---|---|
+| 2026-12-27 | Aleph first helps people comprehend and measure a codebase. Rules and conventions that it checks come much later. | Rules need the facts and measures to be trustworthy first. | Owner |
 | 2026-12-27 | The sign-in throttle never drops a count to make room. A full map refuses addresses it does not hold. | Dropping counts let a flood of made-up addresses switch the lockout off. | Claude |
 | 2026-12-27 | A password over 1024 bytes is refused at sign-in without hashing or counting. | No account has one, and counting it let a caller fill the throttle quickly. | Claude |
 | 2026-12-27 | Demotions and deletions lock the active administrator rows and check the caller again there. | Two administrators removing each other at the same moment must not leave none. | Claude |
