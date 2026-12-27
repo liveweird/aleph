@@ -41,6 +41,16 @@ above, read every release note in between, then run `make toolchain lock gate`.
 - When two error types are left, a last `catch` arm `e => ..` can only raise `e` again, and no arm names a whole enum
   type. Where an enum with many variants arises, turn it into a struct of your own with a `_` arm (`new_password_hash`).
 
+- A struct field can hold a function only as `fn(T) -> R`: it captures nothing and declares neither `fails` nor `needs`.
+  Return a `Result` instead. Call it through a local variable, not as `x.run(..)`.
+- Test files of one package share their helpers. Test names and functions share one namespace, so they cannot be equal.
+- A test may read files with `test_caps: [.Fs]` and `std.sys.SystemFs`. Its working directory is where `blood test` was
+  started, which for `make` is the workspace root.
+- `Fs.stat` and `Fs.list` do not follow links, but only for the last part of a path. For a nested path, also resolve it
+  and check that the result is under the root. `Fs.resolve` succeeds on a dangling link.
+- `Fs.list` leaves out names that are not UTF-8.
+- An `IoChild` must be closed on every path, so no `?` while it is alive: catch the error, close it, then return.
+
 ## Verified building blocks
 
 | Need | Use | Watch out for |
@@ -49,3 +59,5 @@ above, read every release note in between, then run `make toolchain lock gate`.
 | HTTP and PostgreSQL 18 | `pkg/http`, `pkg/pg` | Works with SCRAM. The first build takes 45 to 105 s, later ones about 4 s. |
 | Running a parser | `std.sys.spawn_io` | Set `timeout_ns`. A crash shows up as `signal(6)` with an incomplete stream; a hang is killed. |
 | Kotlin syntax | `fwcd/tree-sitter-kotlin` | Parses all of Toadie without errors. The `tree-sitter-grammars` version fails on 11 files. |
+| Loading many rows | `sql.insert_many` | 250,000 rows of seven columns in about 3 s. `pg.Conn.copy_in` is three to seven times faster. Single inserts without a transaction take minutes. |
+| Large maps | `std.SecureMap` | About 150 bytes per entry with a 44-byte key. Give the size up front. |

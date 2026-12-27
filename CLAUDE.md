@@ -11,6 +11,7 @@ them, and how all of that changed over the Git history. Kotlin comes first; lang
 |---|---|
 | Processes, vocabulary, adding a language | `.claude/docs/architecture.md` |
 | REST API change | `api-guidelines/API-GUIDELINES.md` + "The OpenAPI contract" below |
+| Indexing a repository: measurements, limits | `.claude/docs/indexing.md` |
 | Database, migrations | `.claude/docs/persistence.md` |
 | Passwords, sessions, the audit trail | `.claude/docs/security.md` |
 | Environment variables, logs, the Compose stack | `.claude/docs/operations.md` |
