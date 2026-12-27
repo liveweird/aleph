@@ -90,7 +90,7 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   needs the changed lines of each commit; the content ids to compare are stored.
 - [next] **Point out code that many others use and that changes often.** Fan-in and change frequency stay two signals, as
   with hotspots. Tried: the two alone mostly find services that grow, so count the changes that reached many
-  (`model.md` section 3).
+  (`model.md` section 3). Show it as pictures first: a code map coloured by the measure, and what one file reaches.
 - [new] **Point out code that gets more complex with each fix.** It needs the complexity of a function at earlier commits,
   which would have to be scored as the versions are read.
 - [new] **Measure the history of a large repository.** The limits of 200,000 commits and 5 million changes are chosen, not

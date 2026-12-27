@@ -5,6 +5,8 @@ which case the owner may still change it. A reversed decision stays, marked as r
 
 | Date | Decision | Why | By |
 |---|---|---|---|
+| 2026-12-27 | What Aleph measures is shown as pictures, code maps and graphs, and not only as lists and numbers. A new measure is planned together with its picture. | Seeing the data is essential to comprehending a codebase. | Owner |
+| 2026-12-27 | TypeScript and JavaScript come as the second language, before Java. | The three projects at hand can test it, and both files are of these in 287 of the 1,118 pairs that cannot be told. | Claude, confirmed by the owner |
 | 2026-12-27 | Co-change is counted by commit alone, for files of every type, from 5 shared commits on, and without commits of more than 50 files. | Tried on three projects: with 30 files half of the finds are lost, with 3 commits the lists are 4 to 8 times as long (`model.md` section 4). | Claude, confirmed by the owner after the trial |
 | 2026-12-27 | Pairs are ordered by the weaker of the two shares. The numbers stand side by side, without a combined score and without a lowest lift. | It puts 5 of the 6 finds among the first five of their project. By shared commits, files that change with everything come first. | Claude, confirmed by the owner after the trial |
 | 2026-12-27 | That there is no dependency is said only where both files were read for their references. Otherwise it cannot be told, and such pairs have a list of their own. | Only Kotlin is parsed. Calling the rest hidden links would be wrong for most of them, and leaving them out would lose the better finds. | Claude, confirmed by the owner after the trial |
