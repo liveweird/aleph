@@ -8,10 +8,10 @@ import type { ElementCategory } from "./graphModel";
 
 export const ELEMENT_SETTINGS_KEY = "elements";
 
-export const ELEMENT_SORT_FIELDS = ["name", "qualifiedName", "depIn", "depOut", "cognitive", "fanIn", "fanOut"] as const;
+export const ELEMENT_SORT_FIELDS = ["name", "qualifiedName", "depIn", "depOut", "cognitive", "fanIn", "fanOut", "changes", "recentChanges", "hotspot"] as const;
 export type ElementSortField = (typeof ELEMENT_SORT_FIELDS)[number];
 
-export const ELEMENT_VIEW_NAMES = ["hardest", "dependedOn", "reaches"] as const;
+export const ELEMENT_VIEW_NAMES = ["hardest", "dependedOn", "reaches", "hotspots"] as const;
 export type ElementViewName = (typeof ELEMENT_VIEW_NAMES)[number];
 
 interface ElementView {
@@ -56,6 +56,16 @@ export const ELEMENT_VIEWS: Record<ElementViewName, ElementView> = {
     test: "false",
     origin: "",
   },
+  // The callables that have a place among the others: those written by hand outside tests.
+  hotspots: {
+    label: "measures.question.hotspots",
+    why: "measures.view.hotspots",
+    categories: ["CALLABLE"],
+    field: "hotspot",
+    dir: "desc",
+    test: "false",
+    origin: "WRITTEN",
+  },
 };
 
 /** The view the list starts with: what breaks most if it changes. */
@@ -71,6 +81,7 @@ export const isElementView = (value: unknown): value is ElementViewName =>
 export interface Measured {
   complexity: boolean | undefined;
   fan: boolean | undefined;
+  changes: boolean | undefined;
 }
 
 /** What the revision has. Where it cannot be read, the list is asked as usual and says what went wrong itself. */
@@ -79,18 +90,26 @@ export function measuredBy(revision: Revision | undefined, failed: boolean): Mea
     return {
       complexity: revision.measures?.complexity !== undefined,
       fan: revision.measures?.fanCounted === true,
+      changes: revision.measures?.changesCounted === true,
     };
   }
   const assumed = failed ? true : undefined;
-  return { complexity: assumed, fan: assumed };
+  return { complexity: assumed, fan: assumed, changes: assumed };
 }
+
+/** Whether the order is one by what the history says. */
+const ordersByChanges = (field: ElementSortField) =>
+  field === "changes" || field === "recentChanges" || field === "hotspot";
 
 /**
  * The order that is shown for the one that was asked for. Without fan numbers the list counts places, which is another
- * thing and so has its own columns. Without scores there is nothing like them to order by, so the names are used.
+ * thing and so has its own columns. Without scores, or without a history, there is nothing like them to order by, so
+ * the names are used.
  */
 export function shownSort(field: ElementSortField, dir: SortDir, measured: Measured) {
-  if (field === "cognitive" && measured.complexity === false) return { field: "qualifiedName" as const, dir: "asc" as const };
+  const missing =
+    (field === "cognitive" && measured.complexity === false) || (ordersByChanges(field) && measured.changes === false);
+  if (missing) return { field: "qualifiedName" as const, dir: "asc" as const };
   const places = measured.fan === false;
   const shown: Partial<Record<ElementSortField, ElementSortField>> = places
     ? { fanIn: "depIn", fanOut: "depOut" }
@@ -101,6 +120,7 @@ export function shownSort(field: ElementSortField, dir: SortDir, measured: Measu
 /** Whether what is shown depends on a measure that is not known yet. */
 export function awaitsMeasures(field: ElementSortField, measured: Measured): boolean {
   if (field === "cognitive") return measured.complexity === undefined;
+  if (ordersByChanges(field)) return measured.changes === undefined;
   return field !== "name" && field !== "qualifiedName" && measured.fan === undefined;
 }
 

@@ -18,14 +18,14 @@ test("a revision says which commit it holds and what was made of it, to everybod
   assert.equal(body.commit.summary, SUMMARY);
   assert.equal(body.commit.time, Date.parse("2024-01-01T00:00:00Z"));
   assert.ok(body.components.length > 0, "what made it is recorded");
-  // One commit, which adds every file of any type.
+  // Two commits: the first adds every file of any type, the second changes one of them.
   const every = body.files.indexed + body.files.syntaxErrors + body.files.skipped + body.files.noLanguage;
   const { readings, ...history } = body.history;
-  assert.deepEqual(history, { state: "COMPLETE", commits: 1, changes: every });
-  // Its files are all new, so there is nothing to compare them with, except by name.
-  assert.equal(readings.kinds.reduce((/** @type {number} */ sum, /** @type {{ commits: number }} */ row) => sum + row.commits, 0), 1);
+  assert.deepEqual(history, { state: "COMPLETE", commits: 2, changes: every + 1 });
+  // The files of the first are all new, so there is nothing to compare them with, except by name.
+  assert.equal(readings.kinds.reduce((/** @type {number} */ sum, /** @type {{ commits: number }} */ row) => sum + row.commits, 0), 2);
   const compared = readings.changes.reduce((/** @type {number} */ sum, /** @type {{ changes: number }} */ row) => sum + row.changes, 0);
-  assert.equal(compared + readings.notCompared, every);
+  assert.equal(compared + readings.notCompared, every + 1);
   assert.deepEqual(readings.renames, { found: 0, current: 0, partialCommits: 0 });
 
   const { indexed, syntaxErrors, skipped, withoutReferences } = body.files;

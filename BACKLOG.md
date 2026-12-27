@@ -74,14 +74,14 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## History
 
-- [new] **Track change frequency per function, not per file.** File-level counts give every function in a large file the
-  same value. Cache parse results by Git blob id, so each distinct file version is parsed once.
-- [new] **Detect renamed and moved functions.** Files that a commit renames are found; a function that is renamed or moves
-  to another file still starts its history again.
-- [new] **Show the share of fixes for each piece of code.** The kinds of commits are stored. A result needs a
-  minimum number of commits, and says how many commits it could not classify.
-- [new] **Let change frequency fade with time.** A change of last week says more about today's work than one from two years
-  ago. Show it beside the plain count, not instead of it.
+- [new] **Follow a function whose body changed while it was renamed or moved.** It is found again only by the same code,
+  names aside. One that is merely similar starts its history again.
+- [new] **Follow what one branch adds while another renames the file.** The two meet only in the merge, which is not read,
+  so such a function is not measured.
+- [new] **Give each passed function a history of its own.** A function that registers routes changes with every handler
+  passed to it, and stands among the hotspots for it.
+- [new] **Say on the page why there are no numbers of changes when there were too many.** The revision records it
+  (`history.pieces`), and the page only asks to index again.
 - [new] **Point out commits that touch many modules.** They show where one change needs several parts of the system.
   Mechanical changes have to be left out (`model.md` section 3).
 - [new] **Show where parallel work meets.** Files changed on both sides of a merge, from the history of `HEAD` alone.
@@ -91,10 +91,9 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Point out code that many others use and that changes often.** Fan-in and change frequency stay two signals, as
   with hotspots.
 - [new] **Point out code that gets more complex with each fix.** It needs the complexity of a function at earlier commits,
-  so the changes per function first.
+  which would have to be scored as the versions are read.
 - [new] **Measure the history of a large repository.** The limits of 200,000 commits and 5 million changes are chosen, not
   tried; the largest one read has 1,435 commits.
-- [new] **Rank hotspots by complexity and change frequency.** Combine percentiles within the repository, not raw numbers.
 
 ## Knowledge maps
 

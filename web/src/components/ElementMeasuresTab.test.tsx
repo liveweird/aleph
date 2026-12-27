@@ -1,7 +1,9 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
 import type { ElementDetail } from "../api/elements";
 import type { Revision } from "../api/revisions";
 import { detailMeasures, elementDetail, revisionMeasures, revisionResponse } from "../test/fixtures";
+import { jsonResponse, mockFetch } from "../test/http";
 import { renderWithProviders, screen, within } from "../test/render";
 import ElementMeasuresTab from "./ElementMeasuresTab";
 
@@ -21,6 +23,8 @@ const rows = () =>
   within(screen.getByRole("table", { name: "What adds to the score of its own code" })).getAllByRole("row").slice(1);
 
 describe("Measures of an element", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
   test("shows the total and the own score, each with its part in lambdas, and where the element stands", () => {
     render();
 
@@ -162,6 +166,83 @@ describe("Measures of an element", () => {
     expect(value("Total score")).toHaveTextContent("3");
     expect(value("Own code")).toHaveTextContent("not measured");
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  });
+
+  test("says how often it changed, how much of that is recent and how many were fixes", () => {
+    render();
+
+    const changes = part("Changes");
+    expect(changes).toHaveTextContent("Changes25Commits that changed its code or that of anything inside it.");
+    expect(value("Recent changes")).toHaveTextContent("8.5");
+    expect(value("Fixes")).toHaveTextContent("6");
+    // Of the commits whose message tells: 25 without the 5 that do not.
+    expect(changes).toHaveTextContent("30% of the 20 commits whose message tells what they are for.");
+    expect(value("Of unknown kind")).toHaveTextContent("5");
+    expect(changes).toHaveTextContent("Both its score and its recent changes are higher than those of 97.3%");
+    expect(changes).toHaveTextContent("Not counted: the commit that created it, merges,");
+  });
+
+  test("gives no share of fixes for a few commits, and no place where there is none", () => {
+    render({ measures: detailMeasures({ changes: { total: 6, recent: 1, fixes: 2, unknownKind: 2 } }) });
+
+    expect(value("Fixes")).toHaveTextContent("2");
+    expect(part("Changes")).not.toHaveTextContent("%");
+  });
+
+  test("shows a function that never changed as 0, with nothing to open", () => {
+    render({ measures: detailMeasures({ changes: { total: 0, recent: 0, fixes: 0, unknownKind: 0, hotspot: 0 } }) });
+
+    expect(part("Changes")).toHaveTextContent("Changes0");
+    expect(within(part("Changes")).queryByRole("button")).not.toBeInTheDocument();
+    expect(part("Changes")).not.toHaveTextContent("Both its score");
+  });
+
+  test("opens into the commits, which are asked for only then", async () => {
+    const api = mockFetch([
+      {
+        match: /\/api\/v1\/revisions\/5\/elements\/7\/commits/,
+        respond: () =>
+          jsonResponse(200, {
+            items: [{ commit: "0123456789abcdef", authoredAt: 1_700_000_000_000, kind: "FIX", summary: "fix: round <b>up</b>" }],
+            page: 1,
+            pageSize: 20,
+            total: 1,
+          }),
+      },
+    ]);
+    vi.stubGlobal("fetch", api);
+    render();
+    expect(api).not.toHaveBeenCalled();
+
+    const toggle = screen.getByRole("button", { name: "Commits" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(toggle);
+
+    const list = await screen.findByRole("list", { name: "Commits that changed it" });
+    expect(list).toHaveTextContent("fix: round <b>up</b>");
+    expect(list).toHaveTextContent("Fix");
+    expect(list).toHaveTextContent("01234567");
+    expect(list).not.toHaveTextContent("0123456789");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+  });
+
+  test.each([
+    ["a history that is not all there", { history: { state: "SHALLOW" as const } }, /git fetch --unshallow/],
+    ["a history that was not counted", { history: { state: "COMPLETE" as const } }, /Not measured\. Index again\./],
+    ["a revision made before there was one", { history: undefined }, /Not measured\. Index again\./],
+  ])("says why there are no changes with %s", (_, revision, words) => {
+    render(
+      { measures: detailMeasures({ changes: undefined }) },
+      { ...revision, measures: revisionMeasures({ changesCounted: false }) },
+    );
+
+    expect(part("Changes")).toHaveTextContent(words);
+  });
+
+  test("says of an element whose beginning is not known that it is not measured", () => {
+    render({ measures: detailMeasures({ changes: undefined }) });
+
+    expect(part("Changes")).toHaveTextContent("Not measured: the history does not show where it began.");
   });
 
   test.each([

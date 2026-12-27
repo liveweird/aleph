@@ -2,10 +2,15 @@
 /// its total and the check that the revision is readable agree.
 namespace aleph_api
 
-priv const ELEMENT_COLUMNS: str = "e.id, e.parent_id, e.name, e.qualified_name, k.name AS kind, e.category, e.is_external AS external, e.is_test, e.origin, e.file_status, f.path, e.size, e.out_exact, e.out_container, e.out_candidate, e.in_exact, e.in_container, e.in_candidate, e.unresolved, e.cognitive, e.cognitive_in_passed, e.fan_in, e.fan_out, e.fan_in_possible, e.fan_out_possible"
+priv const ELEMENT_COLUMNS: str = "e.id, e.parent_id, e.name, e.qualified_name, k.name AS kind, e.category, e.is_external AS external, e.is_test, e.origin, e.file_status, f.path, e.size, e.out_exact, e.out_container, e.out_candidate, e.in_exact, e.in_container, e.in_candidate, e.unresolved, e.cognitive, e.cognitive_in_passed, e.fan_in, e.fan_out, e.fan_in_possible, e.fan_out_possible, c.changes, c.recent, c.fixes, c.unknown, c.hotspot"
 
 /// An element with its kind `k` and the file `f` it is written in.
 priv const ELEMENT_JOINS: str = "JOIN kinds AS k ON k.id = e.kind_id LEFT JOIN elements AS f ON f.revision_id = e.revision_id AND f.id = e.file_id"
+
+/// What the history says of an element, `c`. The rows count only once all of the revision's are there.
+priv fn changes_join(revision: i64) -> sql.Query {
+    sql"LEFT JOIN element_changes AS c ON c.revision_id = e.revision_id AND c.element_id = e.id AND (SELECT EXISTS (SELECT 1 FROM revision_components WHERE revision_id = $revision AND component = 'changes'))"
+}
 
 @derive(sql.Row)
 pub struct ElementRecord {
@@ -35,6 +40,13 @@ pub struct ElementRecord {
     pub fan_out: Option<i64>,
     pub fan_in_possible: Option<i64>,
     pub fan_out_possible: Option<i64>,
+    pub changes: Option<i64>,
+    /// In thousandths.
+    pub recent: Option<i64>,
+    pub fixes: Option<i64>,
+    pub unknown: Option<i64>,
+    /// In thousandths, and only for what is ranked.
+    pub hotspot: Option<i64>,
 }
 
 pub struct ElementFilter {
@@ -90,6 +102,15 @@ priv fn element_order(key: SortKey) -> sql.Query {
     if key.field == "fanOut" {
         return if key.descending { sql.frag("e.fan_out DESC NULLS LAST, e.id") } else { sql.frag("e.fan_out NULLS LAST, e.id") }
     }
+    if key.field == "changes" {
+        return if key.descending { sql.frag("c.changes DESC NULLS LAST, e.id") } else { sql.frag("c.changes NULLS LAST, e.id") }
+    }
+    if key.field == "recentChanges" {
+        return if key.descending { sql.frag("c.recent DESC NULLS LAST, e.id") } else { sql.frag("c.recent NULLS LAST, e.id") }
+    }
+    if key.field == "hotspot" {
+        return if key.descending { sql.frag("c.hotspot DESC NULLS LAST, c.recent DESC, e.id") } else { sql.frag("c.hotspot NULLS LAST, c.recent, e.id") }
+    }
     if key.descending { sql.frag("e.id DESC") } else { sql.frag("e.id") }
 }
 
@@ -103,11 +124,14 @@ pub fn page_of_elements(revision: i64, filter: ElementFilter, page: PageRequest)
     let conditions = sql.join_queries(element_conditions(filter), " ")
     let limit = page.page_size.to_i64()
     let offset = (page.page - 1).to_i64() * limit
-    sql"SELECT ${sql.frag(ELEMENT_COLUMNS)} FROM (SELECT e.revision_id, e.id FROM elements AS e WHERE e.revision_id = $revision ${conditions} ORDER BY ${element_order(page.sort[0])} LIMIT ${limit} OFFSET ${offset}) AS chosen JOIN elements AS e ON e.revision_id = chosen.revision_id AND e.id = chosen.id ${sql.frag(ELEMENT_JOINS)} ORDER BY ${element_order(page.sort[0])}".query_as<ElementRecord>()?
+    let field = page.sort[0].field.clone()
+    // Read only when they sort the list.
+    let counted = if field == "changes" || field == "recentChanges" || field == "hotspot" { changes_join(revision) } else { sql.frag("") }
+    sql"SELECT ${sql.frag(ELEMENT_COLUMNS)} FROM (SELECT e.revision_id, e.id FROM elements AS e ${counted} WHERE e.revision_id = $revision ${conditions} ORDER BY ${element_order(page.sort[0])} LIMIT ${limit} OFFSET ${offset}) AS chosen JOIN elements AS e ON e.revision_id = chosen.revision_id AND e.id = chosen.id ${sql.frag(ELEMENT_JOINS)} ${changes_join(revision)} ORDER BY ${element_order(page.sort[0])}".query_as<ElementRecord>()?
 }
 
 pub fn find_element(revision: i64, id: i64) -> Option<ElementRecord> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT ${sql.frag(ELEMENT_COLUMNS)} FROM elements AS e ${sql.frag(ELEMENT_JOINS)} WHERE e.revision_id = $revision AND e.id = $id".query_opt<ElementRecord>()?
+    sql"SELECT ${sql.frag(ELEMENT_COLUMNS)} FROM elements AS e ${sql.frag(ELEMENT_JOINS)} ${changes_join(revision)} WHERE e.revision_id = $revision AND e.id = $id".query_opt<ElementRecord>()?
 }
 
 /// What only the page of one element shows.

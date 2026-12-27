@@ -13,6 +13,10 @@ the element list, and the "Measures" tab of the element panel. What the numbers 
 - **One score per function.** It is always `components/Score.tsx`, which says the part of it that stands in lambdas
   beside it, unless that is 0.
 - **No verdict.** No colour, word or threshold judges a function; a score is placed within its own repository.
+- **Changes** are `Changes` (the commits that changed it) and `Recent changes` (the same, fading), always side by side.
+  Without a complete history the reason is said (`missingChangesLabel`), and an element whose beginning is not known is
+  "not measured". The share of fixes shows from 5 commits of a known kind on (`FEWEST_FOR_SHARE`), and with the number of
+  those of an unknown kind.
 - **"Index again" only where it would help** (`missingGroupLabel`): where the references of no file were read, another
   run ends the same way.
 
@@ -20,6 +24,8 @@ the element list, and the "Measures" tab of the element panel. What the numbers 
 
 - `utils/elementViews.ts` holds them: each is filters and an order, and a line saying why an item is where it is. The
   list starts with "Most depended on": types by fan-in, without test code.
+- "Hotspots" orders functions by the lower of two places, that of their score and that of their recent changes, and shows
+  both numbers and neither the places nor their combination. The panel says the place in words.
 - `components/ElementsLeftOut.tsx` has a sentence for every filter that leaves something out, set by a view or by hand,
   and a button. "Show everything" takes all of them away; where only holders of code or test code are left out, the
   button says that instead. A new filter brings its sentence.
@@ -28,6 +34,11 @@ the element list, and the "Measures" tab of the element panel. What the numbers 
 - `?view=` in the address, as the overview's links have it, is put into what the device remembers of the list, once.
 - **A measure the revision lacks** changes what is shown, never silently: without fan numbers (`measures.fanCounted`)
   the list counts places, under columns of their own; without scores it is ordered by name.
+
+## The commits of an element
+
+The part "Changes" of the "Measures" tab opens into the commits it counted: first line, kind, date, id. They are fetched
+when it is opened. No author is shown, because this is about the code.
 
 ## The chart
 

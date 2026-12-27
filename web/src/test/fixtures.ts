@@ -160,6 +160,7 @@ export function revisionMeasures(overrides: Partial<Schemas["RevisionMeasures"]>
   return {
     rules: 1,
     fanCounted: true,
+    changesCounted: true,
     complexity: { product: scoreSpread() },
     ...overrides,
   };
@@ -169,6 +170,7 @@ export function elementMeasures(overrides: Partial<Schemas["ElementMeasures"]> =
   return {
     complexity: { cognitive: 172, inPassed: 160 },
     fan: { fanIn: 12, fanOut: 4, possibleFanIn: 3, possibleFanOut: 0 },
+    changes: { total: 25, recent: 8.46, fixes: 6, unknownKind: 5 },
     ...overrides,
   };
 }
@@ -193,6 +195,7 @@ export function detailMeasures(
       },
     },
     fan: { fanIn: 12, fanOut: 4, possibleFanIn: 3, possibleFanOut: 1, level: "DECLARATION" },
+    changes: { total: 25, recent: 8.46, fixes: 6, unknownKind: 5, hotspot: 973 },
     ...overrides,
   };
 }

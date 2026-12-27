@@ -49,11 +49,11 @@ import {
   type ElementViewName,
   type Measured,
 } from "../utils/elementViews";
-import { formatCount } from "../utils/format";
+import { formatCount, formatDecimal } from "../utils/format";
 import { CATEGORY_LABELS } from "../utils/graphLabels";
 import { ELEMENT_CATEGORIES, type ElementCategory } from "../utils/graphModel";
 import { ORIGIN_LABELS } from "../utils/indexLabels";
-import { noReferencesRead, UNMEASURED_LABELS, unmeasured, unreadFiles } from "../utils/measures";
+import { historyGapLabel, noReferencesRead, UNMEASURED_LABELS, unmeasured, unreadFiles } from "../utils/measures";
 import { loadErrorMessage } from "../utils/saveError";
 
 // External elements are there so that a dependency has an end; the list starts with the repository's own.
@@ -204,6 +204,10 @@ function MeasuresNotices({
     } else if (measured.fan === false) {
       notices.push(t("measures.notice.noFan"));
     }
+    if (!why && measured.changes === false) {
+      const gap = historyGapLabel(revision);
+      notices.push(gap ? `${t("measures.notice.noHistory")} ${t(gap)}` : t("measures.notice.noChanges"));
+    }
     if (byScore && measured.complexity === false) notices.push(t("measures.notice.noComplexity"));
     if (!why && containers && unread > 0) {
       notices.push(t("measures.notice.lowerBound", { value: formatCount(unread, i18n.resolvedLanguage) }));
@@ -232,7 +236,7 @@ function ElementRow({
 }) {
   const { t, i18n } = useTranslation();
   const { elementKindLabel } = useKinds();
-  const { complexity, fan } = element.measures ?? {};
+  const { complexity, fan, changes } = element.measures ?? {};
   const notMeasured = (
     <Text size="sm" c="dimmed">
       {t("measures.notMeasured")}
@@ -273,6 +277,8 @@ function ElementRow({
         {places && <CertainCount totals={element.dependsOn} computed={bound} />}
         {!places && (fan ? counterparts(fan.fanOut, fan.possibleFanOut) : notMeasured)}
       </Table.Td>
+      <Table.Td>{changes ? formatCount(changes.total, i18n.resolvedLanguage) : notMeasured}</Table.Td>
+      <Table.Td>{changes ? formatDecimal(changes.recent, i18n.resolvedLanguage) : notMeasured}</Table.Td>
       <Table.Td>
         {resolved === false && element.unresolved === 0 ? (
           <Text size="sm" c="dimmed">
@@ -364,6 +370,19 @@ function Elements({ repositoryId, revisionId }: { repositoryId: number; revision
     />
   );
 
+  // Without the measure the column stays, says so in every row and orders nothing.
+  const measureHeader = (field: ElementSortField, label: string, help: ParseKeys, there: boolean | undefined) =>
+    there === false ? (
+      <Table.Th aria-label={label}>
+        <Group gap={2} wrap="nowrap">
+          {label}
+          {about(label, help)}
+        </Group>
+      </Table.Th>
+    ) : (
+      sortHeader(field, label, help)
+    );
+
   const chooseView = (name: ElementViewName) => {
     const view = ELEMENT_VIEWS[name];
     filters.setCategories(view.categories);
@@ -390,6 +409,7 @@ function Elements({ repositoryId, revisionId }: { repositoryId: number; revision
     hardest: measured.complexity === true,
     dependedOn: measured.fan === true,
     reaches: measured.fan === true,
+    hotspots: measured.changes === true,
   };
 
   const renderBody = () => {
@@ -407,10 +427,10 @@ function Elements({ repositoryId, revisionId }: { repositoryId: number; revision
     }
     if (isError) return null;
     // Until the revision is here, what an empty list means is not known.
-    if (!data || revision.isPending) return <TableLoadingRow colSpan={7} />;
+    if (!data || revision.isPending) return <TableLoadingRow colSpan={9} />;
     return (
       <Table.Tr>
-        <Table.Td colSpan={7}>
+        <Table.Td colSpan={9}>
           <EmptyState icon={IconListSearch} label={t("elements.noMatch")} />
         </Table.Td>
       </Table.Tr>
@@ -469,29 +489,22 @@ function Elements({ repositoryId, revisionId }: { repositoryId: number; revision
           {loadErrorMessage(error, t)}
         </Alert>
       )}
-      <Table.ScrollContainer minWidth={960}>
+      <Table.ScrollContainer minWidth={1120}>
         <DataTable label={t("indexing.nav.elements")}>
           <Table.Thead>
             <Table.Tr>
               {sortHeader("name", t("common.field.name"))}
               {sortHeader("qualifiedName", t("elements.qualifiedName"))}
               <Table.Th>{t("elements.kind")}</Table.Th>
-              {measured.complexity === false ? (
-                <Table.Th aria-label={t("measures.column.cognitive")}>
-                  <Group gap={2} wrap="nowrap">
-                    {t("measures.column.cognitive")}
-                    {about(t("measures.column.cognitive"), "measures.explain.cognitive")}
-                  </Group>
-                </Table.Th>
-              ) : (
-                sortHeader("cognitive", t("measures.column.cognitive"), "measures.explain.cognitive")
-              )}
+              {measureHeader("cognitive", t("measures.column.cognitive"), "measures.explain.cognitive", measured.complexity)}
               {places
                 ? sortHeader("depIn", t("measures.column.usedByPlaces"), "measures.explain.usedByPlaces")
                 : sortHeader("fanIn", t("elements.usedBy"), "measures.explain.usedBy")}
               {places
                 ? sortHeader("depOut", t("measures.column.dependsOnPlaces"), "measures.explain.dependsOnPlaces")
                 : sortHeader("fanOut", t("measures.column.uses"), "measures.explain.uses")}
+              {measureHeader("changes", t("measures.column.changes"), "measures.explain.changes", measured.changes)}
+              {measureHeader("recentChanges", t("measures.column.recent"), "measures.explain.recent", measured.changes)}
               <Table.Th>{t("elements.unresolved")}</Table.Th>
             </Table.Tr>
           </Table.Thead>

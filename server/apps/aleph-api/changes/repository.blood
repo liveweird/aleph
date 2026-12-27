@@ -1,0 +1,23 @@
+/// The commits behind the changes that were counted for an element. The caller reads them in one snapshot
+/// (`one_snapshot`), as the elements.
+namespace aleph_api
+
+/// One commit of a page, with the total. A page past the end is one row with the total and nothing else.
+@derive(sql.Row)
+pub struct ElementCommitRecord {
+    pub total: i64,
+    pub oid: Option<str>,
+    pub authored_at: Option<i64>,
+    pub kind: Option<str>,
+    pub summary: Option<str>,
+}
+
+/// Those that changed the element or anything in it, the latest first. They are chosen as the worker counts
+/// them (`aleph-worker`, `frequency.blood`): not the ones that created the element, and for what is not
+/// written in a file not the first that has something in it.
+pub fn commits_of_element(revision: i64, id: i64, page: PageRequest) -> Vec<ElementCommitRecord> needs { sql.Db } fails { sql.Error } {
+    let size = page.page_size
+    let offset = (page.page - 1) * size
+    let hidden = hidden_revision(revision)
+    sql"WITH at AS MATERIALIZED (SELECT e.id, coalesce(e.last_id, e.id) AS last_id, v.repository_id, v.history_upto, EXISTS (SELECT 1 FROM elements AS f JOIN history_paths AS h ON h.repository_id = v.repository_id AND h.path = f.path JOIN pieces AS p ON p.path_id = h.id AND p.key = CASE WHEN e.category = 'FILE' THEN '' ELSE e.key END WHERE f.revision_id = e.revision_id AND f.id = e.file_id) AS written FROM elements AS e JOIN revisions AS v ON v.id = e.revision_id WHERE e.revision_id = ${hidden} AND e.id = $id AND EXISTS (SELECT 1 FROM revision_components AS m WHERE m.revision_id = v.id AND m.component = 'changes') AND EXISTS (SELECT 1 FROM element_changes AS n WHERE n.revision_id = e.revision_id AND n.element_id = e.id)), touched AS MATERIALIZED (SELECT x.commit_id, bool_or(s.element_id = at.id AND x.fate = 'ADDED') AS made FROM at JOIN element_pieces AS s ON s.revision_id = ${hidden} AND s.element_id BETWEEN at.id AND at.last_id JOIN piece_changes AS x ON x.piece_id = s.piece_id AND x.commit_id BETWEEN s.first_commit AND s.last_commit JOIN commits AS c ON c.id = x.commit_id AND c.repository_id = at.repository_id AND c.id <= at.history_upto AND c.unreachable_since IS NULL WHERE x.changed OR x.fate = 'ADDED' GROUP BY x.commit_id), counted AS MATERIALIZED (SELECT t.commit_id FROM touched AS t CROSS JOIN at WHERE NOT t.made AND (at.written OR t.commit_id > (SELECT min(commit_id) FROM touched))), page AS (SELECT commit_id FROM counted ORDER BY commit_id DESC LIMIT ${size} OFFSET ${offset}) SELECT n.total, c.oid, c.authored_at, r.kind, c.summary FROM (SELECT count(*) AS total FROM counted) AS n LEFT JOIN page AS p ON TRUE LEFT JOIN commits AS c ON c.id = p.commit_id LEFT JOIN commit_readings AS r ON r.commit_id = c.id ORDER BY c.id DESC".query_as<ElementCommitRecord>()?
+}

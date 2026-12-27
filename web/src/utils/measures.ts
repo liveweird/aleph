@@ -2,6 +2,7 @@
 import type { ParseKeys } from "i18next";
 import type { ElementDetail, ElementDetailFan, FlowConstruct } from "../api/elements";
 import type { Revision } from "../api/revisions";
+import { HISTORY_GAP_LABELS } from "./indexLabels";
 
 /**
  * Why a measure is missing. Indexing again helps only where the revision was made without measuring it: where no file
@@ -32,6 +33,18 @@ export const UNMEASURED_LABELS: Record<Unmeasured, ParseKeys> = {
 
 /** What to say of one group of measures that the revision lacks, such as its fan numbers. */
 export const missingGroupLabel = (revision: Revision): ParseKeys => UNMEASURED_LABELS[withoutGroup(revision)];
+
+/** Why the history is not all there; undefined where it is, or was never read. */
+export function historyGapLabel(revision: Revision): ParseKeys | undefined {
+  const state = revision.history?.state;
+  return state === undefined || state === "COMPLETE" ? undefined : HISTORY_GAP_LABELS[state];
+}
+
+/** Why it is not known how often anything changed: the history is not all there, or it was read before Aleph counted. */
+export const missingChangesLabel = (revision: Revision): ParseKeys => historyGapLabel(revision) ?? "measures.indexAgain";
+
+/** The fewest commits of a known kind of which a share of fixes says something. Fewer are only counted. */
+export const FEWEST_FOR_SHARE = 5;
 
 /** The files that may hold code and were not read. Links and submodules hold none of the repository's. */
 export function unreadFiles(revision: Revision): number {

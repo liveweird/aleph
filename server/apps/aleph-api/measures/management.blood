@@ -46,10 +46,20 @@ priv struct FanResponse {
     @std.Json(omit_empty) level: Option<str>,
 }
 
+@derive(std.Json, Copy)
+priv struct ChangesResponse {
+    total: i64,
+    recent: f64,
+    fixes: i64,
+    @std.Json(rename: "unknownKind") unknown_kind: i64,
+    @std.Json(omit_empty) hotspot: Option<i64>,
+}
+
 @derive(std.Json)
 pub struct ElementMeasuresResponse {
     @std.Json(omit_empty) complexity: Option<ComplexityResponse>,
     @std.Json(omit_empty) fan: Option<FanResponse>,
+    @std.Json(omit_empty) changes: Option<ChangesResponse>,
 }
 
 @derive(std.Json, Copy)
@@ -79,6 +89,7 @@ priv struct SpreadsResponse {
 pub struct RevisionMeasuresResponse {
     rules: i64,
     @std.Json(rename: "fanCounted") fan_counted: bool,
+    @std.Json(rename: "changesCounted") changes_counted: bool,
     @std.Json(omit_empty) complexity: Option<SpreadsResponse>,
 }
 
@@ -96,14 +107,24 @@ priv fn fan_of(element: ElementRecord, move level: Option<str>) -> Option<FanRes
     .Some(FanResponse { fan_in, fan_out, possible_fan_in, possible_fan_out, level })
 }
 
-priv fn measures_of_groups(move complexity: Option<ComplexityResponse>, move fan: Option<FanResponse>) -> Option<ElementMeasuresResponse> {
-    if complexity is .None && fan is .None { return .None }
-    .Some(ElementMeasuresResponse { complexity, fan })
+priv fn changes_of(element: ElementRecord) -> Option<ChangesResponse> {
+    let .Some(total) = element.changes else { return .None }
+    let .Some(recent) = element.recent else { return .None }
+    let .Some(fixes) = element.fixes else { return .None }
+    let .Some(unknown_kind) = element.unknown else { return .None }
+    .Some(ChangesResponse { total, recent: recent.to_f64() / 1_000.0, fixes, unknown_kind, hotspot: element.hotspot })
+}
+
+priv fn measures_of_groups(
+    move complexity: Option<ComplexityResponse>, move fan: Option<FanResponse>, changes: Option<ChangesResponse>,
+) -> Option<ElementMeasuresResponse> {
+    if complexity is .None && fan is .None && changes is .None { return .None }
+    .Some(ElementMeasuresResponse { complexity, fan, changes })
 }
 
 /// What a row of a list says.
 pub fn element_measures_of(element: ElementRecord) -> Option<ElementMeasuresResponse> {
-    measures_of_groups(complexity_of(element), fan_of(element, .None))
+    measures_of_groups(complexity_of(element), fan_of(element, .None), changes_of(element))
 }
 
 priv fn role_name(role: aleph.core.FlowRole) -> str {
@@ -255,7 +276,7 @@ pub fn measures_on_page(revision: i64, element: ElementRecord) -> Option<Element
     let row: Option<MeasureRecord> = element_measure_row(revision, element.id)?
     let complexity = page_complexity(revision, element, row)?
     let fan = page_fan(revision, element)?
-    measures_of_groups(complexity, fan)
+    measures_of_groups(complexity, fan, changes_of(element))
 }
 
 /// The files that the second reading took, which is the one that scores.
@@ -270,6 +291,14 @@ priv fn rules_of(components: [ComponentRecord]) -> Option<i64> {
         if one.component == "measures" { return resource_id(one.version) }
     }
     .None
+}
+
+/// Whether the changes of the elements were counted, which takes a history that is all there.
+priv fn counts_changes(components: [ComponentRecord]) -> bool {
+    for one in components {
+        if one.component == "changes" { return true }
+    }
+    false
 }
 
 /// What the revision measured, none where it has to be indexed again. A root with a score shows that
@@ -289,5 +318,5 @@ pub fn revision_measures(
     } else {
         .None
     }
-    .Some(RevisionMeasuresResponse { rules, fan_counted: any_fan_counted(revision)?, complexity })
+    .Some(RevisionMeasuresResponse { rules, fan_counted: any_fan_counted(revision)?, changes_counted: counts_changes(components), complexity })
 }

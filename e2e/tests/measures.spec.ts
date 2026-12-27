@@ -43,6 +43,9 @@ test("from the hardest function on the overview to the lines that make it so", a
   await expect(constructs.getByRole("row").filter({ hasText: "Pricing.kt:7" })).toHaveCount(2);
   await expect(constructs).toContainText("Loop");
   await expect(constructs).toContainText("Switch (when)");
+  // The second commit of the repository changed it.
+  await element.getByRole("button", { name: "Commits", exact: true }).click();
+  await expect(element.getByRole("list", { name: "Commits that changed it" })).toContainText("A shop");
   await page.keyboard.press("Escape");
   await expect(element).toBeHidden();
 });
@@ -61,6 +64,8 @@ test("the views of the element list, reached from the overview and chosen on the
   await expect(view("Most depended on")).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByText("Only types are listed, without test code.")).toBeVisible();
   await expect(rows.nth(1)).toBeVisible();
+  await view("Hotspots").click();
+  await expect(rows.nth(1)).toContainText("discount");
   // By keyboard, and the choice is still there after a reload.
   await view("Hardest to read").focus();
   await page.keyboard.press("Enter");
@@ -86,6 +91,8 @@ for (const scheme of ["light", "dark"] as const) {
     const element = await dialog(page, "discount");
     await element.getByRole("tab", { name: "Measures" }).click();
     await expect(element.getByRole("table", { name: "What adds to the score of its own code" })).toBeVisible();
+    await element.getByRole("button", { name: "Commits", exact: true }).click();
+    await expect(element.getByRole("list", { name: "Commits that changed it" })).toBeVisible();
     await scan(page, "the measures of an element");
   });
 }

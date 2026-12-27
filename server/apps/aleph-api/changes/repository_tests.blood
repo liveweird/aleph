@@ -1,0 +1,57 @@
+namespace aleph_api
+
+/// A history for the sample, and what it did to the file 3, the type 4 and the function 5 in it:
+/// commits 1 to 6, of which 5 is no longer reached and 7 came after the revision.
+priv fn seed_changes(revision: i64, repository: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE elements SET file_id = 3, path = CASE WHEN id = 3 THEN 'src/Order.kt' END, key = CASE id WHEN 3 THEN 'file' WHEN 4 THEN 'type:Order' ELSE 'type:Order|callable:total()' END WHERE revision_id = $revision AND id IN (3, 4, 5)".exec()?
+    let _ = sql"INSERT INTO history_paths (id, repository_id, path) VALUES (1, $repository, 'src/Order.kt'), (2, $repository, 'Order.kt')".exec()?
+    let _ = sql"INSERT INTO pieces (id, repository_id, path_id, key) VALUES (1, $repository, 1, ''), (2, $repository, 1, 'type:Order'), (3, $repository, 1, 'type:Order|callable:total()'), (4, $repository, 2, 'type:Order|callable:sum()')".exec()?
+    let _ = sql"INSERT INTO commits (id, repository_id, oid, author_id, authored_at, committed_at, summary, files_changed, unlisted_changes, unreachable_since) SELECT n, $repository, 'c' || n, 1, n * 1000, n * 1000, 'does ' || n, 1, 0, CASE WHEN n = 5 THEN 9 END FROM generate_series(1, 7) n".exec()?
+    let _ = sql"INSERT INTO commit_readings (commit_id, rules, kind, renames_partial, piece_changes) SELECT n, 2, CASE n WHEN 3 THEN 'FIX' WHEN 4 THEN 'UNKNOWN' ELSE 'FEATURE' END, FALSE, 1 FROM generate_series(1, 7) n".exec()?
+    let _ = sql"INSERT INTO piece_changes (commit_id, piece_id, fate, moved_from, changed, unread) VALUES (1, 1, 'ADDED', NULL, FALSE, FALSE), (1, 2, 'ADDED', NULL, FALSE, FALSE), (2, 4, 'ADDED', NULL, FALSE, FALSE), (3, 4, 'MODIFIED', NULL, TRUE, FALSE), (4, 3, 'MOVED', 4, TRUE, FALSE), (5, 3, 'MODIFIED', NULL, TRUE, FALSE), (6, 3, 'MODIFIED', NULL, TRUE, FALSE), (6, 1, 'MODIFIED', NULL, TRUE, FALSE), (7, 3, 'MODIFIED', NULL, TRUE, FALSE)".exec()?
+    let _ = sql"INSERT INTO element_pieces (revision_id, element_id, piece_id, first_commit, last_commit) VALUES ($revision, 3, 1, 1, 9), ($revision, 4, 2, 1, 1), ($revision, 5, 4, 2, 3), ($revision, 5, 3, 4, 9)".exec()?
+    let _ = sql"UPDATE revisions SET history = 'COMPLETE', history_upto = 6, history_commits = 5, history_changes = 5 WHERE id = $revision".exec()?
+}
+
+/// The commits of a page and the total: `c6 c4 of 3`.
+priv fn listed_commits(revision: i64, id: i64, page: PageRequest) -> str needs { sql.Db } fails { sql.Error } {
+    let oids: Vec<str> = []
+    let total: i64 = 0
+    for row in commits_of_element(revision, id, page)? {
+        total = row.total
+        if row.oid is .Some(oid) { oids.push(oid.clone()) }
+    }
+    let joined = std.text.join(oids, " ")
+    "${joined} of ${total}"
+}
+
+@tag("db")
+test "the commits of an element are those that changed it or what is in it, under every name it had" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_change_reads") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_change_reads")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_sample(revision)?
+        seed_changes(revision, repository)?
+        let page = PageRequest { page: 1, page_size: 10, sort: [] }
+        // Nothing counts before all of it is there.
+        assert listed_commits(revision, 5, page)? == " of 0"
+        let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, 'changes', '1')".exec()?
+        // Not the commit that created it, nor one that is no longer reached or came later.
+        assert listed_commits(revision, 5, page)? == " of 0"
+        // Nor for what was not counted.
+        let _ = sql"INSERT INTO element_changes (revision_id, element_id, changes, recent, fixes, unknown) SELECT $revision, n, 3, 3, 0, 0 FROM unnest(ARRAY[0, 3, 4, 5]) n".exec()?
+        assert listed_commits(revision, 5, page)? == "c6 c4 c3 of 3"
+        assert listed_commits(revision, 4, page)? == "c6 c4 c3 c2 of 4"
+        assert listed_commits(revision, 3, page)? == "c6 c4 c3 c2 of 4"
+        // What is not written in a file was created by the first commit that has something in it.
+        assert listed_commits(revision, 0, page)? == "c6 c4 c3 c2 of 4"
+        assert listed_commits(revision, 11, page)? == " of 0"
+        assert listed_commits(revision, 5, PageRequest { page: 2, page_size: 2, sort: [] })? == "c3 of 3"
+        assert listed_commits(revision, 5, PageRequest { page: 3, page_size: 2, sort: [] })? == " of 3"
+        sql.exec_script("DROP SCHEMA t_change_reads CASCADE")?
+    }
+}

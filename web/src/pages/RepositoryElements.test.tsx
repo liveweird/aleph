@@ -102,7 +102,9 @@ describe("Elements page", () => {
     expect(cells[3]).toHaveTextContent("172, of which 160 in lambdas");
     expect(cells[4]).toHaveTextContent("12 +3 candidate");
     expect(cells[5]).toHaveTextContent(/^4$/);
-    expect(cells[6]).toHaveTextContent("6");
+    expect(cells[6]).toHaveTextContent(/^25$/);
+    expect(cells[7]).toHaveTextContent("8.5");
+    expect(cells[8]).toHaveTextContent("6");
     expect(screen.getByText(/Only elements declared in this repository\./)).toBeInTheDocument();
     expect(lastQuery(api).get("external")).toBe("false");
     // What breaks most if it changes.
@@ -146,7 +148,7 @@ describe("Elements page", () => {
     const row = (await within(elements).findByRole("button", { name: /Cart/ })).closest("tr") as HTMLElement;
     expect(await screen.findByText(/made without reading declarations/)).toBeInTheDocument();
     const cells = within(row).getAllByRole("cell").map((cell) => cell.textContent);
-    expect(cells.slice(3)).toEqual(["not measured", "9", "5 +2 candidate", "6"]);
+    expect(cells.slice(3)).toEqual(["not measured", "9", "5 +2 candidate", "not measured", "not measured", "6"]);
   });
 
   test("sorts by the columns the contract lists", async () => {
@@ -452,7 +454,7 @@ describe("Elements page", () => {
     expect(screen.getByText(/^Types by how many others they use/)).toHaveTextContent(
       "A nested type is counted among members instead.",
     );
-    expect(within(screen.getByRole("group", { name: "Views" })).getAllByRole("button")).toHaveLength(3);
+    expect(within(screen.getByRole("group", { name: "Views" })).getAllByRole("button")).toHaveLength(4);
   });
 
   const everything = async (api: Api) => {
@@ -473,6 +475,47 @@ describe("Elements page", () => {
 
     await user.click(await screen.findByRole("button", { name: "Show everything" }));
     await everything(api);
+  });
+
+  test("asks for the hotspots among the functions written by hand, and says what puts one there", async () => {
+    const api = stubApi();
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "Hotspots" }));
+
+    await waitFor(() => expect(lastQuery(api).get("sort")).toBe("-hotspot"));
+    expect(lastQuery(api).get("category")).toBe("CALLABLE");
+    expect(lastQuery(api).get("origin")).toBe("WRITTEN");
+    expect(screen.getByText(/Each is placed by the lower of its two ranks/)).toBeInTheDocument();
+  });
+
+  test("sorts by the changes, all of them and the recent ones", async () => {
+    const api = stubApi();
+    const user = userEvent.setup();
+    renderPage();
+    const header = async (name: string) =>
+      within(await screen.findByRole("columnheader", { name: new RegExp(`^${name}`) })).getByRole("button", { name });
+    await user.click(await header("Changes"));
+    await waitFor(() => expect(lastQuery(api).get("sort")).toMatch(/^-?changes$/));
+    await user.click(await header("Recent changes"));
+    await waitFor(() => expect(lastQuery(api).get("sort")).toMatch(/^-?recentChanges$/));
+  });
+
+  test.each([
+    [{ state: "SHALLOW" }, /because the history is not all there\..*git fetch --unshallow/],
+    [{ state: "COMPLETE" }, /not measured in this index\. Index again\./],
+  ])("says why the changes are missing, and orders by none (%o)", async (history, words) => {
+    const api = stubApi({ revision: { measures: revisionMeasures({ changesCounted: false }), history } });
+    const user = userEvent.setup();
+    renderPage();
+    expect(await screen.findByText(words)).toBeInTheDocument();
+    expect(within(screen.getByRole("columnheader", { name: "Changes" })).getByRole("button")).toHaveAccessibleName(
+      "About Changes",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Hotspots" }));
+    await waitFor(() => expect(lastQuery(api).get("sort")).toBe("qualifiedName"));
+    expect(screen.queryByText(/Each is placed by the lower/)).not.toBeInTheDocument();
   });
 
   test("names every filter set by hand that leaves something out, and takes them all away", async () => {
@@ -535,7 +578,7 @@ describe("Elements page", () => {
   test("does not ask to index again where the references of no file were read", async () => {
     stubApi({
       revision: {
-        measures: { rules: 1, fanCounted: false },
+        measures: { rules: 1, fanCounted: false, changesCounted: true },
         files: { indexed: 110, syntaxErrors: 4, skipped: 6, noLanguage: 40, withoutReferences: 114 },
       },
       elements: () => [elementSummary()],
