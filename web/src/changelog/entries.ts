@@ -10,6 +10,37 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    version: "0.6.0",
+    date: "2026-12-27",
+    en: `**Aleph shows which files change together**
+
+- **A new page, Change together.** It lists pairs of files that at least 5 commits changed together, for files of every
+  type. Each pair shows how many commits they share, how much of the changes of each that is, and how much more often it
+  is than by chance.
+- **Hidden links** come first: files that keep changing together although Aleph found no dependency between them. Pairs
+  with a file that Aleph cannot read in full have a list of their own, because there it cannot be told.
+- **Every pair opens into its commits**, with the first line of each message.
+- **The panel of a file** says what it changes together with.
+- Pairs with tests, documents, translations and generated files are hidden at first, and one click shows them. Merges,
+  commits of more than 50 files and changes of only comments, layout, imports or names are not counted.
+
+**Index your repositories again** to see the pairs.`,
+    pl: `**Aleph pokazuje, które pliki zmieniają się razem**
+
+- **Nowa strona, Zmieniane razem.** Zawiera pary plików, które zmieniło razem co najmniej 5 commitów, dla plików każdego
+  rodzaju. Przy każdej parze widać, ile commitów jest wspólnych, jaka to część zmian każdego z plików i ile razy
+  częściej się to zdarza, niż wynikałoby z przypadku.
+- **Ukryte powiązania** są na początku: pliki, które ciągle zmieniają się razem, choć Aleph nie znalazł między nimi
+  zależności. Pary z plikiem, którego Aleph nie czyta w całości, mają osobną listę, bo tam nie da się tego stwierdzić.
+- **Każda para rozwija się w listę commitów** z pierwszym wierszem opisu każdego z nich.
+- **Panel pliku** mówi, z czym ten plik zmienia się razem.
+- Pary z testami, dokumentami, tłumaczeniami i plikami generowanymi są na początku ukryte, a jedno kliknięcie je
+  pokazuje. Nie liczą się scalenia, commity zmieniające ponad 50 plików ani zmiany samych komentarzy, układu, importów i
+  nazw.
+
+**Zindeksuj repozytoria ponownie**, żeby zobaczyć pary.`,
+  },
+  {
     version: "0.5.0",
     date: "2026-12-27",
     en: `**Aleph shows which code keeps changing**
