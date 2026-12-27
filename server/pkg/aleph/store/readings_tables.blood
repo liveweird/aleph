@@ -1,0 +1,42 @@
+/// Migration 9: what the commits of a repository were read to mean. Released SQL never changes: add a
+/// migration instead.
+namespace aleph.store
+
+/// These rows are no facts of Git, so they are apart from those of migration 8. They follow from the
+/// commits, the content of the files and the rules, and a migration may drop them.
+///
+/// What whoever writes them has to keep:
+///
+/// - A commit's row in `commit_readings` goes in with all its rows in `change_readings`, in one transaction.
+///   So a commit with a row was read whole, by the rules of version `rules`. When the version rises, a
+///   job reads the commit again and replaces both.
+/// - `change_readings` has a row only for a change there is something to say about. A change without one,
+///   or with no `nature`, was not compared, and nobody may take it for a real one. A merge has none.
+/// - `moved_from` is the path that the same commit deleted and whose content the new path took over, and
+///   `likeness` how much of the larger file is in both, in percent. `renames_partial` says that a commit had
+///   too many or too large files to compare, so only those of equal content were looked for.
+/// - They go with their commit (`sweep_history`).
+///
+/// A revision whose history was read whole by one version has the component `history_rules`, and its sums
+/// are in `revision_counts`: `commits.kind`, `changes.nature` and `history.renames`.
+priv const READINGS_TABLES: str = r#"
+CREATE TABLE commit_readings (
+    commit_id BIGINT PRIMARY KEY,
+    rules INTEGER NOT NULL CHECK (rules > 0),
+    kind VARCHAR(12) NOT NULL CHECK (kind IN ('FEATURE', 'FIX', 'REVERT', 'REFACTORING', 'UPKEEP', 'UNKNOWN', 'MERGE')),
+    renames_partial BOOLEAN NOT NULL
+);
+
+CREATE TABLE change_readings (
+    commit_id BIGINT NOT NULL,
+    path_id BIGINT NOT NULL,
+    nature VARCHAR(10) CHECK (nature IN ('SAME', 'LAYOUT', 'COMMENTS', 'IMPORTS', 'NAMES', 'REAL', 'LOCK_FILE')),
+    moved_from BIGINT CHECK (moved_from <> path_id),
+    likeness INTEGER CHECK (likeness BETWEEN 50 AND 100),
+    PRIMARY KEY (commit_id, path_id),
+    CHECK ((moved_from IS NULL) = (likeness IS NULL)),
+    CHECK (num_nonnulls(nature, moved_from) > 0)
+);
+"#
+
+priv fn readings_tables() -> sql.Migration { sql.Migration { version: 9, name: "readings", up: READINGS_TABLES.clone() } }

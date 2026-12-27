@@ -78,19 +78,22 @@ priv fn delete_youngest(repository: i64, which: sql.Query) -> bool needs { sql.D
     if changes > SWEEP_ROWS { delete_changes(youngest[0].id)? }
     let chosen = "{${std.text.join(ids, ",")}}"
     let _ = sql"DELETE FROM commit_changes WHERE commit_id = ANY(CAST($chosen AS BIGINT[]))".exec()?
+    let _ = sql"DELETE FROM change_readings WHERE commit_id = ANY(CAST($chosen AS BIGINT[]))".exec()?
+    let _ = sql"DELETE FROM commit_readings WHERE commit_id = ANY(CAST($chosen AS BIGINT[]))".exec()?
     let _ = sql"DELETE FROM commit_parents WHERE commit_id = ANY(CAST($chosen AS BIGINT[]))".exec()?
     let _ = sql"DELETE FROM commit_co_authors WHERE commit_id = ANY(CAST($chosen AS BIGINT[]))".exec()?
     let _ = sql"DELETE FROM commits WHERE id = ANY(CAST($chosen AS BIGINT[]))".exec()?
     true
 }
 
-/// Deletes the changes of one commit that has more than one statement should delete. Each goes on after
-/// the last path of the one before, so that none walks over what is already deleted.
+/// Deletes the changes of one commit, and what they were read as, where it has more than one statement
+/// should delete. Each goes on after the last path of the one before, so that none walks over what is already deleted.
 priv fn delete_changes(commit: i64) needs { sql.Db } fails { sql.Error } {
     let after: i64 = 0
     loop {
         let last = sql"SELECT max(path_id) FROM (SELECT path_id FROM commit_changes WHERE commit_id = $commit AND path_id > $after ORDER BY path_id LIMIT $SWEEP_ROWS) slice".scalar<Option<i64>>()?
         let .Some(upto) = last else { return }
+        let _ = sql"DELETE FROM change_readings WHERE commit_id = $commit AND path_id > $after AND path_id <= $upto".exec()?
         let _ = sql"DELETE FROM commit_changes WHERE commit_id = $commit AND path_id > $after AND path_id <= $upto".exec()?
         after = upto
     }

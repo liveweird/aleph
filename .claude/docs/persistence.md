@@ -153,6 +153,15 @@ revision that is swept takes none of them along. The migration's comment lists w
   the history again.
 - The rows can be made again from Git. A change to what is stored may drop them in a migration.
 
+Migration 9 (`readings_tables.blood`) holds what the commits mean, by our rules and not by Git's word: `commit_readings`
+has the kind of a commit and the version of the rules, `change_readings` what changed in a file and where a renamed one
+came from. A change without a row was not compared. The sweeper deletes them with their commits.
+
+- A commit's readings are replaced as a whole when `HISTORY_RULES` rises (`readings.blood`). Raise it whenever the rules
+  would find something else in the same commit.
+- A revision says that all its commits were read by one version of the rules with the component `history_rules`; without
+  it, no sum of them is served. The sums are in `revision_counts`: `commits.kind`, `changes.nature`, `history.renames`.
+
 ### Name search and `pg_trgm`
 
 Element names are searched through a trigram index, so the database needs the extension `pg_trgm`. The migration

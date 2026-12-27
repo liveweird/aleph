@@ -147,6 +147,13 @@ priv fn line_of(repository: i64, from: i64, count: i64, changes: i64, unreachabl
     let _ = sql"INSERT INTO commits (id, repository_id, oid, author_id, authored_at, committed_at, summary, files_changed, unlisted_changes, unreachable_since) SELECT $from + n, $repository, 'o' || ($from + n), 1, 1, 1, 's', $changes, 0, ${unreachable} FROM generate_series(0, $count - 1) n".exec()?
     let _ = sql"INSERT INTO commit_parents SELECT $from + n, 0, $from + n - 1 FROM generate_series(1, $count - 1) n".exec()?
     let _ = sql"INSERT INTO commit_changes SELECT $from + n, p, 'ADDED', 'FILE', NULL, 'a' FROM generate_series(0, $count - 1) n, generate_series(1, $changes) p".exec()?
+    let _ = sql"INSERT INTO commit_readings SELECT $from + n, 1, 'FIX', FALSE FROM generate_series(0, $count - 1) n".exec()?
+    let _ = sql"INSERT INTO change_readings SELECT $from + n, p, 'REAL' FROM generate_series(0, $count - 1) n, generate_series(1, $changes) p".exec()?
+}
+
+/// Whether what the stored commits were read as is there, and nothing of any other.
+priv fn readings_match() -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT (SELECT count(*) FROM commit_readings) = (SELECT count(*) FROM commits) AND (SELECT count(*) FROM change_readings) = (SELECT count(*) FROM commit_changes) AND NOT EXISTS (SELECT 1 FROM commit_readings r WHERE NOT EXISTS (SELECT 1 FROM commits c WHERE c.id = r.commit_id))".scalar<bool>()?
 }
 
 /// `commits parents changes paths people` that are stored.
@@ -180,12 +187,14 @@ test "commits nobody reaches are deleted whole, youngest first, and all of a rem
             assert !sweep(601_001)?
             let _ = sql"DELETE FROM commit_changes WHERE commit_id = 30".exec()?
             let _ = sql"DELETE FROM commits WHERE id = 30".exec()?
+            let _ = sql"DELETE FROM commit_readings WHERE commit_id = 30".exec()?
+            let _ = sql"DELETE FROM change_readings WHERE commit_id = 30".exec()?
             // One commit with more changes than a statement deletes goes whole.
             assert sweep(601_001)?
-            assert history_left()? == "5 3 9002 1 1"
+            assert history_left()? == "5 3 9002 1 1" && readings_match()?
             // Then as many as have that many changes together, here one at a time.
             assert sweep(601_001)?
-            assert history_left()? == "4 2 6002 1 1"
+            assert history_left()? == "4 2 6002 1 1" && readings_match()?
             assert sweep(601_001)? && sweep(601_001)?
             assert history_left()? == "2 1 2 1 1"
             assert !sweep(601_001)?
