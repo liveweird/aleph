@@ -266,14 +266,86 @@ of those hold only lambdas without a branch; 4,570 nest them 2 to 8 deep, a dept
 as long as before the scores were stored (Toadie 5.8 s, Flow 6.8 s and Lettuce 3.9 s in one run each; before, 5.7, 6.7
 to 6.9 and 3.9 to 4.1), and the worker's peak memory was no higher even when every construct was listed.
 
-## 3. Change over time (planned)
+## 3. Change over time (built: the commits and what they changed; planned: everything measured from them)
 
-- **Change frequency** is counted per function. A count per file gives every function in a large file the same value.
-- A **hotspot** is complex and changes often. Both sides are percentiles, because multiplying raw numbers lets one side
-  dominate.
-- Renames and moves have to be followed, or history restarts at each of them.
+**The history (built).** Every commit the indexed one descends from: who wrote it and with whom, when, the first line of
+its message, its parents, and each file of any type that it changed, with the content before and after. A merge has only
+what was written in the merge itself; the rest is in the commits it brings together, and would count twice. This is what
+Git says, as written: renames, merged identities, bots, kinds of commits and which commits count are decided when
+something is measured, so a better rule needs no new reading. Nothing is measured yet, and the API says only whether
+the history is there and how large it is.
 
-## 4. Coupling (built: fan-in and fan-out; planned: showing them, and co-change)
+Tried on the whole history of Toadie, Flow and Lettuce (3,939 commits, 41,286 changes in commits that are no merges):
+every commit, parent, author, date, path, kind and content id was the same as `git log` gives.
+
+- **Merges with content of their own:** 24 of 387 in Toadie, 101 of 546 in Flow, 10 of 402 in Lettuce. It is mostly how a
+  conflict was resolved, so it can hint at conflicts without the GitHub API.
+- **A limit of 20 files for a large commit is too strict here:** it would leave out 20 to 22 % of the commits that are no
+  merges, and one of 50 files 4 to 6 %.
+- **Kinds of commits can be read from their messages:** about three quarters of the commits that are no merges start with
+  a word like `feat` or `fix`.
+
+The rest of this section is planned. The questions it is to answer:
+
+| Question | Signals, side by side | Where |
+|---|---|---|
+| Which code is likely to break? | Complexity, recent change frequency, share of fixes | Hotspots, below |
+| Which code never gets finished? | Share of fixes, repeated edits of one place, complexity that rises with the fixes | Patch magnets, below |
+| Where do people get in each other's way? | Files changed on both sides of a merge, conflicts | Parallel work, below |
+| What belongs together, or does not, against what the structure says? | Co-change beside dependencies | Sections 4 and 5 |
+| Who knows it, and does anyone still? | Authorship and review, fading with time | Section 6 |
+
+**What a commit counts as (planned).** Worked out when something is measured, never stored as if Git had said it.
+
+- **Its kind:** feature, fix, revert, refactoring, upkeep, or unknown. Read from the message: a word such as `fix:` at
+  its start first, then a few plain words. Unknown stays unknown and is shown as such; it is never counted as "no fix".
+- **A mechanical change** says nothing about the code or about who knows it: a reformatting, a licence header, a mass
+  rename, a new version in a lock file. It is a property of a file in a commit, not of the commit, because a lock file
+  often changes along with real work. In a parsed file the sign is a syntax tree that stayed the same or differs in
+  names only. Other files go by what they are, such as a lock file. Generated code is labelled, as for complexity, and
+  keeps its changes.
+- **A very large commit** is not mechanical because it is large, and no measure of a single piece leaves it out. Only
+  co-change does: a commit of 500 files would make 125,000 pairs that say little. Where that line lies has to be tried;
+  20 files is too strict.
+- **The unit of change** is the commit or the pull request. A pull request is taken from the merge that brought it in:
+  285 merges in Toadie, 425 in Flow and 135 in Lettuce name one. Where pull requests are squashed, the commit is the
+  pull request, and its co-authors are in the message. What is counted by one unit is never mixed with what is counted
+  by the other.
+- **One piece of code through time.** Renames and moves have to be followed, or its history restarts at each of them.
+
+**Measures of a piece of code (planned).** A piece is a function where the language is parsed, otherwise a file. They
+roll up through the containers like any other measure.
+
+- **Change frequency:** the commits that changed it, mechanical ones left out. Per function, because a count per file
+  gives every function in a large file the same value.
+- **Recent change frequency:** the same with each commit weighted by its age, halved every 90 days. The 90 days are a
+  first guess. It stands beside the plain count: one says what is worked on now, the other what never settled.
+- **Size of the changes:** lines added and removed, and the number of separate places in the file. It is context and not
+  a weight, because one large paste would count more than ten careful edits.
+- **Share of fixes:** the fixes and reverts among the commits that changed it and whose kind is known. It is about the
+  code, never about who wrote it. It is shown with the number of commits it rests on and the number of unknown ones, and
+  not at all below a minimum.
+- **Complexity trend:** its cognitive score after each commit that changed it.
+
+**Patterns to look for (planned).** Each is a list of places with the signals beside them, ranked by percentiles within
+the repository. Multiplying raw numbers lets one side dominate and hides which one it was.
+
+- **Hotspot:** complex, and changed often of late. It is ranked by these two. The plain count and the share of fixes stand
+  beside them.
+- **Patch magnet:** a place that gets small repairs again and again. A high share of fixes, several commits that touch
+  the same lines or function within weeks, and a complexity that rises with the fixes. It is often not the largest or
+  the most complex code, so a list of hotspots can miss it.
+- **Unstable foundation:** much depends on it (fan-in), and it changes often. Each change may reach far.
+- **Parallel work:** files changed on both sides of a merge since the two parted. Both sides can be reached from `HEAD`,
+  so it needs no other branch and no GitHub. A merge with content of its own in such a file hints that there was a
+  conflict. Route lists, wiring, shared enums and migrations are expected here; the question is whether they could be
+  split. A squashed or rebased pull request leaves no trace of it.
+
+What has to be tried before any of it is shown: the 90 days, the minimum number of commits, how well the kinds are
+recognised, what tells a mechanical change, and from what size on a commit says nothing about co-change. The values in
+circulation did not fit these projects, as the limit of 20 files shows.
+
+## 4. Coupling (built: fan-in and fan-out, and showing them; planned: co-change)
 
 How far a change spreads.
 
@@ -341,6 +413,16 @@ What they say together:
 - Co-change covers every file, not only parsed ones. The strongest hidden pairs crossed file types, such as a Kotlin
   file and its configuration.
 - A pair needs a minimum number of shared changes. Lift and PMI alone rank coincidences first.
+- **Three numbers for a pair,** never one: how many changes the two share (support), how often a change of the one comes
+  with a change of the other, in each direction (confidence), and how much more often that is than by chance (lift,
+  whose logarithm is PMI). Confidence says who follows whom. Lift keeps files that change all the time, such as a
+  README, from looking related to everything.
+- Mechanical changes and very large commits are left out (section 3).
+- **Scattered change:** a commit or pull request that is no mechanical change and touches many modules. One of them is a
+  feature; the same modules again and again say that one responsibility is spread over them. The finding is the group of
+  modules, with the changes that show it.
+- **What hidden coupling can be:** a rule that both ends know, copied logic, a shared table, or a setting and the code
+  that reads it. History shows that something is there, not which of these.
 
 ## 5. Cohesion (planned)
 
@@ -390,6 +472,10 @@ Asking that the groups be used by different code outside does not repair this by
 the groups have callers in common. The next thing to try is in `BACKLOG.md`.
 
 - Structure and co-change stay separate here too. The useful case is where they disagree.
+- **Split edits:** two parts of a file or type that both change, but hardly ever in the same commit or pull request over
+  months. This is the evidence from history that unrelated parts lacked: calls and shared properties alone gave too many
+  false findings. It needs the changes of each function, and enough of them on both sides, since two parts that seldom
+  change also never change together.
 - The share of dependencies that stay inside a package mostly follows its size (0.71), so it is only shown relative to
   size. Shared helpers and facades score low by nature.
 - High cohesion is not proof of good design.
@@ -402,6 +488,12 @@ Who knows which part of the code, and where that knowledge is thin.
 - **Bus factor:** the smallest number of people whose absence would leave an area without anyone who knows it.
 - Commits that carry no knowledge are discounted: formatting, mass renames, dependency updates, generated code.
   Commits written with an AI assistant are weaker evidence that the human author knows the code.
+- **Gone quiet:** the share of that knowledge held by people without a commit in the repository for some months. An area
+  where it is high has authors on paper only. Someone may have left or work elsewhere; Git does not say which.
+- **One person is one person:** `.mailmap`, several emails and co-author lines are merged before anything is counted,
+  and bots are kept apart. Three identities of one author would otherwise look like three people who know the code.
+- **One reviewer only:** an area whose reviews all come from the same person is thin in the same way as one with a
+  single author. It is a fact about the area, not a load to compare people by.
 - The subject is coverage, not performance. No leaderboards, no counts per person.
 
 ## Principles
@@ -409,6 +501,10 @@ Who knows which part of the code, and where that knowledge is thin.
 - **No single score.** Separate signals are shown side by side, and every ranking says why an item is where it is.
 - **A finding is a question, not a verdict.** False alarms were common in every experiment.
 - **Every number opens into its evidence:** the lines, commits or dependencies behind it.
+- **Of the history, facts are stored and interpretation is not.** What Git says is kept as it is, and what it means is
+  worked out when measuring, so a better rule needs no new reading. What is measured on one revision, such as
+  complexity, is stored with the version of its rules.
+- **A limit taken from elsewhere is a guess** until it was tried on real projects.
 
 ## Left out, and why
 
@@ -416,6 +512,9 @@ Who knows which part of the code, and where that knowledge is thin.
 |---|---|
 | Data flow inside functions, splitting a function by its outputs | Needs far more than syntax. Proposed for later. |
 | Runtime coupling between services | Needs traces. Toadie works at that level. |
-| Hotfix rate, review time, time to first pull request | They measure the process or people, not code. |
+| Hotfix rate of a team or project, review time, time to first pull request | They measure the process or people, not code. The share of fixes in one piece of code is planned (section 3). |
 | Judging whether comments explain a decision | Static analysis cannot tell. |
 | Concentration indexes for ownership (HHI) | One number that hides who. |
+| One risk score, such as change frequency times complexity times fixes | It hides which part made it high, and depends on how each was scaled. The parts are shown side by side. |
+| How fast one person repairs what another wrote, who edits the same code as whom | They measure people and how they get along. What they hint at, unclear code that needs repairs, shows as a share of fixes. |
+| How many teams change a piece of code | Git knows no teams. Parallel work shows the same friction without them. A reader may still ask what a group of people they name does not know (`BACKLOG.md` "Knowledge maps"). |
