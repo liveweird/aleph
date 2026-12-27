@@ -16,3 +16,14 @@ make               # list every command
 make up            # start Aleph on http://127.0.0.1:8098
 make gate          # every check for the server, the contract and the web app
 ```
+
+`make up` creates an administrator. Sign in as `admin@aleph.local` with the password `changeme-aleph`, then change it.
+That password is public and works only in development; a production start needs `ADMIN_INITIAL_PASSWORD`
+(see `.claude/docs/operations.md`).
+
+| Read | For |
+|---|---|
+| `.claude/docs/model.md` | What Aleph measures, and why |
+| `.claude/docs/decisions.md` | What was decided, by whom and for what reason |
+| `.claude/docs/architecture.md` | Processes, vocabulary, adding a language or framework |
+| `BACKLOG.md` | What comes next |
