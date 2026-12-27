@@ -1,0 +1,106 @@
+/// Migration 8: the commits of each repository and what they changed. Released SQL never changes:
+/// add a migration instead.
+namespace aleph.store
+
+/// A commit never changes, so these rows belong to the repository and not to a revision: a job adds
+/// the commits that are not there yet. All of it is derived from Git, and a migration may drop it.
+///
+/// What whoever writes them has to keep:
+///
+/// - A commit goes in together with its parents, co-authors and changes, in one transaction, after
+///   every commit it descends from. So one that is there is whole, its parents are there, and their
+///   ids are lower than its own.
+/// - `revisions.history` says how the reading of the history ended, and is NULL for a revision made
+///   before there was one. Only with `COMPLETE` are the other three set. What the revision has are then
+///   the commits of its repository up to `history_upto` whose `unreachable_since` is NULL. Commits
+///   above it were added by a job that did not end, and nobody may read them. This holds for the `READY`
+///   revision alone: the marks are those of the last one, so one it replaced has lost its own history.
+/// - `unreachable_since` is set by the job that publishes a revision from which the commit can no
+///   longer be reached, as after a rebase. It is deleted some time later, descendants first, and only when
+///   nothing that is stored and kept can descend from it (`sweep_history`).
+/// - `files_changed` counts the rows of `commit_changes`, and `unlisted_changes` the changed paths
+///   that cannot be stored. For a merge both count only what differs from every parent.
+/// - `before_oid` and `after_oid` are content ids, or for a `SUBMODULE` commits of another repository.
+///   A change of the mode alone has the same id on both sides.
+/// - `commit_people` holds names and emails as commits write them: personal data. One person may have
+///   several rows.
+///
+/// `index_jobs.commits_done` and `commits_total` are the progress of the phase `HISTORY`: the commits to
+/// be added, and no total while they are still being looked for. The large tables have no foreign keys, as everywhere.
+priv const HISTORY_TABLES: str = r#"
+CREATE TABLE commit_people (
+    id BIGSERIAL PRIMARY KEY,
+    repository_id BIGINT NOT NULL,
+    name VARCHAR(254) COLLATE "C" NOT NULL,
+    email VARCHAR(254) COLLATE "C" NOT NULL,
+    UNIQUE (repository_id, email, name)
+);
+
+CREATE TABLE history_paths (
+    id BIGSERIAL PRIMARY KEY,
+    repository_id BIGINT NOT NULL,
+    path VARCHAR(1024) COLLATE "C" NOT NULL,
+    UNIQUE (repository_id, path)
+);
+
+CREATE TABLE commits (
+    id BIGSERIAL PRIMARY KEY,
+    repository_id BIGINT NOT NULL,
+    oid VARCHAR(64) COLLATE "C" NOT NULL,
+    author_id BIGINT NOT NULL,
+    authored_at BIGINT NOT NULL,
+    committed_at BIGINT NOT NULL,
+    summary VARCHAR(500) NOT NULL,
+    files_changed INTEGER NOT NULL CHECK (files_changed >= 0),
+    unlisted_changes INTEGER NOT NULL CHECK (unlisted_changes >= 0),
+    unreachable_since BIGINT,
+    UNIQUE (repository_id, oid)
+);
+
+CREATE INDEX idx_commits_repository ON commits (repository_id, id);
+CREATE INDEX idx_commits_unreachable ON commits (repository_id, unreachable_since) WHERE unreachable_since IS NOT NULL;
+
+CREATE TABLE commit_parents (
+    commit_id BIGINT NOT NULL,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    parent_id BIGINT NOT NULL CHECK (parent_id < commit_id),
+    PRIMARY KEY (commit_id, position)
+);
+
+CREATE TABLE commit_co_authors (
+    commit_id BIGINT NOT NULL,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    person_id BIGINT NOT NULL,
+    PRIMARY KEY (commit_id, position)
+);
+
+CREATE TABLE commit_changes (
+    commit_id BIGINT NOT NULL,
+    path_id BIGINT NOT NULL,
+    kind VARCHAR(12) NOT NULL CHECK (kind IN ('ADDED', 'MODIFIED', 'DELETED', 'TYPE_CHANGED')),
+    entry VARCHAR(10) NOT NULL CHECK (entry IN ('FILE', 'LINK', 'SUBMODULE')),
+    before_oid VARCHAR(64) COLLATE "C",
+    after_oid VARCHAR(64) COLLATE "C",
+    PRIMARY KEY (commit_id, path_id),
+    CHECK ((kind = 'ADDED') = (before_oid IS NULL)),
+    CHECK ((kind = 'DELETED') = (after_oid IS NULL))
+);
+
+CREATE INDEX idx_commit_changes_path ON commit_changes (path_id, commit_id);
+
+ALTER TABLE revisions
+    ADD COLUMN history VARCHAR(10) CHECK (history IN ('COMPLETE', 'SHALLOW', 'TOO_LARGE', 'UNREADABLE', 'INCOMPLETE')),
+    ADD COLUMN history_upto BIGINT,
+    ADD COLUMN history_commits BIGINT,
+    ADD COLUMN history_changes BIGINT,
+    ADD CHECK (num_nulls(history_upto, history_commits, history_changes)
+        = CASE WHEN history = 'COMPLETE' THEN 0 ELSE 3 END);
+
+ALTER TABLE index_jobs
+    ADD COLUMN commits_done BIGINT NOT NULL DEFAULT 0 CHECK (commits_done >= 0),
+    ADD COLUMN commits_total BIGINT CHECK (commits_total >= 0),
+    DROP CONSTRAINT index_jobs_phase_check,
+    ADD CONSTRAINT index_jobs_phase_check CHECK (phase IN ('LISTING', 'READING', 'RESOLVING', 'HISTORY'));
+"#
+
+priv fn history_tables() -> sql.Migration { sql.Migration { version: 8, name: "history", up: HISTORY_TABLES.clone() } }
