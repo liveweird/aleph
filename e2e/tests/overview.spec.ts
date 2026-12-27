@@ -103,7 +103,7 @@ test("a second index keeps the first readable, and can be cancelled", async ({ a
 
   const again = page.getByRole("button", { name: "Index now" });
   await again.click();
-  // Waiting or reading: the page asks every five seconds, so which of the two it shows is chance.
+  // Waiting or reading: which of the two the page shows when it next asks is chance.
   await expect(page.getByText(/^(Waiting for the worker|Reading the code)$/)).toBeVisible();
   await expect(
     page.getByText(/Results come from the earlier index of commit [0-9a-f]+, made .+, and stay readable\./),

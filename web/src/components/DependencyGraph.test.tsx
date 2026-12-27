@@ -119,6 +119,25 @@ describe("what is drawn", () => {
     );
   });
 
+  test("announces each line by the names of its ends, not their ids", () => {
+    renderWithProviders(<Harness />);
+
+    expect(edge("routes>store")).toHaveAttribute("data-announced", "Dependency from userRoutes to UserStore");
+  });
+
+  test("says external once where the kind's own words say it", () => {
+    const external = (id: string, over: Partial<GraphElement>) => element(id, { external: true, ...over });
+    renderWithProviders(
+      <Harness
+        nodes={[external("kotlin", { kindLabel: "external package" }), external("lib", { kindLabel: "class" })]}
+        edges={[]}
+      />,
+    );
+
+    expect(node(/^kotlin external package, Type$/).textContent).toBe("kotlin external package");
+    expect(node(/^lib class external, Type$/)).toBeInTheDocument();
+  });
+
   test("counts the categories a label has no room for", () => {
     const edges = [dependency("routes", "store", ["CALL", "EXACT", 4], ["IMPORT", "EXACT", 3], ["ACCESS", "EXACT", 1])];
     renderWithProviders(<Harness edges={edges} />);
@@ -201,7 +220,8 @@ describe("what is drawn", () => {
     const edges = others.map((n, index) => dependency("hub", n.id, ["CALL", "EXACT", index + 1]));
     renderWithProviders(<Harness nodes={[element("hub"), ...others]} edges={edges} />);
     const label = (id: string) => within(edge(`hub>${id}`)).queryByRole("button");
-    const labels = () => screen.queryAllByRole("button", { name: /^Call or reference/ });
+    // A label's name begins with what is written on it: the words, or the count alone.
+    const labels = () => screen.queryAllByRole("button", { name: /^(Call or reference )?\d+[ :]/ });
     expect(labels()).toHaveLength(0);
 
     await userEvent.click(node(/^hub /));
@@ -212,6 +232,11 @@ describe("what is drawn", () => {
     expect(label(others.at(-1)!.id)).toBeInTheDocument();
     for (const shown of labels()) expect(shown.textContent).toMatch(/^(\d+|Call or reference \d+)$/);
     expect(labels().some((shown) => /^\d+$/.test(shown.textContent!))).toBe(true);
+    const short = labels().find((shown) => /^\d+$/.test(shown.textContent!))!;
+    for (const shown of labels()) expect(shown.getAttribute("aria-label")!.startsWith(shown.textContent!)).toBe(true);
+    expect(short).toHaveAccessibleName(
+      new RegExp(`^(\\d+): hub to n\\d+\\. Call or reference \\1 \\(exact\\)$`),
+    );
     const hidden = others.filter((n) => !label(n.id))[0].id;
 
     await userEvent.hover(edge(`hub>${hidden}`));

@@ -31,7 +31,9 @@ function GraphNode({ data }: NodeProps<ElementNode>) {
   }, [takesFocus, onFocused]);
 
   const words = kindLabel ?? kindWords(kind);
-  const flags = [test ? t("graph.node.test") : null, external ? t("graph.node.external") : null].filter(
+  // A plugin's words for an external element may say so themselves, as "external package" does: once is enough.
+  const unsaid = external && !/\bexternal\b/i.test(words);
+  const flags = [test ? t("graph.node.test") : null, unsaid ? t("graph.node.external") : null].filter(
     (flag) => flag !== null,
   );
   const { text, full, separator } = data.shownName;

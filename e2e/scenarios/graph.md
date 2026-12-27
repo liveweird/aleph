@@ -8,8 +8,8 @@
 ## Scenario: the graph opens on packages and says what it leaves out
 
 1. An administrator follows "Open the graph" from a repository's page.
-   - *Expected*: the packages of the whole repository, with the three lines between those of the code and their counts;
-     that libraries and test code are left out, and how many references are unresolved.
+   - *Expected*: the packages of the whole repository, with the three lines between those of the code and their counts,
+     each of which can be pressed; that libraries and test code are left out, and how many references are unresolved.
 2. They press "Show libraries and test code".
    - *Expected*: the test package and the package `kotlin` appear, and nothing is said to be left out.
 

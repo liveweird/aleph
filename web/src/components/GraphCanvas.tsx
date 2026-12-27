@@ -15,7 +15,7 @@ import "@xyflow/react/dist/style.css";
 import { useTranslation } from "react-i18next";
 import { GraphNodeContext, useGraphNodeEvents, type GraphInteraction } from "../hooks/useGraphNodeEvents";
 import { formatCount } from "../utils/format";
-import { edgeCurve, PAIR_SHIFT } from "../utils/graphEdgeCurve";
+import { aroundBoxes, edgeCurve, PAIR_SHIFT } from "../utils/graphEdgeCurve";
 import { placeLabels } from "../utils/graphLabelPlacement";
 import { dependencyLabel, dependencyName } from "../utils/graphLabels";
 import { framePrefixes, nodeNames } from "../utils/graphNames";
@@ -146,8 +146,17 @@ export default function GraphCanvas({
   const baseEdges = useMemo<DependencyEdge[]>(() => {
     const drawn = new Set(dependencies.map((dependency) => dependency.key));
     const heaviest = dependencies.reduce((most, dependency) => Math.max(most, dependency.counted), 1);
+    // A small graph is drawn in layers, where a line that skips one would run through the box in it.
+    const small = dependencies.length <= LABEL_LIMIT;
+    const between = (sourceId: string, targetId: string, shift: number) => {
+      const curve = edgeCurve(positions[sourceId], positions[targetId], shift);
+      if (!small) return curve;
+      const others = Object.entries(positions).filter(([id]) => id !== sourceId && id !== targetId);
+      return aroundBoxes(curve, others.map(([, box]) => box));
+    };
     return dependencies.map((dependency) => {
       const { sourceId, targetId } = dependency;
+      const ends = { source: names.get(sourceId)!, target: names.get(targetId)! };
       // Two elements that depend on each other: their edges run one above the other.
       const opposite = drawn.has(dependencyKey(targetId, sourceId));
       const shift = opposite ? PAIR_SHIFT * (sourceId < targetId ? -1 : 1) : 0;
@@ -157,12 +166,14 @@ export default function GraphCanvas({
         source: sourceId,
         target: targetId,
         markerEnd: marker(false),
+        // Else React Flow announces the line by the ids of its ends.
+        ariaLabel: t("graph.edge.line", ends),
         data: {
           dependency,
-          curve: edgeCurve(positions[sourceId], positions[targetId], shift),
+          curve: between(sourceId, targetId, shift),
           label: dependencyLabel(dependency, t),
-          name: dependencyName(dependency, names.get(sourceId)!, names.get(targetId)!, t),
-          showLabel: dependencies.length <= LABEL_LIMIT,
+          name: dependencyName(dependency, ends.source, ends.target, t),
+          showLabel: small,
           labelAt: 0.5,
           highlighted: false,
           faded: false,
@@ -191,9 +202,9 @@ export default function GraphCanvas({
     ];
   }, [baseEdges, selectedNode, selectedEdge]);
 
-  // Only the labels that are shown take room. With something selected, a label is shown while it fits, if need be as its
-  // count alone: the chosen edge's, then the selection's by weight, then the others. What is pointed at, or focused
-  // beside the selected element, shows its whole label whether it fits or not.
+  // Only the labels that are shown take room, and none covers another: a label is shown while it fits, if need be as its
+  // count alone. The chosen edge's comes first and whole, then the selection's by weight, then the others. What is
+  // pointed at, or focused beside the selected element, shows its whole label whether it fits or not.
   const edges = useMemo(() => {
     const selecting = drawnEdges.some((edge) => edge.data!.highlighted);
     const rank = (edge: DependencyEdge) => (edge.id === selectedEdge ? 0 : edge.data!.highlighted ? 1 : 2);
@@ -220,7 +231,7 @@ export default function GraphCanvas({
     const extra = (id: string) => `${id} pinned`;
     const places = placeLabels(
       [
-        ...wanted.map((edge) => label(edge, edge.id, selecting && edge.id !== selectedEdge)),
+        ...wanted.map((edge) => label(edge, edge.id, edge.id !== selectedEdge)),
         ...[...pinned].map((edge) => label(edge, extra(edge.id), false)),
       ],
       positions,
@@ -233,9 +244,17 @@ export default function GraphCanvas({
       const text = place && !onTop ? place.text : edge.data!.label;
       const labelAt = place?.at ?? 0.5;
       const same = showLabel === edge.data!.showLabel && text === edge.data!.label && labelAt === 0.5 && !onTop;
-      return same ? edge : { ...edge, data: { ...edge.data!, showLabel, label: text, labelAt, pinned: onTop } };
+      if (same) return edge;
+      // The accessible name begins with what is written, so a label written short needs a name of its own.
+      const { dependency } = edge.data!;
+      const name =
+        text === edge.data!.label
+          ? edge.data!.name
+          : dependencyName(dependency, names.get(edge.source)!, names.get(edge.target)!, t, text);
+      return { ...edge, data: { ...edge.data!, showLabel, label: text, name, labelAt, pinned: onTop } };
     });
-  }, [drawnEdges, positions, selectedEdge, selectedNode, hoveredEdge, hoveredNode, focusedId, i18n.resolvedLanguage]);
+  }, [drawnEdges, positions, names, t, selectedEdge, selectedNode, hoveredEdge, hoveredNode, focusedId,
+    i18n.resolvedLanguage]);
 
   const frames = useMemo(() => {
     const parents = new Map(elements.flatMap((e) => (e.parent ? [[e.parent.id, e.parent.name] as const] : [])));

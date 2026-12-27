@@ -38,13 +38,14 @@ test("the graph opens on packages and says what it leaves out", async ({ adminPa
   await expect(node(page, CORE)).toBeVisible();
   await expect(node(page, /^shop\.core\.util package, Namespace$/)).toBeVisible();
   await expect(canvas(page)).toHaveAccessibleName(/dependencies: 3\.$/);
-  await expect(edge(page, INTO_CORE)).toBeVisible();
-  await expect(
-    edge(page, /: shop\.app to shop\.core\.util\. Call or reference 1 \(exact\), Import 1 \(exact\)$/),
-  ).toBeVisible();
-  await expect(
-    edge(page, /: shop\.core\.util to shop\.core\. Access 1 \(exact\), Extension 1 \(exact\), Import 1 \(exact\)$/),
-  ).toBeVisible();
+  // Each label can be pressed: none lies under another. A trial presses nothing.
+  for (const name of [
+    INTO_CORE,
+    /: shop\.app to shop\.core\.util\. Call or reference 1 \(exact\), Import 1 \(exact\)$/,
+    /: shop\.core\.util to shop\.core\. Access 1 \(exact\), Extension 1 \(exact\), Import 1 \(exact\)$/,
+  ]) {
+    await edge(page, name).click({ trial: true });
+  }
 
   await leftOut(page).getByRole("button", { name: "Show libraries and test code" }).click();
   await expect(node(page, /^shop\.app package test, Namespace$/)).toBeVisible();

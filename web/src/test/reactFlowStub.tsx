@@ -49,6 +49,7 @@ type StubEdge = {
   target: string;
   data: unknown;
   markerEnd: { color: string };
+  ariaLabel?: string;
 };
 
 interface Props {
@@ -120,6 +121,7 @@ export function ReactFlow(props: Props) {
             key={edge.id}
             data-testid={`edge:${edge.source}>${edge.target}`}
             data-marker={edge.markerEnd.color}
+            data-announced={edge.ariaLabel}
             onClick={(event) => props.onEdgeClick(event, edge)}
             onMouseEnter={(event) => props.onEdgeMouseEnter(event, edge)}
             onMouseLeave={(event) => props.onEdgeMouseLeave(event, edge)}

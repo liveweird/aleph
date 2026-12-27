@@ -72,7 +72,7 @@ export default function GraphCompleteness({
         {leftOut && (
           <Text size="sm">
             {t(leftOut[0])}{" "}
-            <Anchor component="button" type="button" size="sm" onClick={onShowLeftOut}>
+            <Anchor component="button" type="button" size="sm" underline="always" onClick={onShowLeftOut}>
               {t(leftOut[1])}
             </Anchor>
           </Text>

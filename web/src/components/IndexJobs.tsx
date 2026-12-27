@@ -45,7 +45,7 @@ function When({ millis }: { millis: number | undefined }) {
 
 /**
  * The index jobs of one repository, newest first, with the administrator's Cancel. `open` says whether the repository
- * has an open job; the list is read again every five seconds while it does.
+ * has an open job; the list is read again while it does (`pollWhile`).
  */
 export default function IndexJobs({ repositoryId, admin, open }: { repositoryId: number; admin: boolean; open: boolean }) {
   const { t, i18n } = useTranslation();
@@ -59,7 +59,10 @@ export default function IndexJobs({ repositoryId, admin, open }: { repositoryId:
     queryKey: ["index-jobs", repositoryId, page, pageSize, status],
     queryFn: () => listIndexJobs(repositoryId, { page, pageSize, sort: "-requestedAt", status: status || undefined }),
     placeholderData: keepPreviousData,
-    refetchInterval: (query) => pollWhile(open || (query.state.data?.items.some(isOpenJob) ?? false)),
+    refetchInterval: (query) => {
+      const jobs = query.state.data?.items ?? [];
+      return pollWhile(open || jobs.some(isOpenJob), ...jobs);
+    },
   });
 
   // The interval stops with the repository's last open job, and the tick before may have read the list too early.

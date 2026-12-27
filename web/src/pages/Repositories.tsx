@@ -60,7 +60,10 @@ export default function Repositories() {
     queryKey: ["repositories", page, pageSize, sortParam, debouncedSearch],
     queryFn: () => listRepositories({ page, pageSize, sort: sortParam, q: debouncedSearch || undefined }),
     placeholderData: keepPreviousData,
-    refetchInterval: (query) => pollWhile(query.state.data?.items.some((row) => isOpenJob(row.latestJob)) ?? false),
+    refetchInterval: (query) => {
+      const jobs = query.state.data?.items.map((row) => row.latestJob) ?? [];
+      return pollWhile(jobs.some(isOpenJob), ...jobs);
+    },
   });
 
   // With nothing added yet, what an administrator is told depends on what the worker has found.

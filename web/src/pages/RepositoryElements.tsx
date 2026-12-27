@@ -168,7 +168,7 @@ function LeftOut({ containers, tests, onShow }: { containers: boolean; tests: bo
   return (
     <Text size="sm">
       {t(words)}{" "}
-      <Anchor component="button" type="button" size="sm" onClick={onShow}>
+      <Anchor component="button" type="button" size="sm" underline="always" onClick={onShow}>
         {t(containers ? "elements.leftOut.show" : "elements.leftOut.showTests")}
       </Anchor>
     </Text>

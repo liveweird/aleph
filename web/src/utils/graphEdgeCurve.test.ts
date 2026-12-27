@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { curvePath, curvePoint, edgeCurve, PAIR_SHIFT } from "./graphEdgeCurve";
+import { aroundBoxes, curvePath, curvePoint, edgeCurve, PAIR_SHIFT } from "./graphEdgeCurve";
 import { GRAPH_NODE_HEIGHT, GRAPH_NODE_WIDTH } from "./graphLayout";
 
 const middle = GRAPH_NODE_HEIGHT / 2;
@@ -46,5 +46,34 @@ describe("edgeCurve", () => {
 
   test("is written as an SVG path", () => {
     expect(curvePath(edgeCurve({ x: 0, y: 0 }, { x: 300, y: 0 }))).toBe("M200,28 C250,28 250,28 300,28");
+  });
+});
+
+describe("aroundBoxes", () => {
+  const row = (x: number) => ({ x, y: 100 });
+  const inside = (box: { x: number; y: number }, curve: ReturnType<typeof edgeCurve>) =>
+    Array.from({ length: 101 }, (_, i) => curvePoint(curve, i / 100)).some(
+      ({ x, y }) => x > box.x && x < box.x + GRAPH_NODE_WIDTH && y > box.y && y < box.y + GRAPH_NODE_HEIGHT,
+    );
+
+  test("takes a line that skips a layer past the box in it, below where there is room", () => {
+    const straight = edgeCurve(row(0), row(720));
+    expect(inside(row(360), straight)).toBe(true);
+
+    const bent = aroundBoxes(straight, [row(360)]);
+
+    expect(inside(row(360), bent)).toBe(false);
+    expect([bent.from, bent.to]).toEqual([straight.from, straight.to]);
+    expect(curvePoint(bent, 0.5).y).toBeGreaterThan(100 + GRAPH_NODE_HEIGHT);
+  });
+
+  test("goes above where a box lies below, and leaves a line that is clear or cannot be", () => {
+    const straight = edgeCurve(row(0), row(720));
+    const under = { x: 360, y: 100 + GRAPH_NODE_HEIGHT + 8 };
+
+    expect(curvePoint(aroundBoxes(straight, [row(360), under]), 0.5).y).toBeLessThan(100);
+    expect(aroundBoxes(straight, [under])).toBe(straight);
+    const wall = [-200, -120, -40, 40, 120, 200].map((dy) => ({ x: 360, y: 100 + dy }));
+    expect(aroundBoxes(straight, wall)).toBe(straight);
   });
 });

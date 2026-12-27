@@ -53,8 +53,17 @@ export function dependencyLabel(dependency: DrawnDependency, t: TFunction): stri
   return parts.join(", ");
 }
 
-/** An edge's accessible name: the visible label first, then the two ends and every count. */
-export function dependencyName(dependency: DrawnDependency, source: string, target: string, t: TFunction): string {
+/**
+ * An edge's accessible name: what is written on it first, so that a voice command naming what is seen finds it (WCAG
+ * 2.5.3), then the two ends and every count. [shown] is what is written where the whole label did not fit.
+ */
+export function dependencyName(
+  dependency: DrawnDependency,
+  source: string,
+  target: string,
+  t: TFunction,
+  shown = dependencyLabel(dependency, t),
+): string {
   const parts = dependency.counts
     .map((c) =>
       t("graph.edge.part", {
@@ -64,5 +73,5 @@ export function dependencyName(dependency: DrawnDependency, source: string, targ
       }),
     )
     .join(", ");
-  return t("graph.edge.name", { label: dependencyLabel(dependency, t), source, target, parts });
+  return t("graph.edge.name", { label: shown, source, target, parts });
 }

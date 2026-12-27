@@ -120,11 +120,14 @@ Measured in Chromium in a container (2026-12-27), worker time from request to re
 - **Boxes come before lines** (`utils/graphStyles.ts`). Width and opacity grow with what an edge counts (exact and
   container; candidates only where there is nothing else) against the heaviest drawn, so that the few heavy ones stand out. With something selected its edges are drawn in full and the others
   fade almost away.
+- **A small graph's line goes round a box** that lies in its way, such as one in a layer it skips (`aroundBoxes`).
 - Up to 40 edges all are labelled; above that none at rest. A label wraps at 140 px and slides along its curve off nodes
   and other labels (`utils/graphLabelPlacement.ts`).
-- **With something selected, a label is shown only while it fits**, the heaviest first: whole, else as its count alone
-  (the grid's columns are too close for the words), else not at all. Pointing at an edge or at the other element, or
-  focusing that element, shows the whole label; the panel lists everything.
+- **No label covers another.** It is shown only while it fits, the heaviest first: whole, else as its count alone (the
+  grid's columns are too close for the words), else not at all; only the chosen edge's always. Pointing at an edge or,
+  beside a selected element, at the other one, or focusing that one, shows the whole label; the panel lists everything.
+- A label's accessible name begins with what is written on it (WCAG 2.5.3), and a line is announced by the names of its
+  ends.
 
 ## The first view
 

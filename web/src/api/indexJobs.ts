@@ -14,6 +14,9 @@ export const INDEX_JOB_FINISHED = "urn:aleph:problem:index-job-finished";
 
 /** How often what an open job changes is read again. */
 const POLL_MS = 5_000;
+/** While a job waits, or has only just started, it may be over any moment: a short one is then not waited for. */
+const EARLY_POLL_MS = 1_000;
+const EARLY_MS = 10_000;
 
 /** Waiting or running: the job can still change, and can be cancelled. */
 export function isOpenJob(job: IndexJob | undefined): boolean {
@@ -27,9 +30,19 @@ export function readingPass(job: IndexJob): 1 | 2 | undefined {
   return job.phase === "RESOLVING" ? 2 : undefined;
 }
 
-/** A query's `refetchInterval`: every five seconds while something is open, else not at all. */
-export function pollWhile(open: boolean): number | false {
-  return open ? POLL_MS : false;
+function isEarly(job: IndexJob | undefined): boolean {
+  if (job?.status === "PENDING") return true;
+  // Either way round, so that a browser whose clock is far off does not ask every second for as long as a job runs.
+  return job?.status === "RUNNING" && Math.abs(Date.now() - (job.startedAt ?? 0)) < EARLY_MS;
+}
+
+/**
+ * A query's `refetchInterval`: not at all unless something is open; else every five seconds, and every second while one
+ * of [jobs] is waiting or in its first ten seconds.
+ */
+export function pollWhile(open: boolean, ...jobs: (IndexJob | undefined)[]): number | false {
+  if (!open) return false;
+  return jobs.some(isEarly) ? EARLY_POLL_MS : POLL_MS;
 }
 
 export function listIndexJobs(repositoryId: number, q: IndexJobListQuery): Promise<IndexJobPage> {

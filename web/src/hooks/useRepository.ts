@@ -13,7 +13,7 @@ export function useRepository(id: number, enabled: boolean) {
       const { data, error } = query.state;
       // What was read stays beside a failure: without this, a removed repository would be asked for on and on.
       const removed = error instanceof ApiError && error.status === 404;
-      return pollWhile(!removed && isOpenJob(data?.latestJob));
+      return pollWhile(!removed && isOpenJob(data?.latestJob), data?.latestJob);
     },
   });
 }

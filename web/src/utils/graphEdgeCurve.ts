@@ -41,6 +41,34 @@ export function edgeCurve(source: Point, target: Point, shift = 0): EdgeCurve {
   return { from, first: { x: out, y: fromY }, second: { x: out, y: toY }, to };
 }
 
+/** How far the middle of a curve is moved, down first, to take it past a box in its way. */
+const DETOURS = [80, -80, 140, -140];
+/** The room left between a line and a box it does not belong to. */
+const CLEARANCE = 4;
+const SAMPLES = Array.from({ length: 49 }, (_, i) => (i + 1) / 50);
+
+/**
+ * [curve], bent up or down where it would run through one of [boxes] (top left corners), which are those of neither of
+ * its ends: a line through a box reads as two lines, to it and from it. Left as it is where no bend clears them all.
+ */
+export function aroundBoxes(curve: EdgeCurve, boxes: readonly Point[]): EdgeCurve {
+  const clear = (candidate: EdgeCurve) =>
+    SAMPLES.every((t) => {
+      const { x, y } = curvePoint(candidate, t);
+      return boxes.every(
+        (box) =>
+          x <= box.x - CLEARANCE || x >= box.x + GRAPH_NODE_WIDTH + CLEARANCE
+          || y <= box.y - CLEARANCE || y >= box.y + GRAPH_NODE_HEIGHT + CLEARANCE,
+      );
+    });
+  const bent = (by: number): EdgeCurve => ({
+    ...curve,
+    first: { x: curve.first.x, y: curve.first.y + by },
+    second: { x: curve.second.x, y: curve.second.y + by },
+  });
+  return [curve, ...DETOURS.map(bent)].find(clear) ?? curve;
+}
+
 /** The point at [t] of the curve. */
 export function curvePoint({ from, first, second, to }: EdgeCurve, t: number): Point {
   const u = 1 - t;
