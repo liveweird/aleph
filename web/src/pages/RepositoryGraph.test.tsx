@@ -604,6 +604,27 @@ describe("too many files for one picture", () => {
     await waitFor(() => expect(document.activeElement).toHaveAttribute("aria-current", "location"));
   });
 
+  test("tells two packages of one name apart by their modules", async () => {
+    const module = (id: number, name: string, parentId?: number) =>
+      elementSummary({ id, name, parentId, category: "MODULE" });
+    const pack = (id: number, name: string, parentId: number) =>
+      elementSummary({ id, name, parentId, category: "NAMESPACE" });
+    server.packages = (q) => {
+      const items =
+        q.get("category") === "MODULE"
+          ? [module(10, "shop"), module(11, "core", 10), module(12, "commonMain", 11), module(13, "server", 10)]
+          : [pack(1, "app", 12), pack(2, "app", 13), pack(3, "app.http", 13)];
+      return jsonResponse(200, { items, page: 1, pageSize: 100, total: items.length });
+    };
+    renderPage("?revision=8&level=FILE");
+
+    await userEvent.click(await screen.findByRole("combobox", { name: "Package" }));
+
+    expect(await screen.findByRole("option", { name: "app · core/commonMain" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "app · server" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "app.http" })).toBeInTheDocument();
+  });
+
   test("says that the list reaches past the module, and when it holds only some", async () => {
     server.element = (id) => jsonResponse(200, elementDetail(id, { name: ":server", category: "MODULE" }));
     server.packages = () =>

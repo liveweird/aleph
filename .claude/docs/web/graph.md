@@ -27,6 +27,7 @@ an element drives its colour and shape, and the exact kind is only ever shown as
   repository or of a module, the reader chooses a package first, or asks for all of them. 300 files with 1,700
   dependencies took 7 s and could not be read. The packages offered are the repository's, and the chooser says so inside
   a module: they lie under its source sets, which `parentId` cannot ask through. A list of more than 100 says it is cut.
+  Two packages of one name are told apart by the modules they lie under.
 - **A picture on its way says so**: the one before stays, dimmed, under a spinner. A file picture too large to read that
   nobody asked for is not shown meanwhile. A picture also stays, under the error, when asking for it again fails.
 - **A move made on the page keeps the keyboard's place** (`hooks/useFocusAfterMove.ts`): after a drill-in, a breadcrumb

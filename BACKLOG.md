@@ -134,6 +134,9 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 - [new] **Make a dense graph readable.** From about 300 elements or 1,500 dependencies the picture is faint lines. Try
   summing up by package, hiding weak dependencies, or another layout.
+- [new] **Let the element list be asked for everything under an element.** `parentId` reaches only direct children, and
+  packages lie under a module's source sets, so the graph's package choice offers the whole repository's packages inside
+  a module. With the filter it can offer the module's own.
 - [new] **Report dagre's stack overflow upstream.** A fixed version would make the thinning of edges unnecessary. Toadie
   uses the same version, so it is probably affected too.
 - [new] **List the licences of the npm packages in the image.** `THIRD-PARTY-NOTICES.md` covers only the parser.
