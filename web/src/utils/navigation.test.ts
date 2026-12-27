@@ -7,8 +7,8 @@ const leaves = [...sectionsFor(true).flatMap((section) => section.items), ...ACC
 
 describe("sectionsFor", () => {
   test("only an administrator sees the administration leaves", () => {
-    expect(pathsOf(false)).toEqual(["/"]);
-    expect(pathsOf(true)).toEqual(["/", "/users"]);
+    expect(pathsOf(false)).toEqual(["/", "/repositories"]);
+    expect(pathsOf(true)).toEqual(["/", "/repositories", "/users"]);
   });
 });
 

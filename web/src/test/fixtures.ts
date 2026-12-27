@@ -17,6 +17,12 @@ export function loginResponse(
   };
 }
 
+export function repositoryResponse(
+  overrides: Partial<components["schemas"]["RepositoryResponse"]> = {},
+): components["schemas"]["RepositoryResponse"] {
+  return { id: 3, name: "Shop", location: "kotlin/shop", createdAt: 1_790_000_000_000, ...overrides };
+}
+
 export function userResponse(
   overrides: Partial<components["schemas"]["UserResponse"]> = {},
 ): components["schemas"]["UserResponse"] {

@@ -2,6 +2,7 @@
  * The journeys' fixtures and shared steps. Accounts are made through the API (contract/support.mjs),
  * because a journey that is not about creating one should not depend on the create form.
  */
+import AxeBuilder from "@axe-core/playwright";
 import { test as base, expect, type BrowserContextOptions, type Locator, type Page } from "@playwright/test";
 import { ADMIN_EMAIL, newUser, unique } from "../contract/support.mjs";
 import { createWatch, type Watch } from "./watch";
@@ -122,4 +123,20 @@ export async function findUser(page: Page, name: string): Promise<Locator> {
 export async function rowAction(page: Page, name: string, action: string): Promise<void> {
   await page.getByRole("button", { name: `Operations for ${name}` }).click();
   await page.getByRole("menuitem", { name: action }).click();
+}
+
+const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
+
+/** Fails the test, without stopping it, on anything axe finds on the page as it is now. */
+export async function scan(page: Page, what: string): Promise<void> {
+  const { violations } = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();
+  const found = violations.flatMap((violation) =>
+    violation.nodes.map((node) => `${violation.id} at ${node.target.join(" ")}: ${node.failureSummary}`),
+  );
+  expect.soft(found, what).toEqual([]);
+}
+
+/** The app follows the system's colour scheme until the user picks one. */
+export async function expectScheme(page: Page, scheme: string): Promise<void> {
+  await expect(page.locator("html")).toHaveAttribute("data-mantine-color-scheme", scheme);
 }

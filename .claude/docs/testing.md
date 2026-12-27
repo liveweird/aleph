@@ -96,6 +96,7 @@ test title and a `## Scenario:` heading differ, or when a spec has no line here.
 
 - [Signing in, signing out, your own password](../../e2e/scenarios/auth.md)
 - [Managing accounts, and what a regular user cannot reach](../../e2e/scenarios/users.md)
+- [Adding, renaming and removing repositories](../../e2e/scenarios/repositories.md)
 - [English and Polish](../../e2e/scenarios/i18n.md)
 - [Command palette](../../e2e/scenarios/command-palette.md)
 - [Changelog and what's new](../../e2e/scenarios/changelog.md)

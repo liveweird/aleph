@@ -36,8 +36,8 @@ be one itself. A link that leads to a folder, or out of the mounted folder, is l
 2000 folders, the shallow ones first, and looks into at most 500 symbolic links. An entry, folder or file, whose name is
 not UTF-8, and a folder or link whose path is over 1024 bytes, are left out.
 
-An administrator registers a repository through the API from that list (`POST /api/v1/repositories`), so a new folder can
-be registered up to a minute after it appears.
+An administrator adds a repository from that list, on the Repositories page or with `POST /api/v1/repositories`, so a new
+folder can be added up to a minute after it appears.
 
 The worker runs as user 10001. On a Linux host, what that user may not read is refused as `UNREADABLE`. If your
 repositories are private to your account, run the worker as yourself with a `docker-compose.override.yaml`:

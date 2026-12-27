@@ -1,7 +1,7 @@
 # Frontend (`web/`)
 
-Vite + React 19 + TypeScript SPA with Mantine, ported from Toadie. Today it has sign-in, the authenticated shell, user
-administration, password change, an empty Home page, the changelog and the not-found page. Port, don't reinvent: when a
+Vite + React 19 + TypeScript SPA with Mantine, ported from Toadie. Today it has sign-in, the authenticated shell, the
+repository pages, user administration, password change, an empty Home page, the changelog and the not-found page. Port, don't reinvent: when a
 page needs something Toadie already has, copy it with its tests and trim it.
 
 Sign-in, roles and the account rules as the user meets them:
@@ -47,6 +47,7 @@ API from the same origin.
   Width caps are left-aligned and come from `utils/layout.ts`.
 - The one spinner is `components/LoadingBlock.tsx`; the one empty state is `components/EmptyState.tsx`.
 - A page says plainly what it cannot do yet. No sample data and no button that does nothing.
+- A path or name read from a repository is hostile text: show it through `components/FolderPath.tsx`, never bare.
 - The version stamp (`components/VersionStamp.tsx`) is at the bottom of the sidebar and under the sign-in card. The
   commit and time come from `GIT_SHA` and `GIT_COMMIT_TIME`, else from git, else read `unknown`.
 

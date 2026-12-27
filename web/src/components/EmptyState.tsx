@@ -12,7 +12,7 @@ export default function EmptyState({ icon: Icon, label }: { icon: Icon; label: s
         <ThemeIcon variant="light" color="gray" size={64} radius="xl">
           <Icon size={32} stroke={1.2} />
         </ThemeIcon>
-        <Text c="dimmed" size="sm">
+        <Text c="dimmed" size="sm" ta="center">
           {label}
         </Text>
       </Stack>

@@ -12,11 +12,11 @@ Each scenario runs once per colour scheme, light and dark, with axe on the WCAG 
 
 ## Scenario: the signed-in pages pass axe in the <scheme> scheme
 
-1. An administrator opens each page, and the user list with its filters.
+1. An administrator opens each page, the repository list among them, and the user list with its filters.
    - *Expected*: no violation.
 
 ## Scenario: the dialogs and menus pass axe in the <scheme> scheme
 
-1. An administrator opens the one-time password dialog, a row's menu, the delete and reset confirmations, the account
-   menu and the command palette.
+1. An administrator opens the one-time password dialog, a row's menu, the delete and reset confirmations, the dialog
+   that adds a repository, the account menu and the command palette.
    - *Expected*: no violation.

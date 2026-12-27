@@ -1,0 +1,71 @@
+# Repositories
+
+- **Spec**: [tests/repositories.spec.ts](../tests/repositories.spec.ts)
+- **Actors**: the seed administrator (reads and creates only), throwaway accounts
+- **Given**: the worker has found the folders of [fixtures/repos.sh](../fixtures/repos.sh), four that can be added and
+  six that cannot
+
+The journeys run one after another, and each leaves no repository behind.
+
+## Scenario: a regular user's first visit says whom to ask, and offers nothing to change
+
+1. A new person signs in.
+   - *Expected*: Home offers nothing to add.
+2. They open Repositories from the sidebar.
+   - *Expected*: "No repository has been added yet. Ask an administrator to add one.", and no "Add repository" button.
+3. They jump to Repositories with the command search.
+   - *Expected*: the same page.
+
+## Scenario: an administrator's first visit leads from Home to the folders, each refused one with its reason
+
+1. The administrator follows "Add repositories" from Home.
+   - *Expected*: the empty list says to use "Add repository".
+2. They open "Add repository".
+   - *Expected*: the four folders that can be added come first; each of the other six says in words why it cannot.
+3. They press "Add" without choosing.
+   - *Expected*: "Choose a folder".
+4. They press Escape.
+   - *Expected*: the dialog closes, and the focus is back on "Add repository".
+
+## Scenario: an administrator adds a repository, and everyone can read it
+
+1. The administrator chooses a folder, names it with spaces around the name, and adds it.
+   - *Expected*: "Repository added", and the list shows the name and the folder.
+2. A regular user opens the list and then the repository.
+   - *Expected*: no row actions; the repository's page shows the folder, with "Repositories" marked in the sidebar.
+
+## Scenario: a name or a folder that is already used is refused on its field
+
+1. The administrator adds another folder under a name that is taken.
+   - *Expected*: "Another repository has this name." on the name.
+2. They choose the folder that is already added, with a new name.
+   - *Expected*: "This folder has already been added." on the folders, and the dialog stays.
+
+## Scenario: an administrator renames a repository by keyboard
+
+1. The administrator opens a row's menu with Enter.
+   - *Expected*: "Rename" is focused; Enter opens the dialog with the name in the focused field.
+2. They enter the name of another repository.
+   - *Expected*: "Another repository has this name." on the name.
+3. They enter a new name.
+   - *Expected*: "Repository renamed", and the list shows the new name.
+
+## Scenario: an administrator removes a repository, whose page then says it is gone
+
+1. The administrator picks "Remove" in a row's menu.
+   - *Expected*: a confirmation that says the folder and its files stay.
+2. They confirm.
+   - *Expected*: "Repository removed", and the row is gone.
+3. They open the removed repository's address.
+   - *Expected*: "This repository no longer exists.", with a way back. The folder can be added again.
+
+## Scenario: a repository that someone else removed is reported as gone
+
+1. The administrator has the rename dialog open while the repository is removed elsewhere. They save.
+   - *Expected*: "This repository no longer exists.", and the list behind no longer has the row.
+
+## Scenario: the repository pages pass axe in the <scheme> scheme
+
+1. An administrator opens the list, a row's menu, the rename and remove dialogs and a repository's page, in each colour
+   scheme.
+   - *Expected*: no violation of the WCAG 2.0 and 2.1 A and AA rules.

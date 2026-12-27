@@ -1,22 +1,5 @@
 // Axe over every page, dialog and menu, in both colour schemes: WCAG 2.0 and 2.1, levels A and AA.
-import AxeBuilder from "@axe-core/playwright";
-import type { Page } from "@playwright/test";
-import { accountMenu, closeDialog, dialog, expect, fillSignIn, findUser, newUser, rowAction, test, unique } from "./helpers";
-
-const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
-
-async function scan(page: Page, what: string): Promise<void> {
-  const { violations } = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();
-  const found = violations.flatMap((violation) =>
-    violation.nodes.map((node) => `${violation.id} at ${node.target.join(" ")}: ${node.failureSummary}`),
-  );
-  expect.soft(found, what).toEqual([]);
-}
-
-/** The app follows the system's colour scheme until the user picks one. */
-async function expectScheme(page: Page, scheme: string): Promise<void> {
-  await expect(page.locator("html")).toHaveAttribute("data-mantine-color-scheme", scheme);
-}
+import { accountMenu, closeDialog, dialog, expect, expectScheme, fillSignIn, findUser, newUser, rowAction, scan, test, unique } from "./helpers";
 
 for (const scheme of ["light", "dark"] as const) {
   test(`the sign-in page passes axe in the ${scheme} scheme`, async ({ newDevice, problems }) => {
@@ -37,11 +20,12 @@ for (const scheme of ["light", "dark"] as const) {
   });
 
   test(`the signed-in pages pass axe in the ${scheme} scheme`, async ({ newDevice, adminState }) => {
-    test.slow(); // seven scans
+    test.slow(); // eight scans
     const user = await newUser({ roles: ["ADMIN"] });
     const page = await newDevice({ colorScheme: scheme, storageState: adminState });
     const pages = [
       ["/", "Home"],
+      ["/repositories", "Repositories"],
       ["/users/new", "New user"],
       [`/users/${user.id}/edit`, "Edit user"],
       ["/change-password", "Change password"],
@@ -61,7 +45,7 @@ for (const scheme of ["light", "dark"] as const) {
   });
 
   test(`the dialogs and menus pass axe in the ${scheme} scheme`, async ({ newDevice, adminState }) => {
-    test.slow(); // six scans
+    test.slow(); // seven scans
     const user = await newUser();
     const page = await newDevice({ colorScheme: scheme, storageState: adminState });
 
@@ -90,6 +74,15 @@ for (const scheme of ["light", "dark"] as const) {
       await open.getByRole("button", { name: "Cancel" }).click();
       await expect(open).toBeHidden();
     }
+
+    // Only repositories.spec.ts registers anything; here the folders are only looked at.
+    await page.goto("/repositories");
+    await page.getByRole("button", { name: "Add repository" }).click();
+    const adding = await dialog(page, "Add repository");
+    await expect(adding.getByRole("radio", { name: "plain" })).toBeVisible();
+    await scan(page, "the folders to add");
+    await page.keyboard.press("Escape");
+    await expect(adding).toBeHidden();
 
     await accountMenu(page).click();
     await expect(page.getByRole("menu")).toHaveCSS("opacity", "1");

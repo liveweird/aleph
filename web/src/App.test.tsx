@@ -4,12 +4,14 @@ import App from "./App";
 import { persistSession, getToken } from "./api/session";
 import { consumeSignedOut } from "./auth";
 import { APP_VERSION } from "./changelog/version";
-import { loginResponse, userResponse } from "./test/fixtures";
+import { loginResponse, repositoryResponse, userResponse } from "./test/fixtures";
 import { mockFetch } from "./test/http";
 import { renderWithProviders, screen, waitFor, within } from "./test/render";
 
 const api = () =>
   mockFetch([
+    { match: "/api/v1/repositories", respond: () => Response.json({ items: [repositoryResponse()], page: 1, pageSize: 20, total: 1 }) },
+    { match: "/api/v1/repositories/3", respond: () => Response.json(repositoryResponse()) },
     { match: "/api/v1/users", respond: () => Response.json({ items: [], page: 1, pageSize: 20, total: 0 }) },
     { match: "/api/v1/users/7", respond: () => Response.json(userResponse()) },
     { method: "POST", match: "/api/v1/login", respond: () => Response.json(loginResponse()) },
@@ -37,7 +39,8 @@ describe("App shell", () => {
       expect(screen.getByText("Aleph")).toBeInTheDocument();
       expect(screen.getByText("No repository has been analysed yet.")).toBeInTheDocument();
       expect(screen.getByText("Analysis is not available in this version.")).toBeInTheDocument();
-      // Nothing to do yet, so the page offers no button.
+      // All an administrator can do yet is register repositories.
+      expect(within(screen.getByRole("main")).getByRole("link", { name: "Add repositories" })).toHaveAttribute("href", "/repositories");
       expect(within(screen.getByRole("main")).queryByRole("button")).not.toBeInTheDocument();
     });
 
@@ -59,9 +62,14 @@ describe("App shell", () => {
       expect(await screen.findByRole("heading", { level: 2, name: "Home" })).toBeInTheDocument();
       expect(screen.queryByRole("group", { name: "Administration" })).not.toBeInTheDocument();
       expect(screen.queryByRole("link", { name: "Users" })).not.toBeInTheDocument();
+      // Repositories are everyone's to read; adding them is not, so Home offers nothing.
+      expect(screen.getByRole("link", { name: "Repositories" })).toHaveAttribute("href", "/repositories");
+      expect(within(screen.getByRole("main")).queryByRole("link")).not.toBeInTheDocument();
     });
 
     test.each([
+      ["/repositories", "Repositories"],
+      ["/repositories/3", "Shop"],
       ["/users", "Users"],
       ["/users/new", "New user"],
       ["/users/7/edit", "Edit user"],

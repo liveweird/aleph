@@ -1,5 +1,5 @@
 import type { ParseKeys } from "i18next";
-import { IconHistory, IconHome, IconKey, IconUsers, type Icon } from "@tabler/icons-react";
+import { IconFolders, IconHistory, IconHome, IconKey, IconUsers, type Icon } from "@tabler/icons-react";
 
 export type NavLeaf = {
   to: string;
@@ -19,7 +19,10 @@ export type NavSection = {
 const NAV_SECTIONS: ReadonlyArray<NavSection> = [
   {
     label: "appShell.section.workspace",
-    items: [{ to: "/", label: "appShell.nav.home", icon: IconHome }],
+    items: [
+      { to: "/", label: "appShell.nav.home", icon: IconHome },
+      { to: "/repositories", label: "appShell.nav.repositories", icon: IconFolders },
+    ],
   },
   {
     label: "appShell.section.administration",

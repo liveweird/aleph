@@ -13,6 +13,7 @@ import enAuth from "./locales/en/auth.json";
 import enChangelog from "./locales/en/changelog.json";
 import enGraph from "./locales/en/graph.json";
 import enHome from "./locales/en/home.json";
+import enRepositories from "./locales/en/repositories.json";
 import enUsers from "./locales/en/users.json";
 
 /**
@@ -56,6 +57,7 @@ export const en = {
   changelog: enChangelog,
   graph: enGraph,
   home: enHome,
+  repositories: enRepositories,
   users: enUsers,
 };
 
