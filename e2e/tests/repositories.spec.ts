@@ -3,7 +3,18 @@
 // themselves, so they run once every other spec has ended (playwright.config.ts), one after another,
 // and each leaves no repository behind.
 import { admin, call } from "../contract/support.mjs";
-import { dialog, expect, expectScheme, newUser, rowAction, scan, signIn, test, unique } from "./helpers";
+import { dialog, expect, expectScheme, newUser, rowAction, scan, signIn, test as base, unique } from "./helpers";
+
+/** Set up first and so taken down last: a page still open would ask for a repository that is gone. */
+const test = base.extend<{ cleared: void }>({
+  cleared: [
+    async ({}, use) => {
+      await use();
+      await removeAll();
+    },
+    { auto: true },
+  ],
+});
 
 test.describe.configure({ mode: "default" });
 
@@ -34,8 +45,6 @@ test.beforeAll(async () => {
   // A run that was cut short may have left some.
   await removeAll();
 });
-
-test.afterEach(removeAll);
 
 test("a regular user's first visit says whom to ask, and offers nothing to change", async ({ newDevice }) => {
   const user = await newUser();
