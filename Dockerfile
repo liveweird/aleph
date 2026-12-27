@@ -89,6 +89,16 @@ COPY THIRD-PARTY-NOTICES.md /usr/share/licenses/aleph-syntax/
 ARG BUILDPLATFORM TARGETPLATFORM
 RUN [ "$BUILDPLATFORM" != "$TARGETPLATFORM" ] \
     || parse-kotlin --file /usr/share/licenses/aleph-syntax/tree-sitter-unicode.txt > /dev/null
+# Running out of memory is a way out of its own through the library, and must end by SIGABRT (134), not
+# by a call the sandbox refuses.
+RUN [ "$BUILDPLATFORM" != "$TARGETPLATFORM" ] || { \
+    awk 'BEGIN { for (i = 0; i < 20000; i++) printf "fun f%d(a: Int) = a + %d\n", i, i }' > /tmp/much.kt; \
+    for mebibytes in 1 8; do \
+        code=0; \
+        parse-kotlin --file /tmp/much.kt --max-memory $((mebibytes * 1048576)) > /dev/null || code=$?; \
+        [ "$code" = 134 ] || { echo "out of memory with $mebibytes MiB: exit $code" >&2; exit 1; }; \
+    done; \
+    rm /tmp/much.kt; }
 COPY --from=web-build /web/dist /app/web
 ENV WEB_STATIC_DIR=/app/web
 USER 10001

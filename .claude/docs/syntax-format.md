@@ -88,43 +88,60 @@ when the missing token is one the grammar hides. `<bytes>` is the file's size, a
 
 ## What a reader checks
 
-The stream comes from a program that reads hostile text, so the reader trusts none of it. `tests/validate.awk` is the
-whole check in executable form.
+The stream comes from a program that reads hostile text, so the reader trusts none of it and refuses what breaks one
+of these. `tests/validate.awk` is the check of the form in executable form; it knows neither the run's limits nor the
+sizes of the files.
 
-- Refuse an `N` line over 128 bytes, and check `start <= end <= bytes` with recoverable slicing before cutting text.
-- A stream without `Z` is incomplete. After a crash or a kill, the last `F` without an `E` names the file that was being
-  parsed. Its last line may be cut off in the middle.
-- Every earlier `E` line is complete, so those files do not have to be parsed again.
-- An `F` line names the next file of the list and an `E` line the file of the last `F`. Anything else is a broken run.
+- **Form.** The header first; each letter with its columns; symbol and field ids that the header listed; an `F` line
+  for the next file of the list and an `E` line for the file of the last `F`; a `Z` line with the right count.
+- **Lengths.** A limit on every line: 127 bytes for an `N` line, 4096 for any other.
+- **Numbers** are parsed with a check for overflow.
+- **Size.** `<bytes>` of an `F` line is the size the caller wrote for that file.
+- **Limits.** `--max-nodes` and `--max-depth` are enforced by the reader too, not left to the tool.
+- **Shape.** One root at depth 0 and each next node at most one level deeper. `start <= end <= <bytes>`, checked with
+  recoverable slicing before text is cut. A child lies inside its parent, and a node starts where the sibling before
+  it ends, or later. Honest trees keep this: every file of Toadie, Flow and Lettuce does, and so do damaged copies of
+  them with syntax errors.
+- **Standard error** is untrusted text like the rest, and is never logged raw.
+
+A stream without `Z` is incomplete. After a crash or a kill, the last `F` without an `E` names the file that was being
+parsed; its last line may be cut off in the middle. Every earlier `E` line is complete.
 
 ## Running a batch
 
-What the worker does:
+What the worker does (`apps/aleph-worker/parser.blood`):
 
-- **Scratch names.** It writes each file into a private directory of its own under a name it makes, such as the id, and
-  lists those paths. A repository's own path never reaches the list: it may hold a tab or a newline, or be a link.
+- **Scratch names.** It writes each file under a name it makes, its id, into a directory made for the run, and lists
+  those paths. A repository's own path never reaches the list: it may hold a tab or a newline, or be a link. The
+  directory goes when the run ends; what a killed worker left is removed at its next start.
 - **One repository per batch.** A parser that a file has taken over can read the other files of its run.
-- **An empty environment**, so that the run holds no secret of the worker's and the loader takes no setting from it.
-- **Pipes, both capped.** It reads standard output and standard error through pipes and stops at a size it chooses. It
-  never redirects them to a file. Standard error is untrusted text, like the rest.
-- **A time limit on the whole process**, after which it kills it. Make it generous, for example a minute plus a second
-  for each MiB of the batch: Toadie's 643 files take about a second.
-- **A limit on the size of a batch**, since all of its files are held at once, and room in the container for that and
-  `--max-memory`.
+- **Nothing of its environment.** The tool gets `LC_ALL=C.UTF-8` and no other variable, so the run holds no secret of
+  the worker's and the loader takes no setting from it.
+- **One pipe, capped.** It reads standard output through a pipe and stops at a size it chooses: a MiB for the header,
+  4 KiB a file and 128 bytes for each byte of the files. Standard error goes nowhere, because Blood's library collects
+  a captured stream while it reads the other one, up to 128 MiB. At a cap it kills the process; it does not close it,
+  which would read the pipe dry first.
+- **A time limit on the whole process**, after which it kills it: a minute, and a second for each MiB of the batch.
+- **A limit on the size of a batch**, in files and in bytes, since all of its files are held at once, and room in the
+  container for that and `--max-memory`.
+- **A limit on the whole job**, in time and in files that failed.
+- **A check on an empty file** before the first batch, and after every file it gives up on. A tool that cannot parse
+  an empty file fails the job, and no file is blamed for it.
+- **The trees of a run are used only once it has ended**, since its end may condemn them all.
 
-| The run ends with | It means | The batch |
+| The run ends | It means | What happens |
 |---|---|---|
 | Exit 0 and a `Z` line | Complete | Done |
-| Exit 2 | The arguments or the list are wrong, or the files did not fit in memory. Nothing is written | The job's fault: fail it, or try smaller batches. No file is skipped |
-| Exit 3 | A step of the sandbox cannot be taken. Nothing more is parsed | Fail the job. No retry and no file skipped: every file would end the same way |
-| `SIGABRT` (134) | Out of the memory of `--max-memory`, or a fault the program noticed in itself | The open file crashed |
-| `SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL` | A fault in the parser | The open file crashed |
-| `SIGXCPU`, or `SIGKILL` | The open file used over `--timeout-ms` plus 5 s of processor time, the batch ran out of its own time, or the system took the process for memory | The open file crashed |
-| `SIGSYS` (159) | The sandbox stopped a call the parser does not make: a file has taken the parser over, or the program no longer fits its C library | The open file crashed, and it is recorded as such. A second one in a job fails the job |
-| Anything else, exit 1 included | The tool could not go on, for example because nobody reads its output | With an open file, it crashed. Without one, fail the job |
+| Exit 3 before the first `F` | A step of the sandbox cannot be taken | Fail the job |
+| Any other way before the first `F`, exit 2 and a signal included | No file is at fault; the files may not fit in memory together | Smaller batches. One file by itself that still ends so fails the job |
+| `SIGSYS` (159) | The sandbox stopped a call the parser does not make: a file has taken the parser over, and it need not be the open one | Throw away all the run said and parse its files one per process. A file that ends so by itself is recorded as failed. A second batch, or a second such file, fails the job |
+| Exit 3 between two files | The tool cannot go on | Fail the job |
+| `SIGABRT` (out of the memory of `--max-memory`, or a fault the program noticed), `SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL`, `SIGXCPU`, `SIGKILL`, exit 1, 2 or 3 with a file open, a malformed stream or one over the cap, the batch's time | The open file crashed | As below |
 
-**The open file crashed** means: parse that one file again alone. If it fails again, record it as failed with the reason,
-and run the files after it as a new batch. A file can be named for what was not its doing, such as the batch's time.
+**The open file crashed** means: parse that one file again alone. If it fails again, record it with the reason,
+`TIMEOUT` when time ran out and `PARSER_FAILED` otherwise, and go on with the files after it. A malformed stream is
+answered by killing the process. A file can be named for what was not its doing, such as the batch's time: alone it
+passes, and costs nothing.
 
 ## The sandbox
 
@@ -139,14 +156,16 @@ switch leaves it out.
 | `PR_SET_DUMPABLE` 0, `RLIMIT_CORE` 0 | No core file and no debugger: the memory holds somebody's source code |
 | `RLIMIT_NPROC` 0 | No new process |
 | `RLIMIT_AS` | `--max-memory` and the files held |
-| `RLIMIT_CPU` | For each file `--timeout-ms` plus 5 s, renewed before it; the run as a whole has the sum plus 30 s. It backs up the soft time limit |
+| `RLIMIT_CPU` | For each file `--timeout-ms` plus 5 s, renewed before it (soft: `SIGXCPU`); the run as a whole has the sum plus 30 s (hard: `SIGKILL`). It backs up the soft time limit |
 | `PR_SET_NO_NEW_PRIVS` and a seccomp filter | The system calls below. Any other ends the process at once with `SIGSYS` |
 
 The filter lists what is allowed:
 
 - `write` to standard output and standard error, `writev` to standard error;
-- `mmap` of private, anonymous memory that is not executable, `brk`, `mremap`, `munmap`;
-- `clock_gettime`, and `prlimit64` for the process's own `RLIMIT_CPU`;
+- `mmap` of private, anonymous memory that is not executable, with no other flag; `mremap` with `MREMAP_MAYMOVE` and
+  nothing else; `brk`, `munmap`;
+- `clock_gettime` for `CLOCK_MONOTONIC` and `CLOCK_PROCESS_CPUTIME_ID`, and `prlimit64` for the process's own
+  `RLIMIT_CPU`;
 - `getpid`, `gettid`, `rt_sigaction`, `rt_sigprocmask`, `tgkill` of itself: what `abort()` does;
 - `exit`, `exit_group`.
 
@@ -157,9 +176,16 @@ under Docker's default seccomp profile with every capability dropped. Under an e
 the run ends with exit 3 or is killed by the emulator.
 
 The list is what one C library needs. `__assert_fail` is replaced, because the library's own opens a file, and the image
-build parses a file with the shipped binary, so an update of the library that needs another call fails the build.
+build parses with the shipped binary, once as usual and once with too little memory, so an update of the library that
+needs another call fails the build.
 
-The sanitizer build, which never ships, has no memory limit and may call `madvise`.
+The sanitizer build, which never ships, has no memory limit, may call `madvise` and may map with `MAP_FIXED` and
+`MAP_NORESERVE`.
+
+The build also hardens the binary: position independent, read-only relocations bound at start, no executable stack,
+stack canaries and clash protection, checked C library calls, zeroed locals and branch protection.
+`tests/hardening.sh` checks the binary that ships: what shows in its headers and symbols there, and the rest against
+the compile commands, which the build records in it.
 
 ### What the sandbox does not cover
 
@@ -179,6 +205,8 @@ The sanitizer build, which never ships, has no memory limit and may call `madvis
 - **The time limit is soft.** It is checked between parse actions and whenever the lexer asks for more text, never by a
   signal. One step inside tree-sitter can still take seconds: the worst measured was 3.4 s over a 500 ms limit, on a
   1 MiB file built to be hostile. The limit on processor time and the caller's own time limit are behind it.
+- **The limits on processor time are a backstop**, far looser than the caller's: for 200 files at the defaults the run
+  has 3,031 s in all. The tight limit on a run is the caller's wall clock.
 - **A file that needs more memory than the run has is not a status.** The tool aborts, as above. A hostile file of 1 MiB
   can ask for 1.5 GiB.
 - All files of a list are held at once, so the caller bounds the size of a batch.
@@ -197,7 +225,7 @@ The `parser-build` stage of `Dockerfile` fetches the sources and compiles them; 
 `tools/aleph-syntax/sources.sha256` reach the compiler, and each must match its hash. The build needs GitHub.
 
 ```sh
-make test-parser    # golden streams, limits, hostile input, also under ASan and UBSan; then the sandbox
+make test-parser    # hardening; golden streams, limits, hostile input, also under ASan and UBSan; the sandbox
 make corpus         # rewrite the golden streams after a deliberate change; review the diff
 make check-corpus   # fail when they differ from what the parser writes
 ```

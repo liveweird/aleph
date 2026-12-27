@@ -23,8 +23,8 @@ case $mode in
     sanitize) optimize='-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all' ;;
     *) echo "unknown mode: $mode" >&2; exit 2 ;;
 esac
-# Every object, ours and theirs.
-common="-std=c11 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE $optimize $branch -fPIE -fstack-protector-strong \
+# Every object, ours and theirs. The command line is recorded in the binary, for tests/hardening.sh.
+common="-frecord-command-line -std=c11 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE $optimize $branch -fPIE -fstack-protector-strong \
     -fstack-clash-protection -ftrivial-auto-var-init=zero -fno-delete-null-pointer-checks -fno-strict-overflow \
     -Werror -Wformat -Wformat-security"
 

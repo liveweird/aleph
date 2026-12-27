@@ -1,5 +1,5 @@
 # Fails unless the input is a whole, well-formed aleph-syntax stream (.claude/docs/syntax-format.md).
-# This is the check a reader of the format has to make.
+# This is the check of its form. A reader has more to check: "What a reader checks" there.
 BEGIN { FS = "\t"; section = "header" }
 
 function bad(why) {
@@ -9,6 +9,7 @@ function bad(why) {
 }
 function number(value) { return value ~ /^[0-9]+$/ }
 
+length($0) > 4096 { bad("a line too long") }
 NR == 1 { if ($1 != "H" || $2 != "aleph-syntax" || $3 != "1" || NF != 5) bad("not a header"); next }
 section == "header" && $1 == "S" {
     if (NF != 4 || !number($2) || ($3 != "0" && $3 != "1") || ($2 in symbol)) bad("bad symbol")
@@ -20,6 +21,7 @@ section == "header" && $1 == "R" { if (NF != 1) bad("bad R"); section = "between
 section == "between" && $1 == "F" {
     if (NF != 3 || !number($2) || !number($3)) bad("bad F")
     id = $2; bytes = $3 + 0; nodes = 0; errors = 0; depth = -1; section = "file"; files++
+    split("", upto)
     next
 }
 section == "file" && $1 == "N" {
@@ -31,6 +33,12 @@ section == "file" && $1 == "N" {
     if ($5 + 0 > $6 + 0 || $6 + 0 > bytes) bad("offsets outside the file")
     if ($7 + 0 > 7) bad("unknown flag")
     depth = $2 + 0; nodes++
+    # A child lies inside its parent; a node starts where its sibling before ended, or later. `upto`
+    # holds, for each depth, where the latest node there ended, while its parent is the latest above.
+    if (depth > 0 && ($5 + 0 < starts[depth - 1] || $6 + 0 > ends[depth - 1])) bad("a child outside its parent")
+    if ((depth in upto) && $5 + 0 < upto[depth]) bad("siblings out of order")
+    starts[depth] = $5 + 0; ends[depth] = $6 + 0; upto[depth] = $6 + 0
+    delete upto[depth + 1]
     if ($7 % 4 != 0) errors++
     next
 }

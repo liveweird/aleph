@@ -14,6 +14,9 @@ struct reading {
     uint32_t length;
     uint64_t deadline; /* in milliseconds on the monotonic clock */
     bool expired;
+    /* The piece handed out last. */
+    uint32_t chunk_start;
+    uint32_t chunk_length;
 };
 
 static uint64_t now_ms(void) {
@@ -30,17 +33,31 @@ static bool expired(struct reading *reading) {
 /* The time limit uses the parser's own two ways in, never a signal. The progress callback stops
  * the parse between two parse actions. While the lexer recovers from an error it can work for a
  * long time without reaching that callback, so after the deadline this callback also reports the
- * end of the text, and the lexer runs out. */
+ * end of the text, and the lexer runs out.
+ *
+ * One request must still be answered with text. When a piece ends inside a character, the lexer asks
+ * again for a piece from where that character starts, inside the one it has, and decodes the answer
+ * without looking whether it got any (tree-sitter's lexer.c, ts_lexer__get_lookahead). Given nothing
+ * it reads address zero, so it gets one blank. */
 static const char *read_chunk(void *payload, uint32_t byte, TSPoint point, uint32_t *bytes_read) {
     struct reading *reading = payload;
     (void)point;
-    if (byte >= reading->length || expired(reading)) {
-        *bytes_read = 0;
-        return "";
+    const char *text = "";
+    uint32_t length = 0;
+    if (byte < reading->length) {
+        if (!expired(reading)) {
+            uint32_t left = reading->length - byte;
+            text = reading->text + byte;
+            length = left < CHUNK_BYTES ? left : CHUNK_BYTES;
+        } else if (byte >= reading->chunk_start && byte - reading->chunk_start < reading->chunk_length) {
+            text = " ";
+            length = 1;
+        }
     }
-    uint32_t left = reading->length - byte;
-    *bytes_read = left < CHUNK_BYTES ? left : CHUNK_BYTES;
-    return reading->text + byte;
+    reading->chunk_start = byte;
+    reading->chunk_length = length;
+    *bytes_read = length;
+    return text;
 }
 
 static bool keep_within_time(TSParseState *state) { return expired(state->payload); }
@@ -122,6 +139,8 @@ int parse_text(const TSLanguage *language, const char *text, uint32_t length, co
         .length = length,
         .deadline = limits->timeout_ms > UINT64_MAX - start ? UINT64_MAX : start + limits->timeout_ms,
         .expired = false,
+        .chunk_start = 0,
+        .chunk_length = 0,
     };
     TSInput input = {.payload = &reading, .read = read_chunk, .encoding = TSInputEncodingUTF8, .decode = NULL};
     TSParseOptions options = {.payload = &reading, .progress_callback = keep_within_time};

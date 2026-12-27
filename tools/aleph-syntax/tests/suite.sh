@@ -125,6 +125,19 @@ repeat '$' 1000000 > "$work/dollars.kt"
 timeout -s KILL 30 "$parser" --file "$work/dollars.kt" --timeout-ms 200 > "$work/out" || fail "the time limit did not stop the lexer"
 awk -f "$tests/validate.awk" "$work/out" || fail "invalid stream after a timeout inside the lexer"
 expect 1 timeout
+# The pieces the lexer reads end inside characters of two, three and four bytes, at every offset. The
+# deadline may fall on the request the lexer then makes, which must still get text: nothing gives
+# nothing to decode, and the parser died of it.
+for character in '\303\251' '\343\200\200' '\360\237\230\200'; do
+    for lead in '' a ab abc; do
+        { printf '%s' "$lead"; awk -v c="$(printf "$character")" 'BEGIN { for (i = 0; i < 30000; i++) printf "%s", c }'; } \
+            > "$work/wide.kt"
+        for limit in 1 3 9; do stream --file "$work/wide.kt" --timeout-ms "$limit"; done
+    done
+done
+awk 'BEGIN { for (i = 0; i < 200000; i++) printf "\343\200\200" }' > "$work/wide.kt"
+stream --file "$work/wide.kt" --timeout-ms 200
+expect 1 timeout
 # Giving up at many different moments must leave nothing behind for the sanitizers to find.
 for text in '@a(' '"${' 'a<' '{' '::'; do
     repeat "$text" 40000 > "$work/broken.kt"

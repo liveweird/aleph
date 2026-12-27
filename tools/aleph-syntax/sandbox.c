@@ -36,6 +36,13 @@
 #endif
 #endif
 
+#ifdef UNDER_ADDRESS_SANITIZER
+/* The sanitizer's allocator maps at addresses it chose, and reserves more than it uses. */
+#define MAPPING_EXTRAS (MAP_FIXED | MAP_NORESERVE)
+#else
+#define MAPPING_EXTRAS 0
+#endif
+
 /* Processor time the run may use beyond its files' shares, for the header and the clean-up. */
 #define SPARE_SECONDS 30u
 
@@ -90,26 +97,37 @@ static int install_filter(void) {
         EQUAL(STDERR_FILENO, 1, 0),
         KILL,
         ALLOW,
-        /* Memory: private, anonymous and never executable. No call can make it executable later. Of the
-         * other flags only two, so that no mapping grows by itself or comes from the huge pages. */
+        /* Memory: private, anonymous and never executable. No call can make it executable later. No other
+         * flag, so that no mapping lands on an address the caller chose, grows by itself or comes from
+         * the huge pages. */
         EQUAL(SYS_mmap, 0, 8),
         LOAD_ARGUMENT(2),
         AND(PROT_EXEC),
         EQUAL(0, 0, 4),
         LOAD_ARGUMENT(3),
-        AND(~(MAP_FIXED | MAP_NORESERVE)),
+        AND(~MAPPING_EXTRAS),
         EQUAL(MAP_PRIVATE | MAP_ANONYMOUS, 0, 1),
         ALLOW,
         KILL,
         ALLOW_CALL(SYS_brk),
-        ALLOW_CALL(SYS_mremap),
+        /* To grow a block, moving it if it must, never to an address the caller chose. */
+        EQUAL(SYS_mremap, 0, 4),
+        LOAD_ARGUMENT(3),
+        EQUAL(MREMAP_MAYMOVE, 0, 1),
+        ALLOW,
+        KILL,
         ALLOW_CALL(SYS_munmap),
 #ifdef UNDER_ADDRESS_SANITIZER
         /* The sanitizer's allocator gives pages back with it. */
         ALLOW_CALL(SYS_madvise),
 #endif
-        /* The deadlines. */
-        ALLOW_CALL(SYS_clock_gettime),
+        /* The deadlines: the monotonic clock and this process's processor time, no other clock. */
+        EQUAL(SYS_clock_gettime, 0, 5),
+        LOAD_ARGUMENT(0),
+        EQUAL(CLOCK_MONOTONIC, 1, 0),
+        EQUAL(CLOCK_PROCESS_CPUTIME_ID, 0, 1),
+        ALLOW,
+        KILL,
         /* The processor time of the next file: this process's own CPU limit and nothing else. The
          * hard limit cannot be raised again without a capability. */
         EQUAL(SYS_prlimit64, 0, 6),
@@ -140,7 +158,8 @@ static int install_filter(void) {
     return 0;
 }
 
-/* Lowers both limits to `value`, or keeps a lower one that was inherited. */
+/* Sets both limits to `value`, or to an inherited hard limit that is lower. An inherited soft limit
+ * below that is raised to it. */
 static int lower(__rlimit_resource_t resource, rlim_t value, const char *step) {
     struct rlimit limit;
     if (getrlimit(resource, &limit) != 0) return failed(step);

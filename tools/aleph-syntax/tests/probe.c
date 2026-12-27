@@ -15,7 +15,9 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "sandbox.h"
@@ -72,6 +74,53 @@ static int attempt(const char *name) {
         return mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0) == MAP_FAILED ? 11 : 10;
     if (strcmp(name, "mmap-growing") == 0)
         return mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_GROWSDOWN, -1, 0) == MAP_FAILED ? 11 : 10;
+    if (strcmp(name, "mmap-fixed") == 0 || strcmp(name, "mremap-fixed") == 0 || strcmp(name, "mremap-still") == 0) {
+        void *first = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        void *second = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (first == MAP_FAILED || second == MAP_FAILED) return 2;
+        if (strcmp(name, "mmap-fixed") == 0)
+            return mmap(first, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED ? 11 : 10;
+        if (strcmp(name, "mremap-fixed") == 0)
+            return came_back(syscall(SYS_mremap, first, 4096, 4096, MREMAP_MAYMOVE | MREMAP_FIXED, second));
+        return came_back(syscall(SYS_mremap, first, 4096, 4096, 0));
+    }
+    if (strcmp(name, "mmap-noreserve") == 0)
+        return mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0) == MAP_FAILED ? 11 : 10;
+    if (strcmp(name, "writev-stdout") == 0) {
+        static char text[] = "x";
+        struct iovec piece = {.iov_base = text, .iov_len = 1};
+        return came_back(syscall(SYS_writev, STDOUT_FILENO, &piece, 1));
+    }
+    if (strcmp(name, "clock-realtime") == 0) {
+        struct timespec time;
+        return came_back(syscall(SYS_clock_gettime, CLOCK_REALTIME, &time));
+    }
+    /* The two clocks the filter allows, asked for without the vDSO. */
+    if (strcmp(name, "clocks") == 0) {
+        struct timespec time;
+        return syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &time) == 0 &&
+                       syscall(SYS_clock_gettime, CLOCK_PROCESS_CPUTIME_ID, &time) == 0
+                   ? 0
+                   : 1;
+    }
+    /* Growing a large block, which the C library does with mremap. */
+    if (strcmp(name, "grow") == 0) {
+        char *volatile block = malloc((size_t)1024 * 1024);
+        if (block == NULL) return 1;
+        block = realloc(block, (size_t)64 * 1024 * 1024);
+        return block == NULL ? 1 : 0;
+    }
+    /* A parser that was taken over may raise its processor time only up to the hard limit, and may
+     * ignore the signal of the soft one. */
+    if (strcmp(name, "cpu-raise") == 0) {
+        struct rlimit limit = {.rlim_cur = RLIM_INFINITY, .rlim_max = RLIM_INFINITY};
+        return came_back(setrlimit(RLIMIT_CPU, &limit));
+    }
+    if (strcmp(name, "cpu-hard") == 0) {
+        if (signal(SIGXCPU, SIG_IGN) == SIG_ERR) return 1;
+        for (volatile unsigned long i = 0;; i++) {
+        }
+    }
     if (strcmp(name, "mprotect") == 0) {
         void *page = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         return came_back(syscall(SYS_mprotect, page, 4096, PROT_READ | PROT_EXEC));
@@ -87,8 +136,10 @@ static int attempt(const char *name) {
 #if defined(__x86_64__)
     if (strcmp(name, "x32") == 0) return came_back(syscall(0x40000000L | SYS_write, STDOUT_FILENO, "", 0));
     if (strcmp(name, "int80") == 0) {
-        long result = 20; /* getpid, in the 32-bit numbering */
-        __asm__ volatile("int $0x80" : "+a"(result) : : "memory");
+        /* 13 is time() in the 32-bit numbering, here with nowhere to store it, and rt_sigaction in the
+         * 64-bit one, which the filter allows: only the check of the architecture stops this. */
+        long result = 13;
+        __asm__ volatile("int $0x80" : "+a"(result) : "b"(0L) : "memory");
         return came_back(result);
     }
 #endif
