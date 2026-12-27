@@ -1,0 +1,39 @@
+namespace aleph_worker
+
+priv fn a_print(names: [str]) -> aleph.core.Fingerprint {
+    let declared: std.BTreeSet<str> = std.BTreeSet.new()
+    let listed: Vec<str> = []
+    for name in names {
+        let _ = declared.insert(name.clone())
+        listed.push(name.clone())
+    }
+    aleph.core.Fingerprint { whole: "", code: "", body: "", shape: "", names: listed, declared, named: true }
+}
+
+test "a name is renamed only where the commit drops the old one and declares the new one" {
+    let declared = Declared.new()
+    declared.add(a_print(["old", "same"]).declared, a_print(["new", "same"]).declared)
+    declared.add(a_print([]).declared, a_print(["more"]).declared)
+    assert declared.renames([("old", "new")]) && declared.renames([("old", "more")])
+    assert !declared.renames([("same", "new")]) && !declared.renames([("old", "same")]) && !declared.renames([("old", "new"), ("other", "new")])
+    assert declared.bytes == 3 * 32 + 10
+    // With too many, nothing is taken for a rename.
+    declared.bytes = DECLARED_BYTES + 1
+    assert !declared.renames([("old", "new")])
+}
+
+test "what is kept of earlier versions is bounded by their number and their bytes" {
+    let prints = Prints.new()
+    prints.add("kotlin 1", a_print(["name"]))
+    assert !prints.is_full() && prints.bytes == 512 + 2 * 36 && prints.place("kotlin", "1") == .Some(0) && prints.place("kotlin", "2") == .None
+    prints.bytes = KEPT_PRINT_BYTES + 1
+    assert prints.is_full()
+    let many = Prints.new()
+    for i in 0..KEPT_PRINTS + 1 { many.places.insert("kotlin $i", .None) }
+    assert many.is_full()
+}
+
+test "only a run that ended for its files leaves them out" {
+    assert blames_files(.TooManyFailures) && blames_files(.ForbiddenCall)
+    for fault in [ParserFault.NoTool, .WrongTool, .Sandbox, .TooLong, .Scratch, .Broken] { assert !blames_files(fault) }
+}

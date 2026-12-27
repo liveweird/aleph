@@ -1,0 +1,128 @@
+/// What a commit is for, read from the first line of its message (`.claude/docs/model.md` section 3).
+/// The words before the first colon come first, as in `fix(web)+docs: text`; without one that names a
+/// kind, a few plain words. A name of an area, as in `web: text`, is no kind. What stays unclear is
+/// `Unknown`, and no reader may count that as "no fix".
+namespace aleph_worker
+
+@derive(Copy, Eq, Show)
+pub enum CommitKind { Feature, Fix, Revert, Refactoring, Upkeep, Unknown, Merge }
+
+/// The stored form.
+pub fn kind_word(kind: CommitKind) -> str {
+    match kind {
+        .Feature => "FEATURE",
+        .Fix => "FIX",
+        .Revert => "REVERT",
+        .Refactoring => "REFACTORING",
+        .Upkeep => "UPKEEP",
+        .Unknown => "UNKNOWN",
+        .Merge => "MERGE",
+    }
+}
+
+priv const REVERTS: [str; 4] = ["revert", "reverts", "reverted", "reverting"]
+priv const FIXES: [str; 8] = ["fix", "fixes", "fixed", "fixing", "bugfix", "hotfix", "bug", "bugs"]
+priv const ADDS: [str; 12] = [
+    "add", "adds", "added", "adding", "introduce", "introduces", "introduced", "introducing", "implement", "implements",
+    "implemented", "implementing",
+]
+/// A message about these is upkeep, even one that adds them.
+priv const PAPERS: [str; 6] = ["readme", "docs", "documentation", "changelog", "test", "tests"]
+
+pub fn commit_kind(summary: str) -> CommitKind {
+    let words: Vec<str> = []
+    let rest = summary.clone()
+    if opening(summary) is .Some(found) {
+        for word in found.words { words.push(word.clone()) }
+        rest = found.rest.clone()
+    }
+    for word in words { if named(word) is .Some(kind) { return kind } }
+    plain(tokens(rest))
+}
+
+/// The kind a word before the colon stands for.
+priv fn named(word: str) -> Option<CommitKind> {
+    match word {
+        "feat" | "feature" => .Some(.Feature),
+        "fix" | "bugfix" | "hotfix" => .Some(.Fix),
+        "revert" => .Some(.Revert),
+        // Both change how something is done and not what.
+        "refactor" | "refactoring" | "perf" => .Some(.Refactoring),
+        "docs" | "doc" | "test" | "tests" | "build" | "ci" | "chore" | "style" | "deps" | "release" => .Some(.Upkeep),
+        _ => .None,
+    }
+}
+
+priv fn is_one(word: str, of: [str]) -> bool {
+    for other in of { if other == word { return true } }
+    false
+}
+
+priv fn plain(words: Vec<str>) -> CommitKind {
+    if words.len() == 0 { return .Unknown }
+    if is_one(words[0], REVERTS) { return .Revert }
+    for word in words { if is_one(word, FIXES) { return .Fix } }
+    for word in words { if is_one(word, PAPERS) || std.text.ends_with(word, ".md") { return .Upkeep } }
+    if is_one(words[0], ADDS) { return .Feature }
+    for start in ["refactor", "renam", "extract", "simplif", "dedup"] {
+        if std.text.starts_with(words[0], start) { return .Refactoring }
+    }
+    for start in ["bump", "upgrad"] { if std.text.starts_with(words[0], start) { return .Upkeep } }
+    .Unknown
+}
+
+/// The words before the first colon, in lower case, and the text after it.
+priv struct Opening { words: Vec<str>, rest: str }
+
+/// None unless all before the first colon is such words, each with a scope in brackets or a `!` behind it.
+priv fn opening(line: str) -> Option<Opening> {
+    let words: Vec<str> = []
+    let at: u64 = 0
+    loop {
+        at = past_blanks(line, at)
+        let from = at
+        while at < line.len() && (is_letter(line.byte(at)) || is_word_mark(line.byte(at))) { at += 1 }
+        if at == from || !is_letter(line.byte(from)) { return .None }
+        words.push(std.text.lower(line[from..at].clone()))
+        if at < line.len() && line.byte(at) == '(' {
+            at = std.bytes.find_byte(line, at, line.len(), ')')
+            if at >= line.len() { return .None }
+            at += 1
+        }
+        if at < line.len() && line.byte(at) == '!' { at += 1 }
+        at = past_blanks(line, at)
+        if at >= line.len() { return .None }
+        let mark = line.byte(at)
+        at += 1
+        if mark == ':' { return .Some(Opening { words, rest: line[at..line.len()].clone() }) }
+        if mark != '+' && mark != ',' && mark != '/' { return .None }
+    }
+}
+
+priv fn past_blanks(line: str, from: u64) -> u64 {
+    let at = from
+    while at < line.len() && line.byte(at) == ' ' { at += 1 }
+    at
+}
+
+priv fn is_letter(byte: u8) -> bool { (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') }
+
+/// What a word can hold besides letters.
+priv fn is_word_mark(byte: u8) -> bool { (byte >= '0' && byte <= '9') || byte == '-' || byte == '_' }
+
+/// The words of a text, in lower case. A dot stays inside one, as in a file name, and is cut at its ends.
+priv fn tokens(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for at in 0..text.len() + 1 {
+        let inside = at < text.len() && (is_letter(text.byte(at)) || (text.byte(at) >= '0' && text.byte(at) <= '9') || text.byte(at) == '_' || text.byte(at) == '.')
+        if inside { continue }
+        let first = from
+        let last = at
+        while first < last && text.byte(first) == '.' { first += 1 }
+        while last > first && text.byte(last - 1) == '.' { last -= 1 }
+        if last > first { out.push(std.text.lower(text[first..last].clone())) }
+        from = at + 1
+    }
+    out
+}

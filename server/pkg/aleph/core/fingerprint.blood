@@ -1,0 +1,231 @@
+/// What two versions of a source file differ in: their layout, their comments, their imports, the names
+/// in them, or more. Each version is read once and leaves a fingerprint, so neither its text nor its
+/// tree is kept. What a comment, an import and a name is, the language says as data (`ChangeWords`).
+namespace aleph.core
+
+/// One version of a source file. Two are equal in a digest when nothing that it covers differs.
+pub struct Fingerprint {
+    /// Everything but the layout.
+    pub whole: str,
+    /// And without comments.
+    pub code: str,
+    /// And without the package and the imports.
+    pub body: str,
+    /// The body with a number for each name, given at its first use.
+    pub shape: str,
+    /// The names of the body, in the order of these numbers.
+    pub names: Vec<str>,
+    /// The names it declares, those of parameters and local values included.
+    pub declared: std.BTreeSet<str>,
+    /// False when it has more names than are kept: then both of the above are empty, and it never differs
+    /// in names only.
+    pub named: bool,
+}
+
+/// The names kept of one version, in bytes: some 3,000 different ones.
+priv const NAMES_KEPT: u64 = 131_072
+
+/// About what a name takes of memory.
+pub fn name_weight(name: str) -> u64 { name.len() + 32 }
+
+/// About what a version takes of memory.
+pub fn Fingerprint.weight(f: Fingerprint) -> u64 {
+    let total: u64 = 512
+    for name in f.names { total += name_weight(name) }
+    for name in f.declared.to_vec_cloned() { total += name_weight(name) }
+    total
+}
+
+/// How a version differs from another, the least that says it all.
+pub enum Difference {
+    Layout,
+    /// Comments, and layout perhaps.
+    Comments,
+    /// The package or the imports, and the above perhaps.
+    Imports,
+    /// Names, each everywhere replaced by the same other one, and the above perhaps. This alone does not
+    /// say that something was renamed: the new name may be that of something else.
+    Names { replaced: Vec<(str, str)> },
+    More,
+}
+
+pub fn difference(before: Fingerprint, after: Fingerprint) -> Difference {
+    if before.whole == after.whole { return .Layout }
+    if before.code == after.code { return .Comments }
+    if before.body == after.body { return .Imports }
+    if !before.named || !after.named || before.shape != after.shape || before.names.len() != after.names.len() { return .More }
+    let replaced: Vec<(str, str)> = []
+    for i in 0..before.names.len() {
+        if before.names[i] != after.names[i] { replaced.push((before.names[i].clone(), after.names[i].clone())) }
+    }
+    .Names { replaced }
+}
+
+/// Which symbols of a grammar are which.
+pub struct ChangeSymbols {
+    priv roles: Vec<u8>,
+}
+
+priv const COMMENT: u8 = 1u8
+priv const IMPORT: u8 = 2u8
+priv const NAME: u8 = 4u8
+priv const DECLARES: u8 = 8u8
+priv const VERBATIM: u8 = 16u8
+
+/// Fails with a name the grammar does not have: another grammar would give wrong answers in silence.
+pub fn ChangeSymbols.new(grammar: Grammar, words: ChangeWords) -> Result<ChangeSymbols, str> {
+    let roles: Vec<u8> = []
+    for _ in 0..grammar.size() { roles.push(0u8) }
+    let lists: Vec<(Vec<str>, u8)> = [
+        (words.comments.clone(), COMMENT), (words.imports.clone(), IMPORT), (words.names.clone(), NAME),
+        (words.declares.clone(), DECLARES), (words.verbatim.clone(), VERBATIM),
+    ]
+    for (names, role) in lists {
+        for name in names {
+            let ids = grammar.symbols(name, true)
+            if ids.len() == 0 { return .Err(name.clone()) }
+            for id in ids { roles[id] = roles[id] | role }
+        }
+    }
+    .Ok(ChangeSymbols { roles })
+}
+
+priv fn ChangeSymbols.has(s: ChangeSymbols, symbol: u64, role: u8) -> bool { ((s.roles.get_cloned(symbol) ?? 0u8) & role) != 0u8 }
+
+/// A node whose children are being read.
+@derive(Copy)
+priv struct OpenNode {
+    /// The first node after it.
+    after: u64,
+    end: u64,
+    comment: bool,
+    import: bool,
+    verbatim: bool,
+}
+
+priv struct Digests {
+    whole: std.crypto.Sha256,
+    code: std.crypto.Sha256,
+    body: std.crypto.Sha256,
+    shape: std.crypto.Sha256,
+}
+
+/// What a piece in a digest is. With its length before it, no two rows of pieces run together.
+priv const OPENS: u8 = 1u8
+priv const CLOSES: u8 = 2u8
+priv const LEAF: u8 = 3u8
+/// Text that no node covers, such as the quotes of a string.
+priv const BETWEEN: u8 = 4u8
+priv const NUMBERED: u8 = 5u8
+
+priv fn put(mut into: std.crypto.Sha256, piece: u8, symbol: u64, text: [u8]) {
+    let head: Vec<u8> = [piece]
+    for shift in [0u64, 8, 16, 24] { head.push(((symbol >> shift) & 255).to_u8()) }
+    for shift in [0u64, 8, 16, 24] { head.push(((text.len() >> shift) & 255).to_u8()) }
+    into.update(head.view_of())
+    into.update(text)
+}
+
+/// Adds a piece to each digest that covers it. `number` stands for a name in the shape.
+priv fn Digests.add(mut d: Digests, piece: u8, symbol: u64, text: [u8], comment: bool, import: bool, number: Option<u64>) {
+    put(mut d.whole, piece, symbol, text)
+    if comment { return }
+    put(mut d.code, piece, symbol, text)
+    if import { return }
+    put(mut d.body, piece, symbol, text)
+    let nothing: Vec<u8> = []
+    match number {
+        .Some(at) => put(mut d.shape, NUMBERED, at, nothing.view_of()),
+        .None => put(mut d.shape, piece, symbol, text),
+    }
+}
+
+priv fn is_blank(byte: u8) -> bool { byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r' }
+
+/// The text between two nodes without its blanks, or all of it where blanks count.
+priv fn between(source: [u8], from: u64, to: u64, verbatim: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for at in from..to { if verbatim || !is_blank(source[at]) { out.push(source[at]) } }
+    out
+}
+
+/// Reads one version. None when the tree is not of this text.
+pub fn fingerprint(symbols: ChangeSymbols, source: [u8], tree: SyntaxTree) -> Option<Fingerprint> {
+    if tree.bytes != source.len() { return .None }
+    let digests = Digests { whole: std.crypto.Sha256.new(), code: std.crypto.Sha256.new(), body: std.crypto.Sha256.new(), shape: std.crypto.Sha256.new() }
+    let names: Vec<str> = []
+    let numbers: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let declared: std.BTreeSet<str> = std.BTreeSet.new()
+    let open: Vec<OpenNode> = [OpenNode { after: tree.len(), end: source.len(), comment: false, import: false, verbatim: false }]
+    // How much of the text has been read.
+    let at: u64 = 0
+    for i in 0..tree.len() + 1 {
+        // The nodes that end before this one, and at last the file.
+        while open.len() > 0 && (open[open.len() - 1].after <= i) {
+            let node = open[open.len() - 1]
+            if node.end > at {
+                let rest = between(source, at, node.end, node.verbatim)
+                if rest.len() > 0 { digests.add(BETWEEN, 0, rest.view_of(), node.comment, node.import, .None) }
+                at = node.end
+            }
+            if open.len() > 1 { digests.add(CLOSES, 0, [], node.comment, node.import, .None) }
+            let _ = open.pop() ?? node
+        }
+        if i == tree.len() { break }
+        let around = open[open.len() - 1]
+        let symbol = tree.symbol(i)
+        let start = tree.start(i)
+        let end = tree.end(i)
+        if end > source.len() || start > end { return .None }
+        if start > at {
+            let gap = between(source, at, start, around.verbatim)
+            if gap.len() > 0 { digests.add(BETWEEN, 0, gap.view_of(), around.comment, around.import, .None) }
+            at = start
+        }
+        let comment = around.comment || symbols.has(symbol, COMMENT)
+        let import = around.import || symbols.has(symbol, IMPORT)
+        if symbols.has(symbol, DECLARES) {
+            if declared_name(symbols, source, tree, i) is .Some(name) { let _ = declared.insert(name.clone()) }
+        }
+        if tree.after(i) > i + 1 {
+            digests.add(OPENS, symbol, [], comment, import, .None)
+            open.push(OpenNode { after: tree.after(i), end, comment, import, verbatim: symbols.has(symbol, VERBATIM) })
+            continue
+        }
+        let number: Option<u64> = .None
+        if !comment && !import && symbols.has(symbol, NAME) {
+            let name = std.text.from_utf8_lossy(source[start..end])
+            number = numbers.get_cloned(name)
+            if number is .None {
+                number = .Some(names.len())
+                numbers.insert(name.clone(), names.len())
+                names.push(name)
+            }
+        }
+        digests.add(LEAF, symbol, source[start..end], comment, import, number)
+        if end > at { at = end }
+    }
+    let kept: u64 = 0
+    for name in names { kept += name_weight(name) }
+    let named = kept <= NAMES_KEPT
+    .Some(Fingerprint {
+        whole: std.enc.hex_32(digests.whole.finish()), code: std.enc.hex_32(digests.code.finish()),
+        body: std.enc.hex_32(digests.body.finish()), shape: std.enc.hex_32(digests.shape.finish()),
+        names: if named { names } else { [] }, declared: if named { declared } else { std.BTreeSet.new() }, named,
+    })
+}
+
+/// The first name directly in node `i`.
+priv fn declared_name(symbols: ChangeSymbols, source: [u8], tree: SyntaxTree, i: u64) -> Option<str> {
+    let child = i + 1
+    while child < tree.after(i) {
+        if symbols.has(tree.symbol(child), NAME) {
+            let start = tree.start(child)
+            let end = tree.end(child)
+            if end > source.len() || start > end { return .None }
+            return .Some(std.text.from_utf8_lossy(source[start..end]))
+        }
+        child = tree.after(child)
+    }
+    .None
+}

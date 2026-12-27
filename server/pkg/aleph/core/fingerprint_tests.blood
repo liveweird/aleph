@@ -1,0 +1,127 @@
+namespace aleph.core
+
+priv const SYMBOLS: [str; 9] = ["root", "comment", "import", "name", "declaration", "text", "word", "call", "block"]
+
+priv fn toy_words() -> ChangeWords {
+    ChangeWords { comments: ["comment"], imports: ["import"], names: ["name"], declares: ["declaration"], verbatim: ["text"] }
+}
+
+/// A tree of `depth symbol text` rows over a source; each text is looked for after the one before.
+/// A row with a text of `*` has those deeper after it as its children and covers them.
+priv fn print_of(source: str, rows: [(u64, str, str)]) -> Fingerprint {
+    let starts: Vec<u64> = []
+    let ends: Vec<u64> = []
+    let at: u64 = 0
+    for (_, _, text) in rows {
+        if text == "*" {
+            starts.push(std.u64.MAX)
+            ends.push(0)
+            continue
+        }
+        let from = std.bytes.find(source, at, source.len(), text)
+        starts.push(from)
+        ends.push(from + text.len())
+        at = from + text.len()
+    }
+    for i in 0..rows.len() {
+        let (depth, _, text) = rows[i]
+        if text != "*" { continue }
+        for j in i + 1..rows.len() {
+            let (deeper, _, leaf) = rows[j]
+            if deeper <= depth { break }
+            if leaf == "*" { continue }
+            if starts[j] < starts[i] { starts[i] = starts[j] }
+            if ends[j] > ends[i] { ends[i] = ends[j] }
+        }
+    }
+    let stream = "H\taleph-syntax\t1\ttoy\t9.9\n"
+    for i in 0..SYMBOLS.len() { stream.push("S\t${i + 1}\t1\t${SYMBOLS[i]}\n") }
+    stream.push("R\nF\t1\t${source.len()}\nN\t0\t1\t0\t0\t${source.len()}\t0\n")
+    for i in 0..rows.len() {
+        let (depth, symbol, _) = rows[i]
+        let id: u64 = 0
+        for k in 0..SYMBOLS.len() { if SYMBOLS[k] == symbol { id = k + 1 } }
+        stream.push("N\t$depth\t$id\t0\t${starts[i]}\t${ends[i]}\t0\n")
+    }
+    stream.push("E\t1\tok\t${rows.len() + 1}\t0\nZ\t1\n")
+    let outcome = read_in(stream, std.u64.MAX)
+    assert outcome.problem == .None
+    let symbols = match ChangeSymbols.new(outcome.reader.grammar, toy_words()) { .Ok(s) => s, .Err(_) => ChangeSymbols { roles: [] } }
+    fingerprint(symbols, source, outcome.done.get(0) ?? empty_tree(0, 0)) ?? empty_print()
+}
+
+priv fn empty_print() -> Fingerprint {
+    Fingerprint { whole: "", code: "", body: "", shape: "", names: [], declared: std.BTreeSet.new(), named: true }
+}
+
+priv fn differ(a: Fingerprint, b: Fingerprint) -> str {
+    match difference(a, b) {
+        .Layout => "layout",
+        .Comments => "comments",
+        .Imports => "imports",
+        .More => "more",
+        .Names { replaced } => {
+            let out: Vec<str> = []
+            for (old, new) in replaced { out.push("$old>$new") }
+            "names ${std.text.join(out, " ")}"
+        },
+    }
+}
+
+/// `use a # note def f f` with the words given.
+priv fn sample_print(gap: str, import: str, note: str, declared: str, used: str) -> Fingerprint {
+    let source = "$import$gap$note\ndef$gap$declared ($used)"
+    print_of(source, [(1, "import", import.clone()), (1, "comment", note.clone()), (1, "declaration", "*"), (2, "word", "def"), (2, "name", declared.clone()), (1, "call", "*"), (2, "name", used.clone())])
+}
+
+test "the least that says all of a difference is what it is called" {
+    let first = sample_print(" ", "use", "#n", "f", "f")
+    assert differ(first, sample_print(" ", "use", "#n", "f", "f")) == "layout"
+    assert differ(first, sample_print("\n\t  ", "use", "#n", "f", "f")) == "layout"
+    assert differ(first, sample_print("  ", "use", "#other", "f", "f")) == "comments"
+    assert differ(first, sample_print(" ", "bring", "#other", "f", "f")) == "imports"
+    assert differ(first, sample_print(" ", "bring", "#other", "g", "g")) == "names f>g"
+    assert first.declared.contains("f") && first.declared.len() == 1
+}
+
+test "a name counts as replaced only where every use of it is, by the same one" {
+    let two = sample_print(" ", "use", "#n", "f", "g")
+    assert differ(two, sample_print(" ", "use", "#n", "g", "f")) == "names f>g g>f"
+    assert differ(two, sample_print(" ", "use", "#n", "h", "g")) == "names f>h"
+    // Two names that become one, and one that becomes two.
+    assert differ(two, sample_print(" ", "use", "#n", "f", "f")) == "more"
+    assert differ(sample_print(" ", "use", "#n", "f", "f"), two) == "more"
+}
+
+test "what no node covers counts, and blanks only where they say something" {
+    let plain: [(u64, str, str); 2] = [(1, "word", "a"), (1, "word", "b")]
+    assert differ(print_of("a ; b", plain), print_of("a;b", plain)) == "layout"
+    assert differ(print_of("a ; b", plain), print_of("a , b", plain)) == "more"
+    let inside: [(u64, str, str); 3] = [(1, "text", "*"), (2, "word", "a"), (2, "word", "b")]
+    assert differ(print_of("a b", inside), print_of("a  b", inside)) == "more"
+    assert differ(print_of("a b ", plain), print_of("a b ;", plain)) == "more"
+}
+
+test "the same text in another structure is another program" {
+    let flat: [(u64, str, str); 3] = [(1, "block", "*"), (2, "word", "a"), (1, "word", "b")]
+    let deep: [(u64, str, str); 3] = [(1, "block", "*"), (2, "word", "a"), (2, "word", "b")]
+    assert differ(print_of("a b", flat), print_of("a b", deep)) == "more"
+}
+
+test "a grammar without a name that is needed is refused, and a tree of another text gives nothing" {
+    let words = toy_words()
+    words.names = ["name", "nowhere"]
+    let outcome = read("F\t1\t0\nN\t0\t1\t0\t0\t0\t0\nE\t1\tok\t1\t0\nZ\t1\n")
+    assert ChangeSymbols.new(outcome.reader.grammar, words) is .Err(_)
+    assert fingerprint(ChangeSymbols { roles: [] }, "text", empty_tree(1, 3)) is .None
+    assert fingerprint(ChangeSymbols { roles: [] }, "", empty_tree(1, 0)) is .Some(_)
+}
+
+test "a version with too many names is never taken to differ in names only" {
+    let long = std.text.repeat("n", NAMES_KEPT)
+    let many = sample_print(" ", "use", "#n", long, long)
+    assert !many.named && many.names.len() == 0 && many.declared.len() == 0 && many.weight() == 512
+    assert differ(many, sample_print(" ", "use", "#n", "f", "f")) == "more"
+    assert differ(many, sample_print("  ", "use", "#other", long, long)) == "comments"
+    assert sample_print(" ", "use", "#n", "f", "f").weight() == 512 + 2 * 33
+}

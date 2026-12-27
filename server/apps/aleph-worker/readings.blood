@@ -1,0 +1,339 @@
+/// What the stored commits mean: the kind of each, which files it moved, and which of its changes are
+/// mechanical. It follows from what is stored and from the content of the files, so it is worked out once
+/// for a commit and kept with the version of the rules (`readings_tables.blood`). What the rules are is in
+/// `.claude/docs/model.md` section 3.
+namespace aleph_worker
+
+/// Raised when any rule would say something else of the same commit. Every commit is then read again.
+pub const HISTORY_RULES: i64 = 1
+
+/// The commits read together, and the changes that are enough for one round.
+priv const READ_COMMITS: i64 = 100
+priv const READ_CHANGES: i64 = 5_000
+
+@derive(sql.Row)
+priv struct UnreadRow {
+    id: i64,
+    summary: str,
+    merge: bool,
+    unreachable: bool,
+    files_changed: i64,
+}
+
+@derive(sql.Row)
+priv struct ReadableChange {
+    commit_id: i64,
+    path_id: i64,
+    path: str,
+    kind: str,
+    entry: str,
+    before_oid: Option<str>,
+    after_oid: Option<str>,
+}
+
+@derive(Copy, Eq, Show)
+priv enum Nature { Same, Layout, Comments, Imports, Names, Real, LockFile }
+
+priv fn nature_word(nature: Nature) -> str {
+    match nature {
+        .Same => "SAME", .Layout => "LAYOUT", .Comments => "COMMENTS", .Imports => "IMPORTS", .Names => "NAMES", .Real => "REAL",
+        .LockFile => "LOCK_FILE",
+    }
+}
+
+/// A commit while it is read.
+priv struct Reading {
+    commit: i64,
+    kind: CommitKind,
+    changes: Vec<ReadableChange>,
+    moved: Vec<Moved>,
+    partial: bool,
+    /// Two versions of a source file to be compared, each with the place of the change that has the result.
+    pairs: Vec<Pair>,
+    /// What each change was found to be, by its place.
+    natures: std.BTreeMap<u64, Nature>,
+}
+
+priv struct Pair { at: u64, language: str, before: str, after: str }
+
+/// The files a package manager writes, beside those the plugins name. Nobody edits one by hand.
+priv const LOCK_FILES: [str; 11] = [
+    "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "Cargo.lock", "poetry.lock", "uv.lock",
+    "Gemfile.lock", "composer.lock", "go.sum", "package.lock",
+]
+
+/// What the names of such files end in, by the plugins.
+priv fn lock_endings() -> Vec<str> {
+    let out: Vec<str> = []
+    for plugin in aleph.plugins.all() { for end in plugin.lock_files { out.push(end.clone()) } }
+    out
+}
+
+priv fn is_lock_file(path: str, endings: Vec<str>) -> bool {
+    if is_one(file_name(path), LOCK_FILES) { return true }
+    for end in endings { if std.text.ends_with(path, end) { return true } }
+    false
+}
+
+/// Reads every commit the job reached that has no reading by these rules, oldest first. What is wrong with
+/// the history or a parser is an answer; what ends the job ends it here too.
+pub fn Duty.read_commits(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, mut opened: Opened, ended: HistoryEnd, until: u64) needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, sql.Error, std.sys.IoError } {
+    let gone: std.BTreeSet<i64> = std.BTreeSet.new()
+    let back: std.BTreeSet<i64> = std.BTreeSet.new()
+    for id in ended.gone { let _ = gone.insert(id) }
+    for id in ended.back { let _ = back.insert(id) }
+    let languages = comparable()
+    let endings = lock_endings()
+    let prints = Prints.new()
+    let repository = running.claim.repository
+    let after: i64 = 0
+    loop {
+        duty.keep(signals, mut running)?
+        in_time(until)?
+        let rows = sql"SELECT c.id, c.summary, EXISTS (SELECT 1 FROM commit_parents p WHERE p.commit_id = c.id AND p.position = 1) AS merge, c.unreachable_since IS NOT NULL AS unreachable, c.files_changed::BIGINT AS files_changed FROM commits c LEFT JOIN commit_readings r ON r.commit_id = c.id AND r.rules = $HISTORY_RULES WHERE c.repository_id = $repository AND c.id > $after AND r.commit_id IS NULL ORDER BY c.id LIMIT $READ_COMMITS".query_as<UnreadRow>()?
+        if rows.len() == 0 { return }
+        let batch: Vec<Reading> = []
+        let places: std.BTreeMap<i64, u64> = std.BTreeMap.new()
+        let compared: Vec<i64> = []
+        let expected: i64 = 0
+        for row in rows {
+            if batch.len() > 0 && expected + row.files_changed > READ_CHANGES { break }
+            after = row.id
+            // Its content may be gone from the repository, and no reader sees it.
+            if gone.contains(row.id) || (row.unreachable && !back.contains(row.id)) { continue }
+            places.insert(row.id, batch.len())
+            if !row.merge {
+                expected += row.files_changed
+                compared.push(row.id)
+            }
+            let kind: CommitKind = if row.merge { .Merge } else { commit_kind(row.summary) }
+            batch.push(Reading { commit: row.id, kind, changes: [], moved: [], partial: false, pairs: [], natures: std.BTreeMap.new() })
+        }
+        if batch.len() == 0 { continue }
+        duty.load_changes(signals, mut running, compared, places, mut batch)?
+        for i in 0..batch.len() {
+            duty.find_moves(signals, mut running, mut opened, mut batch[i], until)?
+            plan_reading(mut batch[i], languages, endings)
+        }
+        duty.compare(signals, mut running, mut opened, mut batch, languages, mut prints, until)?
+        if !write_readings(running, batch)? { fail halt_of(running)? }
+    }
+}
+
+priv fn Duty.load_changes(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, compared: Vec<i64>, places: std.BTreeMap<i64, u64>, mut batch: Vec<Reading>) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    let ids = id_array(compared.view_of())
+    let commit: i64 = 0
+    let path: i64 = 0
+    loop {
+        duty.keep(signals, mut running)?
+        let rows = sql"SELECT x.commit_id, x.path_id, h.path, x.kind, x.entry, x.before_oid, x.after_oid FROM commit_changes x JOIN history_paths h ON h.id = x.path_id WHERE x.commit_id = ANY(CAST($ids AS BIGINT[])) AND (x.commit_id, x.path_id) > ($commit, $path) ORDER BY x.commit_id, x.path_id LIMIT $READ_CHANGES".query_as<ReadableChange>()?
+        let full = rows.len().to_i64() == READ_CHANGES
+        for row in move rows {
+            commit = row.commit_id
+            path = row.path_id
+            let .Some(place) = places.get_cloned(row.commit_id) else { continue }
+            batch[place].changes.push(row)
+        }
+        if !full { return }
+    }
+}
+
+/// Finds the files a commit moved: those of equal content first, then the most alike.
+priv fn Duty.find_moves(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, mut opened: Opened, mut reading: Reading, until: u64) needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, std.sys.IoError } {
+    let gone: Vec<Side> = []
+    let come: Vec<Side> = []
+    for at in 0..reading.changes.len() {
+        if reading.changes[at].entry != "FILE" { continue }
+        let path = reading.changes[at].path.clone()
+        if reading.changes[at].kind == "DELETED" { gone.push(Side { at, path, oid: reading.changes[at].before_oid.clone() ?? "" }) }
+        else if reading.changes[at].kind == "ADDED" { come.push(Side { at, path, oid: reading.changes[at].after_oid.clone() ?? "" }) }
+    }
+    if gone.len() == 0 || come.len() == 0 { return }
+    // By path, so that the answer does not hang on the ids of the rows.
+    gone.sort_by(|a: Side, b: Side| -> std.Ordering { a.path.cmp(b.path) })
+    come.sort_by(|a: Side, b: Side| -> std.Ordering { a.path.cmp(b.path) })
+    reading.moved = pair_equal(mut gone, mut come)
+    if gone.len() == 0 || come.len() == 0 { return }
+    if gone.len() * come.len() > running.limits.rename_pairs {
+        reading.partial = true
+        return
+    }
+    let held: u64 = 0
+    let news: Vec<Option<Lines>> = []
+    let matching = Matching.new()
+    for side in come {
+        news.push(duty.lines_at(signals, mut running, mut opened, side.oid, mut held, mut reading.partial, until)?)
+    }
+    for side in gone {
+        // Each is let go once it was compared, so only the new ones are held.
+        let beside = held
+        let .Some(old) = duty.lines_at(signals, mut running, mut opened, side.oid, mut beside, mut reading.partial, until)? else { continue }
+        for i in 0..come.len() { if news[i] is .Some(new) { matching.compare(side, come[i], old, new) } }
+    }
+    for pair in matching.pairs() { reading.moved.push(pair) }
+}
+
+/// The lines of a file version. None for one that is not text, or that is damaged or no longer fits, which
+/// `partial` says. Only what is kept counts in `held`.
+priv fn Duty.lines_at(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, mut opened: Opened, id: str, mut held: u64, mut partial: bool, until: u64) -> Option<Lines> needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, std.sys.IoError } {
+    duty.keep(signals, mut running)?
+    in_time(until)?
+    let oid = oid_at(id)?
+    let size = match undamaged(try opened.header(oid))? { .Some(.Some(found)) => found.size, _ => std.u64.MAX }
+    if size > running.limits.max_file_bytes || held + size > running.limits.rename_bytes {
+        partial = true
+        return .None
+    }
+    let .Some(content) = undamaged(try opened.blob(oid))? else {
+        partial = true
+        return .None
+    }
+    let .Some(lines) = text_lines(content.view_of()) else { return .None }
+    if held + lines.weight() > running.limits.rename_bytes {
+        partial = true
+        return .None
+    }
+    held += lines.weight()
+    .Some(lines)
+}
+
+/// What was read, or None where the repository holds it damaged or not at all: it will be so at the next
+/// index too, and must not keep the other commits from being read. A disk that fails is another matter.
+priv fn undamaged<T>(move read: Result<T, Failure>) -> Option<T> fails { NoHistory } {
+    match read {
+        .Ok(found) => .Some(found),
+        .Err(e) => if e.problem is .Corrupt { .None } else { fail no_history(.Unreadable) },
+    }
+}
+
+priv fn oid_at(id: str) -> git.Oid fails { NoHistory } {
+    try { git.Oid.from_hex(id)? } catch { _ => fail no_history(.Unreadable) }
+}
+
+/// Says what needs no reading of a file, and which versions have to be compared.
+priv fn plan_reading(mut reading: Reading, languages: Vec<(str, str)>, endings: Vec<str>) {
+    // Where each new file came from, by its place.
+    let sources: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for pair in reading.moved { sources.insert(pair.to, pair.from) }
+    for at in 0..reading.changes.len() {
+        if reading.changes[at].entry != "FILE" { continue }
+        if is_lock_file(reading.changes[at].path, endings) {
+            reading.natures.insert(at, .LockFile)
+            continue
+        }
+        let earlier = if reading.changes[at].kind == "MODIFIED" { at } else {
+            match sources.get_cloned(at) { .Some(from) => from, .None => continue }
+        }
+        let .Some(before) = reading.changes[earlier].before_oid.clone() else { continue }
+        let .Some(after) = reading.changes[at].after_oid.clone() else { continue }
+        if before == after {
+            reading.natures.insert(at, .Same)
+            continue
+        }
+        let .Some(language) = language_at(languages, reading.changes[at].path) else { continue }
+        if !is_in(languages, reading.changes[earlier].path, language) { continue }
+        reading.pairs.push(Pair { at, language, before, after })
+    }
+}
+
+@derive(Copy)
+priv struct NatureRow { commit: i64, path: i64, nature: Option<Nature>, from: Option<i64>, likeness: i64 }
+
+/// Stores what a batch of commits was read as, in place of what earlier rules said. False, and nothing
+/// written, when the job may not go on.
+priv fn write_readings(running: Running, batch: Vec<Reading>) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let limits = running.limits.clone()
+    if !held(running.claim, now_ms(), limits.lease_ms)? { return false }
+    let ids: Vec<i64> = []
+    let rows: Vec<NatureRow> = []
+    for reading in batch {
+        ids.push(reading.commit)
+        let moves: std.BTreeMap<u64, Moved> = std.BTreeMap.new()
+        for pair in reading.moved { moves.insert(pair.to, pair) }
+        for at in 0..reading.changes.len() {
+            let nature = reading.natures.get_cloned(at)
+            let (from, likeness): (Option<i64>, i64) = match moves.get_cloned(at) {
+                .Some(pair) => (.Some(reading.changes[pair.from].path_id), pair.likeness.to_i64()),
+                .None => (.None, 0),
+            }
+            if nature is .None && from is .None { continue }
+            rows.push(NatureRow { commit: reading.commit, path: reading.changes[at].path_id, nature, from, likeness })
+        }
+    }
+    let chosen = id_array(ids.view_of())
+    let written: Result<(), sql.Error> = try sql.tx_write(|mut tx| {
+        provide { sql.InTx(tx.id()) } {
+            insert_readings(batch, rows, chosen, limits.batch_rows)?
+            // Nothing of it may stay for a job that is no longer ours.
+            if !held(running.claim, now_ms(), limits.lease_ms)? { fail sql.Error.NotFound }
+        }
+    })
+    match written {
+        .Ok(_) => true,
+        .Err(sql.Error.NotFound) => false,
+        .Err(e) => fail e,
+    }
+}
+
+priv fn insert_readings(batch: Vec<Reading>, rows: Vec<NatureRow>, chosen: str, batch_rows: u64) needs { sql.Db } fails { sql.Error } {
+    // There are such rows only where earlier rules read the commit.
+    loop {
+        if sql"DELETE FROM change_readings WHERE ctid = ANY(ARRAY(SELECT ctid FROM change_readings WHERE commit_id = ANY(CAST($chosen AS BIGINT[])) LIMIT $READ_CHANGES))".exec()? < READ_CHANGES { break }
+    }
+    let _ = sql"DELETE FROM commit_readings WHERE commit_id = ANY(CAST($chosen AS BIGINT[]))".exec()?
+    let commit_columns: Vec<str> = ["commit_id", "rules", "kind", "renames_partial"]
+    let _ = sql.insert_many("commit_readings", commit_columns.view_of(), batch.view_of(), |reading, mut values| {
+        values.push(sql.int(reading.commit))
+        values.push(sql.int(HISTORY_RULES))
+        values.push(sql.text(kind_word(reading.kind)))
+        values.push(sql.bool(reading.partial))
+    })?
+    let columns: Vec<str> = ["commit_id", "path_id", "nature", "moved_from", "likeness"]
+    let from: u64 = 0
+    while from < rows.len() {
+        let to = slice_end(from, rows.len(), batch_rows)
+        let _ = sql.insert_many("change_readings", columns.view_of(), rows[from..to], |row, mut values| {
+            values.push(sql.int(row.commit))
+            values.push(sql.int(row.path))
+            values.push(match row.nature { .Some(nature) => sql.text(nature_word(nature)), .None => sql.null() })
+            values.push(match row.from { .Some(path) => sql.int(path), .None => sql.null() })
+            values.push(if row.from is .Some(_) { sql.int(row.likeness) } else { sql.null() })
+        })?
+        from = to
+    }
+}
+
+/// Sums up on the revision what its commits were read as, and names the rules, which is what makes the
+/// sums count. It comes before the revision is published, so that a sum that takes too long costs only
+/// the readings, and goes by what publishing will mark. False when a sum failed.
+pub fn Duty.sum_readings(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64, ended: HistoryEnd) -> bool needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, std.sys.IoError } {
+    let gone = id_array(ended.gone.view_of())
+    let back = id_array(ended.back.view_of())
+    for part in 0..SUMS {
+        duty.keep(signals, mut running)?
+        let summed: Result<(), sql.Error> = try sum_part(part, running.claim.repository, revision, gone, back)
+        if summed is .Err(_) {
+            std.sys.Stdio.eprintln("level=warn job=${running.claim.job} history_rules=not_summed part=$part")
+            return false
+        }
+    }
+    true
+}
+
+priv const SUMS: u64 = 4
+
+/// One of the sums, in a transaction of its own. A history of millions of changes is summed here, so it
+/// may take longer than another statement, and less than a lease lasts.
+priv fn sum_part(part: u64, repository: i64, revision: i64, gone: str, back: str) needs { sql.Db } fails { sql.Error } {
+    let rules = "$HISTORY_RULES"
+    sql.tx_write(|mut tx| -> () {
+        let _ = tx.exec(sql.unsafe_raw("SET LOCAL statement_timeout = 30000"))?
+        let _ = match part {
+            0 => tx.exec(sql"WITH reached AS MATERIALIZED (SELECT id FROM commits WHERE repository_id = $repository AND ((unreachable_since IS NULL AND id <> ALL(CAST($gone AS BIGINT[]))) OR id = ANY(CAST($back AS BIGINT[])))) INSERT INTO revision_counts (revision_id, metric, key, value) SELECT $revision::BIGINT, 'commits.kind', r.kind, count(*) FROM reached c JOIN commit_readings r ON r.commit_id = c.id GROUP BY r.kind UNION ALL SELECT $revision, 'history.renames', 'partial', count(*) FROM reached c JOIN commit_readings r ON r.commit_id = c.id WHERE r.renames_partial HAVING count(*) > 0")?,
+            1 => tx.exec(sql"WITH reached AS MATERIALIZED (SELECT id FROM commits WHERE repository_id = $repository AND ((unreachable_since IS NULL AND id <> ALL(CAST($gone AS BIGINT[]))) OR id = ANY(CAST($back AS BIGINT[])))) INSERT INTO revision_counts (revision_id, metric, key, value) SELECT $revision::BIGINT, 'changes.nature', x.nature, count(*) FROM reached c JOIN change_readings x ON x.commit_id = c.id WHERE x.nature IS NOT NULL GROUP BY x.nature UNION ALL SELECT $revision, 'history.renames', 'files', count(*) FROM reached c JOIN change_readings x ON x.commit_id = c.id WHERE x.moved_from IS NOT NULL HAVING count(*) > 0")?,
+            // The files of today that were moved to their path, and not added there anew since.
+            2 => tx.exec(sql"WITH reached AS MATERIALIZED (SELECT id FROM commits WHERE repository_id = $repository AND ((unreachable_since IS NULL AND id <> ALL(CAST($gone AS BIGINT[]))) OR id = ANY(CAST($back AS BIGINT[])))), moved AS (SELECT x.path_id, max(x.commit_id) AS last FROM reached c JOIN change_readings x ON x.commit_id = c.id WHERE x.moved_from IS NOT NULL GROUP BY x.path_id) INSERT INTO revision_counts (revision_id, metric, key, value) SELECT $revision::BIGINT, 'history.renames', 'current', count(*) FROM moved m JOIN history_paths h ON h.id = m.path_id JOIN files f ON f.revision_id = $revision AND f.path = h.path WHERE NOT EXISTS (SELECT 1 FROM commit_changes x JOIN reached c ON c.id = x.commit_id WHERE x.path_id = m.path_id AND x.commit_id > m.last AND x.kind = 'ADDED') HAVING count(*) > 0")?,
+            _ => tx.exec(sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, 'history_rules', $rules)")?,
+        }
+    })?
+}

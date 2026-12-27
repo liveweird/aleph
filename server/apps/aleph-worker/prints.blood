@@ -1,0 +1,241 @@
+/// What the changed source files of a commit differ in. Two versions of each are parsed and leave a
+/// fingerprint (`core/fingerprint.blood`). They are read a slice at a time, so that neither a commit of
+/// half a million files nor files full of names fill the memory.
+namespace aleph_worker
+
+/// The pairs of versions read together.
+priv const PAIRS_AT_ONCE: u64 = 250
+/// What is kept of earlier slices, in versions and in bytes: most changes start from what an earlier one
+/// left.
+priv const KEPT_PRINTS: u64 = 5_000
+priv const KEPT_PRINT_BYTES: u64 = 134_217_728
+/// The names that one commit may declare anew or no longer, in bytes. With more, none of its changes is
+/// taken for a rename.
+priv const DECLARED_BYTES: u64 = 67_108_864
+
+/// The languages whose files can be compared, by the ends of their names.
+priv fn comparable() -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for plugin in aleph.plugins.all() {
+        let .Some(syntax) = plugin.syntax else { continue }
+        if syntax.changes is .None { continue }
+        for extension in plugin.file_extensions { out.push((extension.clone(), plugin.id.clone())) }
+    }
+    out
+}
+
+priv fn is_in(languages: Vec<(str, str)>, path: str, language: str) -> bool {
+    match language_at(languages, path) { .Some(found) => found == language, .None => false }
+}
+
+priv fn language_at(languages: Vec<(str, str)>, path: str) -> Option<str> {
+    for (extension, language) in languages { if std.text.ends_with(path, extension) { return .Some(language.clone()) } }
+    .None
+}
+
+/// The fingerprints of file versions by their content ids; none for one that could not be read.
+pub struct Prints {
+    places: std.BTreeMap<str, Option<u64>>,
+    prints: Vec<aleph.core.Fingerprint>,
+    bytes: u64,
+}
+
+pub fn Prints.new() -> Prints { Prints { places: std.BTreeMap.new(), prints: [], bytes: 0 } }
+
+pub fn Prints.place(p: Prints, language: str, oid: str) -> Option<u64> {
+    match p.places.get_cloned("$language $oid") { .Some(found) => found, .None => .None }
+}
+
+pub fn Prints.is_full(p: Prints) -> bool { p.places.len() > KEPT_PRINTS || p.bytes > KEPT_PRINT_BYTES }
+
+pub fn Prints.add(mut p: Prints, key: str, move print: aleph.core.Fingerprint) {
+    p.bytes += print.weight()
+    p.places.insert(key.clone(), .Some(p.prints.len()))
+    p.prints.push(print)
+}
+
+/// Compares the versions that were planned. Where only names differ, all source files of the commit are
+/// read, to see whether a declaration was renamed.
+pub fn Duty.compare(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, mut opened: Opened, mut batch: Vec<Reading>, languages: Vec<(str, str)>, mut prints: Prints, until: u64) needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, std.sys.IoError } {
+    // Each pair by its commit and its place there.
+    let pairs: Vec<(u64, u64)> = []
+    for i in 0..batch.len() { for k in 0..batch[i].pairs.len() { pairs.push((i, k)) } }
+    // The pairs in which only names differ, by commit.
+    let renamed: std.BTreeMap<u64, Vec<(u64, u64)>> = std.BTreeMap.new()
+    let from: u64 = 0
+    while from < pairs.len() {
+        let to = slice_end(from, pairs.len(), PAIRS_AT_ONCE)
+        duty.take_prints(signals, mut running, mut opened, versions_of(batch, pairs[from..to]), mut prints, until)?
+        for (i, k) in pairs[from..to] {
+            let at = batch[i].pairs[k].at
+            match prints.differ(batch[i].pairs[k]) {
+                .None => {},
+                .Some(.Layout) => batch[i].natures.insert(at, .Layout),
+                .Some(.Comments) => batch[i].natures.insert(at, .Comments),
+                .Some(.Imports) => batch[i].natures.insert(at, .Imports),
+                .Some(.More) => batch[i].natures.insert(at, .Real),
+                .Some(.Names { .. }) => {
+                    let of_commit = renamed.remove(i) ?? []
+                    of_commit.push((i, k))
+                    renamed.insert(i, of_commit)
+                },
+            }
+        }
+        from = to
+    }
+    for (_, of_commit) in renamed.entries_cloned() {
+        duty.tell_renames(signals, mut running, mut opened, mut batch, of_commit, languages, mut prints, until)?
+    }
+}
+
+/// Settles the changes of one commit in which only names differ: renamed, or something else is used now.
+priv fn Duty.tell_renames(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, mut opened: Opened, mut batch: Vec<Reading>, pairs: Vec<(u64, u64)>, languages: Vec<(str, str)>, mut prints: Prints, until: u64) needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, std.sys.IoError } {
+    let known: std.BTreeMap<str, Declared> = std.BTreeMap.new()
+    for (i, k) in pairs {
+        let language = batch[i].pairs[k].language.clone()
+        if known.contains(language) { continue }
+        let declared = duty.declared_anew(signals, mut running, mut opened, batch[i], language, languages, mut prints, until)?
+        known.insert(language, declared)
+    }
+    let from: u64 = 0
+    while from < pairs.len() {
+        let to = slice_end(from, pairs.len(), PAIRS_AT_ONCE)
+        // They are there still, unless the files of the commit pushed them out.
+        duty.take_prints(signals, mut running, mut opened, versions_of(batch, pairs[from..to]), mut prints, until)?
+        for (i, k) in pairs[from..to] {
+            let .Some(.Names { replaced }) = prints.differ(batch[i].pairs[k]) else { continue }
+            let .Some(declared) = known.get_view(batch[i].pairs[k].language) else { continue }
+            let at = batch[i].pairs[k].at
+            batch[i].natures.insert(at, if declared.renames(replaced) { .Names } else { .Real })
+        }
+        from = to
+    }
+}
+
+priv fn versions_of(batch: Vec<Reading>, pairs: [(u64, u64)]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for (i, k) in pairs {
+        out.push((batch[i].pairs[k].language.clone(), batch[i].pairs[k].before.clone()))
+        out.push((batch[i].pairs[k].language.clone(), batch[i].pairs[k].after.clone()))
+    }
+    out
+}
+
+/// None where one of the two could not be read.
+priv fn Prints.differ(p: Prints, pair: Pair) -> Option<aleph.core.Difference> {
+    let .Some(before) = p.place(pair.language, pair.before) else { return .None }
+    let .Some(after) = p.place(pair.language, pair.after) else { return .None }
+    .Some(aleph.core.difference(p.prints[before], p.prints[after]))
+}
+
+/// The names that some file of a commit no longer declares, and those that some file declares anew.
+pub struct Declared { gone: std.BTreeSet<str>, come: std.BTreeSet<str>, bytes: u64 }
+
+pub fn Declared.new() -> Declared { Declared { gone: std.BTreeSet.new(), come: std.BTreeSet.new(), bytes: 0 } }
+
+/// Takes in what one file declared before and after.
+pub fn Declared.add(mut d: Declared, before: std.BTreeSet<str>, after: std.BTreeSet<str>) {
+    for name in before.to_vec_cloned() { if !after.contains(name) && d.gone.insert(name.clone()) { d.bytes += aleph.core.name_weight(name) } }
+    for name in after.to_vec_cloned() { if !before.contains(name) && d.come.insert(name.clone()) { d.bytes += aleph.core.name_weight(name) } }
+}
+
+pub fn Declared.renames(d: Declared, replaced: Vec<(str, str)>) -> bool {
+    if d.bytes > DECLARED_BYTES { return false }
+    for (old, new) in replaced { if !d.gone.contains(old) || !d.come.contains(new) { return false } }
+    true
+}
+
+priv fn Duty.declared_anew(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, mut opened: Opened, reading: Reading, language: str, languages: Vec<(str, str)>, mut prints: Prints, until: u64) -> Declared needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, std.sys.IoError } {
+    let changed: Vec<u64> = []
+    for at in 0..reading.changes.len() {
+        if reading.changes[at].entry == "FILE" && is_in(languages, reading.changes[at].path, language) { changed.push(at) }
+    }
+    let declared = Declared.new()
+    let from: u64 = 0
+    while from < changed.len() && declared.bytes <= DECLARED_BYTES {
+        let to = slice_end(from, changed.len(), PAIRS_AT_ONCE)
+        let wanted: Vec<(str, str)> = []
+        for at in changed[from..to] {
+            for oid in [reading.changes[at].before_oid.clone(), reading.changes[at].after_oid.clone()] {
+                if oid is .Some(id) { wanted.push((language.clone(), id.clone())) }
+            }
+        }
+        duty.take_prints(signals, mut running, mut opened, wanted, mut prints, until)?
+        for at in changed[from..to] {
+            let .Some(before) = prints.declared(language, reading.changes[at].before_oid) else { continue }
+            let .Some(after) = prints.declared(language, reading.changes[at].after_oid) else { continue }
+            declared.add(before, after)
+        }
+        from = to
+    }
+    declared
+}
+
+/// Nothing for a file that is not there; None for one whose names are not known.
+priv fn Prints.declared(p: Prints, language: str, oid: Option<str>) -> Option<std.BTreeSet<str>> {
+    let .Some(id) = oid else { return .Some(std.BTreeSet.new()) }
+    let .Some(place) = p.place(language, id) else { return .None }
+    if !p.prints[place].named { return .None }
+    .Some(p.prints[place].declared.clone())
+}
+
+/// Reads the versions that have no fingerprint yet, each a language and a content id. Those asked for are
+/// there until the next call. One that is damaged or that no parser takes stays without one.
+priv fn Duty.take_prints(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, mut opened: Opened, wanted: Vec<(str, str)>, mut prints: Prints, until: u64) needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, std.sys.IoError } {
+    if prints.is_full() { prints = Prints.new() }
+    for plugin in aleph.plugins.all() {
+        let .Some(syntax) = plugin.syntax else { continue }
+        let .Some(words) = syntax.changes else { continue }
+        let files: Vec<Wanted> = []
+        for (language, id) in wanted {
+            let key = "$language $id"
+            if language != plugin.id || prints.places.contains(key) { continue }
+            prints.places.insert(key, .None)
+            files.push(Wanted { path: id.clone(), oid: oid_at(id)?, stopped: false })
+        }
+        if files.len() == 0 { continue }
+        let settings = duty.parser.clone()
+        settings.max_file_bytes = running.limits.max_file_bytes
+        settings.max_failed = running.limits.max_failed_files
+        let feed = try { Feed.open(move settings, plugin, move files, false)? } catch {
+            ParserError { detail, .. } => fail no_parser(running.claim.job, detail),
+        }
+        defer feed.close()
+        let symbols = match aleph.core.ChangeSymbols.new(feed.grammar(), words) {
+            .Ok(found) => found,
+            .Err(name) => fail no_parser(running.claim.job, "the grammar has no symbol $name"),
+        }
+        loop {
+            duty.keep(signals, mut running)?
+            in_time(until)?
+            let fed: Fed = try { feed.step(mut opened)? } catch {
+                ParserError { fault, detail } => {
+                    if !blames_files(fault) { fail no_parser(running.claim.job, detail) }
+                    std.sys.Stdio.eprintln("level=warn job=${running.claim.job} history_rules=files_left_out parser=\"${detail}\"")
+                    break
+                },
+                // The feed goes on after the file it could not get.
+                Failure { problem, .. } => if problem is .Corrupt { continue } else { fail no_history(.Unreadable) },
+            }
+            match move fed {
+                .Waiting => {},
+                .Taking { .. } => {},
+                .Over => break,
+                .Given { read, .. } => {
+                    let .Parsed { path, source, tree } = move read else { continue }
+                    let .Some(print) = aleph.core.fingerprint(symbols, source.view_of(), tree) else { continue }
+                    prints.add("${plugin.id} $path", print)
+                },
+            }
+        }
+    }
+}
+
+/// Whether a run ended for what is in the files. The same files would end it again at every index, so the
+/// rest of them stays without a fingerprint and the other commits are read.
+priv fn blames_files(fault: ParserFault) -> bool { fault == .TooManyFailures || fault == .ForbiddenCall }
+
+priv fn no_parser(job: i64, detail: str) -> NoHistory needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("level=error job=${job} history_rules=stopped parser=\"${detail}\"")
+    no_history(.Incomplete)
+}

@@ -51,6 +51,8 @@ priv const STORED_PAGE: i64 = 20_000
 priv const MARKS_PER_STATEMENT: u64 = 2_000
 /// From this attempt on a job leaves the history out: it may be what ended the worker.
 priv const LAST_ATTEMPT_WITH_HISTORY: i64 = 2
+/// And what the commits mean from this one on, so that the history is not left out for its sake.
+priv const LAST_ATTEMPT_WITH_READINGS: i64 = 1
 
 /// Every stored commit of a repository, those no longer reachable included.
 priv fn stored_commits(repository: i64) -> Vec<StoredCommit> needs { sql.Db } fails { sql.Error } {
@@ -269,7 +271,7 @@ priv fn history_budget(claim: Claim, limits: Limits) -> u64 needs { sql.Db } fai
 
 /// Stores the commits that are not there yet. Whatever is wrong with the history itself is an
 /// answer; a stop, a cancel, a lost lease and a database that fails end the job as anywhere.
-pub fn Duty.record_history(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, mut opened: Opened) -> HistoryEnd needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+pub fn Duty.record_history(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, mut opened: Opened, revision: i64) -> HistoryEnd needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
     if running.claim.attempt > LAST_ATTEMPT_WITH_HISTORY { return without_history(.Incomplete) }
     let started = std.sys.Clock.now()
     let budget = history_budget(running.claim, running.limits)?
@@ -283,7 +285,27 @@ pub fn Duty.record_history(mut duty: Duty, signals: std.sys.SignalWatcher, mut r
     }
     let word = match ended.gap { .Some(gap) => gap_word(gap), .None => "COMPLETE" }
     std.sys.Stdio.eprintln("level=info job=${running.claim.job} history=${word} added=${ended.added} gone=${ended.gone.len()} history_ms=${(std.sys.Clock.now() - started) / 1_000_000}")
+    if ended.gap is .None && running.claim.attempt <= LAST_ATTEMPT_WITH_READINGS {
+        let reading = std.sys.Clock.now()
+        // Without it the revision has its history all the same, and the next job goes on.
+        let done = try {
+            duty.read_commits(signals, mut running, mut opened, ended, started + budget)?
+            duty.sum_readings(signals, mut running, revision, ended)?
+        } catch {
+            NoHistory { .. } => false,
+            sql.Error.UniqueViolation => unread(running.claim.job),
+            sql.Error.ForeignKeyViolation => unread(running.claim.job),
+            sql.Error.Constraint => unread(running.claim.job),
+            _ => ?,
+        }
+        std.sys.Stdio.eprintln("level=info job=${running.claim.job} history_rules=${if done { "done" } else { "not_done" }} rules_ms=${(std.sys.Clock.now() - reading) / 1_000_000}")
+    }
     ended
+}
+
+priv fn unread(job: i64) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("level=error job=${job} history_rules=refused cause=constraint")
+    false
 }
 
 priv fn refused_history(job: i64) -> HistoryEnd needs { std.sys.Stdio } {

@@ -76,11 +76,9 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 - [new] **Track change frequency per function, not per file.** File-level counts give every function in a large file the
   same value. Cache parse results by Git blob id, so each distinct file version is parsed once.
-- [new] **Detect renamed and moved files and functions.** Blood's `pkg/git` has no rename detection, and without it
-  history and knowledge restart at every move. An exact rename shows in the stored content ids: 58 of the 77 that Git
-  finds in Toadie, 19 of 104 in Flow and 12 of 40 in Lettuce.
-- [new] **Show the share of fixes for each piece of code.** Which commits are fixes is read from their messages; about three
-  quarters of the ordinary commits in Toadie, Flow and Lettuce start with a word like `feat` or `fix`. A result needs a
+- [new] **Detect renamed and moved functions.** Files that a commit renames are found; a function that is renamed or moves
+  to another file still starts its history again.
+- [new] **Show the share of fixes for each piece of code.** The kinds of commits are stored. A result needs a
   minimum number of commits, and says how many commits it could not classify.
 - [new] **Let change frequency fade with time.** A change of last week says more about today's work than one from two years
   ago. Show it beside the plain count, not instead of it.
@@ -88,14 +86,16 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   Mechanical changes have to be left out (`model.md` section 3).
 - [new] **Show where parallel work meets.** Files changed on both sides of a merge, from the history of `HEAD` alone.
   What is open right now, files that several unmerged branches change, would need other branches, which are not read.
-- [new] **Tell kinds of commits and mechanical changes apart.** The share of fixes, co-change and knowledge all need it.
-  Check the rules by hand on a sample of commits first.
 - [new] **Find patch magnets.** Places that get small repairs again and again, which a list of hotspots can miss. It
   needs the changed lines of each commit; the content ids to compare are stored.
 - [new] **Point out code that many others use and that changes often.** Fan-in and change frequency stay two signals, as
   with hotspots.
 - [new] **Point out code that gets more complex with each fix.** It needs the complexity of a function at earlier commits,
   so the changes per function first.
+- [new] **Find out why a job said `REPOSITORY_CHANGED` when nothing had changed.** Seen once, on Flow, in a job of two
+  minutes on an overloaded machine; six more such jobs published. The check compares the ids of the folders at the
+  start and the end, and Docker's file sharing makes those ids up. Reading 250,000 other files did not change them. Log
+  which folder differed first.
 - [new] **Measure the history of a large repository.** The limits of 200,000 commits and 5 million changes are chosen, not
   tried; the largest one read has 1,435 commits.
 - [new] **Rank hotspots by complexity and change frequency.** Combine percentiles within the repository, not raw numbers.

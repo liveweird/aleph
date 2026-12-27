@@ -28,6 +28,12 @@ test "a revision says what it holds, and lists its files" {
         assert std.text.contains(send(.Get, one, theirs, "").body_text()?, "\"lines\":80,\"history\":{\"state\":\"SHALLOW\"}}")
         let _ = sql"UPDATE revisions SET history = 'COMPLETE', history_upto = 9, history_commits = 0, history_changes = 0 WHERE id = $revision".exec()?
         assert std.text.contains(send(.Get, one, theirs, "").body_text()?, "\"lines\":80,\"history\":{\"state\":\"COMPLETE\",\"commits\":0,\"changes\":0}}")
+        // What the commits were read as is served once all were, whatever sums there are before that.
+        let _ = sql"UPDATE revisions SET history_commits = 7, history_changes = 20 WHERE id = $revision".exec()?
+        let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) VALUES ($revision, 'commits.kind', 'UNKNOWN', 2), ($revision, 'commits.kind', 'FIX', 5), ($revision, 'changes.nature', 'COMMENTS', 3), ($revision, 'changes.nature', 'REAL', 9), ($revision, 'history.renames', 'files', 4), ($revision, 'history.renames', 'current', 1)".exec()?
+        assert std.text.contains(send(.Get, one, theirs, "").body_text()?, "\"history\":{\"state\":\"COMPLETE\",\"commits\":7,\"changes\":20}}")
+        let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, 'history_rules', '1')".exec()?
+        assert std.text.contains(send(.Get, one, theirs, "").body_text()?, "\"changes\":20,\"readings\":{\"kinds\":[{\"kind\":\"FIX\",\"commits\":5},{\"kind\":\"UNKNOWN\",\"commits\":2}],\"changes\":[{\"nature\":\"REAL\",\"changes\":9},{\"nature\":\"COMMENTS\",\"changes\":3}],\"notCompared\":8,\"renames\":{\"found\":4,\"current\":1,\"partialCommits\":0}}}}")
         let _ = sql"UPDATE revisions SET history = NULL, history_upto = NULL, history_commits = NULL, history_changes = NULL WHERE id = $revision".exec()?
 
         // Made by the passes and holding nothing: there are sums, and they are empty.

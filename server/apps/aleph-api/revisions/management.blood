@@ -2,6 +2,9 @@
 /// how references resolved are left out of a revision that was made without them.
 namespace aleph_api
 
+/// The kinds of commits and what a change can be, in the order of the contract.
+priv const COMMIT_KINDS: [str; 7] = ["FEATURE", "FIX", "REVERT", "REFACTORING", "UPKEEP", "UNKNOWN", "MERGE"]
+priv const CHANGE_NATURES: [str; 7] = ["REAL", "NAMES", "IMPORTS", "COMMENTS", "LAYOUT", "SAME", "LOCK_FILE"]
 priv const FILE_STATUSES: [str; 3] = ["INDEXED", "SYNTAX_ERRORS", "SKIPPED"]
 
 @derive(std.Json)
@@ -86,12 +89,41 @@ priv struct ResolutionResponse {
     @std.Json(rename: "byKind") by_kind: Vec<KindTally>,
 }
 
+@derive(std.Json)
+priv struct CommitKindCount {
+    kind: str,
+    commits: i64,
+}
+
+@derive(std.Json)
+priv struct NatureCount {
+    nature: str,
+    changes: i64,
+}
+
+@derive(std.Json, Copy)
+priv struct RenameCounts {
+    found: i64,
+    current: i64,
+    @std.Json(rename: "partialCommits") partial_commits: i64,
+}
+
+/// What the commits and their changes were read as, by the rules of the component `history_rules`.
+@derive(std.Json)
+priv struct ReadingsResponse {
+    kinds: Vec<CommitKindCount>,
+    changes: Vec<NatureCount>,
+    @std.Json(rename: "notCompared") not_compared: i64,
+    renames: RenameCounts,
+}
+
 /// The commits of a revision and what they changed, or why they are missing.
 @derive(std.Json)
 priv struct HistoryResponse {
     state: str,
     @std.Json(omit_empty) commits: Option<i64>,
     @std.Json(omit_empty) changes: Option<i64>,
+    @std.Json(omit_empty) readings: Option<ReadingsResponse>,
 }
 
 @derive(std.Json)
@@ -230,6 +262,30 @@ priv fn resolution_of(counts: [CountRecord]) -> ResolutionResponse {
     ResolutionResponse { total, by_kind }
 }
 
+/// None unless every commit was read by one version of the rules.
+priv fn readings_of(counts: [CountRecord], components: [ComponentRecord], changes: i64) -> Option<ReadingsResponse> {
+    let whole = false
+    for c in components { if c.component == "history_rules" { whole = true } }
+    if !whole { return .None }
+    let kinds: Vec<CommitKindCount> = []
+    for kind in COMMIT_KINDS {
+        let commits = counted(counts, "commits.kind", kind)
+        if commits > 0 { kinds.push(CommitKindCount { kind: kind.clone(), commits }) }
+    }
+    let natures: Vec<NatureCount> = []
+    let compared: i64 = 0
+    for nature in CHANGE_NATURES {
+        let found = counted(counts, "changes.nature", nature)
+        compared = compared.saturating_add(found)
+        if found > 0 { natures.push(NatureCount { nature: nature.clone(), changes: found }) }
+    }
+    let renames = RenameCounts {
+        found: counted(counts, "history.renames", "files"), current: counted(counts, "history.renames", "current"),
+        partial_commits: counted(counts, "history.renames", "partial"),
+    }
+    .Some(ReadingsResponse { kinds, changes: natures, not_compared: changes.saturating_sub(compared), renames })
+}
+
 /// The revision with what `counts` says it holds. A count without a row is zero.
 priv fn revision_response(
     revision: RevisionRecord, counts: [CountRecord], components: [ComponentRecord], move measures: Option<RevisionMeasuresResponse>,
@@ -262,7 +318,7 @@ priv fn revision_response(
     let dependencies: Option<Vec<CategoryDependencies>> = if made { .Some(dependency_counts(counts)) } else { .None }
     let resolution: Option<ResolutionResponse> = if made { .Some(resolution_of(counts)) } else { .None }
     let history: Option<HistoryResponse> = match revision.history {
-        .Some(state) => .Some(HistoryResponse { state: state.clone(), commits: revision.history_commits, changes: revision.history_changes }),
+        .Some(state) => .Some(HistoryResponse { state: state.clone(), commits: revision.history_commits, changes: revision.history_changes, readings: readings_of(counts, components, revision.history_changes ?? 0) }),
         .None => .None,
     }
     RevisionResponse {

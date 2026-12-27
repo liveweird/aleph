@@ -266,14 +266,13 @@ of those hold only lambdas without a branch; 4,570 nest them 2 to 8 deep, a dept
 as long as before the scores were stored (Toadie 5.8 s, Flow 6.8 s and Lettuce 3.9 s in one run each; before, 5.7, 6.7
 to 6.9 and 3.9 to 4.1), and the worker's peak memory was no higher even when every construct was listed.
 
-## 3. Change over time (built: the commits and what they changed; planned: everything measured from them)
+## 3. Change over time (built: the commits, what they changed and what that means; planned: the measures)
 
 **The history (built).** Every commit the indexed one descends from: who wrote it and with whom, when, the first line of
 its message, its parents, and each file of any type that it changed, with the content before and after. A merge has only
 what was written in the merge itself; the rest is in the commits it brings together, and would count twice. This is what
-Git says, as written: renames, merged identities, bots, kinds of commits and which commits count are decided when
-something is measured, so a better rule needs no new reading. Nothing is measured yet, and the API says only whether
-the history is there and how large it is.
+Git says, as written. What it means is stored apart from it, with the version of the rules (below). Merged identities,
+bots and which commits count are decided when something is measured.
 
 Tried on the whole history of Toadie, Flow and Lettuce (3,939 commits, 41,286 changes in commits that are no merges):
 every commit, parent, author, date, path, kind and content id was the same as `git log` gives.
@@ -282,8 +281,6 @@ every commit, parent, author, date, path, kind and content id was the same as `g
   conflict was resolved, so it can hint at conflicts without the GitHub API.
 - **A limit of 20 files for a large commit is too strict here:** it would leave out 20 to 22 % of the commits that are no
   merges, and one of 50 files 4 to 6 %.
-- **Kinds of commits can be read from their messages:** about three quarters of the commits that are no merges start with
-  a word like `feat` or `fix`.
 
 The rest of this section is planned. The questions it is to answer:
 
@@ -295,15 +292,30 @@ The rest of this section is planned. The questions it is to answer:
 | What belongs together, or does not, against what the structure says? | Co-change beside dependencies | Sections 4 and 5 |
 | Who knows it, and does anyone still? | Authorship and review, fading with time | Section 6 |
 
-**What a commit counts as (planned).** Worked out when something is measured, never stored as if Git had said it.
+**What a commit counts as (built).** Worked out by rules after the commits are stored, and never stored as if Git had
+said it.
 
-- **Its kind:** feature, fix, revert, refactoring, upkeep, or unknown. Read from the message: a word such as `fix:` at
-  its start first, then a few plain words. Unknown stays unknown and is shown as such; it is never counted as "no fix".
-- **A mechanical change** says nothing about the code or about who knows it: a reformatting, a licence header, a mass
-  rename, a new version in a lock file. It is a property of a file in a commit, not of the commit, because a lock file
-  often changes along with real work. In a parsed file the sign is a syntax tree that stayed the same or differs in
-  names only. Other files go by what they are, such as a lock file. Generated code is labelled, as for complexity, and
-  keeps its changes.
+- **Its kind:** feature, fix, revert, refactoring, upkeep, or unknown. Read from the first line of the message: a word
+  such as `fix:` before the first colon, then a few plain words. Unknown stays unknown and is shown as such; it is never
+  counted as "no fix". A merge has no kind.
+- **What a changed file is**, by the least that explains the change: nothing, layout, comments, imports, renamed names,
+  or real code. It is a property of a file in a commit, not of the commit. Names count as renamed only if each was
+  replaced everywhere in the file and the same commit renames what they stand for; otherwise another thing is used now,
+  which is real. Lock files go by their name. Files that no plugin parses are not compared, and that is said.
+- **A comment-only change is not mechanical.** It will be left out of change frequency, but someone who explains code
+  knows it.
+- **A renamed file:** a deleted and a new file of one commit with the same content, or at least half alike by lines.
+
+Tried on Toadie, Flow and Lettuce. **Kinds:** of 150 messages labelled by hand before the rule was written, all 25 that
+it calls a fix are fixes (29 were labelled so), and 36 stay unknown. Of all commits that are no merges, 1 of 831 is
+unknown in Toadie, 8 of 889 in Flow and 185 of 884 in Lettuce, whose messages rarely start with such a word. **Changes:**
+of 7,352 modified Kotlin files 6,746 are real, 410 comments, 106 names, 86 imports and 4 layout. Mechanical changes are
+thus rare here, about 3 %. A second script written apart from it agrees on 7,343; the other nine were read. **Renames:**
+220 found where `git log -M50%` finds 221, and 212 are the same.
+
+- **A known weakness:** where a commit renames one of two similar things, a use that moves from one to the other can be
+  taken for a rename.
+
 - **A very large commit** is not mechanical because it is large, and no measure of a single piece leaves it out. Only
   co-change does: a commit of 500 files would make 125,000 pairs that say little. Where that line lies has to be tried;
   20 files is too strict.
@@ -501,9 +513,9 @@ Who knows which part of the code, and where that knowledge is thin.
 - **No single score.** Separate signals are shown side by side, and every ranking says why an item is where it is.
 - **A finding is a question, not a verdict.** False alarms were common in every experiment.
 - **Every number opens into its evidence:** the lines, commits or dependencies behind it.
-- **Of the history, facts are stored and interpretation is not.** What Git says is kept as it is, and what it means is
-  worked out when measuring, so a better rule needs no new reading. What is measured on one revision, such as
-  complexity, is stored with the version of its rules.
+- **Of the history, facts and interpretation are stored apart.** What Git says is kept as it is. What it means is in
+  tables of its own with the version of its rules, and is worked out again when that rises. So is what is measured on
+  one revision, such as complexity.
 - **A limit taken from elsewhere is a guess** until it was tried on real projects.
 
 ## Left out, and why
