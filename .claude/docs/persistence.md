@@ -81,7 +81,8 @@ highest id, which is the open one if there is one.
   `bytes`/`read` and `lines`/`read`; `elements` by category (external ones are not in it); `dependencies.exact`,
   `dependencies.container` and `dependencies.candidate` by dependency category; `resolution.references` and one
   `resolution.<outcome>` for each outcome, by dependency kind; and `analysis`/`passes`, which only a revision whose
-  declarations were read and names bound has; `notes` and `faults` by reason. A count that would be zero has no row,
+  declarations were read and names bound has; `notes` and `faults` by reason; and `cognitive.product`, `cognitive.test`
+  and `cognitive.generated` by score, with the number of callables that have it (`model.md` "Complexity"). A count that would be zero has no row,
   except `no_language`, `bytes` and `lines`. The API leaves `elements`, `dependencies` and `resolution` out of a
   revision with neither the mark nor a sum.
 - The reasons of `notes`, what could not be read or was left out, are `PROJECT_FILE_UNREAD` (a build file over 1 MiB,

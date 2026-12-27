@@ -244,6 +244,48 @@ test "size, unresolved references and all references add up over everything insi
     assert done.weights[16].size == 2
 }
 
+test "cognitive scores add up over what holds them, and only read callables of the repository are counted" {
+    let elements = two_modules()
+    elements[15].is_test = true
+    let rollup = Rollup.new(toy_plugins(), elements)
+    let facts = toy_facts()
+    facts.flow = [
+        Construct { declaration: .Some(0), parent: .None, role: .Branch, line: 2 },
+        Construct { declaration: .Some(1), parent: .None, role: .Loop, line: 3 },
+        Construct { declaration: .Some(1), parent: .Some(1), role: .Branch, line: 3 },
+        Construct { declaration: .None, parent: .None, role: .Branch, line: 9 },
+    ]
+    // The file is element 7, its type 8 and its function 9; those of the second file 13 to 15.
+    rollup.add_flow(facts, 7, [8, 9])
+    facts.flow = []
+    rollup.add_flow(facts, 13, [14, 15])
+    let done = rollup.finish()
+    assert done.weights[9].cognitive == 3 && done.weights[8].cognitive == 4 && done.weights[7].cognitive == 5
+    assert done.weights[0].cognitive == 5 && done.weights[10].cognitive == 0
+    // The function in the file not given is no measured one, and no 0 either.
+    assert done.scores == [
+        ScoreCount { population: .Product, score: 3, callables: 1 },
+        ScoreCount { population: .Test, score: 0, callables: 1 },
+    ]
+}
+
+test "a file that was not read measures nothing, and generated callables are counted apart" {
+    let elements = two_modules()
+    elements[9].origin = .Generated
+    elements[15].origin = .Synthesized
+    let rollup = Rollup.new(toy_plugins(), elements)
+    let facts = toy_facts()
+    facts.status = .TooDeep
+    rollup.add_flow(facts, 7, [8, 9])
+    facts.status = .Faulty
+    rollup.add_flow(facts, 13, [14, 15])
+    assert rollup.finish().scores == []
+    let again = Rollup.new(toy_plugins(), elements)
+    facts.status = .Faulty
+    again.add_flow(facts, 7, [8, 9])
+    assert again.finish().scores == [ScoreCount { population: .Generated, score: 0, callables: 1 }]
+}
+
 test "the totals of a revision take what is in the repository, by category" {
     let elements = two_modules()
     elements.push(written("extra.bean", "b", 4, 3, 2, 2))

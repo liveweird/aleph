@@ -650,3 +650,51 @@ test "functions passed one into another end as at two levels, also at sixteen" {
         )
     }
 }
+
+/// The cognitive total of each element named, among those the file at `file` of the two declares,
+/// as `name total`.
+priv fn totals_of(
+    files: Vec<aleph.core.FileFacts>, done: aleph.core.Assembly, weights: Vec<aleph.core.Weight>, file: u64,
+    names: [str],
+) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in names {
+        for d in 0..files[file].declarations.len() {
+            if files[file].declarations[d].name != name { continue }
+            out.push("$name ${weights[done.files[file].declarations[d]].cognitive}")
+            break
+        }
+    }
+    out
+}
+
+test "the scores counted by hand add up over functions, types, files and modules, by who wrote them" {
+    provide { std.sys.SystemFs } {
+        let files: Vec<aleph.core.FileFacts> = [pipeline_facts("flow")?, facts_at("flow", "app/src/test/kotlin/shop/flow.kt")?]
+        for i in 0..files.len() { assert aleph.core.check_file(all(), files[i]) == [] }
+        let settings = [aleph.lang.jvm.SettingsFile { path: "settings.gradle.kts", text: "include(\":app\")" }]
+        let done = aleph.lang.jvm.assemble(all(), settings, ["app/build.gradle.kts"], files)
+        let rollup = aleph.core.Rollup.new(all(), done.elements)
+        for i in 0..files.len() { rollup.add_flow(files[i], done.files[i].file ?? 0, done.files[i].declarations.view_of()) }
+        let rolled = rollup.finish()
+        // Each with what is inside it: `outer` holds `inner`, `handler` an object with `run`.
+        assert totals_of(files, done, rolled.weights, 0, ["discount", "mixed", "seek", "outer", "inner", "handler", "Account", "Child", "Size", "TOP"])
+            == ["discount 7", "mixed 11", "seek 17", "outer 4", "inner 3", "handler 2", "Account 13", "Child 2", "Size 2", "TOP 2"]
+        // 94 is the sum of what stands at the top of the file; the two files make their module.
+        for i in 0..files.len() { assert rolled.weights[done.files[i].file ?? 0].cognitive == 94 }
+        for i in 0..done.elements.len() {
+            if done.elements[i].kind == "jvm.gradle_module" && done.elements[i].name == "app" {
+                assert rolled.weights[i].cognitive == 188
+            }
+        }
+        // The twenty callables of the file: their scores and how many have each.
+        for population in [aleph.core.Population.Product, .Test] {
+            let found: Vec<str> = []
+            for one in rolled.scores {
+                if one.population == population { found.push("${one.score}:${one.callables}") }
+            }
+            assert std.text.join(found, " ") == "0:2 1:3 2:4 3:2 4:3 6:2 7:1 9:1 11:1 17:1"
+        }
+        assert rolled.scores.len() == 20
+    }
+}

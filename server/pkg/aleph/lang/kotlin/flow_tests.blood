@@ -1,0 +1,97 @@
+namespace aleph.lang.kotlin
+
+/// `name cognitive cyclomatic depth in_passed` of every declaration, in their order, then of the
+/// code outside them all.
+priv fn flow_rows(facts: aleph.core.FileFacts) -> Vec<str> {
+    let scores = aleph.core.flow_scores(facts.flow.view_of(), facts.declarations.len())
+    let out: Vec<str> = []
+    for i in 0..scores.len() {
+        let name = if i < facts.declarations.len() { facts.declarations[i].name.clone() } else { "(file)" }
+        out.push("$name ${scores[i].cognitive} ${scores[i].cyclomatic} ${scores[i].depth} ${scores[i].in_passed}")
+    }
+    out
+}
+
+/// `role line<line of the construct that runs it` for the constructs of one declaration.
+priv fn construct_rows(facts: aleph.core.FileFacts, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in facts.flow {
+        let .Some(at) = c.declaration else { continue }
+        if facts.declarations[at].name != name { continue }
+        let around = if c.parent is .Some(p) { "${facts.flow[p].line - facts.declarations[at].line_start}" } else { "-" }
+        out.push("${c.line - facts.declarations[at].line_start} ${c.role} $around".replace("FlowRole.", ""))
+    }
+    out
+}
+
+test "the scores of the corpus are those counted by hand" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("flow")?
+        // The numbers written above each declaration in `flow.kt`, and worked out from the rules.
+        assert flow_rows(facts) == [
+            "discount 7 6 2 0", "grade 4 4 1 0", "braced 4 3 2 0", "mixed 11 17 0 0", "route 6 5 2 0",
+            "sign 2 4 1 0", "length 0 1 0 0", "load 6 6 2 0", "seek 17 7 3 0", "spin 3 4 1 0",
+            "lambdas 9 5 3 8", "outer 1 2 1 0", "inner 3 3 2 0", "handler 1 2 1 0", " 0 1 0 0", "run 1 2 1 0",
+            "Account 0 1 0 0", "constructor 2 2 1 0", "limit 0 1 0 0", "used 1 2 1 0", "left 2 2 1 0",
+            "label 3 2 2 3", "flags 1 2 0 0", "init 1 2 1 0", "constructor 2 2 1 0", "draw 1 2 0 0",
+            "Child 2 2 1 0", "Size 0 1 0 0", "constructor 0 1 0 0", "n 0 1 0 0", "SMALL 2 2 1 0",
+            "TOP 2 2 1 0", "DEBUG 0 1 0 0", "(file) 0 1 0 0",
+        ]
+    }
+}
+
+test "each construct has its line and the construct that runs it" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("flow")?
+        assert construct_rows(facts, "discount") == [
+            "2 Loop -", "3 Branch 2", "3 Operator 2", "5 Alternative 2", "7 Otherwise 2", "11 Switch -",
+            "12 Case 11",
+        ]
+        // A passed function runs what it holds, and a condition is run by what surrounds the branch.
+        assert construct_rows(facts, "lambdas") == [
+            "1 Branch -", "2 PassedFunction 1", "3 Branch 2", "6 PassedFunction -", "7 Branch 6",
+            "7 Otherwise 6", "9 PassedFunction -", "9 Branch 9",
+        ]
+        // The conditions of an entry are tested where the `when` stands.
+        assert construct_rows(facts, "sign") == ["0 Switch -", "1 Case 0", "1 Operator -", "2 Case 0"]
+    }
+}
+
+/// The text and the stream of `fun f` with `levels` branches in one another, as the parser would
+/// write them: one `if_expression` in the `control_structure_body` of the next.
+priv fn nested(levels: u64) -> (Vec<u8>, aleph.core.SyntaxTree, aleph.core.Grammar) needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound,
+} {
+    let source: Vec<u8> = []
+    let written: [u8] = "fun f"
+    for byte in written { source.push(byte) }
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, source.len())
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    reader.max_depth = levels * 3
+    let done: Vec<aleph.core.SyntaxTree> = []
+    reader.push(std.sys.Fs.read("$CORPUS/golden/header.syntax")?.view_of(), mut done)?
+    let ids: Vec<u64> = []
+    for name in ["source_file", "function_declaration", "simple_identifier", "function_body", "if_expression", "control_structure_body"] {
+        ids.push(reader.grammar.symbols(name, true)[0])
+    }
+    let body = "F\t1\t5\nN\t0\t${ids[0]}\t0\t0\t5\t0\nN\t1\t${ids[1]}\t0\t0\t5\t0\nN\t2\t${ids[2]}\t0\t4\t5\t0\nN\t2\t${ids[3]}\t0\t5\t5\t0\n"
+    for i in 0..levels {
+        body.push("N\t${3 + 2 * i}\t${ids[4]}\t0\t5\t5\t0\nN\t${4 + 2 * i}\t${ids[5]}\t0\t5\t5\t0\n")
+    }
+    body.push("E\t1\tok\t${4 + 2 * levels}\t0\nZ\t1\n")
+    let bytes: [u8] = body
+    reader.push(bytes, mut done)?
+    reader.finish()?
+    let tree = done.pop()?
+    (source, tree, reader.grammar.clone())
+}
+
+test "a function nested two thousand levels deep is counted, without a trap" {
+    provide { std.sys.SystemFs } {
+        let (source, tree, grammar) = nested(2_000)?
+        let facts = extract(Symbols.new(grammar)?, "deep.kt", move source, move tree)?
+        // The sum of the levels from 1 to 2000.
+        assert flow_rows(facts) == ["f 2001000 2001 2000 0", "(file) 0 1 0 0"]
+    }
+}

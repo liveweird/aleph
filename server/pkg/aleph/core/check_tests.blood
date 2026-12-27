@@ -35,6 +35,7 @@ priv fn toys() -> Vec<Plugin> {
             ],
             dependency_kinds: [DependencyKind { id: "toy.calls", category: .Call }],
             syntax: .Some(SyntaxContract { tool: "parse-toy", format: "aleph-syntax", version: 1 }),
+            flow_roles: [.Branch, .Loop],
         },
         Plugin {
             id: "extra", role: .Framework, version: 1, builds_on: ["toy"], file_extensions: [],
@@ -236,6 +237,30 @@ test "what a language read from one file is checked too" {
     dangling.references[0].value_kind = "toy.imagines"
     dangling.shapes = []
     assert check_file(toys(), dangling).len() == 6
+}
+
+test "a construct has a reported role, stands in its declaration and follows what runs it" {
+    let inner = Construct { declaration: .Some(1), parent: .Some(0), role: .Branch, line: 4 }
+    let facts = toy_facts()
+    facts.flow = [
+        Construct { declaration: .Some(1), parent: .None, role: .Loop, line: 3 }, inner,
+        Construct { declaration: .None, parent: .None, role: .Branch, line: 9 },
+    ]
+    assert check_file(toys(), facts) == []
+    facts.flow[1].role = .Switch
+    assert check_file(toys(), facts) == ["construct 1 has a role its language does not report"]
+    facts.flow[1] = inner
+    facts.flow[1].line = 5
+    assert check_file(toys(), facts) == ["construct 1 is outside what holds it"]
+    facts.flow[1] = inner
+    facts.flow[1].declaration = .Some(2)
+    assert check_file(toys(), facts).contains("construct 1 has no such declaration")
+    facts.flow[1] = inner
+    facts.flow[1].parent = .Some(1)
+    assert check_file(toys(), facts) == ["construct 1 has no such construct around it"]
+    // Another declaration's construct runs nothing here.
+    facts.flow[1].parent = .Some(2)
+    assert check_file(toys(), facts) == ["construct 1 has no such construct around it"]
 }
 
 test "the findings are bounded" {

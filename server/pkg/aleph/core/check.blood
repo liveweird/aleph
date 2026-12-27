@@ -74,6 +74,7 @@ pub fn check_file(plugins: [Plugin], facts: FileFacts) -> Vec<str> {
     }
     for i in 0..facts.declarations.len() { check_declaration(kinds, facts, i, mut problems) }
     check_references(plugins, facts, mut problems)
+    check_flow(plugins, facts, mut problems)
     for import in facts.imports {
         if import.line < 1 || import.line > facts.lines { note(mut problems, "an import is outside the file") }
     }
@@ -139,6 +140,40 @@ priv fn check_references(plugins: [Plugin], facts: FileFacts, mut problems: Vec<
         let line = facts.references[i].line
         if line < 1 || line > facts.lines { note(mut problems, "$label is outside the file") }
         if facts.references[i].name == "" { note(mut problems, "$label names nothing") }
+    }
+}
+
+/// Each construct has a role the language of the file reports, stands inside its declaration and
+/// follows the construct that runs it.
+priv fn check_flow(plugins: [Plugin], facts: FileFacts, mut problems: Vec<str>) {
+    if facts.flow.len() == 0 { return }
+    let roles: Vec<FlowRole> = []
+    for p in plugins {
+        for k in p.element_kinds {
+            if k.id != facts.file_kind { continue }
+            for role in p.flow_roles { roles.push(role) }
+        }
+    }
+    for i in 0..facts.flow.len() {
+        let construct = facts.flow[i]
+        let label = "construct $i"
+        if !roles.contains(construct.role) { note(mut problems, "$label has a role its language does not report") }
+        let from: u64 = 1
+        let to = facts.lines
+        if construct.declaration is .Some(at) {
+            if at < facts.declarations.len() {
+                from = facts.declarations[at].line_start
+                to = facts.declarations[at].line_end
+            } else {
+                note(mut problems, "$label has no such declaration")
+            }
+        }
+        if construct.line < from || construct.line > to { note(mut problems, "$label is outside what holds it") }
+        if construct.parent is .Some(p) {
+            if p >= i || facts.flow[p].declaration != construct.declaration {
+                note(mut problems, "$label has no such construct around it")
+            }
+        }
     }
 }
 

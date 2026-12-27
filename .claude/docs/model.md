@@ -141,18 +141,84 @@ the source shows still comes before a top-level name of the same spelling, which
 corrections, the care about wildcard imports from outside costs most: where a file has one, `List` or `Pair` is a
 candidate, and so is what is called on it.
 
-## 2. Complexity (planned)
+## 2. Complexity (built: the scores, their sums and their spread; planned: showing them)
 
 How hard a function is to read.
 
 - **Cognitive complexity** is the main measure: one point per break in the flow of reading, plus one per level of
-  nesting. Cyclomatic complexity is secondary; the two ranked functions almost the same (0.9).
-- A function is judged by its percentile within its own repository, not by a global limit. The median was 1 and the 98th
-  percentile 10, with a maximum of 61.
-- Each score opens into the lines that caused it.
-- Code is also written in property accessors and initialisers, enum entries and class headers, so a measure over
-  callables alone would miss it.
-- Code inside lambdas counts for the lambda. Otherwise functions that only register routes lead the list.
+  nesting. Cyclomatic complexity is secondary; the two ranked functions almost the same (0.9). The depth of nesting and
+  the part of the score inside passed functions come with them.
+- A language reports **constructs** as neutral facts, each with the declaration around it and the construct that runs
+  it, and the core scores them ([plugins.md](plugins.md) "Constructs of a flow"). The rules have a version,
+  `FLOW_RULES`, which a revision keeps as its component `measures`. A revision without it was not measured, which is
+  not the same as a score of 0.
+
+**The rules, version 1:**
+
+| Construct | Cognitive | Cyclomatic |
+|---|---|---|
+| Branch (`if`), loop, handler (`catch`) | 1 + the level | 1 |
+| Switch (`when`) | 1 + the level | 0 |
+| Case of a switch | 0 | 1 |
+| Further condition of a branch (`else if`) | 1 | 1 |
+| What runs when no condition held (`else`) | 1 | 0 |
+| The first of a run of one logical operator | 1 | 1 |
+| The same operator again in the run | 0 | 1 |
+| `break` or `continue` that names its loop | 1 | 0 |
+| A function written in place (a lambda) | 0 | 0 |
+
+- Cyclomatic complexity starts at 1.
+- The **level** of a construct is the number of branches, their further conditions and `else` blocks, switches, loops,
+  handlers and passed functions around it in the same element. What a construct runs is a level deeper; what it tests or
+  goes over is not. The chain of an `else if` stays flat, and `else { if }` does not.
+- The **depth** is the deepest such nesting.
+- **Runs of operators** are read from left to right, through parentheses: `a && b && c` is one, `a && (b || c) && d`
+  is three, and a negation, a call or a comparison starts an expression of its own.
+- **One case per entry** of a `when`, however many conditions it has, and none for `else`.
+- **Nothing** is counted for `?:` and `?.`, for `try` and `finally`, for `return`, `throw` and a `break` or `continue`
+  of the loop around it, or for `return@`. The first two are how Kotlin says what happens for a missing value without
+  breaking the flow; counting them would make null-safe code look branched.
+- **Recursion** is not counted, so that no resolved name enters a score.
+- A **declaration** has its own score: a local function and the members of an anonymous object are elements, whose
+  levels start again. The **total** of an element adds everything inside it, by containment, up to files, packages and
+  modules. Code is also written in accessors, initialisers, default values and the headers of classes and enum entries,
+  and counts for the element that holds it.
+- **A lambda is no element.** Its code counts for the element around it, one level deeper, and the element keeps how
+  much of its score lies in passed functions, so that one that only registers routes can be told apart. The owner has
+  not confirmed this ([decisions.md](decisions.md)).
+
+**The spread (built).** A function is judged by its percentile within its own repository, not by a global limit. A
+revision counts how many callables have each total score, apart for those written by hand outside tests (`product`),
+test code and generated code. Callables include constructors and initialisers, most of which hold no code and score 0.
+A callable of a file that was not read is not in it.
+
+*Found (2026-12-27), rules version 1, on Toadie, Flow and Lettuce, outside tests and generated code:*
+
+| | n | median | 90th | 98th | maximum |
+|---|---|---|---|---|---|
+| Toadie, all callables | 3,439 | 0 | 4 | 10 | 87 |
+| Toadie, functions only | 2,517 | 1 | 5 | 12 | 87 |
+| Flow, all callables | 4,316 | 0 | 4 | 10 | 30 |
+| Flow, functions only | 3,148 | 0 | 5 | 12 | 30 |
+| Lettuce, all callables | 2,138 | 0 | 4 | 12 | 172 |
+| Lettuce, functions only | 1,509 | 0 | 5 | 18 | 172 |
+
+- **Constructors are 26 to 29% of the callables** and almost all score 0. With them the median is 0 on all three;
+  without them it is 1 on Toadie and still 0 on the other two. Functions without a body, such as those of an interface,
+  are in both rows and score 0 too.
+- **Functions that register routes lead:** 8 of the 10 highest on Lettuce and 5 on Toadie, with nearly the whole score
+  inside passed functions. The highest, 172, is a function of 530 lines.
+- **A lambda around a whole body raises all of it:** a `sequence { }` adds 6 of the 26 points of one function of Flow.
+  The depth counts a lambda that holds no construct.
+- **Short functions can score high:** 18 lines of Toadie score 23, a `when` over a sealed type with two `when`s in it
+  and six one-line `if (x == null) x = value`. Written `x = x ?: value` they would score 5.
+- Three of the highest were counted by hand from the source, to the same numbers.
+- **Cost**, two runs each way: a job takes within 7% of the time it took (Toadie 5.2 s before and 5.3 s after, Flow
+  6.8 and 6.4, Lettuce 3.7 and 3.8 to 3.9), and the first pass at most 4% longer. The worker's peak memory went from
+  about 85 to 98 MiB on Toadie, 108 to 104 on Flow and 104 to 76 on Lettuce, which says that it depends on more than
+  what the scores add.
+
+Each score opens into the lines that caused it (planned: they are not stored).
 
 ## 3. Change over time (planned)
 

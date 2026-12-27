@@ -1,0 +1,118 @@
+/// How hard code is to follow: the constructs of a flow and the rules that score them. A language
+/// reports the constructs its files write and decides nothing about what they cost. The measures
+/// and why they are these: `.claude/docs/model.md`, "Complexity".
+namespace aleph.core
+
+/// Raised whenever the same code would get another score: the rules changed, or what a construct
+/// counts as. A revision keeps the version it was scored by.
+pub const FLOW_RULES: u64 = 1
+
+/// What a construct does to the flow of reading. A language maps its own words onto these.
+@derive(Eq, Show, Copy)
+pub enum FlowRole {
+    /// Runs its code under a condition: `if`.
+    Branch
+    /// A further condition of the same branch: `else if`.
+    Alternative
+    /// What a branch runs when no condition held: `else`.
+    Otherwise
+    /// Picks one of several cases: `switch`, `when`, `match`.
+    Switch
+    /// One case of a switch. What runs when no case fits is none.
+    Case
+    Loop
+    /// Takes over when something failed: `catch`.
+    Handler
+    /// Leaves or restarts a loop named elsewhere: a `break` or `continue` with a label.
+    Jump
+    /// The first of a run of one logical operator, read from left to right.
+    Operator
+    /// The same operator again in the same run.
+    FurtherOperator
+    /// A function written in place, such as a lambda. It is no element: its code is that of the
+    /// declaration around it.
+    PassedFunction
+}
+
+/// One construct as a file writes it.
+@derive(Eq, Show, Copy)
+pub struct Construct {
+    /// The innermost declaration around it, by its place in the file's list; none for the file.
+    pub declaration: Option<u64>,
+    /// The construct of the same declaration that runs the code this one stands in, by its place in
+    /// the list of constructs, an earlier one; none where no construct of the declaration does. What
+    /// a construct tests, as the condition of a branch, is not code that it runs.
+    pub parent: Option<u64>,
+    pub role: FlowRole,
+    pub line: u64,
+}
+
+/// The scores of one declaration over its own code.
+@derive(Eq, Show, Copy)
+pub struct FlowScore {
+    pub cognitive: u64 = 0,
+    pub cyclomatic: u64 = 1,
+    /// The most constructs nested in one another.
+    pub depth: u64 = 0,
+    /// The part of `cognitive` that stands inside a passed function.
+    pub in_passed: u64 = 0,
+}
+
+/// Whether what a construct runs is one level deeper than the construct itself.
+///
+/// A passed function deepens: a branch in a lambda is as hard to follow as one inside a branch.
+/// This is the plan's recommendation, which the owner has not confirmed (`decisions.md`,
+/// 2026-12-27); this line is where the rule lives.
+priv fn deepens(role: FlowRole) -> bool {
+    role is .Branch | .Alternative | .Otherwise | .Switch | .Loop | .Handler | .PassedFunction
+}
+
+/// One point for each break in the flow of reading, and one for each level around a construct that
+/// opens a new one.
+priv fn cognitive_points(role: FlowRole, level: u64) -> u64 {
+    match role {
+        .Branch | .Switch | .Loop | .Handler => level + 1,
+        .Alternative | .Otherwise | .Jump | .Operator => 1,
+        .Case | .FurtherOperator | .PassedFunction => 0,
+    }
+}
+
+/// One for each place where the code can go two ways.
+priv fn cyclomatic_points(role: FlowRole) -> u64 {
+    match role {
+        .Branch | .Alternative | .Case | .Loop | .Handler | .Operator | .FurtherOperator => 1,
+        .Otherwise | .Switch | .Jump | .PassedFunction => 0,
+    }
+}
+
+/// The scores of the declarations of a file, one for each in their order, and after them that of the
+/// code outside all of them. A construct that names a declaration the file does not have counts for
+/// the file, and one whose parent does not come before it stands at the top.
+pub fn flow_scores(constructs: [Construct], declarations: u64) -> Vec<FlowScore> {
+    let out: Vec<FlowScore> = []
+    for _ in 0..(declarations + 1) { out.push(FlowScore {}) }
+    // For each construct: the levels around it, and whether a passed function is one of them.
+    let levels: Vec<u64> = []
+    let passed: Vec<bool> = []
+    for i in 0..constructs.len() {
+        let construct = constructs[i]
+        let level: u64 = 0
+        let inside = false
+        if construct.parent is .Some(p) {
+            if p < i {
+                level = levels[p] + (if deepens(constructs[p].role) { 1 } else { 0 })
+                inside = passed[p] || constructs[p].role == .PassedFunction
+            }
+        }
+        levels.push(level)
+        passed.push(inside)
+        let declaration = construct.declaration ?? declarations
+        let at = if declaration < declarations { declaration } else { declarations }
+        let points = cognitive_points(construct.role, level)
+        out[at].cognitive += points
+        out[at].cyclomatic += cyclomatic_points(construct.role)
+        if inside { out[at].in_passed += points }
+        if deepens(construct.role) && level + 1 > out[at].depth { out[at].depth = level + 1 }
+    }
+    out
+}

@@ -24,15 +24,13 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Complexity
 
-- [new] **Score each function's complexity in the same pass that indexes structure.** Cognitive complexity is the
-  headline score; cyclomatic, nesting depth, parameter count and length are supporting figures. Every score lists the
-  lines that contributed to it.
-- [new] **Let plugins map their own constructs to shared roles.** A language plugin keeps its idiomatic kinds (Kotlin's
-  `when` stays `when`) and also marks them with a role such as branch, loop, early exit or call. Metrics read roles only.
+- [new] **Show each function's complexity with what caused it.** The index job scores every function. The score of
+  each element, the lines that contributed to it, the cyclomatic figure, the depth and the passed share are not stored
+  or shown yet. Parameter count and length are not measured.
 - [new] **Score framework constructs as their own elements.** A Ktor route handler is scored separately from the
   function that registers it. Without this, a function that only registers routes tops the list.
-- [new] **Version the scoring rules.** Store the rule-set version and parser version with every result, so a changed
-  formula never looks like a regression.
+- [new] **Count recursion in rules version 2.** It needs resolved names in a score.
+- [new] **Score stored revisions again when the rules version rises.** Only a new index job measures.
 - [new] **Label test and generated code instead of excluding it.** Co-change between code and its tests is a useful
   signal; views filter on the label.
 - [new] **Show the complexity a pull request adds or removes.** Compare against the base commit and place each function

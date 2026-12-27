@@ -42,8 +42,8 @@ One `revisions` row per commit indexed, with `revision_components` (what produce
 
 1. **Declarations** (phase `READING`). Each file goes through its language's parser, and the plugin takes what it
    declares and names. Then each platform assembles its files into elements, which are numbered in pre-order.
-2. **References** (phase `RESOLVING`, whose progress counts from zero again). The files are read and parsed again, and
-   the platform binds what they name. Dependencies and unresolved names are written as they come, so no parse tree or
+2. **References** (phase `RESOLVING`, whose progress counts from zero again). The files are read and parsed again, the
+   platform binds what they name, and the core scores the constructs of each file. Dependencies and unresolved names are written as they come, so no parse tree or
    reference list outlives its batch.
 
 Then the elements, with their weights, the roll-ups, the counts and the rows of the files are written.

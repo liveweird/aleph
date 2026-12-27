@@ -1,0 +1,65 @@
+namespace aleph.core
+
+/// The constructs `written` as `(declaration, parent, role)`, each on a line of its own.
+priv fn constructs(written: Vec<(Option<u64>, Option<u64>, FlowRole)>) -> Vec<Construct> {
+    let out: Vec<Construct> = []
+    for (declaration, parent, role) in written {
+        out.push(Construct { declaration, parent, role, line: out.len() + 1 })
+    }
+    out
+}
+
+priv fn scored(cognitive: u64, cyclomatic: u64, depth: u64, in_passed: u64) -> FlowScore {
+    FlowScore { cognitive, cyclomatic, depth, in_passed }
+}
+
+test "each role costs what the rules say, more the deeper it stands" {
+    // Alone, and inside one branch: cognitive and cyclomatic.
+    let table: Vec<(FlowRole, u64, u64, u64)> = [
+        (.Branch, 1, 2, 1), (.Alternative, 1, 1, 1), (.Otherwise, 1, 1, 0), (.Switch, 1, 2, 0),
+        (.Case, 0, 0, 1), (.Loop, 1, 2, 1), (.Handler, 1, 2, 1), (.Jump, 1, 1, 0), (.Operator, 1, 1, 1),
+        (.FurtherOperator, 0, 0, 1), (.PassedFunction, 0, 0, 0),
+    ]
+    for (role, alone, within, ways) in table {
+        let one = flow_scores(constructs([(.Some(0), .None, role)]).view_of(), 1)
+        assert one[0].cognitive == alone && one[0].cyclomatic == 1 + ways
+        let nested = flow_scores(constructs([(.Some(0), .None, .Branch), (.Some(0), .Some(0), role)]).view_of(), 1)
+        assert nested[0].cognitive == 1 + within && nested[0].cyclomatic == 2 + ways
+    }
+}
+
+test "what a construct runs is a level deeper, and each declaration keeps its own score" {
+    let written = constructs([
+        (.Some(0), .None, .Loop), (.Some(0), .Some(0), .Branch), (.Some(0), .Some(1), .Branch),
+        (.Some(1), .None, .Branch), (.None, .None, .Branch),
+    ])
+    let scores = flow_scores(written.view_of(), 2)
+    assert scores[0] == scored(6, 4, 3, 0)
+    assert scores[1] == scored(1, 2, 1, 0)
+    // The code outside every declaration.
+    assert scores[2] == scored(1, 2, 1, 0)
+}
+
+test "a passed function deepens what it holds, and keeps count of what stands in it" {
+    // `if (a) x { if (b) {} }`: the inner branch is two levels down.
+    let written = constructs([
+        (.Some(0), .None, .Branch), (.Some(0), .Some(0), .PassedFunction), (.Some(0), .Some(1), .Branch),
+        (.Some(0), .Some(2), .Operator),
+    ])
+    assert flow_scores(written.view_of(), 1)[0] == scored(5, 4, 3, 4)
+}
+
+test "a construct that points nowhere counts at the top of the file" {
+    let written = constructs([(.Some(7), .Some(9), .Branch), (.Some(0), .Some(1), .Branch)])
+    let scores = flow_scores(written.view_of(), 1)
+    assert scores[0] == scored(1, 2, 1, 0) && scores[1] == scored(1, 2, 1, 0)
+}
+
+test "two thousand branches in one another are counted, and the sum of their levels with them" {
+    let written: Vec<Construct> = []
+    for i in 0..2_000u64 {
+        let parent: Option<u64> = if i == 0 { .None } else { .Some(i - 1) }
+        written.push(Construct { declaration: .Some(0), parent, role: .Branch, line: i + 1 })
+    }
+    assert flow_scores(written.view_of(), 1)[0] == scored(2_001_000, 2_001, 2_000, 0)
+}

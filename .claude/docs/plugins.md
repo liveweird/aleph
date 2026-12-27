@@ -36,6 +36,7 @@ Shipped: `jvm` (platform) and `kotlin` (language). Java, Rust and Spring exist o
 | `element_kinds` | `id`, `category`, `at_top`, `external`, `part_of_module` and `contained_in` |
 | `dependency_kinds` | `id` and `category` |
 | `syntax` | The parser tool, the stream format and its version |
+| `flow_roles` | For a language, the roles its constructs of a flow take; none where it reports none |
 
 A plugin keeps its own words in the kind ids, and each kind has exactly one category. Views and metrics that work for
 every language read the category; filters and rules can use the exact kind. A kind id is meant to be permanent once an
@@ -106,7 +107,7 @@ plugins that share a root, so `java.module` and `rust.module` may differ. The re
 - A version is at least 1.
 - No two plugins claim one file extension, and only a language claims any.
 - A word for a kind has one category, within the limits above.
-- A language has a syntax contract; a platform and a framework have none.
+- A language has a syntax contract; a platform and a framework have none. Only a language reports constructs of a flow.
 - A platform builds on nothing. A language builds directly on platforms only. A framework has a language among the
   plugins it builds on.
 - `builds_on` names known plugins and has no cycle. A language or a platform ends in one root.
@@ -138,11 +139,13 @@ revision together: `aleph.core.Element`. A language without a platform does both
 | Faults of a plugin | `aleph.core.check_file`, `check_revision` | Core |
 | An element at a level | `aleph.core.Levels` ([model.md](model.md)) | Core |
 | Sums at the levels, weights and totals of a revision | `aleph.core.Rollup` ([model.md](model.md)) | Core |
+| Constructs to scores, their sums and their spread | `aleph.core.flow_scores`, `Rollup.add_flow` | Core |
 
 ### `FileFacts`
 
 The path, the file's element kind, the declared namespace (empty for none), the imports, the declarations, what
-resolving names needs, the references, the number of lines, the origin of the whole file and its **read status**.
+resolving names needs, the references, the constructs of its flow, the number of lines, the origin of the whole file
+and its **read status**.
 
 A file that was not read (`timeout`, `too_deep`, `too_large`, `too_many_nodes`, `failed`) has no declarations, and
 so does a file that declares nothing. The status tells them apart, on the facts and on the file's element (`read`), and
@@ -160,6 +163,30 @@ A **reference** is a name that may become a dependency; see "From names to depen
 
 Every text from the repository is bounded: a long one is cut and ends in `~` and 128 bits of a digest of the whole
 (`aleph.core.bounded`). U+0000, which no database takes, becomes U+FFFD (`aleph.core.readable`).
+
+### Constructs of a flow
+
+A language reports what makes its code harder to follow, and decides nothing about what that costs. An
+`aleph.core.Construct` has the innermost declaration around it (none for the file), the construct of that declaration
+which **runs** it, a role and a line. The list is in document order, so a construct comes after the one that runs it.
+What a construct tests, such as the condition of a branch, is not code that it runs: it stands where the construct does.
+A plugin declares the roles it reports (`flow_roles`), and `check_file` holds its facts to them.
+
+| Role | Says |
+|---|---|
+| `Branch` | Runs its code under a condition |
+| `Alternative` | A further condition of the same branch; it stands where the branch does |
+| `Otherwise` | What the branch runs when no condition held; it stands where the branch does |
+| `Switch` | Picks one of several cases |
+| `Case` | One of them; what runs when none fits is no case |
+| `Loop` | Repeats its code |
+| `Handler` | Takes over when something failed |
+| `Jump` | Leaves or restarts a loop that is named |
+| `Operator`, `FurtherOperator` | The first of a run of one logical operator, read from left to right, and the same again |
+| `PassedFunction` | A function written in place, whose code stays with the declaration around it |
+
+What they cost is in [model.md](model.md) "Complexity". A plugin's own walker finds them, because an `else if`, a run
+of operators and the entries of a `switch` need the context around a node, which a table from node types cannot say.
 
 ### Neutral properties
 
@@ -524,6 +551,11 @@ The source of a dependency is the innermost element around the text that states 
 - A property reference such as `User::name` is `reads`, not `references_callable`.
 - `x += y` reads and writes a `var`, and only reads a `val`. `a[i] = y` reads `a`.
 
+**Constructs of a flow** (`lang/kotlin/flow.blood`): `if` is a branch, an `if` that is all an `else` holds its further
+condition, and any other `else` its otherwise; `when` a switch and each entry but `else` a case; `for`, `while` and
+`do` loops; `catch` a handler; `break@` and `continue@` jumps; `&&` and `||` operators; lambdas and anonymous functions
+passed functions. `?:`, `?.`, `try`, `finally` and annotation arguments report nothing.
+
 Lambdas, anonymous functions, parameters, locals and accessors are not elements; what they contain belongs to the
 enclosing element. Annotation arguments are constants, so nothing is declared in them.
 
@@ -677,9 +709,6 @@ None of this exists in code. Each part lands with its first production caller.
 A platform's symbol table is a concrete type wrapped in an enum in the registry, so no `dyn` is needed and a second
 platform adds a variant. A second JVM language adds its extractor and library data; the table and the lookup order get
 the rules that are its own (Java's order of imports, static members and overloads).
-
-**Later checks:** measures that count syntax (complexity) will read a table from syntax node types to neutral
-constructs, declared by the plugin.
 
 ## Adding a language or framework
 
