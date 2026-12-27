@@ -50,11 +50,11 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Coupling
 
-- [new] **Compare the dependencies in code with what changes together.** Two files that change together without a
+- [next] **Compare the dependencies in code with what changes together.** Two files that change together without a
   dependency are hidden coupling. A dependency whose two ends change often but separately is a healthy boundary.
-- [new] **Include every file type in co-change, not only parsed languages.** On Toadie, the strongest pairs without a
+- [next] **Include every file type in co-change, not only parsed languages.** On Toadie, the strongest pairs without a
   code dependency cross file types, such as `Database.kt` and `application.yaml`.
-- [new] **Require a minimum number of shared changes before ranking co-change.** Lift or PMI alone puts pairs that
+- [next] **Require a minimum number of shared changes before ranking co-change.** Lift or PMI alone puts pairs that
   changed together once at the top. Leave out very large commits.
 - [new] **Try unrelated parts again for files, only where two parts are large.** Of 20 file findings read, asking the
   second largest part for 30 lines of declarations keeps all 4 that were worth a reader's time, 1 in doubt and 1 not,
