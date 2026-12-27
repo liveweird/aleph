@@ -1545,20 +1545,34 @@ components:
           description: Unix epoch milliseconds. Absent unless somebody asked for it to stop.
         phase:
           type: string
-          enum: [LISTING, READING, RESOLVING]
+          enum: [LISTING, READING, RESOLVING, HISTORY]
           description: >-
-            What a running job is doing: listing the files, reading what each one declares, then
-            reading what each one refers to. Absent otherwise.
+            What a running job is doing: listing the files, reading what each one declares, reading
+            what each one refers to, then reading the commits it does not have yet. Absent otherwise.
         filesDone:
           type: integer
           format: int64
           minimum: 0
-          description: The files done in this phase; it starts again at `0` in the next one.
+          description: >-
+            The files done in this phase; it starts again at `0` in the next one that reads files, so in
+            `HISTORY` it is that of the phase before.
         filesTotal:
           type: integer
           format: int64
           minimum: 0
           description: Absent until the files have been listed.
+        commitsDone:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The commits stored by this job. Present in the phase `HISTORY`, and only then.
+        commitsTotal:
+          type: integer
+          format: int64
+          minimum: 0
+          description: >-
+            The commits this job has to store. Present in the phase `HISTORY` once it knows which they
+            are, and only then.
         revisionId:
           type: integer
           format: int32
@@ -1786,6 +1800,39 @@ components:
             properties:
               category: { $ref: '#/components/schemas/DependencyCategory' }
               totals: { $ref: '#/components/schemas/DependencyTotals' }
+        history:
+          type: object
+          required: [state]
+          description: >-
+            The history of the commit: every commit it descends from, itself included, and the files of
+            any type that each one changed. Absent when the revision was made before Aleph read it.
+          properties:
+            state:
+              type: string
+              enum: [COMPLETE, SHALLOW, TOO_LARGE, UNREADABLE, INCOMPLETE]
+              description: |
+                Whether all of it is there. A part is never served as if it were the whole.
+
+                - `COMPLETE`: all of it is there.
+                - `SHALLOW`: the repository is a shallow clone, which lacks its older commits. Run
+                  `git fetch --unshallow` in it, then index again.
+                - `TOO_LARGE`: it has more commits or changes than Aleph stores.
+                - `UNREADABLE`: a commit or a folder in it is missing or damaged, which `git fsck` would
+                  say, or holds something that Aleph cannot store.
+                - `INCOMPLETE`: the time for one job was used up, the job was tried too often, or the
+                  repository was busy. The next index goes on from there.
+            commits:
+              type: integer
+              format: int64
+              minimum: 0
+              description: Present with `COMPLETE`, and only then.
+            changes:
+              type: integer
+              format: int64
+              minimum: 0
+              description: >-
+                The changed files, summed over the commits. A merge counts only those that differ from
+                every parent. Present with `COMPLETE`, and only then.
         resolution:
           type: object
           required: [total, byKind]

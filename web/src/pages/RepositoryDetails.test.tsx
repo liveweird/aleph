@@ -254,6 +254,21 @@ describe("Repository overview", () => {
     expect(screen.queryByRole("progressbar", { name: "Files read" }) !== null).toBe(bar);
   });
 
+  test.each([
+    [openJob({ phase: "HISTORY", commitsDone: 0, commitsTotal: undefined }), "Last step: the history of the repository.", false],
+    [openJob({ phase: "HISTORY", commitsDone: 0, commitsTotal: 0 }), "Last step: the history of the repository.", false],
+    [openJob({ phase: "HISTORY", commitsDone: 300, commitsTotal: 1218 }), "New commits read: 300 of 1,218.", true],
+  ])("follows the reading of the history", async (job, words, bar) => {
+    stubApi({ repository: () => repositoryResponse({ latestJob: job }), jobs: () => [job] });
+    renderPage();
+    const shown = await notice("Reading the code");
+    expect(shown).toHaveTextContent(words);
+    expect(shown).not.toHaveTextContent("Files read");
+    expect(screen.queryByRole("progressbar", { name: "New commits read" }) !== null).toBe(bar);
+    const jobs = await screen.findByRole("table", { name: "Index jobs" });
+    expect(await within(jobs).findByText("reading the history")).toBeInTheDocument();
+  });
+
   test("says in the list of jobs which of the two passes is under way", async () => {
     const job = openJob({ phase: "RESOLVING", filesDone: 2 });
     stubApi({ repository: () => repositoryResponse({ latestJob: job }), jobs: () => [job, indexJob({ id: 10 })] });

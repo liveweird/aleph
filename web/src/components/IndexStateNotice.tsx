@@ -9,6 +9,28 @@ import { shortCommit } from "../utils/commit";
 import { JOB_ERROR_LABELS } from "../utils/indexLabels";
 import JobErrorDetail from "./JobErrorDetail";
 
+/** The last phase counts commits. It has no total while the commits to store are being looked for. */
+function ReadingHistory({ job }: { job: IndexJob }) {
+  const { t, i18n } = useTranslation();
+  const { commitsDone = 0, commitsTotal } = job;
+  return (
+    <>
+      <Text size="sm">{t("indexing.state.history")}</Text>
+      {commitsTotal !== undefined && commitsTotal > 0 && (
+        <>
+          <Text size="sm">
+            {t("indexing.state.commitsOf", {
+              done: formatCount(commitsDone, i18n.resolvedLanguage),
+              total: formatCount(commitsTotal, i18n.resolvedLanguage),
+            })}
+          </Text>
+          <Progress value={(100 * commitsDone) / commitsTotal} aria-label={t("indexing.state.commitProgress")} />
+        </>
+      )}
+    </>
+  );
+}
+
 /**
  * How far a running job is. There is no total until the files have been listed, and then no bar either. The files are
  * read twice, and the count and the bar are those of the pass named above them.
@@ -17,6 +39,7 @@ function Running({ job }: { job: IndexJob }) {
   const { t, i18n } = useTranslation();
   const done = formatCount(job.filesDone, i18n.resolvedLanguage);
   if (job.phase === "LISTING") return <Text size="sm">{t("indexing.state.listing")}</Text>;
+  if (job.phase === "HISTORY") return <ReadingHistory job={job} />;
   const pass = readingPass(job);
   const step = pass && (
     <Text size="sm">{t(pass === 1 ? "indexing.state.stepDeclarations" : "indexing.state.stepReferences")}</Text>

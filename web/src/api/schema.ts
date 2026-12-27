@@ -888,13 +888,13 @@ export interface components {
              */
             cancelRequestedAt?: number;
             /**
-             * @description What a running job is doing: listing the files, reading what each one declares, then reading what each one refers to. Absent otherwise.
+             * @description What a running job is doing: listing the files, reading what each one declares, reading what each one refers to, then reading the commits it does not have yet. Absent otherwise.
              * @enum {string}
              */
-            phase?: "LISTING" | "READING" | "RESOLVING";
+            phase?: "LISTING" | "READING" | "RESOLVING" | "HISTORY";
             /**
              * Format: int64
-             * @description The files done in this phase; it starts again at `0` in the next one.
+             * @description The files done in this phase; it starts again at `0` in the next one that reads files, so in `HISTORY` it is that of the phase before.
              */
             filesDone: number;
             /**
@@ -902,6 +902,16 @@ export interface components {
              * @description Absent until the files have been listed.
              */
             filesTotal?: number;
+            /**
+             * Format: int64
+             * @description The commits stored by this job. Present in the phase `HISTORY`, and only then.
+             */
+            commitsDone?: number;
+            /**
+             * Format: int64
+             * @description The commits this job has to store. Present in the phase `HISTORY` once it knows which they are, and only then.
+             */
+            commitsTotal?: number;
             /**
              * Format: int32
              * @description The revision the job published. Present once it has `SUCCEEDED`, and only then.
@@ -1110,6 +1120,33 @@ export interface components {
                 category: components["schemas"]["DependencyCategory"];
                 totals: components["schemas"]["DependencyTotals"];
             }[];
+            /** @description The history of the commit: every commit it descends from, itself included, and the files of any type that each one changed. Absent when the revision was made before Aleph read it. */
+            history?: {
+                /**
+                 * @description Whether all of it is there. A part is never served as if it were the whole.
+                 *
+                 *     - `COMPLETE`: all of it is there.
+                 *     - `SHALLOW`: the repository is a shallow clone, which lacks its older commits. Run
+                 *       `git fetch --unshallow` in it, then index again.
+                 *     - `TOO_LARGE`: it has more commits or changes than Aleph stores.
+                 *     - `UNREADABLE`: a commit or a folder in it is missing or damaged, which `git fsck` would
+                 *       say, or holds something that Aleph cannot store.
+                 *     - `INCOMPLETE`: the time for one job was used up, the job was tried too often, or the
+                 *       repository was busy. The next index goes on from there.
+                 * @enum {string}
+                 */
+                state: "COMPLETE" | "SHALLOW" | "TOO_LARGE" | "UNREADABLE" | "INCOMPLETE";
+                /**
+                 * Format: int64
+                 * @description Present with `COMPLETE`, and only then.
+                 */
+                commits?: number;
+                /**
+                 * Format: int64
+                 * @description The changed files, summed over the commits. A merge counts only those that differ from every parent. Present with `COMPLETE`, and only then.
+                 */
+                changes?: number;
+            };
             /** @description Where every reference in the code ended, in all and by the kind of dependency it would give. Absent when the revision was made without binding names: that is not the same as nothing unresolved. */
             resolution?: {
                 total: components["schemas"]["ResolutionTally"];
