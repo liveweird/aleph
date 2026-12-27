@@ -3,7 +3,7 @@
 # ── toolchain: the Blood compiler. It exists only in containers, never on the host ──────────────
 # Used by docker-compose.tools.yaml for every gate. The version is also pinned in
 # server/workspace.blood; change both together (.claude/docs/blood.md "Upgrading").
-FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS toolchain
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS toolchain
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates clang-18 curl git lld-18 llvm-18 \
     && ln -s /usr/bin/clang-18 /usr/local/bin/clang \
@@ -72,7 +72,7 @@ RUN sh tests/build.sh sources
 CMD ["sh", "tests/run.sh"]
 
 # ── runtime ────────────────────────────────────────────────────────────────────────────────────
-FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS runtime
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS runtime
 # The upgrade brings in security fixes that are newer than the pinned base image.
 RUN apt-get update \
     && apt-get upgrade -y \
