@@ -24,6 +24,12 @@ test "a revision says what it holds, and lists its files" {
         assert full.status == 200
         assert full.body_text()? == "${head}\"components\":[{\"component\":\"worker\",\"version\":\"0.1.0\"}],\"files\":{\"indexed\":6,\"syntaxErrors\":2,\"skipped\":3,\"noLanguage\":4,\"withoutReferences\":1},\"skipped\":[{\"reason\":\"TOO_LARGE\",\"count\":3}],\"unlisted\":[{\"reason\":\"PATH_TOO_LONG\",\"count\":7}],\"plugins\":[{\"plugin\":\"kotlin\",\"files\":8}],\"bytes\":900,\"lines\":80}"
 
+        let _ = sql"UPDATE revisions SET history = 'SHALLOW' WHERE id = $revision".exec()?
+        assert std.text.contains(send(.Get, one, theirs, "").body_text()?, "\"lines\":80,\"history\":{\"state\":\"SHALLOW\"}}")
+        let _ = sql"UPDATE revisions SET history = 'COMPLETE', history_upto = 9, history_commits = 0, history_changes = 0 WHERE id = $revision".exec()?
+        assert std.text.contains(send(.Get, one, theirs, "").body_text()?, "\"lines\":80,\"history\":{\"state\":\"COMPLETE\",\"commits\":0,\"changes\":0}}")
+        let _ = sql"UPDATE revisions SET history = NULL, history_upto = NULL, history_commits = NULL, history_changes = NULL WHERE id = $revision".exec()?
+
         // Made by the passes and holding nothing: there are sums, and they are empty.
         let none = "{\"references\":0,\"exact\":0,\"container\":0,\"candidate\":0,\"external\":0,\"prefix\":0,\"unresolved\":0,\"notFound\":0,\"receiverUnknown\":0,\"tooMany\":0}"
         let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) VALUES ($revision, 'analysis', 'passes', 1)".exec()?

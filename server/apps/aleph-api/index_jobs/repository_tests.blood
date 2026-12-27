@@ -200,6 +200,16 @@ test "a job shows what its status has, and the jobs of a repository are filtered
             assert conditional(job) == shown
             assert job.files_done == 3 && job.files_total == .Some(4) && job.attempt == 0 && job.max_attempts == 4
         }
+        // The commits are the progress of one phase of a running job.
+        let _ = sql"UPDATE index_jobs SET phase = 'HISTORY', commits_done = 5, commits_total = 7".exec()?
+        for (id, done) in [(a, false), (e, true)] {
+            let .Some(job) = find_job(id)? else { assert false; return }
+            assert (job.commits_done == .Some(5) && job.commits_total == .Some(7)) == done && (job.commits_done is .None) != done
+        }
+        let _ = sql"UPDATE index_jobs SET phase = 'READING'".exec()?
+        let .Some(job) = find_job(e)? else { assert false; return }
+        assert job.commits_done is .None && job.commits_total is .None
+
         let .Some(page) = page_of_jobs(repository, .None, PageRequest { page: 1, page_size: 20, sort: [SortKey { field: "id", descending: false }] })? else { assert false; return }
         let listed: Vec<str> = []
         for job in page.jobs.view_of() { listed.push(conditional(job)) }

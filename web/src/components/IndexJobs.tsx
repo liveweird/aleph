@@ -133,6 +133,11 @@ export default function IndexJobs({ repositoryId, admin, open }: { repositoryId:
       </Table.Td>
       <Table.Td>
         {files(job)}
+        {job.status === "RUNNING" && job.phase === "HISTORY" && (
+          <Text size="xs" c="dimmed">
+            {t("indexing.jobs.history")}
+          </Text>
+        )}
         {readingPass(job) && (
           <Text size="xs" c="dimmed">
             {t("indexing.jobs.step", { step: readingPass(job) })}

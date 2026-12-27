@@ -18,6 +18,9 @@ test("a revision says which commit it holds and what was made of it, to everybod
   assert.equal(body.commit.summary, SUMMARY);
   assert.equal(body.commit.time, Date.parse("2024-01-01T00:00:00Z"));
   assert.ok(body.components.length > 0, "what made it is recorded");
+  // One commit, which adds every file of any type.
+  const every = body.files.indexed + body.files.syntaxErrors + body.files.skipped + body.files.noLanguage;
+  assert.deepEqual(body.history, { state: "COMPLETE", commits: 1, changes: every });
 
   const { indexed, syntaxErrors, skipped, withoutReferences } = body.files;
   // Whether the broken file counts as read or as one with syntax errors, shared-answer.test.mjs says.
