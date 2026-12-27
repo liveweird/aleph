@@ -42,6 +42,11 @@ export default defineConfig(({ mode }) => {
         '/api': 'http://127.0.0.1:8098',
       },
     },
+    // The dagre layout worker (src/utils/graphLayoutWorker.ts) is a same-origin ES-module chunk, which the
+    // server's `script-src 'self'` allows; an inline or `blob:` worker (`?worker&inline`) it would not.
+    worker: {
+      format: 'es' as const,
+    },
     build: {
       rolldownOptions: {
         output: {
@@ -79,7 +84,7 @@ export default defineConfig(({ mode }) => {
         ],
         // Floors sit just below measured coverage so they gate regressions without blocking
         // unrelated work. Raise them as coverage improves; never lower them below 90/90/90/85.
-        // (2026-12-27 measured: lines 100 / statements 99.7 / functions 99.53 / branches 97.59)
+        // (2026-12-27 measured: lines 100 / statements 99.45 / functions 99.75 / branches 97.76)
         thresholds: {
           lines: 99,
           statements: 99,

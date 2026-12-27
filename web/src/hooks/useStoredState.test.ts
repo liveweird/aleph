@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { act, renderHook } from "@testing-library/react";
-import { isBoolean, isString, readStoredJson, useStoredState, writeStoredJson } from "./useStoredState";
+import { isBoolean, isString, isStringArray, readStoredJson, useStoredState, writeStoredJson } from "./useStoredState";
 
 const KEY = "testView.filter.name";
 const STORAGE_KEY = `aleph.viewSettings.${KEY}`;
@@ -60,4 +60,11 @@ describe("validators", () => {
     expect(isBoolean("true")).toBe(false);
     expect(isBoolean(0)).toBe(false);
   });
+});
+
+test("isStringArray accepts only lists of strings", () => {
+  expect(isStringArray([])).toBe(true);
+  expect(isStringArray(["a"])).toBe(true);
+  expect(isStringArray(["a", 1])).toBe(false);
+  expect(isStringArray("a")).toBe(false);
 });

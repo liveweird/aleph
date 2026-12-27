@@ -111,6 +111,11 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Web app
 
+- [new] **Make a dense graph readable.** From about 300 elements or 1,500 dependencies the picture is faint lines. Try
+  summing up by package, hiding weak dependencies, or another layout.
+- [new] **Report dagre's stack overflow upstream.** A fixed version would make the thinning of edges unnecessary. Toadie
+  uses the same version, so it is probably affected too.
+- [new] **List the licences of the npm packages in the image.** `THIRD-PARTY-NOTICES.md` covers only the parser.
 - [new] **Say which language is selected in the account menu.** A check mark shows it, but a screen reader does not hear
   it. The theme entries already do this.
 - [new] **Cover more browser journeys.** Missing: the lockout message, an expired session, sorting and paging, the theme

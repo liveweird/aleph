@@ -11,6 +11,7 @@ import enCommon from "./locales/en/common.json";
 import enAppShell from "./locales/en/appShell.json";
 import enAuth from "./locales/en/auth.json";
 import enChangelog from "./locales/en/changelog.json";
+import enGraph from "./locales/en/graph.json";
 import enHome from "./locales/en/home.json";
 import enUsers from "./locales/en/users.json";
 
@@ -53,6 +54,7 @@ export const en = {
   appShell: enAppShell,
   auth: enAuth,
   changelog: enChangelog,
+  graph: enGraph,
   home: enHome,
   users: enUsers,
 };

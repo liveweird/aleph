@@ -5,6 +5,10 @@ which case the owner may still change it. A reversed decision stays, marked as r
 
 | Date | Decision | Why | By |
 |---|---|---|---|
+| 2026-12-27 | The graph page opens on packages, and people narrow or drill in from there. | Sixty elements are still readable; three hundred are not, whatever the layout. | Claude |
+| 2026-12-27 | The graph uses three category hues and a grey, and every category has its own glyph. | Seven categories cannot be told apart by colour alone without the accent's purple or blue. | Claude |
+| 2026-12-27 | A layout that overflows the stack is run again on the heaviest half of its edges. | dagre 3.1.5 overflows a worker from about 400 elements with 2,000 dependencies, and a graph may have 5,000. | Claude |
+| 2026-12-27 | The gate for large graphs counts only the elements in scope. | The elements around the scope would gate every full default answer. | Claude |
 | 2026-12-27 | The parser confines itself before it parses: a seccomp list of allowed calls, and anything else kills it. No Landlock. | It reads hostile text in C. The list leaves no call that opens a path or a connection, so Landlock would add nothing. | Claude |
 | 2026-12-27 | The parser may use 512 MiB besides the files it holds. | About three times the worst honest 1 MiB file; one hostile file took 1.5 GiB. | Claude |
 | 2026-12-27 | A parse batch never mixes repositories. | A parser that was taken over can read its whole batch and forge its answers. | Claude |

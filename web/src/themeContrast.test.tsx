@@ -3,6 +3,7 @@
 // picks another shade fails here.
 import { Alert, Badge, Button, DEFAULT_THEME, Menu, Text } from "@mantine/core";
 import { describe, expect, it } from "vitest";
+import GraphCategoryChips from "./components/GraphCategoryChips";
 import { contrast, resolveColor, schemeVariables, type Scheme } from "./test/contrast";
 import { renderWithProviders, screen } from "./test/render";
 
@@ -84,5 +85,48 @@ describe.each(["light", "dark"] as const)("the %s scheme's greys and reds (WCAG 
     );
     const alert = screen.getByRole("alert");
     expectReadable(scheme, written(alert, "--alert-color"), written(alert, "--alert-bg"));
+  });
+});
+
+// The dependency graph's own colours. Glyphs, edges and box outlines are graphics (3:1); its words are text (4.5:1).
+describe.each(["light", "dark"] as const)("the %s scheme's graph colours", (scheme) => {
+  const variables = schemeVariables(scheme);
+  const resolved = (value: string) => resolveColor(variables, value);
+  // A node and an edge label sit on the body; an edge also crosses a frame's tint of it (theme.module.css).
+  const body = "var(--mantine-color-body)";
+  const frame = scheme === "light" ? "#f9f9f9" : "#2b2b2b";
+
+  it("every category glyph and every line stands out against the canvas and a frame", () => {
+    for (const name of ["container", "type", "callable", "value", "line"]) {
+      for (const surface of [resolved(body), frame]) {
+        const pair = [resolved(`var(--aleph-graph-${name})`), surface] as const;
+        expect(contrast(...pair), `${name} ${pair[0]} on ${surface}`).toBeGreaterThanOrEqual(3);
+      }
+    }
+  });
+
+  it("the accent that marks a selection stands out too", () => {
+    for (const surface of [resolved(body), frame]) {
+      expect(contrast(resolved("var(--aleph-accent-ink)"), surface), surface).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it("names, kinds and edge counts are readable on a node, an external one included, and so are its glyphs", () => {
+    const external = scheme === "light" ? "var(--mantine-color-gray-1)" : "var(--mantine-color-dark-8)";
+    for (const surface of [body, external]) {
+      expectReadable(scheme, "var(--mantine-color-text)", surface);
+      expectReadable(scheme, "var(--mantine-color-dimmed)", surface);
+    }
+    expectReadable(scheme, "var(--mantine-color-dimmed)", frame);
+    for (const name of ["container", "type", "callable", "value"]) {
+      const ink = resolved(`var(--aleph-graph-${name})`);
+      expect(contrast(ink, resolved(external)), name).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it("a switched-on dependency chip is readable on its tint", () => {
+    renderWithProviders(<GraphCategoryChips hidden={new Set()} onHiddenChange={() => {}} />);
+    const chip = screen.getByRole("checkbox", { name: "Wiring" }).parentElement!;
+    expectReadable(scheme, written(chip, "--chip-color"), written(chip, "--chip-bg"));
   });
 });

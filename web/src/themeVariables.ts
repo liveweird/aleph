@@ -21,6 +21,28 @@ const RED_INK = { light: "var(--mantine-color-red-9)", dark: "var(--mantine-colo
 /** Red that carries white text: the destructive button and the "New" badge, in both schemes. */
 const RED_FILL = { rest: "var(--mantine-color-red-9)", hover: "#b02525" } as const;
 
+/**
+ * The dependency graph's colours, one per family of element categories: containers (module, namespace, file) stay
+ * neutral, types and extensions share one hue, callables and values have their own. No blue, and nothing near the
+ * accent, which marks selection and focus. The box shape and the glyph tell the categories apart too, so colour is
+ * never the only sign. The three hues pass the dataviz validator between every pair (`.claude/docs/web/graph.md`).
+ */
+const GRAPH_INK = {
+  light: { container: DIMMED_INK.light, type: "#007a61", callable: "#bd7205", value: "#d96397" },
+  dark: { container: DIMMED_INK.dark, type: "#00b692", callable: "#d98201", value: "#ad587b" },
+} as const;
+
+/** Edges and box outlines: quiet, and still 3:1 against the canvas. */
+const GRAPH_LINE = { light: "var(--mantine-color-gray-6)", dark: "var(--mantine-color-dark-2)" } as const;
+
+const graph = (scheme: "light" | "dark") => ({
+  "--aleph-graph-container": GRAPH_INK[scheme].container,
+  "--aleph-graph-type": GRAPH_INK[scheme].type,
+  "--aleph-graph-callable": GRAPH_INK[scheme].callable,
+  "--aleph-graph-value": GRAPH_INK[scheme].value,
+  "--aleph-graph-line": GRAPH_LINE[scheme],
+});
+
 const corrections = (scheme: "light" | "dark") => ({
   "--mantine-color-dimmed": DIMMED_INK[scheme],
   "--mantine-color-error": RED_INK[scheme],
@@ -34,9 +56,10 @@ const corrections = (scheme: "light" | "dark") => ({
 
 export const cssVariablesResolver: CSSVariablesResolver = () => ({
   variables: {},
-  light: { ...corrections("light"), "--aleph-accent-ink": ACCENT_INK.light },
+  light: { ...corrections("light"), ...graph("light"), "--aleph-accent-ink": ACCENT_INK.light },
   dark: {
     ...corrections("dark"),
+    ...graph("dark"),
     "--aleph-accent-ink": ACCENT_INK.dark,
     "--mantine-color-anchor": ACCENT_INK.dark,
     "--mantine-color-aleph-text": ACCENT_INK.dark,

@@ -6,6 +6,7 @@ page needs something Toadie already has, copy it with its tests and trim it.
 
 Sign-in, roles and the account rules as the user meets them:
 [sign-in and accounts](../.claude/docs/web/sign-in-and-accounts.md).
+The graph components (no page draws them yet): [the dependency graph](../.claude/docs/web/graph.md).
 
 ## Running it
 
@@ -123,7 +124,7 @@ react-i18next, English (the default and fallback) and Polish. **No hardcoded UI 
 `theme.ts`, `themeVariables.ts` and `theme.module.css` are the design language. Style there, not per component.
 
 - The accent is the Tyrian purple `aleph` tuple, shade 7 in light and 8 in dark, `autoContrast` on. It marks primary
-  buttons, the active navigation item and focus, and nothing else.
+  buttons, the active navigation item, focus and the graph's selection, and nothing else.
 - In the dark scheme accent text, links, the active marker and focus rings use **shade 3**, through
   `--aleph-accent-ink`: shade 4 has only 4.3:1 on raised surfaces. `theme.test.ts` pins the tuple and the contrast.
 - Mantine's dimmed greys and reds miss 4.5:1. `themeVariables.ts` replaces them once (`DIMMED_INK`, `RED_INK`,

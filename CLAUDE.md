@@ -19,6 +19,7 @@ them, and how all of that changed over the Git history. Kotlin comes first; lang
 | Environment variables, logs, the Compose stack | `.claude/docs/operations.md` |
 | Tests: which level, how to run | `.claude/docs/testing.md` |
 | Anything in `server/` (Blood) | `.claude/docs/blood.md` |
+| The dependency graph in the web app | `.claude/docs/web/graph.md` |
 | What Aleph measures and why | `.claude/docs/model.md` |
 | Past decisions | `.claude/docs/decisions.md` |
 | What to work on next | `BACKLOG.md` |

@@ -49,3 +49,6 @@ export const isString = (v: unknown): v is string => typeof v === "string";
 
 /** Validator for plain boolean state (e.g. the FilterPanel open flag). */
 export const isBoolean = (v: unknown): v is boolean => typeof v === "boolean";
+
+/** Validator for a list of strings (the values a chip row has switched off). */
+export const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every(isString);
