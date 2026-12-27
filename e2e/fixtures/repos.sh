@@ -49,6 +49,13 @@ git -C shared add --all
 # A submodule as Git records it: a commit named in the tree, which nothing here holds or fetches.
 git -C shared update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,vendor/lib
 mkdir -p shared/vendor/lib
+# Its first commit has another `discount` in Pricing.kt, so that one function has changed since it was made.
+pricing=app/src/main/kotlin/shop/app/Pricing.kt
+sed 's/total += 10$/total += 9/' "$shop/$pricing" > shared/$pricing
+git -C shared add $pricing
+git -C shared commit --quiet -m 'feat: open the shop'
+cp "$shop/$pricing" shared/$pricing
+git -C shared add $pricing
 git -C shared commit --quiet -m 'A shop'
 
 # Nothing is committed in it, so it can be added and never gets a revision: what a journey needs to

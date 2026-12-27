@@ -14,13 +14,15 @@
    - *Expected*: a table with one function of score 7.
 3. They open `discount` and its tab "Measures".
    - *Expected*: its scores and depth, and the constructs that add to it, two of them on line 7.
+4. They ask for its commits.
+   - *Expected*: the one commit that changed it after it was made, by the first line of its message.
 
 ## Scenario: the views of the element list, reached from the overview and chosen on the page
 
 1. An administrator follows "Show the list" under "Hardest to read".
    - *Expected*: the element list with that view pressed and `discount` first.
-2. They choose "Most depended on", then "Hardest to read" by keyboard, and reload.
-   - *Expected*: the list says what it leaves out, and the chosen view is still pressed after the reload.
+2. They choose "Most depended on", then "Hotspots", then "Hardest to read" by keyboard, and reload.
+   - *Expected*: the list says what it leaves out, the only function that ever changed leads the hotspots, and the chosen view is still pressed after the reload.
 
 ## Scenario: the measures pass axe in the <scheme> scheme
 

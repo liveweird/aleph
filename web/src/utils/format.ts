@@ -4,6 +4,11 @@ export function formatCount(value: number, language: string | undefined): string
   return new Intl.NumberFormat(language).format(value);
 }
 
+/** A number that is no count, with one decimal. */
+export function formatDecimal(value: number, language: string | undefined): string {
+  return new Intl.NumberFormat(language, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value);
+}
+
 /** `part` of `whole` as a percentage with no more than one decimal; nothing where there is no whole. */
 export function formatShare(part: number, whole: number, language: string | undefined): string | undefined {
   if (whole === 0) return undefined;

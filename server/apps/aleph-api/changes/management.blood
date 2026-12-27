@@ -1,0 +1,63 @@
+/// The operation on the commits behind an element. Who may call it is in `routes.blood`.
+namespace aleph_api
+
+/// The message's first line is from the repository. The names and addresses of people are not served.
+@derive(std.Json)
+priv struct ElementCommitResponse {
+    commit: str,
+    @std.Json(rename: "authoredAt") authored_at: i64,
+    kind: str,
+    summary: str,
+}
+
+@derive(std.Json)
+priv struct ElementCommitPageResponse {
+    items: Vec<ElementCommitResponse>,
+    page: u64,
+    @std.Json(rename: "pageSize") page_size: u64,
+    total: i64,
+}
+
+priv fn text_or(text: Option<str>, otherwise: str) -> str {
+    match text {
+        .Some(found) => found.clone(),
+        .None => otherwise.clone(),
+    }
+}
+
+pub fn list_element_commits(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let id: i64 = match path_id(req) {
+        .Ok(n) => n,
+        .Err(refusal) => return move refusal,
+    }
+    let element_id: i64 = match element_path_id(req) {
+        .Ok(n) => n,
+        .Err(refusal) => return move refusal,
+    }
+    let query: str = match query_of(req) {
+        .Ok(text) => text.clone(),
+        .Err(refusal) => return move refusal,
+    }
+    let page: PageRequest = match page_request(query, []) {
+        .Ok(found) => move found,
+        .Err(why) => return bad_request(why),
+    }
+    sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
+        provide { sql.InTx(tx.id()) } {
+            one_snapshot()?
+            if find_revision(id)? is .None { return no_such_revision() }
+            if find_element(id, element_id)? is .None { return no_such_element() }
+            let rows = commits_of_element(id, element_id, page)?
+            let total: i64 = if rows.len() > 0 { rows[0].total } else { 0 }
+            let items: Vec<ElementCommitResponse> = []
+            for row in rows.view_of() {
+                let .Some(commit) = row.oid else { continue }
+                items.push(ElementCommitResponse {
+                    commit: commit.clone(), authored_at: row.authored_at ?? 0, kind: text_or(row.kind, "UNKNOWN"),
+                    summary: text_or(row.summary, ""),
+                })
+            }
+            http.Response.json(200, ElementCommitPageResponse { items, page: page.page, page_size: page.page_size, total })
+        }
+    })?
+}

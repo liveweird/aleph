@@ -447,12 +447,14 @@ export interface paths {
          * @description Any signed-in user. A revision that is not there, or not readable, is `404`.
          *
          *     - Sortable fields: `id`, `name`, `qualifiedName`, `depIn`, `depOut`, `cognitive`, `fanIn`,
-         *       `fanOut`; one of them. Default is `id`; `id` ascending is always appended as a
+         *       `fanOut`, `changes`, `recentChanges`, `hotspot`; one of them. Default is `id`; `id` ascending is always appended as a
          *       deterministic tiebreaker. `depIn` orders by `usedBy.exact` and `usedBy.container` added up,
          *       `depOut` by the same of `dependsOn`: candidates do not count.
          *     - `cognitive`, `fanIn` and `fanOut` order by `measures.complexity.cognitive`,
          *       `measures.fan.fanIn` and `measures.fan.fanOut`; the possible fan numbers do not count.
          *       An element without the value comes last, whichever way the list is ordered.
+         *     - `changes`, `recentChanges` and `hotspot` order by `measures.changes.total`, `.recent` and
+         *       `.hotspot`, in the same way. Elements of the same `hotspot` are ordered by `.recent`.
          *     - `q`: case-insensitive substring match on the name.
          *     - Filters: `parentId` (the children of one element), `category` and `kind` (lists: any of
          *       them), `external`, `test`, `origin`. An id the revision does not have, or a kind no plugin
@@ -521,6 +523,37 @@ export interface paths {
          *       deterministic tiebreaker.
          */
         get: operations["listElementDependencies"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/revisions/{id}/elements/{elementId}/commits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+                elementId: components["parameters"]["ElementId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List the commits that changed an element
+         * @description Any signed-in user. The commits that `measures.changes.total` counts, the latest first: those that
+         *     changed the code of the element or of anything in it, under every name and in every file it had.
+         *     The commit that created it is not among them, nor are merges, nor commits that changed only
+         *     comments, layout or imports, or renamed what the code uses.
+         *
+         *     Empty where the changes were not counted: `measures.changes` tells that from an element that
+         *     never changed. For a revision that is no longer the current one, commits are missing that the
+         *     repository has given up since. A revision that is not there, or not readable, is `404`. So is
+         *     an element the revision does not have. The names and addresses of authors are not served.
+         */
+        get: operations["listElementCommits"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1150,11 +1183,7 @@ export interface components {
                 readings?: {
                     /** @description The commits by kind; a kind without one is left out. */
                     kinds: {
-                        /**
-                         * @description What the first line of the message says a commit is for. `UNKNOWN` says that it does not tell, so such a commit may be a fix. A merge has no kind of its own.
-                         * @enum {string}
-                         */
-                        kind: "FEATURE" | "FIX" | "REVERT" | "REFACTORING" | "UPKEEP" | "UNKNOWN" | "MERGE";
+                        kind: components["schemas"]["CommitKind"];
                         /** Format: int64 */
                         commits: number;
                     }[];
@@ -1209,6 +1238,11 @@ export interface components {
             };
             measures?: components["schemas"]["RevisionMeasures"];
         };
+        /**
+         * @description What the first line of the message says a commit is for. `UNKNOWN` says that it does not tell, so such a commit may be a fix. A merge has no kind of its own.
+         * @enum {string}
+         */
+        CommitKind: "FEATURE" | "FIX" | "REVERT" | "REFACTORING" | "UPKEEP" | "UNKNOWN" | "MERGE";
         /** @description What was measured on the revision. Absent from a revision made without measuring: index the repository again. A group that is absent was not measured, which is never the same as 0. */
         RevisionMeasures: {
             /**
@@ -1218,6 +1252,8 @@ export interface components {
             rules: number;
             /** @description Whether fan-in and fan-out were counted. Where false, no element has `measures.fan`. */
             fanCounted: boolean;
+            /** @description Whether it was counted how often each element changed, which takes a complete history. Where false, no element has `measures.changes`. */
+            changesCounted: boolean;
             /** @description How the cognitive totals of the callables are spread, apart for those written by hand outside tests (`product`), for test code (`test`) and for generated code (`generated`). Constructors and initialisers are in none of them. A population without a callable is absent. The whole group is absent where nothing could be measured, as when no file was read. */
             complexity?: {
                 product?: components["schemas"]["ScoreSpread"];
@@ -1335,6 +1371,57 @@ export interface components {
         ElementMeasures: {
             complexity?: components["schemas"]["ElementComplexity"];
             fan?: components["schemas"]["ElementFan"];
+            changes?: components["schemas"]["ElementChanges"];
+        };
+        /** @description How often the element or anything in it changed: each commit once, as `listElementCommits` lists them. Absent where it was not counted: without a complete history, and for the few elements whose history does not say where they begin, such as those written in a merge, or passes a version of the file that could not be read. */
+        ElementChanges: {
+            /**
+             * Format: int64
+             * @description The commits that changed it.
+             */
+            total: number;
+            /**
+             * Format: double
+             * @description The same commits, each counted by its age: one of the indexed commit's day is 1, one 90 days older a half, one 180 days older a quarter.
+             */
+            recent: number;
+            /**
+             * Format: int64
+             * @description Those of kind `FIX` or `REVERT`, part of `total`.
+             */
+            fixes: number;
+            /**
+             * Format: int64
+             * @description Those whose message does not tell what they are for, part of `total`. Any of them may be a fix.
+             */
+            unknownKind: number;
+            /**
+             * Format: int32
+             * @description How high the element stands both in complexity and in recent changes: how many in a thousand of the callables written by hand outside tests are lower, in the one of the two where it stands lower. A place among the others and no size. Only those callables have it.
+             */
+            hotspot?: number;
+        };
+        ElementCommit: {
+            /** @description The id Git gives the commit. */
+            commit: string;
+            /**
+             * Format: int64
+             * @description Milliseconds since 1970.
+             */
+            authoredAt: number;
+            kind: components["schemas"]["CommitKind"];
+            /** @description The first line of the message. Text from the repository. */
+            summary: string;
+        };
+        ElementCommitPage: {
+            items: components["schemas"]["ElementCommit"][];
+            page: components["schemas"]["PageNumber"];
+            pageSize: components["schemas"]["PageSizeValue"];
+            /**
+             * Format: int64
+             * @description Commits before pagination.
+             */
+            total: number;
         };
         /** @description How hard the element is to read: its own code and everything inside it. Absent where nothing of it was measured. Where only some was, as in a package with a file that was not read, the sum of that. */
         ElementComplexity: {
@@ -2665,6 +2752,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ElementDependencyPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    listElementCommits: {
+        parameters: {
+            query?: {
+                /** @description 1-based page index. Defaults to 1. */
+                page?: components["parameters"]["Page"];
+                /** @description Rows per page. Defaults to 20, maximum 100. */
+                pageSize?: components["parameters"]["PageSize"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+                elementId: components["parameters"]["ElementId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of commits */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElementCommitPage"];
                 };
             };
             400: components["responses"]["BadRequest"];

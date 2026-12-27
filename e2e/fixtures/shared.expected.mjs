@@ -34,7 +34,10 @@ const INT_ARRAY = "external:kotlin.IntArray";
 const PRINTLN = "external:kotlin.io.println";
 const LIST_OF = "external:kotlin.collections.listOf";
 
-/** The one commit of the repository `repos.sh` makes of it. */
+/**
+ * The last of the two commits of the repository `repos.sh` makes of it. It changed `discount` and nothing else, and its
+ * message does not say what it is for.
+ */
 export const SUMMARY = "A shop";
 
 /** A file with a part the parser cannot take: what it declares is not asserted. */

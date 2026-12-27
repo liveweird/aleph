@@ -1,21 +1,34 @@
-import type { ReactNode } from "react";
-import { Alert, Stack, Table, Text, Title } from "@mantine/core";
+import { useId, useState, type ReactNode } from "react";
+import { Alert, Button, Group, Stack, Table, Text, Title } from "@mantine/core";
 import { useTranslation } from "react-i18next";
-import type { ElementDetail, ElementDetailComplexity, ElementDetailFan } from "../api/elements";
+import {
+  listElementCommits,
+  type ElementChanges,
+  type ElementCommit,
+  type ElementDetail,
+  type ElementDetailComplexity,
+  type ElementDetailFan,
+} from "../api/elements";
 import type { Revision } from "../api/revisions";
-import { formatCount, formatShare } from "../utils/format";
+import { formatDate } from "../utils/dateTime";
+import { formatCount, formatDecimal, formatShare } from "../utils/format";
+import { COMMIT_KIND_LABELS } from "../utils/indexLabels";
 import {
   FAN_LEVEL_LABELS,
+  FEWEST_FOR_SHARE,
   holdsNoCode,
+  missingChangesLabel,
   ROLE_LABELS,
   UNMEASURED_LABELS,
   unmeasured,
   unreadFiles,
 } from "../utils/measures";
 import CertainCount from "./CertainCount";
+import CodeText from "./CodeText";
 import DataTable from "./DataTable";
 import Facts, { type Fact } from "./Facts";
 import NotComputed from "./NotComputed";
+import PagedList from "./PagedList";
 import ScrollRegion from "./ScrollRegion";
 import Score from "./Score";
 import SourcePlace from "./SourcePlace";
@@ -176,7 +189,99 @@ function Fan({ element, revision, fan }: { element: ElementDetail; revision: Rev
   );
 }
 
-/** What was measured on one element: how hard it is to read and what it is joined to. */
+/** The commits that were counted, the latest first, read when they are asked for. */
+function Commits({ element, revision }: MeasuresProps) {
+  const { t, i18n } = useTranslation();
+  const [shown, setShown] = useState(false);
+  const listId = useId();
+  return (
+    <Stack gap="xs" align="stretch">
+      <Button
+        variant="default"
+        size="compact-sm"
+        style={{ alignSelf: "flex-start" }}
+        aria-expanded={shown}
+        aria-controls={shown ? listId : undefined}
+        onClick={() => setShown(!shown)}
+      >
+        {t("measures.changes.show")}
+      </Button>
+      {shown && (
+        <div id={listId}>
+          <PagedList<ElementCommit>
+            label={t("measures.changes.commits")}
+            queryKey={["element-commits", revision.id, element.id]}
+            load={(page, pageSize) => listElementCommits(revision.id, element.id, { page, pageSize })}
+            emptyLabel={t("measures.changes.noCommits")}
+            itemKey={(row) => row.commit}
+          >
+            {(row) => (
+              <Stack gap={2}>
+                <Text size="sm">
+                  <CodeText text={row.summary} />
+                </Text>
+                <Group gap="md">
+                  <Text size="xs">{t(COMMIT_KIND_LABELS[row.kind])}</Text>
+                  <Text size="xs" c="dimmed">
+                    {formatDate(row.authoredAt, i18n.resolvedLanguage)}
+                  </Text>
+                  <Text size="xs" c="dimmed" ff="monospace">
+                    {row.commit.slice(0, 8)}
+                  </Text>
+                </Group>
+              </Stack>
+            )}
+          </PagedList>
+        </div>
+      )}
+    </Stack>
+  );
+}
+
+function Changes({ element, revision, changes }: MeasuresProps & { changes: ElementChanges }) {
+  const { t, i18n } = useTranslation();
+  const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
+  const known = changes.total - changes.unknownKind;
+  const share = known >= FEWEST_FOR_SHARE ? formatShare(changes.fixes, known, i18n.resolvedLanguage) : undefined;
+  const facts: Fact[] = [
+    { label: t("measures.changes.total"), value: count(changes.total), hint: t("measures.changes.totalHint") },
+    {
+      label: t("measures.changes.recent"),
+      value: formatDecimal(changes.recent, i18n.resolvedLanguage),
+      hint: t("measures.changes.recentHint"),
+    },
+  ];
+  if (changes.total > 0) {
+    facts.push(
+      {
+        label: t("measures.changes.fixes"),
+        value: count(changes.fixes),
+        hint: share && t("measures.changes.share", { percent: share, known: count(known) }),
+      },
+      {
+        label: t("measures.changes.unknown"),
+        value: count(changes.unknownKind),
+        hint: t("measures.changes.unknownHint"),
+      },
+    );
+  }
+  return (
+    <>
+      <Facts items={facts} cols={{ base: 1, xs: 2 }} />
+      {changes.hotspot !== undefined && changes.hotspot > 0 && (
+        <Text size="sm">
+          {t("measures.changes.place", { percent: formatShare(changes.hotspot, 1000, i18n.resolvedLanguage) })}
+        </Text>
+      )}
+      <Text size="xs" c="dimmed">
+        {t("measures.changes.rule")}
+      </Text>
+      {changes.total > 0 && <Commits key={element.id} element={element} revision={revision} />}
+    </>
+  );
+}
+
+/** What was measured on one element: how hard it is to read, what it is joined to and how often it changed. */
 export default function ElementMeasuresTab({ element, revision }: MeasuresProps) {
   const { t, i18n } = useTranslation();
   const why = unmeasured(revision);
@@ -204,6 +309,15 @@ export default function ElementMeasuresTab({ element, revision }: MeasuresProps)
       </Part>
       <Part title={t("measures.fan.title")}>
         {measures?.fan ? <Fan element={element} revision={revision} fan={measures.fan} /> : missing}
+      </Part>
+      <Part title={t("measures.changes.title")}>
+        {measures?.changes ? (
+          <Changes element={element} revision={revision} changes={measures.changes} />
+        ) : (
+          <NotComputed>
+            {t(revision.measures?.changesCounted ? "measures.changes.noBeginning" : missingChangesLabel(revision))}
+          </NotComputed>
+        )}
       </Part>
     </Stack>
   );

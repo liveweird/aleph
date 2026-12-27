@@ -1,8 +1,9 @@
-// listKinds: 200, 401. listElements, getElement and getGraph: 200, 400, 401, 404. They read the
+// listKinds: 200, 401. listElements, getElement, listElementCommits and getGraph: 200, 400, 401, 404. They read the
 // revision of the shared fixture (fixtures/shared), where the class of Book.kt extends the class of
 // Item.kt.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { SUMMARY } from "../fixtures/shared.expected.mjs";
 import { admin, BAD_IDS, call, NO_SUCH_ID, newSession, sharedRepository } from "./support.mjs";
 
 /** @returns {Promise<number>} The revision of the shared repository. */
@@ -29,6 +30,27 @@ test("the elements of a revision are searched, and one is described with what is
   assert.ok(body.dependsOn.exact > 0, "it extends the other class");
 });
 
+test("a function tells how often it changed, and by which commits", async () => {
+  const { token } = await newSession();
+  const id = await revision();
+  const query = { sort: "-hotspot", category: "CALLABLE", test: "false", external: "false" };
+  const { body } = await call("listElements", { token, params: { id }, query, expect: 200 });
+  const [first, second] = body.items;
+  assert.equal(first.name, "discount");
+  const { hotspot, ...counts } = first.measures.changes;
+  assert.deepEqual(counts, { total: 1, recent: 1, fixes: 0, unknownKind: 1 });
+  assert.ok(hotspot > 0, "the only one that has changed stands above the others");
+  // It never changed since it was made, which is not the same as not known.
+  assert.equal(second.measures.changes.total, 0);
+
+  const listed = (await call("listElementCommits", { token, params: { id, elementId: first.id }, expect: 200 })).body;
+  assert.equal(listed.total, 1);
+  assert.equal(listed.items[0].summary, SUMMARY);
+  assert.equal(listed.items[0].kind, "UNKNOWN");
+  const none = (await call("listElementCommits", { token, params: { id, elementId: second.id }, expect: 200 })).body;
+  assert.deepEqual([none.items, none.total], [[], 0]);
+});
+
 test("the graph of a revision joins the file that extends to the file that declares", async () => {
   const { token } = await newSession();
   const id = await revision();
@@ -45,14 +67,17 @@ test("elements and graphs that are not there are 404, a bad id or query 400, and
   for (const bad of BAD_IDS) {
     await call("listElements", { token, params: { id: bad }, expect: 400 });
     await call("getElement", { token, params: { id, elementId: bad }, expect: 400 });
+    await call("listElementCommits", { token, params: { id, elementId: bad }, expect: 400 });
     await call("getGraph", { token, params: { id: bad }, query: { level: "FILE" }, expect: 400 });
   }
   await call("listElements", { token, params: { id: NO_SUCH_ID }, expect: 404 });
   await call("getElement", { token, params: { id, elementId: NO_SUCH_ID }, expect: 404 });
+  await call("listElementCommits", { token, params: { id, elementId: NO_SUCH_ID }, expect: 404 });
   await call("getGraph", { token, params: { id: NO_SUCH_ID }, query: { level: "FILE" }, expect: 404 });
   await call("listElements", { token, params: { id }, query: { sort: "size" }, expect: 400 });
   await call("getGraph", { token, params: { id }, query: { level: "DECLARATION" }, expect: 400 });
   await call("listElements", { params: { id }, expect: 401 });
   await call("getElement", { params: { id, elementId: 0 }, expect: 401 });
+  await call("listElementCommits", { params: { id, elementId: 0 }, expect: 401 });
   await call("getGraph", { params: { id }, query: { level: "FILE" }, expect: 401 });
 });

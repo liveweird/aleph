@@ -8,8 +8,8 @@ import type { Revision } from "../api/revisions";
 import { useElementSelection } from "../hooks/useElementSelection";
 import { useRevisionGone } from "../hooks/useRevisionGone";
 import { ELEMENT_VIEW_NAMES, ELEMENT_VIEWS, shownSort, type ElementViewName } from "../utils/elementViews";
-import { formatCount } from "../utils/format";
-import { missingGroupLabel, UNMEASURED_LABELS, unmeasured, unreadFiles } from "../utils/measures";
+import { formatCount, formatDecimal } from "../utils/format";
+import { missingChangesLabel, missingGroupLabel, UNMEASURED_LABELS, unmeasured, unreadFiles } from "../utils/measures";
 import { loadErrorMessage } from "../utils/saveError";
 import CertainCount from "./CertainCount";
 import CodeText from "./CodeText";
@@ -23,7 +23,7 @@ import ScoreSpreadView from "./ScoreSpreadView";
 /** What the list is asked for to find the first of a view. */
 function firstOf(name: ElementViewName, fan: boolean): ElementListQuery {
   const view = ELEMENT_VIEWS[name];
-  const sort = shownSort(view.field, view.dir, { complexity: true, fan });
+  const sort = shownSort(view.field, view.dir, { complexity: true, fan, changes: true });
   return {
     page: 1,
     pageSize: 1,
@@ -70,7 +70,7 @@ function TopElement({
 
 /** One line per question: the element that leads, and the way to the whole list. */
 function Questions({ revision, onOpen }: { revision: Revision; onOpen: (elementId: number) => void }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const fan = revision.measures?.fanCounted === true;
 
   const fanNumber = (label: string, way: "fanIn" | "fanOut", possible: "possibleFanIn" | "possibleFanOut") =>
@@ -109,11 +109,34 @@ function Questions({ revision, onOpen }: { revision: Revision; onOpen: (elementI
     ),
     dependedOn: fanAnswer("dependedOn", fanNumber(t("elements.usedBy"), "fanIn", "possibleFanIn")),
     reaches: fanAnswer("reaches", fanNumber(t("measures.column.uses"), "fanOut", "possibleFanOut")),
+    hotspots: revision.measures?.changesCounted ? (
+      <TopElement
+        revisionId={revision.id}
+        query={firstOf("hotspots", fan)}
+        onOpen={onOpen}
+        number={({ measures }) =>
+          measures?.complexity && measures.changes ? (
+            <>
+              {t("measures.answer.score")}: <Score score={measures.complexity} />
+              <br />
+              {t("measures.answer.changes", {
+                total: formatCount(measures.changes.total, i18n.resolvedLanguage),
+                recent: formatDecimal(measures.changes.recent, i18n.resolvedLanguage),
+              })}
+            </>
+          ) : (
+            t("measures.notMeasured")
+          )
+        }
+      />
+    ) : (
+      <NotComputed>{t(missingChangesLabel(revision))}</NotComputed>
+    ),
   };
 
   return (
     <Facts
-      cols={{ base: 1, md: 3 }}
+      cols={{ base: 1, sm: 2, lg: 4 }}
       items={ELEMENT_VIEW_NAMES.map((name) => {
         const question = t(ELEMENT_VIEWS[name].label);
         return {

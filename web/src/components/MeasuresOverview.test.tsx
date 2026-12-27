@@ -83,8 +83,13 @@ describe("Measures on the overview", () => {
     );
     expect(queries).toContain("page=1&pageSize=1&sort=-fanIn&category=TYPE&external=false&test=false");
     expect(queries).toContain("page=1&pageSize=1&sort=-fanOut&category=TYPE&external=false&test=false");
-    // Three questions, and no list asked for beside theirs.
-    expect(queries.filter((query) => query.startsWith("page=1&pageSize=1&"))).toHaveLength(3);
+    const hotspots = value("Hotspots");
+    expect(await within(hotspots).findByRole("button", { name: /Cart/ })).toBeInTheDocument();
+    // Both numbers that put it there.
+    expect(hotspots).toHaveTextContent("Cognitive score: 172, of which 160 in lambdasChanges: 25, recent 8.5");
+    expect(queries).toContain("page=1&pageSize=1&sort=-hotspot&category=CALLABLE&external=false&test=false&origin=WRITTEN");
+    // Four questions, and no list asked for beside theirs.
+    expect(queries.filter((query) => query.startsWith("page=1&pageSize=1&"))).toHaveLength(4);
   });
 
   test("opens the element that leads", async () => {
@@ -159,9 +164,9 @@ describe("Measures on the overview", () => {
 
   test("says a measure that is not there is not measured, never that it is none", () => {
     const api = stubApi();
-    render({ measures: { rules: 1, fanCounted: false } });
+    render({ measures: { rules: 1, fanCounted: false, changesCounted: false } });
 
-    for (const question of ["Most depended on", "Reaches furthest"]) {
+    for (const question of ["Most depended on", "Reaches furthest", "Hotspots"]) {
       expect(value(question)).toHaveTextContent("Not measured. Index again.");
     }
     expect(value("Hardest to read")).toHaveTextContent("Complexity was not measured.");
@@ -174,7 +179,8 @@ describe("Measures on the overview", () => {
   test("does not ask to index again where the references of no file were read", () => {
     const api = stubApi();
     render({
-      measures: { rules: 1, fanCounted: false },
+      measures: { rules: 1, fanCounted: false, changesCounted: false },
+      history: { state: "SHALLOW" },
       files: { indexed: 110, syntaxErrors: 4, skipped: 6, noLanguage: 40, withoutReferences: 114 },
     });
 
