@@ -1,0 +1,80 @@
+/// Migration 10: what each commit did to the declarations of the source files, and what that comes to for the
+/// elements of a revision. Released SQL never changes: add a migration instead.
+namespace aleph.store
+
+/// Like those of migration 9, these rows follow from the commits, the files and the rules, and a migration
+/// may drop them.
+///
+/// What whoever writes them has to keep:
+///
+/// - `pieces` names what the versions of a source file declare, by the path and the local key an element has
+///   too (`aleph.core`, `keys.blood`). The key of the file itself is empty. A piece without a change does
+///   no harm.
+/// - `piece_changes` goes in with the commit's row in `commit_readings` and is replaced with it. That row says
+///   how many there are, which is 0 for a merge. It says NULL, and there are none, where the commit was not
+///   read for its pieces: by earlier rules, or because there were too many.
+/// - `unread` is set on the piece of a file when a version of it could not be read, or declares too much: what
+///   the commit did to the declarations in it is not known. `changed` is then true unless it is known better.
+/// - `changed` says that the change counts: the piece's own code is another, or that of anything in it.
+///   What is `ADDED` or `REMOVED` has it false, and so has what only moved.
+/// - `moved_from` is the piece it was before the commit.
+/// - `element_changes` and `element_pieces` belong to a revision, and count only when it has the component
+///   `changes`. An element without a row in `element_changes` was not measured, which is not 0.
+/// - `recent` is in thousandths. `hotspot` is the lower of two ranks in thousandths, and only what is ranked has it.
+/// - `element_pieces` says what the element was called before: its changes are those of the pieces in it, each
+///   from `first_commit` to `last_commit`. It has a piece twice when something else was there in between.
+priv const PIECES_TABLES: str = r#"
+CREATE TABLE pieces (
+    id BIGSERIAL PRIMARY KEY,
+    repository_id BIGINT NOT NULL,
+    path_id BIGINT NOT NULL,
+    key VARCHAR(700) COLLATE "C" NOT NULL,
+    UNIQUE (path_id, key)
+);
+
+CREATE INDEX idx_pieces_repository ON pieces (repository_id);
+
+CREATE TABLE piece_changes (
+    commit_id BIGINT NOT NULL,
+    piece_id BIGINT NOT NULL,
+    fate VARCHAR(8) NOT NULL CHECK (fate IN ('ADDED', 'MODIFIED', 'REMOVED', 'MOVED')),
+    moved_from BIGINT CHECK (moved_from <> piece_id),
+    changed BOOLEAN NOT NULL,
+    unread BOOLEAN NOT NULL,
+    PRIMARY KEY (commit_id, piece_id),
+    CHECK ((fate = 'MOVED') = (moved_from IS NOT NULL)),
+    CHECK (CASE fate WHEN 'MODIFIED' THEN changed OR unread WHEN 'MOVED' THEN TRUE ELSE NOT changed END)
+);
+
+CREATE INDEX idx_piece_changes_piece ON piece_changes (piece_id, commit_id);
+CREATE INDEX idx_piece_changes_unread ON piece_changes (commit_id, piece_id) WHERE unread;
+
+ALTER TABLE commit_readings ADD COLUMN piece_changes INTEGER CHECK (piece_changes >= 0);
+
+CREATE TABLE element_changes (
+    revision_id BIGINT NOT NULL,
+    element_id INTEGER NOT NULL,
+    changes INTEGER NOT NULL CHECK (changes >= 0),
+    recent BIGINT NOT NULL CHECK (recent >= 0),
+    fixes INTEGER NOT NULL CHECK (fixes >= 0),
+    unknown INTEGER NOT NULL CHECK (unknown >= 0),
+    hotspot INTEGER CHECK (hotspot BETWEEN 0 AND 1000),
+    PRIMARY KEY (revision_id, element_id),
+    CHECK (fixes + unknown <= changes)
+);
+
+CREATE INDEX idx_element_changes_changes ON element_changes (revision_id, changes DESC, element_id);
+CREATE INDEX idx_element_changes_recent ON element_changes (revision_id, recent DESC, element_id);
+CREATE INDEX idx_element_changes_hotspot ON element_changes (revision_id, hotspot DESC, element_id) WHERE hotspot IS NOT NULL;
+
+CREATE TABLE element_pieces (
+    revision_id BIGINT NOT NULL,
+    element_id INTEGER NOT NULL,
+    piece_id BIGINT NOT NULL,
+    first_commit BIGINT NOT NULL,
+    last_commit BIGINT NOT NULL CHECK (last_commit >= first_commit),
+    PRIMARY KEY (revision_id, element_id, piece_id, first_commit)
+);
+"#
+
+priv fn pieces_tables() -> sql.Migration { sql.Migration { version: 10, name: "pieces", up: PIECES_TABLES.clone() } }

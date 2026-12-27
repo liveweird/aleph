@@ -162,6 +162,21 @@ came from. A change without a row was not compared. The sweeper deletes them wit
 - A revision says that all its commits were read by one version of the rules with the component `history_rules`; without
   it, no sum of them is served. The sums are in `revision_counts`: `commits.kind`, `changes.nature`, `history.renames`.
 
+Migration 10 (`pieces_tables.blood`) holds what each commit did to the declarations of the source files, and what that
+comes to for the elements of a revision. Its comment lists what a writer has to keep.
+
+- `pieces` names a declaration by its path and local key (`plugins.md`, "Keys"), and a file by an empty key.
+  `piece_changes` says for a commit which were added, changed, removed or moved, and from where. Both belong to the
+  repository. They come and go with the commit's row in `commit_readings`, whose `piece_changes` is their number: `NULL`
+  means that the commit was not read for them.
+- `element_changes` (the counts) and `element_pieces` (what an element was called before, and from which commit to
+  which) belong to a revision and are swept with it. They count only with the component `changes`.
+- **An element without a row in `element_changes` was not measured**, which is not 0.
+- Migration 9's `HISTORY_RULES` covers these rows too. `CHANGE_RULES` (`frequency.blood`) is the version of the counting:
+  raise it when the same rows would give other counts.
+- A commit can have half a million of them, so the sweeper takes a commit's in steps of 5,000, each a transaction. The
+  commit's reading goes with the first, so a commit that is reached again in between is read again.
+
 ### Name search and `pg_trgm`
 
 Element names are searched through a trigram index, so the database needs the extension `pg_trgm`. The migration
@@ -192,10 +207,11 @@ The one longer limit is the worker's `ANALYZE` after a job's last row, 30 second
 ## Planner statistics
 
 The index job analyzes `elements`, `element_measures`, `dependencies`, `dependency_rollups`, `unresolved_references`,
-`commits`, `history_paths` and `commit_changes` itself, before it publishes. While a table lists every revision it holds in its statistics, which it does up to some 100 of them, a
+the tables of the history and those of the changes itself, before it publishes. While a table lists every revision it holds in its statistics, which it does up to some 100 of them, a
 revision it has not seen is estimated at one row, and a join of its elements and dependencies becomes a cross product:
 on Toadie and Flow `listDependencySites` then ended after 4 s with 503 and the graph took 1.4 to 2.8 s, against 10 to
-40 ms once analyzed. Autovacuum does the same work only up to a minute later. A failed `ANALYZE` is logged and the
+40 ms once analyzed. Autovacuum does the same work only up to a minute later. The job runs into it as well: counting the changes of the
+elements took over 5 s for 5,000 of them, so the four tables it reads are analyzed before. A failed `ANALYZE` is logged and the
 revision is published. The graph, the places, the lists of dependencies and the unresolved names do not
 rest on these statistics ("What the queries need" in `indexing.md`). The reads of the elements themselves still do: at
 400,000 elements one element took 313 ms and a search by name 143 ms in a revision the statistics did not know, against
