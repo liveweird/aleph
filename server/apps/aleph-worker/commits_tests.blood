@@ -1,0 +1,260 @@
+namespace aleph_worker
+
+/// `state commits changes` of the current revision's history.
+priv fn history_now() -> str needs { sql.Db } fails { sql.Error } {
+    said(sql"SELECT concat_ws(' ', v.history, v.history_commits, v.history_changes) FROM revisions v JOIN repositories r ON r.current_revision_id = v.id")?
+}
+
+/// What readers may see: each commit with its parents and what it changed, oldest first.
+priv fn log_now() -> str needs { sql.Db } fails { sql.Error } {
+    said(sql"SELECT string_agg(concat_ws(' ', c.summary, '<' || (SELECT string_agg(p.summary, '+' ORDER BY l.position) FROM commit_parents l JOIN commits p ON p.id = l.parent_id WHERE l.commit_id = c.id) || '>', (SELECT string_agg(concat_ws(':', h.path, x.kind, x.entry), ',' ORDER BY h.path) FROM commit_changes x JOIN history_paths h ON h.id = x.path_id WHERE x.commit_id = c.id)), E'\n' ORDER BY c.id) FROM commits c JOIN repositories r ON r.id = c.repository_id JOIN revisions v ON v.id = r.current_revision_id WHERE c.id <= v.history_upto AND c.unreachable_since IS NULL")?
+}
+
+/// Asks for another job of the only repository and runs it.
+priv fn again(root: str, at: i64, limits: Limits, signals: std.sys.SignalWatcher) -> Ended needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+    let repository = sql"SELECT id FROM repositories".scalar<i64>()?
+    let _ = another_job(repository, at)?
+    run_next(root, limits, signals)?
+}
+
+const FIRST: str = "the first commit README.md:ADDED:FILE,src/main/kotlin/A.kt:ADDED:FILE,src/main/kotlin/B.kt:ADDED:FILE"
+
+@tag("db")
+test "a job stores the history, and the next one adds only what is new" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_commits")?) } {
+            migrated("t_commits")?
+            let (root, path) = fresh()?
+            let _ = git_in(path, ["checkout", "-q", "-b", "side"])?
+            put("${path}/side.yaml", "1\n")?
+            let _ = git_in(path, ["add", "side.yaml"])?
+            let _ = git_in(path, ["commit", "-q", "-m", "on the side\n\nCo-Authored-By: Ann <ann@example.test>\nCo-Authored-By: a <a@example.test>"])?
+            let _ = git_in(path, ["checkout", "-q", "main"])?
+            put("${path}/main.txt", "1\n")?
+            let _ = git_in(path, ["add", "main.txt"])?
+            let _ = git_in(path, ["commit", "-q", "-m", "on main"])?
+            let _ = git_in(path, ["merge", "-q", "--no-ff", "-m", "both", "side"])?
+            let _ = queued("repo", 10)?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                assert run_next(root, Limits.standard(), signals)? is .Published
+                assert history_now()? == "COMPLETE 4 5"
+                let first = "${FIRST}\non main <the first commit> main.txt:ADDED:FILE\non the side <the first commit> side.yaml:ADDED:FILE\nboth <on main+on the side>"
+                assert log_now()? == first
+                assert said(sql"SELECT string_agg(p.name || ' ' || p.email, ',' ORDER BY a.position) FROM commit_co_authors a JOIN commit_people p ON p.id = a.person_id")? == "Ann ann@example.test,a a@example.test"
+                assert said(sql"SELECT count(*)::TEXT FROM commit_people")? == "2"
+                assert said(sql"SELECT string_agg(DISTINCT concat_ws(' ', authored_at, committed_at), ',') FROM commits")? == "1700000000000 1700000000000"
+                assert said(sql"SELECT concat_ws(' ', files_done, files_total, commits_done, commits_total) FROM index_jobs")? == "2 2 4 4"
+                let rows = said(sql"SELECT string_agg(id::TEXT, ' ' ORDER BY id) FROM commits")?
+                let _ = git_in(path, ["rm", "-q", "main.txt"])?
+                let _ = git_in(path, ["commit", "-q", "-m", "less"])?
+                assert again(root, 20, Limits.standard(), signals)? is .Published
+                assert history_now()? == "COMPLETE 5 6"
+                assert log_now()? == "${first}\nless <both> main.txt:DELETED:FILE"
+                assert said(sql"SELECT string_agg(id::TEXT, ' ' ORDER BY id) FROM commits WHERE summary <> 'less'")? == rows
+                assert said(sql"SELECT concat_ws(' ', commits_done, commits_total) FROM index_jobs ORDER BY id DESC LIMIT 1")? == "1 1"
+                assert said(sql"SELECT count(*)::TEXT FROM history_paths")? == "5"
+            }
+            sql.exec_script("DROP SCHEMA t_commits CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a commit that a rewrite leaves behind is marked, and taken back when it is reached again" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_rewrite")?) } {
+            migrated("t_rewrite")?
+            let (root, path) = fresh()?
+            put("${path}/a.txt", "1\n")?
+            let _ = git_in(path, ["add", "a.txt"])?
+            let _ = git_in(path, ["commit", "-q", "-m", "before"])?
+            let old = git_in(path, ["rev-parse", "HEAD"])?
+            let _ = queued("repo", 10)?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                assert run_next(root, Limits.standard(), signals)? is .Published
+                let _ = git_in(path, ["commit", "-q", "--amend", "-m", "after"])?
+                assert again(root, 20, Limits.standard(), signals)? is .Published
+                assert log_now()? == "${FIRST}\nafter <the first commit> a.txt:ADDED:FILE"
+                assert said(sql"SELECT string_agg(summary, ',') FROM commits WHERE unreachable_since IS NOT NULL")? == "before"
+                let _ = git_in(path, ["reset", "-q", "--hard", old])?
+                assert again(root, 30, Limits.standard(), signals)? is .Published
+                assert log_now()? == "${FIRST}\nbefore <the first commit> a.txt:ADDED:FILE"
+                assert history_now()? == "COMPLETE 2 4"
+                assert said(sql"SELECT string_agg(summary, ',') FROM commits WHERE unreachable_since IS NOT NULL")? == "after"
+            }
+            sql.exec_script("DROP SCHEMA t_rewrite CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a marked commit outlives the ten minutes while a commit of an unfinished history descends from it" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_descends")?) } {
+            migrated("t_descends")?
+            let (root, path) = fresh()?
+            put("${path}/a.txt", "1\n")?
+            let _ = git_in(path, ["add", "a.txt"])?
+            let _ = git_in(path, ["commit", "-q", "-m", "branch"])?
+            let branch = git_in(path, ["rev-parse", "HEAD"])?
+            let _ = queued("repo", 10)?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                assert run_next(root, Limits.standard(), signals)? is .Published
+                let _ = git_in(path, ["reset", "-q", "--hard", "HEAD^"])?
+                assert again(root, 20, Limits.standard(), signals)? is .Published
+                // Back on the branch, with two commits more, of which the job stores one.
+                let _ = git_in(path, ["reset", "-q", "--hard", branch])?
+                for name in ["one", "two"] {
+                    put("${path}/$name.txt", "1\n")?
+                    let _ = git_in(path, ["add", "$name.txt"])?
+                    let _ = git_in(path, ["commit", "-q", "-m", name.clone()])?
+                }
+                let limits = small_batches()
+                // What is stored counts: four changes, and one more fits.
+                limits.changes = 5
+                assert again(root, 30, limits, signals)? is .Published
+                assert history_now()? == "TOO_LARGE"
+                let later = now_ms() + 3_600_000
+                while sweep(later)? {}
+                assert said(sql"SELECT string_agg(summary, ',' ORDER BY id) FROM commits")? == "the first commit,branch,one"
+                assert again(root, 40, Limits.standard(), signals)? is .Published
+                assert log_now()? == "${FIRST}\nbranch <the first commit> a.txt:ADDED:FILE\none <branch> one.txt:ADDED:FILE\ntwo <one> two.txt:ADDED:FILE"
+            }
+            sql.exec_script("DROP SCHEMA t_descends CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a history that cannot be stored costs no revision, and says why" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_gaps")?) } {
+            migrated("t_gaps")?
+            let (root, path) = fresh()?
+            put("${path}/a.txt", "1\n")?
+            let _ = git_in(path, ["add", "a.txt"])?
+            let _ = git_in(path, ["commit", "-q", "-m", "second"])?
+            let _ = queued("repo", 10)?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                let limits = Limits.standard()
+                limits.history_ns = 0
+                assert run_next(root, limits, signals)? is .Published
+                assert history_now()? == "INCOMPLETE" && files_of(current()?)? == SAMPLE_FILES
+                limits = Limits.standard()
+                limits.changes = 3
+                assert again(root, 20, limits, signals)? is .Published
+                assert history_now()? == "TOO_LARGE"
+                limits = Limits.standard()
+                limits.commits = 1
+                assert again(root, 30, limits, signals)? is .Published
+                assert history_now()? == "TOO_LARGE"
+                assert again(root, 40, Limits.standard(), signals)? is .Published
+                assert history_now()? == "COMPLETE 2 4"
+                // Rows that the database refuses would be refused at every index.
+                sql.exec_script("ALTER TABLE commits ADD CONSTRAINT refused CHECK (summary <> 'third')")?
+                let _ = git_in(path, ["commit", "-q", "--allow-empty", "-m", "third"])?
+                assert again(root, 45, Limits.standard(), signals)? is .Published
+                assert history_now()? == "UNREADABLE"
+                let _ = git_in(path, ["reset", "-q", "--hard", "HEAD^"])?
+                std.sys.Fs.write("${path}/.git/shallow", std.slice.to_vec<u8>("${git_in(path, ["rev-parse", "HEAD"])?}\n"))?
+                assert again(root, 50, Limits.standard(), signals)? is .Published
+                assert history_now()? == "SHALLOW"
+                std.sys.Fs.remove("${path}/.git/shallow")?
+                std.sys.Fs.remove(loose("${path}/.git", git_in(path, ["rev-parse", "HEAD^"])?))?
+                assert again(root, 60, Limits.standard(), signals)? is .Published
+                assert history_now()? == "UNREADABLE" && files_of(current()?)? == SAMPLE_FILES
+                // None of these took anything away.
+                assert said(sql"SELECT count(*)::TEXT FROM commits WHERE unreachable_since IS NULL")? == "2"
+            }
+            sql.exec_script("DROP SCHEMA t_gaps CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a job stopped in mid-history keeps the whole commits it stored, and a third attempt leaves history out" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_halfway")?) } {
+            migrated("t_halfway")?
+            let (root, path) = fresh()?
+            for i in 0..3 {
+                put("${path}/f$i.txt", "1\n")?
+                let _ = git_in(path, ["add", "f$i.txt"])?
+                let _ = git_in(path, ["commit", "-q", "-m", "c$i"])?
+            }
+            let _ = queued("repo", 10)?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                for left in [1i64, 2] {
+                    provide { Meddle("SET commits_done", .Stop, root) } {
+                        assert run_next(root, small_batches(), signals)? is .Released
+                    }
+                    assert said(sql"SELECT concat_ws(' ', count(*), (SELECT count(*) FROM commit_changes)) FROM commits")? == "$left ${left + 2}"
+                }
+                assert run_next(root, small_batches(), signals)? is .Published
+                assert history_now()? == "INCOMPLETE" && log_now()? == ""
+                // Ids that are forgotten after each batch are asked for again.
+                let forgetful = small_batches()
+                forgetful.known_bytes = 0
+                assert again(root, 20, forgetful, signals)? is .Published
+                assert history_now()? == "COMPLETE 4 6"
+                assert said(sql"SELECT concat_ws(' ', commits_done, commits_total) FROM index_jobs ORDER BY id DESC LIMIT 1")? == "2 2"
+            }
+            sql.exec_script("DROP SCHEMA t_halfway CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a claim that is lost or cancelled while its commits are written leaves none" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_fenced")?) } {
+            migrated("t_fenced")?
+            // Set by a trigger, since it has to happen between the first row and the last.
+            sql.exec_script("CREATE TABLE meanwhile (change TEXT); CREATE FUNCTION meddle() RETURNS trigger LANGUAGE plpgsql AS 'DECLARE c TEXT; BEGIN SELECT change INTO c FROM meanwhile; IF c IS NOT NULL THEN EXECUTE c; END IF; RETURN NEW; END'; CREATE TRIGGER meddle AFTER INSERT ON commits FOR EACH ROW EXECUTE FUNCTION meddle()")?
+            let _ = queued("a", 10)?
+            let mine = claimed("w", now_ms())?
+            let ledger = Ledger { paths: std.BTreeMap.new(), bytes: 0, people: std.BTreeMap.new() }
+            let who = person("a", "a@example.test")
+            let author = sql"INSERT INTO commit_people (repository_id, name, email) VALUES (${mine.repository}, 'a', 'a@example.test') RETURNING id".scalar<i64>()?
+            ledger.people.insert(person_key(who), author)
+            let batch: Vec<NewCommit> = [NewCommit { oid: "abc", parents: [], author: who, co_authors: [], authored_at: 1, committed_at: 1, summary: "s", changes: [], unlisted: 0 }]
+            let stored: std.BTreeMap<str, i64> = std.BTreeMap.new()
+            for change in ["UPDATE index_jobs SET lease_owner = ''other''", "UPDATE index_jobs SET cancel_requested_at = 5"] {
+                sql.exec_script("DELETE FROM meanwhile; INSERT INTO meanwhile VALUES ('$change')")?
+                assert !write_commits(mine, batch, ledger, mut stored, 1, Limits.standard())?
+                assert said(sql"SELECT count(*)::TEXT FROM commits")? == "0" && !stored.contains("abc")
+            }
+            sql.exec_script("DELETE FROM meanwhile")?
+            assert write_commits(mine, batch, ledger, mut stored, 1, Limits.standard())?
+            assert said(sql"SELECT count(*)::TEXT FROM commits")? == "1" && stored.contains("abc")
+            sql.exec_script("DROP SCHEMA t_fenced CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a job waits for a sweep of its repository, and not for ever" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_waits")?) } {
+            migrated("t_waits")?
+            let _ = queued("a", 10)?
+            let repository = sql"SELECT id FROM repositories".scalar<i64>()?
+            sql.tx_write(|mut tx| {
+                let _ = tx.scalar<i64>(sql"SELECT id FROM repositories WHERE id = $repository FOR NO KEY UPDATE")?
+                provide { std.sys.Stdio.Null } { assert !after_sweep(repository) }
+            })?
+            provide { std.sys.Stdio.Null } { assert after_sweep(repository) }
+            sql.exec_script("DROP SCHEMA t_waits CASCADE")?
+        }
+    }
+}

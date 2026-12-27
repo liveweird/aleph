@@ -1,0 +1,420 @@
+/// Storing the history of a repository: what the tables ask of a writer is in the comment of
+/// migration 8 (`history_tables.blood`). A job adds the commits that are not stored yet, a batch in
+/// one transaction, so the next job goes on where one stopped. Publishing the revision is what makes
+/// them count.
+namespace aleph_worker
+
+/// How the reading of the history ended, for the transaction that publishes the revision.
+pub struct HistoryEnd {
+    /// `None` when all of it is stored.
+    pub gap: Option<HistoryGap>,
+    /// The commits stored in this job.
+    pub added: u64,
+    /// Those stored that the revision's commit no longer reaches, and those it reaches again.
+    pub gone: Vec<i64>,
+    pub back: Vec<i64>,
+}
+
+pub fn without_history(gap: HistoryGap) -> HistoryEnd { HistoryEnd { gap: .Some(gap), added: 0, gone: [], back: [] } }
+
+/// A commit read from Git, to be stored.
+priv struct NewCommit {
+    oid: str,
+    /// By their ids in Git: one may be in the same batch.
+    parents: Vec<str>,
+    author: Person,
+    co_authors: Vec<Person>,
+    authored_at: i64,
+    committed_at: i64,
+    summary: str,
+    changes: Vec<Change>,
+    unlisted: u64,
+}
+
+@derive(sql.Row)
+priv struct StoredCommit {
+    id: i64,
+    oid: str,
+    unreachable: bool,
+    files_changed: i64,
+}
+
+@derive(sql.Row)
+priv struct PersonRow { id: i64, name: str, email: str }
+
+@derive(sql.Row)
+priv struct PathRow { id: i64, path: str }
+
+/// The commits of one transaction, unless their changes fill it first.
+priv const COMMITS_PER_BATCH: u64 = 100
+priv const STORED_PAGE: i64 = 20_000
+priv const MARKS_PER_STATEMENT: u64 = 2_000
+/// From this attempt on a job leaves the history out: it may be what ended the worker.
+priv const LAST_ATTEMPT_WITH_HISTORY: i64 = 2
+
+/// Every stored commit of a repository, those no longer reachable included.
+priv fn stored_commits(repository: i64) -> Vec<StoredCommit> needs { sql.Db } fails { sql.Error } {
+    let found: Vec<StoredCommit> = []
+    let after = ""
+    loop {
+        let page = sql"SELECT id, oid, unreachable_since IS NOT NULL AS unreachable, files_changed::BIGINT AS files_changed FROM commits WHERE repository_id = $repository AND oid > $after ORDER BY oid LIMIT $STORED_PAGE".query_as<StoredCommit>()?
+        let full = page.len().to_i64() == STORED_PAGE
+        if page.len() > 0 { after = page[page.len() - 1].oid.clone() }
+        for row in move page { found.push(row) }
+        if !full { return found }
+    }
+}
+
+/// Starts the phase, over `total` commits.
+priv fn reading_history(claim: Claim, total: Option<u64>) -> bool needs { sql.Db } fails { sql.Error } {
+    let commits: Option<i64> = match total { .Some(count) => .Some(count.to_i64()), .None => .None }
+    sql"UPDATE index_jobs SET phase = 'HISTORY', commits_total = ${commits}, commits_done = 0 WHERE id = ${claim.job} AND lease_owner = ${claim.owner} AND attempt = ${claim.attempt} AND status = 'RUNNING' AND cancel_requested_at IS NULL".exec()? == 1
+}
+
+/// The ids of the paths and people met by this job. Emptied when it takes too much memory: an id
+/// can be asked for again.
+priv struct Ledger {
+    paths: std.BTreeMap<str, i64>,
+    /// The bytes of what is in both.
+    bytes: u64,
+    people: std.BTreeMap<str, i64>,
+}
+
+priv fn Ledger.new() -> Ledger { Ledger { paths: std.BTreeMap.new(), bytes: 0, people: std.BTreeMap.new() } }
+
+priv fn person_key(who: Person) -> str { "${who.email}\n${who.name}" }
+
+/// The end of the slice of at most `most` that starts at `from`.
+priv fn slice_end(from: u64, len: u64, most: u64) -> u64 { if len - from > most { from + most } else { len } }
+
+/// Gives every person and path of the batch an id, a slice in one statement and each on its own, so
+/// that nothing is locked for long. One without a commit does no harm.
+priv fn Duty.name_rows(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, batch: Vec<NewCommit>, mut ledger: Ledger) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    if ledger.bytes > running.limits.known_bytes { ledger = Ledger.new() }
+    let repository = running.claim.repository
+    let most = running.limits.batch_rows
+    let names: Vec<str> = []
+    let emails: Vec<str> = []
+    let paths: Vec<str> = []
+    for commit in batch {
+        let people: Vec<Person> = [commit.author.clone()]
+        for who in commit.co_authors { people.push(who.clone()) }
+        for who in people {
+            let key = person_key(who)
+            if ledger.people.contains(key) { continue }
+            ledger.bytes += key.len()
+            ledger.people.insert(key, 0)
+            names.push(who.name.clone())
+            emails.push(who.email.clone())
+        }
+        for change in commit.changes {
+            if ledger.paths.contains(change.path) { continue }
+            ledger.paths.insert(change.path.clone(), 0)
+            ledger.bytes += change.path.len()
+            paths.push(change.path.clone())
+        }
+    }
+    let from: u64 = 0
+    while from < names.len() {
+        let to = slice_end(from, names.len(), most)
+        let some_names = text_array(names[from..to])
+        let some_emails = text_array(emails[from..to])
+        let _ = sql"INSERT INTO commit_people (repository_id, name, email) SELECT $repository, n, e FROM unnest(CAST($some_names AS TEXT[]), CAST($some_emails AS TEXT[])) AS new (n, e) ON CONFLICT DO NOTHING".exec()?
+        for row in sql"SELECT p.id, p.name, p.email FROM unnest(CAST($some_names AS TEXT[]), CAST($some_emails AS TEXT[])) AS asked (n, e) JOIN commit_people p ON p.repository_id = $repository AND p.email = e AND p.name = n".query_as<PersonRow>()? {
+            ledger.people.insert("${row.email}\n${row.name}", row.id)
+        }
+        from = to
+    }
+    from = 0
+    while from < paths.len() {
+        duty.keep(signals, mut running)?
+        let to = slice_end(from, paths.len(), most)
+        let some = text_array(paths[from..to])
+        let _ = sql"INSERT INTO history_paths (repository_id, path) SELECT $repository, p FROM unnest(CAST($some AS TEXT[])) AS new (p) ON CONFLICT DO NOTHING".exec()?
+        for row in sql"SELECT h.id, h.path FROM unnest(CAST($some AS TEXT[])) AS asked (p) JOIN history_paths h ON h.repository_id = $repository AND h.path = p".query_as<PathRow>()? {
+            ledger.paths.insert(row.path.clone(), row.id)
+        }
+        from = to
+    }
+}
+
+@derive(sql.Row)
+priv struct IdRow { id: i64, oid: str }
+
+/// The rows of a commit, with the ids of what they point to.
+priv struct ChangeRow { commit: i64, path: i64, kind: str, entry: str, before: Option<git.Oid>, after: Option<git.Oid> }
+@derive(Copy)
+priv struct LinkRow { commit: i64, position: i64, other: i64 }
+
+/// Adds a batch of commits with all that belongs to them, and their ids to `stored`. False, and
+/// nothing written, when the job may not go on. `done` is how many commits the phase has done then.
+/// The claim is renewed before and fenced at the end: the row of the job stays free meanwhile, so that
+/// a large commit does not hold up whoever cancels the job.
+priv fn write_commits(
+    claim: Claim, batch: Vec<NewCommit>, ledger: Ledger, mut stored: std.BTreeMap<str, i64>, done: u64, limits: Limits,
+) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if !held(claim, now_ms(), limits.lease_ms)? { return false }
+    let commits = done.to_i64()
+    let written: Result<Vec<IdRow>, sql.Error> = try sql.tx_write(|mut tx| -> Vec<IdRow> {
+        provide { sql.InTx(tx.id()) } {
+            let ids = insert_batch(claim.repository, batch, ledger, stored, limits.batch_rows)?
+            // Nothing of it may stay for a job that is no longer ours.
+            if !held(claim, now_ms(), limits.lease_ms)? { fail sql.Error.NotFound }
+            let _ = sql"UPDATE index_jobs SET commits_done = $commits WHERE id = ${claim.job}".exec()?
+            ids
+        }
+    })
+    match written {
+        .Ok(ids) => {
+            for row in ids { stored.insert(row.oid.clone(), row.id) }
+            true
+        },
+        .Err(sql.Error.NotFound) => false,
+        .Err(e) => fail e,
+    }
+}
+
+/// An id that must be there. Without it a row would point at nothing, and nobody would notice.
+priv fn known(id: Option<i64>) -> i64 fails { sql.Error } {
+    match id { .Some(found) => if found > 0 { found } else { fail sql.Error.Constraint }, .None => fail sql.Error.Constraint }
+}
+
+priv fn insert_batch(
+    repository: i64, batch: Vec<NewCommit>, ledger: Ledger, stored: std.BTreeMap<str, i64>, batch_rows: u64,
+) -> Vec<IdRow> needs { sql.Db } fails { sql.Error } {
+    let authors: Vec<i64> = []
+    for commit in batch { authors.push(known(ledger.people.get_cloned(person_key(commit.author)))?) }
+    let columns: Vec<str> = ["repository_id", "oid", "author_id", "authored_at", "committed_at", "summary", "files_changed", "unlisted_changes"]
+    let next: u64 = 0
+    let _ = sql.insert_many("commits", columns.view_of(), batch.view_of(), |commit, mut values| {
+        values.push(sql.int(repository))
+        values.push(sql.text(commit.oid))
+        values.push(sql.int(authors[next]))
+        next += 1
+        values.push(sql.int(commit.authored_at))
+        values.push(sql.int(commit.committed_at))
+        values.push(sql.text(commit.summary))
+        values.push(sql.int(commit.changes.len().to_i64()))
+        values.push(sql.int(commit.unlisted.to_i64()))
+    })?
+    let oids: Vec<str> = []
+    for commit in batch { oids.push(commit.oid.clone()) }
+    let asked = text_array(oids.view_of())
+    let ids = sql"SELECT id, oid FROM commits WHERE repository_id = $repository AND oid = ANY(CAST($asked AS TEXT[]))".query_as<IdRow>()?
+    let fresh: std.BTreeMap<str, i64> = std.BTreeMap.new()
+    for row in ids { fresh.insert(row.oid.clone(), row.id) }
+    let parents: Vec<LinkRow> = []
+    let co_authors: Vec<LinkRow> = []
+    let changes: Vec<ChangeRow> = []
+    for commit in batch {
+        let id = known(fresh.get_cloned(commit.oid))?
+        for i in 0..commit.parents.len() {
+            let parent = fresh.get_cloned(commit.parents[i]) ?? known(stored.get_cloned(commit.parents[i]))?
+            parents.push(LinkRow { commit: id, position: i.to_i64(), other: parent })
+        }
+        for i in 0..commit.co_authors.len() {
+            let who = known(ledger.people.get_cloned(person_key(commit.co_authors[i])))?
+            co_authors.push(LinkRow { commit: id, position: i.to_i64(), other: who })
+        }
+        for change in commit.changes {
+            let path = known(ledger.paths.get_cloned(change.path))?
+            changes.push(ChangeRow { commit: id, path, kind: change_word(change.kind), entry: entry_word(change.entry), before: change.before, after: change.after })
+        }
+    }
+    insert_links("commit_parents", "parent_id", parents, batch_rows)?
+    insert_links("commit_co_authors", "person_id", co_authors, batch_rows)?
+    let change_columns: Vec<str> = ["commit_id", "path_id", "kind", "entry", "before_oid", "after_oid"]
+    let from: u64 = 0
+    while from < changes.len() {
+        let to = slice_end(from, changes.len(), batch_rows)
+        let _ = sql.insert_many("commit_changes", change_columns.view_of(), changes[from..to], |row, mut values| {
+            values.push(sql.int(row.commit))
+            values.push(sql.int(row.path))
+            values.push(sql.text(row.kind))
+            values.push(sql.text(row.entry))
+            values.push(match row.before { .Some(oid) => sql.text(oid.to_hex()), .None => sql.null() })
+            values.push(match row.after { .Some(oid) => sql.text(oid.to_hex()), .None => sql.null() })
+        })?
+        from = to
+    }
+    ids
+}
+
+priv fn insert_links(table: str, other: str, rows: Vec<LinkRow>, batch_rows: u64) needs { sql.Db } fails { sql.Error } {
+    let columns: Vec<str> = ["commit_id", "position", other.clone()]
+    let from: u64 = 0
+    while from < rows.len() {
+        let to = slice_end(from, rows.len(), batch_rows)
+        let _ = sql.insert_many(table, columns.view_of(), rows[from..to], |row, mut values| {
+            values.push(sql.int(row.commit))
+            values.push(sql.int(row.position))
+            values.push(sql.int(row.other))
+        })?
+        from = to
+    }
+}
+
+/// What a job keeps of its running time for the steps after the history.
+priv const RESERVED_MS: i64 = 600_000
+
+/// How long this job may read history: no more than half of what is left of its running time once
+/// the steps that follow have theirs, so that the history does not cost the revision.
+priv fn history_budget(claim: Claim, limits: Limits) -> u64 needs { sql.Db } fails { sql.Error } {
+    let ran = sql"SELECT running_ms FROM index_jobs WHERE id = ${claim.job}".scalar<i64>()?
+    let last = limits.max_job_ms - RESERVED_MS
+    let left = if ran >= last { 0 } else { (last - ran) / 2 }
+    let half = left.to_u64() * 1_000_000
+    if half < limits.history_ns { half } else { limits.history_ns }
+}
+
+/// Stores the commits that are not there yet. Whatever is wrong with the history itself is an
+/// answer; a stop, a cancel, a lost lease and a database that fails end the job as anywhere.
+pub fn Duty.record_history(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, mut opened: Opened) -> HistoryEnd needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    if running.claim.attempt > LAST_ATTEMPT_WITH_HISTORY { return without_history(.Incomplete) }
+    let started = std.sys.Clock.now()
+    let budget = history_budget(running.claim, running.limits)?
+    let ended: HistoryEnd = try { duty.follow_history(signals, mut running, mut opened, started + budget)? } catch {
+        NoHistory { gap } => without_history(gap),
+        // Rows the database refuses would be refused at every index, and the code would never be shown.
+        sql.Error.UniqueViolation => refused_history(running.claim.job),
+        sql.Error.ForeignKeyViolation => refused_history(running.claim.job),
+        sql.Error.Constraint => refused_history(running.claim.job),
+        _ => ?,
+    }
+    let word = match ended.gap { .Some(gap) => gap_word(gap), .None => "COMPLETE" }
+    std.sys.Stdio.eprintln("level=info job=${running.claim.job} history=${word} added=${ended.added} gone=${ended.gone.len()} history_ms=${(std.sys.Clock.now() - started) / 1_000_000}")
+    ended
+}
+
+priv fn refused_history(job: i64) -> HistoryEnd needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("level=error job=${job} history=refused cause=constraint")
+    without_history(.Unreadable)
+}
+
+/// Waits for a sweep of this repository that is under way in another worker. One that starts later sees
+/// that the job runs, and leaves the commits alone.
+priv fn after_sweep(repository: i64) -> bool needs { sql.Db, std.sys.Stdio } {
+    try {
+        let _ = sql.tx_write(|mut tx| -> Option<i64> {
+            tx.scalar_opt<i64>(sql"SELECT id FROM repositories WHERE id = $repository FOR NO KEY UPDATE")?
+        })?
+        true
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("level=warn repository=${repository} history=waiting cause=row_locked_or_database_gone")
+            false
+        },
+    }
+}
+
+priv fn in_time(until: u64) needs { std.sys.Clock } fails { NoHistory } {
+    if std.sys.Clock.now() >= until { fail no_history(.Incomplete) }
+}
+
+priv fn Duty.follow_history(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, mut opened: Opened, until: u64) -> HistoryEnd needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, sql.Error, std.sys.IoError } {
+    if !reading_history(running.claim, .None)? { fail halt_of(running)? }
+    let ancestry = Ancestry.new(mut opened, running.limits)?
+    while ancestry.step(mut opened)? {
+        duty.keep(signals, mut running)?
+        in_time(until)?
+    }
+    if !after_sweep(running.claim.repository) { fail no_history(.Incomplete) }
+    let reached: std.BTreeSet<str> = std.BTreeSet.new()
+    for commit in ancestry.commits { reached.insert(commit.oid.to_hex()) }
+    let stored: std.BTreeMap<str, i64> = std.BTreeMap.new()
+    let ended = HistoryEnd { gap: .None, added: 0, gone: [], back: [] }
+    let changes: u64 = 0
+    for row in stored_commits(running.claim.repository)? {
+        stored.insert(row.oid.clone(), row.id)
+        if reached.contains(row.oid) {
+            changes += row.files_changed.to_u64()
+            if row.unreachable { ended.back.push(row.id) }
+        } else if !row.unreachable {
+            ended.gone.push(row.id)
+        }
+    }
+    let missing: u64 = 0
+    for commit in ancestry.commits { if !stored.contains(commit.oid.to_hex()) { missing += 1 } }
+    if !reading_history(running.claim, .Some(missing))? { fail halt_of(running)? }
+    let ledger = Ledger.new()
+    let batch: Vec<NewCommit> = []
+    let rows: u64 = 0
+    for i in 0..ancestry.commits.len() {
+        let last = i + 1 == ancestry.commits.len()
+        if !stored.contains(ancestry.commits[i].oid.to_hex()) {
+            let next = duty.read_change(signals, mut running, mut opened, ancestry, ancestry.commits[i], until)?
+            changes += next.changes.len()
+            if changes > running.limits.changes { fail no_history(.TooLarge) }
+            rows += next.changes.len()
+            batch.push(next)
+            ended.added += 1
+        }
+        if batch.len() == 0 || !(last || rows >= running.limits.batch_rows || batch.len() >= COMMITS_PER_BATCH) { continue }
+        duty.name_rows(signals, mut running, batch, mut ledger)?
+        if !write_commits(running.claim, batch, ledger, mut stored, ended.added, running.limits)? { fail halt_of(running)? }
+        batch = []
+        rows = 0
+    }
+    ended
+}
+
+/// Reads one commit and what it changed.
+priv fn Duty.read_change(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, mut opened: Opened, ancestry: Ancestry, walked: Walked, until: u64) -> NewCommit needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, std.sys.IoError } {
+    let commit = readable(try opened.read_commit(walked.oid))?
+    let trees: Vec<git.Oid> = []
+    let parents: Vec<str> = []
+    // A commit that changes nothing is compared in no step, and one can have many parents.
+    duty.keep(signals, mut running)?
+    in_time(until)?
+    for place in walked.parents {
+        duty.keep(signals, mut running)?
+        let parent = ancestry.commits[place].oid
+        trees.push(readable(try opened.read_commit(parent))?.tree)
+        parents.push(parent.to_hex())
+    }
+    let comparison = Comparison.new(commit.tree, trees.view_of(), running.limits)
+    while comparison.step(mut opened)? {
+        duty.keep(signals, mut running)?
+        in_time(until)?
+    }
+    NewCommit {
+        oid: walked.oid.to_hex(), parents, author: person(commit.author.name, commit.author.email),
+        co_authors: co_authors(commit.message), authored_at: commit_millis(commit.author.timestamp),
+        committed_at: commit_millis(commit.committer.timestamp), summary: summary_of(commit.summary),
+        changes: comparison.changes, unlisted: comparison.unlisted,
+    }
+}
+
+/// Records on a revision how its history ended, and marks what it no longer reaches. Runs inside the
+/// transaction that publishes it.
+pub fn close_history(repository: i64, revision: i64, ended: HistoryEnd, now: i64) needs { sql.Db } fails { sql.Error } {
+    if ended.gap is .Some(gap) {
+        let _ = sql"UPDATE revisions SET history = ${gap_word(gap)} WHERE id = $revision".exec()?
+        return
+    }
+    // In slices, since the time limit is one for each statement: a rewrite can leave every commit behind.
+    let from: u64 = 0
+    while from < ended.gone.len() {
+        let to = slice_end(from, ended.gone.len(), MARKS_PER_STATEMENT)
+        let gone = id_array(ended.gone[from..to])
+        let _ = sql"UPDATE commits SET unreachable_since = $now WHERE id = ANY(CAST($gone AS BIGINT[])) AND unreachable_since IS NULL".exec()?
+        from = to
+    }
+    let revived: i64 = 0
+    from = 0
+    while from < ended.back.len() {
+        let to = slice_end(from, ended.back.len(), MARKS_PER_STATEMENT)
+        let back = id_array(ended.back[from..to])
+        revived += sql"UPDATE commits SET unreachable_since = NULL WHERE id = ANY(CAST($back AS BIGINT[]))".exec()?
+        from = to
+    }
+    // Swept since the job looked: then the revision would claim a history that is not there.
+    if revived != ended.back.len().to_i64() { fail sql.Error.NotFound }
+    let _ = sql"UPDATE revisions v SET history = 'COMPLETE', history_upto = c.upto, history_commits = c.commits, history_changes = c.changes FROM (SELECT COALESCE(max(id), 0)::BIGINT AS upto, count(*) AS commits, COALESCE(sum(files_changed), 0)::BIGINT AS changes FROM commits WHERE repository_id = $repository AND unreachable_since IS NULL) c WHERE v.id = $revision".exec()?
+}
+
+priv fn id_array(ids: [i64]) -> str {
+    let words: Vec<str> = []
+    for id in ids { words.push("$id") }
+    "{${std.text.join(words, ",")}}"
+}

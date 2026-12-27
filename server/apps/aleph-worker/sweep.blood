@@ -6,6 +6,8 @@ namespace aleph_worker
 priv const KEEP_DISCARDED_MS: i64 = 600_000
 /// The most rows one statement deletes.
 priv const SWEEP_ROWS: i64 = 5_000
+/// The most commits one step deletes.
+priv const SWEEP_COMMITS: i64 = 100
 /// The most repositories one step retires the revision of.
 priv const RETIRE_REPOSITORIES: i64 = 100
 
@@ -13,7 +15,85 @@ priv const RETIRE_REPOSITORIES: i64 = 100
 pub fn sweep(now: i64) -> bool needs { sql.Db } fails { sql.Error } {
     let retired = retire(now)?
     let swept = sweep_revision(now)?
-    retired || swept
+    let forgotten = sweep_history(now)?
+    retired || swept || forgotten
+}
+
+/// Deletes commits that no revision reaches any more, and the history of removed repositories: whole
+/// commits, the youngest first, so that the parents of one that is there are there too.
+///
+/// That only holds if every descendant of a commit to be deleted may be deleted as well. So the marked
+/// commits of a repository go all or none: not while a mark is younger than the time they are kept, not
+/// while there are commits of a job that did not publish a whole history, which may descend from them,
+/// and not while a job runs, which may reach them again.
+priv fn sweep_history(now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let oldest = now - KEEP_DISCARDED_MS
+    sql.tx_write(|mut tx| -> bool {
+        // Asked every two seconds, and a removed repository stays: with a plain `EXISTS` PostgreSQL reads all
+        // commits to find that it has none. The first one at or after its id is one step in an index.
+        let removed: Option<i64> = tx.scalar_opt<i64>(sql"SELECT r.id FROM repositories r WHERE r.marked_as_deleted AND ((SELECT c.repository_id FROM commits c WHERE c.repository_id >= r.id ORDER BY c.repository_id LIMIT 1) = r.id OR (SELECT h.repository_id FROM history_paths h WHERE h.repository_id >= r.id ORDER BY h.repository_id LIMIT 1) = r.id OR (SELECT p.repository_id FROM commit_people p WHERE p.repository_id >= r.id ORDER BY p.repository_id LIMIT 1) = r.id) AND NOT EXISTS (SELECT 1 FROM index_jobs j WHERE j.repository_id = r.id AND j.status = 'RUNNING') ORDER BY r.id LIMIT 1 FOR NO KEY UPDATE OF r SKIP LOCKED")?
+        if removed is .Some(repository) {
+            if provide { sql.InTx(tx.id()) } { is_running(repository)? } { return false }
+            if provide { sql.InTx(tx.id()) } { delete_youngest(repository, sql.frag("TRUE"))? } { return true }
+            let _ = tx.exec(sql"DELETE FROM history_paths WHERE id = ANY(ARRAY(SELECT id FROM history_paths WHERE repository_id = $repository LIMIT $SWEEP_ROWS))")?
+            let _ = tx.exec(sql"DELETE FROM commit_people WHERE id = ANY(ARRAY(SELECT id FROM commit_people WHERE repository_id = $repository LIMIT $SWEEP_ROWS))")?
+            return true
+        }
+        let left: Option<i64> = tx.scalar_opt<i64>(sql"SELECT r.id FROM repositories r WHERE ${may_forget(oldest)} ORDER BY r.id LIMIT 1 FOR NO KEY UPDATE OF r SKIP LOCKED")?
+        let .Some(repository) = left else { return false }
+        provide { sql.InTx(tx.id()) } {
+            // Asked again under the lock: a whole job may have run since the answer.
+            let still = sql"SELECT EXISTS (SELECT 1 FROM repositories r WHERE r.id = $repository AND ${may_forget(oldest)})".scalar<bool>()?
+            still && delete_youngest(repository, sql.frag("unreachable_since IS NOT NULL"))?
+        }
+    })?
+}
+
+/// Whether the marked commits of a repository `r` may go, as [[sweep_history]] says.
+priv fn may_forget(oldest: i64) -> sql.Query {
+    sql"NOT r.marked_as_deleted AND EXISTS (SELECT 1 FROM commits c WHERE c.repository_id = r.id AND c.unreachable_since <= $oldest) AND NOT EXISTS (SELECT 1 FROM commits c WHERE c.repository_id = r.id AND c.unreachable_since > $oldest) AND NOT EXISTS (SELECT 1 FROM commits c WHERE c.repository_id = r.id AND c.unreachable_since IS NULL AND c.id > (SELECT COALESCE(max(v.history_upto), 0) FROM revisions v WHERE v.repository_id = r.id)) AND NOT EXISTS (SELECT 1 FROM index_jobs j WHERE j.repository_id = r.id AND j.status = 'RUNNING')"
+}
+
+/// Asked again once the row of the repository is locked: a job claimed before that is seen now, and one
+/// claimed later waits for this transaction before it looks at the commits (`after_sweep`).
+priv fn is_running(repository: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS (SELECT 1 FROM index_jobs WHERE repository_id = $repository AND status = 'RUNNING')".scalar<bool>()?
+}
+
+@derive(Copy, sql.Row)
+priv struct Doomed { id: i64, changes: i64 }
+
+/// Deletes the youngest commits that `which` allows, with all that belongs to them: as many as have
+/// `SWEEP_ROWS` changes together, and one at least. False when there is none.
+priv fn delete_youngest(repository: i64, which: sql.Query) -> bool needs { sql.Db } fails { sql.Error } {
+    let youngest = sql"SELECT id, files_changed::BIGINT AS changes FROM commits WHERE repository_id = $repository AND ${which} ORDER BY id DESC LIMIT $SWEEP_COMMITS".query_as<Doomed>()?
+    let ids: Vec<str> = []
+    let changes: i64 = 0
+    for commit in youngest {
+        if ids.len() > 0 && changes + commit.changes > SWEEP_ROWS { break }
+        changes += commit.changes
+        ids.push("${commit.id}")
+    }
+    if ids.len() == 0 { return false }
+    if changes > SWEEP_ROWS { delete_changes(youngest[0].id)? }
+    let chosen = "{${std.text.join(ids, ",")}}"
+    let _ = sql"DELETE FROM commit_changes WHERE commit_id = ANY(CAST($chosen AS BIGINT[]))".exec()?
+    let _ = sql"DELETE FROM commit_parents WHERE commit_id = ANY(CAST($chosen AS BIGINT[]))".exec()?
+    let _ = sql"DELETE FROM commit_co_authors WHERE commit_id = ANY(CAST($chosen AS BIGINT[]))".exec()?
+    let _ = sql"DELETE FROM commits WHERE id = ANY(CAST($chosen AS BIGINT[]))".exec()?
+    true
+}
+
+/// Deletes the changes of one commit that has more than one statement should delete. Each goes on after
+/// the last path of the one before, so that none walks over what is already deleted.
+priv fn delete_changes(commit: i64) needs { sql.Db } fails { sql.Error } {
+    let after: i64 = 0
+    loop {
+        let last = sql"SELECT max(path_id) FROM (SELECT path_id FROM commit_changes WHERE commit_id = $commit AND path_id > $after ORDER BY path_id LIMIT $SWEEP_ROWS) slice".scalar<Option<i64>>()?
+        let .Some(upto) = last else { return }
+        let _ = sql"DELETE FROM commit_changes WHERE commit_id = $commit AND path_id > $after AND path_id <= $upto".exec()?
+        after = upto
+    }
 }
 
 /// Deletes a batch of the large rows of one revision: one that is half swept, or else the one

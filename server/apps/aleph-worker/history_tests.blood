@@ -1,0 +1,212 @@
+namespace aleph_worker
+
+/// The walk from `HEAD`, or the gap it ended with.
+priv fn walked(path: str, limits: Limits) -> Result<Ancestry, str> needs { std.sys.Fs } {
+    try {
+        let opened = open_head("${path}/.git")?
+        let ancestry = Ancestry.new(mut opened, limits)?
+        while ancestry.step(mut opened)? {}
+        .Ok(ancestry)
+    } catch {
+        NoHistory { gap } => .Err("${gap}"),
+        Failure { problem, detail } => .Err("${problem_code(problem)}${detail}"),
+    }
+}
+
+/// What the commit at `HEAD` changed, a path a line in order of the paths, and how many could not
+/// be listed; or why it was not read.
+priv fn changed(path: str, limits: Limits) -> str needs { std.sys.Fs } {
+    try {
+        let opened = open_head("${path}/.git")?
+        let commit = opened.read_commit(opened.head)?
+        let parents: Vec<git.Oid> = []
+        for parent in commit.parents { parents.push(opened.read_commit(parent)?.tree) }
+        let comparison = Comparison.new(commit.tree, parents.view_of(), limits)
+        while comparison.step(mut opened)? {}
+        let lines: Vec<str> = []
+        for change in comparison.changes {
+            let sides = "${if change.before is .Some(_) { "b" } else { "-" }}${if change.after is .Some(_) { "a" } else { "-" }}"
+            lines.push("${change.path} ${change_word(change.kind)} ${entry_word(change.entry)} $sides")
+        }
+        lines.sort()
+        if comparison.unlisted > 0 { lines.push("unlisted ${comparison.unlisted}") }
+        std.text.join(lines, "\n")
+    } catch {
+        NoHistory { gap } => "${gap}",
+        Failure { problem, detail } => "${problem_code(problem)}${detail}",
+    }
+}
+
+test "the walk gives every commit once, parents before children" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (_, path) = fresh()?
+        let _ = git_in(path, ["checkout", "-q", "-b", "side"])?
+        put("${path}/side.txt", "1\n")?
+        commit_all(path, "on the side")?
+        let _ = git_in(path, ["checkout", "-q", "main"])?
+        put("${path}/main.txt", "1\n")?
+        commit_all(path, "on main")?
+        let _ = git_in(path, ["merge", "-q", "--no-ff", "-m", "both", "side"])?
+        let .Ok(ancestry) = walked(path, Limits.standard()) else { assert false; return }
+        let ids: Vec<str> = []
+        for i in 0..ancestry.commits.len() {
+            ids.push(ancestry.commits[i].oid.to_hex())
+            for parent in ancestry.commits[i].parents { assert parent < i }
+        }
+        assert ancestry.commits[3].parents.len() == 2
+        assert ids[3] == git_in(path, ["rev-parse", "HEAD"])?
+        assert ids[ancestry.commits[3].parents[0]] == git_in(path, ["rev-parse", "HEAD^1"])?
+        assert ids[ancestry.commits[3].parents[1]] == git_in(path, ["rev-parse", "HEAD^2"])?
+        ids.sort()
+        let real = std.text.split(git_in(path, ["rev-list", "HEAD"])?, "\n")
+        real.sort()
+        assert ids == real
+    }
+}
+
+test "a history that is too long, shallow or damaged is refused as a whole" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (root, path) = fresh()?
+        put("${path}/b.txt", "1\n")?
+        commit_all(path, "second")?
+        let limits = Limits.standard()
+        limits.commits = 2
+        assert walked(path, limits) is .Ok(_)
+        limits.commits = 1
+        let .Err(long) = walked(path, limits) else { assert false; return }
+        assert long == "HistoryGap.TooLarge"
+        let _ = git_in(root, ["clone", "-q", "--depth", "1", "file://${path}", "short"])?
+        let .Err(short) = walked("${root}/short", Limits.standard()) else { assert false; return }
+        assert short == "HistoryGap.Shallow"
+        std.sys.Fs.remove(loose("${path}/.git", git_in(path, ["rev-parse", "HEAD^"])?))?
+        let .Err(damaged) = walked(path, Limits.standard()) else { assert false; return }
+        assert damaged == "HistoryGap.Unreadable"
+    }
+}
+
+test "a commit that names a parent without end is refused" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (root, path) = fresh()?
+        let parent = git_in(path, ["rev-parse", "HEAD"])?
+        let tree = git_in(path, ["rev-parse", "HEAD^{tree}"])?
+        for (count, refused) in [(100u64, false), (101, true)] {
+            let text = "tree $tree\n"
+            for _ in 0..count { text.push("parent $parent\n") }
+            text.push("author a <a@example.test> 1700000000 +0000\ncommitter a <a@example.test> 1700000000 +0000\n\nmany\n")
+            put("${root}/commit", text)?
+            let made = git_in(path, ["hash-object", "-w", "-t", "commit", "${root}/commit"])?
+            let _ = git_in(path, ["update-ref", "HEAD", made])?
+            match walked(path, Limits.standard()) {
+                .Ok(ancestry) => { assert !refused && ancestry.commits.len() == 2 },
+                .Err(gap) => { assert refused && gap == "HistoryGap.TooLarge" },
+            }
+        }
+    }
+}
+
+test "the first commit adds every file, of any type" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (_, path) = fresh()?
+        assert changed(path, Limits.standard()) == "README.md ADDED FILE -a\nsrc/main/kotlin/A.kt ADDED FILE -a\nsrc/main/kotlin/B.kt ADDED FILE -a"
+    }
+}
+
+test "a commit with one parent has what differs from it" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (_, path) = fresh()?
+        let _ = git_in(path, ["rm", "-q", "src/main/kotlin/A.kt"])?
+        put("${path}/src/main/kotlin/B.kt", "class B2\n")?
+        std.sys.Fs.make_dir_all("${path}/docs/deep")?
+        put("${path}/docs/deep/new.txt", "x\n")?
+        std.sys.Fs.symlink("README.md", "${path}/link")?
+        let _ = git_in(path, ["add", "-A"])?
+        let _ = git_in(path, ["update-index", "--chmod=+x", "README.md"])?
+        let _ = git_in(path, ["update-index", "--add", "--cacheinfo", "160000,1111111111111111111111111111111111111111,lib"])?
+        let _ = git_in(path, ["commit", "-q", "-m", "many"])?
+        assert changed(path, Limits.standard()) == "README.md MODIFIED FILE ba\ndocs/deep/new.txt ADDED FILE -a\nlib ADDED SUBMODULE -a\nlink ADDED LINK -a\nsrc/main/kotlin/A.kt DELETED FILE b-\nsrc/main/kotlin/B.kt MODIFIED FILE ba"
+    }
+}
+
+test "a file that becomes a link changes its type, and one that becomes a folder is deleted" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (_, path) = fresh()?
+        std.sys.Fs.remove("${path}/README.md")?
+        std.sys.Fs.make_dir_all("${path}/README.md")?
+        put("${path}/README.md/part.txt", "x\n")?
+        std.sys.Fs.remove("${path}/src/main/kotlin/A.kt")?
+        std.sys.Fs.symlink("B.kt", "${path}/src/main/kotlin/A.kt")?
+        // `git add` takes the executable bit off B.kt, which the working tree does not have.
+        commit_all(path, "types")?
+        assert changed(path, Limits.standard()) == "README.md DELETED FILE b-\nREADME.md/part.txt ADDED FILE -a\nsrc/main/kotlin/A.kt TYPE_CHANGED LINK ba\nsrc/main/kotlin/B.kt MODIFIED FILE ba"
+    }
+}
+
+test "a merge has only what differs from every parent" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (_, path) = fresh()?
+        let _ = git_in(path, ["checkout", "-q", "-b", "side"])?
+        put("${path}/side.txt", "1\n")?
+        put("${path}/README.md", "side\n")?
+        commit_all(path, "on the side")?
+        let _ = git_in(path, ["checkout", "-q", "main"])?
+        put("${path}/main.txt", "1\n")?
+        commit_all(path, "on main")?
+        let _ = git_in(path, ["merge", "-q", "--no-ff", "--no-commit", "side"])?
+        let _ = git_in(path, ["commit", "-q", "-m", "clean"])?
+        assert changed(path, Limits.standard()) == ""
+        let _ = git_in(path, ["reset", "-q", "--hard", "HEAD^"])?
+        let _ = git_in(path, ["merge", "-q", "--no-ff", "--no-commit", "side"])?
+        put("${path}/README.md", "neither\n")?
+        put("${path}/extra.txt", "written in the merge\n")?
+        let _ = git_in(path, ["rm", "-q", "-f", "src/main/kotlin/A.kt"])?
+        commit_all(path, "with a hand")?
+        assert changed(path, Limits.standard()) == "README.md MODIFIED FILE ba\nextra.txt ADDED FILE -a\nsrc/main/kotlin/A.kt DELETED FILE b-"
+    }
+}
+
+test "a changed path that cannot be stored is counted, and too many changes are refused" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let (_, path) = fresh()?
+        let long = std.text.repeat("d", 200)
+        let deep = "${path}/${long}/${long}/${long}/${long}/${long}"
+        std.sys.Fs.make_dir_all("${deep}/${long}")?
+        put("${deep}/${long}/lost.txt", "x\n")?
+        put("${path}/kept \"one\"\t.txt", "x\n")?
+        put("${path}/lost\u{FFFD}.txt", "x\n")?
+        commit_all(path, "names")?
+        assert changed(path, Limits.standard()) == "kept \"one\"\t.txt ADDED FILE -a\nsrc/main/kotlin/B.kt MODIFIED FILE ba\nunlisted 2"
+        let limits = Limits.standard()
+        limits.commit_changes = 3
+        assert changed(path, limits) == "HistoryGap.TooLarge"
+        limits.commit_changes = 4
+        assert changed(path, limits) != "HistoryGap.TooLarge"
+        limits.entries = 5
+        assert changed(path, limits) == "HistoryGap.TooLarge"
+        limits = Limits.standard()
+        limits.commit_path_bytes = 1_000
+        assert changed(path, limits) == "HistoryGap.TooLarge"
+    }
+}
+
+test "co-authors are read from their lines, in any case, each once" {
+    let message = "Subject\n\nBody mentions Co-Authored-By: nobody\n\nCo-Authored-By: Ann Lee <ann@example.test>\r\nco-authored-by: Bob <bob@example.test>\nCo-authored-by: Ann Lee <ann@example.test>\nCo-Authored-By: broken\nCo-Authored-By: >x<\nCo-Authored-By: <>\n"
+    assert co_authors(message) == [person("Ann Lee", "ann@example.test"), person("Bob", "bob@example.test")]
+    let many = ""
+    for i in 0..60 { many.push("Co-Authored-By: P$i <p$i@example.test>\n") }
+    assert co_authors(many).len() == 50
+    // Only the end of a very long message is looked at, and no part of a line.
+    let long = "Co-Authored-By: Early <e@example.test>\n${std.text.repeat("ż", 40_000)}\nCo-Authored-By: Late <l@example.test>\n"
+    assert co_authors(long) == [person("Late", "l@example.test")]
+    assert co_authors(std.text.repeat("ż", 40_000)).len() == 0
+}
+
+test "a person is one bounded line" {
+    assert person(" A\tB\u{202E} ", "a@b\u{0}") == Person { name: "A B", email: "a@b" }
+    assert person(std.text.repeat("ż", 300), "").name == std.text.repeat("ż", 254)
+}
+
+test "each gap, change and entry is stored as its own word" {
+    assert [gap_word(.Shallow), gap_word(.TooLarge), gap_word(.Unreadable), gap_word(.Incomplete)] == ["SHALLOW", "TOO_LARGE", "UNREADABLE", "INCOMPLETE"]
+    assert [change_word(.Added), change_word(.Modified), change_word(.Deleted), change_word(.TypeChanged)] == ["ADDED", "MODIFIED", "DELETED", "TYPE_CHANGED"]
+    assert [entry_word(.File), entry_word(.Link), entry_word(.Submodule)] == ["FILE", "LINK", "SUBMODULE"]
+}

@@ -57,7 +57,8 @@ then finds no row.
 `RUNNING`, a `RUNNING` job must have `lease_owner` and `lease_until`, or nobody could take it over, and a job has
 `finished_at` exactly when it is neither. Registering a repository queues its first job in the same transaction. Removing
 it cancels the open one: a `PENDING` job becomes `CANCELLED`, a `RUNNING` one gets `cancel_requested_at` for its worker
-to act on. `phase`, `files_done`, `files_total` and `current_path` are its progress, `running_ms` its running time, and
+to act on. `phase`, `files_done`, `files_total` and `current_path` are its progress, in the phase `HISTORY`
+`commits_done` and `commits_total` instead, `running_ms` its running time, and
 `revision_id` the revision it builds: it is the published one only once the job has `SUCCEEDED`.
 
 The API asks for a job under the repository's row lock, so two requests end up with one job. It cancels under the job's
@@ -129,6 +130,29 @@ one element: every query of a graph or a list leaves it out.
 The lines where a dependency is written are an array on its row, at most 20 of them; their file is the source's. There
 is no table of places, and `unnest` gives one row for a line.
 
+## The history
+
+Migration 8 (`history_tables.blood`) holds `commits`, `commit_parents`, `commit_co_authors`, `commit_people`,
+`history_paths` and `commit_changes`. A commit never changes, so they belong to a repository and not to a revision: a
+revision that is swept takes none of them along. The migration's comment lists what a writer has to keep.
+
+- **What a reader may see:** only with `revisions.history` = `COMPLETE`, and then the commits of the repository with
+  `id <= history_upto` and `unreachable_since IS NULL`. What lies above was added by a job that has not published.
+- **Only through the `READY` revision**, asked for in the same statement. The marks are those of the last history that was
+  published. The revision before it can still be read for ten minutes, but after a rewrite its own history is gone.
+- The ids of parents are lower than those of their children, and a stored commit has all its parents. So the sweeper
+  deletes whole commits, the youngest first, and the marked ones of a repository all or none: only when the youngest
+  mark is ten minutes old, no job of the repository runs, and no commit is there that a job stored without publishing a
+  whole history. Such a commit may descend from a marked one. The next whole history settles it. For a repository that
+  never gets one, such as one over the limits, nothing is swept until it is removed.
+- The sweeper locks the row of the repository, and a job waits for that lock before it looks at the commits.
+- A history over the limit of all changes leaves the commits stored that fitted in, and nobody may read them.
+- `commit_people` holds names and emails: personal data, which a dump then holds too. They go with a removed repository;
+  those of a commit that was rewritten away stay until then, as do its paths.
+- Content ids are kept before and after each change, so exact renames can be found, and lines counted, without walking
+  the history again.
+- The rows can be made again from Git. A change to what is stored may drop them in a migration.
+
 ### Name search and `pg_trgm`
 
 Element names are searched through a trigram index, so the database needs the extension `pg_trgm`. The migration
@@ -158,8 +182,8 @@ The one longer limit is the worker's `ANALYZE` after a job's last row, 30 second
 
 ## Planner statistics
 
-The index job analyzes `elements`, `element_measures`, `dependencies`, `dependency_rollups` and `unresolved_references`
-itself, before it publishes. While a table lists every revision it holds in its statistics, which it does up to some 100 of them, a
+The index job analyzes `elements`, `element_measures`, `dependencies`, `dependency_rollups`, `unresolved_references`,
+`commits`, `history_paths` and `commit_changes` itself, before it publishes. While a table lists every revision it holds in its statistics, which it does up to some 100 of them, a
 revision it has not seen is estimated at one row, and a join of its elements and dependencies becomes a cross product:
 on Toadie and Flow `listDependencySites` then ended after 4 s with 503 and the graph took 1.4 to 2.8 s, against 10 to
 40 ms once analyzed. Autovacuum does the same work only up to a minute later. A failed `ANALYZE` is logged and the
@@ -168,7 +192,7 @@ rest on these statistics ("What the queries need" in `indexing.md`). The reads o
 400,000 elements one element took 313 ms and a search by name 143 ms in a revision the statistics did not know, against
 1 ms analyzed.
 
-- The job analyzes five tables. `ANALYZE` of the four there were before `element_measures` took 180 to 354 ms a job on
+- The job analyzes eight tables. `ANALYZE` of the four there were before `element_measures` took 180 to 354 ms a job on
   Toadie, Flow and Lettuce, with up to nine revisions held. It reads a sample of 30,000 rows a table, so it does not grow
   with a table past that.
 - Sweeping needs no `ANALYZE`: it removes revisions nobody asks for, and the rest stay in the statistics.

@@ -4,6 +4,7 @@ namespace aleph_worker
 
 /// The form of what is recorded. A change to it that a reader must know raises the number.
 priv const INVENTORY_FORMAT: str = "1"
+priv const HISTORY_FORMAT: str = "1"
 
 /// Creates the revision of `opened`, and answers its id, or `None` when the job may not go on.
 pub fn start(claim: Claim, opened: Opened, now: i64) -> Option<i64> needs { sql.Db } fails { sql.Error } {
@@ -63,14 +64,17 @@ priv fn insert_files(revision: i64, rows: [FileRow]) needs { sql.Db } fails { sq
 /// Makes the revision the repository's current one and ends the job, in one transaction: the
 /// counts, what produced it, the switch, and the one before discarded. False, and nothing changed,
 /// when the job may not go on or the repository was removed.
-pub fn publish(claim: Claim, revision: i64, listing: Listing, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+pub fn publish(claim: Claim, revision: i64, listing: Listing, history: HistoryEnd, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx| -> bool {
         // The repository first, then its job: the order in which the API removes one.
         let present: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM repositories WHERE id = ${claim.repository} AND NOT marked_as_deleted FOR NO KEY UPDATE")?
         if present is .None { return false }
         let done: Option<i64> = tx.scalar_opt<i64>(sql"UPDATE index_jobs SET status = 'SUCCEEDED', finished_at = $now, lease_owner = NULL, lease_until = NULL, heartbeat_at = NULL, phase = NULL, current_path = NULL WHERE id = ${claim.job} AND lease_owner = ${claim.owner} AND attempt = ${claim.attempt} AND status = 'RUNNING' AND cancel_requested_at IS NULL RETURNING id")?
         if done is .None { return false }
-        provide { sql.InTx(tx.id()) } { write_summary(revision, listing)? }
+        provide { sql.InTx(tx.id()) } {
+            write_summary(revision, listing)?
+            close_history(claim.repository, revision, history, now)?
+        }
         let _ = tx.exec(sql"UPDATE revisions SET status = 'DISCARDED', discarded_at = $now WHERE repository_id = ${claim.repository} AND status = 'READY'")?
         // Gone only if something outside the worker changed it; then nothing above may stand.
         let ready: Option<i64> = tx.scalar_opt<i64>(sql"UPDATE revisions SET status = 'READY', indexed_at = $now WHERE id = $revision AND status = 'BUILDING' RETURNING id")?
@@ -110,6 +114,7 @@ priv fn write_summary(revision: i64, listing: Listing) needs { sql.Db } fails { 
     // The rules the scores in the counts were made by, and those of fan-in and fan-out.
     add_component(revision, "measures", "${aleph.core.FLOW_RULES}")?
     add_component(revision, "coupling", "${aleph.core.COUPLING_RULES}")?
+    add_component(revision, "history", HISTORY_FORMAT)?
     for plugin in aleph.plugins.all() { add_component(revision, "plugin.${plugin.id}", "${plugin.version}")? }
 }
 

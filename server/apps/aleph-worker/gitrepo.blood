@@ -236,7 +236,8 @@ priv fn note_identity(path: str, mut found: Vec<std.sys.FileId>) needs { std.sys
 pub struct Opened {
     priv git_dir: str,
     priv store: git.object.Store,
-    /// The commit's id in hexadecimal.
+    /// The commit's id, and the same in hexadecimal.
+    pub head: git.Oid,
     pub commit: str,
     pub tree: git.Oid,
     /// When it was committed, in milliseconds since 1970.
@@ -259,6 +260,7 @@ pub fn open_head(git_dir: str) -> Opened needs { std.sys.Fs } fails { Failure } 
         Opened {
             git_dir: git_dir.clone(),
             store,
+            head: oid,
             commit: oid.to_hex(),
             tree: commit.tree,
             commit_time: commit_millis(commit.committer.timestamp),
@@ -320,6 +322,29 @@ pub fn Opened.entries(mut opened: Opened, oid: git.Oid) -> Vec<git.object.TreeEn
     }
 }
 
+pub fn Opened.read_commit(mut opened: Opened, oid: git.Oid) -> git.object.Commit needs { std.sys.Fs } fails { Failure } {
+    try {
+        try { opened.store.read_commit(oid)? } catch {
+            _ => {
+                opened.reopen()?
+                opened.store.read_commit(oid)?
+            },
+        }
+    } catch {
+        std.sys.IoError { .. } => fail failure(.Unreadable, ""),
+        _ => fail failure(.Corrupt, ""),
+    }
+}
+
+/// Whether the repository is a shallow clone, whose oldest commits name parents it does not have.
+/// The library knows it only of a store that it opens in a way Aleph does not use.
+pub fn Opened.is_shallow(opened: Opened) -> bool needs { std.sys.Fs } fails { Failure } {
+    try { std.sys.Fs.stat("${opened.git_dir}/shallow")?.len > 0 } catch {
+        std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => false,
+        std.sys.IoError { .. } => fail failure(.Unreadable, ""),
+    }
+}
+
 /// The content of a blob whose size the caller has checked with [[Opened.header]].
 pub fn Opened.blob(mut opened: Opened, oid: git.Oid) -> Vec<u8> needs { std.sys.Fs } fails { Failure } {
     try {
@@ -357,7 +382,7 @@ priv fn head_of(repo: git.Repo) -> git.Oid needs { std.sys.Fs } fails { Failure,
 }
 
 /// A commit's date in milliseconds, held within the years 1 to 9999.
-priv fn commit_millis(seconds: i64) -> i64 {
+pub fn commit_millis(seconds: i64) -> i64 {
     let held = if seconds < EARLIEST_COMMIT_S { EARLIEST_COMMIT_S } else if seconds > LATEST_COMMIT_S { LATEST_COMMIT_S } else { seconds }
     held * 1_000
 }

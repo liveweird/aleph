@@ -1,0 +1,357 @@
+/// Reading the history of a repository: its commits, parents before children, and what each one
+/// changed, of every file type. Both go in small steps, so that the job can beat between them. The
+/// Git library's own walk runs in one go, holds every message, and stops at its ceiling without
+/// saying so; its comparison of two trees has no bound.
+namespace aleph_worker
+
+/// Why a revision has no history. None of these fails the job.
+@derive(Copy, Eq, Show)
+pub enum HistoryGap {
+    /// A shallow clone: the commits before its edge are not there.
+    Shallow,
+    TooLarge,
+    /// A commit or a tree is missing or damaged.
+    Unreadable,
+    /// The time for one job was used up. The next one goes on.
+    Incomplete,
+}
+
+@derive(Copy)
+pub struct NoHistory { pub gap: HistoryGap }
+
+pub fn no_history(gap: HistoryGap) -> NoHistory { NoHistory { gap } }
+
+/// What was read, where a failure to read costs the history and not the job.
+pub fn readable<T>(move read: Result<T, Failure>) -> T fails { NoHistory } {
+    match read { .Ok(found) => found, .Err(_) => fail no_history(.Unreadable) }
+}
+
+/// One commit in the order of the walk. A parent is named by its place there, always an earlier one.
+pub struct Walked {
+    pub oid: git.Oid,
+    pub parents: Vec<u64>,
+}
+
+/// A commit whose parents are not all done yet.
+priv struct Visit {
+    oid: git.Oid,
+    parents: Vec<git.Oid>,
+    next: u64,
+}
+
+/// Every commit that can be reached from one. `step` reads one commit at most.
+pub struct Ancestry {
+    priv open: Vec<Visit>,
+    /// The place of each commit met, plus one; 0 while it is open. An ordered map, because nothing
+    /// keeps ids that a repository chose from colliding in a hash.
+    priv places: std.BTreeMap<git.Oid, u64>,
+    priv met: u64,
+    priv limit: u64,
+    priv max_parents: u64,
+    pub commits: Vec<Walked>,
+}
+
+pub fn Ancestry.new(mut opened: Opened, limits: Limits) -> Ancestry needs { std.sys.Fs } fails { NoHistory } {
+    if readable(try opened.is_shallow())? { fail no_history(.Shallow) }
+    let ancestry = Ancestry { open: [], places: std.BTreeMap.new(), met: 0, limit: limits.commits, max_parents: limits.parents, commits: [] }
+    ancestry.enter(mut opened, opened.head)?
+    ancestry
+}
+
+priv fn Ancestry.enter(mut ancestry: Ancestry, mut opened: Opened, oid: git.Oid) needs { std.sys.Fs } fails { NoHistory } {
+    if ancestry.met >= ancestry.limit { fail no_history(.TooLarge) }
+    let commit = readable(try opened.read_commit(oid))?
+    if commit.parents.len() > ancestry.max_parents { fail no_history(.TooLarge) }
+    ancestry.met += 1
+    ancestry.places.insert(oid, 0)
+    ancestry.open.push(Visit { oid, parents: commit.parents, next: 0 })
+}
+
+/// Goes on to the next parent, or closes a commit whose parents are done. False at the end.
+pub fn Ancestry.step(mut ancestry: Ancestry, mut opened: Opened) -> bool needs { std.sys.Fs } fails { NoHistory } {
+    if ancestry.open.len() == 0 { return false }
+    let top = ancestry.open.len() - 1
+    if ancestry.open[top].next < ancestry.open[top].parents.len() {
+        let parent = ancestry.open[top].parents[ancestry.open[top].next]
+        ancestry.open[top].next += 1
+        match ancestry.places.get_cloned(parent) {
+            .None => ancestry.enter(mut opened, parent)?,
+            // Its own ancestor: no commit Git made, but the library does not check the ids.
+            .Some(place) => if place == 0 { fail no_history(.Unreadable) },
+        }
+        return true
+    }
+    let visit = ancestry.open.pop() ?? return false
+    let parents: Vec<u64> = []
+    for parent in visit.parents { parents.push((ancestry.places.get_cloned(parent) ?? 1) - 1) }
+    ancestry.commits.push(Walked { oid: visit.oid, parents })
+    ancestry.places.insert(visit.oid, ancestry.commits.len())
+    true
+}
+
+@derive(Copy, Eq, Show)
+pub enum ChangeKind { Added, Modified, Deleted, TypeChanged }
+
+/// What a path names. The content id of a submodule is a commit of another repository.
+@derive(Copy, Eq, Show)
+pub enum EntryType { File, Link, Submodule }
+
+/// The stored forms.
+pub fn gap_word(gap: HistoryGap) -> str {
+    match gap { .Shallow => "SHALLOW", .TooLarge => "TOO_LARGE", .Unreadable => "UNREADABLE", .Incomplete => "INCOMPLETE" }
+}
+
+pub fn change_word(kind: ChangeKind) -> str {
+    match kind { .Added => "ADDED", .Modified => "MODIFIED", .Deleted => "DELETED", .TypeChanged => "TYPE_CHANGED" }
+}
+
+pub fn entry_word(entry: EntryType) -> str {
+    match entry { .File => "FILE", .Link => "LINK", .Submodule => "SUBMODULE" }
+}
+
+/// A path that a commit changed, and its content before and after.
+pub struct Change {
+    pub path: str,
+    pub kind: ChangeKind,
+    /// What it is after the change, or was before a deletion.
+    pub entry: EntryType,
+    pub before: Option<git.Oid>,
+    pub after: Option<git.Oid>,
+}
+
+/// A folder that differs from that of every parent.
+priv struct Subtree {
+    path: str,
+    now: Option<git.Oid>,
+    before: Vec<Option<git.Oid>>,
+}
+
+@derive(Copy, Eq)
+priv struct Leaf {
+    mode: u32,
+    oid: git.Oid,
+}
+
+/// What a commit changed: the paths that differ from every parent. For a commit with one parent
+/// that is all it changed. For a merge it is what was written in the merge itself, since the rest
+/// is in the commits it brings together. `before` and the kind are those of the first parent.
+pub struct Comparison {
+    priv folders: Vec<Subtree>,
+    priv entries: u64,
+    priv max_entries: u64,
+    priv max_changes: u64,
+    priv path_bytes: u64,
+    /// The bytes of the paths of `changes` and of all folders met.
+    priv held_bytes: u64,
+    priv max_bytes: u64,
+    pub changes: Vec<Change>,
+    /// Changed paths that cannot be stored: not UTF-8, or too long.
+    pub unlisted: u64,
+}
+
+/// `parents` are the trees of the parents. The first commit has none and adds everything.
+pub fn Comparison.new(tree: git.Oid, parents: [git.Oid], limits: Limits) -> Comparison {
+    let before: Vec<Option<git.Oid>> = []
+    for parent in parents { before.push(.Some(parent)) }
+    if before.len() == 0 { before.push(.None) }
+    let comparison = Comparison {
+        folders: [], entries: 0, max_entries: limits.entries, max_changes: limits.commit_changes,
+        path_bytes: limits.path_bytes, held_bytes: 0, max_bytes: limits.commit_path_bytes, changes: [], unlisted: 0,
+    }
+    if !before.contains(.Some(tree)) { comparison.folders.push(Subtree { path: "", now: .Some(tree), before }) }
+    comparison
+}
+
+/// Reads one folder on every side. False when none is left.
+pub fn Comparison.step(mut comparison: Comparison, mut opened: Opened) -> bool needs { std.sys.Fs } fails { NoHistory } {
+    let folder = comparison.folders.pop() ?? return false
+    let now = comparison.side(mut opened, folder.now)?
+    let before: Vec<Vec<git.object.TreeEntry>> = []
+    for tree in folder.before { before.push(comparison.side(mut opened, tree)?) }
+    let at: u64 = 0
+    let places: Vec<u64> = []
+    for _ in 0..before.len() { places.push(0) }
+    loop {
+        // The first name that some side still has.
+        let next: Option<str> = if at < now.len() { .Some(now[at].name.clone()) } else { .None }
+        for i in 0..before.len() {
+            if places[i] >= before[i].len() { continue }
+            let name = before[i][places[i]].name.clone()
+            let first = match next { .Some(least) => name.cmp(least) is .Less, .None => true }
+            if first { next = .Some(name) }
+        }
+        let .Some(name) = next else { break }
+        let mine = taken(now, mut at, name)
+        let theirs: Vec<Option<Leaf>> = []
+        for i in 0..before.len() {
+            let place = places[i]
+            theirs.push(taken(before[i], mut place, name))
+            places[i] = place
+        }
+        let path = if folder.path == "" { name.clone() } else { "${folder.path}/${name}" }
+        comparison.compare(path, mine, theirs)?
+    }
+    true
+}
+
+/// The entries of a tree by name, each name once.
+priv fn Comparison.side(mut comparison: Comparison, mut opened: Opened, tree: Option<git.Oid>) -> Vec<git.object.TreeEntry> needs { std.sys.Fs } fails { NoHistory } {
+    let .Some(oid) = tree else { return [] }
+    let entries = readable(try opened.entries(oid))?
+    comparison.entries += entries.len()
+    if comparison.entries > comparison.max_entries { fail no_history(.TooLarge) }
+    entries.sort_by(|a: git.object.TreeEntry, b: git.object.TreeEntry| -> std.Ordering { a.name.cmp(b.name) })
+    entries
+}
+
+/// The entry of this name at `at`, which moves past it and any other of the same name.
+priv fn taken(side: Vec<git.object.TreeEntry>, mut at: u64, name: str) -> Option<Leaf> {
+    let found: Option<Leaf> = .None
+    while at < side.len() && side[at].name == name {
+        if found is .None { found = .Some(Leaf { mode: canonical(side[at].mode), oid: side[at].oid }) }
+        at += 1
+    }
+    found
+}
+
+priv const KIND_BITS: u32 = 0xF000u32
+priv const FOLDER: u32 = 0x4000u32
+priv const REGULAR: u32 = 0x8000u32
+
+/// The mode as Git compares it: what the entry is, and whether a file can be executed.
+priv fn canonical(mode: u32) -> u32 {
+    let kind = mode & KIND_BITS
+    if kind == REGULAR { kind | (mode & 0x40u32) } else { kind }
+}
+
+priv fn folder_of(entry: Option<Leaf>) -> Option<git.Oid> {
+    match entry { .Some(leaf) => if leaf.mode == FOLDER { .Some(leaf.oid) } else { .None }, .None => .None }
+}
+
+priv fn file_of(entry: Option<Leaf>) -> Option<Leaf> {
+    match entry { .Some(leaf) => if leaf.mode == FOLDER { .None } else { .Some(leaf) }, .None => .None }
+}
+
+/// One name in a folder. A file that became a folder is a deletion and what the folder adds.
+priv fn Comparison.compare(mut comparison: Comparison, path: str, now: Option<Leaf>, before: Vec<Option<Leaf>>) fails { NoHistory } {
+    let folders: Vec<Option<git.Oid>> = []
+    let mine = file_of(now)
+    let same = false
+    for entry in before {
+        folders.push(folder_of(entry))
+        if file_of(entry) == mine { same = true }
+    }
+    if !same { comparison.record(path, file_of(before[0]), mine)? }
+    if path.len() <= comparison.path_bytes {
+        comparison.look_into(path, folder_of(now), move folders)?
+    } else if !folders.contains(folder_of(now)) {
+        comparison.make_room()?
+        comparison.unlisted += 1
+    }
+}
+
+priv fn Comparison.make_room(comparison: Comparison) fails { NoHistory } {
+    if comparison.changes.len() + comparison.unlisted >= comparison.max_changes { fail no_history(.TooLarge) }
+}
+
+/// Keeps a folder to be read, unless it is the same as that of some parent.
+priv fn Comparison.look_into(mut comparison: Comparison, path: str, now: Option<git.Oid>, move before: Vec<Option<git.Oid>>) fails { NoHistory } {
+    for tree in before { if tree == now { return } }
+    // It is held until its turn, with an id for each parent.
+    comparison.entries += before.len()
+    if comparison.entries > comparison.max_entries { fail no_history(.TooLarge) }
+    comparison.hold(path)?
+    comparison.folders.push(Subtree { path: path.clone(), now, before })
+}
+
+priv fn Comparison.record(mut comparison: Comparison, path: str, before: Option<Leaf>, after: Option<Leaf>) fails { NoHistory } {
+    comparison.make_room()?
+    // As in the inventory: a name that is not UTF-8 arrives with replacement characters.
+    if path.len() > comparison.path_bytes || path.contains("\u{FFFD}") {
+        comparison.unlisted += 1
+        return
+    }
+    let (kind, shown): (ChangeKind, Option<Leaf>) = match (before, after) {
+        (.None, _) => (.Added, after),
+        (_, .None) => (.Deleted, before),
+        (.Some(old), .Some(new)) => (if (old.mode & KIND_BITS) == (new.mode & KIND_BITS) { .Modified } else { .TypeChanged }, after),
+    }
+    let entry: EntryType = match shown {
+        .Some(leaf) => if leaf.mode == 0xA000u32 { .Link } else if leaf.mode == 0xE000u32 { .Submodule } else { .File },
+        .None => .File,
+    }
+    comparison.hold(path)?
+    comparison.changes.push(Change { path: path.clone(), kind, entry, before: oid_of(before), after: oid_of(after) })
+}
+
+priv fn Comparison.hold(mut comparison: Comparison, path: str) fails { NoHistory } {
+    comparison.held_bytes += path.len()
+    if comparison.held_bytes > comparison.max_bytes { fail no_history(.TooLarge) }
+}
+
+priv fn oid_of(entry: Option<Leaf>) -> Option<git.Oid> {
+    match entry { .Some(leaf) => .Some(leaf.oid), .None => .None }
+}
+
+/// Someone as a commit names them. One person may have several of these.
+@derive(Eq)
+pub struct Person {
+    pub name: str,
+    pub email: str,
+}
+
+/// The most co-authors kept of one commit, and the most characters of a name and of an email.
+priv const MAX_CO_AUTHORS: u64 = 50
+priv const MAX_TRAILER_BYTES: u64 = 65_536
+priv const MAX_PERSON_CHARS: u64 = 254
+
+pub fn person(name: str, email: str) -> Person { Person { name: person_text(name), email: person_text(email) } }
+
+/// As written, but in one line and of bounded length.
+priv fn person_text(text: str) -> str {
+    let out = ""
+    let count: u64 = 0
+    for c in text.chars() {
+        if count == MAX_PERSON_CHARS { break }
+        count += 1
+        std.text.push_char(mut out, if aleph.core.is_unprintable(c) { std.text.Char(32) } else { c })
+    }
+    std.text.trim(out)
+}
+
+/// Who a message names in lines like `Co-Authored-By: Name <email>`, each once. Such lines stand at
+/// the end, so of a very long message only that is looked at, from the start of a line.
+pub fn co_authors(message: str) -> Vec<Person> {
+    let found: Vec<Person> = []
+    let start: u64 = 0
+    if message.len() > MAX_TRAILER_BYTES {
+        let line_end = std.bytes.find_byte(message, message.len() - MAX_TRAILER_BYTES, message.len(), '\n')
+        if line_end >= message.len() { return found }
+        start = line_end + 1
+    }
+    let key = "co-authored-by:"
+    for line in std.text.split(message[start..message.len()].clone(), "\n") {
+        if found.len() >= MAX_CO_AUTHORS { break }
+        let text = std.text.trim(line)
+        if !starts_with_key(text, key) { continue }
+        let value = text[key.len()..text.len()].clone()
+        let open = std.bytes.rfind_byte(value, '<') ?? continue
+        let close = std.bytes.rfind_byte(value, '>') ?? continue
+        if close < open { continue }
+        let who = person(value[0..open], value[open + 1..close])
+        if who.name == "" && who.email == "" { continue }
+        if !found.contains(who) { found.push(who) }
+    }
+    found
+}
+
+/// Whether `text` starts with `key`, which is lower case, in any case.
+priv fn starts_with_key(text: str, key: str) -> bool {
+    if text.len() < key.len() { return false }
+    for i in 0..key.len() {
+        let byte = text.byte(i)
+        let lower: u8 = if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte }
+        if lower != key.byte(i) { return false }
+    }
+    true
+}
