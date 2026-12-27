@@ -105,6 +105,13 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   token) write one line each, so a flood of them can push older events out.
 - [new] **Watch tree-sitter and its grammars for new versions.** They are pinned by commit, and neither Dependabot nor
   the image scan sees them.
+- [new] **Give the worker a database role of its own.** It shares the API's account, which owns the database. It needs only
+  the tables of the index.
+- [new] **Close the last race when reading a repository.** Someone who may write to a repository's folder can swap parts of
+  it for links during a job and put them back, and so record the file names of a neighbouring one. It matters once
+  people who must not see each other's repositories share the folder.
+- [new] **Give each top-level folder its own share of the scan.** One folder with thousands of subfolders can use up the
+  limit, and repositories after it are not found. Administrators should see that a scan was cut short.
 - [new] **Treat differently composed names as equal.** `é` can be one character or two, so two names can look the same.
   Blood has no Unicode normalization yet.
 - [new] **Audit dependencies and scan for secrets in CI.** Only the operating system packages of the image are scanned.
