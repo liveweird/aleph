@@ -1,0 +1,22 @@
+namespace aleph.store
+
+@tag("db")
+test "the tables of what commits mean refuse rows that contradict themselves" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = pool_config("${url}&options=-c%20search_path%3Dt_store_readings") else { assert false; return }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, sql.pg.Open(config) } {
+        sql.exec_script("DROP SCHEMA IF EXISTS t_store_readings CASCADE; CREATE SCHEMA t_store_readings")?
+        let _ = sql.migrate(migrations())?
+        assert sql"INSERT INTO commit_readings VALUES (1, 1, 'FIX', FALSE), (2, 1, 'MERGE', TRUE)".exec()? == 2
+        assert refused(sql"INSERT INTO commit_readings VALUES (3, 1, 'OTHER', FALSE)")
+        assert refused(sql"INSERT INTO commit_readings VALUES (3, 0, 'FIX', FALSE)")
+        assert sql"INSERT INTO change_readings VALUES (1, 1, 'REAL', NULL, NULL), (1, 2, NULL, 3, 50), (1, 4, 'SAME', 5, 100)".exec()? == 3
+        assert refused(sql"INSERT INTO change_readings VALUES (2, 1, NULL, NULL, NULL)")
+        assert refused(sql"INSERT INTO change_readings VALUES (2, 1, 'OTHER', NULL, NULL)")
+        assert refused(sql"INSERT INTO change_readings VALUES (2, 1, 'REAL', 1, 60)")
+        assert refused(sql"INSERT INTO change_readings VALUES (2, 1, 'REAL', 2, NULL)")
+        assert refused(sql"INSERT INTO change_readings VALUES (2, 1, 'REAL', NULL, 60)")
+        assert refused(sql"INSERT INTO change_readings VALUES (2, 1, NULL, 2, 49)")
+        sql.exec_script("DROP SCHEMA t_store_readings CASCADE")?
+    }
+}
