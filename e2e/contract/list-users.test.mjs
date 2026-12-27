@@ -52,7 +52,7 @@ test("a deleted account is not listed", async () => {
 
 test("a query outside the declared limits is 400", async () => {
   const { token } = await admin();
-  /** @type {Record<string, string | number>[]} */
+  /** @type {Record<string, string | number | string[]>[]} */
   const bad = [
     { pageSize: 101 },
     { pageSize: 0 },
@@ -61,6 +61,13 @@ test("a query outside the declared limits is 400", async () => {
     { sort: "roles" },
     { sort: "password" },
     { role: "BOGUS" },
+    // No list takes a parameter twice.
+    { page: ["1", "1"] },
+    { pageSize: ["5", "10"] },
+    { sort: ["name", "email"] },
+    { name: ["a", "b"] },
+    { email: ["a", "a"] },
+    { role: ["ADMIN", "USER"] },
   ];
   for (const query of bad) await call("listUsers", { token, query, expect: 400 });
 });

@@ -34,10 +34,24 @@ test "a page or sort outside the limits is refused" {
     assert page_request("page=2147483647", SORTABLE) is .Ok(_)
 }
 
+test "a parameter given twice is unreadable, and another one repeated is ignored" {
+    for query in ["q=a&q=b", "q=a&q=a", "q=&q=", "q&q=a", "q=a&x=1&%71=b"] {
+        assert query_value(query, "q") is .Unreadable
+    }
+    let .Given(value) = query_value("x=1&&q=a&x=2&Q=b", "q") else { assert false; return }
+    assert value == "a"
+    for query in ["page=1&page=1", "pageSize=5&pageSize=5", "sort=name&sort=-name", "sort=&sort="] {
+        assert page_request(query, SORTABLE) is .Err(_)
+    }
+    assert page_request("other=1&other=2", SORTABLE) is .Ok(_)
+}
+
 test "a parameter is absent, given or unreadable" {
     assert query_value("a=1", "b") is .Absent
     let .Given(value) = query_value("name=a+b%25_", "name") else { assert false; return }
     assert value == "a b%_"
     assert query_value("name=%00", "name") is .Unreadable
     assert query_value("name=%", "name") is .Unreadable
+    // Whatever cannot be read may be the parameter a second time.
+    assert query_value("name=a&%zz=1", "name") is .Unreadable
 }

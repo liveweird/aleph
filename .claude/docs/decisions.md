@@ -5,6 +5,12 @@ which case the owner may still change it. A reversed decision stays, marked as r
 
 | Date | Decision | Why | By |
 |---|---|---|---|
+| 2026-12-27 | A create whose location is not a candidate with status `OK` is a 409 of type `repository-not-a-candidate`, checked after the name and before what is taken. The candidates say which are registered (`isRegistered`). | It is a conflict with what the last scan found, and the page has to tell it from a bad name. | Claude |
+| 2026-12-27 | One rule for every name shown to people (repositories, users, folder locations): no control, bidirectional or invisible character, and something to see. The zero width joiner and non-joiner stay. | Such a name can be read as another. Scripts and emoji need the joiners. | Claude |
+| 2026-12-27 | The scan itself records a folder refused for its name, as `UNSAFE_NAME`. The API only writes the name out. | The API cut the list before it refused these, so they came first and could push repositories off it. | Claude |
+| 2026-12-27 | A linked `hooks` folder in a git directory is refused like any other link. | The library follows `ref: hooks/x`. | Claude |
+| 2026-12-27 | Names are not normalized to NFC. | Blood's library has no normalization to call, and writing one is out of proportion now. | Claude |
+| 2026-12-27 | A list takes no query parameter twice, and an id is written in digits only, without sign or leading zero. | The guidelines require the first, and one resource has one address. | Claude |
 | 2026-12-27 | The graph page opens on packages, and people narrow or drill in from there. | Sixty elements are still readable; three hundred are not, whatever the layout. | Claude |
 | 2026-12-27 | The graph uses three category hues and a grey, and every category has its own glyph. | Seven categories cannot be told apart by colour alone without the accent's purple or blue. | Claude |
 | 2026-12-27 | A layout that overflows the stack is run again on the heaviest half of its edges. | dagre 3.1.5 overflows a worker from about 400 elements with 2,000 dependencies, and a graph may have 5,000. | Claude |
@@ -18,7 +24,6 @@ which case the owner may still change it. A reversed decision stays, marked as r
 | 2026-12-27 | A repository is refused when a link lies anywhere the Git library would go through, inside the git directory too. | A link at `.git/objects` leads outside the folder as surely as a linked folder. | Claude |
 | 2026-12-27 | Each scan replaces the whole list of found repositories in one transaction. | A reader sees one complete scan, and it does not depend on the clock. | Claude |
 | 2026-12-27 | `ALEPH_REPOS_DIR` may itself be a repository, and a folder that does not exist stops `make up`. | One repository is a common case. A typing mistake would otherwise mount a new, empty folder. | Claude |
-| 2026-12-27 | A folder with a control or bidirectional character in its name is listed as refused and cannot be registered. | Such a name can look like another one. | Claude |
 | 2026-12-27 | Removing a repository cancels its waiting job and asks a running one to stop. | The worker owns a running job and has to end it cleanly. | Claude |
 | 2026-12-27 | Precision against compiled classes is counted without constants, inline calls and erased types. | Class files do not show them, so a correct tool would fail the first target (0.98 for packages). | Claude |
 | 2026-12-27 | Name resolution gets simple type inference, and visibility decides before proximity. | Measured: at least 99.9% of the exact calls are right, and 3 to 5 points more class dependencies are found. | Claude |

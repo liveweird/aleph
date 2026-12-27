@@ -13,7 +13,7 @@ pub layer AuditLog: Audit needs { std.sys.Stdio } {
 }
 
 /// Some values come from callers who are not signed in, so every value is quoted, and whatever
-/// could end the quotes, break the line or reorder how it reads is written as `\uXXXX`.
+/// could end the quotes, break the line, reorder how it reads or hide in it is written as `\uXXXX`.
 pub fn audit_line(event: str, fields: [(str, str)]) -> str {
     let line = "level=info audit=${event}"
     for i in 0..fields.len() { line.push(" ${fields[i].0}=\"${escaped(fields[i].1)}\"") }
@@ -33,14 +33,15 @@ priv fn escaped(value: str) -> str {
     out
 }
 
-/// The character `code`, which is at most `0xFFFF`, written as `\uXXXX`.
-pub fn escape_of(code: u32) -> str { "\\u${std.enc.hex_str([(code >> 8).to_u8(), code.to_u8()])}" }
-
-/// Quote, backslash, and whatever [[is_unprintable]] names.
-priv fn is_unsafe(c: u32) -> bool { c == 34 || c == 92 || is_unprintable(c) }
-
-/// The C0 and C1 controls, the bidirectional controls, and the Unicode line and paragraph
-/// separators: what can break a line or reorder how text reads.
-pub fn is_unprintable(c: u32) -> bool {
-    c < 32 || (c >= 127 && c <= 159) || c == 0x061C || c == 0x200E || c == 0x200F || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069)
+/// The character `code` written as `\uXXXX`; one above `0xFFFF` as the two halves of its surrogate
+/// pair, as JSON writes it.
+pub fn escape_of(code: u32) -> str {
+    if code <= 0xFFFF { return escape_unit(code) }
+    let above = code - 0x10000
+    "${escape_unit(0xD800 + (above >> 10))}${escape_unit(0xDC00 + (above & 0x3FF))}"
 }
+
+priv fn escape_unit(code: u32) -> str { "\\u${std.enc.hex_str([(code >> 8).to_u8(), code.to_u8()])}" }
+
+/// Quote, backslash, and whatever [[aleph.core.is_unprintable]] names.
+priv fn is_unsafe(c: u32) -> bool { c == 34 || c == 92 || aleph.core.is_unprintable(c) }

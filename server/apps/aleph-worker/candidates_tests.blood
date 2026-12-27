@@ -73,6 +73,7 @@ test "each reason is stored as the word the table knows" {
     assert refusal_code(.Commondir) == "COMMONDIR"
     assert refusal_code(.Alternates) == "ALTERNATES"
     assert refusal_code(.Unreadable) == "UNREADABLE"
+    assert refusal_code(.UnsafeName) == "UNSAFE_NAME"
 }
 
 test "repositories are found three folders deep, and nothing is looked for inside one" {
@@ -141,7 +142,7 @@ test "what could lead the Git library out of the folder is refused" {
         std.sys.Fs.symlink("nowhere", "${root}/linked-index/.git/index")?
         git_dir("${root}/bare-other")?
         std.sys.Fs.symlink(outside, "${root}/bare-other/evil")?
-        // The library never opens hooks.
+        // Hooks too: `HEAD` could name a way through them, as `ref: hooks/x`.
         repository("${root}/linked-hooks")?
         std.sys.Fs.symlink(outside, "${root}/linked-hooks/.git/hooks")?
         // A name that is not UTF-8 may be a link too.
@@ -156,7 +157,7 @@ test "what could lead the Git library out of the folder is refused" {
         let all = lines(scan)
         for wanted in [
             "worktree=GIT_FILE", "linked-git=SYMLINK", "linked-dir=SYMLINK",
-            "linked-other=SYMLINK", "linked-index=SYMLINK", "bare-other=SYMLINK", "linked-hooks=OK",
+            "linked-other=SYMLINK", "linked-index=SYMLINK", "bare-other=SYMLINK", "linked-hooks=SYMLINK",
             "odd-top=UNREADABLE", "odd-refs=UNREADABLE",
             "shared=COMMONDIR", "borrowing=ALTERNATES", "bare-shared=COMMONDIR",
             "link-0=SYMLINK", "link-1=SYMLINK", "link-2=SYMLINK", "link-3=SYMLINK", "link-4=SYMLINK",
@@ -310,12 +311,29 @@ test "odd folder names are kept as they are, and one that cannot be stored is co
         std.sys.Fs.create_dir_mode_os(std.path.OsPath.from_bytes(raw.view_of()), 448)?
         let scan = scan_of(root)
         let all = lines(scan)
-        for name in ["line\nbreak", "quo\"te' back\\slash", "zażółć", long.clone()] { assert has(all.view_of(), "${name}=OK") }
+        for name in ["quo\"te' back\\slash", "zażółć", long.clone()] { assert has(all.view_of(), "${name}=OK") }
+        assert has(all.view_of(), "line\nbreak=UNSAFE_NAME")
         assert all.len() == 4 && scan.unnamed == 1
         provide { LongName(root.clone()) } {
             let longer = scan_of(root)
             assert longer.candidates.len() == 4 && longer.unnamed == 2
         }
+    }
+}
+
+test "a location that could be read as another is refused, whatever else is wrong with it" {
+    provide { std.sys.SystemFs } {
+        let dir = scratch()?
+        let root = "${dir}/root"
+        for name in ["zero\u{200b}width", "soft\u{ad}hyphen", "tag\u{e0041}", "\u{200d}", "joined\u{200d}", "under/gpj\u{202e}"] { repository("${root}/${name}")? }
+        // The name decides before what is inside: this one would be a linked folder.
+        std.sys.Fs.symlink("joined\u{200d}", "${root}/link\u{feff}")?
+        let all = lines(scan_of(root))
+        for name in ["zero\u{200b}width", "soft\u{ad}hyphen", "tag\u{e0041}", "\u{200d}", "under/gpj\u{202e}", "link\u{feff}"] {
+            assert has(all.view_of(), "${name}=UNSAFE_NAME")
+        }
+        assert has(all.view_of(), "joined\u{200d}=OK")
+        assert all.len() == 7
     }
 }
 
@@ -366,5 +384,24 @@ test "each scan replaces what the last one recorded" {
         record(none.view_of(), 5)?
         assert sql"SELECT count(*) FROM repository_candidates".scalar<i64>()? == 0
         sql.exec_script("DROP SCHEMA t_candidates CASCADE")?
+    }
+}
+
+/// The API cuts its list after this order, so a folder refused for its name must be stored as
+/// refused, or it would come first and push a repository off.
+@tag("db")
+test "a folder refused for its name is stored as refused, after those that can be indexed" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_candidate_names") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        sql.exec_script("DROP SCHEMA IF EXISTS t_candidate_names CASCADE; CREATE SCHEMA t_candidate_names")?
+        let _ = sql.migrate(aleph.store.migrations())?
+        let root = "${scratch()?}/root"
+        repository("${root}/a\u{202e}")?
+        repository("${root}/z")?
+        record(scan_of(root).candidates.view_of(), 1)?
+        let stored = sql"SELECT string_agg(location || ' ' || status || ' ' || COALESCE(refusal, '-'), ';' ORDER BY status, location) FROM repository_candidates"
+        assert sql"${stored}".scalar<str>()? == "z OK -;a\u{202e} REFUSED UNSAFE_NAME"
+        sql.exec_script("DROP SCHEMA t_candidate_names CASCADE")?
     }
 }

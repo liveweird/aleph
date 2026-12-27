@@ -8,11 +8,16 @@ test "the candidates that fit come first, and the cap of 500 cuts refused ones" 
         fresh_schema("t_candidate_order")?
         let _ = sql"INSERT INTO repository_candidates (location, status, refusal, seen_at) SELECT 'a' || n, 'REFUSED', 'SYMLINK', 1 FROM generate_series(1, 500) AS n".exec()?
         let _ = sql"INSERT INTO repository_candidates (location, status, seen_at) VALUES ('z2', 'OK', 1), ('z1', 'OK', 1)".exec()?
-        let found = scanned_candidates()?
-        assert found.len() == 500
+        let scanned = scanned_candidates()?
+        let found = scanned.candidates.view_of()
+        assert found.len() == 500 && scanned.truncated
         assert found[0].location == "z1" && found[1].location == "z2"
-        assert found[0].status == "OK" && found[0].refusal is .None
+        assert found[0].status == "OK" && found[0].refusal is .None && !found[0].is_registered
         assert found[2].status == "REFUSED" && (found[2].refusal ?? "") == "SYMLINK"
+        // As many as the list holds are all of them.
+        let _ = sql"DELETE FROM repository_candidates WHERE location IN ('z1', 'z2')".exec()?
+        let all = scanned_candidates()?
+        assert all.candidates.len() == 500 && !all.truncated
         sql.exec_script("DROP SCHEMA t_candidate_order CASCADE")?
     }
 }
@@ -34,5 +39,32 @@ test "a repository is registered while a scan is being recorded" {
         })?
         assert sql"SELECT count(*) FROM repositories".scalar<i64>()? == 1
         sql.exec_script("DROP SCHEMA t_register_during_scan CASCADE")?
+    }
+}
+
+/// Each statement that could fail after the first one is made to fail, with a constraint that only
+/// this test's schema has.
+@tag("db")
+test "a repository is registered and removed whole or not at all" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_repository_whole") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_repository_whole")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let _ = sql"INSERT INTO repository_candidates (location, status, seen_at) VALUES ('plain', 'OK', 1)".exec()?
+        let new = NewRepository { name: "Plain", location: "plain", user_id: admin, now: 7 }
+
+        sql.exec_script("ALTER TABLE index_jobs ADD CONSTRAINT no_job CHECK (false)")?
+        let unqueued: Result<Registration, sql.Error> = try register_repository(new)
+        assert unqueued is .Err(_)
+        assert sql"SELECT count(*) FROM repositories".scalar<i64>()? == 0
+        sql.exec_script("ALTER TABLE index_jobs DROP CONSTRAINT no_job")?
+
+        let .Added { id, .. } = register_repository(new)? else { assert false; return }
+        sql.exec_script("ALTER TABLE index_jobs ADD CONSTRAINT no_cancel CHECK (status <> 'CANCELLED')")?
+        let uncancelled: Result<Removal, sql.Error> = try remove_repository(id, 9)
+        assert uncancelled is .Err(_)
+        assert find_repository(id)? is .Some(_)
+        sql.exec_script("DROP SCHEMA t_repository_whole CASCADE")?
     }
 }

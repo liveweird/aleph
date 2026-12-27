@@ -668,13 +668,12 @@ so they never fail a lint. Remove an entry when the gap is closed.
 | API-ERR-004 | The contract declares no `X-Request-Id` response header | The server echoes or generates the id on every response, then the spec declares the header on every response and the Spectral rule moves from `hint` to `warn` |
 | API-ERR-007 | Duplicate-style `409`s carry no URI of the conflicting resource | Populate `instance` where the service knows the row, subject to the disclosure policy of API-ERR-006 |
 | API-RATE-001 | No `Retry-After` / `RateLimit-*` headers on `429`s. The only limit is the per-account login lockout; there is no per-IP limit | The lockout knows its window: set `Retry-After` there and declare it on the `TooManyRequests` response |
-| API-CACHE-001/002 | No `ETag`/`304`, and no deliberate `Cache-Control` on API responses | Add `no-store` to API responses in the central response wrapper; add validators when a read becomes worth caching |
+| API-CACHE-001/002 | No `ETag`/`304`. API responses all say `Cache-Control: no-store` | Add validators when a read becomes worth caching |
 | API-CACHE-003 | No `If-Match`/`ETag`/`412` conditional writes (see the inventory below) | Add `ETag` + `If-Match`, or an explicit revision guard, where contention materializes |
-| API-IDEM-001 | No `Idempotency-Key` handling | The duplicate-email `409` covers double-submits of the only create operation; adopt the header if retrying clients appear |
+| API-IDEM-001 | No `Idempotency-Key` handling | A double-submit of either create operation is a `409`: the duplicate email of a user, the taken name or location of a repository. Adopt the header if retrying clients appear |
 | API-SEC-001 | Deliberate: plain HTTP, no TLS and no `Strict-Transport-Security`. Published ports bind to `127.0.0.1` only | Required before Aleph listens anywhere but loopback: TLS at a proxy, HSTS, and explicit forwarded-header handling |
 | API-HTTP-001 | HTTP/1.1 only; no HTTP/2 edge | Configure HTTP/2 at the TLS-terminating proxy when one exists |
 | API-META-001/002 | No `x-sla`, no `info.termsOfService` in the spec | Add both to `openapi/documentation.yaml` when commitments and terms exist to publish |
-| API-CONF-001 | No automated runtime conformance yet: no gate validates real responses against the spec. Static checks only (lint, generated-type drift, spec invariants); `web/scripts/check-routes.mjs` compares the spec with the server's route table and joins a gate once the server emits that table | A black-box suite that validates every response against the spec, under `e2e/contract/` |
 
 ### Lost-update inventory (the API-CACHE-003 row's per-write record)
 
@@ -683,5 +682,9 @@ Per API-CACHE-003, each concurrency-sensitive write documents its defense:
 - **Accepted last-write-wins** — the user update (`PUT /users/{id}`, ADMIN only) and the language
   update (`PUT /users/{id}/language`): writers are few and scoped. Two administrators editing the
   same account simultaneously can overwrite each other — a deliberate trade-off at this scale.
+  The same holds for renaming a repository (`PUT /repositories/{id}`, ADMIN only): the name is all
+  that changes.
 - **Domain-guarded** — demoting or deleting the last active administrator answers `409`, and a
-  duplicate active email answers `409`.
+  duplicate active email answers `409`. So does a repository name (whatever its case) or location
+  that another repository holds. A repository and its first index job are written in one
+  transaction, and so are its removal and the end of its open job; removing it twice is a `404`.

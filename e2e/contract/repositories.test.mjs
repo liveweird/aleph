@@ -21,7 +21,7 @@ const REFUSED = {
   worktree: "GIT_FILE",
 };
 
-/** @typedef {{ location: string, status: string, refusal?: string }} Candidate */
+/** @typedef {{ location: string, status: string, refusal?: string, isRegistered: boolean }} Candidate */
 /** @typedef {{ id: number, name: string, location: string, createdAt: number }} Repository */
 
 /** @returns {Promise<Candidate[]>} */
@@ -72,7 +72,11 @@ test.before(async () => {
 });
 
 test("the candidates are what the worker found, those that fit first", async () => {
-  const items = await candidates();
+  const { token } = await admin();
+  const { body } = await call("listRepositoryCandidates", { token, expect: 200 });
+  const { items, truncated } = /** @type {{ items: Candidate[], truncated: boolean }} */ (body);
+  assert.equal(truncated, false);
+  assert.ok(items.every((item) => !item.isRegistered));
   assert.deepEqual(
     items.map((item) => item.status),
     [...FIT.map(() => "OK"), ...Object.keys(REFUSED).map(() => "REFUSED")],
@@ -96,6 +100,9 @@ test("a registered candidate is returned at its Location, without a path of the 
   assert.ok(location, "201 carries a Location header");
   assert.equal(new URL(location, BASE_URL).pathname, `/api/v1/repositories/${id}`);
   assert.deepEqual((await call("getRepository", { token, params: { id }, expect: 200 })).body, created.body);
+  // It stays listed, and says that it is registered.
+  const listed = (await candidates()).filter((item) => item.isRegistered);
+  assert.deepEqual(listed, [{ location: "with space", status: "OK", isRegistered: true }]);
 
   // Every signed-in user reads.
   const { token: theirs } = await newSession();
@@ -104,19 +111,29 @@ test("a registered candidate is returned at its Location, without a path of the 
   assert.deepEqual(found.body, { items: [created.body], page: 1, pageSize: 20, total: 1 });
 });
 
-test("only a candidate with status OK is registered", async () => {
+test("only a candidate with status OK is registered", async (t) => {
   const { token } = await admin();
-  const locations = [...Object.keys(REFUSED), "gpj\u202e", "linked-file", "deep/one/two/three", "missing", "", "./plain", "plain/", "Plain", "/repos/plain"];
   const tag = unique();
-  for (const location of locations) {
+  const unfit = [...Object.keys(REFUSED), "linked-file", "deep/one/two/three", "missing", "./plain", "plain/", "Plain", "/repos/plain"];
+  for (const location of unfit) {
+    const refused = await call("createRepository", { token, body: { name: `${tag} ${unique()}`, location }, expect: 409 });
+    assert.equal(refused.body.type, "urn:aleph:problem:repository-not-a-candidate", location);
+  }
+  // What no listed location holds is a bad request, and so is a bad name, whatever the location.
+  for (const location of ["gpj\u202e", "pla\0in", ""]) {
     await call("createRepository", { token, body: { name: `${tag} ${unique()}`, location }, expect: 400 });
   }
-  for (const name of ["", "   ", "n".repeat(101), "a\nb", "a\u202eb"]) {
+  for (const name of ["", "   ", "n".repeat(101), "a\nb", "a\u202eb", "a\u200bb", "a\u{e0041}", "\u200d"]) {
     await call("createRepository", { token, body: { name, location: "plain" }, expect: 400 });
+    await call("createRepository", { token, body: { name, location: "missing" }, expect: 400 });
   }
   await call("createRepository", { token, body: { name: tag }, expect: 400 });
   await call("createRepository", { token, rawBody: "{ not json", expect: 400 });
   assert.equal((await list({ q: tag })).total, 0);
+  // The candidate is looked at before who holds the name.
+  const held = await registered(t, "plain", `${tag} held`);
+  const refused = await call("createRepository", { token, body: { name: held.name, location: "missing" }, expect: 409 });
+  assert.equal(refused.body.type, "urn:aleph:problem:repository-not-a-candidate");
 });
 
 test("a name or a location that is held is 409, and the type tells which", async (t) => {
@@ -157,8 +174,8 @@ test("the list is searched, sorted and paged", async (t) => {
 
 test("a query outside the declared limits is 400", async () => {
   const { token } = await admin();
-  /** @type {Record<string, string | number>[]} */
-  const bad = [{ pageSize: 101 }, { pageSize: 0 }, { page: 0 }, { sort: "location" }, { sort: "createdAt" }, { q: "\0" }];
+  /** @type {Record<string, string | number | string[]>[]} */
+  const bad = [{ pageSize: 101 }, { pageSize: 0 }, { page: 0 }, { sort: "location" }, { sort: "createdAt" }, { q: "\0" }, { q: ["a", "b"] }, { sort: ["name", "id"] }, { page: ["1", "1"] }];
   for (const query of bad) await call("listRepositories", { token, query, expect: 400 });
 });
 

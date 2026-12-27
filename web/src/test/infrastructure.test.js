@@ -86,6 +86,9 @@ describe("containers", () => {
       ["e2e/compose.e2e.yaml worker", true],
     ]);
     const [fixtures] = mountsOf(yaml("e2e/compose.e2e.yaml").services.fixtures).filter((m) => m.target === "/repos");
+    // A mistyped folder stops the start, instead of mounting a new, empty one.
+    const [host] = base.services.worker.volumes.filter((volume) => volume.target === "/repos");
+    expect(host.bind).toEqual({ create_host_path: false });
     expect(fixtures.source).toBe("repos");
     expect(yaml("e2e/compose.e2e.yaml").volumes).toHaveProperty("repos");
   });

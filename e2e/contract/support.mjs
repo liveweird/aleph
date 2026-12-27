@@ -11,8 +11,8 @@ export const ADMIN_EMAIL = "admin@aleph.local";
 /** An id no account has: int32's largest. */
 export const NO_SUCH_ID = 2_147_483_647;
 export const BOGUS_TOKEN = "not-a-session-token";
-/** Values the contract calls a bad id: "non-numeric or out-of-range". */
-export const BAD_IDS = ["abc", "-1", "2147483648"];
+/** Values the contract calls a bad id: not only digits, a leading zero or out of range. */
+export const BAD_IDS = ["abc", "-1", "+5", "05", "2147483648"];
 
 const coverageFile = process.env.CONTRACT_COVERAGE_FILE;
 

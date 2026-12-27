@@ -105,6 +105,8 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   token) write one line each, so a flood of them can push older events out.
 - [new] **Watch tree-sitter and its grammars for new versions.** They are pinned by commit, and neither Dependabot nor
   the image scan sees them.
+- [new] **Treat differently composed names as equal.** `é` can be one character or two, so two names can look the same.
+  Blood has no Unicode normalization yet.
 - [new] **Audit dependencies and scan for secrets in CI.** Only the operating system packages of the image are scanned.
 - [new] **Send unknown requests at the public endpoints in CI.** A Blood trap ends the whole API, so the test looks for
   input that causes one.

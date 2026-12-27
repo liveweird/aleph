@@ -61,19 +61,22 @@ and the worker run as uid 10001 with a read-only file system, the database as it
 
 The worker reads one folder of the host, `ALEPH_REPOS_DIR`, mounted read-only (`operations.md`). The API has neither the
 mount nor a path. Whoever can write into that folder chooses what the worker reads there, so the scan
-(`apps/aleph-worker/candidates.blood`) refuses each way the Git library could be led out of it:
+(`apps/aleph-worker/candidates.blood`) refuses each way the Git library could be led out of it, and a name that could
+be read as another:
 
 | Reason | What |
 |---|---|
 | `GIT_FILE` | `.git` is a file that points elsewhere (a worktree, a submodule) |
 | `COMMONDIR` | a `commondir` file, which moves objects and refs elsewhere |
 | `ALTERNATES` | `objects/info/alternates`, which borrows objects from elsewhere |
-| `SYMLINK` | a link for a folder, for `.git`, for what the library opens by name (`HEAD`, `config`, `packed-refs`, `shallow`, `objects`, `objects/info`, `objects/pack`, `refs`), among the entries of the git directory other than `hooks`, or among those of `objects`, `objects/pack` and `refs` |
+| `SYMLINK` | a link for a folder, for `.git`, for what the library opens by name (`HEAD`, `config`, `packed-refs`, `shallow`, `objects`, `objects/info`, `objects/pack`, `refs`), or among the entries of the git directory, of `objects`, of `objects/pack` or of `refs` |
 | `UNREADABLE` | a folder or one of those files the worker may not read, or a name in the git directory or those three folders that is not UTF-8, which cannot be asked about |
+| `UNSAFE_NAME` | the location could be read as another (below). It outranks the other reasons |
 
 It asks for each of the names it opens, not for what a listing spells, because on a case-insensitive disk the library
 opens `Alternates` when it asks for `alternates`. A link anywhere in the git directory counts, because `HEAD` may name
-`evil/passwd`, with `evil` a link to `/etc`. The library never opens `hooks`, which some tools link.
+`evil/passwd`, with `evil` a link to `/etc`. `hooks` is no exception, although some tools link it: the library takes
+`ref: hooks/x` as well.
 
 A link in the mounted folder itself is listed, as refused, only when it may lead to a repository. The worker follows it
 with `lstat` and `readlink` inside the mounted folder only: it lists a link to a folder, and leaves out a link to a file,
@@ -83,7 +86,8 @@ What the scan does not cover:
 
 - Links deeper down, such as one loose object or one ref under `refs/heads`. The library follows them, to a file inside
   the worker's container. Whatever opens a repository has to check the paths it reads.
-- What `HEAD` names. Whatever resolves it has to require a target under `refs/`.
+- What `HEAD` and other symbolic refs name. Whatever resolves one, the index step first, has to require that every hop
+  of the chain stays under `refs/`, not only the first or the last.
 - A change after the scan. A row says how a folder looked, so indexing has to check again, every folder on the path
   included.
 - A very large folder is listed whole, in memory, and a filesystem that stops answering stops the worker's only thread,
@@ -93,12 +97,26 @@ What the scan does not cover:
 
 - Every signed-in user lists and reads repositories. Only an administrator sees the candidates and registers, renames and
   removes a repository.
-- A repository is registered with the location of a candidate with status `OK`, compared as stored. So the API takes no
-  path of the host and none of its own making, and answers only with locations relative to the mounted folder.
-- A folder name is chosen by whoever can write into the folder. A control or bidirectional character could make one name
-  read as another, so a location that holds one is listed as `UNSAFE_NAME`, with the character written out as `\uXXXX`,
-  and is not registered. A repository's name may not hold one either. Anything else, markup included, is returned as it
-  is: a client shows it as text.
+- A repository is registered with the location of a candidate with status `OK`, compared as stored; any other is a 409
+  (`repository-not-a-candidate`). So the API takes no path of the host and none of its own making, and answers only with
+  locations relative to the mounted folder.
+- A folder name is chosen by whoever can write into the folder, so a location is text a client shows as text, markup
+  included.
+
+### Names that could be read as another
+
+A name that is shown to people is held to one rule (`server/pkg/aleph/core/names.blood`). It holds no control
+character, bidirectional control, line or paragraph separator or invisible character (U+00AD, U+200B, U+2060 to U+2064,
+U+FEFF and the tag characters U+E0000 to U+E007F), and something of it can be seen. U+200C and U+200D are allowed,
+because some scripts and emoji need them. Flags spelled with tag characters are refused with the rest.
+
+- A repository's name or a user's name that breaks the rule is a 400.
+- A folder whose location breaks it is recorded by the scan as `UNSAFE_NAME` and cannot be registered. The API writes
+  such characters out as `\uXXXX`, one above U+FFFF as its surrogate pair, for display only. The audit trail writes them
+  the same way.
+- Not covered: names are not normalized to NFC, because Blood's library has no normalization to call. A name composed
+  of other code points (`é` as one or as two) is another name. Nor are letters that look alike across scripts, or a
+  difference made only of the two allowed joiners.
 
 ## Hostile source files
 
@@ -266,9 +284,9 @@ can push older events out. Copy the log elsewhere if it has to last.
 level=info audit=bootstrap.admin_created user_id="1" email="admin@aleph.local" seeded="true"
 ```
 
-Every value is quoted. Quotes, backslashes, control characters, bidirectional controls and line separators are written
-as `\uXXXX`, because some values come from callers who are not signed in. Never record a password, a hash, a token or a
-database URL.
+Every value is quoted. Quotes, backslashes, control characters, bidirectional controls, line separators and invisible
+characters are written as `\uXXXX`, one above U+FFFF as its surrogate pair, because some values come from callers who
+are not signed in. Never record a password, a hash, a token or a database URL.
 
 | Event | Fields | When |
 |---|---|---|

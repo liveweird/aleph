@@ -2,7 +2,8 @@
 /// few folders deep, follows no link and records each repository with whether it can be indexed.
 ///
 /// Refused is whatever could lead the Git library out of the folder: it follows `.git` files,
-/// `commondir`, `alternates` and symbolic links. `.claude/docs/security.md` says what is left.
+/// `commondir`, `alternates` and symbolic links. So is a location that could be read as another.
+/// `.claude/docs/security.md` says what is left.
 namespace aleph_worker
 
 /// Where Compose mounts `ALEPH_REPOS_DIR`, read-only and in the worker only.
@@ -21,7 +22,7 @@ priv const MAX_HOPS: u64 = 16
 priv const MAX_LOCATION_BYTES: u64 = 1_024
 
 @derive(Copy, Eq, Show)
-pub enum Refusal { Symlink, GitFile, Commondir, Alternates, Unreadable }
+pub enum Refusal { Symlink, GitFile, Commondir, Alternates, Unreadable, UnsafeName }
 
 /// The stored form of a reason.
 pub fn refusal_code(refusal: Refusal) -> str {
@@ -31,6 +32,7 @@ pub fn refusal_code(refusal: Refusal) -> str {
         .Commondir => "COMMONDIR",
         .Alternates => "ALTERNATES",
         .Unreadable => "UNREADABLE",
+        .UnsafeName => "UNSAFE_NAME",
     }
 }
 
@@ -93,7 +95,7 @@ priv fn Scan.visit(mut scan: Scan, location: str, depth: u64) needs { std.sys.Fs
                     .Symlink => .Some(.Symlink),
                     .File | .Other => .Some(.GitFile),
                 }
-                scan.candidates.push(Candidate { location: location.clone(), refusal })
+                scan.add(location, refusal)
             }
         },
         .Absent => scan.look_inside(location, path, depth),
@@ -104,7 +106,7 @@ priv fn Scan.visit(mut scan: Scan, location: str, depth: u64) needs { std.sys.Fs
 /// A folder without a `.git` that counts: a bare repository, or an ordinary folder.
 priv fn Scan.look_inside(mut scan: Scan, location: str, path: str, depth: u64) needs { std.sys.Fs } {
     if looks_bare(path) {
-        scan.candidates.push(Candidate { location: location.clone(), refusal: refusal_of(path) })
+        scan.add(location, refusal_of(path))
     } else if depth < MAX_DEPTH {
         scan.descend(location, path, depth)
     }
@@ -128,7 +130,7 @@ priv fn Scan.descend(mut scan: Scan, location: str, path: str, depth: u64) needs
                     if scan.folders.len() < MAX_DIRECTORIES { scan.folders.push(Folder { location: below, depth: depth + 1 }) } else { scan.cut_off = true }
                 } else if scan.links < MAX_LINKS {
                     scan.links += 1
-                    if may_be_folder(scan.root, below) { scan.candidates.push(Candidate { location: below, refusal: .Some(.Symlink) }) }
+                    if may_be_folder(scan.root, below) { scan.add(below, .Some(.Symlink)) }
                 } else {
                     scan.cut_off = true
                 }
@@ -139,7 +141,13 @@ priv fn Scan.descend(mut scan: Scan, location: str, path: str, depth: u64) needs
 
 priv fn Scan.unreadable(mut scan: Scan, location: str) {
     if location == "." { scan.root_unreadable = true }
-    scan.candidates.push(Candidate { location: location.clone(), refusal: .Some(.Unreadable) })
+    scan.add(location, .Some(.Unreadable))
+}
+
+/// Records a candidate. A name that cannot be shown as it is outranks what else was found.
+priv fn Scan.add(mut scan: Scan, location: str, found: Option<Refusal>) {
+    let refusal: Option<Refusal> = if aleph.core.is_safe_name(location) { found } else { .Some(.UnsafeName) }
+    scan.candidates.push(Candidate { location: location.clone(), refusal })
 }
 
 @derive(Copy)
@@ -245,27 +253,23 @@ priv fn refusal_of(git_dir: str) -> Option<Refusal> needs { std.sys.Fs } {
     }
     if entry("${git_dir}/commondir") is .Present(_) { return .Some(.Commondir) }
     if entry("${git_dir}/objects/info/alternates") is .Present(_) { return .Some(.Alternates) }
-    // A link for any entry of the git directory: `HEAD` may name `evil/x`, with `evil` a link to
-    // anywhere. The library never opens `hooks`, which some tools link.
-    let refusal = refusal_within(git_dir, "hooks")
-    if refusal is .Some(_) { return refusal }
-    // A link for one of the object folders, packs or ref folders.
-    for name in ["objects", "objects/pack", "refs"] {
-        let within = refusal_within("${git_dir}/${name}", "")
+    // A link for any entry of the git directory, and of the object folders, packs and ref folders.
+    // `HEAD` may name `evil/x`, with `evil` a link to anywhere, and `evil` may be `hooks`.
+    for dir in [git_dir.clone(), "${git_dir}/objects", "${git_dir}/objects/pack", "${git_dir}/refs"] {
+        let within = refusal_within(dir)
         if within is .Some(_) { return within }
     }
     .None
 }
 
-/// Why the entries of `dir` rule it out: a link other than `allowed`, or a name that cannot be
-/// asked about.
-priv fn refusal_within(dir: str, allowed: str) -> Option<Refusal> needs { std.sys.Fs } {
+/// Why the entries of `dir` rule it out: a link, or a name that cannot be asked about.
+priv fn refusal_within(dir: str) -> Option<Refusal> needs { std.sys.Fs } {
     let listed: Result<std.os.DirListing, std.sys.IoError> = try std.sys.Fs.list_lossless(dir)
     match listed {
         .Err(e) => if e.kind is .NotFound || e.kind is .NotDir { .None } else { .Some(.Unreadable) },
         .Ok(listing) => {
             for child in listing.entries {
-                if child.kind is .Symlink && child.name != allowed { return .Some(.Symlink) }
+                if child.kind is .Symlink { return .Some(.Symlink) }
             }
             if listing.invalid.len() > 0 { return .Some(.Unreadable) }
             .None

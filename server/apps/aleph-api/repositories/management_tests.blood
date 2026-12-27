@@ -25,6 +25,19 @@ priv fn job_of(repository_id: i64) -> str needs { sql.Db } fails { sql.Error } {
     sql"SELECT status || ' ' || (finished_at IS NOT NULL)::text || ' ' || (cancel_requested_at IS NOT NULL)::text FROM index_jobs WHERE repository_id = $repository_id".scalar<str>()?
 }
 
+/// The candidates listed as registered, in the order of the list.
+priv fn registered_locations(token: str) -> str needs { http.App } {
+    let res = send(.Get, "/api/v1/repository-candidates", token, "")
+    assert res.status == 200
+    let parsed: Result<CandidateList, std.json.Bad> = try { std.json.decode<CandidateList>(res.body_text() ?? "")? }
+    let .Ok(list) = parsed else { assert false; return "" }
+    let out: Vec<str> = []
+    for candidate in list.items.view_of() {
+        if candidate.is_registered { out.push(candidate.location.clone()) }
+    }
+    std.text.join(out, " ")
+}
+
 priv fn audit_text() -> str needs { AuditTrail } { std.text.join(AuditTrail.lines(), "\n") }
 
 @tag("db")
@@ -37,12 +50,12 @@ test "an administrator registers, renames and removes a repository, and everybod
         let person = add_person("Person", "person@example.test")?
         let token = session_of(admin)?
         let theirs = session_of(person)?
-        scanned([("plain", .None), ("group/nested", .None), ("linked", .Some("SYMLINK")), ("gpj\u{202e}", .None)])?
+        scanned([("plain", .None), ("group/nested", .None), ("linked", .Some("SYMLINK")), ("gpj\u{202e}", .Some("UNSAFE_NAME"))])?
 
         let candidates = send(.Get, "/api/v1/repository-candidates", token, "")
         assert candidates.status == 200
-        // Those that can be registered first; a misleading name is written out and refused.
-        assert candidates.body_text()? == "{\"items\":[{\"location\":\"group/nested\",\"status\":\"OK\"},{\"location\":\"plain\",\"status\":\"OK\"},{\"location\":\"gpj\\\\u202e\",\"status\":\"REFUSED\",\"refusal\":\"UNSAFE_NAME\"},{\"location\":\"linked\",\"status\":\"REFUSED\",\"refusal\":\"SYMLINK\"}]}"
+        // Those that can be registered first; a misleading name is written out.
+        assert candidates.body_text()? == "{\"items\":[{\"location\":\"group/nested\",\"status\":\"OK\",\"isRegistered\":false},{\"location\":\"plain\",\"status\":\"OK\",\"isRegistered\":false},{\"location\":\"gpj\\\\u202e\",\"status\":\"REFUSED\",\"refusal\":\"UNSAFE_NAME\",\"isRegistered\":false},{\"location\":\"linked\",\"status\":\"REFUSED\",\"refusal\":\"SYMLINK\",\"isRegistered\":false}],\"truncated\":false}"
 
         let created = send(.Post, "/api/v1/repositories", token, "{\"name\": \"  Plain one \", \"location\": \"plain\", \"more\": 1}")
         assert created.status == 201
@@ -54,6 +67,8 @@ test "an administrator registers, renames and removes a repository, and everybod
         assert send(.Get, "/api/v1/repositories/${id}", token, "").body_text()? == answer
         assert send(.Get, "/api/v1/repositories/${id}", theirs, "").body_text()? == answer
         assert send(.Get, "/api/v1/repositories", theirs, "").body_text()? == "{\"items\":[${answer}],\"page\":1,\"pageSize\":20,\"total\":1}"
+        // It stays listed, and says that it is registered.
+        assert registered_locations(token) == "plain"
         // The first index job waits, asked for by the administrator.
         assert job_of(id)? == "PENDING false false"
         let job = sql"SELECT id FROM index_jobs WHERE repository_id = $id AND requested_by_user_id = $admin AND requested_at = ${repository.created_at}".scalar<i64>()?
@@ -67,6 +82,7 @@ test "an administrator registers, renames and removes a repository, and everybod
 
         assert send(.Delete, "/api/v1/repositories/${id}", token, "").status == 204
         assert job_of(id)? == "CANCELLED true true"
+        assert registered_locations(token) == ""
         assert send(.Get, "/api/v1/repositories/${id}", token, "").status == 404
         assert send(.Get, "/api/v1/repositories/${id}", theirs, "").status == 404
         assert send(.Delete, "/api/v1/repositories/${id}", token, "").status == 404
@@ -110,18 +126,25 @@ test "only a fit candidate is registered, names and locations are one of a kind,
         let person = add_person("Person", "person@example.test")?
         let token = session_of(admin)?
         let theirs = session_of(person)?
-        scanned([("plain", .None), ("other", .None), ("linked", .Some("SYMLINK")), ("gpj\u{202e}", .None)])?
+        scanned([("plain", .None), ("other", .None), ("linked", .Some("SYMLINK")), ("gpj\u{202e}", .Some("UNSAFE_NAME"))])?
 
         let long_name = std.text.repeat("n", 101)
+        // The body, then the name, then whether any folder could be listed like that.
         for body in [
             "", "{", "{\"name\": \"N\"}", "{\"location\": \"plain\"}", "{\"name\": 1, \"location\": \"plain\"}", "{\"name\": \"N\", \"location\": null}",
             repository_body("  ", "plain"), repository_body(long_name, "plain"), repository_body("a\\nb", "plain"), repository_body("a\\u202eb", "plain"),
-            // Refused, unknown, written another way, or a path of the host.
-            repository_body("N", "linked"), repository_body("N", "missing"), repository_body("N", ""), repository_body("N", "Plain"),
-            repository_body("N", "plain/"), repository_body("N", "./plain"), repository_body("N", "/repos/plain"), repository_body("N", "/home/someone/plain"),
-            repository_body("N", "gpj\\u202e"), repository_body("N", "gpj\\\\u202e"), repository_body("N", "pla\\u0000in"),
+            repository_body("a\\u200bb", "plain"), repository_body("\\u200d", "plain"), repository_body("  ", "missing"),
+            repository_body("N", ""), repository_body("N", "gpj\\u202e"), repository_body("N", "pla\\u0000in"),
         ] {
-            assert send(.Post, "/api/v1/repositories", token, body).status == 400
+            let bad = send(.Post, "/api/v1/repositories", token, body)
+            assert bad.status == 400
+            assert !std.text.contains(bad.body_text()?, "urn:aleph:problem:")
+        }
+        // Refused, unknown, written another way, or a path of the host: not a candidate.
+        for location in ["linked", "missing", "Plain", "plain/", "./plain", "/repos/plain", "/home/someone/plain", "gpj\\\\u202e"] {
+            let unfit = send(.Post, "/api/v1/repositories", token, repository_body("N", location))
+            assert unfit.status == 409
+            assert std.text.contains(unfit.body_text()?, "\"type\":\"urn:aleph:problem:repository-not-a-candidate\"")
         }
         assert rows(sql.frag("repositories"))? == 0 && rows(sql.frag("index_jobs"))? == 0
 
@@ -131,6 +154,18 @@ test "only a fit candidate is registered, names and locations are one of a kind,
             assert taken.status == 409
             assert std.text.contains(taken.body_text()?, "\"type\":\"urn:aleph:problem:${kind}\"")
         }
+        assert rows(sql.frag("repositories"))? == 1 && rows(sql.frag("index_jobs"))? == 1
+
+        // The candidate is looked at before what other repositories hold: its name, and a location
+        // whose folder is gone.
+        let _ = sql"DELETE FROM repository_candidates WHERE location = 'plain'".exec()?
+        for (name, location) in [("One", "missing"), ("Two", "plain"), ("one", "plain")] {
+            let gone = send(.Post, "/api/v1/repositories", token, repository_body(name, location))
+            assert gone.status == 409
+            assert std.text.contains(gone.body_text()?, "\"type\":\"urn:aleph:problem:repository-not-a-candidate\"")
+        }
+        // A caller without the right learns none of it.
+        assert send(.Post, "/api/v1/repositories", theirs, repository_body("N", "missing")).status == 403
         assert rows(sql.frag("repositories"))? == 1 && rows(sql.frag("index_jobs"))? == 1
 
         let two = registered("Two", "other", token)
@@ -149,7 +184,7 @@ test "only a fit candidate is registered, names and locations are one of a kind,
         assert send(.Get, "/api/v1/repositories/${one}", theirs, "").status == 200
         assert sql"SELECT string_agg(name, ' ' ORDER BY id) FROM repositories WHERE NOT marked_as_deleted".scalar<str>()? == "One Two"
 
-        for id in ["abc", "-1", "2147483648"] {
+        for id in ["abc", "-1", "2147483648", "05"] {
             assert send(.Get, "/api/v1/repositories/${id}", token, "").status == 400
             assert send(.Get, "/api/v1/repositories/${id}", theirs, "").status == 400
             assert send(.Put, "/api/v1/repositories/${id}", token, "{").status == 400

@@ -23,26 +23,39 @@ pub struct PageRequest {
 pub enum QueryValue {
     Absent,
     Given(str),
-    /// Not decodable, or holding the NUL character, which PostgreSQL does not take.
+    /// Given more than once, not decodable, or holding the NUL character, which PostgreSQL does not
+    /// take.
     Unreadable,
 }
 
+/// The one value of the parameter `name`. No list takes a parameter twice, so the whole query is
+/// read.
 pub fn query_value(query: str, name: str) -> QueryValue {
-    let value: str = try { std.url.query_param(query, name)? } catch {
-        NotFound {} => return .Absent,
-        std.Malformed { .. } => return .Unreadable,
+    let found: Option<str> = .None
+    let at: u64 = 0
+    loop {
+        let param: std.url.Param = try { std.url.next_param(query, mut at)? } catch {
+            NotFound {} => break,
+            std.Malformed { .. } => return .Unreadable,
+        }
+        if param.key != name { continue }
+        if found is .Some(_) { return .Unreadable }
+        found = .Some(param.value.clone())
     }
-    if std.text.contains(value, "\u{0}") { .Unreadable } else { .Given(move value) }
+    match found {
+        .Some(value) => if std.text.contains(value, "\u{0}") { .Unreadable } else { .Given(value.clone()) },
+        .None => .Absent,
+    }
 }
 
 /// The page asked for, or why the query is refused.
 pub fn page_request(query: str, sortable: [str]) -> Result<PageRequest, str> {
-    let .Some(page) = number_param(query, "page", 1, MAX_PAGE) else { return .Err("page must be a number from 1 to ${MAX_PAGE}") }
-    let .Some(page_size) = number_param(query, "pageSize", DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE) else { return .Err("pageSize must be a number from 1 to ${MAX_PAGE_SIZE}") }
+    let .Some(page) = number_param(query, "page", 1, MAX_PAGE) else { return .Err("page must be one number from 1 to ${MAX_PAGE}") }
+    let .Some(page_size) = number_param(query, "pageSize", DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE) else { return .Err("pageSize must be one number from 1 to ${MAX_PAGE_SIZE}") }
     let spec: str = match query_value(query, "sort") {
         .Absent => "",
         .Given(text) => text.clone(),
-        .Unreadable => return .Err("sort cannot be read"),
+        .Unreadable => return .Err("sort cannot be read or is given twice"),
     }
     let sort: Vec<SortKey> = []
     let by_id = false

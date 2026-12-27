@@ -16,7 +16,7 @@ import { parse } from "yaml";
 /**
  * @typedef {object} CallOptions
  * @property {Record<string, string | number>} [params] Values for the `{...}` parts of the path.
- * @property {Record<string, string | number>} [query]
+ * @property {Record<string, string | number | (string | number)[]>} [query] A list repeats the name.
  * @property {string} [token] Sent as `Authorization: Bearer <token>`.
  * @property {unknown} [body] Sent as JSON.
  * @property {string} [rawBody] Sent as it is, labelled as JSON: for bodies that are not.
@@ -260,7 +260,9 @@ export function createContract({ spec, baseUrl, record = () => {}, timeoutMs = 3
       return encodeURIComponent(params[name]);
     });
     const url = new URL(path, baseUrl);
-    for (const [name, value] of Object.entries(query ?? {})) url.searchParams.set(name, String(value));
+    for (const [name, value] of Object.entries(query ?? {})) {
+      for (const one of [value].flat()) url.searchParams.append(name, String(one));
+    }
     const sent = rawBody ?? (body === undefined ? undefined : JSON.stringify(body));
     return fetch(url, {
       method: operation.method,

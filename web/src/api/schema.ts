@@ -195,11 +195,12 @@ export interface paths {
          *     can be registered. No path of the host is ever part of an answer.
          *
          *     Unpaged, at most 500 entries: those with status `OK` first, then the refused ones, each group
-         *     ordered by location. A registered repository stays listed.
+         *     ordered by location. `truncated` says that the scan found more. A registered repository stays
+         *     listed, with `isRegistered` true.
          *
-         *     A location that holds a control or bidirectional character is listed as `REFUSED` with refusal
-         *     `UNSAFE_NAME`, each such character written as the six characters `\uXXXX`. It cannot be
-         *     registered.
+         *     A location that holds a control, bidirectional or invisible character, or nothing to see, is
+         *     `REFUSED` with refusal `UNSAFE_NAME` and cannot be registered. Each such character is written
+         *     as the six characters `\uXXXX`, one above U+FFFF as the two halves of its surrogate pair.
          */
         get: operations["listRepositoryCandidates"];
         put?: never;
@@ -235,8 +236,11 @@ export interface paths {
          * Register a repository
          * @description ADMIN only. Registers one of the candidates: `location` must be exactly the location of a
          *     candidate with status `OK` (see `GET /api/v1/repository-candidates`). Its first index job is
-         *     queued. A name (whatever its case) or a location that an existing repository holds is a `409`;
-         *     the problem's `type` tells the two apart. A removed repository frees both.
+         *     queued. A removed repository frees its name and location.
+         *
+         *     The body and the name are checked first (`400`), then whether the location is a candidate with
+         *     status `OK`, then whether an existing repository holds the location or the name (whatever its
+         *     case). The last two are a `409`, and the problem's `type` tells them apart.
          */
         post: operations["createRepository"];
         delete?: never;
@@ -269,7 +273,8 @@ export interface paths {
         /**
          * Remove a repository
          * @description ADMIN only, soft delete: the repository disappears from every answer, and its name and
-         *     location are free again. Nothing in the folder is touched. Its open index job is cancelled.
+         *     location are free again. Nothing in the folder is touched. An index job that waits is
+         *     cancelled, and a running one is asked to stop.
          */
         delete: operations["deleteRepository"];
         options?: never;
@@ -318,7 +323,7 @@ export interface components {
             language: components["schemas"]["Language"];
         };
         UserCreateRequest: {
-            /** @description Surrounding whitespace is trimmed; what remains must not be blank. */
+            /** @description Surrounding whitespace is trimmed. What remains holds no control, bidirectional or invisible character (the zero width joiner and non-joiner are fine) and something that can be seen. */
             name: string;
             /** @description Surrounding whitespace is ignored and case does not matter. What remains is printable ASCII without spaces, with exactly one `@` that has something on both sides; anything else is a `400`. */
             email: string;
@@ -330,7 +335,7 @@ export interface components {
             language?: components["schemas"]["Language"] | null;
         };
         UserUpdateRequest: {
-            /** @description Surrounding whitespace is trimmed; what remains must not be blank. */
+            /** @description Surrounding whitespace is trimmed. What remains holds no control, bidirectional or invisible character (the zero width joiner and non-joiner are fine) and something that can be seen. */
             name: string;
             /** @description The same rules as `UserCreateRequest.email`. */
             email: string;
@@ -370,16 +375,20 @@ export interface components {
              */
             status: "OK" | "REFUSED";
             /**
-             * @description Why it is refused; absent when the status is `OK`. `SYMLINK`, `GIT_FILE`, `COMMONDIR` and `ALTERNATES` could lead the reader out of the folder, `UNREADABLE` may not be read, and `UNSAFE_NAME` holds a control or bidirectional character.
+             * @description Why it is refused; absent when the status is `OK`. `SYMLINK`, `GIT_FILE`, `COMMONDIR` and `ALTERNATES` could lead the reader out of the folder, `UNREADABLE` may not be read, and `UNSAFE_NAME` holds a control, bidirectional or invisible character, or nothing to see.
              * @enum {string}
              */
             refusal?: "SYMLINK" | "GIT_FILE" | "COMMONDIR" | "ALTERNATES" | "UNREADABLE" | "UNSAFE_NAME";
+            /** @description A repository has this location. */
+            isRegistered: boolean;
         };
         RepositoryCandidateList: {
             items: components["schemas"]["RepositoryCandidate"][];
+            /** @description The scan found more than `items` holds; those left out come last in its order. */
+            truncated: boolean;
         };
         RepositoryCreateRequest: {
-            /** @description Surrounding whitespace is trimmed; what remains must not be blank and must hold no control or bidirectional character. */
+            /** @description Surrounding whitespace is trimmed. What remains holds no control, bidirectional or invisible character (the zero width joiner and non-joiner are fine) and something that can be seen. */
             name: string;
             /** @description The location of a candidate with status `OK`, exactly as listed. */
             location: string;
@@ -491,7 +500,7 @@ export interface components {
                 "application/problem+json": components["schemas"]["ProblemDetail"];
             };
         };
-        /** @description The repository was not registered. The problem's `type` says why: `urn:aleph:problem:repository-location-taken` when a repository already has the location (reported when both are taken), `urn:aleph:problem:repository-name-taken` when another one has the name. Clients decide by `type`, never by `detail`. */
+        /** @description The repository was not registered. The problem's `type` says why: `urn:aleph:problem:repository-not-a-candidate` when the location is not that of a candidate with status `OK`, for instance because the folder changed since the candidates were listed; `urn:aleph:problem:repository-location-taken` when a repository already has the location (reported when both are taken), `urn:aleph:problem:repository-name-taken` when another one has the name. Clients decide by `type`, never by `detail`. */
         RepositoryCreateConflict: {
             headers: {
                 [name: string]: unknown;
@@ -663,7 +672,7 @@ export interface operations {
                     "application/json": components["schemas"]["UserResponse"];
                 };
             };
-            /** @description Validation error (a blank or too long name, an email that is not an address or is too long, password rules) */
+            /** @description Validation error (a blank or too long name, or one with a character that cannot be seen; an email that is not an address or is too long; password rules) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -934,7 +943,7 @@ export interface operations {
                     "application/json": components["schemas"]["RepositoryResponse"];
                 };
             };
-            /** @description Validation error (a blank or too long name, a name with a control or bidirectional character, a location that is not a candidate with status `OK`) */
+            /** @description Validation error (a blank or too long name, a name with a control, bidirectional or invisible character, a location with such a character, which no candidate with status `OK` has) */
             400: {
                 headers: {
                     [name: string]: unknown;

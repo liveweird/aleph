@@ -31,10 +31,11 @@ repository.
 
 At its start and then every 60 seconds, the worker lists the folder and records in `repository_candidates` each Git
 repository it finds, with why it cannot be indexed, if so (`security.md`). It looks three folders deep, does not look
-inside a repository, and goes through no link. A repository has a `.git` folder with a `HEAD`, or is bare; the folder may
-be one itself. A link that leads to a folder, or out of the mounted folder, is listed as refused. One scan visits at most
-2000 folders, the shallow ones first, and looks into at most 500 symbolic links. An entry, folder or file, whose name is
-not UTF-8, and a folder or link whose path is over 1024 bytes, are left out.
+inside a repository, and goes through no link. A repository has a `.git` folder with a `HEAD`, or is bare; the folder
+may be one itself. A link that leads to a folder, or out of the mounted folder, is listed as refused; a chain of more
+than 16 links is left out. One scan visits at most 2000 folders, the shallow ones first, and looks into at most 500
+symbolic links. An entry, folder or file, whose name is not UTF-8, and a folder or link whose path is over 1024 bytes,
+are left out.
 
 An administrator adds a repository from that list, on the Repositories page or with `POST /api/v1/repositories`, so a new
 folder can be added up to a minute after it appears.

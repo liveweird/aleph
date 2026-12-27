@@ -9,12 +9,25 @@ pub struct CandidateRecord {
     pub location: str,
     pub status: str,
     pub refusal: Option<str>,
+    /// A repository that was not removed has this location.
+    pub is_registered: bool,
+}
+
+pub struct ScannedCandidates {
+    pub candidates: Vec<CandidateRecord>,
+    /// The scan recorded more than these.
+    pub truncated: bool,
 }
 
 /// The last scan, at most 500 of it: those that can be indexed first, so the cap cuts refused ones.
-pub fn scanned_candidates() -> Vec<CandidateRecord> needs { sql.Db } fails { sql.Error } {
-    let limit = MAX_CANDIDATES
-    sql"SELECT location, status, refusal FROM repository_candidates ORDER BY status, location LIMIT ${limit}".query_as<CandidateRecord>()?
+pub fn scanned_candidates() -> ScannedCandidates needs { sql.Db } fails { sql.Error } {
+    // One more than is shown, which says whether there is more.
+    let limit = MAX_CANDIDATES + 1
+    // One statement, so the list and what is registered are of the same moment.
+    let candidates: Vec<CandidateRecord> = sql"SELECT c.location, c.status, c.refusal, EXISTS (SELECT 1 FROM repositories AS r WHERE r.location = c.location AND NOT r.marked_as_deleted) AS is_registered FROM repository_candidates AS c ORDER BY c.status, c.location LIMIT ${limit}".query_as<CandidateRecord>()?
+    let truncated = candidates.len() > MAX_CANDIDATES.to_u64()
+    candidates.truncate(MAX_CANDIDATES.to_u64())
+    ScannedCandidates { candidates, truncated }
 }
 
 @derive(sql.Row)
