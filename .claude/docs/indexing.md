@@ -146,10 +146,44 @@ The API answers one request at a time and ends it after 4 seconds, so the last f
 
 - Name search needs a trigram index from the start.
 - A page and its total come from one query.
-- Dependencies between declarations are also stored summed up, so that a hub and a scope's surroundings need no scan.
+- Sums for the declaration level were expected too. The real tables do without them (below).
 - An element's weight, by which the most connected are chosen, is stored and indexed.
 
 Two smaller facts for the file walk: an executable file (mode 100755) is source too, and links are skipped.
+
+## The tables, measured (2026-12-27)
+
+One revision of generated data, skewed like real code: 500,000 elements, 3.5 million dependencies, 450,000 unresolved
+rows, 4 million roll-up rows, 11,000 files, one hub with 300,000 incoming dependencies, and a second revision beside
+it. PostgreSQL 18.7 with default settings and JIT off, on a machine with a load of 12 to 22, so the times are on the
+slow side. Each query ran once after a restart of the server (cold) and then three times (warm, the median).
+
+| Query | Cold | Warm |
+|---|---|---|
+| A page of elements in any order, filtered or searched by name | up to 290 ms | up to 70 ms |
+| One element with its ancestors | 4 ms | 1 ms |
+| Dependencies of an ordinary element | 1 to 30 ms | up to 14 ms |
+| Dependencies of the hub, at the declaration or member level | 0.3 to 0.7 s | 0.2 to 0.7 s |
+| A page of unresolved names (a search scans them all) | up to 180 ms | up to 190 ms |
+| The places behind a dependency | up to 130 ms | up to 110 ms |
+| Graph of modules, namespaces or files, whole or in a scope | 0.1 to 1.1 s | 0.1 to 1.3 s |
+| Graph of declarations or members in a scope | 0.05 to 1.6 s | 0.02 to 1.5 s |
+
+One revision takes about 1.9 GB: dependencies 620 MB, roll-ups 700 MB, elements 460 MB, unresolved names 120 MB.
+Inserted 500 rows a statement over one connection, with every index in place: 10,000 elements a second, 67,000
+dependencies, 72,000 unresolved rows and 54,000 roll-up rows, so about three minutes for a revision of this size.
+
+What the queries need, so that they stay this fast:
+
+- **JIT off.** The planner cannot tell how many rows a range of ids holds, expects millions, and then spends 1 s
+  compiling a query that runs for 0.6 s.
+- **One index probe for each member.** For the declaration graph, join the members of the chosen declarations to
+  `dependencies` through `LATERAL ... OFFSET 0`. A plain join scans the whole table: 2.5 to 3 s.
+- **No join of a result with its own ranking.** Ranking the edges with a window function took the module graph from
+  1.4 s to 70 ms; the planner had expected one row and compared every edge with every pair.
+- **No sums for the declaration level.** Counted from the dependencies, its graph is inside the limit. Counted with
+  plain joins it took 5 s.
+- **Ranges of ids only for the repository.** An external element is walked by `parent_id`.
 
 ## How far syntax alone gets (2026-12-27)
 

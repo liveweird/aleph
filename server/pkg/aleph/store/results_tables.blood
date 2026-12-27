@@ -1,0 +1,169 @@
+/// Migration 6: what a revision found, which is kinds, elements, dependencies with their lines and
+/// sums, and the names left unresolved. Released SQL never changes: add a migration instead.
+namespace aleph.store
+
+/// The large tables have no foreign keys: the worker loads them in many transactions, and the
+/// sweeper deletes a revision in id ranges. Every index starts with `revision_id`, the name search
+/// apart.
+///
+/// The words in the checked columns are the contract's (`openapi/documentation.yaml`).
+///
+/// What whoever fills the tables has to keep, since queries depend on it:
+///
+/// - Element ids are dense from 0, and a parent has a smaller id than what it holds. Those of the
+///   repository are in pre-order, so that the elements inside `id` are exactly `id + 1` to
+///   `id + size`. External elements follow all of them and promise no such range: walk their
+///   `parent_id`. `size` counts no element of a framework, so the range holds only while none of
+///   those is numbered inside it.
+/// - `module_id`, `namespace_id`, `file_id` and `declaration_id` hold `aleph.core.Levels.at` of the
+///   element, itself included; `file_id` is also the file it is written in. `path` is set on file
+///   elements only, and so is `file_status`, which says what `Element.read` says.
+/// - `key` is `Element.key`. History follows a declaration by its file and this key, and any other
+///   element by the key alone, so a file element counts as being in no file for the unique index.
+/// - `size`, `refs` (the references written), `unresolved` and the six `out_` and `in_` counts are
+///   `aleph.core.Weight`: they cover the element with everything inside it, and count dependencies
+///   that cross its boundary. `exact` and `container` count places, `candidate` possible targets.
+/// - `connections` counts the `exact` and `container` places, in either direction, that join
+///   something inside the element to something outside it, both of them in the repository; an
+///   external element has none. The graph chooses and orders its nodes by it, so that code that only
+///   uses a library does not come first. The lists sort by `dep_in` and `dep_out`, which count every
+///   end.
+/// - A roll-up sums the dependencies between the elements that two ends are drawn as at a level
+///   (`Levels.drawn`). A source with nothing at the level is left out only if it is itself of a
+///   coarser sort; otherwise it is drawn coarser, like a target. The sums inside one element are
+///   stored too, with `source_id` = `target_id`: the graph and the lists leave them out, and cohesion
+///   will be measured from them. `test_count` says how many of `count` come from test code, by the
+///   source. Only the module, namespace and file levels are summed (`aleph.core.rolled_levels`).
+/// - A dependency's `lines` are lines of its source's file, at most 20 of them, and `count` says how
+///   often it is written. An element can depend on itself; no graph and no list shows that.
+/// - An unresolved reference is written in its source's file, from `first_line`.
+///
+/// `pg_trgm` is a trusted extension: the owner of the database may create it. It goes into `public`,
+/// so that schemas share it, and the lock makes a second migrator wait for the first. Names are kept
+/// in byte order (`"C"`), which no upgrade of the C library changes; the search compares in the
+/// database's own collation, because `"C"` folds the case of ASCII letters only.
+priv const RESULTS_TABLES: str = r#"
+CREATE TABLE kinds (
+    id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    target VARCHAR(10) NOT NULL CHECK (target IN ('ELEMENT', 'DEPENDENCY')),
+    name VARCHAR(100) NOT NULL,
+    plugin VARCHAR(50) NOT NULL,
+    category VARCHAR(20) NOT NULL,
+    UNIQUE (target, name)
+);
+
+CREATE TABLE elements (
+    revision_id BIGINT NOT NULL,
+    id INTEGER NOT NULL CHECK (id >= 0),
+    parent_id INTEGER CHECK (parent_id < id),
+    size INTEGER NOT NULL CHECK (size >= 0),
+    kind_id INTEGER NOT NULL,
+    category VARCHAR(10) NOT NULL
+        CHECK (category IN ('MODULE', 'NAMESPACE', 'FILE', 'TYPE', 'EXTENSION', 'CALLABLE', 'VALUE')),
+    is_external BOOLEAN NOT NULL,
+    is_test BOOLEAN NOT NULL,
+    is_mutable BOOLEAN,
+    is_static BOOLEAN,
+    origin VARCHAR(12) NOT NULL CHECK (origin IN ('WRITTEN', 'GENERATED', 'SYNTHESIZED')),
+    visibility VARCHAR(10) CHECK (visibility IN ('PUBLIC', 'MODULE', 'NAMESPACE', 'SUBTYPES', 'PRIVATE')),
+    abstractness VARCHAR(8) CHECK (abstractness IN ('ABSTRACT', 'OPEN', 'FINAL')),
+    file_status VARCHAR(20) CHECK (
+        file_status IN ('PARSED', 'FAULTY', 'TOO_LARGE', 'TIMEOUT', 'TOO_DEEP', 'TOO_MANY_NODES', 'UNREADABLE')),
+    module_id INTEGER,
+    namespace_id INTEGER,
+    file_id INTEGER,
+    declaration_id INTEGER,
+    line_start INTEGER,
+    line_end INTEGER,
+    out_exact INTEGER NOT NULL DEFAULT 0,
+    out_container INTEGER NOT NULL DEFAULT 0,
+    out_candidate INTEGER NOT NULL DEFAULT 0,
+    in_exact INTEGER NOT NULL DEFAULT 0,
+    in_container INTEGER NOT NULL DEFAULT 0,
+    in_candidate INTEGER NOT NULL DEFAULT 0,
+    dep_out BIGINT NOT NULL GENERATED ALWAYS AS (out_exact::bigint + out_container) STORED,
+    dep_in BIGINT NOT NULL GENERATED ALWAYS AS (in_exact::bigint + in_container) STORED,
+    connections BIGINT NOT NULL CHECK (connections >= 0),
+    refs INTEGER NOT NULL DEFAULT 0,
+    unresolved INTEGER NOT NULL DEFAULT 0,
+    name VARCHAR(256) COLLATE "C" NOT NULL,
+    qualified_name VARCHAR(700) COLLATE "C" NOT NULL,
+    path VARCHAR(1024) COLLATE "C",
+    key VARCHAR(700) COLLATE "C" NOT NULL,
+    detail VARCHAR(500),
+    modifiers TEXT,
+    evidence TEXT,
+    PRIMARY KEY (revision_id, id),
+    CHECK (file_status IS NULL OR category = 'FILE')
+);
+
+CREATE UNIQUE INDEX uq_elements_identity ON elements (revision_id, (nullif(file_id, id)), key) NULLS NOT DISTINCT;
+
+CREATE INDEX idx_elements_parent ON elements (revision_id, parent_id, id);
+CREATE INDEX idx_elements_name ON elements (revision_id, name, id);
+CREATE INDEX idx_elements_qualified_name ON elements (revision_id, qualified_name, id);
+CREATE INDEX idx_elements_dep_in ON elements (revision_id, dep_in, id);
+CREATE INDEX idx_elements_dep_in_desc ON elements (revision_id, dep_in DESC, id);
+CREATE INDEX idx_elements_dep_out ON elements (revision_id, dep_out, id);
+CREATE INDEX idx_elements_dep_out_desc ON elements (revision_id, dep_out DESC, id);
+CREATE INDEX idx_elements_category_name ON elements (revision_id, category, name, id);
+CREATE INDEX idx_elements_category_connections ON elements (revision_id, category, connections DESC, id);
+CREATE INDEX idx_elements_kind ON elements (revision_id, kind_id, id);
+
+CREATE TABLE dependencies (
+    revision_id BIGINT NOT NULL,
+    source_id INTEGER NOT NULL,
+    target_id INTEGER NOT NULL,
+    kind_id INTEGER NOT NULL,
+    certainty VARCHAR(10) NOT NULL CHECK (certainty IN ('EXACT', 'CONTAINER', 'CANDIDATE')),
+    count INTEGER NOT NULL CHECK (count > 0),
+    lines INTEGER[] NOT NULL CHECK (cardinality(lines) BETWEEN 1 AND least(count, 20)),
+    note TEXT,
+    PRIMARY KEY (revision_id, source_id, target_id, kind_id, certainty)
+);
+
+CREATE INDEX idx_dependencies_target ON dependencies (revision_id, target_id, source_id);
+
+CREATE TABLE unresolved_references (
+    revision_id BIGINT NOT NULL,
+    id INTEGER NOT NULL,
+    source_id INTEGER NOT NULL,
+    kind_id INTEGER NOT NULL,
+    reason VARCHAR(20) NOT NULL CHECK (reason IN ('NOT_FOUND', 'RECEIVER_UNKNOWN', 'TOO_MANY')),
+    count INTEGER NOT NULL CHECK (count > 0),
+    first_line INTEGER NOT NULL,
+    name VARCHAR(256) COLLATE "C" NOT NULL,
+    PRIMARY KEY (revision_id, id)
+);
+
+CREATE UNIQUE INDEX uq_unresolved_row ON unresolved_references (revision_id, source_id, name, kind_id, reason);
+CREATE INDEX idx_unresolved_count ON unresolved_references (revision_id, count DESC, id);
+CREATE INDEX idx_unresolved_name ON unresolved_references (revision_id, name, id);
+
+CREATE TABLE dependency_rollups (
+    revision_id BIGINT NOT NULL,
+    level VARCHAR(11) NOT NULL CHECK (level IN ('MODULE', 'NAMESPACE', 'FILE')),
+    source_id INTEGER NOT NULL,
+    target_id INTEGER NOT NULL,
+    kind_id INTEGER NOT NULL,
+    certainty VARCHAR(10) NOT NULL CHECK (certainty IN ('EXACT', 'CONTAINER', 'CANDIDATE')),
+    count BIGINT NOT NULL CHECK (count > 0),
+    test_count BIGINT NOT NULL CHECK (test_count BETWEEN 0 AND count),
+    PRIMARY KEY (revision_id, level, source_id, target_id, kind_id, certainty)
+);
+
+CREATE INDEX idx_rollups_target ON dependency_rollups (revision_id, level, target_id, source_id);
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm') THEN
+        PERFORM pg_advisory_xact_lock(hashtext('aleph.pg_trgm'));
+        CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;
+    END IF;
+END
+$$;
+
+CREATE INDEX idx_elements_name_trgm ON elements USING gin (name COLLATE "default" public.gin_trgm_ops);
+"#
+
+priv fn results_tables() -> sql.Migration { sql.Migration { version: 6, name: "results", up: RESULTS_TABLES.clone() } }

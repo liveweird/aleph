@@ -67,6 +67,35 @@ to act on. `phase`, `files_done`, `files_total` and `current_path` are its progr
 - Whoever locks both a repository and its job takes the repository first.
 - A statement ends after 5 seconds (below), so rows are inserted 500 at a time and deleted 5000 at a time.
 
+## What a revision found
+
+Migration 6 (`results_tables.blood`) holds `kinds`, `elements`, `dependencies`, `dependency_rollups` and
+`unresolved_references`; nothing writes them yet. The large tables have no foreign keys, and every index starts with
+`revision_id`, the name search apart. The migration's comment lists what a writer has to keep. The queries depend most
+on this: element ids are dense, and those of the repository are in pre-order, so that the elements inside `id` are
+`id + 1` to `id + size`. External elements follow them and have no such range.
+
+`elements.connections` is what a graph chooses its nodes by. A roll-up row with `source_id` = `target_id` is a sum inside
+one element: every query of a graph or a list leaves it out.
+
+The lines where a dependency is written are an array on its row, at most 20 of them; their file is the source's. There
+is no table of places, and `unnest` gives one row for a line.
+
+### Name search and `pg_trgm`
+
+Element names are searched through a trigram index, so the database needs the extension `pg_trgm`. The migration
+creates it in the schema `public`.
+
+- The PostgreSQL image ships it, and it is a *trusted* extension: a role that may create objects in the database
+  (`CREATE` on it) may create it, without being a superuser. A database Aleph does not run needs the contrib package.
+- Where someone already installed it in another schema, the migration fails on `public.gin_trgm_ops`.
+  `ALTER EXTENSION pg_trgm SET SCHEMA public` puts it where Aleph looks.
+- A dump holds `CREATE EXTENSION` and the index definition, not the index: the server that restores it needs the
+  extension, and builds the index again. `pg_upgrade` needs the extension in the new installation too.
+- Names are stored in byte order (`COLLATE "C"`), so a new C library changes no sort order. The search folds case with
+  the database's own collation, because `"C"` folds ASCII letters only; the query has to say `COLLATE "default"`, or it
+  does not use the index. After a change of locale or C library, `REINDEX INDEX idx_elements_name_trgm`.
+
 ## Database tests
 
 A test tagged `db` works in a schema of its own, `t_<name>`, because all of them share one database. It adds

@@ -529,7 +529,10 @@ export interface paths {
          * List the places in the code behind a dependency
          * @description Any signed-in user. The evidence of one edge of a graph, or of one row of
          *     `listElementDependencies`: the dependencies from `sourceId` to `targetId` at `level`, so
-         *     that an element stands for everything that level draws as it. At most 20 places are kept for
+         *     that an element stands for everything that level draws as it. An end coarser than `level`,
+         *     such as a package among the context nodes of a `FILE` graph, stands for everything inside it
+         *     that its own level draws as it, as the graph counted it for that edge. So `totals` is the
+         *     edge's counts added up by certainty, under the same filters. At most 20 places are kept for
          *     a dependency between two elements; `totals` counts them all. A revision that is not there, or not readable, is `404`.
          *
          *     The order is fixed: by the source element's id, then the target's, the kind, the certainty
@@ -597,9 +600,12 @@ export interface paths {
          *     from an element to itself.
          *
          *     The answer is bounded and says what it left out. `nodes` are the `limit` elements of the
-         *     level with the most `exact` and `container` dependencies, out of `totalNodes`. An end outside
-         *     the scope is drawn at the scope's own level, as one of at most 100 `contextNodes`. There are
-         *     at most 5000 `edges`, the heaviest.
+         *     level with the most connections inside the repository, out of `totalNodes`: `exact` and
+         *     `container` places, in either direction, that join something inside the element to something
+         *     outside it, both in the repository. What only reaches a library counts in `dependsOn` but not
+         *     here, so an external element has none. Test code counts, also when `test` hides it. An end
+         *     outside the scope is drawn at the scope's own level, as one of at most 100 `contextNodes`.
+         *     There are at most 5000 `edges`, the heaviest.
          *
          *     `category`, `kind` and `certainty` (lists) choose which dependencies are counted, never which
          *     elements are drawn. `external` and `test` choose both. An unknown value, or a `scopeId` the
@@ -795,7 +801,7 @@ export interface components {
          * @enum {string}
          */
         UnresolvedReason: "NOT_FOUND" | "RECEIVER_UNKNOWN" | "TOO_MANY";
-        /** @description Places in the code that state a dependency, by how sure the dependency is. */
+        /** @description Places in the code that state a dependency, by how sure the dependency is. `exact` and `container` count places. `candidate` counts a place once for each element it may mean. */
         DependencyTotals: {
             /** Format: int64 */
             exact: number;
@@ -1189,7 +1195,7 @@ export interface components {
             certainty: components["schemas"]["Certainty"];
             /**
              * Format: int64
-             * @description Places in the code.
+             * @description Places in the code, counted as `DependencyTotals` does.
              */
             count: number;
         };
@@ -1305,7 +1311,7 @@ export interface components {
                 certainty: components["schemas"]["Certainty"];
                 /**
                  * Format: int64
-                 * @description Places in the code.
+                 * @description Places in the code, counted as `DependencyTotals` does.
                  */
                 count: number;
             }[];
