@@ -115,7 +115,8 @@ more ends the worker, not the machine.
 ### What the API takes and shows
 
 - Every signed-in user lists and reads repositories, their index jobs and their revisions, with the paths of the files
-  and the first line of the commit message. They also read everything the analysis found: every element with its name,
+  and the first line of the commit message. Of the history they see only whether it is there and how many commits and
+  changes it has; the names and emails of authors and co-authors are stored and not served. They also read everything the analysis found: every element with its name,
   signature, modifiers and lines; every dependency with the files and lines it is written at; the names that resolved to
   nothing; the id of the user who requested each job; and the versions of the parser and the plugins. So whoever has an
   account knows the shape of every registered repository. There are no rights per repository. Only an administrator sees

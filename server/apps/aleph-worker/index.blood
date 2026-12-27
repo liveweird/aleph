@@ -21,9 +21,9 @@ pub enum Ended {
     Abandoned,
 }
 
-struct Running {
-    claim: Claim,
-    limits: Limits,
+pub struct Running {
+    pub claim: Claim,
+    pub limits: Limits,
     renew_due: u64,
 }
 
@@ -104,13 +104,17 @@ priv fn Duty.build(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: 
     let listing = Listing.new(opened.tree, running.limits)
     while listing.step(mut opened)? { duty.keep(signals, mut running)? }
     if !expect_files(running.claim, listing.sources())? { fail halt_of(running)? }
-    let passed = duty.analyze(signals, mut running, revision, listing, mut opened)?
-    duty.store(signals, mut running, revision, listing, passed)?
+    {
+        // Gone before the history, which needs memory of its own.
+        let passed = duty.analyze(signals, mut running, revision, listing, mut opened)?
+        duty.store(signals, mut running, revision, listing, passed)?
+    }
+    let history = duty.record_history(signals, mut running, mut opened)?
     duty.refresh_statistics(signals, mut running)?
     // The folder was checked before it was read; it must still be what was checked.
     let again = duty.inspect(signals, mut running)?
     if !checked.same_as(again) { fail failure(.Changed, "") }
-    if !publish(running.claim, revision, listing, now_ms())? { fail halt_of(running)? }
+    if !publish(running.claim, revision, listing, history, now_ms())? { fail halt_of(running)? }
 }
 
 /// Tells the planner about the rows just written. Autovacuum does so only after a while, and until
@@ -119,7 +123,7 @@ priv fn Duty.build(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: 
 /// logged, and the revision is published all the same.
 priv fn Duty.refresh_statistics(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, std.sys.IoError } {
     let started = std.sys.Clock.now()
-    for table in ["elements", "element_measures", "dependencies", "dependency_rollups", "unresolved_references"] {
+    for table in ["elements", "element_measures", "dependencies", "dependency_rollups", "unresolved_references", "commits", "history_paths", "commit_changes"] {
         duty.keep(signals, mut running)?
         let done: Result<(), sql.Error> = try analyze_table(table)
         if done is .Err(_) { std.sys.Stdio.eprintln("level=warn job=${running.claim.job} analyze=failed table=${table}") }
@@ -156,6 +160,6 @@ pub fn Duty.keep(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Ru
 }
 
 /// Why a fenced write was refused.
-fn halt_of(running: Running) -> Halt needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+pub fn halt_of(running: Running) -> Halt needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     if renew(running.claim, now_ms(), running.limits)? is .Cancelled { .Cancelled } else { .Lost }
 }

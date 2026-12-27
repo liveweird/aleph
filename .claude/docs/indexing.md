@@ -32,8 +32,8 @@ back again during the job (`security.md` "What the index job checks").
 that was packed or repacked meanwhile is found.
 
 The Git library is told where everything is: the repository is named outright, so it discovers nothing and reads no
-`commondir`, and the objects are opened by their folder, so it reads no `alternates`. A commit is read once, by id,
-so a commit made during the job changes nothing.
+`commondir`, and the objects are opened by their folder, so it reads no `alternates`. `HEAD` is read once, and
+everything after that by id, so a commit made during the job changes nothing.
 
 ### What it records
 
@@ -71,6 +71,40 @@ that column sees one whole revision. A replaced revision can be read for 10 more
 `SWEPT`; a half swept one goes first. A scan of the folder that is due runs between two steps. It does the same with the
 revision of a removed repository. The revision, its counts and what made it stay, for the history.
 
+### The history
+
+After the results, phase `HISTORY` stores the commits that can be reached from the indexed one, and the files of any
+type that each changed (`history.blood` reads, `commits.blood` stores). What each table holds is in `persistence.md`.
+
+- **The walk** reads every commit, parents before children, one a step. The Git library's own `Walk.walk` is not used:
+  it runs in one go, so the job could lose its lease, it keeps every message in memory, and at its ceiling it stops
+  without saying so.
+- **The comparison** reads one folder a step on every side, and skips a folder that is the same as that of some parent.
+  A commit with one parent has all that differs from it. The first commit adds every file. A merge has only the paths
+  that differ from every parent, as `git log -c` lists them, with the content id and the kind as seen from the first
+  parent. What a merge brings together is in the commits it merges.
+- **Only commits that are not stored yet are compared**, so the second job of a repository is quick. A commit goes in
+  with all that belongs to it in one transaction, parents first; a job that is stopped leaves whole commits, and the
+  next one goes on.
+- **A rewritten history** (a rebase, another branch checked out): publishing marks the commits that are no longer
+  reachable, and takes the mark off those that are again. After 10 minutes the sweeper deletes them (`persistence.md`).
+- Paths and people get their rows before the commits do, each slice on its own. The commits of a batch then go in with one
+  transaction, which takes the row of the job only at its end, so a cancel does not wait for it. A stop does: it is seen
+  after the batch, and one commit of the largest size is a batch.
+- Changed paths that are not UTF-8 or over 1,024 bytes have no row and are counted on the commit (`unlisted_changes`).
+- **Not read:** renames, lines added and removed, other branches, tags, notes, `.mailmap`.
+
+The history is not meant to cost the revision. What keeps it from being stored is recorded as `revisions.history`, and the
+revision is published without one, never with a part of it:
+
+| `history` | When |
+|---|---|
+| `COMPLETE` | Every commit is stored |
+| `SHALLOW` | `.git/shallow` is there: the clone lacks its older commits |
+| `TOO_LARGE` | Over a limit below |
+| `UNREADABLE` | A commit or a folder is missing or damaged, or the database refused a row of it |
+| `INCOMPLETE` | The repository's row stayed locked. Or the time was used up: 20 minutes, and never more than half of what the job has left once 10 minutes are kept for the steps after it. Or it is the third attempt of a job, because the history may be what ended the worker |
+
 ### The life of a job
 
 A claim holds a job for 60 seconds and is renewed every 5. Every write is fenced on `(id, lease_owner, attempt,
@@ -79,7 +113,7 @@ heartbeat (every 15 seconds), renews, and looks for a stop signal.
 
 | What happens | The job |
 |---|---|
-| Stop signal (`docker compose stop`) | `PENDING` again at once; the attempt counts |
+| Stop signal (`docker compose stop`) | `PENDING` again at once, or after the batch of commits being stored; the attempt counts |
 | Cancel requested, or the repository removed | `CANCELLED`, noticed within 5 seconds and at the last step at the latest. A job that was asked to stop ends so also when it then fails or is put back |
 | Another claim owns it | Left to that one |
 | The database fails | Left `RUNNING`; claimed again when the lease ends |
@@ -104,7 +138,8 @@ leaves out the waiting between attempts, and a killed worker loses only what fol
 
 ### Limits
 
-All are in `limits.blood`. None cuts anything silently.
+All are in `limits.blood`. None cuts anything silently, except that of a commit no more than 50 co-authors are read, and
+only from the last 64 KiB of its message.
 
 | Limit | Value | Reaching it |
 |---|---|---|
@@ -112,6 +147,12 @@ All are in `limits.blood`. None cuts anything silently.
 | Files and links of a revision | 50,000 | `FAILED`, `TOO_MANY_FILES` |
 | Tree entries of a commit | 500,000 | `FAILED`, `TOO_MANY_ENTRIES` |
 | Path length | 1,024 bytes | Counted as `unlisted` |
+| Commits of a history | 200,000 | No history, `TOO_LARGE` |
+| Changes of one commit, and tree entries read to find them | 500,000 each | No history, `TOO_LARGE` |
+| Changes of all commits | 5,000,000 | No history, `TOO_LARGE` |
+| Parents of one commit | 100 | No history, `TOO_LARGE` |
+| Paths of one commit, together | 128 MiB | No history, `TOO_LARGE` |
+| Time for the history in one job | 20 minutes | No history yet, `INCOMPLETE` |
 | Settings files of a revision | 1,000 | `FAILED`, `BUILD_TOO_LARGE` `PROJECT_FILES` |
 | Their text together | 8 MiB | `FAILED`, `BUILD_TOO_LARGE` `PROJECT_TEXT` |
 | Modules of a revision | 10,000 | `FAILED`, `BUILD_TOO_LARGE` `MODULES` |
@@ -183,6 +224,31 @@ was due.
 | Receiver's type not known | 9.7% | 11.4% | 16.3% |
 | Container or candidate only | 1.8% | 1.3% | 2.4% |
 | Not found, or only a prefix found | 1.3% | 1.4% | 1.7% |
+
+## The history of real projects (2026-12-27)
+
+A copy of a database with the three projects in it, upgraded and indexed twice in a Compose stack of its own (release
+build). Other projects kept the machine busy, so the times are upper bounds.
+
+| Measure | Toadie | Flow | Lettuce |
+|---|---|---|---|
+| Commits, merges among them | 1,218, 387 | 1,435, 546 | 1,286, 402 |
+| Changes, those of merges among them | 10,766, 83 | 17,417, 287 | 13,493, 20 |
+| Largest commit | 105 files | 1,570 files | 245 files |
+| Phase `HISTORY`, first index | 2.0 s | 4.2 s | 1.2 s |
+| The same, nothing new | 0.04 s | 0.14 s | 0.06 s |
+| Reading alone, without a database | 0.4 s | 2.2 s | 0.7 s |
+
+The counts are those of `git log`. All three histories take 13 MB, 8.5 MB of it `commit_changes`; the worker's container
+peaked at 120 MiB.
+
+**At the size of the limits** only the tables were tried, with 200,000 generated commits and 5 million changes: 1.0 GB,
+most of it `commit_changes`. Marking 5,000 commits took 1.2 s, so 2,000 go in one statement. A rewrite that leaves all
+200,000 behind would hold the publishing transaction for most of a minute, in which the job and the repository cannot be
+changed (calculated). The sweeper deletes such a history of a removed repository at some 1,700 commits a second. Asking
+whether there is anything to sweep reads 8 pages. Written as a plain `EXISTS` it read 4,100, every two seconds, as soon
+as one removed repository had nothing left. Reading a repository of that size was not tried. If it takes longer than 20
+minutes, the next index goes on from there.
 
 ## Fan-in and fan-out (2026-12-27)
 

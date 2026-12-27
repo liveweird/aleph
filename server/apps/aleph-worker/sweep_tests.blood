@@ -141,3 +141,68 @@ test "a step ends at the first table that may have more, so the later ones wait"
         }
     }
 }
+
+/// `count` commits in a line from id `from`, each with its parent and `changes` changed files.
+priv fn line_of(repository: i64, from: i64, count: i64, changes: i64, unreachable: Option<i64>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO commits (id, repository_id, oid, author_id, authored_at, committed_at, summary, files_changed, unlisted_changes, unreachable_since) SELECT $from + n, $repository, 'o' || ($from + n), 1, 1, 1, 's', $changes, 0, ${unreachable} FROM generate_series(0, $count - 1) n".exec()?
+    let _ = sql"INSERT INTO commit_parents SELECT $from + n, 0, $from + n - 1 FROM generate_series(1, $count - 1) n".exec()?
+    let _ = sql"INSERT INTO commit_changes SELECT $from + n, p, 'ADDED', 'FILE', NULL, 'a' FROM generate_series(0, $count - 1) n, generate_series(1, $changes) p".exec()?
+}
+
+/// `commits parents changes paths people` that are stored.
+priv fn history_left() -> str needs { sql.Db } fails { sql.Error } {
+    said(sql"SELECT concat_ws(' ', (SELECT count(*) FROM commits), (SELECT count(*) FROM commit_parents), (SELECT count(*) FROM commit_changes), (SELECT count(*) FROM history_paths), (SELECT count(*) FROM commit_people))")?
+}
+
+@tag("db")
+test "commits nobody reaches are deleted whole, youngest first, and all of a removed repository's" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_forget")?) } {
+            migrated("t_forget")?
+            let job = queued("a", 10)?
+            let repository = sql"SELECT id FROM repositories".scalar<i64>()?
+            line_of(repository, 1, 2, 1, .None)?
+            line_of(repository, 10, 3, 3_000, .Some(1_000))?
+            line_of(repository, 20, 1, 6_000, .Some(1_001))?
+            let _ = sql"INSERT INTO history_paths (repository_id, path) VALUES ($repository, 'p')".exec()?
+            let _ = sql"INSERT INTO commit_people (repository_id, name, email) VALUES ($repository, 'n', 'e')".exec()?
+            // Commits of a job that published no history may descend from a marked one.
+            assert !sweep(601_001)?
+            let revision = stored("READY", 0, 0)?
+            let _ = sql"UPDATE revisions SET history = 'COMPLETE', history_upto = 20, history_commits = 2, history_changes = 2 WHERE id = $revision".exec()?
+            // The youngest mark counts for all.
+            assert !sweep(601_000)?
+            // A running job may reach them again.
+            let _ = sql"UPDATE index_jobs SET status = 'RUNNING', lease_owner = 'w', lease_until = 1 WHERE id = $job".exec()?
+            assert !sweep(601_001)?
+            let _ = sql"UPDATE index_jobs SET status = 'PENDING', lease_owner = NULL, lease_until = NULL WHERE id = $job".exec()?
+            line_of(repository, 30, 1, 1, .None)?
+            assert !sweep(601_001)?
+            let _ = sql"DELETE FROM commit_changes WHERE commit_id = 30".exec()?
+            let _ = sql"DELETE FROM commits WHERE id = 30".exec()?
+            // One commit with more changes than a statement deletes goes whole.
+            assert sweep(601_001)?
+            assert history_left()? == "5 3 9002 1 1"
+            // Then as many as have that many changes together, here one at a time.
+            assert sweep(601_001)?
+            assert history_left()? == "4 2 6002 1 1"
+            assert sweep(601_001)? && sweep(601_001)?
+            assert history_left()? == "2 1 2 1 1"
+            assert !sweep(601_001)?
+            // More than a step deletes: the youngest go first.
+            line_of(repository, 100, 150, 1, .Some(1_000))?
+            assert sweep(601_001)?
+            assert said(sql"SELECT concat_ws(' ', count(*), max(id)) FROM commits")? == "52 149"
+            assert sweep(601_001)?
+            assert history_left()? == "2 1 2 1 1"
+            assert !sweep(601_001)?
+            let _ = sql"UPDATE repositories SET marked_as_deleted = TRUE".exec()?
+            assert sweep(601_001)?
+            assert history_left()? == "0 0 0 1 1"
+            assert sweep(601_001)?
+            assert history_left()? == "0 0 0 0 0"
+            assert !sweep(601_001)?
+            sql.exec_script("DROP SCHEMA t_forget CASCADE")?
+        }
+    }
+}

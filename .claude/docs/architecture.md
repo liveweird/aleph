@@ -3,7 +3,7 @@
 ## Processes
 
 - **API** (`server/apps/aleph-api`): serves the HTTP API and the web app. It never runs an analysis.
-- **Worker** (`server/apps/aleph-worker`): indexes repositories (`indexing.md`). It is a separate process because a Blood
+- **Worker** (`server/apps/aleph-worker`): indexes repositories, their history included (`indexing.md`). It is a separate process because a Blood
   runtime trap ends the whole process. It waits until the API has migrated the database, then records a heartbeat every
   15 seconds, looks for repositories in the mounted folder every 60 and for a waiting job every 2 (`operations.md`). It
   is one thread: long work beats between its steps.

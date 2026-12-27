@@ -75,7 +75,7 @@ pub fn claim(owner: str, now: i64, limits: Limits) -> Claimed needs { sql.Db } f
         }
         let attempt = job.attempt + 1
         let until = now + limits.lease_ms
-        let _ = tx.exec(sql"UPDATE index_jobs SET status = 'RUNNING', attempt = attempt + 1, lease_owner = $owner, lease_until = $until, heartbeat_at = $now, started_at = COALESCE(started_at, $now), phase = NULL, files_done = 0, files_total = NULL, current_path = NULL, revision_id = NULL, error_code = NULL, error_detail = NULL WHERE id = ${job.id}")?
+        let _ = tx.exec(sql"UPDATE index_jobs SET status = 'RUNNING', attempt = attempt + 1, lease_owner = $owner, lease_until = $until, heartbeat_at = $now, started_at = COALESCE(started_at, $now), phase = NULL, files_done = 0, files_total = NULL, commits_done = 0, commits_total = NULL, current_path = NULL, revision_id = NULL, error_code = NULL, error_detail = NULL WHERE id = ${job.id}")?
         let skips: Vec<str> = []
         for skip in tx.query_as<Skip>(sql"SELECT path FROM index_job_skips WHERE job_id = ${job.id} ORDER BY path")? { skips.push(skip.path.clone()) }
         .Job(Claim { job: job.id, repository: job.repository_id, location: job.location.clone(), attempt, owner: owner.clone(), skips })
@@ -106,7 +106,7 @@ pub fn forget_reading(claim: Claim) needs { sql.Db } fails { sql.Error } {
 /// longer holds.
 pub fn release(claim: Claim, now: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx| -> Option<str> {
-        let released: Option<str> = tx.scalar_opt<str>(sql"UPDATE index_jobs SET status = CASE WHEN cancel_requested_at IS NULL THEN 'PENDING' ELSE 'CANCELLED' END, finished_at = CASE WHEN cancel_requested_at IS NOT NULL THEN ${now} END, running_ms = running_ms + GREATEST(0, $now - heartbeat_at), lease_owner = NULL, lease_until = NULL, heartbeat_at = NULL, phase = NULL, files_done = 0, files_total = NULL, current_path = NULL, revision_id = NULL WHERE id = ${claim.job} AND lease_owner = ${claim.owner} AND attempt = ${claim.attempt} AND status = 'RUNNING' RETURNING status")?
+        let released: Option<str> = tx.scalar_opt<str>(sql"UPDATE index_jobs SET status = CASE WHEN cancel_requested_at IS NULL THEN 'PENDING' ELSE 'CANCELLED' END, finished_at = CASE WHEN cancel_requested_at IS NOT NULL THEN ${now} END, running_ms = running_ms + GREATEST(0, $now - heartbeat_at), lease_owner = NULL, lease_until = NULL, heartbeat_at = NULL, phase = NULL, files_done = 0, files_total = NULL, commits_done = 0, commits_total = NULL, current_path = NULL, revision_id = NULL WHERE id = ${claim.job} AND lease_owner = ${claim.owner} AND attempt = ${claim.attempt} AND status = 'RUNNING' RETURNING status")?
         let .Some(written) = released else { return .None }
         let _ = tx.exec(sql"UPDATE revisions SET status = 'DISCARDED', discarded_at = $now WHERE repository_id = ${claim.repository} AND status = 'BUILDING'")?
         .Some(written.clone())
