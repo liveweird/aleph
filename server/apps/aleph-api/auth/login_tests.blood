@@ -129,3 +129,68 @@ test "five failures lock an address, whether or not it has an account" {
         sql.exec_script("DROP SCHEMA t_login_lockout CASCADE")?
     }
 }
+
+test "the throttle's verdict becomes a 429, and a full map is audited once" {
+    provide { AuditMemory } {
+        assert throttled(.Open, "a@b.c") is .None
+        for gate in [Gate.Locked, Gate.Full { first: true }, Gate.Full { first: false }] {
+            let .Some(answer) = throttled(gate, "a@b.c") else { assert false; return }
+            assert answer.status == 429
+        }
+        let lines = AuditTrail.lines()
+        assert lines.len() == 2
+        assert lines[0] == "level=info audit=login.rejected_locked email=\"a@b.c\""
+        assert lines[1] == "level=info audit=login.throttle_full"
+    }
+}
+
+@tag("db")
+test "an over-long password is refused without being counted" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_login_long") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
+        fresh_schema("t_login_long")?
+        let _ = add_login("a@example.test", PASSWORD)?
+        let long = std.text.repeat("x", 1025)
+        for _i in 0..6 { assert sign_in(credentials("a@example.test", long)).status == 401 }
+        assert sign_in(credentials("a@example.test", PASSWORD)).status == 200
+        let lines = std.text.join(AuditTrail.lines(), "\n")
+        assert std.text.contains(lines, "audit=login.failure email=\"a@example.test\" reason=\"long_password\"")
+        assert !std.text.contains(lines, "audit=login.lockout")
+        sql.exec_script("DROP SCHEMA t_login_long CASCADE")?
+    }
+}
+
+/// How long one sign-in takes, in nanoseconds.
+priv fn timed_sign_in(body: str, status: u16) -> u64 needs { http.App, std.sys.Clock } {
+    let started = std.sys.Clock.now()
+    assert sign_in(body).status == status
+    std.sys.Clock.now() - started
+}
+
+@tag("db")
+test "the configured limits apply, an unknown address costs a hash and a locked one none" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_login_policy") else { assert false; return }
+    let auth = AuthPolicy { sessions: SessionPolicy { idle_ms: 0, max_ms: 43_200_000 }, lockout: LockoutPolicy { threshold: 2, lockout_ms: 900_000 } }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), auth) } {
+        fresh_schema("t_login_policy")?
+        let user = add_login("a@example.test", PASSWORD)?
+        let _ = sql"UPDATE users SET role = 'USER' WHERE id = $user".exec()?
+        let signed: Signed = sign_in(credentials("a@example.test", PASSWORD)).json<Signed>()?
+        // A regular user has no additional role.
+        assert signed.roles.len() == 0
+        // With no idle time allowed, the session is over at once.
+        assert sign_out(signed.token).status == 401
+
+        // A lower bound only, so a slow machine cannot fail it: the stand-in hash costs what a real
+        // one does.
+        let unknown = timed_sign_in(credentials("nobody@example.test", PASSWORD), 401)
+        assert unknown > 30_000_000
+        assert sign_in(credentials("nobody@example.test", PASSWORD)).status == 401
+        // Two failures, not the default five.
+        let locked = timed_sign_in(credentials("nobody@example.test", PASSWORD), 429)
+        assert locked * 4 < unknown
+        sql.exec_script("DROP SCHEMA t_login_policy CASCADE")?
+    }
+}

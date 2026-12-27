@@ -8,16 +8,23 @@ priv fn fail_times(mut t: Throttle, email: str, times: u64, now: u64) -> bool {
     tripped
 }
 
+/// A failed sign-in as `login` runs it: counted only when the email may still be tried.
+priv fn guess(mut t: Throttle, email: str, now: u64) -> Gate {
+    let gate = t.check(email, now)
+    if gate == Gate.Open { let _ = t.record_failure(email, now) }
+    gate
+}
+
 test "the fifth failure in a row locks the email, and the lock ends" {
     provide { std.sys.Random.Live } {
         let t = Throttle.new(LockoutPolicy {})?
         assert !fail_times(mut t, "a@b.c", 4, 1_000)
-        assert !t.is_locked("a@b.c", 1_000)
+        assert t.check("a@b.c", 1_000) == Gate.Open
         assert t.record_failure("a@b.c", 2_000)
-        assert t.is_locked("a@b.c", 2_000)
-        assert t.is_locked("a@b.c", 2_000 + WINDOW - 1)
-        assert !t.is_locked("other@b.c", 2_000)
-        assert !t.is_locked("a@b.c", 2_000 + WINDOW)
+        assert t.check("a@b.c", 2_000) == Gate.Locked
+        assert t.check("a@b.c", 2_000 + WINDOW - 1) == Gate.Locked
+        assert t.check("other@b.c", 2_000) == Gate.Open
+        assert t.check("a@b.c", 2_000 + WINDOW) == Gate.Open
         // It starts again from nothing.
         assert !fail_times(mut t, "a@b.c", 4, 2_000 + WINDOW)
         assert t.record_failure("a@b.c", 2_000 + WINDOW)
@@ -34,22 +41,40 @@ test "a success forgets the earlier failures" {
     }
 }
 
-test "many emails do not grow the map without bound, and no lockout is dropped to make room" {
+test "a map full of lockouts still stops guessing at another address" {
     provide { std.sys.Random.Live } {
         let t = Throttle.new(LockoutPolicy {})?
-        assert fail_times(mut t, "locked@b.c", 5, 0)
-        for i in 0..MAX_TRACKED * 2 {
-            let _ = t.record_failure("guess${i}@b.c", 1 + i)
+        // All places but one are lockouts. The address under attack takes the last.
+        for i in 0..MAX_TRACKED - 1 { assert fail_times(mut t, "locked${i}@b.c", 5, 0) }
+        for i in 0..4 {
+            assert guess(mut t, "admin@b.c", 1) == Gate.Open
+            // Another address does not push the count out, however often it comes.
+            assert guess(mut t, "other${i}@b.c", 1) == Gate.Full { first: i == 0 }
         }
-        assert t.accounts.len() <= MAX_TRACKED
-        assert t.is_locked("locked@b.c", MAX_TRACKED * 2)
-        // The newest count survives an eviction, the oldest does not.
-        assert t.accounts.contains_str("guess${MAX_TRACKED * 2 - 1}@b.c")
-        assert !t.accounts.contains_str("guess0@b.c")
+        assert guess(mut t, "admin@b.c", 1) == Gate.Open
+        assert t.check("admin@b.c", 1) == Gate.Locked
+        assert t.accounts.len() == MAX_TRACKED
+        assert t.check("locked0@b.c", 1) == Gate.Locked
+        // Once the lockouts end there is room again.
+        assert t.check("other@b.c", WINDOW + 2) == Gate.Open
     }
 }
 
-test "counts older than the lockout window are pruned" {
+test "a threshold of one does not grow the map without bound, and the full map is reported once a window" {
+    provide { std.sys.Random.Live } {
+        let t = Throttle.new(LockoutPolicy { threshold: 1, lockout_ms: 1_000_000 })?
+        let reports: u64 = 0
+        for i in 0..MAX_TRACKED + 500 {
+            if guess(mut t, "guess${i}@b.c", i) == (Gate.Full { first: true }) { reports = reports + 1 }
+        }
+        assert t.accounts.len() == MAX_TRACKED
+        assert reports == 1
+        assert t.check("guess0@b.c", MAX_TRACKED) == Gate.Locked
+        assert t.check("new@b.c", MAX_TRACKED) == Gate.Full { first: false }
+    }
+}
+
+test "counts older than the lockout window are pruned, on a cadence and when room is needed" {
     provide { std.sys.Random.Live } {
         let t = Throttle.new(LockoutPolicy { threshold: 5, lockout_ms: 1_000 })?
         let _ = t.record_failure("old@b.c", 0)
@@ -57,5 +82,8 @@ test "counts older than the lockout window are pruned" {
             let _ = t.record_failure("new${i % 4}@b.c", 5_000)
         }
         assert !t.accounts.contains_str("old@b.c")
+        for i in 0..MAX_TRACKED - t.accounts.len() { let _ = t.record_failure("filler${i}@b.c", 6_000) }
+        assert t.check("late@b.c", 6_000) == Gate.Full { first: true }
+        assert t.check("late@b.c", 7_001) == Gate.Open
     }
 }

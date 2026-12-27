@@ -16,7 +16,30 @@ test "a route is a versioned API path or a public health check" {
 }
 
 test "the exported table holds API routes only, in the contract's terms" {
-    assert routes_json(route_table()) == "[{\"operationId\":\"login\",\"method\":\"POST\",\"path\":\"/api/v1/login\",\"status\":200,\"access\":\"Public\"},{\"operationId\":\"logout\",\"method\":\"POST\",\"path\":\"/api/v1/logout\",\"status\":204,\"access\":\"Authenticated\"}]"
+    let exported = routes_json(route_table())
+    assert std.text.starts_with(exported, "[{\"operationId\":\"login\",\"method\":\"POST\",\"path\":\"/api/v1/login\",\"status\":200,\"access\":\"Public\"},")
+    assert !std.text.contains(exported, "healthz") && !std.text.contains(exported, "readyz")
     let one = [RouteSpec { op: .Healthz, name: "getUser", method: .Get, path: "/api/v1/users/{id}", status: 200, access: .SelfOrAdmin }]
     assert routes_json(one) == "[{\"operationId\":\"getUser\",\"method\":\"GET\",\"path\":\"/api/v1/users/{id}\",\"status\":200,\"access\":\"SelfOrAdmin\"}]"
+}
+
+/// `make check-routes` cannot tell a signed-in route from an administrator's one, so this does.
+test "each operation has the access the contract describes" {
+    let want: [(str, Access); 9] = [
+        ("login", .Public),
+        ("logout", .Authenticated),
+        ("listUsers", .Admin),
+        ("createUser", .Admin),
+        ("getUser", .SelfOrAdmin),
+        ("updateUser", .Admin),
+        ("deleteUser", .Admin),
+        ("setUserLanguage", .SelfOrAdmin),
+        ("changeUserPassword", .SelfOrAdmin),
+    ]
+    let table = route_table()
+    assert table.len() == want.len() + 2
+    for i in 0..want.len() {
+        let (name, access) = want[i]
+        assert table[i + 2].name == name && table[i + 2].access == access
+    }
 }

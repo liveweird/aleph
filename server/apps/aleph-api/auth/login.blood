@@ -31,6 +31,17 @@ priv fn login_request(body: [u8]) -> Option<LoginRequest> {
 
 priv fn wrong_credentials() -> http.Response { http.problem(401, "Unknown email or wrong password") }
 
+/// The 429 for a sign-in the throttle does not let through, with its audit event. A full map is
+/// reported once, not for every request it turns away.
+priv fn throttled(gate: Gate, email: str) -> Option<http.Response> needs { Audit } {
+    match gate {
+        .Open => return .None,
+        .Locked => Audit.record("login.rejected_locked", [("email", email.clone())]),
+        .Full { first } => if first { Audit.record("login.throttle_full", []) },
+    }
+    .Some(http.problem(429, "Too many failed sign-ins: try again later"))
+}
+
 /// An address no account can have is refused at once: the rule is public, so the quick answer
 /// tells nothing. A locked email is answered before the account is looked up, so it costs no
 /// hashing.
@@ -40,11 +51,15 @@ pub fn login(req: http.Request, throttle: std.sync.Mutex<Throttle>, policy: Sess
         Audit.record("login.failure", [("reason", "bad_email")])
         return wrong_credentials()
     }
-    let now = std.sys.Clock.now() / 1_000_000
-    if throttle.with(|mut t: Throttle| -> bool { t.is_locked(email, now) }) {
-        Audit.record("login.rejected_locked", [("email", email)])
-        return http.problem(429, "Too many failed sign-ins for this account: try again later")
+    // No account has such a password. It is not counted either: it costs no hashing, so counting it
+    // would let a caller fill the throttle quickly.
+    if request.password.len() > MAX_PASSWORD_BYTES {
+        Audit.record("login.failure", [("email", email.clone()), ("reason", "long_password")])
+        return wrong_credentials()
     }
+    let now = std.sys.Clock.now() / 1_000_000
+    let gate = throttle.with(|mut t: Throttle| -> Gate { t.check(email, now) })
+    if throttled(gate, email) is .Some(answer) { return move answer }
     let account: Option<LoginAccount> = find_login_account(email)?
     // An unknown email costs one verification too, or the quick answer would tell it apart.
     let stored: str = match account {
@@ -66,14 +81,12 @@ pub fn login(req: http.Request, throttle: std.sync.Mutex<Throttle>, policy: Sess
 priv fn signed_in(account: LoginAccount, email: str, policy: SessionPolicy) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Random, Audit } fails { sql.Error, std.os.Errno } {
     let session = open_session(account.id, account.auth_version, policy, now_ms())?
     Audit.record("login.success", [("user_id", "${account.id}"), ("email", email.clone()), ("session_id", session.id.clone())])
-    let roles: Vec<str> = []
-    if account.role == "ADMIN" { roles.push("ADMIN") }
     let body = LoginResponse {
         token: session.token.clone(),
         expires_at: session.expires_at,
         session_id: session.id.clone(),
         user_id: account.id,
-        roles,
+        roles: additional_roles(account.role),
         language: account.language.clone(),
     }
     http.Response.json(200, body).with_header("Cache-Control", "no-store")

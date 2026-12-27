@@ -1,0 +1,112 @@
+namespace aleph_api
+
+priv const OLD: str = "the old password"
+priv const NEXT: str = "the next password"
+
+priv fn add_with_password(email: str, role: str) -> i64 needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno, HashingFailed } {
+    let hash = new_password_hash(OLD)?
+    insert_user(NewUser { name: "Name", email: email.clone(), password_hash: hash, role: role.clone(), language: "en" })? ?? 0
+}
+
+priv fn change(id: i64, token: str, body: str) -> u16 needs { http.App } {
+    send(.Put, "/api/v1/users/${id}/password", token, body).status
+}
+
+priv fn with_current(current: str, next: str) -> str {
+    "{\"password\": \"${next}\", \"currentPassword\": \"${current}\"}"
+}
+
+priv fn login_status(email: str, password: str) -> u16 needs { http.App } {
+    http.call_req(http.TestReq.post("/api/v1/login").body_text("{\"email\": \"${email}\", \"password\": \"${password}\"}")).status
+}
+
+@tag("db")
+test "a language is set by its owner or an administrator, and audited when it changes" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_users_language") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
+        fresh_schema("t_users_language")?
+        let admin = add_admin("admin@example.test")?
+        let person = add_person("Person", "person@example.test")?
+        let token = session_of(admin)?
+        let theirs = session_of(person)?
+        let path = "/api/v1/users/${person}/language"
+
+        assert send(.Put, path, theirs, "{\"language\": \"pl\"}").status == 204
+        assert send(.Put, path, theirs, "{\"language\": \"pl\"}").status == 204
+        // The session stays: a language is no credential.
+        assert send(.Get, "/api/v1/users/${person}", theirs, "").status == 200
+        assert (find_user(person)?).map(|move u: UserRecord| -> str { u.language.clone() }) == .Some("pl")
+        assert send(.Put, path, token, "{\"language\": \"en\"}").status == 204
+        for body in ["{\"language\": \"de\"}", "{\"language\": null}", "{}", "{"] {
+            assert send(.Put, path, theirs, body).status == 400
+        }
+        let _ = sql"UPDATE users SET marked_as_deleted = TRUE WHERE id = $person".exec()?
+        assert send(.Put, path, token, "{\"language\": \"pl\"}").status == 404
+
+        let lines = std.text.join(AuditTrail.lines(), "\n")
+        assert std.text.contains(lines, "audit=user.language_changed by_user_id=\"${person}\" user_id=\"${person}\" from=\"en\" to=\"pl\"")
+        assert std.text.contains(lines, "audit=user.language_changed by_user_id=\"${admin}\" user_id=\"${person}\" from=\"pl\" to=\"en\"")
+        assert std.text.split_views(lines, "audit=user.language_changed").len() == 3
+        sql.exec_script("DROP SCHEMA t_users_language CASCADE")?
+    }
+}
+
+@tag("db")
+test "your own password needs the current one, and a change ends every session" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_users_password") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
+        fresh_schema("t_users_password")?
+        for role in ["USER", "ADMIN"] {
+            let email = "${role}@example.test"
+            let stored = canonical_email(email) ?? ""
+            let id = add_with_password(stored, role)?
+            let _ = sql"UPDATE users SET password_seeded = TRUE WHERE id = $id".exec()?
+            let token = session_of(id)?
+            let other = session_of(id)?
+
+            assert change(id, token, "{\"password\": \"${NEXT}\"}") == 403
+            assert change(id, token, with_current("not the password", NEXT)) == 403
+            assert change(id, token, with_current(OLD, "123456789")) == 400
+            assert change(id, token, with_current(OLD, "changeme-aleph")) == 400
+            assert version_of(id)? == 0 && has_seeded_account()?
+
+            assert change(id, token, with_current(OLD, NEXT)) == 204
+            assert version_of(id)? == 1 && !has_seeded_account()?
+            assert send(.Get, "/api/v1/users/${id}", token, "").status == 401
+            assert send(.Get, "/api/v1/users/${id}", other, "").status == 401
+            assert login_status(stored, OLD) == 401
+            assert login_status(stored, NEXT) == 200
+        }
+        let lines = std.text.join(AuditTrail.lines(), "\n")
+        assert std.text.contains(lines, "audit=password.change_denied by_user_id=\"1\" user_id=\"1\" reason=\"wrong_current_password\"")
+        assert std.text.contains(lines, "audit=password.changed by_user_id=\"1\" user_id=\"1\" self=\"true\"")
+        assert !std.text.contains(lines, OLD) && !std.text.contains(lines, NEXT) && !std.text.contains(lines, "argon2")
+        sql.exec_script("DROP SCHEMA t_users_password CASCADE")?
+    }
+}
+
+@tag("db")
+test "an administrator sets somebody else's password without knowing it" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_users_reset") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
+        fresh_schema("t_users_reset")?
+        let admin = add_admin("admin@example.test")?
+        let person = add_with_password("person@example.test", "USER")?
+        let token = session_of(admin)?
+        let theirs = session_of(person)?
+
+        assert change(person, token, "{\"password\": \"${NEXT}\"}") == 204
+        assert send(.Get, "/api/v1/users/${person}", theirs, "").status == 401
+        assert login_status("person@example.test", NEXT) == 200
+        // The administrator's own session is not touched.
+        assert send(.Get, "/api/v1/users/${person}", token, "").status == 200
+        assert std.text.contains(std.text.join(AuditTrail.lines(), "\n"), "audit=password.changed by_user_id=\"${admin}\" user_id=\"${person}\" self=\"false\"")
+
+        let _ = sql"UPDATE users SET marked_as_deleted = TRUE WHERE id = $person".exec()?
+        assert change(person, token, "{\"password\": \"${NEXT}\"}") == 404
+        sql.exec_script("DROP SCHEMA t_users_reset CASCADE")?
+    }
+}

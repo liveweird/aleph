@@ -38,6 +38,8 @@ above, read every release note in between, then run `make toolchain lock gate`.
 - A layer's operations cannot change a plain `let` of the layer. Keep changing state in a `std.sync.Mutex`.
 - A `let` in a layer body cannot pass a nested call or a field of a layer parameter to a call (`check` says
   `unsupported construct: layer_step`). Build the value in a function that takes the whole parameter.
+- When two error types are left, a last `catch` arm `e => ..` can only raise `e` again, and no arm names a whole enum
+  type. Where an enum with many variants arises, turn it into a struct of your own with a `_` arm (`new_password_hash`).
 
 ## Verified building blocks
 

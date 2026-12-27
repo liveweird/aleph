@@ -52,3 +52,189 @@ pub fn find_login_account(email: str) -> Option<LoginAccount> needs { sql.Db } f
 pub fn insert_admin(name: str, email: str, password_hash: str, password_seeded: bool) -> i64 needs { sql.Db } fails { sql.Error } {
     sql"INSERT INTO users (name, email, password_hash, role, password_seeded) VALUES ($name, $email, $password_hash, 'ADMIN', $password_seeded) RETURNING id".scalar<i64>()?
 }
+
+@derive(sql.Row)
+pub struct UserRecord {
+    pub id: i64,
+    pub name: str,
+    pub email: str,
+    pub role: str,
+    pub language: str,
+}
+
+pub struct NewUser {
+    pub name: str,
+    pub email: str,
+    pub password_hash: str,
+    pub role: str,
+    pub language: str,
+}
+
+/// Adds an account and returns its id, or `None` when an active account has the email.
+pub fn insert_user(user: NewUser) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    let inserted: Result<i64, sql.Error> = try { sql"INSERT INTO users (name, email, password_hash, role, language) VALUES (${user.name}, ${user.email}, ${user.password_hash}, ${user.role}, ${user.language}) RETURNING id".scalar<i64>()? }
+    match inserted {
+        .Ok(id) => .Some(id),
+        .Err(sql.Error.UniqueViolation) => .None,
+        .Err(e) => fail e,
+    }
+}
+
+/// An active account.
+pub fn find_user(id: i64) -> Option<UserRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name, email, role, language FROM users WHERE id = $id AND NOT marked_as_deleted".query_opt<UserRecord>()?
+}
+
+/// What a list of users is narrowed by. `name` and `email` are parts to find, in any case.
+pub struct UserFilter {
+    pub name: Option<str>,
+    pub email: Option<str>,
+    pub role: Option<str>,
+}
+
+/// The conditions of `filter`. `strpos` takes its text literally: there are no wildcards to escape.
+priv fn matching(filter: UserFilter) -> sql.Query {
+    let name: sql.Query = match filter.name {
+        .Some(part) => sql"AND strpos(lower(name), lower(${part})) > 0",
+        .None => sql.frag(""),
+    }
+    let email: sql.Query = match filter.email {
+        .Some(part) => sql"AND strpos(lower(email), lower(${part})) > 0",
+        .None => sql.frag(""),
+    }
+    let role: sql.Query = match filter.role {
+        .Some(stored) => sql"AND role = ${stored}",
+        .None => sql.frag(""),
+    }
+    sql"${name} ${email} ${role}"
+}
+
+/// The only text that reaches `ORDER BY`. A field that is not sortable orders by id.
+priv fn order_term(key: SortKey) -> sql.Query {
+    if key.field == "name" {
+        if key.descending { sql.frag("name DESC") } else { sql.frag("name ASC") }
+    } else if key.field == "email" {
+        if key.descending { sql.frag("email DESC") } else { sql.frag("email ASC") }
+    } else {
+        if key.descending { sql.frag("id DESC") } else { sql.frag("id ASC") }
+    }
+}
+
+pub fn count_users(filter: UserFilter) -> i64 needs { sql.Db } fails { sql.Error } {
+    let conditions = matching(filter)
+    sql"SELECT count(*) FROM users WHERE NOT marked_as_deleted ${conditions}".scalar<i64>()?
+}
+
+pub fn page_of_users(filter: UserFilter, page: PageRequest) -> Vec<UserRecord> needs { sql.Db } fails { sql.Error } {
+    let conditions = matching(filter)
+    let order = sql.frag("id ASC")
+    for i in 0..page.sort.len() {
+        let term = order_term(page.sort[page.sort.len() - 1 - i])
+        order = sql"${term}, ${order}"
+    }
+    let limit = page.page_size.to_i64()
+    let offset = (page.page - 1).to_i64() * limit
+    sql"SELECT id, name, email, role, language FROM users WHERE NOT marked_as_deleted ${conditions} ORDER BY ${order} LIMIT ${limit} OFFSET ${offset}".query_as<UserRecord>()?
+}
+
+@derive(Copy, sql.Row)
+priv struct AdminId {
+    id: i64,
+}
+
+/// Locks every active administrator until the transaction ends and returns their ids. Whatever
+/// deletes or demotes an account takes this first, so such changes happen one after another, and
+/// each sees what the one before it left. The order of the locks rules out a deadlock.
+priv fn lock_administrators(tx: sql.Tx) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    let rows: Vec<AdminId> = tx.query_as<AdminId>(sql"SELECT id FROM users WHERE role = 'ADMIN' AND NOT marked_as_deleted ORDER BY id FOR NO KEY UPDATE")?
+    let ids: Vec<i64> = []
+    for row in rows { ids.push(row.id) }
+    ids
+}
+
+priv fn includes(ids: [i64], id: i64) -> bool {
+    for candidate in ids {
+        if candidate == id { return true }
+    }
+    false
+}
+
+pub struct UserChange {
+    pub name: str,
+    pub email: str,
+    pub role: str,
+}
+
+pub enum UpdateOutcome {
+    /// The account as it was.
+    Updated(UserRecord),
+    CallerNotAdmin,
+    NotFound,
+    LastAdministrator,
+    EmailTaken,
+}
+
+/// Changes a name, email and role for the administrator `caller`. A new email or role ends the
+/// account's sessions.
+pub fn change_user(caller: i64, id: i64, change: UserChange) -> UpdateOutcome needs { sql.Db } fails { sql.Error } {
+    try { sql.tx_write(|mut tx| -> UpdateOutcome {
+        let admins = lock_administrators(tx)?
+        if !includes(admins.view_of(), caller) { return .CallerNotAdmin }
+        let found: Option<UserRecord> = tx.query_opt<UserRecord>(sql"SELECT id, name, email, role, language FROM users WHERE id = $id AND NOT marked_as_deleted FOR NO KEY UPDATE")?
+        let .Some(before) = found else { return .NotFound }
+        if before.role == "ADMIN" && change.role != "ADMIN" && admins.len() == 1 { return .LastAdministrator }
+        let _ = tx.exec(sql"UPDATE users SET name = ${change.name}, email = ${change.email}, role = ${change.role}, auth_version = auth_version + CASE WHEN email <> ${change.email} OR role <> ${change.role} THEN 1 ELSE 0 END WHERE id = $id")?
+        .Updated(move before)
+    })? } catch {
+        sql.Error.UniqueViolation => .EmailTaken,
+        e => fail e,
+    }
+}
+
+@derive(Copy)
+pub enum DeleteOutcome {
+    Deleted,
+    OwnAccount,
+    CallerNotAdmin,
+    NotFound,
+}
+
+/// Marks an account deleted for the administrator `caller`. The caller stays, so an
+/// administrator always remains.
+pub fn remove_user(caller: i64, id: i64) -> DeleteOutcome needs { sql.Db } fails { sql.Error } {
+    if id == caller { return .OwnAccount }
+    sql.tx_write(|mut tx| -> DeleteOutcome {
+        let admins = lock_administrators(tx)?
+        if !includes(admins.view_of(), caller) { return .CallerNotAdmin }
+        // The new version keeps the sessions dead if somebody restores the account in the database.
+        let changed = tx.exec(sql"UPDATE users SET marked_as_deleted = TRUE, auth_version = auth_version + 1 WHERE id = $id AND NOT marked_as_deleted")?
+        if changed == 0 { .NotFound } else { .Deleted }
+    })?
+}
+
+/// Sets the language and returns the one before, or `None` when there is no such account.
+pub fn set_language(id: i64, language: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE users SET language = $language FROM (SELECT id, language FROM users WHERE id = $id AND NOT marked_as_deleted FOR NO KEY UPDATE) AS old WHERE users.id = old.id RETURNING old.language".scalar_opt<str>()?
+}
+
+@derive(sql.Row)
+pub struct PasswordRecord {
+    pub password_hash: str,
+    pub auth_version: i64,
+}
+
+pub fn password_record(id: i64) -> Option<PasswordRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT password_hash, auth_version FROM users WHERE id = $id AND NOT marked_as_deleted".query_opt<PasswordRecord>()?
+}
+
+/// Stores a new password, ends the account's sessions and drops the development mark, in one
+/// statement. With `expected`, only while the account is still at that `auth_version`. False when
+/// nothing was changed.
+pub fn set_password(id: i64, password_hash: str, expected: Option<i64>) -> bool needs { sql.Db } fails { sql.Error } {
+    let unchanged: sql.Query = match expected {
+        .Some(version) => sql"AND auth_version = ${version}",
+        .None => sql.frag(""),
+    }
+    let changed = sql"UPDATE users SET password_hash = $password_hash, password_seeded = FALSE, auth_version = auth_version + 1 WHERE id = $id AND NOT marked_as_deleted ${unchanged}".exec()?
+    changed == 1
+}

@@ -1,0 +1,82 @@
+/// The `page`, `pageSize` and `sort` parameters of a list, as the contract defines them.
+namespace aleph_api
+
+priv const DEFAULT_PAGE_SIZE: u64 = 20
+priv const MAX_PAGE_SIZE: u64 = 100
+/// The largest page number taken, so that the offset cannot overflow.
+priv const MAX_PAGE: u64 = 2_147_483_647
+
+pub struct SortKey {
+    /// One of the list's sortable fields.
+    pub field: str,
+    pub descending: bool,
+}
+
+pub struct PageRequest {
+    pub page: u64,
+    pub page_size: u64,
+    /// Never empty: the leftmost wins, and `id` is in it, which makes the order total.
+    pub sort: Vec<SortKey>,
+}
+
+/// One query parameter.
+pub enum QueryValue {
+    Absent,
+    Given(str),
+    /// Not decodable, or holding the NUL character, which PostgreSQL does not take.
+    Unreadable,
+}
+
+pub fn query_value(query: str, name: str) -> QueryValue {
+    let value: str = try { std.url.query_param(query, name)? } catch {
+        NotFound {} => return .Absent,
+        std.Malformed { .. } => return .Unreadable,
+    }
+    if std.text.contains(value, "\u{0}") { .Unreadable } else { .Given(move value) }
+}
+
+/// The page asked for, or why the query is refused.
+pub fn page_request(query: str, sortable: [str]) -> Result<PageRequest, str> {
+    let .Some(page) = number_param(query, "page", 1, MAX_PAGE) else { return .Err("page must be a number from 1 to ${MAX_PAGE}") }
+    let .Some(page_size) = number_param(query, "pageSize", DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE) else { return .Err("pageSize must be a number from 1 to ${MAX_PAGE_SIZE}") }
+    let spec: str = match query_value(query, "sort") {
+        .Absent => "",
+        .Given(text) => text.clone(),
+        .Unreadable => return .Err("sort cannot be read"),
+    }
+    let sort: Vec<SortKey> = []
+    let by_id = false
+    if std.text.trim_view(spec).len() > 0 {
+        for part in std.text.split_views(spec, ",") {
+            let text: str = std.text.trim(part)
+            let descending = std.text.starts_with(text, "-")
+            let field: str = if descending { text[1..text.len()].clone() } else { text.clone() }
+            if !is_one_of(field, sortable) { return .Err("sort names a field this list cannot be sorted by") }
+            if field == "id" { by_id = true }
+            sort.push(SortKey { field, descending })
+        }
+    }
+    if !by_id { sort.push(SortKey { field: "id", descending: false }) }
+    .Ok(PageRequest { page, page_size, sort })
+}
+
+priv fn is_one_of(value: str, allowed: [str]) -> bool {
+    for candidate in allowed {
+        if value == candidate { return true }
+    }
+    false
+}
+
+/// The parameter as a number from 1 to `most`, `fallback` when it is absent, `None` otherwise.
+priv fn number_param(query: str, name: str, fallback: u64, most: u64) -> Option<u64> {
+    let text: str = match query_value(query, name) {
+        .Absent => return .Some(fallback),
+        .Given(value) => value.clone(),
+        .Unreadable => return .None,
+    }
+    let n: u64 = try { std.text.parse_u64(text)? } catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow => return .None,
+    }
+    if n >= 1 && n <= most { .Some(n) } else { .None }
+}

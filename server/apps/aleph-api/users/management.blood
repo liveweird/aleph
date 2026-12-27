@@ -1,0 +1,184 @@
+/// The administrator's operations on accounts, and reading one.
+namespace aleph_api
+
+priv const DEFAULT_LANGUAGE: str = "en"
+priv const BAD_ID: str = "The id must be a number from 0 to 2147483647"
+priv const BAD_NAME: str = "The name must not be blank, hold control characters or be longer than 50 characters"
+priv const BAD_EMAIL: str = "The email must be an ASCII address of at most 254 characters"
+priv const BAD_ROLES: str = "roles may name ADMIN only"
+priv const EMAIL_TAKEN: str = "Another account has this email"
+
+@derive(std.Json)
+priv struct UserResponse {
+    id: i64,
+    name: str,
+    email: str,
+    roles: Vec<str>,
+    language: str,
+}
+
+@derive(std.Json)
+priv struct UserPage {
+    items: Vec<UserResponse>,
+    page: u64,
+    @std.Json(rename: "pageSize") page_size: u64,
+    total: i64,
+}
+
+@derive(std.Json)
+priv struct UserCreateRequest {
+    name: str,
+    email: str,
+    password: str,
+    roles: Option<Vec<str>>,
+    language: Option<str>,
+}
+
+@derive(std.Json)
+priv struct UserUpdateRequest {
+    name: str,
+    email: str,
+    roles: Vec<str>,
+}
+
+priv fn response_of(user: UserRecord) -> UserResponse {
+    UserResponse { id: user.id, name: user.name.clone(), email: user.email.clone(), roles: additional_roles(user.role), language: user.language.clone() }
+}
+
+/// The id in the path of `req`, or the 400 that refuses it.
+pub fn path_user_id(req: http.Request) -> Result<i64, http.Response> {
+    match user_id(req.param(0) ?? "") {
+        .Some(id) => .Ok(id),
+        .None => .Err(bad_request(BAD_ID)),
+    }
+}
+
+pub fn list_users(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let query: str = try { std.bytes.to_str(req.query())? } catch {
+        std.Malformed { .. } => return bad_request("The query cannot be read"),
+    }
+    let page: PageRequest = match page_request(query, ["id", "name", "email"]) {
+        .Ok(found) => move found,
+        .Err(why) => return bad_request(why),
+    }
+    let .Some(filter) = user_filter(query) else { return bad_request("A filter cannot be read, or role is not ADMIN or USER") }
+    let total = count_users(filter)?
+    let found = page_of_users(filter, page)?
+    let items: Vec<UserResponse> = []
+    for user in found { items.push(response_of(user)) }
+    http.Response.json(200, UserPage { items, page: page.page, page_size: page.page_size, total })
+}
+
+/// The list's filters, or `None` when one of them is refused.
+priv fn user_filter(query: str) -> Option<UserFilter> {
+    let name: Option<str> = match query_value(query, "name") {
+        .Absent => .None,
+        .Given(text) => .Some(text.clone()),
+        .Unreadable => return .None,
+    }
+    let email: Option<str> = match query_value(query, "email") {
+        .Absent => .None,
+        .Given(text) => .Some(text.clone()),
+        .Unreadable => return .None,
+    }
+    let role: Option<str> = match query_value(query, "role") {
+        .Absent => .None,
+        .Given(text) => if text == "ADMIN" || text == "USER" { .Some(text.clone()) } else { return .None },
+        .Unreadable => return .None,
+    }
+    .Some(UserFilter { name, email, role })
+}
+
+pub fn create_user(who: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Random, Audit } fails { sql.Error, std.os.Errno, HashingFailed } {
+    let .Some(request) = json_body<UserCreateRequest>(req) else { return bad_request("The body must be a user with name, email and password") }
+    let .Some(name) = user_name(request.name) else { return bad_request(BAD_NAME) }
+    let .Some(email) = canonical_email(request.email) else { return bad_request(BAD_EMAIL) }
+    if password_problem(request.password) is .Some(why) { return bad_request("The password cannot be used: ${why}") }
+    let asked: Vec<str> = match request.roles {
+        .Some(list) => list.clone(),
+        .None => [],
+    }
+    let .Some(role) = stored_role(asked.view_of()) else { return bad_request(BAD_ROLES) }
+    let language: str = match request.language {
+        .Some(code) => code.clone(),
+        .None => DEFAULT_LANGUAGE.clone(),
+    }
+    if !is_language(language) { return bad_request("The language must be en or pl") }
+    let user = NewUser { name, email, password_hash: new_password_hash(request.password)?, role, language }
+    let .Some(id) = insert_user(user)? else { return conflict("email-taken", EMAIL_TAKEN) }
+    Audit.record("user.created", [("by_user_id", "${who.user_id}"), ("user_id", "${id}"), ("email", user.email.clone()), ("roles", joined_roles(user.role)), ("language", user.language.clone())])
+    let stored = UserRecord { id, name: user.name.clone(), email: user.email.clone(), role: user.role.clone(), language: user.language.clone() }
+    http.Response.json(201, response_of(stored)).with_header("Location", "/api/v1/users/${id}")
+}
+
+priv fn joined_roles(role: str) -> str { std.text.join(additional_roles(role), ",") }
+
+pub fn get_user(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let id: i64 = match path_user_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    let .Some(user) = find_user(id)? else { return no_such_user() }
+    http.Response.json(200, response_of(user))
+}
+
+pub fn update_user(who: Principal, req: http.Request) -> http.Response needs { sql.Db, Audit } fails { sql.Error } {
+    let id: i64 = match path_user_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    let .Some(request) = json_body<UserUpdateRequest>(req) else { return bad_request("The body must be a user with name, email and roles") }
+    let .Some(name) = user_name(request.name) else { return bad_request(BAD_NAME) }
+    let .Some(email) = canonical_email(request.email) else { return bad_request(BAD_EMAIL) }
+    let .Some(role) = stored_role(request.roles.view_of()) else { return bad_request(BAD_ROLES) }
+    let change = UserChange { name, email, role }
+    match change_user(who.user_id, id, change)? {
+        .Updated(before) => {
+            record_update(who, before, change)
+            http.Response.no_content()
+        },
+        .CallerNotAdmin => no_longer_admin(who, "updateUser"),
+        .NotFound => no_such_user(),
+        .LastAdministrator => conflict("last-administrator", "The last administrator cannot be demoted"),
+        .EmailTaken => conflict("email-taken", EMAIL_TAKEN),
+    }
+}
+
+/// What changed, one event for the name and email and one for the roles. Nothing for no change.
+priv fn record_update(who: Principal, before: UserRecord, change: UserChange) needs { Audit } {
+    let fields: Vec<(str, str)> = [("by_user_id", "${who.user_id}"), ("user_id", "${before.id}")]
+    if change.name != before.name {
+        fields.push(("name_from", before.name.clone()))
+        fields.push(("name_to", change.name.clone()))
+    }
+    if change.email != before.email {
+        fields.push(("email_from", before.email.clone()))
+        fields.push(("email_to", change.email.clone()))
+    }
+    if fields.len() > 2 { Audit.record("user.updated", fields.view_of()) }
+    if change.role != before.role {
+        Audit.record("user.roles_changed", [("by_user_id", "${who.user_id}"), ("user_id", "${before.id}"), ("roles_from", joined_roles(before.role)), ("roles_to", joined_roles(change.role))])
+    }
+}
+
+/// The guard let the caller in, but another administrator has since removed their rights.
+priv fn no_longer_admin(who: Principal, operation: str) -> http.Response needs { Audit } {
+    Audit.record("access.denied", [("user_id", "${who.user_id}"), ("operation", operation.clone())])
+    not_allowed()
+}
+
+pub fn delete_user(who: Principal, req: http.Request) -> http.Response needs { sql.Db, Audit } fails { sql.Error } {
+    let id: i64 = match path_user_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    match remove_user(who.user_id, id)? {
+        .Deleted => {
+            Audit.record("user.deleted", [("by_user_id", "${who.user_id}"), ("user_id", "${id}")])
+            http.Response.no_content()
+        },
+        .OwnAccount => forbidden("You cannot delete your own account"),
+        .CallerNotAdmin => no_longer_admin(who, "deleteUser"),
+        .NotFound => no_such_user(),
+    }
+}

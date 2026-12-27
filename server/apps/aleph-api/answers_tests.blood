@@ -1,0 +1,36 @@
+namespace aleph_api
+
+@derive(std.Json)
+priv struct Shape {
+    name: str,
+}
+
+priv layer Echo: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add(.Post, "/", 0u32)? }
+    fn handle(mut req: http.Request) -> http.Response {
+        match json_body<Shape>(req) {
+            .Some(shape) => http.Response.text(200, shape.name.clone()),
+            .None => conflict("example", "why"),
+        }
+    }
+}
+
+test "a body is read when it has the shape, and extra properties are ignored" {
+    provide { Echo } {
+        let read = http.call_req(http.TestReq.post("/").body_text("{\"name\": \"n\", \"more\": 1}"))
+        assert read.status == 200 && read.body_text()? == "n"
+        for body in ["", "[]", "{}", "{\"name\": 1}", "{\"name\": null}", "{\"name\": \"n\"} x"] {
+            assert http.call_req(http.TestReq.post("/").body_text(body)).status == 409
+        }
+    }
+}
+
+test "a conflict names its problem type" {
+    provide { Echo } {
+        let res = http.call_req(http.TestReq.post("/").body_text("{}"))
+        assert (res.content_type() ?? "") == "application/problem+json"
+        let body = res.body_text()?
+        assert std.text.contains(body, "\"type\":\"urn:aleph:problem:example\"")
+        assert std.text.contains(body, "\"title\":\"Conflict\"") && std.text.contains(body, "\"status\":409")
+    }
+}

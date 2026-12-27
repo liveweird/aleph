@@ -1,0 +1,243 @@
+namespace aleph_api
+
+priv const NEW_PASSWORD: str = "a long enough password"
+
+priv fn send(method: http.Method, path: str, token: str, body: str) -> http.TestRes needs { http.App } {
+    http.call_req(http.TestReq.new(method, path).bearer(token).body_text(body))
+}
+
+priv fn add_admin(email: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    insert_admin("Admin", email, "unused", false)?
+}
+
+priv fn add_person(name: str, email: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    insert_user(NewUser { name: name.clone(), email: email.clone(), password_hash: "unused", role: "USER", language: "en" })? ?? 0
+}
+
+priv fn version_of(id: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT auth_version FROM users WHERE id = $id".scalar<i64>()?
+}
+
+priv fn session_of(id: i64) -> str needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    open_session(id, version_of(id)?, SessionPolicy {}, now_ms())?.token.clone()
+}
+
+priv fn user_body(name: str, email: str, roles: str) -> str {
+    "{\"name\": \"${name}\", \"email\": \"${email}\", \"roles\": [${roles}]}"
+}
+
+priv fn new_body(email: str, extra: str) -> str {
+    "{\"name\": \"New\", \"email\": \"${email}\", \"password\": \"${NEW_PASSWORD}\"${extra}}"
+}
+
+@tag("db")
+test "an administrator creates, reads, changes and deletes an account" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_users_lifecycle") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
+        fresh_schema("t_users_lifecycle")?
+        let admin = add_admin("admin@example.test")?
+        let token = session_of(admin)?
+
+        let created = send(.Post, "/api/v1/users", token, "{\"name\": \"  New User \", \"email\": \" New@Example.TEST \", \"password\": \"${NEW_PASSWORD}\", \"more\": 1}")
+        assert created.status == 201
+        let user: UserResponse = created.json<UserResponse>()?
+        assert (created.header("Location") ?? "") == "/api/v1/users/${user.id}"
+        assert user.name == "New User" && user.email == "new@example.test" && user.roles.len() == 0 && user.language == "en"
+        let id = user.id
+        let answer = created.body_text()?
+        assert !std.text.contains(answer, "password") && !std.text.contains(answer, "argon2")
+        assert verify_password(NEW_PASSWORD, sql"SELECT password_hash FROM users WHERE id = $id".scalar<str>()?)
+        assert sql"SELECT NOT password_seeded FROM users WHERE id = $id".scalar<bool>()?
+        assert send(.Get, "/api/v1/users/${id}", token, "").body_text()? == answer
+
+        let full: UserResponse = send(.Post, "/api/v1/users", token, new_body("two@example.test", ", \"roles\": [\"ADMIN\"], \"language\": \"pl\"")).json<UserResponse>()?
+        assert full.roles.len() == 1 && full.language == "pl"
+        let nulled: UserResponse = send(.Post, "/api/v1/users", token, new_body("three@example.test", ", \"roles\": [], \"language\": null")).json<UserResponse>()?
+        assert nulled.language == "en"
+
+        // A new name, or no change at all, keeps the sessions.
+        let theirs = session_of(id)?
+        assert send(.Put, "/api/v1/users/${id}", token, user_body("Renamed", "new@example.test", "")).status == 204
+        assert send(.Put, "/api/v1/users/${id}", token, user_body(" Renamed ", "NEW@example.test", "")).status == 204
+        assert version_of(id)? == 0
+        assert send(.Get, "/api/v1/users/${id}", theirs, "").status == 200
+        // A new email ends them.
+        assert send(.Put, "/api/v1/users/${id}", token, user_body("Renamed", "moved@example.test", "")).status == 204
+        assert version_of(id)? == 1
+        assert send(.Get, "/api/v1/users/${id}", theirs, "").status == 401
+        // So does a new role.
+        let again = session_of(id)?
+        assert send(.Put, "/api/v1/users/${id}", token, user_body("Renamed", "moved@example.test", "\"ADMIN\"")).status == 204
+        assert version_of(id)? == 2
+        assert send(.Get, "/api/v1/users/${id}", again, "").status == 401
+
+        let last = session_of(id)?
+        assert send(.Delete, "/api/v1/users/${id}", token, "").status == 204
+        // Restoring the row in the database does not bring the sessions back.
+        assert version_of(id)? == 3
+        let _ = sql"UPDATE users SET marked_as_deleted = FALSE WHERE id = $id".exec()?
+        assert send(.Get, "/api/v1/users/${id}", last, "").status == 401
+        let _ = sql"UPDATE users SET marked_as_deleted = TRUE WHERE id = $id".exec()?
+        assert send(.Get, "/api/v1/users/${id}", token, "").status == 404
+        assert send(.Delete, "/api/v1/users/${id}", token, "").status == 404
+        assert send(.Put, "/api/v1/users/${id}", token, user_body("Renamed", "moved@example.test", "")).status == 404
+
+        let lines = std.text.join(AuditTrail.lines(), "\n")
+        assert std.text.contains(lines, "audit=user.created by_user_id=\"${admin}\" user_id=\"${id}\" email=\"new@example.test\" roles=\"\" language=\"en\"")
+        assert std.text.contains(lines, "audit=user.updated by_user_id=\"${admin}\" user_id=\"${id}\" name_from=\"New User\" name_to=\"Renamed\"\n")
+        assert std.text.contains(lines, "audit=user.updated by_user_id=\"${admin}\" user_id=\"${id}\" email_from=\"new@example.test\" email_to=\"moved@example.test\"")
+        assert std.text.contains(lines, "audit=user.roles_changed by_user_id=\"${admin}\" user_id=\"${id}\" roles_from=\"\" roles_to=\"ADMIN\"")
+        assert std.text.contains(lines, "audit=user.deleted by_user_id=\"${admin}\" user_id=\"${id}\"")
+        // The unchanged edit left no trace.
+        assert std.text.split_views(lines, "audit=user.updated").len() == 3
+        assert !std.text.contains(lines, NEW_PASSWORD) && !std.text.contains(lines, "argon2")
+        sql.exec_script("DROP SCHEMA t_users_lifecycle CASCADE")?
+    }
+}
+
+@tag("db")
+test "a taken email and the last administrator are told apart, and nobody deletes themself" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_users_conflicts") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
+        fresh_schema("t_users_conflicts")?
+        let admin = add_admin("admin@example.test")?
+        let person = add_person("Person", "person@example.test")?
+        let token = session_of(admin)?
+
+        let taken = send(.Post, "/api/v1/users", token, new_body(" PERSON@example.test", ""))
+        assert taken.status == 409
+        assert std.text.contains(taken.body_text()?, "\"type\":\"urn:aleph:problem:email-taken\"")
+        let moved = send(.Put, "/api/v1/users/${person}", token, user_body("Person", "Admin@Example.test", ""))
+        assert moved.status == 409
+        assert std.text.contains(moved.body_text()?, "urn:aleph:problem:email-taken")
+        assert (find_user(person)?).map(|move u: UserRecord| -> str { u.email.clone() }) == .Some("person@example.test")
+
+        let alone = send(.Put, "/api/v1/users/${admin}", token, user_body("Admin", "admin@example.test", ""))
+        assert alone.status == 409
+        assert std.text.contains(alone.body_text()?, "\"type\":\"urn:aleph:problem:last-administrator\"")
+        assert active_admin_count()? == 1 && version_of(admin)? == 0
+        assert send(.Delete, "/api/v1/users/${admin}", token, "").status == 403
+        assert active_admin_count()? == 1
+
+        // With a second administrator, demoting yourself works and ends your session.
+        let _ = add_admin("second@example.test")?
+        assert send(.Put, "/api/v1/users/${admin}", token, user_body("Admin", "admin@example.test", "")).status == 204
+        assert active_admin_count()? == 1
+        assert send(.Get, "/api/v1/users", token, "").status == 401
+        sql.exec_script("DROP SCHEMA t_users_conflicts CASCADE")?
+    }
+}
+
+@tag("db")
+test "only an administrator manages accounts, and a bad request changes nothing" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_users_refused") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
+        fresh_schema("t_users_refused")?
+        let admin = add_admin("admin@example.test")?
+        let person = add_person("Person", "person@example.test")?
+        let token = session_of(admin)?
+        let theirs = session_of(person)?
+
+        assert send(.Get, "/api/v1/users", theirs, "").status == 403
+        assert send(.Post, "/api/v1/users", theirs, new_body("new@example.test", "")).status == 403
+        assert send(.Put, "/api/v1/users/${person}", theirs, user_body("Person", "person@example.test", "\"ADMIN\"")).status == 403
+        assert send(.Delete, "/api/v1/users/${admin}", theirs, "").status == 403
+        assert send(.Delete, "/api/v1/users/999", theirs, "").status == 403
+        assert send(.Get, "/api/v1/users/${admin}", theirs, "").status == 403
+        assert send(.Put, "/api/v1/users/${admin}/language", theirs, "{\"language\": \"pl\"}").status == 403
+        assert send(.Put, "/api/v1/users/${admin}/password", theirs, "{\"password\": \"${NEW_PASSWORD}\"}").status == 403
+        assert send(.Get, "/api/v1/users/${person}", theirs, "").status == 200
+
+        let long_name = std.text.repeat("n", 51)
+        let password = "\"password\": \"${NEW_PASSWORD}\""
+        for body in [
+            "",
+            "{",
+            "{\"email\": \"new@example.test\", ${password}}",
+            "{\"name\": \"N\", ${password}}",
+            "{\"name\": \"N\", \"email\": \"new@example.test\"}",
+            "{\"name\": \"  \", \"email\": \"new@example.test\", ${password}}",
+            "{\"name\": \"${long_name}\", \"email\": \"new@example.test\", ${password}}",
+            "{\"name\": \"a\\nb\", \"email\": \"new@example.test\", ${password}}",
+            "{\"name\": \"N\", \"email\": \"no-at-sign\", ${password}}",
+            "{\"name\": \"N\", \"email\": \"new@example.test\", \"password\": \"123456789\"}",
+            "{\"name\": \"N\", \"email\": \"new@example.test\", \"password\": \"changeme-aleph\"}",
+            new_body("new@example.test", ", \"roles\": [\"USER\"]"),
+            new_body("new@example.test", ", \"language\": \"de\""),
+        ] {
+            assert send(.Post, "/api/v1/users", token, body).status == 400
+        }
+        for body in ["{\"name\": \"N\", \"email\": \"new@example.test\"}", user_body("", "new@example.test", ""), user_body("N", "no", ""), user_body("N", "new@example.test", "\"USER\"")] {
+            assert send(.Put, "/api/v1/users/${person}", token, body).status == 400
+        }
+        assert sql"SELECT count(*) FROM users".scalar<i64>()? == 2
+        assert (find_user(person)?).map(|move u: UserRecord| -> str { u.name.clone() }) == .Some("Person")
+
+        for id in ["abc", "-1", "2147483648"] {
+            assert send(.Get, "/api/v1/users/${id}", token, "").status == 400
+            assert send(.Put, "/api/v1/users/${id}", token, "{").status == 400
+            assert send(.Delete, "/api/v1/users/${id}", token, "").status == 400
+            assert send(.Put, "/api/v1/users/${id}/language", token, "{\"language\": \"pl\"}").status == 400
+            assert send(.Put, "/api/v1/users/${id}/password", token, "{\"password\": \"${NEW_PASSWORD}\"}").status == 400
+        }
+        assert send(.Get, "/api/v1/users/2147483647", token, "").status == 404
+        sql.exec_script("DROP SCHEMA t_users_refused CASCADE")?
+    }
+}
+
+/// The ids of a page, in order.
+priv fn listed(query: str, token: str) -> Vec<i64> needs { http.App } {
+    let res = send(.Get, "/api/v1/users?${query}", token, "")
+    assert res.status == 200
+    let ids: Vec<i64> = []
+    let parsed: Result<UserPage, std.json.Bad> = try { std.json.decode<UserPage>(res.body_text() ?? "")? }
+    let .Ok(page) = parsed else { assert false; return ids }
+    for user in page.items { ids.push(user.id) }
+    ids
+}
+
+@tag("db")
+test "the list is filtered literally, sorted and paged" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_users_list") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}) } {
+        fresh_schema("t_users_list")?
+        let admin = add_admin("root@example.test")?
+        let percent = add_person("Zed 100%", "c@example.test")?
+        let underscore = add_person("snake_case", "a@example.test")?
+        let plain = add_person("Łucja", "b@other.test")?
+        let gone = add_person("Gone", "gone@example.test")?
+        let _ = sql"UPDATE users SET marked_as_deleted = TRUE WHERE id = $gone".exec()?
+        let token = session_of(admin)?
+
+        assert listed("", token) == [admin, percent, underscore, plain]
+        assert listed("name=%25", token) == [percent]
+        assert listed("name=_", token) == [underscore]
+        assert listed("name=%5C", token).len() == 0
+        assert listed("name=%27%20OR%201%3D1%20--", token).len() == 0
+        assert listed("name=%C5%82UCJA", token) == [plain]
+        assert listed("email=EXAMPLE.TEST", token) == [admin, percent, underscore]
+        assert listed("email=EXAMPLE.TEST&name=zed", token) == [percent]
+        assert listed("role=ADMIN", token) == [admin]
+        assert listed("role=USER", token) == [percent, underscore, plain]
+        assert listed("sort=email", token) == [underscore, plain, percent, admin]
+        assert listed("sort=-email", token) == [admin, percent, plain, underscore]
+        assert listed("sort=-id", token) == [plain, underscore, percent, admin]
+        assert listed("sort=-id&page=2&pageSize=3", token) == [admin]
+        assert listed("page=9", token).len() == 0
+
+        let second: UserPage = send(.Get, "/api/v1/users?page=2&pageSize=3", token, "").json<UserPage>()?
+        assert second.total == 4 && second.page == 2 && second.page_size == 3 && second.items.len() == 1
+        // Equal names fall back to the id.
+        let _ = sql"UPDATE users SET name = 'same'".exec()?
+        assert listed("sort=-name", token) == [admin, percent, underscore, plain]
+
+        for query in ["pageSize=101", "page=0", "sort=password", "role=BOGUS", "role=", "name=%00", "email=%zz"] {
+            assert send(.Get, "/api/v1/users?${query}", token, "").status == 400
+        }
+        sql.exec_script("DROP SCHEMA t_users_list CASCADE")?
+    }
+}

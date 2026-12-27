@@ -1,0 +1,66 @@
+/// What a user's fields may hold, and how the path names a user.
+namespace aleph_api
+
+priv const MAX_NAME_CHARS: u64 = 50
+/// The contract's ids are int32.
+priv const MAX_USER_ID: u64 = 2_147_483_647
+
+/// The id in the path, or `None` when it is not a number a user can have.
+pub fn user_id(text: str) -> Option<i64> {
+    let n: u64 = try { std.text.parse_u64(text)? } catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow => return .None,
+    }
+    if n > MAX_USER_ID { .None } else { .Some(n.to_i64()) }
+}
+
+/// The stored form of a name: surrounding whitespace gone, at most 50 characters, none of them a
+/// control character. `None` when nothing acceptable is left.
+pub fn user_name(raw: str) -> Option<str> {
+    let out = ""
+    let gap = ""
+    let chars: u64 = 0
+    let waiting: u64 = 0
+    for c in raw.chars() {
+        if std.text.is_whitespace(c) {
+            if chars > 0 && waiting < MAX_NAME_CHARS {
+                std.text.push_char(mut gap, c)
+                waiting = waiting + 1
+            }
+            continue
+        }
+        chars = chars + waiting + 1
+        if chars > MAX_NAME_CHARS { return .None }
+        for space in gap.chars() {
+            if is_control(space) { return .None }
+        }
+        if is_control(c) { return .None }
+        out = std.text.concat(out, gap)
+        std.text.push_char(mut out, c)
+        gap = ""
+        waiting = 0
+    }
+    if chars == 0 { .None } else { .Some(move out) }
+}
+
+priv fn is_control(c: std.text.Char) -> bool { c < 32 || (c >= 127 && c <= 159) }
+
+/// The stored role for the additional roles of a request, or `None` when it names another one.
+/// `USER` is every account's baseline and is never listed.
+pub fn stored_role(additional: [str]) -> Option<str> {
+    let admin = false
+    for role in additional {
+        if role != "ADMIN" { return .None }
+        admin = true
+    }
+    .Some(if admin { "ADMIN" } else { "USER" })
+}
+
+/// The additional roles an answer lists for a stored role.
+pub fn additional_roles(role: str) -> Vec<str> {
+    let roles: Vec<str> = []
+    if role == "ADMIN" { roles.push("ADMIN") }
+    roles
+}
+
+pub fn is_language(code: str) -> bool { code == "en" || code == "pl" }

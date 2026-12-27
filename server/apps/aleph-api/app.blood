@@ -31,6 +31,7 @@ pub layer AlephApp(limit: std.time.Duration, move web_dir: Option<str>, move tab
                     http.problem(503, "The request took too long")
                 },
                 std.os.Errno { .. } => server_error(request_id, route.name, "no_random_bytes"),
+                HashingFailed { .. } => server_error(request_id, route.name, "password_hashing"),
                 e => server_error(request_id, route.name, error_name(e)),
             },
             .None => web_app(web_dir, req) ?? unmatched(req),
@@ -45,19 +46,29 @@ priv fn new_throttle(auth: AuthPolicy) -> std.sync.Mutex<Throttle> needs { std.s
 }
 
 /// The guard first, then the operation, which decodes what it needs.
-priv fn dispatch(route: RouteSpec, req: http.Request, throttle: std.sync.Mutex<Throttle>, sessions: SessionPolicy) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Stdio, Audit } fails { sql.Error, std.os.Errno } {
+priv fn dispatch(route: RouteSpec, req: http.Request, throttle: std.sync.Mutex<Throttle>, sessions: SessionPolicy) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Stdio, Audit } fails { sql.Error, std.os.Errno, HashingFailed } {
     let caller: Option<Principal> = match admit(route, req, sessions)? {
         .Granted(who) => move who,
         .Refused(answer) => return move answer,
     }
     match route.op {
-        .Healthz => http.Response.text(200, move "OK"),
-        .Readyz => readyz(),
-        .Login => login(req, throttle, sessions)?,
-        .Logout => match caller {
-            .Some(who) => logout(who)?,
-            .None => unauthorized(),
-        },
+        .Healthz => return http.Response.text(200, move "OK"),
+        .Readyz => return readyz(),
+        .Login => return login(req, throttle, sessions)?,
+        .Logout | .ListUsers | .CreateUser | .GetUser | .UpdateUser | .DeleteUser | .SetUserLanguage | .ChangeUserPassword => (),
+    }
+    // Every operation below has a signed-in caller: the guard saw to it.
+    let .Some(who) = caller else { return unauthorized() }
+    match route.op {
+        .Logout => logout(who)?,
+        .ListUsers => list_users(req)?,
+        .CreateUser => create_user(who, req)?,
+        .GetUser => get_user(req)?,
+        .UpdateUser => update_user(who, req)?,
+        .DeleteUser => delete_user(who, req)?,
+        .SetUserLanguage => set_user_language(who, req)?,
+        .ChangeUserPassword => change_user_password(who, req)?,
+        .Healthz | .Readyz | .Login => unauthorized(),
     }
 }
 

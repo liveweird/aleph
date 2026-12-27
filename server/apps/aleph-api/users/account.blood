@@ -1,0 +1,61 @@
+/// What a user changes on their own account, and an administrator on anybody's: the language and
+/// the password.
+namespace aleph_api
+
+@derive(std.Json)
+priv struct LanguageRequest {
+    language: str,
+}
+
+@derive(std.Json)
+priv struct PasswordRequest {
+    password: str,
+    @std.Json(rename: "currentPassword") current_password: Option<str>,
+}
+
+pub fn set_user_language(who: Principal, req: http.Request) -> http.Response needs { sql.Db, Audit } fails { sql.Error } {
+    let id: i64 = match path_user_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    let .Some(request) = json_body<LanguageRequest>(req) else { return bad_request("The body must be a language, en or pl") }
+    if !is_language(request.language) { return bad_request("The language must be en or pl") }
+    let .Some(before) = set_language(id, request.language)? else { return no_such_user() }
+    if before != request.language {
+        Audit.record("user.language_changed", [("by_user_id", "${who.user_id}"), ("user_id", "${id}"), ("from", before.clone()), ("to", request.language.clone())])
+    }
+    http.Response.no_content()
+}
+
+/// Changing your own password needs the current one, also for an administrator. Every session of
+/// the account ends.
+pub fn change_user_password(who: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Random, Audit } fails { sql.Error, std.os.Errno, HashingFailed } {
+    let id: i64 = match path_user_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    let .Some(request) = json_body<PasswordRequest>(req) else { return bad_request("The body must hold the new password") }
+    if password_problem(request.password) is .Some(why) { return bad_request("The password cannot be used: ${why}") }
+    let own = id == who.user_id
+    // For your own password, the account as it was when the current one was checked.
+    let checked: Option<i64> = if own {
+        let .Some(record) = password_record(id)? else { return no_such_user() }
+        let current: str = match request.current_password {
+            .Some(text) => text.clone(),
+            .None => "",
+        }
+        if !verify_password(current, record.password_hash) {
+            Audit.record("password.change_denied", [("by_user_id", "${who.user_id}"), ("user_id", "${id}"), ("reason", "wrong_current_password")])
+            return forbidden("The current password is missing or wrong")
+        }
+        .Some(record.auth_version)
+    } else {
+        .None
+    }
+    let hash = new_password_hash(request.password)?
+    if !set_password(id, hash, checked)? {
+        return if own { forbidden("The account changed meanwhile: sign in again") } else { no_such_user() }
+    }
+    Audit.record("password.changed", [("by_user_id", "${who.user_id}"), ("user_id", "${id}"), ("self", "${own}")])
+    http.Response.no_content()
+}

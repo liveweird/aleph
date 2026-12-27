@@ -20,6 +20,13 @@ PostgreSQL 18. `server/pkg/aleph/store` owns the connection settings and the who
 repository takes that form and does not convert. Accounts are never removed: `marked_as_deleted` hides them, so every
 query says which rows it means.
 
+Whatever demotes or deletes an account first locks every active administrator row, in id order, with
+`FOR NO KEY UPDATE` (`lock_administrators`). That makes such changes happen one at a time. `FOR NO KEY UPDATE` does not
+hold up the sessions that refer to those rows.
+
+A list filter matches with `strpos(lower(column), lower(value))`, which takes the value literally. Only fixed text
+reaches `ORDER BY`.
+
 ## Sessions
 
 `sessions` holds the SHA-256 of each token, never the token, with the account's `auth_version` at sign-in. Instants are

@@ -5,6 +5,12 @@ which case the owner may still change it. A reversed decision stays, marked as r
 
 | Date | Decision | Why | By |
 |---|---|---|---|
+| 2026-12-27 | The sign-in throttle never drops a count to make room. A full map refuses addresses it does not hold. | Dropping counts let a flood of made-up addresses switch the lockout off. | Claude |
+| 2026-12-27 | A password over 1024 bytes is refused at sign-in without hashing or counting. | No account has one, and counting it let a caller fill the throttle quickly. | Claude |
+| 2026-12-27 | Demotions and deletions lock the active administrator rows and check the caller again there. | Two administrators removing each other at the same moment must not leave none. | Claude |
+| 2026-12-27 | Deleting an account raises its `auth_version`. | A deleted account restored in the database must not come back with live sessions. | Claude |
+| 2026-12-27 | A new password is checked against the rules before the current one is checked. | A request that breaks the rules is 400 without reading the account or hashing. | Claude |
+| 2026-12-27 | The HTTP server's own 413, 414, 431 and 400 stay plain text. | Blood cannot configure them. They carry nothing from the request. | Claude |
 | 2026-12-27 | The language abstraction is checked against Kotlin, Java, Rust and Spring before the index schema is created. Java, Rust and Spring exist only as test data until they are built. | An abstraction tested with one language fits that language only, and changing it after the schema exists is expensive. | Claude |
 | 2026-12-27 | A strong abstraction layer for object-oriented and similar languages comes before new features. | More languages and frameworks will follow: Java next, maybe Rust. | Owner |
 | 2026-12-27 | Email addresses are printable ASCII only. | Look-alike and differently composed letters would give one mailbox two accounts. | Claude |

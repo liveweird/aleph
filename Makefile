@@ -51,7 +51,7 @@ shell-blood: build/bin ## Open a shell in the toolchain container
 	$(TOOLS) run --rm blood bash
 
 test-db: build/bin ## Run the tests that need PostgreSQL, against a throwaway database
-	$(TOOLS) run --rm -T blood-db blood test --tag db; status=$$?; $(TOOLS) rm -sfv testdb; exit $$status
+	$(TOOLS) run --rm -T blood-db blood test --tag db --timeout 120; status=$$?; $(TOOLS) rm -sfv testdb; exit $$status
 
 routes: build/bin ## Write the server's route table to build/routes.json (needs `make build`)
 	$(BLOOD) sh -c '/work/build/bin/aleph-api routes > /work/build/routes.json'

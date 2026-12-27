@@ -1,0 +1,43 @@
+namespace aleph_api
+
+priv const SORTABLE: [str; 3] = ["id", "name", "email"]
+
+/// The sort keys of an accepted query as `-name,id`.
+priv fn keys(query: str) -> str {
+    let .Ok(page) = page_request(query, SORTABLE) else { return "refused" }
+    let out: Vec<str> = []
+    for key in page.sort { out.push(if key.descending { "-${key.field}" } else { key.field.clone() }) }
+    std.text.join(out, ",")
+}
+
+test "a list starts at the first page of 20, ordered by id" {
+    let .Ok(page) = page_request("", SORTABLE) else { assert false; return }
+    assert page.page == 1 && page.page_size == 20
+    assert keys("") == "id"
+    assert keys("sort=") == "id"
+    let .Ok(asked) = page_request("page=3&pageSize=100&other=x", SORTABLE) else { assert false; return }
+    assert asked.page == 3 && asked.page_size == 100
+}
+
+test "the leftmost sort field wins and id breaks the ties" {
+    assert keys("sort=name") == "name,id"
+    assert keys("sort=-name,email") == "-name,email,id"
+    assert keys("sort=-name%2C%20-email") == "-name,-email,id"
+    assert keys("sort=-id") == "-id"
+    assert keys("sort=id,name") == "id,name"
+}
+
+test "a page or sort outside the limits is refused" {
+    for query in ["page=0", "page=-1", "page=one", "page=", "page=2147483648", "pageSize=0", "pageSize=101", "pageSize=99999999999999999999", "sort=roles", "sort=password", "sort=name,", "sort=-", "sort=name%00", "page=%zz"] {
+        assert page_request(query, SORTABLE) is .Err(_)
+    }
+    assert page_request("page=2147483647", SORTABLE) is .Ok(_)
+}
+
+test "a parameter is absent, given or unreadable" {
+    assert query_value("a=1", "b") is .Absent
+    let .Given(value) = query_value("name=a+b%25_", "name") else { assert false; return }
+    assert value == "a b%_"
+    assert query_value("name=%00", "name") is .Unreadable
+    assert query_value("name=%", "name") is .Unreadable
+}

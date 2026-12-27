@@ -37,3 +37,53 @@ test "administrators and seeded accounts are counted while they are active" {
         sql.exec_script("DROP SCHEMA t_users_repository CASCADE")?
     }
 }
+
+/// Two administrators who delete or demote each other at the same moment must not leave none. The
+/// held transaction stands for the first request; the second cannot go ahead until it ends.
+@tag("db")
+test "changes of administrators happen one at a time and see what the one before left" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_users_serial") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_users_serial")?
+        let first = insert_admin("First", "first@example.test", "hash", false)?
+        let second = insert_admin("Second", "second@example.test", "hash", false)?
+        let demotion = UserChange { name: "First", email: "first@example.test", role: "USER" }
+        sql.tx_write(|mut tx| {
+            assert lock_administrators(tx)?.len() == 2
+            let deleting: Result<DeleteOutcome, sql.Error> = try { remove_user(second, first)? }
+            assert deleting is .Err(sql.Error.Busy)
+            let demoting: Result<UpdateOutcome, sql.Error> = try { change_user(second, first, demotion)? }
+            assert demoting is .Err(sql.Error.Busy)
+        })?
+        assert active_admin_count()? == 2
+        assert remove_user(first, second)? is .Deleted
+        // What the second administrator's request finds once it gets its turn.
+        assert remove_user(second, first)? is .CallerNotAdmin
+        assert change_user(second, first, demotion)? is .CallerNotAdmin
+        assert active_admin_count()? == 1
+        assert remove_user(first, first)? is .OwnAccount
+        assert change_user(first, first, demotion)? is .LastAdministrator
+        assert active_admin_count()? == 1
+        sql.exec_script("DROP SCHEMA t_users_serial CASCADE")?
+    }
+}
+
+@tag("db")
+test "a password is stored only while the account is as it was when checked" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_users_password_version") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_users_password_version")?
+        let id = insert_admin("First", "first@example.test", "hash", true)?
+        assert !set_password(id, "newer", .Some(1))?
+        assert has_seeded_account()?
+        assert set_password(id, "newer", .Some(0))?
+        assert !set_password(id, "newest", .Some(0))?
+        assert (password_record(id)?).map(|move r: PasswordRecord| -> str { r.password_hash.clone() }) == .Some("newer")
+        assert set_password(id, "newest", .None)?
+        let _ = sql"UPDATE users SET marked_as_deleted = TRUE".exec()?
+        assert !set_password(id, "late", .None)?
+        sql.exec_script("DROP SCHEMA t_users_password_version CASCADE")?
+    }
+}
