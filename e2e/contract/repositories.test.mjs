@@ -14,6 +14,7 @@ import {
   BOGUS_TOKEN,
   call,
   HABITS_LOCATION,
+  HUB_LOCATION,
   NO_SUCH_ID,
   newSession,
   SCRATCH_LOCATION,
@@ -24,7 +25,7 @@ import {
 /** What can be registered, and is by this file only. */
 const FIT = ["bare.git", "group/nested", "plain", "with space"];
 /** What can be registered too: by other files while this one runs, or by the browser journeys. */
-const OTHERS = [SCRATCH_LOCATION, SHARED_LOCATION, HABITS_LOCATION, "empty", "journey", "large", "redrawn"];
+const OTHERS = [SCRATCH_LOCATION, SHARED_LOCATION, HABITS_LOCATION, HUB_LOCATION, "empty", "journey", "large", "redrawn"];
 /** What the worker or the API refuses, and why. */
 const REFUSED = {
   borrowing: "ALTERNATES",

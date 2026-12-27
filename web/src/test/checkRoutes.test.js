@@ -45,6 +45,8 @@ const table = () => [
   route("getGraph", "GET", "/api/v1/revisions/{id}/graph", 200, "Authenticated"),
   route("listElementDependencies", "GET", "/api/v1/revisions/{id}/elements/{elementId}/dependencies", 200, "Authenticated"),
   route("listElementCommits", "GET", "/api/v1/revisions/{id}/elements/{elementId}/commits", 200, "Authenticated"),
+  route("getElementReach", "GET", "/api/v1/revisions/{id}/elements/{elementId}/reach", 200, "Authenticated"),
+  route("getCodeMap", "GET", "/api/v1/revisions/{id}/code-map", 200, "Authenticated"),
   route("listCoChanges", "GET", "/api/v1/revisions/{id}/co-changes", 200, "Authenticated"),
   route("listCoChangeCommits", "GET", "/api/v1/revisions/{id}/co-changes/{coChangeId}/commits", 200, "Authenticated"),
   route("listDependencySites", "GET", "/api/v1/revisions/{id}/dependency-sites", 200, "Authenticated"),

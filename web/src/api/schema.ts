@@ -447,14 +447,16 @@ export interface paths {
          * @description Any signed-in user. A revision that is not there, or not readable, is `404`.
          *
          *     - Sortable fields: `id`, `name`, `qualifiedName`, `depIn`, `depOut`, `cognitive`, `fanIn`,
-         *       `fanOut`, `changes`, `recentChanges`, `hotspot`; one of them. Default is `id`; `id` ascending is always appended as a
-         *       deterministic tiebreaker. `depIn` orders by `usedBy.exact` and `usedBy.container` added up,
+         *       `fanOut`, `changes`, `recentChanges`, `hotspot`, `recentReaching`; one of them. Default is `id`; `id` ascending is
+         *       always appended as a deterministic tiebreaker. `depIn` orders by `usedBy.exact` and `usedBy.container` added up,
          *       `depOut` by the same of `dependsOn`: candidates do not count.
          *     - `cognitive`, `fanIn` and `fanOut` order by `measures.complexity.cognitive`,
          *       `measures.fan.fanIn` and `measures.fan.fanOut`; the possible fan numbers do not count.
          *       An element without the value comes last, whichever way the list is ordered.
          *     - `changes`, `recentChanges` and `hotspot` order by `measures.changes.total`, `.recent` and
          *       `.hotspot`, in the same way. Elements of the same `hotspot` are ordered by `.recent`.
+         *     - `recentReaching` orders by `measures.changes.recentReaching`, in the same way, then by `.reaching`. Only files
+         *       and types have it.
          *     - `q`: case-insensitive substring match on the name.
          *     - Filters: `parentId` (the children of one element), `category` and `kind` (lists: any of
          *       them), `external`, `test`, `origin`. An id the revision does not have, or a kind no plugin
@@ -552,8 +554,69 @@ export interface paths {
          *     never changed. For a revision that is no longer the current one, commits are missing that the
          *     repository has given up since. A revision that is not there, or not readable, is `404`. So is
          *     an element the revision does not have. The names and addresses of authors are not served.
+         *
+         *     On a file or a type, a commit that reached at least 5 others has `reached`; `measures.changes.reaching`
+         *     counts them.
          */
         get: operations["listElementCommits"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/revisions/{id}/elements/{elementId}/reach": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+                elementId: components["parameters"]["ElementId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * What the changes of a file reached
+         * @description Any signed-in user. Which files the changes of a file reached, and through which of its functions and values.
+         *     A change reaches who surely uses what it modified, directly or through other functions and values of the
+         *     file. All its changes count here, also those that reached fewer than 5 files.
+         *
+         *     Only a file with `measures.changes.reaching` above 0 has anything here; for any other element the lists are
+         *     empty. The users are those of this revision, not those of the day of the change. A revision that is not
+         *     there, or not readable, is `404`. So is an element the revision does not have.
+         */
+        get: operations["getElementReach"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/revisions/{id}/code-map": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * The files of a revision by size, and what holds them
+         * @description Any signed-in user. The files in a language Aleph reads, in the whole revision or inside `scopeId`, with their
+         *     lines and measures, and the modules and packages around them, for a map in which a file is as large as its
+         *     code. A file that was opened but could not be parsed is among them, without measures of its code; one too
+         *     large to be opened is not.
+         *
+         *     The answer is bounded and says what it left out: `files` are the `limit` largest of `totalFiles`. The
+         *     `containers` are those around these files, and each counts all files in it that the filters let through, drawn
+         *     or not. An unknown `scopeId` is `400`. A revision that is not there, or not readable, is `404`.
+         */
+        get: operations["getCodeMap"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1334,6 +1397,8 @@ export interface components {
             fanCounted: boolean;
             /** @description Whether it was counted how often each element changed, which takes a complete history. Where false, no element has `measures.changes`. */
             changesCounted: boolean;
+            /** @description Whether it was counted too how many others the changes reached. False where `changesCounted` is, and for a revision whose changes were counted before Aleph did so: index that repository again. */
+            reachCounted: boolean;
             /** @description How the cognitive totals of the callables are spread, apart for those written by hand outside tests (`product`), for test code (`test`) and for generated code (`generated`). Constructors and initialisers are in none of them. A population without a callable is absent. The whole group is absent where nothing could be measured, as when no file was read. */
             complexity?: {
                 product?: components["schemas"]["ScoreSpread"];
@@ -1480,6 +1545,21 @@ export interface components {
              * @description How high the element stands both in complexity and in recent changes: how many in a thousand of the callables written by hand outside tests are lower, in the one of the two where it stands lower. A place among the others and no size. Only those callables have it.
              */
             hotspot?: number;
+            /**
+             * Format: int64
+             * @description Of `total`, those that reached at least 5 others: other files for a file, other declarations for a type. A change reaches who surely uses what it modified, see `getElementReach`. Only files and types have it, and only where their fan-in was counted; it is absent too where `reachCounted` of the revision is false.
+             */
+            reaching?: number;
+            /**
+             * Format: double
+             * @description The same commits, each counted by its age, as in `recent`. There whenever `reaching` is.
+             */
+            recentReaching?: number;
+            /**
+             * Format: int64
+             * @description How many others all its changes reached together. Only where `reaching` is above 0.
+             */
+            reached?: number;
         };
         ElementCommit: {
             /** @description The id Git gives the commit. */
@@ -1492,6 +1572,144 @@ export interface components {
             kind: components["schemas"]["CommitKind"];
             /** @description The first line of the message. Text from the repository. */
             summary: string;
+            /** @description Only among the commits of a file or type, and only where the commit reached at least 5 others. */
+            reached?: {
+                /**
+                 * Format: int64
+                 * @description How many others it reached: files for a file, declarations for a type.
+                 */
+                others: number;
+                /** @description The function or value through which it reached most of them. */
+                through: {
+                    /** Format: int32 */
+                    id: number;
+                    /** @description Text from the repository. */
+                    name: string;
+                };
+            };
+        };
+        ElementReach: {
+            /** @description The functions and values in `links`, in the order in which they are written. */
+            members: components["schemas"]["ReachMember"][];
+            /** @description The files reached, those most often reached first. */
+            files: components["schemas"]["ReachedFile"][];
+            /** @description What went from which function or value to which file, the most changes first. */
+            links: components["schemas"]["ReachLink"][];
+            /**
+             * Format: int64
+             * @description All files reached, also those not in `files`.
+             */
+            totalFiles: number;
+            /** @description Some files or links were left out. */
+            truncated: boolean;
+        };
+        ReachMember: {
+            /** Format: int32 */
+            id: number;
+            /** @description Text from the repository. */
+            name: string;
+            /** @description The exact kind, see `listKinds`. */
+            kind: string;
+            category: components["schemas"]["ElementCategory"];
+            /** @description The name of the declaration it is in. Absent for one that is in none. */
+            owner?: string;
+            /** Format: int32 */
+            line?: number;
+            /**
+             * Format: int64
+             * @description The commits that changed it. Absent where not counted.
+             */
+            changes?: number;
+        };
+        ReachedFile: {
+            /** Format: int32 */
+            id: number;
+            /** @description Text from the repository. */
+            name: string;
+            /** @description Text from the repository. */
+            path: string;
+            /** @description What holds the file, such as its package. */
+            parent?: {
+                /** Format: int32 */
+                id: number;
+                /** @description Text from the repository. */
+                name: string;
+            };
+            /**
+             * Format: int64
+             * @description The commits that reached it.
+             */
+            changes: number;
+            /** @description Whether it uses something that changed itself in at least one of them. */
+            direct: boolean;
+        };
+        ReachLink: {
+            /** Format: int32 */
+            memberId: number;
+            /** Format: int32 */
+            fileId: number;
+            /**
+             * Format: int64
+             * @description The commits that changed the member and so reached the file.
+             */
+            changes: number;
+            /** @description Whether the file uses the member itself; else it uses something that uses it. */
+            direct: boolean;
+        };
+        CodeMap: {
+            /**
+             * Format: int32
+             * @description Absent for the whole revision.
+             */
+            scopeId?: number;
+            /** @description What is around `files`, up to and with the scope, unless that is a file itself. A parent comes before what is in it. */
+            containers: components["schemas"]["MapContainer"][];
+            /** @description The largest files, by id. */
+            files: components["schemas"]["MapFile"][];
+            /** Format: int64 */
+            totalFiles: number;
+            /** Format: int64 */
+            totalLines: number;
+            /** @description `files` holds fewer than `totalFiles`. */
+            truncated: boolean;
+        };
+        MapContainer: {
+            /** Format: int32 */
+            id: number;
+            /**
+             * Format: int32
+             * @description Absent at the top. The parent of the scope is not in the answer.
+             */
+            parentId?: number;
+            /** @description Text from the repository. */
+            name: string;
+            /** @description The exact kind, see `listKinds`. */
+            kind: string;
+            category: components["schemas"]["ElementCategory"];
+            /**
+             * Format: int64
+             * @description The files in it at any depth that the filters let through, also those not in the answer.
+             */
+            files: number;
+            /**
+             * Format: int64
+             * @description The lines of all these files.
+             */
+            lines: number;
+        };
+        MapFile: {
+            /** Format: int32 */
+            id: number;
+            /** Format: int32 */
+            parentId?: number;
+            /** @description Text from the repository. */
+            name: string;
+            /** @description Text from the repository. */
+            path: string;
+            test: boolean;
+            /** Format: int64 */
+            lines: number;
+            measures?: components["schemas"]["ElementMeasures"];
         };
         /**
          * @description What the code has between two files, in either direction.
@@ -2911,6 +3129,8 @@ export interface operations {
                 page?: components["parameters"]["Page"];
                 /** @description Rows per page. Defaults to 20, maximum 100. */
                 pageSize?: components["parameters"]["PageSize"];
+                /** @description Only the commits with `reached`, or only those without. */
+                reaching?: boolean;
             };
             header?: never;
             path: {
@@ -2928,6 +3148,66 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ElementCommitPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    getElementReach: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+                elementId: components["parameters"]["ElementId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElementReach"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    getCodeMap: {
+        parameters: {
+            query?: {
+                /** @description Only what is inside this element. */
+                scopeId?: number;
+                /** @description `true` for only test code, `false` for only the rest; absent for both. */
+                test?: components["parameters"]["TestFilter"];
+                /** @description The most `files` to answer with. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CodeMap"];
                 };
             };
             400: components["responses"]["BadRequest"];

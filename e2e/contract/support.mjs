@@ -18,6 +18,8 @@ export const BAD_IDS = ["abc", "-1", "+5", "05", "2147483648"];
 export const SHARED_LOCATION = "shared";
 /** The fixture folder of the repository whose files change together. Read, never changed, as `shared`. */
 export const HABITS_LOCATION = "habits";
+/** The fixture folder of the repository in which one file is used by many and keeps changing. Read, never changed. */
+export const HUB_LOCATION = "hub";
 /** The fixture folder of the repository that index-jobs.test.mjs registers and changes. */
 export const SCRATCH_LOCATION = "scratch";
 
@@ -144,6 +146,9 @@ export const sharedRepository = () => indexedRepository(SHARED_LOCATION);
 
 /** The repository whose files change together, once it has a revision. */
 export const habitsRepository = () => indexedRepository(HABITS_LOCATION);
+
+/** The repository in which one file is used by many and keeps changing, once it has a revision. */
+export const hubRepository = () => indexedRepository(HUB_LOCATION);
 
 /**
  * A repository that tests only read, registered by whoever asks first, once it has a revision.

@@ -1,0 +1,58 @@
+/// The files of a revision as a map draws them: how large each is, and what holds it. The caller reads them in one
+/// snapshot (`one_snapshot`), as the elements.
+namespace aleph_api
+
+/// Which files a map holds: those inside `scope`, and only test code or none of it.
+@derive(Copy)
+pub struct MapFilter {
+    pub scope: Option<i64>,
+    pub test_code: Option<bool>,
+}
+
+/// One file, with what all files of the map add up to.
+@derive(sql.Row, Copy)
+pub struct MapFileRecord {
+    pub id: i64,
+    pub parent_id: Option<i64>,
+    pub lines: i64,
+    pub total_files: i64,
+    pub total_lines: i64,
+}
+
+/// What holds files, with those in it at any depth, drawn or not.
+@derive(sql.Row)
+pub struct MapContainerRecord {
+    pub id: i64,
+    pub parent_id: Option<i64>,
+    pub name: str,
+    pub kind: str,
+    pub category: str,
+    pub files: i64,
+    pub lines: i64,
+}
+
+/// `inside`: the files of the map. An external element holds none, and has no `last_id`.
+priv fn files_inside(revision: i64, filter: MapFilter) -> sql.Query {
+    let hidden = hidden_revision(revision)
+    let scope: sql.Query = match filter.scope {
+        .Some(id) => sql"AND e.id >= $id AND e.id <= (SELECT s.last_id FROM elements AS s WHERE s.revision_id = ${hidden} AND s.id = $id)",
+        .None => sql.frag(""),
+    }
+    let tests: sql.Query = match filter.test_code {
+        .Some(wanted) => sql"AND e.is_test = $wanted",
+        .None => sql.frag(""),
+    }
+    sql"inside AS MATERIALIZED (SELECT e.id, e.parent_id, f.lines FROM elements AS e JOIN files AS f ON f.revision_id = e.revision_id AND f.path = e.path WHERE e.revision_id = ${hidden} AND e.category = 'FILE' AND NOT e.is_external AND f.lines IS NOT NULL ${scope} ${tests})"
+}
+
+/// The `limit` largest, the largest first.
+pub fn largest_files(revision: i64, filter: MapFilter, limit: i64) -> Vec<MapFileRecord> needs { sql.Db } fails { sql.Error } {
+    sql"WITH ${files_inside(revision, filter)} SELECT i.id, i.parent_id, i.lines, n.files AS total_files, n.lines AS total_lines FROM (SELECT count(*) AS files, coalesce(sum(lines), 0)::BIGINT AS lines FROM inside) AS n CROSS JOIN LATERAL (SELECT * FROM inside ORDER BY lines DESC, id LIMIT ${limit}) AS i ORDER BY i.lines DESC, i.id".query_as<MapFileRecord>()?
+}
+
+/// Everything around the files `drawn`, up to the scope, a parent before what is in it. The sums climb from the files:
+/// each step adds what a holder has to the holder around it.
+pub fn containers_around(revision: i64, filter: MapFilter, drawn: [i64]) -> Vec<MapContainerRecord> needs { sql.Db } fails { sql.Error } {
+    let scope = filter.scope ?? -1
+    sql"WITH RECURSIVE ${files_inside(revision, filter)}, held AS (SELECT parent_id AS id, count(*) AS files, sum(lines) AS lines, bool_or(id = ANY(CAST(${id_array(drawn)} AS INTEGER[]))) AS drawn FROM inside WHERE parent_id IS NOT NULL AND id <> $scope GROUP BY parent_id), up AS (SELECT id, files, lines, drawn FROM held UNION ALL SELECT e.parent_id, u.files, u.lines, u.drawn FROM up AS u JOIN elements AS e ON e.revision_id = ${hidden_revision(revision)} AND e.id = u.id WHERE e.parent_id IS NOT NULL AND e.id <> $scope), summed AS MATERIALIZED (SELECT id, sum(files)::BIGINT AS files, sum(lines)::BIGINT AS lines FROM up GROUP BY id HAVING bool_or(drawn)) SELECT e.id, e.parent_id, e.name, k.name AS kind, e.category, s.files, s.lines FROM summed AS s JOIN elements AS e ON e.revision_id = ${hidden_revision(revision)} AND e.id = s.id JOIN kinds AS k ON k.id = e.kind_id ORDER BY e.id".query_as<MapContainerRecord>()?
+}

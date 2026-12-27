@@ -505,7 +505,7 @@ describe("Elements page", () => {
     [{ state: "SHALLOW" }, /because the history is not all there\..*git fetch --unshallow/],
     [{ state: "COMPLETE" }, /not measured in this index\. Index again\./],
   ])("says why the changes are missing, and orders by none (%o)", async (history, words) => {
-    const api = stubApi({ revision: { measures: revisionMeasures({ changesCounted: false }), history } });
+    const api = stubApi({ revision: { measures: revisionMeasures({ changesCounted: false, reachCounted: false }), history } });
     const user = userEvent.setup();
     renderPage();
     expect(await screen.findByText(words)).toBeInTheDocument();
@@ -578,7 +578,7 @@ describe("Elements page", () => {
   test("does not ask to index again where the references of no file were read", async () => {
     stubApi({
       revision: {
-        measures: { rules: 1, fanCounted: false, changesCounted: true },
+        measures: { rules: 1, fanCounted: false, changesCounted: true, reachCounted: true },
         files: { indexed: 110, syntaxErrors: 4, skipped: 6, noLanguage: 40, withoutReferences: 114 },
       },
       elements: () => [elementSummary()],

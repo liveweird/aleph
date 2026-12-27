@@ -164,7 +164,7 @@ describe("Measures on the overview", () => {
 
   test("says a measure that is not there is not measured, never that it is none", () => {
     const api = stubApi();
-    render({ measures: { rules: 1, fanCounted: false, changesCounted: false } });
+    render({ measures: { rules: 1, fanCounted: false, changesCounted: false, reachCounted: false } });
 
     for (const question of ["Most depended on", "Reaches furthest", "Hotspots"]) {
       expect(value(question)).toHaveTextContent("Not measured. Index again.");
@@ -179,7 +179,7 @@ describe("Measures on the overview", () => {
   test("does not ask to index again where the references of no file were read", () => {
     const api = stubApi();
     render({
-      measures: { rules: 1, fanCounted: false, changesCounted: false },
+      measures: { rules: 1, fanCounted: false, changesCounted: false, reachCounted: false },
       history: { state: "SHALLOW" },
       files: { indexed: 110, syntaxErrors: 4, skipped: 6, noLanguage: 40, withoutReferences: 114 },
     });

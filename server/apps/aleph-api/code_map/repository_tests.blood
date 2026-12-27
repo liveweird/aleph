@@ -1,0 +1,42 @@
+namespace aleph_api
+
+/// The files of a map, the largest first, and what is around them: `7:40 3:10 of 2/50 | 0:2/50 1:2/50`.
+priv fn mapped(revision: i64, scope: Option<i64>, test_code: Option<bool>, limit: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let filter = MapFilter { scope, test_code }
+    let files: Vec<str> = []
+    let drawn: Vec<i64> = []
+    let all = "none"
+    for f in largest_files(revision, filter, limit)? {
+        files.push("${f.id}:${f.lines}")
+        drawn.push(f.id)
+        all = "${f.total_files}/${f.total_lines}"
+    }
+    let around: Vec<str> = []
+    for c in containers_around(revision, filter, drawn)? { around.push("${c.id}:${c.files}/${c.lines}") }
+    let first = std.text.join(files, " ")
+    let second = std.text.join(around, " ")
+    "${first} of ${all} | ${second}"
+}
+
+@tag("db")
+test "a map holds the largest files, and what is around them counts all" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_map_reads") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_map_reads")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_sample(revision)?
+        let _ = sql"UPDATE files SET lines = element_id * 10 WHERE revision_id = $revision".exec()?
+        assert mapped(revision, .None, .None, 10)? == "22:220 14:140 7:70 3:30 of 4/460 | 0:2/100 1:2/100 2:2/100 12:2/360 13:1/140 20:1/220 21:1/220"
+        // What the limit cuts still counts in what is around the others.
+        assert mapped(revision, .Some(0), .None, 1)? == "7:70 of 2/100 | 0:2/100 1:2/100 2:2/100"
+        assert mapped(revision, .Some(2), .None, 5)? == "7:70 3:30 of 2/100 | 2:2/100"
+        assert mapped(revision, .Some(7), .None, 5)? == "7:70 of 1/70 | "
+        assert mapped(revision, .None, .Some(true), 5)? == "22:220 of 1/220 | 12:1/220 20:1/220 21:1/220"
+        // Nothing outside the repository has files here.
+        assert mapped(revision, .Some(24), .None, 5)? == " of none | "
+        sql.exec_script("DROP SCHEMA t_map_reads CASCADE")?
+    }
+}

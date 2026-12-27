@@ -238,7 +238,7 @@ describe("Measures of an element", () => {
   ])("says why there are no changes with %s", (_, revision, words) => {
     render(
       { measures: detailMeasures({ changes: undefined }) },
-      { ...revision, measures: revisionMeasures({ changesCounted: false }) },
+      { ...revision, measures: revisionMeasures({ changesCounted: false, reachCounted: false }) },
     );
 
     expect(part("Changes")).toHaveTextContent(words);

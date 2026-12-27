@@ -1,0 +1,29 @@
+namespace aleph_api
+
+@tag("db")
+test "the reach of a file names its functions, the files they reached and the lines between them" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_reach_operation") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_reach_operation")?
+        let admin = add_admin("admin@example.test")?
+        let token = session_of(admin)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_sample(revision)?
+        seed_reach(revision)?
+        let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, 'changes', '2')".exec()?
+        let elements = "/api/v1/revisions/${revision}/elements"
+        assert send(.Get, "${elements}/3/reach", token, "").body_text()? == "{\"members\":[{\"id\":5,\"name\":\"total\",\"kind\":\"kotlin.function\",\"category\":\"CALLABLE\",\"owner\":\"Order\",\"line\":10,\"changes\":3},{\"id\":6,\"name\":\"id\",\"kind\":\"kotlin.property\",\"category\":\"VALUE\",\"owner\":\"Order\",\"line\":7}],\"files\":[{\"id\":14,\"name\":\"ledger.rs\",\"path\":\"src/ledger.rs\",\"parent\":{\"id\":13,\"name\":\"bank\"},\"changes\":3,\"direct\":true},{\"id\":7,\"name\":\"OrderService.kt\",\"path\":\"src/OrderService.kt\",\"parent\":{\"id\":2,\"name\":\"shop\"},\"changes\":2,\"direct\":true},{\"id\":22,\"name\":\"tests.rs\",\"path\":\"src/tests.rs\",\"parent\":{\"id\":21,\"name\":\"bank\"},\"changes\":2,\"direct\":false}],\"links\":[{\"memberId\":5,\"fileId\":7,\"changes\":2,\"direct\":true},{\"memberId\":6,\"fileId\":14,\"changes\":2,\"direct\":true},{\"memberId\":6,\"fileId\":22,\"changes\":2,\"direct\":false},{\"memberId\":5,\"fileId\":14,\"changes\":1,\"direct\":true}],\"totalFiles\":7,\"truncated\":true}"
+        let none = "{\"members\":[],\"files\":[],\"links\":[],\"totalFiles\":0,\"truncated\":false}"
+        assert send(.Get, "${elements}/5/reach", token, "").body_text()? == none
+        // A type says in its measures how many it reached; only a file has more to show.
+        let _ = sql"INSERT INTO element_changes (revision_id, element_id, changes, recent, fixes, unknown, hotspot, reaching, recent_reaching, reached) VALUES ($revision, 4, 4, 3250, 1, 1, NULL, 2, 1500, 7)".exec()?
+        assert send(.Get, "${elements}/4/reach", token, "").body_text()? == none
+        assert send(.Get, "${elements}/x/reach", token, "").status == 400
+        assert send(.Get, "${elements}/99/reach", token, "").status == 404
+        assert send(.Get, "/api/v1/revisions/999/elements/3/reach", token, "").status == 404
+        assert send(.Get, "${elements}/3/reach", "none", "").status == 401
+        sql.exec_script("DROP SCHEMA t_reach_operation CASCADE")?
+    }
+}
