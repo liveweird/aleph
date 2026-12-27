@@ -15,14 +15,19 @@ test "how often an element changed is served, sorted by and listed commit by com
         let one = "/api/v1/revisions/${revision}"
         let elements = "${one}/elements"
         let _ = sql"INSERT INTO element_changes (revision_id, element_id, changes, recent, fixes, unknown, hotspot) VALUES ($revision, 3, 4, 3250, 1, 1, NULL), ($revision, 5, 3, 2500, 1, 1, 930), ($revision, 9, 3, 2750, 0, 0, 930), ($revision, 11, 0, 0, 0, 0, 0)".exec()?
+        let _ = sql"UPDATE element_changes SET reaching = 2, recent_reaching = 1500, reached = 6 WHERE revision_id = $revision AND element_id = 3".exec()?
+        let _ = sql"UPDATE element_changes SET reaching = 0, recent_reaching = 0 WHERE revision_id = $revision AND element_id = 11".exec()?
+        let _ = sql"INSERT INTO element_reach_commits (revision_id, element_id, commit_id, reached, member_id) VALUES ($revision, 3, 4, 6, 5)".exec()?
         // Rows alone say nothing: a job may have stopped among them.
         assert measures_in("${elements}/5", token) == "-"
         assert element_list("${elements}?sort=-changes&pageSize=3", token) == "0,1,2 of 28"
         let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, 'changes', '1'), ($revision, 'measures', '1')".exec()?
-        assert measures_in(one, token) == "{\"rules\":1,\"fanCounted\":false,\"changesCounted\":true}"
+        assert measures_in(one, token) == "{\"rules\":1,\"fanCounted\":false,\"changesCounted\":true,\"reachCounted\":false}"
+        let _ = sql"UPDATE revision_components SET version = '2' WHERE revision_id = $revision AND component = 'changes'".exec()?
+        assert measures_in(one, token) == "{\"rules\":1,\"fanCounted\":false,\"changesCounted\":true,\"reachCounted\":true}"
 
         assert measures_in("${elements}/5", token) == "{\"changes\":{\"total\":3,\"recent\":2.5,\"fixes\":1,\"unknownKind\":1,\"hotspot\":930}}"
-        assert measures_in("${elements}?parentId=2&sort=name&pageSize=1", token) == "{\"changes\":{\"total\":4,\"recent\":3.25,\"fixes\":1,\"unknownKind\":1}}"
+        assert measures_in("${elements}?parentId=2&sort=name&pageSize=1", token) == "{\"changes\":{\"total\":4,\"recent\":3.25,\"fixes\":1,\"unknownKind\":1,\"reaching\":2,\"recentReaching\":1.5,\"reached\":6}}"
         // Not measured is not the same as never changed.
         assert std.text.contains(measures_in("${elements}/11", token), "\"total\":0,\"recent\":0")
         assert measures_in("${elements}/10", token) == "-"
@@ -32,14 +37,24 @@ test "how often an element changed is served, sorted by and listed commit by com
         assert element_list("${elements}?sort=changes&pageSize=5", token) == "11,5,9,3,0 of 28"
         assert element_list("${elements}?sort=-recentChanges&pageSize=5", token) == "3,9,5,11,0 of 28"
         assert element_list("${elements}?sort=recentChanges&pageSize=5", token) == "11,5,9,3,0 of 28"
+        assert element_list("${elements}?sort=-recentReaching&pageSize=3", token) == "3,11,0 of 28"
+        assert element_list("${elements}?sort=recentReaching&pageSize=3", token) == "11,3,0 of 28"
+        // Of two whose recent ones weigh the same, the one with more of them in all.
+        let _ = sql"UPDATE element_changes SET reaching = 3, recent_reaching = 1500, reached = 6 WHERE revision_id = $revision AND element_id = 9".exec()?
+        assert element_list("${elements}?sort=-recentReaching&pageSize=3", token) == "9,3,11 of 28"
         // Of two that rank the same, the one that changed more of late.
         assert element_list("${elements}?sort=-hotspot&pageSize=3", token) == "9,5,11 of 28"
         assert element_list("${elements}?sort=hotspot&pageSize=3", token) == "11,5,9 of 28"
         assert element_list("${elements}?sort=-hotspot&pageSize=1&page=2&category=CALLABLE", token) == "5 of 7"
 
         assert send(.Get, "${elements}/5/commits?pageSize=2", token, "").body_text()? == "{\"items\":[{\"commit\":\"c6\",\"authoredAt\":6000,\"kind\":\"FEATURE\",\"summary\":\"does 6\"},{\"commit\":\"c4\",\"authoredAt\":4000,\"kind\":\"UNKNOWN\",\"summary\":\"does 4\"}],\"page\":1,\"pageSize\":2,\"total\":3}"
+        // The one that reached many says how many, and through what most.
+        let far = send(.Get, "${elements}/3/commits?reaching=true", token, "").body_text()?
+        assert far == "{\"items\":[{\"commit\":\"c4\",\"authoredAt\":4000,\"kind\":\"UNKNOWN\",\"summary\":\"does 4\",\"reached\":{\"others\":6,\"through\":{\"id\":5,\"name\":\"total\"}}}],\"page\":1,\"pageSize\":20,\"total\":1}"
+        assert std.text.contains(send(.Get, "${elements}/3/commits?reaching=false", token, "").body_text()?, "\"total\":3")
+        assert std.text.contains(send(.Get, "${elements}/3/commits", token, "").body_text()?, "\"total\":4")
         assert send(.Get, "${elements}/5/commits", "none", "").status == 401
-        for refused in ["${elements}/5/commits?page=0", "${elements}/x/commits", "/api/v1/revisions/x/elements/5/commits"] {
+        for refused in ["${elements}/5/commits?page=0", "${elements}/5/commits?reaching=x", "${elements}/x/commits", "/api/v1/revisions/x/elements/5/commits"] {
             assert send(.Get, refused, token, "").status == 400
         }
         assert send(.Get, "${elements}/99/commits", token, "").status == 404

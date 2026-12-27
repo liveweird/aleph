@@ -1,0 +1,40 @@
+namespace aleph_api
+
+/// The changes of the file 3 went to three files, through the functions 5 and 6: the row of the file itself stands for both.
+priv fn seed_reach(revision: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO element_changes (revision_id, element_id, changes, recent, fixes, unknown, hotspot, reaching, recent_reaching, reached) VALUES ($revision, 3, 4, 3250, 1, 1, NULL, 2, 1500, 7), ($revision, 5, 3, 2500, 1, 1, 930, NULL, NULL, NULL)".exec()?
+    let _ = sql"INSERT INTO element_reach_files (revision_id, element_id, member_id, file_id, changes, direct) VALUES ($revision, 3, 3, 7, 2, TRUE), ($revision, 3, 3, 14, 3, TRUE), ($revision, 3, 3, 22, 2, FALSE), ($revision, 3, 5, 7, 2, TRUE), ($revision, 3, 5, 14, 1, TRUE), ($revision, 3, 6, 14, 2, TRUE), ($revision, 3, 6, 22, 2, FALSE)".exec()?
+}
+
+@tag("db")
+test "the reach of a file is there once all of it is, the strongest first" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_reach_reads") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_reach_reads")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_sample(revision)?
+        seed_reach(revision)?
+        assert reached_files(revision, 3)?.len() == 0
+        assert reach_links(revision, 3)?.len() == 0
+        let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, 'changes', '2')".exec()?
+        let files: Vec<str> = []
+        for f in reached_files(revision, 3)? { files.push("${f.id}:${f.changes}") }
+        assert std.text.join(files, " ") == "14:3 7:2 22:2"
+        let links: Vec<str> = []
+        for l in reach_links(revision, 3)? { links.push("${l.member_id}-${l.file_id}:${l.changes} of ${l.total}") }
+        assert std.text.join(links, " ") == "5-7:2 of 4 6-14:2 of 4 6-22:2 of 4 5-14:1 of 4"
+        // Of more links than an answer holds, the total still counts all.
+        let _ = sql"INSERT INTO element_reach_files (revision_id, element_id, member_id, file_id, changes, direct) SELECT $revision, 3, m, f, 1, TRUE FROM generate_series(100, 125) AS m, generate_series(1000, 1199) AS f".exec()?
+        let cut = reach_links(revision, 3)?
+        assert cut.len().to_i64() == MAX_REACH_LINKS
+        assert cut[0].total == 5204
+        assert cut[0].changes == 2
+        let members: Vec<str> = []
+        for m in reach_members(revision, [6, 5])? { members.push("${m.id}:${m.owner ?? "-"}:${m.line ?? 0}:${m.changes ?? -1}") }
+        assert std.text.join(members, " ") == "5:Order:10:3 6:Order:7:-1"
+        sql.exec_script("DROP SCHEMA t_reach_reads CASCADE")?
+    }
+}

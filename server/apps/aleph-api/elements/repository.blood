@@ -2,7 +2,7 @@
 /// its total and the check that the revision is readable agree.
 namespace aleph_api
 
-priv const ELEMENT_COLUMNS: str = "e.id, e.parent_id, e.name, e.qualified_name, k.name AS kind, e.category, e.is_external AS external, e.is_test, e.origin, e.file_status, f.path, e.size, e.out_exact, e.out_container, e.out_candidate, e.in_exact, e.in_container, e.in_candidate, e.unresolved, e.cognitive, e.cognitive_in_passed, e.fan_in, e.fan_out, e.fan_in_possible, e.fan_out_possible, c.changes, c.recent, c.fixes, c.unknown, c.hotspot"
+priv const ELEMENT_COLUMNS: str = "e.id, e.parent_id, e.name, e.qualified_name, k.name AS kind, e.category, e.is_external AS external, e.is_test, e.origin, e.file_status, f.path, e.size, e.out_exact, e.out_container, e.out_candidate, e.in_exact, e.in_container, e.in_candidate, e.unresolved, e.cognitive, e.cognitive_in_passed, e.fan_in, e.fan_out, e.fan_in_possible, e.fan_out_possible, c.changes, c.recent, c.fixes, c.unknown, c.hotspot, c.reaching, c.recent_reaching, c.reached"
 
 /// An element with its kind `k` and the file `f` it is written in.
 priv const ELEMENT_JOINS: str = "JOIN kinds AS k ON k.id = e.kind_id LEFT JOIN elements AS f ON f.revision_id = e.revision_id AND f.id = e.file_id"
@@ -47,6 +47,11 @@ pub struct ElementRecord {
     pub unknown: Option<i64>,
     /// In thousandths, and only for what is ranked.
     pub hotspot: Option<i64>,
+    /// The changes that reached many others, for files and types only, and the recent ones in thousandths.
+    pub reaching: Option<i64>,
+    pub recent_reaching: Option<i64>,
+    /// How many others they reached together, where there are any.
+    pub reached: Option<i64>,
 }
 
 pub struct ElementFilter {
@@ -111,6 +116,9 @@ priv fn element_order(key: SortKey) -> sql.Query {
     if key.field == "hotspot" {
         return if key.descending { sql.frag("c.hotspot DESC NULLS LAST, c.recent DESC, e.id") } else { sql.frag("c.hotspot NULLS LAST, c.recent, e.id") }
     }
+    if key.field == "recentReaching" {
+        return if key.descending { sql.frag("c.recent_reaching DESC NULLS LAST, c.reaching DESC, e.id") } else { sql.frag("c.recent_reaching NULLS LAST, c.reaching, e.id") }
+    }
     if key.descending { sql.frag("e.id DESC") } else { sql.frag("e.id") }
 }
 
@@ -126,8 +134,13 @@ pub fn page_of_elements(revision: i64, filter: ElementFilter, page: PageRequest)
     let offset = (page.page - 1).to_i64() * limit
     let field = page.sort[0].field.clone()
     // Read only when they sort the list.
-    let counted = if field == "changes" || field == "recentChanges" || field == "hotspot" { changes_join(revision) } else { sql.frag("") }
+    let counted = if field == "changes" || field == "recentChanges" || field == "hotspot" || field == "recentReaching" { changes_join(revision) } else { sql.frag("") }
     sql"SELECT ${sql.frag(ELEMENT_COLUMNS)} FROM (SELECT e.revision_id, e.id FROM elements AS e ${counted} WHERE e.revision_id = $revision ${conditions} ORDER BY ${element_order(page.sort[0])} LIMIT ${limit} OFFSET ${offset}) AS chosen JOIN elements AS e ON e.revision_id = chosen.revision_id AND e.id = chosen.id ${sql.frag(ELEMENT_JOINS)} ${changes_join(revision)} ORDER BY ${element_order(page.sort[0])}".query_as<ElementRecord>()?
+}
+
+/// These elements, by id.
+pub fn elements_of(revision: i64, ids: [i64]) -> Vec<ElementRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT ${sql.frag(ELEMENT_COLUMNS)} FROM elements AS e ${sql.frag(ELEMENT_JOINS)} ${changes_join(revision)} WHERE e.revision_id = $revision AND e.id = ANY(CAST(${id_array(ids)} AS INTEGER[])) ORDER BY e.id".query_as<ElementRecord>()?
 }
 
 pub fn find_element(revision: i64, id: i64) -> Option<ElementRecord> needs { sql.Db } fails { sql.Error } {

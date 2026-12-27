@@ -48,7 +48,7 @@ describe("the order the element list shows", () => {
 describe("what a revision has", () => {
   test("is what it says it has", () => {
     expect(measuredBy(revisionResponse({ measures: revisionMeasures() }), false)).toEqual(all);
-    expect(measuredBy(revisionResponse({ measures: { rules: 1, fanCounted: false, changesCounted: false } }), false)).toEqual({
+    expect(measuredBy(revisionResponse({ measures: { rules: 1, fanCounted: false, changesCounted: false, reachCounted: false } }), false)).toEqual({
       complexity: false,
       fan: false,
       changes: false,

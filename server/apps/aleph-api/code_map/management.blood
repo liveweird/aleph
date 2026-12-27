@@ -1,0 +1,103 @@
+/// The operation behind the code map. Who may call it is in `routes.blood`.
+namespace aleph_api
+
+priv const DEFAULT_FILES: u64 = 2000
+priv const MAX_FILES: u64 = 5000
+
+@derive(std.Json)
+priv struct MapContainerResponse {
+    id: i64,
+    @std.Json(rename: "parentId", omit_empty) parent_id: Option<i64>,
+    name: str,
+    kind: str,
+    category: str,
+    files: i64,
+    lines: i64,
+}
+
+@derive(std.Json)
+priv struct MapFileResponse {
+    id: i64,
+    @std.Json(rename: "parentId", omit_empty) parent_id: Option<i64>,
+    name: str,
+    path: str,
+    @std.Json(rename: "test") is_test: bool,
+    lines: i64,
+    @std.Json(omit_empty) measures: Option<ElementMeasuresResponse>,
+}
+
+@derive(std.Json)
+priv struct CodeMapResponse {
+    @std.Json(rename: "scopeId", omit_empty) scope_id: Option<i64>,
+    containers: Vec<MapContainerResponse>,
+    files: Vec<MapFileResponse>,
+    @std.Json(rename: "totalFiles") total_files: i64,
+    @std.Json(rename: "totalLines") total_lines: i64,
+    truncated: bool,
+}
+
+@derive(Copy)
+struct MapRequest {
+    filter: MapFilter,
+    limit: i64,
+}
+
+priv fn map_request(query: str) -> Result<MapRequest, str> {
+    let scope: Option<i64> = id_param(query, "scopeId")?
+    let test_code: Option<bool> = flag_param(query, "test")?
+    let .Some(limit) = number_param(query, "limit", DEFAULT_FILES, MAX_FILES) else { return .Err("limit must be one number from 1 to ${MAX_FILES}") }
+    .Ok(MapRequest { filter: MapFilter { scope, test_code }, limit: limit.to_i64() })
+}
+
+pub fn get_code_map(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let id: i64 = match path_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    let query: str = match query_of(req) {
+        .Ok(found) => found.clone(),
+        .Err(refusal) => return move refusal,
+    }
+    let asked: MapRequest = match map_request(query) {
+        .Ok(found) => move found,
+        .Err(why) => return bad_request(why),
+    }
+    sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
+        provide { sql.InTx(tx.id()) } {
+            one_snapshot()?
+            if find_revision(id)? is .None { return no_such_revision() }
+            if asked.filter.scope is .Some(scope) && find_element(id, scope)? is .None { return unknown_element("scopeId") }
+            read_code_map(id, asked)?
+        }
+    })?
+}
+
+priv fn read_code_map(id: i64, asked: MapRequest) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let largest = largest_files(id, asked.filter, asked.limit)?
+    let ids: Vec<i64> = []
+    let lines: std.BTreeMap<i64, i64> = std.BTreeMap.new()
+    for file in largest.view_of() {
+        ids.push(file.id)
+        lines.insert(file.id, file.lines)
+    }
+    let files: Vec<MapFileResponse> = []
+    let containers: Vec<MapContainerResponse> = []
+    if ids.len() > 0 {
+        for e in elements_of(id, ids)? {
+            files.push(MapFileResponse {
+                id: e.id, parent_id: e.parent_id, name: e.name.clone(), path: text_or(e.path, ""), is_test: e.is_test,
+                lines: lines.get_cloned(e.id) ?? 0, measures: element_measures_of(e),
+            })
+        }
+        for c in containers_around(id, asked.filter, ids)? {
+            containers.push(MapContainerResponse {
+                id: c.id, parent_id: c.parent_id, name: c.name.clone(), kind: c.kind.clone(), category: c.category.clone(), files: c.files,
+                lines: c.lines,
+            })
+        }
+    }
+    let total_files: i64 = if largest.len() > 0 { largest[0].total_files } else { 0 }
+    let total_lines: i64 = if largest.len() > 0 { largest[0].total_lines } else { 0 }
+    let truncated = total_files > largest.len().to_i64()
+    http.Response.json(200, CodeMapResponse { scope_id: asked.filter.scope, containers, files, total_files, total_lines, truncated })
+}

@@ -1,0 +1,92 @@
+/// The operation behind the picture of what the changes of a file reached. Who may call it is in `routes.blood`.
+namespace aleph_api
+
+@derive(std.Json)
+priv struct ReachMemberResponse {
+    id: i64,
+    name: str,
+    kind: str,
+    category: str,
+    @std.Json(omit_empty) owner: Option<str>,
+    @std.Json(omit_empty) line: Option<i64>,
+    @std.Json(omit_empty) changes: Option<i64>,
+}
+
+@derive(std.Json)
+priv struct ReachedFileResponse {
+    id: i64,
+    name: str,
+    path: str,
+    @std.Json(omit_empty) parent: Option<FrameResponse>,
+    changes: i64,
+    direct: bool,
+}
+
+@derive(std.Json, Copy)
+priv struct ReachLinkResponse {
+    @std.Json(rename: "memberId") member_id: i64,
+    @std.Json(rename: "fileId") file_id: i64,
+    changes: i64,
+    direct: bool,
+}
+
+@derive(std.Json)
+priv struct ElementReachResponse {
+    members: Vec<ReachMemberResponse>,
+    files: Vec<ReachedFileResponse>,
+    links: Vec<ReachLinkResponse>,
+    @std.Json(rename: "totalFiles") total_files: i64,
+    truncated: bool,
+}
+
+pub fn get_element_reach(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let id: i64 = match path_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    let element_id: i64 = match element_path_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
+        provide { sql.InTx(tx.id()) } {
+            one_snapshot()?
+            if find_revision(id)? is .None { return no_such_revision() }
+            let .Some(element) = find_element(id, element_id)? else { return no_such_element() }
+            read_reach(id, element)?
+        }
+    })?
+}
+
+priv fn read_reach(id: i64, element: ElementRecord) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let files: Vec<ReachedFileResponse> = []
+    for row in reached_files(id, element.id)? {
+        let parent: Option<FrameResponse> = match row.parent_id {
+            .Some(around) => .Some(FrameResponse { id: around, name: text_or(row.parent_name, "") }),
+            .None => .None,
+        }
+        files.push(ReachedFileResponse { id: row.id, name: row.name.clone(), path: text_or(row.path, ""), parent, changes: row.changes, direct: row.direct })
+    }
+    let rows: Vec<ReachLinkRecord> = if files.len() > 0 { reach_links(id, element.id)? } else { [] }
+    let named: std.BTreeSet<i64> = std.BTreeSet.new()
+    let ids: Vec<i64> = []
+    let links: Vec<ReachLinkResponse> = []
+    for row in rows.view_of() {
+        if named.insert(row.member_id) { ids.push(row.member_id) }
+        links.push(ReachLinkResponse { member_id: row.member_id, file_id: row.file_id, changes: row.changes, direct: row.direct })
+    }
+    let members: Vec<ReachMemberResponse> = []
+    if ids.len() > 0 {
+        for m in reach_members(id, ids)? {
+            members.push(ReachMemberResponse {
+                id: m.id, name: m.name.clone(), kind: m.kind.clone(), category: m.category.clone(), owner: m.owner.clone(), line: m.line,
+                changes: m.changes,
+            })
+        }
+    }
+    let all_links: i64 = if rows.len() > 0 { rows[0].total } else { 0 }
+    // Only a file has rows; a type says how many it reached in its measures.
+    let total_files: i64 = if files.len() > 0 { element.reached ?? 0 } else { 0 }
+    let truncated = total_files > files.len().to_i64() || all_links > rows.len().to_i64()
+    http.Response.json(200, ElementReachResponse { members, files, links, total_files, truncated })
+}

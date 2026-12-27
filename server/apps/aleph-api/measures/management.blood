@@ -46,13 +46,16 @@ priv struct FanResponse {
     @std.Json(omit_empty) level: Option<str>,
 }
 
-@derive(std.Json, Copy)
+@derive(std.Json)
 priv struct ChangesResponse {
     total: i64,
     recent: f64,
     fixes: i64,
     @std.Json(rename: "unknownKind") unknown_kind: i64,
     @std.Json(omit_empty) hotspot: Option<i64>,
+    @std.Json(omit_empty) reaching: Option<i64>,
+    @std.Json(rename: "recentReaching", omit_empty) recent_reaching: Option<f64>,
+    @std.Json(omit_empty) reached: Option<i64>,
 }
 
 @derive(std.Json)
@@ -90,6 +93,7 @@ pub struct RevisionMeasuresResponse {
     rules: i64,
     @std.Json(rename: "fanCounted") fan_counted: bool,
     @std.Json(rename: "changesCounted") changes_counted: bool,
+    @std.Json(rename: "reachCounted") reach_counted: bool,
     @std.Json(omit_empty) complexity: Option<SpreadsResponse>,
 }
 
@@ -112,11 +116,18 @@ priv fn changes_of(element: ElementRecord) -> Option<ChangesResponse> {
     let .Some(recent) = element.recent else { return .None }
     let .Some(fixes) = element.fixes else { return .None }
     let .Some(unknown_kind) = element.unknown else { return .None }
-    .Some(ChangesResponse { total, recent: recent.to_f64() / 1_000.0, fixes, unknown_kind, hotspot: element.hotspot })
+    let recent_reaching: Option<f64> = match element.recent_reaching {
+        .Some(weight) => .Some(weight.to_f64() / 1_000.0),
+        .None => .None,
+    }
+    .Some(ChangesResponse {
+        total, recent: recent.to_f64() / 1_000.0, fixes, unknown_kind, hotspot: element.hotspot, reaching: element.reaching, recent_reaching,
+        reached: element.reached,
+    })
 }
 
 priv fn measures_of_groups(
-    move complexity: Option<ComplexityResponse>, move fan: Option<FanResponse>, changes: Option<ChangesResponse>,
+    move complexity: Option<ComplexityResponse>, move fan: Option<FanResponse>, move changes: Option<ChangesResponse>,
 ) -> Option<ElementMeasuresResponse> {
     if complexity is .None && fan is .None && changes is .None { return .None }
     .Some(ElementMeasuresResponse { complexity, fan, changes })
@@ -301,6 +312,14 @@ priv fn counts_changes(components: [ComponentRecord]) -> bool {
     false
 }
 
+/// Whether it was counted too how many others each change reached: the rules of the changes do so from version 2 on.
+priv fn counts_reach(components: [ComponentRecord]) -> bool {
+    for one in components {
+        if one.component == "changes" { return (resource_id(one.version) ?? 0) >= 2 }
+    }
+    false
+}
+
 /// What the revision measured, none where it has to be indexed again. A root with a score shows that
 /// it was measured: some builds named the rules before they stored a score. One in which no file
 /// could be scored has none either, and indexing it again would change nothing.
@@ -318,5 +337,5 @@ pub fn revision_measures(
     } else {
         .None
     }
-    .Some(RevisionMeasuresResponse { rules, fan_counted: any_fan_counted(revision)?, changes_counted: counts_changes(components), complexity })
+    .Some(RevisionMeasuresResponse { rules, fan_counted: any_fan_counted(revision)?, changes_counted: counts_changes(components), reach_counted: counts_reach(components), complexity })
 }

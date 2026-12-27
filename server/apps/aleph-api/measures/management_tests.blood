@@ -15,7 +15,7 @@ priv fn measured_element() -> ElementRecord {
         is_test: false, origin: "WRITTEN", file_status: .None, path: .None, size: 0, out_exact: 0, out_container: 0,
         out_candidate: 0, in_exact: 0, in_container: 0, in_candidate: 0, unresolved: 0, cognitive: .None,
         cognitive_in_passed: .None, fan_in: .None, fan_out: .None, fan_in_possible: .None, fan_out_possible: .None,
-        changes: .None, recent: .None, fixes: .None, unknown: .None, hotspot: .None,
+        changes: .None, recent: .None, fixes: .None, unknown: .None, hotspot: .None, reaching: .None, recent_reaching: .None, reached: .None,
     }
 }
 
@@ -150,7 +150,7 @@ test "a revision, its elements and one element say what was measured" {
         assert measures_in(one, token) == "-"
         // Unless no file was taken by the reading that scores: indexing it again would change nothing.
         let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) VALUES ($revision, 'files', 'without_references', 5)".exec()?
-        assert measures_in(one, token) == "{\"rules\":1,\"fanCounted\":false,\"changesCounted\":false}"
+        assert measures_in(one, token) == "{\"rules\":1,\"fanCounted\":false,\"changesCounted\":false,\"reachCounted\":false}"
         let _ = sql"DELETE FROM revision_counts WHERE revision_id = $revision AND key = 'without_references'".exec()?
         // A file with syntax errors is taken by that reading too, so one of those alone would score.
         let _ = sql"UPDATE revision_counts SET value = 0 WHERE revision_id = $revision AND metric = 'files' AND key = 'indexed'".exec()?
@@ -159,19 +159,19 @@ test "a revision, its elements and one element say what was measured" {
 
         // Scores, and no fan numbers as long as the worker writes none.
         seed_scores(revision)?
-        assert measures_in(one, token) == "{\"rules\":1,\"fanCounted\":false,\"changesCounted\":false,\"complexity\":{}}"
+        assert measures_in(one, token) == "{\"rules\":1,\"fanCounted\":false,\"changesCounted\":false,\"reachCounted\":false,\"complexity\":{}}"
         let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) VALUES ($revision, 'cognitive.product', '0', 5), ($revision, 'cognitive.product', '10', 1), ($revision, 'cognitive.product', '2', 2), ($revision, 'cognitive.product', '5', 1), ($revision, 'cognitive.product', '7', 1), ($revision, 'cognitive.test', '10', 1), ($revision, 'cognitive.generated', '4', 2)".exec()?
         let product = "\"product\":{\"callables\":10,\"median\":0,\"p90\":7,\"p98\":10,\"max\":10,\"scores\":[{\"score\":0,\"callables\":5},{\"score\":2,\"callables\":2},{\"score\":5,\"callables\":1},{\"score\":7,\"callables\":1},{\"score\":10,\"callables\":1}]}"
         let tests = "\"test\":{\"callables\":1,\"median\":10,\"p90\":10,\"p98\":10,\"max\":10,\"scores\":[{\"score\":10,\"callables\":1}]}"
         let generated = "\"generated\":{\"callables\":2,\"median\":4,\"p90\":4,\"p98\":4,\"max\":4,\"scores\":[{\"score\":4,\"callables\":2}]}"
-        assert measures_in(one, token) == "{\"rules\":1,\"fanCounted\":false,\"changesCounted\":false,\"complexity\":{${product},${tests},${generated}}}"
+        assert measures_in(one, token) == "{\"rules\":1,\"fanCounted\":false,\"changesCounted\":false,\"reachCounted\":false,\"complexity\":{${product},${tests},${generated}}}"
         // Own code that adds nothing, with no depth; no constructs, since none was kept.
         assert measures_in("${elements}/11", token) == "{\"complexity\":{\"cognitive\":0,\"inPassed\":0,\"own\":{\"cognitive\":0,\"inPassed\":0,\"cyclomatic\":1},\"percentile\":0}}"
         assert measures_in("${elements}/10", token) == "-"
 
         let _ = sql"UPDATE elements SET cognitive = NULL, cognitive_in_passed = NULL WHERE revision_id = $revision".exec()?
         seed_measures(revision)?
-        let measured = "{\"rules\":1,\"fanCounted\":true,\"changesCounted\":false,\"complexity\":{${product},${tests},${generated}}"
+        let measured = "{\"rules\":1,\"fanCounted\":true,\"changesCounted\":false,\"reachCounted\":false,\"complexity\":{${product},${tests},${generated}}"
         assert measures_in(one, token) == "${measured}}"
 
         // The list: the sorts put what was not measured last either way.

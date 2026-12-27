@@ -160,7 +160,7 @@ export function revisionMeasures(overrides: Partial<Schemas["RevisionMeasures"]>
   return {
     rules: 1,
     fanCounted: true,
-    changesCounted: true,
+    changesCounted: true, reachCounted: true,
     complexity: { product: scoreSpread() },
     ...overrides,
   };

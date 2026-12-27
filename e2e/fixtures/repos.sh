@@ -80,6 +80,27 @@ till 6
 git -C habits add --all
 git -C habits commit --quiet -m 'fix: the till alone'
 
+# `hub` holds one file that six others use, in two packages. Two commits changed its private `base`, which reaches all six
+# through `rate`; one changed `rare`, which only one of them uses. A test uses `rate` too and is never reached. Read only.
+git init --quiet --initial-branch=main hub
+code=hub/src/main/kotlin/hub
+mkdir -p $code/rates $code/desks $code/offices hub/src/test/kotlin/hub
+rates() { printf 'package hub.rates\n\nclass Rates {\n    fun rate(): Int = base() * 2\n\n    fun rare(): Int = %s\n\n    private fun base(): Int = %s\n}\n' "$1" "$2" > $code/rates/Rates.kt; }
+user() { printf 'package hub.%s\n\nimport hub.rates.Rates\n\nclass %s(private val rates: Rates) {\n    fun price(): Int = rates.%s()\n}\n' "$1" "$2" "$3" > $code/$1/$2.kt; }
+rates 1 1
+for name in North South East; do user desks $name rate; done
+for name in Lyon Oslo; do user offices $name rate; done
+printf 'package hub.offices\n\nimport hub.rates.Rates\n\nclass Rome(private val rates: Rates) {\n    fun price(): Int = rates.rate() + rates.rare()\n}\n' > $code/offices/Rome.kt
+printf 'package hub\n\nimport hub.rates.Rates\n\nclass RatesTest {\n    fun expected(): Int = Rates().rate()\n}\n' > hub/src/test/kotlin/hub/RatesTest.kt
+git -C hub add --all
+git -C hub commit --quiet -m 'feat: rates for everyone'
+rates 1 2
+git -C hub commit --quiet -am 'fix: the base is two'
+rates 2 2
+git -C hub commit --quiet -am 'feat: a rare rate'
+rates 2 3
+git -C hub commit --quiet -am 'feat: the base is three'
+
 # Nothing is committed in it, so it can be added and never gets a revision: what a journey needs to
 # see a repository without results, however fast the worker is.
 git init --quiet --initial-branch=main empty

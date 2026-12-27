@@ -1,0 +1,27 @@
+namespace aleph_api
+
+@tag("db")
+test "the code map gives files with their size and measures, inside a scope" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_map_operation") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_map_operation")?
+        let admin = add_admin("admin@example.test")?
+        let token = session_of(admin)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_sample(revision)?
+        let _ = sql"UPDATE files SET lines = element_id * 10 WHERE revision_id = $revision".exec()?
+        let _ = sql"INSERT INTO element_changes (revision_id, element_id, changes, recent, fixes, unknown, hotspot, reaching, recent_reaching, reached) VALUES ($revision, 7, 4, 3250, 1, 1, NULL, 2, 1500, 6)".exec()?
+        let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, 'changes', '2')".exec()?
+        let map = "/api/v1/revisions/${revision}/code-map"
+        assert send(.Get, "${map}?scopeId=2&limit=1", token, "").body_text()? == "{\"scopeId\":2,\"containers\":[{\"id\":2,\"parentId\":1,\"name\":\"shop\",\"kind\":\"jvm.package\",\"category\":\"NAMESPACE\",\"files\":2,\"lines\":100}],\"files\":[{\"id\":7,\"parentId\":2,\"name\":\"OrderService.kt\",\"path\":\"src/OrderService.kt\",\"test\":false,\"lines\":70,\"measures\":{\"changes\":{\"total\":4,\"recent\":3.25,\"fixes\":1,\"unknownKind\":1,\"reaching\":2,\"recentReaching\":1.5,\"reached\":6}}}],\"totalFiles\":2,\"totalLines\":100,\"truncated\":true}"
+        assert send(.Get, "${map}?scopeId=24", token, "").body_text()? == "{\"scopeId\":24,\"containers\":[],\"files\":[],\"totalFiles\":0,\"totalLines\":0,\"truncated\":false}"
+        for refused in ["${map}?scopeId=99", "${map}?scopeId=x", "${map}?limit=0", "${map}?limit=5001", "${map}?test=maybe", "/api/v1/revisions/x/code-map"] {
+            assert send(.Get, refused, token, "").status == 400
+        }
+        assert send(.Get, "/api/v1/revisions/999/code-map", token, "").status == 404
+        assert send(.Get, map, "none", "").status == 401
+        sql.exec_script("DROP SCHEMA t_map_operation CASCADE")?
+    }
+}

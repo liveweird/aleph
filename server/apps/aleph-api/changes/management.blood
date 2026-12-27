@@ -1,6 +1,13 @@
 /// The operation on the commits behind an element. Who may call it is in `routes.blood`.
 namespace aleph_api
 
+/// How many others a commit reached, and the function or value through which it reached most of them.
+@derive(std.Json)
+priv struct CommitReachResponse {
+    others: i64,
+    through: FrameResponse,
+}
+
 /// The message's first line is from the repository. The names and addresses of people are not served.
 @derive(std.Json)
 priv struct ElementCommitResponse {
@@ -8,6 +15,7 @@ priv struct ElementCommitResponse {
     @std.Json(rename: "authoredAt") authored_at: i64,
     kind: str,
     summary: str,
+    @std.Json(omit_empty) reached: Option<CommitReachResponse>,
 }
 
 @derive(std.Json)
@@ -31,9 +39,13 @@ pub fn commit_page(rows: Vec<ElementCommitRecord>, page: PageRequest) -> http.Re
     let items: Vec<ElementCommitResponse> = []
     for row in rows.view_of() {
         let .Some(commit) = row.oid else { continue }
+        let reached: Option<CommitReachResponse> = match row.reached {
+            .Some(others) => .Some(CommitReachResponse { others, through: FrameResponse { id: row.member_id ?? 0, name: text_or(row.member_name, "") } }),
+            .None => .None,
+        }
         items.push(ElementCommitResponse {
             commit: commit.clone(), authored_at: row.authored_at ?? 0, kind: text_or(row.kind, "UNKNOWN"),
-            summary: text_or(row.summary, ""),
+            summary: text_or(row.summary, ""), reached,
         })
     }
     http.Response.json(200, ElementCommitPageResponse { items, page: page.page, page_size: page.page_size, total })
@@ -56,12 +68,16 @@ pub fn list_element_commits(req: http.Request) -> http.Response needs { sql.Db }
         .Ok(found) => move found,
         .Err(why) => return bad_request(why),
     }
+    let reaching: Option<bool> = match flag_param(query, "reaching") {
+        .Ok(found) => found,
+        .Err(why) => return bad_request(why),
+    }
     sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
         provide { sql.InTx(tx.id()) } {
             one_snapshot()?
             if find_revision(id)? is .None { return no_such_revision() }
             if find_element(id, element_id)? is .None { return no_such_element() }
-            commit_page(commits_of_element(id, element_id, page)?, page)
+            commit_page(commits_of_element(id, element_id, reaching, page)?, page)
         }
     })?
 }

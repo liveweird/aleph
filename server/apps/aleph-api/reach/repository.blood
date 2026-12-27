@@ -1,0 +1,60 @@
+/// What the changes of a file reached, as the worker stored it (`reach_tables.blood`). The caller reads it in one
+/// snapshot (`one_snapshot`), as the elements.
+namespace aleph_api
+
+/// The most lines between functions and files that an answer holds.
+pub const MAX_REACH_LINKS: i64 = 5000
+
+/// A file that was reached, with what holds it.
+@derive(sql.Row)
+pub struct ReachedRecord {
+    pub id: i64,
+    pub name: str,
+    pub path: Option<str>,
+    pub parent_id: Option<i64>,
+    pub parent_name: Option<str>,
+    pub changes: i64,
+    pub direct: bool,
+}
+
+/// A function or value whose changes went on to others. `owner` is the declaration it is in, if any.
+@derive(sql.Row)
+pub struct ReachMemberRecord {
+    pub id: i64,
+    pub name: str,
+    pub kind: str,
+    pub category: str,
+    pub owner: Option<str>,
+    pub line: Option<i64>,
+    pub changes: Option<i64>,
+}
+
+/// `total` is of all lines, also those past the limit.
+@derive(sql.Row, Copy)
+pub struct ReachLinkRecord {
+    pub total: i64,
+    pub member_id: i64,
+    pub file_id: i64,
+    pub changes: i64,
+    pub direct: bool,
+}
+
+/// The rows of one element, once all of the revision's are there.
+priv fn reach_rows(revision: i64, id: i64) -> sql.Query {
+    sql"element_reach_files AS x WHERE x.revision_id = ${hidden_revision(revision)} AND x.element_id = $id AND EXISTS (SELECT 1 FROM revision_components AS m WHERE m.revision_id = ${hidden_revision(revision)} AND m.component = 'changes')"
+}
+
+/// Those most often reached first.
+pub fn reached_files(revision: i64, id: i64) -> Vec<ReachedRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT e.id, e.name, e.path, p.id AS parent_id, p.name AS parent_name, r.changes, r.direct FROM (SELECT x.file_id, x.changes, x.direct FROM ${reach_rows(revision, id)} AND x.member_id = $id) AS r JOIN elements AS e ON e.revision_id = $revision AND e.id = r.file_id LEFT JOIN elements AS p ON p.revision_id = $revision AND p.id = e.parent_id ORDER BY r.changes DESC, e.id".query_as<ReachedRecord>()?
+}
+
+/// The strongest first.
+pub fn reach_links(revision: i64, id: i64) -> Vec<ReachLinkRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) OVER () AS total, x.member_id, x.file_id, x.changes, x.direct FROM ${reach_rows(revision, id)} AND x.member_id <> $id ORDER BY x.changes DESC, x.member_id, x.file_id LIMIT ${MAX_REACH_LINKS}".query_as<ReachLinkRecord>()?
+}
+
+/// In the order in which they are written.
+pub fn reach_members(revision: i64, ids: [i64]) -> Vec<ReachMemberRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT e.id, e.name, k.name AS kind, e.category, CASE WHEN p.category IN ('TYPE', 'EXTENSION', 'CALLABLE', 'VALUE') THEN p.name END AS owner, e.line_start::BIGINT AS line, c.changes FROM elements AS e JOIN kinds AS k ON k.id = e.kind_id LEFT JOIN elements AS p ON p.revision_id = e.revision_id AND p.id = e.parent_id LEFT JOIN element_changes AS c ON c.revision_id = e.revision_id AND c.element_id = e.id WHERE e.revision_id = $revision AND e.id = ANY(CAST(${id_array(ids)} AS INTEGER[])) ORDER BY e.id".query_as<ReachMemberRecord>()?
+}
