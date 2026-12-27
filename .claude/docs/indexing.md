@@ -92,7 +92,21 @@ type that each changed (`history.blood` reads, `commits.blood` stores). What eac
   transaction, which takes the row of the job only at its end, so a cancel does not wait for it. A stop does: it is seen
   after the batch, and one commit of the largest size is a batch.
 - Changed paths that are not UTF-8 or over 1,024 bytes have no row and are counted on the commit (`unlisted_changes`).
-- **Not read:** renames, lines added and removed, other branches, tags, notes, `.mailmap`.
+- **Not read:** lines added and removed, other branches, tags, notes, `.mailmap`.
+
+**What the commits mean** is worked out next, in the same phase and the same time (`readings.blood`): the kind of each
+commit (`kinds.blood`), the renames in it (`renames.blood`), and what changed in each file that a plugin parses
+(`core/fingerprint.blood`). Only commits not yet read by the present rules are read, so the first index after an upgrade
+takes longer and the next ones do not.
+
+- What fails or runs out of time leaves the revision with its history and without the component `history_rules`; the next
+  job goes on. A second attempt of a job leaves this step out, because it may be what ended the worker.
+- An old version of a file that is missing or damaged, or that the parser cannot take, leaves only its own changes out. It
+  would be so at every index, and must not keep the other commits from being read.
+- Versions are parsed 250 pairs at a time, and up to 5,000 versions or 128 MiB are kept for the next ones. A version
+  keeps up to 128 KiB of names; one with more never counts as differing in names only.
+- The sums are made before the revision is published, each in a statement of up to 30 seconds. One that fails costs the
+  readings, not the revision.
 
 The history is not meant to cost the revision. What keeps it from being stored is recorded as `revisions.history`, and the
 revision is published without one, never with a part of it:
@@ -152,7 +166,9 @@ only from the last 64 KiB of its message.
 | Changes of all commits | 5,000,000 | No history, `TOO_LARGE` |
 | Parents of one commit | 100 | No history, `TOO_LARGE` |
 | Paths of one commit, together | 128 MiB | No history, `TOO_LARGE` |
-| Time for the history in one job | 20 minutes | No history yet, `INCOMPLETE` |
+| Time for the history in one job | 20 minutes | No history yet, `INCOMPLETE`; or no readings yet |
+| Pairs of files compared for the renames of a commit | 10,000 | Only the same content is found; counted as partial |
+| Their text, together | 64 MiB | The same |
 | Settings files of a revision | 1,000 | `FAILED`, `BUILD_TOO_LARGE` `PROJECT_FILES` |
 | Their text together | 8 MiB | `FAILED`, `BUILD_TOO_LARGE` `PROJECT_TEXT` |
 | Modules of a revision | 10,000 | `FAILED`, `BUILD_TOO_LARGE` `MODULES` |
@@ -241,6 +257,18 @@ build). Other projects kept the machine busy, so the times are upper bounds.
 
 The counts are those of `git log`. All three histories take 13 MB, 8.5 MB of it `commit_changes`; the worker's container
 peaked at 120 MiB.
+
+**What the commits mean**, first read of all of them, on a machine that other projects kept overloaded (a load of 50 to
+100, and the parser runs up to four times slower than on a quiet one), so these are upper bounds:
+
+| Measure | Toadie | Flow | Lettuce |
+|---|---|---|---|
+| All commits read, two runs or more | 18 to 43 s | 48 to 86 s | 13 to 15 s |
+| Modified Kotlin files compared | 2,145 | 3,103 | 2,104 |
+
+With nothing new it takes 1 ms. The worker's container was seen at no more than 120 MiB, and both tables take 1.2 MB for
+the three projects. One of the seven readings of a whole history ended with `REPOSITORY_CHANGED`, although nobody had
+changed the folder; the next job published. Why is not known (`BACKLOG.md`).
 
 **At the size of the limits** only the tables were tried, with 200,000 generated commits and 5 million changes: 1.0 GB,
 most of it `commit_changes`. Marking 5,000 commits took 1.2 s, so 2,000 go in one statement. A rewrite that leaves all

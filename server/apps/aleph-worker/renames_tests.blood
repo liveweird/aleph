@@ -1,0 +1,68 @@
+namespace aleph_worker
+
+priv fn sides(first: u64, files: [(str, str)]) -> Vec<Side> {
+    let out: Vec<Side> = []
+    for i in 0..files.len() {
+        let (path, oid) = files[i]
+        out.push(Side { at: first + i, path: path.clone(), oid: oid.clone() })
+    }
+    out
+}
+
+priv fn pairs_said(pairs: Vec<Moved>) -> str {
+    let out: Vec<str> = []
+    for p in pairs { out.push("${p.from}>${p.to}=${p.likeness}") }
+    out.sort()
+    std.text.join(out, " ")
+}
+
+test "files of equal content are paired, those that kept their name first" {
+    let gone = sides(0, [("a/x.txt", "1"), ("a/y.txt", "1"), ("a/z.txt", "2")])
+    let come = sides(10, [("b/n.txt", "1"), ("b/y.txt", "1"), ("b/z.txt", "3")])
+    assert pairs_said(pair_equal(mut gone, mut come)) == "0>10=100 1>11=100"
+    assert gone.len() == 1 && gone[0].at == 2 && come.len() == 1 && come[0].at == 12
+}
+
+test "one file goes to one place, and what is left over stays" {
+    let gone = sides(0, [("a", "1")])
+    let come = sides(1, [("b", "1"), ("c", "1")])
+    assert pairs_said(pair_equal(mut gone, mut come)) == "0>1=100"
+    assert gone.len() == 0 && come.len() == 1 && come[0].path == "c"
+}
+
+priv fn alike(a: str, b: str) -> u64 {
+    let (one, other) = (text_lines(a), text_lines(b))
+    match (one, other) { (.Some(x), .Some(y)) => likeness(x, y), _ => 999 }
+}
+
+test "the likeness is the share of the larger file that both have" {
+    assert alike("a\nb\nc\nd\n", "a\nb\nc\nd\n") == 100
+    assert alike("a\nb\nc\nd\n", "d\nc\nb\na\n") == 100
+    assert alike("a\nb\nc\nd\n", "a\nb\nc\nx\n") == 75
+    assert alike("a\na\na\nb\n", "a\nc\nd\nb\n") == 50
+    assert alike("a\n", "a\nb\nc\n") == 0
+    assert alike("", "a\n") == 999 && alike("a\u{0}b", "a\n") == 999
+}
+
+test "a file of short lines weighs what is kept of it" {
+    let .Some(short) = text_lines("1\n2\n") else { assert false; return }
+    let .Some(long) = text_lines("a line of more than sixteen bytes\n") else { assert false; return }
+    assert short.weight() == 32 && long.weight() == 34
+}
+
+test "the most alike are paired first, and none below half" {
+    let gone = sides(0, [("a/x.txt", "1"), ("a/y.txt", "2")])
+    let come = sides(10, [("b/x.txt", "3"), ("b/w.txt", "4")])
+    let texts = ["1\n2\n3\n4\n", "1\n2\n3\n5\n"]
+    let news = ["1\n2\n3\n9\n", "1\n2\n3\n4\n"]
+    let matching = Matching.new()
+    for i in 0..2u64 {
+        for j in 0..2u64 {
+            if text_lines(texts[i]) is .Some(a) { if text_lines(news[j]) is .Some(b) { matching.compare(gone[i], come[j], a, b) } }
+        }
+    }
+    assert pairs_said(matching.pairs()) == "0>11=100 1>10=75"
+    let none = Matching.new()
+    if text_lines("1\n2\n") is .Some(a) { if text_lines("3\n4\n") is .Some(b) { none.compare(gone[0], come[0], a, b) } }
+    assert none.pairs().len() == 0
+}

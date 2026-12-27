@@ -37,6 +37,8 @@ Shipped: `jvm` (platform) and `kotlin` (language). Java, Rust and Spring exist o
 | `dependency_kinds` | `id` and `category` |
 | `syntax` | The parser tool, the stream format and its version |
 | `flow_roles` | For a language, the roles its constructs of a flow take. With none, its code is not measured |
+| `syntax.changes` | Which nodes are comments, imports, names and declarations, and whose text counts as written. The core compares two versions of a file with it. With none, its changes are not compared |
+| `lock_files` | Endings of the names of files that a package manager writes |
 
 A plugin keeps its own words in the kind ids, and each kind has exactly one category. Views and metrics that work for
 every language read the category; filters and rules can use the exact kind. A kind id is meant to be permanent once an

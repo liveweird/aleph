@@ -1,0 +1,158 @@
+/// Which files a commit moved or renamed. Git stores no such thing: a file that is gone and a new one
+/// are taken for the same when their content is the same or at least half of it is. Like `git diff -M50%`,
+/// but the pairs of one commit are found from what is stored, and a file is one side of one pair at most.
+namespace aleph_worker
+
+/// A file of a commit that is gone, or is new.
+pub struct Side {
+    /// Its place among the changes of the commit.
+    pub at: u64,
+    pub path: str,
+    pub oid: str,
+}
+
+@derive(Copy, Eq, Show)
+pub struct Moved {
+    /// The places of the two among the changes of the commit.
+    pub from: u64,
+    pub to: u64,
+    /// How much of the larger one is in both, in percent.
+    pub likeness: u64,
+}
+
+/// The least likeness of two files taken for the same.
+priv const LEAST_LIKENESS: u64 = 50
+
+priv fn file_name(path: str) -> str {
+    match std.bytes.rfind_byte(path, '/') { .Some(slash) => path[slash + 1..path.len()].clone(), .None => path.clone() }
+}
+
+/// Pairs the files of equal content, those that kept their name first. `gone` and `come` lose them.
+pub fn pair_equal(mut gone: Vec<Side>, mut come: Vec<Side>) -> Vec<Moved> {
+    let pairs: Vec<Moved> = []
+    for by_name in [true, false] {
+        let waiting: std.BTreeMap<str, std.VecDeque<u64>> = std.BTreeMap.new()
+        for i in 0..come.len() {
+            let key = equal_key(come[i], by_name)
+            let queue = waiting.remove(key) ?? std.VecDeque.new()
+            queue.push_back(i)
+            waiting.insert(key, queue)
+        }
+        let taken: std.BTreeSet<u64> = std.BTreeSet.new()
+        let left: Vec<Side> = []
+        for side in gone {
+            let key = equal_key(side, by_name)
+            let queue = waiting.remove(key) ?? std.VecDeque.new()
+            match queue.pop_front() {
+                .Some(i) => {
+                    let _ = taken.insert(i)
+                    pairs.push(Moved { from: side.at, to: come[i].at, likeness: 100 })
+                    waiting.insert(key, queue)
+                },
+                .None => left.push(Side { at: side.at, path: side.path.clone(), oid: side.oid.clone() }),
+            }
+        }
+        gone = left
+        let still: Vec<Side> = []
+        for i in 0..come.len() {
+            if !taken.contains(i) { still.push(Side { at: come[i].at, path: come[i].path.clone(), oid: come[i].oid.clone() }) }
+        }
+        come = still
+    }
+    pairs
+}
+
+priv fn equal_key(side: Side, by_name: bool) -> str { if by_name { "${side.oid} ${file_name(side.path)}" } else { side.oid.clone() } }
+
+/// The lines of a file, each as a digest and its length, in the order of the digests.
+pub struct Lines {
+    priv lines: Vec<(u64, u64)>,
+    pub bytes: u64,
+}
+
+/// What it takes of memory, or the size of the file if that is more.
+pub fn Lines.weight(l: Lines) -> u64 {
+    let kept = l.lines.len() * 16
+    if kept > l.bytes { kept } else { l.bytes }
+}
+
+/// Git looks this far for a NUL to tell that a file is not text.
+priv const TEXT_CHECK: u64 = 8_000
+
+/// None for a file that is not text, or is empty.
+pub fn text_lines(content: [u8]) -> Option<Lines> {
+    if content.len() == 0 { return .None }
+    let checked = if content.len() < TEXT_CHECK { content.len() } else { TEXT_CHECK }
+    if std.bytes.find_byte(content, 0, checked, 0u8) < checked { return .None }
+    let lines: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    while from < content.len() {
+        let newline = std.bytes.find_byte(content, from, content.len(), '\n')
+        let to = if newline < content.len() { newline + 1 } else { content.len() }
+        let digest = std.crypto.sha256(content[from..to])
+        let short: u64 = 0
+        for i in 0..8 { short = (short << 8) | digest[i].to_u64() }
+        lines.push((short, to - from))
+        from = to
+    }
+    lines.sort()
+    .Some(Lines { lines, bytes: content.len() })
+}
+
+/// How much of the larger file is lines that both have, in percent, whatever their order.
+pub fn likeness(a: Lines, b: Lines) -> u64 {
+    let larger = if a.bytes > b.bytes { a.bytes } else { b.bytes }
+    let smaller = if a.bytes > b.bytes { b.bytes } else { a.bytes }
+    // No need to look: all of the smaller one would not be enough.
+    if smaller * 100 < larger * LEAST_LIKENESS { return 0 }
+    let shared: u64 = 0
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.lines.len() && j < b.lines.len() {
+        let (x, bytes) = a.lines[i]
+        let (y, _) = b.lines[j]
+        if x == y {
+            shared += bytes
+            i += 1
+            j += 1
+        } else if x < y { i += 1 } else { j += 1 }
+    }
+    shared * 100 / larger
+}
+
+/// Two files that may be one, best first: the most alike, then those that kept their name, then by path.
+@derive(Copy, Eq, Ord)
+priv struct LikePair {
+    unlike: u64,
+    renamed: bool,
+    from: u64,
+    to: u64,
+}
+
+/// Files that are alike, gathered a pair at a time.
+pub struct Matching {
+    priv candidates: Vec<LikePair>,
+}
+
+pub fn Matching.new() -> Matching { Matching { candidates: [] } }
+
+pub fn Matching.compare(mut m: Matching, gone: Side, come: Side, a: Lines, b: Lines) {
+    let share = likeness(a, b)
+    if share < LEAST_LIKENESS { return }
+    m.candidates.push(LikePair { unlike: 100 - share, renamed: file_name(gone.path) != file_name(come.path), from: gone.at, to: come.at })
+}
+
+/// The pairs, each file in one at most.
+pub fn Matching.pairs(mut m: Matching) -> Vec<Moved> {
+    m.candidates.sort()
+    let from: std.BTreeSet<u64> = std.BTreeSet.new()
+    let to: std.BTreeSet<u64> = std.BTreeSet.new()
+    let out: Vec<Moved> = []
+    for c in m.candidates {
+        if from.contains(c.from) || to.contains(c.to) { continue }
+        let _ = from.insert(c.from)
+        let _ = to.insert(c.to)
+        out.push(Moved { from: c.from, to: c.to, likeness: 100 - c.unlike })
+    }
+    out
+}
