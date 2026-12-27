@@ -105,12 +105,3 @@ test title and a `## Scenario:` heading differ, or when a spec has no line here.
   provokes an error answer, name it first with `problems.expectFailure(status, path)`.
 - Open a second person or device with `newDevice`, so that the watch covers it.
 - Wait for what the user would see, never for a time. A dialog is ready once `dialog()` says so.
-
-### Waived accessibility findings
-
-`accessibility.spec.ts` waives two findings until the web app fixes them:
-
-- **Contrast of the component library's own colours**: dimmed text (3.1 to 4.3 to 1), red error text and the red delete
-  button (3.3 to 4.1 to 1), where AA asks for 4.5 to 1. Waived by colour, so any other low contrast still fails.
-- **A menu's children** (`aria-required-children`): the library puts a focus placeholder inside every menu, and the
-  account menu holds the theme switcher's radio buttons.

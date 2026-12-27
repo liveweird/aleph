@@ -60,7 +60,8 @@ describe("accent contrast (WCAG AA)", () => {
   it("publishes the ink per scheme, and replaces Mantine's shade-4 text and links in dark", () => {
     const vars = cssVariablesResolver(mergeMantineTheme(DEFAULT_THEME, theme));
     expect(ACCENT_INK).toEqual({ light: "var(--mantine-color-aleph-7)", dark: "var(--mantine-color-aleph-3)" });
-    expect(vars.light).toEqual({ "--aleph-accent-ink": ACCENT_INK.light });
+    expect((vars.light as Record<string, string>)["--aleph-accent-ink"]).toBe(ACCENT_INK.light);
+    expect(vars.light).not.toHaveProperty("--mantine-color-anchor");
     for (const name of ["--aleph-accent-ink", "--mantine-color-anchor", "--mantine-color-aleph-text", "--mantine-color-aleph-outline"]) {
       expect((vars.dark as Record<string, string>)[name], name).toBe(ACCENT_INK.dark);
     }

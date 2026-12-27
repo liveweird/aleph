@@ -1,33 +1,14 @@
 // Axe over every page, dialog and menu, in both colour schemes: WCAG 2.0 and 2.1, levels A and AA.
-// Two known findings are waived, each as narrowly as it can be; .claude/docs/testing.md lists them.
 import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
 import { accountMenu, closeDialog, dialog, expect, fillSignIn, findUser, newUser, rowAction, test, unique } from "./helpers";
 
 const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
 
-/**
- * The library's own dimmed greys and reds, below 4.5:1 as text or under white text. Waived by
- * colour, so that a low contrast of any other colour, the brand's included, still fails.
- */
-const WAIVED_COLOURS = new Set(["#868e96", "#828282", "#fa5252", "#e03131", "#f03e3e"]);
-
-type Violation = Awaited<ReturnType<AxeBuilder["analyze"]>>["violations"][number];
-
-function waived(rule: string, node: Violation["nodes"][number]): boolean {
-  // A menu holds the library's focus placeholder, and the account menu the theme switcher's radios.
-  if (rule === "aria-required-children") return node.html.includes('role="menu"');
-  if (rule !== "color-contrast") return false;
-  const colours = node.any.flatMap((check) => [check.data?.fgColor, check.data?.bgColor]);
-  return colours.some((colour) => WAIVED_COLOURS.has(colour));
-}
-
 async function scan(page: Page, what: string): Promise<void> {
   const { violations } = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();
   const found = violations.flatMap((violation) =>
-    violation.nodes
-      .filter((node) => !waived(violation.id, node))
-      .map((node) => `${violation.id} at ${node.target.join(" ")}: ${node.failureSummary}`),
+    violation.nodes.map((node) => `${violation.id} at ${node.target.join(" ")}: ${node.failureSummary}`),
   );
   expect.soft(found, what).toEqual([]);
 }

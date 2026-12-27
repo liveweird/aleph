@@ -103,6 +103,13 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Send unknown requests at the public endpoints in CI.** A Blood trap ends the whole API, so the test looks for
   input that causes one.
 
+## Web app
+
+- [new] **Say which language is selected in the account menu.** A check mark shows it, but a screen reader does not hear
+  it. The theme entries already do this.
+- [new] **Cover more browser journeys.** Missing: the lockout message, an expired session, sorting and paging, the theme
+  switcher, narrow screens, keyboard only, Firefox and WebKit.
+
 ## Rules (after comprehension and measurement)
 
 - [parked] **Let users define rules and conventions, and check whether the code meets them.** For example, which

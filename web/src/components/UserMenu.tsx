@@ -8,7 +8,6 @@ import {
   Group,
   Indicator,
   Menu,
-  SegmentedControl,
   Text,
   UnstyledButton,
   useMantineColorScheme,
@@ -42,8 +41,8 @@ function initials(name: string): string {
  * under the `["user", id]` key. The menu never depends on that fetch — Sign out works while it
  * loads or fails. Language: the languages' NATIVE names (readable before switching); a pick
  * switches the UI and fire-and-forgets the server-side user language. Theme: the three real
- * states (light / dark / system — the provider mounts `defaultColorScheme="auto"`), as a
- * SegmentedControl rather than items so the menu stays open. The what's-new dot rides the
+ * states (light / dark / system — the provider mounts `defaultColorScheme="auto"`), as a named
+ * group of menu radio items, which leave the menu open. The what's-new dot rides the
  * TRIGGER (`title` = the accessible "What's new") and the Changelog item carries a text badge
  * instead of a second title — two titled nodes would trip strict-mode locators while the menu
  * is open.
@@ -56,6 +55,11 @@ export default function UserMenu() {
   const changelogUnseen = useChangelogUnseen();
   const userId = getUserId();
   const current = asSupportedLanguage(i18n.resolvedLanguage);
+  const schemes = [
+    { value: "light", label: t("appShell.userMenu.themeLight") },
+    { value: "dark", label: t("appShell.userMenu.themeDark") },
+    { value: "auto", label: t("appShell.userMenu.themeAuto") },
+  ];
 
   const identity = useQuery({
     queryKey: ["user", userId],
@@ -145,21 +149,16 @@ export default function UserMenu() {
             {NATIVE_LANGUAGE_NAMES[lng]}
           </Menu.Item>
         ))}
-        <Menu.Label>{t("appShell.userMenu.theme")}</Menu.Label>
-        <Box px="xs" pb="xs">
-          <SegmentedControl
-            size="xs"
-            fullWidth
-            aria-label={t("appShell.userMenu.theme")}
-            value={colorScheme}
-            onChange={(value) => setColorScheme(value as "light" | "dark" | "auto")}
-            data={[
-              { value: "light", label: t("appShell.userMenu.themeLight") },
-              { value: "dark", label: t("appShell.userMenu.themeDark") },
-              { value: "auto", label: t("appShell.userMenu.themeAuto") },
-            ]}
-          />
-        </Box>
+        <Menu.RadioGroup value={colorScheme} onChange={(value) => setColorScheme(value as typeof colorScheme)}>
+          <div role="group" aria-label={t("appShell.userMenu.theme")}>
+            <Menu.Label>{t("appShell.userMenu.theme")}</Menu.Label>
+            {schemes.map(({ value, label }) => (
+              <Menu.RadioItem key={value} value={value} checkIcon={<IconCheck size={14} />}>
+                {label}
+              </Menu.RadioItem>
+            ))}
+          </div>
+        </Menu.RadioGroup>
         <Menu.Divider />
         <Menu.Item component={RouterLink} to="/change-password" leftSection={<IconKey size={14} />}>
           {t("appShell.nav.changePassword")}

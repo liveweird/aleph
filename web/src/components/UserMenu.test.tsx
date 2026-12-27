@@ -5,7 +5,7 @@ import { getToken, persistSession } from "../api/session";
 import { consumeSignedOut } from "../auth";
 import i18n from "../i18n";
 import { loginResponse, userResponse } from "../test/fixtures";
-import { act, renderWithProviders, screen, waitFor } from "../test/render";
+import { act, renderWithProviders, screen, waitFor, within } from "../test/render";
 import UserMenu from "./UserMenu";
 
 function stubFetch(handler: (url: string, init?: RequestInit) => Response | Promise<Response> | undefined) {
@@ -109,16 +109,44 @@ describe("UserMenu", () => {
     expect(mock).not.toHaveBeenCalled();
   });
 
-  test("the theme control switches the colour scheme without closing the menu", async () => {
+  test("the colour scheme is a named group of menu radio items; a pick leaves the menu open", async () => {
     stubFetch(() => undefined);
     renderMenu();
     const user = await openMenu();
-    expect(await screen.findByRole("radiogroup", { name: "Theme" })).toBeInTheDocument();
-    await user.click(screen.getByRole("radio", { name: "Dark" }));
-    await waitFor(() =>
-      expect(document.documentElement.getAttribute("data-mantine-color-scheme")).toBe("dark"),
-    );
+    const group = await screen.findByRole("group", { name: "Theme" });
+    const choice = (name: string) => within(group).getByRole("menuitemradio", { name });
+    const checked = (name: string) => choice(name).getAttribute("aria-checked");
+    // The test provider starts light; the app starts on System.
+    expect(checked("Light")).toBe("true");
+
+    await user.click(choice("Dark"));
+    await waitFor(() => expect(document.documentElement.getAttribute("data-mantine-color-scheme")).toBe("dark"));
+    expect(checked("Dark")).toBe("true");
+    expect(checked("Light")).toBe("false");
     expect(screen.getByRole("menuitem", { name: "Sign out" })).toBeInTheDocument();
+  });
+
+  test("the keyboard opens the menu on its first item and reaches the colour scheme", async () => {
+    stubFetch(() => undefined);
+    renderMenu();
+    const user = userEvent.setup();
+    screen.getByRole("button", { name: /Account menu$/ }).focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.getByRole("menuitem", { name: "English" })).toHaveFocus());
+
+    await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
+    expect(screen.getByRole("menuitemradio", { name: "Dark" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(document.documentElement.getAttribute("data-mantine-color-scheme")).toBe("dark"));
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+  });
+
+  test("the menu holds nothing but items, separators, labels and the theme group", async () => {
+    stubFetch(() => undefined);
+    renderMenu();
+    await openMenu();
+    const menu = await screen.findByRole("menu");
+    expect(menu.querySelector('[role="presentation"], [role="radiogroup"], input')).toBeNull();
   });
 
   test("Sign out clears the session and lands on the login route", async () => {

@@ -1,0 +1,88 @@
+// The pairs axe checks in the browser, checked here without one. Each component is rendered and the
+// colours it writes are resolved through the variables of both schemes, so a library upgrade that
+// picks another shade fails here.
+import { Alert, Badge, Button, DEFAULT_THEME, Menu, Text } from "@mantine/core";
+import { describe, expect, it } from "vitest";
+import { contrast, resolveColor, schemeVariables, type Scheme } from "./test/contrast";
+import { renderWithProviders, screen } from "./test/render";
+
+const AA = 4.5;
+const { gray, dark } = DEFAULT_THEME.colors;
+// White, the canvas (theme.module.css `.appMain`), the table head and the hovered row.
+const SURFACES: Record<Scheme, string[]> = {
+  light: ["#ffffff", "#f5f6f8", gray[0], gray[1]],
+  // Canvas, body, table head and hovered row.
+  dark: [dark[8], dark[7], dark[6], dark[5]].map((hex) => hex.toLowerCase()),
+};
+
+/** A component's own custom property, or the value of the plain style it sets. */
+const written = (element: HTMLElement, property: string) => element.style.getPropertyValue(property);
+
+function expectReadable(scheme: Scheme, ink: string, surface: string) {
+  const variables = schemeVariables(scheme);
+  const pair = [resolveColor(variables, ink), resolveColor(variables, surface)] as const;
+  expect(contrast(...pair), `${ink} ${pair[0]} on ${surface} ${pair[1]}`).toBeGreaterThanOrEqual(AA);
+}
+
+describe.each(["light", "dark"] as const)("the %s scheme's greys and reds (WCAG AA)", (scheme) => {
+  const variables = schemeVariables(scheme);
+  const resolved = (value: string) => resolveColor(variables, value);
+
+  it("dimmed text is readable on every surface, and quieter than body text", () => {
+    renderWithProviders(<Text c="dimmed">quiet</Text>);
+    const ink = written(screen.getByText("quiet"), "color");
+    for (const surface of [...SURFACES[scheme], "var(--mantine-color-body)"]) {
+      expectReadable(scheme, ink, surface);
+      const body = contrast(resolved("var(--mantine-color-text)"), resolved(surface));
+      expect(body / contrast(resolved(ink), resolved(surface)), surface).toBeGreaterThanOrEqual(1.4);
+    }
+  });
+
+  it("error text and the required mark are readable on every surface", () => {
+    for (const surface of [...SURFACES[scheme], "var(--mantine-color-body)"]) {
+      expectReadable(scheme, "var(--mantine-color-error)", surface);
+    }
+  });
+
+  it("a red menu item is readable at rest, hovered and focused", () => {
+    renderWithProviders(
+      <Menu opened withinPortal={false}>
+        <Menu.Dropdown>
+          <Menu.Item color="red">leave</Menu.Item>
+        </Menu.Dropdown>
+      </Menu>,
+    );
+    const item = screen.getByRole("menuitem", { name: "leave" });
+    const ink = written(item, "--menu-item-color");
+    // The dropdown is white, and dark-6 in the dark scheme.
+    expectReadable(scheme, ink, scheme === "light" ? "var(--mantine-color-white)" : "var(--mantine-color-dark-6)");
+    expectReadable(scheme, ink, written(item, "--menu-item-hover"));
+  });
+
+  it("white text is readable on the destructive button and on the New badge", () => {
+    renderWithProviders(
+      <>
+        <Button color="red">destroy</Button>
+        <Badge color="red" variant="filled">
+          fresh
+        </Badge>
+      </>,
+    );
+    const button = screen.getByRole("button", { name: "destroy" });
+    const badge = screen.getByText("fresh").parentElement!;
+    for (const fill of [written(button, "--button-bg"), written(button, "--button-hover")]) {
+      expectReadable(scheme, written(button, "--button-color"), fill);
+    }
+    expectReadable(scheme, written(badge, "--badge-color"), written(badge, "--badge-bg"));
+  });
+
+  it("a red alert's title is readable on its tint", () => {
+    renderWithProviders(
+      <Alert color="red" variant="light" title="failed">
+        why
+      </Alert>,
+    );
+    const alert = screen.getByRole("alert");
+    expectReadable(scheme, written(alert, "--alert-color"), written(alert, "--alert-bg"));
+  });
+});

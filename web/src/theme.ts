@@ -98,7 +98,11 @@ export const theme = createTheme({
     Anchor: Anchor.extend({ defaultProps: { underline: "hover" }, classNames: { root: classes.anchor } }),
     // Icon-only controls are neutral by default; a destructive one passes color="red" explicitly.
     ActionIcon: ActionIcon.extend({ defaultProps: { variant: "subtle", color: "gray" } }),
-    Menu: Menu.extend({ defaultProps: { position: "bottom-end", withinPortal: true, shadow: "md" } }),
+    // No focus placeholder: it is a child a `menu` role may not have. An opening menu focuses its first item.
+    Menu: Menu.extend({
+      defaultProps: { position: "bottom-end", withinPortal: true, shadow: "md", withInitialFocusPlaceholder: false },
+      classNames: { itemIndicator: classes.menuItemIndicator },
+    }),
     Badge: Badge.extend({ defaultProps: { radius: "sm", variant: "light" } }),
     // A focused field's border is its focus ring: the accent ink, for the same reason.
     Input: Input.extend({ classNames: { wrapper: classes.inputWrapper } }),

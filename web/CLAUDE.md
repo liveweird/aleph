@@ -126,6 +126,9 @@ react-i18next, English (the default and fallback) and Polish. **No hardcoded UI 
   buttons, the active navigation item and focus, and nothing else.
 - In the dark scheme accent text, links, the active marker and focus rings use **shade 3**, through
   `--aleph-accent-ink`: shade 4 has only 4.3:1 on raised surfaces. `theme.test.ts` pins the tuple and the contrast.
+- Mantine's dimmed greys and reds miss 4.5:1. `themeVariables.ts` replaces them once (`DIMMED_INK`, `RED_INK`,
+  `RED_FILL`); never pick a grey or red per component. `themeContrast.test.tsx` checks what the components write.
+- A `menu` holds only menu items: a setting inside one is a `Menu.RadioGroup` in a named group, never a form control.
 - Use `light-dark()` for surfaces, not `[data-mantine-color-scheme]` selectors. Never `color="blue"`.
 - Close buttons of dialogs, drawers, toasts and alerts, and the password reveal toggle, are named by the theme; never
   pass a name at a call site. Any other control Mantine names itself gets a translated name.
