@@ -368,29 +368,39 @@ three projects are by one author and do not cover overload sets, sealed hierarch
 |---|---|---|---|
 | Calls marked exact that are right | 99.9% | 100.0% | 100.0% |
 | Dependencies between classes that are right, without what bytecode cannot show | 99.9% | 100.0% | 100.0% |
-| Dependencies between classes found | 88.2% (87.9) | 87.1% (86.7) | 82.9% (83.5) |
-| Dependencies between classes found, exact only | 87.9% | 86.9% | 82.0% |
-| References marked container | 1,535 | 1,146 | 1,612 |
-| Container calls and reads the bytecode shows inside the target, elsewhere, not at all | 308, 0, 107 | 352, 0, 216 | 743, 0, 500 |
-| Calls between declarations found, exact only | 87.8% (91.0) | 88.6% (90.6) | 65.8% (78.5) |
-| Reads between declarations found, exact only | 87.5% (83.3) | 86.4% (78.0) | 78.8% (81.6) |
-| Reads marked candidate that are right | 100.0% | 98.8% | 99.6% |
+| Dependencies between classes found | 91.4% (87.9) | 89.3% (86.7) | 91.8% (83.5) |
+| Dependencies between classes found, exact only | 91.1% | 89.2% | 91.0% |
+| References marked container | 1,783 | 1,313 | 1,652 |
+| Container calls and reads the bytecode shows inside the target, elsewhere, not at all | 315, 0, 107 | 355, 0, 219 | 772, 0, 501 |
+| Calls between declarations found, exact only | 95.1% (91.0) | 94.1% (90.6) | 93.9% (78.5) |
+| Reads between declarations found, exact only | 91.5% (83.3) | 91.0% (78.0) | 93.6% (81.6) |
+| Reads marked candidate that are right | 100.0% | 97.7% | 100.0% |
 | Dependencies between packages found, with candidates | 100% | 100% | 100% |
-| Calls unresolved: receiver unknown, not found | 23%, 3% | 31%, 3% | 40%, 1% |
-| Reads unresolved: receiver unknown, not found | 10%, 2% | 11%, 2% | 16%, 0% |
+| Calls unresolved: receiver unknown, not found | 18%, 3% | 24%, 3% | 23%, 1% |
+| Reads unresolved: receiver unknown, not found | 8%, 1% | 9%, 1% | 8%, 0% |
 
 The five calls of Toadie counted as wrong are of an overload that takes a value class, whose compiled name the
 comparison does not read: the link is the right one.
 
-**What being sure costs.** Before the arguments, the branches and the implicit receivers decided certainty, Aleph found
-92.0, 91.6 and 78.7% of the calls between declarations as exact ones, with the same precision. Most of the difference is
-one rule: inside a function passed to something from outside, a member of a surrounding type is a candidate. Such
-functions are much of the code of a Ktor or database project, and nothing there shows whether they have a receiver.
+**What being sure costs.** Nothing shows what a function passed to something from outside receives, so a member of a
+surrounding type is a candidate inside it. Such functions are much of the code of a Ktor or database project. A wildcard
+import from outside is the second cost: it comes before the names a language gives without an import.
 
-A wildcard import from outside is the second cost. It comes before the names a language gives without an import, so
-where a file has one, `List`, `Pair` or `System` is a candidate, and so is what is reached through it. Of the references
-to what is outside that were exact, 1.4, 1.2 and 3.7% on Toadie, Flow and Lettuce are no longer, and Lettuce loses 1.6
-points of the reads found.
+**What the library data gives back** ([plugins.md](plugins.md) "What a language tells of common libraries"), measured
+before and after on the same files, with the precision of exact calls and classes unchanged:
+
+| Measure, exact only | Toadie | Flow | Lettuce |
+|---|---|---|---|
+| Calls between declarations found | 87.8% to 95.1% | 88.6% to 94.1% | 65.8% to 93.9% |
+| Reads between declarations found | 87.5% to 91.5% | 86.4% to 91.0% | 78.8% to 93.6% |
+| Dependencies between classes found | 87.9% to 91.1% | 86.9% to 89.2% | 82.0% to 91.0% |
+| References marked candidate, all files | 14,363 to 2,040 | 18,636 to 2,406 | 9,321 to 1,088 |
+
+The keys of `attributes[Key]` and the wildcard imports took Lettuce's calls from 65.8 to 76.5%; the receivers of
+routes, transactions, tables and test applications did the rest. The types were chosen from what these three projects
+miss, so a project on other libraries gains less. A file that has a wildcard import of a library the data does not read
+keeps its names unsure on such a receiver: here that is 37 references of some 306,000 certain ones, all in the metrics
+set-up of the projects.
 
 Guessed types are the third: an unfollowed smart cast, the result of an operator, a receiver from a function that only may
 be called ([plugins.md](plugins.md) "The lookup order"). With them, 0.1 to 0.6% of the exact references inside the

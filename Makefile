@@ -17,6 +17,12 @@ AS_WORKER := --network none --cap-drop ALL --security-opt no-new-privileges:true
 GOLDEN = docker run --rm --network none --user $(DEV_UID) -v "$(CURDIR)/tools/aleph-syntax/tests:/tests$(1)" \
 	-v "$(CURDIR)/server/pkg/aleph/lang/kotlin/testdata:/kotlin$(1)" $(PARSER_IMAGE) sh -c \
 	'for dir in /tests /kotlin; do sh /tests/golden.sh $(2) /opt/aleph-syntax/out/parse-kotlin $$dir || exit 1; done'
+# The data about common libraries that the Kotlin plugin is told, read from the jars pinned in one
+# file. The first container downloads what is missing into build/ and has a network; the second
+# writes and has none. No gate runs either.
+LIBRARY_IMAGE = $(shell awk '$$1 == "image" { print $$2 }' tools/library-data/pins.txt)
+LIBRARY_RUN = docker run --rm --user $(DEV_UID) --cap-drop ALL --security-opt no-new-privileges:true \
+	--read-only --tmpfs /tmp -v "$(CURDIR)/tools/library-data:/tool:ro" -w /tool
 # Docker leaves the empty mount point of the dependency volume in the checkout: remove it and keep
 # the exit status of the command before. `rmdir` never removes a directory that has content.
 UNMOUNT := status=$$?; rmdir web/node_modules 2>/dev/null; exit $$status
@@ -27,7 +33,7 @@ UNMOUNT_E2E := status=$$?; rmdir e2e/node_modules 2>/dev/null; exit $$status
 	test-db routes up down logs dev-web image-check \
 	web-install contract-gate web-gate gen-api check-routes \
 	e2e-up test-contract test-e2e e2e-down e2e-static \
-	test-parser parser-image corpus check-corpus
+	test-parser parser-image corpus check-corpus library-data
 
 help: ## List the targets
 	@grep -hE '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -106,6 +112,15 @@ e2e-down: ## Remove the test stack and its volumes
 
 image-check: ## Build the runtime image and scan its OS packages
 	sh scripts/image-check.sh
+
+library-data: ## Rewrite what the Kotlin plugin is told of common libraries, from their pinned jars
+	@mkdir -p build/library-data
+	$(LIBRARY_RUN) --network bridge -v "$(CURDIR)/build/library-data:/jars" $(LIBRARY_IMAGE) \
+		java Generate.java fetch pins.txt /jars
+	$(LIBRARY_RUN) --network none -v "$(CURDIR)/build/library-data:/jars:ro" \
+		-v "$(CURDIR)/server/pkg/aleph/lang/kotlin/defaults.blood:/in/defaults.blood:ro" \
+		-v "$(CURDIR)/server/pkg/aleph/lang/kotlin/libraries.blood:/out/libraries.blood" $(LIBRARY_IMAGE) \
+		java Generate.java write pins.txt /jars /in/defaults.blood /out/libraries.blood
 
 test-parser: ## Test parse-kotlin, as built and under AddressSanitizer and UBSan
 	docker build --target parser-test -t $(PARSER_TEST_IMAGE) .

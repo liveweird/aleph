@@ -125,11 +125,17 @@ a changed formula never looks like a change in the code.
 
 **What syntax cannot see (measured).** Types that are never written, many calls on the result of another call, the
 receivers of DSLs, operator calls and members inherited from outside the repository stay unresolved. On three real
-projects Aleph found 83 to 88% of the dependencies between classes and 66 to 89% of the calls between declarations, and
-almost everything it called exact was right. The low figure is a project written largely inside DSL blocks: what a
-receiver from outside may have leaves the members of the surrounding types as candidates. A quarter to two fifths of the call sites stayed unresolved. So graphs of
-packages, files and types will be close to complete, and the graph of calls will be partial and has to say so. The
-numbers and the rules are in [indexing.md](indexing.md).
+projects Aleph found 89 to 92% of the dependencies between classes and 94 to 95% of the calls between declarations, and
+almost everything it called exact was right. Around a fifth to a quarter of the call sites stayed unresolved, most of
+them calls outside the repository. So graphs of packages, files and types will be close to complete, and the graph of
+calls will be partial and has to say so. The numbers and the rules are in [indexing.md](indexing.md).
+
+**Libraries decide much of it (measured).** What a receiver from outside may have leaves the members of the surrounding
+types as candidates, and a project written largely inside DSL blocks had only 66% of its calls found. Telling Aleph, as
+data of the language plugin, what the routes, transactions and tables of Ktor and Exposed receive and answer to brought
+that to 94%. The receivers, functions and properties that the data describes were chosen from what these three projects
+use, and the percentages were then measured on the same projects, so they do not promise the same elsewhere: a project on
+other libraries, or using other parts of these, should expect the lower figures.
 
 Those three projects are by one author, and they did not cover overload sets, sealed hierarchies, wildcard imports or
 generated code. A review with code written for these found links called exact or container that were wrong, none of which
@@ -138,8 +144,8 @@ trusted elsewhere. The wrong links by overloads, branches, implicit receivers, t
 data are corrected and kept as test cases, as are those by operators, function types as supertypes, guessed receivers,
 mixed literals and smart casts that are not followed. That is a list of what was tried and no proof: a member nothing in
 the source shows still comes before a top-level name of the same spelling, which is named as certain. Of the last of those
-corrections, the care about wildcard imports from outside costs most: where a file has one, `List` or `Pair` is a
-candidate, and so is what is called on it.
+corrections, the care about wildcard imports from outside costs most: where a file has one of a package nothing is
+known of, `List` or `Pair` is a candidate, and so is what is called on it.
 
 ## 2. Complexity (built: the scores, their sums and their spread; planned: showing them)
 

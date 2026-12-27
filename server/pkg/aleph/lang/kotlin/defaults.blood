@@ -122,18 +122,15 @@ priv fn free_rules(mut out: Vec<aleph.core.LibraryRule>) {
     let set = "kotlin.collections.Set"
     let map = "kotlin.collections.Map"
     let text = "kotlin.text.StringBuilder"
-    rules_for(
-        mut out, "listOf listOfNotNull mutableListOf arrayListOf arrayOf emptyList ArrayList ArrayDeque",
-        gives(.None, .OfArguments, list),
-    )
-    rules_for(
-        mut out, "setOf setOfNotNull mutableSetOf hashSetOf linkedSetOf emptySet HashSet LinkedHashSet",
-        gives(.None, .OfArguments, set),
-    )
-    rules_for(
-        mut out, "mapOf mutableMapOf hashMapOf linkedMapOf emptyMap HashMap LinkedHashMap",
-        gives(.None, .OfArguments, map),
-    )
+    // What is built is told apart from what only reads, since a parameter may ask for the one or the other.
+    let c = "kotlin.collections"
+    rules_for(mut out, "listOf listOfNotNull emptyList", gives(.None, .OfArguments, list))
+    rules_for(mut out, "mutableListOf arrayListOf ArrayList ArrayDeque", gives(.None, .OfArguments, "$c.MutableList"))
+    rules_for(mut out, "arrayOf", gives(.None, .OfArguments, "kotlin.Array"))
+    rules_for(mut out, "setOf setOfNotNull emptySet", gives(.None, .OfArguments, set))
+    rules_for(mut out, "mutableSetOf hashSetOf linkedSetOf HashSet LinkedHashSet", gives(.None, .OfArguments, "$c.MutableSet"))
+    rules_for(mut out, "mapOf emptyMap", gives(.None, .OfArguments, map))
+    rules_for(mut out, "mutableMapOf hashMapOf linkedMapOf HashMap LinkedHashMap", gives(.None, .OfArguments, "$c.MutableMap"))
     // A builder gets the collection to fill as its receiver.
     rules_for(mut out, "buildList", passing(.None, .OfArguments, list, [], .Unknown))
     rules_for(mut out, "buildSet", passing(.None, .OfArguments, set, [], .Unknown))
@@ -168,10 +165,12 @@ priv fn item_rules(mut out: Vec<aleph.core.LibraryRule>) {
     )
     rules_for(
         mut out,
-        "filter filterNot sortedBy sortedWith sorted sortedByDescending distinct distinctBy reversed take drop takeWhile dropWhile toList toMutableList asSequence filterNotNull asReversed plus minus onEach takeLast dropLast shuffled subList",
+        "filter filterNot sortedBy sortedWith sorted sortedByDescending distinct distinctBy reversed take drop takeWhile dropWhile toList asSequence filterNotNull asReversed plus minus onEach takeLast dropLast shuffled subList",
         passing(.Sequence, .OfItem, list, [.Item], .Absent),
     )
-    rules_for(mut out, "toSet toMutableSet", gives(.Sequence, .OfItem, "kotlin.collections.Set"))
+    rules_for(mut out, "toMutableList", gives(.Sequence, .OfItem, "kotlin.collections.MutableList"))
+    rules_for(mut out, "toSet", gives(.Sequence, .OfItem, "kotlin.collections.Set"))
+    rules_for(mut out, "toMutableSet", gives(.Sequence, .OfItem, "kotlin.collections.MutableSet"))
     rules_for(mut out, "map mapNotNull", passing(.Sequence, .OfResult, list, [.Item], .Absent))
     rules_for(mut out, "mapIndexed", passing(.Sequence, .OfResult, list, [.Unknown, .Item], .Absent))
     rules_for(mut out, "flatMap firstNotNullOf", passing(.Sequence, .Result, "", [.Item], .Absent))
@@ -263,15 +262,25 @@ priv fn generated() -> Vec<aleph.core.Generated> {
 }
 
 /// The library as data the platform reads.
+priv fn all_wider() -> Vec<aleph.core.Wider> {
+    let out = wider_types()
+    for row in library_wider() { out.push(row.clone()) }
+    out
+}
+
 pub fn library() -> aleph.core.Library {
     let c = "kotlin.collections"
     let rules: Vec<aleph.core.LibraryRule> = []
+    // What holds for one library only comes before what holds for any.
+    receiver_rules(mut rules)
+    member_rules(mut rules)
     free_rules(mut rules)
     value_rules(mut rules)
     item_rules(mut rules)
     pair_rules(mut rules)
     text_rules(mut rules)
     plain_blocks(mut rules)
+    table_rules(mut rules)
     let sequences = words(
         c, "Iterable Collection List Set MutableList MutableSet MutableCollection ArrayList HashSet LinkedHashSet ArrayDeque",
     )
@@ -286,7 +295,8 @@ pub fn library() -> aleph.core.Library {
     aleph.core.Library {
         file_kind: "kotlin.file", types: default_types(), callables: default_callables(), on_any: on_every_value(),
         sequences, maps: words(c, "Map MutableMap HashMap LinkedHashMap"), pairs, texts: words("kotlin", "String"),
-        wider: wider_types(), closed, root: "kotlin.Any", bottom: "kotlin.Nothing", literals: literal_widths(), rules,
-        generated: generated(),
+        wider: all_wider(), closed, root: "kotlin.Any", bottom: "kotlin.Nothing", literals: literal_widths(), rules,
+        generated: generated(), own: "kotlin", quiet: quiet_packages(), without_functions: ["java.", "javax."],
+        extended: table_types(), keyed: keys(), answers: answers(), declares: declared_types(),
     }
 }

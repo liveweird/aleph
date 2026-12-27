@@ -123,6 +123,15 @@ struct Held {
 
 pub struct Table {
     libraries: Vec<aleph.core.Library>,
+    /// By a library and a package, the given names the package declares.
+    quiet: std.BTreeMap<str, Vec<str>>,
+    /// By a library and a type, that all the names it answers to are known; with a name, that it
+    /// answers to that one.
+    answers: std.BTreeSet<str>,
+    /// By a library and a name, that a rule tells what a property of an outside type is.
+    outside_properties: std.BTreeSet<str>,
+    /// By a library, a package and a name, that the package declares the type.
+    declared: std.BTreeSet<str>,
     symbols: Vec<Symbol>,
     files: Vec<FileInfo>,
     packages: std.BTreeMap<str, PackageNames>,
@@ -138,8 +147,28 @@ pub struct Table {
 }
 
 pub fn Table.new(move libraries: Vec<aleph.core.Library>) -> Table {
+    let quiet: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new()
+    for i in 0..libraries.len() {
+        for held in libraries[i].quiet { quiet.insert("$i ${held.package}", held.but.clone()) }
+    }
+    let answers: std.BTreeSet<str> = std.BTreeSet.new()
+    let outside_properties: std.BTreeSet<str> = std.BTreeSet.new()
+    let declared: std.BTreeSet<str> = std.BTreeSet.new()
+    for i in 0..libraries.len() {
+        for held in libraries[i].declares {
+            for name in held.types { let _ = declared.insert("$i ${held.package}.$name") }
+        }
+        for held in libraries[i].answers {
+            let _ = answers.insert("$i ${held.name}")
+            for name in held.to { let _ = answers.insert("$i ${held.name} $name") }
+            for named in libraries[i].on_any { let _ = answers.insert("$i ${held.name} ${named.name}") }
+        }
+        for rule in libraries[i].rules {
+            if rule.of != "" { let _ = outside_properties.insert("$i ${rule.name}") }
+        }
+    }
     Table {
-        libraries, symbols: [], files: [], packages: std.BTreeMap.new(), heads: std.BTreeSet.new(), members: std.BTreeMap.new(),
+        libraries, quiet, answers, outside_properties, declared, symbols: [], files: [], packages: std.BTreeMap.new(), heads: std.BTreeSet.new(), members: std.BTreeMap.new(),
         extends_invoke: false, types: [], terms: [], frames: [],
     }
 }

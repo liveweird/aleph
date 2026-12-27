@@ -335,6 +335,38 @@ Three parties, one question each:
 A language also hands over `aleph.core.Library`, which is data: the names that need no import, what the functions of
 its standard library give back, and what its compiler writes into some declarations (`generated`: for a kind or a
 modifier, the names of members and the supertypes that are not written). Kotlin's is `aleph.lang.kotlin.library()`.
+The platform holds no name of a language's or a library's package: the language's own package (`own`) and the packages
+with no functions (`without_functions`) are fields of that data.
+
+### What a language tells of common libraries
+
+`Library` also describes the libraries a repository commonly uses, as far as the lookup order needs it. Kotlin's is in
+`lang/kotlin/libraries.blood`, for Ktor, Exposed and kotlinx.
+
+| Field | Says | Without it |
+|---|---|---|
+| `rules` with `needs`, `free`, `of` | What a function or property of a library gives, and what receives the function passed to it. `needs`: only where the file imports it, by name or with its package. `free`: only written without a receiver. `of`: only on that type | The receiver is unknown and nothing is typed |
+| `rules` on `Descendant`, with `extended` | The same for a type that takes over one from outside, as a table does. `body` names the parameter the receiver belongs to, `beside` what the other functions of the call receive | As above |
+| `answers` | Every name a type from outside answers to: its members, those it takes over, and the extensions for it. As an implicit receiver, it then hides no other name | It may have any name, so names further out are candidates |
+| `keyed` | A key whose type says what is kept under it, as Ktor's `AttributeKey<T>` | What an index gives is unknown |
+| `quiet` | Packages whose wildcard import replaces no default name, but those listed | A default name is a candidate under such an import |
+| `declares` | The types a package declares, so that a wildcard import of it is certain | The type is a candidate |
+
+`make library-data` reads it from the published jars pinned in `tools/library-data/pins.txt`; the rules are written by
+hand. A rule only applies where the repository declares nothing that may be called instead, and only to the function that
+is meant: a name imported by itself decides which one that is, whatever a wildcard would bring, and of the functions
+passed to one call only the one after the parentheses gets the receiver.
+
+A name is left unsure where the lists may not hold what answers to it:
+
+- `answers` is read from one current version of each library, and for Ktor also from the last 2.x, whose packages have
+  the same names (but for its extensions on any value at all). Within those versions it holds more than is so.
+- A file that imports the name from a library the data does not read, or has a wildcard import of one, may bring an
+  extension for the receiver, so the list says nothing there.
+
+What remains: another version of a library can add a member that no read version has, and a name of the repository that
+equals it is then named as certain where the library's member is meant. A type that only the current version declares is
+listed in `declares` also for a project on the older one.
 
 ### Two passes
 
@@ -411,8 +443,9 @@ For a name with nothing before it:
    the repository and names nothing there, as that of generated code does, ends the search: the name stays unresolved. A
    wildcard import of a type brings in what the type itself declares.
 4. The language's library, then wildcard imports from outside. A wildcard import from outside comes before what needs no
-   import, so where a file has one, other than of the language's own packages or `java.util`, a default name is a
-   candidate. The basic types (`String`, `Int` and the like) stay exact.
+   import, so where a file has one of a package that may declare a default name (`own` and `quiet` say which do not),
+   that name is a candidate. The basic types (`String`, `Int` and the like) stay exact. A type that one of the imported
+   packages is known to declare (`declares`) is that one.
 
 A function that tests or casts `this` (`is`, `!is`, `as` or `assertIs`, in a `when` too) has no certain bare name, also
 where its type is read from its body; `this` in the body of an enum entry is not certain either. Smart casts are followed only for
@@ -441,14 +474,18 @@ Where the declaration names a type parameter there (`T.() -> Unit`), no bare nam
 guesses in turn: its members, items, results and what it passes to a function.
 
 A receiver of a type from outside, or of a type nothing shows, may have a member of any name, so a member found further
-out is then a candidate. A function written where nothing shows the receiver, one passed to a function from outside, may
-have one. It has none where the library data, or every declaration of a call that is certain, says so. A top-level name
-is not doubted this way: a member of a receiver nothing shows, or one inherited from outside, comes before it in the
-language, and the top-level declaration is still named as certain.
+out is then a candidate, unless the library data lists what the type answers to and the name is not there, and the file
+imports the name from nowhere the data does not read. So is a name that a type the receiver takes over from a library is
+listed to answer to, as `index` in a table. A function written where nothing shows the receiver, one passed to a function
+from outside, may have one. It has none where the library data, or every declaration of a call that is certain, says so.
+A top-level function or property is a candidate where a receiver around is listed to answer to its name, or is one from
+outside under such an import: the receiver's comes first in the language. Under a receiver that nothing shows it is still
+named as certain.
 
 **The arguments choose.** The declarations of a name are taken place by place. A place with one that certainly takes the
-arguments ends the search; else all that may take them are kept, and more than one of them is a candidate. Only the
-type of the first argument is compared: it rules a declaration out, or, where it is the only argument, shows that the
+arguments ends the search; else all that may take them are kept, and more than one of them is a candidate. A declaration
+whose last parameter is a class of the repository or a basic type takes no function written after the parentheses, and is
+left out like one with too few parameters. Only the type of the first argument is compared: it rules a declaration out, or, where it is the only argument, shows that the
 declaration takes the call. A literal may also be a wider number. A member that replaces one of a supertype hides it.
 Where all are ruled out, they are candidates: a type may be wrong.
 

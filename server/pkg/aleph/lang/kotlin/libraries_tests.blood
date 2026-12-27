@@ -1,0 +1,44 @@
+namespace aleph.lang.kotlin
+
+/// The names a receiver type answers to, as one set.
+priv fn answered(full: str) -> std.BTreeSet<str> {
+    let out: std.BTreeSet<str> = std.BTreeSet.new()
+    for held in library().answers {
+        if held.name != full { continue }
+        for name in held.to { let _ = out.insert(name.clone()) }
+    }
+    out
+}
+
+test "a receiver answers to its members and to what every value has, and to no more" {
+    let transaction = answered("org.jetbrains.exposed.v1.r2dbc.R2dbcTransaction")
+    assert transaction.contains("commit") && transaction.contains("let")
+    assert !transaction.contains("active")
+    let table = answered("org.jetbrains.exposed.v1.core.dao.id.UIntIdTable")
+    assert table.contains("index") && table.contains("integer")
+    assert !table.contains("active")
+}
+
+test "every type a rule hands a function as its receiver is one whose names are known, or a table" {
+    let found = library()
+    let known: std.BTreeSet<str> = std.BTreeSet.new()
+    for held in found.answers { let _ = known.insert(held.name.clone()) }
+    for rule in found.rules {
+        if rule.lambda_on != .Fixed { continue }
+        assert "${rule.name} ${known.contains(rule.container)}" == "${rule.name} true"
+    }
+    // What is kept in `attributes` is read only where the holder's own type is asked for.
+    for row in found.keyed { assert row.key.starts_with("io.ktor.") && row.holder.starts_with("io.ktor.") }
+    for name in found.extended { assert "$name ${known.contains(name)}" == "$name true" }
+}
+
+test "a package that declares a name the language gives says so" {
+    let found = library()
+    let listed: std.BTreeSet<str> = std.BTreeSet.new()
+    let coroutines = ""
+    for row in found.quiet {
+        assert "${row.package} ${listed.insert(row.package.clone())}" == "${row.package} true"
+        if row.package == "kotlinx.coroutines" { coroutines = std.text.join(row.but, " ") }
+    }
+    assert coroutines == "Runnable assert"
+}

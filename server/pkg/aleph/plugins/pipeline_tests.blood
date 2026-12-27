@@ -541,7 +541,7 @@ test "super with a type or a label, names passed, operators and wildcards are fo
                 // What needs no import is a guess under a wildcard import from outside.
                 "8 mutableListOf External calls kotlin.collections.mutableListOf Candidate",
                 // And so is what is called on what a guess gives.
-                "9 isEmpty External calls kotlin.collections.List.isEmpty Candidate",
+                "9 isEmpty External calls kotlin.collections.MutableList.isEmpty Candidate",
                 "11 reset External calls org.jooq.Table.reset Candidate",
             ],
         )
@@ -696,5 +696,190 @@ test "the scores counted by hand add up over functions, types, files and modules
             assert std.text.join(found, " ") == "0:2 1:3 2:4 3:2 4:3 6:2 7:1 9:1 11:1 17:1"
         }
         assert rolled.scores.len() == 20
+    }
+}
+
+test "what the libraries are told to give is bound, and only that" {
+    provide { std.sys.SystemFs } {
+        let files: Vec<aleph.core.FileFacts> = [facts_at("libs", "app/src/main/kotlin/shop/libs.kt")?]
+        let rows = sorted_rows(files)
+        for row in rows { assert !row.contains("TooMany") }
+        expect_rows(
+            rows, "app/src/main/kotlin/shop/libs.kt",
+            [
+                // What is kept under a key, by an index, by a getter and through `this`.
+                "32 find Exact calls shop.web.Users.find Exact",
+                "33 find Exact calls shop.web.Users.find Exact",
+                "34 find Exact calls shop.web.Users.find Exact",
+                // Two wildcard imports known not to declare `listOf`, and one of them declares `assert`.
+                "35 find Exact calls shop.web.Users.find Exact",
+                "36 assert External calls kotlin.assert Candidate",
+                // The call of a handler, what is received as written, and a key on the call.
+                "40 caller Exact calls shop.web.caller Exact",
+                "41 find Exact calls shop.web.Users.find Exact",
+                "43 name Exact reads shop.web.Write.name Exact",
+                "44 find Exact calls shop.web.Users.find Exact",
+                // A property of the repository of the same name keeps what its type says.
+                "52 find External calls kotlin.Int.find Exact",
+                // In a transaction, and in the functions a table's functions take; the transaction has a
+                // `commit` of its own, and an upsert's other function a receiver of its own.
+                "66 active Exact calls shop.web.Repo.active Exact",
+                "67 commit Candidate calls shop.web.Repo.commit Candidate",
+                "68 active Exact calls shop.web.Repo.active Exact",
+                "69 title Exact reads shop.web.Goals.title Exact",
+                "71 active Candidate calls shop.web.Repo.active Candidate",
+                "74 active Exact calls shop.web.Repo.active Exact",
+                // A table has an `index` of its own.
+                "76 index Candidate calls shop.web.Repo.index Candidate",
+                // Sixteen transactions, sixteen updates and sixteen routes, one inside another.
+                "97 active Exact calls shop.web.Repo.active Exact",
+                "133 active Exact calls shop.web.Repo.active Exact",
+                "174 caller Exact calls shop.web.caller Exact",
+                // What builds a list that can be changed is one, and a list that only reads is not.
+                "198 fill Exact calls shop.web.fill Exact",
+                "199 fill Exact calls shop.web.fill Exact",
+                "200 fill External calls io.ktor.server.application.fill Candidate",
+            ],
+        )
+    }
+}
+
+test "without the import, the type or the table a library rule asks for, nothing more is claimed" {
+    provide { std.sys.SystemFs } {
+        let files: Vec<aleph.core.FileFacts> = [facts_at("libs_unsure", "app/src/main/kotlin/shop/libs_unsure.kt")?]
+        let rows = sorted_rows(files)
+        expect_rows(
+            rows, "app/src/main/kotlin/shop/libs_unsure.kt",
+            [
+                // A wildcard import of a package nothing is known of may bring its own `listOf`.
+                "15 size Candidate calls shop.other.Lists.size Candidate",
+                // A `suspendTransaction` of another package, and an `update` of an unknown receiver.
+                "19 active Candidate calls shop.other.Lists.active Candidate",
+                "24 active Candidate calls shop.other.Lists.active Candidate",
+                // Keys that are not Ktor's.
+                "26 size Unresolved ReceiverUnknown",
+                "43 size Unresolved ReceiverUnknown",
+                // A table of the repository is not the library's.
+                "44 update Exact calls shop.other.Table.update Exact",
+                // A `get` written on a value of an unknown type is not a route.
+                "56 size Candidate calls shop.other.Client.size Candidate",
+            ],
+        )
+        for row in rows { assert !row.contains("reads shop.other.Shelf.title") }
+    }
+}
+
+/// The rows of one file of the corpus, as a file of the module `app`.
+priv fn rows_alone(name: str) -> Vec<str> needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, aleph.lang.kotlin.MissingSymbol, aleph.lang.kotlin.SourceMismatch,
+    std.NotFound,
+} {
+    let files: Vec<aleph.core.FileFacts> = [facts_at(name, "app/src/main/kotlin/shop/$name.kt")?]
+    sorted_rows(files)
+}
+
+test "a rule of a library says nothing where another function may be the one that is called" {
+    provide { std.sys.SystemFs } {
+        let under = "app/src/main/kotlin/shop"
+        // Of two functions passed to a route, only the one after the parentheses handles it.
+        expect_rows(
+            rows_alone("rule_body")?, "$under/rule_body.kt",
+            [
+                "11 description Candidate writes shop.body.Docs.description Candidate",
+                "12 request Candidate calls shop.body.Docs.request Candidate",
+                "14 page Exact calls shop.body.Docs.page Exact",
+            ],
+        )
+        // A name imported by itself is the one meant, whatever a wildcard would bring.
+        expect_rows(
+            rows_alone("rule_import")?, "$under/rule_import.kt",
+            ["11 refresh Candidate calls shop.launched.Screen.refresh Candidate"],
+        )
+        // What the handler of a route was in Ktor 2 answers to these, and the current one does not.
+        expect_rows(
+            rows_alone("rule_older")?, "$under/rule_older.kt",
+            [
+                "16 finish Candidate calls shop.older.Service.finish Candidate",
+                "17 subject Candidate reads shop.older.Service.subject Candidate",
+                "18 launch Candidate calls shop.older.Service.launch Candidate",
+                "19 proceed Candidate calls shop.older.Service.proceed Candidate",
+                "20 page Exact calls shop.older.Service.page Exact",
+            ],
+        )
+    }
+}
+
+test "an extension that the libraries do not list may sit on the receiver that is closer" {
+    provide { std.sys.SystemFs } {
+        let under = "app/src/main/kotlin/shop"
+        // Imported by name from a library nothing is told of; what is not imported stays certain.
+        expect_rows(
+            rows_alone("rule_elsewhere")?, "$under/rule_elsewhere.kt",
+            [
+                "15 datetime Candidate calls shop.elsewhere.Repo.datetime Candidate",
+                "18 other Exact calls shop.elsewhere.Repo.other Exact",
+                "25 inject Candidate calls shop.elsewhere.Repo.inject Candidate",
+                "26 other Exact calls shop.elsewhere.Repo.other Exact",
+            ],
+        )
+        // And through a wildcard import of one, on a receiver from outside or a table.
+        expect_rows(
+            rows_alone("rule_wildcard")?, "$under/rule_wildcard.kt",
+            [
+                "16 date Candidate calls shop.wildly.Repo.date Candidate",
+                "22 audit Candidate calls shop.wildly.Repo.audit Candidate",
+                "23 note Candidate calls shop.wildly.note Candidate",
+            ],
+        )
+    }
+}
+
+test "what a receiver is listed to answer to, and what a function passed cannot be, is not claimed" {
+    provide { std.sys.SystemFs } {
+        let under = "app/src/main/kotlin/shop"
+        // A function written after the parentheses goes to no declaration that wants an object of a
+        // class there: that one is not even a candidate.
+        expect_rows(
+            rows_alone("rule_lambda")?, "$under/rule_lambda.kt",
+            [
+                "19 insert Container calls shop.lambdas.Users Container",
+                "27 insert Exact calls shop.lambdas.insert Exact",
+                "31 launch Exact calls shop.lambdas.launch Exact",
+                // A function may stand for a `fun interface`, and is a value of `Any`.
+                "43 each Exact calls shop.lambdas.each Exact",
+                "44 anything Exact calls shop.lambdas.anything Exact",
+            ],
+        )
+        for row in rows_alone("rule_lambda")? {
+            if row.starts_with("$under/rule_lambda.kt | 23 launch ") { assert !row.contains("shop.lambdas.launch") }
+        }
+        // A top-level name that the receiver of a block has too is the receiver's there.
+        expect_rows(
+            rows_alone("rule_member")?, "$under/rule_member.kt",
+            [
+                "16 call Candidate reads shop.members.call Candidate",
+                "17 tally Exact calls shop.members.tally Exact",
+                "23 exec Candidate calls shop.members.exec Candidate",
+                "24 tally Exact calls shop.members.tally Exact",
+                "26 exec Exact calls shop.members.exec Exact",
+            ],
+        )
+    }
+}
+
+test "what is asked for the certainty of a name stays within its bounds sixteen functions deep" {
+    provide { std.sys.SystemFs } {
+        // Each level refuses the repository's `launch`, and the name inside asks every receiver.
+        let rows = rows_alone("rule_deep")?
+        let launches: u64 = 0
+        for row in rows {
+            assert !row.contains("TooMany")
+            assert !row.contains("calls shop.nested.launch")
+            if row.contains(" launch External ") && row.contains("calls kotlinx.coroutines.launch Candidate") {
+                launches += 1
+            }
+        }
+        assert launches == 16
+        expect_rows(rows, "app/src/main/kotlin/shop/rule_deep.kt", ["31 note Candidate calls shop.nested.note Candidate"])
     }
 }

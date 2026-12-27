@@ -12,15 +12,20 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   resolve in both directions.
 - [new] **Add Spring and Quarkus as framework plugins.** Injection, endpoints, configuration and persistence create
   dependencies that the code does not spell out. Each fact shows the annotation it came from.
-- [new] **Add Ktor as a framework plugin.** `attributes[Key]` and the routing functions hide types that a few rules
-  recover. In Lettuce the first alone raised the share of calls found by 11 points.
+- [new] **Add Ktor as a framework plugin.** The types behind `attributes[Key]` and the handlers are known from the library
+  data, but a route is still not an element, so nothing says which code serves which method and path.
+- [new] **Check the library data against the versions a repository declares.** It is read from one current version of each
+  library, and for Ktor also from 2.x (`tools/library-data/pins.txt`). Another one can add a member equal to a name of the
+  repository, which is then named as certain.
 - [new] **Handle members that exist only after compilation.** Lombok and MapStruct generate code, so a reference to it
   must read as generated, not as an error.
 - [new] **Test with a large open-source Spring and Quarkus project.** Limits that look fine on a few hundred files can
   fail on tens of thousands.
 - [new] **Resolve the calls inside very deep nests of lambdas.** A plain builder resolves at 22 levels and not at 24: the
   innermost call is resolved first, the chain of receiver types passes depth 48, and the cut answers are kept for the rest
-  of the file. Resolving from the outside in, or not keeping a cut answer, would do. Seen in a review, not in real code.
+  of the file. Resolving from the outside in, or not keeping a cut answer, would do. Where each level also has a function
+  of the repository that the type of an argument rules out, 16 levels already run out of steps. Seen in a review, not in
+  real code.
 
 ## Complexity
 
@@ -93,6 +98,8 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Resolve members of implicit supertypes**, such as an enum entry's `name`. They are `NotFound` today.
 - [new] **Keep the type argument of a generic supertype.** In `class A : Base<Product>`, an inherited member loses it.
 - [new] **Offer imported extensions from libraries as candidates** when the receiver's type is unknown.
+- [new] **Give an indexed assignment a reference.** `it[column] = x` in Exposed calls an operator `set` and gives no
+  reference, so about 80 calls on Flow are not found.
 - [new] **Decide whether to analyse data flow inside functions.** Variable lifetimes, captured mutable state and mixed
   side effects need more than syntax. The proposal is to park this until the query language and rules ship.
 

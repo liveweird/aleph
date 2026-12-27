@@ -70,6 +70,8 @@ struct Seen {
 /// could not be told apart.
 struct Above {
     ids: Vec<u64>,
+    /// The full names the types from outside among them may have.
+    names: Vec<str>,
     outside: bool,
     unclear: bool,
 }
@@ -453,6 +455,7 @@ priv fn holder_of(t: Table, mut w: Work, library: u64, base: Option<u64>) -> Vec
         return out
     }
     out.push(.Any)
+    if extends_library(t, mut w, library, b) { out.push(.Descendant) }
     if w.tys[b].sort != .External { return out }
     let name = w.tys[b].name.clone()
     if t.libraries[library].sequences.contains(name) { out.push(.Sequence) }
@@ -462,16 +465,99 @@ priv fn holder_of(t: Table, mut w: Work, library: u64, base: Option<u64>) -> Vec
     out
 }
 
-/// The rule of a library function of this name on such a receiver.
-priv fn rule_for(t: Table, mut w: Work, file: u64, name: str, base: Option<u64>) -> Option<(u64, u64)> {
+/// Whether a value of the type is one of those from outside that the library tells functions of.
+priv fn extends_library(t: Table, mut w: Work, library: u64, ty: u64) -> bool {
+    if t.libraries[library].extended.len() == 0 { return false }
+    if w.tys[ty].sort == .External { return t.libraries[library].extended.contains(w.tys[ty].name) }
+    // An object's name is its value.
+    let symbol = w.tys[ty].symbol
+    if w.tys[ty].sort != .Instance && !(w.tys[ty].sort == .Static && t.symbols[symbol].is_singleton) { return false }
+    for name in ancestry(t, mut w, symbol).names {
+        if t.libraries[library].extended.contains(name) { return true }
+    }
+    false
+}
+
+/// What is kept under a key, where the holder of it is known by its type, or else by its name.
+priv fn kept_under(t: Table, mut w: Work, held_by: Option<u64>, base: Option<u64>, key: Option<u64>) -> Option<u64> {
+    let .Some(holder) = held_by else { return .None }
+    let .Some(k) = key else { return .None }
+    let file = t.frames[t.terms[holder].scope].file
+    let library = t.files[file].library
+    if library >= t.libraries.len() { return .None }
+    for i in 0..t.libraries[library].keyed.len() {
+        let called = t.libraries[library].keyed[i].called.clone()
+        let kind = t.libraries[library].keyed[i].holder.clone()
+        let wanted = t.libraries[library].keyed[i].key.clone()
+        if base is .Some(b) {
+            if w.tys[b].sort != .External || w.tys[b].name != kind { continue }
+        } else if t.terms[holder].name != called || !declared_nowhere(t, mut w, holder) {
+            continue
+        }
+        let .Some(found) = type_of(t, mut w, k) else { continue }
+        if w.tys[found].sort != .External || w.tys[found].name != wanted { continue }
+        let .Some(kept) = w.tys[found].arguments.get_cloned(0) else { continue }
+        return as_sure_as(mut w, .Some(kept), .Some(found))
+    }
+    .None
+}
+
+/// Whether no declaration of the repository is found for the name a value is written with.
+priv fn declared_nowhere(t: Table, mut w: Work, at: u64) -> bool {
+    let name = t.terms[at].name.clone()
+    let scope = t.terms[at].scope
+    if t.terms[at].sort is .Name {
+        let hit = plain_value(t, mut w, name, scope)
+        return hit.symbols.len() == 0 && !hit.crowded
+    }
+    if !(t.terms[at].sort is .Member) { return false }
+    let base = of_type(t, mut w, t.terms[at].of)
+    let hit = member_name(t, mut w, name, any_call(), false, base, scope)
+    hit.symbols.len() == 0 && !hit.crowded
+}
+
+/// The rule of a library function of this name on such a receiver, for a call or a name written on
+/// a value or by itself.
+priv fn rule_for(
+    t: Table, mut w: Work, file: u64, name: str, base: Option<u64>, on_value: bool,
+) -> Option<(u64, u64)> {
     let library = t.files[file].library
     if library >= t.libraries.len() { return .None }
     let holders = holder_of(t, mut w, library, base)
+    let outside = if base is .Some(b) {
+        if w.tys[b].sort == .External { w.tys[b].name.clone() } else { "" }
+    } else {
+        ""
+    }
     for i in 0..t.libraries[library].rules.len() {
         if t.libraries[library].rules[i].name != name { continue }
-        if holders.contains(t.libraries[library].rules[i].on) { return .Some((library, i)) }
+        if !holders.contains(t.libraries[library].rules[i].on) { continue }
+        let of = t.libraries[library].rules[i].of.clone()
+        if of != "" && of != outside { continue }
+        if on_value && t.libraries[library].rules[i].free { continue }
+        let needs = t.libraries[library].rules[i].needs.clone()
+        if needs.len() > 0 && !imports_one(t, file, needs) { continue }
+        return .Some((library, i))
     }
     .None
+}
+
+/// Whether the file imports one of these, by its name or with its package. A name imported by
+/// itself decides what it means, whatever a wildcard would bring.
+priv fn imports_one(t: Table, file: u64, wanted: Vec<str>) -> bool {
+    for full in wanted {
+        let parts: Vec<str> = []
+        for part in full.split(".") { parts.push(part.clone()) }
+        if parts.len() < 2 { continue }
+        let name = parts[parts.len() - 1].clone()
+        let package = joined(parts, parts.len() - 1)
+        if t.files[file].imports.get_cloned(name) is .Some(named) {
+            if named.contains(full) { return true }
+        } else if t.files[file].wildcards.contains(package) {
+            return true
+        }
+    }
+    false
 }
 
 /// One item of a sequence or a map.
@@ -500,7 +586,7 @@ priv fn yielded(
     call: Option<u64>,
 ) -> Option<u64> {
     let found = yielded_from(t, mut w, file, gives, container, base, call)
-    if gives is .Fixed { found } else { as_sure_as(mut w, found, base) }
+    if gives is .Fixed | .TypeArgument { found } else { as_sure_as(mut w, found, base) }
 }
 
 priv fn yielded_from(
@@ -521,7 +607,7 @@ priv fn yielded_from(
             if gives is .FirstArgument | .OfArguments {
                 if first_term is .Some(f) { first = type_of(t, mut w, f) }
             }
-            if gives == .OfArguments {
+            if gives is .OfArguments | .TypeArgument {
                 for a in types {
                     if written_type(t, mut w, a) is .Some(found) { written.push(found) }
                 }
@@ -536,6 +622,7 @@ priv fn yielded_from(
         .Value => argument_of(t, mut w, base, 1),
         .Result => result,
         .FirstArgument => first,
+        .TypeArgument => written.get_cloned(0),
         .Fixed => .Some(outside_value(mut w, container, [])),
         .OfItem => {
             let items: Vec<u64> = []
@@ -785,7 +872,74 @@ priv fn name_type(t: Table, mut w: Work, at: u64) -> Option<u64> {
         ty.sure = hit.sure
         return .Some(intern(mut w, ty))
     }
+    if hit.symbols.len() == 0 && !hit.crowded {
+        if implicit_property(t, mut w, at) is .Some(found) { return .Some(found) }
+    }
     hit_type(t, mut w, hit)
+}
+
+/// The type of a name that is a property of an implicit receiver from outside.
+priv fn implicit_property(t: Table, mut w: Work, at: u64) -> Option<u64> {
+    let name = t.terms[at].name.clone()
+    let scope = t.terms[at].scope
+    let file = t.frames[scope].file
+    if !t.outside_properties.contains("${t.files[file].library} $name") { return .None }
+    let around = implicit(t, mut w, scope)
+    for i in 0..around.receivers.len() {
+        if around.receivers[i].offers == .Hidden { return .None }
+        if around.receivers[i].offers != .Outside { continue }
+        let .Some(ty) = around.receivers[i].ty else { return .None }
+        if rule_for(t, mut w, file, name, .Some(ty), false) is .Some(rule) {
+            if t.libraries[rule.0].rules[rule.1].of != "" {
+                return rule_gives(t, mut w, file, rule, .Some(ty), .None)
+            }
+        }
+        if !silent(t, mut w, file, ty, name) { return .None }
+    }
+    .None
+}
+
+/// Whether a receiver of a type from outside is known not to answer to the name.
+priv fn silent(t: Table, mut w: Work, file: u64, ty: u64, name: str) -> bool {
+    if w.tys[ty].sort != .External || !w.tys[ty].sure { return false }
+    let kind = "${t.files[file].library} ${w.tys[ty].name}"
+    if !t.answers.contains(kind) || t.answers.contains("$kind $name") { return false }
+    !imported_from_elsewhere(t, mut w, file, name)
+}
+
+/// Whether a full name starts with a package of the repository.
+priv fn names_a_package(t: Table, parts: Vec<str>) -> bool {
+    let at = parts.len()
+    while at > 1 {
+        at -= 1
+        if t.packages.contains(joined(parts, at)) { return true }
+    }
+    false
+}
+
+/// Whether the file imports the name from outside the repository and from beside the libraries that
+/// are told of. What it names may then be an extension for a receiver, which no list of what the
+/// receiver answers to holds. A package of Java declares no extension.
+priv fn imported_from_elsewhere(t: Table, mut w: Work, file: u64, name: str) -> bool {
+    let library = t.files[file].library
+    if library >= t.libraries.len() { return false }
+    let own = t.libraries[library].own.clone()
+    for wildcard in outward_wildcards(t, mut w, file) {
+        if own != "" && (wildcard == own || wildcard.starts_with("$own.")) { continue }
+        if t.quiet.contains("$library $wildcard") || holds_no_function(t, file, "$wildcard.$name") { continue }
+        return true
+    }
+    for full in t.files[file].imports.get_cloned(name) ?? [] {
+        if !w.spend(1) { return true }
+        let parts: Vec<str> = []
+        for part in full.split(".") { parts.push(part.clone()) }
+        if parts.len() < 2 { continue }
+        let package = joined(parts, parts.len() - 1)
+        if own != "" && (package == own || package.starts_with("$own.")) { continue }
+        if t.quiet.contains("$library $package") || holds_no_function(t, file, full) { continue }
+        if !names_a_package(t, parts) { return true }
+    }
+    false
 }
 
 priv fn member_type(t: Table, mut w: Work, at: u64) -> Option<u64> {
@@ -808,7 +962,7 @@ priv fn member_type(t: Table, mut w: Work, at: u64) -> Option<u64> {
             return .Some(intern(mut w, ty))
         }
         let file = t.frames[t.terms[at].scope].file
-        let .Some(rule) = rule_for(t, mut w, file, name, base) else { return .None }
+        let .Some(rule) = rule_for(t, mut w, file, name, base, true) else { return .None }
         let given = rule_gives(t, mut w, file, rule, base, .None)
         if hit.sure { return given }
         let .Some(value) = given else { return .None }
@@ -849,8 +1003,10 @@ priv fn callee(t: Table, mut w: Work, at: u64) -> (Hit, Option<u64>) {
 priv fn call_type(t: Table, mut w: Work, at: u64) -> Option<u64> {
     let name = t.terms[at].name.clone()
     let file = t.frames[t.terms[at].scope].file
+    let on_value = t.terms[at].of is .Some(_)
     let found = callee(t, mut w, at)
     let base = found.1
+    if kept_by_call(t, mut w, at, base) is .Some(kept) { return .Some(kept) }
     if name == "" {
         // A value that is invoked.
         let .Some(b) = base else { return .None }
@@ -873,17 +1029,32 @@ priv fn call_type(t: Table, mut w: Work, at: u64) -> Option<u64> {
             if written_type(t, mut w, a) is .Some(ty) { arguments.push(ty) }
         }
         let full = found.0.outside[0].clone()
-        if rule_for(t, mut w, file, name, base) is .None {
+        if rule_for(t, mut w, file, name, base, on_value) is .None {
             let made = outside_value(mut w, full, arguments)
             return .Some(if found.0.sure { made } else { unsure(mut w, made) })
         }
     }
-    let .Some(rule) = rule_for(t, mut w, file, name, base) else { return .None }
+    let .Some(rule) = rule_for(t, mut w, file, name, base, on_value) else { return .None }
     let given = rule_gives(t, mut w, file, rule, base, .Some(at))
     // A name that only may be the library's gives what it does only perhaps.
     if found.0.sure || found.0.outside.len() == 0 { return given }
     let .Some(value) = given else { return .None }
     .Some(unsure(mut w, value))
+}
+
+/// What a function of a holder gives for a key; a function of the holder's own comes before any
+/// that a repository declares for it.
+priv fn kept_by_call(t: Table, mut w: Work, at: u64, base: Option<u64>) -> Option<u64> {
+    let file = t.frames[t.terms[at].scope].file
+    let library = t.files[file].library
+    if library >= t.libraries.len() { return .None }
+    let name = t.terms[at].name.clone()
+    for i in 0..t.libraries[library].keyed.len() {
+        if !t.libraries[library].keyed[i].getters.contains(name) { continue }
+        let .Some(shape) = t.terms[at].call else { return .None }
+        return kept_under(t, mut w, t.terms[at].of, base, shape.first)
+    }
+    .None
 }
 
 /// What calling the declaration gives.
@@ -918,6 +1089,7 @@ priv fn element_type(t: Table, mut w: Work, at: u64) -> Option<u64> {
 priv fn element_of(t: Table, mut w: Work, at: u64, base: Option<u64>) -> Option<u64> {
     let file = t.frames[t.terms[at].scope].file
     if t.terms[at].position == 0 { return item_of(t, mut w, file, base) }
+    if kept_under(t, mut w, t.terms[at].of, base, t.terms[at].other) is .Some(kept) { return .Some(kept) }
     // What an index gives: the last argument of a sequence or a map.
     let .Some(b) = base else { return .None }
     let library = t.files[file].library
@@ -1015,7 +1187,8 @@ priv fn passed_to_library(t: Table, mut w: Work, call: u64) -> Option<(u64, u64,
     let file = t.frames[t.terms[call].scope].file
     let base = found.1
     let name = t.terms[call].name.clone()
-    let .Some(rule) = rule_for(t, mut w, file, name, base) else { return .None }
+    let on_value = t.terms[call].of is .Some(_)
+    let .Some(rule) = rule_for(t, mut w, file, name, base, on_value) else { return .None }
     .Some((rule.0, rule.1, base))
 }
 
@@ -1042,6 +1215,14 @@ priv fn lambda_parameter(t: Table, mut w: Work, at: u64) -> Option<u64> {
     yielded(t, mut w, file, taken, container, rule.2, .Some(call))
 }
 
+/// What the rule says the function written at a receiver term has as its receiver.
+priv fn passed_on(t: Table, at: u64, library: u64, rule: u64) -> aleph.core.Yield {
+    let body = t.libraries[library].rules[rule].body.clone()
+    let named = t.terms[at].name.clone()
+    let other = body != "" && named != body && (named != "" || t.terms[at].argument is .Some(_))
+    if other { t.libraries[library].rules[rule].beside } else { t.libraries[library].rules[rule].lambda_on }
+}
+
 /// The implicit receiver of a function passed to a call.
 priv fn lambda_receiver(t: Table, mut w: Work, at: u64) -> Option<u64> {
     let .Some(call) = t.terms[at].of else { return .None }
@@ -1055,7 +1236,7 @@ priv fn lambda_receiver(t: Table, mut w: Work, at: u64) -> Option<u64> {
     }
     let file = t.frames[t.terms[call].scope].file
     let .Some(rule) = passed_to_library(t, mut w, call) else { return .None }
-    let gives = t.libraries[rule.0].rules[rule.1].lambda_on
+    let gives = passed_on(t, at, rule.0, rule.1)
     let container = t.libraries[rule.0].rules[rule.1].container.clone()
     yielded(t, mut w, file, gives, container, rule.2, .Some(call))
 }
@@ -1127,14 +1308,23 @@ priv fn has_no_receiver(t: Table, mut w: Work, at: u64) -> bool {
     let library = t.files[file].library
     if library >= t.libraries.len() { return false }
     let name = t.terms[call].name.clone()
-    if rule_for(t, mut w, file, name, found.1) is .Some(rule) {
-        return t.libraries[rule.0].rules[rule.1].lambda_on == .Absent
+    if rule_for(t, mut w, file, name, found.1, t.terms[call].of is .Some(_)) is .Some(rule) {
+        return passed_on(t, at, rule.0, rule.1) == .Absent
     }
     // Where the receiver of the call is not known, a name no rule of which gives one, as `forEach`.
     if t.terms[call].of is .None { return false }
     let known = false
     for i in 0..t.libraries[library].rules.len() {
         if t.libraries[library].rules[i].name != name { continue }
+        // A rule for one type says nothing of an unknown receiver, and one for a library's function
+        // nothing where the file does not import it.
+        if t.libraries[library].rules[i].of != "" { continue }
+        let needs = t.libraries[library].rules[i].needs.clone()
+        if needs.len() > 0 {
+            // What the library's function hands on may be what is called, written on a value or not.
+            if imports_one(t, file, needs) && t.libraries[library].rules[i].lambda_on != .Absent { return false }
+            continue
+        }
         if t.libraries[library].rules[i].lambda_on != .Absent { return false }
         known = true
     }
