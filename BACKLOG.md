@@ -94,3 +94,8 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 - [new] **Decide whether to analyse data flow inside functions.** Variable lifetimes, captured mutable state and mixed
   side effects need more than syntax. The proposal is to park this until the query language and rules ship.
+
+## Operation
+
+- [new] **Limit sign-in attempts per caller.** About seven attempts a second keep the API busy, because it answers one
+  request at a time and each attempt costs a password hash. Needed before Aleph is reachable from other machines.
