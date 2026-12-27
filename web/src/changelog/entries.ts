@@ -10,6 +10,31 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    version: "0.2.1",
+    date: "2026-12-27",
+    en: `**Aleph is sure of more**
+
+- **Far more calls are exact**, above all in code built on Ktor, Exposed and Kotlin's coroutines. Aleph now knows what
+  their common functions do. **Index your repositories again to see it.**
+- Calls inside deep nests of blocks are found, and the right one of several functions of the same name more often.
+- Files that could not be read are shown in a package named "(not read)".
+- Large repositories open faster in some views, and stay readable when the database was restored from a backup.
+
+What Aleph knows of a library is read from certain versions of it. With another version an exact dependency can be wrong
+where the library has a member with the same name as one of yours.`,
+    pl: `**Aleph jest pewny większej liczby zależności**
+
+- **Znacznie więcej wywołań jest dokładnych**, przede wszystkim w kodzie opartym na Ktorze, Exposed i korutynach Kotlina.
+  Aleph wie teraz, co robią ich najczęściej używane funkcje. **Zindeksuj repozytoria ponownie, żeby to zobaczyć.**
+- Wywołania w głęboko zagnieżdżonych blokach są znajdowane, a spośród kilku funkcji o tej samej nazwie częściej wybierana
+  jest właściwa.
+- Pliki, których nie udało się odczytać, są pokazane w pakiecie „(not read)”.
+- Duże repozytoria otwierają się w niektórych widokach szybciej i pozostają czytelne po odtworzeniu bazy z kopii.
+
+To, co Aleph wie o bibliotece, pochodzi z określonych jej wersji. Przy innej wersji zależność oznaczona jako dokładna może
+być błędna, jeśli biblioteka ma składową o tej samej nazwie co Twoja.`,
+  },
+  {
     version: "0.2.0",
     date: "2026-12-27",
     en: `**Aleph reads your code**
