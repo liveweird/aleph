@@ -36,6 +36,8 @@ export default defineConfig(({ mode }) => {
       // 127.0.0.1 only.
       host: '0.0.0.0',
       port: 5184,
+      // Vite would let any page on this machine read the API through the proxy.
+      cors: false,
       proxy: {
         '/api': 'http://127.0.0.1:8098',
       },

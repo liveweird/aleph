@@ -65,11 +65,11 @@ test "a request from another site never reaches the API" {
         for (name, value) in [("Sec-Fetch-Site", "same-origin"), ("Sec-Fetch-Site", "same-site"), ("Sec-Fetch-Site", "none"), ("Origin", "http://127.0.0.1:8098"), ("Origin", "http://localhost:5184")] {
             assert post(name, value) == 500
         }
-        // Reads, unknown paths and a spelling the router decodes are held to the same rule.
+        // Reads and unknown paths are held to the same rule, and an encoded spelling reaches no route.
         assert get("/api/v1/users", "Origin", "http://evil.example") == 403
         assert get("/api/v1/nothing", "Sec-Fetch-Site", "cross-site") == 403
         assert get("/api", "Sec-Fetch-Site", "cross-site") == 403
-        assert get("/%61pi/v1/users", "Sec-Fetch-Site", "cross-site") != 401
+        assert get("/%61pi/v1/users", "Sec-Fetch-Site", "cross-site") == 404
         // Pages may be linked to from anywhere.
         assert get("/healthz", "Sec-Fetch-Site", "cross-site") == 200
         assert std.text.contains(std.text.join(AuditTrail.lines(), "\n"), "reason=\"cross_site\" count=\"1\" host=\"none\"")
@@ -121,5 +121,15 @@ test "the audit line names the reason and cuts a long value" {
         let lines = AuditTrail.lines()
         assert lines[0] == "level=info audit=request.refused reason=\"media_type\" count=\"1\" media_type=\"${std.text.repeat("x", 100)}\""
         assert lines[1] == "level=info audit=request.refused reason=\"cross_site\" count=\"7\""
+    }
+}
+
+test "the app writes the refusals it counted once their minute is over" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, AuditMemory, std.sys.Stdio.Null, std.tasks.PoolTasks, DbDown, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        for _i in 0..3 { assert get("/healthz", "Host", "evil.example") == 421 }
+        assert AuditTrail.lines().len() == 1
+        std.sys.Clock.Test.advance(std.time.seconds(61))
+        assert get("/healthz", "Host", "localhost") == 200
+        assert AuditTrail.lines()[1] == "level=info audit=request.refused reason=\"host\" count=\"2\""
     }
 }

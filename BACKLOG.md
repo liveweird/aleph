@@ -99,6 +99,8 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   somebody changes it. Any local program can sign in with it until then.
 - [new] **Slow down guesses at the current password.** Someone with a stolen session can guess it without a lockout.
 - [new] **Keep sign-in lockouts across a restart.** They live in memory, so a restart forgets them.
+- [new] **Count repeated sign-in failures in the audit log.** Failures without a lockout (a malformed address, an unknown
+  token) write one line each, so a flood of them can push older events out.
 - [new] **Audit dependencies and scan for secrets in CI.** Only the operating system packages of the image are scanned.
 - [new] **Send unknown requests at the public endpoints in CI.** A Blood trap ends the whole API, so the test looks for
   input that causes one.

@@ -58,7 +58,7 @@ describe("containers", () => {
 
   it("runs no service of the stack as root, and keeps the server's file systems read-only", () => {
     // `api` and `worker` take the image's own user.
-    for (const name of ["net", "postgres"]) expect(base.services[name].user).toBeDefined();
+    for (const name of ["net", "postgres"]) expect(base.services[name].user).toMatch(/^(postgres|65534:65534)$/);
     for (const name of ["api", "worker"]) expect(base.services[name].read_only).toBe(true);
     expect(read("Dockerfile")).toMatch(/^USER 10001$/m);
   });
@@ -71,7 +71,7 @@ describe("containers", () => {
 
   it("publishes no database port", () => {
     expect(databases).not.toHaveLength(0);
-    for (const port of base.services.net.ports) expect(port).not.toMatch(/:5432$/);
+    for (const { service } of services) for (const port of service.ports ?? []) expect(port).not.toMatch(/:5432$/);
   });
 
   it.each(dockerfiles)("%s builds on pinned images only", (_, text) => {

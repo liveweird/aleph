@@ -8,7 +8,7 @@ Blood's cryptography, argon2 and SHA-256 included, is unaudited, so Aleph is for
 |---|---|
 | The API and web app, port 8098 | Processes and browsers on this machine, through the published port. **Every other container on Docker's default bridge**, directly |
 | Vite, port 5184, only while `make dev-web` runs | The same two |
-| PostgreSQL, port 5432 | Only the services of the stack: it listens on 127.0.0.1 inside their shared network namespace, and no port is published |
+| PostgreSQL, port 5432 | The services of the stack and, while it runs, `make dev-web` with every npm package in it: PostgreSQL listens on 127.0.0.1 inside their shared network namespace, and no port is published |
 | The worker | Nobody: it listens on nothing |
 
 Compose publishes its ports on 127.0.0.1 only. That is not the same as the API listening there: inside Docker it listens
@@ -19,9 +19,9 @@ unless `ALEPH_HTTP_ADDR` says otherwise.
 The database password is in this public repository. It protects nothing: what protects the database is that only the
 stack's own services can connect. Whoever can run `docker exec` on this machine can read and change everything.
 
-## Requests refused before routing
+## Requests refused before they are handled
 
-`apps/aleph-api/perimeter.blood` runs before the router and before the static files. The answers are problems with the
+`apps/aleph-api/perimeter.blood` runs before any route's handler and before the static files. The answers are problems with the
 usual headers.
 
 | Check | Where | Answer |
@@ -42,7 +42,7 @@ usual headers.
   else.
 
 Each reason is recorded at once, then at most once a minute with the number of requests refused since. A count is
-written with the first request after its minute, so the health check brings it out within seconds.
+written with the first request after its minute, so the health check brings it out within seconds. A restart loses it.
 
 ## Response headers
 
@@ -115,7 +115,7 @@ defence against other sites sending it along.
   `LOGIN_LOCKOUT_DURATION_SECONDS` (900), whether or not it has an account. A locked address costs no hashing. A
   success forgets the failures.
 - Anyone who can reach the API can lock an account out by guessing wrong at its address. A web page on another site
-  cannot (see "Requests refused before routing").
+  cannot (see "Requests refused before they are handled").
 
 ### The throttle fails closed
 
@@ -195,6 +195,9 @@ All of them, because the API creates an administrator only when there is no acti
 `admin@aleph.local`, and the old sessions stay dead. A lockout needs none of this: it ends by itself, or with a restart.
 
 ## Audit trail
+
+Docker keeps 30 MB of log for each container, so a flood of failed requests from this machine or from another container
+can push older events out. Copy the log elsewhere if it has to last.
 
 `Audit.record(event, fields)`. The `AuditLog` layer writes one line per event to standard error:
 

@@ -91,8 +91,8 @@ function assertProblem(answer, status, what) {
   assert.equal(JSON.parse(answer.body).status, status, what);
 }
 
-test("only this machine's names are served, so a rebound name reaches nothing", async () => {
-  for (const host of ["127.0.0.1", `localhost:${PORT}`, "LOCALHOST.", "[::1]:8098"]) {
+test("only this machine's names and the configured one are served, so a rebound name reaches nothing", async () => {
+  for (const host of ["127.0.0.1", `localhost:${PORT}`, "LOCALHOST.", "[::1]:8098", "aleph.example"]) {
     assert.equal((await send("/healthz", { headers: { Host: host } })).status, 200, host);
   }
   for (const path of ["/", "/healthz", "/api/v1/users"]) {

@@ -28,12 +28,7 @@ pub layer AlephApp(limit: std.time.Duration, move web_dir: Option<str>, move tab
         let request_id = request_id_for(req.header("X-Request-Id"))
         let now = std.sys.Clock.now() / 1_000_000
         record_refusals(refusals.with(|mut log: RefusalLog| -> Vec<(Refusal, u64)> { log.due(now) }).view_of())
-        // By the path and by the matched route, so that neither spelling gets past the checks.
-        let route_path: str = match table.get_view(req.route_id().to_u64()) {
-            .Some(route) => route.path.clone(),
-            .None => "",
-        }
-        let api = is_api(req.path(), route_path)
+        let api = is_api(req.path())
         let answer: http.Response = match screen(req, api, hosts.view_of()) {
             .Some(found) => refused(found.0, found.1, refusals, now),
             .None => match table.get_view(req.route_id().to_u64()) {
@@ -55,9 +50,10 @@ pub layer AlephApp(limit: std.time.Duration, move web_dir: Option<str>, move tab
 
 priv fn new_refusal_log() -> std.sync.Mutex<RefusalLog> { std.sync.Mutex.new(RefusalLog.new()) }
 
-priv fn is_api(path: [u8], route_path: str) -> bool {
+/// The router compares paths byte for byte, so an encoded spelling such as `/%61pi/` reaches no route.
+priv fn is_api(path: [u8]) -> bool {
     let text: str = try { std.bytes.to_str(path)? } catch { std.Malformed { .. } => return true }
-    text == "/api" || std.text.starts_with(text, "/api/") || std.text.starts_with(route_path, "/api/")
+    text == "/api" || std.text.starts_with(text, "/api/")
 }
 
 /// The answer to a request the checks before routing turned away.
