@@ -55,6 +55,11 @@ registers a fixture is in that one file.
 After the tests, `run.mjs` fails when a declared (operation, status) pair, except `500`, was never answered that way, and
 names the missing ones. A new status in the spec therefore needs a test in the same commit.
 
+An operation listed in `openapi/pending-operations.json` is declared and not served: its pairs are not asked for, and the
+run fails if a test exercised one, since a route that does not exist answers `404` too. Whoever serves it takes it off
+the list in the same commit, and then every status it declares needs its test; `make check-routes` fails for a served
+operation that is still listed.
+
 The schemas do not forbid extra properties, so the tests assert that where it matters, for example that an account is
 returned without anything about its password.
 

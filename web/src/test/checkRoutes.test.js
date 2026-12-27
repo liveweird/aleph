@@ -1,7 +1,7 @@
 // The route drift check (web/scripts/check-routes.mjs): the real contract against a route table
 // that matches it, then one fixture for every kind of mismatch.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +12,9 @@ import { compareRoutes } from "../../scripts/check-routes.mjs";
 const at = (path) => fileURLToPath(new URL(path, import.meta.url));
 const spec = parse(readFileSync(at("../../../openapi/documentation.yaml"), "utf8"));
 const script = at("../../scripts/check-routes.mjs");
+const pendingList = at("../../../openapi/pending-operations.json");
+/** The operations the contract declares and the server does not serve yet. */
+const pending = existsSync(pendingList) ? JSON.parse(readFileSync(pendingList, "utf8")) : [];
 
 const route = (operationId, method, path, status, access) => ({ operationId, method, path, status, access });
 const table = () => [
@@ -46,12 +49,18 @@ function specWith(path, method, change) {
 
 describe("route drift check", () => {
   test("accepts a route table that matches the contract", () => {
-    expect(compareRoutes(spec, table(), [])).toEqual([]);
+    expect(compareRoutes(spec, table(), pending)).toEqual([]);
   });
 
   test("accepts an unserved operation that is listed as pending", () => {
-    expect(compareRoutes(spec, [], allIds)).toEqual([]);
-    expect(compareRoutes(spec, without("login"), ["login"])).toEqual([]);
+    expect(compareRoutes(spec, [], [...allIds, ...pending])).toEqual([]);
+    expect(compareRoutes(spec, without("login"), ["login", ...pending])).toEqual([]);
+  });
+
+  test("excuses only what the pending list names", () => {
+    expect(compareRoutes(spec, without("getUser"), pending)).toEqual([
+      "getUser is declared in the spec but the server does not serve it.",
+    ]);
   });
 
   test.each([
@@ -80,7 +89,7 @@ describe("route drift check", () => {
 
   test("requires a 401 on a secured route", () => {
     const changed = specWith("/api/v1/logout", "post", (operation) => delete operation.responses["401"]);
-    expect(compareRoutes(changed, table(), [])).toEqual(["logout: the route is secured, so the spec must declare a 401."]);
+    expect(compareRoutes(changed, table(), pending)).toEqual(["logout: the route is secured, so the spec must declare a 401."]);
   });
 
   test.each([
@@ -88,14 +97,14 @@ describe("route drift check", () => {
     ["SelfOrAdmin", "/api/v1/users/{id}", "get", "getUser"],
   ])("requires a 403 on an %s route", (access, path, method, id) => {
     const changed = specWith(path, method, (operation) => delete operation.responses["403"]);
-    expect(compareRoutes(changed, table(), [])).toEqual([
+    expect(compareRoutes(changed, table(), pending)).toEqual([
       `${id}: the route is role-gated (${access}), so the spec must declare a 403.`,
     ]);
   });
 
   test("treats a second success status in the spec as drift", () => {
     const changed = specWith("/api/v1/logout", "post", (operation) => (operation.responses["200"] = {}));
-    expect(compareRoutes(changed, table(), [])).toEqual(["logout: success status is 204 on the server, 200, 204 in the spec."]);
+    expect(compareRoutes(changed, table(), pending)).toEqual(["logout: success status is 204 on the server, 200, 204 in the spec."]);
   });
 });
 
@@ -108,13 +117,24 @@ describe("check-routes command", () => {
     writeFileSync(path, JSON.stringify(content));
     return path;
   };
-  const run = (routes, pending) =>
-    spawnSync(process.execPath, [script, at("../../../openapi/documentation.yaml"), routes, pending], {
-      encoding: "utf8",
-    });
+  const run = (routes, pendingFile, specFile = at("../../../openapi/documentation.yaml")) =>
+    spawnSync(process.execPath, [script, specFile, routes, pendingFile], { encoding: "utf8" });
 
-  test("exits 0 on a match, also when the pending list has been deleted", () => {
-    const result = run(file("routes.json", table()), join(directory, "no-pending.json"));
+  test("exits 0 on a match", () => {
+    const result = run(file("routes.json", table()), file("waiting.json", pending));
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toContain(`15 served, ${pending.length} pending`);
+    expect(result.status).toBe(0);
+  });
+
+  test("exits 0 when everything declared is served and the pending list has been deleted", () => {
+    const served = structuredClone(spec);
+    for (const item of Object.values(served.paths)) {
+      for (const [method, operation] of Object.entries(item)) {
+        if (pending.includes(operation.operationId)) delete item[method];
+      }
+    }
+    const result = run(file("routes.json", table()), join(directory, "no-pending.json"), file("served.json", served));
     expect(result.stderr).toBe("");
     expect(result.stdout).toContain("15 served, 0 pending");
     expect(result.status).toBe(0);

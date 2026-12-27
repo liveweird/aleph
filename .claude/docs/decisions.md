@@ -5,6 +5,11 @@ which case the owner may still change it. A reversed decision stays, marked as r
 
 | Date | Decision | Why | By |
 |---|---|---|---|
+| 2026-12-27 | A filter that takes several values repeats its name (`category=TYPE&category=CALLABLE`). Every other query parameter is still given once. | The graph and the lists filter by any of several categories and kinds, and the guidelines allow a repeated name where an operation documents it. | Claude |
+| 2026-12-27 | The API counts dependencies separately for exact, container and candidate everywhere, and ranks and sorts by exact and container only. | One added number would let guesses pass for facts, and a candidate list of eight would rank an element up for one call. | Claude |
+| 2026-12-27 | The places behind a dependency are asked for with the level the dependency was shown at. | An edge between two packages stands for what the level groups under them, which is not their subtrees: a package may hold other packages. | Claude |
+| 2026-12-27 | A repository answers with its current revision and its latest job inline. | The list shows both for every row, without a request for each. | Claude |
+| 2026-12-27 | An operation the spec declares and the server does not serve yet is left out of the contract run, which fails if a test exercised one. | The contract comes before the server, and a missing route answers 404, which a test could take for the operation's own. | Claude |
 | 2026-12-27 | A create whose location is not a candidate with status `OK` is a 409 of type `repository-not-a-candidate`, checked after the name and before what is taken. The candidates say which are registered (`isRegistered`). | It is a conflict with what the last scan found, and the page has to tell it from a bad name. | Claude |
 | 2026-12-27 | One rule for every name shown to people (repositories, users, folder locations): no control, bidirectional or invisible character, and something to see. The zero width joiner and non-joiner stay. | Such a name can be read as another. Scripts and emoji need the joiners. | Claude |
 | 2026-12-27 | The scan itself records a folder refused for its name, as `UNSAFE_NAME`. The API only writes the name out. | The API cut the list before it refused these, so they came first and could push repositories off it. | Claude |

@@ -282,6 +282,338 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/repositories/{id}/index-jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List the index jobs of a repository
+         * @description Any signed-in user.
+         *
+         *     - Sortable fields: `requestedAt`, `id`; one of them. Default is `-requestedAt`; `id`
+         *       ascending is always appended as a deterministic tiebreaker.
+         *     - Filter: `status`.
+         */
+        get: operations["listIndexJobs"];
+        put?: never;
+        /**
+         * Index a repository again
+         * @description ADMIN only. Queues a job for the repository. A repository has at most one open job
+         *     (`PENDING` or `RUNNING`): when it has one, that job is answered, with `coalesced` true, and
+         *     nothing is queued.
+         */
+        post: operations["requestIndexJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/index-jobs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Fetch an index job
+         * @description Any signed-in user. A job of a removed repository is `404`.
+         */
+        get: operations["getIndexJob"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/index-jobs/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel an index job
+         * @description ADMIN only. A waiting job is cancelled at once. A running one is asked to stop and keeps
+         *     status `RUNNING`, with `cancelRequestedAt` set, until the worker ends it. Asking again
+         *     changes nothing.
+         */
+        post: operations["cancelIndexJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/kinds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the element and dependency kinds the plugins declare
+         * @description Any signed-in user. What this server's plugins declare: the same for every repository.
+         *     Unpaged.
+         */
+        get: operations["listKinds"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/revisions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Fetch a revision
+         * @description Any signed-in user. The commit a revision was made from, what produced it, what it holds and
+         *     how much of it stayed unresolved. A revision that is not there, or not readable, is `404`.
+         */
+        get: operations["getRevision"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/revisions/{id}/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List the files of a revision
+         * @description Any signed-in user. The files a plugin reads, and the symbolic links and submodules of the
+         *     commit; other files are only counted (`Revision.files.noLanguage`). A revision that is not there, or not readable, is `404`.
+         *
+         *     - Sortable field: `path` (default `path`). A path is unique, so it needs no tiebreaker.
+         *     - `q`: case-insensitive substring match on the path as the repository writes it.
+         *     - Filter: `status`.
+         */
+        get: operations["listRevisionFiles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/revisions/{id}/elements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List the elements of a revision
+         * @description Any signed-in user. A revision that is not there, or not readable, is `404`.
+         *
+         *     - Sortable fields: `id`, `name`, `qualifiedName`, `depIn`, `depOut`; one of them. Default is
+         *       `id`; `id` ascending is always appended as a deterministic tiebreaker. `depIn` orders by
+         *       `usedBy.exact` and `usedBy.container` added up, `depOut` by the same of `dependsOn`:
+         *       candidates do not count.
+         *     - `q`: case-insensitive substring match on the name.
+         *     - Filters: `parentId` (the children of one element), `category` and `kind` (lists: any of
+         *       them), `external`, `test`, `origin`. An id the revision does not have, or a kind no plugin
+         *       declares, is `400`.
+         */
+        get: operations["listElements"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/revisions/{id}/elements/{elementId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+                elementId: components["parameters"]["ElementId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Fetch an element
+         * @description Any signed-in user. An element with what its declaration says and the elements around it.
+         *     A revision that is not there, or not readable, is `404`. So is an element the revision does not have.
+         */
+        get: operations["getElement"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/revisions/{id}/elements/{elementId}/dependencies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+                elementId: components["parameters"]["ElementId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List what an element depends on, or what uses it
+         * @description Any signed-in user. One row per element at the other end, at the element's own `level`: a
+         *     module, namespace or file has its own level; a type, extension, callable or value that is
+         *     inside no other declaration is at `DECLARATION`, any other at `MEMBER`. What the element
+         *     holds counts for it; dependencies that stay inside it do not. A revision that is not there, or not readable, is `404`.
+         *
+         *     - Sortable fields: `count` (the `exact` and `container` counts together), `name`; one of
+         *       them. Default is `-count`; the other element's `id` ascending is always appended as a
+         *       deterministic tiebreaker.
+         */
+        get: operations["listElementDependencies"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/revisions/{id}/dependency-sites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List the places in the code behind a dependency
+         * @description Any signed-in user. The evidence of one edge of a graph, or of one row of
+         *     `listElementDependencies`: the dependencies from `sourceId` to `targetId` at `level`, so
+         *     that an element stands for everything that level draws as it. At most 20 places are kept for
+         *     a dependency between two elements; `totals` counts them all. A revision that is not there, or not readable, is `404`.
+         *
+         *     The order is fixed: by the source element's id, then the target's, the kind, the certainty
+         *     and the line.
+         */
+        get: operations["listDependencySites"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/revisions/{id}/unresolved-references": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List the names that could not be bound to an element
+         * @description Any signed-in user. One row for each element, name, kind and reason, with how often it is
+         *     written there. A revision that is not there, or not readable, is `404`.
+         *
+         *     - Sortable fields: `id`, `name`, `count`; one of them. Default is `-count`; `id` ascending is
+         *       always appended as a deterministic tiebreaker.
+         *     - `q`: case-insensitive substring match on the name.
+         *     - Filters: `sourceId` (written in this element or anything inside it), `reason` and `kind`
+         *       (lists: any of them). An id the revision does not have, or a kind no plugin declares, is
+         *       `400`.
+         */
+        get: operations["listUnresolvedReferences"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/revisions/{id}/graph": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * The dependencies between the elements of one level
+         * @description Any signed-in user. The elements of a `level`, inside `scopeId` or in the whole revision,
+         *     and the dependencies between them. A page opens on `NAMESPACE` with no scope and drills in.
+         *     `DECLARATION` and `MEMBER` need a `scopeId`: without one they are `400`. A revision that is not there, or not readable, is `404`.
+         *
+         *     A level groups each element under its nearest ancestor of that sort, the element itself
+         *     included: `MODULE` the nearest module that is not only a part of another, `NAMESPACE` and
+         *     `FILE` the nearest of that category, `DECLARATION` the outermost type, extension, callable or
+         *     value, `MEMBER` the element itself. An end with nothing at the level is drawn at the nearest
+         *     coarser one; a dependency whose source is coarser than the level is left out, as are those
+         *     from an element to itself.
+         *
+         *     The answer is bounded and says what it left out. `nodes` are the `limit` elements of the
+         *     level with the most `exact` and `container` dependencies, out of `totalNodes`. An end outside
+         *     the scope is drawn at the scope's own level, as one of at most 100 `contextNodes`. There are
+         *     at most 5000 `edges`, the heaviest.
+         *
+         *     `category`, `kind` and `certainty` (lists) choose which dependencies are counted, never which
+         *     elements are drawn. `external` and `test` choose both. An unknown value, or a `scopeId` the
+         *     revision does not have, is `400`.
+         */
+        get: operations["getGraph"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -408,6 +740,10 @@ export interface components {
              * @description When it was registered, as Unix epoch milliseconds.
              */
             createdAt: number;
+            /** @description What was indexed last with success. Absent until there is one. */
+            currentRevision?: components["schemas"]["RevisionSummary"];
+            /** @description The job requested last: the open one if there is one, else the last that ended. Absent when there is none. */
+            latestJob?: components["schemas"]["IndexJob"];
         };
         RepositoryPage: {
             items: components["schemas"]["RepositoryResponse"][];
@@ -418,6 +754,591 @@ export interface components {
              * @description Row count after the search, before pagination.
              */
             total: number;
+        };
+        /**
+         * @description What an element is, in every language: a unit of build, a named group of declarations, a file, a type, a block that adds members to a type declared elsewhere, something that can be called, or something that can be read.
+         * @enum {string}
+         */
+        ElementCategory: "MODULE" | "NAMESPACE" | "FILE" | "TYPE" | "EXTENSION" | "CALLABLE" | "VALUE";
+        /**
+         * @description What a dependency means, in every language. The source names the target to use it (`IMPORT`), takes over its implementation (`INHERITANCE`), promises its contract (`REALIZATION`), adds to it from outside (`EXTENSION`), mentions it as a type (`TYPE_USE`), invokes it or refers to it as callable, creating included (`CALL`), reads or writes it (`ACCESS`), is annotated with it (`ANNOTATION`), or is connected to it by a framework with no name in the code (`WIRING`).
+         * @enum {string}
+         */
+        DependencyCategory: "IMPORT" | "INHERITANCE" | "REALIZATION" | "EXTENSION" | "TYPE_USE" | "CALL" | "ACCESS" | "ANNOTATION" | "WIRING";
+        /**
+         * @description This target; something inside the target, though the source does not say which member; or one of several targets.
+         * @enum {string}
+         */
+        Certainty: "EXACT" | "CONTAINER" | "CANDIDATE";
+        /**
+         * @description The level elements are grouped at. `getGraph` says what each one groups.
+         * @enum {string}
+         */
+        Level: "MODULE" | "NAMESPACE" | "FILE" | "DECLARATION" | "MEMBER";
+        /**
+         * @description Written by hand, generated into the repository, or declared by a rule of the language or a framework with no text of its own.
+         * @enum {string}
+         */
+        ElementOrigin: "WRITTEN" | "GENERATED" | "SYNTHESIZED";
+        /**
+         * @description `INDEXED` was read as a whole, and declares nothing if it has no elements. `SYNTAX_ERRORS` was read with parts the parser could not take, so something may be missing. `SKIPPED` was not read, which says nothing about what is in it.
+         * @enum {string}
+         */
+        FileStatus: "INDEXED" | "SYNTAX_ERRORS" | "SKIPPED";
+        /**
+         * @description Why a file was not read: over the size limit; a symbolic link or a submodule, which are never followed; the worker stopped twice while reading it; or the parser ran out of time, met nesting or a tree too large for it, could not decode it, or failed.
+         * @enum {string}
+         */
+        SkipReason: "TOO_LARGE" | "SYMLINK" | "SUBMODULE" | "WORKER_STOPPED" | "TIMEOUT" | "TOO_DEEP" | "TOO_MANY_NODES" | "UNREADABLE" | "PARSER_FAILED";
+        /**
+         * @description Nothing by that name is declared where the language looks; the type of what stands before the name is not known; or more declarations fit than are worth listing as candidates.
+         * @enum {string}
+         */
+        UnresolvedReason: "NOT_FOUND" | "RECEIVER_UNKNOWN" | "TOO_MANY";
+        /** @description Places in the code that state a dependency, by how sure the dependency is. */
+        DependencyTotals: {
+            /** Format: int64 */
+            exact: number;
+            /** Format: int64 */
+            container: number;
+            /** Format: int64 */
+            candidate: number;
+        };
+        Commit: {
+            /** @description The commit's object id, in hexadecimal. */
+            id: string;
+            /**
+             * Format: int64
+             * @description When it was committed, as Unix epoch milliseconds.
+             */
+            time: number;
+            /** @description The first line of its message, shortened with `…` when long. Text from the repository. */
+            summary: string;
+        };
+        RevisionSummary: {
+            /** Format: int32 */
+            id: number;
+            commit: components["schemas"]["Commit"];
+            /**
+             * Format: int64
+             * @description When it was published, as Unix epoch milliseconds.
+             */
+            indexedAt: number;
+        };
+        /** @enum {string} */
+        IndexJobStatus: "PENDING" | "RUNNING" | "SUCCEEDED" | "FAILED" | "CANCELLED";
+        IndexJob: {
+            /** Format: int32 */
+            id: number;
+            /** Format: int32 */
+            repositoryId: number;
+            status: components["schemas"]["IndexJobStatus"];
+            /** Format: int32 */
+            requestedByUserId: number;
+            /**
+             * Format: int64
+             * @description Unix epoch milliseconds.
+             */
+            requestedAt: number;
+            /**
+             * Format: int64
+             * @description When a worker first took it, as Unix epoch milliseconds. Absent before that.
+             */
+            startedAt?: number;
+            /**
+             * Format: int64
+             * @description When it ended, as Unix epoch milliseconds. Absent while it is open.
+             */
+            finishedAt?: number;
+            /** @description The times a worker has taken it. */
+            attempt: number;
+            maxAttempts: number;
+            /**
+             * Format: int64
+             * @description Unix epoch milliseconds. Absent unless somebody asked for it to stop.
+             */
+            cancelRequestedAt?: number;
+            /**
+             * @description What a running job is doing. Absent otherwise.
+             * @enum {string}
+             */
+            phase?: "LISTING" | "READING";
+            /** Format: int64 */
+            filesDone: number;
+            /**
+             * Format: int64
+             * @description Absent until the files have been listed.
+             */
+            filesTotal?: number;
+            /**
+             * Format: int32
+             * @description The revision the job published. Present once it has `SUCCEEDED`, and only then.
+             */
+            revisionId?: number;
+            /**
+             * @description Why it `FAILED`. Absent otherwise.
+             * @enum {string}
+             */
+            errorCode?: "REPOSITORY_NOT_FOUND" | "REPOSITORY_UNSAFE" | "REPOSITORY_UNREADABLE" | "REPOSITORY_EMPTY" | "REPOSITORY_CORRUPT" | "REPOSITORY_UNSUPPORTED" | "REPOSITORY_CHANGED" | "TOO_MANY_FILES" | "TOO_MANY_ENTRIES" | "GIT_DIRECTORY_TOO_LARGE" | "JOB_TIME_LIMIT" | "TOO_MANY_FAILED_FILES" | "RETRIES_EXHAUSTED";
+            /** @description A word of Aleph's own that narrows `errorCode`, such as why a repository is unsafe. Never a path or the text of an error. */
+            errorDetail?: string;
+        };
+        IndexJobPage: {
+            items: components["schemas"]["IndexJob"][];
+            page: components["schemas"]["PageNumber"];
+            pageSize: components["schemas"]["PageSizeValue"];
+            /**
+             * Format: int64
+             * @description Row count after filters, before pagination.
+             */
+            total: number;
+        };
+        IndexJobRequested: {
+            job: components["schemas"]["IndexJob"];
+            /** @description The repository already had this open job; nothing was queued. */
+            coalesced: boolean;
+        };
+        KindList: {
+            elementKinds: components["schemas"]["ElementKind"][];
+            dependencyKinds: components["schemas"]["DependencyKind"][];
+        };
+        ElementKind: {
+            /** @description The kind id, `<plugin>.<word>`. */
+            kind: string;
+            plugin: string;
+            /** @description The kind in the words of its language, for a person, such as `enum class`. */
+            label: string;
+            category: components["schemas"]["ElementCategory"];
+            /** @description Elements of this kind are declared outside the repository. */
+            external: boolean;
+        };
+        DependencyKind: {
+            /** @description The kind id, `<plugin>.<word>`. */
+            kind: string;
+            plugin: string;
+            /** @description The kind for a person, read between the two ends, such as `extends interface`. */
+            label: string;
+            category: components["schemas"]["DependencyCategory"];
+        };
+        Revision: {
+            /** Format: int32 */
+            id: number;
+            /** Format: int32 */
+            repositoryId: number;
+            /** Format: int32 */
+            jobId: number;
+            /**
+             * @description `DISCARDED` has been replaced, and stops being readable soon.
+             * @enum {string}
+             */
+            status: "READY" | "DISCARDED";
+            commit: components["schemas"]["Commit"];
+            /**
+             * Format: int64
+             * @description Unix epoch milliseconds.
+             */
+            indexedAt: number;
+            /**
+             * Format: int64
+             * @description When a newer revision replaced it, as Unix epoch milliseconds. Absent while `READY`.
+             */
+            discardedAt?: number;
+            /** @description What produced it, so that a changed rule never looks like a change in the code. */
+            components: {
+                component: string;
+                version: string;
+            }[];
+            files: {
+                /** Format: int64 */
+                indexed: number;
+                /** Format: int64 */
+                syntaxErrors: number;
+                /** Format: int64 */
+                skipped: number;
+                /**
+                 * Format: int64
+                 * @description Files no plugin reads. They are counted and not listed.
+                 */
+                noLanguage: number;
+            };
+            /** @description The skipped files by reason. */
+            skipped: {
+                reason: components["schemas"]["SkipReason"];
+                /** Format: int64 */
+                count: number;
+            }[];
+            /** @description Entries of the commit that have no row, since their path cannot be kept. */
+            unlisted: {
+                /** @enum {string} */
+                reason: "NAME_NOT_UTF8" | "PATH_TOO_LONG" | "DUPLICATE_NAME";
+                /** Format: int64 */
+                count: number;
+            }[];
+            /** @description The files each language read. */
+            plugins: {
+                plugin: string;
+                /** Format: int64 */
+                files: number;
+            }[];
+            /**
+             * Format: int64
+             * @description Of the files read.
+             */
+            bytes: number;
+            /**
+             * Format: int64
+             * @description Of the files read.
+             */
+            lines: number;
+            /** @description Elements of the repository by category; what is declared outside it and what a framework derives is not counted. Absent when the revision was made without reading declarations. */
+            elements?: {
+                category: components["schemas"]["ElementCategory"];
+                /** Format: int64 */
+                count: number;
+            }[];
+            /** @description Absent when the revision was made without binding names, as `resolution` is. */
+            dependencies?: {
+                category: components["schemas"]["DependencyCategory"];
+                totals: components["schemas"]["DependencyTotals"];
+            }[];
+            /** @description Where every reference in the code ended, in all and by the kind of dependency it would give. Absent when the revision was made without binding names: that is not the same as nothing unresolved. */
+            resolution?: {
+                total: components["schemas"]["ResolutionTally"];
+                byKind: {
+                    kind: string;
+                    tally: components["schemas"]["ResolutionTally"];
+                }[];
+            };
+        };
+        /** @description Every reference ends in exactly one of `exact`, `container`, `candidate`, `external`, `prefix` and `unresolved`, which add up to `references`. */
+        ResolutionTally: {
+            /** Format: int64 */
+            references: number;
+            /** Format: int64 */
+            exact: number;
+            /** Format: int64 */
+            container: number;
+            /** Format: int64 */
+            candidate: number;
+            /**
+             * Format: int64
+             * @description Declared outside the repository.
+             */
+            external: number;
+            /**
+             * Format: int64
+             * @description Parts of a longer qualified name, which name nothing by themselves.
+             */
+            prefix: number;
+            /**
+             * Format: int64
+             * @description The sum of `notFound`, `receiverUnknown` and `tooMany`.
+             */
+            unresolved: number;
+            /** Format: int64 */
+            notFound: number;
+            /** Format: int64 */
+            receiverUnknown: number;
+            /** Format: int64 */
+            tooMany: number;
+        };
+        RevisionFile: {
+            /** @description From the top of the repository. Text from the repository. */
+            path: string;
+            status: components["schemas"]["FileStatus"];
+            /** @description Present exactly when the status is `SKIPPED`. */
+            skipReason?: components["schemas"]["SkipReason"];
+            /**
+             * Format: int64
+             * @description Absent when the size was not read.
+             */
+            bytes?: number;
+            /**
+             * Format: int64
+             * @description Absent when the file was not read; `0` is an empty file.
+             */
+            lines?: number;
+            /**
+             * Format: int64
+             * @description The places the parser could not take. Present with `SYNTAX_ERRORS`.
+             */
+            syntaxErrors?: number;
+            /** @description The language that reads it. Absent for a link or a submodule. */
+            plugin?: string;
+            /**
+             * Format: int32
+             * @description The file's element, when it has one.
+             */
+            elementId?: number;
+        };
+        RevisionFilePage: {
+            items: components["schemas"]["RevisionFile"][];
+            page: components["schemas"]["PageNumber"];
+            pageSize: components["schemas"]["PageSizeValue"];
+            /**
+             * Format: int64
+             * @description Row count after filters, before pagination.
+             */
+            total: number;
+        };
+        ElementRef: {
+            /** Format: int32 */
+            id: number;
+            /** @description Text from the repository. Empty for a declaration that has none, such as an anonymous type. */
+            name: string;
+            /** @description Text from the repository. */
+            qualifiedName: string;
+            /** @description The exact kind, see `listKinds`. */
+            kind: string;
+            category: components["schemas"]["ElementCategory"];
+            /** @description Declared outside the repository. */
+            external: boolean;
+        };
+        ElementSummary: {
+            /**
+             * Format: int32
+             * @description Unique in its revision; another revision numbers its elements anew.
+             */
+            id: number;
+            /**
+             * Format: int32
+             * @description The element it is declared in. Absent at the top.
+             */
+            parentId?: number;
+            /** @description Text from the repository. Empty for a declaration that has none, such as an anonymous type. */
+            name: string;
+            /** @description Text from the repository. */
+            qualifiedName: string;
+            /** @description The exact kind, see `listKinds`. */
+            kind: string;
+            category: components["schemas"]["ElementCategory"];
+            /** @description Declared outside the repository. */
+            external: boolean;
+            /** @description Part of the test code. */
+            test: boolean;
+            origin: components["schemas"]["ElementOrigin"];
+            /** @description On a file only. Without elements, `INDEXED` is empty and the others are not. */
+            fileStatus?: components["schemas"]["FileStatus"];
+            /** @description The file it is written in. Absent when it is written in none. */
+            path?: string;
+            /**
+             * Format: int64
+             * @description The elements inside it, at any depth.
+             */
+            size: number;
+            /** @description What it, or anything inside it, depends on outside it. */
+            dependsOn: components["schemas"]["DependencyTotals"];
+            /** @description What outside it depends on it or anything inside it. */
+            usedBy: components["schemas"]["DependencyTotals"];
+            /**
+             * Format: int64
+             * @description References written in it, or anything inside it, that stayed unresolved.
+             */
+            unresolved: number;
+        };
+        ElementDetail: components["schemas"]["ElementSummary"] & {
+            /** @description The declaration's head as written. Text from the repository. */
+            signature?: string;
+            /** @description The language's own words, as written. */
+            modifiers: string[];
+            /**
+             * @description Who can see it. Absent here and in the three below when the question does not apply or its language does not answer it.
+             * @enum {string}
+             */
+            visibility?: "PUBLIC" | "MODULE" | "NAMESPACE" | "SUBTYPES" | "PRIVATE";
+            /**
+             * @description Whether it can be taken over or replaced.
+             * @enum {string}
+             */
+            abstractness?: "ABSTRACT" | "OPEN" | "FINAL";
+            /** @description Whether a value can change. */
+            mutable?: boolean;
+            /** @description Whether it belongs to the type and not to an instance. */
+            static?: boolean;
+            /** Format: int64 */
+            lineStart?: number;
+            /** Format: int64 */
+            lineEnd?: number;
+            /** @description Why a framework derived it; absent for what a language found. Text from the repository. */
+            evidence?: string;
+            /**
+             * Format: int64
+             * @description The references written in it or anything inside it, resolved or not.
+             */
+            references: number;
+            /** @description The elements around it, the outermost first. For display. */
+            ancestors: components["schemas"]["ElementRef"][];
+        };
+        ElementPage: {
+            items: components["schemas"]["ElementSummary"][];
+            page: components["schemas"]["PageNumber"];
+            pageSize: components["schemas"]["PageSizeValue"];
+            /**
+             * Format: int64
+             * @description Row count after filters, before pagination.
+             */
+            total: number;
+        };
+        DependencyCount: {
+            category: components["schemas"]["DependencyCategory"];
+            /** @description The exact kind, see `listKinds`. */
+            kind: string;
+            certainty: components["schemas"]["Certainty"];
+            /**
+             * Format: int64
+             * @description Places in the code.
+             */
+            count: number;
+        };
+        ElementDependency: {
+            element: components["schemas"]["ElementRef"];
+            counts: components["schemas"]["DependencyCount"][];
+            totals: components["schemas"]["DependencyTotals"];
+        };
+        ElementDependencyPage: {
+            /** @description The level of both ends, to ask `listDependencySites` with. */
+            level: components["schemas"]["Level"];
+            items: components["schemas"]["ElementDependency"][];
+            page: components["schemas"]["PageNumber"];
+            pageSize: components["schemas"]["PageSizeValue"];
+            /**
+             * Format: int64
+             * @description Elements at the other end.
+             */
+            total: number;
+        };
+        DependencySite: {
+            source: components["schemas"]["ElementRef"];
+            target: components["schemas"]["ElementRef"];
+            /** @description The exact kind, see `listKinds`. */
+            kind: string;
+            category: components["schemas"]["DependencyCategory"];
+            certainty: components["schemas"]["Certainty"];
+            /** @description The file. Text from the repository. */
+            path: string;
+            /** Format: int64 */
+            line: number;
+            /** @description Why a framework derived the dependency; absent for one a name in the code states. */
+            note?: string;
+        };
+        DependencySitePage: {
+            items: components["schemas"]["DependencySite"][];
+            /** @description All places behind the dependencies asked for, listed or not. */
+            totals: components["schemas"]["DependencyTotals"];
+            page: components["schemas"]["PageNumber"];
+            pageSize: components["schemas"]["PageSizeValue"];
+            /**
+             * Format: int64
+             * @description Places listed.
+             */
+            total: number;
+        };
+        UnresolvedReference: {
+            /** Format: int32 */
+            id: number;
+            source: components["schemas"]["ElementRef"];
+            /** @description The kind of dependency it would have given. */
+            kind: string;
+            category: components["schemas"]["DependencyCategory"];
+            /** @description The name as written. Text from the repository. */
+            name: string;
+            reason: components["schemas"]["UnresolvedReason"];
+            /**
+             * Format: int64
+             * @description How often it is written in this element.
+             */
+            count: number;
+            /** @description The file of the first such place. Text from the repository. */
+            path: string;
+            /**
+             * Format: int64
+             * @description The line of the first such place.
+             */
+            line: number;
+        };
+        UnresolvedReferencePage: {
+            items: components["schemas"]["UnresolvedReference"][];
+            page: components["schemas"]["PageNumber"];
+            pageSize: components["schemas"]["PageSizeValue"];
+            /**
+             * Format: int64
+             * @description Row count after filters, before pagination.
+             */
+            total: number;
+        };
+        GraphNode: {
+            /** Format: int32 */
+            id: number;
+            /** @description Text from the repository. */
+            name: string;
+            /** @description Text from the repository. */
+            qualifiedName: string;
+            /** @description The exact kind, see `listKinds`. */
+            kind: string;
+            category: components["schemas"]["ElementCategory"];
+            external: boolean;
+            test: boolean;
+            /** @description The nearest element around it of a coarser level, which the graph can frame it in. Absent when there is none. */
+            parent?: {
+                /** Format: int32 */
+                id: number;
+                name: string;
+            };
+            /** @description On a file only. */
+            fileStatus?: components["schemas"]["FileStatus"];
+            dependsOn: components["schemas"]["DependencyTotals"];
+            usedBy: components["schemas"]["DependencyTotals"];
+            /** Format: int64 */
+            unresolved: number;
+        };
+        /** @description All that the dependencies asked for say about one ordered pair of nodes. */
+        GraphEdge: {
+            /** Format: int32 */
+            sourceId: number;
+            /** Format: int32 */
+            targetId: number;
+            counts: {
+                category: components["schemas"]["DependencyCategory"];
+                certainty: components["schemas"]["Certainty"];
+                /**
+                 * Format: int64
+                 * @description Places in the code.
+                 */
+                count: number;
+            }[];
+        };
+        Graph: {
+            level: components["schemas"]["Level"];
+            /**
+             * Format: int32
+             * @description Absent for the whole revision.
+             */
+            scopeId?: number;
+            nodes: components["schemas"]["GraphNode"][];
+            /** @description Ends outside the scope, at the scope's own level. */
+            contextNodes: components["schemas"]["GraphNode"][];
+            edges: components["schemas"]["GraphEdge"][];
+            /**
+             * Format: int64
+             * @description The elements of the level in the scope.
+             */
+            totalNodes: number;
+            /** @description `nodes` holds fewer than `totalNodes`. */
+            truncated: boolean;
+            /** @description Some ends outside the scope were left out. */
+            contextTruncated: boolean;
+            /** @description Some edges between the answered nodes were left out. */
+            edgesTruncated: boolean;
+            /**
+             * Format: int64
+             * @description The references written in the scope, whatever the filters.
+             */
+            references: number;
+            /**
+             * Format: int64
+             * @description Those of `references` that stayed unresolved, so that no edge stands for them.
+             */
+            unresolved: number;
         };
         /** @description RFC 7807 problem detail. Served as `application/problem+json`. */
         ProblemDetail: {
@@ -509,6 +1430,15 @@ export interface components {
                 "application/problem+json": components["schemas"]["ProblemDetail"];
             };
         };
+        /** @description The job has ended: it cannot be cancelled. The problem's `type` is `urn:aleph:problem:index-job-finished`. */
+        IndexJobFinishedConflict: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["ProblemDetail"];
+            };
+        };
         /** @description Throttled — the per-account login lockout is active */
         TooManyRequests: {
             headers: {
@@ -538,11 +1468,27 @@ export interface components {
          * @description Sort spec. Format: `field` (ascending) or `-field` (descending). Multiple fields are
          *     comma-separated, leftmost wins: `sort=-name,email`. The endpoint declares its
          *     sortable-field whitelist; unknown fields are rejected with `400`. `id` ascending is
-         *     always appended as a deterministic tiebreaker.
+         *     always appended as a deterministic tiebreaker. A list that takes one field only says so,
+         *     and more than one is a `400` there.
          */
         Sort: string;
         /** @description Free-text search. The endpoint says which columns it searches. */
         Q: string;
+        ElementId: number;
+        /** @description The level the dependencies are summed at. */
+        Level: components["schemas"]["Level"];
+        /** @description A list of element kinds (`listKinds`). Elements of any of them. */
+        ElementKindFilter: string[];
+        /** @description A list, `category=CALL&category=ACCESS`. Dependencies of any of them. */
+        DependencyCategoryFilter: components["schemas"]["DependencyCategory"][];
+        /** @description A list of dependency kinds (`listKinds`). Any of them. */
+        DependencyKindFilter: string[];
+        /** @description A list. Dependencies of any of these certainties. */
+        CertaintyFilter: components["schemas"]["Certainty"][];
+        /** @description `true` for only what is declared outside the repository, `false` for only what is inside it; absent for both. */
+        ExternalFilter: boolean;
+        /** @description `true` for only test code, `false` for only the rest; absent for both. */
+        TestFilter: boolean;
     };
     requestBodies: never;
     headers: never;
@@ -617,7 +1563,8 @@ export interface operations {
                  * @description Sort spec. Format: `field` (ascending) or `-field` (descending). Multiple fields are
                  *     comma-separated, leftmost wins: `sort=-name,email`. The endpoint declares its
                  *     sortable-field whitelist; unknown fields are rejected with `400`. `id` ascending is
-                 *     always appended as a deterministic tiebreaker.
+                 *     always appended as a deterministic tiebreaker. A list that takes one field only says so,
+                 *     and more than one is a `400` there.
                  */
                 sort?: components["parameters"]["Sort"];
                 /** @description Case-insensitive substring match on the name. */
@@ -893,7 +1840,8 @@ export interface operations {
                  * @description Sort spec. Format: `field` (ascending) or `-field` (descending). Multiple fields are
                  *     comma-separated, leftmost wins: `sort=-name,email`. The endpoint declares its
                  *     sortable-field whitelist; unknown fields are rejected with `400`. `id` ascending is
-                 *     always appended as a deterministic tiebreaker.
+                 *     always appended as a deterministic tiebreaker. A list that takes one field only says so,
+                 *     and more than one is a `400` there.
                  */
                 sort?: components["parameters"]["Sort"];
                 /** @description Free-text search. The endpoint says which columns it searches. */
@@ -1035,6 +1983,476 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    listIndexJobs: {
+        parameters: {
+            query?: {
+                /** @description 1-based page index. Defaults to 1. */
+                page?: components["parameters"]["Page"];
+                /** @description Rows per page. Defaults to 20, maximum 100. */
+                pageSize?: components["parameters"]["PageSize"];
+                /**
+                 * @description Sort spec. Format: `field` (ascending) or `-field` (descending). Multiple fields are
+                 *     comma-separated, leftmost wins: `sort=-name,email`. The endpoint declares its
+                 *     sortable-field whitelist; unknown fields are rejected with `400`. `id` ascending is
+                 *     always appended as a deterministic tiebreaker. A list that takes one field only says so,
+                 *     and more than one is a `400` there.
+                 */
+                sort?: components["parameters"]["Sort"];
+                /** @description Only jobs with this status. */
+                status?: components["schemas"]["IndexJobStatus"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of index jobs */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IndexJobPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    requestIndexJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The job that will index the repository */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IndexJobRequested"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    getIndexJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IndexJob"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    cancelIndexJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The job, cancelled or asked to stop */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IndexJob"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["IndexJobFinishedConflict"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    listKinds: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The declared kinds */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KindList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    getRevision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Revision"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    listRevisionFiles: {
+        parameters: {
+            query?: {
+                /** @description 1-based page index. Defaults to 1. */
+                page?: components["parameters"]["Page"];
+                /** @description Rows per page. Defaults to 20, maximum 100. */
+                pageSize?: components["parameters"]["PageSize"];
+                /**
+                 * @description Sort spec. Format: `field` (ascending) or `-field` (descending). Multiple fields are
+                 *     comma-separated, leftmost wins: `sort=-name,email`. The endpoint declares its
+                 *     sortable-field whitelist; unknown fields are rejected with `400`. `id` ascending is
+                 *     always appended as a deterministic tiebreaker. A list that takes one field only says so,
+                 *     and more than one is a `400` there.
+                 */
+                sort?: components["parameters"]["Sort"];
+                /** @description Free-text search. The endpoint says which columns it searches. */
+                q?: components["parameters"]["Q"];
+                /** @description Only files with this status. */
+                status?: components["schemas"]["FileStatus"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of files */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevisionFilePage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    listElements: {
+        parameters: {
+            query?: {
+                /** @description 1-based page index. Defaults to 1. */
+                page?: components["parameters"]["Page"];
+                /** @description Rows per page. Defaults to 20, maximum 100. */
+                pageSize?: components["parameters"]["PageSize"];
+                /**
+                 * @description Sort spec. Format: `field` (ascending) or `-field` (descending). Multiple fields are
+                 *     comma-separated, leftmost wins: `sort=-name,email`. The endpoint declares its
+                 *     sortable-field whitelist; unknown fields are rejected with `400`. `id` ascending is
+                 *     always appended as a deterministic tiebreaker. A list that takes one field only says so,
+                 *     and more than one is a `400` there.
+                 */
+                sort?: components["parameters"]["Sort"];
+                /** @description Free-text search. The endpoint says which columns it searches. */
+                q?: components["parameters"]["Q"];
+                /** @description Only the elements directly inside this one. */
+                parentId?: number;
+                /** @description A list, `category=TYPE&category=CALLABLE`. Elements of any of them. */
+                category?: components["schemas"]["ElementCategory"][];
+                /** @description A list of element kinds (`listKinds`). Elements of any of them. */
+                kind?: components["parameters"]["ElementKindFilter"];
+                /** @description `true` for only what is declared outside the repository, `false` for only what is inside it; absent for both. */
+                external?: components["parameters"]["ExternalFilter"];
+                /** @description `true` for only test code, `false` for only the rest; absent for both. */
+                test?: components["parameters"]["TestFilter"];
+                /** @description Only elements of this origin. */
+                origin?: components["schemas"]["ElementOrigin"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of elements */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElementPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    getElement: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+                elementId: components["parameters"]["ElementId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElementDetail"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    listElementDependencies: {
+        parameters: {
+            query: {
+                /** @description 1-based page index. Defaults to 1. */
+                page?: components["parameters"]["Page"];
+                /** @description Rows per page. Defaults to 20, maximum 100. */
+                pageSize?: components["parameters"]["PageSize"];
+                /**
+                 * @description Sort spec. Format: `field` (ascending) or `-field` (descending). Multiple fields are
+                 *     comma-separated, leftmost wins: `sort=-name,email`. The endpoint declares its
+                 *     sortable-field whitelist; unknown fields are rejected with `400`. `id` ascending is
+                 *     always appended as a deterministic tiebreaker. A list that takes one field only says so,
+                 *     and more than one is a `400` there.
+                 */
+                sort?: components["parameters"]["Sort"];
+                /** @description `OUTGOING` for what the element depends on, `INCOMING` for what uses it. */
+                direction: "OUTGOING" | "INCOMING";
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+                elementId: components["parameters"]["ElementId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of elements at the other end */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElementDependencyPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    listDependencySites: {
+        parameters: {
+            query: {
+                /** @description 1-based page index. Defaults to 1. */
+                page?: components["parameters"]["Page"];
+                /** @description Rows per page. Defaults to 20, maximum 100. */
+                pageSize?: components["parameters"]["PageSize"];
+                /** @description The level the dependencies are summed at. */
+                level: components["parameters"]["Level"];
+                /** @description The element the dependencies start from. One the revision does not have is `400`. */
+                sourceId: number;
+                /** @description The element they lead to. One the revision does not have is `400`. */
+                targetId: number;
+                /** @description A list, `category=CALL&category=ACCESS`. Dependencies of any of them. */
+                category?: components["parameters"]["DependencyCategoryFilter"];
+                /** @description A list of dependency kinds (`listKinds`). Any of them. */
+                kind?: components["parameters"]["DependencyKindFilter"];
+                /** @description A list. Dependencies of any of these certainties. */
+                certainty?: components["parameters"]["CertaintyFilter"];
+                /** @description `true` for only test code, `false` for only the rest; absent for both. */
+                test?: components["parameters"]["TestFilter"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of places */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DependencySitePage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    listUnresolvedReferences: {
+        parameters: {
+            query?: {
+                /** @description 1-based page index. Defaults to 1. */
+                page?: components["parameters"]["Page"];
+                /** @description Rows per page. Defaults to 20, maximum 100. */
+                pageSize?: components["parameters"]["PageSize"];
+                /**
+                 * @description Sort spec. Format: `field` (ascending) or `-field` (descending). Multiple fields are
+                 *     comma-separated, leftmost wins: `sort=-name,email`. The endpoint declares its
+                 *     sortable-field whitelist; unknown fields are rejected with `400`. `id` ascending is
+                 *     always appended as a deterministic tiebreaker. A list that takes one field only says so,
+                 *     and more than one is a `400` there.
+                 */
+                sort?: components["parameters"]["Sort"];
+                /** @description Free-text search. The endpoint says which columns it searches. */
+                q?: components["parameters"]["Q"];
+                /** @description Only references written in this element or anything inside it. */
+                sourceId?: number;
+                /** @description A list. References left unresolved for any of these reasons. */
+                reason?: components["schemas"]["UnresolvedReason"][];
+                /** @description A list of dependency kinds (`listKinds`). Any of them. */
+                kind?: components["parameters"]["DependencyKindFilter"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of unresolved references */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnresolvedReferencePage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    getGraph: {
+        parameters: {
+            query: {
+                /** @description The level the dependencies are summed at. */
+                level: components["parameters"]["Level"];
+                /** @description Only what is inside this element. */
+                scopeId?: number;
+                /** @description A list, `category=CALL&category=ACCESS`. Dependencies of any of them. */
+                category?: components["parameters"]["DependencyCategoryFilter"];
+                /** @description A list of dependency kinds (`listKinds`). Any of them. */
+                kind?: components["parameters"]["DependencyKindFilter"];
+                /** @description A list. Dependencies of any of these certainties. */
+                certainty?: components["parameters"]["CertaintyFilter"];
+                /** @description `true` for only what is declared outside the repository, `false` for only what is inside it; absent for both. */
+                external?: components["parameters"]["ExternalFilter"];
+                /** @description `true` for only test code, `false` for only the rest; absent for both. */
+                test?: components["parameters"]["TestFilter"];
+                /** @description The most `nodes` to answer with. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The graph */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Graph"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             500: components["responses"]["InternalServerError"];
         };

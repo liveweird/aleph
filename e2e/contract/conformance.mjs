@@ -6,7 +6,7 @@
  * It also records which (operation, status) pairs were answered as the contract says, so a run can
  * fail on the ones nobody exercised.
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import Ajv from "ajv";
 import addFormats from "ajv-formats";
 import { parse } from "yaml";
@@ -60,25 +60,49 @@ export function operationsOf(spec) {
 }
 
 /**
+ * @returns {string[]} The operations the contract declares and the server does not serve yet. The
+ *   list is deleted once it is empty.
+ */
+export function loadPending(file = new URL("../../openapi/pending-operations.json", import.meta.url)) {
+  return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
+}
+
+/**
  * @param {Node} spec
+ * @param {readonly string[]} [pending] Operations not served yet: nothing can exercise them.
  * @returns {string[]} Every declared pair as `operationId status`, without the 500s.
  */
-export function declaredPairs(spec) {
-  return [...operationsOf(spec)].flatMap(([id, operation]) =>
-    Object.keys(operation.responses)
-      .filter((status) => status !== UNPROVOKABLE)
-      .map((status) => `${id} ${status}`),
-  );
+export function declaredPairs(spec, pending = []) {
+  return [...operationsOf(spec)]
+    .filter(([id]) => !pending.includes(id))
+    .flatMap(([id, operation]) =>
+      Object.keys(operation.responses)
+        .filter((status) => status !== UNPROVOKABLE)
+        .map((status) => `${id} ${status}`),
+    );
 }
 
 /**
  * @param {Node} spec
  * @param {Iterable<string>} exercised Pairs as `operationId status`.
+ * @param {readonly string[]} [pending]
  * @returns {string[]} The declared pairs nobody exercised.
  */
-export function missingPairs(spec, exercised) {
+export function missingPairs(spec, exercised, pending = []) {
   const seen = new Set(exercised);
-  return declaredPairs(spec).filter((pair) => !seen.has(pair));
+  return declaredPairs(spec, pending).filter((pair) => !seen.has(pair));
+}
+
+/**
+ * A pending operation that was exercised is a mistake either way: the server serves it and the list
+ * is stale, or a test took the `404` of a route that does not exist for the operation's own.
+ *
+ * @param {Iterable<string>} exercised Pairs as `operationId status`.
+ * @param {readonly string[]} pending
+ * @returns {string[]} The exercised pairs of pending operations.
+ */
+export function pendingExercised(exercised, pending) {
+  return [...new Set(exercised)].filter((pair) => pending.includes(pair.split(" ")[0] ?? ""));
 }
 
 /**

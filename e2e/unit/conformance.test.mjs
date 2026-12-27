@@ -3,7 +3,14 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import test, { after, before } from "node:test";
-import { ContractViolation, createContract, declaredPairs, missingPairs } from "../contract/conformance.mjs";
+import {
+  ContractViolation,
+  createContract,
+  declaredPairs,
+  loadPending,
+  missingPairs,
+  pendingExercised,
+} from "../contract/conformance.mjs";
 
 const problem = {
   description: "problem",
@@ -153,4 +160,21 @@ test("a conforming answer with another status than expected is caught", async ()
 test("the pairs nobody exercised are named, 500 apart", () => {
   assert.deepEqual(declaredPairs(spec), ["getThing 200", "getThing 201", "getThing 204", "getThing 404"]);
   assert.deepEqual(missingPairs(spec, ["getThing 200", "getThing 204", ""]), ["getThing 201", "getThing 404"]);
+});
+
+test("a pending operation is not missed, and every other one still is", () => {
+  assert.deepEqual(declaredPairs(spec, ["getThing"]), []);
+  assert.deepEqual(missingPairs(spec, [], ["getThing"]), []);
+  assert.deepEqual(declaredPairs(spec, ["another"]), declaredPairs(spec));
+  assert.deepEqual(missingPairs(spec, ["getThing 200"], ["another"]), missingPairs(spec, ["getThing 200"]));
+});
+
+test("a pending operation that was exercised is named", () => {
+  const exercised = ["getThing 404", "getThing 404", "other 200", ""];
+  assert.deepEqual(pendingExercised(exercised, ["getThing"]), ["getThing 404"]);
+  assert.deepEqual(pendingExercised(exercised, []), []);
+});
+
+test("no pending list means nothing is pending", () => {
+  assert.deepEqual(loadPending(new URL("no-such-list.json", import.meta.url)), []);
 });

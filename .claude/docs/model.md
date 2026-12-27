@@ -51,6 +51,9 @@ contain, so one graph serves every level. A level groups by the nearest ancestor
 An end with nothing at the asked level is drawn at the nearest coarser one. A dependency whose source is coarser than
 the level is left out, so imports appear from the file level up. Counts stay separate per kind and certainty.
 
+Elements are ranked and sorted by their exact and container dependencies. Candidates are counted beside them and never
+added in.
+
 **Identity and revisions (planned).** An element is known by its containment path and, for a callable, its parameter
 types, so it keeps its identity while its declaration keeps its place and signature. Facts belong to one revision of a
 repository. Every result records the versions of the parser, the plugins and the rules, so a changed formula never looks
