@@ -1,0 +1,114 @@
+namespace aleph.store
+
+priv fn add_repository(name: str, location: str, user_id: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"INSERT INTO repositories (name, location, created_at, created_by_user_id) VALUES ($name, $location, 1, $user_id) RETURNING id".scalar<i64>()?
+}
+
+/// An open job has no `finished_at`, any other one does.
+priv fn add_job(repository_id: i64, status: str, user_id: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    let finished: Option<i64> = if status == "PENDING" || status == "RUNNING" { .None } else { .Some(2) }
+    sql"INSERT INTO index_jobs (repository_id, status, requested_by_user_id, requested_at, finished_at) VALUES ($repository_id, $status, $user_id, 1, ${finished}) RETURNING id".scalar<i64>()?
+}
+
+priv fn add_owner() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"INSERT INTO users (name, email, password_hash) VALUES ('n', 'a@example.test', 'h') RETURNING id".scalar<i64>()?
+}
+
+@tag("db")
+test "an active repository has a name and a location of its own, and a removed one frees both" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = pool_config("${url}&options=-c%20search_path%3Dt_repositories_table") else { assert false; return }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, sql.pg.Open(config) } {
+        sql.exec_script("DROP SCHEMA IF EXISTS t_repositories_table CASCADE; CREATE SCHEMA t_repositories_table")?
+        let _ = sql.migrate(migrations())?
+        let user = add_owner()?
+        let first = add_repository("Aleph", "work/aleph", user)?
+        let same_name: Result<i64, sql.Error> = try add_repository("aleph", "other", user)
+        assert same_name is .Err(sql.Error.UniqueViolation)
+        let same_location: Result<i64, sql.Error> = try add_repository("Other", "work/aleph", user)
+        assert same_location is .Err(sql.Error.UniqueViolation)
+        // Locations are file names: another case is another directory.
+        let _ = add_repository("Upper", "work/Aleph", user)?
+        let unknown_user: Result<i64, sql.Error> = try add_repository("Third", "third", user + 1)
+        assert unknown_user is .Err(sql.Error.ForeignKeyViolation)
+        assert sql"SELECT marked_as_deleted FROM repositories WHERE id = $first".scalar<bool>()? == false
+        let _ = sql"UPDATE repositories SET marked_as_deleted = TRUE WHERE id = $first".exec()?
+        let _ = add_repository("ALEPH", "work/aleph", user)?
+        sql.exec_script("DROP SCHEMA t_repositories_table CASCADE")?
+    }
+}
+
+priv fn add_candidate(location: str, status: str, refusal: Option<str>) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"INSERT INTO repository_candidates (location, status, refusal, seen_at) VALUES ($location, $status, ${refusal}, 1)".exec()?
+}
+
+@tag("db")
+test "a candidate is listed once, and has a known reason exactly when it is refused" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = pool_config("${url}&options=-c%20search_path%3Dt_candidates_table") else { assert false; return }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, sql.pg.Open(config) } {
+        sql.exec_script("DROP SCHEMA IF EXISTS t_candidates_table CASCADE; CREATE SCHEMA t_candidates_table")?
+        let _ = sql.migrate(migrations())?
+        let _ = add_candidate("fine", "OK", .None)?
+        for refusal in ["SYMLINK", "GIT_FILE", "COMMONDIR", "ALTERNATES", "UNREADABLE"] {
+            let _ = add_candidate(refusal, "REFUSED", .Some(refusal.clone()))?
+        }
+        let twice: Result<i64, sql.Error> = try add_candidate("fine", "OK", .None)
+        assert twice is .Err(sql.Error.UniqueViolation)
+        let silent: Result<i64, sql.Error> = try add_candidate("silent", "REFUSED", .None)
+        assert silent is .Err(sql.Error.Constraint)
+        let contradictory: Result<i64, sql.Error> = try add_candidate("both", "OK", .Some("SYMLINK"))
+        assert contradictory is .Err(sql.Error.Constraint)
+        let unknown: Result<i64, sql.Error> = try add_candidate("odd", "REFUSED", .Some("BORING"))
+        assert unknown is .Err(sql.Error.Constraint)
+        let status: Result<i64, sql.Error> = try add_candidate("maybe", "MAYBE", .None)
+        assert status is .Err(sql.Error.Constraint)
+        sql.exec_script("DROP SCHEMA t_candidates_table CASCADE")?
+    }
+}
+
+@tag("db")
+test "a repository has one open index job, a running one has a lease, and a finished one an end" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = pool_config("${url}&options=-c%20search_path%3Dt_index_jobs_table") else { assert false; return }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, sql.pg.Open(config) } {
+        sql.exec_script("DROP SCHEMA IF EXISTS t_index_jobs_table CASCADE; CREATE SCHEMA t_index_jobs_table")?
+        let _ = sql.migrate(migrations())?
+        let user = add_owner()?
+        let repository = add_repository("one", "one", user)?
+        let other = add_repository("two", "two", user)?
+        let job = add_job(repository, "PENDING", user)?
+        assert sql"SELECT attempt || ' ' || max_attempts FROM index_jobs WHERE id = $job".scalar<str>()? == "0 4"
+        let second: Result<i64, sql.Error> = try add_job(repository, "PENDING", user)
+        assert second is .Err(sql.Error.UniqueViolation)
+        let _ = add_job(other, "PENDING", user)?
+        // Finished jobs are history: any number of them, beside the open one.
+        for status in ["SUCCEEDED", "FAILED", "FAILED", "CANCELLED"] { let _ = add_job(repository, status, user)? }
+        let unleased: Result<i64, sql.Error> = try sql"UPDATE index_jobs SET status = 'RUNNING' WHERE id = $job".exec()
+        assert unleased is .Err(sql.Error.Constraint)
+        let endless: Result<i64, sql.Error> = try sql"UPDATE index_jobs SET status = 'RUNNING', lease_owner = 'w' WHERE id = $job".exec()
+        assert endless is .Err(sql.Error.Constraint)
+        let _ = sql"UPDATE index_jobs SET status = 'RUNNING', lease_owner = 'w', lease_until = 2 WHERE id = $job".exec()?
+        let while_running: Result<i64, sql.Error> = try add_job(repository, "PENDING", user)
+        assert while_running is .Err(sql.Error.UniqueViolation)
+        let status: Result<i64, sql.Error> = try add_job(repository, "PAUSED", user)
+        assert status is .Err(sql.Error.Constraint)
+        let attempts: Result<i64, sql.Error> = try sql"UPDATE index_jobs SET max_attempts = 0 WHERE id = $job".exec()
+        assert attempts is .Err(sql.Error.Constraint)
+        let negative: Result<i64, sql.Error> = try sql"UPDATE index_jobs SET attempt = -1 WHERE id = $job".exec()
+        assert negative is .Err(sql.Error.Constraint)
+        // Open or ended, never both and never neither.
+        let ended_and_open: Result<i64, sql.Error> = try sql"UPDATE index_jobs SET finished_at = 3 WHERE id = $job".exec()
+        assert ended_and_open is .Err(sql.Error.Constraint)
+        for status in ["SUCCEEDED", "FAILED", "CANCELLED"] {
+            let endless: Result<i64, sql.Error> = try sql"UPDATE index_jobs SET status = $status WHERE id = $job".exec()
+            assert endless is .Err(sql.Error.Constraint)
+        }
+        let _ = sql"UPDATE index_jobs SET status = 'SUCCEEDED', finished_at = 3 WHERE id = $job".exec()?
+        let orphan: Result<i64, sql.Error> = try add_job(other + 100, "SUCCEEDED", user)
+        assert orphan is .Err(sql.Error.ForeignKeyViolation)
+        let stranger: Result<i64, sql.Error> = try add_job(other, "SUCCEEDED", user + 1)
+        assert stranger is .Err(sql.Error.ForeignKeyViolation)
+        sql.exec_script("DROP SCHEMA t_index_jobs_table CASCADE")?
+    }
+}

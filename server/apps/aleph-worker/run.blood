@@ -1,10 +1,12 @@
-/// The worker's life: wait for the schema, then work until a signal says stop.
+/// The worker's life: wait for the schema, then work until a signal says stop. It is one thread, so
+/// long work gives way between its steps (`Duty.tick`).
 namespace aleph_worker
 
 @derive(Copy)
 pub enum Ready { Yes, Stopped, GaveUp }
 
 priv const BEAT_NS: u64 = 15_000_000_000
+priv const SCAN_NS: u64 = 60_000_000_000
 
 /// Waits until the API has migrated the database. The worker never migrates.
 pub fn wait_for_schema(signals: std.sys.SignalWatcher, attempts: u64, pause_ns: u64) -> Ready needs { sql.Db, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
@@ -17,12 +19,71 @@ pub fn wait_for_schema(signals: std.sys.SignalWatcher, attempts: u64, pause_ns: 
     .GaveUp
 }
 
-/// Gives a sign of life every 15 seconds. A database outage is logged and does not end the worker.
-pub fn run(signals: std.sys.SignalWatcher) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
-    let started_at = now_ms()
-    while true {
-        let beaten: Result<(), sql.Error> = try beat(started_at)
-        if beaten is .Err(_) { std.sys.Stdio.eprintln("level=warn heartbeat=failed") }
-        if std.sys.Signals.wait(signals, .Some(BEAT_NS))? is .Some(_) { return }
+/// Works until a stop signal: a sign of life every 15 seconds, and a scan of `repos_root` every
+/// 60 seconds. A database outage is logged and does not end the worker.
+pub fn run(signals: std.sys.SignalWatcher, repos_root: str) needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    let duty = Duty.new(repos_root)
+    while duty.turn(signals)? is .Some(pause) {
+        if std.sys.Signals.wait(signals, .Some(pause))? is .Some(_) { return }
     }
+}
+
+/// What the worker owes and when. Due times are nanoseconds of the monotonic clock.
+pub struct Duty {
+    priv repos_root: str,
+    priv started_at: i64,
+    priv beat_due: u64,
+    priv scan_due: u64,
+    /// The last scan's summary, logged again only when it changes.
+    priv summary: str,
+}
+
+/// Everything is due at once.
+pub fn Duty.new(repos_root: str) -> Duty needs { std.sys.Clock } {
+    Duty { repos_root: repos_root.clone(), started_at: now_ms(), beat_due: 0, scan_due: 0, summary: "" }
+}
+
+/// Does what is due. Answers the nanoseconds until something else is, or `None` on a stop signal.
+pub fn Duty.turn(mut duty: Duty, signals: std.sys.SignalWatcher) -> Option<u64> needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    if duty.tick(signals)? { return .None }
+    if std.sys.Clock.now() >= duty.scan_due {
+        if !duty.scan(signals)? { return .None }
+        duty.scan_due = std.sys.Clock.now() + SCAN_NS
+    }
+    let next = if duty.beat_due < duty.scan_due { duty.beat_due } else { duty.scan_due }
+    .Some(next.saturating_sub(std.sys.Clock.now()))
+}
+
+/// Beats when a beat is due, and says whether a stop signal arrived. Long work calls it between
+/// its steps.
+priv fn Duty.tick(mut duty: Duty, signals: std.sys.SignalWatcher) -> bool needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    if std.sys.Signals.try_recv(signals)? is .Some(_) { return true }
+    if std.sys.Clock.now() >= duty.beat_due {
+        let beaten: Result<(), sql.Error> = try beat(duty.started_at)
+        if beaten is .Err(_) { std.sys.Stdio.eprintln("level=warn heartbeat=failed") }
+        duty.beat_due = std.sys.Clock.now() + BEAT_NS
+    }
+    false
+}
+
+/// Scans the folder and records what it holds. False when a stop signal cut it short; then
+/// nothing is recorded, because part of a scan would drop repositories that are still there.
+pub fn Duty.scan(mut duty: Duty, signals: std.sys.SignalWatcher) -> bool needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    let scan = Scan.new(duty.repos_root)
+    while scan.step() {
+        if duty.tick(signals)? { return false }
+    }
+    let recorded: Result<(), sql.Error> = try record(scan.candidates.view_of(), now_ms())
+    if recorded is .Err(_) { std.sys.Stdio.eprintln("level=warn scan=not_recorded") }
+    let refused: u64 = 0
+    for candidate in scan.candidates.view_of() {
+        if candidate.refusal is .Some(_) { refused += 1 }
+    }
+    // Counts only: a folder name may hold anything, a line break included.
+    let summary = "level=info scan=done directories=${scan.directories()} candidates=${scan.candidates.len()} refused=${refused} unnamed=${scan.unnamed} cut_off=${scan.cut_off} root_unreadable=${scan.root_unreadable}"
+    if summary != duty.summary {
+        std.sys.Stdio.eprintln(summary)
+        duty.summary = summary
+    }
+    true
 }

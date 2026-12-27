@@ -1,0 +1,216 @@
+// listRepositoryCandidates: 200, 401, 403. listRepositories: 200, 400, 401. createRepository: 201,
+// 400, 401, 403, 409. getRepository: 200, 400, 401, 404. updateRepository: 204, 400, 401, 403, 404,
+// 409. deleteRepository: 204, 400, 401, 403, 404.
+//
+// One file, because a location is registered once at a time and Node runs the files side by side.
+// The candidates are the folders of fixtures/repos.sh, as the running worker found them.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { setTimeout as pause } from "node:timers/promises";
+import { admin, BAD_IDS, BASE_URL, BOGUS_TOKEN, call, NO_SUCH_ID, newSession, unique } from "./support.mjs";
+
+/** What can be registered. */
+const FIT = ["bare.git", "group/nested", "plain", "with space"];
+/** What the worker or the API refuses, and why. */
+const REFUSED = {
+  borrowing: "ALTERNATES",
+  "gpj\\u202e": "UNSAFE_NAME",
+  "linked-dir": "SYMLINK",
+  "linked-ref": "SYMLINK",
+  locked: "UNREADABLE",
+  worktree: "GIT_FILE",
+};
+
+/** @typedef {{ location: string, status: string, refusal?: string }} Candidate */
+/** @typedef {{ id: number, name: string, location: string, createdAt: number }} Repository */
+
+/** @returns {Promise<Candidate[]>} */
+async function candidates() {
+  const { token } = await admin();
+  return (await call("listRepositoryCandidates", { token, expect: 200 })).body.items;
+}
+
+/** @param {Record<string, string | number>} query */
+async function list(query = {}) {
+  const { token } = await admin();
+  return (await call("listRepositories", { token, query, expect: 200 })).body;
+}
+
+/**
+ * Registers a repository and removes it when the test ends.
+ *
+ * @param {import("node:test").TestContext} t
+ * @param {string} location
+ * @param {string} [name]
+ * @returns {Promise<Repository>}
+ */
+async function registered(t, location, name = `E2E ${unique()}`) {
+  const { token } = await admin();
+  const { body } = await call("createRepository", { token, body: { name, location }, expect: 201 });
+  t.after(() => remove(body.id));
+  return body;
+}
+
+/** @param {number} id */
+async function remove(id) {
+  const { token } = await admin();
+  const read = await call("getRepository", { token, params: { id } });
+  if (read.status === 200) await call("deleteRepository", { token, params: { id }, expect: 204 });
+}
+
+test.before(async () => {
+  // The worker scans at its start, then every minute.
+  for (let second = 0; second < 70; second += 1) {
+    if ((await candidates()).length === FIT.length + Object.keys(REFUSED).length) break;
+    await pause(1000);
+  }
+  // A run that was cut short may have left the fixtures registered.
+  const { items } = await list({ pageSize: 100 });
+  for (const repository of /** @type {Repository[]} */ (items)) {
+    if (FIT.includes(repository.location)) await remove(repository.id);
+  }
+});
+
+test("the candidates are what the worker found, those that fit first", async () => {
+  const items = await candidates();
+  assert.deepEqual(
+    items.map((item) => item.status),
+    [...FIT.map(() => "OK"), ...Object.keys(REFUSED).map(() => "REFUSED")],
+  );
+  assert.deepEqual(items.filter((item) => item.status === "OK").map((item) => item.location).sort(), FIT);
+  assert.ok(items.every((item) => (item.status === "OK") === (item.refusal === undefined)));
+  const refused = items.filter((item) => item.status === "REFUSED").map((item) => [item.location, item.refusal]);
+  assert.deepEqual(Object.fromEntries(refused), REFUSED);
+});
+
+test("a registered candidate is returned at its Location, without a path of the host", async (t) => {
+  const { token } = await admin();
+  const name = `E2E ${unique()}`;
+  const created = await call("createRepository", { token, body: { name: `  ${name} `, location: "with space" }, expect: 201 });
+  const { id, createdAt } = created.body;
+  t.after(() => remove(id));
+
+  assert.deepEqual(created.body, { id, name, location: "with space", createdAt });
+  assert.ok(Math.abs(Date.now() - createdAt) < 60_000, "createdAt is now");
+  const location = created.headers.get("location");
+  assert.ok(location, "201 carries a Location header");
+  assert.equal(new URL(location, BASE_URL).pathname, `/api/v1/repositories/${id}`);
+  assert.deepEqual((await call("getRepository", { token, params: { id }, expect: 200 })).body, created.body);
+
+  // Every signed-in user reads.
+  const { token: theirs } = await newSession();
+  assert.deepEqual((await call("getRepository", { token: theirs, params: { id }, expect: 200 })).body, created.body);
+  const found = await call("listRepositories", { token: theirs, query: { q: name.toUpperCase() }, expect: 200 });
+  assert.deepEqual(found.body, { items: [created.body], page: 1, pageSize: 20, total: 1 });
+});
+
+test("only a candidate with status OK is registered", async () => {
+  const { token } = await admin();
+  const locations = [...Object.keys(REFUSED), "gpj\u202e", "linked-file", "deep/one/two/three", "missing", "", "./plain", "plain/", "Plain", "/repos/plain"];
+  const tag = unique();
+  for (const location of locations) {
+    await call("createRepository", { token, body: { name: `${tag} ${unique()}`, location }, expect: 400 });
+  }
+  for (const name of ["", "   ", "n".repeat(101), "a\nb", "a\u202eb"]) {
+    await call("createRepository", { token, body: { name, location: "plain" }, expect: 400 });
+  }
+  await call("createRepository", { token, body: { name: tag }, expect: 400 });
+  await call("createRepository", { token, rawBody: "{ not json", expect: 400 });
+  assert.equal((await list({ q: tag })).total, 0);
+});
+
+test("a name or a location that is held is 409, and the type tells which", async (t) => {
+  const { token } = await admin();
+  const first = await registered(t, "plain");
+  const second = await registered(t, "bare.git");
+
+  /**
+   * @param {string} name
+   * @param {string} location
+   */
+  const taken = async (name, location) =>
+    (await call("createRepository", { token, body: { name, location }, expect: 409 })).body.type;
+  assert.equal(await taken(first.name.toUpperCase(), "group/nested"), "urn:aleph:problem:repository-name-taken");
+  assert.equal(await taken(`E2E ${unique()}`, "plain"), "urn:aleph:problem:repository-location-taken");
+  assert.equal(await taken(first.name, "plain"), "urn:aleph:problem:repository-location-taken");
+
+  const renamed = await call("updateRepository", { token, params: { id: second.id }, body: { name: first.name }, expect: 409 });
+  assert.equal(renamed.body.type, "urn:aleph:problem:repository-name-taken");
+});
+
+test("the list is searched, sorted and paged", async (t) => {
+  const tag = unique();
+  const first = await registered(t, "plain", `${tag} c`);
+  const second = await registered(t, "bare.git", `${tag} a`);
+  const third = await registered(t, "group/nested", `${tag} b`);
+  /** @param {{ items: Repository[] }} page */
+  const ids = (page) => page.items.map((repository) => repository.id);
+
+  assert.deepEqual(ids(await list({ q: tag })), [first.id, second.id, third.id], "sorted by id unless asked otherwise");
+  assert.deepEqual(ids(await list({ q: tag, sort: "name" })), [second.id, third.id, first.id]);
+  assert.deepEqual(ids(await list({ q: tag, sort: "-name" })), [first.id, third.id, second.id]);
+  const last = await list({ q: tag, page: 2, pageSize: 2 });
+  assert.deepEqual([last.total, last.page, last.pageSize, ids(last)], [3, 2, 2, [third.id]]);
+  assert.equal((await list({ q: tag, page: 9 })).total, 3);
+  assert.equal((await list({ q: `${tag}%` })).total, 0);
+});
+
+test("a query outside the declared limits is 400", async () => {
+  const { token } = await admin();
+  /** @type {Record<string, string | number>[]} */
+  const bad = [{ pageSize: 101 }, { pageSize: 0 }, { page: 0 }, { sort: "location" }, { sort: "createdAt" }, { q: "\0" }];
+  for (const query of bad) await call("listRepositories", { token, query, expect: 400 });
+});
+
+test("a repository is renamed, then removed, and its location is free again", async (t) => {
+  const { token } = await admin();
+  const repository = await registered(t, "group/nested");
+  const params = { id: repository.id };
+  const name = `E2E ${unique()}`;
+
+  await call("updateRepository", { token, params, body: { name }, expect: 204 });
+  assert.deepEqual((await call("getRepository", { token, params, expect: 200 })).body, { ...repository, name });
+  await call("updateRepository", { token, params, body: { name: "  " }, expect: 400 });
+  await call("updateRepository", { token, params, rawBody: "{ not json", expect: 400 });
+
+  await call("deleteRepository", { token, params, expect: 204 });
+  await call("getRepository", { token, params, expect: 404 });
+  await call("updateRepository", { token, params, body: { name }, expect: 404 });
+  await call("deleteRepository", { token, params, expect: 404 });
+  assert.equal((await list({ q: name })).total, 0);
+  const again = await registered(t, "group/nested", name);
+  assert.notEqual(again.id, repository.id);
+});
+
+test("an id that is none is 400, and one nothing has is 404", async () => {
+  const { token } = await admin();
+  for (const id of BAD_IDS) {
+    await call("getRepository", { token, params: { id }, expect: 400 });
+    await call("updateRepository", { token, params: { id }, body: { name: "n" }, expect: 400 });
+    await call("deleteRepository", { token, params: { id }, expect: 400 });
+  }
+  await call("getRepository", { token, params: { id: NO_SUCH_ID }, expect: 404 });
+});
+
+test("without a session everything is 401, before anything else is looked at", async () => {
+  const params = { id: "abc" };
+  await call("listRepositoryCandidates", { expect: 401 });
+  await call("listRepositories", { token: BOGUS_TOKEN, query: { pageSize: 101 }, expect: 401 });
+  await call("createRepository", { rawBody: "{ not json", expect: 401 });
+  await call("getRepository", { params, expect: 401 });
+  await call("updateRepository", { params, rawBody: "{ not json", expect: 401 });
+  await call("deleteRepository", { params, expect: 401 });
+});
+
+test("a regular user changes nothing and sees no candidates", async (t) => {
+  const repository = await registered(t, "plain");
+  const { token } = await newSession();
+  const params = { id: repository.id };
+  await call("listRepositoryCandidates", { token, expect: 403 });
+  await call("createRepository", { token, body: { name: unique(), location: "bare.git" }, expect: 403 });
+  await call("createRepository", { token, rawBody: "{ not json", expect: 403 });
+  await call("updateRepository", { token, params, body: { name: unique() }, expect: 403 });
+  await call("updateRepository", { token, params: { id: "abc" }, rawBody: "{ not json", expect: 403 });
+  await call("deleteRepository", { token, params, expect: 403 });
+  assert.deepEqual((await call("getRepository", { token, params, expect: 200 })).body, repository);
+});

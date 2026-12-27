@@ -1,0 +1,158 @@
+/// The operations on repositories. Who may call each is in `routes.blood`.
+namespace aleph_api
+
+priv const BAD_REPOSITORY_NAME: str = "The name must not be blank, hold control or bidirectional characters or be longer than 100 characters"
+priv const NOT_A_CANDIDATE: str = "location must be that of a repository listed with status OK"
+priv const REPOSITORY_NAME_TAKEN: str = "Another repository has this name"
+priv const LOCATION_TAKEN: str = "A repository already has this location"
+
+@derive(std.Json)
+priv struct CandidateResponse {
+    location: str,
+    status: str,
+    @std.Json(omit_empty) refusal: Option<str>,
+}
+
+@derive(std.Json)
+priv struct CandidateList {
+    items: Vec<CandidateResponse>,
+}
+
+@derive(std.Json)
+priv struct RepositoryResponse {
+    id: i64,
+    name: str,
+    location: str,
+    @std.Json(rename: "createdAt") created_at: i64,
+}
+
+@derive(std.Json)
+priv struct RepositoryPage {
+    items: Vec<RepositoryResponse>,
+    page: u64,
+    @std.Json(rename: "pageSize") page_size: u64,
+    total: i64,
+}
+
+@derive(std.Json)
+priv struct RepositoryCreateRequest {
+    name: str,
+    location: str,
+}
+
+@derive(std.Json)
+priv struct RepositoryUpdateRequest {
+    name: str,
+}
+
+priv fn repository_response(repository: RepositoryRecord) -> RepositoryResponse {
+    RepositoryResponse { id: repository.id, name: repository.name.clone(), location: repository.location.clone(), created_at: repository.created_at }
+}
+
+priv fn no_such_repository() -> http.Response { http.problem(404, "No such repository") }
+
+/// A candidate as it is shown. A name with a character that could mislead is written out, and
+/// refused whatever the scan found.
+priv fn candidate_response(candidate: CandidateRecord) -> CandidateResponse {
+    let shown = printable(candidate.location)
+    if shown != candidate.location { return CandidateResponse { location: shown, status: "REFUSED", refusal: .Some("UNSAFE_NAME") } }
+    let refusal: Option<str> = match candidate.refusal {
+        .Some(reason) => .Some(reason.clone()),
+        .None => .None,
+    }
+    CandidateResponse { location: shown, status: candidate.status.clone(), refusal }
+}
+
+pub fn list_repository_candidates() -> http.Response needs { sql.Db } fails { sql.Error } {
+    let scanned = scanned_candidates()?
+    let items: Vec<CandidateResponse> = []
+    // Those that can be registered first, also after some were refused for their name.
+    for wanted in ["OK", "REFUSED"] {
+        for candidate in scanned.view_of() {
+            let shown = candidate_response(candidate)
+            if shown.status == wanted { items.push(move shown) }
+        }
+    }
+    http.Response.json(200, CandidateList { items })
+}
+
+pub fn list_repositories(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let query: str = try { std.bytes.to_str(req.query())? } catch {
+        std.Malformed { .. } => return bad_request("The query cannot be read"),
+    }
+    let page: PageRequest = match page_request(query, ["id", "name"]) {
+        .Ok(found) => move found,
+        .Err(why) => return bad_request(why),
+    }
+    let search: Option<str> = match query_value(query, "q") {
+        .Absent => .None,
+        .Given(text) => .Some(text.clone()),
+        .Unreadable => return bad_request("q cannot be read"),
+    }
+    let found = page_of_repositories(search, page)?
+    let items: Vec<RepositoryResponse> = []
+    for repository in found.repositories.view_of() { items.push(repository_response(repository)) }
+    http.Response.json(200, RepositoryPage { items, page: page.page, page_size: page.page_size, total: found.total })
+}
+
+pub fn get_repository(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let id: i64 = match path_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    let .Some(repository) = find_repository(id)? else { return no_such_repository() }
+    http.Response.json(200, repository_response(repository))
+}
+
+pub fn create_repository(who: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, Audit } fails { sql.Error } {
+    let .Some(request) = json_body<RepositoryCreateRequest>(req) else { return bad_request("The body must be a repository with name and location") }
+    let .Some(name) = repository_name(request.name) else { return bad_request(BAD_REPOSITORY_NAME) }
+    // A location with such a character is listed as refused, so it is not one to register.
+    if printable(request.location) != request.location { return bad_request(NOT_A_CANDIDATE) }
+    let new = NewRepository { name, location: request.location.clone(), user_id: who.user_id, now: now_ms() }
+    match register_repository(new)? {
+        .Added { id, job_id } => {
+            Audit.record("repository.created", [("by_user_id", "${who.user_id}"), ("repository_id", "${id}"), ("name", new.name.clone()), ("location", new.location.clone()), ("job_id", "${job_id}")])
+            let stored = RepositoryRecord { id, name: new.name.clone(), location: new.location.clone(), created_at: new.now }
+            http.Response.json(201, repository_response(stored)).with_header("Location", "/api/v1/repositories/${id}")
+        },
+        .NotCandidate => bad_request(NOT_A_CANDIDATE),
+        .NameTaken => conflict("repository-name-taken", REPOSITORY_NAME_TAKEN),
+        .LocationTaken => conflict("repository-location-taken", LOCATION_TAKEN),
+    }
+}
+
+pub fn update_repository(who: Principal, req: http.Request) -> http.Response needs { sql.Db, Audit } fails { sql.Error } {
+    let id: i64 = match path_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    let .Some(request) = json_body<RepositoryUpdateRequest>(req) else { return bad_request("The body must be a repository with a name") }
+    let .Some(name) = repository_name(request.name) else { return bad_request(BAD_REPOSITORY_NAME) }
+    match rename_repository(id, name)? {
+        .Renamed(before) => {
+            if before != name {
+                Audit.record("repository.renamed", [("by_user_id", "${who.user_id}"), ("repository_id", "${id}"), ("name_from", before.clone()), ("name_to", name.clone())])
+            }
+            http.Response.no_content()
+        },
+        .NotFound => no_such_repository(),
+        .NameTaken => conflict("repository-name-taken", REPOSITORY_NAME_TAKEN),
+    }
+}
+
+pub fn delete_repository(who: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, Audit } fails { sql.Error } {
+    let id: i64 = match path_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    match remove_repository(id, now_ms())? {
+        .Removed(job) => {
+            let fields: Vec<(str, str)> = [("by_user_id", "${who.user_id}"), ("repository_id", "${id}")]
+            if job is .Some(job_id) { fields.push(("cancelled_job_id", "${job_id}")) }
+            Audit.record("repository.deleted", fields.view_of())
+            http.Response.no_content()
+        },
+        .NotFound => no_such_repository(),
+    }
+}

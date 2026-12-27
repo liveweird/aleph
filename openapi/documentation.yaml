@@ -4,7 +4,8 @@ info:
   version: 1.0.0
   description: |
     Session-authenticated REST API for Aleph, a static code analyzer. It exposes the
-    authentication surface (sign-in, sign-out) and admin-managed user accounts.
+    authentication surface (sign-in, sign-out), admin-managed user accounts and the
+    repositories Aleph analyzes.
 
     Authentication: `POST /api/v1/login` issues an opaque, random bearer token backed by a
     server-side session; only a SHA-256 digest of the token is stored. Send it as
@@ -16,7 +17,9 @@ info:
     Authorization model: every user is implicitly a regular user; additional global roles
     (`ADMIN`) are carried as the `roles` array and only ever ADD privileges on top of that
     baseline. `ADMIN` is the management role and owns the `/users` surface; a regular user
-    reads only their own account and changes only their own language and password.
+    reads only their own account and changes only their own language and password. Every
+    signed-in user lists and reads repositories; only `ADMIN` sees the candidates and
+    registers, renames and removes a repository.
     Authorization is evaluated before the request is validated.
 
     Before a request is routed, the server can refuse it whatever the operation. These answers
@@ -39,6 +42,7 @@ security:
 tags:
   - name: auth
   - name: users
+  - name: repositories
 
 paths:
   /api/v1/login:
@@ -312,6 +316,157 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
+  /api/v1/repository-candidates:
+    get:
+      tags: [repositories]
+      operationId: listRepositoryCandidates
+      summary: List the Git repositories found under the mounted folder
+      description: |
+        ADMIN only. What the worker found in the folder of repositories at its last scan (it scans at
+        its start, then every minute): each with its location relative to that folder, and whether it
+        can be registered. No path of the host is ever part of an answer.
+
+        Unpaged, at most 500 entries: those with status `OK` first, then the refused ones, each group
+        ordered by location. A registered repository stays listed.
+
+        A location that holds a control or bidirectional character is listed as `REFUSED` with refusal
+        `UNSAFE_NAME`, each such character written as the six characters `\uXXXX`. It cannot be
+        registered.
+      responses:
+        '200':
+          description: The candidates of the last scan
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepositoryCandidateList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+
+  /api/v1/repositories:
+    get:
+      tags: [repositories]
+      operationId: listRepositories
+      summary: List repositories
+      description: |
+        Any signed-in user.
+
+        Supports offset pagination, sorting and search.
+
+        - Sortable fields: `id`, `name`. Default sort is `id` ascending; `id` ascending is always
+          appended as a deterministic tiebreaker.
+        - `q` (optional) - case-insensitive substring match on the name.
+
+        Removed repositories are never listed.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Sort'
+        - $ref: '#/components/parameters/Q'
+      responses:
+        '200':
+          description: A page of repositories
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepositoryPage'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+    post:
+      tags: [repositories]
+      operationId: createRepository
+      summary: Register a repository
+      description: |
+        ADMIN only. Registers one of the candidates: `location` must be exactly the location of a
+        candidate with status `OK` (see `GET /api/v1/repository-candidates`). Its first index job is
+        queued. A name (whatever its case) or a location that an existing repository holds is a `409`;
+        the problem's `type` tells the two apart. A removed repository frees both.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RepositoryCreateRequest'
+      responses:
+        '201':
+          description: Registered
+          headers:
+            Location:
+              required: true
+              schema: { type: string }
+              description: URL of the new repository resource
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepositoryResponse'
+        '400':
+          description: >-
+            Validation error (a blank or too long name, a name with a control or bidirectional
+            character, a location that is not a candidate with status `OK`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetail' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/RepositoryCreateConflict' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+
+  /api/v1/repositories/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [repositories]
+      operationId: getRepository
+      summary: Fetch a repository
+      description: Any signed-in user.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepositoryResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+    put:
+      tags: [repositories]
+      operationId: updateRepository
+      summary: Rename a repository
+      description: |
+        ADMIN only. The name is the only thing that changes: the location of a repository is fixed
+        when it is registered. A name another repository holds, whatever its case, is a `409`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RepositoryUpdateRequest'
+      responses:
+        '204': { description: Renamed }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/RepositoryNameTakenConflict' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+    delete:
+      tags: [repositories]
+      operationId: deleteRepository
+      summary: Remove a repository
+      description: |
+        ADMIN only, soft delete: the repository disappears from every answer, and its name and
+        location are free again. Nothing in the folder is touched. Its open index job is cancelled.
+      responses:
+        '204': { description: Removed }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -349,6 +504,13 @@ components:
         sortable-field whitelist; unknown fields are rejected with `400`. `id` ascending is
         always appended as a deterministic tiebreaker.
 
+    Q:
+      name: q
+      in: query
+      required: false
+      schema: { type: string }
+      description: Free-text search. The endpoint says which columns it searches.
+
   responses:
     BadRequest:
       description: Malformed request
@@ -383,6 +545,22 @@ components:
         `urn:aleph:problem:email-taken` when the email belongs to another active account,
         `urn:aleph:problem:last-administrator` when the update would demote the last active
         administrator. Clients decide by `type`, never by `detail`.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ProblemDetail' }
+    RepositoryNameTakenConflict:
+      description: >-
+        Another repository has the name. The problem's `type` is
+        `urn:aleph:problem:repository-name-taken`.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ProblemDetail' }
+    RepositoryCreateConflict:
+      description: >-
+        The repository was not registered. The problem's `type` says why:
+        `urn:aleph:problem:repository-location-taken` when a repository already has the location
+        (reported when both are taken), `urn:aleph:problem:repository-name-taken` when another one
+        has the name. Clients decide by `type`, never by `detail`.
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/ProblemDetail' }
@@ -554,6 +732,94 @@ components:
           description: >-
             Required when the caller changes their OWN password (even an admin); omitted
             for an admin resetting somebody else's.
+
+    RepositoryCandidate:
+      type: object
+      required: [location, status]
+      properties:
+        location:
+          type: string
+          description: >-
+            Relative to the folder of repositories, with `/` between folders; `.` when that folder is a
+            repository itself. It is a file name chosen by whoever made the folder: treat it as
+            untrusted text.
+        status:
+          type: string
+          enum: [OK, REFUSED]
+          description: '`OK` when it can be registered.'
+        refusal:
+          type: string
+          enum: [SYMLINK, GIT_FILE, COMMONDIR, ALTERNATES, UNREADABLE, UNSAFE_NAME]
+          description: >-
+            Why it is refused; absent when the status is `OK`. `SYMLINK`, `GIT_FILE`, `COMMONDIR` and
+            `ALTERNATES` could lead the reader out of the folder, `UNREADABLE` may not be read, and
+            `UNSAFE_NAME` holds a control or bidirectional character.
+
+    RepositoryCandidateList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 500
+          items:
+            $ref: '#/components/schemas/RepositoryCandidate'
+
+    RepositoryCreateRequest:
+      type: object
+      required: [name, location]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: >-
+            Surrounding whitespace is trimmed; what remains must not be blank and must hold no control
+            or bidirectional character.
+        location:
+          type: string
+          maxLength: 1024
+          description: The location of a candidate with status `OK`, exactly as listed.
+
+    RepositoryUpdateRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: The same rules as `RepositoryCreateRequest.name`.
+
+    RepositoryResponse:
+      type: object
+      required: [id, name, location, createdAt]
+      properties:
+        id: { type: integer, format: int32, minimum: 0 }
+        name: { type: string }
+        location:
+          type: string
+          description: Relative to the folder of repositories, as in `RepositoryCandidate.location`.
+        createdAt:
+          type: integer
+          format: int64
+          description: When it was registered, as Unix epoch milliseconds.
+
+    RepositoryPage:
+      type: object
+      required: [items, page, pageSize, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RepositoryResponse'
+        page: { $ref: '#/components/schemas/PageNumber' }
+        pageSize: { $ref: '#/components/schemas/PageSizeValue' }
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Row count after the search, before pagination.
 
     ProblemDetail:
       type: object

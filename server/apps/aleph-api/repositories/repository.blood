@@ -1,0 +1,159 @@
+/// The repository tables as the API reads and writes them. A removed repository is only marked, so
+/// every query says which rows it means. The worker writes the candidates, the API only reads them.
+namespace aleph_api
+
+priv const MAX_CANDIDATES: i64 = 500
+
+@derive(sql.Row)
+pub struct CandidateRecord {
+    pub location: str,
+    pub status: str,
+    pub refusal: Option<str>,
+}
+
+/// The last scan, at most 500 of it: those that can be indexed first, so the cap cuts refused ones.
+pub fn scanned_candidates() -> Vec<CandidateRecord> needs { sql.Db } fails { sql.Error } {
+    let limit = MAX_CANDIDATES
+    sql"SELECT location, status, refusal FROM repository_candidates ORDER BY status, location LIMIT ${limit}".query_as<CandidateRecord>()?
+}
+
+@derive(sql.Row)
+pub struct RepositoryRecord {
+    pub id: i64,
+    pub name: str,
+    pub location: str,
+    pub created_at: i64,
+}
+
+pub struct NewRepository {
+    pub name: str,
+    pub location: str,
+    pub user_id: i64,
+    pub now: i64,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Registration {
+    Added { id: i64, job_id: i64 },
+    /// No candidate with status OK has the location.
+    NotCandidate,
+    NameTaken,
+    LocationTaken,
+}
+
+/// Adds a repository for a location the last scan found fit, and queues its first index job.
+pub fn register_repository(new: NewRepository) -> Registration needs { sql.Db } fails { sql.Error } {
+    try { sql.tx_write(|mut tx| -> Registration {
+        // Read without a row lock. A locking read would wait for a scan that is being recorded,
+        // which deletes every row, and then find none.
+        let found: Option<i64> = tx.scalar_opt<i64>(sql"SELECT 1 FROM repository_candidates WHERE location = ${new.location} AND status = 'OK'")?
+        if found is .None { return .NotCandidate }
+        let id = tx.scalar<i64>(sql"INSERT INTO repositories (name, location, created_at, created_by_user_id) VALUES (${new.name}, ${new.location}, ${new.now}, ${new.user_id}) RETURNING id")?
+        let job_id = tx.scalar<i64>(sql"INSERT INTO index_jobs (repository_id, status, requested_by_user_id, requested_at) VALUES ($id, 'PENDING', ${new.user_id}, ${new.now}) RETURNING id")?
+        .Added { id, job_id }
+    })? } catch {
+        // The error does not say which of the two unique indexes refused.
+        sql.Error.UniqueViolation => if has_location(new.location)? { .LocationTaken } else { .NameTaken },
+        e => fail e,
+    }
+}
+
+priv fn has_location(location: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS (SELECT 1 FROM repositories WHERE location = $location AND NOT marked_as_deleted)".scalar<bool>()?
+}
+
+/// A repository that was not removed.
+pub fn find_repository(id: i64) -> Option<RepositoryRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name, location, created_at FROM repositories WHERE id = $id AND NOT marked_as_deleted".query_opt<RepositoryRecord>()?
+}
+
+/// The only text that reaches `ORDER BY`. A field that is not sortable orders by id.
+priv fn repository_term(key: SortKey) -> sql.Query {
+    if key.field == "name" {
+        if key.descending { sql.frag("name DESC") } else { sql.frag("name ASC") }
+    } else {
+        if key.descending { sql.frag("id DESC") } else { sql.frag("id ASC") }
+    }
+}
+
+priv fn repository_order(sort: [SortKey]) -> sql.Query {
+    let order = sql.frag("id ASC")
+    for i in 0..sort.len() {
+        let term = repository_term(sort[sort.len() - 1 - i])
+        order = sql"${term}, ${order}"
+    }
+    order
+}
+
+pub struct RepositoryRecords {
+    /// How many match, on every page together.
+    pub total: i64,
+    pub repositories: Vec<RepositoryRecord>,
+}
+
+/// One row of a page. A page past the end is one row with the total and nothing else.
+@derive(sql.Row)
+priv struct PageRow {
+    total: i64,
+    id: Option<i64>,
+    name: Option<str>,
+    location: Option<str>,
+    created_at: Option<i64>,
+}
+
+/// A page of the repositories whose name holds `search`, in any case, with how many there are. One
+/// statement, so both see the same rows. `strpos` takes its text literally.
+pub fn page_of_repositories(search: Option<str>, page: PageRequest) -> RepositoryRecords needs { sql.Db } fails { sql.Error } {
+    let matching: sql.Query = match search {
+        .Some(part) => sql"AND strpos(lower(name), lower(${part})) > 0",
+        .None => sql.frag(""),
+    }
+    let within = repository_order(page.sort.view_of())
+    let order = repository_order(page.sort.view_of())
+    let limit = page.page_size.to_i64()
+    let offset = (page.page - 1).to_i64() * limit
+    let rows: Vec<PageRow> = sql"WITH matching AS (SELECT id, name, location, created_at FROM repositories WHERE NOT marked_as_deleted ${matching}), shown AS (SELECT * FROM matching ORDER BY ${within} LIMIT ${limit} OFFSET ${offset}) SELECT counted.total, shown.id, shown.name, shown.location, shown.created_at FROM (SELECT count(*) AS total FROM matching) AS counted LEFT JOIN shown ON TRUE ORDER BY ${order}".query_as<PageRow>()?
+    let total: i64 = 0
+    let repositories: Vec<RepositoryRecord> = []
+    for row in rows {
+        total = row.total
+        let .Some(id) = row.id else { continue }
+        repositories.push(RepositoryRecord { id, name: row.name.clone() ?? "", location: row.location.clone() ?? "", created_at: row.created_at ?? 0 })
+    }
+    RepositoryRecords { total, repositories }
+}
+
+pub enum Renaming {
+    /// The name before.
+    Renamed(str),
+    NotFound,
+    NameTaken,
+}
+
+pub fn rename_repository(id: i64, name: str) -> Renaming needs { sql.Db } fails { sql.Error } {
+    let renamed: Result<Option<str>, sql.Error> = try { sql"UPDATE repositories SET name = $name FROM (SELECT id, name FROM repositories WHERE id = $id AND NOT marked_as_deleted FOR NO KEY UPDATE) AS old WHERE repositories.id = old.id RETURNING old.name".scalar_opt<str>()? }
+    match renamed {
+        .Ok(.Some(before)) => .Renamed(before.clone()),
+        .Ok(.None) => .NotFound,
+        .Err(sql.Error.UniqueViolation) => .NameTaken,
+        .Err(e) => fail e,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Removal {
+    /// With the index job that was still open, if one was.
+    Removed(Option<i64>),
+    NotFound,
+}
+
+/// Marks a repository removed and cancels its open index job. A waiting job ends here. A running
+/// one is asked to stop: the worker that holds it ends it.
+pub fn remove_repository(id: i64, now: i64) -> Removal needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> Removal {
+        let changed = tx.exec(sql"UPDATE repositories SET marked_as_deleted = TRUE WHERE id = $id AND NOT marked_as_deleted")?
+        if changed == 0 { return .NotFound }
+        let job: Option<i64> = tx.scalar_opt<i64>(sql"UPDATE index_jobs SET status = CASE status WHEN 'PENDING' THEN 'CANCELLED' ELSE status END, finished_at = CASE status WHEN 'PENDING' THEN ${now} ELSE finished_at END, cancel_requested_at = $now WHERE repository_id = $id AND status IN ('PENDING', 'RUNNING') RETURNING id")?
+        .Removed(job)
+    })?
+}

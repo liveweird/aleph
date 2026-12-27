@@ -23,10 +23,92 @@ test "waiting for the schema ends after its attempts, or at once on a signal" {
 }
 
 test "a stop signal ends the worker even while the database is down" {
-    provide { std.sys.Signals.Test, std.sys.Clock.Live, std.sys.Stdio.Null, DbDown } {
+    provide { std.sys.Signals.Test, std.sys.Clock.Live, std.sys.SystemFs, std.sys.Stdio.Null, DbDown } {
         let signals = std.sys.Signals.open([.Term])?
         defer signals.close() ?? ()
         std.sys.Signals.TestControl.inject(.Term)
-        run(signals)?
+        run(signals, "/nowhere")?
+    }
+}
+
+priv fn times(text: str, part: str) -> u64 { std.text.split(text, part).len() - 1 }
+
+/// A folder with two plain folders and one repository in it: four directories to visit.
+priv fn mounted() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (pid, nonce) = std.sys.Fs.temp_seed("duty")
+    let root = "/tmp/aleph-duty-${pid}-${nonce}"
+    for name in ["a", "b", "repo/.git/objects"] { std.sys.Fs.make_dir_all("${root}/${name}")? }
+    std.sys.Fs.write("${root}/repo/.git/HEAD", std.slice.to_vec<u8>("ref: refs/heads/main\n"))?
+    root
+}
+
+test "a scan beats between folders when a beat is due, and survives a database that is down" {
+    provide { std.sys.SystemFs, std.sys.Signals.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, DbDown } {
+        let signals = std.sys.Signals.open([.Term])?
+        defer signals.close() ?? ()
+        let duty = Duty.new(mounted()?)
+        // Every look at the clock takes 20 seconds, as if each folder were that slow.
+        std.sys.Clock.TestControl.set_step(std.time.seconds(20))
+        assert duty.turn(signals)? is .Some(_)
+        let logged = std.sys.Stdio.CaptureControl.stderr_text()?
+        // One beat before the scan and one after each of its four folders.
+        assert times(logged, "heartbeat=failed") == 5
+        assert times(logged, "scan=not_recorded") == 1
+        assert times(logged, "level=info scan=done directories=4 candidates=1 refused=0 unnamed=0 cut_off=false root_unreadable=false") == 1
+    }
+}
+
+test "a scan's summary is logged when it changes, and a stop signal ends it unrecorded" {
+    provide { std.sys.SystemFs, std.sys.Signals.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, DbDown } {
+        let signals = std.sys.Signals.open([.Term])?
+        defer signals.close() ?? ()
+        let root = mounted()?
+        let duty = Duty.new(root)
+        assert duty.scan(signals)?
+        assert duty.scan(signals)?
+        assert times(std.sys.Stdio.CaptureControl.stderr_text()?, "scan=done") == 1
+        std.sys.Fs.make_dir_all("${root}/c")?
+        assert duty.scan(signals)?
+        assert times(std.sys.Stdio.CaptureControl.stderr_text()?, "scan=done") == 2
+        std.sys.Signals.TestControl.inject(.Term)
+        assert !duty.scan(signals)?
+        let logged = std.sys.Stdio.CaptureControl.stderr_text()?
+        assert times(logged, "scan=not_recorded") == 3
+        std.sys.Signals.TestControl.inject(.Term)
+        assert duty.turn(signals)? is .None
+    }
+}
+
+@tag("db")
+test "the worker beats every 15 seconds and scans every 60" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_duty") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        sql.exec_script("DROP SCHEMA IF EXISTS t_duty CASCADE; CREATE SCHEMA t_duty")?
+        let _ = sql.migrate(aleph.store.migrations())?
+        let root = mounted()?
+        let beaten = sql"SELECT seen_at FROM worker_heartbeats"
+        let recorded = sql"SELECT string_agg(location, ',' ORDER BY location) FROM repository_candidates"
+        provide { std.sys.Signals.Test, std.sys.Clock.Test, std.sys.Stdio.Null } {
+            let signals = std.sys.Signals.open([.Term])?
+            defer signals.close() ?? ()
+            let duty = Duty.new(root)
+            assert (duty.turn(signals)? ?? 0) == 15_000_000_000
+            assert sql"${beaten}".scalar<i64>()? == 0
+            assert sql"${recorded}".scalar<str>()? == "repo"
+            std.sys.Fs.rename("${root}/repo", "${root}/moved")?
+            std.sys.Clock.TestControl.advance(std.time.seconds(10))
+            assert (duty.turn(signals)? ?? 0) == 5_000_000_000
+            assert sql"${beaten}".scalar<i64>()? == 0
+            std.sys.Clock.TestControl.advance(std.time.seconds(49))
+            let _ = duty.turn(signals)?
+            assert sql"${beaten}".scalar<i64>()? == 59_000
+            assert sql"${recorded}".scalar<str>()? == "repo"
+            std.sys.Clock.TestControl.advance(std.time.seconds(1))
+            // The scan is due, the next beat only 14 seconds on.
+            assert (duty.turn(signals)? ?? 0) == 14_000_000_000
+            assert sql"${recorded}".scalar<str>()? == "moved"
+        }
+        sql.exec_script("DROP SCHEMA t_duty CASCADE")?
     }
 }

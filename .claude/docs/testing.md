@@ -38,6 +38,11 @@ port, keeps its database in memory, starts the server with `ALEPH_ENV=production
 own, and runs the tests inside its network namespace. A second `make test-contract` reuses the data, which is fine
 because every test makes its own accounts. After a server change, `make e2e-up` rebuilds and restarts.
 
+`fixtures/repos.sh` fills the volume the test stack's worker reads with Git repositories, some of which the worker must
+refuse. `contract/repositories.test.mjs` compares the candidates the API lists with what the script made: a change to the
+script changes that list. A location is registered once at a time and the files run side by side, so every test that
+registers a fixture is in that one file.
+
 ### What a run checks
 
 `e2e/contract/conformance.mjs` sends every request and fails the test unless:

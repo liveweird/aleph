@@ -24,6 +24,12 @@ const table = () => [
   route("deleteUser", "DELETE", "/api/v1/users/{id}", 204, "Admin"),
   route("setUserLanguage", "PUT", "/api/v1/users/{id}/language", 204, "SelfOrAdmin"),
   route("changeUserPassword", "PUT", "/api/v1/users/{id}/password", 204, "SelfOrAdmin"),
+  route("listRepositoryCandidates", "GET", "/api/v1/repository-candidates", 200, "Admin"),
+  route("listRepositories", "GET", "/api/v1/repositories", 200, "Authenticated"),
+  route("createRepository", "POST", "/api/v1/repositories", 201, "Admin"),
+  route("getRepository", "GET", "/api/v1/repositories/{id}", 200, "Authenticated"),
+  route("updateRepository", "PUT", "/api/v1/repositories/{id}", 204, "Admin"),
+  route("deleteRepository", "DELETE", "/api/v1/repositories/{id}", 204, "Admin"),
 ];
 const allIds = table().map((entry) => entry.operationId);
 
@@ -110,7 +116,7 @@ describe("check-routes command", () => {
   test("exits 0 on a match, also when the pending list has been deleted", () => {
     const result = run(file("routes.json", table()), join(directory, "no-pending.json"));
     expect(result.stderr).toBe("");
-    expect(result.stdout).toContain("9 served, 0 pending");
+    expect(result.stdout).toContain("15 served, 0 pending");
     expect(result.status).toBe(0);
   });
 

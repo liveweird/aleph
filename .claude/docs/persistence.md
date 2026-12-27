@@ -32,6 +32,22 @@ reaches `ORDER BY`.
 `sessions` holds the SHA-256 of each token, never the token, with the account's `auth_version` at sign-in. Instants are
 Unix epoch milliseconds. Rows past `expires_at` are deleted when a session is opened.
 
+## Repositories and index jobs
+
+The API writes `repositories` and queues `index_jobs` (`apps/aleph-api/repositories/repository.blood`); nothing claims
+a job yet. A `location` is relative to the mounted folder, and `.` is the folder itself. A removed repository is only
+marked: the unique indexes on `lower(name)` and `location` hold among active rows.
+
+`repository_candidates` is the last scan and nothing older: the worker deletes all rows and inserts what it found in one
+transaction, so a reader sees one whole scan. Read it without a row lock. A locking read waits for that transaction and
+then finds no row.
+
+`index_jobs` is Flow's `sync_jobs` queue without priorities and streams. At most one job per repository is `PENDING` or
+`RUNNING`, a `RUNNING` job must have `lease_owner` and `lease_until`, or nobody could take it over, and a job has
+`finished_at` exactly when it is neither. Registering a repository queues its first job in the same transaction. Removing
+it cancels the open one: a `PENDING` job becomes `CANCELLED`, a `RUNNING` one gets `cancel_requested_at` for its worker
+to act on. The columns for progress and the built revision come with the code that fills them.
+
 ## Database tests
 
 A test tagged `db` works in a schema of its own, `t_<name>`, because all of them share one database. It adds

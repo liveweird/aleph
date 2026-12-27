@@ -181,6 +181,102 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/repository-candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the Git repositories found under the mounted folder
+         * @description ADMIN only. What the worker found in the folder of repositories at its last scan (it scans at
+         *     its start, then every minute): each with its location relative to that folder, and whether it
+         *     can be registered. No path of the host is ever part of an answer.
+         *
+         *     Unpaged, at most 500 entries: those with status `OK` first, then the refused ones, each group
+         *     ordered by location. A registered repository stays listed.
+         *
+         *     A location that holds a control or bidirectional character is listed as `REFUSED` with refusal
+         *     `UNSAFE_NAME`, each such character written as the six characters `\uXXXX`. It cannot be
+         *     registered.
+         */
+        get: operations["listRepositoryCandidates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repositories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List repositories
+         * @description Any signed-in user.
+         *
+         *     Supports offset pagination, sorting and search.
+         *
+         *     - Sortable fields: `id`, `name`. Default sort is `id` ascending; `id` ascending is always
+         *       appended as a deterministic tiebreaker.
+         *     - `q` (optional) - case-insensitive substring match on the name.
+         *
+         *     Removed repositories are never listed.
+         */
+        get: operations["listRepositories"];
+        put?: never;
+        /**
+         * Register a repository
+         * @description ADMIN only. Registers one of the candidates: `location` must be exactly the location of a
+         *     candidate with status `OK` (see `GET /api/v1/repository-candidates`). Its first index job is
+         *     queued. A name (whatever its case) or a location that an existing repository holds is a `409`;
+         *     the problem's `type` tells the two apart. A removed repository frees both.
+         */
+        post: operations["createRepository"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repositories/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Fetch a repository
+         * @description Any signed-in user.
+         */
+        get: operations["getRepository"];
+        /**
+         * Rename a repository
+         * @description ADMIN only. The name is the only thing that changes: the location of a repository is fixed
+         *     when it is registered. A name another repository holds, whatever its case, is a `409`.
+         */
+        put: operations["updateRepository"];
+        post?: never;
+        /**
+         * Remove a repository
+         * @description ADMIN only, soft delete: the repository disappears from every answer, and its name and
+         *     location are free again. Nothing in the folder is touched. Its open index job is cancelled.
+         */
+        delete: operations["deleteRepository"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -265,6 +361,55 @@ export interface components {
             /** @description Required when the caller changes their OWN password (even an admin); omitted for an admin resetting somebody else's. */
             currentPassword?: string;
         };
+        RepositoryCandidate: {
+            /** @description Relative to the folder of repositories, with `/` between folders; `.` when that folder is a repository itself. It is a file name chosen by whoever made the folder: treat it as untrusted text. */
+            location: string;
+            /**
+             * @description `OK` when it can be registered.
+             * @enum {string}
+             */
+            status: "OK" | "REFUSED";
+            /**
+             * @description Why it is refused; absent when the status is `OK`. `SYMLINK`, `GIT_FILE`, `COMMONDIR` and `ALTERNATES` could lead the reader out of the folder, `UNREADABLE` may not be read, and `UNSAFE_NAME` holds a control or bidirectional character.
+             * @enum {string}
+             */
+            refusal?: "SYMLINK" | "GIT_FILE" | "COMMONDIR" | "ALTERNATES" | "UNREADABLE" | "UNSAFE_NAME";
+        };
+        RepositoryCandidateList: {
+            items: components["schemas"]["RepositoryCandidate"][];
+        };
+        RepositoryCreateRequest: {
+            /** @description Surrounding whitespace is trimmed; what remains must not be blank and must hold no control or bidirectional character. */
+            name: string;
+            /** @description The location of a candidate with status `OK`, exactly as listed. */
+            location: string;
+        };
+        RepositoryUpdateRequest: {
+            /** @description The same rules as `RepositoryCreateRequest.name`. */
+            name: string;
+        };
+        RepositoryResponse: {
+            /** Format: int32 */
+            id: number;
+            name: string;
+            /** @description Relative to the folder of repositories, as in `RepositoryCandidate.location`. */
+            location: string;
+            /**
+             * Format: int64
+             * @description When it was registered, as Unix epoch milliseconds.
+             */
+            createdAt: number;
+        };
+        RepositoryPage: {
+            items: components["schemas"]["RepositoryResponse"][];
+            page: components["schemas"]["PageNumber"];
+            pageSize: components["schemas"]["PageSizeValue"];
+            /**
+             * Format: int64
+             * @description Row count after the search, before pagination.
+             */
+            total: number;
+        };
         /** @description RFC 7807 problem detail. Served as `application/problem+json`. */
         ProblemDetail: {
             /**
@@ -337,6 +482,24 @@ export interface components {
                 "application/problem+json": components["schemas"]["ProblemDetail"];
             };
         };
+        /** @description Another repository has the name. The problem's `type` is `urn:aleph:problem:repository-name-taken`. */
+        RepositoryNameTakenConflict: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["ProblemDetail"];
+            };
+        };
+        /** @description The repository was not registered. The problem's `type` says why: `urn:aleph:problem:repository-location-taken` when a repository already has the location (reported when both are taken), `urn:aleph:problem:repository-name-taken` when another one has the name. Clients decide by `type`, never by `detail`. */
+        RepositoryCreateConflict: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["ProblemDetail"];
+            };
+        };
         /** @description Throttled — the per-account login lockout is active */
         TooManyRequests: {
             headers: {
@@ -369,6 +532,8 @@ export interface components {
          *     always appended as a deterministic tiebreaker.
          */
         Sort: string;
+        /** @description Free-text search. The endpoint says which columns it searches. */
+        Q: string;
     };
     requestBodies: never;
     headers: never;
@@ -681,6 +846,186 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetail"];
                 };
             };
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    listRepositoryCandidates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The candidates of the last scan */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepositoryCandidateList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    listRepositories: {
+        parameters: {
+            query?: {
+                /** @description 1-based page index. Defaults to 1. */
+                page?: components["parameters"]["Page"];
+                /** @description Rows per page. Defaults to 20, maximum 100. */
+                pageSize?: components["parameters"]["PageSize"];
+                /**
+                 * @description Sort spec. Format: `field` (ascending) or `-field` (descending). Multiple fields are
+                 *     comma-separated, leftmost wins: `sort=-name,email`. The endpoint declares its
+                 *     sortable-field whitelist; unknown fields are rejected with `400`. `id` ascending is
+                 *     always appended as a deterministic tiebreaker.
+                 */
+                sort?: components["parameters"]["Sort"];
+                /** @description Free-text search. The endpoint says which columns it searches. */
+                q?: components["parameters"]["Q"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of repositories */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepositoryPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    createRepository: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RepositoryCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Registered */
+            201: {
+                headers: {
+                    /** @description URL of the new repository resource */
+                    Location: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepositoryResponse"];
+                };
+            };
+            /** @description Validation error (a blank or too long name, a name with a control or bidirectional character, a location that is not a candidate with status `OK`) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["RepositoryCreateConflict"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    getRepository: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepositoryResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    updateRepository: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RepositoryUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Renamed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["RepositoryNameTakenConflict"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    deleteRepository: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             500: components["responses"]["InternalServerError"];
         };

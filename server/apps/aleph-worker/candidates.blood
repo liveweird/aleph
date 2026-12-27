@@ -1,0 +1,300 @@
+/// The repositories Aleph may index: what the worker finds under the mounted folder. It looks a
+/// few folders deep, follows no link and records each repository with whether it can be indexed.
+///
+/// Refused is whatever could lead the Git library out of the folder: it follows `.git` files,
+/// `commondir`, `alternates` and symbolic links. `.claude/docs/security.md` says what is left.
+namespace aleph_worker
+
+/// Where Compose mounts `ALEPH_REPOS_DIR`, read-only and in the worker only.
+pub const REPOS_ROOT: str = "/repos"
+
+/// A repository is looked for at most this many folders below the root.
+priv const MAX_DEPTH: u64 = 3
+/// The most folders one scan visits, the root included.
+priv const MAX_DIRECTORIES: u64 = 2_000
+/// The most symbolic links one scan looks into, so that a folder full of them costs little and
+/// stays a short list.
+priv const MAX_LINKS: u64 = 500
+/// The most links followed to learn what one link leads to.
+priv const MAX_HOPS: u64 = 16
+/// The width of `repository_candidates.location`.
+priv const MAX_LOCATION_BYTES: u64 = 1_024
+
+@derive(Copy, Eq, Show)
+pub enum Refusal { Symlink, GitFile, Commondir, Alternates, Unreadable }
+
+/// The stored form of a reason.
+pub fn refusal_code(refusal: Refusal) -> str {
+    match refusal {
+        .Symlink => "SYMLINK",
+        .GitFile => "GIT_FILE",
+        .Commondir => "COMMONDIR",
+        .Alternates => "ALTERNATES",
+        .Unreadable => "UNREADABLE",
+    }
+}
+
+pub struct Candidate {
+    /// Relative to the root; `.` when the root itself is a repository.
+    pub location: str,
+    /// `None` when it can be indexed.
+    pub refusal: Option<Refusal>,
+}
+
+priv struct Folder {
+    location: str,
+    depth: u64,
+}
+
+/// One pass over the folder. `step` visits one directory, so the caller can do other work between.
+pub struct Scan {
+    priv root: str,
+    /// Every directory to visit, shallow ones first.
+    priv folders: Vec<Folder>,
+    priv next: u64,
+    priv links: u64,
+    pub candidates: Vec<Candidate>,
+    /// Entries, folders or files, left out because their name cannot be stored: not UTF-8, or too
+    /// long.
+    pub unnamed: u64,
+    /// A limit was reached, so part of the folder was not looked at.
+    pub cut_off: bool,
+    pub root_unreadable: bool,
+}
+
+pub fn Scan.new(root: str) -> Scan {
+    let folders: Vec<Folder> = [Folder { location: ".", depth: 0 }]
+    Scan { root: root.clone(), folders, next: 0, links: 0, candidates: [], unnamed: 0, cut_off: false, root_unreadable: false }
+}
+
+pub fn Scan.directories(scan: Scan) -> u64 { scan.next }
+
+/// Visits the next directory. False when there is none left.
+pub fn Scan.step(mut scan: Scan) -> bool needs { std.sys.Fs } {
+    if scan.next >= scan.folders.len() { return false }
+    let location = scan.folders[scan.next].location.clone()
+    let depth = scan.folders[scan.next].depth
+    scan.next += 1
+    scan.visit(location, depth)
+    true
+}
+
+priv fn Scan.visit(mut scan: Scan, location: str, depth: u64) needs { std.sys.Fs } {
+    let path = if location == "." { scan.root.clone() } else { "${scan.root}/${location}" }
+    let dot_git = "${path}/.git"
+    match entry(dot_git) {
+        .Present(kind) => {
+            // A `.git` folder without a `HEAD` is not a repository.
+            if kind is .Dir && !has_head(dot_git) {
+                scan.look_inside(location, path, depth)
+            } else {
+                let refusal: Option<Refusal> = match kind {
+                    .Dir => refusal_of(dot_git),
+                    .Symlink => .Some(.Symlink),
+                    .File | .Other => .Some(.GitFile),
+                }
+                scan.candidates.push(Candidate { location: location.clone(), refusal })
+            }
+        },
+        .Absent => scan.look_inside(location, path, depth),
+        .Unreadable => scan.unreadable(location),
+    }
+}
+
+/// A folder without a `.git` that counts: a bare repository, or an ordinary folder.
+priv fn Scan.look_inside(mut scan: Scan, location: str, path: str, depth: u64) needs { std.sys.Fs } {
+    if looks_bare(path) {
+        scan.candidates.push(Candidate { location: location.clone(), refusal: refusal_of(path) })
+    } else if depth < MAX_DEPTH {
+        scan.descend(location, path, depth)
+    }
+}
+
+/// Queues the folders below, and records as refused the links that may lead to a folder.
+priv fn Scan.descend(mut scan: Scan, location: str, path: str, depth: u64) needs { std.sys.Fs } {
+    let listed: Result<std.os.DirListing, std.sys.IoError> = try std.sys.Fs.list_lossless(path)
+    match listed {
+        // Missing, or no folder: it went away since it was seen.
+        .Err(e) => if !(e.kind is .NotFound || e.kind is .NotDir) { scan.unreadable(location) },
+        .Ok(listing) => {
+            scan.unnamed += listing.invalid.len()
+            for child in listing.entries {
+                // A `.git` that got this far is no repository, and holds none.
+                if !(child.kind is .Dir || child.kind is .Symlink) || child.name == ".git" { continue }
+                let below = if location == "." { child.name.clone() } else { "${location}/${child.name}" }
+                if below.len() > MAX_LOCATION_BYTES {
+                    scan.unnamed += 1
+                } else if child.kind is .Dir {
+                    if scan.folders.len() < MAX_DIRECTORIES { scan.folders.push(Folder { location: below, depth: depth + 1 }) } else { scan.cut_off = true }
+                } else if scan.links < MAX_LINKS {
+                    scan.links += 1
+                    if may_be_folder(scan.root, below) { scan.candidates.push(Candidate { location: below, refusal: .Some(.Symlink) }) }
+                } else {
+                    scan.cut_off = true
+                }
+            }
+        },
+    }
+}
+
+priv fn Scan.unreadable(mut scan: Scan, location: str) {
+    if location == "." { scan.root_unreadable = true }
+    scan.candidates.push(Candidate { location: location.clone(), refusal: .Some(.Unreadable) })
+}
+
+@derive(Copy)
+priv enum Entry {
+    Absent,
+    Present(std.sys.FileKind),
+    Unreadable,
+}
+
+/// What stands at `path` itself, a link not followed. It asks by name, not from a listing: on a
+/// case-insensitive disk the Git library's `alternates` also opens a file called `Alternates`.
+priv fn entry(path: str) -> Entry needs { std.sys.Fs } {
+    try { .Present(std.sys.Fs.stat(path)?.kind) } catch {
+        std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => .Absent,
+        std.sys.IoError { kind: std.sys.IoKind.NotDir, .. } => .Absent,
+        std.sys.IoError { .. } => .Unreadable,
+    }
+}
+
+/// Whether the link at `location` could lead to a folder, and so to a repository. It asks only
+/// about what lies below `root`, one step at a time: where a link leaves the root, what it leads to
+/// cannot be looked at, so it could be one. A link to a file, to nothing or in a circle cannot.
+priv fn may_be_folder(root: str, location: str) -> bool needs { std.sys.Fs } {
+    // The folders walked so far below the root. Each is a real folder, so `..` just drops one.
+    let done: Vec<str> = []
+    // What is still to walk, the next step last.
+    let todo: Vec<str> = []
+    push_steps(mut todo, location)
+    let hops: u64 = 0
+    while todo.len() > 0 {
+        let step: str = todo.pop() ?? ""
+        if step == "" || step == "." { continue }
+        if step == ".." {
+            if done.len() == 0 { return true }
+            let _ = done.pop() ?? ""
+            continue
+        }
+        done.push(step.clone())
+        let path = "${root}/${std.text.join(done, "/")}"
+        match entry(path) {
+            .Absent => return false,
+            .Unreadable => return true,
+            .Present(kind) => {
+                if kind is .Dir { continue }
+                if !(kind is .Symlink) || hops == MAX_HOPS { return false }
+                hops += 1
+                let _ = done.pop() ?? ""
+                let target: str = try { std.sys.Fs.read_link(path)? } catch { std.sys.IoError { .. } => return true }
+                if !std.text.starts_with(target, "/") {
+                    push_steps(mut todo, target)
+                } else if target == root || std.text.starts_with(target, "${root}/") {
+                    done.clear()
+                    push_steps(mut todo, target[root.len()..target.len()].clone())
+                } else {
+                    return true
+                }
+            },
+        }
+    }
+    true
+}
+
+/// Puts the parts of `path` on `todo`, so that its first one is taken next.
+priv fn push_steps(mut todo: Vec<str>, path: str) {
+    let parts: Vec<str> = std.text.split(path, "/")
+    for i in 0..parts.len() { todo.push(parts[parts.len() - 1 - i].clone()) }
+}
+
+priv fn has_head(git_dir: str) -> bool needs { std.sys.Fs } {
+    match entry("${git_dir}/HEAD") {
+        .Present(kind) => kind is .File || kind is .Symlink,
+        .Absent => false,
+        .Unreadable => true,
+    }
+}
+
+/// `HEAD`, `objects` and `refs` side by side. A link in the place of one counts, to be refused.
+priv fn looks_bare(path: str) -> bool needs { std.sys.Fs } {
+    has_head(path) && is_folder_or_link("${path}/objects") && is_folder_or_link("${path}/refs")
+}
+
+priv fn is_folder_or_link(path: str) -> bool needs { std.sys.Fs } {
+    match entry(path) {
+        .Present(kind) => kind is .Dir || kind is .Symlink,
+        _ => false,
+    }
+}
+
+/// Why the git directory at `git_dir` cannot be indexed, or `None`.
+priv fn refusal_of(git_dir: str) -> Option<Refusal> needs { std.sys.Fs } {
+    // What the library opens by name. A parent comes before its content, so nothing is asked
+    // through a link.
+    for name in ["HEAD", "config", "packed-refs", "shallow", "commondir", "objects", "objects/info", "objects/info/alternates", "objects/pack", "refs"] {
+        let path = "${git_dir}/${name}"
+        match entry(path) {
+            .Absent => {},
+            .Unreadable => return .Some(.Unreadable),
+            .Present(kind) => {
+                if kind is .Symlink { return .Some(.Symlink) }
+                if kind is .File && !opens(path) { return .Some(.Unreadable) }
+            },
+        }
+    }
+    if entry("${git_dir}/commondir") is .Present(_) { return .Some(.Commondir) }
+    if entry("${git_dir}/objects/info/alternates") is .Present(_) { return .Some(.Alternates) }
+    // A link for any entry of the git directory: `HEAD` may name `evil/x`, with `evil` a link to
+    // anywhere. The library never opens `hooks`, which some tools link.
+    let refusal = refusal_within(git_dir, "hooks")
+    if refusal is .Some(_) { return refusal }
+    // A link for one of the object folders, packs or ref folders.
+    for name in ["objects", "objects/pack", "refs"] {
+        let within = refusal_within("${git_dir}/${name}", "")
+        if within is .Some(_) { return within }
+    }
+    .None
+}
+
+/// Why the entries of `dir` rule it out: a link other than `allowed`, or a name that cannot be
+/// asked about.
+priv fn refusal_within(dir: str, allowed: str) -> Option<Refusal> needs { std.sys.Fs } {
+    let listed: Result<std.os.DirListing, std.sys.IoError> = try std.sys.Fs.list_lossless(dir)
+    match listed {
+        .Err(e) => if e.kind is .NotFound || e.kind is .NotDir { .None } else { .Some(.Unreadable) },
+        .Ok(listing) => {
+            for child in listing.entries {
+                if child.kind is .Symlink && child.name != allowed { return .Some(.Symlink) }
+            }
+            if listing.invalid.len() > 0 { return .Some(.Unreadable) }
+            .None
+        },
+    }
+}
+
+/// Whether the file can be read. The open neither waits for a writer nor follows a link.
+priv fn opens(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+        std.sys.Fs.close(move file)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// Replaces what the last scan recorded, so that a repository that is gone disappears.
+pub fn record(candidates: [Candidate], seen_at: i64) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx| {
+        let _ = tx.exec(sql"DELETE FROM repository_candidates")?
+        for candidate in candidates {
+            let status = if candidate.refusal is .None { "OK" } else { "REFUSED" }
+            let refusal: Option<str> = match candidate.refusal {
+                .Some(reason) => .Some(refusal_code(reason)),
+                .None => .None,
+            }
+            let _ = tx.exec(sql"INSERT INTO repository_candidates (location, status, refusal, seen_at) VALUES (${candidate.location}, $status, ${refusal}, $seen_at)")?
+        }
+    })?
+}

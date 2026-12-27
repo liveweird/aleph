@@ -15,12 +15,38 @@
 | `LOGIN_LOCKOUT_THRESHOLD` | `5` | Failed sign-ins in a row that lock an address. 1 to 1000. |
 | `LOGIN_LOCKOUT_DURATION_SECONDS` | `900` | How long the address stays locked. 1 to 86400. |
 | `ALEPH_ALLOWED_HOSTS` | none | More host names the API answers to, besides `127.0.0.1`, `localhost` and `[::1]`: names without ports, separated by commas. Any other `Host` gets 421, and under `/api/` an `Origin` with any other host gets 403 (`security.md`). Set it behind a reverse proxy. |
+| `ALEPH_REPOS_DIR` | `./docker/no-repos` | Read by Compose, not by a process: the folder of repositories on the host. |
 
 A bad value stops the process at startup. Every problem is reported at once, without the value.
 
 A variable passed through Compose, `ADMIN_INITIAL_PASSWORD` included, stays readable in the container's configuration
 (`docker inspect aleph-api`) until the container is recreated. So unset it after the first start and run `make up`
 again, or change the password once signed in.
+
+## The repositories folder
+
+`ALEPH_REPOS_DIR=/path/to/repositories make up` gives the worker that folder, read-only, at `/repos`. The API never gets
+it. A folder that does not exist stops `make up`. Without the variable the worker gets `docker/no-repos`, which holds no
+repository.
+
+At its start and then every 60 seconds, the worker lists the folder and records in `repository_candidates` each Git
+repository it finds, with why it cannot be indexed, if so (`security.md`). It looks three folders deep, does not look
+inside a repository, and goes through no link. A repository has a `.git` folder with a `HEAD`, or is bare; the folder may
+be one itself. A link that leads to a folder, or out of the mounted folder, is listed as refused. One scan visits at most
+2000 folders, the shallow ones first, and looks into at most 500 symbolic links. An entry, folder or file, whose name is
+not UTF-8, and a folder or link whose path is over 1024 bytes, are left out.
+
+An administrator registers a repository through the API from that list (`POST /api/v1/repositories`), so a new folder can
+be registered up to a minute after it appears.
+
+The worker runs as user 10001. On a Linux host, what that user may not read is refused as `UNREADABLE`. If your
+repositories are private to your account, run the worker as yourself with a `docker-compose.override.yaml`:
+
+```yaml
+services:
+  worker:
+    user: "1000:1000" # your `id -u` and `id -g`
+```
 
 ## Health checks
 
@@ -31,6 +57,9 @@ the OpenAPI contract. `aleph-worker health` succeeds when the worker's last hear
 
 One line per event on standard error, as `key=value` pairs. A database error is logged by name only, because its text can
 repeat data. Every response carries `X-Request-Id`; a safe id sent by the caller is kept.
+
+The worker logs a scan when its summary differs from the one before: `level=info scan=done`, then the folders visited,
+the candidates and refused ones among them, the entries left out for their names, and whether a limit cut it off. No folder name is logged.
 
 Security events are lines of the form `level=info audit=<area>.<event> key="value"`; the format and the list of events
 are in `security.md`.

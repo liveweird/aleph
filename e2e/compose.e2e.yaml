@@ -40,11 +40,36 @@ services:
       ADMIN_INITIAL_PASSWORD: *admin-password
       ALEPH_ALLOWED_HOSTS: aleph.example
 
+  # Makes the Git repositories the worker finds (fixtures/repos.sh), then exits. It writes as root,
+  # who owns a new volume, so it needs no capability; one folder is meant to be unreadable for the
+  # worker, which is another user.
+  fixtures:
+    <<: *hardening
+    read_only: true
+    pids_limit: 64
+    build:
+      context: .
+      target: toolchain # it has git
+    image: aleph-e2e-fixtures
+    network_mode: bridge
+    user: root
+    command: ["sh", "/fixtures/repos.sh", "/repos"]
+    tmpfs: /tmp # Git's HOME
+    volumes:
+      - ./e2e/fixtures:/fixtures:ro
+      - repos:/repos
+
+  # A volume of fixtures takes the place of the folder of the developer's repositories.
   worker:
     container_name: !reset null
     image: aleph-e2e
     environment:
       ALEPH_ENV: production
+    volumes:
+      - repos:/repos:ro
+    depends_on:
+      fixtures:
+        condition: service_completed_successfully
 
   # The test runner, inside the stack's network namespace, so it reaches the API on 127.0.0.1.
   e2e:
@@ -88,3 +113,4 @@ services:
 volumes:
   postgres-data: !reset null
   node-modules:
+  repos:

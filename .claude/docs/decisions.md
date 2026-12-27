@@ -5,6 +5,11 @@ which case the owner may still change it. A reversed decision stays, marked as r
 
 | Date | Decision | Why | By |
 |---|---|---|---|
+| 2026-12-27 | A repository is refused when a link lies anywhere the Git library would go through, inside the git directory too. | A link at `.git/objects` leads outside the folder as surely as a linked folder. | Claude |
+| 2026-12-27 | Each scan replaces the whole list of found repositories in one transaction. | A reader sees one complete scan, and it does not depend on the clock. | Claude |
+| 2026-12-27 | `ALEPH_REPOS_DIR` may itself be a repository, and a folder that does not exist stops `make up`. | One repository is a common case. A typing mistake would otherwise mount a new, empty folder. | Claude |
+| 2026-12-27 | A folder with a control or bidirectional character in its name is listed as refused and cannot be registered. | Such a name can look like another one. | Claude |
+| 2026-12-27 | Removing a repository cancels its waiting job and asks a running one to stop. | The worker owns a running job and has to end it cleanly. | Claude |
 | 2026-12-27 | Precision against compiled classes is counted without constants, inline calls and erased types. | Class files do not show them, so a correct tool would fail the first target (0.98 for packages). | Claude |
 | 2026-12-27 | Name resolution gets simple type inference, and visibility decides before proximity. | Measured: at least 99.9% of the exact calls are right, and 3 to 5 points more class dependencies are found. | Claude |
 | 2026-12-27 | Name search uses a trigram index, and dependencies between declarations are stored summed up. | At 2 million elements a rare name took 3 to 4 s to find and a hub 1.6 s, against a limit of 4 s for a request. | Claude |

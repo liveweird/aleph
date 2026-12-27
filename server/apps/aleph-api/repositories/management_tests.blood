@@ -1,0 +1,222 @@
+namespace aleph_api
+
+/// Records what a scan found, a refusal for the second of each pair.
+priv fn scanned(found: [(str, Option<str>)]) needs { sql.Db } fails { sql.Error } {
+    for (location, refusal) in found {
+        let status = if refusal is .None { "OK" } else { "REFUSED" }
+        let _ = sql"INSERT INTO repository_candidates (location, status, refusal, seen_at) VALUES ($location, $status, ${refusal}, 1)".exec()?
+    }
+}
+
+priv fn repository_body(name: str, location: str) -> str { "{\"name\": \"${name}\", \"location\": \"${location}\"}" }
+
+priv fn registered(name: str, location: str, token: str) -> i64 needs { http.App } {
+    let res = send(.Post, "/api/v1/repositories", token, repository_body(name, location))
+    assert res.status == 201
+    let parsed: Result<RepositoryResponse, std.json.Bad> = try { std.json.decode<RepositoryResponse>(res.body_text() ?? "")? }
+    let .Ok(repository) = parsed else { assert false; return 0 }
+    repository.id
+}
+
+priv fn rows(table_count: sql.Query) -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT count(*) FROM ${table_count}".scalar<i64>()? }
+
+/// `status finished cancelled` of the only job of a repository.
+priv fn job_of(repository_id: i64) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT status || ' ' || (finished_at IS NOT NULL)::text || ' ' || (cancel_requested_at IS NOT NULL)::text FROM index_jobs WHERE repository_id = $repository_id".scalar<str>()?
+}
+
+priv fn audit_text() -> str needs { AuditTrail } { std.text.join(AuditTrail.lines(), "\n") }
+
+@tag("db")
+test "an administrator registers, renames and removes a repository, and everybody reads it" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_repositories_lifecycle") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_repositories_lifecycle")?
+        let admin = add_admin("admin@example.test")?
+        let person = add_person("Person", "person@example.test")?
+        let token = session_of(admin)?
+        let theirs = session_of(person)?
+        scanned([("plain", .None), ("group/nested", .None), ("linked", .Some("SYMLINK")), ("gpj\u{202e}", .None)])?
+
+        let candidates = send(.Get, "/api/v1/repository-candidates", token, "")
+        assert candidates.status == 200
+        // Those that can be registered first; a misleading name is written out and refused.
+        assert candidates.body_text()? == "{\"items\":[{\"location\":\"group/nested\",\"status\":\"OK\"},{\"location\":\"plain\",\"status\":\"OK\"},{\"location\":\"gpj\\\\u202e\",\"status\":\"REFUSED\",\"refusal\":\"UNSAFE_NAME\"},{\"location\":\"linked\",\"status\":\"REFUSED\",\"refusal\":\"SYMLINK\"}]}"
+
+        let created = send(.Post, "/api/v1/repositories", token, "{\"name\": \"  Plain one \", \"location\": \"plain\", \"more\": 1}")
+        assert created.status == 201
+        let repository: RepositoryResponse = created.json<RepositoryResponse>()?
+        let id = repository.id
+        assert (created.header("Location") ?? "") == "/api/v1/repositories/${id}"
+        assert repository.name == "Plain one" && repository.location == "plain" && repository.created_at > 0
+        let answer = created.body_text()?
+        assert send(.Get, "/api/v1/repositories/${id}", token, "").body_text()? == answer
+        assert send(.Get, "/api/v1/repositories/${id}", theirs, "").body_text()? == answer
+        assert send(.Get, "/api/v1/repositories", theirs, "").body_text()? == "{\"items\":[${answer}],\"page\":1,\"pageSize\":20,\"total\":1}"
+        // The first index job waits, asked for by the administrator.
+        assert job_of(id)? == "PENDING false false"
+        let job = sql"SELECT id FROM index_jobs WHERE repository_id = $id AND requested_by_user_id = $admin AND requested_at = ${repository.created_at}".scalar<i64>()?
+
+        assert send(.Put, "/api/v1/repositories/${id}", token, "{\"name\": \" Renamed \", \"location\": \"group/nested\"}").status == 204
+        assert send(.Put, "/api/v1/repositories/${id}", token, "{\"name\": \"Renamed\"}").status == 204
+        assert send(.Put, "/api/v1/repositories/${id}", token, "{\"name\": \"RENAMED\"}").status == 204
+        let renamed: RepositoryResponse = send(.Get, "/api/v1/repositories/${id}", token, "").json<RepositoryResponse>()?
+        // A location never changes.
+        assert renamed.name == "RENAMED" && renamed.location == "plain" && renamed.created_at == repository.created_at
+
+        assert send(.Delete, "/api/v1/repositories/${id}", token, "").status == 204
+        assert job_of(id)? == "CANCELLED true true"
+        assert send(.Get, "/api/v1/repositories/${id}", token, "").status == 404
+        assert send(.Get, "/api/v1/repositories/${id}", theirs, "").status == 404
+        assert send(.Delete, "/api/v1/repositories/${id}", token, "").status == 404
+        assert send(.Put, "/api/v1/repositories/${id}", token, "{\"name\": \"Again\"}").status == 404
+        assert send(.Get, "/api/v1/repositories", token, "").body_text()? == "{\"items\":[],\"page\":1,\"pageSize\":20,\"total\":0}"
+
+        // Its name and location are free again, and it is another repository.
+        let again = registered("renamed", "plain", token)
+        assert again != id
+        // A running job is left to its worker, which is asked to stop.
+        let _ = sql"UPDATE index_jobs SET status = 'RUNNING', lease_owner = 'w', lease_until = 2 WHERE repository_id = $again".exec()?
+        let running = sql"SELECT id FROM index_jobs WHERE repository_id = $again".scalar<i64>()?
+        assert send(.Delete, "/api/v1/repositories/${again}", token, "").status == 204
+        assert job_of(again)? == "RUNNING false true"
+        // A finished job is history, and stays as it is.
+        let third = registered("Third", "plain", token)
+        let _ = sql"UPDATE index_jobs SET status = 'SUCCEEDED', finished_at = 5 WHERE repository_id = $third".exec()?
+        assert send(.Delete, "/api/v1/repositories/${third}", token, "").status == 204
+        assert job_of(third)? == "SUCCEEDED true false"
+
+        let lines = audit_text()
+        assert std.text.contains(lines, "audit=repository.created by_user_id=\"${admin}\" repository_id=\"${id}\" name=\"Plain one\" location=\"plain\" job_id=\"${job}\"")
+        assert std.text.contains(lines, "audit=repository.renamed by_user_id=\"${admin}\" repository_id=\"${id}\" name_from=\"Plain one\" name_to=\"Renamed\"")
+        assert std.text.contains(lines, "audit=repository.renamed by_user_id=\"${admin}\" repository_id=\"${id}\" name_from=\"Renamed\" name_to=\"RENAMED\"")
+        // The unchanged name left no trace.
+        assert std.text.split_views(lines, "audit=repository.renamed").len() == 3
+        assert std.text.contains(lines, "audit=repository.deleted by_user_id=\"${admin}\" repository_id=\"${id}\" cancelled_job_id=\"${job}\"")
+        assert std.text.contains(lines, "audit=repository.deleted by_user_id=\"${admin}\" repository_id=\"${again}\" cancelled_job_id=\"${running}\"")
+        assert std.text.contains(lines, "audit=repository.deleted by_user_id=\"${admin}\" repository_id=\"${third}\"\n") || std.text.ends_with(lines, "repository_id=\"${third}\"")
+        sql.exec_script("DROP SCHEMA t_repositories_lifecycle CASCADE")?
+    }
+}
+
+@tag("db")
+test "only a fit candidate is registered, names and locations are one of a kind, and only an administrator changes anything" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_repositories_refused") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_repositories_refused")?
+        let admin = add_admin("admin@example.test")?
+        let person = add_person("Person", "person@example.test")?
+        let token = session_of(admin)?
+        let theirs = session_of(person)?
+        scanned([("plain", .None), ("other", .None), ("linked", .Some("SYMLINK")), ("gpj\u{202e}", .None)])?
+
+        let long_name = std.text.repeat("n", 101)
+        for body in [
+            "", "{", "{\"name\": \"N\"}", "{\"location\": \"plain\"}", "{\"name\": 1, \"location\": \"plain\"}", "{\"name\": \"N\", \"location\": null}",
+            repository_body("  ", "plain"), repository_body(long_name, "plain"), repository_body("a\\nb", "plain"), repository_body("a\\u202eb", "plain"),
+            // Refused, unknown, written another way, or a path of the host.
+            repository_body("N", "linked"), repository_body("N", "missing"), repository_body("N", ""), repository_body("N", "Plain"),
+            repository_body("N", "plain/"), repository_body("N", "./plain"), repository_body("N", "/repos/plain"), repository_body("N", "/home/someone/plain"),
+            repository_body("N", "gpj\\u202e"), repository_body("N", "gpj\\\\u202e"), repository_body("N", "pla\\u0000in"),
+        ] {
+            assert send(.Post, "/api/v1/repositories", token, body).status == 400
+        }
+        assert rows(sql.frag("repositories"))? == 0 && rows(sql.frag("index_jobs"))? == 0
+
+        let one = registered("One", "plain", token)
+        for (name, location, kind) in [("ONE", "other", "repository-name-taken"), ("Two", "plain", "repository-location-taken"), ("one", "plain", "repository-location-taken")] {
+            let taken = send(.Post, "/api/v1/repositories", token, repository_body(name, location))
+            assert taken.status == 409
+            assert std.text.contains(taken.body_text()?, "\"type\":\"urn:aleph:problem:${kind}\"")
+        }
+        assert rows(sql.frag("repositories"))? == 1 && rows(sql.frag("index_jobs"))? == 1
+
+        let two = registered("Two", "other", token)
+        let moved = send(.Put, "/api/v1/repositories/${two}", token, "{\"name\": \"oNe\"}")
+        assert moved.status == 409
+        assert std.text.contains(moved.body_text()?, "\"type\":\"urn:aleph:problem:repository-name-taken\"")
+        for body in ["", "{", "{}", "{\"name\": \"  \"}", "{\"name\": \"a\\u2066b\"}", "{\"name\": \"${long_name}\"}"] {
+            assert send(.Put, "/api/v1/repositories/${two}", token, body).status == 400
+        }
+
+        assert send(.Get, "/api/v1/repository-candidates", theirs, "").status == 403
+        assert send(.Post, "/api/v1/repositories", theirs, repository_body("Three", "plain")).status == 403
+        assert send(.Put, "/api/v1/repositories/${one}", theirs, "{\"name\": \"Mine\"}").status == 403
+        assert send(.Delete, "/api/v1/repositories/${one}", theirs, "").status == 403
+        assert send(.Get, "/api/v1/repositories", theirs, "").status == 200
+        assert send(.Get, "/api/v1/repositories/${one}", theirs, "").status == 200
+        assert sql"SELECT string_agg(name, ' ' ORDER BY id) FROM repositories WHERE NOT marked_as_deleted".scalar<str>()? == "One Two"
+
+        for id in ["abc", "-1", "2147483648"] {
+            assert send(.Get, "/api/v1/repositories/${id}", token, "").status == 400
+            assert send(.Get, "/api/v1/repositories/${id}", theirs, "").status == 400
+            assert send(.Put, "/api/v1/repositories/${id}", token, "{").status == 400
+            assert send(.Delete, "/api/v1/repositories/${id}", token, "").status == 400
+            // The role is looked at before the id.
+            assert send(.Put, "/api/v1/repositories/${id}", theirs, "{").status == 403
+            assert send(.Delete, "/api/v1/repositories/${id}", theirs, "").status == 403
+        }
+        assert send(.Get, "/api/v1/repositories/2147483647", token, "").status == 404
+        assert send(.Put, "/api/v1/repositories/2147483647", token, "{\"name\": \"N\"}").status == 404
+        assert send(.Delete, "/api/v1/repositories/2147483647", token, "").status == 404
+        sql.exec_script("DROP SCHEMA t_repositories_refused CASCADE")?
+    }
+}
+
+/// The ids of a page of repositories and its total, as `total: id id`.
+priv fn shown(query: str, token: str) -> str needs { http.App } {
+    let res = send(.Get, "/api/v1/repositories?${query}", token, "")
+    assert res.status == 200
+    let parsed: Result<RepositoryPage, std.json.Bad> = try { std.json.decode<RepositoryPage>(res.body_text() ?? "")? }
+    let .Ok(page) = parsed else { assert false; return "" }
+    let out = "${page.total}:"
+    for repository in page.items.view_of() { out.push(" ${repository.id}") }
+    out
+}
+
+priv fn stored_repository(name: str, user_id: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"INSERT INTO repositories (name, location, created_at, created_by_user_id) VALUES ($name, $name, 1, $user_id) RETURNING id".scalar<i64>()?
+}
+
+@tag("db")
+test "the repositories are searched literally, sorted and paged" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_repositories_list") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_repositories_list")?
+        let admin = add_admin("admin@example.test")?
+        let token = session_of(admin)?
+        assert shown("", token) == "0:"
+        let d = stored_repository("delta 100%", admin)?
+        let s = stored_repository("snake_case", admin)?
+        let b = stored_repository("bravo", admin)?
+        let a = stored_repository("alpha Łucja", admin)?
+        let gone = stored_repository("charlie", admin)?
+        let _ = sql"UPDATE repositories SET marked_as_deleted = TRUE WHERE id = $gone".exec()?
+
+        assert shown("", token) == "4: ${d} ${s} ${b} ${a}"
+        assert shown("sort=name", token) == "4: ${a} ${b} ${d} ${s}"
+        assert shown("sort=-name", token) == "4: ${s} ${d} ${b} ${a}"
+        assert shown("sort=-id", token) == "4: ${a} ${b} ${s} ${d}"
+        assert shown("sort=name&page=2&pageSize=3", token) == "4: ${s}"
+        assert shown("sort=-id&pageSize=2", token) == "4: ${a} ${b}"
+        // Past the end there are still as many.
+        assert shown("page=9", token) == "4:"
+        assert shown("q=%25", token) == "1: ${d}"
+        assert shown("q=_", token) == "1: ${s}"
+        assert shown("q=%5C", token) == "0:"
+        assert shown("q=%27%20OR%201%3D1%20--", token) == "0:"
+        assert shown("q=%C5%81UCJA", token) == "1: ${a}"
+        assert shown("q=A&sort=name&pageSize=2", token) == "4: ${a} ${b}"
+        assert shown("q=A&sort=name&pageSize=2&page=2", token) == "4: ${d} ${s}"
+        assert shown("q=rav&page=2", token) == "1:"
+        assert shown("q=", token) == "4: ${d} ${s} ${b} ${a}"
+
+        for query in ["pageSize=101", "pageSize=0", "page=0", "sort=location", "sort=createdAt", "q=%00", "q=%zz"] {
+            assert send(.Get, "/api/v1/repositories?${query}", token, "").status == 400
+        }
+        sql.exec_script("DROP SCHEMA t_repositories_list CASCADE")?
+    }
+}

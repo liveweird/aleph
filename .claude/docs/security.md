@@ -57,6 +57,49 @@ Every service drops all capabilities, cannot gain new privileges, and has a limi
 and the worker run as uid 10001 with a read-only file system, the database as its own user, and the namespace holder as
 `nobody`. `web/src/test/infrastructure.test.js` holds the Compose files to this.
 
+## The repositories folder
+
+The worker reads one folder of the host, `ALEPH_REPOS_DIR`, mounted read-only (`operations.md`). The API has neither the
+mount nor a path. Whoever can write into that folder chooses what the worker reads there, so the scan
+(`apps/aleph-worker/candidates.blood`) refuses each way the Git library could be led out of it:
+
+| Reason | What |
+|---|---|
+| `GIT_FILE` | `.git` is a file that points elsewhere (a worktree, a submodule) |
+| `COMMONDIR` | a `commondir` file, which moves objects and refs elsewhere |
+| `ALTERNATES` | `objects/info/alternates`, which borrows objects from elsewhere |
+| `SYMLINK` | a link for a folder, for `.git`, for what the library opens by name (`HEAD`, `config`, `packed-refs`, `shallow`, `objects`, `objects/info`, `objects/pack`, `refs`), among the entries of the git directory other than `hooks`, or among those of `objects`, `objects/pack` and `refs` |
+| `UNREADABLE` | a folder or one of those files the worker may not read, or a name in the git directory or those three folders that is not UTF-8, which cannot be asked about |
+
+It asks for each of the names it opens, not for what a listing spells, because on a case-insensitive disk the library
+opens `Alternates` when it asks for `alternates`. A link anywhere in the git directory counts, because `HEAD` may name
+`evil/passwd`, with `evil` a link to `/etc`. The library never opens `hooks`, which some tools link.
+
+A link in the mounted folder itself is listed, as refused, only when it may lead to a repository. The worker follows it
+with `lstat` and `readlink` inside the mounted folder only: it lists a link to a folder, and leaves out a link to a file,
+to nothing or in a circle. Where a link leaves the mounted folder, the worker does not look, so it lists that one too.
+
+What the scan does not cover:
+
+- Links deeper down, such as one loose object or one ref under `refs/heads`. The library follows them, to a file inside
+  the worker's container. Whatever opens a repository has to check the paths it reads.
+- What `HEAD` names. Whatever resolves it has to require a target under `refs/`.
+- A change after the scan. A row says how a folder looked, so indexing has to check again, every folder on the path
+  included.
+- A very large folder is listed whole, in memory, and a filesystem that stops answering stops the worker's only thread,
+  its heartbeat with it.
+
+### What the API takes and shows
+
+- Every signed-in user lists and reads repositories. Only an administrator sees the candidates and registers, renames and
+  removes a repository.
+- A repository is registered with the location of a candidate with status `OK`, compared as stored. So the API takes no
+  path of the host and none of its own making, and answers only with locations relative to the mounted folder.
+- A folder name is chosen by whoever can write into the folder. A control or bidirectional character could make one name
+  read as another, so a location that holds one is listed as `UNSAFE_NAME`, with the character written out as `\uXXXX`,
+  and is not registered. A repository's name may not hold one either. Anything else, markup included, is returned as it
+  is: a client shows it as text.
+
 ## Password storage
 
 `server/apps/aleph-api/auth/password.blood` is the only code that hashes a password.
@@ -230,3 +273,6 @@ database URL.
 | `user.language_changed` | `by_user_id`, `user_id`, `from`, `to` | A language changed |
 | `password.changed` | `by_user_id`, `user_id`, `self` | A password was set |
 | `password.change_denied` | `by_user_id`, `user_id`, `reason` (`wrong_current_password`, `account_changed`) | A change of your own password was refused |
+| `repository.created` | `by_user_id`, `repository_id`, `name`, `location`, `job_id` | An administrator registered a repository, which queued its first index job |
+| `repository.renamed` | `by_user_id`, `repository_id`, `name_from`, `name_to` | A repository got another name |
+| `repository.deleted` | `by_user_id`, `repository_id`, and `cancelled_job_id` when an index job was open | A repository was removed |

@@ -1,0 +1,59 @@
+/// Migration 4: repositories, what the worker found under the mounted folder, and the index job
+/// queue. Released SQL never changes: add a migration instead.
+namespace aleph.store
+
+/// Instants are Unix epoch milliseconds. A `location` is relative to the mounted folder.
+///
+/// A removed repository is only marked, and frees its name and location. `repository_candidates`
+/// holds the last scan and nothing older.
+///
+/// The queue is Flow's `sync_jobs` without priorities and streams. One job per repository is open
+/// (pending or running) at a time, a running job has a lease, or nobody could ever take it over, and
+/// a job has its `finished_at` exactly when it is no longer open.
+priv const REPOSITORIES_TABLES: str = r#"
+CREATE TABLE repositories (
+    id BIGSERIAL PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    location VARCHAR(1024) NOT NULL,
+    created_at BIGINT NOT NULL,
+    created_by_user_id BIGINT NOT NULL REFERENCES users (id),
+    marked_as_deleted BOOLEAN NOT NULL DEFAULT FALSE
+);
+
+CREATE UNIQUE INDEX uq_repositories_name_active ON repositories (lower(name)) WHERE NOT marked_as_deleted;
+CREATE UNIQUE INDEX uq_repositories_location_active ON repositories (location) WHERE NOT marked_as_deleted;
+
+CREATE TABLE repository_candidates (
+    location VARCHAR(1024) PRIMARY KEY,
+    status VARCHAR(10) NOT NULL CHECK (status IN ('OK', 'REFUSED')),
+    refusal VARCHAR(20) CHECK (refusal IN ('SYMLINK', 'GIT_FILE', 'COMMONDIR', 'ALTERNATES', 'UNREADABLE')),
+    seen_at BIGINT NOT NULL,
+    CHECK ((status = 'REFUSED') = (refusal IS NOT NULL))
+);
+
+CREATE TABLE index_jobs (
+    id BIGSERIAL PRIMARY KEY,
+    repository_id BIGINT NOT NULL REFERENCES repositories (id),
+    status VARCHAR(20) NOT NULL CHECK (status IN ('PENDING', 'RUNNING', 'SUCCEEDED', 'FAILED', 'CANCELLED')),
+    requested_by_user_id BIGINT NOT NULL REFERENCES users (id),
+    requested_at BIGINT NOT NULL,
+    started_at BIGINT,
+    finished_at BIGINT,
+    attempt INTEGER NOT NULL DEFAULT 0 CHECK (attempt >= 0),
+    max_attempts INTEGER NOT NULL DEFAULT 4 CHECK (max_attempts >= 1),
+    lease_owner VARCHAR(200),
+    lease_until BIGINT,
+    heartbeat_at BIGINT,
+    cancel_requested_at BIGINT,
+    error_code VARCHAR(100),
+    error_detail TEXT,
+    CHECK (status <> 'RUNNING' OR (lease_owner IS NOT NULL AND lease_until IS NOT NULL)),
+    CHECK ((status IN ('PENDING', 'RUNNING')) = (finished_at IS NULL))
+);
+
+CREATE UNIQUE INDEX uq_index_jobs_open_per_repository ON index_jobs (repository_id) WHERE status IN ('PENDING', 'RUNNING');
+CREATE INDEX idx_index_jobs_claimable ON index_jobs (requested_at, id) WHERE status IN ('PENDING', 'RUNNING');
+CREATE INDEX idx_index_jobs_repository_history ON index_jobs (repository_id, requested_at DESC);
+"#
+
+priv fn repositories_tables() -> sql.Migration { sql.Migration { version: 4, name: "repositories", up: REPOSITORIES_TABLES.clone() } }

@@ -63,6 +63,33 @@ describe("containers", () => {
     expect(read("Dockerfile")).toMatch(/^USER 10001$/m);
   });
 
+  // Short (`source:target:mode`) or long syntax. A `${NAME:-default}` holds colons of its own.
+  const mountsOf = (service) =>
+    (service.volumes ?? []).map((volume) => {
+      if (typeof volume !== "string") {
+        return { source: volume.source, target: volume.target, readOnly: volume.read_only === true };
+      }
+      const [source, target, mode] = volume.replace(/\$\{(\w+)[^}]*\}/g, "$1").split(":");
+      return { source, target, readOnly: mode === "ro" };
+    });
+
+  it("gives the repositories folder to the worker alone, read-only", () => {
+    const holders = services.flatMap(({ id, service }) =>
+      mountsOf(service)
+        .filter((mount) => mount.target === "/repos" || mount.source?.includes("ALEPH_REPOS_DIR"))
+        .map((mount) => [id, mount.readOnly]),
+    );
+    expect(holders).toEqual([
+      ["docker-compose.yaml worker", true],
+      // Fills the test stack's own volume, which is no folder of the host.
+      ["e2e/compose.e2e.yaml fixtures", false],
+      ["e2e/compose.e2e.yaml worker", true],
+    ]);
+    const [fixtures] = mountsOf(yaml("e2e/compose.e2e.yaml").services.fixtures).filter((m) => m.target === "/repos");
+    expect(fixtures.source).toBe("repos");
+    expect(yaml("e2e/compose.e2e.yaml").volumes).toHaveProperty("repos");
+  });
+
   const databases = services.filter(({ service }) => service.environment?.POSTGRES_USER);
 
   it.each(databases)("$id listens on loopback inside its namespace", ({ service }) => {

@@ -1,0 +1,38 @@
+namespace aleph_api
+
+@tag("db")
+test "the candidates that fit come first, and the cap of 500 cuts refused ones" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_candidate_order") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_candidate_order")?
+        let _ = sql"INSERT INTO repository_candidates (location, status, refusal, seen_at) SELECT 'a' || n, 'REFUSED', 'SYMLINK', 1 FROM generate_series(1, 500) AS n".exec()?
+        let _ = sql"INSERT INTO repository_candidates (location, status, seen_at) VALUES ('z2', 'OK', 1), ('z1', 'OK', 1)".exec()?
+        let found = scanned_candidates()?
+        assert found.len() == 500
+        assert found[0].location == "z1" && found[1].location == "z2"
+        assert found[0].status == "OK" && found[0].refusal is .None
+        assert found[2].status == "REFUSED" && (found[2].refusal ?? "") == "SYMLINK"
+        sql.exec_script("DROP SCHEMA t_candidate_order CASCADE")?
+    }
+}
+
+/// The worker replaces the candidates in one transaction, which deletes every row first. Until it
+/// commits, the last scan still counts. A read that locks its row would wait for it instead.
+@tag("db")
+test "a repository is registered while a scan is being recorded" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_register_during_scan") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_register_during_scan")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let _ = sql"INSERT INTO repository_candidates (location, status, seen_at) VALUES ('plain', 'OK', 1)".exec()?
+        let new = NewRepository { name: "Plain", location: "plain", user_id: admin, now: 7 }
+        sql.tx_write(|mut scan| {
+            let _ = scan.exec(sql"DELETE FROM repository_candidates")?
+            assert register_repository(new)? is .Added { .. }
+        })?
+        assert sql"SELECT count(*) FROM repositories".scalar<i64>()? == 1
+        sql.exec_script("DROP SCHEMA t_register_during_scan CASCADE")?
+    }
+}
