@@ -1,7 +1,8 @@
 #!/bin/sh
-# Every test of the parser, in the parser-test image (`make test-parser`): the program as it ships,
-# what its build did to it, then the same program under AddressSanitizer and UndefinedBehaviorSanitizer,
-# then the sandbox.
+# Every test of the parser, in the parser-test image (`make test-parser`): the binary that ships,
+# on this image's C library (the runtime-check stage of the Dockerfile tries it on the one it ships
+# with), what its build did to it, then the same program under AddressSanitizer and
+# UndefinedBehaviorSanitizer, then the sandbox.
 # `gnutimeout`, not `timeout`: in Ubuntu 26.04 that is the Rust one, which answers 124 for a program it
 # killed and 24, not 152, for one that ran out of processor time.
 set -eu

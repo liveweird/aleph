@@ -2,6 +2,8 @@
 /// database outage does not restart the process.
 namespace aleph_api
 
+priv const HEALTH_TIMEOUT_MS: u64 = 4_000
+
 /// 200 when the database answers and its schema is up to date, otherwise 503.
 pub fn readyz() -> http.Response needs { sql.Db, std.sys.Stdio } {
     let current: bool = try { aleph.store.is_current(aleph.store.migrations())? } catch {
@@ -11,4 +13,17 @@ pub fn readyz() -> http.Response needs { sql.Db, std.sys.Stdio } {
         },
     }
     if current { http.Response.text(200, move "OK") } else { http.problem(503, "Database schema is not up to date") }
+}
+
+/// Whether the API that listens on `port` of this machine is ready: the image has no other program
+/// that could ask.
+pub fn is_ready(port: u16) -> bool needs { http.Client, std.sys.Stdio } {
+    let ask = http.ClientRequest.get("http://127.0.0.1:${port}/readyz")
+        .with_timeout(http.ClientTimeout { total_ms: HEALTH_TIMEOUT_MS })
+    try { http.Client.execute(ask)?.status == 200 } catch {
+        _ => {
+            std.sys.Stdio.eprintln("level=error check=health error=no_answer")
+            false
+        },
+    }
 }

@@ -70,7 +70,22 @@ claimed again after 60 seconds at most. Each uses one of its four attempts, so a
 ## Health checks
 
 `/healthz` never uses the database. `/readyz` needs the database to answer and its schema to be up to date. Neither is in
-the OpenAPI contract. `aleph-worker health` succeeds when the worker's last heartbeat is less than a minute old.
+the OpenAPI contract. `aleph-worker health` succeeds when the worker's last heartbeat is less than a minute old, and
+`aleph-api health` when the API on `ALEPH_HTTP_PORT` of the same container answers `/readyz` with 200.
+
+## The image
+
+It is distroless: no shell, no `curl`, no package manager. `docker exec` can run only `aleph-api`, `aleph-worker` and
+`parse-kotlin`. To see its processes and its network, join the container from an image that has tools:
+
+```sh
+docker run --rm -it --network container:aleph-net --pid container:aleph-api postgres:18-alpine sh
+```
+
+`docker cp aleph-api:/app/web .` copies files out of it.
+
+Security fixes arrive with a newer base image, which Dependabot proposes; `make image-check` fails while a fix for a
+HIGH or CRITICAL vulnerability is missing.
 
 ## Logs
 

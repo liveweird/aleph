@@ -1,5 +1,6 @@
 /// Entry point of the API process. `aleph-api` migrates the database and serves;
-/// `aleph-api routes` prints the route table and needs no database.
+/// `aleph-api routes` prints the route table and needs no database;
+/// `aleph-api health` succeeds when the API running beside it is ready.
 namespace aleph_api
 
 pub const VERSION: str = "0.3.0"
@@ -18,6 +19,7 @@ pub fn main() fails { std.sys.IoError, sql.Error, http.RouteConflict, std.os.Err
             std.sys.Stdio.write_out("${routes_json(route_table())}\n")?
             return
         }
+        if (std.sys.Env.arg(0) ?? "") == "health" { return health()? }
         let plugins = aleph.plugins.all()
         let problems = aleph.core.validate(plugins)
         if problems.len() > 0 { return refuse(problems)? }
@@ -31,6 +33,17 @@ pub fn main() fails { std.sys.IoError, sql.Error, http.RouteConflict, std.os.Err
             },
         }
     }
+}
+
+priv fn health() needs { std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } fails { std.sys.IoError } {
+    let .Some(port) = http_port() else { return refuse(["ALEPH_HTTP_PORT must be a number from 1 to 65535"])? }
+    // The client refuses plain HTTP and local addresses unless told otherwise. This one asks nobody else.
+    let local = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+    provide { http.LiteralLookup, http.ClientFetch(local) } {
+        if is_ready(port) { return }
+    }
+    std.sys.Stdio.eprintln("level=error check=health ready=false")
+    fail std.sys.io(std.sys.IoKind.Invalid, "health")
 }
 
 /// Reports why the process cannot start, then ends it with a failure.

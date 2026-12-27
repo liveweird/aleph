@@ -71,43 +71,67 @@ COPY --chown=dev tools/aleph-syntax/tests tests
 RUN sh tests/build.sh sources
 CMD ["sh", "tests/run.sh"]
 
-# ── runtime ────────────────────────────────────────────────────────────────────────────────────
-FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS runtime
-# The upgrade brings in security fixes that are newer than the pinned base image.
-RUN apt-get update \
-    && apt-get upgrade -y \
-    && apt-get install -y --no-install-recommends ca-certificates curl \
-    && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --uid 10001 --no-create-home aleph
-COPY --from=server-build /work/build/aleph-api /work/build/aleph-worker /usr/local/bin/
-COPY --from=parser-build --chown=root:root /opt/aleph-syntax/out/parse-kotlin /usr/local/bin/
-COPY --from=parser-build --chown=root:root /opt/aleph-syntax/out/licenses /usr/share/licenses/aleph-syntax/
-COPY THIRD-PARTY-NOTICES.md /usr/share/licenses/aleph-syntax/
-# The sandbox lists the system calls this image's C library makes: a parse here, of any text, fails
+# ── runtime-base: a C library, CA certificates and time zones. No shell and no package manager ──
+# Debian's C library, while the programs are built with Ubuntu's newer one: they ask for nothing newer
+# than glibc 2.34. The locale is Ubuntu's, so that the parser that ships calls the same characters
+# letters as the one the tests ran: Debian's knows an older Unicode.
+FROM gcr.io/distroless/base-nossl-debian13:latest@sha256:aab9cf53da97798026be648b5437aedac7ea65ef03cdc43b2a5f362e07f4f603 AS runtime-base
+COPY --from=toolchain /usr/lib/locale/C.utf8 /usr/lib/locale/C.utf8
+COPY --from=toolchain /usr/share/doc/libc-bin/copyright /usr/share/licenses/ubuntu-locale/copyright
+
+# ── runtime-check: the programs, tried on the files they will ship with ─────────────────────────
+# The runtime image has no shell, so its files are entered from here. The programs are copied on from
+# this stage, so no image is built without the checks.
+FROM toolchain AS runtime-check
+USER root
+COPY --from=runtime-base / /runtime
+COPY --from=server-build --chown=root:root /work/build/aleph-api /work/build/aleph-worker /runtime/usr/local/bin/
+COPY --from=parser-build --chown=root:root /opt/aleph-syntax/out/parse-kotlin /runtime/usr/local/bin/
+COPY --from=parser-build --chown=root:root /opt/aleph-syntax/out/licenses /runtime/usr/share/licenses/aleph-syntax/
+# Both programs start on this C library, and the health command fails while nothing answers.
+RUN set -e; chroot /runtime /usr/local/bin/aleph-api routes > /dev/null; \
+    said() { echo "$1" | grep -qF "$2" || { echo "expected: $2, but: $1" >&2; exit 1; }; }; \
+    if health=$(chroot /runtime /usr/local/bin/aleph-api health 2>&1); then echo 'healthy without an API' >&2; exit 1; fi; \
+    said "$health" 'check=health ready=false'; \
+    if worker=$(chroot /runtime /usr/local/bin/aleph-worker 2>&1); then echo 'a worker without a database' >&2; exit 1; fi; \
+    said "$worker" 'DATABASE_URL must be'
+# The sandbox lists the system calls the image's C library makes: a parse here, of any text, fails
 # the build when an update of the library makes another. Not when cross-building: an emulator cannot
 # install the filter.
 ARG BUILDPLATFORM TARGETPLATFORM
 RUN [ "$BUILDPLATFORM" != "$TARGETPLATFORM" ] \
-    || parse-kotlin --file /usr/share/licenses/aleph-syntax/tree-sitter-unicode.txt > /dev/null
+    || chroot /runtime /usr/local/bin/parse-kotlin --file /usr/share/licenses/aleph-syntax/tree-sitter-unicode.txt > /dev/null
+# Debian's table and Ubuntu's disagree on whether U+088F is a letter, so the same tree on both sides says
+# that the parser that ships reads the locale it was tested with.
+RUN [ "$BUILDPLATFORM" != "$TARGETPLATFORM" ] || { \
+    printf 'val s = "$\340\242\217"\n' > /runtime/letter.kt; \
+    /runtime/usr/local/bin/parse-kotlin --file /runtime/letter.kt > /tmp/tested; \
+    chroot /runtime /usr/local/bin/parse-kotlin --file /letter.kt > /tmp/ships; \
+    [ -s /tmp/tested ] && cmp /tmp/tested /tmp/ships; }
 # Running out of memory is a way out of its own through the library, and must end by SIGABRT (134), not
 # by a call the sandbox refuses. The same file with the usual memory must be parsed to its end: a library
 # may make a call only once its heap has grown.
 RUN [ "$BUILDPLATFORM" != "$TARGETPLATFORM" ] || { \
-    awk 'BEGIN { for (i = 0; i < 20000; i++) printf "fun f%d(a: Int) = a + %d\n", i, i }' > /tmp/much.kt; \
+    awk 'BEGIN { for (i = 0; i < 20000; i++) printf "fun f%d(a: Int) = a + %d\n", i, i }' > /runtime/much.kt; \
     for mebibytes in 1 8; do \
         code=0; \
-        parse-kotlin --file /tmp/much.kt --max-memory $((mebibytes * 1048576)) > /dev/null || code=$?; \
+        chroot /runtime /usr/local/bin/parse-kotlin --file /much.kt --max-memory $((mebibytes * 1048576)) > /dev/null || code=$?; \
         [ "$code" = 134 ] || { echo "out of memory with $mebibytes MiB: exit $code" >&2; exit 1; }; \
     done; \
     code=0; \
-    parse-kotlin --file /tmp/much.kt > /tmp/much.out || code=$?; \
+    chroot /runtime /usr/local/bin/parse-kotlin --file /much.kt > /tmp/much.out || code=$?; \
     { [ "$code" = 0 ] && awk -F'\t' '$1 == "E" && $3 == "ok" { whole = 1 } END { exit !whole }' /tmp/much.out; } \
-        || { echo "a large file: exit $code, or not parsed to its end" >&2; exit 1; }; \
-    rm /tmp/much.kt /tmp/much.out; }
+        || { echo "a large file: exit $code, or not parsed to its end" >&2; exit 1; }; }
+
+# ── runtime ────────────────────────────────────────────────────────────────────────────────────
+FROM runtime-base AS runtime
+COPY --from=runtime-check /runtime/usr/local/bin /usr/local/bin/
+COPY --from=runtime-check /runtime/usr/share/licenses/aleph-syntax /usr/share/licenses/aleph-syntax/
+COPY THIRD-PARTY-NOTICES.md /usr/share/licenses/aleph-syntax/
 COPY --from=web-build /web/dist /app/web
 ENV WEB_STATIC_DIR=/app/web
 USER 10001
 EXPOSE 8098
 HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=5 \
-    CMD curl -fsS "http://127.0.0.1:${ALEPH_HTTP_PORT:-8098}/readyz" || exit 1
+    CMD ["aleph-api", "health"]
 CMD ["aleph-api"]

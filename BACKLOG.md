@@ -73,6 +73,8 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## History
 
+- [new] **Read and store the commits of a repository.** Who changed which files and when, of every file type. Everything
+  below, co-change and the knowledge maps need it; today a job reads one commit.
 - [new] **Track change frequency per function, not per file.** File-level counts give every function in a large file the
   same value. Cache parse results by Git blob id, so each distinct file version is parsed once.
 - [new] **Detect renamed and moved files and functions.** Blood's `pkg/git` has no rename detection, and without it
@@ -117,9 +119,6 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   password change and the reads without statistics) ran into their time limits while other gates ran beside them.
 - [new] **Test the parser on arm64 in CI.** The C library makes other calls there, and 26.04 broke the parser on arm64 only.
   CI runs on x86-64, so just the image build on a developer's machine sees it.
-- [new] **Ship a smaller image.** The three programs need only the C library, and most of the image's 333 MB is Ubuntu
-  (222 MB with 24.04). Take only what they need from it into an empty image, and replace `curl` in the health check. The checks that need a
-  shell then run in a stage before. Fewer packages also mean fewer security updates.
 - [new] **Bound the work on one file in the worker.** A job checks the clock and listens for a stop between files only
   (`Duty.keep`). One generated 1 MiB file (eight imports of 32 long parts, all `as a`, and 492,000 reads of `a`) took
   109 s, past the 60 s lease; other shapes may be slower. Check the clock inside the loops over a file's references,

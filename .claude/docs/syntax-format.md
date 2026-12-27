@@ -180,8 +180,12 @@ the run ends with exit 3 or is killed by the emulator.
 The list is what one C library needs. `__assert_fail` is replaced, because the library's own opens a file, and the image
 build parses with the shipped binary, so an update of the library that needs another call fails the build: a short text,
 a large file with too little memory, and the same file to its end. Only the last one lets the heap grow, and only it
-found the call that glibc 2.43 added. It speaks for the architecture that builds. The library is Ubuntu's: the unpatched
-2.43 opens a file under `/sys` from inside `malloc`, so another base image needs a look at this again.
+found the call that glibc 2.43 added. It speaks for the architecture that builds. Two libraries have to agree with the
+list: the tests run on Ubuntu's 2.43, and the runtime image has Debian's 2.41, on which the `runtime-check` stage parses.
+The unpatched 2.43 opens a file under `/sys` from inside `malloc`, so another base image needs a look at this again.
+
+The locale in the runtime image is copied from Ubuntu's. What is a letter comes from there, and Debian's older table
+differs for 4,672 characters, so the parser that ships would not be the one that was tested.
 
 The sanitizer build, which never ships, has no memory limit, may call `madvise` and may map with `MAP_FIXED` and
 `MAP_NORESERVE`.
