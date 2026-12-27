@@ -55,6 +55,33 @@ git -C shared commit --quiet -m 'A shop'
 # see a repository without results, however fast the worker is.
 git init --quiet --initial-branch=main empty
 
+# For the browser journeys that add a repository or index it again, which `shared` is not to be used
+# for: two copies of it, and one large enough that a job of it can be watched and cancelled.
+git clone --quiet --no-hardlinks shared journey
+git clone --quiet --no-hardlinks shared redrawn
+
+git init --quiet --initial-branch=main large
+part=0
+while [ "$part" -lt 100 ]; do
+  folder=large/src/main/kotlin/big/p$part
+  mkdir -p "$folder"
+  number=0
+  while [ "$number" -lt 20 ]; do
+    {
+      printf 'package big.p%s\n\nclass Item%s(val price: Int) {\n' "$part" "$number"
+      printf '    fun total(count: Int): Int = price * count\n}\n'
+      for sum in 1 2 3 4 5 6 7 8; do
+        printf '\nfun sum%s_%s(items: List<Item%s>): Int {\n    var all = 0\n' "$sum" "$number" "$number"
+        printf '    for (item in items) all += item.total(%s)\n    return all\n}\n' "$sum"
+      done
+    } > "$folder/Sums$number.kt"
+    number=$((number + 1))
+  done
+  part=$((part + 1))
+done
+git -C large add --all
+git -C large commit --quiet -m 'Many sums'
+
 # What is refused: a `.git` file, objects borrowed from another repository, a linked folder, a link
 # inside `.git`, a folder the worker may not read, and a name that would read as another (it ends in
 # U+202E, which turns the text after it around).

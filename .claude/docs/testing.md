@@ -64,6 +64,8 @@ A location is registered once at a time and the files run side by side, so each 
 | `scratch` | `index-jobs.test.mjs`, which changes its jobs and removes it | not touch it |
 | `shared` | whoever calls `sharedRepository()` (`support.mjs`) first; it stays registered | read it |
 | `empty` | `repositories.spec.ts`; nothing is committed in it, so it never has a revision | not touch it |
+| `journey`, `large` | `overview.spec.ts`; `large` has 2,000 files, so that a job of it can be watched and cancelled | not touch it |
+| `redrawn` | `graph.spec.ts`, which indexes it again | not touch it |
 
 `sharedRepository()` waits until the repository has a revision, so a test of anything a revision holds starts there.
 
@@ -126,6 +128,8 @@ test title and a `## Scenario:` heading differ, or when a spec has no line here.
 - [Signing in, signing out, your own password](../../e2e/scenarios/auth.md)
 - [Managing accounts, and what a regular user cannot reach](../../e2e/scenarios/users.md)
 - [Adding, renaming and removing repositories](../../e2e/scenarios/repositories.md)
+- [What an indexed repository says: numbers, elements, files, a second index](../../e2e/scenarios/overview.md)
+- [Dependency graph](../../e2e/scenarios/graph.md)
 - [English and Polish](../../e2e/scenarios/i18n.md)
 - [Command palette](../../e2e/scenarios/command-palette.md)
 - [Changelog and what's new](../../e2e/scenarios/changelog.md)
@@ -134,6 +138,10 @@ test title and a `## Scenario:` heading differ, or when a spec has no line here.
 ### Writing a journey
 
 - Make your own accounts (`newUser` from `helpers.ts`, through the API). Tests run in any order and at the same time.
+- A repository folder is registered once at a time, so each has one owner: the table under "Black-box contract".
+  `repositories.spec.ts` needs the list of repositories empty and removes every one, so it is a Playwright project of its
+  own that starts once every other spec has ended, and is skipped when one of them fails.
+  `E2E_ARGS="--project=repositories --no-deps"` runs it alone.
 - The seed administrator only reads and creates: use `adminPage`, one sign-in per worker. Never sign it out, change it or
   switch its language.
 - No page may log a console error, throw or break its Content Security Policy; `watch.ts` fails the test. When a journey

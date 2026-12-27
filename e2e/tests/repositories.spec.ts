@@ -1,14 +1,14 @@
 // The repositories: what the worker found in the folder of fixtures (../fixtures/repos.sh), added,
-// renamed and removed. A folder can be added only once at a time and every journey needs the list to
-// itself, so this is the one spec that adds repositories, one journey after another, and each journey
-// leaves none behind.
+// renamed and removed. A folder can be added only once at a time and these journeys need the list to
+// themselves, so they run once every other spec has ended (playwright.config.ts), one after another,
+// and each leaves no repository behind.
 import { admin, call } from "../contract/support.mjs";
 import { dialog, expect, expectScheme, newUser, rowAction, scan, signIn, test, unique } from "./helpers";
 
 test.describe.configure({ mode: "default" });
 
 /** What the worker finds and may be added, in the order the list has them. */
-const FIT = ["bare.git", "empty", "group/nested", "plain", "scratch", "shared", "with space"];
+const FIT = ["bare.git", "empty", "group/nested", "journey", "large", "plain", "redrawn", "scratch", "shared", "with space"];
 const REFUSED = 6;
 
 async function removeAll(): Promise<void> {

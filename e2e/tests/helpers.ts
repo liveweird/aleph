@@ -4,7 +4,16 @@
  */
 import AxeBuilder from "@axe-core/playwright";
 import { test as base, expect, type BrowserContextOptions, type Locator, type Page } from "@playwright/test";
-import { ADMIN_EMAIL, newUser, unique } from "../contract/support.mjs";
+import {
+  admin,
+  ADMIN_EMAIL,
+  call,
+  candidate,
+  endedJob,
+  newUser,
+  repositoryAt,
+  unique,
+} from "../contract/support.mjs";
 import { createWatch, type Watch } from "./watch";
 
 export { expect, newUser, unique };
@@ -134,6 +143,21 @@ export async function scan(page: Page, what: string): Promise<void> {
     violation.nodes.map((node) => `${violation.id} at ${node.target.join(" ")}: ${node.failureSummary}`),
   );
   expect.soft(found, what).toEqual([]);
+}
+
+/**
+ * The repository of a fixture folder that one spec owns, registered anew through the API, once it has
+ * its first revision. A run that was cut short, or a single spec run twice, may have left one.
+ */
+export async function freshRepository(location: string): Promise<{ id: number; currentRevision: { id: number } }> {
+  const { token } = await admin();
+  await candidate(location);
+  const left = await repositoryAt(location);
+  if (left) await call("deleteRepository", { token, params: { id: left.id }, expect: 204 });
+  const { body } = await call("createRepository", { token, body: { name: `E2E ${location}`, location }, expect: 201 });
+  const job = await endedJob(body.latestJob.id);
+  expect(job.status, `the first index of ${location}`).toBe("SUCCEEDED");
+  return (await call("getRepository", { token, params: { id: body.id }, expect: 200 })).body;
 }
 
 /** The app follows the system's colour scheme until the user picks one. */

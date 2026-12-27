@@ -2,10 +2,10 @@
 
 - **Spec**: [tests/repositories.spec.ts](../tests/repositories.spec.ts)
 - **Actors**: the seed administrator (reads and creates only), throwaway accounts
-- **Given**: the worker has found the folders of [fixtures/repos.sh](../fixtures/repos.sh), seven that can be added and
+- **Given**: the worker has found the folders of [fixtures/repos.sh](../fixtures/repos.sh), ten that can be added and
   six that cannot
 
-The journeys run one after another, and each leaves no repository behind.
+The journeys run once every other spec has ended, one after another, and each leaves no repository behind.
 
 ## Scenario: a regular user's first visit says whom to ask, and offers nothing to change
 
@@ -21,7 +21,7 @@ The journeys run one after another, and each leaves no repository behind.
 1. The administrator follows "Add repositories" from Home.
    - *Expected*: the empty list says to use "Add repository".
 2. They open "Add repository".
-   - *Expected*: the seven folders that can be added come first; each of the other six says in words why it cannot.
+   - *Expected*: the ten folders that can be added come first; each of the other six says in words why it cannot.
 3. They press "Add" without choosing.
    - *Expected*: "Choose a folder".
 4. They press Escape.
@@ -47,8 +47,8 @@ The journeys run one after another, and each leaves no repository behind.
 
 ## Scenario: once every folder that can be added is added, the dialog says so
 
-1. With all seven folders added, the administrator opens "Add repository".
-   - *Expected*: it says that every folder that can be added has been added, lists the seven as added and the six refused
+1. With all ten folders added, the administrator opens "Add repository".
+   - *Expected*: it says that every folder that can be added has been added, lists the ten as added and the six refused
      with their reasons, and offers nothing to send.
 
 ## Scenario: an administrator renames a repository by keyboard

@@ -24,5 +24,15 @@ export default defineConfig({
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
   },
-  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+  projects: [
+    { name: "chromium", testIgnore: "repositories.spec.ts", use: { ...devices["Desktop Chrome"] } },
+    // It needs the list of repositories empty and removes every one, so it starts once the specs that
+    // add their own have ended. `--no-deps` runs it alone.
+    {
+      name: "repositories",
+      testMatch: "repositories.spec.ts",
+      dependencies: ["chromium"],
+      use: { ...devices["Desktop Chrome"] },
+    },
+  ],
 });
