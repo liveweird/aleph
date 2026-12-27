@@ -12,4 +12,4 @@ and copies the licence texts to `/usr/share/licenses/aleph-syntax/`.
 | [tree-sitter-kotlin](https://github.com/fwcd/tree-sitter-kotlin) | the Kotlin grammar in `parse-kotlin` | MIT | fwcd | `tree-sitter-kotlin.txt` |
 
 The image is Google's distroless image of Debian packages, whose licences are in `/usr/share/doc/`. The `C.UTF-8` locale
-in it is Ubuntu's, from the GNU C Library; its licences are in `/usr/share/licenses/ubuntu-locale/`.
+added to it is Debian's too, from the GNU C Library (`libc6`).

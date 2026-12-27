@@ -122,7 +122,7 @@ expect 2 ok
 # The scanner is quadratic in a run of dollar signs, inside one step of the lexer, where the parser
 # asks no one for permission to go on. Without the deadline in the read callback this takes minutes.
 repeat '$' 1000000 > "$work/dollars.kt"
-gnutimeout -s KILL 30 "$parser" --file "$work/dollars.kt" --timeout-ms 200 > "$work/out" || fail "the time limit did not stop the lexer"
+timeout -s KILL 30 "$parser" --file "$work/dollars.kt" --timeout-ms 200 > "$work/out" || fail "the time limit did not stop the lexer"
 awk -f "$tests/validate.awk" "$work/out" || fail "invalid stream after a timeout inside the lexer"
 expect 1 timeout
 # The pieces the lexer reads end inside characters of two, three and four bytes, at every offset. The
@@ -226,7 +226,7 @@ names_the_file() {
     equal "$(status 1)" ok "$1: the file before"
 }
 code=0
-gnutimeout -s KILL 1 "$parser" --files-from "$work/list" --max-bytes 20000000 --max-nodes 100000000 \
+timeout -s KILL 1 "$parser" --files-from "$work/list" --max-bytes 20000000 --max-nodes 100000000 \
     --timeout-ms 600000 --max-memory 8589934592 > "$work/out" 2> /dev/null || code=$?
 equal "$code" 137 "killed"
 names_the_file "after a kill"

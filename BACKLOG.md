@@ -117,7 +117,7 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 - [new] **Keep the tests that hash passwords or read many rows from failing on a busy machine.** Two tests tagged `db` (the
   password change and the reads without statistics) ran into their time limits while other gates ran beside them.
-- [new] **Test the parser on arm64 in CI.** The C library makes other calls there, and 26.04 broke the parser on arm64 only.
+- [new] **Test the parser on arm64 in CI.** The C library makes other calls there, and Ubuntu 26.04 broke the parser on arm64 only.
   CI runs on x86-64, so just the image build on a developer's machine sees it.
 - [new] **Bound the work on one file in the worker.** A job checks the clock and listens for a stop between files only
   (`Duty.keep`). One generated 1 MiB file (eight imports of 32 long parts, all `as a`, and 492,000 reads of `a`) took

@@ -3,15 +3,16 @@
 # ── toolchain: the Blood compiler. It exists only in containers, never on the host ──────────────
 # Used by docker-compose.tools.yaml for every gate. The version is also pinned in
 # server/workspace.blood; change both together (.claude/docs/blood.md "Upgrading").
-FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS toolchain
+# Debian 13, as the runtime image: a program may ask for whatever the C library it is linked with has, so
+# one built on a newer library may not start on an older one.
+FROM debian:13-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS toolchain
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates clang-18 curl git lld-18 llvm-18 \
     && ln -s /usr/bin/clang-18 /usr/local/bin/clang \
     && rm -rf /var/lib/apt/lists/*
 # The container user takes the host user's uid, so files written to bind mounts belong to them.
-# The base image's own `ubuntu` user holds uid 1000, the usual uid on Linux, so it goes first.
 ARG DEV_UID=1000
-RUN userdel --remove ubuntu 2>/dev/null; useradd --create-home --uid "$DEV_UID" dev \
+RUN useradd --create-home --uid "$DEV_UID" dev \
     && install -d -o dev /cache /work /work/build
 USER dev
 COPY --chown=dev docker/blood/install.sh /home/dev/install.sh
@@ -72,12 +73,10 @@ RUN sh tests/build.sh sources
 CMD ["sh", "tests/run.sh"]
 
 # ── runtime-base: a C library, CA certificates and time zones. No shell and no package manager ──
-# Debian's C library, while the programs are built with Ubuntu's newer one: they ask for nothing newer
-# than glibc 2.34. The locale is Ubuntu's, so that the parser that ships calls the same characters
-# letters as the one the tests ran: Debian's knows an older Unicode.
+# The parser needs the C.UTF-8 locale, which this image leaves out. It comes from the toolchain, so that
+# the parser that ships calls the same characters letters as the one the tests ran.
 FROM gcr.io/distroless/base-nossl-debian13:latest@sha256:aab9cf53da97798026be648b5437aedac7ea65ef03cdc43b2a5f362e07f4f603 AS runtime-base
 COPY --from=toolchain /usr/lib/locale/C.utf8 /usr/lib/locale/C.utf8
-COPY --from=toolchain /usr/share/doc/libc-bin/copyright /usr/share/licenses/ubuntu-locale/copyright
 
 # ── runtime-check: the programs, tried on the files they will ship with ─────────────────────────
 # The runtime image has no shell, so its files are entered from here. The programs are copied on from
@@ -101,8 +100,8 @@ RUN set -e; chroot /runtime /usr/local/bin/aleph-api routes > /dev/null; \
 ARG BUILDPLATFORM TARGETPLATFORM
 RUN [ "$BUILDPLATFORM" != "$TARGETPLATFORM" ] \
     || chroot /runtime /usr/local/bin/parse-kotlin --file /usr/share/licenses/aleph-syntax/tree-sitter-unicode.txt > /dev/null
-# Debian's table and Ubuntu's disagree on whether U+088F is a letter, so the same tree on both sides says
-# that the parser that ships reads the locale it was tested with.
+# Unicode versions disagree on whether U+088F is a letter, so the same tree on both sides says that the
+# parser that ships reads the locale it was tested with.
 RUN [ "$BUILDPLATFORM" != "$TARGETPLATFORM" ] || { \
     printf 'val s = "$\340\242\217"\n' > /runtime/letter.kt; \
     /runtime/usr/local/bin/parse-kotlin --file /runtime/letter.kt > /tmp/tested; \
