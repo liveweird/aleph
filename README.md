@@ -21,6 +21,14 @@ make gate          # every check for the server, the contract and the web app
 That password is public and works only in development; a production start needs `ADMIN_INITIAL_PASSWORD`
 (see `.claude/docs/operations.md`).
 
+To read your code, give Aleph the folder that holds your Git repositories. It is mounted read-only:
+
+```sh
+ALEPH_REPOS_DIR=~/Sources make up
+```
+
+Aleph then lists the repositories it finds there, and you choose which ones to add. Kotlin is read today.
+
 | Read | For |
 |---|---|
 | `.claude/docs/model.md` | What Aleph measures, and why |
