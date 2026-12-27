@@ -8,7 +8,9 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Languages and frameworks
 
-- [new] **Add Java as the second language.** Enterprise code mixes Java and Kotlin in one repository, so names must
+- [todo] **Add TypeScript and JavaScript as the second language.** In 287 of the 1,118 pairs of files whose dependency
+  cannot be told, both are one of these. The three projects at hand have web apps to try it on.
+- [new] **Add Java as a language.** Enterprise code mixes Java and Kotlin in one repository, so names must
   resolve in both directions.
 - [new] **Add Spring and Quarkus as framework plugins.** Injection, endpoints, configuration and persistence create
   dependencies that the code does not spell out. Each fact shows the annotation it came from.
@@ -87,7 +89,8 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Find patch magnets.** Places that get small repairs again and again, which a list of hotspots can miss. It
   needs the changed lines of each commit; the content ids to compare are stored.
 - [next] **Point out code that many others use and that changes often.** Fan-in and change frequency stay two signals, as
-  with hotspots.
+  with hotspots. Tried: the two alone mostly find services that grow, so count the changes that reached many
+  (`model.md` section 3).
 - [new] **Point out code that gets more complex with each fix.** It needs the complexity of a function at earlier commits,
   which would have to be scored as the versions are read.
 - [new] **Measure the history of a large repository.** The limits of 200,000 commits and 5 million changes are chosen, not

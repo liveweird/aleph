@@ -378,13 +378,34 @@ the repository. Multiplying raw numbers lets one side dominate and hides which o
 - **Patch magnet:** a place that gets small repairs again and again. A high share of fixes, several commits that touch
   the same lines or function within weeks, and a complexity that rises with the fixes. It is often not the largest or
   the most complex code, so a list of hotspots can miss it.
-- **Unstable foundation:** much depends on it (fan-in), and it changes often. Each change may reach far.
+- **Unstable foundation:** much depends on it (fan-in), and it changes often. Whether each change also reaches far has to
+  be measured: fan-in beside the number of changes does not say it (below).
 - **Parallel work:** files changed on both sides of a merge since the two parted. Both sides can be reached from `HEAD`,
   so it needs no other branch and no GitHub. A merge with content of its own in such a file hints that there was a
   conflict. Route lists, wiring, shared enums and migrations are expected here; the question is whether they could be
   split. A squashed or rebased pull request leaves no trace of it.
 
 From what size on a commit says nothing about co-change was tried: more than 50 files (section 4, "Co-change, tried").
+
+**Unstable foundations, tried (2026-12-27, not built)** on Toadie, Flow and Lettuce, without test code:
+
+- **Fan-in beside recent changes, ranked as hotspots are, mostly finds large services that grow.** A commit that adds a
+  function to a class with 190 users reaches none of them. Lettuce's `NotificationType` is second in its list with 25
+  changes, and nearly all of them only add entries.
+- **What tells them apart is what a commit changed.** A change *reaches* those who use a function or value that it
+  modified, directly or through others of the same file or type. A changed constructor reaches those who create the type.
+  Who only names the type is not reached.
+- **Of 221 types with a fan-in of at least 5 and at least 2 changes, 174 never had a change that reached 5 others,** and
+  neither had 148 of 229 files. Of all their changes 13 % did. Of the first ten types by the two signals alone, 2, 3 and 5
+  never had one.
+- **Functions one by one give no list:** 2, 1 and 4 have both a fan-in and a number of changes of at least 5.
+- **Files rather than types:** `Guards.kt`, `Distribution.kt` and `EntityValidation.kt` are shared functions outside any
+  type, which a list of types would miss.
+- **Among the first five, ordered by the recent changes that reached 5 others:** `EntityService.kt`, `ReadLedger.kt`,
+  `ReportDrill.kt`, `Stream.kt` (a heartbeat that 21 others call), `UserService.kt`, `NotificationService.kt`. With 3
+  instead of 5, 9 of the first 15 files stay in each project; with 10, 5 to 10 do.
+- **What it cannot see:** the users are those of today, not of the day of the change. What a commit removed has none
+  left, and a new enum entry or interface member counts as reaching nobody.
 
 ## 4. Coupling (built: fan-in and fan-out, showing them, and co-change by commit)
 
