@@ -1,0 +1,58 @@
+// listKinds: 200, 401. listElements, getElement and getGraph: 200, 400, 401, 404. They read the
+// revision of the shared fixture (fixtures/shared), where the class of Book.kt extends the class of
+// Item.kt.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { admin, BAD_IDS, call, NO_SUCH_ID, newSession, sharedRepository } from "./support.mjs";
+
+/** @returns {Promise<number>} The revision of the shared repository. */
+const revision = async () => (await sharedRepository()).currentRevision.id;
+
+test("the kinds of every plugin are listed, to everybody", async () => {
+  const { token } = await newSession();
+  const { body } = await call("listKinds", { token, expect: 200 });
+  assert.ok(body.elementKinds.length > 0 && body.dependencyKinds.length > 0);
+  await call("listKinds", { expect: 401 });
+});
+
+test("the elements of a revision are searched, and one is described with what is around it", async () => {
+  const { token } = await newSession();
+  const id = await revision();
+  const types = (await call("listElements", { token, params: { id }, query: { q: "book", category: "TYPE" }, expect: 200 })).body;
+  const book = types.items.find((/** @type {{ name: string }} */ item) => item.name === "Book");
+  assert.ok(book, "the class is found by a part of its name, in any case");
+
+  const { body } = await call("getElement", { token, params: { id, elementId: book.id }, expect: 200 });
+  assert.equal(body.path, "core/src/main/kotlin/shop/core/Book.kt");
+  assert.equal(body.referencesRead, true);
+  assert.equal(body.ancestors.at(-1).name, "Book.kt");
+  assert.ok(body.dependsOn.exact > 0, "it extends the other class");
+});
+
+test("the graph of a revision joins the file that extends to the file that declares", async () => {
+  const { token } = await newSession();
+  const id = await revision();
+  const { body } = await call("getGraph", { token, params: { id }, query: { level: "FILE" }, expect: 200 });
+  const node = (/** @type {string} */ name) => body.nodes.find((/** @type {{ name: string }} */ one) => one.name === name);
+  const [from, to] = [node("Book.kt"), node("Item.kt")];
+  assert.ok(from && to, "both files are nodes");
+  assert.ok(body.edges.some((/** @type {{ sourceId: number, targetId: number }} */ edge) => edge.sourceId === from.id && edge.targetId === to.id));
+});
+
+test("elements and graphs that are not there are 404, a bad id or query 400, and no session 401", async () => {
+  const { token } = await admin();
+  const id = await revision();
+  for (const bad of BAD_IDS) {
+    await call("listElements", { token, params: { id: bad }, expect: 400 });
+    await call("getElement", { token, params: { id, elementId: bad }, expect: 400 });
+    await call("getGraph", { token, params: { id: bad }, query: { level: "FILE" }, expect: 400 });
+  }
+  await call("listElements", { token, params: { id: NO_SUCH_ID }, expect: 404 });
+  await call("getElement", { token, params: { id, elementId: NO_SUCH_ID }, expect: 404 });
+  await call("getGraph", { token, params: { id: NO_SUCH_ID }, query: { level: "FILE" }, expect: 404 });
+  await call("listElements", { token, params: { id }, query: { sort: "size" }, expect: 400 });
+  await call("getGraph", { token, params: { id }, query: { level: "DECLARATION" }, expect: 400 });
+  await call("listElements", { params: { id }, expect: 401 });
+  await call("getElement", { params: { id, elementId: 0 }, expect: 401 });
+  await call("getGraph", { params: { id }, query: { level: "FILE" }, expect: 401 });
+});

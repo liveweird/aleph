@@ -4,6 +4,7 @@
 set -eu
 out=${1:?usage: repos.sh <folder>}
 sources=$(cd "$(dirname "$0")/sources" && pwd)
+shop=$(cd "$(dirname "$0")/shared" && pwd)
 
 # It empties the folder, so it takes only one that is empty or that it filled itself.
 marker=.aleph-fixtures
@@ -28,11 +29,31 @@ repository() {
 # What can be indexed: plain, two folders down, with a space in its name, and bare. The contract
 # tests keep `shared` registered and only read it, and `scratch` is the one whose jobs they change.
 repository plain
-repository shared
 repository scratch
 repository group/nested
 repository 'with space'
 git clone --quiet --bare --no-hardlinks plain bare.git
+
+# `shared` holds a small code base with a known answer (shared.expected.mjs), and beside it what is
+# recorded and never read: a file over the size limit of 1 MiB, made here rather than kept in Git, a
+# link and a submodule.
+git init --quiet --initial-branch=main shared
+cp -R "$shop/." shared/
+{
+  printf 'package shop.core\n\nclass Catalogue\n\n'
+  yes '// Only to be larger than a file may be.' | head -n 30000
+} > shared/core/src/main/kotlin/shop/core/Catalogue.kt
+mkdir shared/docs
+ln -s ../core/src/main/kotlin/shop/core/Customer.kt shared/docs/Customer.kt
+git -C shared add --all
+# A submodule as Git records it: a commit named in the tree, which nothing here holds or fetches.
+git -C shared update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,vendor/lib
+mkdir -p shared/vendor/lib
+git -C shared commit --quiet -m 'A shop'
+
+# Nothing is committed in it, so it can be added and never gets a revision: what a journey needs to
+# see a repository without results, however fast the worker is.
+git init --quiet --initial-branch=main empty
 
 # What is refused: a `.git` file, objects borrowed from another repository, a linked folder, a link
 # inside `.git`, a folder the worker may not read, and a name that would read as another (it ends in

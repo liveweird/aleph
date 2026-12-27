@@ -2,7 +2,7 @@
 
 - **Spec**: [tests/repositories.spec.ts](../tests/repositories.spec.ts)
 - **Actors**: the seed administrator (reads and creates only), throwaway accounts
-- **Given**: the worker has found the folders of [fixtures/repos.sh](../fixtures/repos.sh), six that can be added and
+- **Given**: the worker has found the folders of [fixtures/repos.sh](../fixtures/repos.sh), seven that can be added and
   six that cannot
 
 The journeys run one after another, and each leaves no repository behind.
@@ -21,7 +21,7 @@ The journeys run one after another, and each leaves no repository behind.
 1. The administrator follows "Add repositories" from Home.
    - *Expected*: the empty list says to use "Add repository".
 2. They open "Add repository".
-   - *Expected*: the six folders that can be added come first; each of the other six says in words why it cannot.
+   - *Expected*: the seven folders that can be added come first; each of the other six says in words why it cannot.
 3. They press "Add" without choosing.
    - *Expected*: "Choose a folder".
 4. They press Escape.
@@ -47,8 +47,8 @@ The journeys run one after another, and each leaves no repository behind.
 
 ## Scenario: once every folder that can be added is added, the dialog says so
 
-1. With all six folders added, the administrator opens "Add repository".
-   - *Expected*: it says that every folder that can be added has been added, lists the six as added and the six refused
+1. With all seven folders added, the administrator opens "Add repository".
+   - *Expected*: it says that every folder that can be added has been added, lists the seven as added and the six refused
      with their reasons, and offers nothing to send.
 
 ## Scenario: an administrator renames a repository by keyboard
@@ -73,6 +73,16 @@ The journeys run one after another, and each leaves no repository behind.
 
 1. The administrator has the rename dialog open while the repository is removed elsewhere. They save.
    - *Expected*: "This repository no longer exists.", and the list behind no longer has the row.
+
+## Scenario: a repository whose first index failed says so where its code would be listed
+
+1. An administrator adds a repository in which nothing is committed, and reads the list.
+   - *Expected*: its first index is queued with it and fails, and the row says "Failed".
+2. They open the repository's elements.
+   - *Expected*: "The last index failed", "There are no results to show yet.", no table, and "Elements" marked among the
+     repository's pages.
+3. They go on to its files.
+   - *Expected*: the same, with no table.
 
 ## Scenario: the repository pages pass axe in the <scheme> scheme
 

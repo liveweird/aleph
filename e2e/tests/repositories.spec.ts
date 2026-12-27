@@ -8,7 +8,7 @@ import { dialog, expect, expectScheme, newUser, rowAction, scan, signIn, test, u
 test.describe.configure({ mode: "default" });
 
 /** What the worker finds and may be added, in the order the list has them. */
-const FIT = ["bare.git", "group/nested", "plain", "scratch", "shared", "with space"];
+const FIT = ["bare.git", "empty", "group/nested", "plain", "scratch", "shared", "with space"];
 const REFUSED = 6;
 
 async function removeAll(): Promise<void> {
@@ -220,6 +220,27 @@ test("a repository that someone else removed is reported as gone", async ({ admi
   await expect(open.getByText("This repository no longer exists.")).toBeVisible();
   await open.getByRole("button", { name: "Cancel" }).click();
   await expect(page.getByRole("link", { name: repository.name })).toHaveCount(0);
+});
+
+test("a repository whose first index failed says so where its code would be listed", async ({ adminPage: page }) => {
+  // Nothing is committed in it, so it never gets a revision.
+  const repository = await register("empty");
+  await page.goto("/repositories");
+  await expect(page.getByRole("row").filter({ hasText: repository.name })).toContainText("Failed");
+
+  await page.goto(`/repositories/${repository.id}/elements`);
+  const pages = page.getByRole("navigation", { name: "Repository pages" });
+  await expect(pages.getByRole("link", { name: "Elements" })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByText("The last index failed")).toBeVisible();
+  await expect(page.getByText("There are no results to show yet.")).toBeVisible();
+  await expect(page.getByRole("table")).toHaveCount(0);
+  await scan(page, "the elements of a repository without results");
+
+  await pages.getByRole("link", { name: "Files" }).click();
+  await expect(page).toHaveURL(new RegExp(`/repositories/${repository.id}/files$`));
+  await expect(page.getByText("The last index failed")).toBeVisible();
+  await expect(page.getByRole("table")).toHaveCount(0);
+  await scan(page, "the files of a repository without results");
 });
 
 for (const scheme of ["light", "dark"] as const) {
