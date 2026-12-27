@@ -197,8 +197,8 @@ How hard a function is to read.
   package with some files unread has the sum of the others, which is then a lower bound. The revision says how many
   files were not read.
 - **A lambda is no element.** Its code counts for the element around it, one level deeper, and the element keeps how
-  much of its score lies in passed functions, so that one that only registers routes can be told apart. The owner has
-  not confirmed this ([decisions.md](decisions.md)).
+  much of its score lies in passed functions, so that one that only registers routes can be told apart. A page
+  shows that share beside the score, never the score alone ([decisions.md](decisions.md)).
 - **The part inside passed functions** is kept for a total too. It adds what an element's own lambdas hold and that of
   everything inside it. A local function or an anonymous object declared inside a lambda stands in it: all of its score
   counts in that part for the element around, though seen from itself only what its own lambdas hold does.

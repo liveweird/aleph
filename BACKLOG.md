@@ -94,7 +94,7 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Count pull request reviews as knowledge.** Reviewing code is evidence of knowing it. This needs the optional
   GitHub source.
 - [new] **Keep knowledge maps about coverage, not performance.** No leaderboards, commit counts per person or
-  productivity scores. Decide which roles can see names.
+  productivity scores. Every signed-in user sees names; only an admin may ask what is uncovered without a person.
 - [new] **Choose a public Kotlin repository with many contributors as test data.** A repository with one author cannot
   exercise these features.
 

@@ -67,7 +67,7 @@ API from the same origin.
 - A job reads the files twice (`phase` `READING`, then `RESOLVING`) and `filesDone` starts again, so progress names the
   step. The words for `errorCode` and `errorDetail` follow the contract's description of each.
 - A table that may scroll sideways and holds nothing focusable goes in `components/ScrollRegion.tsx`.
-- Ask again every five seconds only while a job is open (`pollWhile` in `api/indexJobs.ts`).
+- Ask again only while a job is open: every second while it is new, then every five (`pollWhile` in `api/indexJobs.ts`).
 - Element ids are numbered anew by each revision: `hooks/useElementSelection.ts` drops a choice made in an earlier one.
 
 ## List pages (template: `pages/Users.tsx`)
