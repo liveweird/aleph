@@ -56,12 +56,12 @@ types, so it keeps its identity while its declaration keeps its place and signat
 repository. Every result records the versions of the parser, the plugins and the rules, so a changed formula never looks
 like a change in the code.
 
-**What syntax cannot see (planned: the numbers measured by Aleph itself).** Types that are never written, most calls on
-the result of another call, lambda `it`, the receivers of DSLs, operator calls and members inherited from outside the
-repository stay unresolved. On Toadie's production code a rough script bound 33% of type references inside the
-repository, and most of the rest to external names. It could bind only 33 to 38% of call sites to a declaration in the
-repository, and about half stayed unresolved. So graphs of types, files and packages will be close to complete for what
-the code spells out, and the graph of calls will be partial and has to say so.
+**What syntax cannot see (measured with a prototype).** Types that are never written, many calls on the result of another
+call, the receivers of DSLs, operator calls and members inherited from outside the repository stay unresolved. On three
+real projects the prototype found 84 to 88% of the dependencies between classes and 79 to 91% of the calls, and almost
+everything it called exact was right. About a fifth of Toadie's call sites stayed unresolved. So graphs of packages,
+files and types will be close to complete, and the graph of calls will be partial and has to say so. The numbers and the
+rules are in [indexing.md](indexing.md).
 
 ## 2. Complexity (planned)
 

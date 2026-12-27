@@ -5,6 +5,9 @@ which case the owner may still change it. A reversed decision stays, marked as r
 
 | Date | Decision | Why | By |
 |---|---|---|---|
+| 2026-12-27 | Precision against compiled classes is counted without constants, inline calls and erased types. | Class files do not show them, so a correct tool would fail the first target (0.98 for packages). | Claude |
+| 2026-12-27 | Name resolution gets simple type inference, and visibility decides before proximity. | Measured: at least 99.9% of the exact calls are right, and 3 to 5 points more class dependencies are found. | Claude |
+| 2026-12-27 | Name search uses a trigram index, and dependencies between declarations are stored summed up. | At 2 million elements a rare name took 3 to 4 s to find and a hub 1.6 s, against a limit of 4 s for a request. | Claude |
 | 2026-12-27 | The API answers only to local host names and those in `ALEPH_ALLOWED_HOSTS`. | Without it a web page could reach the API by DNS rebinding. | Claude |
 | 2026-12-27 | Under `/api/`, cross-site requests are refused and a body must be JSON. | A foreign page could otherwise lock accounts out or keep the server busy. | Claude |
 | 2026-12-27 | Refused requests are audited once a minute for each reason, with a count. | A flood must not fill the log. | Claude |
