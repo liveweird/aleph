@@ -214,13 +214,7 @@ priv fn identity_of(root: str, git_dir: str) -> Vec<std.sys.FileId> needs { std.
         let real = std.sys.Fs.resolve(git_dir)?
         if real != real_root && !std.text.starts_with(real, "${real_root}/") { fail failure(.Unsafe, "OUTSIDE_ROOT") }
         let found: Vec<std.sys.FileId> = []
-        let path = root.clone()
-        note_identity(path, mut found)?
-        for part in std.text.split(git_dir[root.len()..git_dir.len()].clone(), "/") {
-            if part == "" { continue }
-            path = "${path}/${part}"
-            note_identity(path, mut found)?
-        }
+        for path in folders_to(root, git_dir) { note_identity(path, mut found)? }
         found
     } catch {
         Failure { problem, detail } => fail failure(problem, detail),
@@ -230,6 +224,49 @@ priv fn identity_of(root: str, git_dir: str) -> Vec<std.sys.FileId> needs { std.
 
 priv fn note_identity(path: str, mut found: Vec<std.sys.FileId>) needs { std.sys.Fs } fails { std.sys.IoError } {
     if std.sys.Fs.stat(path)?.file_id() is .Some(id) { found.push(id) }
+}
+
+/// The mounted folder, the git directory and every one between them.
+priv fn folders_to(root: str, git_dir: str) -> Vec<str> {
+    let path = root.clone()
+    let out: Vec<str> = [root.clone()]
+    for part in std.text.split(git_dir[root.len()..git_dir.len()].clone(), "/") {
+        if part == "" { continue }
+        path = "${path}/${part}"
+        out.push(path.clone())
+    }
+    out
+}
+
+/// The folders of an [[Inspection]], open for as long as a job reads them. A shared folder of Docker on a
+/// Mac makes up the ids of what is in it, and gives a folder that nobody has open another one after a
+/// minute or so. The check at the end would then take it for a folder that was swapped.
+pub linear struct Held { priv folders: Vec<std.os.Fd> }
+
+/// Fails when a folder is no longer the one that was inspected.
+pub fn Held.open(root: str, inspection: Inspection) -> Held needs { std.sys.Fs } fails { Failure } {
+    let held = Held { folders: [] }
+    let found: Result<Vec<std.sys.FileId>, std.sys.IoError> = try {
+        let ids: Vec<std.sys.FileId> = []
+        for path in folders_to(root, inspection.git_dir) {
+            let folder = std.sys.Fs.open(path, .ReadNonBlock)?
+            // Kept before anything can fail, so that it is closed in any case.
+            held.folders.push(move folder)
+            if std.sys.Fs.stat_fd(held.folders[held.folders.len() - 1])?.file_id() is .Some(id) { ids.push(id) }
+        }
+        ids
+    }
+    let same = match found { .Ok(ids) => ids == inspection.identity, .Err(_) => false }
+    if !same {
+        held.close()
+        fail failure(.Changed, "")
+    }
+    held
+}
+
+pub fn Held.close(move held: Held) needs { std.sys.Fs } {
+    let Held { folders } = move held
+    for folder in move folders { std.sys.Fs.close(move folder) ?? () }
 }
 
 /// A repository opened at the commit `HEAD` names.

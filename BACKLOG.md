@@ -92,10 +92,6 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   with hotspots.
 - [new] **Point out code that gets more complex with each fix.** It needs the complexity of a function at earlier commits,
   so the changes per function first.
-- [new] **Find out why a job said `REPOSITORY_CHANGED` when nothing had changed.** Seen once, on Flow, in a job of two
-  minutes on an overloaded machine; six more such jobs published. The check compares the ids of the folders at the
-  start and the end, and Docker's file sharing makes those ids up. Reading 250,000 other files did not change them. Log
-  which folder differed first.
 - [new] **Measure the history of a large repository.** The limits of 200,000 commits and 5 million changes are chosen, not
   tried; the largest one read has 1,435 commits.
 - [new] **Rank hotspots by complexity and change frequency.** Combine percentiles within the repository, not raw numbers.
