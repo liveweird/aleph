@@ -198,6 +198,55 @@ describe("Repository overview", () => {
     expect(within(section("How far the reading got")).getByRole("alert")).toHaveTextContent("Paths that are too long: 2");
   });
 
+  test("says what the commits and their changes were read as", async () => {
+    const readings = {
+      kinds: [
+        { kind: "FIX" as const, commits: 135 },
+        { kind: "UNKNOWN" as const, commits: 1 },
+      ],
+      changes: [
+        { nature: "REAL" as const, changes: 1990 },
+        { nature: "COMMENTS" as const, changes: 110 },
+      ],
+      notCompared: 8666,
+      renames: { found: 77, current: 12, partialCommits: 0 },
+    };
+    const history = { state: "COMPLETE" as const, commits: 1218, changes: 10_766, readings };
+    stubApi({ revision: () => jsonResponse(200, revisionResponse({ history })) });
+    const { unmount } = renderPage();
+    await screen.findByRole("heading", { level: 3, name: "History" });
+    expect(value(section("History"), "Commits")).toHaveTextContent("1,218");
+    expect(value(section("History"), "Renames found")).toHaveTextContent("77");
+    expect(value(section("History"), "Files with an earlier path")).toHaveTextContent("12");
+    expect(within(section("History")).getByRole("row", { name: "Fix 135" })).toBeInTheDocument();
+    expect(within(section("History")).getByRole("row", { name: "Unknown 1" })).toBeInTheDocument();
+    expect(within(section("History")).getByRole("row", { name: "Only comments 110" })).toBeInTheDocument();
+    expect(within(section("History")).getByRole("row", { name: "Not compared 8,666" })).toBeInTheDocument();
+    expect(section("History")).not.toHaveTextContent("may be missing");
+    unmount();
+
+    const partial = { ...history, readings: { ...readings, renames: { found: 77, current: 12, partialCommits: 2 } } };
+    stubApi({ revision: () => jsonResponse(200, revisionResponse({ history: partial })) });
+    renderPage();
+    await screen.findByRole("heading", { level: 3, name: "History" });
+    expect(section("History")).toHaveTextContent("Some may be missing: commits with too many or too large files to compare: 2.");
+  });
+
+  test.each([
+    [undefined, "made before Aleph read the history"],
+    [{ state: "SHALLOW" as const }, "git fetch --unshallow"],
+    [{ state: "TOO_LARGE" as const }, "more commits or changes than Aleph stores"],
+    [{ state: "UNREADABLE" as const }, "git fsck"],
+    [{ state: "INCOMPLETE" as const }, "The next index goes on from there."],
+    [{ state: "COMPLETE" as const, commits: 5, changes: 9 }, "Not all commits have been read for their kind"],
+  ])("says why the history or its readings are missing (%o)", async (history, words) => {
+    stubApi({ revision: () => jsonResponse(200, revisionResponse({ history })) });
+    renderPage();
+    await screen.findByRole("heading", { level: 3, name: "History" });
+    expect(section("History")).toHaveTextContent(words);
+    expect(within(section("History")).queryByRole("table")).not.toBeInTheDocument();
+  });
+
   test("says that nothing was found where that is what was computed", async () => {
     const none = { references: 0, exact: 0, container: 0, candidate: 0, external: 0, prefix: 0, unresolved: 0, notFound: 0, receiverUnknown: 0, tooMany: 0 };
     stubApi({

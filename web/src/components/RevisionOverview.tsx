@@ -7,7 +7,7 @@ import { shortCommit } from "../utils/commit";
 import { formatDateTime } from "../utils/dateTime";
 import { formatBytes, formatCount, formatShare } from "../utils/format";
 import { CATEGORY_LABELS, DEPENDENCY_LABELS } from "../utils/graphLabels";
-import { SKIP_REASON_LABELS, UNLISTED_LABELS } from "../utils/indexLabels";
+import { CHANGE_NATURE_LABELS, COMMIT_KIND_LABELS, HISTORY_GAP_LABELS, SKIP_REASON_LABELS, UNLISTED_LABELS } from "../utils/indexLabels";
 import CodeText from "./CodeText";
 import DataTable from "./DataTable";
 import Facts, { type Fact } from "./Facts";
@@ -300,6 +300,90 @@ function Resolution({ revision }: { revision: Revision }) {
   );
 }
 
+/** The commits behind the revision and what they were read as, or why there are none. */
+function History({ revision }: { revision: Revision }) {
+  const { t, i18n } = useTranslation();
+  const { history } = revision;
+  const title = t("indexing.overview.history");
+  const state = history?.state;
+  if (state !== "COMPLETE") {
+    return (
+      <Section title={title}>
+        <NotComputed>{t(state ? HISTORY_GAP_LABELS[state] : "indexing.overview.historyNotRead")}</NotComputed>
+      </Section>
+    );
+  }
+
+  const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
+  const readings = history?.readings;
+  const facts: Fact[] = [
+    { label: t("indexing.overview.commits"), value: count(history?.commits ?? 0) },
+    { label: t("indexing.overview.changes"), value: count(history?.changes ?? 0), hint: t("indexing.overview.changesHint") },
+  ];
+  if (!readings) {
+    return (
+      <Section title={title}>
+        <Facts items={facts} />
+        <NotComputed>{t("indexing.overview.readingsNotComputed")}</NotComputed>
+      </Section>
+    );
+  }
+  const { found, current, partialCommits } = readings.renames;
+  facts.push(
+    {
+      label: t("indexing.overview.renames"),
+      value: count(found),
+      hint:
+        partialCommits > 0
+          ? t("indexing.overview.renamesPartial", { value: count(partialCommits) })
+          : t("indexing.overview.renamesHint"),
+    },
+    {
+      label: t("indexing.overview.renamedFiles"),
+      value: count(current),
+      hint: t("indexing.overview.renamedFilesHint"),
+    },
+  );
+  return (
+    <Section title={title}>
+      <Facts items={facts} />
+      <SimpleGrid cols={{ base: 1, lg: 2 }}>
+        <Stack gap="xs">
+          <CountTable
+            label={t("indexing.overview.commitKinds")}
+            columns={[t("indexing.overview.commitKind"), t("indexing.overview.commits")]}
+            rows={readings.kinds.map((row) => ({
+              key: row.kind,
+              name: t(COMMIT_KIND_LABELS[row.kind]),
+              counts: [row.commits],
+            }))}
+          />
+          <Text size="xs" c="dimmed">
+            {t("indexing.overview.commitKindsHint")}
+          </Text>
+        </Stack>
+        <Stack gap="xs">
+          <CountTable
+            label={t("indexing.overview.changeNatures")}
+            columns={[t("indexing.overview.changeNature"), t("indexing.overview.changes")]}
+            rows={[
+              ...readings.changes.map((row) => ({
+                key: row.nature,
+                name: t(CHANGE_NATURE_LABELS[row.nature]),
+                counts: [row.changes],
+              })),
+              { key: "notCompared", name: t("indexing.overview.notCompared"), counts: [readings.notCompared] },
+            ]}
+          />
+          <Text size="xs" c="dimmed">
+            {t("indexing.overview.notComparedHint")}
+          </Text>
+        </Stack>
+      </SimpleGrid>
+    </Section>
+  );
+}
+
 function ProducedBy({ revision }: { revision: Revision }) {
   const { t } = useTranslation();
   return (
@@ -355,6 +439,7 @@ export default function RevisionOverview({ revision }: { revision: Revision }) {
         <Dependencies revision={revision} />
       </SimpleGrid>
       <Resolution revision={revision} />
+      <History revision={revision} />
       <ProducedBy revision={revision} />
     </Stack>
   );
