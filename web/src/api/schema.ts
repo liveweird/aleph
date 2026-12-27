@@ -1146,6 +1146,58 @@ export interface components {
                  * @description The changed files, summed over the commits. A merge counts only those that differ from every parent. Present with `COMPLETE`, and only then.
                  */
                 changes?: number;
+                /** @description What the commits and their changes were read as. Git says none of it: it follows from rules, whose version is that of the component `history_rules`. Present only with `COMPLETE`, and absent until every commit was read by one version of the rules; the next index goes on. */
+                readings?: {
+                    /** @description The commits by kind; a kind without one is left out. */
+                    kinds: {
+                        /**
+                         * @description What the first line of the message says a commit is for. `UNKNOWN` says that it does not tell, so such a commit may be a fix. A merge has no kind of its own.
+                         * @enum {string}
+                         */
+                        kind: "FEATURE" | "FIX" | "REVERT" | "REFACTORING" | "UPKEEP" | "UNKNOWN" | "MERGE";
+                        /** Format: int64 */
+                        commits: number;
+                    }[];
+                    /** @description The changed files that were compared, by what changed; what none had is left out. */
+                    changes: {
+                        /**
+                         * @description The least that says all of what changed.
+                         *
+                         *     - `REAL`: the code.
+                         *     - `NAMES`: only names, each replaced everywhere, and the same commit renamed what
+                         *       they stand for.
+                         *     - `IMPORTS`: only the package or the imports, and comments or layout perhaps.
+                         *     - `COMMENTS`: only comments, and layout perhaps.
+                         *     - `LAYOUT`: only blanks and line breaks.
+                         *     - `SAME`: nothing in the file, which was moved or got another mode.
+                         *     - `LOCK_FILE`: a file that a package manager writes.
+                         * @enum {string}
+                         */
+                        nature: "REAL" | "NAMES" | "IMPORTS" | "COMMENTS" | "LAYOUT" | "SAME" | "LOCK_FILE";
+                        /** Format: int64 */
+                        changes: number;
+                    }[];
+                    /**
+                     * Format: int64
+                     * @description The changed files that nothing is said of: new and deleted ones that are no lock files, those of merges, those in a language Aleph does not read, and those that could not be read or parsed.
+                     */
+                    notCompared: number;
+                    /** @description Files that a commit moved or renamed: a deleted and a new one that are at least half alike. */
+                    renames: {
+                        /** Format: int64 */
+                        found: number;
+                        /**
+                         * Format: int64
+                         * @description The listed files of this revision whose history starts under another path.
+                         */
+                        current: number;
+                        /**
+                         * Format: int64
+                         * @description The commits with too many or too large files to compare all of them, so that some renames may be missing.
+                         */
+                        partialCommits: number;
+                    };
+                };
             };
             /** @description Where every reference in the code ended, in all and by the kind of dependency it would give. Absent when the revision was made without binding names: that is not the same as nothing unresolved. */
             resolution?: {

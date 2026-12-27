@@ -108,3 +108,34 @@ export const JOB_DETAIL_LABELS = {
   ELEMENTS: "indexing.detail.ELEMENTS",
   ROWS: "indexing.detail.ROWS",
 } satisfies Record<string, ParseKeys>;
+
+type History = NonNullable<Revision["history"]>;
+type Readings = NonNullable<History["readings"]>;
+
+/** Why there is no history, and what to do about it. */
+export const HISTORY_GAP_LABELS: Record<Exclude<History["state"], "COMPLETE">, ParseKeys> = {
+  SHALLOW: "indexing.historyGap.SHALLOW",
+  TOO_LARGE: "indexing.historyGap.TOO_LARGE",
+  UNREADABLE: "indexing.historyGap.UNREADABLE",
+  INCOMPLETE: "indexing.historyGap.INCOMPLETE",
+};
+
+export const COMMIT_KIND_LABELS: Record<Readings["kinds"][number]["kind"], ParseKeys> = {
+  FEATURE: "indexing.commitKind.FEATURE",
+  FIX: "indexing.commitKind.FIX",
+  REVERT: "indexing.commitKind.REVERT",
+  REFACTORING: "indexing.commitKind.REFACTORING",
+  UPKEEP: "indexing.commitKind.UPKEEP",
+  UNKNOWN: "indexing.commitKind.UNKNOWN",
+  MERGE: "indexing.commitKind.MERGE",
+};
+
+export const CHANGE_NATURE_LABELS: Record<Readings["changes"][number]["nature"], ParseKeys> = {
+  REAL: "indexing.changeNature.REAL",
+  NAMES: "indexing.changeNature.NAMES",
+  IMPORTS: "indexing.changeNature.IMPORTS",
+  COMMENTS: "indexing.changeNature.COMMENTS",
+  LAYOUT: "indexing.changeNature.LAYOUT",
+  SAME: "indexing.changeNature.SAME",
+  LOCK_FILE: "indexing.changeNature.LOCK_FILE",
+};
