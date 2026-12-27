@@ -95,6 +95,14 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Limit sign-in attempts per caller.** About seven attempts a second keep the API busy, because it answers one
   request at a time and each attempt costs a password hash. Needed before Aleph is reachable from other machines.
 
+- [new] **Create the first administrator with a generated password.** `make up` uses a public development password until
+  somebody changes it. Any local program can sign in with it until then.
+- [new] **Slow down guesses at the current password.** Someone with a stolen session can guess it without a lockout.
+- [new] **Keep sign-in lockouts across a restart.** They live in memory, so a restart forgets them.
+- [new] **Audit dependencies and scan for secrets in CI.** Only the operating system packages of the image are scanned.
+- [new] **Send unknown requests at the public endpoints in CI.** A Blood trap ends the whole API, so the test looks for
+  input that causes one.
+
 ## Rules (after comprehension and measurement)
 
 - [parked] **Let users define rules and conventions, and check whether the code meets them.** For example, which
