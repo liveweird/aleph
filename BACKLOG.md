@@ -86,7 +86,7 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   What is open right now, files that several unmerged branches change, would need other branches, which are not read.
 - [new] **Find patch magnets.** Places that get small repairs again and again, which a list of hotspots can miss. It
   needs the changed lines of each commit; the content ids to compare are stored.
-- [new] **Point out code that many others use and that changes often.** Fan-in and change frequency stay two signals, as
+- [next] **Point out code that many others use and that changes often.** Fan-in and change frequency stay two signals, as
   with hotspots.
 - [new] **Point out code that gets more complex with each fix.** It needs the complexity of a function at earlier commits,
   which would have to be scored as the versions are read.
