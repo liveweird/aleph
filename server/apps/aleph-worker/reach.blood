@@ -1,0 +1,394 @@
+/// How many others the changes of a file or type reached (`.claude/docs/model.md` section 3). A change reaches
+/// whoever surely uses a function or value it modified, directly or through others of the same file or type.
+/// It is worked out in two steps: first which changes reached many, and then, for the few files and types that
+/// have one, exactly whom.
+namespace aleph_worker
+
+/// How many others are many. It was tried on three projects, beside 3 and 10.
+priv const MANY: u64 = 5
+/// The files kept for a picture of what one file reaches. More could not be read, and `reached` has them all.
+priv const DRAWN_FILES: u64 = 200
+priv const USE_PAGE: i64 = 20_000
+
+/// Where an element is, as far as this asks. `declaration` is the one it is in that is in no other, or itself.
+@derive(sql.Row, Copy)
+priv struct Placed { id: i64, parent_id: Option<i64>, file_id: Option<i64>, declaration: i64, last_id: i64, is_file: bool, is_type: bool, is_member: bool, is_constructor: bool, is_test: bool, fanned: bool }
+
+@derive(sql.Row, Copy)
+priv struct UseRow { source_id: i64, target_id: i64, calls: bool }
+
+/// A function or value that a commit modified, the commit by its place in the history.
+@derive(Copy, Eq, Show)
+pub struct Hit { commit: u64, member: u64 }
+
+/// One that uses something, and whether it uses the thing itself or only what uses it.
+@derive(Copy, Eq, Show)
+pub struct User { id: u64, direct: bool }
+
+/// Who surely uses the functions and values of the revision.
+pub struct Uses {
+    priv places: Vec<Placed>,
+    /// Those that use element `i` are from `starts[i]` to `starts[i + 1]` in `sources`.
+    priv starts: Vec<u64>,
+    priv sources: Vec<u64>,
+    /// The turn in which an element was last seen as a member, and as a user.
+    priv seen: Vec<u64>,
+    priv met: Vec<u64>,
+    priv turn: u64,
+}
+
+/// `rows` has no import and nothing uncertain.
+pub fn Uses.new(move places: Vec<Placed>, rows: Vec<UseRow>) -> Uses {
+    // Who creates a type uses its constructors, which the dependency does not name.
+    let constructors: std.BTreeMap<u64, Vec<u64>> = std.BTreeMap.new()
+    for place in places {
+        let .Some(parent) = place.parent_id else { continue }
+        if !place.is_constructor { continue }
+        let held = constructors.remove(parent.to_u64()) ?? []
+        held.push(place.id.to_u64())
+        constructors.insert(parent.to_u64(), held)
+    }
+    let pairs: Vec<(u64, u64)> = []
+    let starts: Vec<u64> = [0]
+    let seen: Vec<u64> = []
+    for _ in 0..places.len() {
+        starts.push(0)
+        seen.push(0)
+    }
+    for row in rows {
+        let source = row.source_id.to_u64()
+        let target = row.target_id.to_u64()
+        // What is from outside comes after all of the repository.
+        if source >= places.len() || target >= places.len() { continue }
+        if places[target].is_member {
+            pairs.push((target, source))
+        } else if places[target].is_type && row.calls {
+            for constructor in constructors.get_cloned(target) ?? [] { pairs.push((constructor, source)) }
+        }
+    }
+    for (target, _) in pairs { starts[target + 1] += 1 }
+    for i in 0..places.len() { starts[i + 1] += starts[i] }
+    let next = starts.clone()
+    let sources: Vec<u64> = []
+    for _ in 0..pairs.len() { sources.push(0) }
+    for (target, source) in pairs {
+        sources[next[target]] = source
+        next[target] += 1
+    }
+    Uses { places, starts, sources, met: seen.clone(), seen, turn: 0 }
+}
+
+/// Whether changes of the element are counted by whom they reached.
+priv fn Uses.is_unit(u: Uses, element: u64) -> bool { (u.places[element].is_file || u.places[element].is_type) && u.places[element].fanned }
+
+/// The files and types that a member is in.
+priv fn Uses.units_of(u: Uses, member: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = u.places[member].parent_id
+    loop {
+        let .Some(id) = at else { return out }
+        if u.is_unit(id.to_u64()) { out.push(id.to_u64()) }
+        at = u.places[id.to_u64()].parent_id
+    }
+}
+
+/// Those outside `unit` that use `member`, itself or through other members of the unit, up to `most` of them. They
+/// are of the kind the unit's fan-in counts, and test code is left out unless the unit is test code.
+pub fn Uses.of(mut u: Uses, unit: u64, member: u64, most: u64) -> Vec<User> {
+    u.turn += 1
+    let inside = u.places[unit]
+    let out: Vec<User> = []
+    let queue: Vec<u64> = [member]
+    u.seen[member] = u.turn
+    let at: u64 = 0
+    while at < queue.len() {
+        for k in u.starts[queue[at]]..u.starts[queue[at] + 1] {
+            let source = u.sources[k]
+            let place = u.places[source]
+            if place.id >= inside.id && place.id <= inside.last_id {
+                if place.is_member && u.seen[source] != u.turn {
+                    u.seen[source] = u.turn
+                    queue.push(source)
+                }
+                continue
+            }
+            if place.is_test && !inside.is_test { continue }
+            let counted: Option<i64> = if inside.is_file { place.file_id } else { .Some(place.declaration) }
+            let .Some(user) = counted else { continue }
+            if u.met[user.to_u64()] == u.turn { continue }
+            u.met[user.to_u64()] = u.turn
+            out.push(User { id: user.to_u64(), direct: at == 0 })
+            if out.len() >= most { return out }
+        }
+        at += 1
+    }
+    out
+}
+
+@derive(Copy)
+priv struct Reaching { count: i64, recent: i64, reached: i64 }
+
+/// The changes of each element that reached many, by its place.
+pub struct Reach {
+    priv found: Vec<Reaching>,
+    /// Up to `MANY` users of a member, by the unit and the member. A set that is not full is all there.
+    priv few: std.BTreeMap<u64, Vec<u64>>,
+}
+
+pub fn Reach.new(elements: u64) -> Reach {
+    let found: Vec<Reaching> = []
+    for _ in 0..elements { found.push(Reaching { count: 0, recent: 0, reached: 0 }) }
+    Reach { found, few: std.BTreeMap.new() }
+}
+
+/// Counts one commit for each file and type that it reached many from. `members` are those it modified. The commit
+/// that created an element is no change of it.
+pub fn Reach.step(mut r: Reach, mut uses: Uses, tallies: Tallies, commit: ReachedCommit, weight: i64, members: Vec<u64>) {
+    let elements = uses.places.len()
+    let pairs: Vec<u64> = []
+    for member in members { for unit in uses.units_of(member) { pairs.push(unit * elements + member) } }
+    pairs.sort()
+    let unit: u64 = elements
+    let users: Vec<u64> = []
+    for pair in pairs {
+        if pair / elements != unit {
+            unit = pair / elements
+            users.clear()
+        }
+        if users.len() >= MANY || tallies.counts[unit].created == commit.id { continue }
+        if !r.few.contains(pair) {
+            let ids: Vec<u64> = []
+            for user in uses.of(unit, pair % elements, MANY) { ids.push(user.id) }
+            r.few.insert(pair, ids)
+        }
+        for id in r.few.get_cloned(pair) ?? [] {
+            if users.len() < MANY && !users.contains(id) { users.push(id) }
+        }
+        if users.len() >= MANY {
+            r.found[unit].count += 1
+            r.found[unit].recent += weight
+        }
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct WideChange { element: i64, commit: i64, reached: i64, member: i64 }
+
+@derive(Copy, Eq, Show)
+pub struct ReachedFile { element: i64, member: i64, file: i64, changes: i64, direct: bool }
+
+/// Whom exactly the changes of one element reached. The hits are all of its members, in the order of the commits.
+pub struct Trace {
+    priv unit: u64,
+    /// The members that changed, all users of each, and in how many commits it did. `at` has their places.
+    priv members: Vec<u64>,
+    priv users: Vec<Vec<User>>,
+    priv times: Vec<i64>,
+    priv at: std.BTreeMap<u64, u64>,
+    /// In how many commits each user was reached, and whether by using what changed itself.
+    priv reached: std.BTreeMap<u64, (i64, bool)>,
+    pub wide: Vec<WideChange>,
+}
+
+pub fn Trace.new(unit: u64) -> Trace { Trace { unit, members: [], users: [], times: [], at: std.BTreeMap.new(), reached: std.BTreeMap.new(), wide: [] } }
+
+/// Takes in the members that one commit modified.
+pub fn Trace.step(mut t: Trace, mut uses: Uses, commit: i64, members: std.BTreeSet<u64>) {
+    let now: std.BTreeMap<u64, bool> = std.BTreeMap.new()
+    let widest: (u64, u64) = (0, 0)
+    for member in members.to_vec_cloned() {
+        let place = t.at.get_cloned(member) ?? t.members.len()
+        if place == t.members.len() {
+            t.at.insert(member, place)
+            t.members.push(member)
+            t.users.push(uses.of(t.unit, member, uses.places.len()))
+            t.times.push(0)
+        }
+        t.times[place] += 1
+        let (most, _) = widest
+        if t.users[place].len() > most { widest = (t.users[place].len(), member) }
+        for user in t.users[place] {
+            let before = now.remove(user.id) ?? false
+            now.insert(user.id, before || user.direct)
+        }
+    }
+    for (user, direct) in now.entries_cloned() {
+        let (count, before) = t.reached.remove(user) ?? (0, false)
+        t.reached.insert(user, (count + 1, before || direct))
+    }
+    if now.len() < MANY { return }
+    let (_, member) = widest
+    t.wide.push(WideChange { element: t.unit.to_i64(), commit, reached: now.len().to_i64(), member: member.to_i64() })
+}
+
+/// What a picture of a file draws: the files most often reached, each for the whole file and for its members.
+pub fn Trace.files(t: Trace) -> Vec<ReachedFile> {
+    let element = t.unit.to_i64()
+    let out: Vec<ReachedFile> = []
+    for (file, how) in t.reached.entries_cloned() {
+        let (changes, direct) = how
+        out.push(ReachedFile { element, member: element, file: file.to_i64(), changes, direct })
+    }
+    out.sort_by(|a: ReachedFile, b: ReachedFile| -> std.Ordering {
+        if a.changes != b.changes { b.changes.cmp(a.changes) } else { a.file.cmp(b.file) }
+    })
+    out.truncate(DRAWN_FILES)
+    let kept: std.BTreeSet<u64> = std.BTreeSet.new()
+    for row in out { let _ = kept.insert(row.file.to_u64()) }
+    for i in 0..t.members.len() {
+        for user in t.users[i] {
+            if !kept.contains(user.id) { continue }
+            out.push(ReachedFile { element, member: t.members[i].to_i64(), file: user.id.to_i64(), changes: t.times[i], direct: user.direct })
+        }
+    }
+    out
+}
+
+/// Works out whom the changes of the revision's files and types reached, and stores the evidence. The counts are
+/// stored with the others of the elements. `open` has the elements whose history is not all there.
+pub fn Duty.count_reach(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64, commits: Vec<ReachedCommit>, hits: Vec<Hit>, tallies: Tallies, open: std.BTreeSet<u64>, now: i64, until: u64) -> Reach needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, sql.Error, std.sys.IoError } {
+    let uses = duty.uses_in(signals, mut running, revision, until)?
+    let reach = Reach.new(uses.places.len())
+    let from: u64 = 0
+    while from < hits.len() {
+        duty.keep(signals, mut running)?
+        in_time(until)?
+        let commit = commits[hits[from].commit]
+        let members = members_at(hits, mut from)
+        reach.step(mut uses, tallies, commit, weight_of(now - commit.authored_at), members.to_vec_cloned())
+    }
+    // Those hits again that belong to an element with a change that reached many.
+    let chosen: std.BTreeMap<u64, Vec<Hit>> = std.BTreeMap.new()
+    for hit in hits {
+        for unit in uses.units_of(hit.member) {
+            if reach.found[unit].count == 0 || open.contains(unit) { continue }
+            let held = chosen.remove(unit) ?? []
+            held.push(hit)
+            chosen.insert(unit, held)
+        }
+    }
+    let wide: Vec<WideChange> = []
+    let files: Vec<ReachedFile> = []
+    for unit in 0..uses.places.len() {
+        let .Some(own) = chosen.remove(unit) else { continue }
+        let trace = Trace.new(unit)
+        let at: u64 = 0
+        while at < own.len() {
+            duty.keep(signals, mut running)?
+            in_time(until)?
+            let commit = commits[own[at].commit].id
+            let members = members_at(own, mut at)
+            if tallies.counts[unit].created != commit { trace.step(mut uses, commit, members) }
+        }
+        reach.found[unit].reached = trace.reached.len().to_i64()
+        if uses.places[unit].is_file { for row in trace.files() { files.push(row) } }
+        for row in trace.wide { wide.push(row) }
+        if wide.len() + files.len() >= running.limits.batch_rows {
+            duty.write_reach(signals, mut running, revision, wide, files)?
+            wide.clear()
+            files.clear()
+        }
+    }
+    duty.write_reach(signals, mut running, revision, wide, files)?
+    reach
+}
+
+/// What the commit of the hit at `at` modified, each once. `at` moves on to the next commit.
+priv fn members_at(hits: Vec<Hit>, mut at: u64) -> std.BTreeSet<u64> {
+    let out: std.BTreeSet<u64> = std.BTreeSet.new()
+    let commit = hits[at].commit
+    while at < hits.len() && hits[at].commit == commit {
+        let _ = out.insert(hits[at].member)
+        at += 1
+    }
+    out
+}
+
+/// Reads who surely uses what. An import is no use, and only a call uses a type's constructor.
+priv fn Duty.uses_in(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64, until: u64) -> Uses needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, sql.Error, std.sys.IoError } {
+    let places: Vec<Placed> = []
+    loop {
+        duty.keep(signals, mut running)?
+        in_time(until)?
+        let after = places.len().to_i64()
+        let upto = after + ELEMENT_PAGE
+        // The last part of a key says what sort of thing it is (`aleph.core`, `keys.blood`).
+        let page = sql"SELECT id::BIGINT AS id, parent_id::BIGINT AS parent_id, file_id::BIGINT AS file_id, COALESCE(declaration_id, id)::BIGINT AS declaration, last_id::BIGINT AS last_id, category = 'FILE' AS is_file, category = 'TYPE' AS is_type, category IN ('CALLABLE', 'VALUE') AS is_member, split_part(key, '|', -1) LIKE 'constructor:%' AS is_constructor, is_test, fan_in IS NOT NULL AS fanned FROM elements WHERE revision_id = $revision AND id >= $after AND id < $upto AND NOT is_external ORDER BY id".query_as<Placed>()?
+        if page.len() == 0 { break }
+        for row in page { places.push(row) }
+    }
+    let rows: Vec<UseRow> = []
+    let last = UseRow { source_id: -1, target_id: -1, calls: false }
+    loop {
+        duty.keep(signals, mut running)?
+        in_time(until)?
+        let page = sql"SELECT d.source_id::BIGINT AS source_id, d.target_id::BIGINT AS target_id, bool_or(k.category = 'CALL') AS calls FROM dependencies d JOIN kinds k ON k.id = d.kind_id WHERE d.revision_id = $revision AND (d.source_id, d.target_id) > (${last.source_id}, ${last.target_id}) AND d.certainty <> 'CANDIDATE' AND k.category <> 'IMPORT' GROUP BY d.source_id, d.target_id ORDER BY d.source_id, d.target_id LIMIT $USE_PAGE".query_as<UseRow>()?
+        for row in page {
+            rows.push(row)
+            last = row
+        }
+        if page.len().to_i64() < USE_PAGE { break }
+    }
+    Uses.new(move places, rows)
+}
+
+priv fn Duty.write_reach(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64, wide: Vec<WideChange>, files: Vec<ReachedFile>) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    let most = running.limits.batch_rows
+    let from: u64 = 0
+    while from < wide.len() {
+        duty.keep(signals, mut running)?
+        let to = slice_end(from, wide.len(), most)
+        if !write_wide(running, revision, wide[from..to])? { fail halt_of(running)? }
+        from = to
+    }
+    from = 0
+    while from < files.len() {
+        duty.keep(signals, mut running)?
+        let to = slice_end(from, files.len(), most)
+        if !write_reached_files(running, revision, files[from..to])? { fail halt_of(running)? }
+        from = to
+    }
+}
+
+priv fn write_wide(running: Running, revision: i64, rows: [WideChange]) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> bool {
+        provide { sql.InTx(tx.id()) } {
+            if !held(running.claim, now_ms(), running.limits.lease_ms)? { return false }
+            insert_wide(revision, rows)?
+        }
+        true
+    })?
+}
+
+priv fn insert_wide(revision: i64, rows: [WideChange]) needs { sql.Db } fails { sql.Error } {
+    let columns: Vec<str> = ["revision_id", "element_id", "commit_id", "reached", "member_id"]
+    let _ = sql.insert_many("element_reach_commits", columns.view_of(), rows, |row, mut values| {
+        values.push(sql.int(revision))
+        values.push(sql.int(row.element))
+        values.push(sql.int(row.commit))
+        values.push(sql.int(row.reached))
+        values.push(sql.int(row.member))
+    })?
+}
+
+priv fn write_reached_files(running: Running, revision: i64, rows: [ReachedFile]) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> bool {
+        provide { sql.InTx(tx.id()) } {
+            if !held(running.claim, now_ms(), running.limits.lease_ms)? { return false }
+            insert_reached_files(revision, rows)?
+        }
+        true
+    })?
+}
+
+priv fn insert_reached_files(revision: i64, rows: [ReachedFile]) needs { sql.Db } fails { sql.Error } {
+    let columns: Vec<str> = ["revision_id", "element_id", "member_id", "file_id", "changes", "direct"]
+    let _ = sql.insert_many("element_reach_files", columns.view_of(), rows, |row, mut values| {
+        values.push(sql.int(revision))
+        values.push(sql.int(row.element))
+        values.push(sql.int(row.member))
+        values.push(sql.int(row.file))
+        values.push(sql.int(row.changes))
+        values.push(sql.bool(row.direct))
+    })?
+}
