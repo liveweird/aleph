@@ -13,7 +13,7 @@ describe("drawnDependencies", () => {
     ]);
 
     expect(rest).toHaveLength(0);
-    expect(edge).toMatchObject({ key: dependencyKey("a", "b"), certainty: "EXACT", total: 17 });
+    expect(edge).toMatchObject({ key: dependencyKey("a", "b"), certainty: "EXACT", counted: 8 });
     // Surest first, then the largest.
     expect(edge.counts.map((c) => `${c.category} ${c.certainty}`)).toEqual([
       "CALL EXACT",
@@ -22,6 +22,14 @@ describe("drawnDependencies", () => {
       "CALL CANDIDATE",
     ]);
     expect(back).toMatchObject({ sourceId: "b", targetId: "a" });
+  });
+
+  test("weighs candidates only where there is nothing else", () => {
+    const [edge] = drawnDependencies(NODES, [
+      dependency("a", "b", ["CALL", "CANDIDATE", 9], ["TYPE_USE", "CANDIDATE", 2]),
+    ]);
+
+    expect(edge).toMatchObject({ certainty: "CANDIDATE", counted: 11 });
   });
 
   test("leaves out ends that are not drawn, self-loops and empty counts", () => {

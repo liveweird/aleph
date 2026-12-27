@@ -1,14 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { Group, Pagination, Select, Text } from "@mantine/core";
 import { PAGE_SIZE_OPTIONS } from "../hooks/usePagedSort";
-
-// The edge and arrow controls are icon-only; without names they fail WCAG 4.1.2.
-const CONTROL_NAMES = {
-  first: "common.table.firstPage",
-  previous: "common.table.previousPage",
-  next: "common.table.nextPage",
-  last: "common.table.lastPage",
-} as const;
+import { PAGER_CONTROL_NAMES } from "../utils/pager";
 
 /** The shared list footer: total count, rows-per-page picker, and the pager. */
 export default function PaginationBar({
@@ -52,7 +45,7 @@ export default function PaginationBar({
           total={totalPages}
           siblings={1}
           withEdges
-          getControlProps={(control) => ({ "aria-label": t(CONTROL_NAMES[control]) })}
+          getControlProps={(control) => ({ "aria-label": t(PAGER_CONTROL_NAMES[control]) })}
         />
       </Group>
     </Group>

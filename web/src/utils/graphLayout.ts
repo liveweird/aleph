@@ -1,5 +1,6 @@
 import dagre from "@dagrejs/dagre";
 import type { Node } from "@xyflow/react";
+import { wrapWide } from "./graphWrap";
 
 /**
  * The layout half of the graph canvas, ported from Toadie and trimmed to what Aleph draws: the dagre left-to-right
@@ -34,6 +35,15 @@ export interface LayoutOptions {
  * `graphGate.ts`). Also the number of elements the graph page asks the server for.
  */
 export const LARGE_GRAPH_NODES = 300;
+
+/** Up to this many edges every one is labelled; above it only those of the selection, if they are no more than this. */
+export const LABEL_LIMIT = 40;
+
+/** The zoom at which a name, 14 px in its box, is 9 px on screen: the least the first view shows. */
+export const READABLE_ZOOM = 0.65;
+
+/** What the canvas has for the picture at 1440 x 900, inside its padding: what a layout is judged and wrapped by. */
+export const FIRST_VIEW = { width: 1090, height: 540 };
 
 /** The canvas's minimum zoom. React Flow's own 0.5 would silently clamp `fitView` on a wide or tall layout. */
 export const GRAPH_MIN_ZOOM = 0.05;
@@ -143,14 +153,19 @@ const LAYOUT_RETRIES: readonly ((request: LayoutRequest) => LayoutRequest)[] = [
  *  the layout worker's 30 s deadline, where running out of time would hide it. */
 const LAYOUT_RETRY_BUDGET_MS = 8_000;
 
+/** The layout as the canvas takes it: dagre's, re-packed where it is too large to read (`graphWrap.ts`). */
+export function layoutPositions(request: LayoutRequest): GraphPositions {
+  return wrapWide(request, layeredPositions(request));
+}
+
 /**
- * The layout: [LayoutRequest] to each node's TOP-LEFT position by id. Pure and synchronous: the worker and the
+ * The layered layout: [LayoutRequest] to each node's TOP-LEFT position by id. Pure and synchronous: the worker and the
  * no-Worker fallback run exactly this. A dagre run that throws is retried through [LAYOUT_RETRIES]; a graph that lays
  * out the first time is never touched by them. A request that already skips crossing reduction ("Show everything"
  * above the large-graph gate) is not retried: the known crash cannot happen there, and `network-simplex` on a graph
  * that size takes minutes. A stack overflow is another matter: see [layoutThinned].
  */
-export function layoutPositions(request: LayoutRequest): GraphPositions {
+function layeredPositions(request: LayoutRequest): GraphPositions {
   const started = performance.now();
   try {
     return runDagre(request);

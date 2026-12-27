@@ -3,7 +3,7 @@ import { IconInfoCircle } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import { CATEGORY_LABELS } from "../utils/graphLabels";
 import { CERTAINTIES, ELEMENT_CATEGORIES, type Certainty } from "../utils/graphModel";
-import { certaintyDash, edgeStroke } from "../utils/graphStyles";
+import { CertaintyLine } from "./CertaintyBadge";
 import GraphCategoryGlyph from "./GraphCategoryGlyph";
 
 const CERTAINTY_HELP: Record<Certainty, "graph.legend.EXACT" | "graph.legend.CONTAINER" | "graph.legend.CANDIDATE"> = {
@@ -40,18 +40,7 @@ export default function GraphLegend() {
           </Text>
           {CERTAINTIES.map((certainty) => (
             <Group key={certainty} gap={8} wrap="nowrap">
-              <svg width={28} height={8} aria-hidden="true" style={{ flexShrink: 0 }}>
-                <line
-                  x1={1}
-                  y1={4}
-                  x2={27}
-                  y2={4}
-                  stroke={edgeStroke(false)}
-                  strokeWidth={2}
-                  strokeDasharray={certaintyDash(certainty)}
-                  strokeLinecap={certainty === "CONTAINER" ? "round" : "butt"}
-                />
-              </svg>
+              <CertaintyLine certainty={certainty} />
               <Text size="xs">{t(CERTAINTY_HELP[certainty])}</Text>
             </Group>
           ))}

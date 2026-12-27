@@ -109,5 +109,5 @@ export function useGraphNodeEvents({
     onPaneClick: () => onSelectionChange(null),
   };
 
-  return { context, handlers, tabbableId, moveTo };
+  return { context, handlers, tabbableId, focusedId: lastFocused, moveTo };
 }

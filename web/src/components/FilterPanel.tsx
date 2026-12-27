@@ -12,10 +12,13 @@ import ToolbarToggle from "./ToolbarToggle";
 export default function FilterPanel({
   activeFilterCount,
   storageKey,
+  beside,
   children,
 }: {
   activeFilterCount: number;
   storageKey: string;
+  /** What shares the toggle's row, before it: for a view that cannot spare a row for the toggle alone. */
+  beside?: ReactNode;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -23,7 +26,8 @@ export default function FilterPanel({
   const panelId = `${storageKey}-filter-panel`;
   return (
     <div>
-      <Group mb={open ? "sm" : 0}>
+      <Group mb={open ? "sm" : 0} gap="sm">
+        {beside}
         <ToolbarToggle
           icon={<IconFilter size={16} />}
           label={t("common.filter.title")}

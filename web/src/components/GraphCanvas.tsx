@@ -14,40 +14,45 @@ import {
 import "@xyflow/react/dist/style.css";
 import { useTranslation } from "react-i18next";
 import { GraphNodeContext, useGraphNodeEvents, type GraphInteraction } from "../hooks/useGraphNodeEvents";
+import { formatCount } from "../utils/format";
+import { edgeCurve, PAIR_SHIFT } from "../utils/graphEdgeCurve";
 import { placeLabels } from "../utils/graphLabelPlacement";
 import { dependencyLabel, dependencyName } from "../utils/graphLabels";
+import { framePrefixes, nodeNames } from "../utils/graphNames";
 import {
   clusterFrames,
   GRAPH_MIN_ZOOM,
   GRAPH_NODE_HEIGHT,
   GRAPH_NODE_WIDTH,
   isVirtualized,
+  LABEL_LIMIT,
+  READABLE_ZOOM,
   type GraphPositions,
-  type LaidOutNode,
 } from "../utils/graphLayout";
+import { openingView } from "../utils/graphOpening";
 import { dependencyKey, type DrawnDependency, type GraphElement } from "../utils/graphModel";
-import { edgeStroke } from "../utils/graphStyles";
+import { arrowSize, edgeStroke, edgeWeight } from "../utils/graphStyles";
 import classes from "../theme.module.css";
 import ClusterFrames from "./ClusterFrames";
 import GraphEdge, { type GraphEdgeData } from "./GraphEdge";
 import GraphLegend from "./GraphLegend";
-import GraphNode from "./GraphNode";
+import GraphNode, { type ElementNode } from "./GraphNode";
 
 const NODE_TYPES = { element: GraphNode };
 const EDGE_TYPES = { dependency: GraphEdge };
 /** A small graph is not blown up past its natural size; the padding leaves room for the frames around the nodes. */
 const FIT = { maxZoom: 1, padding: "40px" } as const;
-/** Up to this many edges every one is labelled; above it only those of the selection, if they are no more than this. */
-export const LABEL_LIMIT = 40;
 /** A keyboard move to a node zooms in to here when the canvas is too far out to read it. */
-const READABLE_ZOOM = 0.75;
+const KEYBOARD_ZOOM = 0.75;
 const UNREADABLE_ZOOM = 0.5;
 
-type ElementNode = LaidOutNode<GraphElement>;
 type DependencyEdge = Edge<GraphEdgeData>;
 
 function marker(highlighted: boolean) {
-  return { type: MarkerType.ArrowClosed, color: edgeStroke(highlighted), width: 14, height: 14 };
+  const size = arrowSize(highlighted);
+  // In the canvas's own measure: by default an arrow head grows with its line's width.
+  const units = { width: size, height: size, markerUnits: "userSpaceOnUse" };
+  return { type: MarkerType.ArrowClosed, color: edgeStroke(highlighted), ...units };
 }
 
 /**
@@ -66,7 +71,7 @@ export default function GraphCanvas({
   dependencies: readonly DrawnDependency[];
   positions: GraphPositions;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const colorScheme = useComputedColorScheme("light");
   const container = useRef<HTMLDivElement>(null);
   const [instance, setInstance] = useState<ReactFlowInstance<ElementNode, DependencyEdge> | null>(null);
@@ -87,13 +92,15 @@ export default function GraphCanvas({
         && position.x + GRAPH_NODE_WIDTH > from.x && position.y + GRAPH_NODE_HEIGHT > from.y;
       if (reason === "focus" ? partly : whole && zoom >= UNREADABLE_ZOOM) return;
       void instance.setCenter(position.x + GRAPH_NODE_WIDTH / 2, position.y + GRAPH_NODE_HEIGHT / 2, {
-        zoom: reason === "keyboard" && zoom < UNREADABLE_ZOOM ? READABLE_ZOOM : zoom,
+        zoom: reason === "keyboard" && zoom < UNREADABLE_ZOOM ? KEYBOARD_ZOOM : zoom,
       });
     },
     [instance, positions],
   );
 
-  const { context, handlers, tabbableId, moveTo } = useGraphNodeEvents({
+  const [hoveredEdge, setHoveredEdge] = useState<string | null>(null);
+  const [hoveredNode, setHoveredNode] = useState<string | null>(null);
+  const { context, handlers, tabbableId, focusedId, moveTo } = useGraphNodeEvents({
     selection,
     onSelectionChange,
     onOpenNode,
@@ -104,16 +111,15 @@ export default function GraphCanvas({
 
   // Rebuilt only for a new layout: the selection reaches the nodes through the context. Replaced during the render, so
   // that React Flow never holds new edges beside old nodes.
-  const laidOut = useMemo<ElementNode[]>(
-    () =>
-      elements.map((element) => ({
-        id: element.id,
-        type: "element",
-        position: positions[element.id],
-        data: { element },
-      })),
-    [elements, positions],
-  );
+  const laidOut = useMemo<ElementNode[]>(() => {
+    const shownNames = nodeNames(elements);
+    return elements.map((element) => ({
+      id: element.id,
+      type: "element",
+      position: positions[element.id],
+      data: { element, shownName: shownNames.get(element.id)! },
+    }));
+  }, [elements, positions]);
   const [nodes, setNodes] = useNodesState<ElementNode>(laidOut);
   const [shown, setShown] = useState(laidOut);
   if (shown !== laidOut) {
@@ -121,32 +127,51 @@ export default function GraphCanvas({
     setNodes(laidOut);
   }
 
-  // Fit a new set of elements once React Flow holds it; a selection or new counts leave the view alone.
+  // Frame a new set of elements once React Flow holds it; a selection or new counts leave the view alone. What would be
+  // too small to read whole opens on its most connected element instead; the controls still fit everything.
   const elementSet = useMemo(() => nodes.map((n) => n.id).sort((a, b) => a.localeCompare(b)).join("|"), [nodes]);
+  const latest = useRef({ positions, dependencies });
   useEffect(() => {
-    void instance?.fitView(FIT);
+    latest.current = { positions, dependencies };
+  }, [positions, dependencies]);
+  useEffect(() => {
+    if (!instance) return;
+    const box = container.current!.getBoundingClientRect();
+    const view = openingView(latest.current.positions, latest.current.dependencies, box, READABLE_ZOOM);
+    if (view) void instance.setCenter(view.x, view.y, { zoom: READABLE_ZOOM });
+    else void instance.fitView(FIT);
   }, [instance, elementSet]);
 
   const names = useMemo(() => new Map(elements.map((e) => [e.id, e.name])), [elements]);
-  const baseEdges = useMemo<DependencyEdge[]>(
-    () =>
-      dependencies.map((dependency) => ({
+  const baseEdges = useMemo<DependencyEdge[]>(() => {
+    const drawn = new Set(dependencies.map((dependency) => dependency.key));
+    const heaviest = dependencies.reduce((most, dependency) => Math.max(most, dependency.counted), 1);
+    return dependencies.map((dependency) => {
+      const { sourceId, targetId } = dependency;
+      // Two elements that depend on each other: their edges run one above the other.
+      const opposite = drawn.has(dependencyKey(targetId, sourceId));
+      const shift = opposite ? PAIR_SHIFT * (sourceId < targetId ? -1 : 1) : 0;
+      return {
         id: dependency.key,
         type: "dependency",
-        source: dependency.sourceId,
-        target: dependency.targetId,
+        source: sourceId,
+        target: targetId,
         markerEnd: marker(false),
         data: {
           dependency,
+          curve: edgeCurve(positions[sourceId], positions[targetId], shift),
           label: dependencyLabel(dependency, t),
-          name: dependencyName(dependency, names.get(dependency.sourceId)!, names.get(dependency.targetId)!, t),
+          name: dependencyName(dependency, names.get(sourceId)!, names.get(targetId)!, t),
           showLabel: dependencies.length <= LABEL_LIMIT,
           labelAt: 0.5,
           highlighted: false,
+          faded: false,
+          pinned: false,
+          weight: edgeWeight(dependency.counted, heaviest),
         },
-      })),
-    [dependencies, names, t],
-  );
+      };
+    });
+  }, [dependencies, positions, names, t]);
 
   const selectedNode = selection?.type === "node" ? selection.id : null;
   const selectedEdge = selection?.type === "edge" ? dependencyKey(selection.sourceId, selection.targetId) : null;
@@ -155,40 +180,74 @@ export default function GraphCanvas({
       edge.id === selectedEdge || edge.source === selectedNode || edge.target === selectedNode;
     const highlighted = baseEdges.filter(own);
     if (highlighted.length === 0) return baseEdges;
-    const labelled = highlighted.length <= LABEL_LIMIT;
     // Last, so that they are painted over the others.
     return [
-      ...baseEdges.filter((edge) => !own(edge)),
+      ...baseEdges.filter((edge) => !own(edge)).map((edge) => ({ ...edge, data: { ...edge.data!, faded: true } })),
       ...highlighted.map((edge) => ({
         ...edge,
         markerEnd: marker(true),
-        data: { ...edge.data!, highlighted: true, showLabel: labelled || edge.data!.showLabel },
+        data: { ...edge.data!, highlighted: true, showLabel: true },
       })),
     ];
   }, [baseEdges, selectedNode, selectedEdge]);
 
-  // Only the labels that are shown take room, the selection's first.
+  // Only the labels that are shown take room. With something selected, a label is shown while it fits, if need be as its
+  // count alone: the chosen edge's, then the selection's by weight, then the others. What is pointed at, or focused
+  // beside the selected element, shows its whole label whether it fits or not.
   const edges = useMemo(() => {
-    const shownLabels = drawnEdges.filter((edge) => edge.data!.showLabel).reverse();
+    const selecting = drawnEdges.some((edge) => edge.data!.highlighted);
+    const rank = (edge: DependencyEdge) => (edge.id === selectedEdge ? 0 : edge.data!.highlighted ? 1 : 2);
+    const wanted = drawnEdges.filter((edge) => edge.data!.showLabel).reverse();
+    if (selecting) {
+      wanted.sort((a, b) => rank(a) - rank(b) || b.data!.dependency.counted - a.data!.dependency.counted);
+    }
+    const peers = new Set([hoveredNode, focusedId]);
+    const pinned = new Set(
+      drawnEdges.filter(
+        (edge) =>
+          edge.id === hoveredEdge
+          || (edge.source === selectedNode && peers.has(edge.target))
+          || (edge.target === selectedNode && peers.has(edge.source)),
+      ),
+    );
+    const label = (edge: DependencyEdge, key: string, optional: boolean) => ({
+      key,
+      curve: edge.data!.curve,
+      text: edge.data!.label,
+      short: optional ? formatCount(edge.data!.dependency.counted, i18n.resolvedLanguage) : undefined,
+    });
+    // Placed after the others, under a key of their own, so that pointing at an edge moves no other label.
+    const extra = (id: string) => `${id} pinned`;
     const places = placeLabels(
-      shownLabels.map((edge) => ({
-        key: edge.id,
-        sourceId: edge.source,
-        targetId: edge.target,
-        text: edge.data!.label,
-      })),
+      [
+        ...wanted.map((edge) => label(edge, edge.id, selecting && edge.id !== selectedEdge)),
+        ...[...pinned].map((edge) => label(edge, extra(edge.id), false)),
+      ],
       positions,
     );
-    return drawnEdges.map((edge) =>
-      places.has(edge.id) ? { ...edge, data: { ...edge.data!, labelAt: places.get(edge.id)! } } : edge,
-    );
-  }, [drawnEdges, positions]);
+    return drawnEdges.map((edge) => {
+      const onTop = pinned.has(edge);
+      // Where it sits already, so that a label under the pointer does not move away from it.
+      const place = places.get(edge.id) ?? (onTop ? places.get(extra(edge.id)) : undefined);
+      const showLabel = place !== undefined;
+      const text = place && !onTop ? place.text : edge.data!.label;
+      const labelAt = place?.at ?? 0.5;
+      const same = showLabel === edge.data!.showLabel && text === edge.data!.label && labelAt === 0.5 && !onTop;
+      return same ? edge : { ...edge, data: { ...edge.data!, showLabel, label: text, labelAt, pinned: onTop } };
+    });
+  }, [drawnEdges, positions, selectedEdge, selectedNode, hoveredEdge, hoveredNode, focusedId, i18n.resolvedLanguage]);
 
   const frames = useMemo(() => {
     const parents = new Map(elements.flatMap((e) => (e.parent ? [[e.parent.id, e.parent.name] as const] : [])));
+    // A frame says what its packages' names leave out, so it is drawn even where it is the only one.
+    const prefixes = framePrefixes(elements);
     return clusterFrames(nodes, (element) => element.parent?.id, {
-      includeSingle: nodes.some((n) => !n.data.element.parent),
-    }).map((frame) => ({ ...frame, label: parents.get(frame.key)! }));
+      includeSingle: prefixes.size > 0 || nodes.some((n) => !n.data.element.parent),
+    }).map((frame) => {
+      const parent = parents.get(frame.key)!;
+      const prefix = prefixes.get(frame.key);
+      return { ...frame, label: prefix ? `${parent} · ${prefix.text}` : parent };
+    });
   }, [elements, nodes]);
 
   const selected = selectedNode ? names.get(selectedNode) : baseEdges.find((e) => e.id === selectedEdge)?.data!.name;
@@ -217,47 +276,52 @@ export default function GraphCanvas({
           : null}
       </VisuallyHidden>
       <GraphNodeContext.Provider value={context}>
-        <ReactFlow
-          nodes={nodes}
-          edges={edges}
-          nodeTypes={NODE_TYPES}
-          edgeTypes={EDGE_TYPES}
-          onInit={setInstance}
-          onNodesChange={(changes: NodeChangeset<ElementNode>) => setNodes((current) => changes.applyTo(current))}
-          onNodeClick={handlers.onNodeClick}
-          onNodeDoubleClick={handlers.onNodeDoubleClick}
-          onEdgeClick={handlers.onEdgeClick}
-          onPaneClick={handlers.onPaneClick}
-          forceColorMode={colorScheme}
-          fitView
-          fitViewOptions={FIT}
-          minZoom={GRAPH_MIN_ZOOM}
-          onlyRenderVisibleElements={virtualized}
-          // The laid-out count: with virtualization the DOM holds only what is in view.
-          data-drawn-nodes={elements.length}
-          nodesDraggable={false}
-          nodesConnectable={false}
-          // Selection and keyboard are ours: React Flow's would add a second tab stop to every node.
-          elementsSelectable={false}
-          nodesFocusable={false}
-          edgesFocusable={false}
-          disableKeyboardA11y
-          zoomOnDoubleClick={false}
-          ariaLabelConfig={{
-            "controls.ariaLabel": t("graph.controls.label"),
-            "controls.zoomIn.ariaLabel": t("graph.controls.zoomIn"),
-            "controls.zoomOut.ariaLabel": t("graph.controls.zoomOut"),
-            "controls.fitView.ariaLabel": t("graph.controls.fitView"),
-          }}
-          proOptions={{ hideAttribution: false }}
-        >
-          <ClusterFrames frames={frames} cull={virtualized} />
-          <Background />
-          <Controls showInteractive={false} fitViewOptions={FIT} />
-          <Panel position="top-right">
-            <GraphLegend />
-          </Panel>
-        </ReactFlow>
+        {/* React Flow takes its parent's whole height, which a canvas sized by the page's flex layout does not state. */}
+        <div className={classes.graphSurface}>
+          <ReactFlow
+            nodes={nodes}
+            edges={edges}
+            nodeTypes={NODE_TYPES}
+            edgeTypes={EDGE_TYPES}
+            onInit={setInstance}
+            onNodesChange={(changes: NodeChangeset<ElementNode>) => setNodes((current) => changes.applyTo(current))}
+            onNodeClick={handlers.onNodeClick}
+            onNodeDoubleClick={handlers.onNodeDoubleClick}
+            onEdgeClick={handlers.onEdgeClick}
+            onEdgeMouseEnter={(_event, edge) => setHoveredEdge(edge.id)}
+            onEdgeMouseLeave={() => setHoveredEdge(null)}
+            onNodeMouseEnter={(_event, node) => setHoveredNode(node.id)}
+            onNodeMouseLeave={() => setHoveredNode(null)}
+            onPaneClick={handlers.onPaneClick}
+            forceColorMode={colorScheme}
+            minZoom={GRAPH_MIN_ZOOM}
+            onlyRenderVisibleElements={virtualized}
+            // The laid-out count: with virtualization the DOM holds only what is in view.
+            data-drawn-nodes={elements.length}
+            nodesDraggable={false}
+            nodesConnectable={false}
+            // Selection and keyboard are ours: React Flow's would add a second tab stop to every node.
+            elementsSelectable={false}
+            nodesFocusable={false}
+            edgesFocusable={false}
+            disableKeyboardA11y
+            zoomOnDoubleClick={false}
+            ariaLabelConfig={{
+              "controls.ariaLabel": t("graph.controls.label"),
+              "controls.zoomIn.ariaLabel": t("graph.controls.zoomIn"),
+              "controls.zoomOut.ariaLabel": t("graph.controls.zoomOut"),
+              "controls.fitView.ariaLabel": t("graph.controls.fitView"),
+            }}
+            proOptions={{ hideAttribution: false }}
+          >
+            <ClusterFrames frames={frames} cull={virtualized} />
+            <Background />
+            <Controls showInteractive={false} fitViewOptions={FIT} />
+            <Panel position="top-right">
+              <GraphLegend />
+            </Panel>
+          </ReactFlow>
+        </div>
       </GraphNodeContext.Provider>
     </Paper>
   );

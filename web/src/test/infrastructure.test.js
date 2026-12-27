@@ -99,6 +99,18 @@ describe("containers", () => {
     expect(yaml("e2e/compose.e2e.yaml").volumes).toHaveProperty("repos");
   });
 
+  // The files of a repository are written there for the parser (`parser_settings` in the worker), by
+  // whichever user the worker runs as.
+  it.each(services.filter(({ id }) => id.endsWith(" worker")))(
+    "$id has a small scratch folder of its own in memory, from which nothing runs",
+    ({ service }) => {
+      expect(service.tmpfs).toEqual([expect.stringMatching(/^\/scratch:/)]);
+      const options = service.tmpfs[0].slice("/scratch:".length).split(",");
+      for (const option of ["mode=1777", "noexec", "nosuid", "nodev"]) expect(options).toContain(option);
+      expect(options).toContainEqual(expect.stringMatching(/^size=\d+m$/));
+    },
+  );
+
   const databases = services.filter(({ service }) => service.environment?.POSTGRES_USER);
 
   it.each(databases)("$id listens on loopback inside its namespace", ({ service }) => {

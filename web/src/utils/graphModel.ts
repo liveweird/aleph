@@ -27,6 +27,9 @@ export interface GraphElement {
   name: string;
   /** The exact kind id, `<plugin>.<word>`. Shown, never interpreted. */
   kind: string;
+  /** The kind in its language's words (`listKinds`); without it the id's own words are shown. */
+  kindLabel?: string;
+  qualifiedName?: string;
   category: ElementCategory;
   external: boolean;
   test: boolean;
@@ -59,7 +62,8 @@ export interface DrawnDependency {
   certainty: Certainty;
   /** Surest first, then the largest. */
   counts: DependencyCount[];
-  total: number;
+  /** What the edge is weighed by: exact and container counts, or candidates where there is nothing else. */
+  counted: number;
 }
 
 export function dependencyKey(sourceId: string, targetId: string): string {
@@ -94,7 +98,9 @@ export function drawnDependencies(
     .filter(([, pair]) => pair.counts.length > 0)
     .map(([key, pair]) => {
       const counts = [...pair.counts].sort((a, b) => rank(a) - rank(b) || b.count - a.count);
-      return { ...pair, key, counts, certainty: counts[0].certainty, total: counts.reduce((sum, c) => sum + c.count, 0) };
+      const sure = counts.filter((c) => c.certainty !== "CANDIDATE");
+      const counted = (sure.length > 0 ? sure : counts).reduce((sum, c) => sum + c.count, 0);
+      return { ...pair, key, counts, certainty: counts[0].certainty, counted };
     });
 }
 
@@ -108,7 +114,7 @@ export function layoutRequest(
     nodes: elements.map((e) => (e.parent ? { id: e.id, cluster: e.parent.id } : { id: e.id })),
     // Heaviest first: a layout that has to leave edges out leaves out the last ones.
     edges: [...dependencies]
-      .sort((a, b) => b.total - a.total)
+      .sort((a, b) => b.counted - a.counted)
       .map((d) => ({ sourceId: d.sourceId, targetId: d.targetId })),
     options,
   };

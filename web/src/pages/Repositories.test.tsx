@@ -8,9 +8,9 @@ import {
   type RepositoryCandidate,
   type RepositoryResponse,
 } from "../api/repositories";
-import { repositoryResponse } from "../test/fixtures";
+import { currentRevision, indexJob, openJob, repositoryResponse } from "../test/fixtures";
 import { jsonResponse, mockFetch, type MockRoute } from "../test/http";
-import { renderWithProviders, screen, waitFor, within } from "../test/render";
+import { act, renderWithProviders, screen, waitFor, within } from "../test/render";
 import { signInAsAdmin, signInAsUser } from "../test/session";
 import Repositories from "./Repositories";
 
@@ -122,7 +122,7 @@ describe("Repositories page", () => {
     await screen.findByRole("link", { name: "Shop" });
     expect(screen.queryByRole("button", { name: "Add repository" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Operations for Shop" })).not.toBeInTheDocument();
-    expect(screen.getAllByRole("columnheader")).toHaveLength(3);
+    expect(screen.getAllByRole("columnheader")).toHaveLength(4);
     expect(asked(api)).toBe(0);
   });
 
@@ -507,5 +507,64 @@ describe("Repositories page", () => {
       expect(await within(dialog).findByText(message)).toBeInTheDocument();
       expect(within(dialog).getByText("Failed to remove the repository")).toBeInTheDocument();
     });
+  });
+
+  test("shows the last index and the job that is not done", async () => {
+    stubApi(
+      list(() =>
+        pageOf([
+          repositoryResponse({ currentRevision, latestJob: indexJob() }),
+          repositoryResponse({ id: 4, name: "New", latestJob: openJob({ status: "PENDING" }) }),
+          repositoryResponse({ id: 5, name: "Old", currentRevision, latestJob: indexJob({ status: "FAILED" }) }),
+        ]),
+      ),
+    );
+    renderPage();
+    const [shop, fresh, old] = (await screen.findAllByRole("link", { name: /^(Shop|New|Old)$/ })).map(
+      (link) => link.closest("tr") as HTMLElement,
+    );
+    expect(within(shop).getAllByRole("cell")[2]).toHaveTextContent("2026");
+    expect(within(shop).queryByText("Succeeded")).not.toBeInTheDocument();
+    expect(within(fresh).getAllByRole("cell")[2]).toHaveTextContent("Not indexedWaiting");
+    expect(within(old).getAllByRole("cell")[2]).toHaveTextContent("Failed");
+  });
+
+  test("asks for an index from the row, and says why it could not", async () => {
+    let status = 202;
+    const api = stubApi(
+      list(() => pageOf([SHOP])),
+      {
+        method: "POST",
+        match: "/api/v1/repositories/3/index-jobs",
+        respond: () => jsonResponse(status, { job: openJob(), coalesced: false }),
+      },
+    );
+    const user = userEvent.setup();
+    renderPage();
+    const indexNow = async () => {
+      await user.click(await screen.findByRole("button", { name: "Operations for Shop" }));
+      await user.click(await screen.findByRole("menuitem", { name: "Index now: Shop" }));
+    };
+    await indexNow();
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ message: "Indexing requested" })));
+    expect(api.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+    status = 500;
+    await indexNow();
+    expect(await screen.findByText("Action failed (500)")).toBeInTheDocument();
+  });
+
+  test("reads the list again while a job in it is open", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let job = openJob();
+    const api = stubApi(list(() => pageOf([repositoryResponse({ latestJob: job })])));
+    renderPage();
+    expect(await screen.findByText("Running")).toBeInTheDocument();
+    job = indexJob({ status: "FAILED" });
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(await screen.findByText("Failed")).toBeInTheDocument();
+    const settled = listUrls(api).length;
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    expect(listUrls(api)).toHaveLength(settled);
+    vi.useRealTimers();
   });
 });

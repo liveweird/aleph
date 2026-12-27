@@ -1,12 +1,13 @@
 # Frontend (`web/`)
 
 Vite + React 19 + TypeScript SPA with Mantine, ported from Toadie. Today it has sign-in, the authenticated shell, the
-repository pages, user administration, password change, an empty Home page, the changelog and the not-found page. Port, don't reinvent: when a
+repository pages (list, overview with index jobs, elements, files, the element panel), user administration, password
+change, an empty Home page, the changelog and the not-found page. Port, don't reinvent: when a
 page needs something Toadie already has, copy it with its tests and trim it.
 
 Sign-in, roles and the account rules as the user meets them:
 [sign-in and accounts](../.claude/docs/web/sign-in-and-accounts.md).
-The graph components (no page draws them yet): [the dependency graph](../.claude/docs/web/graph.md).
+The graph page and the canvas under it: [the dependency graph](../.claude/docs/web/graph.md).
 
 ## Running it
 
@@ -47,9 +48,27 @@ API from the same origin.
   Width caps are left-aligned and come from `utils/layout.ts`.
 - The one spinner is `components/LoadingBlock.tsx`; the one empty state is `components/EmptyState.tsx`.
 - A page says plainly what it cannot do yet. No sample data and no button that does nothing.
-- A path or name read from a repository is hostile text: show it through `components/FolderPath.tsx`, never bare.
+- Text read from a repository is hostile and is never shown bare: a folder goes through `components/FolderPath.tsx`,
+  a place in the code through `components/SourcePlace.tsx`, a name or a signature through `components/CodeText.tsx`,
+  and a place that takes text only through `revealHidden`. What they write out is one rule, in `utils/hiddenText.ts`.
 - The version stamp (`components/VersionStamp.tsx`) is at the bottom of the sidebar and under the sign-in card. The
   commit and time come from `GIT_SHA` and `GIT_COMMIT_TIME`, else from git, else read `unknown`.
+
+## Pages of one repository
+
+- Each starts with `components/RepositoryFrame.tsx` (name, the links between the pages, an administrator's "Index now",
+  loading and 404) and, under it,
+  `components/IndexStateNotice.tsx`: never indexed, waiting, running, failed or cancelled, and which commit the results
+  come from. Earlier results stay on screen while a new index is made.
+- "Not computed" is not zero. A revision made without reading declarations or binding names lacks `elements`,
+  `dependencies` or `resolution`: say so, and use `components/CertainCount.tsx` for a count of dependencies. It adds
+  exact and container and puts candidates beside them, never in.
+- What could not be read or resolved is said beside the numbers it is missing from.
+- A job reads the files twice (`phase` `READING`, then `RESOLVING`) and `filesDone` starts again, so progress names the
+  step. The words for `errorCode` and `errorDetail` follow the contract's description of each.
+- A table that may scroll sideways and holds nothing focusable goes in `components/ScrollRegion.tsx`.
+- Ask again every five seconds only while a job is open (`pollWhile` in `api/indexJobs.ts`).
+- Element ids are numbered anew by each revision: `hooks/useElementSelection.ts` drops a choice made in an earlier one.
 
 ## List pages (template: `pages/Users.tsx`)
 
@@ -90,7 +109,7 @@ hand-written.
   `type`, `detail` and `instance`), and `shouldRetryQuery`. Every `fetch` carries `timeoutSignal()`; a caller's own
   signal is composed with it, not swapped for it.
 - `session.ts` owns the stored sign-in; `auth.ts` is login and logout; one module per resource (`users.ts`).
-- Query strings come from `buildQuery`, which leaves out empty values.
+- Query strings come from `buildQuery`, which leaves out empty values and repeats the key of a list.
 - The error text shown to a person comes from `utils/saveError.ts` and the locale files, never from `error.message`.
 - Code decides what went wrong by `status` or the problem's `type`, never by the words of `detail`.
 
@@ -126,7 +145,7 @@ react-i18next, English (the default and fallback) and Polish. **No hardcoded UI 
 `theme.ts`, `themeVariables.ts` and `theme.module.css` are the design language. Style there, not per component.
 
 - The accent is the Tyrian purple `aleph` tuple, shade 7 in light and 8 in dark, `autoContrast` on. It marks primary
-  buttons, the active navigation item, focus and the graph's selection, and nothing else.
+  buttons, the active navigation item, focus, the graph's selection and a running job, and nothing else.
 - In the dark scheme accent text, links, the active marker and focus rings use **shade 3**, through
   `--aleph-accent-ink`: shade 4 has only 4.3:1 on raised surfaces. `theme.test.ts` pins the tuple and the contrast.
 - Mantine's dimmed greys and reds miss 4.5:1. `themeVariables.ts` replaces them once (`DIMMED_INK`, `RED_INK`,

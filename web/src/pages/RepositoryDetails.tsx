@@ -1,71 +1,70 @@
+import { Alert, Button, Paper, Stack } from "@mantine/core";
+import { IconTopologyStar3 } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
-import { Navigate, useParams } from "react-router-dom";
-import { Paper, Stack, Text } from "@mantine/core";
-import { useQuery } from "@tanstack/react-query";
-import { getRepository } from "../api/repositories";
-import { ApiError } from "../api/http";
-import EditPageLoadState from "../components/EditPageLoadState";
+import { Link as RouterLink } from "react-router-dom";
+import { isOpenJob } from "../api/indexJobs";
+import type { RepositoryResponse } from "../api/repositories";
+import { isAdmin } from "../api/session";
+import Facts from "../components/Facts";
 import FolderPath from "../components/FolderPath";
-import PageHeader from "../components/PageHeader";
+import IndexJobs from "../components/IndexJobs";
+import IndexStateNotice from "../components/IndexStateNotice";
+import LoadingBlock from "../components/LoadingBlock";
+import RepositoryFrame from "../components/RepositoryFrame";
+import RevisionOverview from "../components/RevisionOverview";
+import { useRevision } from "../hooks/useRevision";
 import { formatDateTime } from "../utils/dateTime";
-import { FORM_MAX_WIDTH } from "../utils/layout";
+import { CONTENT_MAX_WIDTH } from "../utils/layout";
 import { loadErrorMessage } from "../utils/saveError";
 
-/** One repository, as far as the API knows it: its name, its folder and when it was added. */
-export default function RepositoryDetails() {
+function Overview({ repository }: { repository: RepositoryResponse }) {
   const { t, i18n } = useTranslation();
-  const params = useParams<{ id: string }>();
-  const id = Number(params.id);
-  const idIsValid = Number.isInteger(id) && id >= 0;
-
-  const { data, isLoading, error } = useQuery({
-    queryKey: ["repositories", "one", id],
-    queryFn: () => getRepository(id),
-    enabled: idIsValid,
-  });
-
-  if (!idIsValid) return <Navigate to="/repositories" replace />;
-
-  const back = { to: "/repositories", label: t("repositories.backToList") };
-  const gone = error instanceof ApiError && error.status === 404;
-
-  if (!data || gone) {
-    return (
-      <Stack gap="md">
-        <PageHeader title={t("repositories.detailsTitle")} />
-        <EditPageLoadState
-          isLoading={isLoading}
-          message={gone ? t("repositories.gone") : loadErrorMessage(error, t)}
-          backTo={back.to}
-          backLabel={back.label}
-        />
-      </Stack>
-    );
-  }
+  const revision = useRevision(repository.currentRevision?.id);
 
   return (
-    <Stack gap="md">
-      <PageHeader title={data.name} backTo={back} />
-      <Paper withBorder p="xl" maw={FORM_MAX_WIDTH}>
-        <Stack component="dl" gap="md" m={0}>
-          <div>
-            <Text component="dt" size="xs" c="dimmed" fw={600}>
-              {t("repositories.folder")}
-            </Text>
-            <Text component="dd" size="sm" m={0}>
-              <FolderPath location={data.location} />
-            </Text>
-          </div>
-          <div>
-            <Text component="dt" size="xs" c="dimmed" fw={600}>
-              {t("repositories.added")}
-            </Text>
-            <Text component="dd" size="sm" m={0}>
-              {formatDateTime(data.createdAt, i18n.resolvedLanguage)}
-            </Text>
-          </div>
-        </Stack>
+    <Stack gap="md" maw={CONTENT_MAX_WIDTH}>
+      <Paper withBorder p="md">
+        <Facts
+          cols={{ base: 1, sm: 2 }}
+          items={[
+            { label: t("repositories.folder"), value: <FolderPath location={repository.location} /> },
+            { label: t("repositories.added"), value: formatDateTime(repository.createdAt, i18n.resolvedLanguage) },
+          ]}
+        />
       </Paper>
+      <IndexStateNotice repository={repository} />
+      {revision.isError && (
+        <Alert color="red" variant="light" title={t("indexing.overview.loadFailed")}>
+          {loadErrorMessage(revision.error, t)}
+        </Alert>
+      )}
+      {revision.isLoading && <LoadingBlock />}
+      {revision.data && <RevisionOverview revision={revision.data} />}
+      <IndexJobs repositoryId={repository.id} admin={isAdmin()} open={isOpenJob(repository.latestJob)} />
     </Stack>
+  );
+}
+
+/** One repository: the commit that was read, how far the reading got, what it found, and the index jobs. */
+export default function RepositoryDetails() {
+  const { t } = useTranslation();
+
+  return (
+    <RepositoryFrame
+      actions={(repository) =>
+        // The graph is what a reader comes for, once there is something to draw.
+        repository.currentRevision && (
+          <Button
+            component={RouterLink}
+            to={`/repositories/${repository.id}/graph`}
+            leftSection={<IconTopologyStar3 size={16} />}
+          >
+            {t("repositories.openGraph")}
+          </Button>
+        )
+      }
+    >
+      {(repository) => <Overview key={repository.id} repository={repository} />}
+    </RepositoryFrame>
   );
 }

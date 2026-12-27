@@ -1,31 +1,94 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi, type MockInstance } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { notifications } from "@mantine/notifications";
 import { Route, Routes } from "react-router-dom";
-import { repositoryResponse } from "../test/fixtures";
-import { jsonResponse, mockFetch } from "../test/http";
-import { renderWithProviders, screen } from "../test/render";
-import { signInAsUser } from "../test/session";
+import { QueryClient } from "@tanstack/react-query";
+import type { IndexJob, IndexJobErrorCode } from "../api/indexJobs";
+import type { RepositoryResponse } from "../api/repositories";
+import { currentRevision, indexJob, kindList, openJob, repositoryResponse, revisionResponse } from "../test/fixtures";
+import { jsonResponse, mockFetch, type MockRoute } from "../test/http";
+import { act, renderWithProviders, screen, waitFor, within } from "../test/render";
+import { signInAsAdmin, signInAsUser } from "../test/session";
 import RepositoryDetails from "./RepositoryDetails";
 
-function renderPage(route = "/repositories/3") {
+function renderPage(route = "/repositories/3", queryClient?: QueryClient) {
   return renderWithProviders(
     <Routes>
       <Route path="/repositories/:id" element={<RepositoryDetails />} />
       <Route path="/repositories" element={<p>the list</p>} />
     </Routes>,
-    { route },
+    { route, queryClient },
   );
 }
 
-const stubRead = (status: number, body: unknown) =>
-  vi.stubGlobal("fetch", mockFetch([{ match: "/api/v1/repositories/3", respond: () => jsonResponse(status, body) }]));
+const INDEXED = repositoryResponse({ currentRevision, latestJob: indexJob() });
 
-describe("Repository page", () => {
-  beforeEach(() => signInAsUser());
+interface Answers {
+  repository?: () => RepositoryResponse | Response;
+  revision?: () => Response;
+  jobs?: (url: string) => IndexJob[] | Response;
+  request?: () => Response;
+  cancel?: () => Response;
+}
 
-  afterEach(() => vi.unstubAllGlobals());
+function stubApi(answers: Answers = {}) {
+  const routes: MockRoute[] = [
+    {
+      match: "/api/v1/repositories/3",
+      respond: () => {
+        const found = answers.repository?.() ?? INDEXED;
+        return found instanceof Response ? found : jsonResponse(200, found);
+      },
+    },
+    { match: "/api/v1/revisions/5", respond: answers.revision ?? (() => jsonResponse(200, revisionResponse())) },
+    { match: "/api/v1/kinds", respond: () => jsonResponse(200, kindList) },
+    {
+      match: "/api/v1/repositories/3/index-jobs",
+      respond: (url) => {
+        const found = answers.jobs?.(url) ?? [indexJob()];
+        return found instanceof Response ? found : jsonResponse(200, { items: found, page: 1, pageSize: 20, total: found.length });
+      },
+    },
+    {
+      method: "POST",
+      match: "/api/v1/repositories/3/index-jobs",
+      respond: answers.request ?? (() => jsonResponse(202, { job: openJob(), coalesced: false })),
+    },
+    {
+      method: "POST",
+      match: "/api/v1/index-jobs/11/cancel",
+      respond: answers.cancel ?? (() => jsonResponse(202, openJob({ cancelRequestedAt: 1 }))),
+    },
+  ];
+  const api = mockFetch(routes);
+  vi.stubGlobal("fetch", api);
+  return api;
+}
 
-  test("shows the name, the folder and when it was added", async () => {
-    stubRead(200, repositoryResponse());
+const posted = (api: ReturnType<typeof stubApi>) => api.mock.calls.filter(([, init]) => init?.method === "POST").map(([url]) => url);
+const section = (name: string) => screen.getByRole("heading", { level: 3, name }).closest("section") as HTMLElement;
+const value = (container: HTMLElement, term: string) =>
+  within(container).getByText(term, { selector: "dt" }).nextElementSibling as HTMLElement;
+const notice = (title: string) => screen.findByText(title).then((node) => node.closest('[role="group"]') as HTMLElement);
+const repositoryReads = (api: ReturnType<typeof stubApi>) =>
+  api.mock.calls.filter(([url]) => url === "/api/v1/repositories/3").length;
+
+describe("Repository overview", () => {
+  let toast: MockInstance;
+
+  beforeEach(() => {
+    signInAsUser();
+    toast = vi.spyOn(notifications, "show").mockReturnValue("id");
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    toast.mockRestore();
+    vi.unstubAllGlobals();
+  });
+
+  test("shows the name, the folder, when it was added and the pages of the repository", async () => {
+    stubApi();
     renderPage();
     expect(screen.getByRole("heading", { level: 2, name: "Repository" })).toBeInTheDocument();
     expect(screen.getByLabelText("Loading…")).toBeInTheDocument();
@@ -35,17 +98,349 @@ describe("Repository page", () => {
     // The day depends on the time zone of the run; the year does not.
     expect(screen.getByText("Added").nextElementSibling).toHaveTextContent("2026");
     expect(screen.getByRole("link", { name: "Back to repositories" })).toHaveAttribute("href", "/repositories");
+    const pages = screen.getByRole("navigation", { name: "Repository pages" });
+    expect(within(pages).getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
+    expect(within(pages).getByRole("link", { name: "Graph" })).toHaveAttribute("href", "/repositories/3/graph");
+    expect(within(pages).getByRole("link", { name: "Elements" })).toHaveAttribute("href", "/repositories/3/elements");
+    expect(within(pages).getByRole("link", { name: "Files" })).toHaveAttribute("href", "/repositories/3/files");
+  });
+
+  test("leads to the graph once there is something to draw", async () => {
+    stubApi();
+    renderPage();
+
+    expect(await screen.findByRole("link", { name: "Open the graph" })).toHaveAttribute("href", "/repositories/3/graph");
+  });
+
+  test("offers no graph of a repository that has no revision", async () => {
+    stubApi({ repository: () => repositoryResponse(), jobs: () => [] });
+    renderPage();
+    await screen.findByRole("heading", { level: 2, name: "Shop" });
+
+    expect(screen.queryByRole("link", { name: "Open the graph" })).not.toBeInTheDocument();
+  });
+
+  test("shows the commit, what was read, what was found and what produced it", async () => {
+    stubApi();
+    renderPage();
+    await screen.findByRole("heading", { level: 3, name: "Indexed commit" });
+
+    const commit = section("Indexed commit");
+    expect(value(commit, "Commit")).toHaveTextContent("0123456789");
+    expect(value(commit, "Message")).toHaveTextContent("Add the cart");
+
+    const coverage = section("How far the reading got");
+    expect(value(coverage, "Files indexed")).toHaveTextContent("110");
+    expect(value(coverage, "Files with syntax errors")).toHaveTextContent("4");
+    expect(value(coverage, "Files skipped")).toHaveTextContent("6");
+    expect(value(coverage, "Files no language reads")).toHaveTextContent("40");
+    expect(value(coverage, "Lines read")).toHaveTextContent("61,234");
+    expect(value(coverage, "Size read")).toHaveTextContent("2.5 MB");
+    expect(within(coverage).getByRole("row", { name: /Too large to parse 6/ })).toBeInTheDocument();
+    expect(within(coverage).queryByRole("alert")).not.toBeInTheDocument();
+
+    expect(within(section("Elements")).getByRole("row", { name: /Type 42/ })).toBeInTheDocument();
+    // Why this total need not be the element list's.
+    expect(section("Elements")).toHaveTextContent("outside the repository and elements a framework derives are not counted");
+    expect(within(section("Dependencies")).getByRole("row", { name: "Call or reference 300 20 9" })).toBeInTheDocument();
+
+    const references = section("References");
+    expect(value(references, "References in the code")).toHaveTextContent("100");
+    expect(value(references, "Exact")).toHaveTextContent("50 (50%)");
+    expect(value(references, "Unresolved")).toHaveTextContent("12 (12%)");
+    expect(within(references).getByText("Not found: 4, type unknown: 7, too many targets: 1.")).toBeInTheDocument();
+    expect(await within(references).findByRole("row", { name: "calls 100 50 10 5 20 3 12" })).toBeInTheDocument();
+
+    const produced = section("What produced this index");
+    expect(within(produced).getByRole("row", { name: /parse-kotlin 1\.2/ })).toBeInTheDocument();
+    expect(within(produced).getByRole("row", { name: "kotlin 120" })).toBeInTheDocument();
+  });
+
+  test("says beside the counts how many files have no dependencies for want of their references", async () => {
+    const files = { indexed: 110, syntaxErrors: 4, skipped: 6, noLanguage: 40, withoutReferences: 3 };
+    stubApi({ revision: () => jsonResponse(200, revisionResponse({ files })) });
+    renderPage();
+    await screen.findByRole("heading", { level: 3, name: "References" });
+    const coverage = section("How far the reading got");
+    expect(coverage).toHaveTextContent("Read without errors. References not read in 3 of them");
+    expect(coverage).toHaveTextContent("Links and submodules are among them.");
+    expect(section("Dependencies")).toHaveTextContent("references were not read: 3.");
+  });
+
+  test("says nothing of missing references when every file had them read", async () => {
+    stubApi();
+    renderPage();
+    await screen.findByRole("heading", { level: 3, name: "References" });
+    expect(section("How far the reading got")).toHaveTextContent("Read without errors.");
+    expect(section("Dependencies")).not.toHaveTextContent("Dependencies are missing");
+  });
+
+  test("says what was not computed rather than showing nothing or zero", async () => {
+    stubApi({
+      revision: () =>
+        jsonResponse(
+          200,
+          revisionResponse({
+            elements: undefined,
+            dependencies: undefined,
+            resolution: undefined,
+            skipped: [],
+            unlisted: [{ reason: "PATH_TOO_LONG", count: 2 }],
+          }),
+        ),
+    });
+    renderPage();
+    await screen.findByRole("heading", { level: 3, name: "References" });
+    expect(within(section("Elements")).getByText(/made without reading declarations/)).toBeInTheDocument();
+    expect(section("Elements")).not.toHaveTextContent("are not counted");
+    expect(within(section("Dependencies")).getByText(/made without binding names/)).toBeInTheDocument();
+    expect(within(section("References")).getByText(/not the same as nothing unresolved/)).toBeInTheDocument();
+    expect(within(section("How far the reading got")).getByRole("alert")).toHaveTextContent("Paths that are too long: 2");
+  });
+
+  test("says that nothing was found where that is what was computed", async () => {
+    const none = { references: 0, exact: 0, container: 0, candidate: 0, external: 0, prefix: 0, unresolved: 0, notFound: 0, receiverUnknown: 0, tooMany: 0 };
+    stubApi({
+      revision: () =>
+        jsonResponse(200, revisionResponse({ elements: [], dependencies: [], resolution: { total: none, byKind: [] } })),
+    });
+    renderPage();
+    await screen.findByRole("heading", { level: 3, name: "References" });
+    expect(screen.getByText("No elements were found.")).toBeInTheDocument();
+    expect(screen.getByText("No dependencies were found.")).toBeInTheDocument();
+    // There is no whole to take a share of.
+    expect(value(section("References"), "Exact")).toHaveTextContent(/^0$/);
+  });
+
+  test.each([
+    [false, "An administrator can start the index."],
+    [true, "Use Index now to read it."],
+  ])("says that a repository was never indexed (administrator: %s)", async (admin, words) => {
+    if (admin) signInAsAdmin();
+    stubApi({ repository: () => repositoryResponse(), jobs: () => [] });
+    renderPage();
+    const never = await notice("Not indexed yet");
+    expect(never).toHaveTextContent(words);
+    expect(within(never).getByRole("status")).toHaveTextContent(/^Not indexed yet$/);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(await screen.findByText("No index job yet.")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { level: 3, name: "Indexed commit" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Index now" }) !== null).toBe(admin);
+  });
+
+  test("shows a first job waiting, and one that will be tried again", async () => {
+    stubApi({
+      repository: () => repositoryResponse({ latestJob: openJob({ status: "PENDING", attempt: 1, phase: undefined, startedAt: undefined }) }),
+      jobs: () => [openJob({ status: "PENDING", attempt: 0, phase: undefined, startedAt: undefined })],
+    });
+    renderPage();
+    const waiting = await notice("Waiting for the worker");
+    expect(waiting).toHaveTextContent("Attempt 1 of 4 did not finish");
+    expect(waiting).toHaveTextContent("There are no results to show yet.");
+  });
+
+  test.each([
+    [openJob({ phase: "LISTING", filesTotal: undefined }), "Listing the files of the commit.", false],
+    [openJob({ filesTotal: undefined }), "Files read: 30.", false],
+    [openJob({ filesTotal: 120 }), "Files read: 30 of 120.", true],
+    [openJob({ filesTotal: 0, filesDone: 0 }), "Files read: 0 of 0.", false],
+    [openJob({ filesTotal: 120 }), "Step 1 of 2: what the files declare.", true],
+    [openJob({ phase: "RESOLVING", filesDone: 2, filesTotal: 120 }), "Step 2 of 2: what they refer to.Files read: 2 of 120.", true],
+    [openJob({ phase: "RESOLVING", filesTotal: undefined }), "Step 2 of 2: what they refer to.Files read: 30.", false],
+  ])("follows a running job", async (job, words, bar) => {
+    stubApi({ repository: () => repositoryResponse({ latestJob: job }), jobs: () => [job] });
+    renderPage();
+    expect(await notice("Reading the code")).toHaveTextContent(words);
+    expect(screen.queryByRole("progressbar", { name: "Files read" }) !== null).toBe(bar);
+  });
+
+  test("says in the list of jobs which of the two passes is under way", async () => {
+    const job = openJob({ phase: "RESOLVING", filesDone: 2 });
+    stubApi({ repository: () => repositoryResponse({ latestJob: job }), jobs: () => [job, indexJob({ id: 10 })] });
+    renderPage();
+    const jobs = await screen.findByRole("table", { name: "Index jobs" });
+    expect(await within(jobs).findByText("step 2 of 2")).toBeInTheDocument();
+    expect(within(jobs).queryByText("step 1 of 2")).not.toBeInTheDocument();
+  });
+
+  test("keeps the earlier results readable while a new index runs", async () => {
+    const job = openJob({ cancelRequestedAt: 1 });
+    stubApi({ repository: () => repositoryResponse({ currentRevision, latestJob: job }), jobs: () => [job] });
+    signInAsAdmin();
+    renderPage();
+    const running = await notice("Reading the code");
+    expect(running).toHaveTextContent("Cancellation requested");
+    expect(running).toHaveTextContent("Results come from the earlier index of commit 0123456789");
+    expect(await screen.findByRole("heading", { level: 3, name: "Indexed commit" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Index now" })).toBeDisabled();
+    const jobs = await screen.findByRole("table", { name: "Index jobs" });
+    expect(await within(jobs).findByText("cancellation requested")).toBeInTheDocument();
+    expect(within(jobs).queryByRole("button", { name: /Cancel/ })).not.toBeInTheDocument();
+  });
+
+  test.each([
+    ["REPOSITORY_UNSAFE", "SYMLINK", "Links are not followed"],
+    ["REPOSITORY_UNSAFE", "GIT_FILE", "Its .git is a file that points elsewhere"],
+    ["REPOSITORY_UNSAFE", "UNREADABLE", "This is a matter of permissions"],
+    ["REPOSITORY_UNSAFE", "LOCATION", "not a plain path under the folder of repositories"],
+    ["REPOSITORY_UNSAFE", "OUTSIDE_ROOT", "leads out of the folder of repositories"],
+    ["REPOSITORY_UNSAFE", "REF", "HEAD leads to something that is not under refs/."],
+    ["REPOSITORY_CORRUPT", "REF", "HEAD goes through too many symbolic refs."],
+    ["REPOSITORY_EMPTY", undefined, "The branch that HEAD names has no commit."],
+    ["REPOSITORY_UNSUPPORTED", "shallow", "Detail: shallow"],
+    ["BUILD_TOO_LARGE", "PROJECT_FILES", "There are over 1,000 settings files."],
+    ["BUILD_TOO_LARGE", "PROJECT_TEXT", "The settings files hold over 8 MiB of text together."],
+    ["BUILD_TOO_LARGE", "MODULES", "The build names over 10,000 modules."],
+    // The schema of the parser step's contract names it; this one does not yet.
+    ["PARSER_UNAVAILABLE" as IndexJobErrorCode, undefined, "A parser is missing or does not start."],
+  ] as const)("says in plain words why the last index failed (%s)", async (errorCode, errorDetail, words) => {
+    const job = indexJob({ status: "FAILED", errorCode, errorDetail, revisionId: undefined });
+    stubApi({ repository: () => repositoryResponse({ currentRevision, latestJob: job }), jobs: () => [job] });
+    renderPage();
+    const failed = await notice("The last index failed");
+    expect(failed).toHaveTextContent(words);
+    expect(failed).toHaveTextContent("earlier index of commit 0123456789");
+  });
+
+  test("says that the last index was cancelled, and shows one that never started", async () => {
+    const job = indexJob({ status: "CANCELLED", startedAt: undefined, filesDone: 0, revisionId: undefined });
+    stubApi({ repository: () => repositoryResponse({ latestJob: job }), jobs: () => [job] });
+    renderPage();
+    expect(await notice("The last index was cancelled")).toHaveTextContent("There are no results to show yet.");
+    const jobs = await screen.findByRole("table", { name: "Index jobs" });
+    expect(await within(jobs).findByText("Cancelled")).toBeInTheDocument();
+    expect(within(jobs).getAllByRole("cell", { name: "—" }).length).toBeGreaterThanOrEqual(3);
+  });
+
+  test("lists the jobs with their outcome, and filters them by status", async () => {
+    const api = stubApi({
+      jobs: (url) =>
+        url.includes("status=FAILED")
+          ? []
+          : [indexJob(), indexJob({ id: 10, status: "FAILED", errorCode: "JOB_TIME_LIMIT", errorDetail: "read", filesTotal: undefined })],
+    });
+    const user = userEvent.setup();
+    renderPage();
+    const jobs = await screen.findByRole("table", { name: "Index jobs" });
+    expect(await within(jobs).findByText("120 of 120")).toBeInTheDocument();
+    expect(within(jobs).getByText(/ran for an hour, all attempts together/)).toBeInTheDocument();
+    expect(within(jobs).getByText("read")).toBeInTheDocument();
+    expect(within(jobs).getAllByText("1 of 4")).toHaveLength(2);
+    // A user who is no administrator cannot cancel.
+    expect(within(jobs).queryByRole("button")).not.toBeInTheDocument();
+    expect(api.mock.calls.some(([url]) => url.includes("page=1&pageSize=20&sort=-requestedAt"))).toBe(true);
+
+    await user.click(screen.getByRole("combobox", { name: "Job status" }));
+    await user.click(await screen.findByRole("option", { name: "Failed" }));
+    expect(await within(jobs).findByText("No job has this status.")).toBeInTheDocument();
+  });
+
+  test("says that the jobs and the results could not be loaded", async () => {
+    stubApi({ jobs: () => jsonResponse(500, {}), revision: () => jsonResponse(503, {}) });
+    renderPage();
+    expect(await screen.findByText("Failed to load the index jobs")).toBeInTheDocument();
+    expect(await screen.findByText("Failed to load the results")).toBeInTheDocument();
+  });
+
+  test.each([
+    [false, undefined, "Indexing requested"],
+    [true, undefined, "An index job is already open"],
+    [true, 1, "The open index job is being cancelled. Ask again once it has ended."],
+  ])("asks for an index (already open: %s, cancelled at %s)", async (coalesced, cancelRequestedAt, message) => {
+    signInAsAdmin();
+    const api = stubApi({ request: () => jsonResponse(202, { job: openJob({ cancelRequestedAt }), coalesced }) });
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "Index now" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ message })));
+    expect(posted(api)).toEqual(["/api/v1/repositories/3/index-jobs"]);
+  });
+
+  test("says why an index could not be asked for", async () => {
+    signInAsAdmin();
+    stubApi({ request: () => jsonResponse(500, {}) });
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "Index now" }));
+    expect(await screen.findByText("Action failed (500)")).toBeInTheDocument();
+  });
+
+  test("cancels an open job", async () => {
+    signInAsAdmin();
+    const job = openJob();
+    const api = stubApi({ repository: () => repositoryResponse({ latestJob: job }), jobs: () => [job] });
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "Cancel index job 11" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ message: "Cancellation requested" })));
+    expect(posted(api)).toEqual(["/api/v1/index-jobs/11/cancel"]);
+  });
+
+  test.each([
+    [409, "urn:aleph:problem:index-job-finished", "This job had already ended."],
+    [404, undefined, "This job no longer exists."],
+    [500, undefined, "Action failed (500)"],
+  ])("says why a job could not be cancelled (%s)", async (status, type, message) => {
+    signInAsAdmin();
+    const job = openJob();
+    stubApi({
+      repository: () => repositoryResponse({ latestJob: job }),
+      jobs: () => [job],
+      cancel: () => jsonResponse(status, { type }),
+    });
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "Cancel index job 11" }));
+    expect(await screen.findByText(message)).toBeInTheDocument();
+  });
+
+  test("reads again every five seconds while a job is open, and shows the new index when it ends", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let done = false;
+    const api = stubApi({
+      repository: () => (done ? INDEXED : repositoryResponse({ latestJob: openJob() })),
+      jobs: () => [done ? indexJob() : openJob()],
+    });
+    renderPage();
+    await notice("Reading the code");
+    await screen.findByRole("table", { name: "Index jobs" });
+    const jobCalls = () => api.mock.calls.filter(([url]) => url.includes("index-jobs?")).length;
+
+    done = true;
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(await screen.findByRole("heading", { level: 3, name: "Indexed commit" })).toBeInTheDocument();
+    expect(screen.queryByText("Reading the code")).not.toBeInTheDocument();
+
+    const settled = jobCalls();
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    expect(jobCalls()).toBe(settled);
+  });
+
+  test("notices a job that somebody else asked for", async () => {
+    let jobs = [indexJob()];
+    let repository = INDEXED;
+    stubApi({ repository: () => repository, jobs: (url) => (url.includes("status=RUNNING") ? [openJob({ id: 12 })] : jobs) });
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByRole("table", { name: "Index jobs" });
+    expect(await screen.findByText("Succeeded")).toBeInTheDocument();
+
+    repository = repositoryResponse({ currentRevision, latestJob: openJob({ id: 12 }) });
+    jobs = [openJob({ id: 12 })];
+    await user.click(screen.getByRole("combobox", { name: "Job status" }));
+    await user.click(await screen.findByRole("option", { name: "Running" }));
+    expect(await notice("Reading the code")).toBeInTheDocument();
   });
 
   test("says that a removed repository no longer exists", async () => {
-    stubRead(404, { title: "Not Found" });
+    vi.stubGlobal("fetch", mockFetch([{ match: "/api/v1/repositories/3", respond: () => jsonResponse(404, { title: "Not Found" }) }]));
     renderPage();
     expect(await screen.findByText("This repository no longer exists.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Back to repositories" })).toHaveAttribute("href", "/repositories");
   });
 
   test("tags any other failure with its status", async () => {
-    stubRead(500, { title: "Server error" });
+    vi.stubGlobal("fetch", mockFetch([{ match: "/api/v1/repositories/3", respond: () => jsonResponse(500, {}) }]));
     renderPage();
     expect(await screen.findByText("Load failed (500)")).toBeInTheDocument();
   });
@@ -54,5 +449,62 @@ describe("Repository page", () => {
     vi.stubGlobal("fetch", mockFetch([]));
     renderPage("/repositories/shop");
     expect(screen.getByText("the list")).toBeInTheDocument();
+  });
+
+  test("tells a screen reader of the notice's title, not of the progress that changes under it", async () => {
+    const job = openJob({ filesTotal: 120 });
+    stubApi({ repository: () => repositoryResponse({ latestJob: job }), jobs: () => [job] });
+    renderPage();
+    const running = await notice("Reading the code");
+    expect(within(running).getByRole("status")).toHaveTextContent(/^Reading the code$/);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    const progress = within(running).getByRole("progressbar", { name: "Files read" });
+    expect(progress.closest('[role="status"], [role="alert"], [aria-live]')).toBeNull();
+  });
+
+  test("does not read a repository again when no job of it is open", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const api = stubApi();
+    renderPage();
+    await screen.findByRole("heading", { level: 3, name: "Indexed commit" });
+    const asked = repositoryReads(api);
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(repositoryReads(api)).toBe(asked);
+  });
+
+  test("stops asking for a repository that was removed while a job of it was open", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let removed = false;
+    const job = openJob();
+    const api = stubApi({
+      repository: () => (removed ? jsonResponse(404, {}) : repositoryResponse({ latestJob: job })),
+      jobs: () => [job],
+    });
+    renderPage();
+    await notice("Reading the code");
+    removed = true;
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(await screen.findByText("This repository no longer exists.")).toBeInTheDocument();
+    const asked = repositoryReads(api);
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(repositoryReads(api)).toBe(asked);
+  });
+
+  test("reads the list of jobs again when the repository's last open job ends", async () => {
+    let done = false;
+    stubApi({
+      repository: () => (done ? INDEXED : repositoryResponse({ latestJob: openJob() })),
+      // The list shows nothing open, as under a status filter: only the repository knows that a job runs.
+      jobs: () => (done ? [indexJob()] : []),
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPage("/repositories/3", client);
+    await notice("Reading the code");
+    const jobs = await screen.findByRole("table", { name: "Index jobs" });
+    expect(await within(jobs).findByText("No index job yet.")).toBeInTheDocument();
+
+    done = true;
+    await act(() => client.invalidateQueries({ queryKey: ["repositories"] }));
+    expect(await within(jobs).findByText("Succeeded")).toBeInTheDocument();
   });
 });

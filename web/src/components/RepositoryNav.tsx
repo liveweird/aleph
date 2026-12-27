@@ -1,0 +1,39 @@
+import { Button, Group } from "@mantine/core";
+import type { ParseKeys } from "i18next";
+import { useTranslation } from "react-i18next";
+import { Link as RouterLink, useLocation } from "react-router-dom";
+
+const PAGES: { path: string; label: ParseKeys }[] = [
+  { path: "", label: "indexing.nav.overview" },
+  { path: "/graph", label: "indexing.nav.graph" },
+  { path: "/elements", label: "indexing.nav.elements" },
+  { path: "/files", label: "indexing.nav.files" },
+];
+
+/** The pages of one repository. */
+export default function RepositoryNav({ repositoryId }: { repositoryId: number }) {
+  const { t } = useTranslation();
+  const { pathname } = useLocation();
+  return (
+    <Group component="nav" aria-label={t("indexing.nav.label")} gap={4}>
+      {PAGES.map((page) => {
+        const to = `/repositories/${repositoryId}${page.path}`;
+        const active = pathname === to;
+        return (
+          <Button
+            key={to}
+            component={RouterLink}
+            to={to}
+            size="compact-sm"
+            variant={active ? "light" : "subtle"}
+            color={active ? undefined : "gray"}
+            c={active ? undefined : "dimmed"}
+            aria-current={active ? "page" : undefined}
+          >
+            {t(page.label)}
+          </Button>
+        );
+      })}
+    </Group>
+  );
+}

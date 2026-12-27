@@ -24,7 +24,7 @@ export const DEPENDENCY_LABELS = {
   WIRING: "graph.dependency.WIRING",
 } as const satisfies Record<DependencyCategory, ParseKeys>;
 
-const CERTAINTY_LABELS = {
+export const CERTAINTY_LABELS = {
   EXACT: "graph.certainty.EXACT",
   CONTAINER: "graph.certainty.CONTAINER",
   CANDIDATE: "graph.certainty.CANDIDATE",

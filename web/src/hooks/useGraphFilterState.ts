@@ -1,13 +1,15 @@
 import { CERTAINTIES, DEPENDENCY_CATEGORIES, type Certainty, type DependencyCategory } from "../utils/graphModel";
 import { isBoolean, isStringArray, useStoredState } from "./useStoredState";
 
-/** The graph request's filter parameters. A list is absent when nothing of it is switched off. */
+/** The graph request's filter parameters. A parameter is absent when nothing of it is switched off. */
 interface GraphFilterValues {
   category?: DependencyCategory[];
   kind?: string[];
   certainty?: Certainty[];
-  external: boolean;
-  test: boolean;
+  /** `false` for only what is declared inside the repository; absent for both. */
+  external?: false;
+  /** `false` for only what is not test code; absent for both. */
+  test?: false;
 }
 
 /** One list of switches: what is stored is what is OFF, so that a new value starts on. */
@@ -26,24 +28,53 @@ function useSwitches<T extends string>(key: string, all: readonly T[]) {
 }
 
 /**
+ * The first view is there to understand the code base itself, so libraries (what is declared outside it) and test code
+ * start switched off.
+ */
+const DEFAULT_EXTERNAL = false;
+const DEFAULT_TEST = false;
+
+/**
  * The graph page's filters, stored on the device under `aleph.viewSettings.<viewKey>.filter.*`. [kinds] are the exact
  * dependency kinds the server knows; while they load, `ready` holds the request back if a stored choice needs them.
- * `nothing` means that one whole list is switched off, so there is nothing to ask for.
+ * `emptied` names the lists switched off as a whole: with one of them there is nothing to ask for.
  */
 export function useGraphFilterState(viewKey: string, kinds: readonly string[], kindsLoading = false) {
   const categories = useSwitches(`${viewKey}.filter.hiddenCategories`, DEPENDENCY_CATEGORIES);
   const exactKinds = useSwitches(`${viewKey}.filter.hiddenKinds`, kinds);
   const certainties = useSwitches(`${viewKey}.filter.hiddenCertainties`, CERTAINTIES);
-  const [external, setExternal] = useStoredState(`${viewKey}.filter.external`, true, isBoolean);
-  const [test, setTest] = useStoredState(`${viewKey}.filter.test`, true, isBoolean);
+  const [external, setExternal] = useStoredState(`${viewKey}.filter.external`, DEFAULT_EXTERNAL, isBoolean);
+  const [test, setTest] = useStoredState(`${viewKey}.filter.test`, DEFAULT_TEST, isBoolean);
 
   const values: GraphFilterValues = {
     category: categories.narrowed,
     kind: exactKinds.narrowed,
     certainty: certainties.narrowed,
-    external,
-    test,
+    external: external ? undefined : false,
+    test: test ? undefined : false,
   };
+  const emptied = [
+    ...(categories.none ? (["categories"] as const) : []),
+    ...(exactKinds.none ? (["kinds"] as const) : []),
+    ...(certainties.none ? (["certainties"] as const) : []),
+  ];
+
+  const everyDependency = () => {
+    categories.setHidden(new Set());
+    exactKinds.setHidden(new Set());
+    certainties.setHidden(new Set());
+  };
+  const reset = () => {
+    everyDependency();
+    setExternal(DEFAULT_EXTERNAL);
+    setTest(DEFAULT_TEST);
+  };
+  /** Switches libraries and test code on; what narrows the dependencies stays. */
+  const showLeftOut = () => {
+    setExternal(true);
+    setTest(true);
+  };
+  const lists = [values.category, values.kind, values.certainty].filter((value) => value !== undefined).length;
 
   return {
     values,
@@ -54,10 +85,17 @@ export function useGraphFilterState(viewKey: string, kinds: readonly string[], k
     setExternal,
     test,
     setTest,
-    /** For the filter panel's badge: the lists narrowed and the toggles switched off. */
-    activeFilterCount: [values.category, values.kind, values.certainty, external ? undefined : 1, test ? undefined : 1]
-      .filter((active) => active !== undefined).length,
-    nothing: categories.none || exactKinds.none || certainties.none,
+    /** Back to how the page starts. */
+    reset,
+    showLeftOut,
+    /** Every filter off, the defaults included: for a picture that they leave empty. */
+    showEverything: () => {
+      everyDependency();
+      showLeftOut();
+    },
+    /** For the filter panel's badge: the differences from how the page starts. */
+    activeFilterCount: lists + Number(external !== DEFAULT_EXTERNAL) + Number(test !== DEFAULT_TEST),
+    emptied,
     ready: exactKinds.stored.length === 0 || !kindsLoading,
   };
 }

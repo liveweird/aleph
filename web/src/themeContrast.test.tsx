@@ -77,6 +77,35 @@ describe.each(["light", "dark"] as const)("the %s scheme's greys and reds (WCAG 
     expectReadable(scheme, written(badge, "--badge-color"), written(badge, "--badge-bg"));
   });
 
+  // Readable only because of the theme's primary shade: Mantine takes the outline from it, and its gray-6 would not be.
+  it("the words of an outline gray badge are readable on every surface", () => {
+    renderWithProviders(
+      <Badge color="gray" variant="outline">
+        public
+      </Badge>,
+    );
+    const badge = screen.getByText("public").parentElement!;
+    for (const surface of [...SURFACES[scheme], "var(--mantine-color-body)"]) {
+      expectReadable(scheme, written(badge, "--badge-color"), surface);
+    }
+  });
+
+  it("the badges of an index job are readable on their tints", () => {
+    renderWithProviders(
+      <>
+        {(["gray", "aleph", "teal", "red"] as const).map((color) => (
+          <Badge key={color} color={color} variant="light">
+            {color}
+          </Badge>
+        ))}
+      </>,
+    );
+    for (const color of ["gray", "aleph", "teal", "red"]) {
+      const badge = screen.getByText(color).parentElement!;
+      expectReadable(scheme, written(badge, "--badge-color"), written(badge, "--badge-bg"));
+    }
+  });
+
   it("a red alert's title is readable on its tint", () => {
     renderWithProviders(
       <Alert color="red" variant="light" title="failed">

@@ -3,32 +3,21 @@ import { useTranslation } from "react-i18next";
 import { Alert, Button, Group, List, Modal, Radio, ScrollArea, Stack, Text, TextInput } from "@mantine/core";
 import { useForm } from "@mantine/form";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ParseKeys } from "i18next";
 import {
   createRepository,
   listRepositoryCandidates,
   REPOSITORY_LOCATION_TAKEN,
   REPOSITORY_NAME_TAKEN,
   REPOSITORY_NOT_A_CANDIDATE,
-  type Refusal,
   type RepositoryCandidate,
 } from "../api/repositories";
 import { ApiError } from "../api/http";
+import { REFUSAL_LABELS } from "../utils/indexLabels";
 import { MAX_REPOSITORY_NAME_LENGTH, nameError, trimmedName } from "../utils/name";
 import { loadErrorMessage, saveErrorMessage } from "../utils/saveError";
 import { showSuccessToast } from "../utils/toast";
 import FolderPath from "./FolderPath";
 import LoadingBlock from "./LoadingBlock";
-
-/** Why a folder cannot be added, in plain words. */
-const REFUSAL_KEYS: Record<Refusal, ParseKeys> = {
-  SYMLINK: "repositories.refusal.SYMLINK",
-  GIT_FILE: "repositories.refusal.GIT_FILE",
-  COMMONDIR: "repositories.refusal.COMMONDIR",
-  ALTERNATES: "repositories.refusal.ALTERNATES",
-  UNREADABLE: "repositories.refusal.UNREADABLE",
-  UNSAFE_NAME: "repositories.refusal.UNSAFE_NAME",
-};
 
 /** A longer list than this gets a field to narrow it. */
 const FIND_FROM = 10;
@@ -48,7 +37,7 @@ function FolderList({ label, folders }: { label: string; folders: RepositoryCand
             <FolderPath location={item.location} />
             {!item.isRegistered && item.refusal && (
               <Text size="xs" c="dimmed">
-                {t(REFUSAL_KEYS[item.refusal])}
+                {t(REFUSAL_LABELS[item.refusal])}
               </Text>
             )}
           </List.Item>

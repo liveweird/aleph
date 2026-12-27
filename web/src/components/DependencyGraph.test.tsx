@@ -10,7 +10,7 @@ import { act, fireEvent, renderWithProviders, screen, within } from "../test/ren
 import { GRAPH_NODE_HEIGHT, GRAPH_NODE_WIDTH, LARGE_GRAPH_NODES } from "../utils/graphLayout";
 import type { GraphDependency, GraphElement, GraphSelection } from "../utils/graphModel";
 import DependencyGraph from "./DependencyGraph";
-import { LABEL_LIMIT } from "./GraphCanvas";
+import { LABEL_LIMIT } from "../utils/graphLayout";
 
 vi.mock("@xyflow/react", () => import("../test/reactFlowStub"));
 
@@ -82,6 +82,25 @@ describe("what is drawn", () => {
     expect(node(/^UserStore/)).toHaveAttribute("data-category", "TYPE");
     expect(screen.getByRole("group", { name: "Dependency graph. Elements: 4, dependencies: 3." }))
       .toHaveAccessibleDescription(/Arrow keys move/);
+  });
+
+  test("shortens a long container name on the box and keeps the whole of it for name and tooltip", () => {
+    const config = element("config", { name: "dev.aleph.shop.config", kind: "jvm.package", category: "NAMESPACE" });
+    renderWithProviders(<Harness nodes={[config]} edges={[]} />);
+
+    const box = node(/^dev\.aleph\.shop\.config package, Namespace$/);
+    expect(box.querySelector("bdi")).toHaveTextContent("…shop.config");
+    expect(box.querySelectorAll("wbr")).toHaveLength(1);
+    expect(box).toHaveAttribute("title", "dev.aleph.shop.config (package)");
+  });
+
+  test("names a box that is cut in the middle by what it reads, then by the whole name", () => {
+    const long = "AbstractTransactionalOrderRepositoryImplementationForPostgres";
+    renderWithProviders(<Harness nodes={[element("long", { name: long })]} edges={[]} />);
+
+    expect(node(/^AbstractTransacti…/)).toHaveAccessibleName(
+      `AbstractTransacti…ationForPostgres class, Type, full name ${long}`,
+    );
   });
 
   test("draws the surest certainty as the line and counts the weaker ones beside it", () => {
@@ -176,18 +195,78 @@ describe("what is drawn", () => {
     expect(labels()).toHaveLength(2);
   });
 
-  test("labels only the chosen edge of an element with too many to read", async () => {
-    const nodes = [element("hub"), ...chain(LABEL_LIMIT + 1).nodes];
-    const edges = nodes.slice(1).map((n) => dependency("hub", n.id));
-    renderWithProviders(<Harness nodes={nodes} edges={edges} />);
+  test("labels a hub's dependencies only while they fit, the rest on hover and focus", async () => {
+    const others = chain(LABEL_LIMIT + 1).nodes;
+    // The later an element, the heavier its dependency.
+    const edges = others.map((n, index) => dependency("hub", n.id, ["CALL", "EXACT", index + 1]));
+    renderWithProviders(<Harness nodes={[element("hub"), ...others]} edges={edges} />);
+    const label = (id: string) => within(edge(`hub>${id}`)).queryByRole("button");
     const labels = () => screen.queryAllByRole("button", { name: /^Call or reference/ });
+    expect(labels()).toHaveLength(0);
 
     await userEvent.click(node(/^hub /));
-    expect(labels()).toHaveLength(0);
-    expect(line("hub>n0").stroke).toBe("var(--aleph-accent-ink)");
 
-    fireEvent.click(edge("hub>n0"));
-    expect(labels()).toHaveLength(1);
+    expect(labels().length).toBeGreaterThan(0);
+    expect(labels().length).toBeLessThan(edges.length);
+    // The heaviest has its place; where only the count fits, the count is written and the name says the rest.
+    expect(label(others.at(-1)!.id)).toBeInTheDocument();
+    for (const shown of labels()) expect(shown.textContent).toMatch(/^(\d+|Call or reference \d+)$/);
+    expect(labels().some((shown) => /^\d+$/.test(shown.textContent!))).toBe(true);
+    const hidden = others.filter((n) => !label(n.id))[0].id;
+
+    await userEvent.hover(edge(`hub>${hidden}`));
+    expect(label(hidden)).toHaveTextContent(/^Call or reference \d+$/);
+    await userEvent.unhover(edge(`hub>${hidden}`));
+    expect(label(hidden)).not.toBeInTheDocument();
+
+    await userEvent.hover(screen.getByTestId(`node:${hidden}`));
+    expect(label(hidden)).toBeInTheDocument();
+    await userEvent.unhover(screen.getByTestId(`node:${hidden}`));
+    expect(label(hidden)).not.toBeInTheDocument();
+
+    act(() => within(screen.getByTestId(`node:${hidden}`)).getByRole("button").focus());
+    expect(label(hidden)).toBeInTheDocument();
+  });
+
+  test("shows the label of an edge pointed at in a picture with too many to label", async () => {
+    const { nodes, edges } = chain(LABEL_LIMIT + 2);
+    renderWithProviders(<Harness nodes={nodes} edges={edges} />);
+
+    await userEvent.hover(edge("n0>n1"));
+
+    expect(within(edge("n0>n1")).getByRole("button")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /^Call or reference/ })).toHaveLength(1);
+  });
+
+  test("draws the light lines faint and the heavy ones in full", () => {
+    const edges = [dependency("routes", "store", ["CALL", "EXACT", 500]), dependency("spec", "store", ["CALL", "EXACT", 1])];
+    renderWithProviders(<Harness edges={edges} />);
+
+    expect(Number(line("routes>store").opacity)).toBe(1);
+    expect(Number(line("spec>store").opacity)).toBeLessThan(0.4);
+    expect(Number(line("spec>store").width)).toBeLessThan(1);
+  });
+
+  test("keeps the selection's lines in full and fades the others further", async () => {
+    renderWithProviders(<Harness />);
+    const resting = Number(line("store>audit").opacity);
+
+    await userEvent.click(node(/^userRoutes/));
+
+    expect(Number(line("routes>store").opacity)).toBe(1);
+    expect(Number(line("store>audit").opacity)).toBeLessThan(resting / 2);
+  });
+
+  test("says at the frame what its packages' names all begin with, and leaves that off the boxes", () => {
+    const inShop = (id: string, name: string) =>
+      element(id, { name, qualifiedName: name, kind: "jvm.package", category: "NAMESPACE", parent: { id: "m", name: "shop" } });
+    renderWithProviders(<Harness nodes={[inShop("a", "dev.aleph.http"), inShop("b", "dev.aleph.users")]} edges={[]} />);
+
+    // The only frame is drawn too: without it the names would have lost their beginning.
+    expect([...document.querySelectorAll("[data-frame]")].map((f) => f.textContent)).toEqual(["shop · dev.aleph"]);
+    const box = node(/^dev\.aleph\.http package, Namespace$/);
+    expect(box.querySelector("bdi")).toHaveTextContent(/^http$/);
+    expect(box).toHaveAttribute("title", "dev.aleph.http (package)");
   });
 });
 

@@ -12,6 +12,10 @@ const api = () =>
   mockFetch([
     { match: "/api/v1/repositories", respond: () => Response.json({ items: [repositoryResponse()], page: 1, pageSize: 20, total: 1 }) },
     { match: "/api/v1/repositories/3", respond: () => Response.json(repositoryResponse()) },
+    {
+      match: "/api/v1/repositories/3/index-jobs",
+      respond: () => Response.json({ items: [], page: 1, pageSize: 20, total: 0 }),
+    },
     { match: "/api/v1/users", respond: () => Response.json({ items: [], page: 1, pageSize: 20, total: 0 }) },
     { match: "/api/v1/users/7", respond: () => Response.json(userResponse()) },
     { method: "POST", match: "/api/v1/login", respond: () => Response.json(loginResponse()) },
@@ -70,6 +74,8 @@ describe("App shell", () => {
     test.each([
       ["/repositories", "Repositories"],
       ["/repositories/3", "Shop"],
+      ["/repositories/3/elements", "Shop"],
+      ["/repositories/3/files", "Shop"],
       ["/users", "Users"],
       ["/users/new", "New user"],
       ["/users/7/edit", "Edit user"],

@@ -18,6 +18,9 @@ const DIMMED_INK = { light: "#636a72", dark: "#a6a6a6" } as const;
 /** Red that is text: field errors, the required mark and coloured menu items. */
 const RED_INK = { light: "var(--mantine-color-red-9)", dark: "var(--mantine-color-red-4)" } as const;
 
+/** Teal that is text on its own light tint, as in the badge of a job that succeeded. */
+const TEAL_INK = "#066649";
+
 /** Red that carries white text: the destructive button and the "New" badge, in both schemes. */
 const RED_FILL = { rest: "var(--mantine-color-red-9)", hover: "#b02525" } as const;
 
@@ -56,7 +59,12 @@ const corrections = (scheme: "light" | "dark") => ({
 
 export const cssVariablesResolver: CSSVariablesResolver = () => ({
   variables: {},
-  light: { ...corrections("light"), ...graph("light"), "--aleph-accent-ink": ACCENT_INK.light },
+  light: {
+    ...corrections("light"),
+    ...graph("light"),
+    "--aleph-accent-ink": ACCENT_INK.light,
+    "--mantine-color-teal-light-color": TEAL_INK,
+  },
   dark: {
     ...corrections("dark"),
     ...graph("dark"),

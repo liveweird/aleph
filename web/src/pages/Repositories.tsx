@@ -4,7 +4,7 @@ import { Link as RouterLink } from "react-router-dom";
 import { Alert, Anchor, Button, Menu, Stack, Table, Text } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { IconFolders, IconPencil, IconPlus, IconTrash } from "@tabler/icons-react";
+import { IconFolders, IconPencil, IconPlus, IconRefresh, IconTrash } from "@tabler/icons-react";
 import type { ParseKeys } from "i18next";
 import {
   deleteRepository,
@@ -13,6 +13,7 @@ import {
   type RepositoryResponse,
 } from "../api/repositories";
 import { ApiError } from "../api/http";
+import { isOpenJob, pollWhile } from "../api/indexJobs";
 import { isAdmin } from "../api/session";
 import AddRepositoryModal from "../components/AddRepositoryModal";
 import ClearableTextInput from "../components/ClearableTextInput";
@@ -21,6 +22,7 @@ import DataTable from "../components/DataTable";
 import EmptyState from "../components/EmptyState";
 import FilterPanel from "../components/FilterPanel";
 import FolderPath from "../components/FolderPath";
+import JobStateBadge from "../components/JobStateBadge";
 import PageHeader from "../components/PageHeader";
 import PaginationBar from "../components/PaginationBar";
 import RenameRepositoryModal from "../components/RenameRepositoryModal";
@@ -28,6 +30,7 @@ import RowActionsMenu from "../components/RowActionsMenu";
 import SortHeader from "../components/SortHeader";
 import TableLoadingRow from "../components/TableLoadingRow";
 import { useDeleteConfirm } from "../hooks/useDeleteConfirm";
+import { useIndexNow } from "../hooks/useIndexNow";
 import { usePagedSort } from "../hooks/usePagedSort";
 import { useRenameRepository } from "../hooks/useRenameRepository";
 import { isString, useStoredState } from "../hooks/useStoredState";
@@ -47,7 +50,8 @@ export default function Repositories() {
   const [search, setSearch] = useStoredState(`${SETTINGS_KEY}.filter.name`, "", isString);
   const [debouncedSearch] = useDebouncedValue(search, 300);
   const [adding, setAdding] = useState(false);
-  const columnCount = admin ? 4 : 3;
+  const columnCount = admin ? 5 : 4;
+  const indexNow = useIndexNow();
 
   const { page, setPage, pageSize, setPageSize, sortField, sortDir, sortParam, toggleSort } =
     usePagedSort<SortField>("name", [debouncedSearch], { key: SETTINGS_KEY, sortFields: SORT_FIELDS });
@@ -56,6 +60,7 @@ export default function Repositories() {
     queryKey: ["repositories", page, pageSize, sortParam, debouncedSearch],
     queryFn: () => listRepositories({ page, pageSize, sort: sortParam, q: debouncedSearch || undefined }),
     placeholderData: keepPreviousData,
+    refetchInterval: (query) => pollWhile(query.state.data?.items.some((row) => isOpenJob(row.latestJob)) ?? false),
   });
 
   // With nothing added yet, what an administrator is told depends on what the worker has found.
@@ -110,6 +115,19 @@ export default function Repositories() {
         <FolderPath location={repository.location} />
       </Table.Td>
       <Table.Td style={{ whiteSpace: "nowrap" }}>
+        {repository.currentRevision ? (
+          <Text size="sm">{formatDateTime(repository.currentRevision.indexedAt, i18n.resolvedLanguage)}</Text>
+        ) : (
+          <Text size="sm" c="dimmed">
+            {t("indexing.list.notIndexed")}
+          </Text>
+        )}
+        {/* A job that succeeded is said by the date; anything else is news. */}
+        {repository.latestJob && repository.latestJob.status !== "SUCCEEDED" && (
+          <JobStateBadge status={repository.latestJob.status} />
+        )}
+      </Table.Td>
+      <Table.Td style={{ whiteSpace: "nowrap" }}>
         <Text size="sm">{formatDateTime(repository.createdAt, i18n.resolvedLanguage)}</Text>
       </Table.Td>
       {admin && (
@@ -121,6 +139,14 @@ export default function Repositories() {
               aria-label={t("repositories.renameAria", { name: repository.name })}
             >
               {t("repositories.rename")}
+            </Menu.Item>
+            <Menu.Item
+              leftSection={<IconRefresh size={14} />}
+              disabled={isOpenJob(repository.latestJob) || indexNow.pendingId === repository.id}
+              onClick={() => void indexNow.request(repository.id)}
+              aria-label={t("indexing.indexNowAria", { name: repository.name })}
+            >
+              {t("indexing.indexNow")}
             </Menu.Item>
             <Menu.Divider />
             <Menu.Item
@@ -179,7 +205,13 @@ export default function Repositories() {
         </Alert>
       )}
 
-      <Table.ScrollContainer minWidth={600}>
+      {indexNow.error && (
+        <Alert color="red" variant="light">
+          {indexNow.error}
+        </Alert>
+      )}
+
+      <Table.ScrollContainer minWidth={700}>
         <DataTable label={t("repositories.title")}>
           <Table.Thead>
             <Table.Tr>
@@ -191,6 +223,7 @@ export default function Repositories() {
                 onToggle={toggleSort}
               />
               <Table.Th>{t("repositories.folder")}</Table.Th>
+              <Table.Th>{t("indexing.list.column")}</Table.Th>
               <SortHeader
                 field="id"
                 label={t("repositories.added")}

@@ -1,0 +1,287 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { useState } from "react";
+import { elementDetail, elementSummary, kindList, revisionResponse } from "../test/fixtures";
+import { jsonResponse, mockFetch } from "../test/http";
+import { renderWithProviders, screen, within } from "../test/render";
+import { signInAsUser } from "../test/session";
+import ElementDrawer from "./ElementDrawer";
+
+const other = { id: 8, name: "Order", qualifiedName: "shop.Order", kind: "kotlin.class", category: "TYPE" as const, external: false };
+
+const page = <T,>(items: T[], total = items.length) => ({ items, page: 1, pageSize: 20, total });
+
+interface Answers {
+  element?: () => Response;
+  revision?: Record<string, unknown>;
+  dependencies?: (url: string) => unknown;
+  unresolved?: unknown;
+  children?: unknown;
+}
+
+function stubApi(answers: Answers = {}) {
+  const api = mockFetch([
+    { match: "/api/v1/kinds", respond: () => jsonResponse(200, kindList) },
+    { match: "/api/v1/revisions/5", respond: () => jsonResponse(200, revisionResponse(answers.revision)) },
+    { match: /\/elements\/\d+\/dependencies\?/, respond: (url) => jsonResponse(200, answers.dependencies?.(url) ?? page([])) },
+    { match: "/api/v1/revisions/5/unresolved-references", respond: () => jsonResponse(200, answers.unresolved ?? page([])) },
+    { match: "/api/v1/revisions/5/elements", respond: () => jsonResponse(200, answers.children ?? page([])) },
+    { match: "/api/v1/revisions/5/elements/7", respond: answers.element ?? (() => jsonResponse(200, elementDetail())) },
+    {
+      match: "/api/v1/revisions/5/elements/8",
+      respond: () => jsonResponse(200, elementDetail({ id: 8, name: "Order", qualifiedName: "shop.Order", ancestors: [] })),
+    },
+  ]);
+  vi.stubGlobal("fetch", api);
+  return api;
+}
+
+const urls = (api: ReturnType<typeof stubApi>) => api.mock.calls.map(([url]) => url);
+
+const onClose = vi.fn();
+
+function Page() {
+  const [elementId, setElementId] = useState(7);
+  return <ElementDrawer revisionId={5} elementId={elementId} onClose={onClose} onOpenElement={setElementId} />;
+}
+
+const open = async (name = "Cart") => screen.findByRole("dialog", { name });
+
+describe("Element drawer", () => {
+  beforeEach(() => signInAsUser());
+
+  afterEach(() => {
+    onClose.mockReset();
+    vi.unstubAllGlobals();
+  });
+
+  test("says what the element is and where it is written", async () => {
+    stubApi();
+    renderWithProviders(<Page />);
+    const drawer = await open();
+
+    expect(within(drawer).getByText("Qualified name").nextElementSibling).toHaveTextContent("shop.cart.Cart");
+    expect(await within(drawer).findByText("Class")).toBeInTheDocument();
+    expect(within(drawer).getByText("Written in").nextElementSibling).toHaveTextContent("src/main/kotlin/shop/cart/Cart.kt:12-30");
+    expect(within(drawer).getByText("Public")).toBeInTheDocument();
+    expect(within(drawer).getByText("Final")).toBeInTheDocument();
+    expect(within(drawer).getByText("data")).toBeInTheDocument();
+    expect(within(drawer).getByText("data class Cart(val id: Long)")).toBeInTheDocument();
+    // Candidates stand beside the sure count and are not in it.
+    const dependsOn = within(drawer).getByText("Depends on", { selector: "dt" }).nextElementSibling;
+    expect(dependsOn).toHaveTextContent("5 +2 candidate");
+    expect(within(drawer).getByText("Unresolved", { selector: "dt" }).nextElementSibling).toHaveTextContent("6");
+    expect(within(drawer).queryByText(/dependencies are missing/)).not.toBeInTheDocument();
+  });
+
+  test("says that dependencies are missing where the file's references were not read, never that there are none", async () => {
+    const none = { exact: 0, container: 0, candidate: 0 };
+    const element = elementDetail({ referencesRead: false, dependsOn: none, usedBy: none, unresolved: 0, references: 0 });
+    stubApi({
+      element: () => jsonResponse(200, element),
+      children: page([elementSummary({ id: 8, name: "Order", dependsOn: none, usedBy: none })]),
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<Page />);
+    const drawer = await open();
+    const fact = (term: string) => within(drawer).getByText(term, { selector: "dt" }).nextElementSibling;
+
+    expect(within(drawer).getByText(/Its dependencies are missing/)).toBeInTheDocument();
+    for (const term of ["Depends on", "Unresolved", "References written inside"]) {
+      expect(fact(term)).toHaveTextContent(/^not read$/);
+    }
+    // What uses it is written elsewhere.
+    expect(fact("Used by")).toHaveTextContent(/^0$/);
+    expect(await within(drawer).findByText(/Not known: the references/)).toBeInTheDocument();
+    expect(within(drawer).queryByText(/No dependency on anything outside/)).not.toBeInTheDocument();
+
+    await user.click(within(drawer).getByRole("tab", { name: "Unresolved" }));
+    expect(await within(drawer).findByText(/Not known: the references/)).toBeInTheDocument();
+    expect(within(drawer).queryByText(/No reference inside it stayed unresolved/)).not.toBeInTheDocument();
+
+    await user.click(within(drawer).getByRole("tab", { name: "Contains" }));
+    const contains = await within(drawer).findByRole("list", { name: "Contains" });
+    expect(contains).toHaveTextContent("Depends on: not read");
+    expect(contains).toHaveTextContent("Used by: 0");
+  });
+
+  test("still shows the numbers an element has when its file's references were not read", async () => {
+    stubApi({ element: () => jsonResponse(200, elementDetail({ referencesRead: false })) });
+    renderWithProviders(<Page />);
+    const drawer = await open();
+    expect(within(drawer).getByText("Depends on", { selector: "dt" }).nextElementSibling).toHaveTextContent("5 +2 candidate");
+    expect(within(drawer).getByText("Unresolved", { selector: "dt" }).nextElementSibling).toHaveTextContent("6");
+    expect(within(drawer).getByText(/Its dependencies are missing/)).toBeInTheDocument();
+  });
+
+  test("lets a long name around it wrap", async () => {
+    stubApi();
+    renderWithProviders(<Page />);
+    const around = within(await open()).getByRole("navigation", { name: "Declared inside" });
+    expect(within(around).getByRole("button", { name: "cart" })).toHaveStyle({ whiteSpace: "normal", overflowWrap: "anywhere" });
+  });
+
+  test("shows every other property there is", async () => {
+    stubApi({
+      element: () =>
+        jsonResponse(
+          200,
+          elementDetail({
+            name: "",
+            visibility: undefined,
+            abstractness: undefined,
+            mutable: true,
+            static: false,
+            test: true,
+            external: true,
+            origin: "SYNTHESIZED",
+            fileStatus: "SYNTAX_ERRORS",
+            evidence: "@Component",
+            path: undefined,
+            signature: undefined,
+            modifiers: [],
+            ancestors: [],
+          }),
+        ),
+    });
+    renderWithProviders(<Page />);
+    const drawer = await open("(no name)");
+    for (const word of ["Can change", "Belongs to an instance", "test", "external", "Synthesized"]) {
+      expect(within(drawer).getByText(word)).toBeInTheDocument();
+    }
+    expect(within(drawer).getByText("Has syntax errors")).toBeInTheDocument();
+    expect(within(drawer).getByText("Derived because").nextElementSibling).toHaveTextContent("@Component");
+    expect(within(drawer).getByText("Not written in any file")).toBeInTheDocument();
+  });
+
+  test("says that dependencies were not computed rather than that there are none", async () => {
+    const none = { exact: 0, container: 0, candidate: 0 };
+    const element = elementDetail({ mutable: false, static: true, dependsOn: none, usedBy: none, unresolved: 0, references: 0 });
+    const api = stubApi({
+      revision: { dependencies: undefined, resolution: undefined },
+      element: () => jsonResponse(200, element),
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<Page />);
+    const drawer = await open();
+
+    expect(within(drawer).getByText("Cannot change")).toBeInTheDocument();
+    expect(within(drawer).getByText("Belongs to the type")).toBeInTheDocument();
+    expect(within(drawer).getByText("Depends on", { selector: "dt" }).nextElementSibling).toHaveTextContent("not computed");
+    expect(await within(drawer).findByText(/made without binding names/)).toBeInTheDocument();
+    await user.click(within(drawer).getByRole("tab", { name: "Unresolved" }));
+    expect(within(drawer).getByText(/made without binding names/)).toBeInTheDocument();
+    expect(urls(api).filter((url) => url.includes("dependencies") || url.includes("unresolved"))).toEqual([]);
+  });
+
+  test("lists what it depends on, each with how surely, and leads to the other element", async () => {
+    const api = stubApi({
+      dependencies: (url) =>
+        url.includes("OUTGOING")
+          ? page(
+              [
+                {
+                  element: other,
+                  counts: [
+                    { category: "CALL", kind: "kotlin.calls", certainty: "EXACT", count: 3 },
+                    { category: "CALL", kind: "kotlin.calls", certainty: "CANDIDATE", count: 1 },
+                  ],
+                  totals: { exact: 3, container: 0, candidate: 1 },
+                },
+              ],
+              41,
+            )
+          : page([]),
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<Page />);
+    const drawer = await open();
+
+    const list = await within(drawer).findByRole("list", { name: "Depends on" });
+    expect(within(list).getAllByText("calls × 3")).toHaveLength(1);
+    expect(within(list).getByText("exact")).toBeInTheDocument();
+    expect(within(list).getByText("candidate")).toBeInTheDocument();
+    expect(within(drawer).getByText("41 total")).toBeInTheDocument();
+    await user.click(within(drawer).getByRole("button", { name: "Next page" }));
+    expect(urls(api).some((url) => url.includes("page=2&pageSize=20&sort=-count"))).toBe(true);
+
+    await user.click(within(drawer).getByRole("tab", { name: "Used by" }));
+    expect(await within(drawer).findByText("Nothing outside it was found to use it.")).toBeInTheDocument();
+
+    await user.click(within(drawer).getByRole("tab", { name: "Depends on" }));
+    await user.click(await within(drawer).findByRole("button", { name: /Order/ }));
+    expect(await open("Order")).toBeInTheDocument();
+  });
+
+  test("lists what stayed unresolved and what it contains", async () => {
+    stubApi({
+      unresolved: page([
+        { id: 1, source: other, kind: "kotlin.calls", category: "CALL", name: "total", reason: "RECEIVER_UNKNOWN", count: 2, path: "a/B.kt", line: 4 },
+        {
+          id: 2,
+          source: { ...other, id: 7 },
+          kind: "kotlin.calls",
+          category: "CALL",
+          name: "sum",
+          reason: "NOT_FOUND",
+          count: 1,
+          path: "a/C.kt",
+          line: 9,
+        },
+      ]),
+      children: page([elementSummary({ id: 8, name: "Order" })]),
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<Page />);
+    const drawer = await open();
+
+    await user.click(await within(drawer).findByRole("tab", { name: "Unresolved" }));
+    const unresolved = await within(drawer).findByRole("list", { name: "Unresolved" });
+    expect(within(unresolved).getByText("The type it is called on is not known")).toBeInTheDocument();
+    expect(within(unresolved).getByText("Nothing by this name was found")).toBeInTheDocument();
+    expect(unresolved).toHaveTextContent("a/B.kt:4");
+    // Only the one written in something inside says where.
+    expect(within(unresolved).getAllByRole("button", { name: /Order/ })).toHaveLength(1);
+    await user.click(within(unresolved).getByRole("button", { name: /Order/ }));
+    expect(await open("Order")).toBeInTheDocument();
+
+    const next = await open("Order");
+    await user.click(await within(next).findByRole("tab", { name: "Contains" }));
+    const contains = await within(next).findByRole("list", { name: "Contains" });
+    await user.click(within(contains).getByRole("button", { name: /Order/ }));
+    expect(contains).toBeInTheDocument();
+  });
+
+  test("leads to the element around it", async () => {
+    const api = stubApi();
+    api.mockImplementationOnce(async () => jsonResponse(200, elementDetail({ ancestors: [{ ...other }] })));
+    const user = userEvent.setup();
+    renderWithProviders(<Page />);
+    const drawer = await open();
+    await user.click(within(within(drawer).getByRole("navigation", { name: "Declared inside" })).getByRole("button", { name: /Order/ }));
+    expect(await open("Order")).toBeInTheDocument();
+  });
+
+  test("says that an element of a replaced index is gone, and tags other failures", async () => {
+    stubApi({ element: () => jsonResponse(404, {}) });
+    renderWithProviders(<Page />);
+    expect(await screen.findByText(/This element is no longer there/)).toBeInTheDocument();
+    vi.unstubAllGlobals();
+
+    stubApi({ element: () => jsonResponse(500, {}) });
+    renderWithProviders(<Page />);
+    expect(await screen.findByText("Load failed (500)")).toBeInTheDocument();
+  });
+
+  test("tags a tab that cannot be read", async () => {
+    const api = stubApi();
+    renderWithProviders(<Page />);
+    api.mockImplementation(async (url: string) => {
+      if (url.includes("dependencies")) return jsonResponse(500, {});
+      if (url.includes("kinds")) return jsonResponse(200, kindList);
+      if (url.includes("elements/7")) return jsonResponse(200, elementDetail());
+      return jsonResponse(200, revisionResponse());
+    });
+    expect(await screen.findByText("Load failed (500)")).toBeInTheDocument();
+  });
+});

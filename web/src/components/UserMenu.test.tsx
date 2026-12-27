@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { Route, Routes } from "react-router-dom";
+import { APP_VERSION } from "../changelog/version";
 import { getToken, persistSession } from "../api/session";
 import { consumeSignedOut } from "../auth";
 import i18n from "../i18n";
@@ -73,7 +74,7 @@ describe("UserMenu", () => {
   });
 
   test("the changelog item loses its badge once this version has been seen", async () => {
-    localStorage.setItem("aleph.changelog", JSON.stringify({ seenVersion: "0.1.0" }));
+    localStorage.setItem("aleph.changelog", JSON.stringify({ seenVersion: APP_VERSION }));
     stubFetch(() => undefined);
     renderMenu();
     expect(screen.queryByTitle("What's new")).not.toBeInTheDocument();

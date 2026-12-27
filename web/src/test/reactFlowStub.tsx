@@ -61,6 +61,10 @@ interface Props {
   onNodeClick: (event: MouseEvent, node: StubNode) => void;
   onNodeDoubleClick: (event: MouseEvent, node: StubNode) => void;
   onEdgeClick: (event: MouseEvent, edge: StubEdge) => void;
+  onEdgeMouseEnter: (event: MouseEvent, edge: StubEdge) => void;
+  onEdgeMouseLeave: (event: MouseEvent, edge: StubEdge) => void;
+  onNodeMouseEnter: (event: MouseEvent, node: StubNode) => void;
+  onNodeMouseLeave: (event: MouseEvent, node: StubNode) => void;
   onPaneClick: () => void;
   onlyRenderVisibleElements: boolean;
   minZoom: number;
@@ -117,6 +121,8 @@ export function ReactFlow(props: Props) {
             data-testid={`edge:${edge.source}>${edge.target}`}
             data-marker={edge.markerEnd.color}
             onClick={(event) => props.onEdgeClick(event, edge)}
+            onMouseEnter={(event) => props.onEdgeMouseEnter(event, edge)}
+            onMouseLeave={(event) => props.onEdgeMouseLeave(event, edge)}
           >
             <Edge id={edge.id} data={edge.data} markerEnd={edge.markerEnd.color} />
           </div>
@@ -131,6 +137,8 @@ export function ReactFlow(props: Props) {
             data-pos={`${node.position.x},${node.position.y}`}
             onClick={(event) => props.onNodeClick(event, node)}
             onDoubleClick={(event) => props.onNodeDoubleClick(event, node)}
+            onMouseEnter={(event) => props.onNodeMouseEnter(event, node)}
+            onMouseLeave={(event) => props.onNodeMouseLeave(event, node)}
           >
             <Node id={node.id} data={node.data} />
           </div>
@@ -146,14 +154,11 @@ export function BaseEdge({ style }: { style: CSSProperties }) {
       data-testid="edge-path"
       data-stroke={style.stroke}
       data-width={style.strokeWidth}
+      data-opacity={style.opacity}
       data-dash={style.strokeDasharray ?? "none"}
       data-cap={style.strokeLinecap}
     />
   );
-}
-
-export function getBezierPath(): [string, number, number] {
-  return ["M0 0", 0, 0];
 }
 
 export function EdgeLabelRenderer({ children }: { children: ReactNode }) {

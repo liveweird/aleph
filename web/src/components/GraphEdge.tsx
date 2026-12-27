@@ -1,12 +1,14 @@
 import { memo } from "react";
-import { BaseEdge, EdgeLabelRenderer, getBezierPath, type Edge, type EdgeProps } from "@xyflow/react";
-import { bezierPoint } from "../utils/graphLabelPlacement";
+import { BaseEdge, EdgeLabelRenderer, type Edge, type EdgeProps } from "@xyflow/react";
+import { curvePath, curvePoint, type EdgeCurve } from "../utils/graphEdgeCurve";
 import type { Certainty, DrawnDependency } from "../utils/graphModel";
-import { certaintyDash, edgeStroke, edgeWidth } from "../utils/graphStyles";
+import { certaintyDash, edgeOpacity, edgeStroke, edgeWidth } from "../utils/graphStyles";
 import classes from "../theme.module.css";
 
 export type GraphEdgeData = {
   dependency: DrawnDependency;
+  /** Where it runs (`edgeCurve`): React Flow's handles, on the left and right only, are not used. */
+  curve: EdgeCurve;
   /** The counts written on the edge, and its accessible name. */
   label: string;
   name: string;
@@ -15,6 +17,12 @@ export type GraphEdgeData = {
   labelAt: number;
   /** Selected, or at an end of the selected element. */
   highlighted: boolean;
+  /** Something is selected, and this edge has nothing to do with it. */
+  faded: boolean;
+  /** `edgeWeight`: how heavy it is among those drawn. */
+  weight: number;
+  /** Its label is shown because the edge, or its other end, is pointed at or focused: above the others. */
+  pinned: boolean;
 };
 
 /**
@@ -22,30 +30,12 @@ export type GraphEdgeData = {
  * often, and the accent that it belongs to the selection. The label is for a pointer; the keyboard reaches an edge with
  * E on an element, so it is not a tab stop.
  */
-function GraphEdge({
-  id,
-  sourceX,
-  sourceY,
-  targetX,
-  targetY,
-  sourcePosition,
-  targetPosition,
-  markerEnd,
-  data,
-}: EdgeProps<Edge<GraphEdgeData>>) {
-  const [path, middleX, middleY] = getBezierPath({
-    sourceX,
-    sourceY,
-    targetX,
-    targetY,
-    sourcePosition,
-    targetPosition,
-  });
-  const { dependency, label, name, showLabel, labelAt, highlighted } = data!;
-  const at =
-    labelAt === 0.5
-      ? { x: middleX, y: middleY }
-      : bezierPoint({ x: sourceX, y: sourceY }, { x: targetX, y: targetY }, labelAt);
+function GraphEdge({ id, markerEnd, data }: EdgeProps<Edge<GraphEdgeData>>) {
+  const { dependency, curve, label, name, showLabel, labelAt, highlighted, faded, weight, pinned } = data!;
+  let emphasis: "selected" | "rest" | "other" = faded ? "other" : "rest";
+  if (highlighted) emphasis = "selected";
+  const path = curvePath(curve);
+  const at = curvePoint(curve, labelAt);
   const certainty: Certainty = dependency.certainty;
   return (
     <>
@@ -55,7 +45,9 @@ function GraphEdge({
         markerEnd={markerEnd}
         style={{
           stroke: edgeStroke(highlighted),
-          strokeWidth: edgeWidth(dependency.total, highlighted),
+          strokeWidth: edgeWidth(weight, highlighted),
+          // Of the element, not of the stroke: the arrow head fades with its line.
+          opacity: edgeOpacity(weight, emphasis),
           strokeDasharray: certaintyDash(certainty),
           strokeLinecap: certainty === "CONTAINER" ? "round" : "butt",
         }}
@@ -67,6 +59,7 @@ function GraphEdge({
             className={`${classes.graphEdgeLabel} nodrag nopan`}
             style={{ transform: `translate(-50%, -50%) translate(${at.x}px, ${at.y}px)` }}
             data-highlighted={highlighted}
+            data-pinned={pinned}
             aria-label={name}
             tabIndex={-1}
           >

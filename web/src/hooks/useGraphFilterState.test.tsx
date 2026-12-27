@@ -7,17 +7,11 @@ const mount = (kinds: readonly string[] = KINDS, loading = false) =>
   renderHook(() => useGraphFilterState("graph", kinds, loading));
 
 describe("useGraphFilterState", () => {
-  test("starts with everything on and narrows nothing", () => {
+  test("starts with every dependency, and without libraries and test code", () => {
     const { result } = mount();
 
-    expect(result.current.values).toEqual({
-      category: undefined,
-      kind: undefined,
-      certainty: undefined,
-      external: true,
-      test: true,
-    });
-    expect(result.current).toMatchObject({ activeFilterCount: 0, nothing: false, ready: true });
+    expect(result.current.values).toEqual({ external: false, test: false });
+    expect(result.current).toMatchObject({ activeFilterCount: 0, emptied: [], ready: true });
   });
 
   test("asks for what is left on, counts what is narrowed, and remembers it", () => {
@@ -26,28 +20,50 @@ describe("useGraphFilterState", () => {
     act(() => result.current.categories.setHidden(new Set(["IMPORT"])));
     act(() => result.current.kinds.setHidden(new Set(["kotlin.calls"])));
     act(() => result.current.certainties.setHidden(new Set(["CANDIDATE"])));
-    act(() => result.current.setExternal(false));
-    act(() => result.current.setTest(false));
+    act(() => result.current.setExternal(true));
+    act(() => result.current.setTest(true));
 
     expect(result.current.values.category).not.toContain("IMPORT");
     expect(result.current.values.category).toContain("CALL");
     expect(result.current.values.kind).toEqual(["kotlin.implements"]);
     expect(result.current.values.certainty).toEqual(["EXACT", "CONTAINER"]);
-    expect(result.current.values).toMatchObject({ external: false, test: false });
+    expect(result.current.values.external).toBeUndefined();
+    expect(result.current.values.test).toBeUndefined();
+    // Five differences from how the page starts.
     expect(result.current.activeFilterCount).toBe(5);
     expect(mount().result.current.values).toEqual(result.current.values);
+
+    act(() => result.current.reset());
+
+    expect(result.current.values).toEqual({ external: false, test: false });
+    expect(result.current).toMatchObject({ external: false, test: false, activeFilterCount: 0 });
   });
 
-  test("says that there is nothing to ask for when a whole list is off", () => {
+  test("shows what was left out without touching the rest, or everything at once", () => {
+    const { result } = mount();
+    act(() => result.current.certainties.setHidden(new Set(["CANDIDATE"])));
+
+    act(() => result.current.showLeftOut());
+    expect(result.current.values).toEqual({ certainty: ["EXACT", "CONTAINER"] });
+    expect(result.current.activeFilterCount).toBe(3);
+
+    act(() => result.current.reset());
+    act(() => result.current.certainties.setHidden(new Set(["CANDIDATE"])));
+    act(() => result.current.showEverything());
+    expect(result.current.values).toEqual({});
+  });
+
+  test("names the lists that are off as a whole", () => {
     const { result } = mount();
 
     act(() => result.current.certainties.setHidden(new Set(["EXACT", "CONTAINER", "CANDIDATE"])));
+    act(() => result.current.kinds.setHidden(new Set(KINDS)));
 
-    expect(result.current.nothing).toBe(true);
+    expect(result.current.emptied).toEqual(["kinds", "certainties"]);
   });
 
   test("waits for the kinds only when a stored choice needs them", () => {
-    expect(mount([], true).result.current).toMatchObject({ ready: true, nothing: false });
+    expect(mount([], true).result.current).toMatchObject({ ready: true, emptied: [] });
 
     localStorage.setItem("aleph.viewSettings.graph.filter.hiddenKinds", JSON.stringify(["kotlin.calls"]));
 

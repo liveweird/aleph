@@ -1,0 +1,108 @@
+// The words for the fixed values of an index: job states and errors, file states, and an element's properties. Every key
+// is written out, so that the locale tests can find it.
+import type { ParseKeys } from "i18next";
+import type { ElementDetail, ElementOrigin, UnresolvedReason } from "../api/elements";
+import type { IndexJobErrorCode, IndexJobStatus } from "../api/indexJobs";
+import type { Refusal } from "../api/repositories";
+import type { FileStatus, Revision, SkipReason } from "../api/revisions";
+
+export const JOB_STATUS_LABELS: Record<IndexJobStatus, ParseKeys> = {
+  PENDING: "indexing.status.PENDING",
+  RUNNING: "indexing.status.RUNNING",
+  SUCCEEDED: "indexing.status.SUCCEEDED",
+  FAILED: "indexing.status.FAILED",
+  CANCELLED: "indexing.status.CANCELLED",
+};
+
+/** What each failure means and what to do about it. */
+export const JOB_ERROR_LABELS: Record<IndexJobErrorCode, ParseKeys> = {
+  REPOSITORY_NOT_FOUND: "indexing.error.REPOSITORY_NOT_FOUND",
+  REPOSITORY_UNSAFE: "indexing.error.REPOSITORY_UNSAFE",
+  REPOSITORY_UNREADABLE: "indexing.error.REPOSITORY_UNREADABLE",
+  REPOSITORY_EMPTY: "indexing.error.REPOSITORY_EMPTY",
+  REPOSITORY_CORRUPT: "indexing.error.REPOSITORY_CORRUPT",
+  REPOSITORY_UNSUPPORTED: "indexing.error.REPOSITORY_UNSUPPORTED",
+  REPOSITORY_CHANGED: "indexing.error.REPOSITORY_CHANGED",
+  TOO_MANY_FILES: "indexing.error.TOO_MANY_FILES",
+  TOO_MANY_ENTRIES: "indexing.error.TOO_MANY_ENTRIES",
+  GIT_DIRECTORY_TOO_LARGE: "indexing.error.GIT_DIRECTORY_TOO_LARGE",
+  JOB_TIME_LIMIT: "indexing.error.JOB_TIME_LIMIT",
+  TOO_MANY_FAILED_FILES: "indexing.error.TOO_MANY_FAILED_FILES",
+  RETRIES_EXHAUSTED: "indexing.error.RETRIES_EXHAUSTED",
+  PARSER_UNAVAILABLE: "indexing.error.PARSER_UNAVAILABLE",
+  ANALYSIS_FAILED: "indexing.error.ANALYSIS_FAILED",
+  BUILD_TOO_LARGE: "indexing.error.BUILD_TOO_LARGE",
+  PARSER_FORBIDDEN_CALL: "indexing.error.PARSER_FORBIDDEN_CALL",
+  PARSER_TIME_LIMIT: "indexing.error.PARSER_TIME_LIMIT",
+};
+
+export const FILE_STATUS_LABELS: Record<FileStatus, ParseKeys> = {
+  INDEXED: "indexing.fileStatus.INDEXED",
+  SYNTAX_ERRORS: "indexing.fileStatus.SYNTAX_ERRORS",
+  SKIPPED: "indexing.fileStatus.SKIPPED",
+};
+
+export const SKIP_REASON_LABELS: Record<SkipReason, ParseKeys> = {
+  TOO_LARGE: "indexing.skip.TOO_LARGE",
+  SYMLINK: "indexing.skip.SYMLINK",
+  SUBMODULE: "indexing.skip.SUBMODULE",
+  WORKER_STOPPED: "indexing.skip.WORKER_STOPPED",
+  TIMEOUT: "indexing.skip.TIMEOUT",
+  TOO_DEEP: "indexing.skip.TOO_DEEP",
+  TOO_MANY_NODES: "indexing.skip.TOO_MANY_NODES",
+  PARSER_FAILED: "indexing.skip.PARSER_FAILED",
+};
+
+export const UNLISTED_LABELS: Record<Revision["unlisted"][number]["reason"], ParseKeys> = {
+  NAME_NOT_UTF8: "indexing.unlisted.NAME_NOT_UTF8",
+  PATH_TOO_LONG: "indexing.unlisted.PATH_TOO_LONG",
+  DUPLICATE_NAME: "indexing.unlisted.DUPLICATE_NAME",
+};
+
+export const UNRESOLVED_LABELS: Record<UnresolvedReason, ParseKeys> = {
+  NOT_FOUND: "indexing.unresolved.NOT_FOUND",
+  RECEIVER_UNKNOWN: "indexing.unresolved.RECEIVER_UNKNOWN",
+  TOO_MANY: "indexing.unresolved.TOO_MANY",
+};
+
+export const ORIGIN_LABELS: Record<ElementOrigin, ParseKeys> = {
+  WRITTEN: "elements.origin.WRITTEN",
+  GENERATED: "elements.origin.GENERATED",
+  SYNTHESIZED: "elements.origin.SYNTHESIZED",
+};
+
+export const VISIBILITY_LABELS: Record<NonNullable<ElementDetail["visibility"]>, ParseKeys> = {
+  PUBLIC: "elements.visibility.PUBLIC",
+  MODULE: "elements.visibility.MODULE",
+  NAMESPACE: "elements.visibility.NAMESPACE",
+  SUBTYPES: "elements.visibility.SUBTYPES",
+  PRIVATE: "elements.visibility.PRIVATE",
+};
+
+export const ABSTRACTNESS_LABELS: Record<NonNullable<ElementDetail["abstractness"]>, ParseKeys> = {
+  ABSTRACT: "elements.abstractness.ABSTRACT",
+  OPEN: "elements.abstractness.OPEN",
+  FINAL: "elements.abstractness.FINAL",
+};
+
+/** Why a folder is not read: said when it is offered, and, for those without words of their own below, by a job. */
+export const REFUSAL_LABELS: Record<Refusal, ParseKeys> = {
+  SYMLINK: "repositories.refusal.SYMLINK",
+  GIT_FILE: "repositories.refusal.GIT_FILE",
+  COMMONDIR: "repositories.refusal.COMMONDIR",
+  ALTERNATES: "repositories.refusal.ALTERNATES",
+  UNREADABLE: "repositories.refusal.UNREADABLE",
+  UNSAFE_NAME: "repositories.refusal.UNSAFE_NAME",
+};
+
+/** The words of a failed job's detail where they differ from a refused folder's, or no folder is refused with it. */
+export const JOB_DETAIL_LABELS = {
+  SYMLINK: "indexing.detail.SYMLINK",
+  UNREADABLE: "indexing.detail.UNREADABLE",
+  LOCATION: "indexing.detail.LOCATION",
+  OUTSIDE_ROOT: "indexing.detail.OUTSIDE_ROOT",
+  REF: "indexing.detail.REF",
+  PROJECT_FILES: "indexing.detail.PROJECT_FILES",
+  PROJECT_TEXT: "indexing.detail.PROJECT_TEXT",
+  MODULES: "indexing.detail.MODULES",
+} satisfies Record<string, ParseKeys>;

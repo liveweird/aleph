@@ -10,6 +10,41 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    version: "0.2.0",
+    date: "2026-12-27",
+    en: `**Aleph reads your code**
+
+- **Add a repository** from the folder Aleph was given, and it is indexed right away. "Index now" reads it again. You can
+  follow the job and cancel it, and a job that fails says what happened and what to do.
+- **Kotlin comes first.** Aleph finds modules, packages, files, types, functions and values, and what depends on what:
+  imports, inheritance, calls, type uses, reads and writes, annotations.
+- **The graph** shows how modules, packages and files depend on each other. Double-click to look inside, select an element to
+  see its connections, and open a connection to see the lines it is written on. Libraries and test code are left out at
+  first; one click shows them.
+- **Elements** lists what the code declares, the most used first, with what each one uses and what uses it.
+- **Aleph says how sure it is.** A dependency is exact, known only by its container, or a candidate, and these are never
+  added together. What could not be resolved or read is counted and shown.
+
+Analysis reads the last commit of the checked-out branch. History, metrics such as complexity and coupling, and
+knowledge maps are not available yet. Very large repositories have not been tried.`,
+    pl: `**Aleph czyta Twój kod**
+
+- **Dodaj repozytorium** z folderu, który Aleph dostał, a od razu zostanie zindeksowane. „Zindeksuj teraz” czyta je
+  ponownie. Zadanie można śledzić i anulować, a jeśli się nie powiedzie, mówi, co się stało i co z tym zrobić.
+- **Na początek Kotlin.** Aleph znajduje moduły, pakiety, pliki, typy, funkcje i wartości oraz to, co od czego zależy:
+  importy, dziedziczenie, wywołania, użycia typów, odczyty i zapisy, adnotacje.
+- **Graf** pokazuje, jak zależą od siebie moduły, pakiety i pliki. Kliknij dwukrotnie, żeby zajrzeć do środka, zaznacz
+  element, żeby zobaczyć jego połączenia, i otwórz połączenie, żeby zobaczyć wiersze, w których jest zapisane. Biblioteki i
+  kod testów są na początku pominięte; pokazuje je jedno kliknięcie.
+- **Elementy** to lista tego, co kod deklaruje, od najczęściej używanych, wraz z tym, czego każdy element używa i co używa
+  jego.
+- **Aleph mówi, na ile jest pewny.** Zależność jest dokładna, znana tylko co do kontenera albo jest kandydatem i nigdy nie
+  sumujemy ich razem. To, czego nie udało się rozwiązać lub odczytać, jest policzone i pokazane.
+
+Analiza czyta ostatni commit bieżącej gałęzi. Historia, metryki takie jak złożoność i sprzężenie oraz mapy wiedzy nie są
+jeszcze dostępne. Bardzo dużych repozytoriów jeszcze nie sprawdzaliśmy.`,
+  },
+  {
     version: "0.1.0",
     date: "2026-12-27",
     en: `**The first version of Aleph**
