@@ -279,9 +279,10 @@ A segment is `<sort>:<receiver.><name>`, for a callable with `(<parameter types>
 - A segment over 300 bytes and a key over 700 bytes are cut and end in a digest. No two keys of one file are alike,
   whatever a plugin reports.
 
-**What history has to do.** It finds a file again by its path, or by the rename Git reports, and then its declarations by
-their local keys, so a renamed file changes one key, its own. A declaration moved to another file is a new element. A
-file that was not read keeps what was last read from it.
+**What history does with them.** The changes of a commit are stored by path and local key, so a renamed file changes one
+key, its own. A declaration that moved or was renamed is a new element, and its history is followed to it by its code
+(`core/lineage.blood`). The elements of a revision find their history by their keys: a plugin that forms a key differently
+raises `HISTORY_RULES` (`readings.blood`), or they find none.
 
 A **qualified name** is for people and need not be unique: the Gradle project path of a module (its name for the root),
 `<module>/<set>`, the package (`(default)` for none, `(not read)` for the files that were not read), the path of a file, and for a declaration the package and the

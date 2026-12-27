@@ -131,8 +131,10 @@ test "a step ends at the first table that may have more, so the later ones wait"
             let revision = stored("DISCARDED", 1_000, 0)?
             let _ = sql"INSERT INTO elements (revision_id, id, size, last_id, kind_id, category, is_external, is_test, origin, connections, name, qualified_name, key) SELECT $revision, n, 0, n, 1, 'VALUE', FALSE, FALSE, 'WRITTEN', 0, 'n', 'n', 'k' || n FROM generate_series(0, 5000) n".exec()?
             let _ = sql"INSERT INTO unresolved_references (revision_id, id, source_id, kind_id, reason, count, first_line, name) SELECT $revision, n, n, 1, 'NOT_FOUND', 1, 1, 'n' FROM generate_series(0, 5000) n".exec()?
-            let left = "SELECT concat_ws(' ', (SELECT count(*) FROM elements), (SELECT count(*) FROM unresolved_references))"
-            for expected in ["1 5001", "0 1", "0 0"] {
+            let _ = sql"INSERT INTO element_changes SELECT $revision, n, 1, 1, 0, 0, NULL FROM generate_series(0, 5000) n".exec()?
+            let _ = sql"INSERT INTO element_pieces SELECT $revision, n, n, 1, 1 FROM generate_series(0, 5000) n".exec()?
+            let left = "SELECT concat_ws(' ', (SELECT count(*) FROM elements), (SELECT count(*) FROM element_changes), (SELECT count(*) FROM element_pieces), (SELECT count(*) FROM unresolved_references))"
+            for expected in ["1 5001 5001 5001", "0 1 5001 5001", "0 0 1 5001", "0 0 0 1", "0 0 0 0"] {
                 assert sweep(601_000)?
                 assert said(sql.unsafe_raw(left))? == expected
             }
@@ -149,16 +151,17 @@ priv fn line_of(repository: i64, from: i64, count: i64, changes: i64, unreachabl
     let _ = sql"INSERT INTO commit_changes SELECT $from + n, p, 'ADDED', 'FILE', NULL, 'a' FROM generate_series(0, $count - 1) n, generate_series(1, $changes) p".exec()?
     let _ = sql"INSERT INTO commit_readings SELECT $from + n, 1, 'FIX', FALSE FROM generate_series(0, $count - 1) n".exec()?
     let _ = sql"INSERT INTO change_readings SELECT $from + n, p, 'REAL' FROM generate_series(0, $count - 1) n, generate_series(1, $changes) p".exec()?
+    let _ = sql"INSERT INTO piece_changes SELECT $from + n, p, 'MODIFIED', NULL, TRUE, FALSE FROM generate_series(0, $count - 1) n, generate_series(1, $changes) p".exec()?
 }
 
 /// Whether what the stored commits were read as is there, and nothing of any other.
 priv fn readings_match() -> bool needs { sql.Db } fails { sql.Error } {
-    sql"SELECT (SELECT count(*) FROM commit_readings) = (SELECT count(*) FROM commits) AND (SELECT count(*) FROM change_readings) = (SELECT count(*) FROM commit_changes) AND NOT EXISTS (SELECT 1 FROM commit_readings r WHERE NOT EXISTS (SELECT 1 FROM commits c WHERE c.id = r.commit_id))".scalar<bool>()?
+    sql"SELECT (SELECT count(*) FROM commit_readings) = (SELECT count(*) FROM commits) AND (SELECT count(*) FROM change_readings) = (SELECT count(*) FROM commit_changes) AND (SELECT count(*) FROM piece_changes) = (SELECT count(*) FROM commit_changes) AND NOT EXISTS (SELECT 1 FROM commit_readings r WHERE NOT EXISTS (SELECT 1 FROM commits c WHERE c.id = r.commit_id))".scalar<bool>()?
 }
 
-/// `commits parents changes paths people` that are stored.
+/// `commits parents changes paths people pieces` that are stored.
 priv fn history_left() -> str needs { sql.Db } fails { sql.Error } {
-    said(sql"SELECT concat_ws(' ', (SELECT count(*) FROM commits), (SELECT count(*) FROM commit_parents), (SELECT count(*) FROM commit_changes), (SELECT count(*) FROM history_paths), (SELECT count(*) FROM commit_people))")?
+    said(sql"SELECT concat_ws(' ', (SELECT count(*) FROM commits), (SELECT count(*) FROM commit_parents), (SELECT count(*) FROM commit_changes), (SELECT count(*) FROM history_paths), (SELECT count(*) FROM commit_people), (SELECT count(*) FROM pieces))")?
 }
 
 @tag("db")
@@ -173,6 +176,7 @@ test "commits nobody reaches are deleted whole, youngest first, and all of a rem
             line_of(repository, 20, 1, 6_000, .Some(1_001))?
             let _ = sql"INSERT INTO history_paths (repository_id, path) VALUES ($repository, 'p')".exec()?
             let _ = sql"INSERT INTO commit_people (repository_id, name, email) VALUES ($repository, 'n', 'e')".exec()?
+            let _ = sql"INSERT INTO pieces (repository_id, path_id, key) VALUES ($repository, 1, '')".exec()?
             // Commits of a job that published no history may descend from a marked one.
             assert !sweep(601_001)?
             let revision = stored("READY", 0, 0)?
@@ -189,27 +193,32 @@ test "commits nobody reaches are deleted whole, youngest first, and all of a rem
             let _ = sql"DELETE FROM commits WHERE id = 30".exec()?
             let _ = sql"DELETE FROM commit_readings WHERE commit_id = 30".exec()?
             let _ = sql"DELETE FROM change_readings WHERE commit_id = 30".exec()?
+            let _ = sql"DELETE FROM piece_changes WHERE commit_id = 30".exec()?
+            // Of one with more changes of declarations than a step deletes only a part goes, and its reading.
+            assert sweep(601_001)?
+            assert history_left()? == "6 3 15002 1 1 1" && !readings_match()?
+            assert said(sql"SELECT concat_ws(' ', (SELECT count(*) FROM piece_changes WHERE commit_id = 20), (SELECT count(*) FROM commit_readings WHERE commit_id = 20))")? == "1000 0"
             // One commit with more changes than a statement deletes goes whole.
             assert sweep(601_001)?
-            assert history_left()? == "5 3 9002 1 1" && readings_match()?
+            assert history_left()? == "5 3 9002 1 1 1" && readings_match()?
             // Then as many as have that many changes together, here one at a time.
             assert sweep(601_001)?
-            assert history_left()? == "4 2 6002 1 1" && readings_match()?
+            assert history_left()? == "4 2 6002 1 1 1" && readings_match()?
             assert sweep(601_001)? && sweep(601_001)?
-            assert history_left()? == "2 1 2 1 1"
+            assert history_left()? == "2 1 2 1 1 1"
             assert !sweep(601_001)?
             // More than a step deletes: the youngest go first.
             line_of(repository, 100, 150, 1, .Some(1_000))?
             assert sweep(601_001)?
             assert said(sql"SELECT concat_ws(' ', count(*), max(id)) FROM commits")? == "52 149"
             assert sweep(601_001)?
-            assert history_left()? == "2 1 2 1 1"
+            assert history_left()? == "2 1 2 1 1 1"
             assert !sweep(601_001)?
             let _ = sql"UPDATE repositories SET marked_as_deleted = TRUE".exec()?
             assert sweep(601_001)?
-            assert history_left()? == "0 0 0 1 1"
+            assert history_left()? == "0 0 0 1 1 1"
             assert sweep(601_001)?
-            assert history_left()? == "0 0 0 0 0"
+            assert history_left()? == "0 0 0 0 0 0"
             assert !sweep(601_001)?
             sql.exec_script("DROP SCHEMA t_forget CASCADE")?
         }

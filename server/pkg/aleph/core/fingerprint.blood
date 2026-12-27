@@ -20,10 +20,37 @@ pub struct Fingerprint {
     /// False when it has more names than are kept: then both of the above are empty, and it never differs
     /// in names only.
     pub named: bool,
+    /// What each declaration is made of, in the order of those given. Empty where none were.
+    pub pieces: Vec<Piece>,
+    /// False when there are more of them than are kept: then `pieces` is empty.
+    pub pieced: bool,
+}
+
+/// The declarations of one file version, and the nodes that write them. A declaration may be written in
+/// several nodes, as a property and its accessors.
+pub struct DeclaredNodes {
+    pub declarations: Vec<Declaration>,
+    /// The place in `declarations`, by node.
+    pub nodes: std.BTreeMap<u64, u64>,
+}
+
+/// The code of one declaration without its comments, its layout, its own name and the declarations inside it.
+@derive(Eq, Show)
+pub struct Piece {
+    pub head: Head,
+    pub code: str,
+    /// The same with a number for each name, given at its first use here.
+    pub shape: str,
+    /// The names by these numbers, as places in `Fingerprint.names`.
+    pub names: Vec<u32>,
+    /// How many leaves it has: how much there is to tell it by.
+    pub leaves: u64,
 }
 
 /// The names kept of one version, in bytes: some 3,000 different ones.
 priv const NAMES_KEPT: u64 = 131_072
+/// The declarations kept of one version. A file that people write has a hundred times fewer.
+priv const PIECES_KEPT: u64 = 20_000
 
 /// About what a name takes of memory.
 pub fn name_weight(name: str) -> u64 { name.len() + 32 }
@@ -33,6 +60,7 @@ pub fn Fingerprint.weight(f: Fingerprint) -> u64 {
     let total: u64 = 512
     for name in f.names { total += name_weight(name) }
     for name in f.declared.to_vec_cloned() { total += name_weight(name) }
+    for piece in f.pieces { total += 320 + 4 * piece.names.len() + piece.head.key.len() + piece.head.segment.len() + piece.head.loose.len() }
     total
 }
 
@@ -64,6 +92,7 @@ pub fn difference(before: Fingerprint, after: Fingerprint) -> Difference {
 /// Which symbols of a grammar are which.
 pub struct ChangeSymbols {
     priv roles: Vec<u8>,
+    priv categories: std.BTreeMap<str, ElementCategory>,
 }
 
 priv const COMMENT: u8 = 1u8
@@ -73,7 +102,7 @@ priv const DECLARES: u8 = 8u8
 priv const VERBATIM: u8 = 16u8
 
 /// Fails with a name the grammar does not have: another grammar would give wrong answers in silence.
-pub fn ChangeSymbols.new(grammar: Grammar, words: ChangeWords) -> Result<ChangeSymbols, str> {
+pub fn ChangeSymbols.new(grammar: Grammar, words: ChangeWords, plugin: Plugin) -> Result<ChangeSymbols, str> {
     let roles: Vec<u8> = []
     for _ in 0..grammar.size() { roles.push(0u8) }
     let lists: Vec<(Vec<str>, u8)> = [
@@ -87,7 +116,7 @@ pub fn ChangeSymbols.new(grammar: Grammar, words: ChangeWords) -> Result<ChangeS
             for id in ids { roles[id] = roles[id] | role }
         }
     }
-    .Ok(ChangeSymbols { roles })
+    .Ok(ChangeSymbols { roles, categories: categories_of([plugin.clone()]) })
 }
 
 priv fn ChangeSymbols.has(s: ChangeSymbols, symbol: u64, role: u8) -> bool { ((s.roles.get_cloned(symbol) ?? 0u8) & role) != 0u8 }
@@ -101,6 +130,37 @@ priv struct OpenNode {
     comment: bool,
     import: bool,
     verbatim: bool,
+    /// The declaration whose own code this is.
+    owner: Option<u64>,
+    /// The leaf that is the name of the declaration this node writes.
+    own_name: Option<u64>,
+}
+
+/// The own code of a declaration while it is read.
+priv struct OwnDigests {
+    code: std.crypto.Sha256,
+    shape: std.crypto.Sha256,
+    names: Vec<u32>,
+    numbers: std.BTreeMap<u32, u64>,
+    leaves: u64,
+}
+
+/// Adds a piece to the declaration it is in. `name` is the place of a name among those of the file.
+priv fn add_own(mut own: Vec<OwnDigests>, owner: Option<u64>, piece: u8, symbol: u64, text: [u8], name: Option<u32>) {
+    let .Some(at) = owner else { return }
+    if at >= own.len() { return }
+    if piece == LEAF { own[at].leaves += 1 }
+    put(mut own[at].code, piece, symbol, text)
+    let .Some(place) = name else {
+        put(mut own[at].shape, piece, symbol, text)
+        return
+    }
+    let number = own[at].numbers.get_cloned(place) ?? own[at].names.len()
+    if number == own[at].names.len() {
+        own[at].numbers.insert(place, number)
+        own[at].names.push(place)
+    }
+    put(mut own[at].shape, NUMBERED, number, [])
 }
 
 priv struct Digests {
@@ -149,26 +209,39 @@ priv fn between(source: [u8], from: u64, to: u64, verbatim: bool) -> Vec<u8> {
     out
 }
 
-/// Reads one version. None when the tree is not of this text.
-pub fn fingerprint(symbols: ChangeSymbols, source: [u8], tree: SyntaxTree) -> Option<Fingerprint> {
+/// Reads one version, and with `written` the own code of each declaration too. None when the tree is not of this text.
+pub fn fingerprint(symbols: ChangeSymbols, source: [u8], tree: SyntaxTree, written: DeclaredNodes) -> Option<Fingerprint> {
     if tree.bytes != source.len() { return .None }
     let digests = Digests { whole: std.crypto.Sha256.new(), code: std.crypto.Sha256.new(), body: std.crypto.Sha256.new(), shape: std.crypto.Sha256.new() }
+    let own: Vec<OwnDigests> = []
+    let pieced = written.declarations.len() <= PIECES_KEPT
+    let kept_pieces = if pieced { written.declarations.len() } else { 0 }
+    for _ in 0..kept_pieces {
+        own.push(OwnDigests { code: std.crypto.Sha256.new(), shape: std.crypto.Sha256.new(), names: [], numbers: std.BTreeMap.new(), leaves: 0 })
+    }
     let names: Vec<str> = []
     let numbers: std.BTreeMap<str, u64> = std.BTreeMap.new()
     let declared: std.BTreeSet<str> = std.BTreeSet.new()
-    let open: Vec<OpenNode> = [OpenNode { after: tree.len(), end: source.len(), comment: false, import: false, verbatim: false }]
+    let open: Vec<OpenNode> = [OpenNode { after: tree.len(), end: source.len(), comment: false, import: false, verbatim: false, owner: .None, own_name: .None }]
     // How much of the text has been read.
     let at: u64 = 0
     for i in 0..tree.len() + 1 {
         // The nodes that end before this one, and at last the file.
         while open.len() > 0 && (open[open.len() - 1].after <= i) {
             let node = open[open.len() - 1]
+            let plain = !node.comment && !node.import
             if node.end > at {
                 let rest = between(source, at, node.end, node.verbatim)
-                if rest.len() > 0 { digests.add(BETWEEN, 0, rest.view_of(), node.comment, node.import, .None) }
+                if rest.len() > 0 {
+                    digests.add(BETWEEN, 0, rest.view_of(), node.comment, node.import, .None)
+                    if plain { add_own(mut own, node.owner, BETWEEN, 0, rest.view_of(), .None) }
+                }
                 at = node.end
             }
-            if open.len() > 1 { digests.add(CLOSES, 0, [], node.comment, node.import, .None) }
+            if open.len() > 1 {
+                digests.add(CLOSES, 0, [], node.comment, node.import, .None)
+                if plain { add_own(mut own, node.owner, CLOSES, 0, [], .None) }
+            }
             let _ = open.pop() ?? node
         }
         if i == tree.len() { break }
@@ -179,21 +252,33 @@ pub fn fingerprint(symbols: ChangeSymbols, source: [u8], tree: SyntaxTree) -> Op
         if end > source.len() || start > end { return .None }
         if start > at {
             let gap = between(source, at, start, around.verbatim)
-            if gap.len() > 0 { digests.add(BETWEEN, 0, gap.view_of(), around.comment, around.import, .None) }
+            if gap.len() > 0 {
+                digests.add(BETWEEN, 0, gap.view_of(), around.comment, around.import, .None)
+                if !around.comment && !around.import { add_own(mut own, around.owner, BETWEEN, 0, gap.view_of(), .None) }
+            }
             at = start
         }
         let comment = around.comment || symbols.has(symbol, COMMENT)
         let import = around.import || symbols.has(symbol, IMPORT)
+        let plain = !comment && !import
         if symbols.has(symbol, DECLARES) {
             if declared_name(symbols, source, tree, i) is .Some(name) { let _ = declared.insert(name.clone()) }
         }
+        let owner = around.owner
+        let own_name = around.own_name
+        if written.nodes.get_cloned(i) is .Some(place) {
+            // A second node of a declaration, such as an accessor, has no name of its own.
+            if owner != .Some(place) { own_name = name_leaf(symbols, tree, i) }
+            owner = .Some(place)
+        }
         if tree.after(i) > i + 1 {
             digests.add(OPENS, symbol, [], comment, import, .None)
-            open.push(OpenNode { after: tree.after(i), end, comment, import, verbatim: symbols.has(symbol, VERBATIM) })
+            if plain { add_own(mut own, owner, OPENS, symbol, [], .None) }
+            open.push(OpenNode { after: tree.after(i), end, comment, import, verbatim: symbols.has(symbol, VERBATIM), owner, own_name })
             continue
         }
         let number: Option<u64> = .None
-        if !comment && !import && symbols.has(symbol, NAME) {
+        if plain && symbols.has(symbol, NAME) {
             let name = std.text.from_utf8_lossy(source[start..end])
             number = numbers.get_cloned(name)
             if number is .None {
@@ -203,16 +288,51 @@ pub fn fingerprint(symbols: ChangeSymbols, source: [u8], tree: SyntaxTree) -> Op
             }
         }
         digests.add(LEAF, symbol, source[start..end], comment, import, number)
+        if plain {
+            if own_name == .Some(i) {
+                add_own(mut own, owner, LEAF, symbol, [], .None)
+            } else {
+                let name: Option<u32> = match number { .Some(found) => .Some(found.to_u32()), .None => .None }
+                add_own(mut own, owner, LEAF, symbol, source[start..end], name)
+            }
+        }
         if end > at { at = end }
     }
     let kept: u64 = 0
     for name in names { kept += name_weight(name) }
     let named = kept <= NAMES_KEPT
+    let heads = heads_of(symbols.categories, written.declarations[0..kept_pieces])
+    let pieces: Vec<Piece> = []
+    for one in move own {
+        pieces.push(Piece {
+            head: heads[pieces.len()].clone(),
+            code: std.enc.hex_32(one.code.finish()), shape: std.enc.hex_32(one.shape.finish()),
+            names: if named { one.names } else { [] }, leaves: one.leaves,
+        })
+    }
     .Some(Fingerprint {
         whole: std.enc.hex_32(digests.whole.finish()), code: std.enc.hex_32(digests.code.finish()),
         body: std.enc.hex_32(digests.body.finish()), shape: std.enc.hex_32(digests.shape.finish()),
-        names: if named { names } else { [] }, declared: if named { declared } else { std.BTreeSet.new() }, named,
+        names: if named { names } else { [] }, declared: if named { declared } else { std.BTreeSet.new() }, named, pieces, pieced,
     })
+}
+
+/// The leaf that names what node `i` declares: a name directly in it, or in the first node in it that declares one.
+priv fn name_leaf(symbols: ChangeSymbols, tree: SyntaxTree, i: u64) -> Option<u64> {
+    let inner: Option<u64> = .None
+    let child = i + 1
+    while child < tree.after(i) {
+        if symbols.has(tree.symbol(child), NAME) { return .Some(child) }
+        if inner is .None && symbols.has(tree.symbol(child), DECLARES) { inner = .Some(child) }
+        child = tree.after(child)
+    }
+    let .Some(node) = inner else { return .None }
+    child = node + 1
+    while child < tree.after(node) {
+        if symbols.has(tree.symbol(child), NAME) { return .Some(child) }
+        child = tree.after(child)
+    }
+    .None
 }
 
 /// The first name directly in node `i`.

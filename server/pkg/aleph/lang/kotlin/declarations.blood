@@ -57,10 +57,33 @@ pub fn extract(
     symbols: Symbols, path: str, move source: Vec<u8>, move tree: aleph.core.SyntaxTree,
 ) -> aleph.core.FileFacts fails { SourceMismatch } {
     let status = tree.status
+    let unit = unit_of(symbols, move source, move tree)?
+    let walk = declarations_in(unit, path, status)
+    let facts = walk.facts
+    let nodes = walk.nodes
+    read_references(unit, nodes, mut facts)
+    read_flow(unit, nodes, mut facts)
+    facts
+}
+
+/// Only what a file declares and in which nodes, for a version of the past: its references are not read.
+pub fn declared_in(
+    symbols: Symbols, move source: Vec<u8>, move tree: aleph.core.SyntaxTree,
+) -> aleph.core.DeclaredNodes fails { SourceMismatch } {
+    let status = tree.status
+    let unit = unit_of(symbols, move source, move tree)?
+    let walk = declarations_in(unit, "", status)
+    aleph.core.DeclaredNodes { declarations: walk.facts.declarations, nodes: walk.nodes }
+}
+
+priv fn unit_of(symbols: Symbols, move source: Vec<u8>, move tree: aleph.core.SyntaxTree) -> Unit fails { SourceMismatch } {
     if source.len() != tree.bytes {
         fail SourceMismatch { parsed_bytes: tree.bytes, source_bytes: source.len() }
     }
-    let unit = Unit.new(symbols, source, tree)
+    Unit.new(symbols, source, tree)
+}
+
+priv fn declarations_in(unit: Unit, path: str, status: aleph.core.FileStatus) -> Walk {
     let holders: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new()
     for k in manifest().element_kinds { holders.insert(k.id.clone(), k.contained_in.clone()) }
     let walk = Walk {
@@ -81,11 +104,7 @@ pub fn extract(
         stack.truncate(stack.len() - 1)
         if visit(unit, mut walk, task) is .Some(context) { push_children(unit, task.node, context, mut stack) }
     }
-    let facts = walk.facts
-    let nodes = walk.nodes
-    read_references(unit, nodes, mut facts)
-    read_flow(unit, nodes, mut facts)
-    facts
+    walk
 }
 
 /// Stacks the children so that they are read in document order.

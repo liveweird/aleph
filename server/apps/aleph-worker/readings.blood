@@ -5,7 +5,10 @@
 namespace aleph_worker
 
 /// Raised when any rule would say something else of the same commit. Every commit is then read again.
-pub const HISTORY_RULES: i64 = 1
+///
+/// The keys of the pieces are those a plugin gives its declarations, so a plugin that names one differently
+/// asks for it too: otherwise the elements of a new revision are not found among the pieces.
+pub const HISTORY_RULES: i64 = 2
 
 /// The commits read together, and the changes that are enough for one round.
 priv const READ_COMMITS: i64 = 100
@@ -52,9 +55,19 @@ priv struct Reading {
     pairs: Vec<Pair>,
     /// What each change was found to be, by its place.
     natures: std.BTreeMap<u64, Nature>,
+    /// What became of each declaration, with the ids of paths as files; nothing unless `whole`.
+    pieces: Vec<aleph.core.PieceChange>,
+    /// Whether they are few enough to be stored.
+    whole: bool,
+    /// The places of the source files of which a version could not be read, or declares too much.
+    gaps: std.BTreeSet<u64>,
+    /// The files among `pieces` for which that leaves something unknown.
+    unread: std.BTreeSet<i64>,
 }
 
-priv struct Pair { at: u64, language: str, before: str, after: str }
+/// A source file of a commit, by the place of its change. A side it does not have is None. `earlier` is the
+/// place of the change that has the path it was at before.
+priv struct Pair { at: u64, earlier: u64, language: str, before: Option<str>, after: Option<str> }
 
 /// The files a package manager writes, beside those the plugins name. Nobody edits one by hand.
 priv const LOCK_FILES: [str; 11] = [
@@ -87,6 +100,9 @@ pub fn Duty.read_commits(mut duty: Duty, signals: std.sys.SignalWatcher, mut run
     let prints = Prints.new()
     let repository = running.claim.repository
     let after: i64 = 0
+    // Without those of a history that was rewritten: the sweeper makes their room free again.
+    let (left, came) = (id_array(ended.gone.view_of()), id_array(ended.back.view_of()))
+    let stored = sql"SELECT COALESCE(sum(r.piece_changes), 0)::BIGINT FROM commits c JOIN commit_readings r ON r.commit_id = c.id AND r.rules = $HISTORY_RULES WHERE c.repository_id = $repository AND ((c.unreachable_since IS NULL AND c.id <> ALL(CAST($left AS BIGINT[]))) OR c.id = ANY(CAST($came AS BIGINT[])))".scalar<i64>()?.to_u64()
     loop {
         duty.keep(signals, mut running)?
         in_time(until)?
@@ -107,7 +123,7 @@ pub fn Duty.read_commits(mut duty: Duty, signals: std.sys.SignalWatcher, mut run
                 compared.push(row.id)
             }
             let kind: CommitKind = if row.merge { .Merge } else { commit_kind(row.summary) }
-            batch.push(Reading { commit: row.id, kind, changes: [], moved: [], partial: false, pairs: [], natures: std.BTreeMap.new() })
+            batch.push(Reading { commit: row.id, kind, changes: [], moved: [], partial: false, pairs: [], natures: std.BTreeMap.new(), pieces: [], whole: true, gaps: std.BTreeSet.new(), unread: std.BTreeSet.new() })
         }
         if batch.len() == 0 { continue }
         duty.load_changes(signals, mut running, compared, places, mut batch)?
@@ -115,8 +131,22 @@ pub fn Duty.read_commits(mut duty: Duty, signals: std.sys.SignalWatcher, mut run
             duty.find_moves(signals, mut running, mut opened, mut batch[i], until)?
             plan_reading(mut batch[i], languages, endings)
         }
-        duty.compare(signals, mut running, mut opened, mut batch, languages, mut prints, until)?
-        if !write_readings(running, batch)? { fail halt_of(running)? }
+        let first: u64 = 0
+        while first < batch.len() {
+            in_time(until)?
+            let next = duty.compare(signals, mut running, mut opened, mut batch, mut prints, first, until)?
+            for i in first..next {
+                if stored + batch[i].pieces.len() > running.limits.piece_changes {
+                    batch[i].whole = false
+                    batch[i].pieces = []
+                }
+                stored += batch[i].pieces.len()
+            }
+            let ids = duty.name_pieces(signals, mut running, batch[first..next])?
+            if !write_readings(running, batch[first..next], ids)? { fail halt_of(running)? }
+            for i in first..next { batch[i].pieces = [] }
+            first = next
+        }
     }
 }
 
@@ -210,44 +240,115 @@ priv fn oid_at(id: str) -> git.Oid fails { NoHistory } {
     try { git.Oid.from_hex(id)? } catch { _ => fail no_history(.Unreadable) }
 }
 
-/// Says what needs no reading of a file, and which versions have to be compared.
+/// Says what needs no reading of a file, and which versions have to be read.
 priv fn plan_reading(mut reading: Reading, languages: Vec<(str, str)>, endings: Vec<str>) {
-    // Where each new file came from, by its place.
+    // Where each new file came from, by its place, and the old ones that are the other side of a pair.
     let sources: std.BTreeMap<u64, u64> = std.BTreeMap.new()
-    for pair in reading.moved { sources.insert(pair.to, pair.from) }
+    let taken: std.BTreeSet<u64> = std.BTreeSet.new()
+    for pair in reading.moved {
+        sources.insert(pair.to, pair.from)
+        let language = language_at(languages, reading.changes[pair.to].path) ?? ""
+        if is_in(languages, reading.changes[pair.from].path, language) { taken.insert(pair.from) }
+    }
     for at in 0..reading.changes.len() {
         if reading.changes[at].entry != "FILE" { continue }
         if is_lock_file(reading.changes[at].path, endings) {
             reading.natures.insert(at, .LockFile)
             continue
         }
-        let earlier = if reading.changes[at].kind == "MODIFIED" { at } else {
-            match sources.get_cloned(at) { .Some(from) => from, .None => continue }
-        }
-        let .Some(before) = reading.changes[earlier].before_oid.clone() else { continue }
-        let .Some(after) = reading.changes[at].after_oid.clone() else { continue }
-        if before == after {
-            reading.natures.insert(at, .Same)
+        let language = language_at(languages, reading.changes[at].path)
+        if reading.changes[at].kind == "DELETED" {
+            if language is .Some(known) && !taken.contains(at) {
+                reading.pairs.push(Pair { at, earlier: at, language: known.clone(), before: reading.changes[at].before_oid.clone(), after: .None })
+            }
             continue
         }
-        let .Some(language) = language_at(languages, reading.changes[at].path) else { continue }
-        if !is_in(languages, reading.changes[earlier].path, language) { continue }
-        reading.pairs.push(Pair { at, language, before, after })
+        let earlier: Option<u64> = if reading.changes[at].kind == "MODIFIED" { .Some(at) } else { sources.get_cloned(at) }
+        let after = reading.changes[at].after_oid.clone()
+        if earlier is .Some(place) {
+            let before = reading.changes[place].before_oid.clone()
+            if before == after {
+                reading.natures.insert(at, .Same)
+                // Only its mode is another.
+                if place == at { continue }
+            }
+            let .Some(known) = language else { continue }
+            if is_in(languages, reading.changes[place].path, known) {
+                reading.pairs.push(Pair { at, earlier: place, language: known.clone(), before, after })
+                continue
+            }
+        }
+        if language is .Some(known) { reading.pairs.push(Pair { at, earlier: at, language: known.clone(), before: .None, after }) }
     }
 }
+
+@derive(sql.Row)
+priv struct PieceRow { id: i64, path_id: i64, key: str }
+
+/// Gives every piece of the batch an id, a slice in one statement and each on its own, as `name_rows` does.
+priv fn Duty.name_pieces(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, batch: [Reading]) -> std.BTreeMap<str, i64> needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    let ids: std.BTreeMap<str, i64> = std.BTreeMap.new()
+    let files: Vec<i64> = []
+    let keys: Vec<str> = []
+    for reading in batch {
+        for row in reading.pieces {
+            let both: Vec<(i64, str)> = [(row.file, row.key.clone())]
+            if row.from is .Some((file, key)) { both.push((file, key.clone())) }
+            for (file, key) in both {
+                let name = "$file $key"
+                if ids.contains(name) { continue }
+                ids.insert(name, 0)
+                files.push(file)
+                keys.push(key.clone())
+            }
+        }
+    }
+    let repository = running.claim.repository
+    let from: u64 = 0
+    while from < keys.len() {
+        duty.keep(signals, mut running)?
+        let to = slice_end(from, keys.len(), running.limits.batch_rows)
+        let some_files = id_array(files[from..to])
+        let some_keys = text_array(keys[from..to])
+        let _ = sql"INSERT INTO pieces (repository_id, path_id, key) SELECT $repository, f, k FROM unnest(CAST($some_files AS BIGINT[]), CAST($some_keys AS TEXT[])) AS new (f, k) ON CONFLICT DO NOTHING".exec()?
+        for row in sql"SELECT p.id, p.path_id, p.key FROM unnest(CAST($some_files AS BIGINT[]), CAST($some_keys AS TEXT[])) AS asked (f, k) JOIN pieces p ON p.path_id = f AND p.key = k".query_as<PieceRow>()? {
+            ids.insert("${row.path_id} ${row.key}", row.id)
+        }
+        from = to
+    }
+    ids
+}
+
+priv fn fate_word(fate: aleph.core.Fate) -> str {
+    match fate { .Added => "ADDED", .Modified => "MODIFIED", .Removed => "REMOVED", .Moved => "MOVED" }
+}
+
+@derive(Copy, sql.Row)
+priv struct CommitId { c: i64 }
+
+@derive(Copy)
+priv struct PieceChangeRow { commit: i64, piece: i64, fate: aleph.core.Fate, from: Option<i64>, changed: bool, unread: bool }
 
 @derive(Copy)
 priv struct NatureRow { commit: i64, path: i64, nature: Option<Nature>, from: Option<i64>, likeness: i64 }
 
 /// Stores what a batch of commits was read as, in place of what earlier rules said. False, and nothing
 /// written, when the job may not go on.
-priv fn write_readings(running: Running, batch: Vec<Reading>) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn write_readings(running: Running, batch: [Reading], pieces: std.BTreeMap<str, i64>) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let limits = running.limits.clone()
     if !held(running.claim, now_ms(), limits.lease_ms)? { return false }
     let ids: Vec<i64> = []
     let rows: Vec<NatureRow> = []
+    let piece_rows: Vec<PieceChangeRow> = []
     for reading in batch {
         ids.push(reading.commit)
+        for row in reading.pieces {
+            let from: Option<i64> = match row.from { .Some((file, key)) => .Some(known(pieces.get_cloned("$file $key"))?), .None => .None }
+            piece_rows.push(PieceChangeRow {
+                commit: reading.commit, piece: known(pieces.get_cloned("${row.file} ${row.key}"))?, fate: row.fate, from, changed: row.changed,
+                unread: row.key == "" && reading.unread.contains(row.file),
+            })
+        }
         let moves: std.BTreeMap<u64, Moved> = std.BTreeMap.new()
         for pair in reading.moved { moves.insert(pair.to, pair) }
         for at in 0..reading.changes.len() {
@@ -264,6 +365,7 @@ priv fn write_readings(running: Running, batch: Vec<Reading>) -> bool needs { sq
     let written: Result<(), sql.Error> = try sql.tx_write(|mut tx| {
         provide { sql.InTx(tx.id()) } {
             insert_readings(batch, rows, chosen, limits.batch_rows)?
+            insert_piece_changes(piece_rows, ids, limits.batch_rows)?
             // Nothing of it may stay for a job that is no longer ours.
             if !held(running.claim, now_ms(), limits.lease_ms)? { fail sql.Error.NotFound }
         }
@@ -275,18 +377,19 @@ priv fn write_readings(running: Running, batch: Vec<Reading>) -> bool needs { sq
     }
 }
 
-priv fn insert_readings(batch: Vec<Reading>, rows: Vec<NatureRow>, chosen: str, batch_rows: u64) needs { sql.Db } fails { sql.Error } {
+priv fn insert_readings(batch: [Reading], rows: Vec<NatureRow>, chosen: str, batch_rows: u64) needs { sql.Db } fails { sql.Error } {
     // There are such rows only where earlier rules read the commit.
     loop {
         if sql"DELETE FROM change_readings WHERE ctid = ANY(ARRAY(SELECT ctid FROM change_readings WHERE commit_id = ANY(CAST($chosen AS BIGINT[])) LIMIT $READ_CHANGES))".exec()? < READ_CHANGES { break }
     }
     let _ = sql"DELETE FROM commit_readings WHERE commit_id = ANY(CAST($chosen AS BIGINT[]))".exec()?
-    let commit_columns: Vec<str> = ["commit_id", "rules", "kind", "renames_partial"]
-    let _ = sql.insert_many("commit_readings", commit_columns.view_of(), batch.view_of(), |reading, mut values| {
+    let commit_columns: Vec<str> = ["commit_id", "rules", "kind", "renames_partial", "piece_changes"]
+    let _ = sql.insert_many("commit_readings", commit_columns.view_of(), batch, |reading, mut values| {
         values.push(sql.int(reading.commit))
         values.push(sql.int(HISTORY_RULES))
         values.push(sql.text(kind_word(reading.kind)))
         values.push(sql.bool(reading.partial))
+        values.push(if reading.whole { sql.int(reading.pieces.len().to_i64()) } else { sql.null() })
     })?
     let columns: Vec<str> = ["commit_id", "path_id", "nature", "moved_from", "likeness"]
     let from: u64 = 0
@@ -298,6 +401,38 @@ priv fn insert_readings(batch: Vec<Reading>, rows: Vec<NatureRow>, chosen: str, 
             values.push(match row.nature { .Some(nature) => sql.text(nature_word(nature)), .None => sql.null() })
             values.push(match row.from { .Some(path) => sql.int(path), .None => sql.null() })
             values.push(if row.from is .Some(_) { sql.int(row.likeness) } else { sql.null() })
+        })?
+        from = to
+    }
+}
+
+/// Deletes what earlier rules left of a commit. Each statement goes on after the last piece of the one before,
+/// so that none walks over what is already deleted.
+priv fn delete_piece_changes(commit: i64) needs { sql.Db } fails { sql.Error } {
+    let after: i64 = 0
+    loop {
+        let last = sql"SELECT max(piece_id) FROM (SELECT piece_id FROM piece_changes WHERE commit_id = $commit AND piece_id > $after ORDER BY piece_id LIMIT $READ_CHANGES) slice".scalar<Option<i64>>()?
+        let .Some(upto) = last else { return }
+        let _ = sql"DELETE FROM piece_changes WHERE commit_id = $commit AND piece_id > $after AND piece_id <= $upto".exec()?
+        after = upto
+    }
+}
+
+priv fn insert_piece_changes(rows: Vec<PieceChangeRow>, commits: Vec<i64>, batch_rows: u64) needs { sql.Db } fails { sql.Error } {
+    // There are such rows only where earlier rules read the commit, or where the sweeper was half done with it.
+    let chosen = id_array(commits.view_of())
+    for commit in sql"SELECT c FROM unnest(CAST($chosen AS BIGINT[])) AS c WHERE EXISTS (SELECT 1 FROM piece_changes x WHERE x.commit_id = c)".query_as<CommitId>()? { delete_piece_changes(commit.c)? }
+    let columns: Vec<str> = ["commit_id", "piece_id", "fate", "moved_from", "changed", "unread"]
+    let from: u64 = 0
+    while from < rows.len() {
+        let to = slice_end(from, rows.len(), batch_rows)
+        let _ = sql.insert_many("piece_changes", columns.view_of(), rows[from..to], |row, mut values| {
+            values.push(sql.int(row.commit))
+            values.push(sql.int(row.piece))
+            values.push(sql.text(fate_word(row.fate)))
+            values.push(match row.from { .Some(piece) => sql.int(piece), .None => sql.null() })
+            values.push(sql.bool(row.changed))
+            values.push(sql.bool(row.unread))
         })?
         from = to
     }

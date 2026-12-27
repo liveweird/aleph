@@ -1,0 +1,366 @@
+/// What a commit did to the declarations of its files. Each version of a file is known by its pieces
+/// (`fingerprint.blood`), so a declaration is found again without its text: under the same holder by its
+/// key, by its name where only its parameters changed, or by its code; and what then is left over anywhere
+/// in the commit by its code again, which finds what moved to another file.
+namespace aleph.core
+
+@derive(Copy, Eq, Show)
+pub enum Fate { Added, Modified, Removed, Moved }
+
+pub struct PieceChange {
+    /// The file it is in, by the caller's number; that before the commit for one that is removed.
+    pub file: i64,
+    pub key: str,
+    pub fate: Fate,
+    /// Where one that moved was before: its file and its key.
+    pub from: Option<(i64, str)>,
+    /// Whether its own code changed or that of anything in it, or something in it was added, removed or moved.
+    /// Never for one that is added or removed.
+    pub changed: bool,
+}
+
+/// How much code tells a declaration without its name. Below it, many are alike by chance.
+const TELLING_LEAVES: u64 = 12
+/// What is held of the declarations that were not found again in their file, in bytes.
+const STRAY_BYTES: u64 = 67_108_864
+/// What is held of names that were replaced, in bytes. A row beyond it counts as changed.
+const REPLACED_BYTES: u64 = 67_108_864
+
+/// A declaration of one side that its file does not have on the other.
+priv struct Stray {
+    file: i64,
+    head: Head,
+    code: str,
+    leaves: u64,
+    /// The stray around it, if its holder is one.
+    around: Option<u64>,
+    /// What it stands in after the commit where the holder is no stray: a file and a key.
+    holder: Option<(i64, str)>,
+    /// Its other side.
+    other: Option<u64>,
+}
+
+/// The changes of one commit. Files are given one at a time, and `finish` says the rest.
+pub struct PieceChanges {
+    pub rows: Vec<PieceChange>,
+    /// The rows in which only names differ, with what was replaced. They count as changed until the caller
+    /// says otherwise (`only_renamed`), before `finish`.
+    pub names: Vec<(u64, Vec<(str, str)>)>,
+    /// Whether there were too many strays to look for what moved between files.
+    pub partial: bool,
+    priv places: std.BTreeMap<str, u64>,
+    priv gone: Vec<Stray>,
+    priv come: Vec<Stray>,
+    priv bytes: u64,
+    priv replaced_bytes: u64,
+    /// What each declaration that holds others stands in itself after the commit, by file and key.
+    priv holders: std.BTreeMap<str, str>,
+    /// Those that are marked with all they are in.
+    priv marked: std.BTreeSet<str>,
+    /// The rows that changed in something, by their places, with its file and key.
+    priv within: Vec<(u64, i64, str)>,
+}
+
+pub fn PieceChanges.new() -> PieceChanges {
+    PieceChanges { rows: [], names: [], partial: false, places: std.BTreeMap.new(), gone: [], come: [], bytes: 0, replaced_bytes: 0, holders: std.BTreeMap.new(), marked: std.BTreeSet.new(), within: [] }
+}
+
+/// How much is held, in declarations.
+pub fn PieceChanges.size(c: PieceChanges) -> u64 { c.rows.len() + c.gone.len() + c.come.len() + c.holders.len() }
+
+priv fn PieceChanges.put(mut c: PieceChanges, move row: PieceChange) {
+    let at = "${row.file} ${row.key}"
+    if c.places.get_cloned(at) is .Some(place) {
+        // The key was given up and taken again in one commit: what it stands for now says more.
+        if c.rows[place].fate is .Removed { c.rows[place] = row }
+        return
+    }
+    c.places.insert(at, c.rows.len())
+    c.rows.push(row)
+}
+
+/// Says that something in a declaration changed, and so in all that this one is in.
+priv fn PieceChanges.mark(mut c: PieceChanges, holder: Option<(i64, str)>) {
+    let .Some((file, key)) = holder else { return }
+    let at = key.clone()
+    loop {
+        // Many change in one holder, and what is around it is climbed once.
+        if !c.marked.insert("$file $at") { return }
+        c.mark_one(file, at)
+        let .Some(around) = c.holders.get_cloned("$file $at") else { return }
+        at = around
+    }
+}
+
+priv fn PieceChanges.mark_one(mut c: PieceChanges, file: i64, key: str) {
+    if c.places.get_cloned("$file $key") is .Some(place) {
+        if c.rows[place].fate is .Modified | .Moved { c.rows[place].changed = true }
+        return
+    }
+    c.put(PieceChange { file, key: key.clone(), fate: .Modified, from: .None, changed: true })
+}
+
+/// Keeps what holds what in a file as it is after the commit.
+priv fn PieceChanges.note_holders(mut c: PieceChanges, file: i64, print: Fingerprint, inside: Vec<Vec<u64>>) {
+    for k in 0..print.pieces.len() {
+        if inside[k + 1].len() == 0 { continue }
+        if print.pieces[k].head.parent is .Some(p) { c.holders.insert("$file ${print.pieces[k].head.key}", print.pieces[p].head.key.clone()) }
+    }
+}
+
+/// Takes back that a row changed: its names were renamed and nothing else.
+pub fn PieceChanges.only_renamed(mut c: PieceChanges, row: u64) { c.rows[row].changed = false }
+
+/// The pieces directly in each piece, after those at the top.
+priv fn held_by(pieces: Vec<Piece>) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = [[]]
+    for _ in 0..pieces.len() { out.push([]) }
+    for i in 0..pieces.len() {
+        match pieces[i].head.parent { .Some(p) => out[p + 1].push(i), .None => out[0].push(i) }
+    }
+    out
+}
+
+/// Pairs what has the same word on both sides, where nothing else there has it.
+priv fn paired(old: Vec<(u64, str)>, new: Vec<(u64, str)>) -> Vec<(u64, u64)> {
+    // None for a word that is there twice.
+    let places: std.BTreeMap<str, Option<u64>> = std.BTreeMap.new()
+    for (at, word) in new {
+        let twice = places.contains(word)
+        let _ = places.remove(word)
+        places.insert(word.clone(), if twice { .None } else { .Some(at) })
+    }
+    let count: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for (_, word) in old {
+        let before = count.remove(word) ?? 0
+        count.insert(word.clone(), before + 1)
+    }
+    let out: Vec<(u64, u64)> = []
+    for (at, word) in old {
+        if (count.get_cloned(word) ?? 0) != 1 { continue }
+        if places.get_cloned(word) is .Some(.Some(found)) { out.push((at, found)) }
+    }
+    out
+}
+
+/// Takes in a file that is there before and after the commit, under the same number or another.
+pub fn PieceChanges.compare(mut c: PieceChanges, old_file: i64, old: Fingerprint, file: i64, new: Fingerprint) {
+    let old_in = held_by(old.pieces)
+    let new_in = held_by(new.pieces)
+    c.note_holders(file, new, new_in)
+    let to_new: Vec<Option<u64>> = []
+    let to_old: Vec<Option<u64>> = []
+    for _ in 0..old.pieces.len() { to_new.push(.None) }
+    for _ in 0..new.pieces.len() { to_old.push(.None) }
+    // Holders whose members are to be compared, as places in `old_in` and `new_in`.
+    let open: Vec<(u64, u64)> = [(0, 0)]
+    while open.len() > 0 {
+        let (before, after) = open.pop() ?? break
+        for round in 0u64..4 {
+            let left: Vec<(u64, str)> = []
+            let right: Vec<(u64, str)> = []
+            for i in old_in[before] { if to_new[i] is .None { left.push((i, word_in(old.pieces[i], round))) } }
+            for i in new_in[after] { if to_old[i] is .None { right.push((i, word_in(new.pieces[i], round))) } }
+            for (i, k) in paired(left, right) {
+                if round >= 2 && (old.pieces[i].leaves < TELLING_LEAVES || new.pieces[k].leaves < TELLING_LEAVES) { continue }
+                to_new[i] = .Some(k)
+                to_old[k] = .Some(i)
+                open.push((i + 1, k + 1))
+                c.found(old_file, old, i, file, new, k)
+            }
+        }
+    }
+    let gone: Vec<Option<u64>> = []
+    for i in 0..old.pieces.len() {
+        gone.push(.None)
+        if to_new[i] is .Some(_) { continue }
+        let holder: Option<(i64, str)> = .None
+        let around: Option<u64> = .None
+        if old.pieces[i].head.parent is .Some(p) {
+            around = gone[p]
+            if to_new[p] is .Some(k) { holder = .Some((file, new.pieces[k].head.key.clone())) }
+        }
+        gone[i] = c.stray(false, old_file, old.pieces[i], around, holder)
+    }
+    let come: Vec<Option<u64>> = []
+    for k in 0..new.pieces.len() {
+        come.push(.None)
+        if to_old[k] is .Some(_) { continue }
+        let holder: Option<(i64, str)> = .None
+        let around: Option<u64> = .None
+        if new.pieces[k].head.parent is .Some(p) {
+            around = come[p]
+            if to_old[p] is .Some(_) { holder = .Some((file, new.pieces[p].head.key.clone())) }
+        }
+        come[k] = c.stray(true, file, new.pieces[k], around, holder)
+    }
+}
+
+/// What a piece is looked for by under its holder: its segment, then its name alone, then its code, then its
+/// code whatever the names in it, which finds a function that was renamed with what it uses.
+priv fn word_in(piece: Piece, round: u64) -> str {
+    if round == 0 { return piece.head.segment.clone() }
+    if round == 1 { return piece.head.loose.clone() }
+    if round == 2 { piece.code.clone() } else { piece.shape.clone() }
+}
+
+/// Takes in a file that the commit adds or removes.
+pub fn PieceChanges.whole(mut c: PieceChanges, file: i64, print: Fingerprint, added: bool) {
+    if added { c.note_holders(file, print, held_by(print.pieces)) }
+    let strays: Vec<Option<u64>> = []
+    for piece in print.pieces {
+        let around: Option<u64> = match piece.head.parent { .Some(p) => strays[p], .None => .None }
+        strays.push(c.stray(added, file, piece, around, .None))
+    }
+}
+
+/// Notes what became of a piece that is there on both sides.
+priv fn PieceChanges.found(mut c: PieceChanges, old_file: i64, old: Fingerprint, i: u64, file: i64, new: Fingerprint, k: u64) {
+    let same_place = old_file == file && old.pieces[i].head.key == new.pieces[k].head.key
+    let changed = old.pieces[i].code != new.pieces[k].code
+    if same_place && !changed { return }
+    let key = new.pieces[k].head.key.clone()
+    let at = c.rows.len()
+    if same_place {
+        c.put(PieceChange { file, key, fate: .Modified, from: .None, changed })
+    } else {
+        c.put(PieceChange { file, key, fate: .Moved, from: .Some((old_file, old.pieces[i].head.key.clone())), changed })
+    }
+    if changed && new.pieces[k].head.parent is .Some(p) { c.within.push((at, file, new.pieces[p].head.key.clone())) }
+    if !changed || !old.named || !new.named || old.pieces[i].shape != new.pieces[k].shape { return }
+    // The shapes are alike, so the names are as many.
+    let replaced: Vec<(str, str)> = []
+    for n in 0..old.pieces[i].names.len() {
+        let before = old.names[old.pieces[i].names[n].to_u64()].clone()
+        let after = new.names[new.pieces[k].names[n].to_u64()].clone()
+        if before == after { continue }
+        c.replaced_bytes += name_weight(before) + name_weight(after)
+        if c.replaced_bytes > REPLACED_BYTES { return }
+        replaced.push((before, after))
+    }
+    c.names.push((at, replaced))
+}
+
+/// Keeps a piece that its file has on one side only. None once there are too many.
+priv fn PieceChanges.stray(mut c: PieceChanges, added: bool, file: i64, piece: Piece, around: Option<u64>, move holder: Option<(i64, str)>) -> Option<u64> {
+    c.bytes += 256 + piece.head.key.len() + piece.head.segment.len() + piece.head.loose.len()
+    if c.bytes > STRAY_BYTES { c.partial = true }
+    if c.partial {
+        c.put(PieceChange { file, key: piece.head.key.clone(), fate: if added { .Added } else { .Removed }, from: .None, changed: false })
+        c.mark(holder)
+        return .None
+    }
+    let kept = Stray { file, head: piece.head.clone(), code: piece.code.clone(), leaves: piece.leaves, around, holder, other: .None }
+    if added {
+        c.come.push(kept)
+        return .Some(c.come.len() - 1)
+    }
+    c.gone.push(kept)
+    .Some(c.gone.len() - 1)
+}
+
+/// Looks for the strays that moved, says what became of all of them, and drops the rows that are no change.
+pub fn PieceChanges.finish(mut c: PieceChanges) {
+    if !c.partial { c.pair_strays() }
+    let gone: Vec<Stray> = []
+    let come: Vec<Stray> = []
+    std.mem.swap(mut gone, mut c.gone)
+    std.mem.swap(mut come, mut c.come)
+    for k in 0..come.len() {
+        let fate: Fate = if come[k].other is .Some(_) { .Moved } else { .Added }
+        let from: Option<(i64, str)> = .None
+        let changed = false
+        if come[k].other is .Some(i) {
+            from = .Some((gone[i].file, gone[i].head.key.clone()))
+            changed = gone[i].code != come[k].code
+        }
+        c.put(PieceChange { file: come[k].file, key: come[k].head.key.clone(), fate, from, changed })
+    }
+    for one in gone {
+        if one.other is .Some(_) { continue }
+        c.put(PieceChange { file: one.file, key: one.head.key.clone(), fate: .Removed, from: .None, changed: false })
+    }
+    let within: Vec<(u64, i64, str)> = []
+    std.mem.swap(mut within, mut c.within)
+    for (row, file, key) in within { if c.rows[row].changed { c.mark(.Some((file, key.clone()))) } }
+    // Every row is there now, so that what holds a stray is marked and not made anew.
+    for k in 0..come.len() {
+        let now: Option<(i64, str)> = match come[k].around {
+            .Some(p) => .Some((come[p].file, come[p].head.key.clone())),
+            .None => come[k].holder.clone(),
+        }
+        if come[k].other is .Some(i) {
+            let before = holder_after(gone, come, i)
+            if before == now {
+                if gone[i].code != come[k].code { c.mark(now) }
+                continue
+            }
+            c.mark(before)
+        }
+        c.mark(now)
+    }
+    for i in 0..gone.len() { if gone[i].other is .None { c.mark(holder_after(gone, come, i)) } }
+    let kept: Vec<PieceChange> = []
+    std.mem.swap(mut kept, mut c.rows)
+    for row in move kept { if !(row.fate is .Modified) || row.changed { c.rows.push(row) } }
+}
+
+/// Where what held a stray of before is after the commit; none where it is gone too, or was the file.
+priv fn holder_after(gone: Vec<Stray>, come: Vec<Stray>, i: u64) -> Option<(i64, str)> {
+    let .Some(p) = gone[i].around else { return gone[i].holder.clone() }
+    let .Some(k) = gone[p].other else { return .None }
+    .Some((come[k].file, come[k].head.key.clone()))
+}
+
+/// Pairs strays of the same code: those of one name first, then the ones with enough code to tell them by. What
+/// is in a pair is paired by its key or name, whatever its code.
+priv fn PieceChanges.pair_strays(mut c: PieceChanges) {
+    let gone_in = strays_in(c.gone)
+    let come_in = strays_in(c.come)
+    for round in 0u64..2 {
+        let left = stray_words(c.gone, round)
+        let right = stray_words(c.come, round)
+        for (i, k) in paired(left, right) {
+            // It may have been paired since, with what holds it.
+            if c.gone[i].other is .Some(_) || c.come[k].other is .Some(_) { continue }
+            let open: Vec<(u64, u64)> = [(i, k)]
+            while open.len() > 0 {
+                let (old, new) = open.pop() ?? break
+                c.gone[old].other = .Some(new)
+                c.come[new].other = .Some(old)
+                for by_name in [false, true] {
+                    let before: Vec<(u64, str)> = []
+                    let after: Vec<(u64, str)> = []
+                    for at in gone_in[old] { if c.gone[at].other is .None { before.push((at, member_word(c.gone[at].head, by_name))) } }
+                    for at in come_in[new] { if c.come[at].other is .None { after.push((at, member_word(c.come[at].head, by_name))) } }
+                    for (a, b) in paired(before, after) {
+                        c.gone[a].other = .Some(b)
+                        c.come[b].other = .Some(a)
+                        open.push((a, b))
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn member_word(head: Head, by_name: bool) -> str { if by_name { head.loose.clone() } else { head.segment.clone() } }
+
+priv fn strays_in(strays: Vec<Stray>) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    for i in 0..strays.len() {
+        out.push([])
+        if strays[i].around is .Some(p) { out[p].push(i) }
+    }
+    out
+}
+
+priv fn stray_words(strays: Vec<Stray>, round: u64) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = []
+    for i in 0..strays.len() {
+        if strays[i].other is .Some(_) { continue }
+        if round == 0 { out.push((i, "${strays[i].head.loose} ${strays[i].code}")) }
+        else if strays[i].leaves >= TELLING_LEAVES { out.push((i, strays[i].code.clone())) }
+    }
+    out
+}

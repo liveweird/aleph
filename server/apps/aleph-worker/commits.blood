@@ -296,11 +296,36 @@ pub fn Duty.record_history(mut duty: Duty, signals: std.sys.SignalWatcher, mut r
             sql.Error.UniqueViolation => unread(running.claim.job),
             sql.Error.ForeignKeyViolation => unread(running.claim.job),
             sql.Error.Constraint => unread(running.claim.job),
+            sql.Error.Timeout => too_slow(running.claim.job),
             _ => ?,
         }
         std.sys.Stdio.eprintln("level=info job=${running.claim.job} history_rules=${if done { "done" } else { "not_done" }} rules_ms=${(std.sys.Clock.now() - reading) / 1_000_000}")
+        if done { duty.record_changes(signals, mut running, revision, ended, started + budget)? }
     }
     ended
+}
+
+/// Counts the changes of each element. Without them the revision has its history and its sums all the same.
+priv fn Duty.record_changes(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64, ended: HistoryEnd, until: u64) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    let started = std.sys.Clock.now()
+    // The planner would take what this job has just written to be next to nothing, and go through all elements
+    // for each of them: five seconds were not enough for 5,000.
+    duty.gather_statistics(signals, mut running, ["elements", "history_paths", "pieces", "piece_changes"])?
+    let counted_all = try { duty.count_changes(signals, mut running, revision, ended, until)? } catch {
+        NoHistory { .. } => false,
+        sql.Error.UniqueViolation => unread(running.claim.job),
+        sql.Error.ForeignKeyViolation => unread(running.claim.job),
+        sql.Error.Constraint => unread(running.claim.job),
+        sql.Error.Timeout => too_slow(running.claim.job),
+        _ => ?,
+    }
+    std.sys.Stdio.eprintln("level=info job=${running.claim.job} changes=${if counted_all { "done" } else { "not_done" }} changes_ms=${(std.sys.Clock.now() - started) / 1_000_000}")
+}
+
+/// The same statement may be fast enough at the next index, and the code is shown until then.
+priv fn too_slow(job: i64) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("level=warn job=${job} history_rules=refused cause=timeout")
+    false
 }
 
 priv fn unread(job: i64) -> bool needs { std.sys.Stdio } {

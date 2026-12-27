@@ -31,11 +31,12 @@ priv fn sweep_history(now: i64) -> bool needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx| -> bool {
         // Asked every two seconds, and a removed repository stays: with a plain `EXISTS` PostgreSQL reads all
         // commits to find that it has none. The first one at or after its id is one step in an index.
-        let removed: Option<i64> = tx.scalar_opt<i64>(sql"SELECT r.id FROM repositories r WHERE r.marked_as_deleted AND ((SELECT c.repository_id FROM commits c WHERE c.repository_id >= r.id ORDER BY c.repository_id LIMIT 1) = r.id OR (SELECT h.repository_id FROM history_paths h WHERE h.repository_id >= r.id ORDER BY h.repository_id LIMIT 1) = r.id OR (SELECT p.repository_id FROM commit_people p WHERE p.repository_id >= r.id ORDER BY p.repository_id LIMIT 1) = r.id) AND NOT EXISTS (SELECT 1 FROM index_jobs j WHERE j.repository_id = r.id AND j.status = 'RUNNING') ORDER BY r.id LIMIT 1 FOR NO KEY UPDATE OF r SKIP LOCKED")?
+        let removed: Option<i64> = tx.scalar_opt<i64>(sql"SELECT r.id FROM repositories r WHERE r.marked_as_deleted AND ((SELECT c.repository_id FROM commits c WHERE c.repository_id >= r.id ORDER BY c.repository_id LIMIT 1) = r.id OR (SELECT h.repository_id FROM history_paths h WHERE h.repository_id >= r.id ORDER BY h.repository_id LIMIT 1) = r.id OR (SELECT p.repository_id FROM commit_people p WHERE p.repository_id >= r.id ORDER BY p.repository_id LIMIT 1) = r.id OR (SELECT g.repository_id FROM pieces g WHERE g.repository_id >= r.id ORDER BY g.repository_id LIMIT 1) = r.id) AND NOT EXISTS (SELECT 1 FROM index_jobs j WHERE j.repository_id = r.id AND j.status = 'RUNNING') ORDER BY r.id LIMIT 1 FOR NO KEY UPDATE OF r SKIP LOCKED")?
         if removed is .Some(repository) {
             if provide { sql.InTx(tx.id()) } { is_running(repository)? } { return false }
             if provide { sql.InTx(tx.id()) } { delete_youngest(repository, sql.frag("TRUE"))? } { return true }
             let _ = tx.exec(sql"DELETE FROM history_paths WHERE id = ANY(ARRAY(SELECT id FROM history_paths WHERE repository_id = $repository LIMIT $SWEEP_ROWS))")?
+            let _ = tx.exec(sql"DELETE FROM pieces WHERE id = ANY(ARRAY(SELECT id FROM pieces WHERE repository_id = $repository LIMIT $SWEEP_ROWS))")?
             let _ = tx.exec(sql"DELETE FROM commit_people WHERE id = ANY(ARRAY(SELECT id FROM commit_people WHERE repository_id = $repository LIMIT $SWEEP_ROWS))")?
             return true
         }
@@ -61,24 +62,35 @@ priv fn is_running(repository: i64) -> bool needs { sql.Db } fails { sql.Error }
 }
 
 @derive(Copy, sql.Row)
-priv struct Doomed { id: i64, changes: i64 }
+priv struct Doomed { id: i64, changes: i64, pieces: i64 }
 
 /// Deletes the youngest commits that `which` allows, with all that belongs to them: as many as have
-/// `SWEEP_ROWS` changes together, and one at least. False when there is none.
+/// `SWEEP_ROWS` changes together, those of declarations included, and one at least. False when there is none.
+///
+/// The changes of declarations of one commit can be a million, so where they are many a step deletes only a part
+/// of them. The commit's reading goes first: if it is reached again by then, it has to be read again.
 priv fn delete_youngest(repository: i64, which: sql.Query) -> bool needs { sql.Db } fails { sql.Error } {
-    let youngest = sql"SELECT id, files_changed::BIGINT AS changes FROM commits WHERE repository_id = $repository AND ${which} ORDER BY id DESC LIMIT $SWEEP_COMMITS".query_as<Doomed>()?
+    let youngest = sql"SELECT id, files_changed::BIGINT AS changes, (SELECT count(*) FROM (SELECT 1 FROM piece_changes x WHERE x.commit_id = commits.id LIMIT $SWEEP_ROWS) few) AS pieces FROM commits WHERE repository_id = $repository AND ${which} ORDER BY id DESC LIMIT $SWEEP_COMMITS".query_as<Doomed>()?
+    if youngest.len() > 0 && youngest[0].pieces == SWEEP_ROWS {
+        let commit = youngest[0].id
+        let _ = sql"DELETE FROM commit_readings WHERE commit_id = $commit".exec()?
+        let _ = sql"DELETE FROM piece_changes WHERE commit_id = $commit AND piece_id = ANY(ARRAY(SELECT piece_id FROM piece_changes WHERE commit_id = $commit ORDER BY piece_id LIMIT $SWEEP_ROWS))".exec()?
+        return true
+    }
     let ids: Vec<str> = []
     let changes: i64 = 0
     for commit in youngest {
-        if ids.len() > 0 && changes + commit.changes > SWEEP_ROWS { break }
-        changes += commit.changes
+        let more = commit.changes + commit.pieces
+        if ids.len() > 0 && changes + more > SWEEP_ROWS { break }
+        changes += more
         ids.push("${commit.id}")
     }
     if ids.len() == 0 { return false }
-    if changes > SWEEP_ROWS { delete_changes(youngest[0].id)? }
+    if youngest[0].changes > SWEEP_ROWS { delete_changes(youngest[0].id)? }
     let chosen = "{${std.text.join(ids, ",")}}"
     let _ = sql"DELETE FROM commit_changes WHERE commit_id = ANY(CAST($chosen AS BIGINT[]))".exec()?
     let _ = sql"DELETE FROM change_readings WHERE commit_id = ANY(CAST($chosen AS BIGINT[]))".exec()?
+    let _ = sql"DELETE FROM piece_changes WHERE commit_id = ANY(CAST($chosen AS BIGINT[]))".exec()?
     let _ = sql"DELETE FROM commit_readings WHERE commit_id = ANY(CAST($chosen AS BIGINT[]))".exec()?
     let _ = sql"DELETE FROM commit_parents WHERE commit_id = ANY(CAST($chosen AS BIGINT[]))".exec()?
     let _ = sql"DELETE FROM commit_co_authors WHERE commit_id = ANY(CAST($chosen AS BIGINT[]))".exec()?
@@ -133,6 +145,12 @@ priv fn delete_large_rows(revision: i64) -> bool needs { sql.Db } fails { sql.Er
         return false
     }
     if sql"DELETE FROM element_measures WHERE ctid = ANY(ARRAY(SELECT ctid FROM element_measures WHERE revision_id = $revision ORDER BY element_id LIMIT $SWEEP_ROWS))".exec()? >= SWEEP_ROWS {
+        return false
+    }
+    if sql"DELETE FROM element_changes WHERE ctid = ANY(ARRAY(SELECT ctid FROM element_changes WHERE revision_id = $revision ORDER BY element_id LIMIT $SWEEP_ROWS))".exec()? >= SWEEP_ROWS {
+        return false
+    }
+    if sql"DELETE FROM element_pieces WHERE ctid = ANY(ARRAY(SELECT ctid FROM element_pieces WHERE revision_id = $revision ORDER BY element_id, piece_id LIMIT $SWEEP_ROWS))".exec()? >= SWEEP_ROWS {
         return false
     }
     if sql"DELETE FROM dependencies WHERE ctid = ANY(ARRAY(SELECT ctid FROM dependencies WHERE revision_id = $revision ORDER BY source_id, target_id, kind_id, certainty LIMIT $SWEEP_ROWS))".exec()? >= SWEEP_ROWS {

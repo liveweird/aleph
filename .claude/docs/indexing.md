@@ -113,6 +113,17 @@ takes longer and the next ones do not.
 - The sums are made before the revision is published, each in a statement of up to 30 seconds. One that fails costs the
   readings, not the revision.
 
+**What changed in each declaration** comes out of the same reading. Every version of a file leaves a digest of the own
+code of each of its declarations, and the two sides are matched (`core/lineage.blood`; the rules are in `model.md`
+section 3). Then the changes are counted for the elements of the revision (`frequency.blood`): all commits are gone
+through twice, oldest first, once to find which history each element has and once to count.
+
+- What cannot be told is not measured: an element whose history has no beginning that Aleph saw, or that passes a version
+  of its file that could not be read. The file itself counts such a commit as a change.
+- Above a limit no element has numbers, `revision_counts` has `history.pieces` `too_many` with the number of commits, and
+  the log says `changes=not_counted`. A statement that takes too long costs the numbers and not the job.
+- Commits are stored before their batch is done once 200,000 changes of declarations are held.
+
 The history is not meant to cost the revision. What keeps it from being stored is recorded as `revisions.history`, and the
 revision is published without one, never with a part of it:
 
@@ -174,6 +185,9 @@ only from the last 64 KiB of its message.
 | Time for the history in one job | 20 minutes | No history yet, `INCOMPLETE`; or no readings yet |
 | Pairs of files compared for the renames of a commit | 10,000 | Only the same content is found; counted as partial |
 | Their text, together | 64 MiB | The same |
+| Changes of declarations in one commit | 500,000 | No element has numbers of changes |
+| The same of all commits that the history reaches | 20,000,000 | The same |
+| Declarations of one file version | 20,000 | What is in the file is not measured |
 | Settings files of a revision | 1,000 | `FAILED`, `BUILD_TOO_LARGE` `PROJECT_FILES` |
 | Their text together | 8 MiB | `FAILED`, `BUILD_TOO_LARGE` `PROJECT_TEXT` |
 | Modules of a revision | 10,000 | `FAILED`, `BUILD_TOO_LARGE` `MODULES` |
@@ -273,6 +287,18 @@ peaked at 120 MiB.
 
 With nothing new it takes 1 ms. The worker's container was seen at no more than 120 MiB, and both tables take 1.2 MB for
 the three projects.
+
+**What changed in each declaration** is told by the same reading, which had to be done anew for it (rules 2), with other
+work on the machine:
+
+| Measure | Toadie | Flow | Lettuce |
+|---|---|---|---|
+| All commits read | 9 to 16 s | 15 to 24 s | 15 to 16 s |
+| Changes counted, two passes | 1.0 to 2.3 s | 0.8 to 2.8 s | 0.8 to 1.0 s |
+
+The three projects have 60,361 pieces and 84,437 changes of them, 26 MB with their indexes. The worker's container was
+seen at no more than 150 MiB. A repository that starts with one commit of the design size, some 1.4 million elements, is
+over the limit of one commit and gets no numbers.
 
 **At the size of the limits** only the tables were tried, with 200,000 generated commits and 5 million changes: 1.0 GB,
 most of it `commit_changes`. Marking 5,000 commits took 1.2 s, so 2,000 go in one statement. A rewrite that leaves all

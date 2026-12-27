@@ -1,0 +1,472 @@
+/// How often each element of a revision changed, how much of that is recent and how many of the changes
+/// were fixes (`.claude/docs/model.md` section 3). It follows from what the commits did to the
+/// declarations (`pieces_tables.blood`). They are gone through twice, oldest first: once to find which
+/// pieces each element was before, and once to count.
+namespace aleph_worker
+
+/// The version of what is counted here, on the revision. Raised when the same readings would give others.
+pub const CHANGE_RULES: str = "1"
+
+/// The time after which a change counts half.
+priv const HALF_LIFE_MS: i64 = 7_776_000_000
+
+priv const ELEMENT_PAGE: i64 = 5_000
+priv const CHANGE_PAGE: i64 = 20_000
+priv const COMMITS_AT_ONCE: u64 = 500
+/// The histories that may be left open before the job is asked whether it goes on.
+priv const TORN_AT_ONCE: u64 = 1_000_000
+
+@derive(sql.Row, Copy)
+priv struct ReachedCommit { id: i64, authored_at: i64, fix: bool, unclear: bool, pieces: Option<i64> }
+
+@derive(sql.Row, Copy)
+priv struct PieceEvent { commit_id: i64, piece_id: i64, moved_from: Option<i64>, added: bool, removed: bool, changed: bool, unread: bool }
+
+@derive(sql.Row, Copy)
+priv struct CountedElement { id: i64, parent_id: Option<i64>, piece: Option<i64>, ranked: bool, cognitive: Option<i64> }
+
+/// Which history each piece belongs to while the commits are gone through, oldest first.
+///
+/// A piece that moved hands its history on and keeps it as well, because a branch that split off before may
+/// go on changing it where it was. Only when something is added there anew does another history begin.
+pub struct Lineage {
+    priv of: std.BTreeMap<i64, u64>,
+    /// The pieces whose history went elsewhere or ended.
+    priv left: std.BTreeSet<i64>,
+    /// The histories that are not all there: they have no beginning, or a version could not be read.
+    priv torn: std.BTreeSet<u64>,
+    priv next: u64,
+}
+
+pub fn Lineage.new() -> Lineage { Lineage { of: std.BTreeMap.new(), left: std.BTreeSet.new(), torn: std.BTreeSet.new(), next: 0 } }
+
+priv fn Lineage.set(mut l: Lineage, piece: i64, line: u64) {
+    let _ = l.of.remove(piece)
+    l.of.insert(piece, line)
+}
+
+priv fn Lineage.start(mut l: Lineage, piece: i64) -> u64 {
+    let line = l.next
+    l.next += 1
+    l.set(piece, line)
+    let _ = l.left.remove(piece)
+    line
+}
+
+/// Says that the history a piece has now misses something. One that left has its history elsewhere.
+priv fn Lineage.tear(mut l: Lineage, piece: i64) {
+    if l.left.contains(piece) { return }
+    if l.of.get_cloned(piece) is .Some(line) { let _ = l.torn.insert(line) }
+}
+
+/// Goes over one commit and gives the history that each of its changes belongs to, in their order.
+pub fn Lineage.step(mut l: Lineage, events: [PieceEvent]) -> Vec<u64> {
+    // Where each came from is asked of the time before the commit: two pieces may have changed places.
+    let sources: Vec<Option<u64>> = []
+    for event in events {
+        sources.push(match event.moved_from { .Some(from) => l.of.get_cloned(from), .None => .None })
+    }
+    for event in events {
+        if event.moved_from is .Some(from) { let _ = l.left.insert(from) }
+    }
+    let out: Vec<u64> = []
+    for i in 0..events.len() {
+        let piece = events[i].piece_id
+        if events[i].moved_from is .Some(from) {
+            // One whose beginning is not known has a history from here on.
+            let line = sources[i] ?? l.start(from)
+            if sources[i] is .None { let _ = l.torn.insert(line) }
+            let _ = l.left.insert(from)
+            l.set(piece, line)
+            let _ = l.left.remove(piece)
+            out.push(line)
+            continue
+        }
+        let known_line = l.of.get_cloned(piece)
+        // Added on two branches, it is one and the same.
+        let anew = known_line is .None || (events[i].added && l.left.contains(piece))
+        let line = if anew { l.start(piece) } else { known_line ?? 0 }
+        if anew && !events[i].added { let _ = l.torn.insert(line) }
+        if events[i].removed { let _ = l.left.insert(piece) }
+        out.push(line)
+    }
+    out
+}
+
+pub fn Lineage.line(l: Lineage, piece: i64) -> Option<u64> { l.of.get_cloned(piece) }
+
+/// The weight of a change of this age, in millionths: halved every 90 days.
+priv fn weight_of(age_ms: i64) -> i64 {
+    if age_ms <= 0 { return 1_000_000 }
+    let halvings = age_ms / HALF_LIFE_MS
+    if halvings >= 30 { return 0 }
+    let weight: i64 = 1_000_000_000_000
+    for _ in 0..halvings { weight = weight / 2 }
+    // The rest of the age by its halves, quarters and so on: the roots of a half, in billionths.
+    let roots: [i64; 10] = [
+        707_106_781, 840_896_415, 917_004_043, 957_603_281, 978_572_062, 989_228_013, 994_599_423, 997_296_056, 998_647_113, 999_323_327,
+    ]
+    let rest = age_ms % HALF_LIFE_MS
+    let part = HALF_LIFE_MS / 2
+    for root in roots {
+        if rest >= part {
+            weight = weight / 1_000 * root / 1_000_000
+            rest -= part
+        }
+        part = part / 2
+    }
+    weight / 1_000_000
+}
+
+@derive(Copy)
+priv struct Tally {
+    /// Whether something of it was seen in the history.
+    met: bool,
+    /// The last commit that counted for it, and the one that created it.
+    last: i64,
+    created: i64,
+    changes: i64,
+    /// In millionths.
+    recent: i64,
+    fixes: i64,
+    unclear: i64,
+}
+
+/// The counts of the elements, whose ids are their places.
+pub struct Tallies {
+    priv parents: Vec<Option<u64>>,
+    /// Whether the element is written in a file, and so has a creation of its own.
+    priv written: Vec<bool>,
+    priv counts: Vec<Tally>,
+}
+
+pub fn Tallies.new() -> Tallies { Tallies { parents: [], written: [], counts: [] } }
+
+pub fn Tallies.add(mut t: Tallies, parent: Option<u64>, written: bool) {
+    t.parents.push(parent)
+    t.written.push(written)
+    t.counts.push(Tally { met: false, last: 0, created: 0, changes: 0, recent: 0, fixes: 0, unclear: 0 })
+}
+
+/// Says that a commit created the element. All that one commit created comes before its other changes.
+pub fn Tallies.create(mut t: Tallies, element: u64, commit: i64) {
+    t.counts[element].met = true
+    t.counts[element].created = commit
+}
+
+pub fn Tallies.meet(mut t: Tallies, element: u64) { t.counts[element].met = true }
+
+/// Counts a commit for an element and all it is in, once for each. The one that created an element is no
+/// change of it, and what is not written in a file was created by the first commit that has something in it.
+pub fn Tallies.bump(mut t: Tallies, element: u64, commit: ReachedCommit, weight: i64) {
+    let at: Option<u64> = .Some(element)
+    loop {
+        let .Some(i) = at else { return }
+        // What it is in was counted with it.
+        if t.counts[i].last == commit.id { return }
+        t.counts[i].last = commit.id
+        if !t.written[i] && !t.counts[i].met { t.counts[i].created = commit.id }
+        t.counts[i].met = true
+        if t.counts[i].created != commit.id {
+            t.counts[i].changes += 1
+            t.counts[i].recent += weight
+            if commit.fix { t.counts[i].fixes += 1 }
+            if commit.unclear { t.counts[i].unclear += 1 }
+        }
+        at = t.parents[i]
+    }
+}
+
+/// How many in a thousand of `values` are lower, for each of them.
+priv fn ranks(values: Vec<i64>) -> Vec<i64> {
+    let sorted = values.clone()
+    sorted.sort()
+    let first: std.BTreeMap<i64, u64> = std.BTreeMap.new()
+    for i in 0..sorted.len() { if !first.contains(sorted[i]) { first.insert(sorted[i], i) } }
+    let out: Vec<i64> = []
+    for value in values { out.push(((first.get_cloned(value) ?? 0) * 1_000 / sorted.len()).to_i64()) }
+    out
+}
+
+@derive(Copy)
+priv struct Span { element: i64, piece: i64, first: i64, last: i64 }
+
+@derive(Copy)
+priv struct CountRow { element: i64, changes: i64, recent: i64, fixes: i64, unclear: i64, hotspot: Option<i64> }
+
+/// Counts the changes of every element of the revision and stores them. False, with the reason logged, when
+/// the commits do not allow it: then nothing of it may be shown.
+pub fn Duty.count_changes(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64, ended: HistoryEnd, until: u64) -> bool needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, sql.Error, std.sys.IoError } {
+    let commits = duty.reached_commits(signals, mut running, ended, until)?
+    let missing: i64 = 0
+    for commit in commits { if commit.pieces is .None { missing += 1 } }
+    if missing > 0 {
+        let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) VALUES ($revision, 'history.pieces', 'too_many', $missing)".exec()?
+        std.sys.Stdio.eprintln("level=warn job=${running.claim.job} changes=not_counted cause=too_many commits=$missing")
+        return false
+    }
+    let elements = duty.counted_elements(signals, mut running, revision, until)?
+    let beside = duty.beside_unread(signals, mut running, until)?
+    let lines = Lineage.new()
+    let nothing = Tallies.new()
+    let no_line: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    let spans: Vec<Span> = []
+    duty.replay(signals, mut running, commits, beside, mut lines, no_line, mut nothing, mut spans, 0, until)?
+    // The element each history led to.
+    let owners: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    let tallies = Tallies.new()
+    let torn: std.BTreeSet<u64> = std.BTreeSet.new()
+    for i in 0..elements.len() {
+        let parent: Option<u64> = match elements[i].parent_id { .Some(id) => .Some(id.to_u64()), .None => .None }
+        tallies.add(parent, elements[i].piece is .Some(_))
+        let .Some(piece) = elements[i].piece else { continue }
+        let .Some(line) = lines.line(piece) else { continue }
+        // Two pieces may share one after a merge: then it is that of the piece that did not leave.
+        if owners.contains(line) && lines.left.contains(piece) { continue }
+        let _ = owners.remove(line)
+        owners.insert(line, i)
+        if lines.torn.contains(line) { let _ = torn.insert(i) }
+    }
+    // Dated by the indexed commit, so that the same revision always says the same. A commit may have been written
+    // long before it was put where it is.
+    let now = sql"SELECT c.committed_at FROM revisions v JOIN commits c ON c.repository_id = v.repository_id AND c.oid = v.commit_oid WHERE v.id = $revision".scalar<i64>()?
+    lines = Lineage.new()
+    duty.replay(signals, mut running, commits, beside, mut lines, owners, mut tallies, mut spans, now, until)?
+    let rows = count_rows(elements, tallies, torn)
+    duty.write_counts(signals, mut running, revision, rows, spans)?
+    true
+}
+
+/// The commits of the revision's history, oldest first.
+priv fn Duty.reached_commits(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, ended: HistoryEnd, until: u64) -> Vec<ReachedCommit> needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, sql.Error, std.sys.IoError } {
+    let gone: std.BTreeSet<i64> = std.BTreeSet.new()
+    for id in ended.gone { let _ = gone.insert(id) }
+    let back = id_array(ended.back.view_of())
+    let repository = running.claim.repository
+    let out: Vec<ReachedCommit> = []
+    let after: i64 = 0
+    loop {
+        duty.keep(signals, mut running)?
+        in_time(until)?
+        let page = sql"SELECT c.id, c.authored_at, r.kind IN ('FIX', 'REVERT') AS fix, r.kind = 'UNKNOWN' AS unclear, r.piece_changes::BIGINT AS pieces FROM commits c JOIN commit_readings r ON r.commit_id = c.id WHERE c.repository_id = $repository AND c.id > $after AND (c.unreachable_since IS NULL OR c.id = ANY(CAST($back AS BIGINT[]))) ORDER BY c.id LIMIT $ELEMENT_PAGE".query_as<ReachedCommit>()?
+        let full = page.len().to_i64() == ELEMENT_PAGE
+        for row in page {
+            after = row.id
+            if !gone.contains(row.id) { out.push(row) }
+        }
+        if !full { return out }
+    }
+}
+
+/// The elements of the repository in the revision, each at the place its id says, with the piece it is.
+priv fn Duty.counted_elements(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64, until: u64) -> Vec<CountedElement> needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, sql.Error, std.sys.IoError } {
+    let repository = running.claim.repository
+    let out: Vec<CountedElement> = []
+    loop {
+        duty.keep(signals, mut running)?
+        in_time(until)?
+        let after = out.len().to_i64()
+        let upto = after + ELEMENT_PAGE
+        let page = sql"SELECT e.id::BIGINT AS id, e.parent_id::BIGINT AS parent_id, p.id AS piece, (e.category = 'CALLABLE' AND NOT e.is_test AND e.origin = 'WRITTEN') AS ranked, e.cognitive::BIGINT AS cognitive FROM elements e LEFT JOIN elements f ON f.revision_id = e.revision_id AND f.id = e.file_id LEFT JOIN history_paths h ON h.repository_id = $repository AND h.path = f.path LEFT JOIN pieces p ON p.path_id = h.id AND p.key = CASE WHEN e.category = 'FILE' THEN '' ELSE e.key END WHERE e.revision_id = $revision AND e.id >= $after AND e.id < $upto AND NOT e.is_external ORDER BY e.id".query_as<CountedElement>()?
+        if page.len() == 0 { return out }
+        for row in page {
+            // Dense from 0, as the tables ask of who writes them.
+            if row.id != out.len().to_i64() { fail sql.Error.Constraint }
+            out.push(row)
+        }
+    }
+}
+
+@derive(sql.Row, Copy)
+priv struct BesidePiece { file: i64, piece: i64 }
+
+/// The declarations of each file of which a version could not be read, by the piece of the file.
+priv fn Duty.beside_unread(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, until: u64) -> std.BTreeMap<i64, Vec<i64>> needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, sql.Error, std.sys.IoError } {
+    let repository = running.claim.repository
+    let out: std.BTreeMap<i64, Vec<i64>> = std.BTreeMap.new()
+    let last = BesidePiece { file: 0, piece: 0 }
+    loop {
+        duty.keep(signals, mut running)?
+        in_time(until)?
+        let page = sql"WITH unread AS MATERIALIZED (SELECT x.piece_id AS id FROM piece_changes x WHERE x.unread UNION SELECT x.moved_from FROM piece_changes x WHERE x.unread AND x.moved_from IS NOT NULL) SELECT f.id AS file, p.id AS piece FROM unread u JOIN pieces f ON f.id = u.id JOIN pieces p ON p.path_id = f.path_id AND p.id <> f.id WHERE f.repository_id = $repository AND (f.id, p.id) > (${last.file}, ${last.piece}) ORDER BY f.id, p.id LIMIT $CHANGE_PAGE".query_as<BesidePiece>()?
+        for row in page {
+            let held = out.remove(row.file) ?? []
+            held.push(row.piece)
+            out.insert(row.file, held)
+            last = row
+        }
+        if page.len().to_i64() < CHANGE_PAGE { return out }
+    }
+}
+
+/// Goes through what all commits did, and counts it for the elements that `owners` names.
+priv fn Duty.replay(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, commits: Vec<ReachedCommit>, beside: std.BTreeMap<i64, Vec<i64>>, mut lines: Lineage, owners: std.BTreeMap<u64, u64>, mut tallies: Tallies, mut spans: Vec<Span>, now: i64, until: u64) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, sql.Error, std.sys.IoError } {
+    let from: u64 = 0
+    // The history each piece had last, and the place of that in `spans`.
+    let places: std.BTreeMap<i64, (u64, u64)> = std.BTreeMap.new()
+    while from < commits.len() {
+        let to = slice_end(from, commits.len(), COMMITS_AT_ONCE)
+        let ids: Vec<i64> = []
+        for commit in commits[from..to] { ids.push(commit.id) }
+        let chosen = id_array(ids.view_of())
+        let at = from
+        let events: Vec<PieceEvent> = []
+        let last: (i64, i64) = (0, 0)
+        loop {
+            duty.keep(signals, mut running)?
+            in_time(until)?
+            let (commit, piece) = last
+            let page = sql"SELECT commit_id, piece_id, moved_from, fate = 'ADDED' AS added, fate = 'REMOVED' AS removed, changed, unread FROM piece_changes WHERE commit_id = ANY(CAST($chosen AS BIGINT[])) AND (commit_id, piece_id) > ($commit, $piece) ORDER BY commit_id, piece_id LIMIT $CHANGE_PAGE".query_as<PieceEvent>()?
+            let torn: u64 = 0
+            for event in page {
+                if torn > TORN_AT_ONCE {
+                    duty.keep(signals, mut running)?
+                    in_time(until)?
+                    torn = 0
+                }
+                if events.len() > 0 && events[0].commit_id != event.commit_id {
+                    torn += take_commit(commits, mut at, events, beside, mut lines, owners, mut tallies, mut spans, mut places, now)
+                    events.clear()
+                }
+                events.push(event)
+                last = (event.commit_id, event.piece_id)
+            }
+            if page.len().to_i64() < CHANGE_PAGE { break }
+        }
+        if events.len() > 0 { let _ = take_commit(commits, mut at, events, beside, mut lines, owners, mut tallies, mut spans, mut places, now) }
+        from = to
+    }
+}
+
+/// Counts what one commit did. `at` moves on to it. Gives how many histories it had to look at because a file
+/// could not be read.
+priv fn take_commit(commits: Vec<ReachedCommit>, mut at: u64, events: Vec<PieceEvent>, beside: std.BTreeMap<i64, Vec<i64>>, mut lines: Lineage, owners: std.BTreeMap<u64, u64>, mut tallies: Tallies, mut spans: Vec<Span>, mut places: std.BTreeMap<i64, (u64, u64)>, now: i64) -> u64 {
+    while at < commits.len() && commits[at].id < events[0].commit_id { at += 1 }
+    if at >= commits.len() { return 0 }
+    let commit = commits[at]
+    let of = lines.step(events.view_of())
+    let looked: u64 = 0
+    for event in events {
+        if !event.unread { continue }
+        for file in [event.piece_id, event.moved_from ?? 0] {
+            for piece in beside.get_cloned(file) ?? [] {
+                lines.tear(piece)
+                looked += 1
+            }
+        }
+    }
+    if owners.len() == 0 { return looked }
+    let weight = weight_of(now - commit.authored_at)
+    for i in 0..events.len() {
+        let piece = events[i].piece_id
+        let owner = owners.get_cloned(of[i])
+        let before = places.get_cloned(piece)
+        let goes_on = match before { .Some((line, _)) => line == of[i], .None => false }
+        // Noted for what is no element's too: it ends the span of what was there before.
+        if !goes_on { places.insert(piece, (of[i], spans.len())) }
+        let .Some(element) = owner else { continue }
+        if events[i].added { tallies.create(element, commit.id) } else { tallies.meet(element) }
+        if goes_on && before is .Some((_, place)) {
+            spans[place].last = commit.id
+        } else {
+            spans.push(Span { element: element.to_i64(), piece: events[i].piece_id, first: commit.id, last: commit.id })
+        }
+    }
+    for i in 0..events.len() {
+        if !events[i].added && !events[i].changed { continue }
+        if owners.get_cloned(of[i]) is .Some(element) { tallies.bump(element, commit, weight) }
+    }
+    looked
+}
+
+/// A row for each element whose history is all there. Only the callables written by hand outside tests
+/// are ranked, among themselves.
+priv fn count_rows(elements: Vec<CountedElement>, tallies: Tallies, torn: std.BTreeSet<u64>) -> Vec<CountRow> {
+    let rows: Vec<CountRow> = []
+    let ranked: Vec<u64> = []
+    let scores: Vec<i64> = []
+    let recents: Vec<i64> = []
+    for i in 0..elements.len() {
+        let count = tallies.counts[i]
+        if !count.met || torn.contains(i) { continue }
+        if elements[i].ranked && elements[i].cognitive is .Some(score) {
+            ranked.push(rows.len())
+            scores.push(score)
+            recents.push((count.recent + 500) / 1_000)
+        }
+        rows.push(CountRow {
+            element: elements[i].id, changes: count.changes, recent: (count.recent + 500) / 1_000, fixes: count.fixes,
+            unclear: count.unclear, hotspot: .None,
+        })
+    }
+    let by_score = ranks(scores)
+    let by_recent = ranks(recents)
+    for i in 0..ranked.len() {
+        rows[ranked[i]].hotspot = .Some(if by_score[i] < by_recent[i] { by_score[i] } else { by_recent[i] })
+    }
+    rows
+}
+
+/// Stores the counts, each batch fenced on the claim, and at last the component that makes them count.
+priv fn Duty.write_counts(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64, rows: Vec<CountRow>, spans: Vec<Span>) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    let most = running.limits.batch_rows
+    let from: u64 = 0
+    while from < rows.len() {
+        duty.keep(signals, mut running)?
+        let to = slice_end(from, rows.len(), most)
+        if !write_count_rows(running, revision, rows[from..to])? { fail halt_of(running)? }
+        from = to
+    }
+    from = 0
+    while from < spans.len() {
+        duty.keep(signals, mut running)?
+        let to = slice_end(from, spans.len(), most)
+        if !write_spans(running, revision, spans[from..to])? { fail halt_of(running)? }
+        from = to
+    }
+    let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, 'changes', $CHANGE_RULES)".exec()?
+}
+
+priv fn write_count_rows(running: Running, revision: i64, rows: [CountRow]) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> bool {
+        provide { sql.InTx(tx.id()) } {
+            if !held(running.claim, now_ms(), running.limits.lease_ms)? { return false }
+            insert_count_rows(revision, rows)?
+        }
+        true
+    })?
+}
+
+priv fn insert_count_rows(revision: i64, rows: [CountRow]) needs { sql.Db } fails { sql.Error } {
+    let columns: Vec<str> = ["revision_id", "element_id", "changes", "recent", "fixes", "unknown", "hotspot"]
+    let _ = sql.insert_many("element_changes", columns.view_of(), rows, |row, mut values| {
+        values.push(sql.int(revision))
+        values.push(sql.int(row.element))
+        values.push(sql.int(row.changes))
+        values.push(sql.int(row.recent))
+        values.push(sql.int(row.fixes))
+        values.push(sql.int(row.unclear))
+        values.push(match row.hotspot { .Some(rank) => sql.int(rank), .None => sql.null() })
+    })?
+}
+
+priv fn write_spans(running: Running, revision: i64, rows: [Span]) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> bool {
+        provide { sql.InTx(tx.id()) } {
+            if !held(running.claim, now_ms(), running.limits.lease_ms)? { return false }
+            insert_spans(revision, rows)?
+        }
+        true
+    })?
+}
+
+priv fn insert_spans(revision: i64, rows: [Span]) needs { sql.Db } fails { sql.Error } {
+    let columns: Vec<str> = ["revision_id", "element_id", "piece_id", "first_commit", "last_commit"]
+    let _ = sql.insert_many("element_pieces", columns.view_of(), rows, |row, mut values| {
+        values.push(sql.int(revision))
+        values.push(sql.int(row.element))
+        values.push(sql.int(row.piece))
+        values.push(sql.int(row.first))
+        values.push(sql.int(row.last))
+    })?
+}
