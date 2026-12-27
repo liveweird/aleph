@@ -351,6 +351,10 @@ test "a folder that was swapped for another is told apart" {
         let before = Inspection.new(root, "repo", Limits.standard())
         let again = Inspection.new(root, "repo", Limits.standard())
         assert before.same_as(again)
+        let held = Held.open(root, before)?
+        // The mounted folder, the repository and its git directory.
+        assert held.folders.len() == 3 && before.identity.len() == 3
+        held.close()
         // Should a link appear between the walk and this look: where it leads must be under the
         // mounted folder, and a folder whose name only begins the same is not.
         std.sys.Fs.make_dir_all("${root}-beside")?
@@ -362,6 +366,14 @@ test "a folder that was swapped for another is told apart" {
         let _ = git_in(root, ["clone", "-q", "${root}/../kept", "repo"])?
         let after = Inspection.new(root, "repo", Limits.standard())
         assert after.problem.is_none() && !before.same_as(after)
+        let swapped: Result<Held, Failure> = try Held.open(root, before)
+        match move swapped {
+            .Ok(wrong) => {
+                wrong.close()
+                assert false
+            },
+            .Err(found) => { assert problem_code(found.problem) == "REPOSITORY_CHANGED" },
+        }
         // Back in its place, it is the same again: what happened in between is not seen.
         std.sys.Fs.rename(path, "${root}/../clone")?
         std.sys.Fs.rename("${root}/../kept", path)?

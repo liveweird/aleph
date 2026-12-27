@@ -25,6 +25,11 @@ The scan's verdict counts for nothing here: the folder may have changed since. E
 | The object format is one the library reads | `REPOSITORY_UNSUPPORTED` |
 | After the last file, all of the above still holds and the folders are the very same ones | `REPOSITORY_CHANGED` |
 
+The job holds these folders open from the first check to the last (`Held` in `gitrepo.blood`). File sharing on a Mac
+makes up the ids of what is in a shared folder, and OrbStack was seen to give a folder that nobody had open another one
+within a minute or two: jobs of 80 seconds and more then ended with `REPOSITORY_CHANGED` although nothing had changed. With 21
+folders of a busy machine, 6 of the 10 that nobody held had another id after 55 seconds, and none of the 11 held ones.
+
 The last check sees what is there at that moment. It does not see that `objects` or `refs` were swapped for links and
 back again during the job (`security.md` "What the index job checks").
 
@@ -267,8 +272,7 @@ peaked at 120 MiB.
 | Modified Kotlin files compared | 2,145 | 3,103 | 2,104 |
 
 With nothing new it takes 1 ms. The worker's container was seen at no more than 120 MiB, and both tables take 1.2 MB for
-the three projects. One of the seven readings of a whole history ended with `REPOSITORY_CHANGED`, although nobody had
-changed the folder; the next job published. Why is not known (`BACKLOG.md`).
+the three projects.
 
 **At the size of the limits** only the tables were tried, with 200,000 generated commits and 5 million changes: 1.0 GB,
 most of it `commit_changes`. Marking 5,000 commits took 1.2 s, so 2,000 go in one statement. A rewrite that leaves all
