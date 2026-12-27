@@ -48,6 +48,11 @@ pub struct ElementKind {
     pub category: ElementCategory,
     /// Whether an element of this kind may have no container.
     pub at_top: bool,
+    /// Declared outside the repository. Nothing that counts the repository counts it.
+    pub external: bool,
+    /// A module that only splits the module around it, such as a set of sources. The module level
+    /// looks past it.
+    pub part_of_module: bool,
     /// The kinds that can directly hold this one, of this plugin or of one it builds on.
     pub contained_in: Vec<str>,
 }
@@ -126,31 +131,50 @@ fn note_kind(plugin: str, kind: str, mut kinds: Vec<str>, mut problems: Vec<str>
     kinds.push(kind.clone())
 }
 
-/// The word after a plugin's prefix, with the category one kind gave it.
+/// The word after a plugin's prefix, with the category one kind gave it and where that holds.
 priv struct Word {
     word: str,
     category: str,
     kind: str,
+    roots: Vec<str>,
 }
 
-/// One word means one thing: plugins that name a kind alike give it one category.
+/// One word means one thing. A relation means it in every plugin. An element word means it among
+/// plugins that share a root: two unrelated families may each have their own.
 fn check_words(plugins: [Plugin], mut problems: Vec<str>) {
     let elements: Vec<Word> = []
     let dependencies: Vec<Word> = []
+    let everywhere: Vec<str> = [""]
     for p in plugins {
-        for k in p.element_kinds { note_word(p.id, k.id, "${k.category}", mut elements, mut problems) }
-        for k in p.dependency_kinds { note_word(p.id, k.id, "${k.category}", mut dependencies, mut problems) }
+        let roots = roots_of(plugins, p, bases_of(plugins, p.id))
+        for k in p.element_kinds { note_word(p.id, k.id, "${k.category}", roots, mut elements, mut problems) }
+        for k in p.dependency_kinds {
+            note_word(p.id, k.id, "${k.category}", everywhere, mut dependencies, mut problems)
+        }
     }
 }
 
-fn note_word(plugin: str, kind: str, category: str, mut seen: Vec<Word>, mut problems: Vec<str>) {
+fn note_word(plugin: str, kind: str, category: str, roots: Vec<str>, mut seen: Vec<Word>, mut problems: Vec<str>) {
     let word = kind.replace("$plugin.", "")
     for known in seen {
-        if known.word != word { continue }
-        if known.category != category { problems.push("kind $kind is $category, but ${known.kind} is ${known.category}") }
-        return
+        if known.word != word || known.category == category || !overlap(known.roots, roots) { continue }
+        problems.push("kind $kind is $category, but ${known.kind} is ${known.category}")
+        break
     }
-    seen.push(Word { word, category: category.clone(), kind: kind.clone() })
+    seen.push(Word { word, category: category.clone(), kind: kind.clone(), roots: copy_of(roots) })
+}
+
+fn overlap(first: Vec<str>, second: Vec<str>) -> bool {
+    for id in first {
+        if second.contains(id) { return true }
+    }
+    false
+}
+
+fn copy_of(ids: Vec<str>) -> Vec<str> {
+    let copy: Vec<str> = []
+    for id in ids { copy.push(id.clone()) }
+    copy
 }
 
 /// One file has one reader.
@@ -169,15 +193,35 @@ fn check_role(plugins: [Plugin], p: Plugin, bases: Vec<str>, mut problems: Vec<s
     match p.role {
         .Language => {
             if p.syntax is .None { problems.push("language ${p.id} has no syntax contract") }
+            check_platforms(plugins, p, mut problems)
         },
         .Platform => {
             if p.syntax is .Some(_) { problems.push("platform ${p.id} reads no syntax trees") }
+            check_claims_no_files(p, "platform", mut problems)
             if p.builds_on.len() > 0 { problems.push("platform ${p.id} must be the root of its chain") }
         },
         .Framework => {
             if p.syntax is .Some(_) { problems.push("framework ${p.id} reads no syntax trees") }
+            check_claims_no_files(p, "framework", mut problems)
             if !can_have_language(plugins, bases) { problems.push("framework ${p.id} requires no language") }
         },
+    }
+}
+
+/// A language builds on platforms only.
+fn check_platforms(plugins: [Plugin], p: Plugin, mut problems: Vec<str>) {
+    for base in p.builds_on {
+        for q in plugins {
+            if q.id == base && !(q.role is .Platform) {
+                problems.push("language ${p.id} builds on $base, which is no platform")
+            }
+        }
+    }
+}
+
+fn check_claims_no_files(p: Plugin, role: str, mut problems: Vec<str>) {
+    if p.file_extensions.len() > 0 {
+        problems.push("$role ${p.id} claims a file extension, and only a language reads files")
     }
 }
 
@@ -192,29 +236,41 @@ fn can_have_language(plugins: [Plugin], bases: Vec<str>) -> bool {
     false
 }
 
-/// `builds_on` names known plugins, has no cycle and ends in one root. A language also finds a kind
-/// for its files and one for its modules somewhere on the way there.
+/// `builds_on` names known plugins and has no cycle. A language or a platform ends in one root; a
+/// framework may span several. A language also finds a kind for its files and one for its modules
+/// somewhere on the way there.
 fn check_chain(plugins: [Plugin], p: Plugin, bases: Vec<str>, mut problems: Vec<str>) {
     for r in p.builds_on {
         if !is_declared(plugins, r) { problems.push("plugin ${p.id} requires unknown plugin $r") }
     }
     if bases.contains(p.id) { problems.push("plugin ${p.id} builds on itself") }
-    let roots: Vec<str> = []
+    let roots = roots_of(plugins, p, bases)
     let files = false
     let modules = false
     for q in plugins {
         if q.id != p.id && !bases.contains(q.id) { continue }
-        if q.builds_on.len() == 0 && !roots.contains(q.id) { roots.push(q.id.clone()) }
         for k in q.element_kinds {
             if k.category is .File { files = true }
             if k.category is .Module { modules = true }
         }
     }
-    if roots.len() > 1 { problems.push("plugin ${p.id} builds on several roots: ${std.text.join(roots, ", ")}") }
+    if roots.len() > 1 && !(p.role is .Framework) {
+        problems.push("plugin ${p.id} builds on several roots: ${std.text.join(roots, ", ")}")
+    }
     if p.role is .Language {
         if !files { problems.push("language ${p.id} has no kind for a file") }
         if !modules { problems.push("language ${p.id} has no kind for a module") }
     }
+}
+
+/// The plugins that build on nothing, among a plugin and its bases.
+fn roots_of(plugins: [Plugin], p: Plugin, bases: Vec<str>) -> Vec<str> {
+    let roots: Vec<str> = []
+    for q in plugins {
+        if q.id != p.id && !bases.contains(q.id) { continue }
+        if q.builds_on.len() == 0 && !roots.contains(q.id) { roots.push(q.id.clone()) }
+    }
+    roots
 }
 
 /// The ids a plugin builds on, directly or through others. It holds `id` itself only on a cycle.
@@ -248,6 +304,9 @@ fn check_containment(plugins: [Plugin], p: Plugin, bases: Vec<str>, mut problems
         if k.at_top && !(k.category is .Module) {
             problems.push("kind ${k.id} sits at the top, and only a module can")
         }
+        if k.part_of_module && !(k.category is .Module) {
+            problems.push("kind ${k.id} is part of a module, and only a module can be")
+        }
         for c in k.contained_in {
             let found = false
             for q in plugins {
@@ -256,6 +315,9 @@ fn check_containment(plugins: [Plugin], p: Plugin, bases: Vec<str>, mut problems
                     found = true
                     if q.id != p.id && !bases.contains(q.id) {
                         problems.push("kind ${k.id} sits in $c of ${q.id}, which ${p.id} does not build on")
+                    }
+                    if k.external && !holder.external {
+                        problems.push("kind ${k.id} is external and cannot sit in $c, which is not")
                     }
                     if !holds(holder.category, k.category) {
                         problems.push("kind ${k.id} cannot sit in $c: ${holder.category} does not hold ${k.category}")
@@ -272,9 +334,9 @@ fn check_containment(plugins: [Plugin], p: Plugin, bases: Vec<str>, mut problems
 fn holds(holder: ElementCategory, held: ElementCategory) -> bool {
     match held {
         .Module => holder is .Module,
-        .Namespace => holder is .Module | .Namespace | .File,
+        .Namespace => holder is .Module | .Namespace | .File | .Callable,
         .File => holder is .Module | .Namespace,
-        .Extension => holder is .Namespace | .File | .Callable,
+        .Extension => holder is .Namespace | .File | .Type | .Callable | .Value,
         .Type => holds_declarations(holder),
         .Callable => holds_declarations(holder),
         .Value => holds_declarations(holder),

@@ -16,31 +16,49 @@ pub fn manifest() -> aleph.core.Plugin {
 }
 
 fn element(id: str, category: aleph.core.ElementCategory, move contained_in: Vec<str>) -> aleph.core.ElementKind {
-    aleph.core.ElementKind { id: id.clone(), category, at_top: false, contained_in }
+    aleph.core.ElementKind {
+        id: id.clone(), category, at_top: false, external: false, part_of_module: false, contained_in,
+    }
 }
 
-fn top(id: str, move contained_in: Vec<str>) -> aleph.core.ElementKind {
-    aleph.core.ElementKind { id: id.clone(), category: .Module, at_top: true, contained_in }
+fn module_kind(id: str) -> aleph.core.ElementKind { element(id, .Module, ["jvm.gradle_module"]) }
+
+fn at_top(move kind: aleph.core.ElementKind) -> aleph.core.ElementKind {
+    kind.at_top = true
+    kind
 }
 
-/// A declaration outside the repository: it sits in an external package or type.
-fn external(id: str, category: aleph.core.ElementCategory) -> aleph.core.ElementKind {
-    element(id, category, ["jvm.external_package", "jvm.external_type"])
+/// A module that only splits the one around it.
+fn part(move kind: aleph.core.ElementKind) -> aleph.core.ElementKind {
+    kind.part_of_module = true
+    kind
+}
+
+/// Code outside the repository.
+fn external(id: str, category: aleph.core.ElementCategory, move contained_in: Vec<str>) -> aleph.core.ElementKind {
+    let kind = element(id, category, contained_in)
+    kind.external = true
+    kind
+}
+
+/// A declaration in an external package or type.
+fn declared_outside(id: str, category: aleph.core.ElementCategory) -> aleph.core.ElementKind {
+    external(id, category, ["jvm.external_package", "jvm.external_type"])
 }
 
 fn element_kinds() -> Vec<aleph.core.ElementKind> {
     [
-        top("jvm.gradle_module", ["jvm.gradle_module"]),
-        element("jvm.source_set", .Module, ["jvm.gradle_module"]),
+        at_top(module_kind("jvm.gradle_module")),
+        part(module_kind("jvm.source_set")),
         // Files outside any source set.
-        top("jvm.loose_sources", ["jvm.gradle_module"]),
+        at_top(part(module_kind("jvm.loose_sources"))),
         // A package is not nested in another one: `a.b` and `a` are unrelated to the compiler.
         element("jvm.package", .Namespace, ["jvm.source_set", "jvm.loose_sources"]),
         // External packages that share their first two name parts.
-        top("jvm.external_group", []),
-        element("jvm.external_package", .Namespace, ["jvm.external_group"]),
-        external("jvm.external_type", .Type),
-        external("jvm.external_callable", .Callable),
-        external("jvm.external_value", .Value),
+        at_top(external("jvm.external_group", .Module, [])),
+        external("jvm.external_package", .Namespace, ["jvm.external_group"]),
+        declared_outside("jvm.external_type", .Type),
+        declared_outside("jvm.external_callable", .Callable),
+        declared_outside("jvm.external_value", .Value),
     ]
 }

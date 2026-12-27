@@ -1,12 +1,18 @@
 namespace aleph.core
 
 fn element(id: str, category: ElementCategory, holder: str) -> ElementKind {
-    ElementKind { id: id.clone(), category, at_top: false, contained_in: [holder.clone()] }
+    ElementKind {
+        id: id.clone(), category, at_top: false, external: false, part_of_module: false,
+        contained_in: [holder.clone()],
+    }
 }
 
-fn root_module(id: str) -> ElementKind {
-    ElementKind { id: id.clone(), category: .Module, at_top: true, contained_in: [] }
+/// A kind that sits at the top only.
+fn at_top(id: str, category: ElementCategory) -> ElementKind {
+    ElementKind { id: id.clone(), category, at_top: true, external: false, part_of_module: false, contained_in: [] }
 }
+
+fn root_module(id: str) -> ElementKind { at_top(id, .Module) }
 
 /// A platform: modules and namespaces.
 fn platform(id: str) -> Plugin {
@@ -35,6 +41,14 @@ fn framework(id: str, move builds_on: Vec<str>, holder: str) -> Plugin {
     }
 }
 
+/// A language with no platform: it is the root of its own chain.
+fn alone(id: str) -> Plugin {
+    let p = language(id)
+    p.builds_on = []
+    p.element_kinds = [root_module("$id.module"), element("$id.file", .File, "$id.module")]
+    p
+}
+
 /// The problems of a platform, a language on it and one more plugin.
 fn beside(move extra: Plugin) -> Vec<str> { validate([platform("p"), language("a"), extra]) }
 
@@ -43,10 +57,12 @@ test "a platform, languages on it and a framework built on them fit together" {
 }
 
 test "a language can be the root of its own chain" {
-    let p = language("r")
-    p.builds_on = []
-    p.element_kinds = [root_module("r.module"), element("r.file", .File, "r.module")]
-    assert validate([p]) == []
+    assert validate([alone("r")]) == []
+}
+
+test "the order plugins are listed in does not matter" {
+    assert validate([language("a"), platform("p")]) == []
+    assert validate([framework("web", ["a"], "a.class"), language("a"), platform("p")]) == []
 }
 
 test "a plugin declared twice is reported with its kinds and extensions" {
@@ -63,13 +79,34 @@ test "a kind must carry its plugin's id" {
     assert beside(p) == ["kind a.writes must start with b."]
 }
 
-test "plugins that name a kind alike give it one category" {
+/// A language on `p` whose `package` is a type, unlike the platform's.
+fn odd_package() -> Plugin {
     let p = language("b")
     p.element_kinds.push(element("b.package", .Type, "b.file"))
-    p.dependency_kinds = [DependencyKind { id: "b.calls", category: .Access }]
-    assert beside(p) == [
+    p
+}
+
+test "plugins that share a root and name a kind alike give it one category" {
+    assert beside(odd_package()) == ["kind b.package is ElementCategory.Type, but p.package is ElementCategory.Namespace"]
+    // The same word under an unrelated root came first, and hides nothing.
+    let other = alone("r")
+    other.element_kinds.push(element("r.package", .Module, "r.module"))
+    assert validate([other, platform("p"), language("a"), odd_package()]) == [
         "kind b.package is ElementCategory.Type, but p.package is ElementCategory.Namespace",
-        "kind b.calls is DependencyCategory.Access, but a.calls is DependencyCategory.Call",
+    ]
+}
+
+test "unrelated roots may each give an element word their own category" {
+    let other = alone("r")
+    other.element_kinds.push(element("r.package", .Module, "r.module"))
+    assert validate([platform("p"), language("a"), other]) == []
+}
+
+test "a dependency word has one category in every plugin" {
+    let other = alone("r")
+    other.dependency_kinds = [DependencyKind { id: "r.calls", category: .Access }]
+    assert validate([platform("p"), language("a"), other]) == [
+        "kind r.calls is DependencyCategory.Access, but a.calls is DependencyCategory.Call",
     ]
 }
 
@@ -89,6 +126,21 @@ test "a language has a syntax contract" {
     let p = language("b")
     p.syntax = .None
     assert beside(p) == ["language b has no syntax contract"]
+}
+
+test "a language builds on platforms only" {
+    let p = language("b")
+    p.builds_on = ["a"]
+    assert beside(p) == ["language b builds on a, which is no platform"]
+}
+
+test "only a language claims files" {
+    let q = platform("q")
+    q.file_extensions = [".q"]
+    assert beside(q) == ["platform q claims a file extension, and only a language reads files"]
+    let web = framework("web", ["a"], "a.class")
+    web.file_extensions = [".web"]
+    assert beside(web) == ["framework web claims a file extension, and only a language reads files"]
 }
 
 test "a platform reads no syntax trees and builds on nothing" {
@@ -123,29 +175,29 @@ test "a required plugin must exist" {
 }
 
 test "a cycle in what plugins build on is reported for every plugin on it" {
-    let first = language("b")
-    first.builds_on = ["p", "c"]
-    let second = language("c")
-    second.builds_on = ["b"]
-    assert validate([platform("p"), first, second]) == ["plugin b builds on itself", "plugin c builds on itself"]
+    let plugins: Vec<Plugin> = [
+        platform("p"), language("a"), framework("x", ["a", "y"], "a.class"), framework("y", ["x"], "a.class"),
+    ]
+    assert validate(plugins) == ["plugin x builds on itself", "plugin y builds on itself"]
 }
 
-test "a chain has one root" {
-    let p = framework("web", ["a", "r"], "a.class")
-    let other = language("r")
-    other.builds_on = []
-    other.element_kinds = [root_module("r.module"), element("r.file", .File, "r.module")]
-    assert validate([platform("p"), language("a"), other, p]) == ["plugin web builds on several roots: p, r"]
+test "a language has one root" {
+    let p = language("b")
+    p.builds_on = ["p", "q"]
+    assert validate([platform("p"), platform("q"), p]) == ["plugin b builds on several roots: p, q"]
+}
+
+test "a framework may span several roots" {
+    assert validate([platform("p"), language("a"), alone("r"), framework("web", ["a", "r"], "a.class")]) == []
 }
 
 test "a language has a kind for files and one for modules" {
     let no_file = language("b")
     no_file.element_kinds = [element("b.class", .Type, "p.package")]
     assert validate([platform("p"), no_file]) == ["language b has no kind for a file"]
-    let alone = language("b")
-    alone.builds_on = []
-    alone.element_kinds = [ElementKind { id: "b.file", category: .File, at_top: false, contained_in: ["b.file"] }]
-    assert validate([alone]) == [
+    let no_module = alone("b")
+    no_module.element_kinds = [element("b.file", .File, "b.file")]
+    assert validate([no_module]) == [
         "language b has no kind for a module", "kind b.file cannot sit in b.file: ElementCategory.File does not hold ElementCategory.File",
         "kind b.file has no way to the top",
     ]
@@ -170,8 +222,32 @@ test "a kind cannot sit in a category that does not hold it" {
 
 test "only a module can sit at the top" {
     let p = language("b")
-    p.element_kinds.push(ElementKind { id: "b.stray", category: .Type, at_top: true, contained_in: [] })
+    p.element_kinds.push(at_top("b.stray", .Type))
     assert beside(p) == ["kind b.stray sits at the top, and only a module can"]
+}
+
+test "only a module can be part of a module" {
+    let p = language("b")
+    let part = element("b.part", .Type, "b.file")
+    part.part_of_module = true
+    p.element_kinds.push(part)
+    assert beside(p) == ["kind b.part is part of a module, and only a module can be"]
+}
+
+test "an external kind sits only at the top or in an external kind" {
+    let p = language("b")
+    let group = root_module("b.group")
+    group.external = true
+    let inside = element("b.inside", .Module, "b.group")
+    inside.external = true
+    p.element_kinds.push(group)
+    p.element_kinds.push(inside)
+    assert beside(p) == []
+    let q = language("b")
+    let stray = element("b.stray", .Type, "b.file")
+    stray.external = true
+    q.element_kinds.push(stray)
+    assert beside(q) == ["kind b.stray is external and cannot sit in b.file, which is not"]
 }
 
 test "kinds that only hold each other have no way to the top" {
@@ -193,9 +269,9 @@ fn holders_of(held: ElementCategory) -> Vec<str> {
 
 test "the table of which category holds which" {
     assert holders_of(.Module) == ["Module"]
-    assert holders_of(.Namespace) == ["Module", "Namespace", "File"]
+    assert holders_of(.Namespace) == ["Module", "Namespace", "File", "Callable"]
     assert holders_of(.File) == ["Module", "Namespace"]
-    assert holders_of(.Extension) == ["Namespace", "File", "Callable"]
+    assert holders_of(.Extension) == ["Namespace", "File", "Type", "Callable", "Value"]
     let declared: Vec<str> = ["Namespace", "File", "Type", "Extension", "Callable", "Value"]
     assert holders_of(.Type) == declared
     assert holders_of(.Callable) == declared

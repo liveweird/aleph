@@ -5,8 +5,12 @@ which case the owner may still change it. A reversed decision stays, marked as r
 
 | Date | Decision | Why | By |
 |---|---|---|---|
+| 2026-12-27 | A framework's dependencies count in neutral graphs, at the language element that holds their end. Its elements do not count. | A bean injected into another is real coupling; the bean itself is a class that is already counted. | Claude |
+| 2026-12-27 | An element kind says whether it is external. Neutral counts take only non-external elements of languages and platforms. | External elements exist to end a dependency. Counting them, or a framework's beans as fields, would distort sizes and coupling. | Claude |
+| 2026-12-27 | The module level is the nearest module that is not only a part of another, so a source set counts as its Gradle module. Test code is told apart by `is_test`. | Otherwise one module shows as several nodes with its dependencies split between them. | Claude |
+| 2026-12-27 | A framework may build on several roots; a language or a platform has one. | One framework can serve unrelated language families. Modules, packages and name resolution cannot have two owners. | Claude |
 | 2026-12-27 | Aleph first helps people comprehend and measure a codebase. Rules and conventions that it checks come much later. | The owner's order of goals. Rules also need trustworthy facts to check against. | Owner |
-| 2026-12-27 | One relation has one kind name in every plugin, and an element kind takes the language's own word. A word two plugins use has one category. | Kind names are meant to be permanent once an index stores them. | Claude |
+| 2026-12-27 | One relation has one kind name in every plugin, and an element kind takes the language's own word. A dependency word has one category everywhere, an element word among plugins that share a root. | Kind names are meant to be permanent once an index stores them. | Claude |
 | 2026-12-27 | The design is checked against 50,000 files: about 2 million elements and 6 to 10 million stored dependencies. | That fits a large Spring service or a mid-size monorepo. A smaller target would need the same changes later. | Claude, confirmed by the owner |
 | 2026-12-27 | Plugins are platforms, languages or frameworks. Seven element and nine dependency categories; JVM languages share a platform whose kinds are `jvm.*`. | A Java and Kotlin package must be one element. Renaming is cheap only before anything is stored. The owner saw this summary, not each kind name. | Claude, confirmed by the owner |
 | 2026-12-27 | The worker reads one directory, `ALEPH_REPOS_DIR`, mounted read-only into the worker only. An administrator picks from the repositories it found. | The API never receives a path. | Claude, confirmed by the owner |

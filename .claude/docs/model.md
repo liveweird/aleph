@@ -21,9 +21,18 @@ realization, extension, type use, call, access, annotation and wiring. The exact
 "calls" mean different things to a reader. Inheritance takes over an implementation; realization promises a contract.
 Its source is the element where it is written.
 
-**Extension (built).** A block or function that adds to a type declared elsewhere gets a dependency on that type, never
-a second parent. The members of a type are then its children plus the children of what extends it, and nothing is stored
-twice.
+**What is counted (built: the flags; planned: the counts).** Neutral counts take only non-external elements of languages
+and platforms. External elements are there so that a dependency has an end. A framework's elements, such as a bean or an
+endpoint, describe a language element that is already counted, and are never counted as fields or methods.
+
+**Extension and members (built: the dependency; planned: membership).** A block or function that adds to a type declared
+elsewhere gets a dependency of category extension on that type, never a second parent. The members of a type are:
+
+- its children;
+- the children of each element that extends it and is of category extension, such as an `impl` block;
+- each element that extends it and is itself a callable or a value, such as an extension function.
+
+Nothing is stored twice. An extension function declared inside a class is a member of that class and of its receiver.
 
 **Certainty (planned).** Every stored dependency will say how sure it is: **exact**; **container**, the reference lands
 inside the target but the member is not in the source; or **candidate**, one of several it may reach. A name that syntax
@@ -32,7 +41,10 @@ alone cannot resolve stays visible as unresolved, with the reason. Aleph never g
 **Levels and roll-up (planned).** A dependency between two containers is the sum of the dependencies between what they
 contain, so one graph serves every level. A level groups by the nearest ancestor:
 
-- module, namespace, file: the nearest ancestor of that category, the element itself included;
+- module: the nearest module, the element itself included, that is not only a part of another; where there is none,
+  the outermost module. So a source set counts as its Gradle module, and test code is told apart by `is_test`, not by a
+  node of its own;
+- namespace, file: the nearest ancestor of that category, the element itself included;
 - declaration: the outermost ancestor that is a type, extension, callable or value, which keeps top-level functions;
 - member: the element itself.
 
@@ -60,6 +72,8 @@ How hard a function is to read.
 - A function is judged by its percentile within its own repository, not by a global limit. The median was 1 and the 98th
   percentile 10, with a maximum of 61.
 - Each score opens into the lines that caused it.
+- Code is also written in property accessors and initialisers, enum entries and class headers, so a measure over
+  callables alone would miss it.
 - Code inside lambdas counts for the lambda. Otherwise functions that only register routes lead the list.
 
 ## 3. Change over time (planned)
