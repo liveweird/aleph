@@ -1,0 +1,37 @@
+namespace aleph_api
+
+/// The level a graph scope is at, and whether its insides are a range or had to be walked.
+priv fn scope_of(revision: i64, id: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let .Some(scope) = graph_scope(revision, id)? else { return "none" }
+    let inside: str = match scope.walked {
+        .Some(ids) => ids.clone(),
+        .None => "${scope.id}..${scope.last}",
+    }
+    "${scope.level} ${inside}"
+}
+
+@tag("db")
+test "a scope is at the level of what it is, and holds a range or what a walk finds" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_graph_reads") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_graph_reads")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_sample(revision)?
+
+        assert scope_of(revision, 0)? == "GraphLevel.Module 0..11"
+        assert scope_of(revision, 1)? == "GraphLevel.Module 1..11"
+        assert scope_of(revision, 2)? == "GraphLevel.Namespace 2..11"
+        assert scope_of(revision, 3)? == "GraphLevel.File 3..6"
+        assert scope_of(revision, 4)? == "GraphLevel.Declaration 4..6"
+        assert scope_of(revision, 5)? == "GraphLevel.Member 5..5"
+        assert scope_of(revision, 10)? == "GraphLevel.Member 10..10"
+        assert scope_of(revision, 25)? == "GraphLevel.Namespace {25,26,27}"
+        assert scope_of(revision, 99)? == "none"
+        let totals = revision_references(revision)?
+        assert totals.refs == 32 && totals.unresolved == 4
+        sql.exec_script("DROP SCHEMA t_graph_reads CASCADE")?
+    }
+}

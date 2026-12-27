@@ -1,0 +1,44 @@
+namespace aleph_api
+
+priv fn chosen(query: str) -> str {
+    match choices_param(query, "kind", ["a", "b"]) {
+        .Ok(values) => std.text.join(values, ","),
+        .Err(why) => "refused: ${why}",
+    }
+}
+
+test "a filter takes its parameter any number of times" {
+    assert chosen("") == ""
+    assert chosen("other=a") == ""
+    assert chosen("kind=a") == "a"
+    assert chosen("kind=b&x=1&kind=a&kind=a") == "b,a,a"
+    for query in ["kind=c", "kind=a&kind=c", "kind=", "kind=A"] {
+        assert chosen(query) == "refused: kind is not one of the values this list filters by"
+    }
+    for query in ["kind=%zz", "kind=a%00"] {
+        assert chosen(query) == "refused: kind cannot be read"
+    }
+}
+
+test "a flag is true, false or left out, and an id is a number" {
+    assert flag_param("", "test") is .Ok(.None)
+    assert flag_param("test=true", "test") is .Ok(.Some(true))
+    assert flag_param("test=false", "test") is .Ok(.Some(false))
+    for query in ["test=1", "test=TRUE", "test=", "test=true&test=true"] {
+        assert flag_param(query, "test") is .Err(_)
+    }
+    assert id_param("", "parentId") is .Ok(.None)
+    assert id_param("parentId=0", "parentId") is .Ok(.Some(0))
+    assert id_param("parentId=2147483647", "parentId") is .Ok(.Some(2147483647))
+    for query in ["parentId=-1", "parentId=05", "parentId=x", "parentId=", "parentId=2147483648"] {
+        let .Err(why) = id_param(query, "parentId") else { assert false; return }
+        assert why == "parentId must be a number from 0 to 2147483647"
+    }
+    assert id_param("parentId=1&parentId=1", "parentId") is .Err(_)
+}
+
+test "a set is written as PostgreSQL reads an array" {
+    assert id_array([]) == "{}"
+    assert id_array([3, 1]) == "{3,1}"
+    assert word_array(["TYPE", "VALUE"]) == "{TYPE,VALUE}"
+}

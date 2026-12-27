@@ -1,0 +1,199 @@
+/// The graph operation. Who may call it is in `routes.blood`.
+namespace aleph_api
+
+pub const LEVELS: [str; 5] = ["MODULE", "NAMESPACE", "FILE", "DECLARATION", "MEMBER"]
+pub const CERTAINTIES: [str; 3] = ["EXACT", "CONTAINER", "CANDIDATE"]
+priv const DEFAULT_NODES: u64 = 300
+priv const MAX_NODES: u64 = 500
+
+pub fn graph_level(word: str) -> GraphLevel {
+    if word == "MODULE" { return .Module }
+    if word == "NAMESPACE" { return .Namespace }
+    if word == "FILE" { return .File }
+    if word == "DECLARATION" { return .Declaration }
+    .Member
+}
+
+pub fn level_word(level: GraphLevel) -> str {
+    match level {
+        .Module => "MODULE",
+        .Namespace => "NAMESPACE",
+        .File => "FILE",
+        .Declaration => "DECLARATION",
+        .Member => "MEMBER",
+    }
+}
+
+struct GraphRequest {
+    level: GraphLevel,
+    level_word: str,
+    scope_id: Option<i64>,
+    filter: GraphFilter,
+    limit: i64,
+}
+
+priv fn graph_request(query: str) -> Result<GraphRequest, str> {
+    let given: Option<str> = choice_param(query, "level", LEVELS)?
+    let .Some(word) = given else { return .Err("level is required") }
+    let level = graph_level(word)
+    let scope_id: Option<i64> = id_param(query, "scopeId")?
+    if scope_id is .None && (level == .Declaration || level == .Member) { return .Err("this level needs a scopeId") }
+    let categories: Vec<str> = choices_param(query, "category", DEPENDENCY_CATEGORIES)?
+    let kinds: Vec<str> = choices_param(query, "kind", declared_dependency_kinds())?
+    let certainties: Vec<str> = choices_param(query, "certainty", CERTAINTIES)?
+    let external: Option<bool> = flag_param(query, "external")?
+    let test_code: Option<bool> = flag_param(query, "test")?
+    let .Some(limit) = number_param(query, "limit", DEFAULT_NODES, MAX_NODES) else { return .Err("limit must be one number from 1 to ${MAX_NODES}") }
+    let filter = GraphFilter { categories, kinds, certainties, external, test_code }
+    .Ok(GraphRequest { level, level_word: word.clone(), scope_id, filter, limit: limit.to_i64() })
+}
+
+@derive(std.Json)
+priv struct FrameResponse {
+    id: i64,
+    name: str,
+}
+
+@derive(std.Json)
+priv struct GraphNodeResponse {
+    id: i64,
+    name: str,
+    @std.Json(rename: "qualifiedName") qualified_name: str,
+    kind: str,
+    category: str,
+    external: bool,
+    @std.Json(rename: "test") is_test: bool,
+    @std.Json(omit_empty) parent: Option<FrameResponse>,
+    @std.Json(rename: "fileStatus", omit_empty) file_status: Option<str>,
+    @std.Json(rename: "dependsOn") depends_on: DependencyTotals,
+    @std.Json(rename: "usedBy") used_by: DependencyTotals,
+    unresolved: i64,
+}
+
+@derive(std.Json)
+priv struct EdgeCountResponse {
+    category: str,
+    certainty: str,
+    count: i64,
+}
+
+@derive(std.Json)
+priv struct GraphEdgeResponse {
+    @std.Json(rename: "sourceId") source_id: i64,
+    @std.Json(rename: "targetId") target_id: i64,
+    counts: Vec<EdgeCountResponse>,
+}
+
+@derive(std.Json)
+priv struct GraphResponse {
+    level: str,
+    @std.Json(rename: "scopeId", omit_empty) scope_id: Option<i64>,
+    nodes: Vec<GraphNodeResponse>,
+    @std.Json(rename: "contextNodes") context_nodes: Vec<GraphNodeResponse>,
+    edges: Vec<GraphEdgeResponse>,
+    @std.Json(rename: "totalNodes") total_nodes: i64,
+    truncated: bool,
+    @std.Json(rename: "contextTruncated") context_truncated: bool,
+    @std.Json(rename: "edgesTruncated") edges_truncated: bool,
+    references: i64,
+    unresolved: i64,
+}
+
+priv fn graph_node(element: NodeRecord) -> GraphNodeResponse {
+    let parent: Option<FrameResponse> = match element.parent_id {
+        .Some(id) => .Some(FrameResponse { id, name: element.parent_name.clone() ?? "" }),
+        .None => .None,
+    }
+    GraphNodeResponse {
+        id: element.id, name: element.name.clone(), qualified_name: element.qualified_name.clone(), kind: element.kind.clone(),
+        category: element.category.clone(), external: element.external, is_test: element.is_test, parent,
+        file_status: element.file_status.clone(),
+        depends_on: DependencyTotals { exact: element.out_exact, container: element.out_container, candidate: element.out_candidate },
+        used_by: DependencyTotals { exact: element.in_exact, container: element.in_container, candidate: element.in_candidate },
+        unresolved: element.unresolved,
+    }
+}
+
+priv fn graph_node_list(revision: i64, ids: [i64]) -> Vec<GraphNodeResponse> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<GraphNodeResponse> = []
+    if ids.len == 0 { return out }
+    for element in graph_elements(revision, ids)? { out.push(graph_node(element)) }
+    out
+}
+
+/// One edge for each pair, from rows that come pair by pair.
+priv fn graph_edge_list(rows: [EdgeRecord]) -> Vec<GraphEdgeResponse> {
+    let edges: Vec<GraphEdgeResponse> = []
+    for row in rows {
+        let count = EdgeCountResponse { category: row.category.clone(), certainty: row.certainty.clone(), count: row.places }
+        let last = edges.len()
+        if last > 0 && edges[last - 1].source_id == row.source_id && edges[last - 1].target_id == row.target_id {
+            edges[last - 1].counts.push(count)
+        } else {
+            edges.push(GraphEdgeResponse { source_id: row.source_id, target_id: row.target_id, counts: [count] })
+        }
+    }
+    edges
+}
+
+/// The ends of the edges that are not among the nodes, each once.
+priv fn context_ids(rows: [EdgeRecord], nodes: [i64]) -> Vec<i64> {
+    let seen: std.BTreeSet<i64> = std.BTreeSet.new()
+    for id in nodes { seen.insert(id) }
+    let outside: Vec<i64> = []
+    for row in rows {
+        for end in [row.source_id, row.target_id] {
+            if seen.insert(end) { outside.push(end) }
+        }
+    }
+    outside
+}
+
+pub fn get_graph(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let id: i64 = match path_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    let query: str = match query_of(req) {
+        .Ok(found) => found.clone(),
+        .Err(refusal) => return move refusal,
+    }
+    let asked: GraphRequest = match graph_request(query) {
+        .Ok(found) => move found,
+        .Err(why) => return bad_request(why),
+    }
+    sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
+        provide { sql.InTx(tx.id()) } {
+            one_snapshot()?
+            if find_revision(id)? is .None { return no_such_revision() }
+            read_graph(id, asked)?
+        }
+    })?
+}
+
+priv fn read_graph(id: i64, asked: GraphRequest) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let scope: Option<GraphScope> = match asked.scope_id {
+        .Some(wanted) => {
+            let found: Option<GraphScope> = graph_scope(id, wanted)?
+            if found is .None { return unknown_element("scopeId") }
+            move found
+        },
+        .None => .None,
+    }
+    let total = count_graph_nodes(id, asked.level, scope, asked.filter)?
+    let chosen = most_connected(id, asked.level, scope, asked.filter, asked.limit)?
+    let rows: Vec<EdgeRecord> = if chosen.len() > 0 { graph_edges(id, asked.level, scope, chosen, asked.filter)? } else { [] }
+    let nodes = graph_node_list(id, chosen)?
+    let context = graph_node_list(id, context_ids(rows.view_of(), chosen))?
+    let references: ReferenceTotals = match scope {
+        .Some(inside) => ReferenceTotals { refs: inside.refs, unresolved: inside.unresolved },
+        .None => revision_references(id)?,
+    }
+    let outside_total: i64 = if rows.len() > 0 { rows[0].outside_total } else { 0 }
+    let pair_total: i64 = if rows.len() > 0 { rows[0].pair_total } else { 0 }
+    http.Response.json(200, GraphResponse {
+        level: asked.level_word.clone(), scope_id: asked.scope_id, nodes, context_nodes: context, edges: graph_edge_list(rows.view_of()),
+        total_nodes: total, truncated: total > chosen.len().to_i64(), context_truncated: outside_total > 100,
+        edges_truncated: pair_total > 5000, references: references.refs, unresolved: references.unresolved,
+    })
+}

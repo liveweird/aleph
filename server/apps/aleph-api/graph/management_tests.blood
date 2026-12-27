@@ -1,0 +1,203 @@
+namespace aleph_api
+
+@derive(std.Json)
+priv struct CountBody {
+    category: str,
+    certainty: str,
+    count: i64,
+}
+
+@derive(std.Json)
+priv struct EdgeBody {
+    @std.Json(rename: "sourceId") source_id: i64,
+    @std.Json(rename: "targetId") target_id: i64,
+    counts: Vec<CountBody>,
+}
+
+@derive(std.Json)
+priv struct GraphBody {
+    nodes: Vec<IdBody>,
+    @std.Json(rename: "contextNodes") context_nodes: Vec<IdBody>,
+    edges: Vec<EdgeBody>,
+    @std.Json(rename: "totalNodes") total_nodes: i64,
+    truncated: bool,
+    @std.Json(rename: "contextTruncated") context_truncated: bool,
+    @std.Json(rename: "edgesTruncated") edges_truncated: bool,
+}
+
+priv fn id_list(nodes: [IdBody]) -> str {
+    let ids: Vec<str> = []
+    for node in nodes { ids.push("${node.id}") }
+    std.text.join(ids, ",")
+}
+
+/// A graph in one line, `12,0 [2] 0>12 CALL/EXACT=1 WIRING/EXACT=1; 12>0 ...`: the nodes, the
+/// context nodes and the edges, each in the order answered; or the status of a refusal.
+priv fn drawn(path: str, token: str) -> str needs { http.App } {
+    let res = send(.Get, path, token, "")
+    if res.status != 200 { return "status ${res.status}" }
+    let answered: Option<GraphBody> = try res.json<GraphBody>()
+    let .Some(graph) = answered else { return "unreadable" }
+    let edges: Vec<str> = []
+    for edge in graph.edges.view_of() {
+        let counts: Vec<str> = []
+        for count in edge.counts.view_of() { counts.push("${count.category}/${count.certainty}=${count.count}") }
+        let all = std.text.join(counts, " ")
+        edges.push("${edge.source_id}>${edge.target_id} ${all}")
+    }
+    let joined = std.text.join(edges, "; ")
+    let nodes = id_list(graph.nodes.view_of())
+    let context = id_list(graph.context_nodes.view_of())
+    "${nodes} [${context}] ${joined}"
+}
+
+@tag("db")
+test "a graph is drawn at each level, whole or in a scope, with what its filters count" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_graph_operations") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_graph_operations")?
+        let admin = add_admin("admin@example.test")?
+        let token = session_of(admin)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_sample(revision)?
+        let graph = "/api/v1/revisions/${revision}/graph"
+
+        let into_core = "0>12 CALL/CANDIDATE=4 IMPORT/EXACT=1 WIRING/EXACT=1"
+        let into_library = "0>24 ANNOTATION/EXACT=1 CALL/EXACT=1"
+        assert drawn("${graph}?level=MODULE", token) == "12,0,24 [] ${into_core}; ${into_library}; 12>0 TYPE_USE/EXACT=1"
+        assert drawn("${graph}?level=MODULE&external=false", token) == "12,0 [] ${into_core}; 12>0 TYPE_USE/EXACT=1"
+        assert drawn("${graph}?level=MODULE&external=true", token) == "24 [] "
+        // Test code here never leaves its module, and no module is test code.
+        assert drawn("${graph}?level=MODULE&test=false", token) == "12,0,24 [] ${into_core}; ${into_library}; 12>0 TYPE_USE/EXACT=1"
+        assert drawn("${graph}?level=MODULE&test=true", token) == " [] "
+        assert drawn("${graph}?level=MODULE&category=CALL", token) == "12,0,24 [] 0>24 CALL/EXACT=1; 0>12 CALL/CANDIDATE=4"
+        assert drawn("${graph}?level=MODULE&certainty=CANDIDATE", token) == "12,0,24 [] 0>12 CALL/CANDIDATE=4"
+        assert drawn("${graph}?level=MODULE&kind=kotlin.imports&kind=kotlin.reads", token) == "12,0,24 [] 0>12 IMPORT/EXACT=1"
+        assert drawn("${graph}?level=MODULE&category=CALL&kind=kotlin.imports", token) == "12,0,24 [] "
+        // A kind no row has yet counts nothing.
+        assert drawn("${graph}?level=MODULE&kind=kotlin.writes", token) == "12,0,24 [] "
+
+        let packages = "${graph}?level=NAMESPACE"
+        assert drawn(packages, token) == "13,2,25,21 [] 21>13 CALL/EXACT=2 TYPE_USE/EXACT=1; 2>13 CALL/CANDIDATE=4 IMPORT/EXACT=1 WIRING/EXACT=1; 2>25 ANNOTATION/EXACT=1 CALL/EXACT=1; 13>2 TYPE_USE/EXACT=1"
+        assert drawn("${packages}&test=false&external=false", token) == "13,2 [] 2>13 CALL/CANDIDATE=4 IMPORT/EXACT=1 WIRING/EXACT=1; 13>2 TYPE_USE/EXACT=1"
+        assert drawn("${packages}&test=true", token) == "21 [] "
+        // The most connected first, and the answer says it was cut.
+        let one = send(.Get, "${packages}&limit=1", token, "").body_text()?
+        assert std.text.contains(one, "\"nodes\":[{\"id\":13,") && std.text.ends_with(one, "\"edges\":[],\"totalNodes\":4,\"truncated\":true,\"contextTruncated\":false,\"edgesTruncated\":false,\"references\":32,\"unresolved\":4}")
+
+        // Inside a module, what is outside it is drawn as modules.
+        assert drawn("${packages}&scopeId=12", token) == "13,21 [0] 21>13 CALL/EXACT=2 TYPE_USE/EXACT=1; 0>13 CALL/CANDIDATE=4 IMPORT/EXACT=1 WIRING/EXACT=1; 13>0 TYPE_USE/EXACT=1"
+        assert drawn("${packages}&scopeId=12&external=true", token) == " [] "
+        let inside = send(.Get, "${packages}&scopeId=12", token, "").body_text()?
+        assert std.text.starts_with(inside, "{\"level\":\"NAMESPACE\",\"scopeId\":12,\"nodes\":[{\"id\":13,\"name\":\"bank\",\"qualifiedName\":\"bank\",\"kind\":\"jvm.package\",\"category\":\"NAMESPACE\",\"external\":false,\"test\":false,\"parent\":{\"id\":12,\"name\":\"core\"},\"dependsOn\":{\"exact\":1,\"container\":0,\"candidate\":0},\"usedBy\":{\"exact\":5,\"container\":0,\"candidate\":4},\"unresolved\":1},")
+        assert std.text.ends_with(inside, "\"totalNodes\":2,\"truncated\":false,\"contextTruncated\":false,\"edgesTruncated\":false,\"references\":12,\"unresolved\":2}")
+
+        // Files. A library package is no file, so no edge reaches it at this level.
+        assert drawn("${graph}?level=FILE", token) == "3,7,14,22 [] 7>3 ACCESS/CANDIDATE=1 CALL/CONTAINER=1 CALL/EXACT=3 IMPORT/EXACT=1 TYPE_USE/EXACT=2; 22>14 CALL/EXACT=2 TYPE_USE/EXACT=1; 7>14 WIRING/EXACT=1; 14>3 TYPE_USE/EXACT=1; 3>14 CALL/CANDIDATE=4"
+        assert drawn("${graph}?level=FILE&scopeId=2&category=TYPE_USE", token) == "3,7 [13] 7>3 TYPE_USE/EXACT=2; 13>3 TYPE_USE/EXACT=1"
+        let files = send(.Get, "${graph}?level=FILE&test=true", token, "").body_text()?
+        assert std.text.contains(files, "\"parent\":{\"id\":21,\"name\":\"bank\"},\"fileStatus\":\"SYNTAX_ERRORS\",")
+
+        // Declarations. What a declaration holds counts for it, as the `impl` block's method does.
+        assert drawn("${graph}?level=DECLARATION&scopeId=12", token) == "18,17,15,23 [0] 18>17 ACCESS/EXACT=4 EXTENSION/EXACT=1; 23>18 CALL/EXACT=2; 0>15 CALL/CANDIDATE=2 WIRING/EXACT=1; 15>0 TYPE_USE/EXACT=1; 18>15 REALIZATION/EXACT=1; 23>15 TYPE_USE/EXACT=1; 0>18 CALL/CANDIDATE=2"
+        assert drawn("${graph}?level=DECLARATION&scopeId=12&test=false", token) == "18,17,15 [0] 18>17 ACCESS/EXACT=4 EXTENSION/EXACT=1; 0>15 CALL/CANDIDATE=2 WIRING/EXACT=1; 15>0 TYPE_USE/EXACT=1; 18>15 REALIZATION/EXACT=1; 0>18 CALL/CANDIDATE=2"
+        assert drawn("${graph}?level=DECLARATION&scopeId=12&test=true", token) == "23 [] "
+        // A file's import is in no declaration, so it is left out; the framework's edge is not.
+        assert drawn("${graph}?level=DECLARATION&scopeId=2", token) == "4,8,11 [13,25] 8>4 ACCESS/CANDIDATE=1 CALL/CONTAINER=1 CALL/EXACT=3 TYPE_USE/EXACT=2; 8>25 ANNOTATION/EXACT=1 CALL/EXACT=1; 8>13 WIRING/EXACT=1; 11>8 CALL/EXACT=1; 13>4 TYPE_USE/EXACT=1; 4>13 CALL/CANDIDATE=4"
+
+        // Members, and everything written in them. The file's import of the class is left out: its
+        // source is coarser than a member.
+        assert drawn("${graph}?level=MEMBER&scopeId=4", token) == "4,5,6 [8,18,15] 8>4 CALL/CONTAINER=1 TYPE_USE/EXACT=2; 8>5 CALL/EXACT=3; 15>4 TYPE_USE/EXACT=1; 5>15 CALL/CANDIDATE=2; 5>18 CALL/CANDIDATE=2; 8>6 ACCESS/CANDIDATE=1"
+
+        // A library: walked, not a range, and what it holds is drawn as it.
+        assert drawn("${graph}?level=DECLARATION&scopeId=25", token) == "26 [2] 2>26 ANNOTATION/EXACT=1 CALL/EXACT=1"
+        assert drawn("${graph}?level=MEMBER&scopeId=25", token) == "26,27 [2] 2>26 ANNOTATION/EXACT=1; 2>27 CALL/EXACT=1"
+
+        for query in ["", "level=", "level=CLASS", "level=DECLARATION", "level=MEMBER", "level=FILE&scopeId=99", "level=FILE&scopeId=x", "level=FILE&limit=0", "level=FILE&limit=501", "level=FILE&category=USES", "level=FILE&kind=rust.calls", "level=FILE&certainty=SURE", "level=FILE&external=1", "level=FILE&test=", "level=FILE&level=FILE"] {
+            assert drawn("${graph}?${query}", token) == "status 400"
+        }
+        assert drawn("/api/v1/revisions/2147483647/graph?level=FILE", token) == "status 404"
+        let _ = sql"UPDATE revisions SET status = 'SWEEPING', discarded_at = 200 WHERE id = $revision".exec()?
+        assert drawn("${graph}?level=FILE", token) == "status 404"
+        sql.exec_script("DROP SCHEMA t_graph_operations CASCADE")?
+    }
+}
+
+/// 101 packages that all use package 1, and then 72 of them that each use every other.
+@tag("db")
+test "a graph is bounded, and says what it left out" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_graph_bounds") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_graph_bounds")?
+        let admin = add_admin("admin@example.test")?
+        let token = session_of(admin)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seeded_kind("ELEMENT", "jvm.package", "NAMESPACE")?
+        seeded_kind("DEPENDENCY", "kotlin.imports", "IMPORT")?
+        let _ = sql"INSERT INTO elements (revision_id, id, size, last_id, kind_id, category, is_external, is_test, origin, namespace_id, connections, name, qualified_name, key) SELECT ${revision}, g, 0, g, k.id, k.category, FALSE, FALSE, 'WRITTEN', g, CASE WHEN g = 1 THEN 1000 ELSE 1 END, 'p' || g, 'p' || g, 'p' || g FROM generate_series(1, 102) AS g JOIN kinds AS k ON k.name = 'jvm.package'".exec()?
+        let _ = sql"INSERT INTO dependency_rollups (revision_id, level, source_id, target_id, kind_id, certainty, count, test_count) SELECT ${revision}, 'NAMESPACE', g, 1, k.id, 'EXACT', g, 0 FROM generate_series(2, 102) AS g JOIN kinds AS k ON k.name = 'kotlin.imports'".exec()?
+        let graph = "/api/v1/revisions/${revision}/graph?level=NAMESPACE"
+
+        // Package 1 has 101 users outside itself: the lightest one is left out.
+        let res = send(.Get, "${graph}&scopeId=1", token, "")
+        let scoped = res.json<GraphBody>()?
+        assert scoped.nodes.len() == 1 && scoped.context_nodes.len() == 100 && scoped.edges.len() == 100
+        assert scoped.context_truncated && !scoped.edges_truncated && !scoped.truncated
+        assert scoped.edges[0].source_id == 102 && scoped.edges[99].source_id == 3
+
+        let _ = sql"INSERT INTO dependency_rollups (revision_id, level, source_id, target_id, kind_id, certainty, count, test_count) SELECT ${revision}, 'NAMESPACE', a, b, k.id, 'CONTAINER', 1, 0 FROM generate_series(2, 73) AS a CROSS JOIN generate_series(2, 73) AS b JOIN kinds AS k ON k.name = 'kotlin.imports' WHERE a <> b".exec()?
+        let whole = send(.Get, graph, token, "")
+        let all = whole.json<GraphBody>()?
+        assert all.nodes.len() == 102 && all.context_nodes.len() == 0 && all.edges.len() == 5000
+        assert all.edges_truncated && !all.context_truncated && !all.truncated && all.total_nodes == 102
+        sql.exec_script("DROP SCHEMA t_graph_bounds CASCADE")?
+    }
+}
+
+/// Another writer sweeps the revision after it was found readable and before the rows are read.
+@tag("db")
+test "an answer is whole when the revision is swept while it is being read" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_graph_sweep") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_graph_sweep")?
+        let admin = add_admin("admin@example.test")?
+        let token = session_of(admin)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_sample(revision)?
+        let base = "/api/v1/revisions/${revision}"
+        let readable = "UPDATE revisions SET status = 'READY', discarded_at = NULL WHERE id = ${revision}"
+
+        // For each answer, a statement it reads rows with.
+        for (marker, path) in [("dependency_rollups AS r", "${base}/graph?level=MODULE"), ("SELECT count(*) FROM elements", "${base}/elements?parentId=4"), ("unnest(", "${base}/elements/5")] {
+            sql.exec_script(readable)?
+            let whole = send(.Get, path, token, "").body_text()?
+            let sweep = "UPDATE revisions SET status = 'SWEEPING', discarded_at = 200 WHERE id = ${revision}"
+            // The app is provided inside, so that its statements pass through the other writer.
+            provide { Meanwhile(marker, sweep, "") } {
+                provide { AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+                    let res = send(.Get, path, token, "")
+                    assert res.status == 200 && res.body_text()? == whole
+                }
+            }
+            // The other writer did run: the next request finds the revision gone.
+            assert send(.Get, path, token, "").status == 404
+        }
+        // Rows deleted under the reader are still read, not only a status passed over.
+        sql.exec_script(readable)?
+        let graph = drawn("${base}/graph?level=MODULE", token)
+        let emptied = "UPDATE revisions SET status = 'SWEEPING', discarded_at = 200 WHERE id = ${revision}; DELETE FROM dependency_rollups; DELETE FROM elements"
+        provide { Meanwhile("dependency_rollups AS r", emptied, "") } {
+            provide { AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+                assert drawn("${base}/graph?level=MODULE", token) == graph
+            }
+        }
+        assert sql"SELECT count(*) FROM elements".scalar<i64>()? == 0
+        sql.exec_script("DROP SCHEMA t_graph_sweep CASCADE")?
+    }
+}

@@ -1,0 +1,22 @@
+namespace aleph_api
+
+@tag("db")
+test "references are searched for a name as it is written" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_unbound_reads") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_unbound_reads")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_sample(revision)?
+
+        let filter = UnresolvedFilter { search: .None, source: .None, reasons: [], kinds: [] }
+        assert count_unresolved(revision, filter)? == 3
+        for part in ["\\", "%", "s%l"] {
+            filter.search = .Some(part.clone())
+            assert count_unresolved(revision, filter)? == 0
+        }
+        sql.exec_script("DROP SCHEMA t_unbound_reads CASCADE")?
+    }
+}

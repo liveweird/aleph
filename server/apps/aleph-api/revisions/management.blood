@@ -1,5 +1,5 @@
 /// The operations on revisions. Who may call each is in `routes.blood`. Elements, dependencies and
-/// how references resolved are left out of a revision until the pipeline records them.
+/// how references resolved are left out of a revision that was made without them.
 namespace aleph_api
 
 priv const FILE_STATUSES: [str; 3] = ["INDEXED", "SYNTAX_ERRORS", "SKIPPED"]
@@ -47,6 +47,46 @@ priv struct PluginCount {
 }
 
 @derive(std.Json)
+priv struct ElementCount {
+    category: str,
+    count: i64,
+}
+
+@derive(std.Json)
+priv struct CategoryDependencies {
+    category: str,
+    totals: DependencyTotals,
+}
+
+/// Where references ended: each in one of `exact`, `container`, `candidate`, `external`, `prefix`
+/// and `unresolved`.
+@derive(std.Json)
+priv struct TallyResponse {
+    references: i64,
+    exact: i64,
+    container: i64,
+    candidate: i64,
+    external: i64,
+    prefix: i64,
+    unresolved: i64,
+    @std.Json(rename: "notFound") not_found: i64,
+    @std.Json(rename: "receiverUnknown") receiver_unknown: i64,
+    @std.Json(rename: "tooMany") too_many: i64,
+}
+
+@derive(std.Json)
+priv struct KindTally {
+    kind: str,
+    tally: TallyResponse,
+}
+
+@derive(std.Json)
+priv struct ResolutionResponse {
+    total: TallyResponse,
+    @std.Json(rename: "byKind") by_kind: Vec<KindTally>,
+}
+
+@derive(std.Json)
 priv struct RevisionResponse {
     id: i64,
     @std.Json(rename: "repositoryId") repository_id: i64,
@@ -62,6 +102,9 @@ priv struct RevisionResponse {
     plugins: Vec<PluginCount>,
     bytes: i64,
     lines: i64,
+    @std.Json(omit_empty) elements: Option<Vec<ElementCount>>,
+    @std.Json(omit_empty) dependencies: Option<Vec<CategoryDependencies>>,
+    @std.Json(omit_empty) resolution: Option<ResolutionResponse>,
 }
 
 @derive(std.Json)
@@ -90,6 +133,92 @@ pub fn revision_summary(revision: RevisionSummaryRecord) -> RevisionSummaryRespo
     RevisionSummaryResponse { id: revision.id, commit, indexed_at: revision.indexed_at }
 }
 
+/// Whether the revision was made by reading declarations and binding names. A count of zero has no
+/// row, so the worker marks such a revision with `analysis`; one that holds sums was made so too.
+priv fn analysed(counts: [CountRecord]) -> bool {
+    for count in counts {
+        if count.metric == "analysis" || count.metric == "elements" { return true }
+        if count.metric.starts_with("dependencies.") || count.metric.starts_with("resolution.") { return true }
+    }
+    false
+}
+
+priv fn counted(counts: [CountRecord], metric: str, key: str) -> i64 {
+    for count in counts {
+        if count.metric == metric && count.key == key { return count.value }
+    }
+    0
+}
+
+/// The categories that have elements, in the order of the contract.
+priv fn element_counts(counts: [CountRecord]) -> Vec<ElementCount> {
+    let out: Vec<ElementCount> = []
+    for category in ELEMENT_CATEGORIES {
+        let count = counted(counts, "elements", category)
+        if count > 0 { out.push(ElementCount { category: category.clone(), count }) }
+    }
+    out
+}
+
+priv fn dependency_counts(counts: [CountRecord]) -> Vec<CategoryDependencies> {
+    let out: Vec<CategoryDependencies> = []
+    for category in DEPENDENCY_CATEGORIES {
+        let totals = DependencyTotals {
+            exact: counted(counts, "dependencies.exact", category),
+            container: counted(counts, "dependencies.container", category),
+            candidate: counted(counts, "dependencies.candidate", category),
+        }
+        if totals.exact > 0 || totals.container > 0 || totals.candidate > 0 {
+            out.push(CategoryDependencies { category: category.clone(), totals })
+        }
+    }
+    out
+}
+
+priv fn tally_of(counts: [CountRecord], kind: str) -> TallyResponse {
+    let not_found = counted(counts, "resolution.not_found", kind)
+    let receiver_unknown = counted(counts, "resolution.receiver_unknown", kind)
+    let too_many = counted(counts, "resolution.too_many", kind)
+    TallyResponse {
+        references: counted(counts, "resolution.references", kind),
+        exact: counted(counts, "resolution.exact", kind),
+        container: counted(counts, "resolution.container", kind),
+        candidate: counted(counts, "resolution.candidate", kind),
+        external: counted(counts, "resolution.external", kind),
+        prefix: counted(counts, "resolution.prefix", kind),
+        unresolved: not_found.saturating_add(receiver_unknown).saturating_add(too_many),
+        not_found, receiver_unknown, too_many,
+    }
+}
+
+priv fn TallyResponse.plus(t: TallyResponse, other: TallyResponse) -> TallyResponse {
+    TallyResponse {
+        references: t.references.saturating_add(other.references),
+        exact: t.exact.saturating_add(other.exact),
+        container: t.container.saturating_add(other.container),
+        candidate: t.candidate.saturating_add(other.candidate),
+        external: t.external.saturating_add(other.external),
+        prefix: t.prefix.saturating_add(other.prefix),
+        unresolved: t.unresolved.saturating_add(other.unresolved),
+        not_found: t.not_found.saturating_add(other.not_found),
+        receiver_unknown: t.receiver_unknown.saturating_add(other.receiver_unknown),
+        too_many: t.too_many.saturating_add(other.too_many),
+    }
+}
+
+/// The tally of each dependency kind that had a reference, by kind, and of all of them.
+priv fn resolution_of(counts: [CountRecord]) -> ResolutionResponse {
+    let total = tally_of(counts, "")
+    let by_kind: Vec<KindTally> = []
+    for count in counts {
+        if count.metric != "resolution.references" { continue }
+        let tally = tally_of(counts, count.key)
+        total = total.plus(tally)
+        by_kind.push(KindTally { kind: count.key.clone(), tally })
+    }
+    ResolutionResponse { total, by_kind }
+}
+
 /// The revision with what `counts` says it holds. A count without a row is zero.
 priv fn revision_response(revision: RevisionRecord, counts: [CountRecord], components: [ComponentRecord]) -> RevisionResponse {
     let files = FileTotals { indexed: 0, syntax_errors: 0, skipped: 0, no_language: 0, without_references: 0 }
@@ -115,10 +244,14 @@ priv fn revision_response(revision: RevisionRecord, counts: [CountRecord], compo
     let made_by: Vec<ComponentResponse> = []
     for c in components { made_by.push(ComponentResponse { component: c.component.clone(), version: c.version.clone() }) }
     let commit = CommitResponse { id: revision.commit_oid.clone(), time: revision.commit_time, summary: revision.commit_summary.clone() }
+    let made = analysed(counts)
+    let elements: Option<Vec<ElementCount>> = if made { .Some(element_counts(counts)) } else { .None }
+    let dependencies: Option<Vec<CategoryDependencies>> = if made { .Some(dependency_counts(counts)) } else { .None }
+    let resolution: Option<ResolutionResponse> = if made { .Some(resolution_of(counts)) } else { .None }
     RevisionResponse {
         id: revision.id, repository_id: revision.repository_id, job_id: revision.job_id, status: revision.status.clone(), commit,
         indexed_at: revision.indexed_at, discarded_at: revision.discarded_at, components: made_by, files, skipped, unlisted,
-        plugins, bytes, lines,
+        plugins, bytes, lines, elements, dependencies, resolution,
     }
 }
 

@@ -1,0 +1,159 @@
+/// The elements of a revision. The caller reads them in one snapshot (`one_snapshot`), so a page,
+/// its total and the check that the revision is readable agree.
+namespace aleph_api
+
+priv const ELEMENT_COLUMNS: str = "e.id, e.parent_id, e.name, e.qualified_name, k.name AS kind, e.category, e.is_external AS external, e.is_test, e.origin, e.file_status, f.path, e.size, e.out_exact, e.out_container, e.out_candidate, e.in_exact, e.in_container, e.in_candidate, e.unresolved"
+
+/// An element with its kind `k` and the file `f` it is written in.
+priv const ELEMENT_JOINS: str = "JOIN kinds AS k ON k.id = e.kind_id LEFT JOIN elements AS f ON f.revision_id = e.revision_id AND f.id = e.file_id"
+
+@derive(sql.Row)
+pub struct ElementRecord {
+    pub id: i64,
+    pub parent_id: Option<i64>,
+    pub name: str,
+    pub qualified_name: str,
+    pub kind: str,
+    pub category: str,
+    pub external: bool,
+    pub is_test: bool,
+    pub origin: str,
+    pub file_status: Option<str>,
+    pub path: Option<str>,
+    pub size: i64,
+    pub out_exact: i64,
+    pub out_container: i64,
+    pub out_candidate: i64,
+    pub in_exact: i64,
+    pub in_container: i64,
+    pub in_candidate: i64,
+    pub unresolved: i64,
+}
+
+pub struct ElementFilter {
+    /// Text the name holds, in any case.
+    pub search: Option<str>,
+    pub parent: Option<i64>,
+    /// Empty for every category.
+    pub categories: Vec<str>,
+    /// Empty for every kind.
+    pub kinds: Vec<str>,
+    pub external: Option<bool>,
+    pub test_code: Option<bool>,
+    pub origin: Option<str>,
+}
+
+/// `part` as a `LIKE` pattern that finds it literally, anywhere.
+pub fn holding(part: str) -> str {
+    let escaped = std.text.replace(std.text.replace(std.text.replace(part, "\\", "\\\\"), "%", "\\%"), "_", "\\_")
+    "%${escaped}%"
+}
+
+priv fn element_conditions(filter: ElementFilter) -> Vec<sql.Query> {
+    let conditions: Vec<sql.Query> = []
+    // The database's own collation: the column's compares bytes and folds ASCII letters only, and
+    // the trigram index is on this one.
+    if filter.search is .Some(part) { conditions.push(sql"AND e.name COLLATE \"default\" ILIKE ${holding(part)}") }
+    if filter.parent is .Some(parent) { conditions.push(sql"AND e.parent_id = ${parent}") }
+    if filter.categories.len() > 0 { conditions.push(sql"AND e.category = ANY(CAST(${word_array(filter.categories)} AS TEXT[]))") }
+    if filter.kinds.len() > 0 {
+        conditions.push(sql"AND e.kind_id = ANY(ARRAY(SELECT id FROM kinds WHERE target = 'ELEMENT' AND name = ANY(CAST(${word_array(filter.kinds)} AS TEXT[]))))")
+    }
+    if filter.external is .Some(external) { conditions.push(sql"AND e.is_external = ${external}") }
+    if filter.test_code is .Some(wanted) { conditions.push(sql"AND e.is_test = ${wanted}") }
+    if filter.origin is .Some(origin) { conditions.push(sql"AND e.origin = ${origin}") }
+    conditions
+}
+
+/// The only text that reaches `ORDER BY`.
+priv fn element_order(key: SortKey) -> sql.Query {
+    if key.field == "name" { return if key.descending { sql.frag("e.name DESC, e.id") } else { sql.frag("e.name, e.id") } }
+    if key.field == "qualifiedName" {
+        return if key.descending { sql.frag("e.qualified_name DESC, e.id") } else { sql.frag("e.qualified_name, e.id") }
+    }
+    if key.field == "depIn" { return if key.descending { sql.frag("e.dep_in DESC, e.id") } else { sql.frag("e.dep_in, e.id") } }
+    if key.field == "depOut" { return if key.descending { sql.frag("e.dep_out DESC, e.id") } else { sql.frag("e.dep_out, e.id") } }
+    if key.descending { sql.frag("e.id DESC") } else { sql.frag("e.id") }
+}
+
+pub fn count_elements(revision: i64, filter: ElementFilter) -> i64 needs { sql.Db } fails { sql.Error } {
+    let conditions = sql.join_queries(element_conditions(filter), " ")
+    sql"SELECT count(*) FROM elements AS e WHERE e.revision_id = $revision ${conditions}".scalar<i64>()?
+}
+
+/// The ids of the page are chosen first, so that only its rows are read whole.
+pub fn page_of_elements(revision: i64, filter: ElementFilter, page: PageRequest) -> Vec<ElementRecord> needs { sql.Db } fails { sql.Error } {
+    let conditions = sql.join_queries(element_conditions(filter), " ")
+    let limit = page.page_size.to_i64()
+    let offset = (page.page - 1).to_i64() * limit
+    sql"SELECT ${sql.frag(ELEMENT_COLUMNS)} FROM (SELECT e.revision_id, e.id FROM elements AS e WHERE e.revision_id = $revision ${conditions} ORDER BY ${element_order(page.sort[0])} LIMIT ${limit} OFFSET ${offset}) AS chosen JOIN elements AS e ON e.revision_id = chosen.revision_id AND e.id = chosen.id ${sql.frag(ELEMENT_JOINS)} ORDER BY ${element_order(page.sort[0])}".query_as<ElementRecord>()?
+}
+
+pub fn find_element(revision: i64, id: i64) -> Option<ElementRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT ${sql.frag(ELEMENT_COLUMNS)} FROM elements AS e ${sql.frag(ELEMENT_JOINS)} WHERE e.revision_id = $revision AND e.id = $id".query_opt<ElementRecord>()?
+}
+
+/// What only the page of one element shows.
+@derive(sql.Row)
+pub struct ElementDetailRecord {
+    pub detail: Option<str>,
+    pub visibility: Option<str>,
+    pub abstractness: Option<str>,
+    pub is_mutable: Option<bool>,
+    pub is_static: Option<bool>,
+    pub line_start: Option<i64>,
+    pub line_end: Option<i64>,
+    pub evidence: Option<str>,
+    pub refs: i64,
+    /// Of the file it is written in; none when it is written in none.
+    pub references_read: Option<bool>,
+}
+
+pub fn element_detail(revision: i64, id: i64) -> ElementDetailRecord needs { sql.Db } fails { sql.Error } {
+    sql"SELECT e.detail, e.visibility, e.abstractness, e.is_mutable, e.is_static, e.line_start, e.line_end, e.evidence, e.refs, s.references_read FROM elements AS e LEFT JOIN elements AS f ON f.revision_id = e.revision_id AND f.id = e.file_id LEFT JOIN files AS s ON s.revision_id = f.revision_id AND s.path = f.path WHERE e.revision_id = $revision AND e.id = $id".query_one<ElementDetailRecord>()?
+}
+
+@derive(sql.Row)
+priv struct WordRecord {
+    word: str,
+}
+
+/// The element's modifiers, as written.
+pub fn element_modifiers(revision: i64, id: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows: Vec<WordRecord> = sql"SELECT m.word FROM elements AS e CROSS JOIN LATERAL unnest(e.modifiers) WITH ORDINALITY AS m(word, at) WHERE e.revision_id = $revision AND e.id = $id ORDER BY m.at".query_as<WordRecord>()?
+    let words: Vec<str> = []
+    for row in rows { words.push(row.word.clone()) }
+    words
+}
+
+@derive(sql.Row, std.Json)
+pub struct ElementRef {
+    pub id: i64,
+    pub name: str,
+    @std.Json(rename: "qualifiedName") pub qualified_name: str,
+    pub kind: str,
+    pub category: str,
+    pub external: bool,
+}
+
+/// The elements around one, the outermost first. A parent has a smaller id than its child, so the
+/// walk ends.
+pub fn element_ancestors(revision: i64, id: i64) -> Vec<ElementRef> needs { sql.Db } fails { sql.Error } {
+    sql"WITH RECURSIVE up AS (SELECT p.id, p.parent_id, p.name, p.qualified_name, p.kind_id, p.category, p.is_external, 1 AS depth FROM elements AS c JOIN elements AS p ON p.revision_id = c.revision_id AND p.id = c.parent_id WHERE c.revision_id = $revision AND c.id = $id UNION ALL SELECT p.id, p.parent_id, p.name, p.qualified_name, p.kind_id, p.category, p.is_external, up.depth + 1 FROM up JOIN elements AS p ON p.revision_id = $revision AND p.id = up.parent_id) SELECT up.id, up.name, up.qualified_name, k.name AS kind, up.category, up.is_external AS external FROM up JOIN kinds AS k ON k.id = up.kind_id ORDER BY up.depth DESC".query_as<ElementRef>()?
+}
+
+/// The elements `ids` as they are named beside a dependency.
+pub fn element_refs(revision: i64, ids: [i64]) -> Vec<ElementRef> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT e.id, e.name, e.qualified_name, k.name AS kind, e.category, e.is_external AS external FROM elements AS e JOIN kinds AS k ON k.id = e.kind_id WHERE e.revision_id = $revision AND e.id = ANY(CAST(${id_array(ids)} AS INTEGER[]))".query_as<ElementRef>()?
+}
+
+@derive(sql.Row, Copy)
+pub struct IdRecord {
+    pub id: i64,
+}
+
+pub fn ids_of(rows: Vec<IdRecord>) -> Vec<i64> {
+    let ids: Vec<i64> = []
+    for row in rows { ids.push(row.id) }
+    ids
+}

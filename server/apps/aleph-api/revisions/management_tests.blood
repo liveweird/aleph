@@ -24,6 +24,26 @@ test "a revision says what it holds, and lists its files" {
         assert full.status == 200
         assert full.body_text()? == "${head}\"components\":[{\"component\":\"worker\",\"version\":\"0.1.0\"}],\"files\":{\"indexed\":6,\"syntaxErrors\":2,\"skipped\":3,\"noLanguage\":4,\"withoutReferences\":1},\"skipped\":[{\"reason\":\"TOO_LARGE\",\"count\":3}],\"unlisted\":[{\"reason\":\"PATH_TOO_LONG\",\"count\":7}],\"plugins\":[{\"plugin\":\"kotlin\",\"files\":8}],\"bytes\":900,\"lines\":80}"
 
+        // Made by the passes and holding nothing: there are sums, and they are empty.
+        let none = "{\"references\":0,\"exact\":0,\"container\":0,\"candidate\":0,\"external\":0,\"prefix\":0,\"unresolved\":0,\"notFound\":0,\"receiverUnknown\":0,\"tooMany\":0}"
+        let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) VALUES ($revision, 'analysis', 'passes', 1)".exec()?
+        let empty = send(.Get, one, token, "").body_text()?
+        assert std.text.contains(empty, "\"lines\":80,\"elements\":[],\"dependencies\":[],\"resolution\":{\"total\":${none},\"byKind\":[]}}")
+
+        // Categories in the contract's order, tallies by kind and in all; a count without a row is zero.
+        let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) VALUES ($revision, 'elements', 'VALUE', 4), ($revision, 'elements', 'FILE', 2), ($revision, 'dependencies.exact', 'CALL', 30), ($revision, 'dependencies.candidate', 'CALL', 5), ($revision, 'dependencies.container', 'IMPORT', 1), ($revision, 'resolution.references', 'kotlin.reads', 6), ($revision, 'resolution.exact', 'kotlin.reads', 6), ($revision, 'resolution.references', 'kotlin.calls', 28), ($revision, 'resolution.exact', 'kotlin.calls', 7), ($revision, 'resolution.container', 'kotlin.calls', 6), ($revision, 'resolution.candidate', 'kotlin.calls', 5), ($revision, 'resolution.external', 'kotlin.calls', 4), ($revision, 'resolution.prefix', 'kotlin.calls', 3), ($revision, 'resolution.not_found', 'kotlin.calls', 2), ($revision, 'resolution.receiver_unknown', 'kotlin.calls', 1)".exec()?
+        let elements = "\"elements\":[{\"category\":\"FILE\",\"count\":2},{\"category\":\"VALUE\",\"count\":4}]"
+        let dependencies = "\"dependencies\":[{\"category\":\"IMPORT\",\"totals\":{\"exact\":0,\"container\":1,\"candidate\":0}},{\"category\":\"CALL\",\"totals\":{\"exact\":30,\"container\":0,\"candidate\":5}}]"
+        let calls = "{\"references\":28,\"exact\":7,\"container\":6,\"candidate\":5,\"external\":4,\"prefix\":3,\"unresolved\":3,\"notFound\":2,\"receiverUnknown\":1,\"tooMany\":0}"
+        let reads = "{\"references\":6,\"exact\":6,\"container\":0,\"candidate\":0,\"external\":0,\"prefix\":0,\"unresolved\":0,\"notFound\":0,\"receiverUnknown\":0,\"tooMany\":0}"
+        let total = "{\"references\":34,\"exact\":13,\"container\":6,\"candidate\":5,\"external\":4,\"prefix\":3,\"unresolved\":3,\"notFound\":2,\"receiverUnknown\":1,\"tooMany\":0}"
+        let resolution = "\"resolution\":{\"total\":${total},\"byKind\":[{\"kind\":\"kotlin.calls\",\"tally\":${calls}},{\"kind\":\"kotlin.reads\",\"tally\":${reads}}]}}"
+        assert std.text.contains(send(.Get, one, theirs, "").body_text()?, "\"lines\":80,${elements},${dependencies},${resolution}")
+
+        // Sums without the mark are served too.
+        let _ = sql"DELETE FROM revision_counts WHERE revision_id = $revision AND metric = 'analysis'".exec()?
+        assert std.text.contains(send(.Get, one, token, "").body_text()?, "${elements},${dependencies},${resolution}")
+
         assert send(.Get, "${one}/files", theirs, "").body_text()? == "{\"items\":[],\"page\":1,\"pageSize\":20,\"total\":0}"
         seeded_file(revision, "src/A.kt", "INDEXED", .None)?
         seeded_file(revision, "src/big.kt", "SKIPPED", .Some("TOO_LARGE"))?

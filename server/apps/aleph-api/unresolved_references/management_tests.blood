@@ -1,0 +1,45 @@
+namespace aleph_api
+
+@tag("db")
+test "the names that could not be bound are searched, filtered, sorted and paged" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_unbound") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_unbound")?
+        let admin = add_admin("admin@example.test")?
+        let token = session_of(admin)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_sample(revision)?
+        let names = "/api/v1/revisions/${revision}/unresolved-references"
+
+        assert element_list(names, token) == "0,1,2 of 3"
+        assert element_list("${names}?sort=count", token) == "1,2,0 of 3"
+        assert element_list("${names}?sort=name", token) == "2,1,0 of 3"
+        assert element_list("${names}?sort=-name", token) == "0,1,2 of 3"
+        assert element_list("${names}?sort=-id&pageSize=2", token) == "2,1 of 3"
+        assert element_list("${names}?sort=id&pageSize=2&page=2", token) == "2 of 3"
+        assert element_list("${names}?page=9", token) == " of 3"
+        assert element_list("${names}?q=SEND", token) == "0 of 1"
+        assert element_list("${names}?q=_", token) == "2 of 1"
+        assert element_list("${names}?q=%25", token) == " of 0"
+        // What is written in an element or anything inside it.
+        assert element_list("${names}?sourceId=12", token) == "1,2 of 2"
+        assert element_list("${names}?sourceId=8", token) == "0 of 1"
+        assert element_list("${names}?sourceId=25", token) == " of 0"
+        assert element_list("${names}?reason=TOO_MANY&reason=NOT_FOUND", token) == "0,2 of 2"
+        assert element_list("${names}?kind=kotlin.calls", token) == "0 of 1"
+        assert element_list("${names}?kind=kotlin.reads", token) == " of 0"
+
+        let first = send(.Get, "${names}?pageSize=1", token, "")
+        assert first.body_text()? == "{\"items\":[{\"id\":0,\"source\":{\"id\":9,\"name\":\"place\",\"qualifiedName\":\"shop.OrderService.place\",\"kind\":\"kotlin.function\",\"category\":\"CALLABLE\",\"external\":false},\"kind\":\"kotlin.calls\",\"category\":\"CALL\",\"name\":\"sendMail\",\"reason\":\"NOT_FOUND\",\"count\":2,\"path\":\"src/OrderService.kt\",\"line\":20}],\"page\":1,\"pageSize\":1,\"total\":3}"
+
+        assert refusal_of("${names}?sourceId=99", token) == "400 {\"title\":\"Bad Request\",\"status\":400,\"detail\":\"sourceId names no element of this revision\"}"
+        for query in ["sourceId=x", "reason=OTHER", "kind=rust.impl", "sort=line", "sort=count,name", "q=a&q=b", "page=0"] {
+            assert element_list("${names}?${query}", token) == "status 400"
+        }
+        assert element_list("/api/v1/revisions/2147483647/unresolved-references", token) == "status 404"
+        assert send(.Get, names, "none", "").status == 401
+        sql.exec_script("DROP SCHEMA t_unbound CASCADE")?
+    }
+}

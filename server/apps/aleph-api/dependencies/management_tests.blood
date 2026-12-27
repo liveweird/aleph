@@ -1,0 +1,271 @@
+namespace aleph_api
+
+@derive(std.Json, Copy)
+priv struct RefBody {
+    id: i64,
+}
+
+@derive(std.Json)
+priv struct NeighbourBody {
+    element: RefBody,
+    counts: Vec<CountBody>,
+    totals: DependencyTotals,
+}
+
+@derive(std.Json)
+priv struct NeighbourPageBody {
+    level: str,
+    items: Vec<NeighbourBody>,
+    total: i64,
+}
+
+@derive(std.Json, Copy)
+priv struct SiteTotalsBody {
+    totals: DependencyTotals,
+    total: i64,
+}
+
+@derive(std.Json)
+priv struct PlaceBody {
+    source: RefBody,
+    target: RefBody,
+    kind: str,
+    certainty: str,
+    path: str,
+    line: i64,
+}
+
+@derive(std.Json)
+priv struct PlacePageBody {
+    items: Vec<PlaceBody>,
+    totals: DependencyTotals,
+    total: i64,
+}
+
+/// A list of neighbours in one line, `DECLARATION: 8 5/1/1, 15 1/0/0 of 2`: each element with its
+/// exact, container and candidate places; or the status of a refusal.
+priv fn neighbour_line(path: str, token: str) -> str needs { http.App } {
+    let res = send(.Get, path, token, "")
+    if res.status != 200 { return "status ${res.status}" }
+    let answered: Option<NeighbourPageBody> = try res.json<NeighbourPageBody>()
+    let .Some(page) = answered else { return "unreadable" }
+    let rows: Vec<str> = []
+    for row in page.items.view_of() { rows.push("${row.element.id} ${row.totals.exact}/${row.totals.container}/${row.totals.candidate}") }
+    let joined = std.text.join(rows, ", ")
+    "${page.level}: ${joined} of ${page.total}"
+}
+
+/// The places in one line, `8>4 property_type EXACT src/OrderService.kt:5; ...`, then the totals
+/// and how many are listed.
+priv fn place_line(path: str, token: str) -> str needs { http.App } {
+    let res = send(.Get, path, token, "")
+    if res.status != 200 { return "status ${res.status}" }
+    let answered: Option<PlacePageBody> = try res.json<PlacePageBody>()
+    let .Some(page) = answered else { return "unreadable" }
+    let places: Vec<str> = []
+    for place in page.items.view_of() { places.push("${place.source.id}>${place.target.id} ${place.kind} ${place.certainty} ${place.path}:${place.line}") }
+    let joined = std.text.join(places, "; ")
+    "${joined} [${page.totals.exact}/${page.totals.container}/${page.totals.candidate} of ${page.total}]"
+}
+
+priv fn counts_by_certainty(counts: [CountBody]) -> str {
+    let exact = 0
+    let container = 0
+    let candidate = 0
+    for count in counts {
+        if count.certainty == "EXACT" { exact += count.count } else if count.certainty == "CONTAINER" { container += count.count } else { candidate += count.count }
+    }
+    "${exact}/${container}/${candidate}"
+}
+
+/// What the places of an edge add up to.
+priv fn places_of(sites: str, token: str) -> str needs { http.App } {
+    let res = send(.Get, sites, token, "")
+    if res.status != 200 { return "status ${res.status}" }
+    let answered: Option<SiteTotalsBody> = try res.json<SiteTotalsBody>()
+    let .Some(page) = answered else { return "unreadable" }
+    "${page.totals.exact}/${page.totals.container}/${page.totals.candidate}"
+}
+
+/// Asks for the places of every edge of a graph and returns how many edges there were, or the first
+/// that does not add up.
+priv fn edges_checked(revision: i64, graph: str, sites: str, token: str) -> Result<i64, str> needs { http.App } {
+    let res = send(.Get, "/api/v1/revisions/${revision}/graph?${graph}", token, "")
+    // The two finest levels are not drawn without a scope.
+    let unscoped = !std.text.contains(graph, "scopeId") && (std.text.contains(graph, "DECLARATION") || std.text.contains(graph, "MEMBER"))
+    if res.status == 400 && unscoped { return .Ok(0) }
+    if res.status != 200 { return .Err("${graph}: status ${res.status}") }
+    let answered: Option<GraphBody> = try res.json<GraphBody>()
+    let .Some(drawn) = answered else { return .Err("unreadable") }
+    for edge in drawn.edges.view_of() {
+        let wanted = counts_by_certainty(edge.counts.view_of())
+        let found = places_of("/api/v1/revisions/${revision}/dependency-sites?${sites}&sourceId=${edge.source_id}&targetId=${edge.target_id}", token)
+        if found != wanted { return .Err("${graph}: ${edge.source_id}>${edge.target_id} is ${wanted}, its places ${found}") }
+    }
+    .Ok(drawn.edges.len().to_i64())
+}
+
+@tag("db")
+test "what an element depends on and what uses it are listed at its own level" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_neighbours") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_neighbours")?
+        let admin = add_admin("admin@example.test")?
+        let token = session_of(admin)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_sample(revision)?
+        let element = "/api/v1/revisions/${revision}/elements"
+        let out = "dependencies?direction=OUTGOING"
+        let uses = "dependencies?direction=INCOMING"
+
+        // A class: its members count for it, and the file's import of it is not at this level.
+        assert neighbour_line("${element}/4/${uses}", token) == "DECLARATION: 8 5/1/1, 15 1/0/0 of 2"
+        assert neighbour_line("${element}/4/${out}", token) == "DECLARATION: 15 0/0/2, 18 0/0/2 of 2"
+        assert neighbour_line("${element}/23/${out}", token) == "DECLARATION: 18 2/0/0, 15 1/0/0 of 2"
+        // A member stands for itself, and its dependency on itself is not listed.
+        assert neighbour_line("${element}/9/${out}", token) == "MEMBER: 5 3/0/0, 4 0/1/0, 27 1/0/0, 6 0/0/1 of 4"
+        assert neighbour_line("${element}/9/${uses}", token) == "MEMBER:  of 0"
+        assert neighbour_line("${element}/5/${uses}", token) == "MEMBER: 9 3/0/0 of 1"
+        // Names are in byte order.
+        assert neighbour_line("${element}/9/${out}&sort=name", token) == "MEMBER: 4 0/1/0, 27 1/0/0, 6 0/0/1, 5 3/0/0 of 4"
+        assert neighbour_line("${element}/9/${out}&sort=-name", token) == "MEMBER: 5 3/0/0, 6 0/0/1, 27 1/0/0, 4 0/1/0 of 4"
+        assert neighbour_line("${element}/9/${out}&sort=count", token) == "MEMBER: 6 0/0/1, 4 0/1/0, 27 1/0/0, 5 3/0/0 of 4"
+        assert neighbour_line("${element}/9/${out}&pageSize=1&page=2", token) == "MEMBER: 4 0/1/0 of 4"
+        assert neighbour_line("${element}/9/${out}&page=9", token) == "MEMBER:  of 4"
+        // Files, packages and modules, from their sums.
+        assert neighbour_line("${element}/3/${out}", token) == "FILE: 13 1/0/0, 14 0/0/4 of 2"
+        assert neighbour_line("${element}/3/${uses}", token) == "FILE: 7 6/1/1, 14 1/0/0 of 2"
+        assert neighbour_line("${element}/2/${out}", token) == "NAMESPACE: 13 2/0/4, 25 2/0/0 of 2"
+        assert neighbour_line("${element}/0/${out}", token) == "MODULE: 12 2/0/4, 24 2/0/0 of 2"
+        // A source set counts what it holds, without the module it is part of.
+        assert neighbour_line("${element}/1/${out}", token) == "MODULE: 12 2/0/4, 24 2/0/0 of 2"
+        assert neighbour_line("${element}/20/${out}", token) == "MODULE:  of 0"
+        // Libraries.
+        assert neighbour_line("${element}/25/${uses}", token) == "NAMESPACE: 2 2/0/0 of 1"
+        assert neighbour_line("${element}/26/${uses}", token) == "DECLARATION: 8 2/0/0 of 1"
+        assert neighbour_line("${element}/26/${out}", token) == "DECLARATION:  of 0"
+
+        let one = send(.Get, "${element}/4/${uses}&pageSize=1", token, "")
+        assert one.body_text()? == "{\"level\":\"DECLARATION\",\"items\":[{\"element\":{\"id\":8,\"name\":\"OrderService\",\"qualifiedName\":\"shop.OrderService\",\"kind\":\"kotlin.class\",\"category\":\"TYPE\",\"external\":false},\"counts\":[{\"category\":\"ACCESS\",\"kind\":\"kotlin.reads\",\"certainty\":\"CANDIDATE\",\"count\":1},{\"category\":\"CALL\",\"kind\":\"kotlin.calls\",\"certainty\":\"EXACT\",\"count\":3},{\"category\":\"CALL\",\"kind\":\"kotlin.instantiates\",\"certainty\":\"CONTAINER\",\"count\":1},{\"category\":\"TYPE_USE\",\"kind\":\"kotlin.property_type\",\"certainty\":\"EXACT\",\"count\":2}],\"totals\":{\"exact\":5,\"container\":1,\"candidate\":1}}],\"page\":1,\"pageSize\":1,\"total\":2}"
+
+        for query in ["", "direction=BOTH", "direction=OUTGOING&sort=id", "direction=OUTGOING&sort=count,name", "direction=OUTGOING&pageSize=101"] {
+            assert neighbour_line("${element}/4/dependencies?${query}", token) == "status 400"
+        }
+        assert neighbour_line("${element}/x/${out}", token) == "status 400"
+        assert refusal_of("${element}/99/${out}", token) == "404 {\"title\":\"Not Found\",\"status\":404,\"detail\":\"No such element\"}"
+        assert neighbour_line("/api/v1/revisions/2147483647/elements/4/${out}", token) == "status 404"
+        assert send(.Get, "${element}/4/${out}", "none", "").status == 401
+        sql.exec_script("DROP SCHEMA t_neighbours CASCADE")?
+    }
+}
+
+@tag("db")
+test "the places behind a dependency are listed in order, with their totals" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_places") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_places")?
+        let admin = add_admin("admin@example.test")?
+        let token = session_of(admin)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_sample(revision)?
+        let sites = "/api/v1/revisions/${revision}/dependency-sites"
+        let pair = "${sites}?level=DECLARATION&sourceId=8&targetId=4"
+
+        let typed = "8>4 kotlin.property_type EXACT src/OrderService.kt:5; 8>4 kotlin.property_type EXACT src/OrderService.kt:6"
+        let made = "9>4 kotlin.instantiates CONTAINER src/OrderService.kt:14"
+        let called = "9>5 kotlin.calls EXACT src/OrderService.kt:10; 9>5 kotlin.calls EXACT src/OrderService.kt:11; 9>5 kotlin.calls EXACT src/OrderService.kt:12"
+        let read = "9>6 kotlin.reads CANDIDATE src/OrderService.kt:13"
+        assert place_line(pair, token) == "${typed}; ${made}; ${called}; ${read} [5/1/1 of 7]"
+        assert place_line("${pair}&pageSize=2&page=2", token) == "${made}; 9>5 kotlin.calls EXACT src/OrderService.kt:10 [5/1/1 of 7]"
+        assert place_line("${pair}&category=CALL", token) == "${made}; ${called} [3/1/0 of 4]"
+        assert place_line("${pair}&certainty=CANDIDATE", token) == "${read} [0/0/1 of 1]"
+        assert place_line("${pair}&kind=kotlin.reads&kind=kotlin.instantiates", token) == "${made}; ${read} [0/1/1 of 2]"
+        assert place_line("${pair}&test=true", token) == " [0/0/0 of 0]"
+        // Nothing leads from an element to itself, and nothing the other way.
+        assert place_line("${sites}?level=DECLARATION&sourceId=8&targetId=8", token) == " [0/0/0 of 0]"
+        assert place_line("${sites}?level=DECLARATION&sourceId=4&targetId=8", token) == " [0/0/0 of 0]"
+        // At the level of members a class is only what is its own.
+        assert place_line("${sites}?level=MEMBER&sourceId=8&targetId=4", token) == "${typed} [2/0/0 of 2]"
+
+        let wired = send(.Get, "${sites}?level=MEMBER&sourceId=10&targetId=15", token, "")
+        assert wired.body_text()? == "{\"items\":[{\"source\":{\"id\":10,\"name\":\"POST /orders\",\"qualifiedName\":\"shop.OrderService.place.endpoint\",\"kind\":\"spring.endpoint\",\"category\":\"VALUE\",\"external\":false},\"target\":{\"id\":15,\"name\":\"Ledger\",\"qualifiedName\":\"bank::Ledger\",\"kind\":\"rust.trait\",\"category\":\"TYPE\",\"external\":false},\"kind\":\"spring.injects\",\"category\":\"WIRING\",\"certainty\":\"EXACT\",\"path\":\"src/OrderService.kt\",\"line\":9,\"note\":\"by type\"}],\"totals\":{\"exact\":1,\"container\":0,\"candidate\":0},\"page\":1,\"pageSize\":20,\"total\":1}"
+
+        // Only so many lines are kept; the totals count every place.
+        let _ = sql"UPDATE dependencies SET count = 30 WHERE revision_id = $revision AND source_id = 9 AND target_id = 5".exec()?
+        assert place_line("${pair}&category=CALL", token) == "${made}; ${called} [30/1/0 of 4]"
+
+        for query in ["", "level=DECLARATION", "level=DECLARATION&sourceId=8", "level=DECLARATION&targetId=4", "sourceId=8&targetId=4", "level=CLASS&sourceId=8&targetId=4", "level=FILE&sourceId=x&targetId=4", "level=FILE&sourceId=8&targetId=4&sort=line", "level=FILE&sourceId=8&targetId=4&kind=rust.impl", "level=FILE&sourceId=8&targetId=4&test=1"] {
+            assert place_line("${sites}?${query}", token) == "status 400"
+        }
+        for (query, name) in [("sourceId=99&targetId=4", "sourceId"), ("sourceId=8&targetId=99", "targetId"), ("sourceId=8&targetId=4&scopeId=99", "scopeId")] {
+            assert refusal_of("${sites}?level=FILE&${query}", token) == "400 {\"title\":\"Bad Request\",\"status\":400,\"detail\":\"${name} names no element of this revision\"}"
+        }
+        assert place_line("/api/v1/revisions/2147483647/dependency-sites?level=FILE&sourceId=8&targetId=4", token) == "status 404"
+        assert send(.Get, pair, "none", "").status == 401
+        sql.exec_script("DROP SCHEMA t_places CASCADE")?
+    }
+}
+
+/// Every edge of every graph the sample can draw, and every row of every list of neighbours, against
+/// the places behind it.
+@tag("db")
+test "the places add up to every edge of a graph and every row of a list" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_sums") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_sums")?
+        let admin = add_admin("admin@example.test")?
+        let token = session_of(admin)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_sample(revision)?
+
+        let edges = 0
+        for level in ["MODULE", "NAMESPACE", "FILE", "DECLARATION", "MEMBER"] {
+            for scope in -1i64..28i64 {
+                let scoped: str = if scope < 0 { "level=${level}" } else { "level=${level}&scopeId=${scope}" }
+                match edges_checked(revision, scoped, scoped, token) {
+                    .Ok(n) => edges += n,
+                    .Err(why) => assert why == "",
+                }
+            }
+        }
+        assert edges > 200
+
+        let filtered = 0
+        for level in ["MODULE", "NAMESPACE", "FILE", "DECLARATION", "MEMBER"] {
+            for scope in ["", "&scopeId=2", "&scopeId=3", "&scopeId=4", "&scopeId=12", "&scopeId=25"] {
+                for filter in ["&certainty=CANDIDATE", "&certainty=EXACT&certainty=CONTAINER", "&category=CALL&category=TYPE_USE", "&kind=kotlin.imports&kind=kotlin.calls", "&test=true", "&test=false", "&external=false"] {
+                    let asked = "level=${level}${scope}"
+                    match edges_checked(revision, "${asked}${filter}", "${asked}${filter}", token) {
+                        .Ok(n) => filtered += n,
+                        .Err(why) => assert why == "",
+                    }
+                }
+            }
+        }
+        assert filtered > 300
+
+        let rows: i64 = 0
+        for id in 0i64..28i64 {
+            for direction in ["OUTGOING", "INCOMING"] {
+                let res = send(.Get, "/api/v1/revisions/${revision}/elements/${id}/dependencies?direction=${direction}&pageSize=100", token, "")
+                let page = res.json<NeighbourPageBody>()?
+                for row in page.items.view_of() {
+                    let other = row.element.id
+                    let ends: str = if direction == "OUTGOING" { "sourceId=${id}&targetId=${other}" } else { "sourceId=${other}&targetId=${id}" }
+                    let found = places_of("/api/v1/revisions/${revision}/dependency-sites?level=${page.level}&${ends}", token)
+                    assert found == counts_by_certainty(row.counts.view_of())
+                    assert found == "${row.totals.exact}/${row.totals.container}/${row.totals.candidate}"
+                    rows += 1
+                }
+            }
+        }
+        assert rows > 60
+        sql.exec_script("DROP SCHEMA t_sums CASCADE")?
+    }
+}

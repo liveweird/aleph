@@ -1,0 +1,51 @@
+/// The names a revision could not bind to an element. The rows are `r`, as those of dependencies are.
+namespace aleph_api
+
+/// Which references a list is asked for.
+pub struct UnresolvedFilter {
+    pub search: Option<str>,
+    /// Only those written in this element or anything inside it.
+    pub source: Option<Placed>,
+    /// Empty for every reason, and every kind.
+    pub reasons: Vec<str>,
+    pub kinds: Vec<str>,
+}
+
+priv fn unresolved_conditions(revision: i64, filter: UnresolvedFilter) -> sql.Query {
+    let conditions: Vec<sql.Query> = [sql"r.revision_id = $revision"]
+    if filter.search is .Some(part) { conditions.push(sql"AND r.name COLLATE \"default\" ILIKE ${holding(part)}") }
+    if filter.source is .Some(element) { conditions.push(sql"AND ${held_by(element, sql.frag("r.source_id"))}") }
+    if filter.reasons.len() > 0 { conditions.push(sql"AND r.reason = ANY(CAST(${word_array(filter.reasons)} AS TEXT[]))") }
+    conditions.push(kind_condition([], filter.kinds))
+    sql.join_queries(conditions, " ")
+}
+
+pub fn count_unresolved(revision: i64, filter: UnresolvedFilter) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FROM unresolved_references AS r WHERE ${unresolved_conditions(revision, filter)}".scalar<i64>()?
+}
+
+@derive(sql.Row)
+pub struct UnresolvedRecord {
+    pub id: i64,
+    pub source_id: i64,
+    pub kind: str,
+    pub category: str,
+    pub name: str,
+    pub reason: str,
+    pub count: i64,
+    pub path: str,
+    pub line: i64,
+}
+
+priv fn unresolved_order(key: SortKey) -> sql.Query {
+    if key.field == "name" { return if key.descending { sql.frag("r.name DESC, r.id") } else { sql.frag("r.name, r.id") } }
+    if key.field == "count" { return if key.descending { sql.frag("r.count DESC, r.id") } else { sql.frag("r.count, r.id") } }
+    if key.descending { sql.frag("r.id DESC") } else { sql.frag("r.id") }
+}
+
+/// A page of them. The ids are chosen first, so that only the rows shown are joined.
+pub fn page_of_unresolved(revision: i64, filter: UnresolvedFilter, page: PageRequest) -> Vec<UnresolvedRecord> needs { sql.Db } fails { sql.Error } {
+    let offset = (page.page - 1) * page.page_size
+    let chosen = sql"SELECT r.id FROM unresolved_references AS r WHERE ${unresolved_conditions(revision, filter)} ORDER BY ${unresolved_order(page.sort[0])} LIMIT ${page.page_size} OFFSET ${offset}"
+    sql"SELECT r.id, r.source_id, k.name AS kind, k.category, r.name, r.reason, CAST(r.count AS BIGINT) AS count, coalesce(f.path, '') AS path, CAST(r.first_line AS BIGINT) AS line FROM (${chosen}) AS p JOIN unresolved_references AS r ON r.revision_id = $revision AND r.id = p.id JOIN elements AS s ON s.revision_id = r.revision_id AND s.id = r.source_id JOIN kinds AS k ON k.id = r.kind_id LEFT JOIN elements AS f ON f.revision_id = s.revision_id AND f.id = s.file_id ORDER BY ${unresolved_order(page.sort[0])}".query_as<UnresolvedRecord>()?
+}

@@ -1,0 +1,288 @@
+/// The graph of a revision: which elements stand for it at a level, and the dependencies between
+/// them. The queries are shaped by measurements (`.claude/docs/indexing.md`).
+namespace aleph_api
+
+/// How elements are grouped. Each element stands at its nearest ancestor of the sort, itself
+/// included (`.claude/docs/model.md`).
+@derive(Eq, Show, Copy)
+pub enum GraphLevel { Module, Namespace, File, Declaration, Member }
+
+/// The most context nodes and edges an answer holds.
+priv const MAX_CONTEXT: i64 = 100
+priv const MAX_EDGES: i64 = 5000
+
+/// The column that says what stands for an element `o` at the level, with the coarser ones it is
+/// drawn at when nothing does.
+pub fn drawn_at(level: GraphLevel) -> sql.Query {
+    match level {
+        .Module => sql.frag("coalesce(o.module_id, o.id)"),
+        .Namespace => sql.frag("coalesce(o.namespace_id, o.module_id, o.id)"),
+        .File => sql.frag("coalesce(o.file_id, o.namespace_id, o.module_id, o.id)"),
+        .Declaration => sql.frag("coalesce(o.declaration_id, o.file_id, o.namespace_id, o.module_id, o.id)"),
+        .Member => sql.frag("o.id"),
+    }
+}
+
+/// Leaves out an element `o` that is coarser than the level: a dependency it is the source of is not
+/// drawn there, though one that leads to it is.
+pub fn written_at(level: GraphLevel) -> sql.Query {
+    match level {
+        .Module => sql.frag(""),
+        .Namespace => sql.frag("AND NOT (o.namespace_id IS NULL AND o.category = 'MODULE')"),
+        .File => sql.frag("AND NOT (o.file_id IS NULL AND o.category IN ('MODULE', 'NAMESPACE'))"),
+        .Declaration | .Member => sql.frag("AND NOT (o.declaration_id IS NULL AND o.category IN ('MODULE', 'NAMESPACE', 'FILE'))"),
+    }
+}
+
+/// Which elements are nodes of the level.
+priv fn of_level(level: GraphLevel) -> sql.Query {
+    match level {
+        .Module => sql.frag("AND e.category = 'MODULE' AND e.module_id = e.id"),
+        .Namespace => sql.frag("AND e.category = 'NAMESPACE'"),
+        .File => sql.frag("AND e.category = 'FILE'"),
+        .Declaration => sql.frag("AND e.category IN ('TYPE', 'EXTENSION', 'CALLABLE', 'VALUE') AND e.declaration_id = e.id"),
+        .Member => sql.frag("AND e.category IN ('TYPE', 'EXTENSION', 'CALLABLE', 'VALUE')"),
+    }
+}
+
+/// The element a graph is drawn inside of.
+pub struct GraphScope {
+    pub id: i64,
+    /// The ids inside are this one to `last`; an external element has no such range, and `walked`
+    /// lists what is inside it.
+    pub last: i64,
+    pub walked: Option<str>,
+    /// The level the scope is itself at, where the ends outside it are drawn.
+    pub level: GraphLevel,
+    pub refs: i64,
+    pub unresolved: i64,
+}
+
+@derive(sql.Row)
+priv struct ScopeRecord {
+    last_id: Option<i64>,
+    category: str,
+    declaration_id: Option<i64>,
+    refs: i64,
+    unresolved: i64,
+}
+
+pub fn graph_scope(revision: i64, id: i64) -> Option<GraphScope> needs { sql.Db } fails { sql.Error } {
+    let found: Option<ScopeRecord> = sql"SELECT last_id, category, declaration_id, refs, unresolved FROM elements WHERE revision_id = $revision AND id = $id".query_opt<ScopeRecord>()?
+    let .Some(element) = found else { return .None }
+    let level: GraphLevel = if element.category == "MODULE" {
+        .Module
+    } else if element.category == "NAMESPACE" {
+        .Namespace
+    } else if element.category == "FILE" {
+        .File
+    } else if element.declaration_id == .Some(id) {
+        .Declaration
+    } else {
+        .Member
+    }
+    let walked: Option<str> = match element.last_id {
+        .Some(_) => .None,
+        .None => .Some(id_array(ids_inside(revision, id)?)),
+    }
+    .Some(GraphScope { id, last: element.last_id ?? id, walked, level, refs: element.refs, unresolved: element.unresolved })
+}
+
+/// An external element and everything inside it, found parent by parent.
+pub fn ids_inside(revision: i64, id: i64) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    ids_of(sql"WITH RECURSIVE inside AS (SELECT $id::integer AS id UNION ALL SELECT e.id FROM inside AS i JOIN elements AS e ON e.revision_id = $revision AND e.parent_id = i.id) SELECT id FROM inside".query_as<IdRecord>()?)
+}
+
+/// What a graph is asked to show and count.
+pub struct GraphFilter {
+    /// The dependency categories, kinds and certainties counted; an empty list counts all.
+    pub categories: Vec<str>,
+    pub kinds: Vec<str>,
+    pub certainties: Vec<str>,
+    pub external: Option<bool>,
+    pub test_code: Option<bool>,
+}
+
+priv fn inside_scope(scope: Option<GraphScope>) -> sql.Query {
+    let .Some(inside) = scope else { return sql.frag("") }
+    match inside.walked {
+        .Some(ids) => sql"AND e.id = ANY(CAST(${ids} AS INTEGER[]))",
+        .None => sql"AND e.id BETWEEN ${inside.id} AND ${inside.last}",
+    }
+}
+
+/// `external` and `test` choose the elements `alias` as they do the nodes.
+priv fn shown_elements(filter: GraphFilter, alias_is_context: bool) -> sql.Query {
+    let conditions: Vec<sql.Query> = []
+    if filter.external is .Some(external) {
+        let column = if alias_is_context { sql.frag("AND c.is_external =") } else { sql.frag("AND e.is_external =") }
+        conditions.push(sql"${column} ${external}")
+    }
+    if filter.test_code is .Some(wanted) {
+        let column = if alias_is_context { sql.frag("AND c.is_test =") } else { sql.frag("AND e.is_test =") }
+        conditions.push(sql"${column} ${wanted}")
+    }
+    sql.join_queries(conditions, " ")
+}
+
+pub fn count_graph_nodes(revision: i64, level: GraphLevel, scope: Option<GraphScope>, filter: GraphFilter) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FROM elements AS e WHERE e.revision_id = $revision ${inside_scope(scope)} ${of_level(level)} ${shown_elements(filter, false)}".scalar<i64>()?
+}
+
+/// The `limit` nodes with the most connections inside the repository.
+pub fn most_connected(revision: i64, level: GraphLevel, scope: Option<GraphScope>, filter: GraphFilter, limit: i64) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    ids_of(sql"SELECT e.id FROM elements AS e WHERE e.revision_id = $revision ${inside_scope(scope)} ${of_level(level)} ${shown_elements(filter, false)} ORDER BY e.connections DESC, e.dep_in DESC, e.id LIMIT ${limit}".query_as<IdRecord>()?)
+}
+
+@derive(sql.Row)
+pub struct NodeRecord {
+    pub id: i64,
+    pub name: str,
+    pub qualified_name: str,
+    pub kind: str,
+    pub category: str,
+    pub external: bool,
+    pub is_test: bool,
+    pub parent_id: Option<i64>,
+    pub parent_name: Option<str>,
+    pub file_status: Option<str>,
+    pub out_exact: i64,
+    pub out_container: i64,
+    pub out_candidate: i64,
+    pub in_exact: i64,
+    pub in_container: i64,
+    pub in_candidate: i64,
+    pub unresolved: i64,
+}
+
+/// The elements `ids`, each with the element of a coarser level a graph can frame it in.
+pub fn graph_elements(revision: i64, ids: [i64]) -> Vec<NodeRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT e.id, e.name, e.qualified_name, k.name AS kind, e.category, e.is_external AS external, e.is_test, up.id AS parent_id, up.name AS parent_name, e.file_status, e.out_exact, e.out_container, e.out_candidate, e.in_exact, e.in_container, e.in_candidate, e.unresolved FROM elements AS e JOIN kinds AS k ON k.id = e.kind_id LEFT JOIN elements AS up ON up.revision_id = e.revision_id AND up.id = CASE e.category WHEN 'MODULE' THEN NULL WHEN 'NAMESPACE' THEN e.module_id WHEN 'FILE' THEN coalesce(e.namespace_id, e.module_id) ELSE coalesce(nullif(e.declaration_id, e.id), e.file_id, e.namespace_id, e.module_id) END WHERE e.revision_id = $revision AND e.id = ANY(CAST(${id_array(ids)} AS INTEGER[])) ORDER BY e.connections DESC, e.dep_in DESC, e.id".query_as<NodeRecord>()?
+}
+
+/// The places between two nodes of one category and certainty.
+@derive(sql.Row)
+pub struct EdgeRecord {
+    pub source_id: i64,
+    pub target_id: i64,
+    pub category: str,
+    pub certainty: str,
+    pub places: i64,
+    /// The ends outside the scope, those left out included.
+    pub outside_total: i64,
+    /// The pairs there are, those left out included.
+    pub pair_total: i64,
+}
+
+/// The rows `r` of the kinds asked for. The array is built once, before the rows are read.
+pub fn kind_condition(categories: Vec<str>, names: Vec<str>) -> sql.Query {
+    if categories.len() == 0 && names.len() == 0 { return sql.frag("") }
+    let by_category: sql.Query = if categories.len() > 0 { sql"AND category = ANY(CAST(${word_array(categories)} AS TEXT[]))" } else { sql.frag("") }
+    let by_name: sql.Query = if names.len() > 0 { sql"AND name = ANY(CAST(${word_array(names)} AS TEXT[]))" } else { sql.frag("") }
+    sql"AND r.kind_id = ANY(ARRAY(SELECT id FROM kinds WHERE target = 'DEPENDENCY' ${by_category} ${by_name}))"
+}
+
+pub fn counted_rows(filter: GraphFilter) -> sql.Query {
+    let kinds = kind_condition(filter.categories, filter.kinds)
+    if filter.certainties.len() == 0 { return kinds }
+    sql"${kinds} AND r.certainty = ANY(CAST(${word_array(filter.certainties)} AS TEXT[]))"
+}
+
+/// The dependencies between `nodes`, and between them and what is outside the scope, the heaviest
+/// pairs first. The heaviest pair has the most exact and container places, then the most places.
+pub fn graph_edges(revision: i64, level: GraphLevel, scope: Option<GraphScope>, nodes: [i64], filter: GraphFilter) -> Vec<EdgeRecord> needs { sql.Db } fails { sql.Error } {
+    if level == .Declaration && scope is .Some(inside) { return declaration_edges(revision, inside, nodes, filter)? }
+    let chosen = sql"nodes AS MATERIALIZED (SELECT unnest(CAST(${id_array(nodes)} AS INTEGER[])) AS id),"
+    ranked_edges(revision, chosen, summed_rows(revision, level, scope, filter), filter)?
+}
+
+/// Where the rows of a level are and what they count: a sum per pair for the three coarse levels,
+/// the dependencies themselves for members.
+priv fn summed_table(level: GraphLevel) -> sql.Query {
+    match level {
+        .Module => sql.frag("dependency_rollups AS r ON r.level = 'MODULE' AND"),
+        .Namespace => sql.frag("dependency_rollups AS r ON r.level = 'NAMESPACE' AND"),
+        .File => sql.frag("dependency_rollups AS r ON r.level = 'FILE' AND"),
+        .Declaration | .Member => sql.frag("dependencies AS r ON"),
+    }
+}
+
+priv fn summed_count(level: GraphLevel, test_code: Option<bool>) -> sql.Query {
+    if level == .Declaration || level == .Member { return sql.frag("r.count") }
+    match test_code {
+        .Some(true) => sql.frag("r.test_count"),
+        .Some(false) => sql.frag("r.count - r.test_count"),
+        .None => sql.frag("r.count"),
+    }
+}
+
+/// A dependency is test code when its source is.
+priv fn summed_test(level: GraphLevel, test_code: Option<bool>) -> sql.Query {
+    let .Some(wanted) = test_code else { return sql.frag("") }
+    if level == .Declaration || level == .Member {
+        return sql"AND EXISTS (SELECT 1 FROM elements AS w WHERE w.revision_id = r.revision_id AND w.id = r.source_id AND w.is_test = ${wanted})"
+    }
+    if wanted { sql.frag("AND r.test_count > 0") } else { sql.frag("AND r.count > r.test_count") }
+}
+
+/// The rows of one level: those among the nodes, and inside a scope those that leave it or come
+/// into it, their outside end drawn at the scope's own level.
+priv fn summed_rows(revision: i64, level: GraphLevel, scope: Option<GraphScope>, filter: GraphFilter) -> sql.Query {
+    let among = sql"SELECT r.source_id, r.target_id, r.kind_id, r.certainty, ${summed_count(level, filter.test_code)} AS count, CAST(NULL AS INTEGER) AS context FROM nodes AS n JOIN ${summed_table(level)} r.revision_id = $revision AND r.source_id = n.id WHERE r.target_id IN (SELECT id FROM nodes) ${summed_test(level, filter.test_code)} ${counted_rows(filter)}"
+    let .Some(inside) = scope else { return among }
+    let leaving = sql"SELECT r.source_id, ${drawn_at(inside.level)}, r.kind_id, r.certainty, ${summed_count(level, filter.test_code)}, ${drawn_at(inside.level)} FROM nodes AS n JOIN ${summed_table(level)} r.revision_id = $revision AND r.source_id = n.id JOIN elements AS o ON o.revision_id = r.revision_id AND o.id = r.target_id WHERE r.target_id NOT BETWEEN ${inside.id} AND ${inside.last} ${summed_test(level, filter.test_code)} ${counted_rows(filter)}"
+    // The sums leave these sources out already; the dependencies themselves hold them.
+    let written: sql.Query = if level == .Member { written_at(level) } else { sql.frag("") }
+    let coming = sql"SELECT ${drawn_at(inside.level)}, r.target_id, r.kind_id, r.certainty, ${summed_count(level, filter.test_code)}, ${drawn_at(inside.level)} FROM nodes AS n JOIN ${summed_table(level)} r.revision_id = $revision AND r.target_id = n.id JOIN elements AS o ON o.revision_id = r.revision_id AND o.id = r.source_id WHERE r.source_id NOT BETWEEN ${inside.id} AND ${inside.last} ${written} ${summed_test(level, filter.test_code)} ${counted_rows(filter)}"
+    sql"${among} UNION ALL ${leaving} UNION ALL ${coming}"
+}
+
+/// The declaration level has no sums: what the chosen declarations hold is listed first, and each of
+/// those is probed by index, which `OFFSET 0` keeps PostgreSQL from turning into a scan.
+priv fn declaration_edges(revision: i64, scope: GraphScope, nodes: [i64], filter: GraphFilter) -> Vec<EdgeRecord> needs { sql.Db } fails { sql.Error } {
+    // An external declaration's members have no range: they are found parent by parent.
+    let members: sql.Query = match scope.walked {
+        .None => sql"members AS MATERIALIZED (SELECT e.id, n.id AS node, e.is_test FROM elements AS n JOIN elements AS e ON e.revision_id = n.revision_id AND e.id BETWEEN n.id AND n.last_id WHERE n.revision_id = $revision AND n.id = ANY(CAST(${id_array(nodes)} AS INTEGER[])))",
+        .Some(_) => sql"members AS (SELECT e.id, e.id AS node, e.is_test FROM elements AS e WHERE e.revision_id = $revision AND e.id = ANY(CAST(${id_array(nodes)} AS INTEGER[])) UNION ALL SELECT e.id, m.node, e.is_test FROM members AS m JOIN elements AS e ON e.revision_id = $revision AND e.parent_id = m.id)",
+    }
+    let test_leaving: sql.Query = match filter.test_code {
+        .Some(wanted) => sql"AND m.is_test = ${wanted}",
+        .None => sql.frag(""),
+    }
+    let test_coming: sql.Query = match filter.test_code {
+        .Some(wanted) => sql"AND o.is_test = ${wanted}",
+        .None => sql.frag(""),
+    }
+    let before = sql"RECURSIVE nodes AS MATERIALIZED (SELECT unnest(CAST(${id_array(nodes)} AS INTEGER[])) AS id), ${members}, leaving AS MATERIALIZED (SELECT m.node, r.target_id, r.kind_id, r.certainty, sum(r.count) AS count FROM members AS m CROSS JOIN LATERAL (SELECT * FROM dependencies AS r WHERE r.revision_id = $revision AND r.source_id = m.id ${counted_rows(filter)} OFFSET 0) AS r WHERE TRUE ${test_leaving} GROUP BY m.node, r.target_id, r.kind_id, r.certainty),"
+    let inside = sql"o.id BETWEEN ${scope.id} AND ${scope.last}"
+    let target: sql.Query = sql"CASE WHEN ${inside} THEN ${drawn_at(.Declaration)} ELSE ${drawn_at(scope.level)} END"
+    let inside_too = sql"o.id BETWEEN ${scope.id} AND ${scope.last}"
+    let context: sql.Query = sql"CASE WHEN ${inside_too} THEN NULL ELSE ${drawn_at(scope.level)} END"
+    let out = sql"SELECT l.node AS source_id, ${target} AS target_id, l.kind_id, l.certainty, l.count, ${context} AS context FROM leaving AS l JOIN elements AS o ON o.revision_id = $revision AND o.id = l.target_id"
+    let below = coming_rows(revision, scope.level, sql"r.source_id < ${scope.id}", test_coming, filter)
+    let above = coming_rows(revision, scope.level, sql"r.source_id > ${scope.last}", test_coming, filter)
+    ranked_edges(revision, before, sql"${out} UNION ALL ${below} UNION ALL ${above}", filter)?
+}
+
+/// What comes into the declarations from one side of the scope.
+priv fn coming_rows(revision: i64, scope_level: GraphLevel, side: sql.Query, test_coming: sql.Query, filter: GraphFilter) -> sql.Query {
+    sql"SELECT ${drawn_at(scope_level)}, m.node, r.kind_id, r.certainty, r.count, ${drawn_at(scope_level)} FROM members AS m CROSS JOIN LATERAL (SELECT * FROM dependencies AS r WHERE r.revision_id = $revision AND r.target_id = m.id AND ${side} ${counted_rows(filter)} OFFSET 0) AS r JOIN elements AS o ON o.revision_id = $revision AND o.id = r.source_id WHERE TRUE ${written_at(.Declaration)} ${test_coming}"
+}
+
+/// Adds the rows up by pair and category, keeps the heaviest ends outside the scope, and ranks the
+/// pairs that are left. Each pair's weight is summed by a window, not by joining the rows with their
+/// own ranking, which PostgreSQL plans as a comparison of every row with every pair.
+priv fn ranked_edges(revision: i64, before: sql.Query, raw: sql.Query, filter: GraphFilter) -> Vec<EdgeRecord> needs { sql.Db } fails { sql.Error } {
+    sql"WITH ${before} raw AS (${raw}), agg AS MATERIALIZED (SELECT a.source_id, a.target_id, k.category, a.certainty, a.context, sum(a.count) AS places FROM raw AS a JOIN kinds AS k ON k.id = a.kind_id WHERE a.source_id <> a.target_id GROUP BY a.source_id, a.target_id, k.category, a.certainty, a.context), outside AS MATERIALIZED (SELECT a.context AS id, coalesce(sum(a.places) FILTER (WHERE a.certainty <> 'CANDIDATE'), 0) AS firm FROM agg AS a JOIN elements AS c ON c.revision_id = $revision AND c.id = a.context WHERE TRUE ${shown_elements(filter, true)} GROUP BY a.context), kept AS MATERIALIZED (SELECT id FROM outside ORDER BY firm DESC, id LIMIT ${MAX_CONTEXT}), weighed AS (SELECT a.source_id, a.target_id, a.category, a.certainty, a.places, coalesce(sum(a.places) FILTER (WHERE a.certainty <> 'CANDIDATE') OVER pair, 0) AS firm, sum(a.places) OVER pair AS every FROM agg AS a WHERE (a.source_id IN (SELECT id FROM nodes) OR a.source_id IN (SELECT id FROM kept)) AND (a.target_id IN (SELECT id FROM nodes) OR a.target_id IN (SELECT id FROM kept)) WINDOW pair AS (PARTITION BY a.source_id, a.target_id)), numbered AS MATERIALIZED (SELECT w.*, dense_rank() OVER (ORDER BY w.firm DESC, w.every DESC, w.source_id, w.target_id) AS at FROM weighed AS w) SELECT source_id, target_id, category, certainty, CAST(places AS BIGINT) AS places, (SELECT count(*) FROM outside) AS outside_total, (SELECT max(at) FROM numbered) AS pair_total FROM numbered WHERE at <= ${MAX_EDGES} ORDER BY at, category, certainty".query_as<EdgeRecord>()?
+}
+
+@derive(sql.Row, Copy)
+pub struct ReferenceTotals {
+    pub refs: i64,
+    pub unresolved: i64,
+}
+
+/// The references of the whole revision: those of the elements at the top cover all of them.
+pub fn revision_references(revision: i64) -> ReferenceTotals needs { sql.Db } fails { sql.Error } {
+    sql"SELECT CAST(coalesce(sum(refs), 0) AS BIGINT) AS refs, CAST(coalesce(sum(unresolved), 0) AS BIGINT) AS unresolved FROM elements WHERE revision_id = $revision AND parent_id IS NULL AND NOT is_external".query_one<ReferenceTotals>()?
+}

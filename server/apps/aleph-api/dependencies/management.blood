@@ -1,0 +1,228 @@
+/// The operations on the dependencies of an element and the places behind them. Who may call each is
+/// in `routes.blood`.
+namespace aleph_api
+
+priv const DIRECTIONS: [str; 2] = ["OUTGOING", "INCOMING"]
+
+/// An element of the page, found by its id.
+pub fn ref_of(refs: [ElementRef], id: i64) -> ElementRef {
+    for found in refs {
+        if found.id == id {
+            return ElementRef { id, name: found.name.clone(), qualified_name: found.qualified_name.clone(), kind: found.kind.clone(), category: found.category.clone(), external: found.external }
+        }
+    }
+    ElementRef { id, name: "", qualified_name: "", kind: "", category: "", external: false }
+}
+
+@derive(std.Json)
+priv struct DependencyCountResponse {
+    category: str,
+    kind: str,
+    certainty: str,
+    count: i64,
+}
+
+@derive(std.Json)
+priv struct ElementDependencyResponse {
+    element: ElementRef,
+    counts: Vec<DependencyCountResponse>,
+    totals: DependencyTotals,
+}
+
+@derive(std.Json)
+priv struct ElementDependencyPageResponse {
+    level: str,
+    items: Vec<ElementDependencyResponse>,
+    page: u64,
+    @std.Json(rename: "pageSize") page_size: u64,
+    total: i64,
+}
+
+priv fn added(totals: DependencyTotals, certainty: str, places: i64) -> DependencyTotals {
+    let exact = certainty == "EXACT"
+    let container = certainty == "CONTAINER"
+    DependencyTotals {
+        exact: totals.exact + if exact { places } else { 0 },
+        container: totals.container + if container { places } else { 0 },
+        candidate: totals.candidate + if exact || container { 0 } else { places },
+    }
+}
+
+priv fn no_totals() -> DependencyTotals { DependencyTotals { exact: 0, container: 0, candidate: 0 } }
+
+/// One item for each element at the other end, from rows that come element by element.
+priv fn dependency_items(revision: i64, rows: [NeighbourRecord]) -> Vec<ElementDependencyResponse> needs { sql.Db } fails { sql.Error } {
+    let ids: Vec<i64> = []
+    for row in rows {
+        if row.other is .Some(other) && (ids.len() == 0 || ids[ids.len() - 1] != other) { ids.push(other) }
+    }
+    let refs: Vec<ElementRef> = if ids.len() > 0 { element_refs(revision, ids)? } else { [] }
+    let items: Vec<ElementDependencyResponse> = []
+    for row in rows {
+        let .Some(other) = row.other else { continue }
+        let places = row.places ?? 0
+        let certainty: str = row.certainty.clone() ?? ""
+        let count = DependencyCountResponse { category: row.category.clone() ?? "", kind: row.kind.clone() ?? "", certainty: certainty.clone(), count: places }
+        let last = items.len()
+        if last > 0 && items[last - 1].element.id == other {
+            items[last - 1].totals = added(items[last - 1].totals, certainty, places)
+            items[last - 1].counts.push(count)
+        } else {
+            items.push(ElementDependencyResponse { element: ref_of(refs.view_of(), other), counts: [count], totals: added(no_totals(), certainty, places) })
+        }
+    }
+    items
+}
+
+pub fn list_element_dependencies(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let id: i64 = match path_id(req) {
+        .Ok(n) => n,
+        .Err(refusal) => return move refusal,
+    }
+    let element_id: i64 = match element_path_id(req) {
+        .Ok(n) => n,
+        .Err(refusal) => return move refusal,
+    }
+    let query: str = match query_of(req) {
+        .Ok(text) => text.clone(),
+        .Err(refusal) => return move refusal,
+    }
+    let page: PageRequest = match page_request_by_one(query, ["count", "name"], "count", true) {
+        .Ok(found) => found.clone(),
+        .Err(why) => return bad_request(why),
+    }
+    let direction: Option<str> = match choice_param(query, "direction", DIRECTIONS) {
+        .Ok(found) => found.clone(),
+        .Err(why) => return bad_request(why),
+    }
+    let .Some(way) = direction else { return bad_request("direction is required") }
+    let outgoing = way == "OUTGOING"
+    sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
+        provide { sql.InTx(tx.id()) } {
+            one_snapshot()?
+            if find_revision(id)? is .None { return no_such_revision() }
+            let .Some(element) = element_place(id, element_id)? else { return no_such_element() }
+            let rows = element_neighbours(id, element, outgoing, page)?
+            let total: i64 = if rows.len() > 0 { rows[0].total } else { 0 }
+            http.Response.json(200, ElementDependencyPageResponse {
+                level: level_word(own_level(element)), items: dependency_items(id, rows.view_of())?, page: page.page,
+                page_size: page.page_size, total,
+            })
+        }
+    })?
+}
+
+/// What `listDependencySites` is asked for.
+struct SiteRequest {
+    level: GraphLevel,
+    source_id: i64,
+    target_id: i64,
+    /// The scope of the graph the edge is of.
+    scope_id: Option<i64>,
+    filter: GraphFilter,
+    page: PageRequest,
+}
+
+priv fn site_request(query: str) -> Result<SiteRequest, str> {
+    let page: PageRequest = page_request(query, [])?
+    let given: Option<str> = choice_param(query, "level", LEVELS)?
+    let .Some(word) = given else { return .Err("level is required") }
+    let source: Option<i64> = id_param(query, "sourceId")?
+    let .Some(source_id) = source else { return .Err("sourceId is required") }
+    let target: Option<i64> = id_param(query, "targetId")?
+    let .Some(target_id) = target else { return .Err("targetId is required") }
+    let scope_id: Option<i64> = id_param(query, "scopeId")?
+    let categories: Vec<str> = choices_param(query, "category", DEPENDENCY_CATEGORIES)?
+    let kinds: Vec<str> = choices_param(query, "kind", declared_dependency_kinds())?
+    let certainties: Vec<str> = choices_param(query, "certainty", CERTAINTIES)?
+    let test_code: Option<bool> = flag_param(query, "test")?
+    let filter = GraphFilter { categories, kinds, certainties, external: .None, test_code }
+    .Ok(SiteRequest { level: graph_level(word), source_id, target_id, scope_id, filter, page })
+}
+
+@derive(std.Json)
+priv struct SiteResponse {
+    source: ElementRef,
+    target: ElementRef,
+    kind: str,
+    category: str,
+    certainty: str,
+    path: str,
+    line: i64,
+    @std.Json(omit_empty) note: Option<str>,
+}
+
+@derive(std.Json)
+priv struct SitePageResponse {
+    items: Vec<SiteResponse>,
+    totals: DependencyTotals,
+    page: u64,
+    @std.Json(rename: "pageSize") page_size: u64,
+    total: i64,
+}
+
+priv fn read_sites(id: i64, asked: SiteRequest) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let .Some(source) = element_place(id, asked.source_id)? else { return unknown_element("sourceId") }
+    let .Some(target) = element_place(id, asked.target_id)? else { return unknown_element("targetId") }
+    let scope: Option<Placed> = match asked.scope_id {
+        .Some(wanted) => {
+            let found: Option<Placed> = element_place(id, wanted)?
+            if found is .None { return unknown_element("scopeId") }
+            move found
+        },
+        .None => .None,
+    }
+    let edge = Edge {
+        level: asked.level,
+        source,
+        source_drawn: end_level(id, source, asked.level, scope)?,
+        target,
+        target_drawn: end_level(id, target, asked.level, scope)?,
+    }
+    let totals = no_totals()
+    let listed: i64 = 0
+    for found in site_totals(id, edge, asked.filter)?.view_of() {
+        let certainty: str = if found.certainty_rank == 0 { "EXACT" } else if found.certainty_rank == 1 { "CONTAINER" } else { "CANDIDATE" }
+        totals = added(totals, certainty, found.places)
+        listed += found.listed
+    }
+    let sites = page_of_sites(id, edge, asked.filter, asked.page)?
+    let ids: std.BTreeSet<i64> = std.BTreeSet.new()
+    let wanted: Vec<i64> = []
+    for site in sites.view_of() {
+        for end in [site.source_id, site.target_id] {
+            if ids.insert(end) { wanted.push(end) }
+        }
+    }
+    let refs: Vec<ElementRef> = if wanted.len() > 0 { element_refs(id, wanted)? } else { [] }
+    let items: Vec<SiteResponse> = []
+    for site in sites.view_of() {
+        items.push(SiteResponse {
+            source: ref_of(refs.view_of(), site.source_id), target: ref_of(refs.view_of(), site.target_id), kind: site.kind.clone(),
+            category: site.category.clone(), certainty: site.certainty.clone(), path: site.path.clone(), line: site.line, note: site.note.clone(),
+        })
+    }
+    http.Response.json(200, SitePageResponse { items, totals, page: asked.page.page, page_size: asked.page.page_size, total: listed })
+}
+
+pub fn list_dependency_sites(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let id: i64 = match path_id(req) {
+        .Ok(n) => n,
+        .Err(refusal) => return move refusal,
+    }
+    let query: str = match query_of(req) {
+        .Ok(text) => text.clone(),
+        .Err(refusal) => return move refusal,
+    }
+    let asked: SiteRequest = match site_request(query) {
+        .Ok(found) => found.clone(),
+        .Err(why) => return bad_request(why),
+    }
+    sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
+        provide { sql.InTx(tx.id()) } {
+            one_snapshot()?
+            if find_revision(id)? is .None { return no_such_revision() }
+            read_sites(id, asked)?
+        }
+    })?
+}

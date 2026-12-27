@@ -1,0 +1,89 @@
+/// The operation on the names that could not be bound. Who may call it is in `routes.blood`.
+namespace aleph_api
+
+priv const REASONS: [str; 3] = ["NOT_FOUND", "RECEIVER_UNKNOWN", "TOO_MANY"]
+
+priv struct UnresolvedRequest {
+    search: Option<str>,
+    source_id: Option<i64>,
+    reasons: Vec<str>,
+    kinds: Vec<str>,
+    page: PageRequest,
+}
+
+priv fn unresolved_request(query: str) -> Result<UnresolvedRequest, str> {
+    let page: PageRequest = page_request_by_one(query, ["id", "name", "count"], "count", true)?
+    let search: Option<str> = text_param(query, "q")?
+    let source_id: Option<i64> = id_param(query, "sourceId")?
+    let reasons: Vec<str> = choices_param(query, "reason", REASONS)?
+    let kinds: Vec<str> = choices_param(query, "kind", declared_dependency_kinds())?
+    .Ok(UnresolvedRequest { search, source_id, reasons, kinds, page })
+}
+
+@derive(std.Json)
+priv struct UnresolvedResponse {
+    id: i64,
+    source: ElementRef,
+    kind: str,
+    category: str,
+    name: str,
+    reason: str,
+    count: i64,
+    path: str,
+    line: i64,
+}
+
+@derive(std.Json)
+priv struct UnresolvedPageResponse {
+    items: Vec<UnresolvedResponse>,
+    page: u64,
+    @std.Json(rename: "pageSize") page_size: u64,
+    total: i64,
+}
+
+priv fn read_unresolved(id: i64, asked: UnresolvedRequest) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let source: Option<Placed> = match asked.source_id {
+        .Some(wanted) => {
+            let found: Option<Placed> = element_place(id, wanted)?
+            if found is .None { return unknown_element("sourceId") }
+            move found
+        },
+        .None => .None,
+    }
+    let filter = UnresolvedFilter { search: asked.search.clone(), source, reasons: asked.reasons.clone(), kinds: asked.kinds.clone() }
+    let total = count_unresolved(id, filter)?
+    let found = page_of_unresolved(id, filter, asked.page)?
+    let wanted: Vec<i64> = []
+    for row in found.view_of() { wanted.push(row.source_id) }
+    let refs: Vec<ElementRef> = if wanted.len() > 0 { element_refs(id, wanted)? } else { [] }
+    let items: Vec<UnresolvedResponse> = []
+    for row in found.view_of() {
+        items.push(UnresolvedResponse {
+            id: row.id, source: ref_of(refs.view_of(), row.source_id), kind: row.kind.clone(), category: row.category.clone(),
+            name: row.name.clone(), reason: row.reason.clone(), count: row.count, path: row.path.clone(), line: row.line,
+        })
+    }
+    http.Response.json(200, UnresolvedPageResponse { items, page: asked.page.page, page_size: asked.page.page_size, total })
+}
+
+pub fn list_unresolved_references(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let id: i64 = match path_id(req) {
+        .Ok(n) => n,
+        .Err(refusal) => return move refusal,
+    }
+    let query: str = match query_of(req) {
+        .Ok(text) => text.clone(),
+        .Err(refusal) => return move refusal,
+    }
+    let asked: UnresolvedRequest = match unresolved_request(query) {
+        .Ok(found) => found.clone(),
+        .Err(why) => return bad_request(why),
+    }
+    sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
+        provide { sql.InTx(tx.id()) } {
+            one_snapshot()?
+            if find_revision(id)? is .None { return no_such_revision() }
+            read_unresolved(id, asked)?
+        }
+    })?
+}

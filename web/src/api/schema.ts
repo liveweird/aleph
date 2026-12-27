@@ -501,8 +501,11 @@ export interface paths {
          * List what an element depends on, or what uses it
          * @description Any signed-in user. One row per element at the other end, at the element's own `level`: a
          *     module, namespace or file has its own level; a type, extension, callable or value that is
-         *     inside no other declaration is at `DECLARATION`, any other at `MEMBER`. What the element
-         *     holds counts for it; dependencies that stay inside it do not. A revision that is not there, or not readable, is `404`.
+         *     inside no other declaration is at `DECLARATION`, any other at `MEMBER`. What the level draws
+         *     as the element counts for it, as on a graph: what a declaration holds does; a package
+         *     inside a package, and a member inside a member, are elements of their own. A source set,
+         *     which no level draws, counts what it holds and leaves out its own module. Dependencies that
+         *     stay inside the element do not count. A revision that is not there, or not readable, is `404`.
          *
          *     - Sortable fields: `count` (the `exact` and `container` counts together), `name`; one of
          *       them. Default is `-count`; the other element's `id` ascending is always appended as a
@@ -530,10 +533,11 @@ export interface paths {
          * List the places in the code behind a dependency
          * @description Any signed-in user. The evidence of one edge of a graph, or of one row of
          *     `listElementDependencies`: the dependencies from `sourceId` to `targetId` at `level`, so
-         *     that an element stands for everything that level draws as it. An end coarser than `level`,
-         *     such as a package among the context nodes of a `FILE` graph, stands for everything inside it
-         *     that its own level draws as it, as the graph counted it for that edge. So `totals` is the
-         *     edge's counts added up by certainty, under the same filters. At most 20 places are kept for
+         *     that an element stands for everything that level draws as it. For an edge of a graph drawn
+         *     with a `scopeId`, send it here too: an end outside that scope is a context node, and stands
+         *     for everything that the scope's level draws as it, such as all of a package among the
+         *     context nodes of a `FILE` graph of a namespace. So `totals` is the edge's counts added up by
+         *     certainty, under the same filters. At most 20 places are kept for
          *     a dependency between two elements; `totals` counts them all. A revision that is not there, or not readable, is `404`.
          *
          *     The order is fixed: by the source element's id, then the target's, the kind, the certainty
@@ -598,15 +602,19 @@ export interface paths {
          *     `FILE` the nearest of that category, `DECLARATION` the outermost type, extension, callable or
          *     value, `MEMBER` the element itself. An end with nothing at the level is drawn at the nearest
          *     coarser one; a dependency whose source is coarser than the level is left out, as are those
-         *     from an element to itself.
+         *     from an element to itself. Nodes are elements of the level only. So without a scope an end
+         *     drawn coarser, such as a library package on a `FILE` graph, has no node and no edge;
+         *     `listElementDependencies` of the other end lists it.
          *
          *     The answer is bounded and says what it left out. `nodes` are the `limit` elements of the
          *     level with the most connections inside the repository, out of `totalNodes`: `exact` and
          *     `container` places, in either direction, that join something inside the element to something
          *     outside it, both in the repository. What only reaches a library counts in `dependsOn` but not
-         *     here, so an external element has none. Test code counts, also when `test` hides it. An end
-         *     outside the scope is drawn at the scope's own level, as one of at most 100 `contextNodes`.
-         *     There are at most 5000 `edges`, the heaviest.
+         *     here, so an external element has none. Places written in test code do not count, so that
+         *     tests do not lead an overview; `dependsOn`, `usedBy` and the edges count them like any
+         *     other. Elements with as many connections are ordered by how much uses them. An end outside
+         *     the scope is drawn at the scope's own level, as one of at most 100 `contextNodes`. There
+         *     are at most 5000 `edges`, the heaviest.
          *
          *     `category`, `kind` and `certainty` (lists) choose which dependencies are counted, never which
          *     elements are drawn. `external` and `test` choose both. A dependency is test code when its
@@ -793,10 +801,10 @@ export interface components {
          */
         FileStatus: "INDEXED" | "SYNTAX_ERRORS" | "SKIPPED";
         /**
-         * @description Why a file was not read: over the size limit; a symbolic link or a submodule, which are never followed; the worker stopped twice while reading it; or the parser ran out of time, met nesting or a tree too large for it, could not decode it, or failed.
+         * @description Why a file was not read: over the size limit; a symbolic link or a submodule, which are never followed; the worker stopped twice while reading it; or the parser ran out of time, met nesting or a tree too large for it, or failed.
          * @enum {string}
          */
-        SkipReason: "TOO_LARGE" | "SYMLINK" | "SUBMODULE" | "WORKER_STOPPED" | "TIMEOUT" | "TOO_DEEP" | "TOO_MANY_NODES" | "UNREADABLE" | "PARSER_FAILED";
+        SkipReason: "TOO_LARGE" | "SYMLINK" | "SUBMODULE" | "WORKER_STOPPED" | "TIMEOUT" | "TOO_DEEP" | "TOO_MANY_NODES" | "PARSER_FAILED";
         /**
          * @description Nothing by that name is declared where the language looks; the type of what stands before the name is not known; or more declarations fit than are worth listing as candidates.
          * @enum {string}
@@ -918,12 +926,22 @@ export interface components {
              *       killed or lost the database. Look at its log, then ask again.
              *     - `PARSER_UNAVAILABLE`: a parser is missing or does not start. Nothing is wrong with the
              *       repository: the installation of the worker needs repair, then ask again.
+             *     - `ANALYSIS_FAILED`: the results did not fit together, so nothing was published. It is a
+             *       fault in Aleph, not in the repository, and indexing the same commit again does not
+             *       help. Report it, with the worker's log.
+             *     - `BUILD_TOO_LARGE`: the build files describe more than Aleph takes; `errorDetail` says
+             *       which limit is passed. A new job of the same commit ends the same way.
+             *     - `PARSER_FORBIDDEN_CALL`: a parser twice tried what its sandbox forbids, so a file may
+             *       have taken it over. Nothing was published. Report it, with the worker's log.
+             *     - `PARSER_TIME_LIMIT`: one pass of a language's parser over the files, storing what came of
+             *       them included, took over 30 minutes. A new job of the same commit is likely to end the
+             *       same way.
              * @enum {string}
              */
-            errorCode?: "REPOSITORY_NOT_FOUND" | "REPOSITORY_UNSAFE" | "REPOSITORY_UNREADABLE" | "REPOSITORY_EMPTY" | "REPOSITORY_CORRUPT" | "REPOSITORY_UNSUPPORTED" | "REPOSITORY_CHANGED" | "TOO_MANY_FILES" | "TOO_MANY_ENTRIES" | "GIT_DIRECTORY_TOO_LARGE" | "JOB_TIME_LIMIT" | "TOO_MANY_FAILED_FILES" | "RETRIES_EXHAUSTED" | "PARSER_UNAVAILABLE";
+            errorCode?: "REPOSITORY_NOT_FOUND" | "REPOSITORY_UNSAFE" | "REPOSITORY_UNREADABLE" | "REPOSITORY_EMPTY" | "REPOSITORY_CORRUPT" | "REPOSITORY_UNSUPPORTED" | "REPOSITORY_CHANGED" | "TOO_MANY_FILES" | "TOO_MANY_ENTRIES" | "GIT_DIRECTORY_TOO_LARGE" | "JOB_TIME_LIMIT" | "TOO_MANY_FAILED_FILES" | "RETRIES_EXHAUSTED" | "PARSER_UNAVAILABLE" | "ANALYSIS_FAILED" | "BUILD_TOO_LARGE" | "PARSER_FORBIDDEN_CALL" | "PARSER_TIME_LIMIT";
             /**
              * @description A word of Aleph's own that narrows `errorCode`; never a path or the text of an error.
-             *     Absent when there is nothing to add, which is so for every code but two. With
+             *     Absent when there is nothing to add, which is so for every code but four. With
              *     `REPOSITORY_UNSAFE` it is one of:
              *
              *     - `SYMLINK`: a link on the way to the repository or inside its Git directory.
@@ -936,6 +954,9 @@ export interface components {
              *     - `REF`: `HEAD` leads to something that is not under `refs/`.
              *
              *     With `REPOSITORY_CORRUPT` it may be `REF`: `HEAD` goes through too many symbolic refs.
+             *     With `PARSER_UNAVAILABLE` it is one of `NO_TOOL`, `WRONG_TOOL`, `SANDBOX`, `SCRATCH`,
+             *     `BROKEN` and `GRAMMAR`. With `BUILD_TOO_LARGE` it is `PROJECT_FILES` (over 1,000 settings
+             *     files), `PROJECT_TEXT` (over 8 MiB of them together) or `MODULES` (over 10,000).
              */
             errorDetail?: string;
         };
@@ -1028,7 +1049,7 @@ export interface components {
                 noLanguage: number;
                 /**
                  * Format: int64
-                 * @description How many of the `indexed` files were read for their declarations only, so that their dependencies are missing (`RevisionFile.referencesRead`). A part of `indexed`, not a group beside the others.
+                 * @description How many of the `indexed` and `syntaxErrors` files were read for their declarations only, so that their dependencies are missing (`RevisionFile.referencesRead`). A part of those two, not a group beside them.
                  */
                 withoutReferences: number;
             };
@@ -1234,6 +1255,8 @@ export interface components {
             lineEnd?: number;
             /** @description Why a framework derived it; absent for what a language found. Text from the repository. */
             evidence?: string;
+            /** @description Only for an element written in a file: whether what that file refers to was read, after what it declares. `false` means that dependencies of the element are missing, not that it has none. */
+            referencesRead?: boolean;
             /**
              * Format: int64
              * @description The references written in it or anything inside it, resolved or not.
@@ -2408,6 +2431,8 @@ export interface operations {
                 sourceId: number;
                 /** @description The element they lead to. One the revision does not have is `400`. */
                 targetId: number;
+                /** @description The `scopeId` of the graph the edge is from. Left out for a graph without one, and for a row of `listElementDependencies`. */
+                scopeId?: number;
                 /** @description A list, `category=CALL&category=ACCESS`. Dependencies of any of them. */
                 category?: components["parameters"]["DependencyCategoryFilter"];
                 /** @description A list of dependency kinds (`listKinds`). Any of them. */

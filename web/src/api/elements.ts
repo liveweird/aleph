@@ -1,0 +1,40 @@
+// The elements of one revision and what each depends on. One element and the kinds are read by `graph.ts`.
+import { buildQuery, jsonRequest } from "./http";
+import type { components, paths } from "./schema";
+
+export type ElementSummary = components["schemas"]["ElementSummary"];
+export type ElementDetail = components["schemas"]["ElementDetail"];
+export type ElementOrigin = components["schemas"]["ElementOrigin"];
+export type DependencyTotals = components["schemas"]["DependencyTotals"];
+export type ElementDependency = components["schemas"]["ElementDependency"];
+export type UnresolvedReference = components["schemas"]["UnresolvedReference"];
+export type UnresolvedReason = components["schemas"]["UnresolvedReason"];
+type ElementPage = components["schemas"]["ElementPage"];
+type ElementDependencyPage = components["schemas"]["ElementDependencyPage"];
+type UnresolvedReferencePage = components["schemas"]["UnresolvedReferencePage"];
+
+type Query<P extends keyof paths> = paths[P] extends { get: { parameters: { query?: infer Q } } } ? NonNullable<Q> : never;
+type ElementListQuery = Query<"/api/v1/revisions/{id}/elements">;
+type DependencyListQuery = Query<"/api/v1/revisions/{id}/elements/{elementId}/dependencies">;
+type UnresolvedListQuery = Query<"/api/v1/revisions/{id}/unresolved-references">;
+
+export function listElements(revisionId: number, q: ElementListQuery): Promise<ElementPage> {
+  const params = buildQuery({ ...q });
+  return jsonRequest<ElementPage>(`/api/v1/revisions/${revisionId}/elements?${params}`);
+}
+
+export function listElementDependencies(
+  revisionId: number,
+  elementId: number,
+  q: DependencyListQuery,
+): Promise<ElementDependencyPage> {
+  const params = buildQuery({ ...q });
+  return jsonRequest<ElementDependencyPage>(
+    `/api/v1/revisions/${revisionId}/elements/${elementId}/dependencies?${params}`,
+  );
+}
+
+export function listUnresolvedReferences(revisionId: number, q: UnresolvedListQuery): Promise<UnresolvedReferencePage> {
+  const params = buildQuery({ ...q });
+  return jsonRequest<UnresolvedReferencePage>(`/api/v1/revisions/${revisionId}/unresolved-references?${params}`);
+}

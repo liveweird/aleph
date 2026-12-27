@@ -1,0 +1,91 @@
+namespace aleph_api
+
+/// A small repository of two modules as the pipeline would record it: Kotlin with a Spring-like
+/// endpoint in one, Rust-like code with an `impl` block and a test source set in the other, and a
+/// library. The level columns, ranges, sums and weights are computed here from the elements and
+/// dependencies, so that a test states only what is in the code.
+priv fn seed_sample(revision: i64) needs { sql.Db } fails { sql.Error } {
+    for (name, category) in [("jvm.gradle_module", "MODULE"), ("jvm.source_set", "MODULE"), ("jvm.package", "NAMESPACE"), ("jvm.external_group", "MODULE"), ("jvm.external_package", "NAMESPACE"), ("jvm.external_type", "TYPE"), ("jvm.external_callable", "CALLABLE"), ("kotlin.file", "FILE"), ("kotlin.class", "TYPE"), ("kotlin.function", "CALLABLE"), ("kotlin.property", "VALUE"), ("spring.endpoint", "VALUE"), ("rust.file", "FILE"), ("rust.trait", "TYPE"), ("rust.struct", "TYPE"), ("rust.impl", "EXTENSION"), ("rust.function", "CALLABLE")] {
+        seeded_kind("ELEMENT", name, category)?
+    }
+    for (name, category) in [("kotlin.imports", "IMPORT"), ("kotlin.annotated_with", "ANNOTATION"), ("kotlin.property_type", "TYPE_USE"), ("kotlin.calls", "CALL"), ("kotlin.reads", "ACCESS"), ("kotlin.instantiates", "CALL"), ("spring.injects", "WIRING"), ("rust.implements", "REALIZATION"), ("rust.extension_of", "EXTENSION"), ("rust.writes", "ACCESS"), ("rust.calls", "CALL"), ("rust.uses_type", "TYPE_USE")] {
+        seeded_kind("DEPENDENCY", name, category)?
+    }
+    // Id, parent (-1 for none), kind, name, qualified name, test code.
+    let seeded_elements: [(i64, i64, str, str, str, bool); 28] = [(0, -1, "jvm.gradle_module", "app", "app", false), (1, 0, "jvm.source_set", "main", "app.main", false), (2, 1, "jvm.package", "shop", "shop", false), (3, 2, "kotlin.file", "Order.kt", "shop/Order.kt", false), (4, 3, "kotlin.class", "Order", "shop.Order", false), (5, 4, "kotlin.function", "total", "shop.Order.total", false), (6, 4, "kotlin.property", "id", "shop.Order.id", false), (7, 2, "kotlin.file", "OrderService.kt", "shop/OrderService.kt", false), (8, 7, "kotlin.class", "OrderService", "shop.OrderService", false), (9, 8, "kotlin.function", "place", "shop.OrderService.place", false), (10, 9, "spring.endpoint", "POST /orders", "shop.OrderService.place.endpoint", false), (11, 7, "kotlin.function", "help_me", "shop.help_me", false), (12, -1, "jvm.gradle_module", "core", "core", false), (13, 12, "jvm.package", "bank", "bank", false), (14, 13, "rust.file", "ledger.rs", "bank/ledger.rs", false), (15, 14, "rust.trait", "Ledger", "bank::Ledger", false), (16, 15, "rust.function", "post", "bank::Ledger::post", false), (17, 14, "rust.struct", "Account", "bank::Account", false), (18, 14, "rust.impl", "impl Ledger for Account", "bank::impl#1", false), (19, 18, "rust.function", "post", "bank::Account::post", false), (20, 12, "jvm.source_set", "test", "core.test", true), (21, 20, "jvm.package", "bank", "core.test.bank", true), (22, 21, "rust.file", "tests.rs", "bank/tests.rs", true), (23, 22, "rust.function", "checks_post", "bank::checks_post", true), (24, -1, "jvm.external_group", "org.springframework", "org.springframework", false), (25, 24, "jvm.external_package", "web", "org.springframework.web", false), (26, 25, "jvm.external_type", "RestController", "org.springframework.web.RestController", false), (27, 26, "jvm.external_callable", "build", "org.springframework.web.RestController.build", false)]
+    for (id, parent, kind, name, qualified, in_tests) in seeded_elements {
+        let external = id >= 24
+        let _ = sql"INSERT INTO elements (revision_id, id, parent_id, size, last_id, kind_id, category, is_external, is_test, origin, connections, name, qualified_name, key) SELECT ${revision}, ${id}, nullif(${parent}, -1), 0, CASE WHEN ${external} THEN NULL ELSE CAST(${id} AS INTEGER) END, k.id, k.category, ${external}, ${in_tests}, 'WRITTEN', 0, ${name}, ${qualified}, ${qualified} FROM kinds AS k WHERE k.target = 'ELEMENT' AND k.name = ${kind}".exec()?
+    }
+    // Source, target, kind, certainty, places, their lines.
+    let seeded_dependencies: [(i64, i64, str, str, i64, str); 19] = [(8, 26, "kotlin.annotated_with", "EXACT", 1, "{3}"), (8, 4, "kotlin.property_type", "EXACT", 2, "{5,6}"), (9, 5, "kotlin.calls", "EXACT", 3, "{10,11,12}"), (9, 6, "kotlin.reads", "CANDIDATE", 1, "{13}"), (9, 4, "kotlin.instantiates", "CONTAINER", 1, "{14}"), (10, 15, "spring.injects", "EXACT", 1, "{9}"), (11, 8, "kotlin.calls", "EXACT", 1, "{30}"), (7, 4, "kotlin.imports", "EXACT", 1, "{1}"), (3, 13, "kotlin.imports", "EXACT", 1, "{2}"), (5, 16, "kotlin.calls", "CANDIDATE", 2, "{20,21}"), (5, 19, "kotlin.calls", "CANDIDATE", 2, "{20,21}"), (9, 27, "kotlin.calls", "EXACT", 1, "{15}"), (9, 9, "kotlin.calls", "EXACT", 1, "{16}"), (18, 15, "rust.implements", "EXACT", 1, "{4}"), (18, 17, "rust.extension_of", "EXACT", 1, "{4}"), (19, 17, "rust.writes", "EXACT", 4, "{6,7,8,9}"), (23, 19, "rust.calls", "EXACT", 2, "{3,4}"), (23, 15, "rust.uses_type", "EXACT", 1, "{2}"), (16, 4, "rust.uses_type", "EXACT", 1, "{8}")]
+    for (source, target, kind, certainty, places, lines) in seeded_dependencies {
+        let _ = sql"INSERT INTO dependencies (revision_id, source_id, target_id, kind_id, certainty, count, lines) SELECT ${revision}, ${source}, ${target}, k.id, ${certainty}, ${places}, CAST(${lines} AS INTEGER[]) FROM kinds AS k WHERE k.target = 'DEPENDENCY' AND k.name = ${kind}".exec()?
+    }
+    let _ = sql"UPDATE dependencies SET note = 'by type' WHERE revision_id = $revision AND source_id = 10".exec()?
+    let seeded_unresolved: [(i64, i64, str, str, i64, i64, str); 3] = [(0, 9, "kotlin.calls", "NOT_FOUND", 2, 20, "sendMail"), (1, 19, "rust.calls", "RECEIVER_UNKNOWN", 1, 5, "push"), (2, 23, "rust.calls", "TOO_MANY", 1, 6, "assert_eq")]
+    for (id, source, kind, reason, places, line, name) in seeded_unresolved {
+        let _ = sql"INSERT INTO unresolved_references (revision_id, id, source_id, kind_id, reason, count, first_line, name) SELECT ${revision}, ${id}, ${source}, k.id, ${reason}, ${places}, ${line}, ${name} FROM kinds AS k WHERE k.target = 'DEPENDENCY' AND k.name = ${kind}".exec()?
+    }
+    derive_columns(revision)?
+    let _ = sql"UPDATE elements SET path = 'src/' || name, file_status = CASE WHEN id = 22 THEN 'SYNTAX_ERRORS' ELSE 'INDEXED' END WHERE revision_id = $revision AND category = 'FILE'".exec()?
+    // The second pass did not read `ledger.rs`.
+    let _ = sql"INSERT INTO files (revision_id, path, blob_oid, bytes, lines, plugin, status, element_id, references_read) SELECT revision_id, path, 'b10b', 10, 10, 'kotlin', file_status, id, id <> 14 FROM elements WHERE revision_id = $revision AND category = 'FILE'".exec()?
+    let _ = sql"UPDATE elements SET detail = 'fun total(): Money', modifiers = CAST('{public,suspend}' AS TEXT[]), visibility = 'PUBLIC', abstractness = 'FINAL', line_start = 10, line_end = 12 WHERE revision_id = $revision AND id = 5".exec()?
+    let _ = sql"UPDATE elements SET is_mutable = FALSE, is_static = TRUE, line_start = 7, line_end = 7 WHERE revision_id = $revision AND id = 6".exec()?
+    let _ = sql"UPDATE elements SET origin = 'SYNTHESIZED', evidence = '@PostMapping' WHERE revision_id = $revision AND id = 10".exec()?
+}
+
+priv fn seeded_kind(target: str, name: str, category: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO kinds (target, name, plugin, category) VALUES ($target, $name, split_part($name, '.', 1), $category) ON CONFLICT (target, name) DO NOTHING".exec()?
+}
+
+/// What the pipeline derives: the columns of the levels, ranges, sizes, roll-ups and weights.
+priv fn derive_columns(revision: i64) needs { sql.Db } fails { sql.Error } {
+    // Every element with itself and each element around it, `depth` steps up.
+    sql.exec_script("DROP TABLE IF EXISTS chain, crossing; CREATE TABLE chain (id INTEGER, up INTEGER, depth INTEGER)")?
+    let _ = sql"INSERT INTO chain WITH RECURSIVE c AS (SELECT id, id AS up, 0 AS depth FROM elements WHERE revision_id = $revision UNION ALL SELECT c.id, e.parent_id, c.depth + 1 FROM c JOIN elements AS e ON e.revision_id = $revision AND e.id = c.up WHERE e.parent_id IS NOT NULL) SELECT id, up, depth FROM c".exec()?
+    sql.exec_script("UPDATE elements AS t SET module_id = coalesce((SELECT c.up FROM chain AS c JOIN elements AS a ON a.revision_id = t.revision_id AND a.id = c.up JOIN kinds AS k ON k.id = a.kind_id WHERE c.id = t.id AND a.category = 'MODULE' AND k.name <> 'jvm.source_set' ORDER BY c.depth LIMIT 1), (SELECT c.up FROM chain AS c JOIN elements AS a ON a.revision_id = t.revision_id AND a.id = c.up WHERE c.id = t.id AND a.category = 'MODULE' ORDER BY c.depth DESC LIMIT 1)), namespace_id = (SELECT c.up FROM chain AS c JOIN elements AS a ON a.revision_id = t.revision_id AND a.id = c.up WHERE c.id = t.id AND a.category = 'NAMESPACE' ORDER BY c.depth LIMIT 1), file_id = (SELECT c.up FROM chain AS c JOIN elements AS a ON a.revision_id = t.revision_id AND a.id = c.up WHERE c.id = t.id AND a.category = 'FILE' ORDER BY c.depth LIMIT 1), declaration_id = (SELECT c.up FROM chain AS c JOIN elements AS a ON a.revision_id = t.revision_id AND a.id = c.up WHERE c.id = t.id AND a.category IN ('TYPE', 'EXTENSION', 'CALLABLE', 'VALUE') ORDER BY c.depth DESC LIMIT 1)")?
+    sql.exec_script("UPDATE elements AS t SET last_id = CASE WHEN t.is_external THEN NULL ELSE (SELECT max(c.id) FROM chain AS c WHERE c.up = t.id) END, size = (SELECT count(*) FROM chain AS c JOIN elements AS a ON a.revision_id = t.revision_id AND a.id = c.id JOIN kinds AS k ON k.id = a.kind_id WHERE c.up = t.id AND c.depth > 0 AND k.plugin <> 'spring')")?
+    let _ = sql"INSERT INTO dependency_rollups (revision_id, level, source_id, target_id, kind_id, certainty, count, test_count) SELECT d.revision_id, l.level, CASE l.level WHEN 'MODULE' THEN coalesce(s.module_id, s.id) WHEN 'NAMESPACE' THEN coalesce(s.namespace_id, s.module_id, s.id) ELSE coalesce(s.file_id, s.namespace_id, s.module_id, s.id) END, CASE l.level WHEN 'MODULE' THEN coalesce(t.module_id, t.id) WHEN 'NAMESPACE' THEN coalesce(t.namespace_id, t.module_id, t.id) ELSE coalesce(t.file_id, t.namespace_id, t.module_id, t.id) END, d.kind_id, d.certainty, sum(d.count), coalesce(sum(d.count) FILTER (WHERE s.is_test), 0) FROM (VALUES ('MODULE'), ('NAMESPACE'), ('FILE')) AS l(level) CROSS JOIN dependencies AS d JOIN elements AS s ON s.revision_id = d.revision_id AND s.id = d.source_id JOIN elements AS t ON t.revision_id = d.revision_id AND t.id = d.target_id WHERE d.revision_id = $revision AND NOT (l.level = 'NAMESPACE' AND s.namespace_id IS NULL AND s.category = 'MODULE') AND NOT (l.level = 'FILE' AND s.file_id IS NULL AND s.category IN ('MODULE', 'NAMESPACE')) GROUP BY 1, 2, 3, 4, 5, 6".exec()?
+    // Each dependency that crosses the boundary of an element, seen from that element. One that is
+    // inside the repository and not written in test code counts towards the connections.
+    sql.exec_script("CREATE TABLE crossing AS SELECT o.up AS element, TRUE AS outgoing, d.revision_id, d.certainty, d.count, NOT (s.is_external OR t.is_external OR s.is_test) AS internal FROM dependencies AS d JOIN chain AS o ON o.id = d.source_id JOIN elements AS s ON s.revision_id = d.revision_id AND s.id = d.source_id JOIN elements AS t ON t.revision_id = d.revision_id AND t.id = d.target_id WHERE NOT EXISTS (SELECT 1 FROM chain AS i WHERE i.id = d.target_id AND i.up = o.up) UNION ALL SELECT i.up, FALSE, d.revision_id, d.certainty, d.count, NOT (s.is_external OR t.is_external OR s.is_test) FROM dependencies AS d JOIN chain AS i ON i.id = d.target_id JOIN elements AS s ON s.revision_id = d.revision_id AND s.id = d.source_id JOIN elements AS t ON t.revision_id = d.revision_id AND t.id = d.target_id WHERE NOT EXISTS (SELECT 1 FROM chain AS o WHERE o.id = d.source_id AND o.up = i.up)")?
+    let _ = sql"UPDATE elements AS e SET out_exact = coalesce((SELECT sum(c.count) FROM crossing AS c WHERE c.revision_id = e.revision_id AND c.element = e.id AND c.outgoing AND c.certainty = 'EXACT'), 0), out_container = coalesce((SELECT sum(c.count) FROM crossing AS c WHERE c.revision_id = e.revision_id AND c.element = e.id AND c.outgoing AND c.certainty = 'CONTAINER'), 0), out_candidate = coalesce((SELECT sum(c.count) FROM crossing AS c WHERE c.revision_id = e.revision_id AND c.element = e.id AND c.outgoing AND c.certainty = 'CANDIDATE'), 0), in_exact = coalesce((SELECT sum(c.count) FROM crossing AS c WHERE c.revision_id = e.revision_id AND c.element = e.id AND NOT c.outgoing AND c.certainty = 'EXACT'), 0), in_container = coalesce((SELECT sum(c.count) FROM crossing AS c WHERE c.revision_id = e.revision_id AND c.element = e.id AND NOT c.outgoing AND c.certainty = 'CONTAINER'), 0), in_candidate = coalesce((SELECT sum(c.count) FROM crossing AS c WHERE c.revision_id = e.revision_id AND c.element = e.id AND NOT c.outgoing AND c.certainty = 'CANDIDATE'), 0), connections = coalesce((SELECT sum(c.count) FROM crossing AS c WHERE c.revision_id = e.revision_id AND c.element = e.id AND c.internal AND c.certainty <> 'CANDIDATE'), 0), unresolved = coalesce((SELECT sum(u.count) FROM unresolved_references AS u JOIN chain AS c ON c.id = u.source_id WHERE u.revision_id = e.revision_id AND c.up = e.id), 0), refs = coalesce((SELECT sum(u.count) FROM unresolved_references AS u JOIN chain AS c ON c.id = u.source_id WHERE u.revision_id = e.revision_id AND c.up = e.id), 0) + coalesce((SELECT sum(d.count) FROM dependencies AS d JOIN chain AS c ON c.id = d.source_id WHERE d.revision_id = e.revision_id AND c.up = e.id), 0) WHERE e.revision_id = $revision".exec()?
+    sql.exec_script("DROP TABLE chain, crossing")?
+}
+
+priv fn every_element() -> ElementFilter {
+    ElementFilter { search: .None, parent: .None, categories: [], kinds: [], external: .None, test_code: .None, origin: .None }
+}
+
+@tag("db")
+test "elements are searched for text as it is written, and filtered by kind" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_element_reads") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_element_reads")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_sample(revision)?
+
+        let filter = every_element()
+        assert count_elements(revision, filter)? == 28
+        // None of these is in a name, though as a pattern two of them would find every one.
+        for part in ["\\", "%", "%%"] {
+            filter.search = .Some(part.clone())
+            assert count_elements(revision, filter)? == 0
+        }
+        filter.search = .None
+        filter.kinds = ["rust.impl", "kotlin.object"]
+        assert count_elements(revision, filter)? == 1
+        filter.kinds = ["kotlin.object"]
+        assert count_elements(revision, filter)? == 0
+
+        assert element_modifiers(revision, 5)?.len() == 2
+        assert element_modifiers(revision, 4)?.len() == 0
+        assert element_ancestors(revision, 0)?.len() == 0
+        sql.exec_script("DROP SCHEMA t_element_reads CASCADE")?
+    }
+}

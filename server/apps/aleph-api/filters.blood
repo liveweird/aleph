@@ -1,0 +1,61 @@
+/// The filters of the lists and graphs: a parameter given once or several times, a flag, an id, and
+/// how a set of them is handed to PostgreSQL.
+namespace aleph_api
+
+/// Every value of the parameter `name`, as `category=A&category=B` gives two.
+pub fn query_values(query: str, name: str) -> Result<Vec<str>, str> {
+    let found: Vec<str> = []
+    let at: u64 = 0
+    loop {
+        let param: std.url.Param = try { std.url.next_param(query, mut at)? } catch {
+            NotFound {} => break,
+            std.Malformed { .. } => return .Err("${name} cannot be read"),
+        }
+        if param.key != name { continue }
+        if std.text.contains(param.value, "\u{0}") { return .Err("${name} cannot be read") }
+        found.push(param.value.clone())
+    }
+    .Ok(found)
+}
+
+/// The values of `name`, each one of `allowed`; none when the query does not filter by it.
+pub fn choices_param(query: str, name: str, allowed: [str]) -> Result<Vec<str>, str> {
+    let given: Vec<str> = query_values(query, name)?
+    for value in given {
+        if !is_one_of(value, allowed) { return .Err("${name} is not one of the values this list filters by") }
+    }
+    .Ok(given)
+}
+
+/// `true`, `false`, or none for both.
+pub fn flag_param(query: str, name: str) -> Result<Option<bool>, str> {
+    let given: Option<str> = choice_param(query, name, ["true", "false"])?
+    .Ok(match given {
+        .Some(value) => .Some(value == "true"),
+        .None => .None,
+    })
+}
+
+/// The id the parameter `name` gives, or none when it is absent.
+pub fn id_param(query: str, name: str) -> Result<Option<i64>, str> {
+    let given: Option<str> = text_param(query, name)?
+    let .Some(text) = given else { return .Ok(.None) }
+    match resource_id(text) {
+        .Some(id) => .Ok(.Some(id)),
+        .None => .Err("${name} must be a number from 0 to 2147483647"),
+    }
+}
+
+/// `ids` as PostgreSQL writes an array, for `CAST($1 AS INTEGER[])`: one parameter, however many.
+pub fn id_array(ids: [i64]) -> str {
+    let parts: Vec<str> = []
+    for id in ids { parts.push("$id") }
+    let joined = std.text.join(parts, ",")
+    "{${joined}}"
+}
+
+/// The same for words of a closed set, none of which needs quoting.
+pub fn word_array(words: Vec<str>) -> str {
+    let joined = std.text.join(words, ",")
+    "{${joined}}"
+}

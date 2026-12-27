@@ -1,0 +1,249 @@
+/// The operations on kinds and elements. Who may call each is in `routes.blood`.
+namespace aleph_api
+
+pub const ELEMENT_CATEGORIES: [str; 7] = ["MODULE", "NAMESPACE", "FILE", "TYPE", "EXTENSION", "CALLABLE", "VALUE"]
+pub const DEPENDENCY_CATEGORIES: [str; 9] = ["IMPORT", "INHERITANCE", "REALIZATION", "EXTENSION", "TYPE_USE", "CALL", "ACCESS", "ANNOTATION", "WIRING"]
+priv const ORIGINS: [str; 3] = ["WRITTEN", "GENERATED", "SYNTHESIZED"]
+
+/// The contract's word for a category.
+pub fn element_category_word(category: aleph.core.ElementCategory) -> str {
+    match category {
+        .Module => "MODULE",
+        .Namespace => "NAMESPACE",
+        .File => "FILE",
+        .Type => "TYPE",
+        .Extension => "EXTENSION",
+        .Callable => "CALLABLE",
+        .Value => "VALUE",
+    }
+}
+
+pub fn dependency_category_word(category: aleph.core.DependencyCategory) -> str {
+    match category {
+        .Import => "IMPORT",
+        .Inheritance => "INHERITANCE",
+        .Realization => "REALIZATION",
+        .Extension => "EXTENSION",
+        .TypeUse => "TYPE_USE",
+        .Call => "CALL",
+        .Access => "ACCESS",
+        .Annotation => "ANNOTATION",
+        .Wiring => "WIRING",
+    }
+}
+
+@derive(std.Json)
+priv struct ElementKindResponse {
+    kind: str,
+    plugin: str,
+    label: str,
+    category: str,
+    external: bool,
+}
+
+@derive(std.Json)
+priv struct DependencyKindResponse {
+    kind: str,
+    plugin: str,
+    label: str,
+    category: str,
+}
+
+@derive(std.Json)
+priv struct KindListResponse {
+    @std.Json(rename: "elementKinds") element_kinds: Vec<ElementKindResponse>,
+    @std.Json(rename: "dependencyKinds") dependency_kinds: Vec<DependencyKindResponse>,
+}
+
+/// Plugins declare no words for people yet, so a kind is called by the word in its id.
+priv fn kind_label(kind: str, plugin: str) -> str {
+    let word: str = if std.text.starts_with(kind, "${plugin}.") { kind[plugin.len() + 1..kind.len()].clone() } else { kind.clone() }
+    std.text.replace(word, "_", " ")
+}
+
+pub fn list_kinds() -> http.Response {
+    let elements: Vec<ElementKindResponse> = []
+    let dependencies: Vec<DependencyKindResponse> = []
+    for plugin in aleph.plugins.all() {
+        for kind in plugin.element_kinds {
+            elements.push(ElementKindResponse {
+                kind: kind.id.clone(), plugin: plugin.id.clone(), label: kind_label(kind.id, plugin.id),
+                category: element_category_word(kind.category), external: kind.external,
+            })
+        }
+        for kind in plugin.dependency_kinds {
+            dependencies.push(DependencyKindResponse {
+                kind: kind.id.clone(), plugin: plugin.id.clone(), label: kind_label(kind.id, plugin.id),
+                category: dependency_category_word(kind.category),
+            })
+        }
+    }
+    http.Response.json(200, KindListResponse { element_kinds: elements, dependency_kinds: dependencies })
+}
+
+pub fn declared_element_kinds() -> Vec<str> {
+    let names: Vec<str> = []
+    for plugin in aleph.plugins.all() {
+        for kind in plugin.element_kinds { names.push(kind.id.clone()) }
+    }
+    names
+}
+
+pub fn declared_dependency_kinds() -> Vec<str> {
+    let names: Vec<str> = []
+    for plugin in aleph.plugins.all() {
+        for kind in plugin.dependency_kinds { names.push(kind.id.clone()) }
+    }
+    names
+}
+
+@derive(std.Json, Copy)
+pub struct DependencyTotals {
+    pub exact: i64,
+    pub container: i64,
+    pub candidate: i64,
+}
+
+@derive(std.Json)
+priv struct ElementSummaryResponse {
+    id: i64,
+    @std.Json(rename: "parentId", omit_empty) parent_id: Option<i64>,
+    name: str,
+    @std.Json(rename: "qualifiedName") qualified_name: str,
+    kind: str,
+    category: str,
+    external: bool,
+    @std.Json(rename: "test") is_test: bool,
+    origin: str,
+    @std.Json(rename: "fileStatus", omit_empty) file_status: Option<str>,
+    @std.Json(omit_empty) path: Option<str>,
+    size: i64,
+    @std.Json(rename: "dependsOn") depends_on: DependencyTotals,
+    @std.Json(rename: "usedBy") used_by: DependencyTotals,
+    unresolved: i64,
+}
+
+@derive(std.Json)
+priv struct ElementPageResponse {
+    items: Vec<ElementSummaryResponse>,
+    page: u64,
+    @std.Json(rename: "pageSize") page_size: u64,
+    total: i64,
+}
+
+@derive(std.Json)
+priv struct ElementDetailResponse {
+    @std.Json(flatten) summary: ElementSummaryResponse,
+    @std.Json(omit_empty) signature: Option<str>,
+    modifiers: Vec<str>,
+    @std.Json(omit_empty) visibility: Option<str>,
+    @std.Json(omit_empty) abstractness: Option<str>,
+    @std.Json(rename: "mutable", omit_empty) is_mutable: Option<bool>,
+    @std.Json(rename: "static", omit_empty) is_static: Option<bool>,
+    @std.Json(rename: "lineStart", omit_empty) line_start: Option<i64>,
+    @std.Json(rename: "lineEnd", omit_empty) line_end: Option<i64>,
+    @std.Json(omit_empty) evidence: Option<str>,
+    references: i64,
+    @std.Json(rename: "referencesRead", omit_empty) references_read: Option<bool>,
+    ancestors: Vec<ElementRef>,
+}
+
+priv fn element_summary(element: ElementRecord) -> ElementSummaryResponse {
+    ElementSummaryResponse {
+        id: element.id, parent_id: element.parent_id, name: element.name.clone(), qualified_name: element.qualified_name.clone(),
+        kind: element.kind.clone(), category: element.category.clone(), external: element.external, is_test: element.is_test,
+        origin: element.origin.clone(), file_status: element.file_status.clone(), path: element.path.clone(), size: element.size,
+        depends_on: DependencyTotals { exact: element.out_exact, container: element.out_container, candidate: element.out_candidate },
+        used_by: DependencyTotals { exact: element.in_exact, container: element.in_container, candidate: element.in_candidate },
+        unresolved: element.unresolved,
+    }
+}
+
+pub fn no_such_element() -> http.Response { http.problem(404, "No such element") }
+
+/// Gives a transaction one snapshot for everything it reads, so a revision it finds readable is
+/// whole in every later statement: neither published halfway through nor losing rows to the sweeper.
+/// It has to be the transaction's first statement.
+pub fn one_snapshot() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ".exec()?
+}
+
+/// The 400 for an id in the query that the revision does not have.
+pub fn unknown_element(name: str) -> http.Response { bad_request("${name} names no element of this revision") }
+
+/// The id of the element in the path, after the revision's.
+pub fn element_path_id(req: http.Request) -> Result<i64, http.Response> {
+    match resource_id(req.param(1) ?? "") {
+        .Some(id) => .Ok(id),
+        .None => .Err(bad_request("The element id must be a number from 0 to 2147483647")),
+    }
+}
+
+priv fn element_filter(query: str) -> Result<ElementFilter, str> {
+    let search: Option<str> = text_param(query, "q")?
+    let parent: Option<i64> = id_param(query, "parentId")?
+    let categories: Vec<str> = choices_param(query, "category", ELEMENT_CATEGORIES)?
+    let external: Option<bool> = flag_param(query, "external")?
+    let test_code: Option<bool> = flag_param(query, "test")?
+    let origin: Option<str> = choice_param(query, "origin", ORIGINS)?
+    let kinds: Vec<str> = choices_param(query, "kind", declared_element_kinds())?
+    .Ok(ElementFilter { search, parent, categories, kinds, external, test_code, origin })
+}
+
+pub fn list_elements(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let id: i64 = match path_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    let query: str = match query_of(req) {
+        .Ok(found) => found.clone(),
+        .Err(refusal) => return move refusal,
+    }
+    let page: PageRequest = match page_request_by_one(query, ["id", "name", "qualifiedName", "depIn", "depOut"], "id", false) {
+        .Ok(found) => move found,
+        .Err(why) => return bad_request(why),
+    }
+    let filter: ElementFilter = match element_filter(query) {
+        .Ok(found) => move found,
+        .Err(why) => return bad_request(why),
+    }
+    sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
+        provide { sql.InTx(tx.id()) } {
+            one_snapshot()?
+            if find_revision(id)? is .None { return no_such_revision() }
+            if filter.parent is .Some(parent) && find_element(id, parent)? is .None { return unknown_element("parentId") }
+            let total = count_elements(id, filter)?
+            let found = page_of_elements(id, filter, page)?
+            let items: Vec<ElementSummaryResponse> = []
+            for element in found.view_of() { items.push(element_summary(element)) }
+            http.Response.json(200, ElementPageResponse { items, page: page.page, page_size: page.page_size, total })
+        }
+    })?
+}
+
+pub fn get_element(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let id: i64 = match path_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    let element_id: i64 = match element_path_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
+        provide { sql.InTx(tx.id()) } {
+            one_snapshot()?
+            if find_revision(id)? is .None { return no_such_revision() }
+            let .Some(element) = find_element(id, element_id)? else { return no_such_element() }
+            let detail = element_detail(id, element_id)?
+            let modifiers = element_modifiers(id, element_id)?
+            let ancestors = element_ancestors(id, element_id)?
+            http.Response.json(200, ElementDetailResponse {
+                summary: element_summary(element), signature: detail.detail.clone(), modifiers, visibility: detail.visibility.clone(),
+                abstractness: detail.abstractness.clone(), is_mutable: detail.is_mutable, is_static: detail.is_static,
+                line_start: detail.line_start, line_end: detail.line_end, evidence: detail.evidence.clone(), references: detail.refs,
+                references_read: detail.references_read, ancestors,
+            })
+        }
+    })?
+}

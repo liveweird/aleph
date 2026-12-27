@@ -1,0 +1,145 @@
+namespace aleph_api
+
+@derive(std.Json, Copy)
+priv struct IdBody {
+    id: i64,
+}
+
+@derive(std.Json)
+priv struct PageBody {
+    items: Vec<IdBody>,
+    total: i64,
+}
+
+/// The ids of a page of elements, and the total: `4,8 of 2`; or the status of a refusal.
+priv fn element_list(path: str, token: str) -> str needs { http.App } {
+    let res = send(.Get, path, token, "")
+    if res.status != 200 { return "status ${res.status}" }
+    let answered: Option<PageBody> = try res.json<PageBody>()
+    let .Some(page) = answered else { return "unreadable" }
+    let ids: Vec<str> = []
+    for item in page.items.view_of() { ids.push("${item.id}") }
+    let joined = std.text.join(ids, ",")
+    "${joined} of ${page.total}"
+}
+
+/// The status and body of a refusal, which says why.
+priv fn refusal_of(path: str, token: str) -> str needs { http.App } {
+    let res = send(.Get, path, token, "")
+    let body: str = try { res.body_text()? } catch {
+        std.Malformed { .. } => return "unreadable",
+    }
+    "${res.status} ${body}"
+}
+
+test "a kind is called by the word in its id" {
+    assert kind_label("kotlin.enum_class", "kotlin") == "enum class"
+    assert kind_label("jvm.package", "jvm") == "package"
+    assert kind_label("odd", "jvm") == "odd"
+}
+
+@tag("db")
+test "a snapshot is a repeatable read that writes nothing" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config(url) else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        let settings: str = sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> str {
+            provide { sql.InTx(tx.id()) } {
+                one_snapshot()?
+                sql"SELECT current_setting('transaction_isolation') || ', read only ' || current_setting('transaction_read_only')".scalar<str>()?
+            }
+        })?
+        assert settings == "repeatable read, read only on"
+    }
+}
+
+@tag("db")
+test "the kinds, the elements of a revision and one element are served" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_element_operations") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_element_operations")?
+        let admin = add_admin("admin@example.test")?
+        let person = add_person("Person", "person@example.test")?
+        let token = session_of(person)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_sample(revision)?
+
+        let kinds = send(.Get, "/api/v1/kinds", token, "")
+        assert kinds.status == 200
+        let declared = kinds.body_text()?
+        assert std.text.starts_with(declared, "{\"elementKinds\":[{\"kind\":\"jvm.gradle_module\",\"plugin\":\"jvm\",\"label\":\"gradle module\",\"category\":\"MODULE\",\"external\":false},")
+        assert std.text.contains(declared, "{\"kind\":\"jvm.external_type\",\"plugin\":\"jvm\",\"label\":\"external type\",\"category\":\"TYPE\",\"external\":true}")
+        assert std.text.contains(declared, "{\"kind\":\"kotlin.extends_interface\",\"plugin\":\"kotlin\",\"label\":\"extends interface\",\"category\":\"REALIZATION\"}")
+        assert send(.Get, "/api/v1/kinds", "none", "").status == 401
+
+        let elements = "/api/v1/revisions/${revision}/elements"
+        assert element_list(elements, token) == "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19 of 28"
+        assert element_list("${elements}?page=2&pageSize=25", token) == "25,26,27 of 28"
+        assert element_list("${elements}?page=9", token) == " of 28"
+        assert element_list("${elements}?sort=-id&pageSize=3", token) == "27,26,25 of 28"
+        // Names are in byte order: capitals first.
+        assert element_list("${elements}?sort=name&pageSize=3", token) == "17,15,4 of 28"
+        assert element_list("${elements}?sort=-name&pageSize=2", token) == "25,5 of 28"
+        assert element_list("${elements}?sort=qualifiedName&pageSize=2", token) == "0,1 of 28"
+        assert element_list("${elements}?sort=-depIn&pageSize=2&external=false", token) == "3,4 of 24"
+        assert element_list("${elements}?sort=-depOut&pageSize=2", token) == "7,8 of 28"
+        assert element_list("${elements}?sort=depOut&pageSize=1", token) == "4 of 28"
+        assert element_list("${elements}?sort=depIn&pageSize=1", token) == "6 of 28"
+        // A search finds the text as written, in any case.
+        assert element_list("${elements}?q=POST", token) == "10,16,19,23 of 4"
+        assert element_list("${elements}?q=_", token) == "11,23 of 2"
+        assert element_list("${elements}?q=%25", token) == " of 0"
+        assert element_list("${elements}?parentId=4", token) == "5,6 of 2"
+        assert element_list("${elements}?parentId=27", token) == " of 0"
+        assert element_list("${elements}?category=TYPE&category=EXTENSION", token) == "4,8,15,17,18,26 of 6"
+        assert element_list("${elements}?kind=kotlin.class&kind=jvm.package", token) == "2,4,8,13,21 of 5"
+        assert element_list("${elements}?kind=kotlin.object", token) == " of 0"
+        assert element_list("${elements}?external=true", token) == "24,25,26,27 of 4"
+        assert element_list("${elements}?test=true", token) == "20,21,22,23 of 4"
+        assert element_list("${elements}?origin=SYNTHESIZED", token) == "10 of 1"
+        assert element_list("${elements}?test=false&external=false&category=CALLABLE", token) == "5,9,11,16,19 of 5"
+
+        assert refusal_of("${elements}?parentId=99", token) == "400 {\"title\":\"Bad Request\",\"status\":400,\"detail\":\"parentId names no element of this revision\"}"
+        // A kind no plugin declares is refused, whatever the revision holds.
+        for query in ["kind=rust.impl", "category=CLASS", "origin=HAND", "external=yes", "test=1", "sort=size", "sort=name,id", "q=a&q=b", "page=0", "pageSize=101", "parentId=-1"] {
+            assert element_list("${elements}?${query}", token) == "status 400"
+        }
+
+        let file = send(.Get, "${elements}?parentId=2&sort=name&pageSize=1", token, "")
+        assert file.body_text()? == "{\"items\":[{\"id\":3,\"parentId\":2,\"name\":\"Order.kt\",\"qualifiedName\":\"shop/Order.kt\",\"kind\":\"kotlin.file\",\"category\":\"FILE\",\"external\":false,\"test\":false,\"origin\":\"WRITTEN\",\"fileStatus\":\"INDEXED\",\"path\":\"src/Order.kt\",\"size\":3,\"dependsOn\":{\"exact\":1,\"container\":0,\"candidate\":4},\"usedBy\":{\"exact\":7,\"container\":1,\"candidate\":1},\"unresolved\":0}],\"page\":1,\"pageSize\":1,\"total\":2}"
+
+        let total = send(.Get, "${elements}/5", token, "")
+        assert total.status == 200
+        assert total.body_text()? == "{\"id\":5,\"parentId\":4,\"name\":\"total\",\"qualifiedName\":\"shop.Order.total\",\"kind\":\"kotlin.function\",\"category\":\"CALLABLE\",\"external\":false,\"test\":false,\"origin\":\"WRITTEN\",\"path\":\"src/Order.kt\",\"size\":0,\"dependsOn\":{\"exact\":0,\"container\":0,\"candidate\":4},\"usedBy\":{\"exact\":3,\"container\":0,\"candidate\":0},\"unresolved\":0,\"signature\":\"fun total(): Money\",\"modifiers\":[\"public\",\"suspend\"],\"visibility\":\"PUBLIC\",\"abstractness\":\"FINAL\",\"lineStart\":10,\"lineEnd\":12,\"references\":4,\"referencesRead\":true,\"ancestors\":[{\"id\":0,\"name\":\"app\",\"qualifiedName\":\"app\",\"kind\":\"jvm.gradle_module\",\"category\":\"MODULE\",\"external\":false},{\"id\":1,\"name\":\"main\",\"qualifiedName\":\"app.main\",\"kind\":\"jvm.source_set\",\"category\":\"MODULE\",\"external\":false},{\"id\":2,\"name\":\"shop\",\"qualifiedName\":\"shop\",\"kind\":\"jvm.package\",\"category\":\"NAMESPACE\",\"external\":false},{\"id\":3,\"name\":\"Order.kt\",\"qualifiedName\":\"shop/Order.kt\",\"kind\":\"kotlin.file\",\"category\":\"FILE\",\"external\":false},{\"id\":4,\"name\":\"Order\",\"qualifiedName\":\"shop.Order\",\"kind\":\"kotlin.class\",\"category\":\"TYPE\",\"external\":false}]}"
+        let property = send(.Get, "${elements}/6", token, "").body_text()?
+        assert std.text.contains(property, "\"modifiers\":[],\"mutable\":false,\"static\":true,\"lineStart\":7,\"lineEnd\":7,\"references\":0,")
+        // An element of a framework, and one whose file was read for its declarations only.
+        let endpoint = send(.Get, "${elements}/10", token, "").body_text()?
+        assert std.text.contains(endpoint, "\"kind\":\"spring.endpoint\"") && std.text.contains(endpoint, "\"evidence\":\"@PostMapping\",\"references\":1,\"referencesRead\":true,")
+        assert std.text.contains(send(.Get, "${elements}/15", token, "").body_text()?, "\"referencesRead\":false,")
+        // Written in no file: no path, and nothing to say about reading one.
+        let module = send(.Get, "${elements}/0", token, "").body_text()?
+        assert !std.text.contains(module, "\"path\"") && !std.text.contains(module, "referencesRead") && !std.text.contains(module, "parentId")
+        assert std.text.ends_with(module, "\"references\":20,\"ancestors\":[]}")
+
+        assert refusal_of("${elements}/99", token) == "404 {\"title\":\"Not Found\",\"status\":404,\"detail\":\"No such element\"}"
+        for path in ["${elements}/x", "${elements}/05", "/api/v1/revisions/x/elements", "/api/v1/revisions/x/elements/1"] {
+            assert send(.Get, path, token, "").status == 400
+        }
+        for path in ["/api/v1/revisions/2147483647/elements", "/api/v1/revisions/2147483647/elements/1"] {
+            assert send(.Get, path, token, "").status == 404
+        }
+        // One that is being written is not served, and neither is one that is being swept.
+        let _ = sql"UPDATE revisions SET status = 'BUILDING', indexed_at = NULL WHERE id = $revision".exec()?
+        for path in [elements.clone(), "${elements}/5"] {
+            assert send(.Get, path, token, "").status == 404
+        }
+        let _ = sql"UPDATE revisions SET status = 'SWEEPING', indexed_at = 100, discarded_at = 200 WHERE id = $revision".exec()?
+        for path in [elements.clone(), "${elements}/5", "${elements}?parentId=4"] {
+            assert send(.Get, path, token, "").status == 404
+        }
+        sql.exec_script("DROP SCHEMA t_element_operations CASCADE")?
+    }
+}

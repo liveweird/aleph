@@ -142,11 +142,12 @@ export function shouldRetryQuery(failureCount: number, error: unknown): boolean 
   return failureCount < 2 && !(error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 429);
 }
 
-/** A query string from the parameters that have a value; `undefined` and `""` are left out. */
-export function buildQuery(params: Record<string, string | number | undefined>): string {
+/** A query string from the parameters that have a value; `undefined` and `""` are left out. A list repeats its key. */
+export function buildQuery(params: Record<string, string | number | boolean | readonly string[] | undefined>): string {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined && value !== "") search.set(key, String(value));
+    if (value === undefined || value === "") continue;
+    for (const one of Array.isArray(value) ? value : [value]) search.append(key, String(one));
   }
   return search.toString();
 }
