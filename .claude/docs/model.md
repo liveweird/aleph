@@ -580,6 +580,39 @@ dependency joins, not even a possible one.
   to 2.3 times as long, with 3 shared commits 4 to 8 times, and most finds sink. The lines were drawn on the findings
   they are judged by.
 
+**Groups by coupling (tried, not built).** The owner's question: do the packages and modules match how the code hangs
+together? Tried on 2026-12-28 on the product files of Toadie, Flow and Lettuce with a script outside Aleph. Two files are
+tied by their exact and container dependencies (the logarithm of the places; an import alone counts little). What many
+files use counts less for each of them, or shared code ties everything together. The groups are those of the Louvain
+method, server and web app apart. "Alike" is the adjusted Rand index: 0 is chance, 1 the same groups.
+
+| | Toadie | Flow | Lettuce |
+|---|---|---|---|
+| Server: groups alike packages | 0.41 | 0.50 | 0.40 |
+| Web app: groups alike folders | 0.01 | 0.00 | 0.01 |
+| Server: groups alike each other when 5% of the ties go | 0.72 | 0.77 | 0.72 |
+| Web app: the same | 0.66 | 0.64 | 0.62 |
+| Web app: files with one word in their names that share a group (by chance) | 72% (28%) | 66% (25%) | 63% (24%) |
+| Web app: the same for a folder (by chance) | 51% (47%) | 63% (56%) | 61% (42%) |
+
+- **The packages of the servers follow the coupling in part, the folders of the web apps not at all.** Those folders are
+  layers (`components`, `hooks`, `utils`), and the groups are features: all 27 files of Flow named for the home report
+  stand in one group. That is another way to cut and no fault.
+- **Large packages fall into parts that read like topics.** 14 packages have two lasting parts of three files or more,
+  and by the names of the files 10 of them are clear: Flow's `reports` into home, code activity, deep dive and data
+  quality; its `ingest` into data sources and sync jobs; Lettuce's `users` into users and career positions. Judged by
+  the names, not by reading the code.
+- **Single files in the wrong package are few, and mostly not wrong.** 21 of 984 files went with another package in 90%
+  of 40 runs. Read against the sources, 5 were worth a reader's time, 6 in doubt, 10 not. Worth it: `MetricsSettings` of
+  Flow (used by 35 files of `reports`, 5 of its own package), an export read only `conversion` uses, and the registry of
+  telemetry that lies in `plugins` in all three. Not worth it: what lies between two packages on purpose, such as the
+  interface the connectors implement, and helpers with one user.
+- **The groups are only fairly steady.** One in several assignments changes when a twentieth of the ties go, and how
+  shared code is weighed moves the parts of a package (alike 0.2 to 0.7). So a picture has to show what lasts over many
+  runs and leave the rest open, and must not name a file misplaced on the word of one run.
+
+All three projects are by one author and built alike, so this says nothing yet of other code.
+
 ## 5. Cohesion (planned)
 
 Whether the parts of a container belong together.
