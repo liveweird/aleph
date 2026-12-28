@@ -31,12 +31,15 @@ test "files are grouped by what product code surely uses, and by nothing else" {
                 assert groups_now()? == "COARSE ${each}COARSE ${other}; FINE ${each}FINE ${other}"
                 assert said(sql"SELECT string_agg(first_id || '-' || second_id, ' ' ORDER BY first_id, second_id) FROM file_ties")? == "0-1 0-2 1-2 2-3 3-4 3-5 4-5"
                 assert said(sql"SELECT string_agg(first_id || '-' || second_id, ' ') FROM (SELECT * FROM file_ties ORDER BY weight LIMIT 1) t")? == "2-3"
-                // The last attempt goes without, in case this is what ended the ones before.
+                // A second attempt groups them too. The third goes without, in case this is what ended the ones before.
                 let _ = sql"TRUNCATE file_groups, file_group_members, file_ties".exec()?
                 let _ = sql"DELETE FROM revision_components WHERE component = 'groups'".exec()?
-                running.claim.attempt = 2
+                running.claim.attempt = 3
                 duty.record_groups(signals, mut running, revision)?
                 assert groups_now()? == ""
+                running.claim.attempt = 2
+                duty.record_groups(signals, mut running, revision)?
+                assert groups_now()? == "COARSE ${each}COARSE ${other}; FINE ${each}FINE ${other}"
             }
             sql.exec_script("DROP SCHEMA t_groups_code CASCADE")?
         }
@@ -62,6 +65,12 @@ test "an index groups its files, and goes without the groups when they take too 
                     assert again(root, 20, Limits.standard(), signals)? is .Published
                 }
                 assert groups_now()? == ""
+                // A stop in the middle gives the job back, and what it left behind is in nobody's way.
+                provide { Meddle("INSERT INTO \"file_group_members\"", .Stop, root) } {
+                    assert again(root, 30, Limits.standard(), signals)? is .Released
+                }
+                assert run_next(root, Limits.standard(), signals)? is .Published
+                assert groups_now()? == "COARSE 0 false: Core.kt Server.kt; FINE 0 false: Core.kt; FINE 1 false: Server.kt"
             }
             sql.exec_script("DROP SCHEMA t_groups_index CASCADE")?
         }

@@ -35,7 +35,9 @@ test("the file groups give every file of product code with its group, its packag
 test("the file groups refuse what they cannot read, and nobody unknown reads them", async () => {
   const { token } = await newSession();
   const id = await revision();
-  for (const query of [{ grain: "coarse" }, { limit: 0 }, { limit: 5001 }, { scopeId: "x" }, { scopeId: NO_SUCH_ID }]) {
+  /** @type {Record<string, string | number>[]} */
+  const queries = [{ grain: "coarse" }, { limit: 0 }, { limit: 5001 }, { scopeId: "x" }, { scopeId: NO_SUCH_ID }];
+  for (const query of queries) {
     await call("getFileGroups", { token, params: { id }, query, expect: 400 });
   }
   for (const bad of BAD_IDS) await call("getFileGroups", { token, params: { id: bad }, expect: 400 });

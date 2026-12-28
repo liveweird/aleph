@@ -589,7 +589,8 @@ index groups the files of product code, and the graph page draws them. The rules
   users), or shared code ties everything together.
 - **What a group is:** the Louvain method runs 30 times, each time without a twentieth of the ties. Files that no run
   takes apart stay together, and such sets are joined while on average they share a group in at least half of the runs.
-  Parts of the code with no tie between them are never in one group.
+  Parts of the code with no tie between them are never in one group. In a part with more than 3,000 such sets only the
+  first runs are compared, down to one, whose groups are then taken as they are.
 - **What is said of it:** a file has the share of the runs in which it stands with its group, and is steady from 70%. A
   group is settled when it has at least three files and is steady itself. It is named by up to three words that are
   common in the names of its files and rare elsewhere, and by its most central file where no word is.

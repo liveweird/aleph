@@ -31,7 +31,7 @@ const FEWEST_FILES: u64 = 3
 const STEADY: u64 = 70
 /// In how much of the runs two sets of files stand together, on average, to be one group.
 const AGREED: f32 = 0.5
-/// The most sets of files that the runs are compared on, in one part of the code: 36 MB and under a second.
+/// The most sets of files that the runs are compared on, in one part of the code: at least 36 MB, and under a second.
 const MOST_BLOCKS: u64 = 3_000
 
 /// One file uses another, both by their places among the files. A pair is there once.
@@ -364,11 +364,12 @@ priv struct Blocks {
 
 /// The blocks of these files. The work after this grows with the square of their number, so with more than
 /// `most` of them it stops at the runs that made fewer: files that only the later ones take apart then
-/// stay together, but are not counted as steady for it.
+/// stay together, but are not counted as steady for it. The first run always counts, so there can be more
+/// than `most`: then its groups are the answer as they are.
 priv fn blocks_of(files: [u64], found: Vec<Vec<u32>>, most: u64) -> Blocks {
     let of: Vec<u32> = []
     for _ in files { of.push(0) }
-    let count: u64 = 1
+    let count: u64 = 0
     for run in found {
         let numbers: std.BTreeMap<(u32, u32), u32> = std.BTreeMap.new()
         let next: Vec<u32> = []
@@ -378,7 +379,7 @@ priv fn blocks_of(files: [u64], found: Vec<Vec<u32>>, most: u64) -> Blocks {
             if number.to_u64() == numbers.len() { numbers.insert(key, number) }
             next.push(number)
         }
-        if numbers.len() > most { break }
+        if numbers.len() > most && count > 0 { break }
         of = next
         count = numbers.len()
     }
@@ -487,6 +488,10 @@ pub fn Grouping.finish(g: Grouping) -> Groups {
         let files = all.view_of()[firsts[part]..firsts[part + 1]]
         if files.len() < 2 { continue }
         let blocks = blocks_of(files, g.found, g.most_blocks)
+        if blocks.sizes.len() > g.most_blocks {
+            for i in 0..files.len() { group[files[i]] = blocks.first[blocks.of[i].to_u64()].to_u32() }
+            continue
+        }
         let shares = shares_of(blocks, g.found)
         let into = agreed(blocks, mut shares)
         for i in 0..files.len() { group[files[i]] = blocks.first[into[blocks.of[i].to_u64()]].to_u32() }

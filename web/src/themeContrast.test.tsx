@@ -170,6 +170,14 @@ describe.each(["light", "dark"] as const)("the %s scheme's graph colours", (sche
     }
   });
 
+  // The cells of the groups picture (components/FileGroups.module.css).
+  it("every square of the groups picture stands out against its cell", () => {
+    const cell = resolved(scheme === "light" ? "var(--mantine-color-gray-0)" : "var(--mantine-color-dark-8)");
+    for (const name of ["container", "type", "callable", "value"]) {
+      expect(contrast(resolved(`var(--aleph-graph-${name})`), cell), name).toBeGreaterThanOrEqual(3);
+    }
+  });
+
   it("a switched-on dependency chip is readable on its tint", () => {
     renderWithProviders(<GraphCategoryChips hidden={new Set()} onHiddenChange={() => {}} />);
     const chip = screen.getByRole("checkbox", { name: "Wiring" }).parentElement!;

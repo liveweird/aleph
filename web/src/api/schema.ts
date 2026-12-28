@@ -1869,7 +1869,8 @@ export interface components {
             files: components["schemas"]["GroupedFile"][];
             /**
              * @description Which of `files` use each other, in either direction, the strongest first. Of each file only the 20
-             *     strongest are known, and only sure dependencies count.
+             *     strongest are known, and only sure dependencies count. At most the 20000 strongest are given: with that
+             *     many, others can be missing.
              */
             ties: components["schemas"]["FileTie"][];
             /**

@@ -1,8 +1,9 @@
 // The dependency graph of a small code base whose dependencies are counted by hand
 // (../fixtures/shared, shared.expected.mjs). `shared` is only read; `redrawn`, a copy of it, is this
-// spec's own, for the journey that indexes it again. `mixed` has a server in Kotlin and a web app.
-import { admin, call, endedJob, mixedRepository, sharedRepository } from "../contract/support.mjs";
-import { dialog, expect, freshRepository, test } from "./helpers";
+// spec's own, for the journey that indexes it again. `mixed` has a server in Kotlin and a web app. The groups of files
+// are looked at on `hub`, where six files of two packages use a seventh.
+import { admin, call, endedJob, hubRepository, mixedRepository, sharedRepository } from "../contract/support.mjs";
+import { dialog, expect, expectScheme, freshRepository, scan, test } from "./helpers";
 import type { Page } from "@playwright/test";
 
 let shared: { id: number };
@@ -170,3 +171,46 @@ test("an address of an older index starts from the top and says so", async ({ ad
   await expect(page.getByText("That place is not in this index, so the graph starts from the top.")).toBeVisible();
   await expect(scope(page)).toHaveText("Whole repository");
 });
+
+const groups = (page: Page) => page.getByRole("group", { name: /^Files in groups\./ });
+const square = (page: Page, name: RegExp) => groups(page).getByRole("button", { name });
+const RATES = /^Rates\.kt, package hub\.rates, /;
+/** The radio itself is hidden: its word is what is pressed. */
+const choose = (page: Page, setting: string, value: string) =>
+  page.getByRole("radiogroup", { name: setting }).getByText(value, { exact: true }).click();
+
+test("the files stand in groups, by coupling and by package", async ({ adminPage: page }) => {
+  const hub = await hubRepository();
+  await page.goto(`/repositories/${hub.id}/graph`);
+  await choose(page, "Picture", "Groups");
+  await expect(page).toHaveURL(/[?&]view=groups/);
+  await expect(page.getByRole("radio", { name: "Coupling", exact: true })).toBeChecked();
+  await expect(groups(page).locator("[data-file]")).toHaveCount(7);
+  await expect(page.getByText(/^7 files from 3 packages, in \d+ groups?\. Left out: 1 test file\.$/)).toBeVisible();
+
+  await choose(page, "Group by", "Package");
+  await expect(page).toHaveURL(/[?&]by=package/);
+  await expect(groups(page).getByRole("heading", { level: 3 })).toHaveCount(3);
+
+  await square(page, RATES).click();
+  const element = await dialog(page, "Rates.kt");
+  await page.keyboard.press("Escape");
+  await expect(element).toBeHidden();
+
+  await page.reload();
+  await expect(page.getByRole("radio", { name: "Package", exact: true })).toBeChecked();
+  await expect(square(page, RATES)).toBeVisible();
+});
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`the groups pass axe in the ${scheme} scheme`, async ({ newDevice, adminState }) => {
+    const hub = await hubRepository();
+    const page = await newDevice({ colorScheme: scheme, storageState: adminState });
+    await page.goto(`/repositories/${hub.id}/graph?view=groups`);
+    await expectScheme(page, scheme);
+    await square(page, RATES).hover();
+    await expect(page.getByRole("tooltip")).toBeVisible();
+    await page.getByRole("button", { name: "The same as a table" }).click();
+    await scan(page, "the groups");
+  });
+}

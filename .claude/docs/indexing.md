@@ -52,8 +52,9 @@ One `revisions` row per commit indexed, with `revision_components` (what produce
    are written as they come, so no parse tree or reference list outlives its batch.
 
 Then the elements, with their weights, the roll-ups, the counts and the rows of the files are written. After the history
-and the changes the files are grouped by how they use each other (`model.md`, "Groups by coupling"). Where that fails or
-takes too long the revision is published without groups, and the last attempt of a job leaves them out.
+and the changes the files are grouped by how they use each other (`model.md`, "Groups by coupling"). Where a row is refused
+or a statement takes too long the revision is published without groups. From its third attempt on a job leaves them out,
+in case grouping is what ended the ones before. The time limit of the whole job still counts.
 
 - A row of `files` for each file a plugin claims by its extension (the registry answers, the worker knows none), and
   one for each link and submodule, which are never followed. Mode 100755 is a file like any other.

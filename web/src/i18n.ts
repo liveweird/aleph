@@ -14,6 +14,7 @@ import enChangelog from "./locales/en/changelog.json";
 import enCodeMap from "./locales/en/codeMap.json";
 import enCoChanges from "./locales/en/coChanges.json";
 import enElements from "./locales/en/elements.json";
+import enFileGroups from "./locales/en/fileGroups.json";
 import enGraph from "./locales/en/graph.json";
 import enHome from "./locales/en/home.json";
 import enIndexing from "./locales/en/indexing.json";
@@ -65,6 +66,7 @@ export const en = {
   codeMap: enCodeMap,
   coChanges: enCoChanges,
   elements: enElements,
+  fileGroups: enFileGroups,
   graph: enGraph,
   home: enHome,
   indexing: enIndexing,
