@@ -1,65 +1,38 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
-import { Alert, Box, Button, Group, NativeSelect, SegmentedControl, Stack, Text } from "@mantine/core";
-import { useDebouncedValue } from "@mantine/hooks";
+import { useEffect, useMemo, useState, type ReactNode, type Ref } from "react";
+import { Alert, Box, Button, Group, SegmentedControl, Stack, Text } from "@mantine/core";
 import { IconTopologyStar3 } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
+import { useLocation, useNavigationType } from "react-router-dom";
 import { getElement, getGraph, type ElementDetail, type ElementRef, type Graph, type Level } from "../api/graph";
 import { ApiError } from "../api/http";
 import type { RepositoryResponse } from "../api/repositories";
-import type { Revision } from "../api/revisions";
 import { useFocusAfterMove } from "../hooks/useFocusAfterMove";
 import { useGraphFilterState } from "../hooks/useGraphFilterState";
+import { useGraphKinds } from "../hooks/useGraphKinds";
+import { useGraphMark, type GraphMarkChoice } from "../hooks/useGraphMark";
 import { GraphMarkContext } from "../hooks/useGraphNodeEvents";
+import { useGraphPanel } from "../hooks/useGraphPanel";
 import { useGraphScope } from "../hooks/useGraphScope";
-import { useKinds } from "../hooks/useKinds";
 import { useRevision } from "../hooks/useRevision";
 import { useRevisionGone } from "../hooks/useRevisionGone";
-import { useStoredState } from "../hooks/useStoredState";
 import { LARGE_GRAPH_NODES } from "../utils/graphLayout";
-import type { GraphElement, GraphSelection } from "../utils/graphModel";
 import { drillLevel, graphData, LEVEL_LABELS, levelsInside } from "../utils/graphScope";
-import { isMapMeasure, MAP_MEASURE_STYLES, MAP_MEASURES, type MapMeasure } from "../utils/mapMeasures";
-import { missingMeasureLabel } from "../utils/measures";
 import { loadErrorMessage } from "../utils/saveError";
-import DependencyDrawer from "./DependencyDrawer";
 import DependencyGraph from "./DependencyGraph";
-import ElementDrawer from "./ElementDrawer";
 import EmptyState from "./EmptyState";
 import FilterPanel from "./FilterPanel";
 import GraphCompleteness from "./GraphCompleteness";
 import GraphFilters from "./GraphFilters";
+import GraphMarkSelect from "./GraphMarkSelect";
 import GraphPackageChoice from "./GraphPackageChoice";
+import GraphPanels from "./GraphPanels";
+import GraphPicture, { EmptiedPicture, NothingMarked, STALE_OPACITY } from "./GraphPicture";
 import LoadingBlock from "./LoadingBlock";
 import ScopeBreadcrumbs from "./ScopeBreadcrumbs";
 
-/**
- * How long a selection waits before its panel opens, so that the second click of a double click still reaches the
- * element rather than the panel's overlay.
- */
-const PANEL_DELAY_MS = 300;
-/** How faint the picture before the one asked for is drawn. */
-const STALE_OPACITY = 0.45;
-
 /** More files than this, outside one package, cannot be read in one picture: a package is chosen first. */
 const FILES_AT_ONCE = 100;
-
-const EMPTIED = {
-  categories: "graph.state.emptied.categories",
-  kinds: "graph.state.emptied.kinds",
-  certainties: "graph.state.emptied.certainties",
-} as const;
-
-/**
- * The selection and whether its panel was closed; one `asked` for from a panel opens at once. It may name an element
- * that the graph does not draw.
- */
-type Panel = { selection: GraphSelection | null; closed: boolean; asked?: boolean; view: string };
-
-/** No mark, as the device remembers it. */
-const NO_MARK = "none";
-type Mark = MapMeasure | typeof NO_MARK;
-const isMark = (value: unknown) => value === NO_MARK || isMapMeasure(value);
 
 /** Where the graph stands, at which level it is drawn and what its boxes are marked with. */
 function ScopeBar({
@@ -81,8 +54,8 @@ function ScopeBar({
   levels: Level[];
   onMove: (scopeId: number | undefined, level: Level) => void;
   onLevel: (level: Level) => void;
-  mark: Mark;
-  onMark: (mark: Mark) => void;
+  mark: GraphMarkChoice;
+  onMark: (mark: GraphMarkChoice) => void;
 }) {
   const { t } = useTranslation();
   // The level stays where the new scope allows it.
@@ -107,19 +80,7 @@ function ScopeBar({
           onChange={(next) => onLevel(next as Level)}
           data={levels.map((value) => ({ value, label: t(LEVEL_LABELS[value]) }))}
         />
-        <Text size="xs" fw={500} c="dimmed" id="graph-mark">
-          {t("graph.mark.label")}
-        </Text>
-        <NativeSelect
-          size="xs"
-          aria-labelledby="graph-mark"
-          value={mark}
-          onChange={(event) => onMark(event.currentTarget.value as Mark)}
-          data={[
-            { value: NO_MARK, label: t("graph.mark.none") },
-            ...MAP_MEASURES.map((value) => ({ value, label: t(MAP_MEASURE_STYLES[value].label) })),
-          ]}
-        />
+        <GraphMarkSelect mark={mark} onMark={onMark} />
       </Group>
     </>
   );
@@ -134,35 +95,10 @@ function LoadFailure({ error }: { error: unknown }) {
   );
 }
 
-/** Says why every box is hatched, where every box is: else the reader would have to guess. */
-function NothingMarked({
-  measure,
-  nodes,
-  revision,
-}: {
-  measure: MapMeasure;
-  nodes: readonly GraphElement[];
-  revision: Revision | undefined;
-}) {
-  const { t } = useTranslation();
-  const inside = nodes.filter((node) => !node.context && !node.external);
-  const { of } = MAP_MEASURE_STYLES[measure];
-  if (!revision || inside.length === 0 || inside.some((node) => of(node) !== undefined)) return null;
-  const canHave = inside.some((node) => node.category === "FILE" || node.category === "TYPE");
-  const otherwise = measure === "recentReaching" && !canHave ? "graph.mark.onlyFiles" : "graph.mark.nothing";
-  return (
-    <Text size="xs" c="dimmed">
-      {t(missingMeasureLabel(measure, revision) ?? otherwise)}
-    </Text>
-  );
-}
-
 /** Whether [graph] has elements and nothing between them, and what to say then. */
 const edgeless = (graph: Graph | undefined) => graph !== undefined && graph.nodes.length > 0 && graph.edges.length === 0;
 const FILTERED_OUT = "graph.completeness.filteredOut";
 const NO_DEPENDENCIES = "graph.completeness.noDependencies";
-
-const staleOpacity = (stale: boolean) => (stale ? STALE_OPACITY : undefined);
 
 /** Whether [graph] is a file picture too large to read that nobody asked to have drawn. */
 function unreadUnasked(graph: Graph | undefined, revisionId: number, drawnAnyway: string | null): boolean {
@@ -170,32 +106,25 @@ function unreadUnasked(graph: Graph | undefined, revisionId: number, drawnAnyway
   return drawnAnyway !== `${revisionId} FILE ${graph.scopeId}`;
 }
 
-/** The canvas fills what the window has left, and stays usable on a low one. */
-function PictureFrame({ stale, children }: { stale: boolean; children: ReactNode }) {
-  return (
-    <Box flex={1} mih="24rem" pos="relative" display="flex" style={{ flexDirection: "column" }} aria-busy={stale}>
-      {stale && (
-        <Box pos="absolute" top={8} left={0} right={0} style={{ zIndex: 5, pointerEvents: "none" }}>
-          <LoadingBlock py={0} />
-        </Box>
-      )}
-      <Box flex={1} display="flex" opacity={staleOpacity(stale)} style={{ flexDirection: "column" }}>
-        {children}
-      </Box>
-    </Box>
-  );
-}
-
 /** The graph of one revision: its scope and filters, what it leaves out, the canvas and the panels. */
 export default function RepositoryGraphView({
   revision,
+  queryToggle,
+  queryPanel,
 }: {
   revision: NonNullable<RepositoryResponse["currentRevision"]>;
+  /** The section that asks with a query: its toggle, for the row above the picture, and what it opens. */
+  queryToggle: ReactNode;
+  queryPanel: ReactNode;
 }) {
   const { t } = useTranslation();
   const scope = useGraphScope(revision.id);
   const { scopeId, lose, correct } = scope;
-  const { trailRef, moveTo } = useFocusAfterMove(scopeId);
+  // Said by the page that left a query to open an element: the keyboard's place goes with it.
+  // Only as the move is made: the state stays with the entry, which a reload or Back comes to again.
+  const arrivedNow = useNavigationType() === "PUSH";
+  const moved = (useLocation().state as { moved?: boolean } | null)?.moved === true && arrivedNow;
+  const { trailRef, moveTo } = useFocusAfterMove(scopeId, moved);
   /** A move made from the page itself, which takes the focus along. */
   const goTo = (to: number | undefined, at: Level) => {
     moveTo(to);
@@ -204,17 +133,10 @@ export default function RepositoryGraphView({
   // Asked for what the graph cannot say: whether dependencies were looked for at all, and in which files they were not.
   const facts = useRevision(revision.id);
 
-  const [mark, setMark] = useStoredState<Mark>("graph.mark", NO_MARK, isMark);
-  const measure = mark === NO_MARK ? null : mark;
+  const { mark, setMark, measure } = useGraphMark();
 
-  const kinds = useKinds();
-  const dependencyKinds = useMemo(() => kinds.dependencyKinds ?? [], [kinds.dependencyKinds]);
-  const kindIds = useMemo(() => dependencyKinds.map((k) => k.kind), [dependencyKinds]);
-  const kindLabels = useMemo(
-    () => new Map([...(kinds.elementKinds ?? []), ...dependencyKinds].map((k) => [k.kind, k.label])),
-    [kinds.elementKinds, dependencyKinds],
-  );
-  const filters = useGraphFilterState("graph", kindIds, kinds.isLoading);
+  const { dependencyKinds, kindIds, kindLabels, isLoading: kindsLoading } = useGraphKinds();
+  const filters = useGraphFilterState("graph", kindIds, kindsLoading);
 
   const element = useQuery({
     queryKey: ["revisions", revision.id, "elements", scopeId],
@@ -266,27 +188,7 @@ export default function RepositoryGraphView({
   // for nobody, is not shown: that is what the chooser was there to spare.
   const stale = graph.isPlaceholderData;
   const unwanted = stale && !tooManyFiles && unreadUnasked(graph.data, revision.id, drawnAnyway);
-  const [panel, setPanel] = useState<Panel>({ selection: null, closed: true, view });
-  if (panel.view !== view) setPanel({ selection: null, closed: true, view });
-  const { selection } = panel;
-  const select = (next: GraphSelection | null) => setPanel({ selection: next, closed: next === null, view });
-  const [settled] = useDebouncedValue(selection, PANEL_DELAY_MS);
-  const open = !panel.closed && (panel.asked || settled === selection) ? selection : null;
-
-  // The panels are mounted only while open, so the focus is put back here: to where it was before the first of them.
-  const opener = useRef<HTMLElement | null>(null);
-  const isPanelOpen = open !== null;
-  useEffect(() => {
-    opener.current = isPanelOpen ? (opener.current ?? (document.activeElement as HTMLElement | null)) : null;
-  }, [isPanelOpen]);
-  const close = () => {
-    const from = opener.current;
-    opener.current = null;
-    setPanel({ selection, closed: true, view });
-    setTimeout(() => from?.focus());
-  };
-  const openElement = (elementId: number) =>
-    setPanel({ selection: { type: "node", id: String(elementId) }, closed: false, asked: true, view });
+  const { selection, open, select, close, openElement } = useGraphPanel(view);
 
   const openNode = (id: string) => {
     const node = drawn!.nodes.find((n) => n.id === id)!;
@@ -294,12 +196,6 @@ export default function RepositoryGraphView({
     const next = node.context ? level! : drillLevel(node.category);
     if (next !== null) goTo(Number(id), next);
   };
-
-  const end = (id: string) => drawn?.nodes.find((n) => n.id === id);
-  const edge =
-    open?.type === "edge"
-      ? drawn?.edges.find((e) => e.sourceId === open.sourceId && e.targetId === open.targetId)
-      : undefined;
 
   const { values } = filters;
   const narrowed = Boolean(values.category ?? values.kind ?? values.certainty);
@@ -315,19 +211,7 @@ export default function RepositoryGraphView({
   const keeps = drawn !== undefined && !stale;
 
   const canvas = () => {
-    if (nothingAsked) {
-      return (
-        <Stack gap={4} align="center">
-          <EmptyState
-            icon={IconTopologyStar3}
-            label={filters.emptied.map((list) => t(EMPTIED[list])).join(" ")}
-          />
-          <Button variant="default" size="xs" onClick={filters.reset}>
-            {t("graph.filter.reset")}
-          </Button>
-        </Stack>
-      );
-    }
+    if (nothingAsked) return <EmptiedPicture filters={filters} />;
     if (failure && !keeps) return <LoadFailure error={failure} />;
     if (!drawn || unwanted) return <LoadingBlock mih={200} />;
     if (tooManyFiles) {
@@ -345,7 +229,22 @@ export default function RepositoryGraphView({
     if (drawn.nodes.length === 0) {
       // Libraries and test code are off from the start, and the line above offers them: only a filter the reader set
       // makes an empty picture the filters' doing.
-      if (!narrowed) return <EmptyState icon={IconTopologyStar3} label={t("graph.state.nothingHere")} />;
+      if (!narrowed) {
+        // Inside test code or a library every element is one too: with its switch off there is nothing, and the way to
+        // see it is offered where the reader looks.
+        const insideTests = scopeElement?.test === true && values.test === false;
+        const insideLibrary = scopeElement?.external === true && values.external === false;
+        return (
+          <Stack gap={4} align="center">
+            <EmptyState icon={IconTopologyStar3} label={t("graph.state.nothingHere")} />
+            {(insideTests || insideLibrary) && (
+              <Button variant="default" size="xs" onClick={filters.showLeftOut}>
+                {t(insideTests ? "graph.completeness.showTests" : "graph.completeness.showLibraries")}
+              </Button>
+            )}
+          </Stack>
+        );
+      }
       return (
         <Stack gap={4} align="center">
           <EmptyState
@@ -359,7 +258,7 @@ export default function RepositoryGraphView({
       );
     }
     return (
-      <PictureFrame stale={stale}>
+      <GraphPicture stale={stale}>
         {measure !== null && <NothingMarked measure={measure} nodes={drawn.nodes} revision={facts.data} />}
         <GraphMarkContext.Provider value={measure}>
           <DependencyGraph
@@ -371,7 +270,7 @@ export default function RepositoryGraphView({
             onOpenNode={openNode}
           />
         </GraphMarkContext.Provider>
-      </PictureFrame>
+      </GraphPicture>
     );
   };
 
@@ -386,23 +285,27 @@ export default function RepositoryGraphView({
         activeFilterCount={filters.activeFilterCount}
         storageKey="graph"
         beside={
-          <ScopeBar
-            trailRef={trailRef}
-            scoped={scopeId !== undefined}
-            element={scopeElement}
-            level={level}
-            levels={levels}
-            onMove={goTo}
-            onLevel={(next) => scope.show(scopeId, next)}
-            mark={mark}
-            onMark={setMark}
-          />
+          <>
+            <ScopeBar
+              trailRef={trailRef}
+              scoped={scopeId !== undefined}
+              element={scopeElement}
+              level={level}
+              levels={levels}
+              onMove={goTo}
+              onLevel={(next) => scope.show(scopeId, next)}
+              mark={mark}
+              onMark={setMark}
+            />
+            {queryToggle}
+          </>
         }
       >
         <GraphFilters filters={filters} kinds={dependencyKinds} />
       </FilterPanel>
+      {queryPanel}
       {graph.data && !nothingAsked && !unwanted && (
-        <Box opacity={staleOpacity(stale)}>
+        <Box opacity={stale ? STALE_OPACITY : undefined}>
           <GraphCompleteness
             graph={graph.data}
             revision={facts.data}
@@ -416,30 +319,23 @@ export default function RepositoryGraphView({
       )}
       {failure && keeps && !nothingAsked && <LoadFailure error={failure} />}
       {canvas()}
-      {open?.type === "node" && (
-        <ElementDrawer
-          revisionId={revision.id}
-          elementId={Number(open.id)}
-          onClose={close}
-          onOpenElement={openElement}
-        />
-      )}
-      {edge && (
-        <DependencyDrawer
-          key={`${edge.sourceId} ${edge.targetId}`}
-          revisionId={revision.id}
-          level={graph.data!.level}
-          // The scope of the picture the edge is on, which may still be the one before the address's.
-          scopeId={graph.data!.scopeId}
-          source={end(edge.sourceId)!}
-          target={end(edge.targetId)!}
-          counts={edge.counts}
-          filters={{ category: values.category, kind: values.kind, certainty: values.certainty, test: values.test }}
-          kindLabels={kindLabels}
-          onClose={close}
-          onOpenElement={openElement}
-        />
-      )}
+      <GraphPanels
+        revisionId={revision.id}
+        open={open}
+        nodes={drawn?.nodes ?? []}
+        edges={drawn?.edges ?? []}
+        kindLabels={kindLabels}
+        places={
+          // The scope of the picture the line is on, which may still be the one before the address's.
+          graph.data && {
+            level: graph.data.level,
+            scopeId: graph.data.scopeId,
+            filters: { category: values.category, kind: values.kind, certainty: values.certainty, test: values.test },
+          }
+        }
+        onClose={close}
+        onOpenElement={openElement}
+      />
     </Stack>
   );
 }

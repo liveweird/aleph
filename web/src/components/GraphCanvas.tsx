@@ -63,6 +63,7 @@ export default function GraphCanvas({
   elements,
   dependencies,
   positions,
+  answer = false,
   selection,
   onSelectionChange,
   onOpenNode,
@@ -70,6 +71,8 @@ export default function GraphCanvas({
   elements: readonly GraphElement[];
   dependencies: readonly DrawnDependency[];
   positions: GraphPositions;
+  /** The picture of a query's answer: every frame says where its boxes are, and it is read from the top left. */
+  answer?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const colorScheme = useComputedColorScheme("light");
@@ -112,14 +115,14 @@ export default function GraphCanvas({
   // Rebuilt only for a new layout: the selection reaches the nodes through the context. Replaced during the render, so
   // that React Flow never holds new edges beside old nodes.
   const laidOut = useMemo<ElementNode[]>(() => {
-    const shownNames = nodeNames(elements);
+    const shownNames = nodeNames(elements, answer);
     return elements.map((element) => ({
       id: element.id,
       type: "element",
       position: positions[element.id],
       data: { element, shownName: shownNames.get(element.id)! },
     }));
-  }, [elements, positions]);
+  }, [elements, positions, answer]);
   const [nodes, setNodes] = useNodesState<ElementNode>(laidOut);
   const [shown, setShown] = useState(laidOut);
   if (shown !== laidOut) {
@@ -137,10 +140,10 @@ export default function GraphCanvas({
   useEffect(() => {
     if (!instance) return;
     const box = container.current!.getBoundingClientRect();
-    const view = openingView(latest.current.positions, latest.current.dependencies, box, READABLE_ZOOM);
+    const view = openingView(latest.current.positions, latest.current.dependencies, box, READABLE_ZOOM, answer);
     if (view) void instance.setCenter(view.x, view.y, { zoom: READABLE_ZOOM });
     else void instance.fitView(FIT);
-  }, [instance, elementSet]);
+  }, [instance, elementSet, answer]);
 
   const names = useMemo(() => new Map(elements.map((e) => [e.id, e.name])), [elements]);
   const baseEdges = useMemo<DependencyEdge[]>(() => {
@@ -261,13 +264,13 @@ export default function GraphCanvas({
     // A frame says what its packages' names leave out, so it is drawn even where it is the only one.
     const prefixes = framePrefixes(elements);
     return clusterFrames(nodes, (element) => element.parent?.id, {
-      includeSingle: prefixes.size > 0 || nodes.some((n) => !n.data.element.parent),
+      includeSingle: answer || prefixes.size > 0 || nodes.some((n) => !n.data.element.parent),
     }).map((frame) => {
       const parent = parents.get(frame.key)!;
       const prefix = prefixes.get(frame.key);
       return { ...frame, label: prefix ? `${parent} · ${prefix.text}` : parent };
     });
-  }, [elements, nodes]);
+  }, [elements, nodes, answer]);
 
   const selected = selectedNode ? names.get(selectedNode) : baseEdges.find((e) => e.id === selectedEdge)?.data!.name;
   const hintId = useId();
@@ -337,7 +340,7 @@ export default function GraphCanvas({
             <Background />
             <Controls showInteractive={false} fitViewOptions={FIT} />
             <Panel position="top-right">
-              <GraphLegend />
+              <GraphLegend answer={answer} />
             </Panel>
           </ReactFlow>
         </div>

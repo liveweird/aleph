@@ -8,6 +8,8 @@ export interface QueryExample {
   query: string;
   /** An element kind the query names: it is offered only where a plugin declares it. */
   kind?: string;
+  /** What in the query stands for something of the reader's, to be typed over. */
+  part?: string;
 }
 
 export const QUERY_EXAMPLES: readonly QueryExample[] = [
@@ -24,6 +26,7 @@ export const QUERY_EXAMPLES: readonly QueryExample[] = [
   {
     label: "query.example.dependents",
     query: "MATCH (a:type)-[:depends*1..3]->(t:type {name: 'TypeName'}) RETURN a, t",
+    part: "TypeName",
   },
   {
     label: "query.example.mutual",
@@ -31,6 +34,6 @@ export const QUERY_EXAMPLES: readonly QueryExample[] = [
   },
   {
     label: "query.example.busyFiles",
-    query: "MATCH (f:file) WHERE f.depIn >= 10 AND f.recentChanges >= 3 RETURN f",
+    query: "MATCH (f:file) WHERE f.depIn >= 50 AND f.recentChanges >= 5 RETURN f",
   },
 ];

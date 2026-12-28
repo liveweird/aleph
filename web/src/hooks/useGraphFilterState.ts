@@ -37,14 +37,20 @@ const DEFAULT_TEST = false;
 /**
  * The graph page's filters, stored on the device under `aleph.viewSettings.<viewKey>.filter.*`. [kinds] are the exact
  * dependency kinds the server knows; while they load, `ready` holds the request back if a stored choice needs them.
- * `emptied` names the lists switched off as a whole: with one of them there is nothing to ask for.
+ * `emptied` names the lists switched off as a whole: with one of them there is nothing to ask for. [shownKeys] are
+ * where the two switches of libraries and test code are kept, for a picture that shares them with a list.
  */
-export function useGraphFilterState(viewKey: string, kinds: readonly string[], kindsLoading = false) {
+export function useGraphFilterState(
+  viewKey: string,
+  kinds: readonly string[],
+  kindsLoading = false,
+  shownKeys = { external: `${viewKey}.filter.external`, test: `${viewKey}.filter.test` },
+) {
   const categories = useSwitches(`${viewKey}.filter.hiddenCategories`, DEPENDENCY_CATEGORIES);
   const exactKinds = useSwitches(`${viewKey}.filter.hiddenKinds`, kinds);
   const certainties = useSwitches(`${viewKey}.filter.hiddenCertainties`, CERTAINTIES);
-  const [external, setExternal] = useStoredState(`${viewKey}.filter.external`, DEFAULT_EXTERNAL, isBoolean);
-  const [test, setTest] = useStoredState(`${viewKey}.filter.test`, DEFAULT_TEST, isBoolean);
+  const [external, setExternal] = useStoredState(shownKeys.external, DEFAULT_EXTERNAL, isBoolean);
+  const [test, setTest] = useStoredState(shownKeys.test, DEFAULT_TEST, isBoolean);
 
   const values: GraphFilterValues = {
     category: categories.narrowed,

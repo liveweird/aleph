@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Alert, MultiSelect, Select, Stack } from "@mantine/core";
+import { Alert, Group, MultiSelect, Select, Stack } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
 import { useQuery } from "@tanstack/react-query";
 import { IconListSearch } from "@tabler/icons-react";
@@ -19,13 +19,15 @@ import IndexStateNotice from "../components/IndexStateNotice";
 import MeasuresNotices from "../components/MeasuresNotices";
 import PaginationBar from "../components/PaginationBar";
 import QueryElements from "../components/QueryElements";
-import QuerySection from "../components/QuerySection";
+import QueryPanel from "../components/QueryPanel";
+import QueryToggle from "../components/QueryToggle";
 import RepositoryFrame from "../components/RepositoryFrame";
 import { useAppliedQuery } from "../hooks/useAppliedQuery";
 import { useBudgetWait } from "../hooks/useBudgetWait";
 import { useElementOrder } from "../hooks/useElementOrder";
 import { useElementSelection, type ElementSelection } from "../hooks/useElementSelection";
 import { useKinds } from "../hooks/useKinds";
+import { useQuerySection } from "../hooks/useQuerySection";
 import { useRevisionGone } from "../hooks/useRevisionGone";
 import { isString, isStringArray, useStoredState } from "../hooks/useStoredState";
 import {
@@ -345,9 +347,15 @@ function Elements({ repositoryId, revisionId }: { repositoryId: number; revision
   const query = useAppliedQuery();
   const selection = useElementSelection(revisionId);
   const budget = useBudgetWait();
+  const section = useQuerySection(repositoryId, revisionId, query);
   return (
     <Stack gap="md">
-      <QuerySection repositoryId={repositoryId} revisionId={revisionId} query={query} waiting={budget.waiting} />
+      <Stack gap="sm">
+        <Group>
+          <QueryToggle section={section} />
+        </Group>
+        <QueryPanel section={section} repositoryId={repositoryId} page="elements" waiting={budget.waiting} />
+      </Stack>
       {query.applied === undefined ? (
         <FilteredElements repositoryId={repositoryId} revisionId={revisionId} selection={selection} />
       ) : (

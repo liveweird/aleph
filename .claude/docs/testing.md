@@ -135,6 +135,7 @@ test title and a `## Scenario:` heading differ, or when a spec has no line here.
 - [The code map, what the changes of a file reached, the mark on the graph](../../e2e/scenarios/code-map.md)
 - [Files that change together: their page, the commits of a pair, the element panel](../../e2e/scenarios/co-changes.md)
 - [Dependency graph](../../e2e/scenarios/graph.md)
+- [Asking with a query: the mark of a fault, the list, the picture, the examples](../../e2e/scenarios/query.md)
 - [English and Polish](../../e2e/scenarios/i18n.md)
 - [Command palette](../../e2e/scenarios/command-palette.md)
 - [Changelog and what's new](../../e2e/scenarios/changelog.md)

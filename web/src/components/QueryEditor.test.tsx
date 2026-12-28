@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
+import { startCompletion } from "@codemirror/autocomplete";
+import { EditorView } from "@codemirror/view";
 import { fireEvent } from "@testing-library/react";
 import i18n from "../i18n";
 import { act, renderWithProviders, screen, waitFor } from "../test/render";
@@ -62,6 +64,19 @@ describe("QueryEditor", () => {
     await waitFor(() => expect(all.onChange).toHaveBeenCalledWith("ax"));
   });
 
+  test("offers the labels and the kinds it was given where a label is written", async () => {
+    editor({
+      value: "MATCH (a:",
+      vocabulary: { elementKinds: [{ kind: "kotlin.class", label: "class" }], dependencyKinds: [] },
+    });
+    const view = EditorView.findFromDOM(box())!;
+    act(() => {
+      view.dispatch({ selection: { anchor: view.state.doc.length } });
+      startCompletion(view);
+    });
+    expect(await screen.findByRole("option", { name: /kotlin\.class/ })).toBeInTheDocument();
+  });
+
   test("runs on Mod+Enter, and leaves Tab to the page", () => {
     const { all } = editor();
     // "Mod" is Ctrl where the platform is not a Mac's, as happy-dom's is not.
@@ -81,6 +96,16 @@ describe("QueryEditor", () => {
     rerender(<QueryEditor {...all} value="MATCH (b:srv)" markers={[marker]} />);
     await waitFor(() => expect(box().querySelector(".cm-lintRange-error")).toHaveTextContent("srv"));
     unmount();
+  });
+
+  test("takes the focus on request, with the part asked for selected", async () => {
+    const { rerender, all } = editor({ value: "" });
+    const text = "MATCH (t:type {name: 'TypeName'}) RETURN t";
+    rerender(<QueryEditor {...all} value={text} focus={{ part: "TypeName" }} />);
+    expect(box()).toHaveFocus();
+    await waitFor(() => expect(window.getSelection()?.toString()).toBe("TypeName"));
+    rerender(<QueryEditor {...all} value={text} focus={{ part: "NotThere" }} />);
+    expect(box()).toHaveFocus();
   });
 
   test("follows the language", async () => {

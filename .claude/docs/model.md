@@ -147,6 +147,23 @@ the source shows still comes before a top-level name of the same spelling, which
 corrections, the care about wildcard imports from outside costs most: where a file has one of a package nothing is
 known of, `List` or `Pair` is a candidate, and so is what is called on it.
 
+**Asking with a query (built).** The query language ([query-language.md](query-language.md)) asks for elements by what
+they are, what is measured of them and how they depend on each other, and its result is a list or a picture. A step of a
+query and an edge of its picture read a dependency in the same way: a container stands for all inside it, and what lies
+wholly inside the target does not count. What five questions found in the product code of Toadie, Flow and Lettuce on
+2026-12-28, without tests and libraries:
+
+| Question | Toadie | Flow | Lettuce |
+|---|---|---|---|
+| Functions over 15 in cognitive complexity that changed more than 10 times | 17 | 5 | 62 |
+| Kotlin functions that nothing was found to call | 238 | 240 | 205 |
+| Types that depend on each other both ways | 15 | 40 | 13 |
+| Packages and folders that depend on each other both ways | 26 | 18 | 31 |
+| Files that 50 places or more depend on, with 5 recent changes or more | 36 | 52 | 29 |
+
+Two-way dependencies between packages are common in all three, while few types have them. No rule is drawn from that yet.
+The functions without a caller are a list to start from and not dead code: Ktor starts many of them.
+
 ## 2. Complexity (built: the scores, their sums, their spread, the API's answers and the pages that show them)
 
 How hard a function is to read.

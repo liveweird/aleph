@@ -34,6 +34,7 @@ export default function QueryEditor({
   markers,
   vocabulary,
   describedBy,
+  focus,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -43,6 +44,8 @@ export default function QueryEditor({
   vocabulary: QueryVocabulary;
   /** The id of what says how to run and how to leave. */
   describedBy: string;
+  /** A request to take the focus, a new object each time, with [part] of the text selected where it is there. */
+  focus?: { part?: string };
 }) {
   const { t } = useTranslation();
   const scheme = useComputedColorScheme("light");
@@ -137,6 +140,15 @@ export default function QueryEditor({
     const view = viewRef.current;
     if (view) view.dispatch(setDiagnostics(view.state, toLintDiagnostics(markers, view.state.doc.toString())));
   }, [markers]);
+
+  // After the effect that puts the text in, so that the part to select is there.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !focus) return;
+    const from = focus.part === undefined ? -1 : view.state.doc.toString().indexOf(focus.part);
+    if (from >= 0) view.dispatch({ selection: { anchor: from, head: from + focus.part!.length } });
+    view.focus();
+  }, [focus]);
 
   return <div ref={host} className={classes.queryEditor} />;
 }

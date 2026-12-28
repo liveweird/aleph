@@ -16,13 +16,15 @@ export type DependencyGraphProps = GraphInteraction & {
   nodes: readonly GraphElement[];
   /** Their dependencies, with the same rule. */
   edges: readonly GraphDependency[];
+  /** The picture of a query's answer, which is laid out and framed as one (`GraphCanvas`). */
+  answer?: boolean;
 };
 
 /**
  * A dependency graph from plain data, filling the height of its parent: the large-graph gate, the layout in a web
  * worker with its time limit and retry, and the canvas. Selection is the caller's state.
  */
-export default function DependencyGraph({ nodes, edges, ...interaction }: DependencyGraphProps) {
+export default function DependencyGraph({ nodes, edges, answer = false, ...interaction }: DependencyGraphProps) {
   const { t } = useTranslation();
   const [showAll, setShowAll] = useState(false);
   const inScope = useMemo(() => nodes.filter((node) => !node.context).length, [nodes]);
@@ -34,8 +36,8 @@ export default function DependencyGraph({ nodes, edges, ...interaction }: Depend
     () =>
       gate === "large"
         ? null
-        : { nodes, dependencies, request: layoutRequest(nodes, dependencies, layoutOptions(nodes.length, showAll)) },
-    [nodes, dependencies, gate, showAll],
+        : { nodes, dependencies, request: layoutRequest(nodes, dependencies, layoutOptions(nodes.length, showAll, answer)) },
+    [nodes, dependencies, gate, showAll, answer],
   );
   const { result, status, retry } = useGraphLayoutWorker(job);
 
@@ -56,6 +58,7 @@ export default function DependencyGraph({ nodes, edges, ...interaction }: Depend
           elements={result.source.nodes}
           dependencies={result.source.dependencies}
           positions={result.positions}
+          answer={answer}
           {...interaction}
         />
       )}

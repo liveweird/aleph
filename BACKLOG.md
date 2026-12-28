@@ -8,14 +8,16 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Query language
 
-- [next] **Ask questions of the code in a query language.** A small, read-only subset of openCypher, as in Toadie, turned
-  into SQL. The first version shows the elements a query returns in the graph and in the element list. Agreed choices are
-  in `decisions.md` (2026-12-28).
 - [new] **Highlight what a query returns on the code map.**
+- [new] **Have the API say which element of the answer holds each node, so that a package can frame its types.** The
+  `parent` of a node is only its next coarser level, so the graph of a query frames no types with their package and no
+  methods with their file.
 - [new] **Leave out of "nothing calls it" what is called in another way.** On three projects 74 to 82% of the functions
   without a caller are constructors and initialisers, since creating a type is stored on the type. Of a sample of the
   rest, most are started by Ktor from `application.yaml`. A call of an overloaded function counts for the type around it.
 - [new] **Save queries, and build one without typing.** Toadie has both.
+- [new] **Find an element in the graph of a query and centre on it.** What depends on `EntityService` within 3 steps opens
+  on the dependents, with `EntityService` itself off the screen, and the whole picture is too small to read.
 - [new] **Count and sum in a query, and follow files that change together.** Left out of the first version.
 - [new] **Accept `LIMIT`, `OPTIONAL MATCH` and edges without a direction in a query.** Each is refused with a message of
   its own.

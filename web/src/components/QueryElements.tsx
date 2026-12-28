@@ -1,20 +1,22 @@
-import { useEffect, useId } from "react";
-import { Alert, Button, Group, Stack, Switch, Text } from "@mantine/core";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useId } from "react";
+import { Alert, Box, Button, Group, Stack, Switch, Text } from "@mantine/core";
+import { useQuery } from "@tanstack/react-query";
 import { IconListSearch } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
-import { ApiError } from "../api/http";
-import { queryElements, queryElementsKey } from "../api/queries";
+import { queryAnswerKey, queryElements } from "../api/queries";
 import type { BudgetWait } from "../hooks/useBudgetWait";
 import { useElementOrder } from "../hooks/useElementOrder";
 import type { ElementSelection } from "../hooks/useElementSelection";
+import { useQueryAnswer } from "../hooks/useQueryAnswer";
 import { queryCheckOptions } from "../hooks/useQueryCheck";
-import { useRevisionGone } from "../hooks/useRevisionGone";
+import { useQueryNotes } from "../hooks/useQueryNotes";
 import { isBoolean, useStoredState } from "../hooks/useStoredState";
 import { formatCount } from "../utils/format";
-import { queryRefusal } from "../utils/queryRefusal";
+import AnswerStatus from "./AnswerStatus";
 import ElementTable from "./ElementTable";
 import EmptyState from "./EmptyState";
+import { STALE_OPACITY } from "./GraphPicture";
+import LoadingBlock from "./LoadingBlock";
 import MeasuresNotices from "./MeasuresNotices";
 import PaginationBar from "./PaginationBar";
 import QueryNotices from "./QueryNotices";
@@ -76,8 +78,8 @@ export default function QueryElements({
   const { revision, measured, order, sortParam, awaits, sortField, setSort, page, setPage, pageSize, setPageSize } =
     useElementOrder(revisionId, []);
   const { data: check, isError: checkFailed } = useQuery(queryCheckOptions(query));
-  const { data, error, errorUpdatedAt } = useQuery({
-    queryKey: [...queryElementsKey(revisionId, query), page, pageSize, sortParam, external, test],
+  const { data, error, deadline, stale, previous, answered, invalid } = useQueryAnswer({
+    queryKey: [...queryAnswerKey(revisionId, query), "elements", page, pageSize, sortParam, external, test],
     queryFn: () =>
       queryElements(revisionId, query, {
         page,
@@ -87,32 +89,38 @@ export default function QueryElements({
         test: test ? undefined : false,
       }),
     enabled: !awaits,
-    placeholderData: keepPreviousData,
-    // A revision does not change, and each request takes of the user's query time: nothing is asked again by itself,
-    // and nothing that was refused or failed is retried.
-    staleTime: Number.POSITIVE_INFINITY,
-    retry: false,
-    retryOnMount: false,
-    refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
+    budget,
   });
-  useRevisionGone(error);
-
-  const spent = queryRefusal(error) === "spent";
-  const deadline = spent ? errorUpdatedAt + ((error as ApiError).retryAfter ?? 1) * 1000 : 0;
-  const { wait } = budget;
-  useEffect(() => {
-    if (deadline) wait(deadline);
-  }, [deadline, wait]);
+  const notes = useQueryNotes(check, revision.data, measured, data?.total ?? 0, data?.items ?? []);
 
   // A change that sends the list to its first page does so at once, or the old page would be asked for first.
   const first = (change: () => void) => {
     change();
     setPage(1);
   };
+  const refusal = error && (
+    <QueryRefusalAlert error={error} deadline={deadline} budget={budget} previous={previous} />
+  );
+  const hidden = data?.leftOut ?? { test: 0, external: 0 };
+  const status = (
+    <AnswerStatus
+      total={error ? undefined : data?.total}
+      hidden={hidden.test + hidden.external > 0}
+      hint={t("query.listHint")}
+    />
+  );
+  // A query that is wrong in itself has its explanation and nothing else. Any other refusal keeps what can change the
+  // request, which stays where it is so that the focus does not move.
+  if (!answered || invalid) {
+    return (
+      <>
+        {status}
+        {invalid ? refusal : <LoadingBlock />}
+      </>
+    );
+  }
+
   const withoutReferences = revision.data?.files.withoutReferences ?? 0;
-  const items = data?.items ?? [];
-  const hidden = { test: data?.leftOut.test ?? 0, external: data?.leftOut.external ?? 0 };
   const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
   const nothing =
     hidden.test + hidden.external > 0 ? (
@@ -130,6 +138,7 @@ export default function QueryElements({
         >
           {t("query.showHidden")}
         </Button>
+        {stale && <LoadingBlock py="xs" />}
       </Stack>
     ) : (
       <EmptyState icon={IconListSearch} label={t("query.empty")} />
@@ -137,21 +146,23 @@ export default function QueryElements({
 
   return (
     <>
-      <Text size="sm">{t("query.chooses")}</Text>
+      {status}
       <Group gap="lg" align="flex-start">
         <ShownSwitch
           label={t("graph.filter.test")}
-          leftOut={hidden.test}
+          // The counts are of the answer they came with, which is not the one the switches ask for after a refusal.
+          leftOut={error ? 0 : hidden.test}
           checked={test}
           onChange={(checked) => first(() => setTest(checked))}
         />
         <ShownSwitch
           label={t("graph.filter.external")}
-          leftOut={hidden.external}
+          leftOut={error ? 0 : hidden.external}
           checked={external}
           onChange={(checked) => first(() => setExternal(checked))}
         />
       </Group>
+      {refusal}
       {revision.data && revision.data.elements === undefined && (
         <Alert color="gray" variant="light">
           {t("indexing.overview.elementsNotComputed")}
@@ -170,33 +181,29 @@ export default function QueryElements({
           {t("query.checkFailed")}
         </Alert>
       )}
-      <QueryNotices
-        check={check}
-        revision={revision.data}
-        measured={measured}
-        found={data?.total ?? 0}
-        elements={items}
-      />
+      {data && <QueryNotices {...notes} />}
       {selection.stale && (
         <Alert color="gray" variant="light">
           {t("elements.reindexed")}
         </Alert>
       )}
-      {error && <QueryRefusalAlert error={error} deadline={deadline} budget={budget} />}
-      <ElementTable
-        elements={data?.items}
-        failed={Boolean(error)}
-        loading={!data || revision.isPending}
-        empty={nothing}
-        measured={measured}
-        order={order}
-        onSort={(field, dir) => first(() => setSort(field, dir))}
-        reach
-        revision={revision.data}
-        onOpen={selection.open}
-      />
+      <Box opacity={previous ? STALE_OPACITY : undefined}>
+        <ElementTable
+          elements={data?.items}
+          // Without an earlier answer the headers stand alone, as what can change the order.
+          failed={!data && error !== null}
+          loading={!data || revision.isPending}
+          empty={nothing}
+          measured={measured}
+          order={order}
+          onSort={(field, dir) => first(() => setSort(field, dir))}
+          reach
+          revision={revision.data}
+          onOpen={selection.open}
+        />
+      </Box>
       <PaginationBar
-        total={data?.total ?? 0}
+        total={data?.total}
         page={page}
         pageSize={pageSize}
         onPageChange={setPage}

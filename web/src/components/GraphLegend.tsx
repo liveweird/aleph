@@ -17,7 +17,7 @@ const CERTAINTY_HELP: Record<Certainty, "graph.legend.EXACT" | "graph.legend.CON
 };
 
 /** What the glyphs, the lines, the dashed box and the accent mean, and the keys that drive the canvas. */
-export default function GraphLegend() {
+export default function GraphLegend({ answer = false }: { answer?: boolean }) {
   const { t } = useTranslation();
   const mark = useContext(GraphMarkContext);
   return (
@@ -49,7 +49,14 @@ export default function GraphLegend() {
               <Text size="xs">{t(CERTAINTY_HELP[certainty])}</Text>
             </Group>
           ))}
-          <Text size="xs">{t("graph.legend.context")}</Text>
+          {/* A query's answer has no scope to be outside of, and its frames say what holds what. */}
+          <Text size="xs">{t(answer ? "graph.legend.frame" : "graph.legend.context")}</Text>
+          {answer && (
+            <>
+              <Text size="xs">{t("query.graph.candidates")}</Text>
+              <Text size="xs">{t("query.graph.nested")}</Text>
+            </>
+          )}
           <Text size="xs">{t("graph.legend.selection")}</Text>
           {mark && (
             <>

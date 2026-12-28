@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useCallback, useEffect, useState } from "react";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import type { Level } from "../api/graph";
 import { parseLevel, topLevel } from "../utils/graphScope";
 
@@ -15,7 +15,15 @@ function parseId(value: string | null): number | undefined {
  * address of another revision (or a scope without one) returns to the top and says so.
  */
 export function useGraphScope(currentRevision: number) {
-  const [params, setParams] = useSearchParams();
+  const [params] = useSearchParams();
+  const { hash } = useLocation();
+  const navigate = useNavigate();
+  // Not `setSearchParams`, which would drop the fragment that holds a query.
+  const setParams = useCallback(
+    (next: Record<string, string>, options?: { replace: boolean }) =>
+      void navigate({ search: `?${new URLSearchParams(next).toString()}`, hash }, options),
+    [hash, navigate],
+  );
   const [notice, setNotice] = useState<ScopeNotice | null>(null);
   const revision = params.get("revision");
   const askedScope = parseId(params.get("scope"));

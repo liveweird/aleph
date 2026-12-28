@@ -35,10 +35,22 @@ function stub(check: (query: string) => Response | Promise<Response>, kinds = ki
   return api;
 }
 
-function Bar({ start = "", onRun = vi.fn(), onClear = vi.fn(), waiting = false, applied = false }) {
+type Given = Partial<Pick<Parameters<typeof QueryBar>[0], "onRun" | "onClear" | "waiting" | "applied" | "focusRequest" | "other">> & {
+  start?: string;
+};
+
+function Bar({ start = "", onRun = vi.fn(), onClear = vi.fn(), waiting = false, applied = false, ...rest }: Given) {
   const [draft, setDraft] = useState(start);
   return (
-    <QueryBar draft={draft} onDraft={setDraft} onRun={onRun} onClear={onClear} waiting={waiting} applied={applied} />
+    <QueryBar
+      draft={draft}
+      onDraft={setDraft}
+      onRun={onRun}
+      onClear={onClear}
+      waiting={waiting}
+      applied={applied}
+      {...rest}
+    />
   );
 }
 
@@ -131,5 +143,37 @@ describe("QueryBar", () => {
     renderWithProviders(<Bar />);
     await userEvent.click(screen.getByRole("button", { name: "Examples" }));
     expect(await screen.findAllByRole("menuitem")).toHaveLength(4);
+  });
+
+  const choose = async (name: RegExp) => {
+    await userEvent.click(screen.getByRole("button", { name: "Examples" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name }));
+  };
+
+  test("takes the reader to the part of an example that is theirs to name, each time it is chosen", async () => {
+    stub(() => jsonResponse(200, clean));
+    renderWithProviders(<Bar />);
+    const box = (await editor()) as HTMLTextAreaElement;
+    const picked = () => box.value.slice(box.selectionStart, box.selectionEnd);
+    await choose(/up to three steps/);
+    await waitFor(() => expect(box).toHaveFocus());
+    expect(picked()).toBe("TypeName");
+    await userEvent.keyboard("Order");
+    expect(box.value).toContain("name: 'Order'");
+
+    await choose(/up to three steps/);
+    await waitFor(() => expect(picked()).toBe("TypeName"));
+    expect(box).toHaveFocus();
+    // An example with nothing to name leaves the focus with the menu's button.
+    await choose(/both ways/);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Examples" })).toHaveFocus());
+  });
+
+  test("takes the focus as it appears where it is to, and links the other page where there is a query", async () => {
+    stub(() => jsonResponse(200, clean));
+    const other = { to: "/repositories/3/graph#query=x", words: "query.showGraph" } as const;
+    renderWithProviders(<Bar focusRequest={{}} other={other} />);
+    await waitFor(async () => expect(await editor()).toHaveFocus());
+    expect(screen.getByRole("link", { name: "Show in the graph" })).toHaveAttribute("href", other.to);
   });
 });

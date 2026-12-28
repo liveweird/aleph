@@ -29,8 +29,10 @@ interface Candidate {
   /** How many of them the name itself is, and how many are written. */
   own: number;
   written: number;
-  /** The frame that says what the name leaves out; names are told apart within it only. "" without one. */
+  /** The frame that names are told apart within, and no further. "" for the picture as a whole. */
   frame: string;
+  /** Whether its frame says a part of the name, which the box then leaves out. */
+  relative: boolean;
 }
 
 /** What every package of a frame begins with, which the frame says once. */
@@ -40,7 +42,8 @@ export interface FramePrefix {
   separator: string;
 }
 
-const separatorOf = (qualified: string, category: ElementCategory) =>
+/** What parts the segments of [qualified]. A dot in a file's name is its extension, not a segment. */
+export const separatorOf = (qualified: string, category: ElementCategory) =>
   (category === "FILE" ? ["/"] : ["::", "/", "."]).find((one) => qualified.includes(one));
 
 /**
@@ -83,7 +86,7 @@ function candidate(element: GraphElement, prefix: FramePrefix | undefined): Cand
     if ([...parts.slice(-written).join(separator)].length > MOST) written = 1;
   }
   const frame = relative ? element.parent!.id : "";
-  return { id, name: relative ? element.name : name, qualified, separator, segments, own, written, frame };
+  return { id, name: relative ? element.name : name, qualified, separator, segments, own, written, frame, relative };
 }
 
 /** An element's own name stands as it is; "…" marks a name that lost segments, its own or those around it. */
@@ -125,14 +128,25 @@ function alike(all: Candidate[], read: (one: Candidate) => string): Candidate[][
   return [...groups.values()].filter((group) => new Set(group.map((one) => one.qualified)).size > 1);
 }
 
+/** The ids of those that read what another, of another name, reads too, whatever the frames. */
+function alikeAcross(all: Candidate[]): Set<string> {
+  return new Set(alike(all.map((one) => ({ ...one, frame: "" })), segmentsWritten).flatMap((group) => group.map((one) => one.id)));
+}
+
 /**
  * The names for the boxes of one picture, by element id. A long container name loses its leading segments; a name that
  * two boxes would share gets segments back until they differ; only then is anything cut, in the middle. A package of a
- * frame that says what its packages begin with (`framePrefixes`) is written without that.
+ * frame that says what its packages begin with (`framePrefixes`) is written without that. With [withinFrames] every
+ * frame says whose its boxes are, so that only the boxes of one frame have to differ.
  */
-export function nodeNames(elements: readonly GraphElement[]): Map<string, NodeName> {
+export function nodeNames(elements: readonly GraphElement[], withinFrames = false): Map<string, NodeName> {
   const prefixes = framePrefixes(elements);
-  const all = elements.map((element) => candidate(element, element.parent ? prefixes.get(element.parent.id) : undefined));
+  const all = elements.map((element) => {
+    const one = candidate(element, element.parent ? prefixes.get(element.parent.id) : undefined);
+    return withinFrames && element.parent ? { ...one, frame: element.parent.id } : one;
+  });
+  // What two boxes of different frames both read is still to be told apart where only one box is named.
+  const ambiguous = withinFrames ? alikeAcross(all) : new Set<string>();
   for (let grew = true; grew; ) {
     grew = false;
     for (const group of alike(all, segmentsWritten)) {
@@ -152,7 +166,7 @@ export function nodeNames(elements: readonly GraphElement[]): Map<string, NodeNa
       one.id,
       {
         text: texts.get(one.id)!,
-        full: one.frame !== "" || one.written > one.own ? one.qualified : one.name,
+        full: one.relative || one.written > one.own || ambiguous.has(one.id) ? one.qualified : one.name,
         separator: one.separator,
       },
     ]),
