@@ -159,9 +159,13 @@ holds no SQL and no column names.
 
 - **Order.** The first node is the most constrained: an equality on `name`, then on `qualifiedName` (`=` or `IN`), then
   `CONTAINS`, `STARTS WITH` or `ENDS WITH` on `name`, then an exact kind, then a category, then nothing. Only a condition
-  that must hold counts, not one under `OR` or `NOT`. From there an edge between two nodes that have their element is
-  checked at once; else the edge to the most constrained next node is followed. Ties go to what stands first in the
-  text.
+  that must hold counts for this, not one under `OR` or `NOT`. Among equals, a node with a condition of its own goes
+  before one without, and before both one with a condition that leaves out much: an equality or `IN` on what is no flag,
+  a number compared by size with a value, or a part of a text. A flag, `<>`, `NOT` and `OR` count for less, and
+  `NOT EXISTS` for nothing. From there an edge between two nodes that have their element is checked at once; else the
+  edge to the most constrained next node is followed. What is still equal goes by what stands first in the text.
+- **Sums by file.** An edge of dependencies whose two ends have labels, each of them of the category module, namespace
+  or file (a kind counts by its category), is marked `coarse`.
 - **Conditions.** `AND` is split, `OR` and `NOT` stay whole. A property is on the left of its comparison.
 - **What is carried.** Each stage says which nodes are bound after it and which of them a later stage still reads. A
   path whose start is read no more needs only the set of its ends.
@@ -188,7 +192,7 @@ that a later stage reads (`n0`, `l0`, ...), and `s<stage>_0` is what a stage han
 | `Seed` | the elements of the revision with the labels and conditions |
 | `Hop` | `p`: a `LATERAL` probe from each row; `g`: one row for each thing found; `r`: the element looked up, or walked up from |
 | `Path` | `p`, `g` and `r` again for each step; `c<stage>_<step>` is `r` distinct, `EXCEPT` the earlier steps; then the conditions of the end |
-| `Check` | `EXISTS` between the two elements; for a path, the steps from the source, keeping the rows that came to the target |
+| `Check` | `EXISTS` between the two elements, read by the index of the end that holds fewer ids; for a path, the steps from the source, keeping the rows that came to the target |
 | `Filter` | the rows of `elements` of the nodes it reads, joined by the primary key, and the conditions |
 | `EXISTS` | a correlated subquery built of the same probes, one `LATERAL` for each node of the block |
 | `Result` | the `UNION` of the returned nodes |
@@ -203,37 +207,57 @@ How a hop probes, from an element with the range `id` to `last_id`:
 | anything inside, anything around | the range of ids, or the walk for an external element; `parent_id` | look up; walk up |
 | only that there is a dependency (`bare`) | `EXISTS` over the same probe | nothing |
 
-**Nothing of a query is written into the statement.** Every literal, kind name and pattern is a bound value; `LIKE`
-patterns are escaped first. Categories, certainties, properties and operators select among constants of the source.
-`sql.frag` is given constants written there and nothing else, and the number in an identifier is put together from the
-constants of its digits.
+**Sums by file.** A `coarse` edge reads the rows of `dependency_rollups` at level `FILE` in place of `dependencies`, in
+a hop, a path, a check and an `EXISTS` alike: the same columns and the same conditions, fewer rows (a quarter on
+Lettuce, with the same pairs). It is right because a module, namespace or file that holds an element also holds what the
+element is drawn as at the file level. That rests on two things no shipped plugin breaks: no module or namespace lies
+inside a file (a test holds the manifests to it; the core would allow a namespace there), and no dependency is written
+at something coarser than a file, such as a module or a package. Such a dependency is left out of the sums by file, so
+a `coarse` edge would miss it.
+
+**Nothing of a query is written into the statement.** Every literal, kind name, category and pattern is a bound value;
+`LIKE` patterns are escaped first. Certainties, properties and operators, and which category a word stands for, select
+among constants of the source. `sql.frag` is given constants written there and nothing else, and the number in an
+identifier is put together from the constants of its digits.
 
 **Values.** Texts are compared by code points (`COLLATE "C"`). `recentChanges` and `recentReaching` are stored in
 thousandths and `hotspot` from 0 to 1000, and both are compared as shown: counts, and per cent. What the history counts
 (`changes` to `hotspot`) is NULL in a revision without the component `changes`. Path is the path of the element's file.
 
-**Limits.** `MAX_QUERY_ROWS` (100,000) and `MAX_QUERY_MILLIS` (2,000), handed to `run_query` so that they can be
-measured with others.
+**Limits.** `MAX_QUERY_ROWS` (300,000) and `MAX_QUERY_MILLIS` (2,000), handed to `run_query` so that they can be
+measured with others: `aleph-api query --rows <n>` takes up to 2,000,000.
 
 - Each probe and each set of rows reads through `LIMIT` cap + 1, before anything is made distinct. A plan with a stage
   over the cap is refused as `TooBroad` with the first such stage; nothing is cut. An `EXISTS` has no rows of its own to
   count, so only the time bounds it.
 - The transaction sets its own `statement_timeout`. PostgreSQL cancels a statement that runs past it
   (`sql.Error.Timeout`), the transaction is rolled back, and the answer is `TooSlow`.
+- A `Filter`, and a `Check` of one edge, only keep rows of the stage before them, so it is never they that are over the
+  cap.
+- The names of the elements, where `run_query_naming` is asked for them, are read in the same transaction.
+
+**What the driver does** (read in its sources in the toolchain image). `PrepareMode.Never` still sends every value as a
+protocol parameter, in an unnamed `Parse` and `Bind`. A task cancelled while a statement waits gets an I/O error from
+the socket, and the driver closes that connection and drops it from the pool, so no transaction is left on a pooled
+connection; PostgreSQL goes on with the statement until it notices or `statement_timeout` ends it. Cancelled between
+statements, `tx_with` rolls back in a `defer`, where waits are not cancelled.
 
 **Without statistics of the revision** the statement keeps to the rules of "What the queries need" in `indexing.md`. One
 more was found: an element that a probe found is looked up by its primary key in a subquery of its own, and the
 conditions are applied outside it. With the category among the conditions, PostgreSQL else took the index by category
-and read every element of that category for each id.
+and read every element of that category for each id. Likewise a probe for the dependencies into one element asks for
+`target_id` from that id to it, not for `target_id =` it: with `=` the primary key gives the rows in the wanted order
+too, and was read through the whole revision for each id (4 s where the index by target takes milliseconds).
 
 **The statement is not kept prepared.** Each shape of query is another text. The driver keeps at most 64 statements on a
 connection, so nothing grows without bound, but 10,000 different queries then kept 64 of them, 30 to 46 MB in the
 PostgreSQL backend against 4.6 MB, and pushed the API's own out of the cache. Unprepared, a query is parsed each time,
-on the order of a millisecond.
+on the order of a millisecond for an ordinary one.
 
 ## What is refused
 
-Each refusal has a code, most have a feature, and all have a place. `parse` stops at the first; `check` tells them all.
+Each refusal has a code, most have a feature, and all have a place. `parse` stops at the first; `check` tells the first
+50 in the order of the text.
 
 | Code | Feature | What |
 |---|---|---|
@@ -249,8 +273,8 @@ Each refusal has a code, most have a feature, and all have a place. `parse` stop
 | `Unsupported` | `PathEnds` | a path whose ends name different labels, or none; placed at the edge |
 | `Unsupported` | `Disconnected` | `MATCH` patterns that fall into parts with no variable in common; each part after the first, at its first pattern |
 | `Unsupported` | `ExistsStart` | a pattern inside `EXISTS` that shares no variable with what is bound or with an earlier pattern of the block |
-| `TooLong` | `QueryText`, `StringLiteral` | a cap |
-| `TooMany` | `NodePatterns`, `Variables`, `Nesting`, `ListValues`, `PathSteps` | a cap |
+| `TooLong` | `QueryText`, `StringLiteral`, `QuotedName` | a cap |
+| `TooMany` | `NodePatterns`, `Variables`, `Nesting`, `ListValues`, `PathSteps`, `QuerySteps` | a cap |
 | `BadRange` | | the upper bound below the lower, or a bound that is no whole number |
 | `UnknownLabel`, `UnknownEdgeType`, `UnknownProperty`, `UnknownCertainty` | | with a suggestion where one is near |
 | `UnknownValue` | | a word that `category`, `kind`, `origin`, `visibility` or `abstractness` never has |
@@ -270,12 +294,19 @@ Constants of `ast.blood`.
 | Cap | Value |
 |---|---|
 | Query | 2,000 UTF-16 code units |
-| String literal | 256 UTF-16 code units |
+| String literal, name in backticks | 256 UTF-16 code units |
 | Node patterns, `EXISTS` included | 16 |
 | Variable names | 16 |
 | `NOT`, parentheses and `EXISTS` within one another | 32 |
 | Values of an `IN` list | 50 |
 | Steps of a path | 10 |
+| Steps of all paths of dependencies together, each by its upper bound (`*` counts 10) | 30 |
+| Findings `check` tells | 50 |
+
+The steps bound the size of the statement, which has a few CTEs for each. Those of running a statement are under "The
+SQL".
+
+How long queries take is in `indexing.md`, "Queries of the query language".
 
 ## Absence and measures
 
@@ -283,6 +314,12 @@ Constants of `ast.blood`.
 `fanIn`, `fanOut`, `depIn` or `depOut` with a number holds for 0, inside an `EXISTS` and in a property map too. The
 answer then says that nothing was found, which is not that there is nothing. An `EXISTS` whose edges are all `contains`
 does not count: containment is certain.
+
+**What "nothing calls it" finds (2026-12-28).** 1,182, 1,422 and 859 functions of the product in Toadie, Flow and Lettuce,
+and 74 to 82% of them are constructors and initialisers, since creating a type is stored on the type. `(f:kotlin.function)`
+leaves them out. Of 21 others looked up in the sources most are used: Ktor starts them from `application.yaml`, or a
+framework calls them. A call of an overloaded function counts for the type around it. So it is a list to start from, and
+not one of dead code.
 
 `measures` names the families read: `Complexity` (`cognitive`, `hotspot`), `Fan` (`fanIn`, `fanOut`), `Changes`
 (`changes`, `recentChanges`, `hotspot`), `Reach` (`reaching`, `recentReaching`).

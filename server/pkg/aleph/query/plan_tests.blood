@@ -46,7 +46,8 @@ fn drawn_relation(relation: Relation) -> str {
 }
 
 fn drawn_link(nodes: Vec<Slot>, link: Link) -> str {
-    "${drawn_node(nodes, link.source)} -${drawn_relation(link.relation)}-> ${drawn_node(nodes, link.target)}"
+    let summed = if link.coarse { " by file" } else { "" }
+    "${drawn_node(nodes, link.source)} -${drawn_relation(link.relation)}-> ${drawn_node(nodes, link.target)}$summed"
 }
 
 fn drawn_field(nodes: Vec<Slot>, field: Field) -> str { "${drawn_node(nodes, field.node)}.${field.property.word()}" }
@@ -416,6 +417,51 @@ test "an edge follows categories, kinds or anything, of the certainties it names
     for case in cases {
         let got = drawn("MATCH (a)-${case.0}->(b) RETURN a, b")
         std.test.assert_eq("${case.0} gave:\n$got", got.contains("hop a -${case.1}-> b finds b |"), true)
+    }
+}
+
+test "an edge between modules, namespaces and files is followed by the sums of files" {
+    let cases: Vec<(str, bool)> = [
+        ("(a:module)-->(b:file)", true),
+        ("(a:namespace|file)<-[:calls]-(b:`jvm.package`)", true),
+        ("(a:`Kotlin.File`)-[:depends*1..3]->(b:`kotlin.file`)", true),
+        ("(a:module)-->(b)", false),
+        ("(a)-->(b:module)", false),
+        ("(a:module)-->(b:type)", false),
+        ("(a:module|callable)-->(b:module)", false),
+        ("(a:module)-[:contains]->(b:file)", false),
+    ]
+    for (pattern, summed) in cases {
+        let got = drawn("MATCH $pattern RETURN a")
+        std.test.assert_eq("$pattern gave:\n$got", got.contains(" by file"), summed)
+    }
+    // The labels of a later mention count, and an EXISTS reads those of the query.
+    let later = drawn("MATCH (a)-->(b:file), (a:module) RETURN a")
+    std.test.assert_eq("gave:\n$later", later.contains(" by file"), true)
+    let inside = drawn("MATCH (a:module) WHERE EXISTS { (a)-->(c:file) } RETURN a")
+    std.test.assert_eq("gave:\n$inside", inside.contains(" by file"), true)
+}
+
+test "a node with a condition of its own is read before one of the same rank without" {
+    let cases: Vec<(str, str)> = [
+        ("(f:callable)-[:calls*1..5]->(g:callable) WHERE g.cognitive > 40", "seed g "),
+        ("(f:callable)-->(g:callable) WHERE g.fanIn >= 3", "seed g "),
+        ("(f:callable)-->(g:callable) WHERE g.visibility = 'public'", "seed g "),
+        ("(f:callable)-->(g:callable) WHERE g.visibility IN ['public']", "seed g "),
+        ("(f:callable)-->(g:callable) WHERE g.path CONTAINS 'x'", "seed g "),
+        // A flag, a `<>` or a NOT is a condition, but less than one of those.
+        ("(f:callable)-->(g:callable) WHERE g.test = false", "seed g "),
+        ("(f:callable)-->(g:callable) WHERE f.test = false AND g.cognitive > 40", "seed g "),
+        ("(f:callable)-->(g:callable) WHERE f.visibility <> 'public' AND g.size > 1", "seed g "),
+        ("(f:callable)-->(g:callable) WHERE NOT f.name = 'x' AND g.size = 1", "seed g "),
+        ("(f:callable)-->(g:callable) WHERE f.fanIn > f.fanOut AND g.size < 9", "seed g "),
+        // NOT EXISTS is left out, and the rank by name or label comes first.
+        ("(f:callable)-->(g:callable) WHERE NOT EXISTS { (g)-->() }", "seed f "),
+        ("(f:callable)-->(g) WHERE g.cognitive > 40", "seed f "),
+    ]
+    for (pattern, first) in cases {
+        let got = drawn("MATCH $pattern RETURN f")
+        std.test.assert_eq("$pattern gave:\n$got", got.contains(first), true)
     }
 }
 

@@ -9,7 +9,7 @@
 namespace aleph_api
 
 /// The most rows a stage may read, and the most elements a query may answer with.
-pub const MAX_QUERY_ROWS: i64 = 100_000
+pub const MAX_QUERY_ROWS: i64 = 300_000
 /// The time the statement of a query may take.
 pub const MAX_QUERY_MILLIS: i64 = 2_000
 
@@ -34,11 +34,21 @@ pub struct StageCount {
     pub rows: i64,
 }
 
+/// An element of an answer by its names.
+@derive(sql.Row, Eq, Show)
+pub struct NamedElement {
+    pub id: i64,
+    pub name: str,
+    pub qualified_name: str,
+}
+
 @derive(Eq, Show)
 pub struct QueryRows {
     /// The ids of the elements, in order, each once.
     pub elements: Vec<i64>,
     pub stages: Vec<StageCount>,
+    /// The same elements by their names, where those were asked for; empty else.
+    pub names: Vec<NamedElement>,
 }
 
 @derive(Eq, Show)
@@ -55,28 +65,33 @@ pub enum QueryOutcome {
     NotBuilt
 }
 
+/// What is asked of a plan besides its answer.
+@derive(Copy)
+priv enum Asked {
+    Ids
+    Names
+    Explain
+}
+
 /// The elements a plan of a query names in a revision.
 pub fn run_query(revision: i64, plan: aleph.query.Plan, caps: QueryCaps) -> QueryOutcome needs { sql.Db } fails { sql.Error } {
-    answered_in_snapshot(revision, plan, caps, false)?
+    answered_in_snapshot(revision, plan, caps, .Ids)?
+}
+
+/// As `run_query`, with the names of the elements, read at the same moment.
+pub fn run_query_naming(revision: i64, plan: aleph.query.Plan, caps: QueryCaps) -> QueryOutcome needs { sql.Db } fails { sql.Error } {
+    answered_in_snapshot(revision, plan, caps, .Names)?
 }
 
 /// What PostgreSQL does for the statement of a plan, which it runs: `EXPLAIN (ANALYZE, BUFFERS)`.
 pub fn explain_query(revision: i64, plan: aleph.query.Plan, caps: QueryCaps) -> QueryOutcome needs { sql.Db } fails { sql.Error } {
-    answered_in_snapshot(revision, plan, caps, true)?
-}
-
-/// An element of an answer by its names.
-@derive(sql.Row)
-pub struct NamedElement {
-    pub id: i64,
-    pub name: str,
-    pub qualified_name: str,
+    answered_in_snapshot(revision, plan, caps, .Explain)?
 }
 
 /// The names of the elements of a revision, in id order.
-pub fn element_names(revision: i64, ids: [i64]) -> Vec<NamedElement> needs { sql.Db } fails { sql.Error } {
+priv fn element_names(revision: i64, ids: [i64]) -> Vec<NamedElement> needs { sql.Db } fails { sql.Error } {
     let wanted = id_array(ids)
-    sql"SELECT e.id, e.name, e.qualified_name FROM elements AS e WHERE e.revision_id = ${revision} AND e.id = ANY(CAST(${wanted} AS INTEGER[])) ORDER BY e.id".query_as<NamedElement>()?
+    sql"SELECT e.id, e.name, e.qualified_name FROM elements AS e WHERE e.revision_id = ${hidden_revision(revision)} AND e.id = ANY(CAST(${wanted} AS INTEGER[])) ORDER BY e.id".query_as<NamedElement>()?
 }
 
 @derive(sql.Row, Copy)
@@ -104,7 +119,7 @@ priv const KEPT: i64 = 2
 priv const ELEMENT: i64 = 3
 
 priv fn answered_in_snapshot(
-    revision: i64, plan: aleph.query.Plan, caps: QueryCaps, explain: bool,
+    revision: i64, plan: aleph.query.Plan, caps: QueryCaps, asked: Asked,
 ) -> QueryOutcome needs { sql.Db } fails { sql.Error } {
     let .Some(statement) = statement_of(revision, plan, caps.rows) else { return .NotBuilt }
     // A limit of 0 would be none.
@@ -117,8 +132,16 @@ priv fn answered_in_snapshot(
             // For this transaction alone: the connection has its own limit back after it.
             let _ = sql"SELECT set_config('statement_timeout', ${millis}, TRUE)".scalar<str>()?
             if find_revision(revision)? is .None { return .NoSuchRevision }
-            if explain { return explained(statement)? }
-            outcome_of(plan, caps.rows, statement.query_as<QueryRow>()?)
+            if asked is .Explain { return explained(statement)? }
+            let outcome = outcome_of(plan, caps.rows, statement.query_as<QueryRow>()?)
+            if !(asked is .Names) { return outcome }
+            match outcome {
+                .Found(found) => {
+                    let names = element_names(revision, found.elements)?
+                    .Found(QueryRows { elements: found.elements.clone(), stages: found.stages.clone(), names })
+                },
+                other => other,
+            }
         }
     })
     match answered {
@@ -145,33 +168,46 @@ priv fn work_name(work: aleph.query.Work) -> str {
     }
 }
 
+/// What the rows of one stage add up to.
+@derive(Copy)
+priv struct Tally {
+    probes: bool,
+    probed: i64,
+    resolved: i64,
+    kept: i64,
+    /// Whether one of its probes or sets of rows was over the cap.
+    over: bool,
+}
+
 priv fn outcome_of(plan: aleph.query.Plan, cap: i64, rows: Vec<QueryRow>) -> QueryOutcome {
     let elements: Vec<i64> = []
+    let tallies: Vec<Tally> = []
+    for _ in 0..plan.stages.len() { tallies.push(Tally { probes: false, probed: 0, resolved: 0, kept: 0, over: false }) }
+    for row in rows {
+        if row.part == ELEMENT {
+            elements.push(row.value)
+            continue
+        }
+        let at = (row.stage - 1).to_u64()
+        if at >= tallies.len() { continue }
+        // Each probe and each set of rows read is under the cap on its own.
+        if row.part != KEPT && row.value > cap { tallies[at].over = true }
+        if row.part == PROBED {
+            tallies[at].probes = true
+            tallies[at].probed += row.value
+        }
+        if row.part == RESOLVED { tallies[at].resolved += row.value }
+        if row.part == KEPT { tallies[at].kept += row.value }
+    }
     let stages: Vec<StageCount> = []
     for i in 0..plan.stages.len() {
         let .Some(stage) = plan.stages.get_view(i) else { continue }
-        let number = i + 1
-        let probed: i64 = 0
-        let resolved: i64 = 0
-        let kept: i64 = 0
-        let probes = false
-        for row in rows {
-            if row.part == ELEMENT || row.stage != number.to_i64() { continue }
-            // Each probe and each set of rows read is under the cap on its own.
-            if row.part != KEPT && row.value > cap { return .TooBroad { stage: number, work: work_name(stage.work) } }
-            if row.part == PROBED {
-                probes = true
-                probed += row.value
-            }
-            if row.part == RESOLVED { resolved += row.value }
-            if row.part == KEPT { kept += row.value }
-        }
-        stages.push(StageCount { stage: number, work: work_name(stage.work), read: if probes { probed } else { resolved }, rows: kept })
+        let tally = tallies[i]
+        if tally.over { return .TooBroad { stage: i + 1, work: work_name(stage.work) } }
+        let read = if tally.probes { tally.probed } else { tally.resolved }
+        stages.push(StageCount { stage: i + 1, work: work_name(stage.work), read, rows: tally.kept })
     }
-    for row in rows {
-        if row.part == ELEMENT { elements.push(row.value) }
-    }
-    .Found(QueryRows { elements, stages })
+    .Found(QueryRows { elements, stages, names: [] })
 }
 
 /// The statement as it is put together.
@@ -214,27 +250,27 @@ priv fn add_stage(mut s: Statement, number: u64, stage: aleph.query.Stage, befor
         .Hop { link, found, bare, tests } => {
             let (from, node) = ends_of(link, found)
             if bare {
-                let exists = bare_condition(s, .Row(from), link.relation, found)
+                let exists = bare_condition(s, .Row(from), link, found)
                 keep_stage(mut s, number, sql"AND ${exists}", sql.frag(""), stage.needed)
             } else {
-                hop_stage(mut s, number, from, node, link.relation, found, tests, stage.needed)
+                hop_stage(mut s, number, from, node, link, found, tests, stage.needed)
             }
         },
         .Path { link, found, steps, tests } => {
             let (from, node) = ends_of(link, found)
             let carry: Vec<u64> = without(stage.needed, node)
-            walk_levels(mut s, number, from, node, link.relation, found, steps.max, steps.min, carry, before)
+            walk_levels(mut s, number, from, node, link, found, steps.max, steps.min, carry, before)
             path_end(mut s, number, node, steps, tests, carry, stage.needed)
         },
         .Check { link, steps } => {
             if steps.min == 1 && steps.max == 1 {
-                let linked = linked_condition(s, .Row(link.source), .Row(link.target), link.relation)
+                let linked = linked_condition(s, .Row(link.source), .Row(link.target), link)
                 keep_stage(mut s, number, sql"AND ${linked}", sql.frag(""), stage.needed)
             } else {
                 // The path is walked from the source, and its row kept where it comes to the target.
                 let carry: Vec<u64> = stage.needed.clone()
                 if !carry.contains(link.target) { carry.push(link.target) }
-                walk_levels(mut s, number, link.source, link.target, link.relation, .Target, steps.max, steps.min, carry, before)
+                walk_levels(mut s, number, link.source, link.target, link, .Target, steps.max, steps.min, carry, before)
                 cycle_end(mut s, number, link.target, steps, stage.needed)
             }
         },
@@ -361,14 +397,14 @@ priv fn element_joins(s: Statement, tests: Vec<aleph.query.Test>) -> sql.Query {
 /// Probes from the rows `source` names, then looks up or walks up from what was found. `from` says
 /// where those rows have the element to start at.
 priv fn step_ctes(
-    mut s: Statement, number: u64, level: u64, source: sql.Query, table: sql.Query, from: At, relation: aleph.query.Relation,
+    mut s: Statement, number: u64, level: u64, source: sql.Query, table: sql.Query, from: At, link: aleph.query.Link,
     found: aleph.query.End, carry: Vec<u64>,
 ) {
-    let sourced = keeps_sources(relation, found)
+    let sourced = keeps_sources(link.relation, found)
     let probed = node_columns(table, carry)
     probed.push(sql.frag("d.x AS x"))
     if sourced { probed.push(sql.frag("d.source AS source")) }
-    let probe = step_probe(s, from, relation, found)
+    let probe = step_probe(s, from, link, found)
     let body = sql"SELECT ${column_list(probed)} FROM ${source} CROSS JOIN LATERAL (${probe}) AS d LIMIT ${s.limit}"
     s.add(named(sql.frag("p"), number, level), body)
     s.count(PROBED, number, named(sql.frag("p"), number, level))
@@ -388,17 +424,17 @@ priv fn step_ctes(
 }
 
 priv fn hop_stage(
-    mut s: Statement, number: u64, from: u64, node: u64, relation: aleph.query.Relation, found: aleph.query.End,
+    mut s: Statement, number: u64, from: u64, node: u64, link: aleph.query.Link, found: aleph.query.End,
     tests: Vec<aleph.query.Test>, needed: Vec<u64>,
 ) {
     let carry = without(needed, node)
     let source = sql"${handed_on(number - 1)} AS prev"
-    step_ctes(mut s, number, 0, source, sql.frag("prev"), .Row(from), relation, found, carry)
+    step_ctes(mut s, number, 0, source, sql.frag("prev"), .Row(from), link, found, carry)
 
     let labels = labels_of(s, node)
     let wheres = conditions(mut s, tests)
-    let outside: sql.Query = if keeps_sources(relation, found) { sources_outside(node, sql.frag("g.lo"), sql.frag("g.hi")) } else { sql.frag("") }
-    let resolved = resolve(s, node, sql.frag("g.x"), relation, found, sql"${labels} ${wheres} ${outside}")
+    let outside: sql.Query = if keeps_sources(link.relation, found) { sources_outside(node, sql.frag("g.lo"), sql.frag("g.hi")) } else { sql.frag("") }
+    let resolved = resolve(s, node, sql.frag("g.x"), link.relation, found, sql"${labels} ${wheres} ${outside}")
     let columns = node_columns(sql.frag("g"), carry)
     columns.push(sql"w.id AS n${numeral(node)}")
     columns.push(sql"w.last_id AS l${numeral(node)}")
@@ -418,7 +454,7 @@ priv fn level_columns(table: sql.Query, carry: Vec<u64>) -> sql.Query {
 /// The levels `c<stage>_0` to `c<stage>_<max>` of a path from the node `from`: the elements first come
 /// to after that many steps, each a step from the level before.
 priv fn walk_levels(
-    mut s: Statement, number: u64, from: u64, node: u64, relation: aleph.query.Relation, found: aleph.query.End, max: u64,
+    mut s: Statement, number: u64, from: u64, node: u64, link: aleph.query.Link, found: aleph.query.End, max: u64,
     min: u64, carry: Vec<u64>, before: Vec<u64>,
 ) {
     if !before.contains(from) { s.broken = true }
@@ -429,10 +465,10 @@ priv fn walk_levels(
     s.add(named(sql.frag("c"), number, 0), first)
     for level in 1..(max + 1) {
         let source = sql"${named(sql.frag("c"), number, level - 1)} AS c"
-        step_ctes(mut s, number, level, source, sql.frag("c"), .Frontier, relation, found, carry)
+        step_ctes(mut s, number, level, source, sql.frag("c"), .Frontier, link, found, carry)
 
-        let outside: sql.Query = if keeps_sources(relation, found) { sources_outside(node, sql.frag("g.lo"), sql.frag("g.hi")) } else { sql.frag("") }
-        let resolved = resolve(s, node, sql.frag("g.x"), relation, found, sql"${labels_of(s, node)} ${outside}")
+        let outside: sql.Query = if keeps_sources(link.relation, found) { sources_outside(node, sql.frag("g.lo"), sql.frag("g.hi")) } else { sql.frag("") }
+        let resolved = resolve(s, node, sql.frag("g.x"), link.relation, found, sql"${labels_of(s, node)} ${outside}")
         let columns = node_columns(sql.frag("g"), carry)
         columns.push(sql.frag("w.id AS x"))
         columns.push(sql.frag("w.last_id AS xl"))
@@ -583,18 +619,31 @@ priv fn followed(relation: aleph.query.Relation) -> sql.Query {
     sql.join_queries(out.view_of(), " ")
 }
 
+/// The table `d` an edge reads, with its condition on the revision. Between modules, namespaces and
+/// files the sums by file say the same as the dependencies, in fewer rows: what holds an element there
+/// also holds what the element is drawn as by file.
+priv fn dependency_rows(s: Statement, coarse: bool) -> sql.Query {
+    if coarse {
+        sql"dependency_rollups AS d WHERE d.revision_id = ${hidden_revision(s.revision)} AND d.level = 'FILE'"
+    } else {
+        sql"dependencies AS d WHERE d.revision_id = ${hidden_revision(s.revision)}"
+    }
+}
+
 /// The sources of the dependencies that lead into the element from outside it. An external element
-/// holds no source.
-priv fn incoming(s: Statement, at: At, relation: aleph.query.Relation) -> sql.Query {
-    let own = sql"(SELECT d.source_id AS x FROM dependencies AS d WHERE d.revision_id = ${hidden_revision(s.revision)} AND ${ranged(sql.frag("d.target_id"), at)} AND d.source_id NOT BETWEEN ${at.id()} AND ${at.end()} ${followed(relation)} ORDER BY d.target_id, d.source_id OFFSET 0)"
-    let held = sql"SELECT d.x FROM (${below(s, at)}) AS i CROSS JOIN LATERAL (SELECT d.source_id AS x FROM dependencies AS d WHERE d.revision_id = ${hidden_revision(s.revision)} AND d.target_id = i.id ${followed(relation)} ORDER BY d.target_id, d.source_id OFFSET 0) AS d"
+/// holds no source. One target is asked for as the range from it to it: asked as `=`, the primary key
+/// gives the rows in the wanted order too, and is read through the whole revision where PostgreSQL
+/// knows nothing of it.
+priv fn incoming(s: Statement, at: At, link: aleph.query.Link) -> sql.Query {
+    let own = sql"(SELECT d.source_id AS x FROM ${dependency_rows(s, link.coarse)} AND ${ranged(sql.frag("d.target_id"), at)} AND d.source_id NOT BETWEEN ${at.id()} AND ${at.end()} ${followed(link.relation)} ORDER BY d.target_id, d.source_id OFFSET 0)"
+    let held = sql"SELECT d.x FROM (${below(s, at)}) AS i CROSS JOIN LATERAL (SELECT d.source_id AS x FROM ${dependency_rows(s, link.coarse)} AND d.target_id BETWEEN i.id AND i.id ${followed(link.relation)} ORDER BY d.target_id, d.source_id OFFSET 0) AS d"
     sql"${own} UNION ALL ${held}"
 }
 
 /// The dependencies that start inside the element: what each leads to, and its source. Sources are
 /// never external, so the range is all there is.
-priv fn outgoing(s: Statement, at: At, relation: aleph.query.Relation) -> sql.Query {
-    sql"SELECT d.target_id AS x, d.source_id AS source FROM dependencies AS d WHERE d.revision_id = ${hidden_revision(s.revision)} AND ${ranged(sql.frag("d.source_id"), at)} ${followed(relation)} ORDER BY d.source_id, d.target_id OFFSET 0"
+priv fn outgoing(s: Statement, at: At, link: aleph.query.Link) -> sql.Query {
+    sql"SELECT d.target_id AS x, d.source_id AS source FROM ${dependency_rows(s, link.coarse)} AND ${ranged(sql.frag("d.source_id"), at)} ${followed(link.relation)} ORDER BY d.source_id, d.target_id OFFSET 0"
 }
 
 /// Whether the rows of a probe say which source reached what was found: only then can what holds
@@ -605,11 +654,11 @@ priv fn keeps_sources(relation: aleph.query.Relation, found: aleph.query.End) ->
 
 /// The ids to go on from, `x`: the sources to walk up from, the targets likewise, the children, or the
 /// parent.
-priv fn step_probe(s: Statement, at: At, relation: aleph.query.Relation, found: aleph.query.End) -> sql.Query {
-    match relation {
+priv fn step_probe(s: Statement, at: At, link: aleph.query.Link, found: aleph.query.End) -> sql.Query {
+    match link.relation {
         .Dependency { .. } => match found {
-            .Source => incoming(s, at, relation),
-            .Target => outgoing(s, at, relation),
+            .Source => incoming(s, at, link),
+            .Target => outgoing(s, at, link),
         },
         .Contains { deep } => match found {
             .Target => if deep {
@@ -653,18 +702,18 @@ priv fn sources_outside(node: u64, lowest: sql.Query, highest: sql.Query) -> sql
 }
 
 /// Whether there is an edge from the element at all, to or from something that asks nothing.
-priv fn bare_condition(s: Statement, at: At, relation: aleph.query.Relation, found: aleph.query.End) -> sql.Query {
+priv fn bare_condition(s: Statement, at: At, link: aleph.query.Link, found: aleph.query.End) -> sql.Query {
     match found {
-        .Source => sql"EXISTS (SELECT 1 FROM (${incoming(s, at, relation)}) AS d OFFSET 0)",
+        .Source => sql"EXISTS (SELECT 1 FROM (${incoming(s, at, link)}) AS d OFFSET 0)",
         // Whatever holds the target and not the source will do, so the target itself does, unless it
         // holds the source.
-        .Target => sql"EXISTS (SELECT 1 FROM (${outgoing(s, at, relation)}) AS d CROSS JOIN LATERAL (SELECT e.last_id FROM elements AS e WHERE e.revision_id = ${hidden_revision(s.revision)} AND e.id = d.x ORDER BY e.id OFFSET 0) AS tgt WHERE d.source NOT BETWEEN d.x AND coalesce(tgt.last_id, d.x) OFFSET 0)",
+        .Target => sql"EXISTS (SELECT 1 FROM (${outgoing(s, at, link)}) AS d CROSS JOIN LATERAL (SELECT e.last_id FROM elements AS e WHERE e.revision_id = ${hidden_revision(s.revision)} AND e.id = d.x ORDER BY e.id OFFSET 0) AS tgt WHERE d.source NOT BETWEEN d.x AND coalesce(tgt.last_id, d.x) OFFSET 0)",
     }
 }
 
 /// Whether an edge leads from the element at `source` to the one at `target`, both of them bound.
-priv fn linked_condition(s: Statement, source: At, target: At, relation: aleph.query.Relation) -> sql.Query {
-    match relation {
+priv fn linked_condition(s: Statement, source: At, target: At, link: aleph.query.Link) -> sql.Query {
+    match link.relation {
         .Contains { deep } => if deep {
             let ranged = sql"(${target.id()} > ${source.id()} AND ${target.id()} <= ${source.end()})"
             let walked = sql"EXISTS (WITH RECURSIVE up AS (SELECT e.parent_id FROM elements AS e WHERE e.revision_id = ${hidden_revision(s.revision)} AND e.id = ${target.id()} AND ${source.last()} IS NULL UNION ALL SELECT p.parent_id FROM up CROSS JOIN LATERAL (SELECT e.parent_id FROM elements AS e WHERE e.revision_id = ${hidden_revision(s.revision)} AND e.id = up.parent_id ORDER BY e.id OFFSET 0) AS p) SELECT 1 FROM up WHERE up.parent_id = ${source.id()} OFFSET 0)"
@@ -673,8 +722,15 @@ priv fn linked_condition(s: Statement, source: At, target: At, relation: aleph.q
             sql"EXISTS (SELECT 1 FROM elements AS e WHERE e.revision_id = ${hidden_revision(s.revision)} AND e.id = ${target.id()} AND e.parent_id = ${source.id()} OFFSET 0)"
         },
         .Dependency { .. } => {
-            let own = sql"EXISTS (SELECT 1 FROM dependencies AS d WHERE d.revision_id = ${hidden_revision(s.revision)} AND ${ranged(sql.frag("d.source_id"), source)} AND ${ranged(sql.frag("d.target_id"), target)} AND d.source_id NOT BETWEEN ${target.id()} AND ${target.end()} ${followed(relation)} OFFSET 0)"
-            let held = sql"EXISTS (SELECT 1 FROM (${below(s, target)}) AS i CROSS JOIN LATERAL (SELECT 1 FROM dependencies AS d WHERE d.revision_id = ${hidden_revision(s.revision)} AND d.target_id = i.id AND ${ranged(sql.frag("d.source_id"), source)} ${followed(relation)} OFFSET 0) AS hit OFFSET 0)"
+            // Which end to read from is not left to PostgreSQL, which without knowing the ranges takes
+            // the wide one: the end that holds fewer ids is probed, by its own index. `+ 0` keeps the
+            // range of the other end out of what an index can be chosen by.
+            let into = ranged(sql.frag("d.target_id"), target)
+            let outside = sql"d.source_id NOT BETWEEN ${target.id()} AND ${target.end()} ${followed(link.relation)}"
+            let by_target = sql"EXISTS (SELECT 1 FROM (SELECT 1 FROM ${dependency_rows(s, link.coarse)} AND ${into} AND ${ranged(sql.frag("d.source_id + 0"), source)} AND ${outside} ORDER BY d.target_id, d.source_id OFFSET 0) AS hit OFFSET 0)"
+            let by_source = sql"EXISTS (SELECT 1 FROM (SELECT 1 FROM ${dependency_rows(s, link.coarse)} AND ${ranged(sql.frag("d.source_id"), source)} AND ${ranged(sql.frag("d.target_id + 0"), target)} AND ${outside} ORDER BY d.source_id, d.target_id OFFSET 0) AS hit OFFSET 0)"
+            let own = sql"CASE WHEN ${target.end()} - ${target.id()} < ${source.end()} - ${source.id()} THEN ${by_target} ELSE ${by_source} END"
+            let held = sql"EXISTS (SELECT 1 FROM (${below(s, target)}) AS i CROSS JOIN LATERAL (SELECT 1 FROM ${dependency_rows(s, link.coarse)} AND d.target_id BETWEEN i.id AND i.id AND ${ranged(sql.frag("d.source_id + 0"), source)} ${followed(link.relation)} ORDER BY d.target_id, d.source_id OFFSET 0) AS hit OFFSET 0)"
             sql"(${own} OR ${held})"
         },
     }
@@ -884,19 +940,19 @@ priv fn exists_condition(mut s: Statement, block: aleph.query.Subplan) -> sql.Qu
             .Hop { link, found, bare, tests } => {
                 let (from, node) = ends_of(link, found)
                 if bare {
-                    wheres.push(sql"AND ${bare_condition(s, .Element(from), link.relation, found)}")
+                    wheres.push(sql"AND ${bare_condition(s, .Element(from), link, found)}")
                     continue
                 }
                 let labels = labels_of(s, node)
                 let tested = conditions(mut s, tests)
                 let outside: sql.Query = if keeps_sources(link.relation, found) { sources_outside(node, sql.frag("d.source"), sql.frag("d.source")) } else { sql.frag("") }
-                let probe = step_probe(s, .Element(from), link.relation, found)
+                let probe = step_probe(s, .Element(from), link, found)
                 let resolved = resolve(s, node, sql.frag("d.x"), link.relation, found, sql"${labels} ${tested} ${outside}")
                 joins.push(sql"CROSS JOIN LATERAL (SELECT w.* FROM (${probe}) AS d CROSS JOIN LATERAL (${resolved}) AS w OFFSET 0) AS ${element_row(node)}")
             },
             .Check { link, steps } => {
                 if !(steps.min == 1 && steps.max == 1) { s.broken = true }
-                wheres.push(sql"AND ${linked_condition(s, .Element(link.source), .Element(link.target), link.relation)}")
+                wheres.push(sql"AND ${linked_condition(s, .Element(link.source), .Element(link.target), link)}")
             },
             .Filter { tests } => wheres.push(conditions(mut s, tests)),
             .Seed { .. } | .Path { .. } | .Result { .. } => s.broken = true,

@@ -2,16 +2,23 @@ namespace aleph_api
 
 priv fn parsed_arguments(words: str) -> str {
     match query_arguments(std.text.split(words, " ").view_of()) {
-        .Some(asked) => "${asked.revision} ${asked.explain} ${asked.names}",
+        .Some(asked) => "${asked.revision} ${asked.explain} ${asked.names} ${asked.rows}",
         .None => "usage",
     }
 }
 
 test "the arguments of the query command" {
     for (words, wanted) in [
-        ("--revision 7", "7 false false"),
-        ("--explain --revision 12 --names", "12 true true"),
-        ("--revision 1 --explain", "1 true false"),
+        ("--revision 7", "7 false false 300000"),
+        ("--explain --revision 12 --names", "12 true true 300000"),
+        ("--revision 1 --explain", "1 true false 300000"),
+        ("--revision 1 --rows 1", "1 false false 1"),
+        ("--rows 2000000 --revision 1", "1 false false 2000000"),
+        ("--revision 1 --rows 0", "usage"),
+        ("--revision 1 --rows 2000001", "usage"),
+        ("--revision 1 --rows", "usage"),
+        ("--revision 1 --rows -1", "usage"),
+        ("--revision 1 --rows 99999999999999999999", "usage"),
         ("", "usage"),
         ("--revision", "usage"),
         ("--revision 0", "usage"),
@@ -28,7 +35,7 @@ test "the arguments of the query command" {
 
 /// The lines of an answer without the time, which differs from run to run.
 priv fn command_lines(revision: i64, text: str, explain: bool, names: bool) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    let asked = QueryArguments { revision, explain, names }
+    let asked = QueryArguments { revision, explain, names, rows: MAX_QUERY_ROWS }
     let out: Vec<str> = []
     for line in query_answer(asked, text, aleph.plugins.all().view_of())? {
         if !line.starts_with("{\"milliseconds\":") { out.push(line.clone()) }
@@ -56,6 +63,9 @@ test "the query command answers in JSON lines, with names only when asked" {
         std.test.assert_eq("gave: $refused", refused.starts_with("{\"refused\":\"query\",\"code\":\"Unsupported\","), true)
         assert std.text.contains(command_lines(revision, "MATCH (a:nothing) RETURN a", false, false)?, "\"code\":\"UnknownLabel\"")
         assert command_lines(revision + 1_000, text, false, false)? == "{\"refused\":\"noSuchRevision\"}"
+        let few = QueryArguments { revision, explain: false, names: true, rows: 2 }
+        let cut = query_answer(few, text, aleph.plugins.all().view_of())?
+        assert cut.len() == 2 && cut[0] == "{\"refused\":\"tooBroad\",\"stage\":2,\"work\":\"Hop\"}"
         sql.exec_script("DROP SCHEMA t_query_command CASCADE")?
     }
 }

@@ -9,13 +9,15 @@ priv struct Parser {
     depth: u64,
     in_exists: bool,
     nodes: u64,
+    /// The steps the paths of dependencies may take so far, to count them.
+    path_steps: u64,
     /// The variable names so far, to count them.
     variables: Vec<str>,
 }
 
 /// The query `text` says, or the first thing that keeps it from being one.
 pub fn parse(text: str) -> Query fails { Diagnostic } {
-    let p = Parser { tokens: lex(text)?, at: 0, depth: 0, in_exists: false, nodes: 0, variables: [] }
+    let p = Parser { tokens: lex(text)?, at: 0, depth: 0, in_exists: false, nodes: 0, path_steps: 0, variables: [] }
     let clauses: Vec<Clause> = []
     while p.is_word(0, "match") {
         p.skip()
@@ -334,7 +336,13 @@ priv fn arrow_end(mut p: Parser, start: Span, incoming: bool, move body: Body) -
     let span = start.until(end)
     if incoming == outgoing { fail unsupported(.UndirectedEdge, span) }
     let direction: Direction = if incoming { .Left } else { .Right }
-    Edge { direction, types, range, certainty, span }
+    let read = Edge { direction, types, range, certainty, span }
+    // Containment at any depth has no steps.
+    if read.range is .Some(steps) && !has_contains(read) {
+        p.path_steps += steps.max
+        if p.path_steps > MAX_QUERY_STEPS { fail too_many(.QuerySteps, steps.span) }
+    }
+    read
 }
 
 /// `*`, `*n`, `*n..`, `*..m`, `*n..m`.

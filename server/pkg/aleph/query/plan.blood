@@ -31,6 +31,9 @@ pub struct Link {
     pub source: u64,
     pub target: u64,
     pub relation: Relation,
+    /// Whether every label of both ends is a module, a namespace or a file, so that the dependencies
+    /// summed by file say the same as the dependencies themselves. Never true of containment.
+    pub coarse: bool,
 }
 
 /// The steps of a path: the fewest, 0 or 1, and the most. A single edge is 1 to 1.
@@ -187,7 +190,7 @@ pub fn plan(query: Query, vocabulary: Vocabulary) -> Plan fails { PlanError } {
         for pattern in clause.patterns {
             let .Some(at) = placed.get_view(pattern_at) else { fail .Incomplete }
             pattern_at += 1
-            read_pattern(mut parts, vocabulary, pattern, at)?
+            read_pattern(mut parts, vocabulary, nodes, pattern, at)?
         }
         if clause.condition is .Some(condition) {
             let scope: Vec<Named> = []
@@ -249,8 +252,11 @@ priv fn place(
     at
 }
 
-/// The edges of a pattern and the conditions of its property maps.
-priv fn read_pattern(mut parts: Parts, vocabulary: Vocabulary, pattern: Pattern, at: Vec<u64>) fails { PlanError } {
+/// The edges of a pattern and the conditions of its property maps. `nodes` have the labels of every
+/// mention by now.
+priv fn read_pattern(
+    mut parts: Parts, vocabulary: Vocabulary, nodes: Vec<Slot>, pattern: Pattern, at: Vec<u64>,
+) fails { PlanError } {
     for i in 0..pattern.nodes.len() {
         let .Some(node) = pattern.nodes.get_view(i) else { continue }
         let .Some(number) = at.get_cloned(i) else { fail .Incomplete }
@@ -266,9 +272,10 @@ priv fn read_pattern(mut parts: Parts, vocabulary: Vocabulary, pattern: Pattern,
         let .Some(left) = at.get_cloned(i) else { fail .Incomplete }
         let .Some(right) = at.get_cloned(i + 1) else { fail .Incomplete }
         let relation = relation_of(vocabulary, edge)?
+        let coarse = relation is .Dependency { .. } && is_coarse(vocabulary, nodes, left) && is_coarse(vocabulary, nodes, right)
         let link = match edge.direction {
-            .Right => Link { source: left, target: right, relation },
-            .Left => Link { source: right, target: left, relation },
+            .Right => Link { source: left, target: right, relation, coarse },
+            .Left => Link { source: right, target: left, relation, coarse },
         }
         let steps = match (link.relation, edge.range) {
             (.Dependency { .. }, .Some(range)) => Steps { min: range.min, max: range.max },
@@ -277,6 +284,16 @@ priv fn read_pattern(mut parts: Parts, vocabulary: Vocabulary, pattern: Pattern,
         }
         parts.links.push(Walk { link, steps })
     }
+}
+
+/// Whether the node has labels, each of them a module, a namespace or a file.
+priv fn is_coarse(vocabulary: Vocabulary, nodes: Vec<Slot>, node: u64) -> bool {
+    let .Some(slot) = nodes.get_view(node) else { return false }
+    for label in slot.labels {
+        let .Some(category) = vocabulary.category_of(label) else { return false }
+        if !(category is .Module | .Namespace | .File) { return false }
+    }
+    slot.labels.len() > 0
 }
 
 priv fn relation_of(vocabulary: Vocabulary, edge: Edge) -> Relation fails { PlanError } {
@@ -443,7 +460,7 @@ priv fn subplan(
                 add(mut parts.conjuncts, .Labels { node: number, labels })
             }
         }
-        read_pattern(mut parts, vocabulary, pattern, at)?
+        read_pattern(mut parts, vocabulary, nodes, pattern, at)?
     }
     if block.condition is .Some(condition) {
         read_condition(mut parts.conjuncts, mut nodes, names, vocabulary, condition)?
@@ -547,7 +564,7 @@ priv struct Next {
     edge: u64,
     node: u64,
     found: End,
-    rank: u64,
+    rank: (u64, u64),
 }
 
 priv fn follow_next(mut order: Order, nodes: Vec<Slot>, parts: Parts) -> bool {
@@ -593,16 +610,41 @@ priv fn anchor(nodes: Vec<Slot>, conjuncts: Vec<Conjunct>, local: u64) -> u64 {
     best
 }
 
-/// How few elements a node can be expected to have, the fewest first: 0 for a name it equals, 1 a
-/// qualified name, 2 a part of a name, 3 an exact kind, 4 a category, 5 nothing of those.
-priv fn rank(nodes: Vec<Slot>, conjuncts: Vec<Conjunct>, node: u64) -> u64 {
+/// How few elements a node can be expected to have, the fewest first. By what it is named or is: 0
+/// for a name it equals, 1 a qualified name, 2 a part of a name, 3 an exact kind, 4 a category, 5
+/// nothing of those. Among equals by its own conditions, as `narrowing` puts them.
+priv fn rank(nodes: Vec<Slot>, conjuncts: Vec<Conjunct>, node: u64) -> (u64, u64) {
     let best = if nodes.get_view(node) is .Some(slot) { label_rank(slot.labels) } else { 5 }
+    let step: u64 = 2
     for conjunct in conjuncts {
         if conjunct.reads.len() != 1 || !conjunct.reads.contains(node) { continue }
         let found = test_rank(conjunct.holds)
         if found < best { best = found }
+        let narrow = narrowing(conjunct.holds)
+        if narrow < step { step = narrow }
     }
-    best
+    (best, step)
+}
+
+/// How much a condition on one node can be expected to leave out: 0 for much, which is an equality or
+/// `IN` on what is no flag, a number compared by size with a value, and a part of a text; 1 for any
+/// other; 2 for `NOT EXISTS`, which leaves in nearly everything and costs a probe of each.
+priv fn narrowing(holds: Test) -> u64 {
+    match holds {
+        .Compare { op, of, to } => {
+            if !(to is .Value(_)) { return 1 }
+            let kind = of.property.value_type()
+            let much = match op {
+                .Equal => !(kind is .Boolean),
+                .NotEqual => false,
+                .Less | .LessOrEqual | .Greater | .GreaterOrEqual => kind is .Integer | .Decimal,
+            }
+            if much { 0 } else { 1 }
+        },
+        .Member { .. } | .Match { .. } => 0,
+        .Not(inner) => if inner.view() is .Exists(_) { 2 } else { 1 },
+        .Or(_) | .And(_) | .Exists(_) | .Labels { .. } | .Null { .. } | .Truth(_) => 1,
+    }
 }
 
 priv fn label_rank(labels: Vec<Label>) -> u64 {

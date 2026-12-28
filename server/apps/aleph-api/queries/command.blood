@@ -1,47 +1,61 @@
-/// `aleph-api query --revision <id> [--explain] [--names]`: answers the query read from standard input
+/// `aleph-api query --revision <id> [--explain] [--names] [--rows <n>]`: answers the query read from standard input
 /// over one revision, as JSON lines on standard output. It connects as the API does and writes nothing.
 /// For the operator and for measuring: it asks no one who may read what.
 namespace aleph_api
 
 /// Bytes read from standard input before the rest is left: far over the longest query.
 priv const MAX_QUERY_INPUT: u64 = 16_384
-priv const QUERY_USAGE: str = "usage: aleph-api query --revision <id> [--explain] [--names] < query"
+/// The most `--rows` may ask for, to measure what the cap should be.
+priv const MOST_QUERY_ROWS: i64 = 2_000_000
+priv const QUERY_USAGE: str = "usage: aleph-api query --revision <id> [--explain] [--names] [--rows <n>] < query"
 
 @derive(Copy, Eq, Show)
 pub struct QueryArguments {
     pub revision: i64,
     pub explain: bool,
     pub names: bool,
+    /// The most rows a stage may read, in place of [[MAX_QUERY_ROWS]].
+    pub rows: i64,
 }
 
 /// The arguments after `query`; none for anything else than what the usage says.
 pub fn query_arguments(words: [str]) -> Option<QueryArguments> {
     let revision: Option<i64> = .None
+    let rows = MAX_QUERY_ROWS
     let explain = false
     let names = false
-    let numbered = false
-    for word in words {
-        if numbered {
-            numbered = false
-            let n: u64 = try { std.text.parse_u64(word)? } catch {
-                std.Malformed { .. } => return .None,
-                std.Overflow => return .None,
-            }
-            // Revisions are numbered from 1, and no id is near the end of the range.
-            if n == 0 || n > std.u32.MAX.to_u64() { return .None }
-            revision = .Some(n.to_i64())
-            continue
-        }
-        match word {
-            "--revision" => numbered = true,
+    let at: u64 = 0
+    while at < words.len() {
+        match words[at] {
             "--explain" => explain = true,
             "--names" => names = true,
+            "--revision" => {
+                // Revisions are numbered from 1, and no id is near the end of the range.
+                at += 1
+                let .Some(id) = number_at(words, at, std.u32.MAX.to_i64()) else { return .None }
+                revision = .Some(id)
+            },
+            "--rows" => {
+                at += 1
+                let .Some(asked) = number_at(words, at, MOST_QUERY_ROWS) else { return .None }
+                rows = asked
+            },
             _ => return .None,
         }
+        at += 1
     }
     let .Some(id) = revision else { return .None }
-    if numbered { return .None }
-    .Some(QueryArguments { revision: id, explain, names })
+    .Some(QueryArguments { revision: id, explain, names, rows })
+}
+
+/// The word at `at` as a number from 1 to `most`.
+priv fn number_at(words: [str], at: u64, most: i64) -> Option<i64> {
+    if at >= words.len() { return .None }
+    let n: u64 = try { std.text.parse_u64(words[at])? } catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow => return .None,
+    }
+    if n == 0 || n > most.to_u64() { .None } else { .Some(n.to_i64()) }
 }
 
 @derive(std.Json)
@@ -114,13 +128,16 @@ pub fn query_answer(asked: QueryArguments, text: str, plugins: [aleph.core.Plugi
     }
     // Opens the connection, so that the time is that of the query.
     let _ = sql"SELECT 1::BIGINT".scalar<i64>()?
+    let caps = QueryCaps { rows: asked.rows, ..standard_query_caps() }
     let started = std.sys.Clock.now()
     let outcome = if asked.explain {
-        explain_query(asked.revision, plan, standard_query_caps())?
+        explain_query(asked.revision, plan, caps)?
+    } else if asked.names {
+        run_query_naming(asked.revision, plan, caps)?
     } else {
-        run_query(asked.revision, plan, standard_query_caps())?
+        run_query(asked.revision, plan, caps)?
     }
-    let micros = (std.sys.Clock.now() - started) / 1_000
+    let micros = std.sys.Clock.now().saturating_sub(started) / 1_000
     let time = std.json.encode(TimeLine { milliseconds: micros.to_f64() / 1_000.0 })
     let lines: Vec<str> = []
     match outcome {
@@ -130,10 +147,8 @@ pub fn query_answer(asked: QueryArguments, text: str, plugins: [aleph.core.Plugi
                 lines.push(std.json.encode(StageLine { stage: stage.stage, work: stage.work.clone(), read: stage.read, rows: stage.rows }))
             }
             lines.push(time)
-            if asked.names {
-                for named in element_names(asked.revision, found.elements)? {
-                    lines.push(std.json.encode(NameLine { id: named.id, name: named.name.clone(), qualified_name: named.qualified_name.clone() }))
-                }
+            for named in found.names {
+                lines.push(std.json.encode(NameLine { id: named.id, name: named.name.clone(), qualified_name: named.qualified_name.clone() }))
             }
         },
         .Explained(plan_lines) => {
@@ -192,10 +207,16 @@ pub fn query_request() -> Result<QueryRequest, str> needs { std.sys.Env, std.sys
     .Ok(QueryRequest { asked, database: database.clone(), text })
 }
 
-/// Answers the query and writes the lines.
-pub fn print_query_answer(asked: QueryArguments, text: str) needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, sql.Error } {
+/// Answers the query and writes the lines. A database error is told by its name only, as in the log
+/// of the API.
+pub fn print_query_answer(asked: QueryArguments, text: str) needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let plugins = aleph.plugins.all()
-    for line in query_answer(asked, text, plugins.view_of())? {
-        std.sys.Stdio.write_out("${line}\n")?
+    let answered: Result<Vec<str>, sql.Error> = try { query_answer(asked, text, plugins.view_of())? }
+    match answered {
+        .Ok(lines) => for line in lines { std.sys.Stdio.write_out("${line}\n")? },
+        .Err(problem) => {
+            std.sys.Stdio.eprintln("level=error command=query error=${error_name(problem)}")
+            fail std.sys.io(std.sys.IoKind.Invalid, "query")
+        },
     }
 }

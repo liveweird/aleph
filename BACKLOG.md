@@ -12,6 +12,9 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   into SQL. The first version shows the elements a query returns in the graph and in the element list. Agreed choices are
   in `decisions.md` (2026-12-28).
 - [new] **Highlight what a query returns on the code map.**
+- [new] **Leave out of "nothing calls it" what is called in another way.** On three projects 74 to 82% of the functions
+  without a caller are constructors and initialisers, since creating a type is stored on the type. Of a sample of the
+  rest, most are started by Ktor from `application.yaml`. A call of an overloaded function counts for the type around it.
 - [new] **Save queries, and build one without typing.** Toadie has both.
 - [new] **Count and sum in a query, and follow files that change together.** Left out of the first version.
 - [new] **Accept `LIMIT`, `OPTIONAL MATCH` and edges without a direction in a query.** Each is refused with a message of
@@ -48,6 +51,9 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   call. kotlinc refuses the line too, so only code that does not compile is affected.
 - [new] **Follow what `this[0]` gives on a `List<T>` receiver.** A member of it stays unresolved, although the bound of
   `T` shows what it is.
+- [new] **Find an extension function that is declared inside a function.** Toadie's `call.setAttemptCookie(..)` in
+  `SsoRoutes.kt` calls the `fun ApplicationCall.setAttemptCookie` a few lines above it. Aleph names a member of Ktor's
+  `RoutingCall` that does not exist, as exact, which is a wrong answer and not a missing one.
 
 ### TypeScript and JavaScript
 
@@ -214,6 +220,11 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Limit the heavy reads of one signed-in user.** The API answers one request at a time, so a loop over the
   largest graph or the places between two modules keeps it from everyone else, and a statement that ran past the 4
   seconds of its request runs on in the database for up to 5.
+- [new] **Limit how much query time one signed-in user can take.** Any query can be written to use its whole 2 seconds,
+  and the API answers one request at a time. Needed before the query language is reachable over HTTP by people who do
+  not trust each other.
+- [new] **Limit the temporary files and memory of the database.** Neither has a limit in the Compose stack, and PostgreSQL
+  writes the whole text of a statement it cancels to its log, up to half a megabyte for the largest query.
 - [new] **Keep the element reads quick in a revision without statistics.** At 400,000 elements one element then takes
   0.3 to 0.7 s, most of it in the walk up to its ancestors, and a search by name 143 ms, against a few ms analyzed:
   `elements/repository.blood` still rests on the statistics.

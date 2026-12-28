@@ -571,6 +571,45 @@ No index is missing for these. One element of a revision without statistics is s
 which takes 0.5 s of it; the reads of the measures take under 50 ms each there. `getRevision` was timed while it also
 counted unrelated parts, which the API no longer answers.
 
+### Queries of the query language (2026-12-28)
+
+A copy of the index of Toadie, Flow and Lettuce (27,698, 34,078 and 20,875 elements) in a throwaway database in memory,
+each query run by `aleph-api query`. The median of five runs after a first one, in ms, with the limits of 300,000 rows and
+2 s. The first run took at most 40 ms more.
+
+| Query | Toadie | Flow | Lettuce |
+|---|---|---|---|
+| Types up to 3 steps from the most depended-on type | 32 | 21 | 33 |
+| Types that call a `..Repository` and are no `..Service` | 5 | 5 | 5 |
+| Hard callables that change often | 3 | 4 | 3 |
+| Callables that nothing calls | 22 | 23 | 16 |
+| Callers up to 5 steps from a hard callable | 7 | 8 | 7 |
+| Module to module; package to package | 45; 29 | 54; 33 | 32; 26 |
+| Every type that calls a type | 142 | 165 | 81 |
+| Types that depend on each other | 328 | 427 | 210 |
+| Callables a module calls that do not call it | 326 | 392 | 196 |
+| Every pair of types up to 3 steps apart | refused | refused | refused |
+
+Two generated revisions of 392,640 elements and 3.2 million dependencies, one analyzed and one the statistics do not know.
+The two took about the same.
+
+| Query | Analyzed | Unknown |
+|---|---|---|
+| Types 1, 2 and 3 steps from an ordinary type (23, 750, 16,065 elements) | 6, 20, 375 | 6, 22, 402 |
+| Hard callables that change often (13,935) | 79 | 79 |
+| Callables that nothing calls (5,251) | 517 | 491 |
+| Packages and the hard callables in them (18,335) | 174 | 187 |
+| Types near a type with 370,000 incoming dependencies, even 1 step | refused | refused |
+| Module to module, package to package, any question with no narrow end | refused | refused |
+
+The generated code depends on everything at random, so it is harder than real code of that size: its sums by file are three
+quarters of its dependencies, against a quarter in the three projects. Whether a large real repository answers between
+packages is open until one is indexed.
+
+- **Start at the narrow end.** The callers of hard callables took over 2 s from the side of the callables, and 8 ms from
+  the hard ones.
+- **The time limit holds.** The largest statements a query could give, 0.5 MB, ended within 30 ms of it.
+
 ## How far syntax alone gets (2026-12-27)
 
 A prototype bound names with the planned rules and was compared with the compiled classes of Toadie, Flow and Lettuce.

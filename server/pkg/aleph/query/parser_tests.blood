@@ -502,6 +502,27 @@ test "a path takes only so many steps" {
     assert_refused("MATCH (a)-[*..99999999999999999999]->(b) RETURN a", "TooMany PathSteps", "99999999999999999999")
 }
 
+test "the paths of a query take only so many steps together" {
+    let path = "MATCH (a:type)-[:calls*]->(b:type)-[*..10]->(c:type)-[*1..10]->(d:type)"
+    assert MAX_QUERY_STEPS == 30
+    assert taken("$path RETURN a")
+    assert_refused("$path-[*1]->(e:type) RETURN a", "TooMany QuerySteps", "*1")
+    assert_refused("$path MATCH (d)<-[*0..1]-(e:type) RETURN a", "TooMany QuerySteps", "*0..1")
+    assert_refused("$path WHERE EXISTS { (d)-[*1..1]->() } RETURN a", "TooMany QuerySteps", "*1..1")
+    // An edge without a range and containment at any depth are no steps of a path.
+    assert taken("$path-->(e)-[:contains*]->(f)-[:CONTAINS*]->(g) RETURN a")
+}
+
+test "a name in backticks is as long as a string at most" {
+    let full = std.text.repeat("a", MAX_STRING_LENGTH)
+    assert taken("MATCH (a:`$full`) RETURN a")
+    assert_refused("MATCH (a:`a$full`) RETURN a", "TooLong QuotedName", "`a$full`")
+    // Two backticks stand for one, and a character outside the plane takes two units.
+    let pairs = std.text.repeat("😀", MAX_STRING_LENGTH / 2 - 1)
+    assert taken("MATCH (a:`$pairs``a`) RETURN a")
+    assert_refused("MATCH (a:`$pairs``ab`) RETURN a", "TooLong QuotedName", "`$pairs``ab`")
+}
+
 fn taken(text: str) -> bool {
     let read = try parse(text)
     read.is_ok()

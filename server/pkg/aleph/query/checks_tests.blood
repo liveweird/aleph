@@ -266,3 +266,30 @@ test "the measures a query reads are told, each once and in one order" {
         "Complexity Reach"
     assert read_by("MATCH (a) WHERE a.recentChanges > a.size RETURN a") == "Changes"
 }
+
+test "only the first findings of a text are said" {
+    let labels = "${std.text.repeat("x|", 299)}x"
+    let query = parse("MATCH (a:$labels)-[:nope]->(b) RETURN a, c")?
+    let found = check(query, shipped())
+    assert found.len() == MAX_FINDINGS && MAX_FINDINGS == 50
+    for i in 0..found.len() {
+        assert found[i].code is .UnknownLabel && found[i].span.column == 10 + i * 2
+    }
+}
+
+test "words outside ASCII are refused with what may have been meant" {
+    let cases: Vec<(str, str)> = [
+        ("MATCH (a:`İ`) RETURN a", "UnknownLabel ``İ``"),
+        ("MATCH (a:`ß😀`) RETURN a", "UnknownLabel"),
+        ("MATCH (a:`CLAß`) RETURN a", "UnknownLabel"),
+        ("MATCH (a {kind: 'İß😀'}) RETURN a", "UnknownValue"),
+        ("MATCH (a) WHERE a.visibility IN ['PUBLİC', 'ß', '😀'] RETURN a", "UnknownValue"),
+        ("MATCH (a)-[:`İß😀` {certainty: 'İ'}]->(b) RETURN a", "UnknownEdgeType"),
+        ("MATCH (a)-[:calls {certainty: 'ß😀'}]->(b) RETURN a", "UnknownCertainty `'ß😀'`"),
+        ("MATCH (a) WHERE a.`İß😀` = 1 RETURN a", "UnknownProperty"),
+    ]
+    for case in cases {
+        let got = findings(case.0)
+        std.test.assert_eq("${case.0} gave: $got", got.contains(case.1), true)
+    }
+}
