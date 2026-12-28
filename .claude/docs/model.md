@@ -387,15 +387,17 @@ the repository. Multiplying raw numbers lets one side dominate and hides which o
 
 From what size on a commit says nothing about co-change was tried: more than 50 files (section 4, "Co-change, tried").
 
-**Changes that reach many (counted; not shown yet).** Shared code that keeps changing disturbs those who use it. For a
+**Changes that reach many (built).** Shared code that keeps changing disturbs those who use it. For a
 file and a type the index job counts the changes that reached at least 5 others, all of them (`reaching`) and with the
 half-life of 90 days (`recent_reaching`).
 
 - **A change reaches** who surely uses a function or value that the commit modified, itself or through other functions
   and values of the same file or type. A change to a private helper thus reaches those who call the public function in
   front of it. Candidates and imports do not count, and neither does who only names a type.
-- **A changed constructor reaches who creates the type:** every sure call of a type is a use of its constructors, from
-  inside the file too. So a function that creates it hands the change on.
+- **A changed constructor reaches who creates the type:** every *exact* call of a type is a use of its constructors, from
+  inside the file too. So a function that creates it hands the change on. A call that only lands inside the type
+  (certainty `container`) is one of something it has from outside, such as `use` of an `AutoCloseable`, and creates
+  nothing. The generated `copy` of a data class looks the same, so who only copies is not counted.
 - **What a commit added reaches nobody,** and the commit that created a file is no change of it.
 - **Others** are files for a file. For a type they are declarations inside no other, for a nested type too, whose fan-in
   counts members: it can be used by six and still reach one.
@@ -403,9 +405,14 @@ half-life of 90 days (`recent_reaching`).
 - **The evidence is kept:** for each such change how many it reached and through which member most, and for a file what
   its changes went along to at most 200 others.
 - **NULL is not measured:** without a count of changes, without a fan-in, and in a revision counted before 0.7.0.
-- **Checked against the trial query** on Toadie, Flow and Lettuce: the same 458 changes that reached many and the same
-  4,187 lines from functions to files. The trial itself had missed constructors called from inside the file, and calls
-  of a type other than `kotlin.instantiates`: 11 changes of files and 13 of types.
+- **Checked against the trial query** on Toadie, Flow and Lettuce: the same 446 changes that reached many and the same
+  4,145 lines from functions to files.
+- **Checked against the source,** for the first ten files of each project, with `git show` and a text search instead of
+  Aleph's own tables. All 835 direct lines name the function or type in the file that is said to use it. Of 191 changes
+  187 have a changed line inside the function named; in the other four the file or function had another name then. The
+  first run found the calls of `use` above, which had been counted as creations: 6 changes of files and 6 of types.
+- **It costs nothing that can be measured:** both versions need the same time for a job, and the worker peaks at 118 MB
+  in both (three projects, alternating runs).
 
 **Unstable foundations, tried (2026-12-27)** on Toadie, Flow and Lettuce, without test code. This is what the measure
 above rests on:
@@ -425,6 +432,8 @@ above rests on:
 - **Among the first five, ordered by the recent changes that reached 5 others:** `EntityService.kt`, `ReadLedger.kt`,
   `ReportDrill.kt`, `Stream.kt` (a heartbeat that 21 others call), `UserService.kt`, `NotificationService.kt`. With 3
   instead of 5, 9 of the first 15 files stay in each project; with 10, 5 to 10 do.
+- **A subclass is not reached by the constructor of its base class.** `class A : B(1)` is stored as an extension and not
+  as a call. The three projects have 29 such pairs inside the repository.
 - **What it cannot see:** the users are those of today, not of the day of the change. What a commit removed has none
   left, and a new enum entry or interface member counts as reaching nobody.
 

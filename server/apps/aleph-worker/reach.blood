@@ -15,7 +15,7 @@ priv const USE_PAGE: i64 = 20_000
 priv struct Placed { id: i64, parent_id: Option<i64>, file_id: Option<i64>, declaration: i64, last_id: i64, is_file: bool, is_type: bool, is_member: bool, is_constructor: bool, is_test: bool, fanned: bool }
 
 @derive(sql.Row, Copy)
-priv struct UseRow { source_id: i64, target_id: i64, calls: bool }
+priv struct UseRow { source_id: i64, target_id: i64, creates: bool }
 
 /// A function or value that a commit modified, the commit by its place in the history.
 @derive(Copy, Eq, Show)
@@ -62,7 +62,7 @@ pub fn Uses.new(move places: Vec<Placed>, rows: Vec<UseRow>) -> Uses {
         if source >= places.len() || target >= places.len() { continue }
         if places[target].is_member {
             pairs.push((target, source))
-        } else if places[target].is_type && row.calls {
+        } else if places[target].is_type && row.creates {
             for constructor in constructors.get_cloned(target) ?? [] { pairs.push((constructor, source)) }
         }
     }
@@ -304,7 +304,8 @@ priv fn members_at(hits: Vec<Hit>, mut at: u64) -> std.BTreeSet<u64> {
     out
 }
 
-/// Reads who surely uses what. An import is no use, and only a call uses a type's constructor.
+/// Reads who surely uses what. An import is no use. Only an exact call of a type uses its constructor:
+/// `CONTAINER` is a call of something that the type has from outside the repository.
 priv fn Duty.uses_in(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64, until: u64) -> Uses needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, sql.Error, std.sys.IoError } {
     let places: Vec<Placed> = []
     loop {
@@ -318,11 +319,11 @@ priv fn Duty.uses_in(mut duty: Duty, signals: std.sys.SignalWatcher, mut running
         for row in page { places.push(row) }
     }
     let rows: Vec<UseRow> = []
-    let last = UseRow { source_id: -1, target_id: -1, calls: false }
+    let last = UseRow { source_id: -1, target_id: -1, creates: false }
     loop {
         duty.keep(signals, mut running)?
         in_time(until)?
-        let page = sql"SELECT d.source_id::BIGINT AS source_id, d.target_id::BIGINT AS target_id, bool_or(k.category = 'CALL') AS calls FROM dependencies d JOIN kinds k ON k.id = d.kind_id WHERE d.revision_id = $revision AND (d.source_id, d.target_id) > (${last.source_id}, ${last.target_id}) AND d.certainty <> 'CANDIDATE' AND k.category <> 'IMPORT' GROUP BY d.source_id, d.target_id ORDER BY d.source_id, d.target_id LIMIT $USE_PAGE".query_as<UseRow>()?
+        let page = sql"SELECT d.source_id::BIGINT AS source_id, d.target_id::BIGINT AS target_id, bool_or(k.category = 'CALL' AND d.certainty = 'EXACT') AS creates FROM dependencies d JOIN kinds k ON k.id = d.kind_id WHERE d.revision_id = $revision AND (d.source_id, d.target_id) > (${last.source_id}, ${last.target_id}) AND d.certainty <> 'CANDIDATE' AND k.category <> 'IMPORT' GROUP BY d.source_id, d.target_id ORDER BY d.source_id, d.target_id LIMIT $USE_PAGE".query_as<UseRow>()?
         for row in page {
             rows.push(row)
             last = row

@@ -88,9 +88,10 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   What is open right now, files that several unmerged branches change, would need other branches, which are not read.
 - [new] **Find patch magnets.** Places that get small repairs again and again, which a list of hotspots can miss. It
   needs the changed lines of each commit; the content ids to compare are stored.
-- [next] **Point out code that many others use and that changes often.** Fan-in and change frequency stay two signals, as
-  with hotspots. Tried: the two alone mostly find services that grow, so count the changes that reached many
-  (`model.md` section 3). Show it as pictures first: a code map coloured by the measure, and what one file reaches.
+- [new] **Count a subclass as reached by the constructor of its base class.** `class A : B(1)` is stored as an extension
+  only, so a changed constructor of `B` does not reach `A`.
+- [new] **Count who copies a data class as reached by its constructor.** The stored call names only the type, so `copy`
+  looks like any member from outside (`model.md` section 3).
 - [new] **Point out code that gets more complex with each fix.** It needs the complexity of a function at earlier commits,
   which would have to be scored as the versions are read.
 - [new] **Measure the history of a large repository.** The limits of 200,000 commits and 5 million changes are chosen, not
