@@ -55,7 +55,7 @@ export function drillLevel(category: ElementCategory): Level | null {
  * [anonymous] stands for the name of a declaration that has none.
  */
 export function graphData(
-  graph: Graph,
+  graph: Pick<Graph, "nodes" | "edges"> & { contextNodes?: Graph["contextNodes"] },
   kindLabels: ReadonlyMap<string, string>,
   anonymous: string,
 ): { nodes: GraphElement[]; edges: GraphDependency[] } {
@@ -76,7 +76,7 @@ export function graphData(
     };
   };
   return {
-    nodes: [...graph.nodes.map((n) => element(n, false)), ...graph.contextNodes.map((n) => element(n, true))],
+    nodes: [...graph.nodes.map((n) => element(n, false)), ...(graph.contextNodes ?? []).map((n) => element(n, true))],
     edges: graph.edges.map((e) => ({ sourceId: String(e.sourceId), targetId: String(e.targetId), counts: e.counts })),
   };
 }

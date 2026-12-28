@@ -1,0 +1,582 @@
+/// What is checked once a query is read: its words, its variables and the types of its conditions.
+/// And what a reader of the answer has to be told: that it says something was not found, and which
+/// measures it reads.
+namespace aleph.query
+
+priv struct Binding {
+    name: str,
+    /// In lower case, in order, each once; none until a mention has labels.
+    labels: Vec<str>,
+}
+
+/// An end of a path: its variable, where it has one, and the labels written there.
+priv struct PathEnd {
+    variable: Option<str>,
+    labels: Vec<str>,
+}
+
+/// An edge of a `MATCH` with a range of steps.
+priv struct Stepped {
+    left: PathEnd,
+    right: PathEnd,
+    span: Span,
+}
+
+priv struct Checker {
+    bound: Vec<Binding>,
+    /// Names that only an `EXISTS` had, to say so when one is used outside.
+    local: Vec<str>,
+    in_exists: bool,
+    /// The paths of the `MATCH` clauses. Their ends are compared when every clause is read, since a
+    /// later mention may be the one that labels a variable.
+    paths: Vec<Stepped>,
+    found: Vec<Diagnostic>,
+}
+
+/// What is wrong with the query, in the order of the text: the first [[MAX_FINDINGS]] of it.
+pub fn check(query: Query, vocabulary: Vocabulary) -> Vec<Diagnostic> {
+    let c = Checker { bound: [], local: [], in_exists: false, paths: [], found: [] }
+    for clause in query.clauses {
+        for pattern in clause.patterns { check_pattern(mut c, vocabulary, pattern) }
+        if clause.condition is .Some(condition) { check_condition(mut c, vocabulary, condition) }
+    }
+    check_connected(mut c, query)
+    check_path_ends(mut c)
+    match query.returns {
+        .All(span) => if c.bound.len() == 0 { c.found.push(refusal(.NothingReturned, .None, "", span)) },
+        .Variables(names) => {
+            for name in names { let _ = bound_at(mut c, name) }
+        },
+    }
+    c.found.sort_by { a, b => std.Ord.cmp((a.span.line, a.span.column), (b.span.line, b.span.column)) }
+    let Checker { found, .. } = move c
+    found.truncate(MAX_FINDINGS)
+    found
+}
+
+/// A finding about `name`, with what may have been meant.
+priv fn unknown(code: Code, name: Name, candidates: [str]) -> Diagnostic {
+    let found = refusal(code, .None, name.text, name.span)
+    Diagnostic { suggestion: suggest(name.text, candidates), ..found }
+}
+
+priv fn index_of(c: Checker, name: str) -> Option<u64> {
+    for i in 0..c.bound.len() {
+        if c.bound[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// Whether the variable is bound here; what is wrong with it is noted when it is not.
+priv fn bound_at(mut c: Checker, name: Name) -> bool {
+    if index_of(c, name.text) is .Some(_) { return true }
+    if c.local.contains(name.text) {
+        c.found.push(refusal(.UnknownVariable, .Some(.BoundInExists), name.text, name.span))
+    } else {
+        let names: Vec<str> = []
+        for b in c.bound { names.push(b.name.clone()) }
+        c.found.push(unknown(.UnknownVariable, name, names))
+    }
+    false
+}
+
+priv fn check_pattern(mut c: Checker, vocabulary: Vocabulary, pattern: Pattern) {
+    for node in pattern.nodes { check_node(mut c, vocabulary, node) }
+    for edge in pattern.edges { check_edge(mut c, vocabulary, edge) }
+    // Inside an `EXISTS` a path of dependencies is refused as such.
+    if !c.in_exists { note_paths(mut c, pattern) }
+}
+
+priv fn folded_labels(node: Node) -> Vec<str> {
+    let labels: Vec<str> = []
+    for label in node.labels {
+        let folded = std.text.lower(label.text)
+        if !labels.contains(folded) { labels.push(folded) }
+    }
+    labels.sort()
+    labels
+}
+
+priv fn path_end(node: Node) -> PathEnd {
+    let variable: Option<str> = if node.variable is .Some(v) { .Some(v.text.clone()) } else { .None }
+    PathEnd { variable, labels: folded_labels(node) }
+}
+
+/// Containment at any depth has no steps, so its ends are free.
+priv fn has_contains(edge: Edge) -> bool {
+    for edge_type in edge.types {
+        if std.text.lower(edge_type.text) == "contains" { return true }
+    }
+    false
+}
+
+priv fn note_paths(mut c: Checker, pattern: Pattern) {
+    for i in 0..pattern.edges.len() {
+        let .Some(edge) = pattern.edges.get_view(i) else { continue }
+        if edge.range.is_none() || has_contains(edge) { continue }
+        let .Some(left) = pattern.nodes.get_view(i) else { continue }
+        let .Some(right) = pattern.nodes.get_view(i + 1) else { continue }
+        c.paths.push(Stepped { left: path_end(left), right: path_end(right), span: edge.span })
+    }
+}
+
+/// The labels of an end: those of its variable, however it is mentioned here.
+priv fn end_labels(c: Checker, end: PathEnd) -> Vec<str> {
+    if end.variable is .Some(name) && index_of(c, name) is .Some(i) { return c.bound[i].labels.clone() }
+    end.labels.clone()
+}
+
+priv fn check_path_ends(mut c: Checker) {
+    let wrong: Vec<Span> = []
+    for path in c.paths {
+        let left = end_labels(c, path.left)
+        if left.len() == 0 || left != end_labels(c, path.right) { wrong.push(path.span) }
+    }
+    for span in wrong { c.found.push(unsupported(.PathEnds, span)) }
+}
+
+priv fn variables_of(pattern: Pattern) -> Vec<str> {
+    let out: Vec<str> = []
+    for node in pattern.nodes {
+        if node.variable is .Some(v) { out.push(v.text.clone()) }
+    }
+    out
+}
+
+priv fn shares(names: Vec<str>, known: Vec<str>) -> bool {
+    for name in names {
+        if known.contains(name) { return true }
+    }
+    false
+}
+
+/// The patterns of the `MATCH` clauses hang together through shared variables: apart, every match of
+/// one part would be paired with every match of the other. Each part after the first is told, at its
+/// first pattern.
+priv fn check_connected(mut c: Checker, query: Query) {
+    let names: Vec<Vec<str>> = []
+    let spans: Vec<Span> = []
+    for clause in query.clauses {
+        for pattern in clause.patterns {
+            names.push(variables_of(pattern))
+            spans.push(pattern.span)
+        }
+    }
+    let joined: Vec<u64> = []
+    let reached: Vec<str> = []
+    while joined.len() < names.len() {
+        let next: Option<u64> = .None
+        let first: Option<u64> = .None
+        for i in 0..names.len() {
+            if joined.contains(i) { continue }
+            if first.is_none() { first = .Some(i) }
+            if shares(names[i], reached) {
+                next = .Some(i)
+                break
+            }
+        }
+        if next.is_none() && joined.len() > 0 && first is .Some(i) {
+            c.found.push(unsupported(.Disconnected, spans[i]))
+        }
+        let chosen: Option<u64> = if next.is_some() { next } else { first }
+        let .Some(i) = chosen else { break }
+        joined.push(i)
+        for name in names[i] { reached.push(name.clone()) }
+    }
+}
+
+priv fn check_node(mut c: Checker, vocabulary: Vocabulary, node: Node) {
+    for label in node.labels {
+        if vocabulary.label(label.text).is_none() {
+            c.found.push(unknown(.UnknownLabel, label, label_words(vocabulary)))
+        }
+    }
+    if node.variable is .Some(variable) { bind(mut c, variable, folded_labels(node)) }
+    for entry in node.properties {
+        let .Some(p) = known_property(mut c, entry.property) else { continue }
+        check_value(mut c, p, entry.value)
+        check_word(mut c, vocabulary, p, entry.value)
+    }
+}
+
+/// A mention without labels only refers to the variable; the first one with labels gives them, and
+/// a later one must give the same.
+priv fn bind(mut c: Checker, variable: Name, move labels: Vec<str>) {
+    let .Some(i) = index_of(c, variable.text) else {
+        c.bound.push(Binding { name: variable.text.clone(), labels })
+        return
+    }
+    if labels.len() == 0 { return }
+    if c.bound[i].labels.len() == 0 {
+        c.bound[i].labels = labels
+    } else if c.bound[i].labels != labels {
+        c.found.push(refusal(.DuplicateVariable, .None, variable.text, variable.span))
+    }
+}
+
+priv fn check_edge(mut c: Checker, vocabulary: Vocabulary, edge: Edge) {
+    let contains: u64 = 0
+    let others: u64 = 0
+    for edge_type in edge.types {
+        match vocabulary.edge_type(edge_type.text) {
+            .Some(.Contains) => contains += 1,
+            .Some(.Depends) | .Some(.Category(_)) | .Some(.Kind(_)) => others += 1,
+            .None => c.found.push(unknown(.UnknownEdgeType, edge_type, edge_type_words(vocabulary))),
+        }
+    }
+    if edge.certainty is .Some(word) && certainty_set(.Some(word.text.clone())).is_none() {
+        c.found.push(unknown(.UnknownCertainty, word, certainties()))
+    }
+    if contains > 0 {
+        if others > 0 { c.found.push(unsupported(.ContainsMixed, edge.span)) }
+        if edge.certainty is .Some(word) { c.found.push(unsupported(.ContainsCertainty, word.span)) }
+        if edge.range is .Some(range) && range.bounded { c.found.push(unsupported(.ContainsBounds, range.span)) }
+    }
+    let containment = contains > 0 && others == 0
+    if c.in_exists && !containment && edge.range is .Some(range) { c.found.push(unsupported(.PathInExists, range.span)) }
+}
+
+priv fn certainties() -> Vec<str> { ["exact", "container", "candidate", "any"] }
+
+/// The certainties a word of `{certainty: '...'}` stands for, and with no word those that are followed
+/// without one.
+priv fn certainty_set(word: Option<str>) -> Option<Vec<aleph.core.Certainty>> {
+    let .Some(written) = word else { return .Some([.Exact, .Container]) }
+    if written == "exact" { return .Some([.Exact]) }
+    if written == "container" { return .Some([.Container]) }
+    if written == "candidate" { return .Some([.Candidate]) }
+    if written == "any" { return .Some([.Exact, .Container, .Candidate]) }
+    .None
+}
+
+priv fn known_property(mut c: Checker, name: Name) -> Option<Property> {
+    let found = property(name.text)
+    if found.is_none() { c.found.push(unknown(.UnknownProperty, name, property_words())) }
+    found
+}
+
+/// The property `reference` reads, once its variable and its name are both known.
+priv fn check_property(mut c: Checker, reference: PropertyRef) -> Option<Property> {
+    let _ = bound_at(mut c, reference.variable)
+    known_property(mut c, reference.property)
+}
+
+/// What the types of a condition come to: whole numbers and decimals compare with each other.
+@derive(Eq, Show, Copy)
+priv enum Sort {
+    Text
+    Number
+    Boolean
+}
+
+priv fn sort_of_property(p: Property) -> Sort {
+    match p.value_type() {
+        .Text => .Text,
+        .Boolean => .Boolean,
+        .Integer | .Decimal => .Number,
+    }
+}
+
+/// None for NULL, which goes with everything and equals nothing.
+priv fn sort_of_literal(literal: Literal) -> Option<Sort> {
+    match literal {
+        .Text(_) => .Some(.Text),
+        .Integer(_) | .Decimal(_) => .Some(.Number),
+        .Boolean(_) => .Some(.Boolean),
+        .Null => .None,
+    }
+}
+
+priv fn wrong_type(mut c: Checker, p: Property, span: Span) {
+    let holds: Feature = match sort_of_property(p) {
+        .Text => .TextProperty,
+        .Number => .NumberProperty,
+        .Boolean => .BooleanProperty,
+    }
+    c.found.push(refusal(.WrongType, .Some(holds), p.word(), span))
+}
+
+priv fn check_value(mut c: Checker, p: Property, value: Value) {
+    if sort_of_literal(value.literal) is .Some(sort) && sort != sort_of_property(p) {
+        wrong_type(mut c, p, value.span)
+    }
+}
+
+/// A property with a set of words equals only one of them, in any casing.
+priv fn check_word(mut c: Checker, vocabulary: Vocabulary, p: Property, value: Value) {
+    let .Some(words) = vocabulary.values(p) else { return }
+    if value.literal is .Text(written) {
+        let folded = std.text.lower(written)
+        for word in words {
+            if std.text.lower(word) == folded { return }
+        }
+        c.found.push(unknown(.UnknownValue, Name { text: written.clone(), span: value.span }, words))
+    }
+}
+
+priv fn check_condition(mut c: Checker, vocabulary: Vocabulary, condition: Condition) {
+    match condition {
+        .Or(parts) | .And(parts) => {
+            for part in parts { check_condition(mut c, vocabulary, part) }
+        },
+        .Not(inner) => check_condition(mut c, vocabulary, inner.view()),
+        .Exists(block) => check_block(mut c, vocabulary, block.view()),
+        .Compare { op, left, right } => check_comparison(mut c, vocabulary, op, left, right),
+        .Member { property, values } => {
+            let .Some(p) = check_property(mut c, property) else { return }
+            for value in values {
+                check_value(mut c, p, value)
+                check_word(mut c, vocabulary, p, value)
+            }
+        },
+        .Match { property, .. } => {
+            let .Some(p) = check_property(mut c, property) else { return }
+            if !(sort_of_property(p) is .Text) { wrong_type(mut c, p, property.property.span) }
+        },
+        .Null { property, .. } => {
+            let _ = check_property(mut c, property)
+        },
+        .Truth(property) => {
+            let .Some(p) = check_property(mut c, property) else { return }
+            if !(sort_of_property(p) is .Boolean) { wrong_type(mut c, p, property.property.span) }
+        },
+    }
+}
+
+priv fn check_comparison(mut c: Checker, vocabulary: Vocabulary, op: Comparison, left: Operand, right: Operand) {
+    // Only an order between two things has to be one there is: true and false have none.
+    let ordered = !(op is .Equal | .NotEqual)
+    match (left, right) {
+        (.Property(a), .Property(b)) => {
+            let first = check_property(mut c, a)
+            let second = check_property(mut c, b)
+            let .Some(p) = first else { return }
+            let .Some(q) = second else { return }
+            if sort_of_property(p) != sort_of_property(q) {
+                wrong_type(mut c, p, b.property.span)
+            } else if ordered && sort_of_property(p) is .Boolean {
+                wrong_type(mut c, p, a.property.span)
+            }
+        },
+        (.Property(a), .Value(value)) | (.Value(value), .Property(a)) => {
+            let .Some(p) = check_property(mut c, a) else { return }
+            if ordered && sort_of_property(p) is .Boolean {
+                wrong_type(mut c, p, a.property.span)
+            } else {
+                check_value(mut c, p, value)
+                if !ordered { check_word(mut c, vocabulary, p, value) }
+            }
+        },
+        // The parser refuses a comparison of two values.
+        (.Value(_), .Value(_)) => {},
+    }
+}
+
+/// Inside an `EXISTS` the variables of the query are seen, and what it binds is its own: it is gone
+/// after it, and so are labels it gave to a variable of the query. Each of its patterns shares a
+/// variable with what is bound, or with a pattern before it, so none stands on its own.
+priv fn check_block(mut c: Checker, vocabulary: Vocabulary, block: Block) {
+    let outer = c.bound.clone()
+    let seen: Vec<str> = []
+    for b in outer { seen.push(b.name.clone()) }
+    c.in_exists = true
+    for pattern in block.patterns {
+        let names = variables_of(pattern)
+        if !shares(names, seen) { c.found.push(unsupported(.ExistsStart, pattern.span)) }
+        for name in names { seen.push(name.clone()) }
+        check_pattern(mut c, vocabulary, pattern)
+    }
+    if block.condition is .Some(condition) { check_condition(mut c, vocabulary, condition) }
+    c.in_exists = false
+    for i in outer.len()..c.bound.len() { c.local.push(c.bound[i].name.clone()) }
+    c.bound = outer
+}
+
+/// A family of measures a revision may lack.
+@derive(Eq, Show, Copy)
+pub enum Measure {
+    Complexity
+    Fan
+    Changes
+    Reach
+}
+
+/// Whether the query asks for something that is not there: an `EXISTS` with a dependency edge under
+/// an odd number of `NOT`, or a count of dependencies or of users and used that may be 0. The answer then
+/// says that none was found, which is not that there is none.
+pub fn absence(query: Query) -> bool {
+    for clause in query.clauses {
+        for pattern in clause.patterns {
+            if pattern_absence(pattern, false) { return true }
+        }
+        if clause.condition is .Some(condition) && condition_absence(condition, false) { return true }
+    }
+    false
+}
+
+/// Containment is known for certain, so not finding it says what it means.
+priv fn is_containment(edge: Edge) -> bool {
+    for edge_type in edge.types {
+        if std.text.lower(edge_type.text) != "contains" { return false }
+    }
+    edge.types.len() > 0
+}
+
+priv fn has_dependency(pattern: Pattern) -> bool {
+    for edge in pattern.edges {
+        if !is_containment(edge) { return true }
+    }
+    false
+}
+
+priv fn counts_dependencies(name: str) -> bool {
+    property(name) is .Some(.FanIn | .FanOut | .DepIn | .DepOut)
+}
+
+priv fn pattern_absence(pattern: Pattern, negated: bool) -> bool {
+    for node in pattern.nodes {
+        for entry in node.properties {
+            if counts_dependencies(entry.property.text) && asks_for_zero(.Equal, entry.value.literal, negated) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn condition_absence(condition: Condition, negated: bool) -> bool {
+    match condition {
+        .Or(parts) | .And(parts) => {
+            for part in parts {
+                if condition_absence(part, negated) { return true }
+            }
+            false
+        },
+        .Not(inner) => condition_absence(inner.view(), !negated),
+        .Exists(boxed) => {
+            let block = boxed.view()
+            for pattern in block.patterns {
+                if (negated && has_dependency(pattern)) || pattern_absence(pattern, negated) { return true }
+            }
+            if block.condition is .Some(inside) { condition_absence(inside, negated) } else { false }
+        },
+        .Compare { op, left, right } => match (left, right) {
+            (.Property(a), .Value(value)) =>
+                counts_dependencies(a.property.text) && asks_for_zero(op, value.literal, negated),
+            (.Value(value), .Property(a)) =>
+                counts_dependencies(a.property.text) && asks_for_zero(mirrored(op), value.literal, negated),
+            (.Property(_), .Property(_)) | (.Value(_), .Value(_)) => false,
+        },
+        .Member { property, values } => {
+            if !counts_dependencies(property.property.text) { return false }
+            let listed = false
+            for value in values {
+                if sign_of(value.literal) is .Some(.Equal) { listed = true }
+            }
+            listed != negated
+        },
+        .Match { .. } | .Null { .. } | .Truth(_) => false,
+    }
+}
+
+/// `a < b` as `b > a`.
+priv fn mirrored(op: Comparison) -> Comparison {
+    match op {
+        .Equal => .Equal,
+        .NotEqual => .NotEqual,
+        .Less => .Greater,
+        .LessOrEqual => .GreaterOrEqual,
+        .Greater => .Less,
+        .GreaterOrEqual => .LessOrEqual,
+    }
+}
+
+/// How a number compares with zero; none for what is no number.
+priv fn sign_of(literal: Literal) -> Option<std.Ordering> {
+    match literal {
+        .Integer(n) => .Some(if n < 0 { .Less } else if n > 0 { .Greater } else { .Equal }),
+        .Decimal(written) => {
+            let zero = true
+            for c in written.chars() {
+                let code: u32 = c
+                if code >= '1' && code <= '9' { zero = false }
+            }
+            .Some(if zero { .Equal } else if written.starts_with("-") { .Less } else { .Greater })
+        },
+        .Text(_) | .Boolean(_) | .Null => .None,
+    }
+}
+
+/// Whether `0 op literal`, or its denial under `negated`, holds.
+priv fn asks_for_zero(op: Comparison, literal: Literal, negated: bool) -> bool {
+    let .Some(sign) = sign_of(literal) else { return false }
+    let holds = match op {
+        .Equal => sign is .Equal,
+        .NotEqual => !(sign is .Equal),
+        .Less => sign is .Greater,
+        .LessOrEqual => !(sign is .Less),
+        .Greater => sign is .Less,
+        .GreaterOrEqual => !(sign is .Greater),
+    }
+    holds != negated
+}
+
+/// The families of measures the query reads, each once, in the order of `Measure`.
+pub fn measures(query: Query) -> Vec<Measure> {
+    let read: Vec<str> = []
+    for clause in query.clauses {
+        for pattern in clause.patterns { pattern_reads(pattern, mut read) }
+        if clause.condition is .Some(condition) { condition_reads(condition, mut read) }
+    }
+    let families: [Measure; 4] = [.Complexity, .Fan, .Changes, .Reach]
+    let out: Vec<Measure> = []
+    for family in families {
+        for name in read {
+            if property(name) is .Some(p) && is_of(p, family) {
+                out.push(family)
+                break
+            }
+        }
+    }
+    out
+}
+
+/// A hotspot is placed by both how hard it is to read and how often it changes.
+priv fn is_of(p: Property, family: Measure) -> bool {
+    match family {
+        .Complexity => p is .Cognitive | .Hotspot,
+        .Fan => p is .FanIn | .FanOut,
+        .Changes => p is .Changes | .RecentChanges | .Hotspot,
+        .Reach => p is .Reaching | .RecentReaching,
+    }
+}
+
+priv fn pattern_reads(pattern: Pattern, mut read: Vec<str>) {
+    for node in pattern.nodes {
+        for entry in node.properties { read.push(entry.property.text.clone()) }
+    }
+}
+
+priv fn operand_reads(operand: Operand, mut read: Vec<str>) {
+    if operand is .Property(a) { read.push(a.property.text.clone()) }
+}
+
+priv fn condition_reads(condition: Condition, mut read: Vec<str>) {
+    match condition {
+        .Or(parts) | .And(parts) => {
+            for part in parts { condition_reads(part, mut read) }
+        },
+        .Not(inner) => condition_reads(inner.view(), mut read),
+        .Exists(boxed) => {
+            let block = boxed.view()
+            for pattern in block.patterns { pattern_reads(pattern, mut read) }
+            if block.condition is .Some(inside) { condition_reads(inside, mut read) }
+        },
+        .Compare { left, right, .. } => {
+            operand_reads(left, mut read)
+            operand_reads(right, mut read)
+        },
+        .Member { property, .. } | .Match { property, .. } | .Null { property, .. } | .Truth(property) =>
+            read.push(property.property.text.clone()),
+    }
+}

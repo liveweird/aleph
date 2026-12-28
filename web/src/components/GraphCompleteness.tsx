@@ -1,13 +1,9 @@
-import { Anchor, Group, Stack, Text } from "@mantine/core";
-import { IconInfoCircle } from "@tabler/icons-react";
 import type { ParseKeys } from "i18next";
 import { useTranslation } from "react-i18next";
 import type { Graph } from "../api/graph";
 import type { Revision } from "../api/revisions";
 import { formatCount } from "../utils/format";
-
-/** From about here the whole picture no longer fits the screen (`.claude/docs/web/graph.md`). */
-const DENSE_EDGES = 1_000;
+import GraphNotes, { DENSE_EDGES } from "./GraphNotes";
 
 /** What a filter took out of the picture whole, in words, and the words of the switch that brings it back. */
 function leftOutWords(libraries: boolean, tests: boolean): [ParseKeys, ParseKeys] | undefined {
@@ -65,24 +61,6 @@ export default function GraphCompleteness({
         });
   const missing = unread > 0 ? [t("indexing.overview.dependenciesMissing", { value: number(unread) })] : [];
   const lines = [...(drawn ? cut : []), ...(unbound ? [t("graph.completeness.notBound")] : [references(), ...missing])];
-  return (
-    <Group gap="xs" wrap="nowrap" align="flex-start" role="region" aria-label={t("graph.completeness.label")}>
-      <IconInfoCircle size={16} aria-hidden="true" style={{ flexShrink: 0, marginTop: 2 }} />
-      <Stack gap={2}>
-        {leftOut && (
-          <Text size="sm">
-            {t(leftOut[0])}{" "}
-            <Anchor component="button" type="button" size="sm" underline="always" onClick={onShowLeftOut}>
-              {t(leftOut[1])}
-            </Anchor>
-          </Text>
-        )}
-        {lines.map((line) => (
-          <Text key={line} size="sm" c="dimmed">
-            {line}
-          </Text>
-        ))}
-      </Stack>
-    </Group>
-  );
+  const offer = leftOut && { words: t(leftOut[0]), action: t(leftOut[1]), onTake: onShowLeftOut };
+  return <GraphNotes offer={offer} lines={lines} />;
 }

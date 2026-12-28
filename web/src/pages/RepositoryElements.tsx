@@ -1,61 +1,52 @@
 import { useEffect, useState } from "react";
-import { Alert, Group, MultiSelect, Select, Stack, Table, Text } from "@mantine/core";
+import { Alert, Group, MultiSelect, Select, Stack } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
 import { useQuery } from "@tanstack/react-query";
 import { IconListSearch } from "@tabler/icons-react";
 import type { ParseKeys } from "i18next";
 import { useTranslation } from "react-i18next";
-import { useSearchParams } from "react-router-dom";
-import { listElements, type ElementOrigin, type ElementSummary } from "../api/elements";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { listElements, type ElementOrigin } from "../api/elements";
 import type { RepositoryResponse } from "../api/repositories";
-import type { Revision } from "../api/revisions";
-import CertainCount from "../components/CertainCount";
 import ClearableTextInput from "../components/ClearableTextInput";
-import CodeText from "../components/CodeText";
-import ColumnHelp from "../components/ColumnHelp";
-import DataTable from "../components/DataTable";
-import ElementLink from "../components/ElementLink";
 import ElementPanel from "../components/ElementPanel";
+import ElementTable from "../components/ElementTable";
 import ElementsLeftOut, { type Show } from "../components/ElementsLeftOut";
 import ElementViews from "../components/ElementViews";
 import EmptyState from "../components/EmptyState";
 import FilterPanel from "../components/FilterPanel";
-import GraphCategoryGlyph from "../components/GraphCategoryGlyph";
 import IndexStateNotice from "../components/IndexStateNotice";
+import MeasuresNotices from "../components/MeasuresNotices";
 import PaginationBar from "../components/PaginationBar";
+import QueryElements from "../components/QueryElements";
+import QueryPanel from "../components/QueryPanel";
+import QueryToggle from "../components/QueryToggle";
 import RepositoryFrame from "../components/RepositoryFrame";
-import Score from "../components/Score";
-import SortHeader from "../components/SortHeader";
-import TableLoadingRow from "../components/TableLoadingRow";
-import { useElementSelection } from "../hooks/useElementSelection";
+import { useAppliedQuery } from "../hooks/useAppliedQuery";
+import { useBudgetWait } from "../hooks/useBudgetWait";
+import { useElementOrder } from "../hooks/useElementOrder";
+import { useElementSelection, type ElementSelection } from "../hooks/useElementSelection";
 import { useKinds } from "../hooks/useKinds";
-import { usePagedSort } from "../hooks/usePagedSort";
-import { useRevision } from "../hooks/useRevision";
+import { useQuerySection } from "../hooks/useQuerySection";
 import { useRevisionGone } from "../hooks/useRevisionGone";
 import { isString, isStringArray, useStoredState } from "../hooks/useStoredState";
 import {
-  awaitsMeasures,
   ELEMENT_SETTINGS_KEY as SETTINGS_KEY,
-  ELEMENT_SORT_FIELDS,
   ELEMENT_VIEW_NAMES,
   ELEMENT_VIEWS,
   isElementSortField,
   isElementView,
-  measuredBy,
   sameCategories,
   shownSort,
   START_VIEW,
   storeElementView,
   storeFilesBy,
-  type ElementSortField,
   type ElementViewName,
-  type Measured,
 } from "../utils/elementViews";
-import { formatCount, formatDecimal } from "../utils/format";
+import { formatCount } from "../utils/format";
 import { CATEGORY_LABELS } from "../utils/graphLabels";
 import { ELEMENT_CATEGORIES, type ElementCategory } from "../utils/graphModel";
 import { ORIGIN_LABELS } from "../utils/indexLabels";
-import { historyGapLabel, noReferencesRead, UNMEASURED_LABELS, unmeasured, unreadFiles } from "../utils/measures";
 import { loadErrorMessage } from "../utils/saveError";
 
 // External elements are there so that a dependency has an end; the list starts with the repository's own.
@@ -177,146 +168,11 @@ function Filters({ filters }: { filters: ReturnType<typeof useElementFilters> })
   );
 }
 
-/** What this list cannot show of the measures, and why. */
-function MeasuresNotices({
-  revision,
-  measured,
-  byScore,
-  containers,
-}: {
-  revision: Revision;
-  measured: Measured;
-  /** Whether the list is asked to be ordered by the scores. */
-  byScore: boolean;
-  /** Whether packages or modules can be among the rows. */
-  containers: boolean;
-}) {
-  const { t, i18n } = useTranslation();
-  const why = unmeasured(revision);
-  const unread = unreadFiles(revision);
-  const notices: string[] = [];
-  if (why === "NOTHING_READ") {
-    notices.push(t(UNMEASURED_LABELS[why]));
-  } else {
-    // Where the references of no file were read, one notice says it, and none asks to index again.
-    if (noReferencesRead(revision) && (why || measured.fan === false)) {
-      notices.push(t("measures.notice.noReferences"));
-    } else if (why) {
-      notices.push(t("measures.notice.indexAgain"));
-    } else if (measured.fan === false) {
-      notices.push(t("measures.notice.noFan"));
-    }
-    if (!why && measured.changes === false) {
-      const gap = historyGapLabel(revision);
-      notices.push(gap ? `${t("measures.notice.noHistory")} ${t(gap)}` : t("measures.notice.noChanges"));
-    }
-    // Without a history at all the notice above says it.
-    if (!why && measured.changes === true && measured.reach === false) notices.push(t("codeMap.notCounted"));
-    if (byScore && measured.complexity === false) notices.push(t("measures.notice.noComplexity"));
-    if (!why && containers && unread > 0) {
-      notices.push(t("measures.notice.lowerBound", { value: formatCount(unread, i18n.resolvedLanguage) }));
-    }
-  }
-  return notices.map((notice) => (
-    <Alert key={notice} color="gray" variant="light">
-      {notice}
-    </Alert>
-  ));
-}
-
-/** A row of the list. `places` says that it counts places, not elements: the revision has no fan numbers. */
-function ElementRow({
-  element,
-  places,
-  reach,
-  bound,
-  resolved,
-  onOpen,
-}: {
-  element: ElementSummary;
-  places: boolean;
-  /** Whether the list has the column of the changes that reached many others. */
-  reach: boolean;
-  bound: boolean | undefined;
-  resolved: boolean | undefined;
-  onOpen: () => void;
-}) {
-  const { t, i18n } = useTranslation();
-  const { elementKindLabel } = useKinds();
-  const { complexity, fan, changes } = element.measures ?? {};
-  const notMeasured = (
-    <Text size="sm" c="dimmed">
-      {t("measures.notMeasured")}
-    </Text>
-  );
-  const counterparts = (sure: number, possible: number) => (
-    <CertainCount totals={{ exact: sure, container: 0, candidate: possible }} computed />
-  );
-  return (
-    <Table.Tr>
-      <Table.Td style={{ minWidth: 140 }}>
-        <ElementLink name={element.name} onOpen={onOpen} />
-        {(element.test || element.external) && (
-          <Text size="xs" c="dimmed">
-            {[element.test && t("graph.node.test"), element.external && t("graph.node.external")]
-              .filter(Boolean)
-              .join(", ")}
-          </Text>
-        )}
-      </Table.Td>
-      <Table.Td style={{ minWidth: 200 }}>
-        <Text size="sm" ff="monospace">
-          <CodeText text={element.qualifiedName} />
-        </Text>
-      </Table.Td>
-      <Table.Td>
-        <Group gap={6} wrap="nowrap">
-          <GraphCategoryGlyph category={element.category} />
-          <Text size="sm">{elementKindLabel(element.kind)}</Text>
-        </Group>
-      </Table.Td>
-      <Table.Td>{complexity ? <Score score={complexity} /> : notMeasured}</Table.Td>
-      <Table.Td>
-        {places && <CertainCount totals={element.usedBy} computed={bound} />}
-        {!places && (fan ? counterparts(fan.fanIn, fan.possibleFanIn) : notMeasured)}
-      </Table.Td>
-      <Table.Td>
-        {places && <CertainCount totals={element.dependsOn} computed={bound} />}
-        {!places && (fan ? counterparts(fan.fanOut, fan.possibleFanOut) : notMeasured)}
-      </Table.Td>
-      {reach && (
-        <Table.Td>
-          {changes?.reaching === undefined ? (
-            // Nothing else can have it, which is not that it was not measured.
-            (element.category === "FILE" || element.category === "TYPE") && notMeasured
-          ) : (
-            <>
-              {formatDecimal(changes.recentReaching ?? 0, i18n.resolvedLanguage)}{" "}
-              <Text span size="xs" c="dimmed">
-                {t("measures.reachedOf", { value: formatCount(changes.reaching, i18n.resolvedLanguage) })}
-              </Text>
-            </>
-          )}
-        </Table.Td>
-      )}
-      <Table.Td>{changes ? formatCount(changes.total, i18n.resolvedLanguage) : notMeasured}</Table.Td>
-      <Table.Td>{changes ? formatDecimal(changes.recent, i18n.resolvedLanguage) : notMeasured}</Table.Td>
-      <Table.Td>
-        {resolved === false && element.unresolved === 0 ? (
-          <Text size="sm" c="dimmed">
-            {t("indexing.notComputed")}
-          </Text>
-        ) : (
-          formatCount(element.unresolved, i18n.resolvedLanguage)
-        )}
-      </Table.Td>
-    </Table.Tr>
-  );
-}
-
 /** A view asked for in the address, as the links of the overview and of the code map do, put into what the list starts with, once. */
 function useViewFromAddress() {
-  const [search, setSearch] = useSearchParams();
+  const [search] = useSearchParams();
+  const { hash } = useLocation();
+  const navigate = useNavigate();
   // Before the filters and the order are read from the device.
   useState(() => {
     const view = search.get("view");
@@ -325,18 +181,24 @@ function useViewFromAddress() {
     if (isElementSortField(files)) storeFilesBy(files);
   });
   useEffect(() => {
-    if (search.has("view") || search.has("files")) setSearch({}, { replace: true });
-  }, [search, setSearch]);
+    // The fragment holds the query and stays, which `setSearchParams` would drop.
+    if (search.has("view") || search.has("files")) void navigate({ search: "", hash }, { replace: true });
+  }, [search, hash, navigate]);
 }
 
-function Elements({ repositoryId, revisionId }: { repositoryId: number; revisionId: number }) {
+function FilteredElements({
+  repositoryId,
+  revisionId,
+  selection,
+}: {
+  repositoryId: number;
+  revisionId: number;
+  selection: ElementSelection;
+}) {
   const { t, i18n } = useTranslation();
-  useViewFromAddress();
   const filters = useElementFilters();
   const { elementKinds, elementKindLabel } = useKinds();
   const [debouncedName] = useDebouncedValue(filters.name, 300);
-  const selection = useElementSelection(revisionId);
-  const revision = useRevision(revisionId);
   const { categories, declared, test, origin } = filters;
   // A kind stored on this device that no plugin declares any more would be refused.
   const kinds = elementKinds
@@ -346,16 +208,8 @@ function Elements({ repositoryId, revisionId }: { repositoryId: number; revision
   const asked = sameCategories(categories, START_VIEW.categories) && kinds.length > 0 ? [] : categories;
   const filterKey = [debouncedName, asked.join(), kinds.join(), declared, test, origin];
 
-  // The most depended on first: by name, the list would start with a page of anonymous objects.
-  const { page, setPage, pageSize, setPageSize, sortField, sortDir, setSort } = usePagedSort<ElementSortField>(
-    START_VIEW.field,
-    [...filterKey, revisionId, repositoryId],
-    { key: SETTINGS_KEY, sortFields: ELEMENT_SORT_FIELDS },
-    START_VIEW.dir,
-  );
-  const measured = measuredBy(revision.data, revision.isError);
-  const order = shownSort(sortField, sortDir, measured);
-  const sortParam = `${order.dir === "desc" ? "-" : ""}${order.field}`;
+  const { revision, measured, order, sortParam, awaits, page, setPage, pageSize, setPageSize, sortField, setSort } =
+    useElementOrder(revisionId, [...filterKey, revisionId, repositoryId]);
 
   const { data, isError, error } = useQuery({
     queryKey: ["elements", revisionId, page, pageSize, sortParam, ...filterKey],
@@ -371,44 +225,14 @@ function Elements({ repositoryId, revisionId }: { repositoryId: number; revision
         test: test === "" ? undefined : test === "true",
         origin: origin || undefined,
       }),
-    enabled: !awaitsMeasures(sortField, measured),
+    enabled: !awaits,
     // Never across revisions: another one numbers its elements anew, so an old row would open the wrong element.
     placeholderData: (previous, query) => (query?.queryKey[1] === revisionId ? previous : undefined),
   });
   useRevisionGone(error);
   const withoutReferences = revision.data?.files.withoutReferences ?? 0;
-  const places = measured.fan === false;
   // Only files and types have it, so a list without them has no such column, unless it is ordered by it.
   const reach = asked.length === 0 || asked.includes("FILE") || asked.includes("TYPE") || order.field === "recentReaching";
-  const columns = reach ? 10 : 9;
-
-  const bound = revision.data && revision.data.dependencies !== undefined;
-  const resolved = revision.data && revision.data.resolution !== undefined;
-  const about = (label: string, words: ParseKeys) => <ColumnHelp column={label}>{t(words)}</ColumnHelp>;
-  const sortHeader = (field: ElementSortField, label: string, help?: ParseKeys) => (
-    <SortHeader
-      help={help && about(label, help)}
-      field={field}
-      label={label}
-      activeField={order.field}
-      activeDir={order.dir}
-      // Against the order that is shown, which is not the stored one where a measure is missing.
-      onToggle={(chosen) => setSort(chosen, chosen === order.field && order.dir === "asc" ? "desc" : "asc")}
-    />
-  );
-
-  // Without the measure the column stays, says so in every row and orders nothing.
-  const measureHeader = (field: ElementSortField, label: string, help: ParseKeys, there: boolean | undefined) =>
-    there === false ? (
-      <Table.Th aria-label={label}>
-        <Group gap={2} wrap="nowrap">
-          {label}
-          {about(label, help)}
-        </Group>
-      </Table.Th>
-    ) : (
-      sortHeader(field, label, help)
-    );
 
   const chooseView = (name: ElementViewName) => {
     const view = ELEMENT_VIEWS[name];
@@ -440,31 +264,6 @@ function Elements({ repositoryId, revisionId }: { repositoryId: number; revision
     shared: measured.reach === true,
   };
 
-  const renderBody = () => {
-    if (data && data.items.length > 0) {
-      return data.items.map((element) => (
-        <ElementRow
-          key={element.id}
-          element={element}
-          places={places}
-          reach={reach}
-          bound={bound}
-          resolved={resolved}
-          onOpen={() => selection.open(element.id)}
-        />
-      ));
-    }
-    if (isError) return null;
-    // Until the revision is here, what an empty list means is not known.
-    if (!data || revision.isPending) return <TableLoadingRow colSpan={columns} />;
-    return (
-      <Table.Tr>
-        <Table.Td colSpan={columns}>
-          <EmptyState icon={IconListSearch} label={t("elements.noMatch")} />
-        </Table.Td>
-      </Table.Tr>
-    );
-  };
   const show = (what: Show) => {
     if (what !== "tests") filters.setCategories([]);
     filters.setTest("");
@@ -476,7 +275,7 @@ function Elements({ repositoryId, revisionId }: { repositoryId: number; revision
   };
 
   return (
-    <Stack gap="md">
+    <>
       <ElementViews active={activeView} explained={activeView !== undefined && explained[activeView]} onChoose={chooseView} />
       {revision.data && revision.data.elements === undefined && (
         <Alert color="gray" variant="light">
@@ -518,30 +317,18 @@ function Elements({ repositoryId, revisionId }: { repositoryId: number; revision
           {loadErrorMessage(error, t)}
         </Alert>
       )}
-      <Table.ScrollContainer minWidth={reach ? 1240 : 1120}>
-        <DataTable label={t("indexing.nav.elements")}>
-          <Table.Thead>
-            <Table.Tr>
-              {sortHeader("name", t("common.field.name"))}
-              {sortHeader("qualifiedName", t("elements.qualifiedName"))}
-              <Table.Th>{t("elements.kind")}</Table.Th>
-              {measureHeader("cognitive", t("measures.column.cognitive"), "measures.explain.cognitive", measured.complexity)}
-              {places
-                ? sortHeader("depIn", t("measures.column.usedByPlaces"), "measures.explain.usedByPlaces")
-                : sortHeader("fanIn", t("elements.usedBy"), "measures.explain.usedBy")}
-              {places
-                ? sortHeader("depOut", t("measures.column.dependsOnPlaces"), "measures.explain.dependsOnPlaces")
-                : sortHeader("fanOut", t("measures.column.uses"), "measures.explain.uses")}
-              {reach &&
-                measureHeader("recentReaching", t("measures.column.reached"), "measures.explain.reached", measured.reach)}
-              {measureHeader("changes", t("measures.column.changes"), "measures.explain.changes", measured.changes)}
-              {measureHeader("recentChanges", t("measures.column.recent"), "measures.explain.recent", measured.changes)}
-              <Table.Th>{t("elements.unresolved")}</Table.Th>
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>{renderBody()}</Table.Tbody>
-        </DataTable>
-      </Table.ScrollContainer>
+      <ElementTable
+        elements={data?.items}
+        failed={isError}
+        loading={!data || revision.isPending}
+        empty={<EmptyState icon={IconListSearch} label={t("elements.noMatch")} />}
+        measured={measured}
+        order={order}
+        onSort={setSort}
+        reach={reach}
+        revision={revision.data}
+        onOpen={selection.open}
+      />
       <PaginationBar
         total={data?.total ?? 0}
         page={page}
@@ -549,6 +336,37 @@ function Elements({ repositoryId, revisionId }: { repositoryId: number; revision
         onPageChange={setPage}
         onPageSizeChange={setPageSize}
       />
+    </>
+  );
+}
+
+/** The list of one repository: what its filters choose, or what the query of its address does. */
+function Elements({ repositoryId, revisionId }: { repositoryId: number; revisionId: number }) {
+  // Before the filters and the order are read from the device.
+  useViewFromAddress();
+  const query = useAppliedQuery();
+  const selection = useElementSelection(revisionId);
+  const budget = useBudgetWait();
+  const section = useQuerySection(repositoryId, revisionId, query);
+  return (
+    <Stack gap="md">
+      <Stack gap="sm">
+        <Group>
+          <QueryToggle section={section} />
+        </Group>
+        <QueryPanel section={section} repositoryId={repositoryId} page="elements" waiting={budget.waiting} />
+      </Stack>
+      {query.applied === undefined ? (
+        <FilteredElements repositoryId={repositoryId} revisionId={revisionId} selection={selection} />
+      ) : (
+        <QueryElements
+          key={`${revisionId} ${query.applied}`}
+          revisionId={revisionId}
+          query={query.applied}
+          selection={selection}
+          budget={budget}
+        />
+      )}
       <ElementPanel revisionId={revisionId} selection={selection} />
     </Stack>
   );

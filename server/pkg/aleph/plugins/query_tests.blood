@@ -1,0 +1,37 @@
+/// The query language takes the kinds of every plugin as data: the shipped ones and the fixtures.
+namespace aleph.plugins
+
+/// What `text` is refused for under the shipped plugins and the fixtures, each finding as its code,
+/// its word and what is suggested.
+fn query_findings(text: str) -> str {
+    let plugins = all()
+    plugins.push(java_fixture())
+    plugins.push(rust_fixture())
+    plugins.push(spring_fixture())
+    let query = match try aleph.query.parse(text) {
+        .Ok(found) => found,
+        .Err(found) => return "not read: ${found.message}",
+    }
+    let out: Vec<str> = []
+    for d in aleph.query.check(query, aleph.query.Vocabulary.new(plugins.view_of())) {
+        let code = "${d.code}".replace("Code.", "")
+        let word = d.subject ?? ""
+        let said = d.suggestion ?? ""
+        out.push("$code $word $said at ${d.span.column}")
+    }
+    std.text.join(out, "; ")
+}
+
+test "the kinds of the fixtures are labels and edge types as those of the shipped plugins are" {
+    for p in [java_fixture(), rust_fixture(), spring_fixture()] {
+        for k in p.element_kinds { assert query_findings("MATCH (a:${k.id}) RETURN a") == "" }
+        for k in p.dependency_kinds { assert query_findings("MATCH (a)-[:${k.id}]->(b) RETURN a") == "" }
+    }
+    assert query_findings("MATCH (a:Java.Record|rust.struct)-[:spring.injects|java.implements]->(b) RETURN a") == ""
+}
+
+test "a misspelled kind of a fixture is suggested by its id" {
+    assert query_findings("MATCH (a:java.recrod) RETURN a") == "UnknownLabel java.recrod java.record at 10"
+    assert query_findings("MATCH (a)-[:java.implement]->(b) RETURN a") ==
+        "UnknownEdgeType java.implement java.implements at 13"
+}

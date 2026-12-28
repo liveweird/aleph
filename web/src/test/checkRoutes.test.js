@@ -51,6 +51,9 @@ const table = () => [
   route("listCoChangeCommits", "GET", "/api/v1/revisions/{id}/co-changes/{coChangeId}/commits", 200, "Authenticated"),
   route("listDependencySites", "GET", "/api/v1/revisions/{id}/dependency-sites", 200, "Authenticated"),
   route("listUnresolvedReferences", "GET", "/api/v1/revisions/{id}/unresolved-references", 200, "Authenticated"),
+  route("checkQuery", "POST", "/api/v1/query/check", 200, "Authenticated"),
+  route("queryElements", "POST", "/api/v1/revisions/{id}/query/elements", 200, "Authenticated"),
+  route("queryGraph", "POST", "/api/v1/revisions/{id}/query/graph", 200, "Authenticated"),
 ];
 const allIds = table().map((entry) => entry.operationId);
 
@@ -141,7 +144,7 @@ describe("check-routes command", () => {
   test("exits 0 on a match", () => {
     const result = run(file("routes.json", table()), file("waiting.json", pending));
     expect(result.stderr).toBe("");
-    expect(result.stdout).toContain(`33 served, ${pending.length} pending`);
+    expect(result.stdout).toContain(`36 served, ${pending.length} pending`);
     expect(result.status).toBe(0);
   });
 
@@ -154,7 +157,7 @@ describe("check-routes command", () => {
     }
     const result = run(file("routes.json", table()), join(directory, "no-pending.json"), file("served.json", served));
     expect(result.stderr).toBe("");
-    expect(result.stdout).toContain("33 served, 0 pending");
+    expect(result.stdout).toContain("36 served, 0 pending");
     expect(result.status).toBe(0);
   });
 

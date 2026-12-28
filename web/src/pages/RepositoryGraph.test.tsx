@@ -383,6 +383,20 @@ describe("the graph page", () => {
     expect(address().get("level")).toBe("FILE");
   });
 
+  test.each([
+    [{ test: true }, "Show test code", "test"],
+    [{ external: true }, "Show libraries", "external"],
+  ])("offers the way in where the scope is itself what a switch hides, %j", async (flags, offer, parameter) => {
+    server.graph = () => jsonResponse(200, graphResponse({ level: "FILE", scopeId: 2, nodes: [], edges: [] }));
+    server.element = (id) => jsonResponse(200, elementDetail(id, { name: "spec", category: "NAMESPACE", ...flags }));
+    renderPage("?revision=8&level=FILE&scope=2");
+
+    await userEvent.click(await screen.findByRole("button", { name: offer }));
+
+    await waitFor(() => expect(asked.at(-1)!.has(parameter)).toBe(false));
+    expect(screen.queryByRole("button", { name: offer })).not.toBeInTheDocument();
+  });
+
   test("does not drill into what holds nothing to draw", async () => {
     server.graph = () =>
       jsonResponse(200, graphResponse({ nodes: [graphNode(1, { name: "run", kind: "kotlin.function", category: "CALLABLE" })] }));

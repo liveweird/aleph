@@ -114,7 +114,17 @@ describe("containers", () => {
   const databases = services.filter(({ service }) => service.environment?.POSTGRES_USER);
 
   it.each(databases)("$id listens on loopback inside its namespace", ({ service }) => {
-    expect(service.command).toEqual(["postgres", "-c", "listen_addresses=127.0.0.1"]);
+    expect(service.command.slice(0, 3)).toEqual(["postgres", "-c", "listen_addresses=127.0.0.1"]);
+  });
+
+  // The words of a query are bound values, and its text is not to reach a log. The test stack takes
+  // the command of this file.
+  it("logs no value bound to a statement of the stack's database", () => {
+    const { command } = base.services.postgres;
+    for (const setting of ["log_parameter_max_length=0", "log_parameter_max_length_on_error=0"]) {
+      expect(command[command.indexOf(setting) - 1]).toBe("-c");
+    }
+    expect(yaml("e2e/compose.e2e.yaml").services.postgres).not.toHaveProperty("command");
   });
 
   it("publishes no database port", () => {

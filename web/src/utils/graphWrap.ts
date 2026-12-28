@@ -52,7 +52,7 @@ function bestRows(sizes: number[], gap: number): number {
 }
 
 /** Whether the whole of [positions] can be read in the first view. */
-function readable(positions: GraphPositions): boolean {
+export function readable(positions: GraphPositions): boolean {
   const all = Object.values(positions);
   const span = (values: number[], box: number) => Math.max(...values) - Math.min(...values) + box;
   return (

@@ -1,5 +1,6 @@
 import dagre from "@dagrejs/dagre";
 import type { Node } from "@xyflow/react";
+import { packedPositions } from "./graphPack";
 import { wrapWide } from "./graphWrap";
 
 /**
@@ -28,6 +29,8 @@ export type GraphPositions = Record<string, { x: number; y: number }>;
 export interface LayoutOptions {
   ranker?: "network-simplex" | "tight-tree";
   disableOptimalOrderHeuristic?: boolean;
+  /** Lay out what nothing joins part by part, and set the parts on shelves (`graphPack.ts`). */
+  packed?: boolean;
 }
 
 /**
@@ -61,8 +64,9 @@ export function isVirtualized(drawnNodes: number): boolean {
  * simplex is sensitive to insertion order and can take minutes where `tight-tree` takes seconds. The optimal-order
  * crossing heuristic is dropped only for "Show everything" above the large-graph gate.
  */
-export function layoutOptions(drawnNodes: number, showAll: boolean): LayoutOptions {
-  return { ranker: "tight-tree", disableOptimalOrderHeuristic: showAll && drawnNodes > LARGE_GRAPH_NODES };
+export function layoutOptions(drawnNodes: number, showAll: boolean, packed = false): LayoutOptions {
+  const layered = { ranker: "tight-tree", disableOptimalOrderHeuristic: showAll && drawnNodes > LARGE_GRAPH_NODES } as const;
+  return packed ? { ...layered, packed } : layered;
 }
 
 /** Everything the dagre call needs, as plain data: it crosses the `postMessage` boundary to the layout worker. */
@@ -155,6 +159,7 @@ const LAYOUT_RETRY_BUDGET_MS = 8_000;
 
 /** The layout as the canvas takes it: dagre's, re-packed where it is too large to read (`graphWrap.ts`). */
 export function layoutPositions(request: LayoutRequest): GraphPositions {
+  if (request.options?.packed) return packedPositions(request, layeredPositions);
   return wrapWide(request, layeredPositions(request));
 }
 

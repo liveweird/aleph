@@ -1,0 +1,252 @@
+/// The words a query may use: the neutral ones, which are this package's, and the kinds of the
+/// plugins, which the caller hands in. Labels and edge types fold case; property names do not.
+namespace aleph.query
+
+/// What a label stands for.
+@derive(Eq, Show)
+pub enum Label {
+    Category(aleph.core.ElementCategory)
+    /// The id of an element kind, as its plugin declares it.
+    Kind(str)
+}
+
+/// What an edge type stands for.
+@derive(Eq, Show)
+pub enum EdgeType {
+    /// Any dependency.
+    Depends
+    /// Containment: parent to child.
+    Contains
+    Category(aleph.core.DependencyCategory)
+    /// The id of a dependency kind, as its plugin declares it.
+    Kind(str)
+}
+
+/// The kinds there are, each under its id in lower case.
+pub struct Vocabulary {
+    priv elements: std.BTreeMap<str, str>,
+    priv dependencies: std.BTreeMap<str, str>,
+    /// The category of each element kind, by its id.
+    priv categories: std.BTreeMap<str, aleph.core.ElementCategory>,
+}
+
+pub fn Vocabulary.new(plugins: [aleph.core.Plugin]) -> Vocabulary {
+    let elements: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let dependencies: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let categories: std.BTreeMap<str, aleph.core.ElementCategory> = std.BTreeMap.new()
+    for p in plugins {
+        for k in p.element_kinds {
+            elements.insert(std.text.lower(k.id), k.id.clone())
+            categories.insert(k.id.clone(), k.category)
+        }
+        for k in p.dependency_kinds { dependencies.insert(std.text.lower(k.id), k.id.clone()) }
+    }
+    Vocabulary { elements, dependencies, categories }
+}
+
+priv fn element_categories() -> [aleph.core.ElementCategory; 7] {
+    [.Module, .Namespace, .File, .Type, .Extension, .Callable, .Value]
+}
+
+priv fn element_word(category: aleph.core.ElementCategory) -> str {
+    match category {
+        .Module => "module",
+        .Namespace => "namespace",
+        .File => "file",
+        .Type => "type",
+        .Extension => "extension",
+        .Callable => "callable",
+        .Value => "value",
+    }
+}
+
+priv fn dependency_categories() -> [aleph.core.DependencyCategory; 9] {
+    [.Import, .Inheritance, .Realization, .Extension, .TypeUse, .Call, .Access, .Annotation, .Wiring]
+}
+
+priv fn dependency_word(category: aleph.core.DependencyCategory) -> str {
+    match category {
+        .Import => "imports",
+        .Inheritance => "inherits",
+        .Realization => "implements",
+        .Extension => "extension_of",
+        .TypeUse => "uses_type",
+        .Call => "calls",
+        .Access => "accesses",
+        .Annotation => "annotated_with",
+        .Wiring => "wired_to",
+    }
+}
+
+/// What the label `word` stands for, if it is one.
+pub fn Vocabulary.label(v: Vocabulary, word: str) -> Option<Label> {
+    let folded = std.text.lower(word)
+    for category in element_categories() {
+        if element_word(category) == folded { return .Some(.Category(category)) }
+    }
+    if v.elements.get_cloned(folded) is .Some(id) { .Some(.Kind(id)) } else { .None }
+}
+
+/// The category of the elements that carry the label: its own, or that of the kind.
+pub fn Vocabulary.category_of(v: Vocabulary, label: Label) -> Option<aleph.core.ElementCategory> {
+    match label {
+        .Category(category) => .Some(category),
+        .Kind(id) => v.categories.get_cloned(id.clone()),
+    }
+}
+
+/// What the edge type `word` stands for, if it is one.
+pub fn Vocabulary.edge_type(v: Vocabulary, word: str) -> Option<EdgeType> {
+    let folded = std.text.lower(word)
+    if folded == "depends" { return .Some(.Depends) }
+    if folded == "contains" { return .Some(.Contains) }
+    for category in dependency_categories() {
+        if dependency_word(category) == folded { return .Some(.Category(category)) }
+    }
+    if v.dependencies.get_cloned(folded) is .Some(id) { .Some(.Kind(id)) } else { .None }
+}
+
+/// The words the property takes, where it has a set of them: in lower case, the kinds as their ids
+/// are declared. None for a property of any text, or of no text. A query may write them in any
+/// casing. Those of `origin`, `visibility` and `abstractness` are the ones the database holds, in
+/// `store/results_tables.blood`.
+pub fn Vocabulary.values(v: Vocabulary, p: Property) -> Option<Vec<str>> {
+    match p {
+        .Category => {
+            let out: Vec<str> = []
+            for category in element_categories() { out.push(element_word(category)) }
+            .Some(out)
+        },
+        .Kind => {
+            let out: Vec<str> = []
+            for entry in v.elements.entries_cloned() { out.push(entry.1.clone()) }
+            .Some(out)
+        },
+        .Origin => .Some(["written", "generated", "synthesized"]),
+        .Visibility => .Some(["public", "module", "namespace", "subtypes", "private"]),
+        .Abstractness => .Some(["abstract", "open", "final"]),
+        .Name | .QualifiedName | .Path | .External | .Test | .Static | .Mutable | .Size | .Lines | .DepIn | .DepOut |
+        .Unresolved | .Cognitive | .FanIn | .FanOut | .Changes | .Reaching | .RecentChanges | .RecentReaching |
+        .Hotspot => .None,
+    }
+}
+
+/// Every label, to suggest from.
+priv fn label_words(v: Vocabulary) -> Vec<str> {
+    let out: Vec<str> = []
+    for category in element_categories() { out.push(element_word(category)) }
+    for entry in v.elements.entries_cloned() { out.push(entry.1.clone()) }
+    out
+}
+
+/// Every edge type, to suggest from.
+priv fn edge_type_words(v: Vocabulary) -> Vec<str> {
+    let out: Vec<str> = ["depends", "contains"]
+    for category in dependency_categories() { out.push(dependency_word(category)) }
+    for entry in v.dependencies.entries_cloned() { out.push(entry.1.clone()) }
+    out
+}
+
+/// A property of an element that a condition can read. All are neutral: no plugin adds one.
+@derive(Eq, Show, Copy)
+pub enum Property {
+    Name
+    QualifiedName
+    /// The file it is written in.
+    Path
+    Kind
+    Category
+    Origin
+    Visibility
+    Abstractness
+    External
+    Test
+    Static
+    Mutable
+    Size
+    Lines
+    DepIn
+    DepOut
+    Unresolved
+    Cognitive
+    FanIn
+    FanOut
+    Changes
+    Reaching
+    RecentChanges
+    RecentReaching
+    /// In per cent, from 0 to 100, as the page shows it.
+    Hotspot
+}
+
+@derive(Eq, Show, Copy)
+pub enum ValueType {
+    Text
+    Boolean
+    Integer
+    Decimal
+}
+
+priv fn properties() -> [Property; 25] {
+    [
+        .Name, .QualifiedName, .Path, .Kind, .Category, .Origin, .Visibility, .Abstractness, .External, .Test, .Static,
+        .Mutable, .Size, .Lines, .DepIn, .DepOut, .Unresolved, .Cognitive, .FanIn, .FanOut, .Changes, .Reaching,
+        .RecentChanges, .RecentReaching, .Hotspot,
+    ]
+}
+
+/// The property as a query writes it.
+pub fn Property.word(p: Property) -> str {
+    match p {
+        .Name => "name",
+        .QualifiedName => "qualifiedName",
+        .Path => "path",
+        .Kind => "kind",
+        .Category => "category",
+        .Origin => "origin",
+        .Visibility => "visibility",
+        .Abstractness => "abstractness",
+        .External => "external",
+        .Test => "test",
+        .Static => "static",
+        .Mutable => "mutable",
+        .Size => "size",
+        .Lines => "lines",
+        .DepIn => "depIn",
+        .DepOut => "depOut",
+        .Unresolved => "unresolved",
+        .Cognitive => "cognitive",
+        .FanIn => "fanIn",
+        .FanOut => "fanOut",
+        .Changes => "changes",
+        .Reaching => "reaching",
+        .RecentChanges => "recentChanges",
+        .RecentReaching => "recentReaching",
+        .Hotspot => "hotspot",
+    }
+}
+
+pub fn Property.value_type(p: Property) -> ValueType {
+    match p {
+        .Name | .QualifiedName | .Path | .Kind | .Category | .Origin | .Visibility | .Abstractness => .Text,
+        .External | .Test | .Static | .Mutable => .Boolean,
+        .Size | .Lines | .DepIn | .DepOut | .Unresolved | .Cognitive | .FanIn | .FanOut | .Changes | .Reaching =>
+            .Integer,
+        .RecentChanges | .RecentReaching | .Hotspot => .Decimal,
+    }
+}
+
+/// The property a query means by `name`, which is written exactly.
+pub fn property(name: str) -> Option<Property> {
+    for p in properties() {
+        if p.word() == name { return .Some(p) }
+    }
+    .None
+}
+
+/// Every property name, to suggest from.
+priv fn property_words() -> Vec<str> {
+    let out: Vec<str> = []
+    for p in properties() { out.push(p.word()) }
+    out
+}

@@ -546,6 +546,12 @@ So that they stay this fast:
 - **No sums for the declaration level.** Counted from the dependencies, its graph is inside the limit. Counted with
   plain joins it took 5 s.
 - **Ranges of ids only for the repository.** An external element is walked by `parent_id`.
+- **The key first, then the conditions.** A query looks up an element it found by the primary key in a subquery of its
+  own and applies the conditions outside it. With the category among them, PostgreSQL, without statistics of the
+  revision, took the index by category and read every element of it for each id: on the 23,000 elements of
+  `queries/repository_tests.blood` a query then ran past 1.5 s.
+- **The ids of a query's result go back as one array, read in one pass.** The page of them takes `id = ANY(...)` on the
+  primary key, not one probe for each id. The history that sorts a page is a plain join by its primary key. Measured below.
 
 ### Reading what was measured (2026-12-27)
 
@@ -566,6 +572,110 @@ each. "Unknown" is the large revision loaded after the last `ANALYZE`.
 No index is missing for these. One element of a revision without statistics is slow in the walk up to its ancestors,
 which takes 0.5 s of it; the reads of the measures take under 50 ms each there. `getRevision` was timed while it also
 counted unrelated parts, which the API no longer answers.
+
+### Queries of the query language (2026-12-28)
+
+A copy of the index of Toadie, Flow and Lettuce (27,698, 34,078 and 20,875 elements) in a throwaway database in memory,
+each query run by `aleph-api query`. The median of five runs after a first one, in ms, with the limits of 300,000 rows and
+2 s. The first run took at most 40 ms more.
+
+| Query | Toadie | Flow | Lettuce |
+|---|---|---|---|
+| Types up to 3 steps from the most depended-on type | 32 | 21 | 33 |
+| Types that call a `..Repository` and are no `..Service` | 5 | 5 | 5 |
+| Hard callables that change often | 3 | 4 | 3 |
+| Callables that nothing calls | 22 | 23 | 16 |
+| Callers up to 5 steps from a hard callable | 7 | 8 | 7 |
+| Module to module; package to package | 45; 29 | 54; 33 | 32; 26 |
+| Every type that calls a type | 142 | 165 | 81 |
+| Types that depend on each other | 328 | 427 | 210 |
+| Callables a module calls that do not call it | 326 | 392 | 196 |
+| Every pair of types up to 3 steps apart | refused | refused | refused |
+
+Two generated revisions of 392,640 elements and 3.2 million dependencies, one analyzed and one the statistics do not know.
+The two took about the same.
+
+| Query | Analyzed | Unknown |
+|---|---|---|
+| Types 1, 2 and 3 steps from an ordinary type (23, 750, 16,065 elements) | 6, 20, 375 | 6, 22, 402 |
+| Hard callables that change often (13,935) | 79 | 79 |
+| Callables that nothing calls (5,251) | 517 | 491 |
+| Packages and the hard callables in them (18,335) | 174 | 187 |
+| Types near a type with 370,000 incoming dependencies, even 1 step | refused | refused |
+| Module to module, package to package, any question with no narrow end | refused | refused |
+
+The generated code depends on everything at random, so it is harder than real code of that size: its sums by file are three
+quarters of its dependencies, against a quarter in the three projects. Whether a large real repository answers between
+packages is open until one is indexed.
+
+- **Start at the narrow end.** The callers of hard callables took over 2 s from the side of the callables, and 8 ms from
+  the hard ones.
+- **The time limit holds.** The largest statements a query could give, 0.5 MB, ended within 30 ms of it.
+
+### The page of a query's result (2026-12-28)
+
+`queryElements` with the largest result there is, 300,000 ids, from one revision of 303,000 generated elements beside
+another like it, each callable with a row of history, on a throwaway database in memory with the API's session settings,
+on a machine with a load of 10 to 16. Analyzed or not made no difference. Ranges of two runs each, in ms.
+
+| Read | Time |
+|---|---|
+| The query, `MATCH (f:callable) RETURN f` | 800 to 1,000 |
+| The counts | 180 to 250 |
+| A page by id, name, qualified name or cognitive | 190 to 290 |
+| Page 2,000 of 100 rows by `-name` | 330 to 390 |
+| A page by changes, hotspot or recent reaching | 530 to 800 |
+| The whole request, sorted by id | 1,070 to 1,560 |
+
+The statement of the counts has 600 ms and that of the page's rows 1 s, which the history sorts need. With one
+`LATERAL` probe for each id the counts and a page by name took 430 to 510 ms and a page by history 1,000 to 2,000 ms.
+The largest of the three projects above has 34,078 elements, a ninth of this.
+
+The page by history was timed with the elements and their history put beside each other and grouped by id. It is a plain
+`LEFT JOIN` now, which is simpler and no slower. In `psql`, on the same data at a load of 7 to 10, the join took 200 to
+230 ms with statistics (a hash join) against 330 to 420 ms for the grouped form, and 380 to 460 ms without (a probe of
+the primary key for each element) against 360 to 390 ms.
+
+### The picture of a query's result (2026-12-28)
+
+`queryGraph` with `limit=500`, on one generated revision of 306,032 elements (2 modules, 30 packages, 3,000 files, 3,000
+classes, 300,000 functions) with 4,001 external ones, 1.5 million dependencies and 311,611 sums by file, on a throwaway
+database in memory, in a test build, on a machine with a load of about 3. The whole request, once never analyzed and once
+analyzed, in ms. Rows are those the edges were made from; deep is how many nodes hold one id at most.
+
+| Nodes | Deep | Rows | Request |
+|---|---|---|---|
+| 2 modules | 1 | 308,611 sums | 340 to 360 |
+| 500 of 3,000 files | 1 | 10,959 sums | 45 to 70 |
+| 500 of 3,000 types | 1 | 159,259 dependencies | 360 to 480 |
+| 500 of 108,920 callables | 1 | 664 dependencies | 290 to 390 |
+| 500 of 6,033 modules, packages, files and types | 2 | 76,097 dependencies | 190 to 220 |
+| 500 of modules and types, the modules among them | | over 400,000 dependencies: no edges | 590 to 780 |
+
+- Given to the pairs of nodes in Blood, 160,000 rows take 30 ms. Read and decoded, 309,000 sums take 310 to 330 ms and
+  159,000 dependencies 300 to 420 ms, so the cap of 400,000 rows is not far from what the 600 ms of the statement allow.
+- The counts and the choice of the nodes pass over the whole result: 50 to 60 ms each at 109,000 elements, and the
+  counts 180 to 250 ms at 300,000 (above).
+- A repository of the design size has more sums by file than the cap, so the picture of its modules would come without
+  edges (`BACKLOG.md`).
+- The 500 nodes themselves were read in 1.3 s on a revision without statistics of its own: joined to their files,
+  PostgreSQL read the whole revision for each. Each file is now looked up by itself, 5 ms (`elements_of`, which
+  `getGraph` and the code map use too).
+
+**What the mapping costs at its worst.** It never waits, so no timeout ends it (`blood.md`), and what a row costs grows
+with the square of how deep the nodes nest: 250 functions one inside another, twice, with calls between the innermost,
+make 62,500 additions for each row. So it counts its work and gives up at 15,000,000 units (`MAX_MAPPING_WORK`), and the
+picture comes without edges. Measured in memory in the release build that serves, under a load of 7 to 26:
+
+| Step | Bounded by | At its worst |
+|---|---|---|
+| Which nodes hold each stretch of ids | the work limit; 500 nodes and 100,000 external ids | 1 ms for two chains of 250; 100,000 external ids 15 ms (test build). Its lists hold at most 15,000,000 numbers, 120 MB |
+| Rows of the same stretches added up | 400,000 rows | 40 to 50 ms (310 ms in a test build) |
+| Given to the pairs of nodes | the work limit, a unit taking 3 to 16 ns | under 250 ms |
+| Pairs put in order | 250,000 pairs | with the two steps before, 70 ms for 239,000 pairs from 400,000 rows |
+| The answer written | 5,000 edges of at most 27 counts each | 7.9 MB in 5 ms (23 ms in a test build) |
+
+400,000 rows between 504 nodes that nest five deep, every stretch another, take 5,300,000 units and 80 to 90 ms in all.
 
 ## How far syntax alone gets (2026-12-27)
 

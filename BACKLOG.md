@@ -6,6 +6,27 @@ notes, tests, and the reference docs.
 Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (proposed, not yet confirmed), `[parked]` or
 `[blocked]`. A proposed item enters as `[new]`; only the maintainer promotes it. A finished item is removed, not ticked.
 
+## Query language
+
+- [new] **Highlight what a query returns on the code map.**
+- [new] **Have the API say which element of the answer holds each node, so that a package can frame its types.** The
+  `parent` of a node is only its next coarser level, so the graph of a query frames no types with their package and no
+  methods with their file.
+- [new] **Leave out of "nothing calls it" what is called in another way.** On three projects 74 to 82% of the functions
+  without a caller are constructors and initialisers, since creating a type is stored on the type. Of a sample of the
+  rest, most are started by Ktor from `application.yaml`. A call of an overloaded function counts for the type around it.
+- [new] **Save queries, and build one without typing.** Toadie has both.
+- [new] **Find an element in the graph of a query and centre on it.** What depends on `EntityService` within 3 steps opens
+  on the dependents, with `EntityService` itself off the screen, and the whole picture is too small to read.
+- [new] **Count and sum in a query, and follow files that change together.** Left out of the first version.
+- [new] **Accept `LIMIT`, `OPTIONAL MATCH` and edges without a direction in a query.** Each is refused with a message of
+  its own.
+- [new] **Show the lines of code behind an edge in the graph of a query.** The places are looked up by level, and the
+  result of a query mixes levels.
+- [new] **Draw the edges of a query's picture of modules on a large repository.** They are made from the sums by file,
+  400,000 at most, and 300,000 generated elements already have 310,000. Where every node is a module the module sums
+  would do, or the sums could be added up in the database first.
+
 ## Languages and frameworks
 
 - [new] **Add Java as a language.** Enterprise code mixes Java and Kotlin in one repository, so names must
@@ -35,6 +56,9 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   call. kotlinc refuses the line too, so only code that does not compile is affected.
 - [new] **Follow what `this[0]` gives on a `List<T>` receiver.** A member of it stays unresolved, although the bound of
   `T` shows what it is.
+- [new] **Find an extension function that is declared inside a function.** Toadie's `call.setAttemptCookie(..)` in
+  `SsoRoutes.kt` calls the `fun ApplicationCall.setAttemptCookie` a few lines above it. Aleph names a member of Ktor's
+  `RoutingCall` that does not exist, as exact, which is a wrong answer and not a missing one.
 
 ### TypeScript and JavaScript
 
@@ -72,6 +96,13 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Coupling
 
+- [new] **Group strongly coupled elements in the dependency graph, and compare the groups with the packages and modules.**
+  The owner's idea: do the boundaries in the code match how it hangs together? The mismatches are the point: a file
+  whose ties go to another package, two packages that are one, one package that is several. Draw the groups with each
+  box in the colour of its real package, and switch between grouping by package and by coupling. Measure first: group
+  the files of Toadie, Flow and Lettuce and read about 20 mismatches against the code. Beware of shared code that ties
+  all together, of packages cut by layer (another design, not a fault), and of groups that change with a small change of
+  the code. Later the same from files that change together, kept as a second signal.
 - [new] **Show dependencies whose two ends change often but separately.** They are healthy boundaries, the other half of
   comparing dependencies with co-change (`model.md` section 4).
 - [new] **Count co-change by pull request too,** beside the count by commit and never added to it.
@@ -162,6 +193,8 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Give the worker and the database no way out.** Neither needs the network. If Blood's PostgreSQL driver speaks
   over a Unix socket, both can run with `network_mode: none`.
 - [new] **Limit the memory of the API.** Only the worker has a limit.
+- [new] **Record who uses up their query time.** An audit event with the user's id and nothing of the query, at most
+  once per user in a while.
 - [new] **Limit the walk up the scopes of an element from outside.** It recurses once for each level, and how deep the
   names of a library nest is chosen by the repository that imports them.
 - [new] **Test the analysis with files built to be slow or deep.** A file whose resolution is slow, with its time
@@ -201,12 +234,21 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Limit the heavy reads of one signed-in user.** The API answers one request at a time, so a loop over the
   largest graph or the places between two modules keeps it from everyone else, and a statement that ran past the 4
   seconds of its request runs on in the database for up to 5.
+- [new] **Limit the temporary files and memory of the database.** Neither has a limit in the Compose stack, and PostgreSQL
+  writes the whole text of a statement it cancels to its log, up to half a megabyte for the largest query.
 - [new] **Keep the element reads quick in a revision without statistics.** At 400,000 elements one element then takes
   0.3 to 0.7 s, most of it in the walk up to its ancestors, and a search by name 143 ms, against a few ms analyzed:
   `elements/repository.blood` still rests on the statistics.
 
 ## Web app
 
+- [new] **One switch between our own code and what is external, the same on every page.** The owner's rule: a dependency is
+  internal when both ends are written in the repository and external when one is not, both are worth knowing, and the
+  external ones must be easy to leave out everywhere. Today the graph, the query and the element list each keep a choice
+  of their own, and the panel of an element lists both kinds together with no filter.
+- [new] **Show who uses a library.** Pick `java.sql` or Exposed and see which packages and files touch it, and which of
+  them should not. A query answers it already: on Toadie only test code uses `java.sql`, and 19 packages use Exposed.
+  Packages of one library should be grouped under it: Toadie has 171 external packages and groups of packages.
 - [new] **Make a dense graph readable.** From about 300 elements or 1,500 dependencies the picture is faint lines. Try
   summing up by package, hiding weak dependencies, or another layout.
 - [new] **Let the element list be asked for everything under an element.** `parentId` reaches only direct children, and

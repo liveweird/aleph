@@ -124,6 +124,14 @@ describe("ApiError and helpers", () => {
     expect(new ApiError(500, { type: 42 }).type).toBeUndefined();
   });
 
+  test("retryAfter is the header's seconds, and nothing where it says none", () => {
+    const after = (value: string) => new ApiError(429, null, new Headers({ "Retry-After": value })).retryAfter;
+    expect(after("7")).toBe(7);
+    expect(after("Wed, 21 Oct 2026 07:28:00 GMT")).toBeUndefined();
+    expect(new ApiError(429, null, new Headers()).retryAfter).toBeUndefined();
+    expect(new ApiError(429, null).retryAfter).toBeUndefined();
+  });
+
   test("shouldRetryQuery never retries a 4xx other than 429 and caps transient retries at two", () => {
     expect(shouldRetryQuery(0, new ApiError(403, null))).toBe(false);
     expect(shouldRetryQuery(0, new ApiError(400, null))).toBe(false);
@@ -244,6 +252,14 @@ describe("authedFetch", () => {
     fetchMock().mockResolvedValueOnce(jsonResponse(403, {}));
     await authedFetch("/api/v1/thing");
     expect(getToken()).toBe("token-1");
+  });
+
+  test("an ApiError of a request carries the answer's Retry-After", async () => {
+    const spent = () => new Response("{}", { status: 429, headers: { "Retry-After": "3" } });
+    vi.stubGlobal("fetch", vi.fn(async () => spent()));
+    await expect(jsonRequest("/x")).rejects.toMatchObject({ status: 429, retryAfter: 3 });
+    await expect(voidRequest("/x")).rejects.toMatchObject({ retryAfter: 3 });
+    vi.unstubAllGlobals();
   });
 
   test("jsonRequest and voidRequest throw an ApiError carrying the problem body", async () => {

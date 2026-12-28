@@ -1,0 +1,71 @@
+namespace aleph_api
+
+priv fn parsed_arguments(words: str) -> str {
+    match query_arguments(std.text.split(words, " ").view_of()) {
+        .Some(asked) => "${asked.revision} ${asked.explain} ${asked.names} ${asked.rows}",
+        .None => "usage",
+    }
+}
+
+test "the arguments of the query command" {
+    for (words, wanted) in [
+        ("--revision 7", "7 false false 300000"),
+        ("--explain --revision 12 --names", "12 true true 300000"),
+        ("--revision 1 --explain", "1 true false 300000"),
+        ("--revision 1 --rows 1", "1 false false 1"),
+        ("--rows 2000000 --revision 1", "1 false false 2000000"),
+        ("--revision 1 --rows 0", "usage"),
+        ("--revision 1 --rows 2000001", "usage"),
+        ("--revision 1 --rows", "usage"),
+        ("--revision 1 --rows -1", "usage"),
+        ("--revision 1 --rows 99999999999999999999", "usage"),
+        ("", "usage"),
+        ("--revision", "usage"),
+        ("--revision 0", "usage"),
+        ("--revision -3", "usage"),
+        ("--revision seven", "usage"),
+        ("--revision 99999999999999999999", "usage"),
+        ("--names", "usage"),
+        ("--revision 3 --loud", "usage"),
+    ] {
+        let got = parsed_arguments(words)
+        std.test.assert_eq("$words gave: $got", got == wanted, true)
+    }
+}
+
+/// The lines of an answer without the time, which differs from run to run.
+priv fn command_lines(revision: i64, text: str, explain: bool, names: bool) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let asked = QueryArguments { revision, explain, names, rows: MAX_QUERY_ROWS }
+    let out: Vec<str> = []
+    for line in query_answer(asked, text, aleph.plugins.all().view_of())? {
+        if !line.starts_with("{\"milliseconds\":") { out.push(line.clone()) }
+    }
+    std.text.join(out, "\n")
+}
+
+@tag("db")
+test "the query command answers in JSON lines, with names only when asked" {
+    let config: Option<sql.pg.PoolConfig> = provide { std.sys.SystemEnv } { query_pool("t_query_command") }
+    let .Some(pool) = config else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(pool) } {
+        fresh_schema("t_query_command")?
+        let revision = query_revision("one")?
+        finish_query_world(revision, QueryDice { state: 1 }, 0, true)?
+        let text = "MATCH (t {name: 'Order'})-[:contains]->(m) RETURN m"
+        let plain = command_lines(revision, text, false, false)?
+        std.test.assert_eq("gave: $plain", plain == "{\"elements\":3}\n{\"stage\":1,\"work\":\"Seed\",\"read\":1,\"rows\":1}\n{\"stage\":2,\"work\":\"Hop\",\"read\":3,\"rows\":3}\n{\"stage\":3,\"work\":\"Result\",\"read\":3,\"rows\":3}", true)
+        let named = command_lines(revision, text, false, true)?
+        assert named.starts_with(plain)
+        assert std.text.contains(named, "{\"id\":6,\"name\":\"Line\",\"qualifiedName\":\"q.Line.6\"}")
+        assert !std.text.contains(plain, "Line")
+        assert std.text.contains(command_lines(revision, text, true, false)?, "{\"plan\":\"")
+        let refused = command_lines(revision, "MATCH (a) DELETE a", false, false)?
+        std.test.assert_eq("gave: $refused", refused.starts_with("{\"refused\":\"query\",\"code\":\"Unsupported\","), true)
+        assert std.text.contains(command_lines(revision, "MATCH (a:nothing) RETURN a", false, false)?, "\"code\":\"UnknownLabel\"")
+        assert command_lines(revision + 1_000, text, false, false)? == "{\"refused\":\"noSuchRevision\"}"
+        let few = QueryArguments { revision, explain: false, names: true, rows: 2 }
+        let cut = query_answer(few, text, aleph.plugins.all().view_of())?
+        assert cut.len() == 2 && cut[0] == "{\"refused\":\"tooBroad\",\"stage\":2,\"work\":\"Hop\"}"
+        sql.exec_script("DROP SCHEMA t_query_command CASCADE")?
+    }
+}

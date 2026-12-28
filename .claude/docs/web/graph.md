@@ -43,10 +43,40 @@ an element drives its colour and shape, and the exact kind is only ever shown as
 - **A panel waits 300 ms** after the selection, so that a double click reaches the element and not the panel's overlay.
   Closing it keeps the selection and gives the focus back.
 
+## The picture of a query (`components/QueryGraphView.tsx`)
+
+The same canvas, legend, filters, mark and panels as the graph of a scope; what both use is in `components/Graph*.tsx` and
+`hooks/useGraph*.ts`. The query chooses the elements, so there is no scope and no level.
+
+- **The filters of categories and kinds are the graph's own**, under the same keys, so the two pictures read alike.
+  **Candidates start switched off**, unlike in the graph of a scope: a query follows them only where it asks, and "nothing
+  calls it" would otherwise show calls. Where the text of the query names `candidate` or `any` they start on, and the
+  choice made there is kept apart. The switches for libraries and test code are the query's, shared with the list.
+- **Containment is no line**, and is read off frames made from each node's `parent` (`utils/queryFrames.ts`). The API
+  gives a parent only as far as the next coarser level: a method's is its outermost type, a type's its file, a file's its
+  package. So a type is framed with its methods, and a file or a package with the files or types they are the parent of,
+  where both are in the answer. **A package does not frame its types, nor a file its methods, nor a nested type its
+  own.** A lone element named like its file is not framed. Names are told apart within a frame, and frames of one name
+  are lengthened by what they lie in.
+- **The layout is packed** (`utils/graphPack.ts`): each connected group of elements and frames is laid out by itself and
+  the groups are set on shelves, those with lines first; elements with neither a line nor a frame make one block. A group
+  too large to read as one layered picture has its frames on shelves too, in the layered order from left to right. It
+  opens at the top left, not on the most connected element.
+- **What is not drawn is said** (`components/QueryGraphNotes.tsx`), the heaviest first and short sentences on one line:
+  left out by the two switches, a missing measure, lines not counted, more elements or lines than are drawn. A line's
+  panel has the counts and no places, which are asked by scope.
+- **How lines are read is the legend's**: dashed candidates, and that a line counts what is inside its ends. The second is
+  also said above the picture wherever one element of the answer may hold another (the levels differ), framed or not; the
+  first where the picture also says that no dependency was found.
+- **Opening an element's inside leaves the query** for the graph of that scope, with the focus on its breadcrumb; Back
+  returns to the query. An element with nothing inside to draw stays. The focus moves only as the move is made, not on a
+  reload of the entry. Inside test code or a library with its switch off the graph is empty, and offers the switch there.
+
 ## What a page passes in (`components/DependencyGraph.tsx`)
 
 The types are in `utils/graphModel.ts`.
 
+- `answer`: the picture of a query, see "The picture of a query" below.
 - `nodes`: `id`, `name`, `kind` (`<plugin>.<word>`), `kindLabel?`, `qualifiedName?`, `category`, `external`, `test`,
   `parent?: {id, name}`, `measures?`, and
   `context?: true` for an element outside the asked scope (drawn dashed; a click opens it instead of selecting it).
@@ -72,7 +102,7 @@ under a failure.
 
 ## Layout
 
-`utils/graphLayout.ts` runs dagre left to right, in a module worker (`utils/graphLayoutWorker.ts`), which the server's
+`utils/graphLayout.ts` (for a query part by part, see above) runs dagre left to right, in a module worker (`utils/graphLayoutWorker.ts`), which the server's
 `script-src 'self'` allows. `hooks/useGraphLayoutWorker.ts` gives it 30 s, replaces a stuck or dead worker, and computes
 on the main thread where there is no `Worker`.
 

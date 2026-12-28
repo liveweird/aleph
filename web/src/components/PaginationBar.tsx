@@ -11,18 +11,19 @@ export default function PaginationBar({
   onPageChange,
   onPageSizeChange,
 }: {
-  total: number;
+  /** Undefined where it is not known, and then not said. */
+  total: number | undefined;
   page: number;
   pageSize: number;
   onPageChange: (page: number) => void;
   onPageSizeChange: (size: number) => void;
 }) {
   const { t } = useTranslation();
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const totalPages = Math.max(1, Math.ceil((total ?? 0) / pageSize));
   return (
     <Group justify="space-between" align="center">
       <Text size="sm" c="dimmed">
-        {t("common.table.total", { count: total })}
+        {total !== undefined && t("common.table.total", { count: total })}
       </Text>
       <Group gap="sm" align="center">
         <Select

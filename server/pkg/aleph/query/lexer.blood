@@ -1,0 +1,311 @@
+/// The words and signs of a query. It works on the characters of the text, never on its bytes, so
+/// no place in the text can cut a character in two, and it takes at most `MAX_QUERY_LENGTH` of them.
+namespace aleph.query
+
+/// Stands for "past the end". No character has it.
+const END: u32 = 0x110000
+
+@derive(Eq, Show, Copy)
+priv enum TokenKind {
+    /// A name or a keyword: the parser tells them apart.
+    Word
+    /// A name in backticks.
+    Quoted
+    Text
+    Number
+    /// `$name`, which is refused where it stands.
+    Parameter
+    /// `=~`, refused likewise.
+    RegexMatch
+    LeftParen
+    RightParen
+    LeftBracket
+    RightBracket
+    LeftBrace
+    RightBrace
+    Colon
+    Comma
+    Dot
+    DotDot
+    Pipe
+    Star
+    Minus
+    Less
+    Greater
+    Equal
+    NotEqual
+    LessOrEqual
+    GreaterOrEqual
+    End
+}
+
+priv struct Token {
+    kind: TokenKind,
+    /// The word, the name or the string without its quotes, the number or the sign as written.
+    text: str,
+    span: Span,
+    /// The first character of it and the one after its last, counted in characters: two tokens
+    /// touch when one ends where the next starts, which is how an arrow is put together.
+    from: u64,
+    to: u64,
+}
+
+priv struct Scanner {
+    chars: Vec<u32>,
+    at: u64,
+    line: u64,
+    column: u64,
+}
+
+/// How many UTF-16 code units a character takes.
+priv fn units_of(c: u32) -> u64 { if c > 0xFFFF { 2 } else { 1 } }
+
+/// The characters of `text`, unless there are too many of them.
+priv fn characters(text: str) -> Vec<u32> fails { Diagnostic } {
+    let out: Vec<u32> = []
+    let units: u64 = 0
+    let line: u64 = 1
+    let column: u64 = 1
+    for c in text.chars() {
+        let code: u32 = c
+        let width = units_of(code)
+        if units + width > MAX_QUERY_LENGTH {
+            let here = Span { line, column, end_line: line, end_column: column + width }
+            fail refusal(.TooLong, .Some(.QueryText), "", here)
+        }
+        units += width
+        if code == '\n' {
+            line += 1
+            column = 1
+        } else {
+            column += width
+        }
+        out.push(code)
+    }
+    out
+}
+
+priv fn Scanner.peek(s: Scanner, ahead: u64) -> u32 { s.chars.get_cloned(s.at + ahead) ?? END }
+
+priv fn Scanner.advance(mut s: Scanner) -> u32 {
+    let c = s.peek(0)
+    if c == END { return c }
+    s.at += 1
+    if c == '\n' {
+        s.line += 1
+        s.column = 1
+    } else {
+        s.column += units_of(c)
+    }
+    c
+}
+
+/// An empty stretch at the place the scanner is at.
+priv fn Scanner.here(s: Scanner) -> Span {
+    Span { line: s.line, column: s.column, end_line: s.line, end_column: s.column }
+}
+
+/// From `start` to the place the scanner is at.
+priv fn Scanner.since(s: Scanner, start: Span) -> Span { start.until(s.here()) }
+
+priv fn is_word_start(c: u32) -> bool { c == '_' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') }
+
+priv fn is_digit(c: u32) -> bool { c >= '0' && c <= '9' }
+
+priv fn is_word_part(c: u32) -> bool { is_word_start(c) || is_digit(c) }
+
+/// The tokens of `text`, the last of them `End`.
+priv fn lex(text: str) -> Vec<Token> fails { Diagnostic } {
+    let s = Scanner { chars: characters(text)?, at: 0, line: 1, column: 1 }
+    let out: Vec<Token> = []
+    loop {
+        skip_blanks(mut s)?
+        if s.peek(0) == END { break }
+        out.push(token(mut s)?)
+    }
+    out.push(Token { kind: .End, text: "", span: s.here(), from: s.at, to: s.at })
+    out
+}
+
+/// Past blanks and comments.
+priv fn skip_blanks(mut s: Scanner) fails { Diagnostic } {
+    while s.peek(0) != END {
+        let c = s.peek(0)
+        if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+            let _ = s.advance()
+        } else if c == '/' && s.peek(1) == '/' {
+            while s.peek(0) != END && s.peek(0) != '\n' { let _ = s.advance() }
+        } else if c == '/' && s.peek(1) == '*' {
+            skip_comment(mut s)?
+        } else {
+            break
+        }
+    }
+}
+
+priv fn skip_comment(mut s: Scanner) fails { Diagnostic } {
+    let start = s.here()
+    let _ = s.advance()
+    let _ = s.advance()
+    while !(s.peek(0) == '*' && s.peek(1) == '/') {
+        if s.peek(0) == END { fail syntax(.UnclosedComment, "", s.since(start)) }
+        let _ = s.advance()
+    }
+    let _ = s.advance()
+    let _ = s.advance()
+}
+
+priv fn token(mut s: Scanner) -> Token fails { Diagnostic } {
+    let start = s.here()
+    let from = s.at
+    let c = s.peek(0)
+    let text = ""
+    let kind: TokenKind = .Word
+    if is_word_start(c) {
+        while is_word_part(s.peek(0)) { std.text.push_scalar(mut text, s.advance()) }
+    } else if is_digit(c) {
+        kind = .Number
+        number(mut s, mut text)
+    } else if c == '`' {
+        kind = .Quoted
+        text = quoted_name(mut s)?
+    } else if c == '\'' || c == '"' {
+        kind = .Text
+        text = quoted_string(mut s)?
+    } else if c == '$' && is_word_start(s.peek(1)) {
+        kind = .Parameter
+        std.text.push_scalar(mut text, s.advance())
+        while is_word_part(s.peek(0)) { std.text.push_scalar(mut text, s.advance()) }
+    } else {
+        kind = sign(mut s, mut text)?
+    }
+    Token { kind, text, span: s.since(start), from, to: s.at }
+}
+
+/// Digits, and a fraction when a digit follows the dot: `1..3` is two numbers.
+priv fn number(mut s: Scanner, mut text: str) {
+    while is_digit(s.peek(0)) { std.text.push_scalar(mut text, s.advance()) }
+    if s.peek(0) != '.' || !is_digit(s.peek(1)) { return }
+    std.text.push_scalar(mut text, s.advance())
+    while is_digit(s.peek(0)) { std.text.push_scalar(mut text, s.advance()) }
+}
+
+/// The name between backticks, where two of them stand for one.
+priv fn quoted_name(mut s: Scanner) -> str fails { Diagnostic } {
+    let start = s.here()
+    let _ = s.advance()
+    let text = ""
+    let units: u64 = 0
+    loop {
+        let here = s.here()
+        let c = s.advance()
+        if c == END { fail syntax(.UnclosedName, "", s.since(start)) }
+        if c == 0 { fail syntax(.IllegalCharacter, "", s.since(here)) }
+        if c == '`' {
+            if s.peek(0) != '`' { break }
+            let _ = s.advance()
+        }
+        units += units_of(c)
+        if units <= MAX_STRING_LENGTH { std.text.push_scalar(mut text, c) }
+    }
+    if units > MAX_STRING_LENGTH { fail refusal(.TooLong, .Some(.QuotedName), "", s.since(start)) }
+    text
+}
+
+priv fn quoted_string(mut s: Scanner) -> str fails { Diagnostic } {
+    let start = s.here()
+    let quote = s.advance()
+    let text = ""
+    let units: u64 = 0
+    loop {
+        let here = s.here()
+        let c = s.advance()
+        if c == END { fail syntax(.UnclosedString, "", s.since(start)) }
+        if c == quote { break }
+        if c == 0 { fail syntax(.IllegalCharacter, "", s.since(here)) }
+        let written = if c == '\\' { escaped(mut s, here)? } else { c }
+        units += units_of(written)
+        if units <= MAX_STRING_LENGTH { std.text.push_scalar(mut text, written) }
+    }
+    if units > MAX_STRING_LENGTH { fail refusal(.TooLong, .Some(.StringLiteral), "", s.since(start)) }
+    text
+}
+
+/// The character an escape stands for. `start` is the place of its backslash.
+priv fn escaped(mut s: Scanner, start: Span) -> u32 fails { Diagnostic } {
+    let c = s.advance()
+    if c == '\\' || c == '\'' || c == '"' { return c }
+    if c == 'n' { return '\n' }
+    if c == 't' { return '\t' }
+    if c == 'r' { return '\r' }
+    if c != 'u' { fail syntax(.BadEscape, "", s.since(start)) }
+    let code = code_unit(mut s, start)?
+    // Neither the NUL, which the database takes in no text, nor half of a pair is a character.
+    if code == 0 || (code >= 0xDC00 && code <= 0xDFFF) { fail syntax(.BadEscape, "", s.since(start)) }
+    if code < 0xD800 || code > 0xDBFF { return code }
+    if s.advance() != '\\' || s.advance() != 'u' { fail syntax(.BadEscape, "", s.since(start)) }
+    let low = code_unit(mut s, start)?
+    if low < 0xDC00 || low > 0xDFFF { fail syntax(.BadEscape, "", s.since(start)) }
+    0x10000 + (code - 0xD800) * 0x400 + (low - 0xDC00)
+}
+
+/// The four hexadecimal digits after `\u`.
+priv fn code_unit(mut s: Scanner, start: Span) -> u32 fails { Diagnostic } {
+    let code: u32 = 0
+    for _ in 0..4 {
+        let .Some(digit) = hex_digit(s.peek(0)) else { fail syntax(.BadEscape, "", s.since(start)) }
+        let _ = s.advance()
+        code = code * 16 + digit
+    }
+    code
+}
+
+priv fn hex_digit(c: u32) -> Option<u32> {
+    if is_digit(c) { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
+    if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10) }
+    .None
+}
+
+/// A sign of one or two characters.
+priv fn sign(mut s: Scanner, mut text: str) -> TokenKind fails { Diagnostic } {
+    let start = s.here()
+    let c = s.advance()
+    std.text.push_scalar(mut text, c)
+    let next = s.peek(0)
+    let pair: Option<TokenKind> = if c == '.' && next == '.' {
+        .Some(.DotDot)
+    } else if c == '<' && next == '=' {
+        .Some(.LessOrEqual)
+    } else if c == '<' && next == '>' {
+        .Some(.NotEqual)
+    } else if c == '>' && next == '=' {
+        .Some(.GreaterOrEqual)
+    } else if c == '!' && next == '=' {
+        .Some(.NotEqual)
+    } else if c == '=' && next == '~' {
+        .Some(.RegexMatch)
+    } else {
+        .None
+    }
+    if pair is .Some(kind) {
+        std.text.push_scalar(mut text, s.advance())
+        return kind
+    }
+    if c == '(' { return .LeftParen }
+    if c == ')' { return .RightParen }
+    if c == '[' { return .LeftBracket }
+    if c == ']' { return .RightBracket }
+    if c == '{' { return .LeftBrace }
+    if c == '}' { return .RightBrace }
+    if c == ':' { return .Colon }
+    if c == ',' { return .Comma }
+    if c == '.' { return .Dot }
+    if c == '|' { return .Pipe }
+    if c == '*' { return .Star }
+    if c == '-' { return .Minus }
+    if c == '<' { return .Less }
+    if c == '>' { return .Greater }
+    if c == '=' { return .Equal }
+    fail syntax(.IllegalCharacter, text, s.since(start))
+}

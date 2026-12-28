@@ -1,0 +1,109 @@
+namespace aleph.query
+
+/// The tokens of `text` but the last, each as its kind and its text.
+fn words_of(text: str) -> str {
+    let out: Vec<str> = []
+    match try lex(text) {
+        .Ok(tokens) => {
+            for t in tokens {
+                if !(t.kind is .End) { out.push("${t.kind}:${t.text}".replace("TokenKind.", "")) }
+            }
+        },
+        .Err(found) => return "refused ${shown_refusal(found)}",
+    }
+    std.text.join(out, " ")
+}
+
+test "names, numbers and signs are told apart" {
+    assert words_of("Match (a_1:b) 12 3.50 1..3") ==
+        "Word:Match LeftParen:( Word:a_1 Colon:: Word:b RightParen:) Number:12 Number:3.50 Number:1 DotDot:.. Number:3"
+    assert words_of("[]{},.|*-<>=") ==
+        "LeftBracket:[ RightBracket:] LeftBrace:{ RightBrace:} Comma:, Dot:. Pipe:| Star:* Minus:- NotEqual:<> Equal:="
+    assert words_of("<= >= != <> < > =~ $$name") ==
+        "LessOrEqual:<= GreaterOrEqual:>= NotEqual:!= NotEqual:<> Less:< Greater:> RegexMatch:=~ Parameter:$$name"
+    assert words_of("") == "" && words_of(" \t\r\n ") == ""
+}
+
+test "comments are blanks" {
+    assert words_of("a // b c\nd /* e\n f */ g //") == "Word:a Word:d Word:g"
+    assert words_of("a/**/b") == "Word:a Word:b"
+}
+
+test "a name in backticks holds anything, two backticks standing for one" {
+    assert words_of("`a.b c`") == "Quoted:a.b c"
+    assert words_of("`a``b`") == "Quoted:a`b"
+    assert words_of("``)") == "Quoted: RightParen:)"
+}
+
+test "a string takes both quotes and the escapes" {
+    assert words_of(r#"'a"b' "c'd""#) == "Text:a\"b Text:c'd"
+    assert words_of(r#"'\\\'\"\n\t\r'"#) == "Text:\\'\"\n\t\r"
+    assert words_of(r#"'\u0041\u00e9\u20AC'"#) == "Text:Aé€"
+    assert words_of(r#"'\uD83D\uDE00'"#) == "Text:😀"
+}
+
+test "what is not a word or a sign is refused where it stands" {
+    let cases: Vec<(str, str, str)> = [
+        ("a ; b", "Syntax IllegalCharacter", ";"),
+        ("a $$ b", "Syntax IllegalCharacter", "$$"),
+        ("a ! b", "Syntax IllegalCharacter", "!"),
+        ("a + b", "Syntax IllegalCharacter", "+"),
+        ("a é", "Syntax IllegalCharacter", "é"),
+        ("a 😀", "Syntax IllegalCharacter", "😀"),
+        ("a \u{0}", "Syntax IllegalCharacter", "\u{0}"),
+        ("a 'b\u{0}'", "Syntax IllegalCharacter", "\u{0}"),
+        ("a `b\u{0}`", "Syntax IllegalCharacter", "\u{0}"),
+        ("a 'bc", "Syntax UnclosedString", "'bc"),
+        ("a \"bc'", "Syntax UnclosedString", "\"bc'"),
+        ("a 'b\\", "Syntax BadEscape", "\\"),
+        ("a `bc", "Syntax UnclosedName", "`bc"),
+        ("a /* bc *", "Syntax UnclosedComment", "/* bc *"),
+        (r#"'x\q'"#, "Syntax BadEscape", r#"\q"#),
+        (r#"'x\u12'"#, "Syntax BadEscape", r#"\u12"#),
+        (r#"'x\u12G4'"#, "Syntax BadEscape", r#"\u12"#),
+        (r#"'\u0000'"#, "Syntax BadEscape", r#"\u0000"#),
+        (r#"'\uD800'"#, "Syntax BadEscape", r#"\uD800'"#),
+        (r#"'\uD800x'"#, "Syntax BadEscape", r#"\uD800x"#),
+        (r#"'\uD800\n'"#, "Syntax BadEscape", r#"\uD800\n"#),
+        (r#"'\uD800\u0041'"#, "Syntax BadEscape", r#"\uD800\u0041"#),
+        (r#"'\uDC00'"#, "Syntax BadEscape", r#"\uDC00"#),
+        (r#"'\uD800"#, "Syntax BadEscape", r#"\uD800"#),
+    ]
+    for case in cases { assert_refused(case.0, case.1, case.2) }
+}
+
+test "a position counts lines and UTF-16 code units" {
+    // The two characters above U+FFFF take two units each.
+    match try lex("'😀𝕏' é") {
+        .Ok(_) => assert false,
+        .Err(found) => assert found.span == Span { line: 1, column: 8, end_line: 1, end_column: 9 },
+    }
+    match try lex("a\n  /* 😀 */ ;") {
+        .Ok(_) => assert false,
+        .Err(found) => assert found.span == Span { line: 2, column: 12, end_line: 2, end_column: 13 },
+    }
+    let tokens = lex("`😀` x")?
+    assert tokens.len() == 3
+    assert tokens[0].span == Span { line: 1, column: 1, end_line: 1, end_column: 5 }
+    assert tokens[1].span == Span { line: 1, column: 6, end_line: 1, end_column: 7 }
+    // The end is after the last character, and tokens touch by characters, not by units.
+    assert tokens[2].span == Span { line: 1, column: 7, end_line: 1, end_column: 7 }
+    assert tokens[0].to == 3 && tokens[1].from == 4
+}
+
+test "a query and a string have a longest length, counted in UTF-16 code units" {
+    let longest = std.text.repeat(" ", MAX_QUERY_LENGTH)
+    assert words_of(longest) == ""
+    assert_refused("${longest}x", "TooLong QueryText", "x")
+    // One unit is left, and the character takes two.
+    let almost = std.text.repeat(" ", MAX_QUERY_LENGTH - 1)
+    assert_refused("${almost}😀", "TooLong QueryText", "😀")
+    assert_refused(std.text.repeat("a", 100_000), "TooLong QueryText", "a")
+
+    let full = std.text.repeat("a", MAX_STRING_LENGTH)
+    assert words_of("'$full'") == "Text:$full"
+    assert_refused("'a$full'", "TooLong StringLiteral", "'a$full'")
+    let pairs = std.text.repeat("😀", MAX_STRING_LENGTH / 2)
+    assert words_of("'$pairs'") == "Text:$pairs"
+    assert_refused("'a$pairs'", "TooLong StringLiteral", "'a$pairs'")
+}

@@ -1,9 +1,10 @@
 # Plugins
 
 Everything Aleph knows about a platform, a language or a framework is in its plugin. The core
-(`server/pkg/aleph/core`) names none of them, and neither do the worker and the two files that only put platforms
-together and say what one must answer (`plugins/join.blood`, `plugins/toolbox.blood`):
-`server/scripts/check-core-neutral.sh`, part of `make lint`, fails when one of these does. Tests outside the core may.
+(`server/pkg/aleph/core`) names none of them, and neither do the worker, the query language (`pkg/aleph/query`) and the
+two files that only put platforms together and say what one must answer (`plugins/join.blood`,
+`plugins/toolbox.blood`): `server/scripts/check-core-neutral.sh`, part of `make lint`, fails when one of these does.
+Tests outside the core may.
 
 **Built**: the vocabulary and the rules that check it, the reader of the syntax stream, two platforms and two languages.
 Everything under "Planned" is a design, not code.

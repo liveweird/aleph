@@ -40,4 +40,9 @@ describe("openingView", () => {
 
     expect(openingView(row, [], box, 0.65)!.y).toBe(GRAPH_NODE_HEIGHT / 2);
   });
+
+  test("opens a picture that is read from the top left there, whatever depends on what", () => {
+    const view = openingView(wide, [edge("a", "hub", 5), edge("hub", "b", 5)], box, 0.5, true)!;
+    expect(view).toEqual({ x: (box.width / 2 - 40) / 0.5, y: (box.height / 2 - 40) / 0.5 });
+  });
 });

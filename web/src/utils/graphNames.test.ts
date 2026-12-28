@@ -148,3 +148,20 @@ describe("the prefix a frame's packages share", () => {
     expect(framePrefixes([element("1", "app.http"), element("2", "app.users")]).size).toBe(0);
   });
 });
+
+describe("names told apart within their frames", () => {
+  const method = (id: string, type: string, name: string) =>
+    element(id, name, { qualifiedName: `app.${type}.${name}`, category: "CALLABLE", parent: { id: type, name: type } });
+
+  test("are the short ones on the boxes, and still the whole ones where a box is named alone", () => {
+    const names = [...nodeNames([method("1", "Order", "price"), method("2", "Item", "price"), method("3", "Item", "total")], true).values()];
+    expect(names.map((name) => name.text)).toEqual(["price", "price", "total"]);
+    expect(names.map((name) => name.full)).toEqual(["app.Order.price", "app.Item.price", "total"]);
+  });
+
+  test("are lengthened where two boxes of one frame read alike", () => {
+    const one = element("1", "run", { qualifiedName: "a.Job.run", category: "CALLABLE", parent: { id: "f", name: "Job.kt" } });
+    const two = element("2", "run", { qualifiedName: "a.Task.run", category: "CALLABLE", parent: { id: "f", name: "Job.kt" } });
+    expect([...nodeNames([one, two], true).values()].map((name) => name.text)).toEqual(["…Job.run", "…Task.run"]);
+  });
+});

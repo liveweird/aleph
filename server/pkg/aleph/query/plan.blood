@@ -1,0 +1,752 @@
+/// What a checked query asks of the database: the nodes it names and the stages that give them
+/// elements, one after another. Everything is resolved, so the SQL that runs it reads neither the text
+/// nor the vocabulary. How a plan is made: `.claude/docs/query-language.md`, "The plan".
+namespace aleph.query
+
+/// An end of an edge. A dependency runs from its source to its target, containment from the parent to
+/// the child.
+@derive(Eq, Show, Copy)
+pub enum End {
+    Source
+    Target
+}
+
+/// What an edge follows.
+@derive(Eq, Show)
+pub enum Relation {
+    /// Parent to direct child; to anything inside where `deep`.
+    Contains { deep: bool },
+    /// A dependency of one of these categories or kinds, of any where both are empty, and of one of
+    /// these certainties.
+    Dependency {
+        categories: Vec<aleph.core.DependencyCategory>,
+        kinds: Vec<str>,
+        certainties: Vec<aleph.core.Certainty>,
+    },
+}
+
+/// An edge between two nodes of the plan, each given by its number.
+@derive(Eq, Show)
+pub struct Link {
+    pub source: u64,
+    pub target: u64,
+    pub relation: Relation,
+    /// Whether every label of both ends is a module, a namespace or a file, so that the dependencies
+    /// summed by file say the same as the dependencies themselves. Never true of containment.
+    pub coarse: bool,
+}
+
+/// The steps of a path: the fewest, 0 or 1, and the most. A single edge is 1 to 1.
+@derive(Eq, Show, Copy)
+pub struct Steps {
+    pub min: u64,
+    pub max: u64,
+}
+
+/// A node of the query.
+@derive(Eq, Show)
+pub struct Slot {
+    /// As the query names it; none for a node without a variable.
+    pub variable: Option<str>,
+    /// Any of them; none means any element. The elements a path steps through carry them as well.
+    pub labels: Vec<Label>,
+}
+
+/// A property of the element of a node.
+@derive(Eq, Show, Copy)
+pub struct Field {
+    pub node: u64,
+    pub property: Property,
+}
+
+/// What a property is compared with.
+@derive(Eq, Show)
+pub enum Term {
+    Field(Field)
+    Value(Literal)
+}
+
+/// A condition. Where the property has a set of words, a text is in the casing of that set: a word of it
+/// as `Vocabulary.values` gives it, any other text in lower case.
+@derive(Eq, Show)
+pub enum Test {
+    Or(Vec<Test>)
+    And(Vec<Test>)
+    Not(Box<Test>)
+    Exists(Box<Subplan>)
+    /// Labels that only an `EXISTS` gives to a node of the query.
+    Labels { node: u64, labels: Vec<Label> }
+    Compare { op: Comparison, of: Field, to: Term }
+    Member { of: Field, values: Vec<Literal> }
+    Match { op: TextOperator, of: Field, text: str }
+    Null { of: Field, negated: bool }
+    /// A property of true or false, which holds where it is true.
+    Truth(Field)
+}
+
+/// The inside of an `EXISTS`: it holds where its stages give at least one row.
+@derive(Eq, Show)
+pub struct Subplan {
+    /// The nodes of the query that it reads, which have their element before its first stage.
+    pub given: Vec<u64>,
+    pub stages: Vec<Stage>,
+}
+
+@derive(Eq, Show)
+pub enum Work {
+    /// The elements of a node, the first of a plan. `tests` read this node alone.
+    Seed { node: u64, tests: Vec<Test> },
+    /// One edge, from the node at the other end to the node at `found`, which had no element before.
+    /// Where `bare`, the found node asks nothing: it has no label and no test and nothing reads it, so
+    /// that there is such an edge is the whole question, and no walk up to what holds its end is needed.
+    Hop { link: Link, found: End, bare: bool, tests: Vec<Test> },
+    /// The edge repeated. `tests` hold for the element the path ends at, not for those in between.
+    Path { link: Link, found: End, steps: Steps, tests: Vec<Test> },
+    /// An edge, or a path, between two nodes that both have their element.
+    Check { link: Link, steps: Steps },
+    /// Conditions on several nodes, once all of them have their element. In a `Subplan` also those that
+    /// read only what it is given.
+    Filter { tests: Vec<Test> },
+    /// The elements of each of these nodes, together.
+    Result { returned: Vec<u64> },
+}
+
+@derive(Eq, Show)
+pub struct Stage {
+    pub work: Work,
+    /// The nodes that have an element after this stage.
+    pub bound: Vec<u64>,
+    /// Those of `bound` that a later stage reads: all that a row has to carry.
+    pub needed: Vec<u64>,
+}
+
+@derive(Eq, Show)
+pub struct Plan {
+    /// Every node; its number is its place here. Those of the `MATCH` clauses come first, in the order
+    /// of their first mention, then those that only an `EXISTS` has.
+    pub nodes: Vec<Slot>,
+    /// The first is a `Seed` and the last the `Result`.
+    pub stages: Vec<Stage>,
+}
+
+@derive(Eq, Show)
+pub enum PlanError {
+    /// The query does not check clean: what `check` finds.
+    Refused(Vec<Diagnostic>)
+    /// A node, an edge or a condition of a checked query was left out: a fault of the planner.
+    Incomplete
+}
+
+/// A variable and the number of its node.
+priv struct Named {
+    name: str,
+    node: u64,
+}
+
+/// A condition with the nodes it reads.
+priv struct Conjunct {
+    holds: Test,
+    reads: Vec<u64>,
+}
+
+priv struct Walk {
+    link: Link,
+    steps: Steps,
+}
+
+/// The edges and conditions to put in order, of the query or of one `EXISTS`.
+priv struct Parts {
+    links: Vec<Walk>,
+    conjuncts: Vec<Conjunct>,
+}
+
+/// How far the ordering has come.
+priv struct Order {
+    bound: Vec<u64>,
+    /// The edges and the conditions that have their stage, by their places in `Parts`.
+    walked: Vec<u64>,
+    tested: Vec<u64>,
+    stages: Vec<Stage>,
+}
+
+/// The plan of a query. One that does not check clean is refused with what `check` finds.
+pub fn plan(query: Query, vocabulary: Vocabulary) -> Plan fails { PlanError } {
+    let findings = check(query, vocabulary)
+    if findings.len() > 0 { fail .Refused(findings) }
+    let nodes: Vec<Slot> = []
+    let names: Vec<Named> = []
+    let placed: Vec<Vec<u64>> = []
+    // How many names each clause sees: its own and those before it.
+    let seen: Vec<u64> = []
+    for clause in query.clauses {
+        for pattern in clause.patterns { placed.push(place(mut nodes, mut names, vocabulary, pattern, 0)) }
+        seen.push(names.len())
+    }
+    let outer = nodes.len()
+    let parts = Parts { links: [], conjuncts: [] }
+    let pattern_at: u64 = 0
+    for i in 0..query.clauses.len() {
+        let .Some(clause) = query.clauses.get_view(i) else { continue }
+        for pattern in clause.patterns {
+            let .Some(at) = placed.get_view(pattern_at) else { fail .Incomplete }
+            pattern_at += 1
+            read_pattern(mut parts, vocabulary, nodes, pattern, at)?
+        }
+        if clause.condition is .Some(condition) {
+            let scope: Vec<Named> = []
+            let visible = seen.get_cloned(i) ?? 0
+            for n in 0..visible {
+                let .Some(named) = names.get_view(n) else { continue }
+                scope.push(Named { name: named.name.clone(), node: named.node })
+            }
+            read_condition(mut parts.conjuncts, mut nodes, scope, vocabulary, condition)?
+        }
+    }
+    let stages = arrange(nodes, parts, [], outer)?
+    let returned = answered(query.returns, nodes, names, outer)?
+    let every: Vec<u64> = []
+    for node in 0..outer { every.push(node) }
+    stages.push(Stage { work: .Result { returned }, bound: every, needed: [] })
+    settle(mut stages)
+    mark_bare(mut stages, nodes)
+    Plan { nodes, stages }
+}
+
+priv fn node_named(names: Vec<Named>, name: str) -> Option<u64> {
+    for named in names {
+        if named.name == name { return .Some(named.node) }
+    }
+    .None
+}
+
+/// The labels a node is written with, each once.
+priv fn labels_of(vocabulary: Vocabulary, node: Node) -> Vec<Label> {
+    let out: Vec<Label> = []
+    for name in node.labels {
+        if vocabulary.label(name.text) is .Some(label) && !out.contains(label) { out.push(label) }
+    }
+    out
+}
+
+/// The numbers of the nodes of a pattern, new ones for those not seen before. A variable takes the
+/// labels of its first mention that has some, unless its node is before `own`: the nodes of the query
+/// keep their labels, whatever an `EXISTS` says of them.
+priv fn place(
+    mut nodes: Vec<Slot>, mut names: Vec<Named>, vocabulary: Vocabulary, pattern: Pattern, own: u64,
+) -> Vec<u64> {
+    let at: Vec<u64> = []
+    for node in pattern.nodes {
+        let labels = labels_of(vocabulary, node)
+        let variable: Option<str> = if node.variable is .Some(v) { .Some(v.text.clone()) } else { .None }
+        let known: Option<u64> = if variable is .Some(name) { node_named(names, name) } else { .None }
+        if known is .Some(number) {
+            at.push(number)
+            let unlabelled = number >= own && number < nodes.len() && nodes[number].labels.len() == 0
+            if unlabelled { nodes[number].labels = labels }
+            continue
+        }
+        if variable is .Some(name) { names.push(Named { name: name.clone(), node: nodes.len() }) }
+        at.push(nodes.len())
+        nodes.push(Slot { variable, labels })
+    }
+    at
+}
+
+/// The edges of a pattern and the conditions of its property maps. `nodes` have the labels of every
+/// mention by now.
+priv fn read_pattern(
+    mut parts: Parts, vocabulary: Vocabulary, nodes: Vec<Slot>, pattern: Pattern, at: Vec<u64>,
+) fails { PlanError } {
+    for i in 0..pattern.nodes.len() {
+        let .Some(node) = pattern.nodes.get_view(i) else { continue }
+        let .Some(number) = at.get_cloned(i) else { fail .Incomplete }
+        for entry in node.properties {
+            let p = property_named(entry.property)?
+            let value = settled(vocabulary, p, entry.value.literal)
+            let of = Field { node: number, property: p }
+            add(mut parts.conjuncts, .Compare { op: .Equal, of, to: .Value(value) })
+        }
+    }
+    for i in 0..pattern.edges.len() {
+        let .Some(edge) = pattern.edges.get_view(i) else { continue }
+        let .Some(left) = at.get_cloned(i) else { fail .Incomplete }
+        let .Some(right) = at.get_cloned(i + 1) else { fail .Incomplete }
+        let relation = relation_of(vocabulary, edge)?
+        let coarse = relation is .Dependency { .. } && is_coarse(vocabulary, nodes, left) && is_coarse(vocabulary, nodes, right)
+        let link = match edge.direction {
+            .Right => Link { source: left, target: right, relation, coarse },
+            .Left => Link { source: right, target: left, relation, coarse },
+        }
+        let steps = match (link.relation, edge.range) {
+            (.Dependency { .. }, .Some(range)) => Steps { min: range.min, max: range.max },
+            // Containment at any depth is one edge of another relation, not a path.
+            _ => Steps { min: 1, max: 1 },
+        }
+        parts.links.push(Walk { link, steps })
+    }
+}
+
+/// Whether the node has labels, each of them a module, a namespace or a file.
+priv fn is_coarse(vocabulary: Vocabulary, nodes: Vec<Slot>, node: u64) -> bool {
+    let .Some(slot) = nodes.get_view(node) else { return false }
+    for label in slot.labels {
+        let .Some(category) = vocabulary.category_of(label) else { return false }
+        if !(category is .Module | .Namespace | .File) { return false }
+    }
+    slot.labels.len() > 0
+}
+
+priv fn relation_of(vocabulary: Vocabulary, edge: Edge) -> Relation fails { PlanError } {
+    let categories: Vec<aleph.core.DependencyCategory> = []
+    let kinds: Vec<str> = []
+    let every = edge.types.len() == 0
+    let contains = false
+    for name in edge.types {
+        match vocabulary.edge_type(name.text) {
+            .Some(.Contains) => contains = true,
+            .Some(.Depends) => every = true,
+            .Some(.Category(category)) => if !categories.contains(category) { categories.push(category) },
+            .Some(.Kind(id)) => if !kinds.contains(id) { kinds.push(id) },
+            .None => fail .Incomplete,
+        }
+    }
+    if contains { return .Contains { deep: edge.range.is_some() } }
+    if every {
+        categories = []
+        kinds = []
+    }
+    let word: Option<str> = if edge.certainty is .Some(name) { .Some(name.text.clone()) } else { .None }
+    let .Some(certainties) = certainty_set(word) else { fail .Incomplete }
+    .Dependency { categories, kinds, certainties }
+}
+
+priv fn property_named(name: Name) -> Property fails { PlanError } {
+    let .Some(found) = property(name.text) else { fail .Incomplete }
+    found
+}
+
+priv fn field_of(scope: Vec<Named>, reference: PropertyRef) -> Field fails { PlanError } {
+    let .Some(node) = node_named(scope, reference.variable.text) else { fail .Incomplete }
+    Field { node, property: property_named(reference.property)? }
+}
+
+/// A literal as it is compared with `p`. Where `p` has a set of words, the database holds them in a
+/// casing of its own, so a text is brought to one form here.
+priv fn settled(vocabulary: Vocabulary, p: Property, literal: Literal) -> Literal {
+    let .Some(words) = vocabulary.values(p) else { return literal.clone() }
+    let .Text(written) = literal else { return literal.clone() }
+    let folded = std.text.lower(written)
+    for word in words {
+        if std.text.lower(word) == folded { return .Text(word.clone()) }
+    }
+    .Text(folded)
+}
+
+priv fn add(mut conjuncts: Vec<Conjunct>, move holds: Test) {
+    let reads: Vec<u64> = []
+    test_reads(holds, mut reads)
+    conjuncts.push(Conjunct { holds, reads })
+}
+
+/// A condition as conjuncts: an `AND` is split, anything else stays whole.
+priv fn read_condition(
+    mut conjuncts: Vec<Conjunct>, mut nodes: Vec<Slot>, scope: Vec<Named>, vocabulary: Vocabulary, condition: Condition,
+) fails { PlanError } {
+    if condition is .And(parts) {
+        for part in parts { read_condition(mut conjuncts, mut nodes, scope, vocabulary, part)? }
+        return
+    }
+    add(mut conjuncts, resolve(mut nodes, scope, vocabulary, condition)?)
+}
+
+priv fn resolve(
+    mut nodes: Vec<Slot>, scope: Vec<Named>, vocabulary: Vocabulary, condition: Condition,
+) -> Test fails { PlanError } {
+    match condition {
+        .Or(parts) => .Or(resolve_each(mut nodes, scope, vocabulary, parts)?),
+        .And(parts) => .And(resolve_each(mut nodes, scope, vocabulary, parts)?),
+        .Not(inner) => .Not(Box.new(resolve(mut nodes, scope, vocabulary, inner.view())?)),
+        .Exists(block) => .Exists(Box.new(subplan(mut nodes, scope, vocabulary, block.view())?)),
+        .Compare { op, left, right } => compared(scope, vocabulary, op, left, right)?,
+        .Member { property, values } => {
+            let of = field_of(scope, property)?
+            let settled_values: Vec<Literal> = []
+            for value in values { settled_values.push(settled(vocabulary, of.property, value.literal)) }
+            .Member { of, values: settled_values }
+        },
+        .Match { op, property, value } => {
+            let of = field_of(scope, property)?
+            let .Text(text) = settled(vocabulary, of.property, value.literal) else { fail .Incomplete }
+            .Match { op, of, text }
+        },
+        .Null { property, negated } => .Null { of: field_of(scope, property)?, negated },
+        .Truth(property) => .Truth(field_of(scope, property)?),
+    }
+}
+
+priv fn resolve_each(
+    mut nodes: Vec<Slot>, scope: Vec<Named>, vocabulary: Vocabulary, parts: Vec<Condition>,
+) -> Vec<Test> fails { PlanError } {
+    let out: Vec<Test> = []
+    for part in parts { out.push(resolve(mut nodes, scope, vocabulary, part)?) }
+    out
+}
+
+/// With the property on the left.
+priv fn compared(
+    scope: Vec<Named>, vocabulary: Vocabulary, op: Comparison, left: Operand, right: Operand,
+) -> Test fails { PlanError } {
+    match (left, right) {
+        (.Property(a), .Property(b)) => .Compare { op, of: field_of(scope, a)?, to: .Field(field_of(scope, b)?) },
+        (.Property(a), .Value(value)) => {
+            let of = field_of(scope, a)?
+            .Compare { op, of, to: .Value(settled(vocabulary, of.property, value.literal)) }
+        },
+        (.Value(value), .Property(a)) => {
+            let of = field_of(scope, a)?
+            .Compare { op: mirrored(op), of, to: .Value(settled(vocabulary, of.property, value.literal)) }
+        },
+        (.Value(_), .Value(_)) => fail .Incomplete,
+    }
+}
+
+priv fn add_once(mut out: Vec<u64>, node: u64) {
+    if !out.contains(node) { out.push(node) }
+}
+
+/// Adds to `out` the numbers of the nodes a condition reads, each once.
+pub fn test_reads(holds: Test, mut out: Vec<u64>) {
+    match holds {
+        .Or(parts) | .And(parts) => {
+            for part in parts { test_reads(part, mut out) }
+        },
+        .Not(inner) => test_reads(inner.view(), mut out),
+        .Exists(boxed) => {
+            let sub = boxed.view()
+            for node in sub.given { add_once(mut out, node) }
+        },
+        .Labels { node, .. } => add_once(mut out, node),
+        .Compare { of, to, .. } => {
+            add_once(mut out, of.node)
+            if to is .Field(other) { add_once(mut out, other.node) }
+        },
+        .Member { of, .. } | .Match { of, .. } | .Null { of, .. } | .Truth(of) => add_once(mut out, of.node),
+    }
+}
+
+/// The inside of an `EXISTS`: what it names that the query does not is new, and what it says of the
+/// nodes of the query holds only inside it. The parser refuses an `EXISTS` inside one.
+priv fn subplan(
+    mut nodes: Vec<Slot>, scope: Vec<Named>, vocabulary: Vocabulary, block: Block,
+) -> Subplan fails { PlanError } {
+    let first_own = nodes.len()
+    let names: Vec<Named> = []
+    for named in scope { names.push(Named { name: named.name.clone(), node: named.node }) }
+    let placed: Vec<Vec<u64>> = []
+    for pattern in block.patterns { placed.push(place(mut nodes, mut names, vocabulary, pattern, first_own)) }
+    let parts = Parts { links: [], conjuncts: [] }
+    let given: Vec<u64> = []
+    for i in 0..block.patterns.len() {
+        let .Some(pattern) = block.patterns.get_view(i) else { continue }
+        let .Some(at) = placed.get_view(i) else { fail .Incomplete }
+        for n in 0..pattern.nodes.len() {
+            let .Some(number) = at.get_cloned(n) else { fail .Incomplete }
+            if number >= first_own { continue }
+            add_once(mut given, number)
+            let .Some(node) = pattern.nodes.get_view(n) else { continue }
+            let .Some(slot) = nodes.get_view(number) else { fail .Incomplete }
+            let labels = labels_of(vocabulary, node)
+            if labels.len() > 0 && !same_labels(labels, slot.labels) {
+                add(mut parts.conjuncts, .Labels { node: number, labels })
+            }
+        }
+        read_pattern(mut parts, vocabulary, nodes, pattern, at)?
+    }
+    if block.condition is .Some(condition) {
+        read_condition(mut parts.conjuncts, mut nodes, names, vocabulary, condition)?
+    }
+    for conjunct in parts.conjuncts {
+        for node in conjunct.reads {
+            if node < first_own { add_once(mut given, node) }
+        }
+    }
+    given.sort()
+    let stages = arrange(nodes, parts, given, first_own)?
+    settle(mut stages)
+    mark_bare(mut stages, nodes)
+    Subplan { given, stages }
+}
+
+priv fn same_labels(a: Vec<Label>, b: Vec<Label>) -> bool {
+    if a.len() != b.len() { return false }
+    for label in a {
+        if !b.contains(label.clone()) { return false }
+    }
+    true
+}
+
+/// Puts the edges and conditions in order. With nothing given, the most constrained node is read first;
+/// from there, an edge between two nodes that have their element is checked at once, and else the edge
+/// to the most constrained next node is followed. Ties go to the node, then to the edge, that stands
+/// first in the text. `local` is the number of the first node that is not the query's own, or the
+/// count of the query's.
+priv fn arrange(nodes: Vec<Slot>, parts: Parts, given: Vec<u64>, local: u64) -> Vec<Stage> fails { PlanError } {
+    let order = Order { bound: given.clone(), walked: [], tested: [], stages: [] }
+    if given.len() == 0 {
+        let first = anchor(nodes, parts.conjuncts, local)
+        let tests = take_tests(mut order, parts.conjuncts, first)
+        order.bound.push(first)
+        push_stage(mut order, .Seed { node: first, tests })
+    }
+    push_filter(mut order, parts.conjuncts)
+    loop {
+        if check_next(mut order, parts.links) { continue }
+        if !follow_next(mut order, nodes, parts) { break }
+        push_filter(mut order, parts.conjuncts)
+    }
+    if order.walked.len() != parts.links.len() || order.tested.len() != parts.conjuncts.len() { fail .Incomplete }
+    let Order { stages, .. } = move order
+    stages
+}
+
+priv fn push_stage(mut order: Order, move work: Work) {
+    let bound: Vec<u64> = order.bound.clone()
+    bound.sort()
+    order.stages.push(Stage { work, bound, needed: [] })
+}
+
+/// The conditions on `node` alone, which go into the stage that gives it its element.
+priv fn take_tests(mut order: Order, conjuncts: Vec<Conjunct>, node: u64) -> Vec<Test> {
+    let out: Vec<Test> = []
+    for i in 0..conjuncts.len() {
+        let .Some(conjunct) = conjuncts.get_view(i) else { continue }
+        if order.tested.contains(i) || conjunct.reads.len() != 1 || !conjunct.reads.contains(node) { continue }
+        order.tested.push(i)
+        out.push(conjunct.holds.clone())
+    }
+    out
+}
+
+/// The conditions whose nodes all have their element by now.
+priv fn push_filter(mut order: Order, conjuncts: Vec<Conjunct>) {
+    let tests: Vec<Test> = []
+    for i in 0..conjuncts.len() {
+        let .Some(conjunct) = conjuncts.get_view(i) else { continue }
+        if order.tested.contains(i) || !all_bound(conjunct.reads, order.bound) { continue }
+        order.tested.push(i)
+        tests.push(conjunct.holds.clone())
+    }
+    if tests.len() > 0 { push_stage(mut order, .Filter { tests }) }
+}
+
+priv fn all_bound(reads: Vec<u64>, bound: Vec<u64>) -> bool {
+    for node in reads {
+        if !bound.contains(node) { return false }
+    }
+    true
+}
+
+priv fn check_next(mut order: Order, links: Vec<Walk>) -> bool {
+    for i in 0..links.len() {
+        let .Some(walk) = links.get_view(i) else { continue }
+        if order.walked.contains(i) { continue }
+        if !order.bound.contains(walk.link.source) || !order.bound.contains(walk.link.target) { continue }
+        order.walked.push(i)
+        push_stage(mut order, .Check { link: walk.link.clone(), steps: walk.steps })
+        return true
+    }
+    false
+}
+
+/// An edge to follow, with what it finds and how constrained that node is.
+@derive(Copy)
+priv struct Next {
+    edge: u64,
+    node: u64,
+    found: End,
+    rank: (u64, u64),
+}
+
+priv fn follow_next(mut order: Order, nodes: Vec<Slot>, parts: Parts) -> bool {
+    let best: Option<Next> = .None
+    for i in 0..parts.links.len() {
+        let .Some(walk) = parts.links.get_view(i) else { continue }
+        if order.walked.contains(i) { continue }
+        let from_source = order.bound.contains(walk.link.source)
+        let from_target = order.bound.contains(walk.link.target)
+        if from_source == from_target { continue }
+        let node = if from_source { walk.link.target } else { walk.link.source }
+        let found: End = if from_source { .Target } else { .Source }
+        let next = Next { edge: i, node, found, rank: rank(nodes, parts.conjuncts, node) }
+        if best is .Some(b) && (b.rank, b.node) <= (next.rank, next.node) { continue }
+        best = .Some(next)
+    }
+    let .Some(next) = best else { return false }
+    let .Some(walk) = parts.links.get_view(next.edge) else { return false }
+    let tests = take_tests(mut order, parts.conjuncts, next.node)
+    order.bound.push(next.node)
+    order.walked.push(next.edge)
+    let link = walk.link.clone()
+    let steps = walk.steps
+    if steps.min == 1 && steps.max == 1 {
+        push_stage(mut order, .Hop { link, found: next.found, bare: false, tests })
+    } else {
+        push_stage(mut order, .Path { link, found: next.found, steps, tests })
+    }
+    true
+}
+
+/// The most constrained of the query's own nodes, the first in the text among equals.
+priv fn anchor(nodes: Vec<Slot>, conjuncts: Vec<Conjunct>, local: u64) -> u64 {
+    let best: u64 = 0
+    let lowest = rank(nodes, conjuncts, 0)
+    for node in 1..local {
+        let found = rank(nodes, conjuncts, node)
+        if found < lowest {
+            best = node
+            lowest = found
+        }
+    }
+    best
+}
+
+/// How few elements a node can be expected to have, the fewest first. By what it is named or is: 0
+/// for a name it equals, 1 a qualified name, 2 a part of a name, 3 an exact kind, 4 a category, 5
+/// nothing of those. Among equals by its own conditions, as `narrowing` puts them.
+priv fn rank(nodes: Vec<Slot>, conjuncts: Vec<Conjunct>, node: u64) -> (u64, u64) {
+    let best = if nodes.get_view(node) is .Some(slot) { label_rank(slot.labels) } else { 5 }
+    let step: u64 = 2
+    for conjunct in conjuncts {
+        if conjunct.reads.len() != 1 || !conjunct.reads.contains(node) { continue }
+        let found = test_rank(conjunct.holds)
+        if found < best { best = found }
+        let narrow = narrowing(conjunct.holds)
+        if narrow < step { step = narrow }
+    }
+    (best, step)
+}
+
+/// How much a condition on one node can be expected to leave out: 0 for much, which is an equality or
+/// `IN` on what is no flag, a number compared by size with a value, and a part of a text; 1 for any
+/// other; 2 for `NOT EXISTS`, which leaves in nearly everything and costs a probe of each.
+priv fn narrowing(holds: Test) -> u64 {
+    match holds {
+        .Compare { op, of, to } => {
+            if !(to is .Value(_)) { return 1 }
+            let kind = of.property.value_type()
+            let much = match op {
+                .Equal => !(kind is .Boolean),
+                .NotEqual => false,
+                .Less | .LessOrEqual | .Greater | .GreaterOrEqual => kind is .Integer | .Decimal,
+            }
+            if much { 0 } else { 1 }
+        },
+        .Member { .. } | .Match { .. } => 0,
+        .Not(inner) => if inner.view() is .Exists(_) { 2 } else { 1 },
+        .Or(_) | .And(_) | .Exists(_) | .Labels { .. } | .Null { .. } | .Truth(_) => 1,
+    }
+}
+
+priv fn label_rank(labels: Vec<Label>) -> u64 {
+    if labels.len() == 0 { return 5 }
+    for label in labels {
+        if label is .Category(_) { return 4 }
+    }
+    3
+}
+
+priv fn equality_rank(p: Property) -> u64 {
+    match p {
+        .Name => 0,
+        .QualifiedName => 1,
+        .Kind => 3,
+        .Category => 4,
+        _ => 5,
+    }
+}
+
+priv fn test_rank(holds: Test) -> u64 {
+    match holds {
+        .Compare { op, of, to } => if op is .Equal && to is .Value(_) { equality_rank(of.property) } else { 5 },
+        .Member { of, .. } => equality_rank(of.property),
+        .Match { of, .. } => if of.property is .Name { 2 } else { 5 },
+        .Or(_) | .And(_) | .Not(_) | .Exists(_) | .Labels { .. } | .Null { .. } | .Truth(_) => 5,
+    }
+}
+
+/// The numbers of the nodes a stage reads.
+priv fn work_reads(work: Work, mut out: Vec<u64>) {
+    match work {
+        .Seed { tests, .. } | .Filter { tests } => {
+            for holds in tests { test_reads(holds, mut out) }
+        },
+        .Hop { link, tests, .. } | .Path { link, tests, .. } => {
+            add_once(mut out, link.source)
+            add_once(mut out, link.target)
+            for holds in tests { test_reads(holds, mut out) }
+        },
+        .Check { link, .. } => {
+            add_once(mut out, link.source)
+            add_once(mut out, link.target)
+        },
+        .Result { returned } => {
+            for node in returned { add_once(mut out, node) }
+        },
+    }
+}
+
+/// Says of each stage which nodes a later one still reads.
+priv fn settle(mut stages: Vec<Stage>) {
+    let later: Vec<u64> = []
+    let count = stages.len()
+    for back in 0..count {
+        let i = count - 1 - back
+        let needed: Vec<u64> = []
+        for node in stages[i].bound {
+            if later.contains(node) { needed.push(node) }
+        }
+        stages[i].needed = needed
+        work_reads(stages[i].work, mut later)
+    }
+}
+
+/// Whether the node a hop finds asks nothing of its element.
+priv fn asks_nothing(nodes: Vec<Slot>, stage: Stage) -> bool {
+    let .Hop { link, found, tests, .. } = stage.work else { return false }
+    if !(link.relation is .Dependency { .. }) || tests.len() > 0 { return false }
+    let node = match found {
+        .Source => link.source,
+        .Target => link.target,
+    }
+    let .Some(slot) = nodes.get_view(node) else { return false }
+    slot.labels.len() == 0 && !stage.needed.contains(node)
+}
+
+priv fn mark_bare(mut stages: Vec<Stage>, nodes: Vec<Slot>) {
+    for i in 0..stages.len() {
+        if !asks_nothing(nodes, stages[i]) { continue }
+        if stages[i].work is .Hop { link, found, tests, .. } {
+            stages[i].work = .Hop { link: link.clone(), found, bare: true, tests: tests.clone() }
+        }
+    }
+}
+
+/// The nodes whose elements are the answer: those `RETURN` names, each once, or for `*` every node of
+/// the query that has a variable.
+priv fn answered(returns: Returns, nodes: Vec<Slot>, names: Vec<Named>, outer: u64) -> Vec<u64> fails { PlanError } {
+    let out: Vec<u64> = []
+    match returns {
+        .All(_) => {
+            for node in 0..outer {
+                if nodes.get_view(node) is .Some(slot) && slot.variable.is_some() { out.push(node) }
+            }
+        },
+        .Variables(wanted) => {
+            for name in wanted {
+                let .Some(node) = node_named(names, name.text) else { fail .Incomplete }
+                add_once(mut out, node)
+            }
+        },
+    }
+    out
+}

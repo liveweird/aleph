@@ -1,0 +1,434 @@
+/// The operations of the query language. Who may call each is in `routes.blood`; what they answer
+/// with: `.claude/docs/query-language.md`, "The API". Nothing of a body is ever logged, and no
+/// problem repeats a word of a query.
+namespace aleph_api
+
+/// The time the statement of the counts of an answer may take, and that of the rows of its page. With the
+/// query's own 2 s they stay under the request's limit. The rows have more, since sorting a large answer
+/// by the history takes the longest (`.claude/docs/indexing.md`, "The page of a query's result").
+priv const COUNT_STATEMENT_MILLIS: i64 = 600
+priv const PAGE_STATEMENT_MILLIS: i64 = 1_000
+
+/// The most a statement of a picture may take: the first for one about its nodes, the second for one
+/// about its edges. Either gets less where less of the request is left than that and what is kept back
+/// for the work on its rows and for the answer. Edges are left out where their time runs out, or where
+/// there are more than `MAX_EDGE_ROWS` dependencies; without time for the nodes the query is too slow
+/// (`.claude/docs/query-language.md`, "The API").
+priv const GRAPH_STATEMENT_MILLIS: i64 = 500
+priv const EDGE_STATEMENT_MILLIS: i64 = 600
+priv const NODE_RESERVE_MILLIS: i64 = 300
+/// Reading 400,000 rows, mapping them and writing the answer.
+priv const EDGE_RESERVE_MILLIS: i64 = 700
+/// Less than this is not worth a statement.
+priv const LEAST_STATEMENT_MILLIS: i64 = 50
+/// Rows read for the edges, which covers both modules of a generated repository of 300,000 elements.
+priv const MAX_EDGE_ROWS: i64 = 400_000
+/// Ids inside the external nodes, each counted for every node that holds it. More, and the picture is
+/// drawn without edges.
+priv const MAX_EXTERNAL_IDS: i64 = 100_000
+
+@derive(std.Json)
+priv struct QueryTextRequest {
+    query: str,
+}
+
+@derive(std.Json)
+priv struct QueryDiagnosticResponse {
+    code: str,
+    @std.Json(omit_empty) feature: Option<str>,
+    @std.Json(omit_empty) subject: Option<str>,
+    @std.Json(omit_empty) suggestion: Option<str>,
+    message: str,
+    line: u64,
+    column: u64,
+    @std.Json(rename: "endLine") end_line: u64,
+    @std.Json(rename: "endColumn") end_column: u64,
+}
+
+@derive(std.Json)
+priv struct QueryCheckResponse {
+    diagnostics: Vec<QueryDiagnosticResponse>,
+    absence: bool,
+    measures: Vec<str>,
+}
+
+@derive(std.Json, Copy)
+priv struct LeftOutResponse {
+    external: i64,
+    @std.Json(rename: "test") test_code: i64,
+}
+
+@derive(std.Json)
+priv struct QueryElementPageResponse {
+    items: Vec<ElementSummaryResponse>,
+    page: u64,
+    @std.Json(rename: "pageSize") page_size: u64,
+    total: i64,
+    @std.Json(rename: "leftOut") left_out: LeftOutResponse,
+}
+
+@derive(std.Json)
+priv struct QueryGraphResponse {
+    nodes: Vec<GraphNodeResponse>,
+    edges: Vec<GraphEdgeResponse>,
+    @std.Json(rename: "totalNodes") total_nodes: i64,
+    truncated: bool,
+    @std.Json(rename: "edgesTruncated") edges_truncated: bool,
+    @std.Json(rename: "edgesCounted") edges_counted: bool,
+    @std.Json(rename: "leftOut") left_out: LeftOutResponse,
+    references: i64,
+    unresolved: i64,
+}
+
+/// A fault of the server's own in answering a query, by a name for the log.
+pub struct QueryFault {
+    pub name: str,
+}
+
+/// The contract's word for a code, a feature or a measure of `aleph.query`: the variant's name in
+/// upper snake case, so that a new variant has its word without anybody writing it. A test holds the
+/// words to the ones `openapi/documentation.yaml` lists. `shown` is what `std.text.show` writes of
+/// such a variant, `Code.UnknownLabel`, which is ASCII.
+pub fn contract_word(shown: str) -> str {
+    let bytes: [u8] = shown
+    let word: str = ""
+    let first: u64 = 0
+    for i in 0..shown.len() {
+        if bytes[i] == 46u8 {
+            word = ""
+            first = i + 1
+            continue
+        }
+        if i > first && std.text.is_ascii_upper(bytes[i]) { word.push("_") }
+        word.push(shown[i..i + 1])
+    }
+    std.text.upper(word)
+}
+
+priv fn diagnostic_response(found: aleph.query.Diagnostic) -> QueryDiagnosticResponse {
+    let feature: Option<str> = if found.feature is .Some(what) { .Some(contract_word(std.text.show(what))) } else { .None }
+    QueryDiagnosticResponse {
+        code: contract_word(std.text.show(found.code)), feature, subject: found.subject.clone(), suggestion: found.suggestion.clone(),
+        message: found.message.clone(), line: found.span.line, column: found.span.column, end_line: found.span.end_line,
+        end_column: found.span.end_column,
+    }
+}
+
+priv fn refused_check(found: Vec<aleph.query.Diagnostic>) -> QueryCheckResponse {
+    let diagnostics: Vec<QueryDiagnosticResponse> = []
+    for one in found.view_of() { diagnostics.push(diagnostic_response(one)) }
+    QueryCheckResponse { diagnostics, absence: false, measures: [] }
+}
+
+/// What is wrong with `text`, and for one that checks clean what its answer is to say about it.
+priv fn checked(text: str) -> QueryCheckResponse {
+    let parsed: Result<aleph.query.Query, aleph.query.Diagnostic> = try aleph.query.parse(text)
+    let query = match parsed {
+        .Ok(query) => query,
+        .Err(found) => return refused_check([found.clone()]),
+    }
+    let found = aleph.query.check(query, aleph.query.Vocabulary.new(aleph.plugins.all().view_of()))
+    if found.len() > 0 { return refused_check(found) }
+    let measures: Vec<str> = []
+    for measure in aleph.query.measures(query) { measures.push(contract_word(std.text.show(measure))) }
+    QueryCheckResponse { diagnostics: [], absence: aleph.query.absence(query), measures }
+}
+
+/// Needs no revision and reads nothing: the words of a query are those of the plugins.
+pub fn check_query(req: http.Request) -> http.Response {
+    let .Some(request) = json_body<QueryTextRequest>(req) else { return unreadable_query() }
+    http.Response.json(200, checked(request.query))
+}
+
+priv fn unreadable_query() -> http.Response { bad_request("The body must be a query") }
+
+/// The 400 for a text that does not parse or check: where its first finding is, and none of its words.
+priv fn invalid_query(found: aleph.query.Diagnostic) -> http.Response {
+    let code = contract_word(std.text.show(found.code))
+    typed_problem(400, "Bad Request", "query-invalid", "The query is not one the server takes: ${code} at line ${found.span.line}, column ${found.span.column}")
+}
+
+priv fn query_too_broad() -> http.Response {
+    typed_problem(400, "Bad Request", "query-too-broad", "A step of the query comes to more than ${MAX_QUERY_ROWS} rows: narrow the query")
+}
+
+priv fn query_too_slow() -> http.Response {
+    typed_problem(400, "Bad Request", "query-too-slow", "The query takes too long to answer: narrow the query")
+}
+
+priv fn budget_spent(seconds: u64) -> http.Response {
+    typed_problem(429, "Too Many Requests", "query-budget-spent", "Your queries have used up their time: try again in $seconds s")
+        .with_header("Retry-After", "$seconds")
+}
+
+/// The plan of `text`, or the answer that refuses it.
+priv fn planned_query(text: str) -> Result<aleph.query.Plan, http.Response> fails { QueryFault } {
+    let parsed: Result<aleph.query.Query, aleph.query.Diagnostic> = try aleph.query.parse(text)
+    let query = match parsed {
+        .Ok(query) => query,
+        .Err(found) => return .Err(invalid_query(found)),
+    }
+    let made: Result<aleph.query.Plan, aleph.query.PlanError> = try aleph.query.plan(query, aleph.query.Vocabulary.new(aleph.plugins.all().view_of()))
+    match made {
+        .Ok(plan) => .Ok(plan),
+        .Err(.Refused(findings)) => match findings.get_view(0) {
+            .Some(found) => .Err(invalid_query(found)),
+            .None => fail QueryFault { name: "query_not_planned" },
+        },
+        .Err(.Incomplete) => fail QueryFault { name: "query_not_planned" },
+    }
+}
+
+/// Takes a request's charge from the user's budget before any of its query's SQL runs: the clock's
+/// reading to settle with, or the 429.
+priv fn charge(budget: std.sync.Mutex<QueryBudget>, user: i64) -> Result<u64, http.Response> needs { std.sys.Clock } {
+    let started = std.sys.Clock.now()
+    let millis = started / 1_000_000
+    if budget.with(|mut b: QueryBudget| -> Option<u64> { b.take(user, millis) }) is .Some(seconds) { return .Err(budget_spent(seconds)) }
+    .Ok(started)
+}
+
+/// Gives back what the request did not use since `started`. A request that is cancelled, or ends in a
+/// database error, does not come here, and has paid in full.
+priv fn settle(budget: std.sync.Mutex<QueryBudget>, user: i64, started: u64) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    // Rounded up, so that many short queries are not free.
+    let used = (now.saturating_sub(started).saturating_add(999_999) / 1_000_000).to_i64()
+    budget.with(|mut b: QueryBudget| { b.settle(user, used, now / 1_000_000) })
+}
+
+/// What the elements a query finds are made into.
+priv enum AnswerShape {
+    Page { page: PageRequest },
+    Graph { filter: GraphFilter, limit: i64 },
+}
+
+/// The page of an answer, read in the transaction that found it.
+priv fn answer_page(revision: i64, found: Vec<i64>, shown: ShownElements, page: PageRequest) -> http.Response needs { sql.Db } fails { sql.Error } {
+    statement_time(COUNT_STATEMENT_MILLIS)?
+    let ids = id_array(found)
+    let tally = tally_of_ids(revision, ids, shown)?
+    statement_time(PAGE_STATEMENT_MILLIS)?
+    let items = element_summaries(page_of_ids(revision, ids, shown, page)?)
+    let left_out = LeftOutResponse { external: tally.left_external, test_code: tally.left_test }
+    http.Response.json(200, QueryElementPageResponse { items, page: page.page, page_size: page.page_size, total: tally.total, left_out })
+}
+
+/// What is left of the request at `now`, in ms; both are readings of the clock of the charge.
+priv fn millis_left(deadline: u64, now: u64) -> i64 {
+    (deadline.saturating_sub(now) / 1_000_000).to_i64()
+}
+
+/// The time of a statement with `left` ms of the request to go: at most `most`, keeping `reserve` of
+/// them for afterwards. None where too little is left.
+priv fn statement_share(left: i64, most: i64, reserve: i64) -> Option<i64> {
+    let share = std.num.min(most, left - reserve)
+    if share < LEAST_STATEMENT_MILLIS { return .None }
+    .Some(share)
+}
+
+/// Sets the time of the statements about a picture's nodes that follow; false where none is left.
+priv fn node_time(deadline: u64) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let left = millis_left(deadline, std.sys.Clock.now())
+    let .Some(millis) = statement_share(left, GRAPH_STATEMENT_MILLIS, NODE_RESERVE_MILLIS) else { return false }
+    statement_time(millis)?
+    true
+}
+
+/// The picture of an answer, read in the transaction that found it. The edges come last: what runs
+/// past their time or their rows costs the edges and nothing else.
+priv fn answer_graph(
+    revision: i64, found: Vec<i64>, shown: ShownElements, filter: GraphFilter, limit: i64, deadline: u64,
+) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let ids = id_array(found)
+    if !node_time(deadline)? { return query_too_slow() }
+    let tally = tally_of_ids(revision, ids, shown)?
+    if !node_time(deadline)? { return query_too_slow() }
+    let picked = most_connected_of_ids(revision, ids, shown, limit)?
+    let chosen: Vec<i64> = []
+    for node in picked { chosen.push(node.id) }
+    if !node_time(deadline)? { return query_too_slow() }
+    let nodes = graph_node_list(revision, chosen.view_of())?
+    if !node_time(deadline)? { return query_too_slow() }
+    let totals = revision_references(revision)?
+    let edges = edges_in_time(revision, picked.view_of(), filter, standard_edge_caps(deadline))?
+    let counted = edges is .Some(_)
+    let (rows, pairs): (Vec<EdgeRecord>, i64) = match edges {
+        .Some(read) => (read.rows.clone(), read.pairs),
+        .None => ([], 0),
+    }
+    let left_out = LeftOutResponse { external: tally.left_external, test_code: tally.left_test }
+    http.Response.json(200, QueryGraphResponse {
+        nodes, edges: graph_edge_list(rows.view_of()), total_nodes: tally.total, truncated: tally.total > chosen.len().to_i64(),
+        edges_truncated: pairs > MAX_EDGES, edges_counted: counted, left_out, references: totals.refs, unresolved: totals.unresolved,
+    })
+}
+
+/// What the read of a picture's edges may take.
+@derive(Copy)
+priv struct EdgeCaps {
+    /// Dependencies read; more are too many.
+    rows: i64,
+    /// Ids inside the external nodes.
+    inside: i64,
+    /// Of each of its statements, at most.
+    millis: i64,
+    /// When the request ends, on the clock of the charge.
+    deadline: u64,
+}
+
+priv fn standard_edge_caps(deadline: u64) -> EdgeCaps { EdgeCaps { rows: MAX_EDGE_ROWS, inside: MAX_EXTERNAL_IDS, millis: EDGE_STATEMENT_MILLIS, deadline } }
+
+/// Sets the time of the next statement about the edges; false where none is left.
+priv fn edge_time(caps: EdgeCaps) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let left = millis_left(caps.deadline, std.sys.Clock.now())
+    let .Some(millis) = statement_share(left, caps.millis, EDGE_RESERVE_MILLIS) else { return false }
+    statement_time(millis)?
+    true
+}
+
+/// The edges between `picked`, or none where there are more dependencies than the cap or a statement
+/// runs past its time. The savepoint keeps the transaction good after a cancelled statement.
+priv fn edges_in_time(
+    revision: i64, picked: [PickedNode], filter: GraphFilter, caps: EdgeCaps,
+) -> Option<QueryEdges> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    // Between modules, namespaces and files the sums by file say the same in fewer rows.
+    let coarse = all_coarse(picked)
+    let read: Result<Option<QueryEdges>, sql.Error> = try sql.savepoint(|| -> Option<QueryEdges> {
+        edges_read(revision, picked, coarse, filter, caps)?
+    })
+    match read {
+        .Ok(found) => found,
+        .Err(problem) => if problem is .Timeout { .None } else { fail problem },
+    }
+}
+
+priv fn all_coarse(picked: [PickedNode]) -> bool {
+    for node in picked {
+        if !node.coarse { return false }
+    }
+    true
+}
+
+priv fn edges_read(
+    revision: i64, picked: [PickedNode], coarse: bool, filter: GraphFilter, caps: EdgeCaps,
+) -> Option<QueryEdges> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if picked.len == 0 { return .Some(QueryEdges { rows: [], pairs: 0 }) }
+    let held: Vec<HeldSpan> = []
+    let external: Vec<i64> = []
+    for node in picked {
+        match node.last_id {
+            .Some(last) => held.push(HeldSpan { node: node.id, low: node.id, high: last }),
+            .None => external.push(node.id),
+        }
+    }
+    // What is external is never a source.
+    let sources = outermost(held.view_of())
+    if !edge_time(caps)? { return .None }
+    let inside = ids_inside_each(revision, external.view_of(), caps.inside + 1)?
+    if inside.len().to_i64() > caps.inside { return .None }
+    for span in inside { held.push(span) }
+    let targets = outermost(held.view_of())
+    if !edge_time(caps)? { return .None }
+    let links = links_between(revision, sources.view_of(), targets.view_of(), coarse, filter, caps.rows + 1)?
+    if links.len().to_i64() > caps.rows { return .None }
+    query_edges(held.view_of(), links.view_of(), MAX_EDGES.to_u64(), MAX_MAPPING_WORK)
+}
+
+/// The query over a revision and what its elements are made into, in one transaction. None for a plan
+/// with no statement, which is a fault.
+priv fn query_answered_as(
+    revision: i64, plan: aleph.query.Plan, caps: QueryCaps, shown: ShownElements, shape: AnswerShape, deadline: u64,
+) -> Option<http.Response> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let answered: Result<Option<http.Response>, sql.Error> = try sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> Option<http.Response> {
+        provide { sql.InTx(tx.id()) } {
+            match query_in_transaction(revision, plan, caps)? {
+                .Found(found) => match shape {
+                    .Page { page } => .Some(answer_page(revision, found.elements, shown, page)?),
+                    .Graph { filter, limit } => .Some(answer_graph(revision, found.elements, shown, filter, limit, deadline)?),
+                },
+                .NoSuchRevision => .Some(no_such_revision()),
+                .TooBroad { .. } => .Some(query_too_broad()),
+                .TooSlow => .Some(query_too_slow()),
+                .Explained(_) | .NotBuilt => .None,
+            }
+        }
+    })
+    match answered {
+        .Ok(answer) => answer,
+        // A statement of the query, or of what it was made into, ran past its time.
+        .Err(problem) => if problem is .Timeout { .Some(query_too_slow()) } else { fail problem },
+    }
+}
+
+/// Runs the query of the body over a revision: reads and plans it, takes its charge from the
+/// caller's budget, and answers with `shape`.
+priv fn asked_query(
+    who: Principal, req: http.Request, budget: std.sync.Mutex<QueryBudget>, revision: i64, shown: ShownElements, shape: AnswerShape,
+) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error, QueryFault } {
+    let .Some(request) = json_body<QueryTextRequest>(req) else { return unreadable_query() }
+    let plan = match planned_query(request.query)? {
+        .Ok(plan) => plan,
+        .Err(refusal) => return move refusal,
+    }
+    let started: u64 = match charge(budget, who.user_id) {
+        .Ok(started) => started,
+        .Err(refusal) => return move refusal,
+    }
+    let deadline = started + REQUEST_SECONDS.to_u64() * 1_000_000_000
+    let answer = query_answered_as(revision, plan, standard_query_caps(), shown, shape, deadline)?
+    settle(budget, who.user_id, started)
+    let .Some(found) = answer else { fail QueryFault { name: "query_not_built" } }
+    move found
+}
+
+/// The query of the body over a revision, one page of the elements it names.
+pub fn query_elements(
+    who: Principal, req: http.Request, budget: std.sync.Mutex<QueryBudget>,
+) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error, QueryFault } {
+    let id: i64 = match path_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    let params: str = match query_of(req) {
+        .Ok(found) => found.clone(),
+        .Err(refusal) => return move refusal,
+    }
+    let page: PageRequest = match page_request_by_one(params, ELEMENT_SORTS, "id", false) {
+        .Ok(found) => move found,
+        .Err(why) => return bad_request(why),
+    }
+    let external: Option<bool> = match flag_param(params, "external") {
+        .Ok(found) => found,
+        .Err(why) => return bad_request(why),
+    }
+    let test_code: Option<bool> = match flag_param(params, "test") {
+        .Ok(found) => found,
+        .Err(why) => return bad_request(why),
+    }
+    asked_query(who, req, budget, id, ShownElements { external, test_code }, .Page { page })?
+}
+
+/// The query of the body over a revision, as the picture of the elements it names.
+pub fn query_graph(
+    who: Principal, req: http.Request, budget: std.sync.Mutex<QueryBudget>,
+) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error, QueryFault } {
+    let id: i64 = match path_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    let params: str = match query_of(req) {
+        .Ok(found) => found.clone(),
+        .Err(refusal) => return move refusal,
+    }
+    let filter: GraphFilter = match dependency_filter(params) {
+        .Ok(found) => move found,
+        .Err(why) => return bad_request(why),
+    }
+    let limit: i64 = match node_limit(params) {
+        .Ok(found) => found,
+        .Err(why) => return bad_request(why),
+    }
+    let shown = ShownElements { external: filter.external, test_code: filter.test_code }
+    asked_query(who, req, budget, id, shown, .Graph { filter, limit })?
+}

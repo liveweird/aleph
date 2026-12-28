@@ -382,6 +382,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/query/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check a query
+         * @description Any signed-in user. Says what is wrong with a query of the query language, or, for one with nothing wrong, what
+         *     its answer is to say about it. It needs no revision and reads nothing: the words of a query are those of the
+         *     language and of the plugins, as `listKinds` gives them. It runs nothing and costs none of the caller's query
+         *     time.
+         *
+         *     A query that is wrong is a `200` with `diagnostics`, not a `400`: the first fault that keeps the text from being
+         *     read, or else every other one, at most 50, in the order of the text. `400` is a body that is not one.
+         *
+         *     It is a `POST` because a query does not fit the request line. It changes nothing.
+         */
+        post: operations["checkQuery"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/revisions/{id}": {
         parameters: {
             query?: never;
@@ -795,6 +823,84 @@ export interface paths {
         get: operations["getGraph"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/revisions/{id}/query/elements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * List the elements a query returns
+         * @description Any signed-in user. Runs a query of the query language over a revision and answers one page of the elements it
+         *     returns, each once. A revision that is not there, or not readable, is `404`.
+         *
+         *     It is a `POST` because a query does not fit the request line, and so that a query stays out of logs of
+         *     addresses. It changes nothing in the revision; it uses some of the caller's query time.
+         *
+         *     - The answer is shown through `external` and `test`, which leave out elements after the query has run: a
+         *       pattern of the query matches them all the same. `total` counts what is left, and `leftOut` says how many
+         *       elements of the whole answer each of the two drops, so one that both drop counts in both.
+         *     - Sortable fields and their order are those of `listElements`; one of them. Default is `id`; `id` ascending is
+         *       always appended as a deterministic tiebreaker.
+         *     - `400` with a `type` of its own says that the query is wrong, too broad or too slow (`QueryRefused`).
+         *
+         *     **Query time.** Each user has up to 10 s of query time saved up and gets 250 ms back each second: over a long
+         *     run a quarter of the time, and from a full budget about 17 s of requests one after another. A request is let in
+         *     while some is left, and is charged the time its query and page take; one for a revision that is not there costs
+         *     that lookup. One that is cancelled or ends in a database error is charged 4 s, all the time a request has. With
+         *     none left the answer is `429`, and `Retry-After` says when some is back. A request refused before its query
+         *     runs, such as one with a query that does not check, is not charged.
+         */
+        post: operations["queryElements"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/revisions/{id}/query/graph": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The dependencies between the elements a query returns
+         * @description Any signed-in user. Runs a query as `queryElements` does, with the same body, refusals and query time, and
+         *     answers the picture of the elements it returns. A revision that is not there, or not readable, is `404`.
+         *
+         *     - `external` and `test` choose which elements of the answer are shown, as for `queryElements`: `totalNodes`
+         *       counts what is left, `leftOut` what each drops by itself. `nodes` are the `limit` of them with the most
+         *       connections, in the order of `getGraph`; `truncated` says that there are more.
+         *     - Elements of any levels are nodes side by side, and one may be inside another. There is an edge from `a` to
+         *       `b` when a dependency has its source in `a` (`a` itself or inside it), its target in `b`, and its source
+         *       outside `b`. So a type and its method can both take a dependency; nothing leads from a node into one that
+         *       holds it, and into a node inside `a` only from what is outside that node.
+         *     - `category`, `kind` and `certainty` (lists) choose which dependencies are counted, as for `getGraph`. `test`
+         *       narrows them by their source too: a dependency is test code when its source is.
+         *     - There are at most 5000 `edges`, the heaviest, in the order of `getGraph`; `edgesTruncated` says that there are
+         *       more. Where they are too much to read or to work out in the time of the request, the answer has its nodes, no
+         *       `edges` and `edgesCounted: false`: that says nothing about whether the nodes depend on each other.
+         *     - `references` and `unresolved` are those of the whole revision. A dependency that stayed unresolved has no
+         *       edge.
+         */
+        post: operations["queryGraph"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2141,6 +2247,109 @@ export interface components {
              */
             unresolved: number;
         };
+        QueryText: {
+            /** @description A query of the query language. At most 2,000 UTF-16 code units, so a character above U+FFFF counts as two; a longer one is refused as `TOO_LONG`. */
+            query: string;
+        };
+        /**
+         * @description What kind of fault it is.
+         * @enum {string}
+         */
+        QueryDiagnosticCode: "SYNTAX" | "UNSUPPORTED" | "TOO_LONG" | "TOO_MANY" | "BAD_RANGE" | "UNKNOWN_LABEL" | "UNKNOWN_EDGE_TYPE" | "UNKNOWN_PROPERTY" | "UNKNOWN_CERTAINTY" | "UNKNOWN_VARIABLE" | "UNKNOWN_VALUE" | "DUPLICATE_VARIABLE" | "WRONG_TYPE" | "NOTHING_RETURNED";
+        /**
+         * @description What exactly, where the code alone does not say it.
+         * @enum {string}
+         */
+        QueryDiagnosticFeature: "EXPECTED_TOKEN" | "EXPECTED_VARIABLE" | "EXPECTED_NAME" | "EXPECTED_PROPERTY" | "EXPECTED_VALUE" | "EXPECTED_STRING" | "EXPECTED_END" | "RESERVED_VARIABLE" | "BROKEN_ARROW" | "UNCLOSED_STRING" | "UNCLOSED_NAME" | "UNCLOSED_COMMENT" | "ILLEGAL_CHARACTER" | "BAD_ESCAPE" | "NUMBER_OUT_OF_RANGE" | "WRITE" | "CALL" | "WITH" | "UNWIND" | "UNION" | "ORDER_BY" | "SKIP" | "LIMIT" | "OPTIONAL_MATCH" | "CASE" | "XOR" | "PARAMETER" | "FUNCTION" | "PATH_VARIABLE" | "EDGE_VARIABLE" | "UNDIRECTED_EDGE" | "PROJECTION" | "REGEX" | "NESTED_EXISTS" | "EXISTS_MATCH" | "PATTERN_PREDICATE" | "SEVERAL_LABELS" | "NODE_WHERE" | "EDGE_PROPERTY" | "PATH_IN_EXISTS" | "CONSTANT_CONDITION" | "LOWER_BOUND" | "CONTAINS_BOUNDS" | "CONTAINS_MIXED" | "CONTAINS_CERTAINTY" | "PATH_ENDS" | "DISCONNECTED" | "EXISTS_START" | "QUERY_TEXT" | "STRING_LITERAL" | "QUOTED_NAME" | "NODE_PATTERNS" | "VARIABLES" | "NESTING" | "LIST_VALUES" | "PATH_STEPS" | "QUERY_STEPS" | "BOUND_IN_EXISTS" | "TEXT_PROPERTY" | "NUMBER_PROPERTY" | "BOOLEAN_PROPERTY";
+        /**
+         * @description A family of measures a revision may lack (`RevisionMeasures`).
+         * @enum {string}
+         */
+        QueryMeasure: "COMPLEXITY" | "FAN" | "CHANGES" | "REACH";
+        QueryDiagnostic: {
+            code: components["schemas"]["QueryDiagnosticCode"];
+            feature?: components["schemas"]["QueryDiagnosticFeature"];
+            /** @description The word of the query the fault is about, such as an unknown label, or what was expected. It is the caller's own text: show it as plain text. */
+            subject?: string;
+            /** @description What may have been meant instead of `subject`. */
+            suggestion?: string;
+            /** @description The fault in English, for a plain answer. It can repeat `subject`. */
+            message: string;
+            /**
+             * Format: int64
+             * @description Where the fault starts. A line ends at a line feed.
+             */
+            line: number;
+            /**
+             * Format: int64
+             * @description In UTF-16 code units.
+             */
+            column: number;
+            /** Format: int64 */
+            endLine: number;
+            /**
+             * Format: int64
+             * @description The place after the last character.
+             */
+            endColumn: number;
+        };
+        QueryCheck: {
+            /** @description Empty for a query with nothing wrong. */
+            diagnostics: components["schemas"]["QueryDiagnostic"][];
+            /** @description The query asks for something that is not there, such as what nothing calls. An answer then says that none was found, which is not that there is none. `false` while there are `diagnostics`. */
+            absence: boolean;
+            /** @description The measures the query reads. A revision without one of them has no value for it, so a condition on it holds for nothing. Empty while there are `diagnostics`. */
+            measures: components["schemas"]["QueryMeasure"][];
+        };
+        QueryLeftOut: {
+            /**
+             * Format: int64
+             * @description Elements the `external` parameter drops. 0 without it.
+             */
+            external: number;
+            /**
+             * Format: int64
+             * @description Elements the `test` parameter drops. 0 without it.
+             */
+            test: number;
+        };
+        QueryElementPage: {
+            items: components["schemas"]["ElementSummary"][];
+            page: components["schemas"]["PageNumber"];
+            pageSize: components["schemas"]["PageSizeValue"];
+            /**
+             * Format: int64
+             * @description The elements of the answer that `external` and `test` leave, before pagination.
+             */
+            total: number;
+            leftOut: components["schemas"]["QueryLeftOut"];
+        };
+        QueryGraph: {
+            nodes: components["schemas"]["GraphNode"][];
+            edges: components["schemas"]["GraphEdge"][];
+            /**
+             * Format: int64
+             * @description The elements of the answer that `external` and `test` leave.
+             */
+            totalNodes: number;
+            /** @description `nodes` holds fewer than `totalNodes`. */
+            truncated: boolean;
+            /** @description Some edges between the answered nodes were left out. */
+            edgesTruncated: boolean;
+            /** @description `false` where the edges were too much to read or to work out in time: `edges` is then empty, whatever the nodes depend on. */
+            edgesCounted: boolean;
+            leftOut: components["schemas"]["QueryLeftOut"];
+            /**
+             * Format: int64
+             * @description The references written in the revision, whatever the filters.
+             */
+            references: number;
+            /**
+             * Format: int64
+             * @description Those of `references` that stayed unresolved, so that no edge stands for them.
+             */
+            unresolved: number;
+        };
         /** @description RFC 7807 problem detail. Served as `application/problem+json`. */
         ProblemDetail: {
             /**
@@ -2234,6 +2443,26 @@ export interface components {
         /** @description The job has ended: it cannot be cancelled. The problem's `type` is `urn:aleph:problem:index-job-finished`. */
         IndexJobFinishedConflict: {
             headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["ProblemDetail"];
+            };
+        };
+        /** @description The request was refused. A problem with a `type` is about the query: `urn:aleph:problem:query-invalid` when it does not parse or check (`detail` says the line and column of the first fault, without a word of the query; `checkQuery` says what is wrong), `urn:aleph:problem:query-too-broad` when a step of it comes to more rows than an answer may have, `urn:aleph:problem:query-too-slow` when it runs past its time. One without a `type` of its own is a malformed request: an id, a query parameter or a body that is not one. Clients decide by `type`, never by `detail`. */
+        QueryRefused: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["ProblemDetail"];
+            };
+        };
+        /** @description The caller's query time is used up. The problem's `type` is `urn:aleph:problem:query-budget-spent`. */
+        QueryBudgetSpent: {
+            headers: {
+                /** @description Seconds until some query time is back. */
+                "Retry-After": number;
                 [name: string]: unknown;
             };
             content: {
@@ -2932,6 +3161,33 @@ export interface operations {
             500: components["responses"]["InternalServerError"];
         };
     };
+    checkQuery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QueryText"];
+            };
+        };
+        responses: {
+            /** @description What the query is */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueryCheck"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
     getRevision: {
         parameters: {
             query?: never;
@@ -3420,6 +3676,98 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    queryElements: {
+        parameters: {
+            query?: {
+                /** @description 1-based page index. Defaults to 1. */
+                page?: components["parameters"]["Page"];
+                /** @description Rows per page. Defaults to 20, maximum 100. */
+                pageSize?: components["parameters"]["PageSize"];
+                /**
+                 * @description Sort spec. Format: `field` (ascending) or `-field` (descending). Multiple fields are
+                 *     comma-separated, leftmost wins: `sort=-name,email`. The endpoint declares its
+                 *     sortable-field whitelist; unknown fields are rejected with `400`. `id` ascending is
+                 *     always appended as a deterministic tiebreaker. A list that takes one field only says so,
+                 *     and more than one is a `400` there.
+                 */
+                sort?: components["parameters"]["Sort"];
+                /** @description `true` for only what is declared outside the repository, `false` for only what is inside it; absent for both. */
+                external?: components["parameters"]["ExternalFilter"];
+                /** @description `true` for only test code, `false` for only the rest; absent for both. */
+                test?: components["parameters"]["TestFilter"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QueryText"];
+            };
+        };
+        responses: {
+            /** @description A page of the elements the query returns */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueryElementPage"];
+                };
+            };
+            400: components["responses"]["QueryRefused"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["QueryBudgetSpent"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    queryGraph: {
+        parameters: {
+            query?: {
+                /** @description A list, `category=CALL&category=ACCESS`. Dependencies of any of them. */
+                category?: components["parameters"]["DependencyCategoryFilter"];
+                /** @description A list of dependency kinds (`listKinds`). Any of them. */
+                kind?: components["parameters"]["DependencyKindFilter"];
+                /** @description A list. Dependencies of any of these certainties. */
+                certainty?: components["parameters"]["CertaintyFilter"];
+                /** @description `true` for only what is declared outside the repository, `false` for only what is inside it; absent for both. */
+                external?: components["parameters"]["ExternalFilter"];
+                /** @description `true` for only test code, `false` for only the rest; absent for both. */
+                test?: components["parameters"]["TestFilter"];
+                /** @description The most `nodes` to answer with. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QueryText"];
+            };
+        };
+        responses: {
+            /** @description The nodes of the answer and the dependencies between them */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueryGraph"];
+                };
+            };
+            400: components["responses"]["QueryRefused"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["QueryBudgetSpent"];
             500: components["responses"]["InternalServerError"];
         };
     };

@@ -1,0 +1,272 @@
+namespace aleph_api
+
+priv fn span(node: i64, low: i64, high: i64) -> HeldSpan { HeldSpan { node, low, high } }
+
+priv fn link(source: i64, target: i64, category: str, certainty: str, places: i64) -> LinkRow {
+    LinkRow { source_id: source, target_id: target, category: category.clone(), certainty: certainty.clone(), places }
+}
+
+priv fn call(source: i64, target: i64) -> LinkRow { link(source, target, "CALL", "EXACT", 1) }
+
+/// [[query_edges]] with all the work the API gives it.
+priv fn drawn_edges(held: [HeldSpan], links: [LinkRow], most: u64) -> QueryEdges {
+    query_edges(held, links, most, MAX_MAPPING_WORK) ?? QueryEdges { rows: [], pairs: -1 }
+}
+
+/// `a>b CATEGORY/CERTAINTY=places` for each row, in order.
+priv fn edge_lines(edges: QueryEdges) -> str {
+    let out: Vec<str> = []
+    for row in edges.rows {
+        out.push("${row.source_id}>${row.target_id} ${row.category}/${row.certainty}=${row.places}")
+    }
+    std.text.join(out, ", ")
+}
+
+test "nodes that nest both take a dependency, and none has an edge into what holds it or to itself" {
+    // The class 1 holds the methods 2 and 3; 2 is a node too, 4 is a node outside.
+    let held = [span(1, 1, 3), span(2, 2, 2), span(4, 4, 4)]
+    // Out of the method: the class and the method both reach 4.
+    std.test.assert_eq("both sources", edge_lines(drawn_edges(held, [call(2, 4)], 10)), "1>4 CALL/EXACT=1, 2>4 CALL/EXACT=1")
+    // Into the method from outside: both are reached.
+    std.test.assert_eq("both targets", edge_lines(drawn_edges(held, [call(4, 2)], 10)), "4>1 CALL/EXACT=1, 4>2 CALL/EXACT=1")
+    // Inside the class, to the method: the class holds the source, so only the method is reached, from
+    // the class. Nothing leads back from the method into the class that holds it.
+    std.test.assert_eq("within", edge_lines(drawn_edges(held, [call(3, 2)], 10)), "1>2 CALL/EXACT=1")
+    // Out of the method to its sibling: the class is no node's target, for it holds the source.
+    std.test.assert_eq("out of the method", edge_lines(drawn_edges(held, [call(2, 3)], 10)), "")
+    std.test.assert_eq("to itself", edge_lines(drawn_edges(held, [call(2, 2), call(4, 4)], 10)), "")
+}
+
+test "an external node holds what is inside it, one span for each id" {
+    // 20 is the external package, 21 and 25 are inside it, 21 is a node as well.
+    let held = [span(1, 1, 3), span(20, 20, 20), span(20, 21, 21), span(20, 25, 25), span(21, 21, 21)]
+    let links = [call(2, 25), call(2, 21), call(2, 22), link(3, 20, "IMPORT", "EXACT", 1)]
+    let wanted = "1>20 CALL/EXACT=2, 1>20 IMPORT/EXACT=1, 1>21 CALL/EXACT=1"
+    std.test.assert_eq("into the package", edge_lines(drawn_edges(held, links, 10)), wanted)
+    // Ids in any order, as the walk down an external element finds them: spans that meet make no gap.
+    let turned = [span(1, 1, 3), span(20, 22, 22), span(20, 25, 25), span(20, 21, 21), span(20, 20, 20), span(21, 21, 21)]
+    std.test.assert_eq("turned", edge_lines(drawn_edges(turned, [call(2, 20), call(2, 21), call(2, 22), call(2, 25)], 10)), "1>20 CALL/EXACT=4, 1>21 CALL/EXACT=1")
+}
+
+test "a pair's places are summed by category and certainty, over the elements its nodes hold" {
+    let held = [span(1, 1, 3), span(4, 4, 6)]
+    let links = [
+        link(2, 5, "CALL", "EXACT", 2), link(3, 6, "CALL", "EXACT", 3), link(3, 6, "CALL", "CANDIDATE", 5),
+        link(1, 4, "ACCESS", "CONTAINER", 7), link(2, 4, "CALL", "CONTAINER", 11),
+    ]
+    let edges = drawn_edges(held, links, 10)
+    std.test.assert_eq("counts", edge_lines(edges), "1>4 ACCESS/CONTAINER=7, 1>4 CALL/CANDIDATE=5, 1>4 CALL/CONTAINER=11, 1>4 CALL/EXACT=5")
+    std.test.assert_eq("pairs", edges.pairs, 1)
+}
+
+test "the heaviest pairs are kept: by exact and container places, then all places, then the ids" {
+    let held = [span(1, 1, 1), span(2, 2, 2), span(3, 3, 3), span(4, 4, 4)]
+    let links = [
+        link(4, 1, "CALL", "EXACT", 2),
+        // Heavy by what is uncertain alone: after every pair with something certain.
+        link(1, 2, "CALL", "CANDIDATE", 90),
+        // As certain as 4>1, with more places in all.
+        link(3, 4, "CALL", "EXACT", 2), link(3, 4, "CALL", "CANDIDATE", 1),
+        link(2, 3, "CALL", "CONTAINER", 5),
+        // As heavy as 4>1 in both: the smaller source id comes first, then the smaller target id.
+        link(2, 4, "CALL", "EXACT", 2), link(2, 1, "CALL", "EXACT", 2),
+    ]
+    let every = drawn_edges(held, links, 10)
+    std.test.assert_eq("order", pair_order(every), "2>3 3>4 2>1 2>4 4>1 1>2")
+    std.test.assert_eq("pairs", every.pairs, 6)
+    let cut = drawn_edges(held, links, 3)
+    std.test.assert_eq("kept", pair_order(cut), "2>3 3>4 2>1")
+    std.test.assert_eq("all counted", cut.pairs, 6)
+    // A pair that is kept keeps every row of its own.
+    std.test.assert_eq("rows of a kept pair", cut.rows.len(), 4)
+}
+
+priv fn pair_order(edges: QueryEdges) -> str {
+    let out: Vec<str> = []
+    for row in edges.rows {
+        let pair = "${row.source_id}>${row.target_id}"
+        if out.len() == 0 || out[out.len() - 1] != pair { out.push(pair) }
+    }
+    std.text.join(out, " ")
+}
+
+test "nothing held or nothing linked is no edge" {
+    std.test.assert_eq("no nodes", drawn_edges([], [call(1, 2)], 10).pairs, 0)
+    std.test.assert_eq("no links", drawn_edges([span(1, 1, 3)], [], 10).pairs, 0)
+    // Neither end of a link need be a node's.
+    std.test.assert_eq("elsewhere", edge_lines(drawn_edges([span(1, 1, 3), span(8, 8, 9)], [call(5, 8), call(2, 12), call(0, 2)], 10)), "")
+}
+
+priv fn range_line(ranges: Vec<IdRange>) -> str {
+    let out: Vec<str> = []
+    for range in ranges { out.push("${range.low}-${range.high}") }
+    std.text.join(out, " ")
+}
+
+test "what is read for nodes that nest is read once" {
+    // Unsorted, one inside another, one that meets the next, one twice.
+    let held = [span(9, 12, 14), span(1, 0, 6), span(2, 2, 3), span(7, 7, 8), span(1, 0, 6), span(5, 20, 20)]
+    std.test.assert_eq("ranges", range_line(outermost(held)), "0-8 12-14 20-20")
+    std.test.assert_eq("none", range_line(outermost([])), "")
+}
+
+// ── What bounds the work ─────────────────────────────────────────────────────────────────────────
+
+/// Draws numbers, the same ones for the same seed.
+@derive(Copy)
+priv struct SpanDice { state: u64 }
+
+priv fn SpanDice.below(mut d: SpanDice, bound: u64) -> i64 {
+    d.state = (d.state * 1_103_515_245 + 12_345) % 2_147_483_648
+    ((d.state / 65_536) % bound).to_i64()
+}
+
+priv const DRAWN_CATEGORIES: [str; 3] = ["CALL", "IMPORT", "ACCESS"]
+priv const DRAWN_CERTAINTIES: [str; 3] = ["EXACT", "CONTAINER", "CANDIDATE"]
+
+priv fn drawn_link(mut dice: SpanDice, source: i64, target: i64) -> LinkRow {
+    let category: str = DRAWN_CATEGORIES[dice.below(3).to_u64()].clone()
+    let certainty: str = DRAWN_CERTAINTIES[dice.below(3).to_u64()].clone()
+    link(source, target, category, certainty, 1 + dice.below(3))
+}
+
+/// Nodes that nest as elements do, over ids from 0 to 199, and some held id by id above them, as
+/// external elements are.
+priv fn drawn_spans(mut dice: SpanDice) -> Vec<HeldSpan> {
+    let held: Vec<HeldSpan> = []
+    // The last id of each element that is open at `id`.
+    let open: Vec<i64> = []
+    let node: i64 = 0
+    for id in 0..200 {
+        while open.len() > 0 && open[open.len() - 1] < id.to_i64() { open.truncate(open.len() - 1) }
+        if dice.below(3) == 0 {
+            let outer: i64 = if open.len() == 0 { 199 } else { open[open.len() - 1] }
+            let last = std.num.min(outer, id.to_i64() + dice.below(40))
+            open.push(last)
+            held.push(span(node, id.to_i64(), last))
+            node += 1
+        }
+    }
+    for external in 300..306 {
+        for id in 200..240 {
+            if dice.below(5) == 0 { held.push(span(external.to_i64(), id.to_i64(), id.to_i64())) }
+        }
+    }
+    held
+}
+
+/// The edges as `edge_lines` writes them, by the rule said plainly: for every link, every node that
+/// holds its target and not its source, from every node that holds its source.
+priv fn plain_lines(held: [HeldSpan], links: [LinkRow], most: u64) -> str {
+    let places: std.BTreeMap<str, i64> = std.BTreeMap.new()
+    let firm: std.BTreeMap<i64, i64> = std.BTreeMap.new()
+    let every: std.BTreeMap<i64, i64> = std.BTreeMap.new()
+    for one in links {
+        let from: Vec<i64> = []
+        let to: Vec<i64> = []
+        for held_span in held {
+            if held_span.low <= one.source_id && one.source_id <= held_span.high { from.push(held_span.node) }
+            if held_span.low <= one.target_id && one.target_id <= held_span.high { to.push(held_span.node) }
+        }
+        for target in to {
+            if from.contains(target) { continue }
+            for source in from {
+                let pair = source * 1_000_000 + target
+                let key = "${pair} ${one.category}/${one.certainty}"
+                let before: i64 = places.get_cloned(key) ?? 0
+                places.insert(move key, before + one.places)
+                let sure: i64 = if one.certainty == "CANDIDATE" { 0 } else { one.places }
+                let had: i64 = firm.get_cloned(pair) ?? 0
+                firm.insert(pair, had + sure)
+                let all: i64 = every.get_cloned(pair) ?? 0
+                every.insert(pair, all + one.places)
+            }
+        }
+    }
+    let order: Vec<PlainPair> = []
+    for (pair, all) in every.entries_cloned() {
+        order.push(PlainPair { firm: firm.get_cloned(pair) ?? 0, every: all, pair })
+    }
+    order.sort_by(|a: PlainPair, b: PlainPair| -> std.Ordering { b.firm.cmp(a.firm).then(b.every.cmp(a.every)).then(a.pair.cmp(b.pair)) })
+    order.truncate(most)
+    let out: Vec<str> = []
+    for kept in order {
+        for category in ["ACCESS", "CALL", "IMPORT"] {
+            for certainty in ["CANDIDATE", "CONTAINER", "EXACT"] {
+                let count: Option<i64> = places.get_cloned("${kept.pair} ${category}/${certainty}")
+                if count is .Some(found) { out.push("${kept.pair / 1_000_000}>${kept.pair % 1_000_000} ${category}/${certainty}=${found}") }
+            }
+        }
+    }
+    std.text.join(out, ", ")
+}
+
+@derive(Copy)
+priv struct PlainPair { firm: i64, every: i64, pair: i64 }
+
+/// The units of work the mapping takes for these links, which no limit ends here.
+priv fn work_of(held: [HeldSpan], links: [LinkRow]) -> u64 {
+    let work = Work { left: 1_000_000_000 }
+    let .Some(holders) = holders_of(held, mut work) else { return 0 }
+    let sums = cut_sums(holders, links)
+    let .Some(_) = pairs_of(holders, sums, mut work) else { return 0 }
+    1_000_000_000 - work.left
+}
+
+test "the edges of spans that nest are those of the rule said plainly, with exactly the work it takes" {
+    for seed in [1u64, 2, 3, 4, 5, 6] {
+        let dice = SpanDice { state: seed }
+        let held = drawn_spans(mut dice)
+        let links: Vec<LinkRow> = []
+        for _ in 0..400 {
+            let source = dice.below(200)
+            let target = dice.below(245)
+            // Some rows twice, so that there is something to add up.
+            links.push(drawn_link(mut dice, source, target))
+            if dice.below(4) == 0 { links.push(drawn_link(mut dice, source, target)) }
+        }
+        let needed = work_of(held.view_of(), links.view_of())
+        assert needed > 400
+        for most in [7u64, 5_000] {
+            let .Some(edges) = query_edges(held.view_of(), links.view_of(), most, needed) else { assert false; return }
+            assert edges.pairs > 7
+            let want = plain_lines(held.view_of(), links.view_of(), most)
+            std.test.assert_eq("seed ${seed} most ${most}", edge_lines(edges) == want, true)
+        }
+        assert query_edges(held.view_of(), links.view_of(), 5_000, needed - 1) is .None
+    }
+}
+
+/// Two chains of `depth` nodes, each inside the one before, over ids from 0 and from 10,000.
+priv fn two_chains(depth: i64) -> Vec<HeldSpan> {
+    let held: Vec<HeldSpan> = []
+    for i in 0..depth {
+        held.push(span(i, i, depth))
+        held.push(span(10_000 + i, 10_000 + i, 10_000 + depth))
+    }
+    held
+}
+
+/// `count` links from one chain to the other, each between another two depths near the innermost.
+priv fn inner_links(depth: i64, count: i64) -> Vec<LinkRow> {
+    let links: Vec<LinkRow> = []
+    for i in 0..count { links.push(call(depth - 1 - i % 40, 10_000 + depth - 1 - i / 40)) }
+    links
+}
+
+test "two deep chains give the edges of the rule with just the work they take; past the most they give none" {
+    let held = two_chains(250)
+    // Five million units.
+    let under = inner_links(250, 83)
+    let needed = work_of(held.view_of(), under.view_of())
+    assert needed > 4_000_000 && needed <= MAX_MAPPING_WORK
+    let .Some(edges) = query_edges(held.view_of(), under.view_of(), 100, needed) else { assert false; return }
+    assert edges.pairs > 60_000
+    std.test.assert_eq("deep", edge_lines(edges) == plain_lines(held.view_of(), under.view_of(), 100), true)
+    assert query_edges(held.view_of(), under.view_of(), 100, needed - 1) is .None
+    // Without the bound these are 100 million units, and with every row another pair of depths.
+    let over = inner_links(250, 1_600)
+    assert query_edges(held.view_of(), over.view_of(), 100, MAX_MAPPING_WORK) is .None
+    // Nor is it the links alone: 3,000 nodes one inside another are too much before any link is read.
+    assert query_edges(two_chains(3_000).view_of(), [], 100, MAX_MAPPING_WORK) is .None
+}

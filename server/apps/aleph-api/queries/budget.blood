@@ -1,0 +1,78 @@
+/// The query time each signed-in user may use. A user has up to [[QUERY_BUDGET_MILLIS]] saved up and
+/// gets [[QUERY_BUDGET_REFILL_MILLIS]] back each second. A request is let in while something is left,
+/// takes the most it can cost before its query runs, and gets back what it did not use. So one that
+/// is cancelled or fails, and never comes to give anything back, has paid in full.
+///
+/// The counts live in memory: a restart forgets them. Times are milliseconds on a monotonic clock,
+/// handed in by the caller. `.claude/docs/security.md`, "The query budget".
+namespace aleph_api
+
+/// The most query time saved up.
+pub const QUERY_BUDGET_MILLIS: i64 = 10_000
+/// The query time given back each second.
+pub const QUERY_BUDGET_REFILL_MILLIS: i64 = 250
+/// What a request takes before it runs: all the time the API gives a request.
+pub const QUERY_CHARGE_MILLIS: i64 = REQUEST_SECONDS * 1_000
+
+/// What a user had left, which can be below zero, and when.
+@derive(Copy)
+priv struct Allowance {
+    left: i64,
+    since: u64,
+}
+
+pub struct QueryBudget {
+    /// Only users with less than the full budget. The keys are ids of accounts.
+    priv users: Map<i64, Allowance>,
+}
+
+pub fn QueryBudget.new() -> QueryBudget { QueryBudget { users: Map.new<i64, Allowance>() } }
+
+/// The milliseconds of the clock that give back one millisecond of query time.
+priv fn clock_per_millisecond() -> u64 { (1_000 / QUERY_BUDGET_REFILL_MILLIS).to_u64() }
+
+/// `held` with what has come back by `now`. A clock that stands behind `since` gives nothing back and
+/// takes nothing.
+priv fn refilled(held: Allowance, now: u64) -> Allowance {
+    let per = clock_per_millisecond()
+    let gained = now.saturating_sub(held.since) / per
+    // What is left is never over the budget.
+    let room = (QUERY_BUDGET_MILLIS - held.left).to_u64()
+    if gained >= room { return Allowance { left: QUERY_BUDGET_MILLIS, since: now } }
+    // `since` keeps what is short of a whole millisecond of query time.
+    Allowance { left: held.left + gained.to_i64(), since: held.since + gained * per }
+}
+
+fn QueryBudget.held(b: QueryBudget, user: i64, now: u64) -> Allowance {
+    match b.users.get_cloned(user) {
+        .Some(held) => refilled(held, now),
+        .None => Allowance { left: QUERY_BUDGET_MILLIS, since: now },
+    }
+}
+
+/// Takes the charge of a request from the user's time. When nothing is left it takes nothing and
+/// gives the whole seconds to wait, at least 1.
+pub fn QueryBudget.take(mut b: QueryBudget, user: i64, now: u64) -> Option<u64> {
+    // A user with the full budget again needs no entry, so the map holds only those who asked lately.
+    b.users.retain(|_user: i64, held: Allowance| -> bool { refilled(held, now).left < QUERY_BUDGET_MILLIS })
+    let held = b.held(user, now)
+    if held.left <= 0 {
+        // Until one millisecond is left.
+        let wanted = (1 - held.left).to_u64() * clock_per_millisecond()
+        let wait = wanted.saturating_sub(now.saturating_sub(held.since))
+        return .Some(std.num.max(wait.saturating_add(999) / 1_000, 1))
+    }
+    b.users.insert(user, Allowance { left: held.left - QUERY_CHARGE_MILLIS, since: held.since })
+    .None
+}
+
+/// Gives back what a request that took its charge did not use.
+pub fn QueryBudget.settle(mut b: QueryBudget, user: i64, used: i64, now: u64) {
+    let held = b.held(user, now)
+    let left = std.num.min(held.left + QUERY_CHARGE_MILLIS - used, QUERY_BUDGET_MILLIS)
+    if left >= QUERY_BUDGET_MILLIS {
+        let _ = b.users.remove(user)
+    } else {
+        b.users.insert(user, Allowance { left, since: held.since })
+    }
+}

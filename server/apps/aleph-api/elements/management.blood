@@ -4,6 +4,8 @@ namespace aleph_api
 pub const ELEMENT_CATEGORIES: [str; 7] = ["MODULE", "NAMESPACE", "FILE", "TYPE", "EXTENSION", "CALLABLE", "VALUE"]
 pub const DEPENDENCY_CATEGORIES: [str; 9] = ["IMPORT", "INHERITANCE", "REALIZATION", "EXTENSION", "TYPE_USE", "CALL", "ACCESS", "ANNOTATION", "WIRING"]
 priv const ORIGINS: [str; 3] = ["WRITTEN", "GENERATED", "SYNTHESIZED"]
+/// What a list of elements can be sorted by, one field at a time.
+pub const ELEMENT_SORTS: [str; 12] = ["id", "name", "qualifiedName", "depIn", "depOut", "cognitive", "fanIn", "fanOut", "changes", "recentChanges", "hotspot", "recentReaching"]
 
 /// The contract's word for a category.
 pub fn element_category_word(category: aleph.core.ElementCategory) -> str {
@@ -105,7 +107,7 @@ pub struct DependencyTotals {
 }
 
 @derive(std.Json)
-priv struct ElementSummaryResponse {
+pub struct ElementSummaryResponse {
     id: i64,
     @std.Json(rename: "parentId", omit_empty) parent_id: Option<i64>,
     name: str,
@@ -160,6 +162,13 @@ priv fn element_summary(element: ElementRecord, move measures: Option<ElementMea
     }
 }
 
+/// The rows of a page as the contract shows them.
+pub fn element_summaries(found: Vec<ElementRecord>) -> Vec<ElementSummaryResponse> {
+    let items: Vec<ElementSummaryResponse> = []
+    for element in found.view_of() { items.push(element_summary(element, element_measures_of(element))) }
+    items
+}
+
 pub fn no_such_element() -> http.Response { http.problem(404, "No such element") }
 
 /// Gives a transaction one snapshot for everything it reads, so a revision it finds readable is
@@ -200,7 +209,7 @@ pub fn list_elements(req: http.Request) -> http.Response needs { sql.Db } fails 
         .Ok(found) => found.clone(),
         .Err(refusal) => return move refusal,
     }
-    let page: PageRequest = match page_request_by_one(query, ["id", "name", "qualifiedName", "depIn", "depOut", "cognitive", "fanIn", "fanOut", "changes", "recentChanges", "hotspot", "recentReaching"], "id", false) {
+    let page: PageRequest = match page_request_by_one(query, ELEMENT_SORTS, "id", false) {
         .Ok(found) => move found,
         .Err(why) => return bad_request(why),
     }
@@ -215,8 +224,7 @@ pub fn list_elements(req: http.Request) -> http.Response needs { sql.Db } fails 
             if filter.parent is .Some(parent) && find_element(id, parent)? is .None { return unknown_element("parentId") }
             let total = count_elements(id, filter)?
             let found = page_of_elements(id, filter, page)?
-            let items: Vec<ElementSummaryResponse> = []
-            for element in found.view_of() { items.push(element_summary(element, element_measures_of(element))) }
+            let items = element_summaries(found)
             http.Response.json(200, ElementPageResponse { items, page: page.page, page_size: page.page_size, total })
         }
     })?

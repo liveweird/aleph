@@ -1,0 +1,332 @@
+/// The edges of the picture of a query's result (`.claude/docs/query-language.md`, "What a query
+/// means"): from the stored dependencies to pairs of nodes, which may hold one another. Nothing here
+/// reads a database.
+namespace aleph_api
+
+/// A run of element ids, both ends included, that a node of the picture holds: itself or what is
+/// inside it.
+@derive(sql.Row, Copy)
+pub struct HeldSpan {
+    pub node: i64,
+    pub low: i64,
+    pub high: i64,
+}
+
+/// The places of one category and certainty from one element to another, as they are stored.
+@derive(sql.Row)
+pub struct LinkRow {
+    pub source_id: i64,
+    pub target_id: i64,
+    pub category: str,
+    pub certainty: str,
+    pub places: i64,
+}
+
+/// The most work the mapping of [[query_edges]] does: a unit is a node looked at or one sum added to
+/// one pair. Past it the picture is drawn without edges. A unit costs 3 to 16 ns in the release build
+/// that serves, so the limit is under 250 ms there; it covers 400,000 rows between nodes that nest
+/// five deep (`.claude/docs/indexing.md`, "The picture of a query's result").
+pub const MAX_MAPPING_WORK: u64 = 15_000_000
+
+/// The edges, as the rows that come pair by pair, and how many pairs there are.
+pub struct QueryEdges {
+    pub rows: Vec<EdgeRecord>,
+    pub pairs: i64,
+}
+
+/// A run of element ids, both ends included.
+@derive(Eq, Show, Copy)
+pub struct IdRange {
+    pub low: i64,
+    pub high: i64,
+}
+
+/// The ids of the spans as ranges that do not meet, in order: what is read for nodes that nest is
+/// read once.
+pub fn outermost(held: [HeldSpan]) -> Vec<IdRange> {
+    let spans: Vec<IdRange> = []
+    for span in held { spans.push(IdRange { low: span.low, high: span.high }) }
+    spans.sort_by(|a: IdRange, b: IdRange| -> std.Ordering { a.low.cmp(b.low) })
+    let out: Vec<IdRange> = []
+    for span in spans {
+        let last = out.len()
+        if last > 0 && span.low <= out[last - 1].high + 1 {
+            if span.high > out[last - 1].high { out[last - 1].high = span.high }
+        } else {
+            out.push(span)
+        }
+    }
+    out
+}
+
+/// Where a span opens or, past its last id, closes.
+@derive(Copy)
+priv struct Bound {
+    at: i64,
+    node: u64,
+    opens: bool,
+}
+
+/// What is left of the work the mapping may do. A repository's code decides how deep the nodes nest
+/// and so what one row costs, and the mapping never waits, so no timeout ends it.
+@derive(Copy)
+priv struct Work {
+    left: u64,
+}
+
+/// Whether there was that much left, which is then taken.
+priv fn Work.take(mut w: Work, much: u64) -> bool {
+    if much > w.left { return false }
+    w.left -= much
+    true
+}
+
+/// The id line cut at every bound: from `starts[i]` up to the next start, the nodes `open[i]` hold the
+/// ids. A node is named by its place in `nodes`.
+priv struct Holders {
+    nodes: Vec<i64>,
+    starts: Vec<i64>,
+    open: Vec<Vec<u64>>,
+}
+
+priv fn holders_of(held: [HeldSpan], mut work: Work) -> Option<Holders> {
+    let nodes: Vec<i64> = []
+    let places: std.BTreeMap<i64, u64> = std.BTreeMap.new()
+    let bounds: Vec<Bound> = []
+    for span in held {
+        let node: u64 = match places.get_cloned(span.node) {
+            .Some(found) => found,
+            .None => {
+                let found = nodes.len()
+                places.insert(span.node, found)
+                nodes.push(span.node)
+                found
+            },
+        }
+        bounds.push(Bound { at: span.low, node, opens: true })
+        bounds.push(Bound { at: span.high + 1, node, opens: false })
+    }
+    // Where a node's span ends at the id its next one starts at, the end comes first.
+    bounds.sort_by(|a: Bound, b: Bound| -> std.Ordering { a.at.cmp(b.at).then(a.opens.cmp(b.opens)) })
+    // Below every bound, nothing holds.
+    let starts: Vec<i64> = [-1]
+    let cuts: Vec<Vec<u64>> = [[]]
+    let open: Vec<u64> = []
+    let next: u64 = 0
+    while next < bounds.len() {
+        let at = bounds[next].at
+        while next < bounds.len() && bounds[next].at == at {
+            let bound = bounds[next]
+            if bound.opens {
+                open.push(bound.node)
+            } else {
+                if !work.take(open.len()) { return .None }
+                let still: Vec<u64> = []
+                for node in open {
+                    if node != bound.node { still.push(node) }
+                }
+                open = still
+            }
+            next += 1
+        }
+        if !work.take(open.len()) { return .None }
+        starts.push(at)
+        cuts.push(open.clone())
+    }
+    .Some(Holders { nodes, starts, open: cuts })
+}
+
+/// Which cut of the id line `id` falls in: the last that starts at or before it.
+priv fn cut_of(holders: Holders, id: i64) -> u64 {
+    let low: u64 = 0
+    let high: u64 = holders.starts.len()
+    while high - low > 1 {
+        let middle = low + (high - low) / 2
+        if holders.starts[middle] <= id { low = middle } else { high = middle }
+    }
+    low
+}
+
+/// The links added up by the cuts of their ends, their category and their certainty: rows that say the
+/// same of the same nodes are worked out once.
+priv struct CutSums {
+    categories: Vec<str>,
+    /// `((source cut * cuts + target cut) * 256) + code`, to the place of its sum.
+    places: std.BTreeMap<i64, u64>,
+    sums: Vec<i64>,
+}
+
+/// The certainties in the order their words sort in.
+priv const CERTAINTY_CODES: i64 = 3
+
+priv fn certainty_code(certainty: str) -> i64 {
+    match certainty {
+        "CANDIDATE" => 0,
+        "CONTAINER" => 1,
+        _ => 2,
+    }
+}
+
+priv fn category_code(mut sums: CutSums, category: str) -> i64 {
+    for at in 0..sums.categories.len() {
+        if sums.categories[at] == category { return at.to_i64() }
+    }
+    sums.categories.push(category.clone())
+    (sums.categories.len() - 1).to_i64()
+}
+
+priv fn cut_sums(holders: Holders, links: [LinkRow]) -> CutSums {
+    let out = CutSums { categories: [], places: std.BTreeMap.new(), sums: [] }
+    let cuts = holders.starts.len().to_i64()
+    for link in links {
+        let from = cut_of(holders, link.source_id)
+        let to = cut_of(holders, link.target_id)
+        // Nothing holds one of the ends: no edge can come of it.
+        if holders.open[from].len() == 0 || holders.open[to].len() == 0 { continue }
+        let code = category_code(mut out, link.category) * CERTAINTY_CODES + certainty_code(link.certainty)
+        let key = (from.to_i64() * cuts + to.to_i64()) * 256 + code
+        match out.places.get_cloned(key) {
+            .Some(place) => out.sums[place] += link.places,
+            .None => {
+                out.places.insert(key, out.sums.len())
+                out.sums.push(link.places)
+            },
+        }
+    }
+    out
+}
+
+priv struct PairSum {
+    source: i64,
+    target: i64,
+    /// Without candidate places.
+    firm: i64,
+    every: i64,
+    counts: Vec<PairCount>,
+}
+
+/// The places of one category and certainty, both in one code.
+@derive(Copy)
+priv struct PairCount {
+    code: i64,
+    places: i64,
+}
+
+priv fn add_count(mut pair: PairSum, code: i64, places: i64) {
+    if code % CERTAINTY_CODES != certainty_code("CANDIDATE") { pair.firm += places }
+    pair.every += places
+    let at: u64 = 0
+    while at < pair.counts.len() {
+        if pair.counts[at].code == code {
+            pair.counts[at].places += places
+            return
+        }
+        at += 1
+    }
+    pair.counts.push(PairCount { code, places })
+}
+
+/// The pairs of nodes the sums make. A link counts for `a -> b` when `a` holds its source and `b`
+/// holds its target and not its source, so nodes that nest both get it, a node has no edge to itself
+/// or to what holds it, and one inside another is reached only from what is outside it. None where
+/// that is more work than is left.
+priv fn pairs_of(holders: Holders, sums: CutSums, mut work: Work) -> Option<Vec<PairSum>> {
+    let entries: Vec<(i64, u64)> = sums.places.entries_cloned()
+    let cuts = holders.starts.len().to_i64()
+    let count = holders.nodes.len()
+    let pairs: Vec<PairSum> = []
+    // For each source and target node, one more than the place of its pair; 0 where it has none.
+    let found: Vec<u64> = []
+    for _ in 0..count * count { found.push(0) }
+    // The last group that a node held the source of.
+    let holding: Vec<u64> = []
+    for _ in 0..count { holding.push(0) }
+    let group: u64 = 0
+    let first: u64 = 0
+    while first < entries.len() {
+        let cut_pair = entries[first].0 / 256
+        let past: u64 = first + 1
+        while past < entries.len() && entries[past].0 / 256 == cut_pair { past += 1 }
+        let from = (cut_pair / cuts).to_u64()
+        let to = (cut_pair % cuts).to_u64()
+        if !work.take(holders.open[from].len() + holders.open[to].len()) { return .None }
+        group += 1
+        for node in holders.open[from] { holding[node] = group }
+        let targets: Vec<u64> = []
+        for node in holders.open[to] {
+            if holding[node] != group { targets.push(node) }
+        }
+        if !work.take(holders.open[from].len() * targets.len() * (past - first)) { return .None }
+        for target in targets {
+            for source in holders.open[from] {
+                let slot = source * count + target
+                if found[slot] == 0 {
+                    pairs.push(PairSum { source: holders.nodes[source], target: holders.nodes[target], firm: 0, every: 0, counts: [] })
+                    found[slot] = pairs.len()
+                }
+                let at = found[slot] - 1
+                for entry in first..past {
+                    add_count(mut pairs[at], entries[entry].0 % 256, sums.sums[entries[entry].1])
+                }
+            }
+        }
+        first = past
+    }
+    .Some(pairs)
+}
+
+/// Where a pair stands in the order of the edges of `getGraph`: the most exact and container places
+/// first, then the most places, then by the ids.
+@derive(Copy)
+priv struct Rank {
+    firm: i64,
+    every: i64,
+    source: i64,
+    target: i64,
+    /// Its place among the pairs.
+    at: u64,
+}
+
+priv fn heavier(a: Rank, b: Rank) -> std.Ordering {
+    b.firm.cmp(a.firm).then(b.every.cmp(a.every)).then(a.source.cmp(b.source)).then(a.target.cmp(b.target))
+}
+
+/// The edges between the nodes that hold what `held` says, the `most` heaviest pairs of them. The
+/// rows of a pair come by category, then certainty. None where working them out is more than `limit`
+/// units of work ([[MAX_MAPPING_WORK]]).
+pub fn query_edges(held: [HeldSpan], links: [LinkRow], most: u64, limit: u64) -> Option<QueryEdges> {
+    let work = Work { left: limit }
+    let holders = holders_of(held, mut work)?
+    let sums = cut_sums(holders, links)
+    let pairs = pairs_of(holders, sums, mut work)?
+    let ranks: Vec<Rank> = []
+    for at in 0..pairs.len() {
+        ranks.push(Rank { firm: pairs[at].firm, every: pairs[at].every, source: pairs[at].source, target: pairs[at].target, at })
+    }
+    ranks.sort_by(|a: Rank, b: Rank| -> std.Ordering { heavier(a, b) })
+    let total = pairs.len().to_i64()
+    ranks.truncate(most)
+    let rows: Vec<EdgeRecord> = []
+    for rank in ranks {
+        let counts = pairs[rank.at].counts.clone()
+        counts.sort_by(|a: PairCount, b: PairCount| -> std.Ordering {
+            sums.categories[(a.code / CERTAINTY_CODES).to_u64()].cmp(sums.categories[(b.code / CERTAINTY_CODES).to_u64()]).then(a.code.cmp(b.code))
+        })
+        for count in counts {
+            rows.push(EdgeRecord {
+                source_id: rank.source, target_id: rank.target,
+                category: sums.categories[(count.code / CERTAINTY_CODES).to_u64()].clone(), certainty: certainty_word_of(count.code % CERTAINTY_CODES),
+                places: count.places, outside_total: 0, pair_total: total,
+            })
+        }
+    }
+    .Some(QueryEdges { rows, pairs: total })
+}
+
+priv fn certainty_word_of(code: i64) -> str {
+    match code {
+        0 => "CANDIDATE",
+        1 => "CONTAINER",
+        _ => "EXACT",
+    }
+}

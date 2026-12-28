@@ -55,38 +55,30 @@ function End({ heading, element, onOpen }: { heading: string; element: GraphElem
   );
 }
 
-/**
- * One edge of the graph: its two ends, how often each category of dependency is stated and how surely, and the places in
- * the code that state it, under the same level, scope and filters as the graph. Without the scope, an end outside it
- * would stand for less than it does in the graph, and fewer places would be listed than the edge counts.
- */
-export default function DependencyDrawer({
-  revisionId,
-  level,
-  scopeId,
-  source,
-  target,
-  counts,
-  filters,
-  kindLabels,
-  onClose,
-  onOpenElement,
-}: {
-  revisionId: number;
+/** The level, scope and filters of the picture a line is on, under which its places are asked for. */
+export interface PlacesAsked {
   level: Level;
   scopeId?: number;
-  source: GraphElement;
-  target: GraphElement;
-  counts: GraphDependency["counts"];
   filters: Pick<SiteQuery, "category" | "kind" | "certainty" | "test">;
+}
+
+/** The places in the code that state the dependencies of one line. */
+function Evidence({
+  revisionId,
+  asked,
+  sourceId,
+  targetId,
+  kindLabels,
+}: {
+  revisionId: number;
+  asked: PlacesAsked;
+  sourceId: number;
+  targetId: number;
   kindLabels: ReadonlyMap<string, string>;
-  onClose: () => void;
-  onOpenElement: (elementId: number) => void;
 }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const [page, setPage] = useState(1);
-  const sourceId = Number(source.id);
-  const targetId = Number(target.id);
+  const { level, scopeId, filters } = asked;
   const query: SiteQuery = { ...filters, level, scopeId, sourceId, targetId, page, pageSize: SITES_PER_PAGE };
   const sites = useQuery({
     queryKey: ["revisions", revisionId, "dependency-sites", query],
@@ -94,12 +86,101 @@ export default function DependencyDrawer({
     placeholderData: keepPreviousData,
   });
   useRevisionGone(sites.error);
-  // The same order as on the edge: surest first, then the largest.
-  const [dependency] = drawnDependencies([source, target], [{ sourceId: source.id, targetId: target.id, counts }]);
   // Candidates stand beside the others, never added to them.
   const sure = sites.data ? sites.data.totals.exact + sites.data.totals.container : 0;
   const candidates = sites.data?.totals.candidate ?? 0;
   const pages = sites.data ? Math.ceil(sites.data.total / SITES_PER_PAGE) : 0;
+
+  return (
+    <>
+      <Divider />
+      <Title order={3} size="h4">
+        {t("graph.dependencyPanel.evidence")}
+      </Title>
+      {sites.isError && (
+        <Alert color="red" variant="light">
+          {loadErrorMessage(sites.error, t)}
+        </Alert>
+      )}
+      {sites.isLoading && <LoadingBlock />}
+      {sites.data && (
+        <>
+          <Text size="sm" c="dimmed">
+            {sites.data.total === 0
+              ? t("graph.dependencyPanel.noPlaces")
+              : t(
+                  sure > 0 && candidates > 0
+                    ? "graph.dependencyPanel.listedBesideCandidates"
+                    : "graph.dependencyPanel.listed",
+                  { listed: sites.data.total, all: sure || candidates, candidates },
+                )}
+          </Text>
+          <Stack component="ul" gap="sm" m={0} p={0} style={{ listStyle: "none" }}>
+            {sites.data.items.map((site, index) => (
+              <Stack component="li" key={index} gap={2}>
+                <SourcePlace path={site.path} lineStart={site.line} />
+                <Group gap="xs">
+                  <Text size="xs" style={{ overflowWrap: "anywhere" }}>
+                    <CodeText text={site.source.name} />{" "}
+                    {revealHidden(kindLabels.get(site.kind) ?? kindWords(site.kind))}{" "}
+                    <CodeText text={site.target.name} />
+                  </Text>
+                  <CertaintyBadge certainty={site.certainty} />
+                </Group>
+                {site.note !== undefined && (
+                  <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
+                    {revealHidden(site.note)}
+                  </Text>
+                )}
+              </Stack>
+            ))}
+          </Stack>
+          {pages > 1 && (
+            <nav aria-label={t("graph.dependencyPanel.pages")}>
+              <Pagination
+                size="sm"
+                value={page}
+                onChange={setPage}
+                total={pages}
+                getControlProps={(control) => ({ "aria-label": t(PAGER_CONTROL_NAMES[control]) })}
+              />
+            </nav>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
+/**
+ * One edge of a graph: its two ends, how often each category of dependency is stated and how surely, and with [places]
+ * the places in the code that state it, under the same level, scope and filters as the graph. Without the scope, an end
+ * outside it would stand for less than it does in the graph, and fewer places would be listed than the edge counts.
+ */
+export default function DependencyDrawer({
+  revisionId,
+  source,
+  target,
+  counts,
+  places,
+  kindLabels,
+  onClose,
+  onOpenElement,
+}: {
+  revisionId: number;
+  source: GraphElement;
+  target: GraphElement;
+  counts: GraphDependency["counts"];
+  places?: PlacesAsked;
+  kindLabels: ReadonlyMap<string, string>;
+  onClose: () => void;
+  onOpenElement: (elementId: number) => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const sourceId = Number(source.id);
+  const targetId = Number(target.id);
+  // The same order as on the edge: surest first, then the largest.
+  const [dependency] = drawnDependencies([source, target], [{ sourceId: source.id, targetId: target.id, counts }]);
 
   return (
     <Drawer opened position="right" size="lg" onClose={onClose} title={t("graph.dependencyPanel.title")}>
@@ -127,60 +208,14 @@ export default function DependencyDrawer({
             ))}
           </Table.Tbody>
         </DataTable>
-        <Divider />
-        <Title order={3} size="h4">
-          {t("graph.dependencyPanel.evidence")}
-        </Title>
-        {sites.isError && (
-          <Alert color="red" variant="light">
-            {loadErrorMessage(sites.error, t)}
-          </Alert>
-        )}
-        {sites.isLoading && <LoadingBlock />}
-        {sites.data && (
-          <>
-            <Text size="sm" c="dimmed">
-              {sites.data.total === 0
-                ? t("graph.dependencyPanel.noPlaces")
-                : t(
-                    sure > 0 && candidates > 0
-                      ? "graph.dependencyPanel.listedBesideCandidates"
-                      : "graph.dependencyPanel.listed",
-                    { listed: sites.data.total, all: sure || candidates, candidates },
-                  )}
-            </Text>
-            <Stack component="ul" gap="sm" m={0} p={0} style={{ listStyle: "none" }}>
-              {sites.data.items.map((site, index) => (
-                <Stack component="li" key={index} gap={2}>
-                  <SourcePlace path={site.path} lineStart={site.line} />
-                  <Group gap="xs">
-                    <Text size="xs" style={{ overflowWrap: "anywhere" }}>
-                      <CodeText text={site.source.name} />{" "}
-                      {revealHidden(kindLabels.get(site.kind) ?? kindWords(site.kind))}{" "}
-                      <CodeText text={site.target.name} />
-                    </Text>
-                    <CertaintyBadge certainty={site.certainty} />
-                  </Group>
-                  {site.note !== undefined && (
-                    <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
-                      {revealHidden(site.note)}
-                    </Text>
-                  )}
-                </Stack>
-              ))}
-            </Stack>
-            {pages > 1 && (
-              <nav aria-label={t("graph.dependencyPanel.pages")}>
-                <Pagination
-                  size="sm"
-                  value={page}
-                  onChange={setPage}
-                  total={pages}
-                  getControlProps={(control) => ({ "aria-label": t(PAGER_CONTROL_NAMES[control]) })}
-                />
-              </nav>
-            )}
-          </>
+        {places && (
+          <Evidence
+            revisionId={revisionId}
+            asked={places}
+            sourceId={sourceId}
+            targetId={targetId}
+            kindLabels={kindLabels}
+          />
         )}
       </Stack>
     </Drawer>

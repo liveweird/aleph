@@ -1,0 +1,408 @@
+/// What a query says once it is read, and what is said about a query that cannot be taken. The
+/// grammar, the refusals and the caps: `.claude/docs/query-language.md`.
+namespace aleph.query
+
+/// The longest query, in UTF-16 code units, as positions are counted.
+pub const MAX_QUERY_LENGTH: u64 = 2_000
+/// The longest string literal, and the longest name in backticks, in the same units.
+pub const MAX_STRING_LENGTH: u64 = 256
+/// Node patterns in the whole query, those inside `EXISTS` included.
+pub const MAX_NODE_PATTERNS: u64 = 16
+/// Different variable names in the whole query.
+pub const MAX_VARIABLES: u64 = 16
+/// `NOT`, parentheses and `EXISTS` braces within one another. The parser calls itself once per
+/// level, and a trap ends the whole process, so this is checked before it does.
+pub const MAX_NESTING: u64 = 32
+/// The values of one `IN` list.
+pub const MAX_LIST_VALUES: u64 = 50
+/// The most steps of a path, and what `*` alone means: 1 to this many.
+pub const MAX_PATH_STEPS: u64 = 10
+/// The most steps of all paths of dependencies of a query together, each counted by its upper bound.
+/// Every step is a part of the statement, which this keeps small.
+pub const MAX_QUERY_STEPS: u64 = 30
+/// The most that is said to be wrong with one query, the first in the text.
+pub const MAX_FINDINGS: u64 = 50
+
+/// A stretch of the query text. Lines and columns start at 1, a column counts UTF-16 code units,
+/// as an editor in a browser does, and the end is the place after the last character.
+@derive(Eq, Show, Copy)
+pub struct Span {
+    pub line: u64,
+    pub column: u64,
+    pub end_line: u64,
+    pub end_column: u64,
+}
+
+/// From the start of `first` to the end of `last`.
+pub fn Span.until(first: Span, last: Span) -> Span {
+    Span { line: first.line, column: first.column, end_line: last.end_line, end_column: last.end_column }
+}
+
+@derive(Eq, Show, Copy)
+pub enum Code {
+    /// Not the grammar.
+    Syntax
+    /// Cypher that this language does not take.
+    Unsupported
+    TooLong
+    TooMany
+    /// A range of steps that ends before it starts, or is not written in whole numbers.
+    BadRange
+    UnknownLabel
+    UnknownEdgeType
+    UnknownProperty
+    UnknownCertainty
+    UnknownVariable
+    /// A word that a property with a set of words never has.
+    UnknownValue
+    /// A variable given other labels than before.
+    DuplicateVariable
+    /// A condition that the type of the property does not fit.
+    WrongType
+    /// `RETURN *` where the query names no variable.
+    NothingReturned
+}
+
+/// What exactly, where the code alone does not say it.
+@derive(Eq, Show, Copy)
+pub enum Feature {
+    // Code.Syntax. The subject of ExpectedToken is what was expected, that of IllegalCharacter the
+    // character.
+    ExpectedToken
+    ExpectedVariable
+    ExpectedName
+    ExpectedProperty
+    ExpectedValue
+    ExpectedString
+    ExpectedEnd
+    /// A keyword where a variable belongs; the subject is the word as written.
+    ReservedVariable
+    BrokenArrow
+    UnclosedString
+    UnclosedName
+    UnclosedComment
+    IllegalCharacter
+    BadEscape
+    NumberOutOfRange
+    // Code.Unsupported
+    Write
+    Call
+    With
+    Unwind
+    Union
+    OrderBy
+    Skip
+    Limit
+    OptionalMatch
+    Case
+    Xor
+    Parameter
+    Function
+    PathVariable
+    EdgeVariable
+    UndirectedEdge
+    Projection
+    Regex
+    NestedExists
+    ExistsMatch
+    PatternPredicate
+    SeveralLabels
+    NodeWhere
+    EdgeProperty
+    PathInExists
+    ConstantCondition
+    LowerBound
+    ContainsBounds
+    ContainsMixed
+    ContainsCertainty
+    /// The two ends of a path name different labels, or none.
+    PathEnds
+    /// A pattern of a `MATCH` that shares no variable with the others.
+    Disconnected
+    /// A pattern inside `EXISTS` that starts from no variable that is bound.
+    ExistsStart
+    // Code.TooLong
+    QueryText
+    StringLiteral
+    QuotedName
+    // Code.TooMany
+    NodePatterns
+    Variables
+    Nesting
+    ListValues
+    PathSteps
+    QuerySteps
+    // Code.UnknownVariable
+    BoundInExists
+    // Code.WrongType: what the property holds.
+    TextProperty
+    NumberProperty
+    BooleanProperty
+}
+
+/// One thing that is wrong with a query, and where.
+@derive(Eq, Show)
+pub struct Diagnostic {
+    pub code: Code,
+    pub feature: Option<Feature>,
+    /// The word of the query it is about, such as an unknown label.
+    pub subject: Option<str>,
+    /// What may have been meant instead of the subject.
+    pub suggestion: Option<str>,
+    /// In English, for a plain answer. It repeats words of the query, so it must never be logged. The web words a
+    /// finding from the code and the feature.
+    pub message: str,
+    pub span: Span,
+}
+
+priv fn refusal(code: Code, feature: Option<Feature>, subject: str, span: Span) -> Diagnostic {
+    let about: Option<str> = if subject == "" { .None } else { .Some(subject.clone()) }
+    let message = match feature {
+        .Some(what) => feature_message(what, subject),
+        .None => code_message(code, subject),
+    }
+    Diagnostic { code, feature, subject: about, suggestion: .None, message, span }
+}
+
+priv fn syntax(feature: Feature, subject: str, span: Span) -> Diagnostic {
+    refusal(.Syntax, .Some(feature), subject, span)
+}
+
+priv fn unsupported(feature: Feature, span: Span) -> Diagnostic { refusal(.Unsupported, .Some(feature), "", span) }
+
+priv fn too_many(feature: Feature, span: Span) -> Diagnostic { refusal(.TooMany, .Some(feature), "", span) }
+
+priv fn code_message(code: Code, subject: str) -> str {
+    match code {
+        .BadRange => "a range of steps is written in whole numbers, the lower one first",
+        .UnknownLabel => "there is no label `$subject`",
+        .UnknownEdgeType => "there is no edge type `$subject`",
+        .UnknownProperty => "there is no property `$subject`",
+        .UnknownCertainty => "a certainty is 'exact', 'container', 'candidate' or 'any'",
+        .UnknownVariable => "there is no variable `$subject`",
+        .UnknownValue => "the property never has the value `$subject`",
+        .DuplicateVariable => "variable `$subject` has other labels before",
+        .NothingReturned => "no variable is named, so there is nothing to return",
+        // These always come with a feature, which words them.
+        .Syntax | .Unsupported | .TooLong | .TooMany | .WrongType => "the query cannot be taken",
+    }
+}
+
+priv fn feature_message(feature: Feature, subject: str) -> str {
+    match feature {
+        .ExpectedToken => "expected `$subject`",
+        .ExpectedVariable => "expected a variable",
+        .ExpectedName => "expected a name",
+        .ExpectedProperty => "expected a property",
+        .ExpectedValue => "expected a value",
+        .ExpectedString => "expected a string",
+        .ExpectedEnd => "expected the end of the query",
+        .ReservedVariable => "`$subject` is a reserved word and cannot name a variable",
+        .BrokenArrow => "an arrow is written without spaces inside it",
+        .UnclosedString => "the string is not closed",
+        .UnclosedName => "the name in backticks is not closed",
+        .UnclosedComment => "the comment is not closed",
+        .IllegalCharacter => "the character `$subject` cannot stand here",
+        .BadEscape => "a string takes the escapes \\\\ \\' \\\" \\n \\t \\r and \\u with four hexadecimal digits of a character",
+        .NumberOutOfRange => "the number is too large",
+        .Write => "a query only reads: CREATE, MERGE, SET, DELETE, REMOVE, FOREACH and LOAD are not supported",
+        .Call => "CALL is not supported",
+        .With => "WITH is not supported",
+        .Unwind => "UNWIND is not supported",
+        .Union => "UNION is not supported",
+        .OrderBy => "ORDER BY is not supported: sort the list instead",
+        .Skip => "SKIP is not supported",
+        .Limit => "LIMIT is not supported",
+        .OptionalMatch => "OPTIONAL MATCH is not supported",
+        .Case => "CASE is not supported",
+        .Xor => "XOR is not supported",
+        .Parameter => "query parameters are not supported",
+        .Function => "functions are not supported; write EXISTS { ... } for a pattern and IS NOT NULL for a property",
+        .PathVariable => "path variables are not supported",
+        .EdgeVariable => "an edge takes no variable",
+        .UndirectedEdge => "an edge needs one direction: --> or <--",
+        .Projection => "RETURN yields elements only: list variables or write *",
+        .Regex => "regular expressions are not supported: use CONTAINS, STARTS WITH or ENDS WITH",
+        .NestedExists => "EXISTS inside EXISTS is not supported",
+        .ExistsMatch => "write the pattern directly: EXISTS { (a)-->(b) }",
+        .PatternPredicate => "a pattern cannot be a condition: write EXISTS { (a)-->(b) }",
+        .SeveralLabels => "a node takes one list of labels: write :A|B for either",
+        .NodeWhere => "WHERE is not supported inside a node pattern",
+        .EdgeProperty => "an edge takes only {certainty: '...'}",
+        .PathInExists => "a path of several steps is not supported inside EXISTS",
+        .ConstantCondition => "a condition must be about a property",
+        .LowerBound => "a path starts at 0 or 1 steps: write an exact number of steps as that many edges",
+        .ContainsBounds => "contains takes no bounds: write contains* for any depth",
+        .ContainsMixed => "contains cannot be mixed with dependency types",
+        .ContainsCertainty => "contains has no certainty",
+        .PathEnds => "the two ends of a path name the same labels, as in (a:type)-[:depends*1..3]->(b:type): without labels any level would count in between",
+        .Disconnected => "this pattern shares no variable with the rest of the query, so each of its matches would be paired with each of theirs: name one of their nodes in it",
+        .ExistsStart => "a pattern inside EXISTS starts from a bound variable: name in it one of MATCH, or of an earlier pattern of this EXISTS",
+        .QueryText => "the query is longer than $MAX_QUERY_LENGTH characters",
+        .StringLiteral => "a string is longer than $MAX_STRING_LENGTH characters",
+        .QuotedName => "a name in backticks is longer than $MAX_STRING_LENGTH characters",
+        .NodePatterns => "the query has more than $MAX_NODE_PATTERNS node patterns",
+        .Variables => "the query has more than $MAX_VARIABLES variables",
+        .Nesting => "NOT, parentheses and EXISTS go more than $MAX_NESTING deep",
+        .ListValues => "a list has more than $MAX_LIST_VALUES values",
+        .PathSteps => "a path takes at most $MAX_PATH_STEPS steps",
+        .QuerySteps => "the paths of a query take at most $MAX_QUERY_STEPS steps together",
+        .BoundInExists => "variable `$subject` belongs to an EXISTS and cannot be used outside it",
+        .TextProperty => "`$subject` holds text, which this condition does not fit",
+        .NumberProperty => "`$subject` holds a number, which this condition does not fit",
+        .BooleanProperty => "`$subject` holds true or false, which this condition does not fit",
+    }
+}
+
+/// A word of the query with its place: a variable, a label, an edge type, a property.
+@derive(Eq, Show)
+pub struct Name {
+    pub text: str,
+    pub span: Span,
+}
+
+@derive(Eq, Show)
+pub enum Literal {
+    Text(str)
+    Integer(i64)
+    /// As written, with its sign, so that nothing is lost: the database reads it.
+    Decimal(str)
+    Boolean(bool)
+    Null
+}
+
+@derive(Eq, Show)
+pub struct Value {
+    pub literal: Literal,
+    pub span: Span,
+}
+
+/// `variable.property`.
+@derive(Eq, Show)
+pub struct PropertyRef {
+    pub variable: Name,
+    pub property: Name,
+}
+
+/// `{property: value}` in a node pattern: the property equals the value.
+@derive(Eq, Show)
+pub struct Entry {
+    pub property: Name,
+    pub value: Value,
+}
+
+@derive(Eq, Show)
+pub struct Node {
+    pub variable: Option<Name>,
+    /// Any of them; none means any element.
+    pub labels: Vec<Name>,
+    pub properties: Vec<Entry>,
+    pub span: Span,
+}
+
+@derive(Eq, Show, Copy)
+pub enum Direction {
+    /// `-->`: from the node before to the node after.
+    Right
+    /// `<--`.
+    Left
+}
+
+/// `*`, `*0..`, `*1..3`.
+@derive(Eq, Show, Copy)
+pub struct Range {
+    /// 0 or 1.
+    pub min: u64,
+    /// At most `MAX_PATH_STEPS`.
+    pub max: u64,
+    /// Whether a number is written. `contains*` without one is any depth.
+    pub bounded: bool,
+    pub span: Span,
+}
+
+@derive(Eq, Show)
+pub struct Edge {
+    pub direction: Direction,
+    /// Any of them; none means any dependency.
+    pub types: Vec<Name>,
+    pub range: Option<Range>,
+    /// The word of `{certainty: '...'}`, with the place of the string.
+    pub certainty: Option<Name>,
+    pub span: Span,
+}
+
+/// `node (edge node)*`: `edges` has one entry less than `nodes`.
+@derive(Eq, Show)
+pub struct Pattern {
+    pub nodes: Vec<Node>,
+    pub edges: Vec<Edge>,
+    pub span: Span,
+}
+
+@derive(Eq, Show, Copy)
+pub enum Comparison {
+    Equal
+    NotEqual
+    Less
+    LessOrEqual
+    Greater
+    GreaterOrEqual
+}
+
+@derive(Eq, Show, Copy)
+pub enum TextOperator {
+    Contains
+    StartsWith
+    EndsWith
+}
+
+@derive(Eq, Show)
+pub enum Operand {
+    Property(PropertyRef)
+    Value(Value)
+}
+
+/// A `WHERE`. A chain of `AND` or of `OR` is one list, so the tree is no deeper than the text nests.
+@derive(Eq, Show)
+pub enum Condition {
+    Or(Vec<Condition>)
+    And(Vec<Condition>)
+    Not(Box<Condition>)
+    Exists(Box<Block>)
+    /// At least one of the two is a property.
+    Compare { op: Comparison, left: Operand, right: Operand }
+    Member { property: PropertyRef, values: Vec<Value> }
+    /// The value is a string.
+    Match { op: TextOperator, property: PropertyRef, value: Value }
+    Null { property: PropertyRef, negated: bool }
+    /// A property on its own: true where it is true.
+    Truth(PropertyRef)
+}
+
+/// The inside of `EXISTS { ... }`.
+@derive(Eq, Show)
+pub struct Block {
+    pub patterns: Vec<Pattern>,
+    pub condition: Option<Condition>,
+}
+
+/// One `MATCH` with its `WHERE`.
+@derive(Eq, Show)
+pub struct Clause {
+    pub patterns: Vec<Pattern>,
+    pub condition: Option<Condition>,
+}
+
+@derive(Eq, Show)
+pub enum Returns {
+    /// `RETURN *`.
+    All(Span)
+    Variables(Vec<Name>)
+}
+
+/// `MATCH ...+ RETURN ...`.
+@derive(Eq, Show)
+pub struct Query {
+    pub clauses: Vec<Clause>,
+    pub returns: Returns,
+}

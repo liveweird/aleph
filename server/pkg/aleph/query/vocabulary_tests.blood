@@ -1,0 +1,129 @@
+namespace aleph.query
+
+test "the neutral words are labels and edge types, in any casing" {
+    let v = shipped()
+    assert v.label("module") == .Some(.Category(.Module))
+    assert v.label("Namespace") == .Some(.Category(.Namespace))
+    assert v.label("file") == .Some(.Category(.File))
+    assert v.label("TYPE") == .Some(.Category(.Type))
+    assert v.label("extension") == .Some(.Category(.Extension))
+    assert v.label("callable") == .Some(.Category(.Callable))
+    assert v.label("value") == .Some(.Category(.Value))
+    assert v.label("calls") is .None && v.label("depends") is .None && v.label("") is .None
+
+    assert v.edge_type("depends") == .Some(.Depends)
+    assert v.edge_type("Contains") == .Some(.Contains)
+    assert v.edge_type("imports") == .Some(.Category(.Import))
+    assert v.edge_type("inherits") == .Some(.Category(.Inheritance))
+    assert v.edge_type("implements") == .Some(.Category(.Realization))
+    assert v.edge_type("extension_of") == .Some(.Category(.Extension))
+    assert v.edge_type("uses_type") == .Some(.Category(.TypeUse))
+    assert v.edge_type("CALLS") == .Some(.Category(.Call))
+    assert v.edge_type("accesses") == .Some(.Category(.Access))
+    assert v.edge_type("annotated_with") == .Some(.Category(.Annotation))
+    assert v.edge_type("wired_to") == .Some(.Category(.Wiring))
+    assert v.edge_type("type") is .None && v.edge_type("extends") is .None
+}
+
+test "the kind of a plugin is a label or an edge type under the id it was declared with" {
+    let plugins = aleph.plugins.all()
+    let v = Vocabulary.new(plugins.view_of())
+    for p in plugins {
+        for k in p.element_kinds {
+            assert v.label(k.id) == .Some(.Kind(k.id.clone()))
+            assert label_words(v).contains(k.id)
+        }
+        for k in p.dependency_kinds {
+            assert v.edge_type(k.id) == .Some(.Kind(k.id.clone()))
+            assert edge_type_words(v).contains(k.id)
+        }
+    }
+    assert v.label("Kotlin.Class") == .Some(.Kind("kotlin.class"))
+    assert label_words(v).contains("type") && edge_type_words(v).contains("uses_type")
+}
+
+test "a vocabulary without plugins has the neutral words only" {
+    let none: Vec<aleph.core.Plugin> = []
+    let v = Vocabulary.new(none.view_of())
+    assert v.label("type") is .Some(_) && v.label("kotlin.class") is .None
+    assert label_words(v).len() == 7 && edge_type_words(v).len() == 11
+}
+
+test "the properties with a set of words say which" {
+    let v = shipped()
+    assert v.values(.Category) == .Some(["module", "namespace", "file", "type", "extension", "callable", "value"])
+    let .Some(kinds) = v.values(.Kind) else {
+        assert false
+        return
+    }
+    assert kinds.contains("kotlin.class") && !kinds.contains("kotlin.calls")
+    for p in aleph.plugins.all() {
+        for k in p.element_kinds { assert kinds.contains(k.id) }
+    }
+    for p in properties() {
+        let listed = p is .Category | .Kind | .Origin | .Visibility | .Abstractness
+        assert v.values(p).is_some() == listed
+        if listed { assert p.value_type() is .Text }
+    }
+}
+
+test "the words are those the database holds" {
+    provide { std.sys.SystemFs } {
+        let tables = std.sys.Fs.read_text("pkg/aleph/store/results_tables.blood")?
+        let v = shipped()
+        for p in [Property.Category, .Origin, .Visibility, .Abstractness] {
+            let .Some(words) = v.values(p) else {
+                assert false
+                return
+            }
+            let quoted: Vec<str> = []
+            for word in words { quoted.push("'${std.text.upper(word)}'") }
+            assert tables.contains("CHECK (${p.word()} IN (${std.text.join(quoted, ", ")}))")
+        }
+    }
+}
+
+test "a property is written exactly and has one type" {
+    let words = property_words()
+    assert words.len() == 25
+    let seen: Vec<str> = []
+    for p in properties() {
+        assert property(p.word()) == .Some(p)
+        assert !seen.contains(p.word())
+        seen.push(p.word())
+    }
+    assert property("fanin") is .None && property("Name") is .None && property("") is .None
+    for name in ["name", "qualifiedName", "path", "kind", "category", "origin", "visibility", "abstractness"] {
+        assert type_of_name(name) == .Some(.Text)
+    }
+    for name in ["external", "test", "static", "mutable"] { assert type_of_name(name) == .Some(.Boolean) }
+    for name in ["size", "lines", "depIn", "depOut", "unresolved", "cognitive", "fanIn", "fanOut", "changes", "reaching"] {
+        assert type_of_name(name) == .Some(.Integer)
+    }
+    for name in ["recentChanges", "recentReaching", "hotspot"] { assert type_of_name(name) == .Some(.Decimal) }
+}
+
+fn type_of_name(name: str) -> Option<ValueType> {
+    let .Some(p) = property(name) else { return .None }
+    .Some(p.value_type())
+}
+
+test "no shipped plugin puts a module or a namespace inside anything else, which the sums by file rely on" {
+    // An edge between modules, namespaces and files is followed by the sums of files. A namespace
+    // inside a file would hold what is drawn as that file, which is outside it: before such a kind is
+    // declared, `is_coarse` of `plan.blood` has to leave namespaces out.
+    let categories: std.BTreeMap<str, aleph.core.ElementCategory> = std.BTreeMap.new()
+    let plugins = aleph.plugins.all()
+    for p in plugins {
+        for k in p.element_kinds { categories.insert(k.id.clone(), k.category) }
+    }
+    for p in plugins {
+        for k in p.element_kinds {
+            if !(k.category is .Module | .Namespace) { continue }
+            for holder in k.contained_in {
+                let around = categories.get_cloned(holder.clone()) ?? .Value
+                std.test.assert_eq("${k.id} sits in $holder", around is .Module | .Namespace, true)
+            }
+        }
+    }
+}
