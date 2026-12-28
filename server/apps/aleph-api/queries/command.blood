@@ -1,0 +1,201 @@
+/// `aleph-api query --revision <id> [--explain] [--names]`: answers the query read from standard input
+/// over one revision, as JSON lines on standard output. It connects as the API does and writes nothing.
+/// For the operator and for measuring: it asks no one who may read what.
+namespace aleph_api
+
+/// Bytes read from standard input before the rest is left: far over the longest query.
+priv const MAX_QUERY_INPUT: u64 = 16_384
+priv const QUERY_USAGE: str = "usage: aleph-api query --revision <id> [--explain] [--names] < query"
+
+@derive(Copy, Eq, Show)
+pub struct QueryArguments {
+    pub revision: i64,
+    pub explain: bool,
+    pub names: bool,
+}
+
+/// The arguments after `query`; none for anything else than what the usage says.
+pub fn query_arguments(words: [str]) -> Option<QueryArguments> {
+    let revision: Option<i64> = .None
+    let explain = false
+    let names = false
+    let numbered = false
+    for word in words {
+        if numbered {
+            numbered = false
+            let n: u64 = try { std.text.parse_u64(word)? } catch {
+                std.Malformed { .. } => return .None,
+                std.Overflow => return .None,
+            }
+            // Revisions are numbered from 1, and no id is near the end of the range.
+            if n == 0 || n > std.u32.MAX.to_u64() { return .None }
+            revision = .Some(n.to_i64())
+            continue
+        }
+        match word {
+            "--revision" => numbered = true,
+            "--explain" => explain = true,
+            "--names" => names = true,
+            _ => return .None,
+        }
+    }
+    let .Some(id) = revision else { return .None }
+    if numbered { return .None }
+    .Some(QueryArguments { revision: id, explain, names })
+}
+
+@derive(std.Json)
+priv struct RefusedQueryLine {
+    refused: str,
+    code: str,
+    message: str,
+    line: u64,
+    column: u64,
+}
+
+@derive(std.Json)
+priv struct RefusedRunLine {
+    refused: str,
+    @std.Json(omit_empty) stage: Option<u64>,
+    @std.Json(omit_empty) work: Option<str>,
+}
+
+@derive(Copy, std.Json)
+priv struct ElementsLine { elements: u64 }
+
+@derive(std.Json)
+priv struct StageLine {
+    stage: u64,
+    work: str,
+    read: i64,
+    rows: i64,
+}
+
+@derive(Copy, std.Json)
+priv struct TimeLine { milliseconds: f64 }
+
+@derive(std.Json)
+priv struct PlanLine { plan: str }
+
+@derive(std.Json)
+priv struct NameLine {
+    id: i64,
+    name: str,
+    @std.Json(rename: "qualifiedName") qualified_name: str,
+}
+
+priv fn refused_query(found: aleph.query.Diagnostic) -> str {
+    std.json.encode(RefusedQueryLine {
+        refused: "query", code: std.text.replace(std.text.show(found.code), "Code.", ""), message: found.message.clone(), line: found.span.line,
+        column: found.span.column,
+    })
+}
+
+priv fn refused_run(why: str, stage: Option<u64>, work: Option<str>) -> str {
+    std.json.encode(RefusedRunLine { refused: why.clone(), stage, work: work.clone() })
+}
+
+/// The lines that answer `text` over the revision.
+pub fn query_answer(asked: QueryArguments, text: str, plugins: [aleph.core.Plugin]) -> Vec<str> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let parsed: Result<aleph.query.Query, aleph.query.Diagnostic> = try aleph.query.parse(text)
+    let query = match parsed {
+        .Ok(query) => query,
+        .Err(found) => return [refused_query(found)],
+    }
+    let planned: Result<aleph.query.Plan, aleph.query.PlanError> = try aleph.query.plan(query, aleph.query.Vocabulary.new(plugins))
+    let plan = match planned {
+        .Ok(plan) => plan,
+        .Err(.Refused(findings)) => {
+            let lines: Vec<str> = []
+            for found in findings { lines.push(refused_query(found)) }
+            return lines
+        },
+        .Err(.Incomplete) => return [refused_run("notPlanned", .None, .None)],
+    }
+    // Opens the connection, so that the time is that of the query.
+    let _ = sql"SELECT 1::BIGINT".scalar<i64>()?
+    let started = std.sys.Clock.now()
+    let outcome = if asked.explain {
+        explain_query(asked.revision, plan, standard_query_caps())?
+    } else {
+        run_query(asked.revision, plan, standard_query_caps())?
+    }
+    let micros = (std.sys.Clock.now() - started) / 1_000
+    let time = std.json.encode(TimeLine { milliseconds: micros.to_f64() / 1_000.0 })
+    let lines: Vec<str> = []
+    match outcome {
+        .Found(found) => {
+            lines.push(std.json.encode(ElementsLine { elements: found.elements.len() }))
+            for stage in found.stages {
+                lines.push(std.json.encode(StageLine { stage: stage.stage, work: stage.work.clone(), read: stage.read, rows: stage.rows }))
+            }
+            lines.push(time)
+            if asked.names {
+                for named in element_names(asked.revision, found.elements)? {
+                    lines.push(std.json.encode(NameLine { id: named.id, name: named.name.clone(), qualified_name: named.qualified_name.clone() }))
+                }
+            }
+        },
+        .Explained(plan_lines) => {
+            for line in plan_lines { lines.push(std.json.encode(PlanLine { plan: line.clone() })) }
+            lines.push(time)
+        },
+        .NoSuchRevision => lines.push(refused_run("noSuchRevision", .None, .None)),
+        .TooBroad { stage, work } => {
+            lines.push(refused_run("tooBroad", .Some(stage), .Some(work.clone())))
+            lines.push(time)
+        },
+        .TooSlow => {
+            lines.push(refused_run("tooSlow", .None, .None))
+            lines.push(time)
+        },
+        .NotBuilt => lines.push(refused_run("notBuilt", .None, .None)),
+    }
+    lines
+}
+
+/// Standard input to its end, as far as [[MAX_QUERY_INPUT]]; none where it is longer or no text.
+priv fn query_input() -> Option<str> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        if std.sys.Stdio.read_in_max(mut bytes, MAX_QUERY_INPUT + 1 - bytes.len())? == 0 { break }
+        if bytes.len() > MAX_QUERY_INPUT { return .None }
+    }
+    let text: Result<str, std.Malformed> = try std.text.from_utf8(std.bytes.Bytes.into_vec(move bytes))
+    match text {
+        .Ok(read) => .Some(read),
+        .Err(_) => .None,
+    }
+}
+
+/// What the `query` command was started with: the arguments of the command line, the database of
+/// `DATABASE_URL` and the query on standard input.
+pub struct QueryRequest {
+    pub asked: QueryArguments,
+    pub database: sql.pg.PoolConfig,
+    pub text: str,
+}
+
+/// Reads the request; else what is wrong with it.
+pub fn query_request() -> Result<QueryRequest, str> needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let words: Vec<str> = []
+    let at: u64 = 1
+    while std.sys.Env.arg(at) is .Some(word) {
+        words.push(word.clone())
+        at += 1
+    }
+    let .Some(asked) = query_arguments(words.view_of()) else { return .Err(QUERY_USAGE) }
+    let .Some(database) = api_pool(std.sys.Env.var("DATABASE_URL") ?? "") else {
+        return .Err("DATABASE_URL must be a PostgreSQL URL")
+    }
+    let .Some(text) = query_input()? else { return .Err("the query is too long or not UTF-8") }
+    .Ok(QueryRequest { asked, database: database.clone(), text })
+}
+
+/// Answers the query and writes the lines.
+pub fn print_query_answer(asked: QueryArguments, text: str) needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, sql.Error } {
+    let plugins = aleph.plugins.all()
+    for line in query_answer(asked, text, plugins.view_of())? {
+        std.sys.Stdio.write_out("${line}\n")?
+    }
+}

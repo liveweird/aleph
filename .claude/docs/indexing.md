@@ -546,6 +546,10 @@ So that they stay this fast:
 - **No sums for the declaration level.** Counted from the dependencies, its graph is inside the limit. Counted with
   plain joins it took 5 s.
 - **Ranges of ids only for the repository.** An external element is walked by `parent_id`.
+- **The key first, then the conditions.** A query looks up an element it found by the primary key in a subquery of its
+  own and applies the conditions outside it. With the category among them, PostgreSQL, without statistics of the
+  revision, took the index by category and read every element of it for each id: on the 23,000 elements of
+  `queries/repository_tests.blood` a query then ran past 1.5 s.
 
 ### Reading what was measured (2026-12-27)
 

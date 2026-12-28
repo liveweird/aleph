@@ -5,6 +5,7 @@ which case the owner may still change it. A reversed decision stays, marked as r
 
 | Date | Decision | Why | By |
 |---|---|---|---|
+| 2026-12-28 | The statement of a query is not kept prepared. | Each shape of query is another text. Kept, 10,000 different ones held 30 to 46 MB in a PostgreSQL backend against 4.6 MB and pushed the API's statements out of the driver's 64, to save about a millisecond of parsing. | Claude |
 | 2026-12-28 | What a query returns is shown without test code and libraries at first, by the two switches the graph has. The page says how many are left out. A query itself matches them like anything else. | Of the 196 types within 3 steps of Toadie's `EntityService`, 148 are test code. | Claude, confirmed by the owner |
 | 2026-12-28 | Where one element lies inside the other, an edge of a query holds only when its source is outside the target. So nothing uses itself, a method does not use its class, and a class can use its method. | `usedBy` counts the same way. Without it every class would use itself; with only separate elements, a local function called by the one around it would have no caller. | Claude, confirmed by the owner |
 | 2026-12-28 | Each step of a path counts from the whole element it lands in, and both ends of a path name the same labels. | The graph draws it that way. With any element in between, a module would join nearly everything in two steps. | Claude, confirmed by the owner |

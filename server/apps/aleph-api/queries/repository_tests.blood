@@ -1,0 +1,1181 @@
+/// The SQL of a query against a second reading of what a query means: a slow evaluation written here
+/// from "What a query means" of `.claude/docs/query-language.md`, over the same revision read into
+/// memory. It goes from the parsed text, so it shares nothing with the planner or the SQL.
+namespace aleph_api
+
+// ── The revision ─────────────────────────────────────────────────────────────────────────────────
+
+/// Draws numbers, the same ones for the same seed.
+@derive(Copy)
+priv struct QueryDice { state: u64 }
+
+priv fn QueryDice.below(mut d: QueryDice, bound: u64) -> u64 {
+    d.state = (d.state * 1_103_515_245 + 12_345) % 2_147_483_648
+    (d.state / 65_536) % bound
+}
+
+priv fn pick(mut d: QueryDice, words: [str]) -> str { words[d.below(words.len())].clone() }
+
+/// Two modules of the repository, one of them with a test file whose names hold what `LIKE` and SQL
+/// would read otherwise, and a library of external elements, some with others inside. A type holds a
+/// type, a callable calls itself and two call each other. Ids from 27 are external.
+priv fn seed_query_world(revision: i64) needs { sql.Db } fails { sql.Error } {
+    let element_kinds: [(str, str); 11] = [("jvm.gradle_module", "MODULE"), ("jvm.package", "NAMESPACE"), ("kotlin.file", "FILE"), ("kotlin.class", "TYPE"), ("kotlin.interface", "TYPE"), ("kotlin.function", "CALLABLE"), ("kotlin.property", "VALUE"), ("jvm.external_group", "MODULE"), ("jvm.external_package", "NAMESPACE"), ("jvm.external_type", "TYPE"), ("jvm.external_callable", "CALLABLE")]
+    for (name, category) in element_kinds { seeded_kind("ELEMENT", name, category)? }
+    let dependency_kinds: [(str, str); 6] = [("kotlin.calls", "CALL"), ("kotlin.reads", "ACCESS"), ("kotlin.imports", "IMPORT"), ("kotlin.extends", "INHERITANCE"), ("kotlin.extends_interface", "REALIZATION"), ("kotlin.uses_type", "TYPE_USE")]
+    for (name, category) in dependency_kinds { seeded_kind("DEPENDENCY", name, category)? }
+    // Id, parent, kind, name, test code.
+    let elements: [(i64, i64, str, str, bool); 33] = [(0, -1, "jvm.gradle_module", "app", false), (1, 0, "jvm.package", "shop", false), (2, 1, "kotlin.file", "Order.kt", false), (3, 2, "kotlin.class", "Order", false), (4, 3, "kotlin.function", "total", false), (5, 3, "kotlin.property", "id", false), (6, 3, "kotlin.class", "Line", false), (7, 6, "kotlin.function", "total", false), (8, 1, "kotlin.file", "Repo.kt", false), (9, 8, "kotlin.class", "EntityService", false), (10, 9, "kotlin.function", "save", false), (11, 9, "kotlin.function", "find", false), (12, 8, "kotlin.class", "OrderRepository", false), (13, 12, "kotlin.function", "findById", false), (14, 8, "kotlin.function", "helper", false), (15, 0, "jvm.package", "util", false), (16, 15, "kotlin.file", "Text.kt", true), (17, 16, "kotlin.class", "100%_done", true), (18, 17, "kotlin.function", "a\\b", true), (19, 17, "kotlin.function", "it's", true), (20, -1, "jvm.gradle_module", "lib", false), (21, 20, "jvm.package", "core", false), (22, 21, "kotlin.file", "Base.kt", false), (23, 22, "kotlin.interface", "Repository", false), (24, 22, "kotlin.class", "Service", false), (25, 24, "kotlin.function", "run", false), (26, 24, "kotlin.function", "loop", false), (27, -1, "jvm.external_group", "ext", false), (28, 27, "jvm.external_package", "kotlin.collections", false), (29, 28, "jvm.external_type", "List", false), (30, 29, "jvm.external_callable", "add", false), (31, 29, "jvm.external_callable", "map", false), (32, 28, "jvm.external_type", "Empty", false)]
+    for (id, parent, kind, name, in_tests) in elements {
+        sample_element(revision, id, parent, kind, name, "q.${name}.${id}", id >= 27, in_tests)?
+    }
+}
+
+priv fn query_world_dependencies() -> [(i64, i64, str, str); 19] {
+    [(4, 5, "kotlin.reads", "EXACT"), (7, 4, "kotlin.calls", "EXACT"), (10, 13, "kotlin.calls", "EXACT"), (11, 13, "kotlin.calls", "CANDIDATE"), (10, 4, "kotlin.calls", "CONTAINER"), (13, 23, "kotlin.uses_type", "EXACT"), (12, 23, "kotlin.extends_interface", "EXACT"), (9, 12, "kotlin.uses_type", "EXACT"), (25, 10, "kotlin.calls", "EXACT"), (26, 26, "kotlin.calls", "EXACT"), (26, 25, "kotlin.calls", "EXACT"), (25, 26, "kotlin.calls", "EXACT"), (10, 30, "kotlin.calls", "EXACT"), (11, 32, "kotlin.uses_type", "EXACT"), (14, 29, "kotlin.uses_type", "EXACT"), (2, 9, "kotlin.imports", "EXACT"), (18, 4, "kotlin.calls", "EXACT"), (19, 31, "kotlin.calls", "EXACT"), (5, 3, "kotlin.uses_type", "EXACT")]
+}
+
+/// Adds the hand-written dependencies, `drawn` more between elements drawn from `dice`, and everything
+/// the pipeline derives; then gives the elements values of every kind, NULL among them.
+priv fn finish_query_world(revision: i64, move dice: QueryDice, drawn: u64, counted: bool) needs { sql.Db } fails { sql.Error } {
+    let written: Vec<str> = []
+    for (source, target, kind, certainty) in query_world_dependencies() {
+        written.push("${source} ${target} ${kind} ${certainty}")
+        sample_dependency(revision, source, target, kind, certainty, 1, "{1}")?
+    }
+    let added: u64 = 0
+    while added < drawn {
+        let source = dice.below(27).to_i64()
+        let target = dice.below(33).to_i64()
+        let kind = pick(mut dice, ["kotlin.calls", "kotlin.calls", "kotlin.reads", "kotlin.imports", "kotlin.extends", "kotlin.uses_type"])
+        let certainty = pick(mut dice, ["EXACT", "EXACT", "CONTAINER", "CANDIDATE"])
+        let key = "${source} ${target} ${kind} ${certainty}"
+        if written.contains(key) { continue }
+        written.push(move key)
+        sample_dependency(revision, source, target, kind, certainty, 1, "{1}")?
+        added += 1
+    }
+    let unresolved: [(i64, i64, i64); 2] = [(0, 10, 2), (1, 25, 1)]
+    for (id, source, places) in unresolved {
+        let _ = sql"INSERT INTO unresolved_references (revision_id, id, source_id, kind_id, reason, count, first_line, name) SELECT ${revision}, ${id}, ${source}, k.id, 'NOT_FOUND', ${places}, 1, 'gone' FROM kinds AS k WHERE k.target = 'DEPENDENCY' AND k.name = 'kotlin.calls'".exec()?
+    }
+    derive_columns(revision)?
+    let _ = sql"UPDATE elements SET path = 'src/' || name, file_status = 'INDEXED' WHERE revision_id = ${revision} AND category = 'FILE'".exec()?
+    let _ = sql"UPDATE elements SET visibility = CASE id % 6 WHEN 0 THEN 'PUBLIC' WHEN 1 THEN 'PRIVATE' WHEN 2 THEN 'MODULE' WHEN 3 THEN 'NAMESPACE' WHEN 4 THEN 'SUBTYPES' END, abstractness = CASE id % 4 WHEN 0 THEN 'ABSTRACT' WHEN 1 THEN 'OPEN' WHEN 2 THEN 'FINAL' END, origin = CASE WHEN id % 7 = 3 THEN 'GENERATED' WHEN id % 11 = 5 THEN 'SYNTHESIZED' ELSE 'WRITTEN' END, is_static = CASE id % 3 WHEN 0 THEN TRUE WHEN 1 THEN FALSE END, is_mutable = CASE id % 3 WHEN 1 THEN TRUE WHEN 2 THEN FALSE END WHERE revision_id = ${revision}".exec()?
+    let _ = sql"UPDATE elements SET line_start = CASE WHEN id % 5 <> 0 THEN id + 1 END, line_end = CASE WHEN id % 5 <> 0 THEN id + 1 + id % 4 END, cognitive = CASE WHEN id % 3 <> 0 THEN id % 13 END, cognitive_in_passed = CASE WHEN id % 3 <> 0 THEN 0 END, fan_in = CASE WHEN id % 4 <> 0 THEN id % 5 END, fan_out = CASE WHEN id % 4 <> 0 THEN id % 3 END, fan_in_possible = CASE WHEN id % 4 <> 0 THEN 0 END, fan_out_possible = CASE WHEN id % 4 <> 0 THEN 0 END WHERE revision_id = ${revision} AND NOT is_external".exec()?
+    // Rows are there whether or not the revision was counted: without the component they say nothing.
+    let _ = sql"INSERT INTO element_changes (revision_id, element_id, changes, recent, fixes, unknown, hotspot, reaching, recent_reaching, reached) SELECT revision_id, id, id % 9, (id % 5) * 700, 0, 0, CASE WHEN id % 3 = 0 THEN NULL ELSE (id * 97) % 1001 END, c.reaching, CASE WHEN c.reaching IS NULL THEN NULL WHEN c.reaching = 0 THEN 0 ELSE least((id % 5) * 700, 300) END, CASE WHEN c.reaching > 0 THEN 1 END FROM elements CROSS JOIN LATERAL (SELECT CASE WHEN id % 5 = 1 THEN NULL ELSE (id % 9) / 2 END AS reaching) AS c WHERE revision_id = ${revision} AND NOT is_external AND category IN ('FILE', 'TYPE', 'CALLABLE') AND id % 4 <> 0".exec()?
+    // Another component than the one asked for says nothing about the history.
+    let components: Vec<str> = ["measures"]
+    if counted { components.push("changes") }
+    for component in components {
+        let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES (${revision}, ${component.clone()}, '1')".exec()?
+    }
+}
+
+/// A repository, its revision and the hand-written world in a schema of its own.
+priv fn query_revision(name: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    let admin = add_admin("admin@example.test")?
+    let revision = seeded_revision(job_target(name, admin)?, admin, "READY", true)?
+    seed_query_world(revision)?
+    revision
+}
+
+priv fn query_pool(schema: str) -> Option<sql.pg.PoolConfig> needs { std.sys.Env } {
+    let url = std.sys.Env.var("DATABASE_URL") ?? ""
+    api_pool("${url}&options=-c%20search_path%3D${schema}")
+}
+
+priv fn planned(text: str) -> Option<aleph.query.Plan> {
+    let parsed: Result<aleph.query.Query, aleph.query.Diagnostic> = try aleph.query.parse(text)
+    let .Ok(query) = parsed else { return .None }
+    let made: Result<aleph.query.Plan, aleph.query.PlanError> = try aleph.query.plan(query, aleph.query.Vocabulary.new(aleph.plugins.all().view_of()))
+    let .Ok(plan) = made else { return .None }
+    .Some(plan)
+}
+
+/// The ids the SQL gives, or why it gives none.
+priv fn sql_answer(revision: i64, text: str) -> str needs { sql.Db } fails { sql.Error } {
+    let .Some(plan) = planned(text) else { return "refused" }
+    match run_query(revision, plan, standard_query_caps())? {
+        .Found(found) => numbers(found.elements),
+        other => "$other",
+    }
+}
+
+priv fn numbers(ids: Vec<i64>) -> str {
+    let out: Vec<str> = []
+    for id in ids { out.push("${id}") }
+    std.text.join(out, " ")
+}
+
+// ── The second reading ───────────────────────────────────────────────────────────────────────────
+
+@derive(sql.Row)
+priv struct NaiveElement {
+    id: i64,
+    parent: Option<i64>,
+    kind: str,
+    category: str,
+    origin: str,
+    visibility: Option<str>,
+    abstractness: Option<str>,
+    external: bool,
+    in_tests: bool,
+    is_static: Option<bool>,
+    is_mutable: Option<bool>,
+    size: i64,
+    line_count: Option<i64>,
+    dep_in: i64,
+    dep_out: i64,
+    unresolved: i64,
+    cognitive: Option<i64>,
+    fan_in: Option<i64>,
+    fan_out: Option<i64>,
+    name: str,
+    qualified_name: str,
+    path: Option<str>,
+    changes: Option<i64>,
+    reaching: Option<i64>,
+    recent: Option<i64>,
+    recent_reaching: Option<i64>,
+    hotspot: Option<i64>,
+}
+
+@derive(sql.Row)
+priv struct NaiveDependency {
+    source: i64,
+    target: i64,
+    kind: str,
+    category: str,
+    certainty: str,
+}
+
+priv struct NaiveWorld {
+    elements: Vec<NaiveElement>,
+    dependencies: Vec<NaiveDependency>,
+    /// Whether the changes of the history were counted for the revision.
+    counted: bool,
+    /// At `y * n + x`: whether `y` is `x` or lies inside it.
+    inside: Vec<bool>,
+}
+
+priv fn naive_world(revision: i64) -> NaiveWorld needs { sql.Db } fails { sql.Error } {
+    let elements = sql"SELECT CAST(e.id AS BIGINT) AS id, CAST(e.parent_id AS BIGINT) AS parent, k.name AS kind, e.category, e.origin, e.visibility, e.abstractness, e.is_external AS external, e.is_test AS in_tests, e.is_static, e.is_mutable, CAST(e.size AS BIGINT) AS size, CAST(e.line_end - e.line_start + 1 AS BIGINT) AS line_count, CAST(e.dep_in AS BIGINT) AS dep_in, CAST(e.dep_out AS BIGINT) AS dep_out, CAST(e.unresolved AS BIGINT) AS unresolved, CAST(e.cognitive AS BIGINT) AS cognitive, CAST(e.fan_in AS BIGINT) AS fan_in, CAST(e.fan_out AS BIGINT) AS fan_out, e.name, e.qualified_name, f.path, CAST(c.changes AS BIGINT) AS changes, CAST(c.reaching AS BIGINT) AS reaching, c.recent, c.recent_reaching, CAST(c.hotspot AS BIGINT) AS hotspot FROM elements AS e JOIN kinds AS k ON k.id = e.kind_id LEFT JOIN elements AS f ON f.revision_id = e.revision_id AND f.id = e.file_id LEFT JOIN element_changes AS c ON c.revision_id = e.revision_id AND c.element_id = e.id WHERE e.revision_id = ${revision} ORDER BY e.id".query_as<NaiveElement>()?
+    let dependencies = sql"SELECT CAST(d.source_id AS BIGINT) AS source, CAST(d.target_id AS BIGINT) AS target, k.name AS kind, k.category, d.certainty FROM dependencies AS d JOIN kinds AS k ON k.id = d.kind_id WHERE d.revision_id = ${revision}".query_as<NaiveDependency>()?
+    let counted = sql"SELECT count(*) FROM revision_components WHERE revision_id = ${revision} AND component = 'changes'".scalar<i64>()? > 0
+    let n = elements.len()
+    let inside: Vec<bool> = []
+    for _ in 0..(n * n) { inside.push(false) }
+    for y in 0..n {
+        let at: Option<i64> = .Some(y.to_i64())
+        while at is .Some(x) {
+            inside[y * n + x.to_u64()] = true
+            at = elements[x.to_u64()].parent
+        }
+    }
+    NaiveWorld { elements, dependencies, counted, inside }
+}
+
+/// A value of a property: a number in thousandths, so that nothing is rounded.
+@derive(Eq, Show)
+priv enum NaiveValue {
+    Words(str)
+    Number(i64)
+    Truth(bool)
+}
+
+priv enum NaiveTerm {
+    Of { at: u64, property: aleph.query.Property }
+    Is(Option<NaiveValue>)
+}
+
+/// A condition of a block, over the places of its variables. An edge is one too: whether it leads from
+/// the element at `source` to the one at `target`, worked out for every pair beforehand.
+priv enum NaiveRule {
+    Edge { source: u64, target: u64, leads: Vec<bool> }
+    Has { at: u64, labels: Vec<str> }
+    Any(Vec<NaiveRule>)
+    Every(Vec<NaiveRule>)
+    Denied(Box<NaiveRule>)
+    Exists(Box<NaiveBlock>)
+    Compare { op: aleph.query.Comparison, left: NaiveTerm, right: NaiveTerm }
+    Member { term: NaiveTerm, values: Vec<Option<NaiveValue>> }
+    Match { op: aleph.query.TextOperator, term: NaiveTerm, part: str }
+    Null { term: NaiveTerm, negated: bool }
+    Truth(NaiveTerm)
+}
+
+/// The variables from `first` to `count` are the block's own; its rules hold together.
+priv struct NaiveBlock {
+    first: u64,
+    count: u64,
+    rules: Vec<NaiveRule>,
+}
+
+priv fn has_label(world: NaiveWorld, e: u64, labels: Vec<str>) -> bool {
+    if labels.len() == 0 { return true }
+    for label in labels {
+        if std.text.lower(world.elements[e].category) == label || std.text.lower(world.elements[e].kind) == label {
+            return true
+        }
+    }
+    false
+}
+
+priv fn lowered(names: Vec<aleph.query.Name>) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in names { out.push(std.text.lower(name.text)) }
+    out
+}
+
+priv fn category_of_word(word: str) -> str {
+    match word {
+        "imports" => "IMPORT",
+        "inherits" => "INHERITANCE",
+        "implements" => "REALIZATION",
+        "extension_of" => "EXTENSION",
+        "uses_type" => "TYPE_USE",
+        "calls" => "CALL",
+        "accesses" => "ACCESS",
+        "annotated_with" => "ANNOTATION",
+        "wired_to" => "WIRING",
+        _ => "",
+    }
+}
+
+priv fn follows(dependency: NaiveDependency, types: Vec<str>, certainty: Option<str>) -> bool {
+    let sure = match certainty {
+        .Some(word) => word == "any" || dependency.certainty == std.text.upper(word),
+        .None => dependency.certainty != "CANDIDATE",
+    }
+    if !sure { return false }
+    if types.len() == 0 || types.contains("depends") { return true }
+    for word in types {
+        if dependency.category == category_of_word(word) || std.text.lower(dependency.kind) == word { return true }
+    }
+    false
+}
+
+/// Whether one edge leads from `source` to `target`, for every pair; a path where the edge has a range,
+/// through elements that carry `labels`.
+priv fn leads_of(world: NaiveWorld, edge: aleph.query.Edge, labels: Vec<str>) -> Vec<bool> {
+    let n = world.elements.len()
+    let types = lowered(edge.types)
+    let leads: Vec<bool> = []
+    if types.contains("contains") {
+        for source in 0..n {
+            for target in 0..n {
+                let direct = world.elements[target].parent == .Some(source.to_i64())
+                let deep = source != target && world.inside[target * n + source]
+                leads.push(if edge.range.is_some() { deep } else { direct })
+            }
+        }
+        return leads
+    }
+    let certainty: Option<str> = if edge.certainty is .Some(word) { .Some(word.text.clone()) } else { .None }
+    let followed: Vec<u64> = []
+    for i in 0..world.dependencies.len() {
+        let .Some(dependency) = world.dependencies.get_view(i) else { continue }
+        if follows(dependency, types, certainty) { followed.push(i) }
+    }
+    // One step: the source in the one, the target in the other, and the source outside the other.
+    let step: Vec<bool> = []
+    for a in 0..n {
+        for b in 0..n {
+            let holds = false
+            for i in followed {
+                let .Some(dependency) = world.dependencies.get_view(i) else { continue }
+                let from = dependency.source.to_u64()
+                let to = dependency.target.to_u64()
+                if world.inside[from * n + a] && world.inside[to * n + b] && !world.inside[from * n + b] {
+                    holds = true
+                    break
+                }
+            }
+            step.push(holds)
+        }
+    }
+    let .Some(range) = edge.range else { return step }
+    let carries: Vec<bool> = []
+    for e in 0..n { carries.push(has_label(world, e, labels)) }
+    for a in 0..n {
+        let at: Vec<bool> = []
+        for b in 0..n { at.push(a == b) }
+        let reached: Vec<bool> = []
+        for b in 0..n { reached.push(range.min == 0 && a == b && carries[a]) }
+        for _ in 0..range.max {
+            let next: Vec<bool> = []
+            for b in 0..n {
+                let comes = false
+                if carries[b] {
+                    for x in 0..n {
+                        if at[x] && step[x * n + b] {
+                            comes = true
+                            break
+                        }
+                    }
+                }
+                next.push(comes)
+                if comes { reached[b] = true }
+            }
+            at = move next
+        }
+        for b in 0..n { leads.push(carries[a] && reached[b]) }
+    }
+    leads
+}
+
+priv fn word_property(p: aleph.query.Property) -> bool {
+    p is .Kind | .Category | .Origin | .Visibility | .Abstractness
+}
+
+/// Thousandths of a number as it is written, with no more than three digits after the point.
+priv fn thousandths(written: str) -> i64 {
+    let negative = written.starts_with("-")
+    let whole: i64 = 0
+    let scale: i64 = 1_000
+    let fraction = false
+    for c in written.chars() {
+        if c == '.' {
+            fraction = true
+            continue
+        }
+        if c == '-' { continue }
+        let digit: i64 = match c {
+            '1' => 1,
+            '2' => 2,
+            '3' => 3,
+            '4' => 4,
+            '5' => 5,
+            '6' => 6,
+            '7' => 7,
+            '8' => 8,
+            '9' => 9,
+            _ => 0,
+        }
+        if fraction {
+            scale = scale / 10
+            whole += digit * scale
+        } else {
+            whole = whole * 10 + digit * 1_000
+        }
+    }
+    if negative { -whole } else { whole }
+}
+
+priv fn naive_literal(p: aleph.query.Property, literal: aleph.query.Literal) -> Option<NaiveValue> {
+    match literal {
+        .Text(text) => .Some(.Words(if word_property(p) { std.text.lower(text) } else { text.clone() })),
+        .Integer(number) => .Some(.Number(number * 1_000)),
+        .Decimal(written) => .Some(.Number(thousandths(written))),
+        .Boolean(truth) => .Some(.Truth(truth)),
+        .Null => .None,
+    }
+}
+
+priv fn scaled(number: Option<i64>, by: i64) -> Option<NaiveValue> {
+    let .Some(found) = number else { return .None }
+    .Some(.Number(found * by))
+}
+
+priv fn if_counted(history: bool, number: Option<i64>, by: i64) -> Option<NaiveValue> {
+    if history { scaled(number, by) } else { .None }
+}
+
+priv fn words_of(text: Option<str>) -> Option<NaiveValue> {
+    let .Some(found) = text else { return .None }
+    .Some(.Words(std.text.lower(found)))
+}
+
+priv fn naive_value(world: NaiveWorld, e: u64, property: aleph.query.Property) -> Option<NaiveValue> {
+    let .Some(element) = world.elements.get_view(e) else { return .None }
+    // What was counted of the history says nothing where the revision was not counted.
+    let history = world.counted
+    match property {
+        .Name => .Some(.Words(element.name.clone())),
+        .QualifiedName => .Some(.Words(element.qualified_name.clone())),
+        .Path => if element.path is .Some(path) { .Some(.Words(path.clone())) } else { .None },
+        .Kind => .Some(.Words(std.text.lower(element.kind))),
+        .Category => .Some(.Words(std.text.lower(element.category))),
+        .Origin => .Some(.Words(std.text.lower(element.origin))),
+        .Visibility => words_of(element.visibility.clone()),
+        .Abstractness => words_of(element.abstractness.clone()),
+        .External => .Some(.Truth(element.external)),
+        .Test => .Some(.Truth(element.in_tests)),
+        .Static => if element.is_static is .Some(truth) { .Some(.Truth(truth)) } else { .None },
+        .Mutable => if element.is_mutable is .Some(truth) { .Some(.Truth(truth)) } else { .None },
+        .Size => .Some(.Number(element.size * 1_000)),
+        .Lines => scaled(element.line_count, 1_000),
+        .DepIn => .Some(.Number(element.dep_in * 1_000)),
+        .DepOut => .Some(.Number(element.dep_out * 1_000)),
+        .Unresolved => .Some(.Number(element.unresolved * 1_000)),
+        .Cognitive => scaled(element.cognitive, 1_000),
+        .FanIn => scaled(element.fan_in, 1_000),
+        .FanOut => scaled(element.fan_out, 1_000),
+        .Changes => if_counted(history, element.changes, 1_000),
+        .Reaching => if_counted(history, element.reaching, 1_000),
+        // Stored in thousandths.
+        .RecentChanges => if_counted(history, element.recent, 1),
+        .RecentReaching => if_counted(history, element.recent_reaching, 1),
+        // Stored from 0 to 1000, meant in per cent.
+        .Hotspot => if_counted(history, element.hotspot, 100),
+    }
+}
+
+priv fn place_of(mut names: Vec<str>, variable: Option<aleph.query.Name>) -> u64 {
+    if variable is .Some(name) {
+        for i in 0..names.len() {
+            if names[i] == name.text { return i }
+        }
+        names.push(name.text.clone())
+    } else {
+        names.push("")
+    }
+    names.len() - 1
+}
+
+priv fn named_place(names: Vec<str>, name: str) -> u64 {
+    for i in 0..names.len() {
+        if names[i] == name { return i }
+    }
+    0
+}
+
+/// The labels of a variable, from the first of the patterns that gives it some.
+priv fn labels_given(patterns: Vec<aleph.query.Pattern>, node: aleph.query.Node) -> Vec<str> {
+    if node.labels.len() > 0 { return lowered(node.labels) }
+    let .Some(wanted) = node.variable else { return [] }
+    for pattern in patterns {
+        for other in pattern.nodes {
+            if other.variable is .Some(name) && name.text == wanted.text && other.labels.len() > 0 {
+                return lowered(other.labels)
+            }
+        }
+    }
+    []
+}
+
+/// The rules of the patterns of a block: its edges, the labels and the property maps of its nodes.
+priv fn pattern_rules(
+    world: NaiveWorld, patterns: Vec<aleph.query.Pattern>, mut names: Vec<str>, mut rules: Vec<NaiveRule>,
+) {
+    for pattern in patterns {
+        let places: Vec<u64> = []
+        for node in pattern.nodes {
+            let at = place_of(mut names, node.variable)
+            places.push(at)
+            if node.labels.len() > 0 { rules.push(.Has { at, labels: lowered(node.labels) }) }
+            for entry in node.properties {
+                let .Some(property) = aleph.query.property(entry.property.text) else { continue }
+                let value = naive_literal(property, entry.value.literal)
+                rules.push(.Compare { op: .Equal, left: .Of { at, property }, right: .Is(value) })
+            }
+        }
+        for i in 0..pattern.edges.len() {
+            let .Some(edge) = pattern.edges.get_view(i) else { continue }
+            let .Some(left) = pattern.nodes.get_view(i) else { continue }
+            let leads = leads_of(world, edge, labels_given(patterns, left))
+            let (source, target) = if edge.direction is .Right { (places[i], places[i + 1]) } else { (places[i + 1], places[i]) }
+            rules.push(.Edge { source, target, leads })
+        }
+    }
+}
+
+priv fn term_of(names: Vec<str>, reference: aleph.query.PropertyRef) -> NaiveTerm {
+    let property = aleph.query.property(reference.property.text) ?? .Name
+    .Of { at: named_place(names, reference.variable.text), property }
+}
+
+priv fn operand(names: Vec<str>, side: aleph.query.Operand, other: aleph.query.Operand) -> NaiveTerm {
+    match side {
+        .Property(reference) => term_of(names, reference),
+        .Value(value) => {
+            // A word is read by the property it is compared with.
+            let property: aleph.query.Property = match other {
+                .Property(reference) => aleph.query.property(reference.property.text) ?? .Name,
+                .Value(_) => .Name,
+            }
+            .Is(naive_literal(property, value.literal))
+        },
+    }
+}
+
+priv fn naive_rules(world: NaiveWorld, parts: Vec<aleph.query.Condition>, mut names: Vec<str>) -> Vec<NaiveRule> {
+    let out: Vec<NaiveRule> = []
+    for part in parts { out.push(naive_rule(world, part, mut names)) }
+    out
+}
+
+priv fn naive_rule(world: NaiveWorld, condition: aleph.query.Condition, mut names: Vec<str>) -> NaiveRule {
+    match condition {
+        .Or(parts) => .Any(naive_rules(world, parts, mut names)),
+        .And(parts) => .Every(naive_rules(world, parts, mut names)),
+        .Not(inner) => .Denied(Box.new(naive_rule(world, inner.view(), mut names))),
+        .Exists(boxed) => {
+            let inner = boxed.view()
+            // What the block binds is its own: it sees the names there are and keeps its new ones.
+            let own: Vec<str> = names.clone()
+            let first = own.len()
+            let rules: Vec<NaiveRule> = []
+            pattern_rules(world, inner.patterns, mut own, mut rules)
+            if inner.condition is .Some(within) { rules.push(naive_rule(world, within, mut own)) }
+            .Exists(Box.new(NaiveBlock { first, count: own.len(), rules }))
+        },
+        .Compare { op, left, right } => .Compare { op, left: operand(names, left, right), right: operand(names, right, left) },
+        .Member { property, values } => {
+            let p = aleph.query.property(property.property.text) ?? .Name
+            let listed: Vec<Option<NaiveValue>> = []
+            for value in values { listed.push(naive_literal(p, value.literal)) }
+            .Member { term: term_of(names, property), values: listed }
+        },
+        .Match { op, property, value } => {
+            let p = aleph.query.property(property.property.text) ?? .Name
+            let part = match naive_literal(p, value.literal) {
+                .Some(.Words(text)) => text.clone(),
+                _ => "",
+            }
+            .Match { op, term: term_of(names, property), part }
+        },
+        .Null { property, negated } => .Null { term: term_of(names, property), negated },
+        .Truth(property) => .Truth(term_of(names, property)),
+    }
+}
+
+priv fn term_value(world: NaiveWorld, term: NaiveTerm, chosen: Vec<u64>) -> Option<NaiveValue> {
+    match term {
+        .Of { at, property } => naive_value(world, chosen[at], property),
+        .Is(value) => value.clone(),
+    }
+}
+
+priv fn ordered(op: aleph.query.Comparison, left: NaiveValue, right: NaiveValue) -> bool {
+    let (less, equal) = match (left, right) {
+        (.Words(a), .Words(b)) => (a < b, a == b),
+        (.Number(a), .Number(b)) => (a < b, a == b),
+        (.Truth(a), .Truth(b)) => (!a && b, a == b),
+        _ => (false, false),
+    }
+    match op {
+        .Equal => equal,
+        .NotEqual => !equal,
+        .Less => less,
+        .LessOrEqual => less || equal,
+        .Greater => !less && !equal,
+        .GreaterOrEqual => !less,
+    }
+}
+
+/// True, false, or none for unknown, as SQL has it.
+priv fn truth_of(world: NaiveWorld, rule: NaiveRule, chosen: Vec<u64>) -> Option<bool> {
+    match rule {
+        .Edge { source, target, leads } => .Some(leads[chosen[source] * world.elements.len() + chosen[target]]),
+        .Has { at, labels } => .Some(has_label(world, chosen[at], labels)),
+        .Any(parts) => {
+            let unknown = false
+            for part in parts {
+                match truth_of(world, part, chosen) {
+                    .Some(true) => return .Some(true),
+                    .Some(false) => {},
+                    .None => unknown = true,
+                }
+            }
+            if unknown { .None } else { .Some(false) }
+        },
+        .Every(parts) => {
+            let unknown = false
+            for part in parts {
+                match truth_of(world, part, chosen) {
+                    .Some(false) => return .Some(false),
+                    .Some(true) => {},
+                    .None => unknown = true,
+                }
+            }
+            if unknown { .None } else { .Some(true) }
+        },
+        .Denied(inner) => match truth_of(world, inner.view(), chosen) {
+            .Some(found) => .Some(!found),
+            .None => .None,
+        },
+        .Exists(boxed) => {
+            let block = boxed.view()
+            let inner: Vec<u64> = chosen.clone()
+            while inner.len() < block.count { inner.push(0) }
+            .Some(has_solution(world, block, block.first, mut inner))
+        },
+        .Compare { op, left, right } => {
+            let .Some(a) = term_value(world, left, chosen) else { return .None }
+            let .Some(b) = term_value(world, right, chosen) else { return .None }
+            .Some(ordered(op, a, b))
+        },
+        .Member { term, values } => {
+            if values.len() == 0 { return .Some(false) }
+            let found = term_value(world, term, chosen)
+            let unknown = false
+            for value in values {
+                if found is .Some(a) && value is .Some(b) {
+                    if ordered(.Equal, a, b) { return .Some(true) }
+                } else {
+                    unknown = true
+                }
+            }
+            if unknown { .None } else { .Some(false) }
+        },
+        .Match { op, term, part } => {
+            let .Some(.Words(text)) = term_value(world, term, chosen) else { return .None }
+            .Some(match op {
+                .Contains => std.text.contains(text, part),
+                .StartsWith => std.text.starts_with(text, part),
+                .EndsWith => std.text.ends_with(text, part),
+            })
+        },
+        .Null { term, negated } => .Some(term_value(world, term, chosen).is_none() != negated),
+        .Truth(term) => match term_value(world, term, chosen) {
+            .Some(.Truth(found)) => .Some(found),
+            _ => .None,
+        },
+    }
+}
+
+/// The last place a rule reads, so that it is judged as soon as every place it reads has its element.
+priv fn last_read(rule: NaiveRule) -> u64 {
+    match rule {
+        .Edge { source, target, .. } => std.num.max(source, target),
+        .Has { at, .. } => at,
+        .Any(parts) | .Every(parts) => {
+            let last: u64 = 0
+            for part in parts { last = std.num.max(last, last_read(part)) }
+            last
+        },
+        .Denied(inner) => last_read(inner.view()),
+        // A block is judged when every place outside it has its element.
+        .Exists(boxed) => {
+            let block = boxed.view()
+            if block.first == 0 { 0 } else { block.first - 1 }
+        },
+        .Compare { left, right, .. } => std.num.max(term_read(left), term_read(right)),
+        .Member { term, .. } | .Match { term, .. } | .Null { term, .. } | .Truth(term) => term_read(term),
+    }
+}
+
+priv fn term_read(term: NaiveTerm) -> u64 {
+    match term {
+        .Of { at, .. } => at,
+        .Is(_) => 0,
+    }
+}
+
+priv fn holds_at(world: NaiveWorld, block: NaiveBlock, at: u64, chosen: Vec<u64>) -> bool {
+    for rule in block.rules {
+        let last = std.num.max(last_read(rule), block.first)
+        if last == at && !(truth_of(world, rule, chosen) == .Some(true)) { return false }
+    }
+    true
+}
+
+/// Whether the places from `at` on can be given elements that every rule of the block holds for.
+priv fn has_solution(world: NaiveWorld, block: NaiveBlock, at: u64, mut chosen: Vec<u64>) -> bool {
+    if at >= block.count {
+        // A block with no place of its own has its rules still to be judged.
+        if block.count == block.first {
+            for rule in block.rules {
+                if !(truth_of(world, rule, chosen) == .Some(true)) { return false }
+            }
+        }
+        return true
+    }
+    for e in 0..world.elements.len() {
+        chosen[at] = e
+        if holds_at(world, block, at, chosen) && has_solution(world, block, at + 1, mut chosen) { return true }
+    }
+    false
+}
+
+/// Every solution of the whole query: the elements at `wanted` are marked.
+priv fn every_solution(
+    world: NaiveWorld, block: NaiveBlock, at: u64, mut chosen: Vec<u64>, wanted: Vec<u64>, mut marked: Vec<bool>,
+) {
+    if at >= block.count {
+        for place in wanted { marked[chosen[place]] = true }
+        return
+    }
+    for e in 0..world.elements.len() {
+        chosen[at] = e
+        if holds_at(world, block, at, chosen) { every_solution(world, block, at + 1, mut chosen, wanted, mut marked) }
+    }
+}
+
+/// The ids that the query names, by the second reading; none for a text that is no query.
+priv fn naive_answer(world: NaiveWorld, text: str) -> str {
+    let parsed: Result<aleph.query.Query, aleph.query.Diagnostic> = try aleph.query.parse(text)
+    let .Ok(query) = parsed else { return "not read" }
+    let names: Vec<str> = []
+    let rules: Vec<NaiveRule> = []
+    let patterns: Vec<aleph.query.Pattern> = []
+    for clause in query.clauses {
+        for pattern in clause.patterns { patterns.push(pattern.clone()) }
+    }
+    pattern_rules(world, patterns, mut names, mut rules)
+    let outer = names.len()
+    for clause in query.clauses {
+        if clause.condition is .Some(condition) { rules.push(naive_rule(world, condition, mut names)) }
+    }
+    let wanted: Vec<u64> = []
+    match query.returns {
+        .All(_) => {
+            for i in 0..outer {
+                if names[i] != "" { wanted.push(i) }
+            }
+        },
+        .Variables(listed) => {
+            for name in listed { wanted.push(named_place(names, name.text)) }
+        },
+    }
+    let block = NaiveBlock { first: 0, count: outer, rules }
+    let chosen: Vec<u64> = []
+    for _ in 0..outer { chosen.push(0) }
+    let marked: Vec<bool> = []
+    for _ in 0..world.elements.len() { marked.push(false) }
+    every_solution(world, block, 0, mut chosen, wanted, mut marked)
+    let ids: Vec<i64> = []
+    for e in 0..marked.len() {
+        if marked[e] { ids.push(e.to_i64()) }
+    }
+    numbers(ids)
+}
+
+// ── Queries put together at random ───────────────────────────────────────────────────────────────
+
+/// A variable of a query being written, with the labels it has, colon included.
+priv struct Variable {
+    name: str,
+    labels: str,
+}
+
+priv fn written_node(mut dice: QueryDice, variable: Variable, first: bool) -> str {
+    let labels: str = if first || dice.below(3) == 0 { variable.labels.clone() } else { "" }
+    let map: str = if dice.below(12) == 0 {
+        pick(mut dice, [" {name: 'total'}", " {test: false}", " {category: 'Type'}", " {size: 0}", " {visibility: 'public'}"])
+    } else {
+        ""
+    }
+    "(${variable.name}${labels}${map})"
+}
+
+/// Patterns that hang together, over at most four places.
+priv fn written_patterns(mut dice: QueryDice, variables: Vec<Variable>, mut used: Vec<u64>) -> str {
+    let places: u64 = 0
+    let patterns: Vec<str> = []
+    let count = 1 + dice.below(2)
+    for p in 0..count {
+        if places >= 3 { break }
+        // A later pattern starts from a variable already there.
+        let at: u64 = if used.len() == 0 { 0 } else { used[dice.below(used.len())] }
+        let first = !used.contains(at)
+        if first { used.push(at) }
+        if p == 0 { places += 1 }
+        let text = written_node(mut dice, variables[at], first)
+        let labels: str = variables[at].labels.clone()
+        for _ in 0..dice.below(3) {
+            if places >= 4 { break }
+            let path = labels != "" && dice.below(4) == 0
+            let edge = if path {
+                pick(mut dice, ["-[:depends*1..3]->", "<-[:calls*1..2]-", "-[:calls|uses_type*0..2]->", "-[:depends*]->", "<-[:depends*0..1]-", "-[:calls*2..2]->"])
+            } else {
+                pick(mut dice, ["-->", "-->", "<--", "-[:calls]->", "<-[:calls]-", "-[:imports|accesses]->", "-[:`kotlin.calls`|inherits]->", "-[:depends {certainty: 'any'}]->", "-[:calls {certainty: 'candidate'}]->", "<-[:uses_type {certainty: 'exact'}]-", "-[:contains]->", "<-[:contains]-", "-[:contains*]->", "<-[:contains*]-"])
+            }
+            text.push(edge)
+            // A path ends in the labels it starts with.
+            let fitting: Vec<u64> = []
+            for i in 0..variables.len() {
+                if !path || variables[i].labels == labels { fitting.push(i) }
+            }
+            if fitting.len() == 0 || dice.below(4) == 0 {
+                let own: str = if path { labels.clone() } else { pick(mut dice, ["", "", ":type", ":callable", ":file"]) }
+                text.push("(${own})")
+                labels = own
+            } else {
+                let next = fitting[dice.below(fitting.len())]
+                let new = !used.contains(next)
+                if new { used.push(next) }
+                text.push(written_node(mut dice, variables[next], new))
+                labels = variables[next].labels.clone()
+            }
+            places += 1
+        }
+        patterns.push(move text)
+    }
+    std.text.join(patterns, ", ")
+}
+
+/// A condition on the variables `one` and `two`, which may be the same.
+priv fn written_condition(mut dice: QueryDice, one: str, two: str) -> str {
+    let template = pick(mut dice, [
+        "#1.name = 'total'", "#1.name CONTAINS 'o'", "#1.name CONTAINS '%'", "#1.name CONTAINS '_'", "#1.name CONTAINS '\\\\'",
+        "#1.name = 'it\\'s'", "#1.name STARTS WITH 'Order'", "#1.name ENDS WITH 'Repository'", "#1.name < #2.name", "#1.name = #2.name",
+        "#1.name <> #2.qualifiedName", "#1.name IN ['total', 'save', 'Order']", "#1.qualifiedName STARTS WITH 'q.S'", "#1.path CONTAINS 'Text'",
+        "#1.path IS NULL", "#1.path > #2.name", "#1.kind = 'Kotlin.Class'", "#1.kind IN ['kotlin.class', 'kotlin.function']", "#1.kind <> 'jvm.package'",
+        "#1.kind STARTS WITH 'jvm.'", "#1.category = 'type'", "#1.category <> 'Callable'", "#1.category IN ['file', 'MODULE']", "#1.category > 'namespace'",
+        "#1.origin <> 'written'", "#1.visibility = 'public'", "#1.visibility <> 'PUBLIC'", "#1.visibility IN ['private', 'module']",
+        "#1.visibility IS NULL", "#1.abstractness = 'open'", "#1.visibility = #2.abstractness", "#1.external", "#1.external = false",
+        "#1.test", "#1.test = #2.test", "#1.static", "#1.mutable = false", "#1.static <> #2.mutable", "#1.size > 2", "#1.size = 0", "#1.size > #2.size",
+        "#1.lines >= 2", "#1.lines IS NULL", "#1.depIn = 0", "#1.depOut > 1", "#1.unresolved > 0", "#1.cognitive > 5", "#1.cognitive IS NOT NULL",
+        "#1.cognitive >= #2.fanIn", "#1.fanIn > #2.fanOut", "#1.fanOut < 2", "#1.changes > 3", "#1.changes IS NULL", "#1.reaching <= 1",
+        "#1.changes > #2.cognitive", "#1.recentChanges > 1.4", "#1.recentChanges >= 2", "#1.recentReaching < 0.3", "#1.recentReaching = 0.3",
+        "#1.hotspot >= 50", "#1.hotspot < 9.7", "#1.hotspot > #2.size", "#1.size > 1.5",
+        "EXISTS { (#1)-->() }", "NOT EXISTS { (#1)<-[:calls]-() }", "EXISTS { (#1)<--() }", "EXISTS { (#1)-[:contains]->(z:callable) }",
+        "EXISTS { (#1)-[:contains*]->(z) WHERE z.name = #2.name }", "EXISTS { (#1)-->(z)-->(#2) }", "EXISTS { (z:type)-->(#1), (z)-->(y) WHERE y.test = #2.test }",
+        "EXISTS { (#1) }", "EXISTS { (#1:type) }", "NOT EXISTS { (#1)-->(#2) }", "EXISTS { (#1)<-[:contains*]-(z:module) }", "EXISTS { (:file)-->(#1) }",
+        "EXISTS { (#1)-->(z {external: true}) }", "NOT EXISTS { (#1)-[:depends {certainty: 'any'}]->(:callable) WHERE #1.size > 0 }",
+        "EXISTS { (#1)<-[:contains]-(z)-[:contains]->(y) WHERE y.name <> #1.name }", "EXISTS { (#2)<-[:contains*]-(#1) }",
+    ])
+    std.text.replace(std.text.replace(template, "#1", one), "#2", two)
+}
+
+priv fn written_where(mut dice: QueryDice, variables: Vec<Variable>, used: Vec<u64>) -> str {
+    if dice.below(2) == 0 { return "" }
+    let parts: Vec<str> = []
+    for _ in 0..(1 + dice.below(2)) {
+        let one: str = variables[used[dice.below(used.len())]].name.clone()
+        let two: str = variables[used[dice.below(used.len())]].name.clone()
+        let part = written_condition(mut dice, one, two)
+        parts.push(if dice.below(5) == 0 { "NOT (${part})" } else { part })
+    }
+    let joined = std.text.join(parts, if dice.below(3) == 0 { " OR " } else { " AND " })
+    " WHERE ${joined}"
+}
+
+priv fn written_query(mut dice: QueryDice) -> str {
+    let variables: Vec<Variable> = []
+    for name in ["a", "b", "c"] {
+        let labels = pick(mut dice, ["", "", ":type", ":callable", ":callable", ":file", ":type|callable", ":`kotlin.class`", ":value", ":module", ":namespace"])
+        variables.push(Variable { name: name.clone(), labels })
+    }
+    let used: Vec<u64> = []
+    let text = "MATCH ${written_patterns(mut dice, variables, mut used)}"
+    text.push(written_where(mut dice, variables, used))
+    let returned = if dice.below(3) == 0 { variables[used[dice.below(used.len())]].name.clone() } else { "*" }
+    "${text} RETURN ${returned}"
+}
+
+/// The first `count` queries of a seed that can be asked, compared; how many gave elements.
+priv fn compare_random(revision: i64, world: NaiveWorld, seed: u64, move dice: QueryDice, count: u64) -> u64 needs { sql.Db, std.test.Asserts } fails { sql.Error } {
+    let asked: u64 = 0
+    let found: u64 = 0
+    let tries: u64 = 0
+    while asked < count && tries < count * 10 {
+        tries += 1
+        let text = written_query(mut dice)
+        let .Some(plan) = planned(text) else { continue }
+        let outcome = run_query(revision, plan, standard_query_caps())?
+        // A join of everything with everything goes over the cap, which is right and says nothing.
+        if outcome is .TooBroad { .. } { continue }
+        let .Found(rows) = outcome else {
+            std.test.assert_eq("seed $seed, $text gave $outcome", false, true)
+            continue
+        }
+        asked += 1
+        if rows.elements.len() > 0 { found += 1 }
+        let got = numbers(rows.elements)
+        let wanted = naive_answer(world, text)
+        std.test.assert_eq("seed $seed: $text\nsql:   $got\nnaive: $wanted", got == wanted, true)
+    }
+    std.test.assert_eq("seed $seed: only $asked queries could be asked", asked == count, true)
+    found
+}
+
+// ── Tests ────────────────────────────────────────────────────────────────────────────────────────
+
+@tag("db")
+test "queries put together at random name what the second reading names" {
+    let url_schema = "t_query_random"
+    let answered: u64 = 0
+    let total: u64 = 0
+    for seed in 1..7 {
+        let schema = "${url_schema}_${seed}"
+        let config: Option<sql.pg.PoolConfig> = provide { std.sys.SystemEnv } { query_pool(schema) }
+        let .Some(pool) = config else { assert false; return }
+        provide { std.sys.Host, sql.pg.Open(pool) } {
+            fresh_schema(schema)?
+            let revision = query_revision("one")?
+            let dice = QueryDice { state: seed * 7_919 }
+            // One world in three was not counted for the history.
+            finish_query_world(revision, dice, 20 + seed * 5, seed % 3 != 0)?
+            let world = naive_world(revision)?
+            answered += compare_random(revision, world, seed, QueryDice { state: seed * 104_729 }, 150)?
+            total += 150
+            sql.exec_script("DROP SCHEMA ${schema} CASCADE")?
+        }
+    }
+    // The comparison says little where nearly every answer is empty.
+    std.test.assert_eq("answers with elements: $answered of $total", answered * 3 > total, true)
+}
+
+/// Each query names these ids, and the second reading names them too.
+priv fn expect(revision: i64, world: NaiveWorld, cases: [(str, str)]) needs { sql.Db, std.test.Asserts } fails { sql.Error } {
+    for (text, wanted) in cases {
+        let got = sql_answer(revision, text)?
+        std.test.assert_eq("$text\ngave: $got\nwanted: $wanted", got == wanted, true)
+        let naive = naive_answer(world, text)
+        std.test.assert_eq("$text\ngave: $got\nnaive: $naive", got == naive, true)
+    }
+}
+
+@tag("db")
+test "one step, external ends, certainty, types and containment" {
+    let config: Option<sql.pg.PoolConfig> = provide { std.sys.SystemEnv } { query_pool("t_query_steps") }
+    let .Some(pool) = config else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(pool) } {
+        fresh_schema("t_query_steps")?
+        let revision = query_revision("one")?
+        finish_query_world(revision, QueryDice { state: 1 }, 0, true)?
+        let world = naive_world(revision)?
+        expect(revision, world, [
+            // Two that have nothing in common, the same one, one inside the other either way.
+            ("MATCH (a {name: 'EntityService'})-[:calls]->(b {name: 'OrderRepository'}) RETURN *", "9 12"),
+            ("MATCH (a:callable)-[:calls]->(a) RETURN a", ""),
+            ("MATCH (a {name: 'total'})-[:calls]->(b {name: 'Order'}) RETURN *", ""),
+            ("MATCH (a {name: 'Order'})-[:calls]->(b {name: 'total'}) RETURN *", "3 4"),
+            // External ends, with others inside and without.
+            ("MATCH (a:callable)-[:uses_type]->(t {name: 'List'}) RETURN *", "14 29"),
+            ("MATCH (a:callable)-->(t {name: 'List'}) RETURN *", "10 14 19 29"),
+            ("MATCH (a)-->(t {name: 'Empty'}) RETURN *", "0 1 8 9 11 32"),
+            ("MATCH (f:file)-->(p {name: 'kotlin.collections'}) RETURN *", "8 16 28"),
+            ("MATCH ({name: 'helper'})-->(x {external: true}) RETURN x", "27 28 29"),
+            ("MATCH (t {name: 'List'})<--(f:file) RETURN f", "8 16"),
+            ("MATCH (t {name: 'List'})-->(x) RETURN x", ""),
+            // A dependency on what holds the source leads nowhere, for a node that asks nothing too.
+            ("MATCH ({name: 'id'})-->(x) RETURN x", ""),
+            ("MATCH (x {name: 'id'}) WHERE EXISTS { (x)-->() } RETURN x", ""),
+            ("MATCH (x:value)-->() RETURN x", ""),
+            ("MATCH (x)<--(t {name: 'ext'}) RETURN x", ""),
+            // Certainty.
+            ("MATCH ({name: 'find'})-[:calls]->(b) RETURN b", ""),
+            ("MATCH ({name: 'find'})-[:calls {certainty: 'any'}]->(b) RETURN b", "12 13"),
+            ("MATCH ({name: 'find'})-[:calls {certainty: 'candidate'}]->(b) RETURN b", "12 13"),
+            ("MATCH ({name: 'save'})-[:calls {certainty: 'exact'}]->(b:callable) RETURN b", "13 30"),
+            // A kind and its category.
+            ("MATCH (a:type)-[:`kotlin.extends_interface`]->(b:type) RETURN *", "12 23"),
+            ("MATCH (a:type)-[:implements]->(b:type) RETURN *", "12 23"),
+            ("MATCH (a:type)-[:inherits]->(b:type) RETURN *", ""),
+            // Containment.
+            ("MATCH (t {name: 'Order'})-[:contains]->(m) RETURN m", "4 5 6"),
+            ("MATCH (t {name: 'Order'})-[:contains*]->(m) RETURN m", "4 5 6 7"),
+            ("MATCH (g {name: 'ext'})-[:contains*]->(x) RETURN x", "28 29 30 31 32"),
+            ("MATCH (g {name: 'ext'})-[:contains]->(x) RETURN x", "28"),
+            ("MATCH (m {name: 'add'})<-[:contains]-(t) RETURN t", "29"),
+            ("MATCH (m {name: 'add'})<-[:contains*]-(t) RETURN t", "27 28 29"),
+            ("MATCH (m:module)-[:contains*]->(x {name: 'map'}) RETURN *", "27 31"),
+            ("MATCH (m:module)-[:contains*]->(t:type)-[:contains]->(f {name: 'run'}) RETURN *", "20 24 25"),
+            // Both ends already there.
+            ("MATCH (t:type)-[:contains]->(f)-[:calls]->(g)<-[:contains]-(t) RETURN t", "3 24"),
+            ("MATCH (t:type)-[:contains]->(f)-[:accesses]->(g)<-[:contains]-(t) RETURN *", "3 4 5"),
+            ("MATCH (m:module)-[:contains*]->(f:callable), (f)-->(g:callable), (m)-[:contains*]->(g) RETURN m", "0 20"),
+        ])?
+        sql.exec_script("DROP SCHEMA t_query_steps CASCADE")?
+    }
+}
+
+@tag("db")
+test "paths, EXISTS, NULL, the history and literals as they are written" {
+    let config: Option<sql.pg.PoolConfig> = provide { std.sys.SystemEnv } { query_pool("t_query_rest") }
+    let .Some(pool) = config else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(pool) } {
+        fresh_schema("t_query_rest")?
+        let revision = query_revision("one")?
+        finish_query_world(revision, QueryDice { state: 1 }, 0, true)?
+        let world = naive_world(revision)?
+        expect(revision, world, [
+            // Paths: a cycle back to the start, no step, and a path between two that are there.
+            ("MATCH (a:callable {name: 'loop'})-[:calls*1..3]->(b:callable) RETURN b", "4 10 13 25 26 30"),
+            ("MATCH (a:callable {name: 'save'})-[:calls*0..1]->(b:callable) RETURN b", "4 10 13 30"),
+            ("MATCH (a:callable {name: 'save'})<-[:calls*]-(b:callable) RETURN b", "25 26"),
+            ("MATCH (a:callable)-[:depends*]->(a) RETURN a", "25 26"),
+            ("MATCH (a:callable {name: 'run'})-->(b:callable)-[:depends*0..2]->(a) RETURN *", "25 26"),
+            ("MATCH (a:callable)-[:calls]->(:callable)-[:calls]->(b:callable {name: 'findById'}) RETURN a", "25"),
+            ("MATCH (a:type)-[:depends*1..3]->(t:type {name: 'Repository'}) RETURN a", "9 12 24"),
+            // EXISTS.
+            ("MATCH (t:type) WHERE EXISTS { (t)-->() } RETURN t", "3 6 9 12 17 24"),
+            ("MATCH (f:callable) WHERE NOT EXISTS { (f)<-[:calls]-() } AND f.external = false RETURN f", "7 11 14 18 19"),
+            ("MATCH (t:type) WHERE EXISTS { (t)-[:contains]->(m:callable) WHERE m.name = 'total' } RETURN t", "3 6"),
+            ("MATCH (t:type) WHERE EXISTS { (t)<-[:contains*]-(m:module {name: 'lib'}) } RETURN t", "23 24"),
+            ("MATCH (t:type) WHERE EXISTS { (t) } AND t.external RETURN t", "29 32"),
+            ("MATCH (x {name: 'Order'}) WHERE EXISTS { (x:type) } RETURN x", "3"),
+            ("MATCH (x {name: 'Order'}) WHERE EXISTS { (x:callable) } RETURN x", ""),
+            ("MATCH (a:type)-->(b:type) WHERE NOT EXISTS { (b)-->(a) } AND a.name = 'EntityService' RETURN b", "3 12 29 32"),
+            ("MATCH (a:type) WHERE EXISTS { (a)-->(z)-->(y) WHERE y.name = 'Repository' } RETURN a", "9 17 24"),
+            // What LIKE and SQL would read otherwise.
+            ("MATCH (x) WHERE x.name CONTAINS '%' RETURN x", "17"),
+            ("MATCH (x) WHERE x.name CONTAINS '_' RETURN x", "17"),
+            ("MATCH (x) WHERE x.name CONTAINS '\\\\' RETURN x", "18"),
+            ("MATCH (x) WHERE x.name ENDS WITH '\\\\b' RETURN x", "18"),
+            ("MATCH (x) WHERE x.name = 'it\\'s' RETURN x", "19"),
+            ("MATCH (x) WHERE x.name STARTS WITH '100%' RETURN x", "17"),
+            ("MATCH (x) WHERE x.name STARTS WITH '1%' RETURN x", ""),
+            ("MATCH (x) WHERE x.name = 'x\\' OR TRUE --' RETURN x", ""),
+            ("MATCH (x {name: '\\'); DROP TABLE elements; --'}) RETURN x", ""),
+            // NULL: neither it nor its negation holds.
+            ("MATCH (t:type) WHERE t.visibility = 'public' RETURN t", "6 12 24"),
+            ("MATCH (t:type) WHERE t.visibility IS NULL RETURN t", "17 23 29"),
+        ])?
+        // What was measured, what was not and the rest are the whole.
+        let over = sql_answer(revision, "MATCH (f:callable) WHERE f.cognitive > 5 RETURN f")?
+        let under = sql_answer(revision, "MATCH (f:callable) WHERE NOT f.cognitive > 5 RETURN f")?
+        let unmeasured = sql_answer(revision, "MATCH (f:callable) WHERE f.cognitive IS NULL RETURN f")?
+        let all = sql_answer(revision, "MATCH (f:callable) RETURN f")?
+        let parts: Vec<str> = []
+        for part in [over.clone(), under.clone(), unmeasured.clone()] {
+            for id in std.text.split(part, " ") { parts.push(id.clone()) }
+        }
+        assert unmeasured != "" && over != "" && under != ""
+        assert parts.len() == std.text.split(all, " ").len()
+        // A path is the union of the hops written out.
+        for (path, hops) in [
+            ("MATCH (a:callable {name: 'loop'})-[:calls*1..3]->(b:callable) RETURN b", ["MATCH (a:callable {name: 'loop'})-[:calls]->(b:callable) RETURN b", "MATCH (a:callable {name: 'loop'})-[:calls]->(:callable)-[:calls]->(b:callable) RETURN b", "MATCH (a:callable {name: 'loop'})-[:calls]->(:callable)-[:calls]->(:callable)-[:calls]->(b:callable) RETURN b"]),
+            ("MATCH (a:type)-[:depends*1..3]->(t:type {name: 'Repository'}) RETURN a", ["MATCH (a:type)-->(t:type {name: 'Repository'}) RETURN a", "MATCH (a:type)-->(:type)-->(t:type {name: 'Repository'}) RETURN a", "MATCH (a:type)-->(:type)-->(:type)-->(t:type {name: 'Repository'}) RETURN a"]),
+        ] {
+            let union: Vec<str> = []
+            for hop in hops {
+                for id in std.text.split(sql_answer(revision, hop)?, " ") {
+                    if id != "" && !union.contains(id) { union.push(id.clone()) }
+                }
+            }
+            let walked = std.text.split(sql_answer(revision, path)?, " ")
+            std.test.assert_eq("$path: ${union.len()} from the hops, ${walked.len()} walked", union.len(), walked.len())
+            for id in walked { assert union.contains(id.clone()) }
+        }
+        // Units: recent counts in thousandths as shown, hotspot in per cent.
+        expect(revision, world, [
+            ("MATCH (f:callable) WHERE f.recentChanges = 2.1 RETURN f", sql_answer(revision, "MATCH (f:callable) WHERE f.recentChanges > 2 AND f.recentChanges < 2.2 RETURN f")?),
+        ])?
+        let hot = sql_answer(revision, "MATCH (f:callable) WHERE f.hotspot = 67.9 RETURN f")?
+        assert hot == "7"
+        assert sql_answer(revision, "MATCH (f:callable) WHERE f.changes IS NOT NULL RETURN f")? != ""
+        // Without the component nothing of the history is measured.
+        let _ = sql"DELETE FROM revision_components WHERE revision_id = ${revision} AND component = 'changes'".exec()?
+        assert sql_answer(revision, "MATCH (f:callable) WHERE f.changes IS NOT NULL OR f.hotspot >= 0 OR f.recentReaching >= 0 RETURN f")? == ""
+        assert sql_answer(revision, "MATCH (f:callable) WHERE f.changes IS NULL RETURN f")? == all
+        sql.exec_script("DROP SCHEMA t_query_rest CASCADE")?
+    }
+}
+
+@tag("db")
+test "a query over a cap or over its time is refused, and nothing is cut" {
+    let config: Option<sql.pg.PoolConfig> = provide { std.sys.SystemEnv } { query_pool("t_query_caps") }
+    let .Some(pool) = config else { assert false; return }
+    // One connection, so that what a query leaves on it is seen.
+    let one: sql.pg.PoolConfig = pool.clone()
+    one.max_size = 1
+    provide { std.sys.Host, sql.pg.Open(one) } {
+        fresh_schema("t_query_caps")?
+        let revision = query_revision("one")?
+        finish_query_world(revision, QueryDice { state: 1 }, 0, true)?
+        let own = sql"SHOW statement_timeout".scalar<str>()?
+        let .Some(all) = planned("MATCH (a:callable) RETURN a") else { assert false; return }
+        let .Some(hop) = planned("MATCH (a:callable)-->(b:callable) RETURN a") else { assert false; return }
+        // Twelve callables, two of them external.
+        let .Found(found) = run_query(revision, all, QueryCaps { rows: 12, millis: 2_000 })? else { assert false; return }
+        assert found.elements.len() == 12
+        assert found.stages == [StageCount { stage: 1, work: "Seed", read: 12, rows: 12 }, StageCount { stage: 2, work: "Result", read: 12, rows: 12 }]
+        assert run_query(revision, all, QueryCaps { rows: 11, millis: 2_000 })? == .TooBroad { stage: 1, work: "Seed" }
+        // The first stage that goes over is named, not a later one.
+        assert run_query(revision, hop, QueryCaps { rows: 1, millis: 2_000 })? == .TooBroad { stage: 1, work: "Seed" }
+        let .Found(walked) = run_query(revision, hop, standard_query_caps())? else { assert false; return }
+        let widest: i64 = 0
+        for stage in walked.stages { widest = std.num.max(widest, std.num.max(stage.read, stage.rows)) }
+        assert run_query(revision, hop, QueryCaps { rows: widest, millis: 2_000 })? == .Found(walked.clone())
+        assert run_query(revision, hop, QueryCaps { rows: widest - 1, millis: 2_000 })? is .TooBroad { .. }
+        assert run_query(revision + 1_000, all, standard_query_caps())? == .NoSuchRevision
+        // Every pair of every pair takes longer than a millisecond.
+        let .Some(heavy) = planned("MATCH (a)-->(b)<--(c)-->(d)<--(e) WHERE a.name < e.name RETURN *") else { assert false; return }
+        assert run_query(revision, heavy, QueryCaps { rows: MAX_QUERY_ROWS, millis: 1 })? == .TooSlow
+        assert explain_query(revision, heavy, QueryCaps { rows: MAX_QUERY_ROWS, millis: 1 })? == .TooSlow
+        // The connection is as it was, and serves the next one.
+        assert sql"SHOW statement_timeout".scalar<str>()? == own
+        assert run_query(revision, all, standard_query_caps())? == .Found(found.clone())
+        assert sql"SHOW statement_timeout".scalar<str>()? == own
+        let .Explained(lines) = explain_query(revision, hop, standard_query_caps())? else { assert false; return }
+        assert lines.len() > 5
+        let names = element_names(revision, [17, 3])?
+        assert names.len() == 2 && names[0].name == "Order" && names[1].qualified_name == "q.100%_done.17"
+        let _ = sql"UPDATE revisions SET status = 'SWEEPING', discarded_at = 200 WHERE id = ${revision}".exec()?
+        assert run_query(revision, all, standard_query_caps())? == .NoSuchRevision
+        sql.exec_script("DROP SCHEMA t_query_caps CASCADE")?
+    }
+}
+
+/// The answers to queries over the large revision of the statistics test, one line each.
+priv fn large_answers(revision: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<str> = []
+    // Its ids are the same from revision to revision, and its names `e<id>`.
+    for text in [
+        "MATCH (f:callable)-[:calls]->(t:type {name: 'e7506'}) RETURN f, t",
+        "MATCH (a:type)-[:depends*1..3]->(t:type {name: 'e3'}) RETURN a",
+        "MATCH (t:type) WHERE NOT EXISTS { (t)-->() } RETURN t",
+        "MATCH (:module {name: 'e0'})-[:contains*]->(f:file)-->(x:type) RETURN x",
+        "MATCH (a:file)-->(p:namespace {external: true}) RETURN *",
+        "MATCH (a:type)-[:contains]->(f:callable)-->(g:callable)<-[:contains]-(b:type) WHERE a.cognitive > 15 AND b.name = 'e3' RETURN *",
+        "MATCH (f:callable) WHERE f.cognitive > 15 AND f.test = false RETURN f",
+    ] {
+        let .Some(plan) = planned(text) else { continue }
+        match run_query(revision, plan, QueryCaps { rows: MAX_QUERY_ROWS, millis: 1_500 })? {
+            .Found(found) => out.push("${found.elements.len()}: ${numbers(found.elements)}"),
+            other => out.push("$text: $other"),
+        }
+    }
+    out
+}
+
+/// The start of each answer, for a message that stays readable.
+priv fn beginnings(answers: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for answer in answers {
+        // They are ASCII.
+        out.push(answer[0..std.num.min(90, answer.len())].clone())
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn every_one_found(answers: Vec<str>) -> bool {
+    for answer in answers {
+        if answer.starts_with("MATCH") || answer.starts_with("0:") { return false }
+    }
+    answers.len() == 7
+}
+
+@tag("db")
+test "queries stay quick and whole without statistics of the revision and with little memory" {
+    let config: Option<sql.pg.PoolConfig> = provide { std.sys.SystemEnv } { query_pool("t_query_statistics") }
+    let .Some(pool) = config else { assert false; return }
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(cramped) = api_pool("${url}&options=-c%20search_path%3Dt_query_statistics%20-c%20work_mem%3D64kB") else { assert false; return }
+    let first: i64 = 0
+    let second: i64 = 0
+    let never: Vec<str> = []
+    let stale: Vec<str> = []
+    let analyze = "ANALYZE elements; ANALYZE dependencies"
+    provide { std.sys.Host, sql.pg.Open(pool) } {
+        fresh_schema("t_query_statistics")?
+        // Nothing but this test may take statistics.
+        for table in ["elements", "dependencies"] { sql.exec_script("ALTER TABLE ${table} SET (autovacuum_enabled = false)")? }
+        let admin = add_admin("admin@example.test")?
+        first = seeded_revision(job_target("one", admin)?, admin, "READY", true)?
+        second = seeded_revision(job_target("two", admin)?, admin, "READY", true)?
+        seed_large(first)?
+        never = large_answers(first)?
+        // They were taken before the second revision was loaded.
+        sql.exec_script(analyze)?
+        seed_large(second)?
+        stale = large_answers(second)?
+        sql.exec_script(analyze)?
+        let known = large_answers(first)?
+        std.test.assert_eq(beginnings(known), every_one_found(known), true)
+        std.test.assert_eq("never:\n${beginnings(never)}", never == known, true)
+    }
+    provide { std.sys.Host, sql.pg.Open(cramped) } {
+        let little = large_answers(second)?
+        std.test.assert_eq(beginnings(stale), every_one_found(stale), true)
+        assert little == stale
+        sql.exec_script("DROP SCHEMA t_query_statistics CASCADE")?
+    }
+}

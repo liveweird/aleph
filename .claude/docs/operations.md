@@ -67,6 +67,18 @@ four attempts. Raise the limit for a very large repository.
 Stopping the worker is safe at any time: a job it was on goes back to the queue. A job of a worker that was killed is
 claimed again after 60 seconds at most. Each uses one of its four attempts, so a job restarted four times fails.
 
+## Running a query
+
+```
+echo "MATCH (a:type)-[:calls]->(b:type) RETURN a" | docker exec -i aleph-api aleph-api query --revision 1
+```
+
+`aleph-api query --revision <id> [--explain] [--names]` reads a query (`query-language.md`) from standard input, answers
+it over one revision with the API's connection settings and prints JSON lines: the number of elements, the rows each
+stage read and handed on, and the milliseconds, or the refusal. `--explain` prints PostgreSQL's plan instead, having run
+the statement. No element is named unless `--names` asks for it. It needs `DATABASE_URL`, writes nothing and asks no one
+who may read what: whoever can run it can read the database anyway.
+
 ## Health checks
 
 `/healthz` never uses the database. `/readyz` needs the database to answer and its schema to be up to date. Neither is in

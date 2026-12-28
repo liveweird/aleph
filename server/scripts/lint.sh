@@ -12,14 +12,12 @@ printf '%s\n' "$out" | grep -q '^ok: 0 lint findings$' || { echo 'lint: findings
 #   aleph.core.framework_key   the first framework plugin: it is the key of the element one derives.
 #   aleph.core.Library.empty   what the next language starts its Library from; the tests of three
 #                              packages build one with it today.
-#   aleph.query.*              the entry functions of the query language. The `query` command of
-#                              aleph-api, the third step of that work
-#                              (.claude/docs/query-language.md), is to call them.
+#   aleph.query.absence/measures  what an answer is to say about its query. The route of the query
+#                              language (.claude/docs/query-language.md) is to call them.
 # Naming a root replaces Blood's own, so the two programs are named too.
 dead=$(blood lint --dead --entry aleph_api.main --entry aleph_worker.main \
     --entry aleph.core.framework_key --entry aleph.core.Library.empty \
-    --entry aleph.query.parse --entry aleph.query.plan --entry aleph.query.absence --entry aleph.query.measures \
-    --entry aleph.query.Vocabulary.new 2>&1) || { printf '%s\n' "$dead"; exit 1; }
+    --entry aleph.query.absence --entry aleph.query.measures 2>&1) || { printf '%s\n' "$dead"; exit 1; }
 printf '%s\n' "$dead" | tail -n 3
 printf '%s\n' "$dead" | grep -q '^total: 0 dead (0 lines), 0 only tests use it (0 lines)$' || {
     printf '%s\n' "$dead"; echo 'lint: dead code reported' >&2; exit 1; }

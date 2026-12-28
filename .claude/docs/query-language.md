@@ -3,9 +3,9 @@
 A small, read-only subset of openCypher, as in Toadie, over one revision. A query returns elements. The choices behind
 it are in `decisions.md` (2026-12-28).
 
-**What exists.** `server/pkg/aleph/query` reads a query, checks it and plans it. Nothing runs one yet: the SQL, the API
-and the web follow. The package is pure (`caps: []`) and names no language: the kinds of the plugins are handed to it
-as data.
+**What exists.** `server/pkg/aleph/query` reads a query, checks it and plans it. `apps/aleph-api/queries` turns a plan
+into SQL, which the `query` command of `aleph-api` runs (`operations.md`); the HTTP API and the web follow. The package
+is pure (`caps: []`) and names no language: the kinds of the plugins are handed to it as data.
 
 | Function | Gives |
 |---|---|
@@ -173,6 +173,63 @@ holds no SQL and no column names.
 
 `PlanError` is `Refused` with the findings, or `Incomplete`, which says that the planner left something of a checked
 query out. No query is known to give it.
+
+## The SQL
+
+`run_query(revision, plan, caps)` in `apps/aleph-api/queries/repository.blood` writes one statement for the whole plan
+and runs it in a read-only transaction that sees one moment, over a revision that the other reads would serve. It
+answers with the ids of the elements, in order, and the rows of each stage, or with a refusal.
+
+Each stage is a chain of `MATERIALIZED` CTEs that reads the one before. A row has the id and `last_id` of every node
+that a later stage reads (`n0`, `l0`, ...), and `s<stage>_0` is what a stage hands on.
+
+| Stage | SQL |
+|---|---|
+| `Seed` | the elements of the revision with the labels and conditions |
+| `Hop` | `p`: a `LATERAL` probe from each row; `g`: one row for each thing found; `r`: the element looked up, or walked up from |
+| `Path` | `p`, `g` and `r` again for each step; `c<stage>_<step>` is `r` distinct, `EXCEPT` the earlier steps; then the conditions of the end |
+| `Check` | `EXISTS` between the two elements; for a path, the steps from the source, keeping the rows that came to the target |
+| `Filter` | the rows of `elements` of the nodes it reads, joined by the primary key, and the conditions |
+| `EXISTS` | a correlated subquery built of the same probes, one `LATERAL` for each node of the block |
+| `Result` | the `UNION` of the returned nodes |
+
+How a hop probes, from an element with the range `id` to `last_id`:
+
+| To find | Probe | Then |
+|---|---|---|
+| the source of a dependency | `target_id` in the range and `source_id` outside it; for an external element also the targets inside it, walked by `parent_id` | walk up from each source |
+| the target of a dependency | `source_id` in the range, grouped by target with the lowest and highest source | walk up from the target, leaving out what contains them all |
+| a child, a parent | `parent_id`; the primary key | look up |
+| anything inside, anything around | the range of ids, or the walk for an external element; `parent_id` | look up; walk up |
+| only that there is a dependency (`bare`) | `EXISTS` over the same probe | nothing |
+
+**Nothing of a query is written into the statement.** Every literal, kind name and pattern is a bound value; `LIKE`
+patterns are escaped first. Categories, certainties, properties and operators select among constants of the source.
+`sql.frag` is given constants written there and nothing else, and the number in an identifier is put together from the
+constants of its digits.
+
+**Values.** Texts are compared by code points (`COLLATE "C"`). `recentChanges` and `recentReaching` are stored in
+thousandths and `hotspot` from 0 to 1000, and both are compared as shown: counts, and per cent. What the history counts
+(`changes` to `hotspot`) is NULL in a revision without the component `changes`. Path is the path of the element's file.
+
+**Limits.** `MAX_QUERY_ROWS` (100,000) and `MAX_QUERY_MILLIS` (2,000), handed to `run_query` so that they can be
+measured with others.
+
+- Each probe and each set of rows reads through `LIMIT` cap + 1, before anything is made distinct. A plan with a stage
+  over the cap is refused as `TooBroad` with the first such stage; nothing is cut. An `EXISTS` has no rows of its own to
+  count, so only the time bounds it.
+- The transaction sets its own `statement_timeout`. PostgreSQL cancels a statement that runs past it
+  (`sql.Error.Timeout`), the transaction is rolled back, and the answer is `TooSlow`.
+
+**Without statistics of the revision** the statement keeps to the rules of "What the queries need" in `indexing.md`. One
+more was found: an element that a probe found is looked up by its primary key in a subquery of its own, and the
+conditions are applied outside it. With the category among the conditions, PostgreSQL else took the index by category
+and read every element of that category for each id.
+
+**The statement is not kept prepared.** Each shape of query is another text. The driver keeps at most 64 statements on a
+connection, so nothing grows without bound, but 10,000 different queries then kept 64 of them, 30 to 46 MB in the
+PostgreSQL backend against 4.6 MB, and pushed the API's own out of the cache. Unprepared, a query is parsed each time,
+on the order of a millisecond.
 
 ## What is refused
 
