@@ -9,7 +9,8 @@
   is one thread: long work beats between its steps.
 - The API and the worker talk only through PostgreSQL. The worker records the repositories it finds; the API registers
   one of those and queues its index job (`persistence.md`).
-- **Parser tools** (`tools/`; Kotlin is built, [syntax-format.md](syntax-format.md)): one per language, not called yet.
+- **Parser tools** (`tools/`, [syntax-format.md](syntax-format.md)): one per grammar. Kotlin's is in use; the two for TypeScript
+  and JavaScript are built and not called yet.
   The worker's runner for them (`apps/aleph-worker/parser.blood`) starts them as subprocesses over a batch of files and
   reads a syntax-tree stream from their standard output. A file that crashes or hangs a tool costs that file, not the
   worker.

@@ -5,6 +5,7 @@ which case the owner may still change it. A reversed decision stays, marked as r
 
 | Date | Decision | Why | By |
 |---|---|---|---|
+| 2026-12-28 | TypeScript has two parsers, `parse-typescript` for files without JSX and `parse-tsx` for files with it. The second also reads JavaScript, and there is no JavaScript grammar. | `<T>(x) => x` is a function in one and broken JSX in the other, and the three projects write it in 6 `.ts` files. The TSX grammar covers JavaScript: of 2,543 files, 11 have small errors, none for that reason. | Claude |
 | 2026-12-28 | Files are ordered by the recent changes that reached 5 or more others. Fan-in and the number of changes stand beside it, without a combined score. | Fan-in beside frequency mostly finds large services that grow: 174 of 221 types never had a change that reached 5 (`model.md` section 3). | Claude, confirmed by the owner after seeing the pictures |
 | 2026-12-28 | The code map is a treemap of modules, packages and files, and opens on that measure, although most of it is pale then. | Positions are stable, names can be read and sizes compared. The few coloured files are the answer. | Claude, confirmed by the owner after seeing it |
 | 2026-12-28 | The reach of a file is drawn in rows: its functions in the middle, the files they reach by package on both sides. It does not use the dependency graph's layout. | The order of the rows says which function and which file weigh most. | Claude, confirmed by the owner after seeing it |
