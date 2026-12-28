@@ -233,6 +233,8 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Treat differently composed names as equal.** `é` can be one character or two, so two names can look the same.
   Blood has no Unicode normalization yet.
 - [new] **Audit dependencies and scan for secrets in CI.** Only the operating system packages of the image are scanned.
+- [new] **Ask every operation of the contract without signing in.** One test that reads the spec and expects `401` from each
+  operation not marked public. Today each has a test of its own.
 - [new] **Send unknown requests at the public endpoints in CI.** A Blood trap ends the whole API, so the test looks for
   input that causes one.
 - [new] **Limit the heavy reads of one signed-in user.** The API answers one request at a time, so a loop over the
@@ -273,6 +275,10 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Recognise the SSH host aliases of well-known hosts.** A remote through `ssh.github.com`, `altssh.gitlab.com` or
   `altssh.bitbucket.org`, which hosts offer for SSH on port 443, is proposed as a web address at that name. It is not the
   host of the web pages, and no family is known for it, so it gets no links.
+- [new] **Record when the detected address of a repository changes.** It becomes the target of every link after the next
+  index, and nothing says that it did.
+- [new] **Show the detected address to administrators only while links are switched off.** Every signed-in user sees it
+  today, also when an administrator chose no links.
 
 ## Rules (after comprehension and measurement)
 

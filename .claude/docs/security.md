@@ -118,19 +118,26 @@ To link to the source control, the job reads the `url` of the remote `origin` fr
 (`apps/aleph-worker/remote.blood`). A remote often holds a user name and a token.
 
 - Only that file is opened, without following a link, and at most 256 KiB of it. `include` and `includeIf` are not
-  followed and `insteadOf` is not applied. A larger file, a line that goes on in the next one or anything else that
-  cannot be understood proposes no address.
+  followed and `insteadOf` is not applied. A larger file, one that changes its length while it is read, a line that
+  goes on in the next one or anything else that cannot be understood proposes no address.
 - Nor does a `url` of `origin` that a `#` or `;` cuts with no blank before it, or with an `@` in what is cut off. Git
   reads `https://bot:12/s3cr3t` out of `https://bot:12/s3cr3t#x@host/repo`, which is half a password with no `@` left to
   drop it by.
 - The userinfo is dropped in memory, before anything is written (`aleph.core.remote_web_address`). The remote as it was
   is neither stored nor logged, and no error text holds it. The log says only whether an address was found.
 - A stored address is `http://` or `https://`, a host, maybe a port, and a path, of a small set of ASCII characters: no
-  userinfo, no query, no fragment. A check of migration 14 holds the database to the same, whoever writes to it.
+  userinfo, no query, no fragment. A check of migration 14 holds the database to the same, whoever writes to it, but for a
+  port above 65535, which only the code refuses.
 - A secret is recognised by where it stands. What a remote has as its host or in its path is taken to be none.
 - An administrator may set another address (`setRepositorySourceControl`). It is held to the same form, and userinfo
   there is refused, not dropped. A refused value may hold a token, so it is repeated in no answer and written to no log.
   An accepted one is written to the audit trail, with the one it replaces.
+- **Whoever can write into the repositories folder chooses where detected links lead.** An address on one of the five
+  well-known hosts (`aleph.core.host_kind`) is linked for every user after the next index, with no administrator asked and
+  nothing in the audit trail. So the label of a link names the whole repository. Any other host has no links until an
+  administrator says what kind it is.
+- The race above ("What is left") holds for `config` too: a folder swapped for a link and back can give a repository the
+  address of a neighbour.
 
 ### What the API takes and shows
 
@@ -146,6 +153,7 @@ To link to the source control, the job reads the `url` of the remote `origin` fr
   serves no source; who may read it there is for the host to decide.
 - The address and the paths are text from outside, so the web app writes a link only through the checks of
   [source links](web/source-links.md) "Writing the address", opens it without a referrer and asks the host for nothing.
+  Who follows a link tells the host the path, the lines and the commit, over `http` in the clear.
 - A repository is registered with the location of a candidate with status `OK`, compared as stored; any other is a 409
   (`repository-not-a-candidate`). So the API takes no path of the host and none of its own making, and answers only with
   locations relative to the mounted folder.
