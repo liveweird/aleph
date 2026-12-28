@@ -6,6 +6,19 @@ notes, tests, and the reference docs.
 Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (proposed, not yet confirmed), `[parked]` or
 `[blocked]`. A proposed item enters as `[new]`; only the maintainer promotes it. A finished item is removed, not ticked.
 
+## Query language
+
+- [next] **Ask questions of the code in a query language.** A small, read-only subset of openCypher, as in Toadie, turned
+  into SQL. The first version shows the elements a query returns in the graph and in the element list. Agreed choices are
+  in `decisions.md` (2026-12-28).
+- [new] **Highlight what a query returns on the code map.**
+- [new] **Save queries, and build one without typing.** Toadie has both.
+- [new] **Count and sum in a query, and follow files that change together.** Left out of the first version.
+- [new] **Accept `LIMIT`, `OPTIONAL MATCH` and edges without a direction in a query.** Each is refused with a message of
+  its own.
+- [new] **Show the lines of code behind an edge in the graph of a query.** The places are looked up by level, and the
+  result of a query mixes levels.
+
 ## Languages and frameworks
 
 - [new] **Add Java as a language.** Enterprise code mixes Java and Kotlin in one repository, so names must
