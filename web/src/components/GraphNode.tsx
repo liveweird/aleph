@@ -1,25 +1,32 @@
 import { Fragment, memo, useContext, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
-import { GraphNodeContext } from "../hooks/useGraphNodeEvents";
+import { GraphMarkContext, GraphNodeContext } from "../hooks/useGraphNodeEvents";
+import { useMapNumber, useMarkWords } from "../hooks/useMapNumber";
 import { CATEGORY_LABELS } from "../utils/graphLabels";
 import { GRAPH_NODE_HEIGHT, GRAPH_NODE_WIDTH } from "../utils/graphLayout";
 import { kindWords, type GraphElement } from "../utils/graphModel";
 import type { NodeName } from "../utils/graphNames";
 import GraphCategoryGlyph from "./GraphCategoryGlyph";
+import GraphMark from "./GraphMark";
 import classes from "../theme.module.css";
 
 /** A React Flow node of one element, with the name its box shows among the others. */
 export type ElementNode = Node<{ element: GraphElement; shownName: NodeName } & Record<string, unknown>>;
 
 /**
- * One element: its category's glyph and box shape, its name, and the exact kind in words. A native button, so that a
+ * One element: its category's glyph and box shape, its name, the exact kind in words, and the mark of a chosen measure. A native button, so that a
  * click, Enter and Space all reach React Flow's node click.
  */
 function GraphNode({ data }: NodeProps<ElementNode>) {
   const { t } = useTranslation();
   const { id, name, kind, kindLabel, qualifiedName, category, external, test, context } = data.element;
   const { selectedId, tabbableId, focusId, onKeyDown, onFocus, onFocused } = useContext(GraphNodeContext)!;
+  const chosen = useContext(GraphMarkContext);
+  // Nothing is ever measured on what is not in the repository, and the box says that it is external.
+  const mark = external ? null : chosen;
+  const markWords = useMarkWords(mark)(data.element);
+  const markNumber = useMapNumber(mark ?? "recentReaching")(data.element);
   const ref = useRef<HTMLButtonElement>(null);
   const takesFocus = focusId === id;
 
@@ -41,10 +48,11 @@ function GraphNode({ data }: NodeProps<ElementNode>) {
   // where the box shows an ending of it, else the cut one, with the whole after it.
   const whole = full.includes(text.replace(/^…/, ""));
   const label = [
-    [whole ? full : text, words, ...flags].join(" "),
+    [whole ? full : text, words, ...flags, ...(mark && markNumber ? [markNumber] : [])].join(" "),
     t(CATEGORY_LABELS[category]),
     ...(context ? [t("graph.node.outsideScope")] : []),
     ...(whole ? [] : [t("graph.node.fullName", { name: full })]),
+    ...(markWords === undefined ? [] : [markWords]),
   ].join(", ");
 
   return (
@@ -60,7 +68,7 @@ function GraphNode({ data }: NodeProps<ElementNode>) {
         data-context={context === true}
         aria-current={selectedId === id ? "true" : undefined}
         aria-label={label}
-        title={`${qualifiedName ?? name} (${words})`}
+        title={[`${qualifiedName ?? name} (${words})`, ...(markWords === undefined ? [] : [markWords])].join("\n")}
         tabIndex={tabbableId === id ? 0 : -1}
         onKeyDown={(event) => onKeyDown(id, event)}
         onFocus={() => onFocus(id)}
@@ -91,6 +99,12 @@ function GraphNode({ data }: NodeProps<ElementNode>) {
             ))}
           </span>
         </span>
+        {mark && (
+          <>
+            {" "}
+            <GraphMark measure={mark} element={data.element} />
+          </>
+        )}
       </button>
       <Handle type="source" position={Position.Right} isConnectable={false} />
     </div>

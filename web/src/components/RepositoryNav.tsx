@@ -5,6 +5,7 @@ import { Link as RouterLink, useLocation } from "react-router-dom";
 
 const PAGES: { path: string; label: ParseKeys }[] = [
   { path: "", label: "indexing.nav.overview" },
+  { path: "/map", label: "indexing.nav.map" },
   { path: "/graph", label: "indexing.nav.graph" },
   { path: "/elements", label: "indexing.nav.elements" },
   { path: "/co-changes", label: "indexing.nav.coChanges" },
@@ -19,7 +20,8 @@ export default function RepositoryNav({ repositoryId }: { repositoryId: number }
     <Group component="nav" aria-label={t("indexing.nav.label")} gap={4}>
       {PAGES.map((page) => {
         const to = `/repositories/${repositoryId}${page.path}`;
-        const active = pathname === to;
+        // What lies under a page belongs to it.
+        const active = pathname === to || (page.path !== "" && pathname.startsWith(`${to}/`));
         return (
           <Button
             key={to}

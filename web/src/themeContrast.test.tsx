@@ -39,6 +39,12 @@ describe.each(["light", "dark"] as const)("the %s scheme's greys and reds (WCAG 
     }
   });
 
+  it("what is written on every shade of the code map is readable", () => {
+    for (const shade of [0, 1, 2, 3, 4, 5]) {
+      expectReadable(scheme, `var(--aleph-map-ink-${shade})`, `var(--aleph-map-${shade})`);
+    }
+  });
+
   it("error text and the required mark are readable on every surface", () => {
     for (const surface of [...SURFACES[scheme], "var(--mantine-color-body)"]) {
       expectReadable(scheme, "var(--mantine-color-error)", surface);

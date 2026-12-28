@@ -2,6 +2,7 @@ import { createContext, useCallback, useMemo, useState, type KeyboardEvent, type
 import type { Edge } from "@xyflow/react";
 import { isArrowKey, nextDependency, nodeTowards, readingOrder } from "../utils/graphKeyboard";
 import type { DrawnDependency, GraphElement, GraphSelection } from "../utils/graphModel";
+import type { MapMeasure } from "../utils/mapMeasures";
 import type { GraphPositions, LaidOutNode } from "../utils/graphLayout";
 
 /** What a node reads and reports. A context, so that a selection does not replace React Flow's node objects. */
@@ -18,6 +19,9 @@ export interface GraphNodeContextValue {
 
 /** Provided by `GraphCanvas` around every node. */
 export const GraphNodeContext = createContext<GraphNodeContextValue | null>(null);
+
+/** What every box is marked with; null for no mark. A context for the same reason. */
+export const GraphMarkContext = createContext<MapMeasure | null>(null);
 
 export interface GraphInteraction {
   selection: GraphSelection | null;

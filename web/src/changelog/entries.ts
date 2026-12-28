@@ -10,6 +10,41 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    version: "0.7.0",
+    date: "2026-12-28",
+    en: `**Aleph draws a map of the code, and shows which changes reached many others**
+
+- **A new page, Map.** Every file is a rectangle as large as its lines, inside its package and module. The colour says
+  one thing at a time: recent changes that reached many, recent changes, complexity, or how many files use it. A double
+  click goes into a package.
+- **Changes that reach many.** A change reaches the files that surely use the function or value it changed. A file that
+  is changed often and disturbs at least 5 others each time stands out on the map.
+- **What the changes of a file reached**, as a picture: its functions in the middle, the files they reached around them,
+  and a line as thick as the number of changes. One look tells whether a single function carries it all or many do.
+- **Marks on the graph.** Each box of the dependency graph can carry one of the same numbers.
+- **Shared code that keeps changing**, a new list and a new question on the overview, with a column of its own. The panel
+  of a file or type has the number too, and the commits say how many others they reached and through what.
+- The users are those of today, not of the day of the change. Test code, imports and uses that are only possible do not
+  count.
+
+**Index your repositories again** to see what the changes reached. The rest of the map works at once.`,
+    pl: `**Aleph rysuje mapę kodu i pokazuje, które zmiany dotknęły wielu innych**
+
+- **Nowa strona, Mapa.** Każdy plik to prostokąt tak duży, jak wiele ma wierszy, wewnątrz swojego pakietu i modułu. Kolor
+  mówi naraz o jednym: o ostatnich zmianach, które dotknęły wielu, o ostatnich zmianach, o złożoności albo o tym, ile
+  plików go używa. Podwójne kliknięcie wchodzi do pakietu.
+- **Zmiany, które dotykają wielu.** Zmiana dotyka plików, które na pewno używają zmienionej funkcji lub wartości. Plik,
+  który zmienia się często i za każdym razem porusza co najmniej 5 innych, wyróżnia się na mapie.
+- **Dokąd sięgnęły zmiany pliku**, na obrazku: w środku jego funkcje, wokół pliki, których dotknęły, a linia tym grubsza,
+  im więcej zmian. Od razu widać, czy wszystko niesie jedna funkcja, czy wiele.
+- **Znaczniki na grafie.** Każde pole grafu zależności może nosić jedną z tych samych liczb.
+- **Wspólny kod, który ciągle się zmienia**, nowa lista i nowe pytanie w przeglądzie, z własną kolumną. Liczbę ma też
+  panel pliku i typu, a przy commitach widać, ilu innych dotknęły i przez co.
+- Użytkownicy są dzisiejsi, a nie z dnia zmiany. Nie liczą się kod testów, importy ani użycia tylko możliwe.
+
+**Zindeksuj repozytoria ponownie**, żeby zobaczyć, dokąd sięgnęły zmiany. Reszta mapy działa od razu.`,
+  },
+  {
     version: "0.6.0",
     date: "2026-12-27",
     en: `**Aleph shows which files change together**

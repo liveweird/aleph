@@ -72,12 +72,12 @@ type Api = ReturnType<typeof stubApi>;
 const listed = (api: Api) => api.mock.calls.map(([url]) => url).filter((url) => url.includes("/elements?"));
 const lastQuery = (api: Api) => new URLSearchParams(listed(api).at(-1)?.split("?")[1]);
 
-function renderPage(queryClient?: QueryClient) {
+function renderPage(queryClient?: QueryClient, search = "") {
   return renderWithProviders(
     <Routes>
       <Route path="/repositories/:id/elements" element={<RepositoryElements />} />
     </Routes>,
-    { route: "/repositories/3/elements", queryClient },
+    { route: `/repositories/3/elements${search}`, queryClient },
   );
 }
 
@@ -102,9 +102,11 @@ describe("Elements page", () => {
     expect(cells[3]).toHaveTextContent("172, of which 160 in lambdas");
     expect(cells[4]).toHaveTextContent("12 +3 candidate");
     expect(cells[5]).toHaveTextContent(/^4$/);
-    expect(cells[6]).toHaveTextContent(/^25$/);
-    expect(cells[7]).toHaveTextContent("8.5");
-    expect(cells[8]).toHaveTextContent("6");
+    // The changes that reached many: this fixture was not counted for it.
+    expect(cells[6]).toHaveTextContent("not measured");
+    expect(cells[7]).toHaveTextContent(/^25$/);
+    expect(cells[8]).toHaveTextContent("8.5");
+    expect(cells[9]).toHaveTextContent("6");
     expect(screen.getByText(/Only elements declared in this repository\./)).toBeInTheDocument();
     expect(lastQuery(api).get("external")).toBe("false");
     // What breaks most if it changes.
@@ -148,7 +150,7 @@ describe("Elements page", () => {
     const row = (await within(elements).findByRole("button", { name: /Cart/ })).closest("tr") as HTMLElement;
     expect(await screen.findByText(/made without reading declarations/)).toBeInTheDocument();
     const cells = within(row).getAllByRole("cell").map((cell) => cell.textContent);
-    expect(cells.slice(3)).toEqual(["not measured", "9", "5 +2 candidate", "not measured", "not measured", "6"]);
+    expect(cells.slice(3)).toEqual(["not measured", "9", "5 +2 candidate", "not measured", "not measured", "not measured", "6"]);
   });
 
   test("sorts by the columns the contract lists", async () => {
@@ -454,7 +456,7 @@ describe("Elements page", () => {
     expect(screen.getByText(/^Types by how many others they use/)).toHaveTextContent(
       "A nested type is counted among members instead.",
     );
-    expect(within(screen.getByRole("group", { name: "Views" })).getAllByRole("button")).toHaveLength(4);
+    expect(within(screen.getByRole("group", { name: "Views" })).getAllByRole("button")).toHaveLength(5);
   });
 
   const everything = async (api: Api) => {
@@ -487,6 +489,49 @@ describe("Elements page", () => {
     expect(lastQuery(api).get("category")).toBe("CALLABLE");
     expect(lastQuery(api).get("origin")).toBe("WRITTEN");
     expect(screen.getByText(/Each is placed by the lower of its two ranks/)).toBeInTheDocument();
+  });
+
+  test("asks for the shared code that keeps changing among the files, and says what reached means", async () => {
+    const changes = { total: 25, recent: 8.46, fixes: 6, unknownKind: 5, reaching: 35, recentReaching: 24.06, reached: 34 };
+    const api = stubApi({ elements: () => [elementSummary({ name: "Rates.kt", category: "FILE", measures: { changes } })] });
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "Shared code that keeps changing" }));
+    await waitFor(() => expect(lastQuery(api).get("sort")).toBe("-recentReaching"));
+    expect(lastQuery(api).get("category")).toBe("FILE");
+    expect(screen.getByText(/^Files by their recent changes that reached at least 5 other files/)).toBeInTheDocument();
+    expect(screen.getByText("Only files are listed, without test code.")).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: /^Reached many/ })).toHaveAttribute("aria-sort", "descending");
+    expect(await screen.findByRole("cell", { name: "24.1 of 35" })).toBeInTheDocument();
+    // Functions have no such number, so a list of them has no column for it.
+    await user.click(screen.getByRole("button", { name: "Hotspots" }));
+    await waitFor(() => expect(screen.queryByRole("columnheader", { name: /^Reached many/ })).not.toBeInTheDocument());
+  });
+
+  test("leaves the changes that reached many empty for what cannot have them", async () => {
+    stubApi({ elements: () => [elementSummary({ name: "Cart", category: "TYPE" }), elementSummary({ id: 99, name: "total", category: "CALLABLE" })] });
+    renderPage(undefined, "?files=recentReaching");
+    const cell = async (name: RegExp) =>
+      within((await within(await table()).findByRole("button", { name })).closest("tr") as HTMLElement).getAllByRole("cell")[6];
+    expect(await cell(/^Cart/)).toHaveTextContent("not measured");
+    expect(await cell(/^total/)).toBeEmptyDOMElement();
+  });
+
+  test("opens on the files by the measure of the code map's link", async () => {
+    const api = stubApi();
+    renderPage(undefined, "?files=recentChanges");
+    await waitFor(() => expect(lastQuery(api).get("sort")).toBe("-recentChanges"));
+    expect(lastQuery(api).get("category")).toBe("FILE");
+  });
+
+  test("says when it was not counted what a change reached, and orders by the names", async () => {
+    const api = stubApi({ revision: { measures: revisionMeasures({ reachCounted: false }) } });
+    const user = userEvent.setup();
+    renderPage();
+    expect(await screen.findByText(/How many others a change reached was not counted in this index/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Shared code that keeps changing" }));
+    await waitFor(() => expect(lastQuery(api).get("sort")).toBe("qualifiedName"));
+    expect(screen.queryByText(/^Files by their recent changes that reached/)).not.toBeInTheDocument();
   });
 
   test("sorts by the changes, all of them and the recent ones", async () => {

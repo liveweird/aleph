@@ -49,6 +49,38 @@ const graph = (scheme: "light" | "dark") => ({
   "--aleph-graph-line": GRAPH_LINE[scheme],
 });
 
+/**
+ * The shades of the code map, from 0 to the strongest, each with the ink that is read on it. One hue, which grows darker
+ * on the light surface and lighter on the dark one; 0 is grey. The five pass the dataviz validator as a sequence on both
+ * surfaces, and `themeContrast.test.tsx` checks every ink.
+ */
+const MAP_SHADES = {
+  light: [
+    ["#e9ecef", "#495057"],
+    ["#d59cdb", "#212529"],
+    ["#b95fc3", "#111111"],
+    ["#9a34a5", "#ffffff"],
+    ["#6f1477", "#ffffff"],
+    ["#3d0a42", "#ffffff"],
+  ],
+  dark: [
+    ["#3b3b3b", "#c9c9c9"],
+    ["#8c3196", "#ffffff"],
+    ["#ab52b5", "#ffffff"],
+    ["#c47fcc", "#111111"],
+    ["#dcaee1", "#111111"],
+    ["#f8eefa", "#111111"],
+  ],
+} as const;
+
+const map = (scheme: "light" | "dark") =>
+  Object.fromEntries(
+    MAP_SHADES[scheme].flatMap(([fill, ink], shade) => [
+      [`--aleph-map-${shade}`, fill],
+      [`--aleph-map-ink-${shade}`, ink],
+    ]),
+  );
+
 const corrections = (scheme: "light" | "dark") => ({
   "--mantine-color-dimmed": DIMMED_INK[scheme],
   "--mantine-color-error": RED_INK[scheme],
@@ -65,6 +97,7 @@ export const cssVariablesResolver: CSSVariablesResolver = () => ({
   light: {
     ...corrections("light"),
     ...graph("light"),
+    ...map("light"),
     "--aleph-accent-ink": ACCENT_INK.light,
     "--aleph-chart-bar": CHART_BAR.light,
     "--mantine-color-teal-light-color": TEAL_INK,
@@ -72,6 +105,7 @@ export const cssVariablesResolver: CSSVariablesResolver = () => ({
   dark: {
     ...corrections("dark"),
     ...graph("dark"),
+    ...map("dark"),
     "--aleph-accent-ink": ACCENT_INK.dark,
     "--aleph-chart-bar": CHART_BAR.dark,
     "--mantine-color-anchor": ACCENT_INK.dark,

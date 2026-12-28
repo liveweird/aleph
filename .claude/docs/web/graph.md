@@ -32,6 +32,10 @@ an element drives its colour and shape, and the exact kind is only ever shown as
   nobody asked for is not shown meanwhile. A picture also stays, under the error, when asking for it again fails.
 - **A move made on the page keeps the keyboard's place** (`hooks/useFocusAfterMove.ts`): after a drill-in, a breadcrumb
   or a chosen package the current breadcrumb takes the focus.
+- **A mark of one measure on every box** (`components/GraphMark.tsx`): chosen beside the level, none at first, stored on
+  the device. It has the measures, shades and steps of the [code map](code-map.md). A box that is external has none; one
+  that was not measured is hatched, and where all are, a line says that the level does not have it. The measure reaches
+  the boxes through `GraphMarkContext`, because new nodes would be laid out again.
 - **A selected dependency** opens `components/DependencyDrawer.tsx`: both ends, the counts, and the places in the code
   under the same level, scope and filters: without the `scopeId`, an end outside the scope would stand for less than in
   the picture, and fewer places would be listed than the edge counts. `components/CertaintyBadge.tsx` explains exact,
@@ -44,7 +48,7 @@ an element drives its colour and shape, and the exact kind is only ever shown as
 The types are in `utils/graphModel.ts`.
 
 - `nodes`: `id`, `name`, `kind` (`<plugin>.<word>`), `kindLabel?`, `qualifiedName?`, `category`, `external`, `test`,
-  `parent?: {id, name}`, and
+  `parent?: {id, name}`, `measures?`, and
   `context?: true` for an element outside the asked scope (drawn dashed; a click opens it instead of selecting it).
 - `edges`: `sourceId`, `targetId`, `counts: {category, certainty, count}[]`. Rows for one ordered pair are merged; a
   dependency with an end that is not drawn, or on itself, is left out.

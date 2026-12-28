@@ -88,8 +88,17 @@ describe("Measures on the overview", () => {
     // Both numbers that put it there.
     expect(hotspots).toHaveTextContent("Cognitive score: 172, of which 160 in lambdasChanges: 25, recent 8.5");
     expect(queries).toContain("page=1&pageSize=1&sort=-hotspot&category=CALLABLE&external=false&test=false&origin=WRITTEN");
-    // Four questions, and no list asked for beside theirs.
-    expect(queries.filter((query) => query.startsWith("page=1&pageSize=1&"))).toHaveLength(4);
+    expect(value("Shared code that keeps changing")).toBeInTheDocument();
+    expect(queries).toContain("page=1&pageSize=1&sort=-recentReaching&category=FILE&external=false&test=false");
+    // Five questions, and no list asked for beside theirs.
+    expect(queries.filter((query) => query.startsWith("page=1&pageSize=1&"))).toHaveLength(5);
+  });
+
+  test("names no leader where no change reached many", async () => {
+    const changes = { total: 2, recent: 1, fixes: 0, unknownKind: 0, reaching: 0, recentReaching: 0, reached: 0 };
+    stubApi({ elements: () => list([found("Calm.kt", elementMeasures({ changes }))]) });
+    render();
+    await waitFor(() => expect(value("Shared code that keeps changing")).toHaveTextContent(/^No element\./));
   });
 
   test("opens the element that leads", async () => {

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
-import { Alert, Stack, Table, Text, Title } from "@mantine/core";
+import { Alert, Anchor, Stack, Table, Text, Title } from "@mantine/core";
 import { useTranslation } from "react-i18next";
+import { Link as RouterLink } from "react-router-dom";
 import {
   listElementCommits,
   type ElementChanges,
@@ -20,6 +21,7 @@ import {
   unmeasured,
   unreadFiles,
 } from "../utils/measures";
+import { reachPath } from "../utils/reachLayout";
 import CertainCount from "./CertainCount";
 import CoChangedWith from "./CoChangedWith";
 import CommitsToggle from "./CommitsToggle";
@@ -199,6 +201,14 @@ function Changes({ element, revision, changes }: MeasuresProps & { changes: Elem
       hint: t("measures.changes.recentHint"),
     },
   ];
+  if (changes.reaching !== undefined) {
+    const file = element.category === "FILE";
+    facts.push({
+      label: t(file ? "reach.panel.files" : "reach.panel.declarations"),
+      value: count(changes.reaching),
+      hint: t("reach.panel.hint", { value: formatDecimal(changes.recentReaching ?? 0, i18n.resolvedLanguage) }),
+    });
+  }
   if (changes.total > 0) {
     facts.push(
       {
@@ -216,6 +226,11 @@ function Changes({ element, revision, changes }: MeasuresProps & { changes: Elem
   return (
     <>
       <Facts items={facts} cols={{ base: 1, xs: 2 }} />
+      {element.category === "FILE" && (changes.reaching ?? 0) > 0 && (
+        <Anchor component={RouterLink} to={reachPath(revision.repositoryId, revision.id, element.id)} size="sm" underline="always">
+          {t("reach.show")}
+        </Anchor>
+      )}
       {changes.hotspot !== undefined && changes.hotspot > 0 && (
         <Text size="sm">
           {t("measures.changes.place", { percent: formatShare(changes.hotspot, 1000, i18n.resolvedLanguage) })}

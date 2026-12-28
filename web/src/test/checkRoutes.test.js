@@ -141,7 +141,7 @@ describe("check-routes command", () => {
   test("exits 0 on a match", () => {
     const result = run(file("routes.json", table()), file("waiting.json", pending));
     expect(result.stderr).toBe("");
-    expect(result.stdout).toContain(`31 served, ${pending.length} pending`);
+    expect(result.stdout).toContain(`33 served, ${pending.length} pending`);
     expect(result.status).toBe(0);
   });
 
@@ -154,7 +154,7 @@ describe("check-routes command", () => {
     }
     const result = run(file("routes.json", table()), join(directory, "no-pending.json"), file("served.json", served));
     expect(result.stderr).toBe("");
-    expect(result.stdout).toContain("31 served, 0 pending");
+    expect(result.stdout).toContain("33 served, 0 pending");
     expect(result.status).toBe(0);
   });
 

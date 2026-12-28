@@ -125,6 +125,29 @@ test "a graph is drawn at each level, whole or in a scope, with what its filters
     }
 }
 
+@tag("db")
+test "a node of the graph has what was measured on it, and nothing where nothing was" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_graph_measures") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_graph_measures")?
+        let admin = add_admin("admin@example.test")?
+        let token = session_of(admin)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_sample(revision)?
+        let _ = sql"INSERT INTO element_changes (revision_id, element_id, changes, recent, fixes, unknown, hotspot, reaching, recent_reaching, reached) VALUES ($revision, 7, 4, 3250, 1, 1, NULL, 2, 1500, 6)".exec()?
+        let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, 'changes', '2')".exec()?
+        let text = send(.Get, "/api/v1/revisions/${revision}/graph?level=FILE&scopeId=2", token, "").body_text()?
+        // The nodes come by their connections and the measures by id: each has its own, and only one was counted.
+        assert text.split("\"changes\":").len() == 2
+        let node = text.split("{\"id\":7,").get(1)?
+        assert node.starts_with("\"name\":\"OrderService.kt\"")
+        assert node.split("}},{")[0].contains("\"changes\":{\"total\":4,\"recent\":3.25,\"fixes\":1,\"unknownKind\":1,\"reaching\":2,\"recentReaching\":1.5,\"reached\":6")
+        sql.exec_script("DROP SCHEMA t_graph_measures CASCADE")?
+    }
+}
+
 /// 101 packages that all use package 1, and then 72 of them that each use every other.
 @tag("db")
 test "a graph is bounded, and says what it left out" {

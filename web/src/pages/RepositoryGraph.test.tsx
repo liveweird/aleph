@@ -3,7 +3,7 @@ import { Route, Routes, useLocation } from "react-router-dom";
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import type { components } from "../api/schema";
-import { elementSummary, repositoryResponse, revisionResponse } from "../test/fixtures";
+import { elementSummary, repositoryResponse, revisionMeasures, revisionResponse } from "../test/fixtures";
 import {
   dependencySite,
   elementDetail,
@@ -264,6 +264,65 @@ describe("the graph page", () => {
     await node("app.http");
 
     expect(completeness()).toHaveTextContent("A dense picture");
+  });
+
+  test("marks each box with a chosen measure, remembers it, and says what the mark means", async () => {
+    const changes = { total: 25, recent: 8.46, fixes: 6, unknownKind: 5, reaching: 3, recentReaching: 2.44, reached: 6 };
+    server.graph = () =>
+      jsonResponse(
+        200,
+        graphResponse({
+          nodes: [graphNode(1, { name: "app.http", measures: { changes } }), graphNode(2, { name: "app.users" }), graphNode(3, { name: "lib", external: true })],
+          edges: [],
+        }),
+      );
+    const view = renderPage();
+    expect(await node("app.http")).not.toHaveTextContent("2.4");
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Mark" }), "Recent changes that reached many");
+    const marked = await node("app.http");
+    expect(marked).toHaveAccessibleName(/Recent changes that reached many: 2\.4$/);
+    expect(marked.querySelector("[data-shade]")).toHaveAttribute("data-shade", "3");
+    expect(await node("app.users")).toHaveAccessibleName(/Recent changes that reached many: not measured$/);
+    expect((await node("lib")).querySelector("[data-shade]")).toBeNull();
+    expect(screen.queryByText(/^Nothing (drawn|at this level)/)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Legend" }));
+    expect(await screen.findByText("Mark: Recent changes that reached many")).toBeInTheDocument();
+    expect(screen.getByRole("list", { name: "What the colours mean" })).toHaveTextContent("8 and more");
+
+    view.unmount();
+    renderPage();
+    expect(await node("app.http")).toHaveAccessibleName(/2\.4$/);
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Mark" }), "None");
+    expect(await node("app.http")).not.toHaveAccessibleName(/2\.4$/);
+  });
+
+  test("says why nothing at the level has the chosen measure", async () => {
+    server.revision = () => jsonResponse(200, revisionResponse({ id: 8, measures: revisionMeasures() }));
+    renderPage();
+    await node("app.http");
+    const mark = (name: string) => userEvent.selectOptions(screen.getByRole("combobox", { name: "Mark" }), name);
+    await mark("Complexity");
+    expect(await screen.findByText("Nothing drawn here was measured for this.")).toBeInTheDocument();
+    await mark("Recent changes that reached many");
+    expect(screen.getByText(/^Nothing at this level has this number\./)).toBeInTheDocument();
+  });
+
+  test("does not say of files that only files have the measure", async () => {
+    server.revision = () => jsonResponse(200, revisionResponse({ id: 8, measures: revisionMeasures() }));
+    server.graph = () => jsonResponse(200, graphResponse({ level: "FILE", nodes: [graphNode(1, { name: "Torn.kt", category: "FILE" })] }));
+    renderPage();
+    await node("Torn.kt");
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Mark" }), "Recent changes that reached many");
+    expect(await screen.findByText("Nothing drawn here was measured for this.")).toBeInTheDocument();
+  });
+
+  test("says that the index lacks the chosen measure, not that the level does", async () => {
+    server.revision = () =>
+      jsonResponse(200, revisionResponse({ id: 8, measures: revisionMeasures({ changesCounted: false, reachCounted: false }), history: { state: "SHALLOW" } }));
+    renderPage();
+    await node("app.http");
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Mark" }), "Recent changes");
+    expect(await screen.findByText(/git fetch --unshallow/)).toBeInTheDocument();
   });
 
   test("changes level, and Back returns", async () => {

@@ -1,6 +1,7 @@
 // Aleph's graph as plain data: what the canvas draws, whatever the language. Nothing here or in the canvas reads an
 // element's exact kind for meaning: the neutral category alone drives colour and shape, so a new language needs no change.
 import type { LayoutOptions, LayoutRequest } from "./graphLayout";
+import type { Measured } from "./mapMeasures";
 
 export const ELEMENT_CATEGORIES = ["MODULE", "NAMESPACE", "FILE", "TYPE", "EXTENSION", "CALLABLE", "VALUE"] as const;
 export type ElementCategory = (typeof ELEMENT_CATEGORIES)[number];
@@ -22,7 +23,7 @@ export type DependencyCategory = (typeof DEPENDENCY_CATEGORIES)[number];
 export const CERTAINTIES = ["EXACT", "CONTAINER", "CANDIDATE"] as const;
 export type Certainty = (typeof CERTAINTIES)[number];
 
-export interface GraphElement {
+export interface GraphElement extends Measured {
   id: string;
   name: string;
   /** The exact kind id, `<plugin>.<word>`. Shown, never interpreted. */

@@ -8,10 +8,10 @@ import type { ElementCategory } from "./graphModel";
 
 export const ELEMENT_SETTINGS_KEY = "elements";
 
-export const ELEMENT_SORT_FIELDS = ["name", "qualifiedName", "depIn", "depOut", "cognitive", "fanIn", "fanOut", "changes", "recentChanges", "hotspot"] as const;
+export const ELEMENT_SORT_FIELDS = ["name", "qualifiedName", "depIn", "depOut", "cognitive", "fanIn", "fanOut", "changes", "recentChanges", "hotspot", "recentReaching"] as const;
 export type ElementSortField = (typeof ELEMENT_SORT_FIELDS)[number];
 
-export const ELEMENT_VIEW_NAMES = ["hardest", "dependedOn", "reaches", "hotspots"] as const;
+export const ELEMENT_VIEW_NAMES = ["hardest", "dependedOn", "reaches", "hotspots", "shared"] as const;
 export type ElementViewName = (typeof ELEMENT_VIEW_NAMES)[number];
 
 interface ElementView {
@@ -66,6 +66,16 @@ export const ELEMENT_VIEWS: Record<ElementViewName, ElementView> = {
     test: "false",
     origin: "WRITTEN",
   },
+  // Files, because a function shared outside a type would be missing from a list of types.
+  shared: {
+    label: "measures.question.shared",
+    why: "measures.view.shared",
+    categories: ["FILE"],
+    field: "recentReaching",
+    dir: "desc",
+    test: "false",
+    origin: "",
+  },
 };
 
 /** The view the list starts with: what breaks most if it changes. */
@@ -82,6 +92,8 @@ export interface Measured {
   complexity: boolean | undefined;
   fan: boolean | undefined;
   changes: boolean | undefined;
+  /** Whether it was counted how many others a change reached. */
+  reach: boolean | undefined;
 }
 
 /** What the revision has. Where it cannot be read, the list is asked as usual and says what went wrong itself. */
@@ -91,10 +103,11 @@ export function measuredBy(revision: Revision | undefined, failed: boolean): Mea
       complexity: revision.measures?.complexity !== undefined,
       fan: revision.measures?.fanCounted === true,
       changes: revision.measures?.changesCounted === true,
+      reach: revision.measures?.reachCounted === true,
     };
   }
   const assumed = failed ? true : undefined;
-  return { complexity: assumed, fan: assumed, changes: assumed };
+  return { complexity: assumed, fan: assumed, changes: assumed, reach: assumed };
 }
 
 /** Whether the order is one by what the history says. */
@@ -108,7 +121,8 @@ const ordersByChanges = (field: ElementSortField) =>
  */
 export function shownSort(field: ElementSortField, dir: SortDir, measured: Measured) {
   const missing =
-    (field === "cognitive" && measured.complexity === false) || (ordersByChanges(field) && measured.changes === false);
+    (field === "cognitive" && measured.complexity === false) || (ordersByChanges(field) && measured.changes === false) ||
+    (field === "recentReaching" && measured.reach === false);
   if (missing) return { field: "qualifiedName" as const, dir: "asc" as const };
   const places = measured.fan === false;
   const shown: Partial<Record<ElementSortField, ElementSortField>> = places
@@ -121,12 +135,24 @@ export function shownSort(field: ElementSortField, dir: SortDir, measured: Measu
 export function awaitsMeasures(field: ElementSortField, measured: Measured): boolean {
   if (field === "cognitive") return measured.complexity === undefined;
   if (ordersByChanges(field)) return measured.changes === undefined;
+  if (field === "recentReaching") return measured.reach === undefined;
   return field !== "name" && field !== "qualifiedName" && measured.fan === undefined;
 }
 
 /** Puts a view into what this device remembers of the list, before the list reads it. */
 export function storeElementView(name: ElementViewName) {
-  const view = ELEMENT_VIEWS[name];
+  store(ELEMENT_VIEWS[name]);
+}
+
+/** The same for the files by one measure, the strongest first: the whole list behind the code map. */
+export function storeFilesBy(field: ElementSortField) {
+  store({ ...ELEMENT_VIEWS.shared, field });
+}
+
+export const isElementSortField = (value: unknown): value is ElementSortField =>
+  (ELEMENT_SORT_FIELDS as readonly unknown[]).includes(value);
+
+function store(view: Pick<ElementView, "categories" | "field" | "dir" | "test" | "origin">) {
   const filters = {
     name: "",
     categories: view.categories,
