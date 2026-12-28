@@ -62,7 +62,7 @@ function TopElement({
   const element = data.items[0];
   return (
     <Stack gap={2} align="flex-start">
-      <ElementLink name={element.name} onOpen={() => onOpen(element.id)} />
+      <ElementLink element={element} onOpen={onOpen} />
       <Text size="xs" c="dimmed">
         <QualifiedName element={element} />
       </Text>

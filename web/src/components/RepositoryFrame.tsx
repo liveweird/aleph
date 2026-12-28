@@ -7,9 +7,11 @@ import { ApiError } from "../api/http";
 import { isOpenJob } from "../api/indexJobs";
 import type { RepositoryResponse } from "../api/repositories";
 import { isAdmin } from "../api/session";
+import { ElementPages } from "../hooks/useElementPage";
 import { useIndexNow } from "../hooks/useIndexNow";
 import { useRepository } from "../hooks/useRepository";
 import { SourceScope } from "../hooks/useSourceScope";
+import { elementPagePath } from "../utils/elementAddress";
 import { loadErrorMessage } from "../utils/saveError";
 import { sourceOf } from "../utils/sourceLinks";
 import EditPageLoadState from "./EditPageLoadState";
@@ -63,6 +65,9 @@ export default function RepositoryFrame({
   }
 
   const own = actions?.(data);
+  const revisionId = data.currentRevision?.id;
+  const pageOf =
+    revisionId === undefined ? undefined : (elementId: number) => elementPagePath(data.id, revisionId, elementId);
   const buttons = (isAdmin() || own) && (
     <>
       {isAdmin() && (
@@ -101,9 +106,10 @@ export default function RepositoryFrame({
           {indexNow.error}
         </Alert>
       )}
-      {/* Every view below reads the current revision, so that is the commit its places are linked at. */}
+      {/* Every view below reads the current revision, so that is what its names lead into and the commit its places are
+          linked at. */}
       <SourceScope.Provider value={{ source: sourceOf(data.sourceControl), commit: data.currentRevision?.commit.id }}>
-        {children(data)}
+        <ElementPages.Provider value={pageOf}>{children(data)}</ElementPages.Provider>
       </SourceScope.Provider>
     </Stack>
   );

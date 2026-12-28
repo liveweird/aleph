@@ -32,7 +32,7 @@ function ElementRow({
   reach: boolean;
   bound: boolean | undefined;
   resolved: boolean | undefined;
-  onOpen: () => void;
+  onOpen: (elementId: number) => void;
 }) {
   const { t, i18n } = useTranslation();
   const { elementKindLabel } = useKinds();
@@ -48,7 +48,7 @@ function ElementRow({
   return (
     <Table.Tr>
       <Table.Td style={{ minWidth: 140 }}>
-        <ElementLink name={element.name} onOpen={onOpen} />
+        <ElementLink element={element} onOpen={onOpen} />
         {(element.test || element.external) && (
           <Text size="xs" c="dimmed">
             {[element.test && t("graph.node.test"), element.external && t("graph.node.external")]
@@ -178,7 +178,7 @@ export default function ElementTable({
           reach={reach}
           bound={bound}
           resolved={resolved}
-          onOpen={() => onOpen(element.id)}
+          onOpen={onOpen}
         />
       ));
     }

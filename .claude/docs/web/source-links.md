@@ -40,7 +40,8 @@ shows only another form, for one line. Where it is wrong, the right file still o
 - **A place is written by `components/SourcePlace.tsx`, a commit id by `components/CommitRef.tsx`**, so a new view gets
   its links by using them. `PlaceLink` is the icon alone, for a place told in other words (the reach picture).
   `components/QualifiedName.tsx` writes a file's qualified name, which is its path, as a place.
-- **Beside, never inside.** Where the words open an element, pass `onOpen`: the button and the link are then siblings.
+- **Beside, never inside.** Given `elementId`, the words are a link to that element's page
+  ([element-page](element-page.md) "Names lead to it"), and the icon is its sibling.
 - Its label names the place and the repository: the host, its port and the whole path, as `github.com/org/repo`. The
   icon says neither, and the host alone would not tell a wrong repository from the right one.
 - A commit that was not pushed is linked too, and the host answers that it has no such page. So may an address detected

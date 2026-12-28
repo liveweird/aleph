@@ -183,6 +183,7 @@ function PairRows({
             <CommitList
               label={t("coChanges.commits.list", files)}
               queryKey={["co-change-commits", revisionId, pair.id]}
+              onOpenElement={onOpen}
               load={(page, pageSize) => listCoChangeCommits(revisionId, pair.id, { page, pageSize })}
             />
           </Table.Td>

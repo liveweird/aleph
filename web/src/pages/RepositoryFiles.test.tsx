@@ -121,7 +121,9 @@ describe("Files page", () => {
     const user = userEvent.setup();
     renderPage();
     const files = await table();
-    await user.click(await within(files).findByRole("button", { name: /Cart\.kt/ }));
+    const path = await within(files).findByRole("link", { name: /Cart\.kt$/ });
+    expect(path.getAttribute("href")).toMatch(/^\/repositories\/3\/element\?revision=5&id=\d+$/);
+    await user.click(path);
     expect(await screen.findByRole("dialog", { name: "Cart" })).toBeInTheDocument();
   });
 
@@ -183,19 +185,19 @@ describe("Files page", () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     renderPage(client);
     const files = await table();
-    await within(files).findByRole("button", { name: /Cart\.kt/ });
+    await within(files).findByRole("link", { name: /Cart\.kt$/ });
 
     repository = REINDEXED;
     await act(() => client.invalidateQueries({ queryKey: ["repositories"] }));
     await waitFor(() => expect(api.mock.calls.some(([url]) => url.includes("/revisions/6/files?"))).toBe(true));
-    expect(within(files).queryByRole("button", { name: /Cart\.kt/ })).not.toBeInTheDocument();
+    expect(within(files).queryByRole("link", { name: /Cart\.kt$/ })).not.toBeInTheDocument();
   });
 
   test("gives the focus back to the file the panel was opened from", async () => {
     stubApi();
     const user = userEvent.setup();
     renderPage();
-    const file = await within(await table()).findByRole("button", { name: /Cart\.kt/ });
+    const file = await within(await table()).findByRole("link", { name: /Cart\.kt$/ });
     file.focus();
     await user.keyboard("{Enter}");
     await screen.findByRole("dialog", { name: "Cart" });
@@ -237,8 +239,8 @@ describe("Files page, with the repository's address known", () => {
 
     const link = await within(files).findByRole("link", { name: "Open src/Cart.kt in github.com/acme/shop" });
     expect(link).toHaveAttribute("href", at(SHA, "src/Cart.kt"));
-    // Beside the button that opens the element, never inside it.
-    expect(within(files).getByRole("button", { name: /Cart\.kt$/ })).not.toContainElement(link);
+    // Beside the link to the element, never inside it.
+    expect(within(files).getByRole("link", { name: /Cart\.kt$/ })).not.toContainElement(link);
     expect(within(files).getByRole("link", { name: "Open src/Bad\\u200B.kt in github.com/acme/shop" })).toHaveAttribute(
       "href",
       at(SHA, "src/Bad%E2%80%8B.kt"),
@@ -256,7 +258,7 @@ describe("Files page, with the repository's address known", () => {
     });
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     renderPage(queryClient);
-    await userEvent.click(await screen.findByRole("button", { name: /Cart\.kt$/ }));
+    await userEvent.click(await screen.findByRole("link", { name: /Cart\.kt$/ }));
     const drawer = await screen.findByRole("dialog", { name: "Cart" });
     expect(within(drawer).getByRole("link", { name: /^Open src/ })).toHaveAttribute(
       "href",

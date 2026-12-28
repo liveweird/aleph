@@ -10,17 +10,22 @@ import FileGroupName, { ABOUT_LABELS } from "./FileGroupName";
 import PackageName from "./PackageName";
 import ScrollRegion from "./ScrollRegion";
 
-/** The groups of the picture as a table, closed until asked for. */
-export default function FileGroupsTable({ data }: { data: FileGroups }) {
+/** The groups of the picture as a table, closed until asked for. Its packages and central files lead to their elements. */
+export default function FileGroupsTable({ data, onOpen }: { data: FileGroups; onOpen: (elementId: number) => void }) {
   const { t, i18n } = useTranslation();
   const [open, setOpen] = useState(false);
   const id = useId();
   const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
   const groups = groupNames(data);
   const names = packageNames(data);
+  const centralFiles = new Map(data.groups.map((group) => [group.id, group.centralFile.id]));
   const name = (about: About) => {
-    if (about.kind === "group") return <FileGroupName name={groups.get(about.id)!} />;
-    if (about.kind === "package") return <PackageName named={names.get(about.id)!} form="full" />;
+    if (about.kind === "group") {
+      return <FileGroupName name={groups.get(about.id)!} central={{ id: centralFiles.get(about.id)!, onOpen }} />;
+    }
+    if (about.kind === "package") {
+      return <PackageName named={names.get(about.id)!} form="full" leadsTo={{ id: about.id, onOpen }} />;
+    }
     return t(ABOUT_LABELS[about.kind as keyof typeof ABOUT_LABELS]);
   };
   const label = t("fileGroups.table.label");

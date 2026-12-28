@@ -32,7 +32,20 @@ test("from the hardest function on the overview to the lines that make it so", a
     page.getByRole("table", { name: "Functions by score" }).getByRole("row", { name: "7 1", exact: true }),
   ).toBeVisible();
 
-  await hardest.getByRole("button", { name: "discount", exact: true }).click();
+  // The name is a link to the function's page. A middle click and a Cmd or Ctrl click open that in a new tab, and
+  // leave this page as it was; a plain Enter, like a plain click, opens the panel here.
+  const discount = hardest.getByRole("link", { name: "discount", exact: true });
+  const newTab: Parameters<typeof discount.click>[0][] = [{ button: "middle" }, { modifiers: ["ControlOrMeta"] }];
+  for (const how of newTab) {
+    const [tab] = await Promise.all([page.context().waitForEvent("page"), discount.click(how)]);
+    await expect(tab.getByRole("heading", { level: 2, name: "discount" })).toBeVisible();
+    await tab.close();
+  }
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page).toHaveURL(new RegExp(`/repositories/${shared.id}$`));
+
+  await discount.focus();
+  await page.keyboard.press("Enter");
   const element = await dialog(page, "discount");
   await element.getByRole("tab", { name: "Measures" }).click();
   await expect(fact(page, "Total score")).toHaveText("7");
@@ -84,7 +97,7 @@ for (const scheme of ["light", "dark"] as const) {
     await scan(page, "the overview with the numbers of the chart");
 
     await page.getByRole("link", { name: "Show the list: Hardest to read" }).click();
-    const found = page.getByRole("table", { name: "Elements" }).getByRole("button", { name: "discount", exact: true });
+    const found = page.getByRole("table", { name: "Elements" }).getByRole("link", { name: "discount", exact: true });
     await expect(found).toBeVisible();
     await scan(page, "a view of the elements");
     await found.click();

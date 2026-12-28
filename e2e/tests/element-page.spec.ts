@@ -34,7 +34,7 @@ test("from the panel of an element to its own page, and on to what is around it"
   await page.goto(`/repositories/${shared.id}/elements`);
   await page.getByRole("button", { name: /^Filters/ }).click();
   await page.getByRole("textbox", { name: "Name" }).fill("Book");
-  await page.getByRole("table", { name: "Elements" }).getByRole("button", { name: "Book", exact: true }).click();
+  await page.getByRole("table", { name: "Elements" }).getByRole("link", { name: "Book", exact: true }).click();
   const panel = await dialog(page, "Book");
   await panel.getByRole("link", { name: "Open page", exact: true }).click();
   await expect(panel).toBeHidden();
@@ -55,6 +55,12 @@ test("from the panel of an element to its own page, and on to what is around it"
   await page.goBack();
   await expect(page).toHaveURL(new RegExp(`/repositories/${shared.id}/elements$`));
   await page.goForward();
+
+  // Where the class is written leads to the file's page too, beside the icon that leads to the lines.
+  await page.getByRole("link", { name: `${BOOK}:3-5`, exact: true }).click();
+  await expect(title(page)).toHaveText("Book.kt");
+  await page.goBack();
+  await expect(title(page)).toHaveText("Book");
 
   await around(page).getByRole("link", { name: "Book.kt", exact: true }).click();
   await expect(title(page)).toHaveText("Book.kt");

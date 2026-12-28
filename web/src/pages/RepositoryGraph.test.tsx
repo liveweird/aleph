@@ -763,6 +763,8 @@ describe("too many files for one picture", () => {
 describe("the panels", () => {
   const edge = () => screen.findByTestId("edge:1>2");
   const panel = () => screen.findByRole("dialog", { name: "Dependency" });
+  /** One end of the dependency shown, whose name leads to its element. */
+  const end = async (name: "From" | "To") => within(await panel()).getByRole("region", { name });
 
   test("shows a dependency's ends, counts and places, a page at a time", async () => {
     const sent: URLSearchParams[] = [];
@@ -876,13 +878,13 @@ describe("the panels", () => {
     await waitFor(() => expect(http).toHaveFocus());
 
     fireEvent.click(await edge());
-    await userEvent.click(within(await panel()).getByRole("button", { name: "Show app.users" }));
+    await userEvent.click(within(await end("To")).getByRole("link", { name: "app.users" }));
 
     expect(await screen.findByRole("dialog", { name: "element 2 of 8" })).toBeInTheDocument();
     await userEvent.click(within(screen.getByRole("dialog", { name: "element 2 of 8" })).getByRole("button", { name: "Close" }));
 
     fireEvent.click(screen.getByTestId("edge:1>2"));
-    await userEvent.click(within(await panel()).getByRole("button", { name: "Show app.http" }));
+    await userEvent.click(within(await end("From")).getByRole("link", { name: "app.http" }));
     expect(await screen.findByRole("dialog", { name: "element 1 of 8" })).toBeInTheDocument();
   });
 
@@ -892,7 +894,7 @@ describe("the panels", () => {
     act(() => http.focus());
 
     await userEvent.keyboard("e");
-    await userEvent.click(within(await panel()).getByRole("button", { name: "Show app.users" }));
+    await userEvent.click(within(await end("To")).getByRole("link", { name: "app.users" }));
     await userEvent.click(within(screen.getByRole("dialog", { name: "element 2 of 8" })).getByRole("button", { name: "Close" }));
 
     await waitFor(() => expect(http).toHaveFocus());

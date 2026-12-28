@@ -288,9 +288,11 @@ describe("Change together page", () => {
     renderPage();
     const row = await rowOf(CART);
     // A file in a language Aleph does not read has none.
-    expect(within(row).queryByRole("button", { name: link(WEB) })).not.toBeInTheDocument();
+    expect(within(row).queryByRole("link", { name: link(WEB) })).not.toBeInTheDocument();
 
-    await userEvent.click(within(row).getByRole("button", { name: link(CART) }));
+    const path = within(row).getByRole("link", { name: link(CART) });
+    expect(path.getAttribute("href")).toMatch(/^\/repositories\/3\/element\?revision=5&id=\d+$/);
+    await userEvent.click(path);
 
     expect(await screen.findByRole("dialog", { name: "Cart" })).toBeInTheDocument();
   });
@@ -368,7 +370,7 @@ describe("Change together page", () => {
     const api = stubApi({ repository: () => repository });
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     renderPage(queryClient);
-    await userEvent.click(within(await rowOf(CART)).getByRole("button", { name: link(CART) }));
+    await userEvent.click(within(await rowOf(CART)).getByRole("link", { name: link(CART) }));
     await screen.findByRole("dialog", { name: "Cart" });
 
     repository = REINDEXED;

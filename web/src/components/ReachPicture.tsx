@@ -9,6 +9,7 @@ import { formatCount } from "../utils/format";
 import { revealHidden } from "../utils/hiddenText";
 import { layoutReach, MEMBERS_AT_ONCE } from "../utils/reachLayout";
 import classes from "./ReachPicture.module.css";
+import ElementLink from "./ElementLink";
 import { PlaceLink } from "./SourcePlace";
 
 const at = ({ x, y, width, height }: { x: number; y: number; width: number; height: number }) => ({
@@ -141,9 +142,9 @@ export default function ReachPicture({
         </Text>
         {keptPlace?.id !== undefined && (
           <>
-            <Button size="compact-xs" variant="default" onClick={() => onOpen(keptPlace.id!)}>
+            <ElementLink element={{ id: keptPlace.id, name: keptPlace.name }} onOpen={onOpen} size="xs">
               {t("reach.open", { name: keptPlace.name })}
-            </Button>
+            </ElementLink>
             <PlaceLink path={keptPlace.path!} lineStart={keptPlace.line} />
             <Button size="compact-xs" variant="subtle" color="gray" onClick={release}>
               {t("reach.release")}

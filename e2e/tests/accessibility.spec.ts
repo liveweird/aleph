@@ -1,7 +1,34 @@
-// Axe over every page, dialog and menu, in both colour schemes: WCAG 2.0 and 2.1, levels A and AA.
+// Axe over every page, dialog and menu, in both colour schemes: WCAG 2.0 and 2.1, levels A and AA. And that a name
+// which is a link looks like one, which only a browser can say: the style sheet draws the line under it.
+import { sharedRepository } from "../contract/support.mjs";
 import { accountMenu, closeDialog, dialog, expect, expectScheme, fillSignIn, findUser, newUser, rowAction, scan, test, unique } from "./helpers";
 
+let shared: { id: number };
+
+test.beforeAll(async () => {
+  test.setTimeout(90_000);
+  shared = await sharedRepository();
+});
+
 for (const scheme of ["light", "dark"] as const) {
+  test(`a name that is a link is marked as one in the ${scheme} scheme`, async ({ newDevice, adminState }) => {
+    const page = await newDevice({ colorScheme: scheme, storageState: adminState });
+    await page.goto(`/repositories/${shared.id}/elements`);
+    await expectScheme(page, scheme);
+    const name = page.getByRole("table", { name: "Elements" }).getByRole("link").first();
+    // The words are a box of their own inside the link, which a line under the link does not reach by itself.
+    const words = name.locator("bdi").first();
+    await expect(words).toHaveCSS("text-decoration-line", "underline");
+    const atRest = await words.evaluate((element) => getComputedStyle(element).textDecorationColor);
+    await name.hover();
+    await expect(words).not.toHaveCSS("text-decoration-color", atRest);
+
+    await name.click();
+    const element = await dialog(page, (await words.textContent()) ?? "");
+    // The panel's title names the element it is about: it leads nowhere, and does not look as if it did.
+    await expect(element.getByRole("heading").locator("bdi").first()).toHaveCSS("text-decoration-line", "none");
+  });
+
   test(`the sign-in page passes axe in the ${scheme} scheme`, async ({ newDevice, problems }) => {
     const page = await newDevice({ colorScheme: scheme });
     await page.goto("/login");

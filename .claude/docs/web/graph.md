@@ -39,7 +39,7 @@ an element drives its colour and shape, and the exact kind is only ever shown as
 - **A selected dependency** opens `components/DependencyDrawer.tsx`: both ends, the counts, and the places in the code
   under the same level, scope and filters: without the `scopeId`, an end outside the scope would stand for less than in
   the picture, and fewer places would be listed than the edge counts. `components/CertaintyBadge.tsx` explains exact,
-  container and candidate.
+  container and candidate. The names of the ends and of each place lead to their [pages](element-page.md).
 - **A panel waits 300 ms** after the selection, so that a double click reaches the element and not the panel's overlay.
   Closing it keeps the selection and gives the focus back.
 

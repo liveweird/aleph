@@ -18,7 +18,7 @@
 ## Scenario: a file says what it changes together with
 
 1. An administrator opens `Discount.kt` from the list, and its tab "Measures".
-   - *Expected*: `Refund.kt` with the number of commits, and no document.
+   - *Expected*: `Refund.kt`, a link to its page, with the number of commits, and no document.
 2. They press "Show them".
    - *Expected*: `README.md` is listed too.
 

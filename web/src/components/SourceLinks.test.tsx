@@ -26,25 +26,26 @@ describe("the ways to the source control", () => {
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
   });
 
-  test("are no part of the button that the words make, and both are reached by keyboard", async () => {
+  test("are no part of the link to the element that the words make, and both are reached by keyboard", async () => {
     const onOpen = vi.fn();
     renderWithProviders(
       <InSourceScope>
-        <SourcePlace path="src/Cart.kt" onOpen={onOpen} />
+        <SourcePlace path="src/Cart.kt" elementId={7} onOpen={onOpen} />
       </InSourceScope>,
     );
-    // The names of a path stand in elements of their own, so the button's name is read from its end.
-    const button = screen.getByRole("button", { name: /Cart\.kt$/ });
-    const link = screen.getByRole("link");
-    expect(button).not.toContainElement(link);
-    expect(link).not.toContainElement(button);
+    // The names of a path stand in elements of their own, so the link's name is read from its end.
+    const words = screen.getByRole("link", { name: /Cart\.kt$/ });
+    const icon = screen.getByRole("link", { name: "Open src/Cart.kt in github.com/acme/shop" });
+    expect(words).toHaveAttribute("href", "/repositories/1/element?revision=5&id=7");
+    expect(words).not.toContainElement(icon);
+    expect(icon).not.toContainElement(words);
 
     await userEvent.tab();
-    expect(button).toHaveFocus();
+    expect(words).toHaveFocus();
     await userEvent.keyboard("{Enter}");
-    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith(7);
     await userEvent.tab();
-    expect(link).toHaveFocus();
+    expect(icon).toHaveFocus();
   });
 
   test("lead to the whole path where only the file's name is written, and name what cannot be seen", () => {

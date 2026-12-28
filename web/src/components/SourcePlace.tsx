@@ -1,10 +1,11 @@
-import { Anchor, Box } from "@mantine/core";
+import { Box } from "@mantine/core";
 import { useTranslation } from "react-i18next";
 import { useSourceScope } from "../hooks/useSourceScope";
 import { revealHidden } from "../utils/hiddenText";
 import { fileUrl } from "../utils/sourceLinks";
 import classes from "../theme.module.css";
 import { CodePath } from "./CodeText";
+import ElementLink from "./ElementLink";
 import ExternalSourceLink from "./ExternalSourceLink";
 
 /** The lines as editors take them after a path: `:12`, `:12-30`, or nothing. */
@@ -46,15 +47,16 @@ export default function SourcePlace({
   lineStart,
   lineEnd,
   shown = path,
+  elementId,
   onOpen,
-  underline,
   linked = true,
 }: Place & {
   /** What is written where the whole path already stands nearby: the file's own name. The link leads to [path]. */
   shown?: string;
-  /** Makes the words a button, which the icon stands beside: one is never inside the other. */
-  onOpen?: () => void;
-  underline?: "always";
+  /** The file's element, where it has one: the words then lead to it, and the icon stands beside them. */
+  elementId?: number;
+  /** What a plain click on the words does, where the view opens the element itself (`ElementLink`). */
+  onOpen?: (elementId: number) => void;
   /** False where there is nothing to open at the other end, as of a submodule. */
   linked?: boolean;
 }) {
@@ -67,13 +69,14 @@ export default function SourcePlace({
       </span>
     </Box>
   );
-  const told = onOpen ? (
-    <Anchor component="button" type="button" size="sm" ta="left" underline={underline} onClick={onOpen}>
-      {words}
-    </Anchor>
-  ) : (
-    words
-  );
+  const told =
+    elementId === undefined ? (
+      words
+    ) : (
+      <ElementLink element={{ id: elementId, name: shown }} onOpen={onOpen} fw={400}>
+        {words}
+      </ElementLink>
+    );
   if (!linked || !link) return told;
   return (
     <Box component="span" style={{ display: "flex", alignItems: "center", gap: 4 }}>

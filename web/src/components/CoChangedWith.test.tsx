@@ -13,6 +13,7 @@ import {
 } from "../test/fixtures";
 import { jsonResponse, mockFetch } from "../test/http";
 import { renderWithProviders, screen, waitFor, within } from "../test/render";
+import { InElementPages } from "../test/sourceScope";
 import ElementMeasuresTab from "./ElementMeasuresTab";
 
 const FILE: Partial<ElementDetail> = { id: 7, category: "FILE", name: "Cart.kt" };
@@ -50,11 +51,13 @@ const asked = (api: ReturnType<typeof stubApi>) =>
 function render(element: Partial<ElementDetail> = {}, revision: Partial<Revision> = {}) {
   const onOpenElement = vi.fn();
   renderWithProviders(
-    <ElementMeasuresTab
-      element={elementDetail({ measures: detailMeasures({ changes: undefined }), ...FILE, ...element })}
-      revision={revisionResponse({ measures: revisionMeasures(), history: coChangeHistory, ...revision })}
-      onOpenElement={onOpenElement}
-    />,
+    <InElementPages>
+      <ElementMeasuresTab
+        element={elementDetail({ measures: detailMeasures({ changes: undefined }), ...FILE, ...element })}
+        revision={revisionResponse({ measures: revisionMeasures(), history: coChangeHistory, ...revision })}
+        onOpenElement={onOpenElement}
+      />
+    </InElementPages>,
   );
   return onOpenElement;
 }
@@ -93,7 +96,9 @@ describe("What changes together with a file", () => {
     expect(asked(api).has("dependency")).toBe(false);
     expect(part()).toHaveTextContent("A missing file is not proof that there is no link.");
 
-    await userEvent.click(within(items[1]).getByRole("button", { name: /^shop ?\/ ?Order\.kt$/ }));
+    const other = within(items[1]).getByRole("link", { name: /^shop ?\/ ?Order\.kt$/ });
+    expect(other).toHaveAttribute("href", "/repositories/1/element?revision=5&id=9");
+    await userEvent.click(other);
     expect(onOpenElement).toHaveBeenCalledWith(9);
   });
 

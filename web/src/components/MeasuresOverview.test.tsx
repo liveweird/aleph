@@ -13,6 +13,7 @@ import {
 } from "../test/fixtures";
 import { jsonResponse, mockFetch } from "../test/http";
 import { renderWithProviders, screen, waitFor, within } from "../test/render";
+import { InElementPages } from "../test/sourceScope";
 import { signInAsUser } from "../test/session";
 import MeasuresOverview from "./MeasuresOverview";
 
@@ -45,7 +46,9 @@ function stubApi({ fanCounted = true, elements }: { fanCounted?: boolean; elemen
 
 const render = (overrides: Partial<Revision> = {}) =>
   renderWithProviders(
-    <MeasuresOverview revision={revisionResponse({ measures: revisionMeasures(), ...overrides })} />,
+    <InElementPages>
+      <MeasuresOverview revision={revisionResponse({ measures: revisionMeasures(), ...overrides })} />
+    </InElementPages>,
   );
 
 /** The value of one question or number, as the section lists them. */
@@ -64,7 +67,7 @@ describe("Measures on the overview", () => {
     render();
 
     const hardest = value("Hardest to read");
-    expect(await within(hardest).findByRole("button", { name: /registerRoutes/ })).toBeInTheDocument();
+    expect(await within(hardest).findByRole("link", { name: /registerRoutes/ })).toBeInTheDocument();
     // One score, with the part of it in lambdas beside it.
     expect(hardest).toHaveTextContent("Cognitive score: 172, of which 160 in lambdas");
     expect(within(hardest).getByRole("link", { name: "Show the list: Hardest to read" })).toHaveAttribute(
@@ -72,10 +75,10 @@ describe("Measures on the overview", () => {
       "/repositories/3/elements?view=hardest",
     );
     const depended = value("Most depended on");
-    expect(await within(depended).findByRole("button", { name: /Cart/ })).toBeInTheDocument();
+    expect(await within(depended).findByRole("link", { name: /Cart/ })).toBeInTheDocument();
     expect(depended).toHaveTextContent("Used by: 12 +3 candidate");
     const reaches = value("Reaches furthest");
-    expect(await within(reaches).findByRole("button", { name: /Checkout/ })).toBeInTheDocument();
+    expect(await within(reaches).findByRole("link", { name: /Checkout/ })).toBeInTheDocument();
     expect(reaches).toHaveTextContent("Uses: 4");
     const queries = asked(api);
     expect(queries).toContain(
@@ -84,7 +87,7 @@ describe("Measures on the overview", () => {
     expect(queries).toContain("page=1&pageSize=1&sort=-fanIn&category=TYPE&external=false&test=false");
     expect(queries).toContain("page=1&pageSize=1&sort=-fanOut&category=TYPE&external=false&test=false");
     const hotspots = value("Hotspots");
-    expect(await within(hotspots).findByRole("button", { name: /Cart/ })).toBeInTheDocument();
+    expect(await within(hotspots).findByRole("link", { name: /Cart/ })).toBeInTheDocument();
     // Both numbers that put it there.
     expect(hotspots).toHaveTextContent("Cognitive score: 172, of which 160 in lambdasChanges: 25, recent 8.5");
     expect(queries).toContain("page=1&pageSize=1&sort=-hotspot&category=CALLABLE&external=false&test=false&origin=WRITTEN");
@@ -106,7 +109,7 @@ describe("Measures on the overview", () => {
     const user = userEvent.setup();
     render();
 
-    await user.click(await within(value("Most depended on")).findByRole("button", { name: /Cart/ }));
+    await user.click(await within(value("Most depended on")).findByRole("link", { name: /Cart/ }));
     expect(await screen.findByRole("dialog", { name: "Cart" })).toBeInTheDocument();
   });
 
@@ -205,7 +208,7 @@ describe("Measures on the overview", () => {
     render({ measures: revisionMeasures({ complexity: {} }) });
 
     expect(screen.getByText("No function written by hand outside tests was measured.")).toBeInTheDocument();
-    expect(await within(value("Most depended on")).findByRole("button", { name: /Cart/ })).toBeInTheDocument();
+    expect(await within(value("Most depended on")).findByRole("link", { name: /Cart/ })).toBeInTheDocument();
   });
 
   test("says that unread files are in no score, so that a total is a lower bound", () => {
@@ -238,6 +241,8 @@ describe("Measures on the overview", () => {
     stubApi({ elements: () => jsonResponse(500, {}) });
     render();
     await waitFor(() => expect(value("Hardest to read")).toHaveTextContent("Load failed (500)"));
+    // No element is named: the one link is the way to the list.
+    expect(within(value("Hardest to read")).getByRole("link")).toHaveAccessibleName("Show the list: Hardest to read");
     expect(within(value("Hardest to read")).queryByRole("button")).not.toBeInTheDocument();
   });
 });

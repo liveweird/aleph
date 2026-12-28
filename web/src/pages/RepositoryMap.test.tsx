@@ -202,8 +202,16 @@ describe("the code map", () => {
     const list = screen.getByRole("region", { name: "Strongest here" });
     const [first, second, ...rest] = within(list).getAllByRole("listitem");
     expect([first.textContent, second.textContent, rest.length]).toEqual(["Cart.kt9.3", "Card.kt1.5", 0]);
-    fireEvent.mouseEnter(within(second).getByRole("button"));
+    const name = within(second).getByRole("link");
+    expect(name.getAttribute("href")).toMatch(/^\/repositories\/3\/element\?revision=5&id=\d+$/);
+    fireEvent.mouseEnter(name);
     expect(within(map).getByRole("button", { name: /Card\.kt/ })).toHaveAttribute("data-marked");
+    fireEvent.mouseLeave(name);
+    expect(within(map).getByRole("button", { name: /Card\.kt/ })).not.toHaveAttribute("data-marked");
+    act(() => name.focus());
+    expect(within(map).getByRole("button", { name: /Card\.kt/ })).toHaveAttribute("data-marked");
+    await userEvent.click(name);
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
     expect(within(list).getByRole("link", { name: "The whole list" })).toHaveAttribute("href", "/repositories/3/elements?files=recentReaching");
   });
 

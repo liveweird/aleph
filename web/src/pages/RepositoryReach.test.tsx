@@ -36,13 +36,13 @@ const REACH: ElementReach = {
   truncated: false,
 };
 
-function stubApi({ rows = [row(7, "Rates.kt", 3), row(8, "Other.kt", 1), row(9, "Calm.kt", 0)], reach = REACH as ElementReach | Response, measures = revisionMeasures() as ReturnType<typeof revisionMeasures> | Response, control = repositoryResponse().sourceControl } = {}) {
+function stubApi({ rows = [row(7, "Rates.kt", 3), row(8, "Other.kt", 1), row(9, "Calm.kt", 0)], reach = REACH as ElementReach | Response | Promise<Response>, measures = revisionMeasures() as ReturnType<typeof revisionMeasures> | Response, control = repositoryResponse().sourceControl } = {}) {
   const api = mockFetch([
     { match: "/api/v1/repositories/3", respond: () => jsonResponse(200, repositoryResponse({ currentRevision, latestJob: indexJob(), sourceControl: control })) },
     { match: /\/api\/v1\/revisions\/\d+$/, respond: () => (measures instanceof Response ? measures : jsonResponse(200, revisionResponse({ measures }))) },
     { match: "/api/v1/kinds", respond: () => jsonResponse(200, kindList) },
     { match: /\/elements\?/, respond: () => jsonResponse(200, { items: rows, page: 1, pageSize: 100, total: rows.length }) },
-    { match: /\/elements\/\d+\/reach$/, respond: () => (reach instanceof Response ? reach : jsonResponse(200, reach)) },
+    { match: /\/elements\/\d+\/reach$/, respond: () => (reach instanceof Response || reach instanceof Promise ? reach : jsonResponse(200, reach)) },
     {
       match: /\/elements\/\d+\/commits\?/,
       respond: () =>
@@ -89,9 +89,31 @@ describe("the reach of a file", () => {
     expect(within(picture).getByRole("button", { name: "Rome.kt 3. src/Rome.kt. Changes that reached it: 3." })).toBeInTheDocument();
     expect(screen.getByText("2 of 2 files")).toBeInTheDocument();
     expect(await screen.findByText(/reached 6, most through/)).toBeInTheDocument();
+    // What a change reached most through, the file shown, and the function that reaches the most are named as links.
+    const page = (id: number) => `/repositories/3/element?revision=5&id=${id}`;
+    const commits = screen.getByRole("list", { name: "The changes that reached 5 or more" });
+    expect(within(commits).getByRole("link", { name: "base" })).toHaveAttribute("href", page(21));
+    // The row's qualified name is its path here.
+    expect(screen.getByRole("link", { name: /shop\.cart\.Cart$/ })).toHaveAttribute("href", page(7));
+    expect(screen.getByText("Reaches the most").nextElementSibling?.querySelector("a")).toHaveAttribute("href", page(21));
     expect(urls(api).some((url) => url.includes("/elements/7/commits?") && url.includes("reaching=true"))).toBe(true);
     // The nav says where this page belongs.
     expect(screen.getByRole("link", { name: "Map" })).toHaveAttribute("aria-current", "page");
+  });
+
+  test.each([
+    ["while it is read", () => new Promise<Response>(() => {})],
+    ["when it could not be read", () => jsonResponse(500, {})],
+  ])("says which file it is, with the ways to it, %s", async (_, answer) => {
+    stubApi({ reach: answer(), control: sourceControl });
+    renderPage();
+    const path = await screen.findByRole("link", { name: /shop\.cart\.Cart$/ });
+
+    expect(path).toHaveAttribute("href", "/repositories/3/element?revision=5&id=7");
+    expect(screen.getByRole("link", { name: /^Open .*shop\.cart\.Cart in github\.com\/acme\/shop$/ })).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: /^What the changes of/ })).not.toBeInTheDocument();
+    await userEvent.click(path);
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
   });
 
   test("shows the lines of what is chosen, keeps them, and opens its panel", async () => {
@@ -106,7 +128,8 @@ describe("the reach of a file", () => {
     expect(within(picture).getByRole("button", { name: /North\.kt/ })).toHaveAttribute("data-off");
     expect(within(picture).getByRole("button", { name: /Rome\.kt/ })).not.toHaveAttribute("data-off");
 
-    await userEvent.click(screen.getByRole("button", { name: "Open rare" }));
+    expect(screen.getByRole("link", { name: "Open rare" }).getAttribute("href")).toMatch(/&id=\d+$/);
+    await userEvent.click(screen.getByRole("link", { name: "Open rare" }));
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());

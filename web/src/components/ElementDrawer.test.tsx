@@ -6,7 +6,7 @@ import { currentRevision, elementDetail, elementSummary, kindList, revisionRespo
 import { jsonResponse, mockFetch } from "../test/http";
 import { renderWithProviders, screen, waitFor, within } from "../test/render";
 import { signInAsUser } from "../test/session";
-import { InSourceScope } from "../test/sourceScope";
+import { InElementPages, InSourceScope } from "../test/sourceScope";
 import ElementDrawer from "./ElementDrawer";
 
 const other = { id: 8, name: "Order", qualifiedName: "shop.Order", kind: "kotlin.class", category: "TYPE" as const, external: false };
@@ -44,7 +44,11 @@ const onClose = vi.fn();
 
 function Page() {
   const [elementId, setElementId] = useState(7);
-  return <ElementDrawer revisionId={5} elementId={elementId} onClose={onClose} onOpenElement={setElementId} />;
+  return (
+    <InElementPages>
+      <ElementDrawer revisionId={5} elementId={elementId} onClose={onClose} onOpenElement={setElementId} />
+    </InElementPages>
+  );
 }
 
 const open = async (name = "Cart") => screen.findByRole("dialog", { name });
@@ -116,6 +120,40 @@ describe("Element drawer", () => {
     expect(within(drawer).getByText(/Its dependencies are missing/)).toBeInTheDocument();
   });
 
+  const CART_KT = "src/main/kotlin/shop/cart/Cart.kt";
+  const holder = { id: 8, name: "Cart.kt", qualifiedName: CART_KT, kind: "kotlin.file", category: "FILE" as const, external: false };
+
+  test("leads from where an element is written to the file's page, and from the icon to the lines", async () => {
+    stubApi({ element: () => jsonResponse(200, elementDetail({ ancestors: [...elementDetail().ancestors, holder] })) });
+    const user = userEvent.setup();
+    renderWithProviders(
+      <InSourceScope>
+        <Page />
+      </InSourceScope>,
+    );
+    const drawer = await open();
+    const written = within(within(drawer).getByText("Written in").nextElementSibling as HTMLElement);
+    const path = written.getByRole("link", { name: /Cart\.kt ?:12-30$/ });
+    const icon = written.getByRole("link", { name: `Open ${CART_KT}:12-30 in github.com/acme/shop` });
+
+    expect(path).toHaveAttribute("href", "/repositories/1/element?revision=5&id=8");
+    expect(icon).toHaveAttribute("href", `https://github.com/acme/shop/blob/${currentRevision.commit.id}/${CART_KT}#L12-L30`);
+    expect(path).not.toContainElement(icon);
+    // A plain click opens the file in the panel: id 8 is what the panel asks for next.
+    await user.click(path);
+    expect(await open("Order")).toBeInTheDocument();
+  });
+
+  test("writes the path as text where the element is the file itself", async () => {
+    stubApi({ element: () => jsonResponse(200, elementDetail({ name: "Cart.kt", category: "FILE", qualifiedName: CART_KT })) });
+    renderWithProviders(<Page />);
+    const drawer = await open("Cart.kt");
+    const written = within(drawer).getByText("Written in").nextElementSibling as HTMLElement;
+
+    expect(written).toHaveTextContent(`${CART_KT}:12-30`);
+    expect(within(written).queryByRole("link")).not.toBeInTheDocument();
+  });
+
   test("leads to the element's own page, by a link that a modified click can open in a new tab", async () => {
     stubApi();
     // Read before the panel opens, so that the link is there when the panel takes the focus.
@@ -138,7 +176,7 @@ describe("Element drawer", () => {
     stubApi();
     renderWithProviders(<Page />);
     const around = within(await open()).getByRole("navigation", { name: "Declared inside" });
-    expect(within(around).getByRole("button", { name: "cart" })).toHaveStyle({ whiteSpace: "normal", overflowWrap: "anywhere" });
+    expect(within(around).getByRole("link", { name: "cart" })).toHaveStyle({ whiteSpace: "normal", overflowWrap: "anywhere" });
   });
 
   test("shows every other property there is", async () => {
@@ -229,7 +267,9 @@ describe("Element drawer", () => {
     expect(await within(drawer).findByText("Nothing outside it was found to use it.")).toBeInTheDocument();
 
     await user.click(within(drawer).getByRole("tab", { name: "Depends on" }));
-    await user.click(await within(drawer).findByRole("button", { name: /Order/ }));
+    const used = await within(drawer).findByRole("link", { name: /Order/ });
+    expect(used).toHaveAttribute("href", "/repositories/1/element?revision=5&id=8");
+    await user.click(used);
     expect(await open("Order")).toBeInTheDocument();
   });
 
@@ -261,14 +301,14 @@ describe("Element drawer", () => {
     expect(within(unresolved).getByText("Nothing by this name was found")).toBeInTheDocument();
     expect(unresolved).toHaveTextContent("a/B.kt:4");
     // Only the one written in something inside says where.
-    expect(within(unresolved).getAllByRole("button", { name: /Order/ })).toHaveLength(1);
-    await user.click(within(unresolved).getByRole("button", { name: /Order/ }));
+    expect(within(unresolved).getAllByRole("link", { name: /Order/ })).toHaveLength(1);
+    await user.click(within(unresolved).getByRole("link", { name: /Order/ }));
     expect(await open("Order")).toBeInTheDocument();
 
     const next = await open("Order");
     await user.click(await within(next).findByRole("tab", { name: "Contains" }));
     const contains = await within(next).findByRole("list", { name: "Contains" });
-    await user.click(within(contains).getByRole("button", { name: /Order/ }));
+    await user.click(within(contains).getByRole("link", { name: /Order/ }));
     expect(contains).toBeInTheDocument();
   });
 
@@ -278,7 +318,9 @@ describe("Element drawer", () => {
     const user = userEvent.setup();
     renderWithProviders(<Page />);
     const drawer = await open();
-    await user.click(within(within(drawer).getByRole("navigation", { name: "Declared inside" })).getByRole("button", { name: /Order/ }));
+    const around = within(within(drawer).getByRole("navigation", { name: "Declared inside" })).getByRole("link", { name: /Order/ });
+    expect(around).toHaveAttribute("href", "/repositories/1/element?revision=5&id=8");
+    await user.click(around);
     expect(await open("Order")).toBeInTheDocument();
   });
 

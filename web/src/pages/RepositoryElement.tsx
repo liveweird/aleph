@@ -13,6 +13,7 @@ import type { FileStatus } from "../api/revisions";
 import CodeText from "../components/CodeText";
 import CommitRef from "../components/CommitRef";
 import ElementName from "../components/ElementName";
+import ElementLink from "../components/ElementLink";
 import ElementView from "../components/ElementView";
 import IndexStateNotice from "../components/IndexStateNotice";
 import LoadingBlock from "../components/LoadingBlock";
@@ -23,7 +24,6 @@ import { useRevision } from "../hooks/useRevision";
 import { useRevisionAsked } from "../hooks/useRevisionGone";
 import { formatDateTime } from "../utils/dateTime";
 import {
-  elementPagePath,
   lastingFragment,
   readElementAddress,
   searchedName,
@@ -180,10 +180,10 @@ function Gone({
         </Alert>
       )}
       {file && (
-        // Text and no `CodeText`, whose box the underline would not reach.
-        <Anchor component={RouterLink} to={elementPagePath(repositoryId, revision.id, file.id)} size="sm" underline="always">
+        // The name is inside a sentence, so it is text there and no `CodeText`.
+        <ElementLink element={file} fw={400}>
           {t("elements.page.openFile", { name: revealHidden(file.name) })}
-        </Anchor>
+        </ElementLink>
       )}
       <Anchor
         component={RouterLink}
@@ -268,7 +268,6 @@ function Found({
     void navigate({ search: "", hash: lastingFragment(element) }, { replace: true });
   }, [element, askedId, revision.id, queryClient, navigate]);
 
-  const hrefOf = (id: number) => elementPagePath(repositoryId, revision.id, id);
   const told = (message: string) => (
     <NoElement repositoryId={repositoryId} focusedRef={focusedRef} name={asked?.name} message={message} />
   );
@@ -315,13 +314,7 @@ function Found({
         </Group>
         <CopyLink element={element} />
       </Group>
-      <ElementView
-        element={element}
-        revision={computed.data}
-        revisionId={revision.id}
-        onOpenElement={(id) => void navigate(hrefOf(id))}
-        hrefOf={hrefOf}
-      />
+      <ElementView element={element} revision={computed.data} revisionId={revision.id} />
     </Stack>
   );
 }
