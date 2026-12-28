@@ -40,10 +40,16 @@ pub fn host_kind(address: str) -> Option<SourceHost> {
 }
 
 /// `text` in the stored form, or `None` when it is no http(s) address of that form. Its trailing `/`
-/// and `.git` are removed and its host is written in lower case, since case does not tell hosts
-/// apart; the path keeps its case. Nothing else is changed: userinfo is refused, not dropped.
+/// and `.git` are removed and its scheme and host are written in lower case, since case does not tell
+/// them apart; the path keeps its case. Nothing else is changed: userinfo is refused, not dropped.
 pub fn web_address(text: str) -> Option<str> {
-    let scheme: str = if std.text.starts_with(text, "https://") { "https://" } else if std.text.starts_with(text, "http://") { "http://" } else { return .None }
+    let mark = std.bytes.find(text, 0, text.len(), "://")
+    if mark == text.len() { return .None }
+    let scheme: str = match std.text.ascii_lower_str(text[0..mark].clone()) {
+        "https" => "https://",
+        "http" => "http://",
+        _ => return .None,
+    }
     let rest: str = text[scheme.len()..text.len()].clone()
     let slash = std.text.find_byte_in(rest, 0, rest.len(), '/')
     let end = trimmed_end(rest, slash)
@@ -138,7 +144,7 @@ priv fn is_digits(text: str, from: u64) -> bool {
     true
 }
 
-/// `host` or `host:port`.
+/// `host` or `host:port`, with a port that exists: a browser reads no address with a higher one.
 priv fn is_authority(authority: str) -> bool {
     let colon = std.text.find_byte_in(authority, 0, authority.len(), ':')
     if colon == 0 { return false }
@@ -148,7 +154,10 @@ priv fn is_authority(authority: str) -> bool {
     }
     if colon == authority.len() { return true }
     let digits = authority.len() - colon - 1
-    digits >= 1 && digits <= 5 && is_digits(authority, colon + 1)
+    if digits < 1 || digits > 5 || !is_digits(authority, colon + 1) { return false }
+    let port: u64 = 0
+    for i in (colon + 1)..authority.len() { port = port * 10 + (authority.byte(i) - '0').to_u64() }
+    port <= 65535
 }
 
 /// The characters of a path, and no part of it that a browser reads as `..`.

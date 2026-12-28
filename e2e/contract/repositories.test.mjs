@@ -275,15 +275,16 @@ test("an administrator sets another address or switches links off, and what was 
   const params = { id: repository.id };
   assert.equal((await endedJob(repository.latestJob.id)).status, "SUCCEEDED");
   const detected = { detectedUrl: "https://github.com/made-up-org/plain", detectedHost: "GITHUB" };
-  /** @param {Record<string, string>} body */
+  /** @param {Record<string, string | null>} body */
   const set = (body) => call("setRepositorySourceControl", { token, params, body, expect: 204 });
   const shown = async () => (await call("getRepository", { token, params, expect: 200 })).body.sourceControl;
 
-  await set({ choice: "SET", url: "https://Git.Example.TEST/Group/Repo.git/", host: "GITLAB" });
+  await set({ choice: "SET", url: "HTTPS://Git.Example.TEST/Group/Repo.git/", host: "GITLAB" });
   const chosen = { choice: "SET", url: "https://git.example.test/Group/Repo", host: "GITLAB", ...detected };
   assert.deepEqual(await shown(), chosen);
   assert.deepEqual((await list({ q: repository.name })).items[0].sourceControl, chosen);
-  await set({ choice: "NONE" });
+  // A member that is null counts as absent.
+  await set({ choice: "NONE", url: null, host: null });
   assert.deepEqual(await shown(), { choice: "NONE", ...detected });
   await set({ choice: "DETECTED" });
   assert.deepEqual(await shown(), { choice: "DETECTED", url: detected.detectedUrl, host: detected.detectedHost, ...detected });
@@ -304,11 +305,13 @@ test("an address that is not of the stored form is 400, and is not repeated", as
     `https://github.com/org/repo#${secret}`,
     `https://github.com/${secret}/..`,
     `https://github.com/${secret}\0`,
+    `https://github.com:65536/${secret}`,
   ];
   const bodies = [
     ...urls.map((url) => ({ choice: "SET", url, host })),
     { choice: "SET" },
     { choice: "SET", url: "https://example.test/a" },
+    { choice: "SET", url: null, host },
     { choice: "SET", host },
     { choice: "SET", url: "https://example.test/a", host: "SVN" },
     { choice: "NONE", url: `https://${secret}@example.test/a` },

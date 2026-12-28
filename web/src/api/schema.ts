@@ -302,11 +302,11 @@ export interface paths {
          *     - `NONE`: no address, so no links.
          *
          *     `url` and `host` are required with `SET` and refused with the other two. `url` is an `http`
-         *     or `https` address: a host of ASCII letters, digits, `-` and `.`, an optional port, and a
-         *     path of `A-Z a-z 0-9 . _ ~ % + -` and `/`. It has no user name or password, no query, no
-         *     fragment, no `..` segment and no whitespace. It is stored with its host in lower case and
-         *     without a trailing `/` or `.git`, and what is left is at most 500 bytes. A refused value is
-         *     not repeated in the answer.
+         *     or `https` address: a host of ASCII letters, digits, `-` and `.`, an optional port up to
+         *     65535, and a path of `A-Z a-z 0-9 . _ ~ % + -` and `/`. It has no user name or password, no
+         *     query, no fragment, no `..` segment and no whitespace. It is stored with its scheme and host
+         *     in lower case and without a trailing `/` or `.git`, and what is left is at most 500 bytes. A
+         *     refused value is not repeated in the answer.
          *
          *     The role is checked first (`403`), then the id and the body (`400`), then the repository
          *     (`404`). No index changes a choice, and what an index detected is kept beside it.
@@ -1115,10 +1115,10 @@ export interface components {
         };
         RepositorySourceControlRequest: {
             choice: components["schemas"]["SourceChoice"];
-            /** @description Required with `SET`, refused otherwise. The rules are those of `setRepositorySourceControl`. */
-            url?: string;
-            /** @description Required with `SET`, refused otherwise. */
-            host?: components["schemas"]["SourceHost"];
+            /** @description Required with `SET`, refused otherwise; `null` counts as absent. The rules are those of `setRepositorySourceControl`. */
+            url?: string | null;
+            /** @description Required with `SET`, refused otherwise; `null` counts as absent. */
+            host?: components["schemas"]["SourceHost"] | null;
         };
         RepositoryResponse: {
             /** Format: int32 */
