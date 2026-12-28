@@ -1,0 +1,94 @@
+/// One file's syntax tree with the text it was made from: what a language's reader asks of any node.
+/// Offsets come from a tool and bytes from the repository, so every cut is bounded and no byte has to
+/// be good text.
+namespace aleph.core
+
+pub struct SourceTree {
+    priv source: Vec<u8>,
+    priv tree: SyntaxTree,
+    priv newlines: Vec<u64>,
+}
+
+/// The source is not the text the tree was made from.
+@derive(Eq, Show, Copy)
+pub struct SourceMismatch {
+    pub parsed_bytes: u64,
+    pub source_bytes: u64,
+}
+
+pub fn SourceTree.new(move source: Vec<u8>, move tree: SyntaxTree) -> SourceTree fails { SourceMismatch } {
+    if source.len() != tree.bytes {
+        fail SourceMismatch { parsed_bytes: tree.bytes, source_bytes: source.len() }
+    }
+    let newlines: Vec<u64> = []
+    for i in 0..source.len() {
+        if source[i] == '\n' { newlines.push(i) }
+    }
+    SourceTree { source, tree, newlines }
+}
+
+pub fn SourceTree.len(s: SourceTree) -> u64 { s.tree.len() }
+
+pub fn SourceTree.symbol(s: SourceTree, i: u64) -> u64 { s.tree.symbol(i) }
+
+pub fn SourceTree.after(s: SourceTree, i: u64) -> u64 { s.tree.after(i) }
+
+pub fn SourceTree.children(s: SourceTree, i: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let after = s.after(i)
+    let at = i + 1
+    while at < after && at < s.len() {
+        out.push(at)
+        at = s.after(at)
+    }
+    out
+}
+
+/// The bytes of the node, as far as the file has them.
+pub fn SourceTree.bytes(s: SourceTree, i: u64) -> [u8] {
+    let end = s.tree.end(i)
+    let last = if end < s.source.len() { end } else { s.source.len() }
+    let start = s.tree.start(i)
+    let first = if start < last { start } else { last }
+    s.source.view_of()[first..last]
+}
+
+pub fn SourceTree.text(s: SourceTree, i: u64) -> str { std.text.from_utf8_lossy(s.bytes(i)) }
+
+/// Whether the text of the node holds `part`, looking at its first `limit` bytes.
+pub fn SourceTree.mentions(s: SourceTree, i: u64, part: str, limit: u64) -> bool {
+    let bytes = s.bytes(i)
+    let to = if bytes.len() < limit { bytes.len() } else { limit }
+    std.bytes.find(bytes, 0, to, part) < to
+}
+
+/// The line of an offset, from 1.
+pub fn SourceTree.line_of(s: SourceTree, offset: u64) -> u64 {
+    let low: u64 = 0
+    let high = s.newlines.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if s.newlines[middle] < offset { low = middle + 1 } else { high = middle }
+    }
+    low + 1
+}
+
+pub fn SourceTree.lines(s: SourceTree) -> u64 {
+    let size = s.source.len()
+    if size == 0 { return 1 }
+    if s.source[size - 1] == '\n' { s.newlines.len() } else { s.newlines.len() + 1 }
+}
+
+pub fn SourceTree.first_line(s: SourceTree, i: u64) -> u64 {
+    let line = s.line_of(s.tree.start(i))
+    let lines = s.lines()
+    if line < lines { line } else { lines }
+}
+
+pub fn SourceTree.last_line(s: SourceTree, i: u64) -> u64 {
+    let start = s.tree.start(i)
+    let end = s.tree.end(i)
+    let line = s.line_of(if end > start { end - 1 } else { start })
+    let lines = s.lines()
+    if line < lines { line } else { lines }
+}

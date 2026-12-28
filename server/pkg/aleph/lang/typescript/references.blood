@@ -1,0 +1,370 @@
+/// The names a file uses in its code and its types, each with what is done with it. What a name means is
+/// for the platform to find, but for the locals, which are no references. A member is told with what stands
+/// before it; that of a value is not followed, and only a call of one is told (`.claude/docs/plugins.md`,
+/// "What fits badly").
+namespace aleph.lang.typescript
+
+/// What a name is used for.
+@derive(Copy, Eq)
+priv enum Role {
+    Silent
+    Read
+    /// Before a dot: a part of a longer name, or a value something is asked of.
+    Object
+    Call
+    Create
+    Render
+    Annotate
+    Extend
+    Write
+    /// `typeof a` as a type.
+    TypeOf
+}
+
+/// What holds for the nodes up to `after`.
+priv struct Frame {
+    after: u64,
+    scope: Option<u64>,
+    /// The declaration the code belongs to.
+    source: Option<u64>,
+    /// The class that `this` is an instance of.
+    this: Option<u64>,
+    /// Whether `this` is the class itself, as it is in a static member.
+    of_class: bool,
+    /// The dependency kind of a type written here.
+    type_kind: str,
+}
+
+priv struct Finder {
+    names: Names,
+    /// What an import of an asset brings: a value that no code of the repository declares.
+    assets: std.BTreeSet<str>,
+    /// The terms made, by their node.
+    terms: std.BTreeMap<u64, u64>,
+}
+
+/// Adds the references of the code and the types of a file to its facts. `nodes` gives the declaration that
+/// each node wrote.
+fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: aleph.core.FileFacts) {
+    if unit.len() == 0 { return }
+    let finder = Finder { names: names_of(unit, nodes), assets: std.BTreeSet.new(), terms: std.BTreeMap.new() }
+    for i in 0..facts.imports.len() {
+        let path = facts.imports[i].path.clone()
+        if !facts.imports[i].binds || !is_asset(path[0]) { continue }
+        let alias = facts.imports[i].alias.clone()
+        let _ = finder.assets.insert(if alias == "" { path[path.len() - 1].clone() } else { alias })
+    }
+    let frames: Vec<Frame> = [Frame { after: unit.len(), scope: .None, source: .None, this: .None, of_class: false, type_kind: "" }]
+    let at: u64 = 0
+    while at < unit.len() {
+        while frames.len() > 1 && frames[frames.len() - 1].after <= at {
+            if frames[frames.len() - 1].scope is .Some(scope) { finder.names.leave(scope) }
+            frames.truncate(frames.len() - 1)
+        }
+        if unit.node(at) is .ImportStatement | .ExportClause | .JsxClose {
+            at = unit.after(at)
+            continue
+        }
+        let around = frames[frames.len() - 1].clone_frame()
+        if finder.frame_of(unit, nodes, at, around, facts) is .Some(frame) {
+            if frame.scope is .Some(scope) { finder.names.enter(scope) }
+            frames.push(frame)
+        }
+        finder.read_node(unit, at, frames[frames.len() - 1].clone_frame(), mut facts)
+        at += 1
+    }
+}
+
+priv fn Frame.clone_frame(f: Frame) -> Frame {
+    Frame { after: f.after, scope: f.scope, source: f.source, this: f.this, of_class: f.of_class, type_kind: f.type_kind.clone() }
+}
+
+/// What changes inside a node; none when nothing does.
+priv fn Finder.frame_of(
+    f: Finder, unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, move around: Frame, facts: aleph.core.FileFacts,
+) -> Option<Frame> {
+    let sort = unit.node(node)
+    let changed = false
+    let holder = unit.node(f.names.parents[node])
+    let frame = around
+    frame.after = unit.after(node)
+    frame.scope = f.names.opens.get_cloned(node)
+    if frame.scope is .Some(_) { changed = true }
+    // What a parameter that is also a property is given belongs to the constructor.
+    if sort != .Parameter {
+        if nodes.get_cloned(node) is .Some(declared) {
+            frame.source = .Some(declared)
+            changed = true
+        }
+    }
+    if holder == .ClassBody {
+        let member = nodes.get_cloned(node)
+        // Neither a static block nor a decorator is a member.
+        if member is .None { frame.this = .None }
+        if member is .Some(d) { frame.of_class = facts.declarations[d].properties.is_static == .Some(true) }
+        changed = true
+    }
+    if sort == .ClassBody {
+        let of_class = nodes.get_cloned(f.names.parents[node])
+        frame.this = of_class
+        changed = true
+    } else if sort is .FunctionDeclaration | .FunctionExpression || (sort == .Method && holder != .ClassBody) {
+        // Whoever calls such a function says what its `this` is.
+        frame.this = .None
+        changed = true
+    }
+    // A type inside a type is there for the same reason.
+    if frame.type_kind == "" {
+        let kind = type_kind_of(sort, holder)
+        if kind == "typescript.return_type" && frame.source is .Some(d) {
+            if facts.declarations[d].kind == PROPERTY { kind = "typescript.property_type" }
+        }
+        if kind != "" {
+            frame.type_kind = kind
+            changed = true
+        }
+    }
+    if changed { .Some(frame) } else { .None }
+}
+
+/// What a type is written for, by the node it is in and the one around that; empty when they do not say.
+priv fn type_kind_of(sort: Node, holder: Node) -> str {
+    if sort == .TypeAlias { return "typescript.aliases" }
+    if sort != .TypeAnnotation { return "" }
+    match holder {
+        .Parameter => "typescript.parameter_type",
+        .Field | .PropertySignature => "typescript.property_type",
+        .Declarator => "typescript.variable_type",
+        _ => if is_function(holder) { "typescript.return_type" } else { "" },
+    }
+}
+
+priv fn Finder.read_node(mut f: Finder, unit: Unit, node: u64, frame: Frame, mut facts: aleph.core.FileFacts) {
+    if f.names.silent[node] { return }
+    match unit.node(node) {
+        .Name | .ShorthandName | .ShorthandPattern => f.read_name(unit, node, frame, mut facts),
+        .Access => f.read_access(unit, node, frame, mut facts),
+        .TypeName => {
+            // The last part of `a.B` is read with the whole.
+            if unit.node(f.names.parents[node]) == .NestedType { return }
+            let name = unit.name(node)
+            // Broken text can leave a name out.
+            if name == "" { return }
+            let term = match f.names.look_up(name, true) {
+                .Local => return,
+                .Declared(d) => add_term(mut facts, .Local, name, .None, .Some(d)),
+                .Free => add_term(mut facts, .Name, name, .None, .None),
+            }
+            f.add_type(unit, node, name, term, frame, mut facts)
+        },
+        .NestedType => {
+            let parts = unit.children(node)
+            if parts.len() < 2 { return }
+            let last = parts[parts.len() - 1]
+            let name = unit.name(last)
+            if name == "" { return }
+            let before = f.term_of(unit, parts[0], frame, mut facts)
+            let term = add_term(mut facts, .Member, name, .Some(before), .None)
+            f.add_type(unit, node, name, term, frame, mut facts)
+        },
+        _ => {},
+    }
+}
+
+priv fn add_term(
+    mut facts: aleph.core.FileFacts, sort: aleph.core.TermSort, name: str, of: Option<u64>, declaration: Option<u64>,
+) -> u64 {
+    // A language that settles its locals itself has one scope: that of the file.
+    if facts.scopes.len() == 0 {
+        facts.scopes.push(aleph.core.Scope { parent: .None, declaration: .None, receiver: .None })
+    }
+    let term = aleph.core.Term.empty(sort, 0)
+    term.name = name.clone()
+    term.of = of
+    term.declaration = declaration
+    facts.terms.push(term)
+    facts.terms.len() - 1
+}
+
+/// The term of a value: made once for each node, however long a chain is.
+priv fn Finder.term_of(mut f: Finder, unit: Unit, node: u64, frame: Frame, mut facts: aleph.core.FileFacts) -> u64 {
+    // From the outermost part of the chain to the first.
+    let chain: Vec<u64> = []
+    let at = node
+    let known: Option<u64> = .None
+    loop {
+        known = f.terms.get_cloned(at)
+        if known is .Some(_) || unit.node(at) != .Access { break }
+        chain.push(at)
+        let parts = unit.children(at)
+        if parts.len() == 0 { break }
+        at = parts[0]
+    }
+    let last = known ?? f.first_term(unit, at, frame, mut facts)
+    if known is .None && !f.terms.contains(at) { f.terms.insert(at, last) }
+    let i = chain.len()
+    while i > 0 {
+        i -= 1
+        last = add_term(mut facts, .Member, member_name(unit, chain[i]), .Some(last), .None)
+        let _ = f.terms.replace(chain[i], last) ?? 0
+        if !f.terms.contains(chain[i]) { f.terms.insert(chain[i], last) }
+    }
+    last
+}
+
+/// What a value's name is here. That of an asset is like a local: no element stands for it.
+priv fn Finder.found(f: Finder, name: str) -> Found {
+    let found = f.names.look_up(name, false)
+    if found is .Free && f.assets.contains(name) { .Local } else { found }
+}
+
+/// The term of what a chain starts with.
+priv fn Finder.first_term(f: Finder, unit: Unit, node: u64, frame: Frame, mut facts: aleph.core.FileFacts) -> u64 {
+    match unit.node(node) {
+        .Name => {
+            let name = unit.name(node)
+            match f.found(name) {
+                .Local => add_term(mut facts, .Unknown, "", .None, .None),
+                .Declared(d) => add_term(mut facts, .Local, name, .None, .Some(d)),
+                .Free => add_term(mut facts, .Name, name, .None, .None),
+            }
+        },
+        .This => {
+            if frame.this is .None { return add_term(mut facts, .Unknown, "", .None, .None) }
+            add_term(mut facts, if frame.of_class { .Local } else { .This }, "this", .None, frame.this)
+        },
+        .Super => {
+            if frame.this is .None { return add_term(mut facts, .Unknown, "", .None, .None) }
+            add_term(mut facts, .Super, "super", .None, frame.this)
+        },
+        _ => add_term(mut facts, .Unknown, "", .None, .None),
+    }
+}
+
+/// What follows the last dot.
+priv fn member_name(unit: Unit, access: u64) -> str {
+    let parts = unit.children(access)
+    if parts.len() == 0 { return "" }
+    let last = parts[parts.len() - 1]
+    if is_name(unit.node(last)) { unit.name(last) } else { "" }
+}
+
+/// What is done with a name or a member, by the node around it.
+priv fn Finder.role_of(f: Finder, unit: Unit, node: u64) -> Role {
+    let around = f.names.parents[node]
+    let is_first = around + 1 == node
+    match unit.node(around) {
+        .Call => if unit.node(f.names.parents[around]) == .Decorator { .Annotate } else { .Call },
+        .New => .Create,
+        .Decorator => .Annotate,
+        .JsxOpen => .Render,
+        .Extends => .Extend,
+        .Assign | .AssignMore | .DefaultPattern => if is_first { .Write } else { .Read },
+        .Update | .ArrayPattern | .PairPattern | .RestPattern | .ObjectPattern => .Write,
+        // `for (x of xs)` writes the first.
+        .Loop => {
+            let next = unit.after(node)
+            if next < unit.len() && (unit.text(next) == "of" || unit.text(next) == "in") { .Write } else { .Read }
+        },
+        .TypeQuery => .TypeOf,
+        .Access | .NestedType => if is_first { .Object } else { .Silent },
+        // `export default a` offers the name and uses nothing.
+        .ExportStatement => .Silent,
+        _ => .Read,
+    }
+}
+
+priv fn Finder.read_name(mut f: Finder, unit: Unit, node: u64, frame: Frame, mut facts: aleph.core.FileFacts) {
+    let role = f.role_of(unit, node)
+    // What `{ a } = b` writes is no pattern that binds.
+    if unit.node(node) == .ShorthandPattern { role = .Write }
+    if role == .Silent { return }
+    let name = unit.name(node)
+    if name == "" { return }
+    // Every function has this one.
+    if name == "arguments" && frame.source is .Some(_) { return }
+    if role == .Render && !starts_component(name) { return }
+    let term = if unit.node(node) == .Name {
+        let made = f.term_of(unit, node, frame, mut facts)
+        if facts.terms[made].sort == .Unknown { return }
+        made
+    } else {
+        match f.found(name) {
+            .Local => return,
+            .Declared(d) => add_term(mut facts, .Local, name, .None, .Some(d)),
+            .Free => add_term(mut facts, .Name, name, .None, .None),
+        }
+    }
+    add_use(unit, node, role, name, term, frame, mut facts)
+}
+
+/// `<div>` is an element of the page and `<Panel>` a component.
+priv fn starts_component(name: str) -> bool {
+    let bytes: [u8] = name
+    bytes.len() > 0 && !(bytes[0] >= 'a' && bytes[0] <= 'z')
+}
+
+/// A member. What is asked of a value says nothing until the value's type is followed: a call of it is told,
+/// so that it counts among what is not known, and reading one is not.
+priv fn Finder.read_access(mut f: Finder, unit: Unit, node: u64, frame: Frame, mut facts: aleph.core.FileFacts) {
+    let role = f.role_of(unit, node)
+    if role == .Silent { return }
+    let parts = unit.children(node)
+    if parts.len() < 2 { return }
+    let name = member_name(unit, node)
+    if name == "" { return }
+    let term = f.term_of(unit, node, frame, mut facts)
+    let before = facts.terms[term].of ?? term
+    let on_name = facts.terms[before].sort is .Name | .Local | .This | .Super
+    if !on_name && !(role is .Call | .Create | .Render | .Annotate | .Extend) { return }
+    add_use(unit, parts[parts.len() - 1], role, name, term, frame, mut facts)
+}
+
+/// The kinds a use has when it names a callable, a type and a value.
+priv fn kinds_of(role: Role) -> (str, str, str) {
+    match role {
+        .Call => ("typescript.calls", "typescript.calls", "typescript.calls"),
+        .Create => ("typescript.instantiates", "typescript.instantiates", "typescript.instantiates"),
+        .Render => ("typescript.renders", "typescript.renders", "typescript.renders"),
+        .Annotate => ("typescript.annotated_with", "typescript.annotated_with", "typescript.annotated_with"),
+        .Extend => ("typescript.extends", "typescript.extends", "typescript.extends"),
+        .Write => ("typescript.writes", "typescript.writes", "typescript.writes"),
+        .TypeOf => ("typescript.uses_type", "typescript.uses_type", "typescript.uses_type"),
+        .Silent | .Read | .Object => ("typescript.references_callable", "typescript.uses_type", "typescript.reads"),
+    }
+}
+
+priv fn add_use(
+    unit: Unit, node: u64, role: Role, name: str, term: u64, frame: Frame, mut facts: aleph.core.FileFacts,
+) {
+    let kinds = kinds_of(role)
+    let use_as: aleph.core.Use = match role {
+        .Call | .Create | .Render | .Annotate => .Call,
+        .Extend => .Supertype,
+        .Write => .Write,
+        .Object => .Value,
+        .Silent | .Read | .TypeOf => .CallableRef,
+    }
+    facts.references.push(aleph.core.Reference {
+        source: frame.source, scope: .None, use_as, kind: kinds.0, type_kind: kinds.1, value_kind: kinds.2, name: name.clone(),
+        term: .Some(term), type_ref: .None, import: .None, line: unit.first_line(node),
+    })
+}
+
+/// A name written as a type. A contract is one a class implements or an interface extends.
+priv fn Finder.add_type(
+    f: Finder, unit: Unit, node: u64, name: str, term: u64, frame: Frame, mut facts: aleph.core.FileFacts,
+) {
+    let around = f.names.parents[node]
+    // `A<B>` is a use of `A` for what the whole is written for.
+    if unit.node(around) == .Generic && around + 1 == node { around = f.names.parents[around] }
+    let kind = match unit.node(around) {
+        .Implements => "typescript.implements",
+        .ExtendsTypes => "typescript.extends_interface",
+        _ => if frame.type_kind == "" { "typescript.uses_type" } else { frame.type_kind.clone() },
+    }
+    facts.references.push(aleph.core.Reference {
+        source: frame.source, scope: .None, use_as: .Type, kind: kind.clone(), type_kind: kind.clone(), value_kind: kind,
+        name: name.clone(), term: .Some(term), type_ref: .None, import: .None, line: unit.first_line(node),
+    })
+}

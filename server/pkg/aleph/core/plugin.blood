@@ -77,6 +77,9 @@ pub enum PluginRole {
 }
 
 /// The syntax-tree stream a language plugin reads. A separate parser tool produces it.
+///
+/// Without dialects the plugin reads every file through one grammar, named by the plugin's id, with
+/// `tool` and `changes`. With dialects those two say nothing, and each dialect has its own.
 @derive(Eq, Show)
 pub struct SyntaxContract {
     pub tool: str,
@@ -85,6 +88,69 @@ pub struct SyntaxContract {
     /// What tells a mechanical change of such a file from another. Without it none is told.
     /// A change here asks for a higher `HISTORY_RULES` in the worker.
     pub changes: Option<ChangeWords> = .None,
+    /// For a language whose files need more than one grammar.
+    pub dialects: Vec<Dialect> = [],
+}
+
+/// One of several grammars of a language, with the parser tool for it.
+@derive(Eq, Show)
+pub struct Dialect {
+    /// The language the tool names in its header line. No two readers of any plugins share it.
+    pub grammar: str,
+    pub tool: str,
+    /// Which of the plugin's file extensions it reads. Each belongs to exactly one dialect.
+    pub file_extensions: Vec<str>,
+    /// As `SyntaxContract.changes`, in the names of this grammar.
+    pub changes: Option<ChangeWords>,
+}
+
+/// One way a plugin reads files: a grammar, the parser tool for it and the files it takes.
+@derive(Eq, Show)
+pub struct SourceReader {
+    pub plugin: str,
+    pub grammar: str,
+    pub tool: str,
+    pub format: str,
+    pub version: u64,
+    pub file_extensions: Vec<str>,
+    pub changes: Option<ChangeWords>,
+}
+
+/// Every reader of the plugins, in the order the plugins and their dialects are declared.
+pub fn source_readers(plugins: [Plugin]) -> Vec<SourceReader> {
+    let out: Vec<SourceReader> = []
+    for p in plugins {
+        let .Some(syntax) = p.syntax else { continue }
+        if syntax.dialects.len() == 0 {
+            out.push(SourceReader {
+                plugin: p.id.clone(), grammar: p.id.clone(), tool: syntax.tool.clone(), format: syntax.format.clone(),
+                version: syntax.version, file_extensions: p.file_extensions.clone(), changes: syntax.changes.clone(),
+            })
+        }
+        for d in syntax.dialects {
+            out.push(SourceReader {
+                plugin: p.id.clone(), grammar: d.grammar.clone(), tool: d.tool.clone(), format: syntax.format.clone(),
+                version: syntax.version, file_extensions: d.file_extensions.clone(), changes: d.changes.clone(),
+            })
+        }
+    }
+    out
+}
+
+/// The place in `readers` of the one for the file at `path`: that with the longest extension the path
+/// ends in. None when no reader takes such a file.
+pub fn reader_for(readers: [SourceReader], path: str) -> Option<u64> {
+    let longest: u64 = 0
+    let found: Option<u64> = .None
+    for i in 0..readers.len() {
+        for extension in readers[i].file_extensions {
+            if extension.len() > longest && std.text.ends_with(path, extension) {
+                longest = extension.len()
+                found = .Some(i)
+            }
+        }
+    }
+    found
 }
 
 /// The names of the named nodes of a grammar that matter when two versions of a file are compared.
@@ -116,8 +182,8 @@ pub struct Plugin {
     pub syntax: Option<SyntaxContract>,
     /// The roles its constructs of a flow take, for a language that reports them.
     pub flow_roles: Vec<FlowRole> = [],
-    /// The ends of the names of the files its tools write to pin versions. A change of one is mechanical.
-    /// A change here asks for a higher `HISTORY_RULES` in the worker.
+    /// The names of files that a package manager writes and nobody edits; one that starts with a dot is
+    /// what such names end in.
     pub lock_files: Vec<str> = [],
 }
 
@@ -126,6 +192,8 @@ pub fn validate(plugins: [Plugin]) -> Vec<str> {
     let problems: Vec<str> = []
     check_names(plugins, mut problems)
     check_extensions(plugins, mut problems)
+    check_dialects(plugins, mut problems)
+    check_readers(plugins, mut problems)
     check_words(plugins, mut problems)
     for p in plugins {
         let bases = bases_of(plugins, p.id)
@@ -210,6 +278,41 @@ fn check_extensions(plugins: [Plugin], mut problems: Vec<str>) {
             if claimed.contains(e) { problems.push("file extension $e is claimed again by ${p.id}") }
             claimed.push(e.clone())
         }
+    }
+}
+
+/// Dialects share out the files of their plugin: each claimed extension has one of them.
+fn check_dialects(plugins: [Plugin], mut problems: Vec<str>) {
+    for p in plugins {
+        let .Some(syntax) = p.syntax else { continue }
+        if syntax.dialects.len() == 0 { continue }
+        for d in syntax.dialects {
+            for e in d.file_extensions {
+                if !p.file_extensions.contains(e) {
+                    problems.push("dialect ${d.grammar} of ${p.id} takes $e, which ${p.id} does not claim")
+                }
+            }
+        }
+        for e in p.file_extensions {
+            let takers: u64 = 0
+            for d in syntax.dialects {
+                if d.file_extensions.contains(e) { takers += 1 }
+            }
+            if takers == 0 { problems.push("file extension $e of ${p.id} has no dialect") }
+            if takers > 1 { problems.push("file extension $e of ${p.id} is taken by $takers dialects") }
+        }
+    }
+}
+
+/// A tool speaks one grammar, and what is stored of a parser is named by its grammar.
+fn check_readers(plugins: [Plugin], mut problems: Vec<str>) {
+    let grammars: Vec<str> = []
+    let tools: Vec<str> = []
+    for reader in source_readers(plugins) {
+        if grammars.contains(reader.grammar) { problems.push("grammar ${reader.grammar} is read again by ${reader.plugin}") }
+        if tools.contains(reader.tool) { problems.push("parser tool ${reader.tool} is used again by ${reader.plugin}") }
+        grammars.push(reader.grammar.clone())
+        tools.push(reader.tool.clone())
     }
 }
 
@@ -351,7 +454,10 @@ fn check_containment(plugins: [Plugin], p: Plugin, bases: Vec<str>, mut problems
                     if k.external && !holder.external {
                         problems.push("kind ${k.id} is external and cannot sit in $c, which is not")
                     }
-                    if !holds(holder.category, k.category) {
+                    // A package from outside holds what is imported from it, with no namespace between.
+                    let outside = k.external && holder.external && holder.category is .Module
+                        && k.category is .Type | .Callable | .Value
+                    if !outside && !holds(holder.category, k.category) {
                         problems.push("kind ${k.id} cannot sit in $c: ${holder.category} does not hold ${k.category}")
                     }
                 }

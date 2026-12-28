@@ -80,9 +80,9 @@ priv fn analyzed(mut script: Script, move commit: Commit) -> Analysis fails { al
     let tools = aleph.plugins.Shipped.new()
     let outlining = Outlining.new(tools, move commit)
     for ask in outlining.asks() {
-        tools.open(ask.language, script.trees[0].grammar.clone())?
+        tools.open(ask.reader.plugin, ask.reader.grammar, script.trees[0].grammar.clone())?
         for read in move answers(script, ask.paths.view_of(), script.first_skips) {
-            outlining.take(mut tools, ask.language, move read)?
+            outlining.take(mut tools, ask.reader.plugin, ask.reader.grammar, move read)?
         }
     }
     let texts: Vec<aleph.plugins.ProjectText> = []
@@ -94,9 +94,9 @@ priv fn analyzed(mut script: Script, move commit: Commit) -> Analysis fails { al
     let linking = outlining.join(mut tools, move texts)?
     for ask in linking.asks() {
         for path in ask.paths { script.linked.push(path.clone()) }
-        tools.open(ask.language, script.trees[0].grammar.clone())?
+        tools.open(ask.reader.plugin, ask.reader.grammar, script.trees[0].grammar.clone())?
         for read in move answers(script, ask.paths.view_of(), script.second_skips) {
-            let taken = linking.take(mut tools, ask.language, move read)?
+            let taken = linking.take(mut tools, ask.reader.plugin, ask.reader.grammar, move read)?
             for row in taken.dependencies { script.dependencies.push(row.clone()) }
             for row in taken.unresolved { script.unresolved.push(row.clone()) }
         }
@@ -132,12 +132,12 @@ priv fn is_around(elements: Vec<aleph.core.Element>, outer: u64, inner: u64) -> 
 /// How many names a language finds in the files of the script, read on their own.
 priv fn references_of(script: Script) -> u64 fails { aleph.plugins.ToolboxError } {
     let tools = aleph.plugins.Shipped.new()
-    tools.open("kotlin", script.trees[0].grammar.clone())?
+    tools.open("kotlin", "kotlin", script.trees[0].grammar.clone())?
     let out: u64 = 0
     for i in 0..script.trees.len() {
         let source = script.trees[i].source.clone()
         let tree = script.trees[i].tree.clone()
-        out += tools.read("kotlin", script.trees[i].path, move source, move tree)?.references.len()
+        out += tools.read("kotlin", "kotlin", script.trees[i].path, move source, move tree)?.references.len()
     }
     out
 }
@@ -308,18 +308,18 @@ impl aleph.plugins.Toolbox for Astray {
         t.inner.project_file(platform, path)
     }
 
-    fn open(mut t: Self, language: str, grammar: aleph.core.Grammar) fails { aleph.plugins.ToolboxError } {
-        t.inner.open(language, grammar)?
+    fn open(mut t: Self, language: str, grammar_name: str, grammar: aleph.core.Grammar) fails { aleph.plugins.ToolboxError } {
+        t.inner.open(language, grammar_name, grammar)?
     }
 
     fn read(
-        t: Self, language: str, path: str, move source: Vec<u8>, move tree: aleph.core.SyntaxTree,
+        t: Self, language: str, grammar_name: str, path: str, move source: Vec<u8>, move tree: aleph.core.SyntaxTree,
     ) -> aleph.core.FileFacts fails { aleph.plugins.ToolboxError } {
-        t.inner.read(language, path, move source, move tree)?
+        t.inner.read(language, grammar_name, path, move source, move tree)?
     }
 
     fn assemble(
-        t: Self, platform: str, move texts: Vec<aleph.plugins.ProjectText>, paths: [str], outlines: [aleph.core.FileFacts],
+        mut t: Self, platform: str, move texts: Vec<aleph.plugins.ProjectText>, paths: [str], outlines: [aleph.core.FileFacts],
     ) -> aleph.core.Assembly {
         t.inner.assemble(platform, move texts, paths, outlines)
     }
@@ -360,9 +360,9 @@ priv fn stray_of(orphan: bool) -> Vec<str> needs { std.sys.Fs } fails {
     let tools = aleph.plugins.Shipped.new()
     let outlining = Outlining.new(tools, move commit)
     for ask in outlining.asks() {
-        tools.open(ask.language, grammar)?
+        tools.open(ask.reader.plugin, ask.reader.grammar, grammar)?
         for read in move answers(script, ask.paths.view_of(), script.first_skips) {
-            outlining.take(mut tools, ask.language, move read)?
+            outlining.take(mut tools, ask.reader.plugin, ask.reader.grammar, move read)?
         }
     }
     let none: Vec<aleph.plugins.ProjectText> = []
@@ -370,10 +370,10 @@ priv fn stray_of(orphan: bool) -> Vec<str> needs { std.sys.Fs } fails {
     let astray = Astray { inner: move tools, orphan }
     let found: Vec<str> = []
     for ask in linking.asks() {
-        astray.open(ask.language, grammar)?
+        astray.open(ask.reader.plugin, ask.reader.grammar, grammar)?
         for read in move answers(script, ask.paths.view_of(), script.second_skips) {
             if found.len() > 0 { continue }
-            try { let _ = linking.take(mut astray, ask.language, move read)? } catch {
+            try { let _ = linking.take(mut astray, ask.reader.plugin, ask.reader.grammar, move read)? } catch {
                 Stray { rows } => { for row in rows { found.push(row.clone()) } },
                 aleph.plugins.ToolboxError { .. } => { assert false },
             }

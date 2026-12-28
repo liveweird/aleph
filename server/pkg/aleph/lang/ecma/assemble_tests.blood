@@ -1,0 +1,160 @@
+namespace aleph.lang.ecma
+
+/// A made-up language on the platform, so that the platform is tested without a real one.
+priv fn toy_plugin() -> aleph.core.Plugin {
+    let holders: Vec<str> = ["toy.file", "toy.type", "toy.function"]
+    let kinds: Vec<aleph.core.ElementKind> = [toy_kind("toy.file", .File, ["ecma.directory"])]
+    kinds.push(toy_kind("toy.type", .Type, holders.clone()))
+    kinds.push(toy_kind("toy.function", .Callable, holders.clone()))
+    kinds.push(toy_kind("toy.value", .Value, holders))
+    let uses: Vec<aleph.core.DependencyKind> = []
+    for id in ["toy.imports", "toy.imports_type", "toy.reexports"] {
+        uses.push(aleph.core.DependencyKind { id: id.clone(), category: .Import })
+    }
+    uses.push(aleph.core.DependencyKind { id: "toy.calls", category: .Call })
+    aleph.core.Plugin {
+        id: "toy", role: .Language, version: 1, builds_on: ["ecma"], file_extensions: [], element_kinds: kinds,
+        dependency_kinds: uses, syntax: .Some(aleph.core.SyntaxContract { tool: "toy", format: "toy", version: 1 }),
+    }
+}
+
+priv fn toy_kind(id: str, category: aleph.core.ElementCategory, move contained_in: Vec<str>) -> aleph.core.ElementKind {
+    aleph.core.ElementKind {
+        id: id.clone(), category, at_top: false, external: false, part_of_module: false, contained_in,
+    }
+}
+
+priv fn toy_plugins() -> Vec<aleph.core.Plugin> { [manifest(), toy_plugin()] }
+
+priv fn toy_facts(path: str) -> aleph.core.FileFacts {
+    aleph.core.FileFacts {
+        path: path.clone(), file_kind: "toy.file", declared_namespace: "", imports: [], declarations: [], lines: 100,
+        origin: .Written, status: .Parsed,
+    }
+}
+
+/// Adds a declaration with its shape, on a line of its own, and gives its place.
+priv fn toy_declare(mut facts: aleph.core.FileFacts, kind: str, parent: Option<u64>, name: str) -> u64 {
+    let at = facts.declarations.len()
+    let line = if parent is .Some(p) { facts.declarations[p].line_start } else { at + 1 }
+    facts.declarations.push(aleph.core.Declaration {
+        kind: kind.clone(), parent, name: name.clone(), signature: aleph.core.Signature.none(), modifiers: [],
+        properties: aleph.core.Properties {}, origin: .Written, line_start: line, line_end: line,
+    })
+    facts.shapes.push(aleph.core.Shape.none())
+    at
+}
+
+/// `kind name, qualified name [flags] < holder's position`.
+priv fn element_rows(elements: Vec<aleph.core.Element>) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in elements {
+        let test_mark = if e.is_test { " test" } else { "" }
+        let generated = if e.origin == .Generated { " generated" } else { "" }
+        let holder = if e.parent is .Some(p) { "$p" } else { "-" }
+        out.push("${e.kind} ${e.name}, ${e.qualified_name}$test_mark$generated < $holder")
+    }
+    out
+}
+
+priv fn toy_repository() -> aleph.core.Assembly {
+    let order = toy_facts("apps/web/src/order.ts")
+    let shop = toy_declare(mut order, "toy.type", .None, "Order")
+    let add = toy_declare(mut order, "toy.function", .Some(shop), "add")
+    let _ = toy_declare(mut order, "toy.type", .Some(add), "")
+    let files = [
+        toy_facts("apps/web/src/__tests__/order.ts"),
+        order,
+        toy_facts("apps/web/index.ts"),
+        toy_facts("tools/a|b/run.min.js"),
+        toy_facts("src/main.ts"),
+    ]
+    let texts = [
+        PackageFile { path: "package.json", text: "{\"name\":\"shop\"}" },
+        PackageFile { path: "apps/web/package.json", text: "{\"name\":\"@shop/web\"," },
+    ]
+    // Beside the Gradle files of a repository that has both.
+    let paths = ["apps/web/build.gradle.kts", "apps/web/package.json", "package.json", "settings.gradle.kts"]
+    assemble(toy_plugins(), texts, paths, files)
+}
+
+test "packages, directories, files and declarations are put together" {
+    let done = toy_repository()
+    assert element_rows(done.elements) == [
+        "ecma.npm_package (root), (root) < -",
+        "ecma.npm_package web, apps/web < 0",
+        "ecma.directory (root), apps/web < 1",
+        "toy.file index.ts, apps/web/index.ts < 2",
+        "ecma.directory src/__tests__, apps/web/src/__tests__ test < 1",
+        "toy.file order.ts, apps/web/src/__tests__/order.ts test < 4",
+        "ecma.directory src, apps/web/src < 1",
+        "toy.file order.ts, apps/web/src/order.ts < 6",
+        "toy.type Order, apps/web/src/order.ts::Order < 7",
+        "toy.function add, apps/web/src/order.ts::Order.add < 8",
+        "toy.type , apps/web/src/order.ts::Order.add.<anonymous> < 9",
+        "ecma.directory src, src < 0",
+        "toy.file main.ts, src/main.ts < 11",
+        "ecma.directory tools/a|b, tools/a|b < 0",
+        "toy.file run.min.js, tools/a|b/run.min.js generated < 13",
+    ]
+    assert done.elements[0].detail == "shop" && done.elements[1].detail == "@shop/web"
+    assert done.notes.len() == 1 && done.notes[0].starts_with("apps/web/package.json: ")
+    assert done.over_limit is .None
+}
+
+test "a key says what the repository writes, and a file says where it went" {
+    let done = toy_repository()
+    let keys: Vec<str> = []
+    for e in done.elements { keys.push(e.key.clone()) }
+    assert keys[0] == "ecma.module:" && keys[1] == "ecma.module:apps/web"
+    assert keys[2] == "ecma.directory:ecma.module:apps/web|" && keys[3] == "file:apps/web/index.ts"
+    assert keys[6] == "ecma.directory:ecma.module:apps/web|src"
+    assert keys[8] == "type:Order" && keys[9] == "type:Order|callable:add()"
+    assert keys[13] == "ecma.directory:ecma.module:|tools/a%7Cb"
+    assert done.files[1].file == .Some(7) && done.files[1].declarations == [8u64, 9, 10]
+    let _ = done.number_in_preorder()
+    assert aleph.core.check_revision(toy_plugins(), done.elements) == []
+}
+
+test "files under no package are in one element of their own, and installed code is generated" {
+    let files = [toy_facts("scripts/a.ts"), toy_facts("b.ts"), toy_facts("node_modules/x/i.js")]
+    let texts: Vec<PackageFile> = []
+    let done = assemble(toy_plugins(), texts, ["node_modules/x/package.json"], files)
+    assert element_rows(done.elements) == [
+        "ecma.loose_sources loose sources, loose sources < -",
+        "ecma.directory (root), (root) < 0",
+        "toy.file b.ts, b.ts < 1",
+        "ecma.directory node_modules/x, node_modules/x generated < 0",
+        "toy.file i.js, node_modules/x/i.js generated < 3",
+        "ecma.directory scripts, scripts < 0",
+        "toy.file a.ts, scripts/a.ts < 5",
+    ]
+    assert done.elements[0].key == "ecma.loose:"
+    let _ = done.number_in_preorder()
+    assert aleph.core.check_revision(toy_plugins(), done.elements) == []
+}
+
+test "a package under test directories makes all in it test code, and what is given twice is taken once" {
+    let files = [toy_facts("e2e/app/src/a.ts"), toy_facts("e2e/app/src/a.ts")]
+    let texts: Vec<PackageFile> = []
+    let done = assemble(toy_plugins(), texts, ["e2e/app/package.json"], files)
+    assert element_rows(done.elements) == [
+        "ecma.npm_package app, e2e/app test < -", "ecma.directory src, e2e/app/src test < 0",
+        "toy.file a.ts, e2e/app/src/a.ts test < 1",
+    ]
+    assert done.notes == ["e2e/app/src/a.ts was given twice"] && done.files[1].file == .None
+    let _ = done.number_in_preorder()
+    assert aleph.core.check_revision(toy_plugins(), done.elements) == []
+}
+
+test "more packages than are taken leave nothing assembled" {
+    let files: Vec<aleph.core.FileFacts> = []
+    let paths: Vec<str> = []
+    for i in 0..(MAX_PACKAGES + 1) {
+        files.push(toy_facts("p$i/a.ts"))
+        paths.push("p$i/package.json")
+    }
+    let texts: Vec<PackageFile> = []
+    let done = assemble(toy_plugins(), texts, paths.view_of(), files)
+    assert done.over_limit == .Some("MODULES") && done.elements.len() == 0
+}

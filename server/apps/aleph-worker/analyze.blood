@@ -16,9 +16,10 @@ pub enum Read {
     Skipped { path: str, source: Vec<u8>, reason: str },
 }
 
-/// The files of one language that a pass wants trees of.
+/// The files of one language and grammar that a pass wants trees of.
 pub struct Ask {
-    pub language: str,
+    /// Whose files they are, and what parses them.
+    pub reader: aleph.core.SourceReader,
     pub paths: Vec<str>,
 }
 
@@ -168,13 +169,19 @@ priv fn Outlines.awaited(mut o: Outlines, language: str, path: str) -> Option<u6
     .None
 }
 
-/// The languages of the files, in the order the plugins declare them.
-priv fn languages_of(plugins: Vec<aleph.core.Plugin>, files: Vec<SourceFile>) -> Vec<str> {
-    let used: std.BTreeSet<str> = std.BTreeSet.new()
-    for file in files { let _ = used.insert(file.language.clone()) }
-    let out: Vec<str> = []
-    for p in plugins {
-        if p.role is .Language && used.contains(p.id) { out.push(p.id.clone()) }
+/// The files at `places` by who reads them, one ask for each reader that has any, in the order the
+/// plugins declare them. A file whose name no reader of its language takes is asked of none.
+priv fn asks_of(plugins: Vec<aleph.core.Plugin>, files: Vec<SourceFile>, places: Vec<u64>) -> Vec<Ask> {
+    let readers = aleph.core.source_readers(plugins.view_of())
+    let paths: Vec<Vec<str>> = []
+    for _ in 0..readers.len() { paths.push([]) }
+    for i in places {
+        let .Some(at) = aleph.core.reader_for(readers.view_of(), files[i].path) else { continue }
+        if readers[at].plugin == files[i].language { paths[at].push(files[i].path.clone()) }
+    }
+    let out: Vec<Ask> = []
+    for at in 0..readers.len() {
+        if paths[at].len() > 0 { out.push(Ask { reader: readers[at].clone(), paths: paths[at].clone() }) }
     }
     out
 }
@@ -202,27 +209,22 @@ pub fn Outlining.new<T: aleph.plugins.Toolbox>(tools: T, move commit: Commit) ->
 
 /// Every file of every language that a plugin declares, to be parsed and given to `take`.
 pub fn Outlining.asks(o: Outlining) -> Vec<Ask> {
-    let out: Vec<Ask> = []
-    for language in languages_of(o.plugins, o.commit.files) {
-        let paths: Vec<str> = []
-        for file in o.commit.files {
-            if file.language == language { paths.push(file.path.clone()) }
-        }
-        out.push(Ask { language: language.clone(), paths })
-    }
-    out
+    let all: Vec<u64> = []
+    for i in 0..o.commit.files.len() { all.push(i) }
+    asks_of(o.plugins, o.commit.files, all)
 }
 
-/// One file of the language last opened in `tools`, outlined. Only what it declares is kept.
+/// One file of the language and grammar last opened in `tools`, outlined. Only what it declares is
+/// kept.
 pub fn Outlining.take<T: aleph.plugins.Toolbox>(
-    mut o: Outlining, mut tools: T, language: str, move read: Read,
+    mut o: Outlining, mut tools: T, language: str, grammar_name: str, move read: Read,
 ) fails { aleph.plugins.ToolboxError } {
     match move read {
         .Parsed { path, source, tree } => {
             let .Some(i) = o.found.awaited(language, path) else { return }
             let errors = tree.errors
             let empty = source.len() == 0
-            let facts = tools.read(language, path, move source, move tree)?
+            let facts = tools.read(language, grammar_name, path, move source, move tree)?
             note_faults(mut o.found.faults, mut o.found.fault_reasons, "FILE_FACTS", aleph.core.check_file(o.plugins.view_of(), facts))
             o.found.files[i].status = facts.status
             o.found.files[i].skip_reason = reason_of(facts.status)
@@ -338,15 +340,11 @@ priv fn Linking.wants(l: Linking, i: u64) -> bool {
 
 /// The files of the first pass that are read again.
 pub fn Linking.asks(l: Linking) -> Vec<Ask> {
-    let out: Vec<Ask> = []
-    for language in languages_of(l.plugins, l.commit.files) {
-        let paths: Vec<str> = []
-        for i in 0..l.files.len() {
-            if l.commit.files[i].language == language && l.wants(i) { paths.push(l.commit.files[i].path.clone()) }
-        }
-        if paths.len() > 0 { out.push(Ask { language: language.clone(), paths }) }
+    let wanted: Vec<u64> = []
+    for i in 0..l.files.len() {
+        if l.wants(i) { wanted.push(i) }
     }
-    out
+    asks_of(l.plugins, l.commit.files, wanted)
 }
 
 /// What one file adds to the rows of the revision, ready to be stored.
@@ -428,17 +426,17 @@ priv fn Linking.count(mut l: Linking, facts: aleph.core.FileFacts, resolved: ale
     }
 }
 
-/// One file of the language last opened in `tools`, read again in full: its references resolved,
+/// One file of the language and grammar last opened in `tools`, read again in full: its references resolved,
 /// checked and summed up. A file not parsed this time keeps the elements the first pass gave it,
 /// and no dependency is taken from it.
 pub fn Linking.take<T: aleph.plugins.Toolbox>(
-    mut l: Linking, mut tools: T, language: str, move read: Read,
+    mut l: Linking, mut tools: T, language: str, grammar_name: str, move read: Read,
 ) -> Taken fails { aleph.plugins.ToolboxError, Stray } {
     match move read {
         .Parsed { path, source, tree } => {
             let .Some(i) = l.awaited(language, path) else { return Taken { dependencies: [], unresolved: [], measures: [] } }
             let element = l.files[i].element ?? 0
-            let facts = tools.read(language, path, move source, move tree)?
+            let facts = tools.read(language, grammar_name, path, move source, move tree)?
             let linked = l.joined.resolve(mut tools, i, facts)
             // What is added sits in an element that is there already. Anything else is refused here:
             // the sums and the stored rows both take that for granted.

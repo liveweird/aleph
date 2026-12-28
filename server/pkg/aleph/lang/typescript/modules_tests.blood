@@ -1,0 +1,136 @@
+namespace aleph.lang.typescript
+
+/// `line path as alias` of every import, with what it brings and the kind of its reference.
+priv fn import_rows(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..facts.imports.len() {
+        let one = facts.imports[i].clone()
+        let row = "${one.line} ${std.text.join(one.path, " > ")}"
+        if one.alias != "" { row.push(" as ${one.alias}") }
+        if one.is_wildcard { row.push(" *") }
+        if !one.binds { row.push(" (binds nothing)") }
+        for r in facts.references {
+            if r.import != .Some(i) { continue }
+            let from = if r.source is .Some(s) { " in ${facts.declarations[s].name}" } else { "" }
+            row.push(" ${r.kind.replace("typescript.", "")}$from")
+        }
+        out.push(row)
+    }
+    out
+}
+
+/// `line name = what it offers` of every export.
+priv fn export_rows(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in facts.exports {
+        let what = "a value"
+        if e.declaration is .Some(d) { what = "${facts.declarations[d].kind.replace("typescript.", "")} ${facts.declarations[d].name}" }
+        if e.import is .Some(i) { what = "import ${std.text.join(facts.imports[i].path, " > ")}" }
+        out.push("${e.line} ${if e.name == "" { "*" } else { e.name }} = $what")
+    }
+    out
+}
+
+test "imports and exports are read in every form" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("typescript/modules.ts")?
+        assert findings(facts) == []
+        assert import_rows(facts) == [
+            "1 ./setup (binds nothing) imports",
+            "2 ./theme > default as theme imports",
+            "3 ../api/client as api * imports",
+            "4 @scope/ui/button > Button imports",
+            "4 @scope/ui/button > Props as ButtonProps imports_type",
+            "4 @scope/ui/button > helper as assist imports",
+            "4 @scope/ui/button > default as fallback imports",
+            "5 ./user > User imports_type",
+            "6 ./settings > default as Settings imports_type",
+            "7 ./both > default as both imports",
+            "7 ./both > extra imports",
+            "8 ./app.module.css > default as styles",
+            "9 ./worker.ts?worker > default as workerUrl",
+            "10 ./data.json > default as data",
+            "11 fs as fs * imports",
+            "13 node:path > join (binds nothing) reexports",
+            "13 node:path > Path (binds nothing) reexports",
+            "14 ./everything * (binds nothing) reexports",
+            "15 ./shapes * (binds nothing) reexports",
+            "16 ./main > default (binds nothing) reexports",
+            "17 ./main > default (binds nothing) reexports",
+            "23 ./lazy (binds nothing) imports_dynamically in run",
+        ]
+        assert export_rows(facts) == [
+            "13 join = import node:path > join",
+            "13 FilePath = import node:path > Path",
+            "14 * = import ./everything",
+            "15 shapes = import ./shapes",
+            "16 default = import ./main > default",
+            "17 Main = import ./main > default",
+            "20 Name = type_alias Name",
+            "25 shared = variable secret",
+            "25 run = function run",
+            "25 colours = import ./theme > default",
+            "25 Name2 = interface Name2",
+            "25 Name2 = variable Name2",
+            "25 missing = a value",
+            "26 default = function run",
+        ]
+    }
+}
+
+test "a default export is a declaration without a name, or one that has it, or a value" {
+    provide { std.sys.SystemFs } {
+        let called = sample("typescript/default_function.ts")?
+        assert findings(called) == []
+        assert rows(called) == [
+            "1-1 function default (string) <  [Public Static] {export default}",
+        ]
+        assert export_rows(called) == [
+            "1 default = function default",
+        ]
+        let arrow = sample("typescript/default_arrow.ts")?
+        assert findings(arrow) == []
+        assert rows(arrow) == [
+            "1-1 function default (string) <  [Public Static] {async export default}",
+        ]
+        assert export_rows(arrow) == [
+            "1 default = function default",
+        ]
+        let type_of = sample("typescript/default_class.ts")?
+        assert findings(type_of) == []
+        assert rows(type_of) == [
+            "1-1 class default <  [Public] {export default}",
+            "1-1 method run < default [Public]",
+        ]
+        assert export_rows(type_of) == [
+            "1 default = class default",
+        ]
+        let value = sample("typescript/default_value.ts")?
+        assert findings(value) == []
+        assert rows(value) == []
+        assert export_rows(value) == [
+            "1 default = a value",
+        ]
+        let equals = sample("typescript/equals.ts")?
+        assert findings(equals) == []
+        assert rows(equals) == [
+            "1-1 class Old <  [Public]",
+            "1-1 method run < Old [Public]",
+        ]
+        assert export_rows(equals) == [
+            "2 default = class Old",
+        ]
+    }
+}
+
+test "an asset is known by its ending or by what asks a bundler for it" {
+    for specifier in ["./app.css", "./logo.svg?react", "../data.json", "./worker.ts?worker", "pkg/style.css"] { assert is_asset(specifier) }
+    for specifier in ["./app", "./app.ts", "react", "./css", "chart.js/auto"] { assert !is_asset(specifier) }
+}
+
+test "a name declared again and again is offered as often as it can be told apart" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("typescript/crowded.ts")?
+        assert facts.declarations.len() == 40 && facts.exports.len() == 2 * (aleph.core.MAX_CANDIDATES + 1)
+    }
+}

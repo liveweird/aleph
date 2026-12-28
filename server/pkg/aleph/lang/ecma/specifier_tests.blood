@@ -1,0 +1,107 @@
+namespace aleph.lang.ecma
+
+priv fn files_of(paths: [str]) -> std.BTreeMap<str, u64> {
+    let out: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in 0..paths.len() { out.insert(paths[i].clone(), i) }
+    out
+}
+
+/// What the specifier means in the file, in words: the paths of the files that fit, `outside` with
+/// the package, `crowd` or `nothing`.
+priv fn means(paths: [str], importer: str, specifier: str) -> str {
+    let dependencies: std.BTreeMap<str, std.BTreeSet<str>> = std.BTreeMap.new()
+    let root: std.BTreeSet<str> = std.BTreeSet.new()
+    let _ = root.insert("root-only")
+    let web: std.BTreeSet<str> = std.BTreeSet.new()
+    for name in ["react", "@tanstack/query", "@types/lodash", "@acme/ui", "events"] { let _ = web.insert(name.clone()) }
+    dependencies.insert("", root)
+    dependencies.insert("web", web)
+    let own: std.BTreeSet<str> = std.BTreeSet.new()
+    let _ = own.insert("@acme/ui")
+    match destination_of(specifier, importer, files_of(paths), dependencies, own) {
+        .Files(found) => {
+            let out: Vec<str> = []
+            for f in found { out.push(paths[f].clone()) }
+            std.text.join(out, " ")
+        },
+        .Crowd => "crowd",
+        .Outside(package) => "outside $package",
+        .Nothing => "nothing",
+    }
+}
+
+test "a relative specifier is read from the directory of the importing file" {
+    let paths = ["a/b/x.ts", "a/x.tsx", "x.js", "a/b/index.ts", "a/index.d.ts", "index.mjs", "a/b/y.d.ts"]
+    assert means(paths, "a/b/f.ts", "./x") == "a/b/x.ts"
+    assert means(paths, "a/b/f.ts", "../x") == "a/x.tsx"
+    assert means(paths, "a/b/f.ts", "../../x") == "x.js"
+    assert means(paths, "a/b/f.ts", "./y") == "a/b/y.d.ts"
+    assert means(paths, "a/b/f.ts", "../../../x") == "nothing"
+    assert means(paths, "a/b/f.ts", ".././b/./x") == "a/b/x.ts"
+    assert means(paths, "a/b/f.ts", "./x?raw") == "a/b/x.ts"
+    assert means(paths, "a/b/f.ts", "./x#part") == "a/b/x.ts"
+    assert means(paths, "a/b/f.ts", ".") == "a/b/index.ts"
+    assert means(paths, "a/b/f.ts", "./") == "a/b/index.ts"
+    assert means(paths, "a/b/f.ts", "..") == "a/index.d.ts"
+    assert means(paths, "a/b/f.ts", "../..") == "index.mjs"
+    assert means(paths, "a/f.ts", "./b") == "a/b/index.ts"
+    assert means(paths, "a/b/f.ts", "./missing") == "nothing"
+}
+
+test "the path as written comes before an ending, an ending before an index, and a compiled name last" {
+    let paths = ["s/a.js", "s/a.ts", "s/a/index.ts", "s/b.ts", "s/b/index.ts", "s/c/index.ts", "s/d.ts"]
+    assert means(paths, "s/f.ts", "./a.js") == "s/a.js"
+    assert means(paths, "s/f.ts", "./a") == "s/a.ts s/a.js"
+    assert means(paths, "s/f.ts", "./b") == "s/b.ts"
+    assert means(paths, "s/f.ts", "./c") == "s/c/index.ts"
+    assert means(paths, "s/f.ts", "./d.js") == "s/d.ts"
+    // A directory is not the file beside it.
+    assert means(paths, "s/f.ts", "./b/") == "s/b/index.ts"
+}
+
+test "a compiled name is found in what it is compiled from, and only there" {
+    let paths = ["a.tsx", "b.tsx", "c.mts", "d.cts", "e.ts", "g.ts", "g.tsx"]
+    assert means(paths, "f.ts", "./a.js") == "a.tsx"
+    assert means(paths, "f.ts", "./b.jsx") == "b.tsx"
+    assert means(paths, "f.ts", "./c.mjs") == "c.mts"
+    assert means(paths, "f.ts", "./d.cjs") == "d.cts"
+    assert means(paths, "f.ts", "./e.jsx") == "nothing"
+    assert means(paths, "f.ts", "./e.mjs") == "nothing"
+    assert means(paths, "f.ts", "./g.js") == "g.ts g.tsx"
+}
+
+test "more files than can be told apart are a crowd" {
+    let paths: Vec<str> = []
+    for ending in source_endings() { paths.push("m$ending") }
+    assert means(paths.view_of(), "f.ts", "./m") == "crowd"
+    let fewer: Vec<str> = []
+    for i in 0..8 { fewer.push("m${source_endings()[i]}") }
+    assert means(fewer.view_of(), "f.ts", "./m").split(" ").len() == 8
+}
+
+test "a bare specifier is outside only where something shows it" {
+    let none: Vec<str> = []
+    let paths = none.view_of()
+    assert means(paths, "web/src/a.ts", "react") == "outside react"
+    assert means(paths, "web/src/a.ts", "react/jsx-runtime") == "outside react"
+    assert means(paths, "web/src/a.ts", "@tanstack/query/build") == "outside @tanstack/query"
+    assert means(paths, "web/src/a.ts", "lodash/fp") == "outside lodash"
+    assert means(paths, "web/a.ts", "@types/lodash") == "outside @types/lodash"
+    assert means(paths, "web/a.ts", "node:fs/promises") == "outside node:fs"
+    assert means(paths, "web/a.ts", "node:sqlite") == "outside node:sqlite"
+    assert means(paths, "web/a.ts", "fs/promises") == "outside node:fs"
+    // A package that has the name of one of these is meant where it is depended on.
+    assert means(paths, "web/a.ts", "events") == "outside events"
+    assert means(paths, "lib/a.ts", "events") == "outside node:events"
+    // A package of this repository is not outside it.
+    assert means(paths, "web/a.ts", "@acme/ui/button") == "nothing"
+    // What a package file further up names is installed there, and found from here.
+    assert means(paths, "web/a.ts", "root-only") == "outside root-only"
+    assert means(paths, "lib/a.ts", "root-only") == "outside root-only"
+    assert means(paths, "web/src/a.ts", "root-only") == "outside root-only"
+    assert means(paths, "web/src/a.ts", "react?url") == "outside react"
+    assert means(paths, "lib/a.ts", "react") == "nothing"
+    for specifier in ["#internal", "@/components/x", "~/x", "/abs", "@tanstack", "@scope/", "", "node:", "vue"] {
+        assert means(paths, "web/a.ts", specifier) == "nothing"
+    }
+}

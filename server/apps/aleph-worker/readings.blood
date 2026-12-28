@@ -8,7 +8,7 @@ namespace aleph_worker
 ///
 /// The keys of the pieces are those a plugin gives its declarations, so a plugin that names one differently
 /// asks for it too: otherwise the elements of a new revision are not found among the pieces.
-pub const HISTORY_RULES: i64 = 2
+pub const HISTORY_RULES: i64 = 3
 
 /// The commits read together, and the changes that are enough for one round.
 priv const READ_COMMITS: i64 = 100
@@ -67,15 +67,24 @@ priv struct Reading {
 
 /// A source file of a commit, by the place of its change. A side it does not have is None. `earlier` is the
 /// place of the change that has the path it was at before.
-priv struct Pair { at: u64, earlier: u64, language: str, before: Option<str>, after: Option<str> }
+///
+/// One grammar reads both sides, that of the path the change has: what two versions are compared by
+/// names the nodes as their grammar does, so versions read by two grammars would differ throughout.
+priv struct Pair { at: u64, earlier: u64, language: str, grammar: str, before: Option<str>, after: Option<str> }
+
+/// The pair of a change whose file `reader` reads.
+priv fn pair_read_by(reader: aleph.core.SourceReader, at: u64, earlier: u64, before: Option<str>, after: Option<str>) -> Pair {
+    Pair {
+        at, earlier, language: reader.plugin.clone(), grammar: reader.grammar.clone(), before: before.clone(), after: after.clone(),
+    }
+}
 
 /// The files a package manager writes, beside those the plugins name. Nobody edits one by hand.
-priv const LOCK_FILES: [str; 11] = [
-    "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "Cargo.lock", "poetry.lock", "uv.lock",
-    "Gemfile.lock", "composer.lock", "go.sum", "package.lock",
+priv const LOCK_FILES: [str; 7] = [
+    "Cargo.lock", "poetry.lock", "uv.lock", "Gemfile.lock", "composer.lock", "go.sum", "package.lock",
 ]
 
-/// What the names of such files end in, by the plugins.
+/// The names of such files that the plugins give, and what others end in.
 priv fn lock_endings() -> Vec<str> {
     let out: Vec<str> = []
     for plugin in aleph.plugins.all() { for end in plugin.lock_files { out.push(end.clone()) } }
@@ -84,7 +93,9 @@ priv fn lock_endings() -> Vec<str> {
 
 priv fn is_lock_file(path: str, endings: Vec<str>) -> bool {
     if is_one(file_name(path), LOCK_FILES) { return true }
-    for end in endings { if std.text.ends_with(path, end) { return true } }
+    for end in endings {
+        if file_name(path) == end || (std.text.starts_with(end, ".") && std.text.ends_with(path, end)) { return true }
+    }
     false
 }
 
@@ -95,7 +106,7 @@ pub fn Duty.read_commits(mut duty: Duty, signals: std.sys.SignalWatcher, mut run
     let back: std.BTreeSet<i64> = std.BTreeSet.new()
     for id in ended.gone { let _ = gone.insert(id) }
     for id in ended.back { let _ = back.insert(id) }
-    let languages = comparable()
+    let readers = aleph.core.source_readers(aleph.plugins.all().view_of())
     let endings = lock_endings()
     let prints = Prints.new()
     let repository = running.claim.repository
@@ -129,7 +140,7 @@ pub fn Duty.read_commits(mut duty: Duty, signals: std.sys.SignalWatcher, mut run
         duty.load_changes(signals, mut running, compared, places, mut batch)?
         for i in 0..batch.len() {
             duty.find_moves(signals, mut running, mut opened, mut batch[i], until)?
-            plan_reading(mut batch[i], languages, endings)
+            plan_reading(mut batch[i], readers, endings)
         }
         let first: u64 = 0
         while first < batch.len() {
@@ -241,14 +252,14 @@ priv fn oid_at(id: str) -> git.Oid fails { NoHistory } {
 }
 
 /// Says what needs no reading of a file, and which versions have to be read.
-priv fn plan_reading(mut reading: Reading, languages: Vec<(str, str)>, endings: Vec<str>) {
+priv fn plan_reading(mut reading: Reading, readers: Vec<aleph.core.SourceReader>, endings: Vec<str>) {
     // Where each new file came from, by its place, and the old ones that are the other side of a pair.
     let sources: std.BTreeMap<u64, u64> = std.BTreeMap.new()
     let taken: std.BTreeSet<u64> = std.BTreeSet.new()
     for pair in reading.moved {
         sources.insert(pair.to, pair.from)
-        let language = language_at(languages, reading.changes[pair.to].path) ?? ""
-        if is_in(languages, reading.changes[pair.from].path, language) { taken.insert(pair.from) }
+        let .Some(found) = comparable_at(readers, reading.changes[pair.to].path) else { continue }
+        if is_in(readers, reading.changes[pair.from].path, readers[found].plugin) { taken.insert(pair.from) }
     }
     for at in 0..reading.changes.len() {
         if reading.changes[at].entry != "FILE" { continue }
@@ -256,10 +267,10 @@ priv fn plan_reading(mut reading: Reading, languages: Vec<(str, str)>, endings: 
             reading.natures.insert(at, .LockFile)
             continue
         }
-        let language = language_at(languages, reading.changes[at].path)
+        let found = comparable_at(readers, reading.changes[at].path)
         if reading.changes[at].kind == "DELETED" {
-            if language is .Some(known) && !taken.contains(at) {
-                reading.pairs.push(Pair { at, earlier: at, language: known.clone(), before: reading.changes[at].before_oid.clone(), after: .None })
+            if found is .Some(known) && !taken.contains(at) {
+                reading.pairs.push(pair_read_by(readers[known], at, at, reading.changes[at].before_oid.clone(), .None))
             }
             continue
         }
@@ -272,13 +283,13 @@ priv fn plan_reading(mut reading: Reading, languages: Vec<(str, str)>, endings: 
                 // Only its mode is another.
                 if place == at { continue }
             }
-            let .Some(known) = language else { continue }
-            if is_in(languages, reading.changes[place].path, known) {
-                reading.pairs.push(Pair { at, earlier: place, language: known.clone(), before, after })
+            let .Some(known) = found else { continue }
+            if is_in(readers, reading.changes[place].path, readers[known].plugin) {
+                reading.pairs.push(pair_read_by(readers[known], at, place, before, after))
                 continue
             }
         }
-        if language is .Some(known) { reading.pairs.push(Pair { at, earlier: at, language: known.clone(), before: .None, after }) }
+        if found is .Some(known) { reading.pairs.push(pair_read_by(readers[known], at, at, .None, after)) }
     }
 }
 

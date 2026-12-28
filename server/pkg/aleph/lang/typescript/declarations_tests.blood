@@ -1,0 +1,359 @@
+namespace aleph.lang.typescript
+
+/// The corpus is beside this package, a folder for each grammar; a test starts in the workspace root.
+priv const CORPUS: str = "pkg/aleph/lang/typescript/testdata"
+
+/// The facts of one corpus file, from the stream the parser wrote for it. `file` is its folder and name.
+priv fn sample(file: str) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
+} { read_as(file, 0)? }
+
+/// As `sample`, with every node given the symbol so many places further: a tree the grammar never makes.
+priv fn read_as(file: str, step: u64) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
+} {
+    let parts = file.split("/")
+    let source = std.sys.Fs.read("$CORPUS/${parts[0]}/corpus/${parts[1]}")?
+    let stream = std.sys.Fs.read("$CORPUS/${parts[0]}/golden/header.syntax")?
+    let stem = parts[1].split(".")[0].clone()
+    for b in std.sys.Fs.read("$CORPUS/${parts[0]}/golden/$stem.syntax")? { stream.push(b) }
+    let text = shuffled(stream, step)
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, source.len())
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    let done: Vec<aleph.core.SyntaxTree> = []
+    let bytes: [u8] = text
+    reader.push(bytes, mut done)?
+    reader.finish()?
+    let symbols = Symbols.new(reader.grammar)?
+    let tree = done.pop()?
+    extract(symbols, parts[1], move source, move tree)?
+}
+
+priv fn shuffled(stream: Vec<u8>, step: u64) -> str {
+    let whole = std.text.from_utf8_lossy(stream.view_of())
+    if step == 0 { return whole }
+    let out: Vec<str> = []
+    for line in whole.split("\n") {
+        let cells = line.split("\t")
+        if cells.len() < 3 || cells[0] != "N" {
+            out.push(line.clone())
+            continue
+        }
+        let symbol = std.text.parse_u64(cells[2]) ?? 0
+        if symbol != 65535 { let _ = cells.replace(2, "${(symbol + step) % 350}") ?? "" }
+        out.push(std.text.join(cells, "\t"))
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn written(signature: aleph.core.Signature) -> str {
+    let out = ""
+    if signature.type_parameters.len() > 0 { out.push("<${std.text.join(signature.type_parameters, ",")}>") }
+    if signature.parameters.len() > 0 {
+        let values: Vec<str> = []
+        for p in signature.parameters {
+            let many = if p.is_variadic { "..." } else { "" }
+            let default_mark = if p.has_default { "=" } else { "" }
+            values.push("$many${p.type_text}$default_mark")
+        }
+        out.push(" (${std.text.join(values, "; ")})")
+    }
+    if signature.result != "" { out.push(" : ${signature.result}") }
+    if signature.bounds.len() > 0 { out.push(" where ${std.text.join(signature.bounds, ",")}") }
+    out
+}
+
+/// `lines kind name(detail) < holder [properties] {modifiers}`, one row for each declaration.
+priv fn rows(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in facts.declarations {
+        let holder = if d.parent is .Some(p) { facts.declarations[p].name.clone() } else { "" }
+        let cells: Vec<str> = []
+        if d.properties.visibility is .Some(v) { cells.push("$v".replace("Visibility.", "")) }
+        if d.properties.abstractness is .Some(a) { cells.push("$a".replace("Abstractness.", "")) }
+        if d.properties.is_mutable is .Some(m) { cells.push(if m { "Var" } else { "Val" }) }
+        if d.properties.is_static == .Some(true) { cells.push("Static") }
+        if d.origin is .Generated { cells.push("Generated") }
+        let words = if d.modifiers.len() > 0 { " {${std.text.join(d.modifiers, " ")}}" } else { "" }
+        let kind = d.kind.replace("typescript.", "")
+        out.push("${d.line_start}-${d.line_end} $kind ${d.name}${written(d.signature)} < $holder [${std.text.join(cells, " ")}]$words")
+    }
+    out
+}
+
+priv fn findings(facts: aleph.core.FileFacts) -> Vec<str> { aleph.core.check_file([manifest()], facts) }
+
+test "types, callables and values of every kind are read with what they say of themselves" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("typescript/kinds.ts")?
+        assert findings(facts) == []
+        assert rows(facts) == [
+            "3-3 variable LIMIT <  [Public Val Static] {export}",
+            "4-4 variable low <  [Private Val Static]",
+            "4-4 variable top <  [Private Val Static]",
+            "4-4 variable others <  [Private Val Static]",
+            "5-5 variable first <  [Private Var Static]",
+            "5-5 variable second <  [Private Var Static]",
+            "6-6 variable current : string | undefined <  [Public Var Static] {export}",
+            "8-15 interface Port<T> where T:object <  [Public Abstract] {export}",
+            "9-9 property name : string < Port [Public Abstract Val] {readonly}",
+            "10-10 property note : string < Port [Public Abstract Var]",
+            "11-11 property quoted name : number < Port [Public Abstract Var]",
+            "12-12 method send (T; number=) : Promise<void> < Port [Public Abstract]",
+            "17-17 type_alias Shape : { kind: \"circle\"; radius: number } | { kind: \"square\"; side: number } <  [Public] {export}",
+            "18-18 type_alias Pair<A,B> : [A, B] <  [Private]",
+            "20-20 enum Level <  [Public] {export}",
+            "20-20 enum_member Low < Level [Public Val Static]",
+            "20-20 enum_member High < Level [Public Val Static]",
+            "20-20 enum_member very high < Level [Public Val Static]",
+            "21-21 enum Flag <  [Private] {const}",
+            "21-21 enum_member On < Flag [Public Val Static]",
+            "23-48 class Account<T> where T:Money <  [Public Abstract] {abstract export}",
+            "24-24 property count < Account [Public Var Static] {static}",
+            "25-25 property #limit : number < Account [Private Val Static] {static readonly}",
+            "26-26 property balance : number < Account [Private Var] {private}",
+            "27-27 property owner : string < Account [Subtypes Val] {protected readonly}",
+            "28-28 property tag : string < Account [Public Var] {declare}",
+            "29-29 property handler < Account [Public Var]",
+            "31-31 constructor constructor (string; any=; number) < Account [Public]",
+            "31-31 property id : string < Account [Public Val] {readonly}",
+            "31-31 property limit < Account [Private Var] {private}",
+            "33-36 property total : number < Account [Public Var]",
+            "37-37 property fixed < Account [Public Val]",
+            "41-41 method find (string | number) : T < Account [Public]",
+            "43-43 method pages (number=; ...string[]) : AsyncGenerator<T> < Account [Subtypes] {protected async generator}",
+            "44-44 method of (Options; number[]) : void < Account [Public Static] {static}",
+            "45-45 method close : void < Account [Public Abstract] {abstract}",
+            "46-46 method [\"computed\" + 1] < Account [Public]",
+            "47-47 method #secret < Account [Private]",
+            "52-52 function parse (string; any=) : Shape <  [Public Static] {export}",
+            "54-54 function isShape (unknown) : value is Shape <  [Private Static]",
+            "56-56 function stream<T> (AsyncIterable<T>) <  [Public Static] {async generator export}",
+            "58-58 function toMoney (number; any=) : Promise<Money> <  [Public Static] {async export}",
+            "58-58 function other (any) <  [Public Static] {export}",
+            "59-59 function legacy (string) <  [Private Static]",
+            "60-60 function outside (string) : void <  [Private Static]",
+            "61-61 variable later : Money <  [Private Var Static]",
+        ]
+        assert export_rows(facts) == [
+            "3 LIMIT = variable LIMIT",
+            "6 current = variable current",
+            "8 Port = interface Port",
+            "17 Shape = type_alias Shape",
+            "20 Level = enum Level",
+            "23 Account = class Account",
+            "52 parse = function parse",
+            "56 stream = function stream",
+            "58 toMoney = function toMoney",
+            "58 other = function other",
+        ]
+    }
+}
+
+test "what stands in code, in an object and in a class without a name is told apart" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("typescript/nested.ts")?
+        assert findings(facts) == []
+        assert rows(facts) == [
+            "1-14 function outer (number) <  [Public Static] {export}",
+            "3-6 function helper (string) < outer [Private]",
+            "4-4 interface Row < helper [Private Abstract]",
+            "4-4 property id : number < Row [Public Abstract Var]",
+            "7-10 class Inner < outer [Private]",
+            "8-8 property id < Inner [Public Var]",
+            "9-9 method run < Inner [Public]",
+            "9-9 type_alias Deep : string < run [Private]",
+            "11-11 function inArrow < outer [Private]",
+            "12-12 enum Mode < outer [Private]",
+            "12-12 enum_member A < Mode [Public Val Static]",
+            "16-20 variable table <  [Private Val Static]",
+            "17-17 function inMethod < table [Private]",
+            "22-22 variable Anonymous <  [Private Val Static]",
+            "24-26 class Holder <  [Private]",
+            "25-25 method build < Holder [Public]",
+            "30-30 function inBlock <  [Private]",
+            "35-35 variable inSpace <  [Public Val Static] {export}",
+            "36-36 function make <  [Public Static] {export}",
+            "39-39 interface Window <  [Private Abstract]",
+            "39-39 property app : string < Window [Public Abstract Var]",
+            "42-42 function given : void <  [Public Static] {export}",
+        ]
+        assert export_rows(facts) == [
+            "1 outer = function outer",
+        ]
+    }
+}
+
+test "a file with JSX and one of plain JavaScript are read alike" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("tsx/component.tsx")?
+        assert findings(facts) == []
+        assert rows(facts) == [
+            "4-4 type_alias Props : { title: string; open?: boolean } <  [Private]",
+            "7-15 function Panel (Props) <  [Public Static] {export}",
+            "17-17 function Row<T> ({ item: T }) <  [Public Static] {export}",
+            "18-18 variable Wrapped <  [Public Val Static] {export}",
+        ]
+        assert import_rows(facts) == [
+            "1 react > memo imports",
+            "1 react > useState imports",
+            "2 ./Card > default as Card imports",
+        ]
+        assert export_rows(facts) == [
+            "7 Panel = function Panel",
+            "17 Row = function Row",
+            "18 Wrapped = variable Wrapped",
+            "19 default = function Panel",
+        ]
+        let script = sample("tsx/script.js")?
+        assert findings(script) == []
+        assert rows(script) == [
+            "1-1 variable path <  [Private Val Static]",
+            "2-2 function add (any; any=; ...any) <  [Public Static] {export}",
+            "3-6 class Store <  [Public] {export}",
+            "4-4 property #items < Store [Private Var]",
+            "5-5 method add (any) < Store [Public]",
+            "7-7 variable old <  [Private Var Static]",
+            "7-7 variable older <  [Private Var Static]",
+        ]
+        assert export_rows(script) == [
+            "2 add = function add",
+            "3 Store = class Store",
+            "8 default = a value",
+        ]
+        assert rows(sample("tsx/empty.jsx")?) == []
+    }
+}
+
+test "a comment at the top marks a file as generated" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("typescript/generated.ts")?
+        assert facts.origin == .Generated && rows(facts) == [
+            "5-5 interface Paths <  [Public Abstract Generated] {export}",
+            "5-5 property a : string < Paths [Public Abstract Var Generated]",
+        ]
+    }
+}
+
+test "text the grammar cannot take keeps what can be read" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("typescript/broken.ts")?
+        assert facts.status == .Faulty && findings(facts) == []
+        assert rows(facts) == [
+            "1-1 function before <  [Public Static] {export}",
+        ]
+    }
+}
+
+priv fn keys_of(file: str) -> Vec<str> needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
+} {
+    aleph.core.declaration_keys(aleph.core.categories_of([manifest()]), sample(file)?.declarations)
+}
+
+// History follows elements by these: a change here renames rows in every stored revision.
+test "the keys of the corpus are pinned" {
+    provide { std.sys.SystemFs } {
+        assert keys_of("typescript/kinds.ts")? == [
+            "value:LIMIT", "value:low", "value:top", "value:others", "value:first", "value:second", "value:current",
+            "type:Port", "type:Port|value:name", "type:Port|value:note", "type:Port|value:quoted name",
+            "type:Port|callable:send(T,number)", "type:Shape", "type:Pair", "type:Level", "type:Level|value:Low",
+            "type:Level|value:High", "type:Level|value:very high", "type:Flag", "type:Flag|value:On", "type:Account",
+            "type:Account|value:count", "type:Account|value:%23limit", "type:Account|value:balance",
+            "type:Account|value:owner", "type:Account|value:tag", "type:Account|value:handler",
+            "type:Account|constructor:(string,any,number)", "type:Account|value:id", "type:Account|value:limit",
+            "type:Account|value:total", "type:Account|value:fixed", "type:Account|callable:find(string %7C number)",
+            "type:Account|callable:pages(number,string[]...)", "type:Account|callable:of(Options,number[])",
+            "type:Account|callable:close()", "type:Account|callable:[\"computed\" + 1]()",
+            "type:Account|callable:%23secret()", "callable:parse(string,any)", "callable:isShape(unknown)",
+            "callable:stream(AsyncIterable<T>)", "callable:toMoney(number,any)", "callable:other(any)",
+            "callable:legacy(string)", "callable:outside(string)", "value:later",
+        ]
+        assert keys_of("typescript/nested.ts")? == [
+            "callable:outer(number)", "callable:outer(number)|callable:helper(string)",
+            "callable:outer(number)|callable:helper(string)|type:Row",
+            "callable:outer(number)|callable:helper(string)|type:Row|value:id", "callable:outer(number)|type:Inner",
+            "callable:outer(number)|type:Inner|value:id", "callable:outer(number)|type:Inner|callable:run()",
+            "callable:outer(number)|type:Inner|callable:run()|type:Deep",
+            "callable:outer(number)|callable:inArrow()", "callable:outer(number)|type:Mode",
+            "callable:outer(number)|type:Mode|value:A", "value:table", "value:table|callable:inMethod()",
+            "value:Anonymous", "type:Holder", "type:Holder|callable:build()", "callable:inBlock()", "value:inSpace^Space",
+            "callable:make()^Space", "type:Window^global", "type:Window^global|value:app", "callable:given()^\"outside\"",
+        ]
+    }
+}
+
+test "laying a file out anew and writing comments changes no key and no signature" {
+    provide { std.sys.SystemFs } {
+        let before = sample("typescript/layout.ts")?
+        let after = sample("typescript/layout_other.ts")?
+        assert keys_of("typescript/layout.ts")? == keys_of("typescript/layout_other.ts")?
+        assert before.declarations.len() == 2
+        for i in 0..before.declarations.len() {
+            assert before.declarations[i].signature == after.declarations[i].signature
+            assert before.declarations[i].line_end != after.declarations[i].line_end
+        }
+        assert written(after.declarations[0].signature)
+            == " ({ text: string; to?: string[] }; \"a\" | \"b\"; (x: number) => void) : Map<string, Array<number>>"
+    }
+}
+
+test "every element kind of the table is read from the corpus" {
+    provide { std.sys.SystemFs } {
+        let found: std.BTreeSet<str> = std.BTreeSet.new()
+        let facts = sample("typescript/kinds.ts")?
+        let _ = found.insert(facts.file_kind.clone())
+        for d in facts.declarations { let _ = found.insert(d.kind.clone()) }
+        for kind in manifest().element_kinds { assert found.contains(kind.id) }
+    }
+}
+
+test "a file that was not read says so" {
+    provide { std.sys.SystemFs } {
+        let stream = std.sys.Fs.read("$CORPUS/tsx/golden/header.syntax")?
+        for b in std.bytes.of_str("F\t1\t10\nE\t1\ttoo_deep\t0\t0\nZ\t1\n") { stream.push(b) }
+        let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+        sizes.insert(1, 10)
+        let reader = aleph.core.SyntaxReader.new(move sizes)
+        let done: Vec<aleph.core.SyntaxTree> = []
+        reader.push(stream.view_of(), mut done)?
+        let symbols = Symbols.new(reader.grammar)?
+        let tree = done.pop()?
+        let source: Vec<u8> = std.bytes.of_str("let a = 1;")
+        let facts = extract(symbols, "a.tsx", move source, move tree)?
+        assert facts.status == .TooDeep && facts.declarations.len() == 0 && facts.exports.len() == 0
+    }
+}
+
+test "a tree the grammar would never give is read without a trap, into sound facts" {
+    provide { std.sys.SystemFs } {
+        for step in 1..45 {
+            assert findings(read_as("typescript/kinds.ts", step * 7)?) == []
+            assert findings(read_as("typescript/modules.ts", step * 7)?) == []
+            assert findings(read_as("tsx/component.tsx", step * 7)?) == []
+        }
+    }
+}
+
+test "what a block declares is marked, a namespace is in the key, and two accessors apart are one line each" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("typescript/enclosed.ts")?
+        let keys = aleph.core.declaration_keys(aleph.core.categories_of([manifest()]), facts.declarations)
+        let rows: Vec<str> = []
+        for i in 0..facts.declarations.len() {
+            let mark = if facts.shapes[i].is_enclosed { " enclosed" } else { "" }
+            rows.push("${facts.declarations[i].line_start}-${facts.declarations[i].line_end} ${keys[i]}$mark")
+        }
+        assert rows == [
+            "4-4 callable:Panel() enclosed", "6-6 callable:fetch() enclosed", "6-6 type:Circle enclosed",
+            "7-7 callable:load()", "8-8 callable:Close()^Alpha enclosed", "8-8 callable:make()^Alpha enclosed",
+            "8-8 callable:make()^Alpha.Deep enclosed", "9-9 callable:make()^Beta enclosed",
+            "12-12 callable:print(string)", "13-13 callable:outer()", "13-13 callable:outer()|callable:print()",
+            "15-15 type:Base", "16-27 type:Kept", "17-17 type:Kept|callable:run()", "18-18 type:Kept|callable:go()",
+            "19-19 type:Kept|callable:make()", "20-20 type:Kept|callable:call()", "22-22 type:Kept|value:size",
+            "23-23 type:Kept|callable:other()", "25-26 type:Kept|value:near", "28-28 value:D", "29-29 type:Level",
+            "29-29 type:Level|value:D", "29-29 type:Level|value:F",
+        ]
+    }
+}

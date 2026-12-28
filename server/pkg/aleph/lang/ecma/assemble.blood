@@ -1,0 +1,137 @@
+/// Puts what the languages of the platform read from each file together into the elements of a
+/// revision: packages, directories, files and declarations, each with a key that history can
+/// follow. How keys are built: `.claude/docs/plugins.md`.
+namespace aleph.lang.ecma
+
+/// The most packages a repository may have. Each becomes an element.
+const MAX_PACKAGES: u64 = 10_000
+/// The name of the repository's top, as a package or as a directory.
+const TOP: str = "(root)"
+
+priv struct Containers {
+    /// The element of each package of the layout.
+    packages: Vec<u64>,
+    /// What holds the files under no package, once there is one.
+    loose: Option<u64>,
+    /// By the module's element and the directory.
+    directories: std.BTreeMap<str, u64>,
+}
+
+priv fn mark_generated(mut element: aleph.core.Element, directory: str) {
+    if in_generated_directory(directory) { element.origin = .Generated }
+}
+
+priv fn add_packages(plan: Layout, texts: [PackageFile], mut out: aleph.core.Assembly) -> Vec<u64> {
+    let by_directory: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in 0..texts.len() {
+        let directory = directory_of(texts[i].path)
+        if is_package_file(texts[i].path) && !by_directory.contains(directory) { by_directory.insert(directory, i) }
+    }
+    let elements: Vec<u64> = []
+    for i in 0..plan.packages.len() {
+        let directory = plan.packages[i].clone()
+        let name = if directory == "" { TOP } else { last_part(directory) }
+        let qualified = if directory == "" { TOP } else { directory.clone() }
+        let parent: Option<u64> = if plan.parents[i] is .Some(p) { .Some(elements[p]) } else { .None }
+        let key = aleph.core.container_key("ecma.module", directory)
+        let element = aleph.core.container_element(
+            "ecma.npm_package", parent, name, qualified, in_test_directory(directory), key,
+        )
+        mark_generated(mut element, directory)
+        if by_directory.get_cloned(directory) is .Some(at) {
+            let read = read_package_json(texts[at].text)
+            element.detail = aleph.core.element_text(read.name, aleph.core.MAX_DETAIL_TEXT)
+            if read.problem != "" { out.notes.push("${texts[at].path}: ${read.problem}") }
+        }
+        elements.push(out.elements.len())
+        out.elements.push(element)
+    }
+    elements
+}
+
+priv fn loose_element(mut known: Containers, mut out: aleph.core.Assembly) -> u64 {
+    if known.loose is .Some(found) { return found }
+    let index = out.elements.len()
+    let key = aleph.core.container_key("ecma.loose", "")
+    out.elements.push(
+        aleph.core.container_element("ecma.loose_sources", .None, "loose sources", "loose sources", false, key),
+    )
+    known.loose = .Some(index)
+    index
+}
+
+/// What holds the files directly in `directory`, inside the module whose own directory is `top`.
+priv fn directory_element(
+    module: u64, top: str, directory: str, mut known: Containers, mut out: aleph.core.Assembly,
+) -> u64 {
+    let lookup = "$module|$directory"
+    if known.directories.get_cloned(lookup) is .Some(found) { return found }
+    let skipped = if top == "" { 0 } else { top.len() + 1 }
+    let relative = if directory == top { "" } else {
+        let bytes: [u8] = directory
+        std.text.from_utf8_lossy(bytes[skipped..bytes.len()])
+    }
+    let key = aleph.core.element_text(
+        "ecma.directory:${out.elements[module].key}|${aleph.core.key_escaped(relative)}", aleph.core.MAX_KEY,
+    )
+    let is_test = out.elements[module].is_test || in_test_directory(directory)
+    let element = aleph.core.container_element(
+        "ecma.directory", .Some(module), if relative == "" { TOP } else { relative.clone() },
+        if directory == "" { TOP } else { directory.clone() }, is_test, key,
+    )
+    mark_generated(mut element, directory)
+    let index = out.elements.len()
+    out.elements.push(element)
+    known.directories.insert(lookup, index)
+    index
+}
+
+/// The elements of one revision. `texts` are the package files with their text; `paths` may be
+/// every path of the repository, and only package files matter among them; `files` is what the
+/// languages of this platform read, one for each source file, in any order.
+pub fn assemble(
+    plugins: [aleph.core.Plugin], texts: [PackageFile], paths: [str], files: [aleph.core.FileFacts],
+) -> aleph.core.Assembly {
+    let out = aleph.core.Assembly { elements: [], files: [], notes: [] }
+    let categories = aleph.core.categories_of(plugins)
+    // In the order of the paths, so that the same files always give the same elements.
+    let order: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in 0..files.len() {
+        if order.contains(files[i].path) {
+            out.notes.push("${files[i].path} was given twice")
+        } else {
+            order.insert(files[i].path.clone(), i)
+        }
+        out.files.push(aleph.core.FilePlace { file: .None, declarations: [] })
+    }
+    let sources: Vec<str> = []
+    let inputs: Vec<u64> = []
+    for entry in order.entries_cloned() {
+        sources.push(entry.0.clone())
+        inputs.push(entry.1)
+    }
+    let plan = layout(paths, texts, sources)
+    if plan.packages.len() > MAX_PACKAGES {
+        return aleph.core.Assembly { elements: [], files: [], notes: [], over_limit: .Some("MODULES") }
+    }
+    let known = Containers { packages: [], loose: .None, directories: std.BTreeMap.new() }
+    known.packages = add_packages(plan, texts, mut out)
+    for at in 0..inputs.len() {
+        let input = inputs[at]
+        let path = sources[at].clone()
+        let module = 0
+        let top = ""
+        if plan.homes[at] is .Some(p) {
+            module = known.packages[p]
+            top = plan.packages[p].clone()
+        } else {
+            module = loose_element(mut known, mut out)
+        }
+        let holder = directory_element(module, top, directory_of(path), mut known, mut out)
+        let origin: aleph.core.Origin = if is_generated_file(path) { .Generated } else { files[input].origin }
+        let file = aleph.core.add_file_element(files[input], holder, is_test_file(path), origin, mut out)
+        let declarations = aleph.core.add_declaration_elements(categories, files[input], file, "$path::", mut out)
+        out.files[input] = aleph.core.FilePlace { file: .Some(file), declarations }
+    }
+    out
+}

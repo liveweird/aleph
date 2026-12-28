@@ -1,7 +1,7 @@
 # The `aleph-syntax` stream and the parser tool
 
 A parser tool reads source files and writes their concrete syntax trees to standard output. It says what is in the text
-and nothing about what it means: elements, dependencies and metrics are decided in Blood. There is one tool per language;
+and nothing about what it means: elements, dependencies and metrics are decided in Blood. There is one tool per grammar;
 they are built from `tools/aleph-syntax/` around tree-sitter and the pinned grammars.
 
 | Tool | `H` language | Reads |
@@ -9,6 +9,9 @@ they are built from `tools/aleph-syntax/` around tree-sitter and the pinned gram
 | `parse-kotlin` | `kotlin` | Kotlin |
 | `parse-typescript` | `typescript` | TypeScript without JSX, where `<T>x` is a cast and `<T>(x) => x` a function |
 | `parse-tsx` | `tsx` | TypeScript with JSX, and JavaScript, whose syntax it covers |
+
+A language plugin names the tool of each grammar it reads and may read through several
+([plugins.md](plugins.md) "The declaration"). The worker refuses a tool whose `H` language is not that grammar's name.
 
 The golden streams in `tools/aleph-syntax/tests/golden/` are examples: `header.syntax` followed by any one other file
 there is a whole stream. Those of the other two tools are in `tests/typescript/` and `tests/tsx/`.

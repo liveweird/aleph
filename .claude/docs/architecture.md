@@ -9,9 +9,8 @@
   is one thread: long work beats between its steps.
 - The API and the worker talk only through PostgreSQL. The worker records the repositories it finds; the API registers
   one of those and queues its index job (`persistence.md`).
-- **Parser tools** (`tools/`, [syntax-format.md](syntax-format.md)): one per grammar. Kotlin's is in use; the two for TypeScript
-  and JavaScript are built and not called yet.
-  The worker's runner for them (`apps/aleph-worker/parser.blood`) starts them as subprocesses over a batch of files and
+- **Parser tools** (`tools/`, [syntax-format.md](syntax-format.md)): one per grammar: Kotlin's, and two for TypeScript and
+  JavaScript. The worker's runner for them (`apps/aleph-worker/parser.blood`) starts them as subprocesses over a batch of files and
   reads a syntax-tree stream from their standard output. A file that crashes or hangs a tool costs that file, not the
   worker.
 
@@ -26,12 +25,13 @@ kind.
 
 A plugin is a **platform** (modules, packages and name resolution, shared by the languages on it), a **language** or a
 **framework**. Each is a package under `server/pkg/aleph/lang/`; `server/pkg/aleph/plugins/registry.blood` is the only
-file that names them. Shipped: the `jvm` platform and `kotlin`.
+file that names them. Shipped: the platforms `jvm` and `ecma` (npm
+packages), and the languages `kotlin` and `typescript`, which reads JavaScript too.
 
 `aleph.core.validate` checks that the plugins fit together; the API and the worker refuse to start when they do not.
 
 A language reads one file into facts; its platform assembles the facts of all files into elements ([plugins.md](plugins.md)
-"From files to elements"). Both are pure functions that no process calls yet.
+"From files to elements"). Both are pure functions that the worker calls.
 
 The contract, the categories, the kind tables and the steps for adding a language or framework are in
 [plugins.md](plugins.md).

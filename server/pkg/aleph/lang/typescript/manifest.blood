@@ -1,0 +1,124 @@
+/// The kinds of element and dependency TypeScript has, in its own terms. JavaScript is the same language
+/// here: its files are modules of the same system and its constructs a part of these. Packages, folders
+/// and code from outside come from the ECMAScript platform.
+namespace aleph.lang.typescript
+
+pub fn manifest() -> aleph.core.Plugin {
+    aleph.core.Plugin {
+        id: "typescript",
+        role: .Language,
+        version: 1,
+        builds_on: ["ecma"],
+        file_extensions: [".ts", ".mts", ".cts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"],
+        element_kinds: element_kinds(),
+        dependency_kinds: dependency_kinds(),
+        syntax: .Some(aleph.core.SyntaxContract {
+            tool: "parse-typescript", format: "aleph-syntax", version: 1, changes: .Some(change_words()),
+            // `<T>x` is a cast in a file without JSX and the start of an element in one with it.
+            dialects: [
+                dialect("typescript", [".ts", ".mts", ".cts"]), dialect("tsx", [".tsx", ".js", ".jsx", ".mjs", ".cjs"]),
+            ],
+        }),
+        flow_roles: [
+            .Branch, .Alternative, .Otherwise, .Switch, .Case, .Loop, .Handler, .Jump, .Operator, .FurtherOperator,
+            .PassedFunction,
+        ],
+    }
+}
+
+fn dialect(grammar: str, move file_extensions: Vec<str>) -> aleph.core.Dialect {
+    aleph.core.Dialect {
+        grammar: grammar.clone(), tool: "parse-$grammar", file_extensions, changes: .Some(change_words()),
+    }
+}
+
+/// Both grammars have all of these.
+fn change_words() -> aleph.core.ChangeWords {
+    aleph.core.ChangeWords {
+        comments: ["comment", "html_comment"],
+        // An `export .. from` is not one: it is what the file offers.
+        imports: ["import_statement"],
+        names: [
+            "identifier", "type_identifier", "property_identifier", "private_property_identifier",
+            "shorthand_property_identifier", "shorthand_property_identifier_pattern", "statement_identifier",
+        ],
+        declares: [
+            "class_declaration", "abstract_class_declaration", "interface_declaration", "type_alias_declaration",
+            "enum_declaration", "enum_assignment", "function_declaration", "generator_function_declaration",
+            "function_signature", "method_definition", "method_signature", "abstract_method_signature",
+            "public_field_definition", "property_signature", "variable_declarator", "required_parameter",
+            "optional_parameter", "type_parameter",
+        ],
+        verbatim: ["string", "template_string", "regex", "jsx_text"],
+    }
+}
+
+fn element(id: str, category: aleph.core.ElementCategory, move contained_in: Vec<str>) -> aleph.core.ElementKind {
+    aleph.core.ElementKind {
+        id: id.clone(), category, at_top: false, external: false, part_of_module: false, contained_in,
+    }
+}
+
+fn setup(id: str, move contained_in: Vec<str>) -> aleph.core.ElementKind {
+    let kind = element(id, .Callable, contained_in)
+    kind.sets_up = true
+    kind
+}
+
+/// Where something can be declared: a file, or code that belongs to one of its elements.
+fn file_or_code() -> Vec<str> {
+    [
+        "typescript.file", "typescript.function", "typescript.method", "typescript.constructor",
+        "typescript.variable", "typescript.property",
+    ]
+}
+
+fn members() -> Vec<str> { ["typescript.class", "typescript.interface"] }
+
+fn element_kinds() -> Vec<aleph.core.ElementKind> {
+    [
+        element("typescript.file", .File, ["ecma.directory"]),
+        element("typescript.class", .Type, file_or_code()),
+        element("typescript.interface", .Type, file_or_code()),
+        element("typescript.type_alias", .Type, file_or_code()),
+        element("typescript.enum", .Type, file_or_code()),
+        element("typescript.enum_member", .Value, ["typescript.enum"]),
+        // A constant of the file whose value is written as a function is one too.
+        element("typescript.function", .Callable, file_or_code()),
+        element("typescript.method", .Callable, members()),
+        setup("typescript.constructor", ["typescript.class"]),
+        element("typescript.property", .Value, members()),
+        element("typescript.variable", .Value, ["typescript.file"]),
+    ]
+}
+
+fn dependency(id: str, category: aleph.core.DependencyCategory) -> aleph.core.DependencyKind {
+    aleph.core.DependencyKind { id: id.clone(), category }
+}
+
+fn dependency_kinds() -> Vec<aleph.core.DependencyKind> {
+    [
+        dependency("typescript.imports", .Import),
+        // `import type`: nothing of it is left when the code runs.
+        dependency("typescript.imports_type", .Import),
+        dependency("typescript.imports_dynamically", .Import),
+        dependency("typescript.reexports", .Import),
+        dependency("typescript.extends", .Inheritance),
+        dependency("typescript.implements", .Realization),
+        dependency("typescript.extends_interface", .Realization),
+        dependency("typescript.property_type", .TypeUse),
+        dependency("typescript.parameter_type", .TypeUse),
+        dependency("typescript.return_type", .TypeUse),
+        dependency("typescript.variable_type", .TypeUse),
+        dependency("typescript.aliases", .TypeUse),
+        dependency("typescript.uses_type", .TypeUse),
+        dependency("typescript.calls", .Call),
+        dependency("typescript.instantiates", .Call),
+        dependency("typescript.references_callable", .Call),
+        // An element of JSX names a component, which the framework then calls.
+        dependency("typescript.renders", .Call),
+        dependency("typescript.reads", .Access),
+        dependency("typescript.writes", .Access),
+        dependency("typescript.annotated_with", .Annotation),
+    ]
+}

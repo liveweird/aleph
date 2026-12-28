@@ -1,0 +1,169 @@
+namespace aleph.lang.ecma
+
+priv fn toy_term(
+    mut facts: aleph.core.FileFacts, sort: aleph.core.TermSort, name: str, of: Option<u64>, declaration: Option<u64>,
+) -> u64 {
+    if facts.scopes.len() == 0 { facts.scopes.push(aleph.core.Scope { parent: .None, declaration: .None, receiver: .None }) }
+    let term = aleph.core.Term.empty(sort, 0)
+    term.name = name.clone()
+    term.of = of
+    term.declaration = declaration
+    facts.terms.push(term)
+    facts.terms.len() - 1
+}
+
+/// Uses a term; the row of the reference follows those of the imports.
+priv fn toy_use(mut facts: aleph.core.FileFacts, use_as: aleph.core.Use, term: u64) {
+    facts.references.push(aleph.core.Reference {
+        source: .None, scope: .None, use_as, kind: "toy.calls", type_kind: "", value_kind: "", name: "use", term: .Some(term),
+        type_ref: .None, import: .None, line: 1,
+    })
+}
+
+/// A call of `name`, or with another name of `name.member`.
+priv fn toy_call(mut facts: aleph.core.FileFacts, name: str, member: str) {
+    let term = toy_term(mut facts, .Name, name, .None, .None)
+    if member != "" { term = toy_term(mut facts, .Member, member, .Some(term), .None) }
+    toy_use(mut facts, .Call, term)
+}
+
+/// Whether an instance has the declaration, or the type itself.
+priv fn toy_static(mut facts: aleph.core.FileFacts, declaration: u64, is_static: bool) {
+    facts.declarations[declaration].properties.is_static = .Some(is_static)
+}
+
+test "a name is the file's own, an import's, everybody's or nobody's, in that order" {
+    let other = toy_facts("other.ts")
+    toy_exported(mut other, "given")
+    let user = toy_facts("user.ts")
+    toy_named(mut user, "./other", "given")
+    let _ = toy_declare(mut user, "toy.function", .None, "own")
+    let _ = toy_declare(mut user, "toy.function", .None, "window")
+    for name in ["own", "given", "Promise", "window", "nobody"] { toy_call(mut user, name, "") }
+    let done = toy_resolve_with([other, user], [])
+    assert done.rows[1] == [
+        "Exact other.ts::given Exact", "Exact user.ts::own Exact", "Exact other.ts::given Exact",
+        "External globalThis::Promise Exact", "Exact user.ts::window Exact", "Unresolved NotFound",
+    ]
+}
+
+test "a type and a value of one name are told apart by where the name is written" {
+    let user = toy_facts("user.ts")
+    let shape = toy_declare(mut user, "toy.type", .None, "Shape")
+    user.shapes[shape].is_contract = true
+    let _ = toy_declare(mut user, "toy.value", .None, "Shape")
+    let class = toy_declare(mut user, "toy.type", .None, "Both")
+    let named = toy_term(mut user, .Name, "Shape", .None, .None)
+    toy_use(mut user, .Type, named)
+    let read = toy_term(mut user, .Name, "Shape", .None, .None)
+    toy_use(mut user, .CallableRef, read)
+    // A class is both.
+    for use_as in [aleph.core.Use.Type, aleph.core.Use.CallableRef] {
+        let both = toy_term(mut user, .Local, "Both", .None, .Some(class))
+        toy_use(mut user, use_as, both)
+    }
+    let plugins = toy_plugins()
+    let outlines: Vec<aleph.core.FileFacts> = [aleph.core.outline(user.clone())]
+    let done = assemble(plugins, [], [], outlines)
+    let resolver = Resolver.build(plugins, [], done.elements, done.files, outlines, [])
+    let targets: Vec<u64> = []
+    for l in resolver.resolve(user, 0).links { targets.push(l.target) }
+    let placed = done.files[0].declarations.clone()
+    assert targets == [placed[0], placed[1], placed[2], placed[2]]
+}
+
+test "a class named by its name has only what is static, and an instance only what is not" {
+    let user = toy_facts("user.ts")
+    let class = toy_declare(mut user, "toy.type", .None, "Store")
+    let made = toy_declare(mut user, "toy.function", .Some(class), "make")
+    toy_static(mut user, made, true)
+    let run = toy_declare(mut user, "toy.function", .Some(class), "run")
+    toy_static(mut user, run, false)
+    for member in ["make", "run", "gone"] { toy_call(mut user, "Store", member) }
+    for member in ["make", "run", "gone"] {
+        let this = toy_term(mut user, .This, "this", .None, .Some(class))
+        let term = toy_term(mut user, .Member, member, .Some(this), .None)
+        toy_use(mut user, .Call, term)
+    }
+    assert toy_resolve_with([user], []).rows[0] == [
+        "Exact user.ts::Store.make Exact", "Unresolved ReceiverUnknown", "Unresolved ReceiverUnknown",
+        "Unresolved ReceiverUnknown", "Exact user.ts::Store.run Exact", "Unresolved ReceiverUnknown",
+    ]
+}
+
+test "a member of a module is what it offers, one of something outside is outside, and one of a value is not known" {
+    let other = toy_facts("other.ts")
+    toy_exported(mut other, "given")
+    let user = toy_facts("user.ts")
+    let _ = toy_import_of(mut user, "toy.imports", ["./other"], "all", true, true)
+    let _ = toy_import_of(mut user, "toy.imports", ["react", "default"], "React", false, true)
+    let _ = toy_import_of(mut user, "toy.imports", ["zod", "z"], "", false, true)
+    let _ = toy_declare(mut user, "toy.value", .None, "value")
+    toy_call(mut user, "all", "given")
+    toy_call(mut user, "all", "gone")
+    toy_call(mut user, "React", "useState")
+    toy_call(mut user, "z", "string")
+    toy_call(mut user, "value", "run")
+    toy_call(mut user, "window", "fetch")
+    // What stands before a dot.
+    for name in ["all", "React", "z", "window", "value"] {
+        let term = toy_term(mut user, .Name, name, .None, .None)
+        toy_use(mut user, .Value, term)
+    }
+    let done = toy_resolve_with([other, user], toy_dependencies())
+    assert done.rows[1] == [
+        "Exact other.ts Exact", "External react::default Exact", "External zod::z Exact", "Exact other.ts::given Exact",
+        "Unresolved NotFound", "External react::useState Exact", "External zod::z.string Exact",
+        "Unresolved ReceiverUnknown", "External globalThis::fetch Exact", "Prefix", "Prefix", "External zod::z Exact",
+        "Prefix", "Exact user.ts::value Exact",
+    ]
+}
+
+test "an import used for its type alone is a type outside, and one used as both is a value" {
+    let user = toy_facts("user.ts")
+    toy_named(mut user, "react", "FC")
+    toy_named(mut user, "react", "Component")
+    for name in ["FC", "Component"] {
+        let term = toy_term(mut user, .Name, name, .None, .None)
+        toy_use(mut user, .Type, term)
+    }
+    toy_call(mut user, "Component", "")
+    assert toy_resolve_with([user], toy_dependencies()).outside == [
+        "ecma.external_package react", "ecma.external_type react::FC", "ecma.external_value react::Component",
+    ]
+}
+
+test "a term that points to itself or nowhere says nothing" {
+    let user = toy_facts("user.ts")
+    let first = toy_term(mut user, .Member, "a", .Some(0), .None)
+    toy_use(mut user, .Call, first)
+    let far = toy_term(mut user, .Member, "b", .Some(99), .None)
+    toy_use(mut user, .Call, far)
+    let lost = toy_term(mut user, .Local, "c", .None, .Some(99))
+    toy_use(mut user, .Call, lost)
+    assert toy_resolve_with([user], []).rows[0]
+        == ["Unresolved ReceiverUnknown", "Unresolved ReceiverUnknown", "Unresolved NotFound"]
+}
+
+test "a package file without sources hides no package, and a package of the repository is not outside" {
+    let user = toy_facts("web/user.ts")
+    toy_named(mut user, "react", "useState")
+    toy_named(mut user, "shared", "helper")
+    let shared = toy_facts("shared/index.ts")
+    toy_exported(mut shared, "helper")
+    let done = toy_resolve_with([shared, user], [
+        PackageFile { path: "package.json", text: "{\"dependencies\":{\"react\":\"19\",\"shared\":\"workspace:*\"}}" },
+        PackageFile { path: "stubs/react/package.json", text: "{\"name\":\"react\"}" },
+        PackageFile { path: "shared/package.json", text: "{\"name\":\"shared\"}" },
+    ])
+    assert done.rows[1] == ["External react::useState Exact", "Unresolved NotFound"]
+}
+
+test "a name that one block knows is nobody's elsewhere" {
+    let user = toy_facts("user.ts")
+    let _ = toy_declare(mut user, "toy.function", .None, "fetch")
+    let _ = toy_declare(mut user, "toy.function", .None, "helper")
+    for i in 0..2 { user.shapes[i].is_enclosed = true }
+    for name in ["window", "helper"] { toy_call(mut user, name, "") }
+    assert toy_resolve_with([user], []).rows[0] == ["External globalThis::window Exact", "Unresolved NotFound"]
+}

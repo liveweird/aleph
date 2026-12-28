@@ -64,6 +64,7 @@ A location is registered once at a time and the files run side by side, so each 
 | `scratch` | `index-jobs.test.mjs`, which changes its jobs and removes it | not touch it |
 | `shared` | whoever calls `sharedRepository()` (`support.mjs`) first; it stays registered | read it |
 | `habits` | whoever calls `habitsRepository()` first; it stays registered. Its files change together | read it |
+| `mixed` | whoever calls `mixedRepository()` first; it stays registered. A Kotlin server and a web app in TypeScript and JavaScript | read it |
 | `empty` | `repositories.spec.ts`; nothing is committed in it, so it never has a revision | not touch it |
 | `journey`, `large` | `overview.spec.ts`; `large` has 2,000 files, so that a job of it can be watched and cancelled | not touch it |
 | `redrawn` | `graph.spec.ts`, which indexes it again | not touch it |

@@ -239,6 +239,34 @@ test "what a language read from one file is checked too" {
     assert check_file(toys(), dangling).len() == 6
 }
 
+test "an export is a declaration, an import or a value without a name" {
+    let facts = bound_facts()
+    facts.file_kind = "toy.file"
+    facts.references = []
+    facts.imports = [Import { path: ["./b", "x"], alias: "", is_wildcard: false, line: 1, binds: false }]
+    facts.exports = [
+        Export { name: "x", declaration: .None, import: .Some(0), line: 1 },
+        // All that the import brings.
+        Export { name: "", declaration: .None, import: .Some(0), line: 1 },
+        Export { name: "default", declaration: .None, import: .None, line: 2 },
+    ]
+    let clean = check_file([], facts)
+    for problem in clean { assert !problem.starts_with("export") }
+    facts.exports = [
+        Export { name: "x", declaration: .Some(0), import: .Some(0), line: 1 },
+        Export { name: "", declaration: .None, import: .None, line: 1 },
+        Export { name: "y", declaration: .None, import: .Some(7), line: 99 },
+    ]
+    let found = check_file([], facts)
+    for expected in [
+        "export 0 has no such declaration", "export 0 is both declared and imported", "export 1 names nothing",
+        "export 2 has no such import", "export 2 is outside the file",
+    ] {
+        assert found.contains(expected)
+    }
+    assert outline(facts).exports.len() == 3
+}
+
 test "a construct has a reported role, stands in its declaration and follows what runs it" {
     let inner = Construct { declaration: .Some(1), parent: .Some(0), role: .Branch, line: 4 }
     let facts = toy_facts()

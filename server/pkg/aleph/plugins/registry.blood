@@ -3,24 +3,30 @@
 /// What exactly to add: `.claude/docs/plugins.md`, "Adding a language or framework".
 namespace aleph.plugins
 
-pub fn all() -> Vec<aleph.core.Plugin> { [aleph.lang.jvm.manifest(), aleph.lang.kotlin.manifest()] }
+pub fn all() -> Vec<aleph.core.Plugin> {
+    [
+        aleph.lang.jvm.manifest(), aleph.lang.ecma.manifest(), aleph.lang.kotlin.manifest(), aleph.lang.typescript.manifest(),
+    ]
+}
 
 /// The languages there is code for. A new one is a variant here, and the compiler then asks for its
 /// arm wherever languages differ.
 @derive(Eq, Show, Copy)
-priv enum Language { Kotlin }
+priv enum Language { Kotlin, TypeScript }
 
 /// The platforms there is code for, in the same way.
 @derive(Eq, Show, Copy)
-priv enum Platform { Jvm }
+priv enum Platform { Jvm, Ecma }
 
 priv fn language_of(id: str) -> Option<Language> {
     if id == "kotlin" { return .Some(.Kotlin) }
+    if id == "typescript" { return .Some(.TypeScript) }
     .None
 }
 
 priv fn platform_of(id: str) -> Option<Platform> {
     if id == "jvm" { return .Some(.Jvm) }
+    if id == "ecma" { return .Some(.Ecma) }
     .None
 }
 
@@ -35,14 +41,19 @@ priv fn not_opened(plugin: str) -> ToolboxError {
 /// The plugins Aleph ships. Each list holds what its reader or its platform keeps, once there is any.
 pub struct Shipped {
     priv kotlin: Vec<aleph.lang.kotlin.Symbols>,
+    /// One for each grammar, by its name.
+    priv typescript: std.BTreeMap<str, aleph.lang.typescript.Symbols>,
     priv jvm: Vec<aleph.lang.jvm.Resolver>,
+    priv ecma: Vec<aleph.lang.ecma.Resolver>,
+    /// The package files, from putting the files together until their names are resolved.
+    priv package_files: Vec<aleph.lang.ecma.PackageFile>,
 }
 
-pub fn Shipped.new() -> Shipped { Shipped { kotlin: [], jvm: [] } }
+pub fn Shipped.new() -> Shipped { Shipped { kotlin: [], typescript: std.BTreeMap.new(), jvm: [], ecma: [], package_files: [] } }
 
-/// What a version of a file of the past declares, by a language that was `open`ed.
+/// What a version of a file of the past declares, by a language that was `open`ed for the grammar.
 pub fn Shipped.declared_in(
-    t: Shipped, language: str, move source: Vec<u8>, move tree: aleph.core.SyntaxTree,
+    t: Shipped, language: str, grammar_name: str, move source: Vec<u8>, move tree: aleph.core.SyntaxTree,
 ) -> aleph.core.DeclaredNodes fails { ToolboxError } {
     let .Some(known) = language_of(language) else { fail no_code(language) }
     match known {
@@ -50,6 +61,12 @@ pub fn Shipped.declared_in(
             if t.kotlin.len() == 0 { fail not_opened(language) }
             try { aleph.lang.kotlin.declared_in(t.kotlin[0], move source, move tree)? } catch {
                 aleph.lang.kotlin.SourceMismatch { parsed_bytes, source_bytes } => fail mismatch(language, parsed_bytes, source_bytes),
+            }
+        },
+        .TypeScript => {
+            let .Some(symbols) = t.typescript.get_view(grammar_name) else { fail not_opened(language) }
+            try { aleph.lang.typescript.declared_in(symbols, move source, move tree)? } catch {
+                aleph.core.SourceMismatch { parsed_bytes, source_bytes } => fail mismatch(language, parsed_bytes, source_bytes),
             }
         },
     }
@@ -70,10 +87,11 @@ impl Toolbox for Shipped {
                 if aleph.lang.jvm.is_build_file(path) { return .Some(.Listed) }
                 .None
             },
+            .Ecma => if aleph.lang.ecma.is_package_file(path) { .Some(.Read) } else { .None },
         }
     }
 
-    fn open(mut t: Self, language: str, grammar: aleph.core.Grammar) fails { ToolboxError } {
+    fn open(mut t: Self, language: str, grammar_name: str, grammar: aleph.core.Grammar) fails { ToolboxError } {
         let .Some(known) = language_of(language) else { fail no_code(language) }
         match known {
             .Kotlin => {
@@ -85,11 +103,20 @@ impl Toolbox for Shipped {
                 t.kotlin.clear()
                 t.kotlin.push(symbols)
             },
+            .TypeScript => {
+                let symbols = try { aleph.lang.typescript.Symbols.new(grammar)? } catch {
+                    aleph.lang.typescript.MissingSymbol { name } => fail ToolboxError {
+                        plugin: language.clone(), problem: "the grammar $grammar_name has no symbol $name",
+                    },
+                }
+                let _ = t.typescript.remove(grammar_name)
+                t.typescript.insert(grammar_name.clone(), symbols)
+            },
         }
     }
 
     fn read(
-        t: Self, language: str, path: str, move source: Vec<u8>, move tree: aleph.core.SyntaxTree,
+        t: Self, language: str, grammar_name: str, path: str, move source: Vec<u8>, move tree: aleph.core.SyntaxTree,
     ) -> aleph.core.FileFacts fails { ToolboxError } {
         let .Some(known) = language_of(language) else { fail no_code(language) }
         match known {
@@ -99,11 +126,17 @@ impl Toolbox for Shipped {
                     aleph.lang.kotlin.SourceMismatch { parsed_bytes, source_bytes } => fail mismatch(language, parsed_bytes, source_bytes),
                 }
             },
+            .TypeScript => {
+                let .Some(symbols) = t.typescript.get_view(grammar_name) else { fail not_opened(language) }
+                try { aleph.lang.typescript.extract(symbols, path, move source, move tree)? } catch {
+                    aleph.core.SourceMismatch { parsed_bytes, source_bytes } => fail mismatch(language, parsed_bytes, source_bytes),
+                }
+            },
         }
     }
 
     fn assemble(
-        t: Self, platform: str, move texts: Vec<ProjectText>, paths: [str], outlines: [aleph.core.FileFacts],
+        mut t: Self, platform: str, move texts: Vec<ProjectText>, paths: [str], outlines: [aleph.core.FileFacts],
     ) -> aleph.core.Assembly {
         let .Some(known) = platform_of(platform) else {
             let none = aleph.core.Assembly { elements: [], files: [], notes: ["there is no code for $platform"] }
@@ -125,6 +158,14 @@ impl Toolbox for Shipped {
                 made.unfollowed = build.unfollowed
                 made
             },
+            .Ecma => {
+                t.package_files.clear()
+                for one in move texts {
+                    let ProjectText { path, text } = move one
+                    t.package_files.push(aleph.lang.ecma.PackageFile { path, text })
+                }
+                aleph.lang.ecma.assemble(all(), t.package_files.view_of(), paths, outlines)
+            },
         }
     }
 
@@ -139,6 +180,13 @@ impl Toolbox for Shipped {
                 t.jvm.clear()
                 t.jvm.push(aleph.lang.jvm.Resolver.build(move libraries, all(), elements, places, move outlines))
             },
+            .Ecma => {
+                let texts = std.mem.take(mut t.package_files)
+                t.ecma.clear()
+                t.ecma.push(aleph.lang.ecma.Resolver.build(
+                    all(), texts.view_of(), elements, places, move outlines, aleph.lang.typescript.globals().view_of(),
+                ))
+            },
         }
     }
 
@@ -149,6 +197,10 @@ impl Toolbox for Shipped {
                 if t.jvm.len() == 0 { return nothing_resolved(facts) }
                 t.jvm[0].resolve(facts, at)
             },
+            .Ecma => {
+                if t.ecma.len() == 0 { return nothing_resolved(facts) }
+                t.ecma[0].resolve(facts, at)
+            },
         }
     }
 
@@ -158,6 +210,10 @@ impl Toolbox for Shipped {
             .Jvm => {
                 if t.jvm.len() == 0 { return [] }
                 t.jvm[0].take_external_elements()
+            },
+            .Ecma => {
+                if t.ecma.len() == 0 { return [] }
+                t.ecma[0].take_external_elements()
             },
         }
     }

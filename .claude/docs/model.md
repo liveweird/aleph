@@ -184,6 +184,10 @@ How hard a function is to read.
 - **Nothing** is counted for `?:` and `?.`, for `try` and `finally`, for `return`, `throw` and a `break` or `continue`
   of the loop around it, or for `return@`. The first two are how Kotlin says what happens for a missing value without
   breaking the flow; counting them would make null-safe code look branched.
+- **TypeScript and JavaScript** follow the same rules. `? :` is a branch, because it is the `if` of an expression and of
+  JSX. `??` and `?.` are read as `?:` and `?.` are. A React component holds its JSX and its handlers, so long ones score
+  high: outside tests the median of a function is 3 against 2 in Kotlin, and the 99th percentile 46 against 22 (Toadie,
+  Flow and Lettuce together, 2026-12-28). A list across both languages therefore starts with components.
 - **Recursion** is not counted, so that no resolved name enters a score.
 - A label or an annotation before the second `if` of an `else if` changes nothing; braces and parentheses do.
 - A **declaration** has its own score: a local function and the members of an anonymous object are elements, whose
@@ -548,7 +552,9 @@ dependency joins, not even a possible one.
   that broad commits touch together.
 - **Pairs of Kotlin and another language were better.** The four whose code was read were all worth it: limits and
   grammars copied into the web app, a list of stages, wording that has to match the translations, and labels for each
-  kind of notification. Whether code joins such a pair cannot be told, since only Kotlin is parsed.
+  kind of notification. Whether code joins such a pair could not be told, since only Kotlin was
+  parsed. With TypeScript read too, 748 of the 1,118 pairs still cannot be told, and
+  in each at least one of the two is no code.
 - **Most of the others are known beforehand:** two translations of one text, documents, the changelog and its version,
   the API's description and what is generated from it. They need a way to be left out.
 - **Order by the weaker of the two confidences,** so that both files have to follow each other. It puts 5 of the 6 among

@@ -27,7 +27,8 @@ To read your code, give Aleph the folder that holds your Git repositories. It is
 ALEPH_REPOS_DIR=~/Sources make up
 ```
 
-Aleph then lists the repositories it finds there, and you choose which ones to add. Kotlin is read today.
+Aleph then lists the repositories it finds there, and you choose which ones to add. Kotlin, TypeScript and
+JavaScript are read today.
 
 | Read | For |
 |---|---|

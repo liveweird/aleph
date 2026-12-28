@@ -17,27 +17,20 @@ priv const HELD_PIECES: u64 = 200_000
 /// taken for a rename.
 priv const DECLARED_BYTES: u64 = 67_108_864
 
-/// The languages whose files can be compared, by the ends of their names.
-priv fn comparable() -> Vec<(str, str)> {
-    let out: Vec<(str, str)> = []
-    for plugin in aleph.plugins.all() {
-        let .Some(syntax) = plugin.syntax else { continue }
-        if syntax.changes is .None { continue }
-        for extension in plugin.file_extensions { out.push((extension.clone(), plugin.id.clone())) }
-    }
-    out
+/// The place in `readers` of the one for a file whose versions can be compared: one that says what a
+/// mechanical change is.
+priv fn comparable_at(readers: Vec<aleph.core.SourceReader>, path: str) -> Option<u64> {
+    let .Some(at) = aleph.core.reader_for(readers.view_of(), path) else { return .None }
+    if readers[at].changes is .None { return .None }
+    .Some(at)
 }
 
-priv fn is_in(languages: Vec<(str, str)>, path: str, language: str) -> bool {
-    match language_at(languages, path) { .Some(found) => found == language, .None => false }
+priv fn is_in(readers: Vec<aleph.core.SourceReader>, path: str, language: str) -> bool {
+    match comparable_at(readers, path) { .Some(at) => readers[at].plugin == language, .None => false }
 }
 
-priv fn language_at(languages: Vec<(str, str)>, path: str) -> Option<str> {
-    for (extension, language) in languages { if std.text.ends_with(path, extension) { return .Some(language.clone()) } }
-    .None
-}
-
-/// The fingerprints of file versions by their content ids; none for one that could not be read.
+/// The fingerprints of file versions by the grammar that read them and their content ids; none for one
+/// that could not be read.
 pub struct Prints {
     places: std.BTreeMap<str, Option<u64>>,
     prints: Vec<aleph.core.Fingerprint>,
@@ -46,8 +39,8 @@ pub struct Prints {
 
 pub fn Prints.new() -> Prints { Prints { places: std.BTreeMap.new(), prints: [], bytes: 0 } }
 
-pub fn Prints.place(p: Prints, language: str, oid: str) -> Option<u64> {
-    match p.places.get_cloned("$language $oid") { .Some(found) => found, .None => .None }
+pub fn Prints.place(p: Prints, grammar: str, oid: str) -> Option<u64> {
+    match p.places.get_cloned("$grammar $oid") { .Some(found) => found, .None => .None }
 }
 
 pub fn Prints.is_full(p: Prints) -> bool { p.places.len() > KEPT_PRINTS || p.bytes > KEPT_PRINT_BYTES }
@@ -84,7 +77,7 @@ pub fn Duty.compare(mut duty: Duty, signals: std.sys.SignalWatcher, mut running:
     let from: u64 = 0
     while from < pairs.len() {
         let to = slice_end(from, pairs.len(), PAIRS_AT_ONCE)
-        duty.take_prints(signals, mut running, mut opened, versions_of(batch, pairs[from..to]), mut prints, until)?
+        duty.take_prints(signals, mut running, mut opened, aleph.plugins.all(), versions_of(batch, pairs[from..to]), mut prints, until)?
         for (i, k) in pairs[from..to] {
             if i != of_commit {
                 settle(mut batch[of_commit], mut open, running.limits)
@@ -113,8 +106,8 @@ priv fn compare_pair(mut reading: Reading, k: u64, prints: Prints, mut open: Vec
     }
     let file = reading.changes[pair.at].path_id
     let nothing: std.BTreeSet<str> = std.BTreeSet.new()
-    let before: Option<u64> = match pair.before { .Some(oid) => prints.place(pair.language, oid), .None => .None }
-    let after: Option<u64> = match pair.after { .Some(oid) => prints.place(pair.language, oid), .None => .None }
+    let before: Option<u64> = match pair.before { .Some(oid) => prints.place(pair.grammar, oid), .None => .None }
+    let after: Option<u64> = match pair.after { .Some(oid) => prints.place(pair.grammar, oid), .None => .None }
     if (pair.before is .Some(_) && before is .None) || (pair.after is .Some(_) && after is .None) {
         let _ = reading.gaps.insert(pair.at)
         return
@@ -201,8 +194,8 @@ priv fn add_files(mut reading: Reading) {
 priv fn versions_of(batch: Vec<Reading>, pairs: [(u64, u64)]) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     for (i, k) in pairs {
-        if batch[i].pairs[k].before is .Some(id) { out.push((batch[i].pairs[k].language.clone(), id.clone())) }
-        if batch[i].pairs[k].after is .Some(id) { out.push((batch[i].pairs[k].language.clone(), id.clone())) }
+        if batch[i].pairs[k].before is .Some(id) { out.push((batch[i].pairs[k].grammar.clone(), id.clone())) }
+        if batch[i].pairs[k].after is .Some(id) { out.push((batch[i].pairs[k].grammar.clone(), id.clone())) }
     }
     out
 }
@@ -224,17 +217,16 @@ pub fn Declared.renames(d: Declared, replaced: Vec<(str, str)>) -> bool {
     true
 }
 
-/// Reads the versions that have no fingerprint yet, each a language and a content id. Those asked for are
-/// there until the next call. One that is damaged or that no parser takes stays without one.
-priv fn Duty.take_prints(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, mut opened: Opened, wanted: Vec<(str, str)>, mut prints: Prints, until: u64) needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, std.sys.IoError } {
+/// Reads the versions that have no fingerprint yet, each a grammar of `plugins` and a content id. Those
+/// asked for are there until the next call. One that is damaged or that no parser takes stays without one.
+fn Duty.take_prints(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, mut opened: Opened, plugins: Vec<aleph.core.Plugin>, wanted: Vec<(str, str)>, mut prints: Prints, until: u64) needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, NoHistory, std.sys.IoError } {
     if prints.is_full() { prints = Prints.new() }
-    for plugin in aleph.plugins.all() {
-        let .Some(syntax) = plugin.syntax else { continue }
-        let .Some(words) = syntax.changes else { continue }
+    for reader in aleph.core.source_readers(plugins.view_of()) {
+        let .Some(words) = reader.changes else { continue }
         let files: Vec<Wanted> = []
-        for (language, id) in wanted {
-            let key = "$language $id"
-            if language != plugin.id || prints.places.contains(key) { continue }
+        for (grammar, id) in wanted {
+            let key = "$grammar $id"
+            if grammar != reader.grammar || prints.places.contains(key) { continue }
             prints.places.insert(key, .None)
             files.push(Wanted { path: id.clone(), oid: oid_at(id)?, stopped: false })
         }
@@ -242,16 +234,17 @@ priv fn Duty.take_prints(mut duty: Duty, signals: std.sys.SignalWatcher, mut run
         let settings = duty.parser.clone()
         settings.max_file_bytes = running.limits.max_file_bytes
         settings.max_failed = running.limits.max_failed_files
-        let feed = try { Feed.open(move settings, plugin, move files, false)? } catch {
+        let feed = try { Feed.open(move settings, reader, move files, false)? } catch {
             ParserError { detail, .. } => fail no_parser(running.claim.job, detail),
         }
         defer feed.close()
+        let .Some(plugin) = plugin_named(plugins, reader.plugin) else { continue }
         let symbols = match aleph.core.ChangeSymbols.new(feed.grammar(), words, plugin) {
             .Ok(found) => found,
             .Err(name) => fail no_parser(running.claim.job, "the grammar has no symbol $name"),
         }
         let tools = aleph.plugins.Shipped.new()
-        try { tools.open(plugin.id, feed.grammar())? } catch {
+        try { tools.open(reader.plugin, reader.grammar, feed.grammar())? } catch {
             aleph.plugins.ToolboxError { problem, .. } => fail no_parser(running.claim.job, problem),
         }
         loop {
@@ -272,15 +265,20 @@ priv fn Duty.take_prints(mut duty: Duty, signals: std.sys.SignalWatcher, mut run
                 .Over => break,
                 .Given { read, .. } => {
                     let .Parsed { path, source, tree } = move read else { continue }
-                    let written = try { tools.declared_in(plugin.id, source.clone(), tree.clone())? } catch {
+                    let written = try { tools.declared_in(reader.plugin, reader.grammar, source.clone(), tree.clone())? } catch {
                         aleph.plugins.ToolboxError { problem, .. } => fail no_parser(running.claim.job, problem),
                     }
                     let .Some(print) = aleph.core.fingerprint(symbols, source.view_of(), tree, written) else { continue }
-                    prints.add("${plugin.id} $path", print)
+                    prints.add("${reader.grammar} $path", print)
                 },
             }
         }
     }
+}
+
+priv fn plugin_named(plugins: Vec<aleph.core.Plugin>, id: str) -> Option<aleph.core.Plugin> {
+    for plugin in plugins { if plugin.id == id { return .Some(plugin.clone()) } }
+    .None
 }
 
 /// Whether a run ended for what is in the files. The same files would end it again at every index, so the

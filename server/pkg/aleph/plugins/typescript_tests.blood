@@ -1,0 +1,214 @@
+/// A repository with TypeScript, JavaScript and Kotlin, from the parsers' streams to the dependencies.
+namespace aleph.plugins
+
+priv const ECMA_CORPUS: str = "pkg/aleph/lang/typescript/testdata"
+
+/// A file of the corpus in one of its two folders, which are named as the grammars, read as if it were at
+/// the path.
+priv fn script_at(mut tools: Shipped, grammar: str, file: str, path: str) -> Outlined needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let source = std.sys.Fs.read("$ECMA_CORPUS/$grammar/corpus/$file")?
+    let stream = std.sys.Fs.read("$ECMA_CORPUS/$grammar/golden/header.syntax")?
+    for b in std.sys.Fs.read("$ECMA_CORPUS/$grammar/golden/${file.split(".")[0]}.syntax")? { stream.push(b) }
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, source.len())
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    let done: Vec<aleph.core.SyntaxTree> = []
+    reader.push(stream.view_of(), mut done)?
+    reader.finish()?
+    tools.open("typescript", grammar, reader.grammar)?
+    Outlined { language: "typescript", facts: tools.read("typescript", grammar, path, move source, move done.pop()?)? }
+}
+
+priv struct Mixed {
+    elements: Vec<aleph.core.Element>,
+    /// By the path of the file: a row for each reference.
+    rows: std.BTreeMap<str, Vec<str>>,
+}
+
+/// Puts the files together with the package files and checks everything on the way.
+priv fn mixed_repository(files: Vec<Outlined>, move tools: Shipped) -> Mixed {
+    let texts: Vec<ProjectText> = [
+        ProjectText { path: "web/package.json", text: "{\"name\": \"web\", \"dependencies\": {\"react\": \"19\", \"@acme/shared\": \"workspace:*\"}}" },
+        ProjectText { path: "shared/package.json", text: "{\"name\": \"@acme/shared\"}" },
+        ProjectText { path: "settings.gradle.kts", text: "include(\":app\")" },
+    ]
+    let paths = ["web/package.json", "shared/package.json", "settings.gradle.kts", "app/build.gradle.kts"]
+    let outlines: Vec<Outlined> = []
+    for f in files { outlines.push(Outlined { language: f.language.clone(), facts: aleph.core.outline(f.facts.clone()) }) }
+    let (joined, assembly) = join(mut tools, move texts, paths, move outlines)
+    let elements = assembly.elements.clone()
+    let checker = aleph.core.Checker.new(all())
+    checker.add(elements)
+    let rows: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new()
+    for i in 0..files.len() {
+        assert aleph.core.check_file(all(), files[i].facts) == []
+        let linked = joined.resolve(mut tools, i, files[i].facts)
+        checker.add(linked.added)
+        for e in linked.added { elements.push(e.clone()) }
+        let placed = assembly.files[i].file ?? 0
+        assert checker.resolution(files[i].facts, placed, assembly.files[i].declarations, linked.resolution) == []
+        let found = aleph.core.dependencies(files[i].facts, placed, assembly.files[i].declarations, linked.resolution)
+        assert checker.dependencies(found) == []
+        let told: Vec<str> = []
+        for row in resolution_rows(files[i].facts, elements, linked.resolution) { told.push(row.replace("typescript.", "").replace("web/src/", "")) }
+        rows.insert(files[i].facts.path.clone(), told)
+    }
+    assert aleph.core.check_revision(all(), elements) == []
+    Mixed { elements, rows }
+}
+
+priv fn all_scripts(mut tools: Shipped) -> Vec<Outlined> needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let out: Vec<Outlined> = []
+    for name in ["names", "store", "api", "shapes", "user"] {
+        out.push(script_at(mut tools, "typescript", "$name.ts", "web/src/$name.ts")?)
+    }
+    for name in ["ui.tsx", "icons.jsx", "rendering.tsx"] { out.push(script_at(mut tools, "tsx", name, "web/src/$name")?) }
+    out.push(script_at(mut tools, "typescript", "shapes.ts", "shared/index.ts")?)
+    out
+}
+
+test "names end at what the file, an import, a class or everybody has, and what is not known is said to be" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let files = all_scripts(mut tools)?
+        let made = mixed_repository(files, tools)
+        assert (made.rows.get_cloned("web/src/names.ts") ?? []) == [
+            "1 load Exact imports store.ts::load Exact", "1 save Exact imports store.ts::keep Exact",
+            "1 Money Exact imports_type store.ts::Money Exact", "2 ./api Exact imports api.ts Exact",
+            "3 default External imports react::default Exact", "7 Low Exact reads names.ts::Level.Low Exact",
+            "9 Closeable Unresolved NotFound", "9 Named Exact extends_interface api.ts::Named Exact", "9 api Prefix",
+            "9 Money Exact return_type store.ts::Money Exact", "9 Level Exact property_type names.ts::Level Exact",
+            "10 Port Exact aliases names.ts::Port Exact", "10 Money Exact aliases store.ts::Money Exact",
+            "10 LIMIT Exact uses_type names.ts::LIMIT Exact", "10 FC External aliases react::FC Exact",
+            "10 React Prefix", "11 Level Exact aliases names.ts::Level Exact",
+            "13 Base Exact instantiates names.ts::Base Exact", "14 Tagged Unresolved NotFound",
+            "15 Base Exact extends names.ts::Base Exact", "15 Port Exact implements names.ts::Port Exact",
+            "15 Money Exact uses_type store.ts::Money Exact", "15 Closable Exact implements api.ts::Closable Exact",
+            "15 api Prefix", "16 Level Exact property_type names.ts::Level Exact",
+            "16 High Exact reads names.ts::Level.High Exact", "16 Level Exact uses_type names.ts::Level Exact",
+            "17 Port Exact parameter_type names.ts::Port Exact",
+            "17 Money Exact parameter_type store.ts::Money Exact", "17 LIMIT Exact reads names.ts::LIMIT Exact",
+            "18 Bound Unresolved NotFound", "18 Inject Unresolved NotFound",
+            "18 Base Exact uses_type names.ts::Base Exact", "18 Money Exact parameter_type store.ts::Money Exact",
+            "18 Level Exact return_type names.ts::Level Exact",
+            "19 level Exact writes names.ts::Account.level Exact", "19 Low Exact reads names.ts::Level.Low Exact",
+            "19 Level Exact uses_type names.ts::Level Exact", "20 run Unresolved ReceiverUnknown",
+            "21 send Unresolved ReceiverUnknown", "21 port Exact reads names.ts::Account.port Exact",
+            "22 run Unresolved ReceiverUnknown", "25 map Unresolved ReceiverUnknown",
+            "25 level Exact reads names.ts::Account.level Exact",
+            "27 Money Exact property_type store.ts::Money Exact", "27 load Exact calls store.ts::load Exact",
+            "30 LIMIT Exact reads names.ts::LIMIT Exact", "30 Options Unresolved NotFound",
+            "32 store Exact calls store.ts::keep Exact", "33 fetch Exact calls api.ts::fetch Exact", "33 api Prefix",
+            "33 Money Exact uses_type store.ts::Money Exact", "33 count Exact reads names.ts::count Exact",
+            "34 Account Exact uses_type names.ts::Account Exact", "34 count Exact writes names.ts::count Exact",
+            "34 count Exact writes names.ts::count Exact", "34 count Exact writes names.ts::count Exact",
+            "34 LIMIT Exact reads names.ts::LIMIT Exact", "35 store Exact calls store.ts::keep Exact",
+            "36 count Exact writes names.ts::count Exact", "37 helper Exact calls names.ts::use.helper Exact",
+            "37 store Exact calls store.ts::keep Exact", "38 count Exact writes names.ts::count Exact",
+            "38 state Exact writes api.ts::state Exact", "38 api Prefix",
+            "39 count Exact writes names.ts::count Exact", "40 count Exact reads names.ts::count Exact",
+            "40 LIMIT Exact reads names.ts::LIMIT Exact", "40 LIMIT Exact reads names.ts::LIMIT Exact",
+            "41 helper Exact references_callable names.ts::use.helper Exact", "44 area Unresolved ReceiverUnknown",
+            "44 circle Exact calls shapes.ts::circle Exact", "44 shapes Prefix", "44 api Prefix",
+            "44 Both Exact uses_type names.ts::Both Exact", "47 log External calls globalThis::console.log Exact",
+            "47 console Prefix", "47 max External calls globalThis::Math.max Exact", "47 Math Prefix",
+            "47 name Unresolved ReceiverUnknown", "47 use Exact references_callable names.ts::use Exact",
+            "47 missing Unresolved NotFound", "48 inner Exact reads names.ts::inner Exact",
+        ]
+        assert (made.rows.get_cloned("web/src/api.ts") ?? []) == [
+            "1 ./shapes Exact reexports shapes.ts Exact", "4 Promise External return_type globalThis::Promise Exact",
+            "4 json Unresolved ReceiverUnknown", "4 fetch External calls globalThis::fetch Exact", "4 window Prefix",
+            "4 String External calls globalThis::String Exact",
+        ]
+        assert (made.rows.get_cloned("web/src/shapes.ts") ?? []) == [
+            "3 unit Exact reads shapes.ts::Circle.unit Exact", "3 Circle Exact uses_type shapes.ts::Circle Exact",
+            "5 Circle Exact return_type shapes.ts::Circle Exact",
+            "5 Circle Exact instantiates shapes.ts::Circle Exact",
+            "6 Circle Exact property_type shapes.ts::Circle Exact",
+        ]
+        assert (made.rows.get_cloned("web/src/user.ts") ?? []) == [
+            "1 Both Candidate imports shapes.ts::Both Candidate imports shapes.ts::Both Candidate",
+            "1 Circle Exact imports shapes.ts::Circle Exact", "2 useState External imports react::useState Exact",
+            "2 FC External imports_type react::FC Exact", "2 Dispatch External imports react::Dispatch Exact",
+            "3 readFile External imports node:fs::readFile Exact", "4 node:path External imports node:path Exact",
+            "5 default Unresolved NotFound", "6 gone Unresolved NotFound", "7 helper Unresolved NotFound",
+            "8 join Unresolved NotFound", "10 Both Exact variable_type shapes.ts::Both Exact",
+            "10 Both Exact reads shapes.ts::Both Exact", "11 Dispatch External variable_type react::Dispatch Exact",
+            "11 useState External calls react::useState Exact", "12 FC External variable_type react::FC Exact",
+            "13 unit Exact reads shapes.ts::Circle.unit Exact", "13 Circle Exact uses_type shapes.ts::Circle Exact",
+            "14 nothing Unresolved ReceiverUnknown", "14 Circle Exact uses_type shapes.ts::Circle Exact",
+            "15 join External calls node:path::join Exact", "15 path Prefix",
+            "15 name External reads node:fs::readFile.name Exact",
+            "15 readFile External reads node:fs::readFile Exact", "16 a Unresolved ReceiverUnknown",
+            "16 both Exact reads user.ts::both Exact", "17 append Unresolved ReceiverUnknown", "17 body Prefix",
+            "17 document Prefix", "18 Map External instantiates globalThis::Map Exact",
+            "18 Both Exact uses_type shapes.ts::Both Exact", "19 gone Unresolved NotFound",
+            "19 missing Unresolved NotFound",
+        ]
+        assert (made.rows.get_cloned("web/src/rendering.tsx") ?? []) == [
+            "1 Card Exact imports ui.tsx::Card Exact", "1 Panel Exact imports ui.tsx::Panel Exact",
+            "2 ./icons Exact imports icons.jsx Exact", "5 Render Unresolved NotFound",
+            "7 Shown Exact renders ui.tsx::Panel Exact",
+            "7 Local Exact references_callable rendering.tsx::Local Exact", "8 Body Unresolved ReceiverUnknown",
+            "8 Card Exact reads ui.tsx::Card Exact", "8 Local Exact renders rendering.tsx::Local Exact",
+            "9 Close Exact renders icons.jsx::Close Exact", "9 Icons Prefix", "10 map Unresolved ReceiverUnknown",
+            "10 Card Exact renders ui.tsx::Card Exact",
+        ]
+    }
+}
+
+test "a name known in one block alone is not what the rest of the file means by it" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let files = all_scripts(mut tools)?
+        files.push(script_at(mut tools, "typescript", "enclosed.ts", "web/src/enclosed.ts")?)
+        let made = mixed_repository(files, tools)
+        assert (made.rows.get_cloned("web/src/enclosed.ts") ?? []) == [
+            "1 Panel Exact imports ui.tsx::Panel Exact", "2 Close Exact imports icons.jsx::Close Exact",
+            "4 describe Unresolved NotFound", "4 Panel Exact calls enclosed.ts::Panel Exact",
+            "5 describe Unresolved NotFound", "5 Panel Exact calls ui.tsx::Panel Exact", "6 run Unresolved NotFound",
+            "7 fetch External calls globalThis::fetch Exact", "9 make Exact calls enclosed.ts::make Exact",
+            "10 Close Exact calls icons.jsx::Close Exact", "11 make Unresolved NotFound",
+            "13 print Exact calls enclosed.ts::outer.print Exact", "14 print Exact calls enclosed.ts::print Exact",
+            "16 Base Exact extends enclosed.ts::Base Exact", "19 run Unresolved ReceiverUnknown",
+            "19 go Exact calls enclosed.ts::Kept.go Exact", "20 go Unresolved ReceiverUnknown",
+            "20 run Exact calls enclosed.ts::Kept.run Exact", "21 go Unresolved ReceiverUnknown",
+            "29 D Exact reads enclosed.ts::Level.D Exact",
+        ]
+    }
+}
+
+test "Kotlin beside TypeScript is one revision, and either is read as it is alone" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let scripts = all_scripts(mut tools)?
+        let alone = mixed_repository(scripts, tools)
+        let both = Shipped.new()
+        let files = all_scripts(mut both)?
+        files.push(Outlined { language: "kotlin", facts: pipeline_facts("kinds")? })
+        let made = mixed_repository(files, both)
+        for path in ["web/src/names.ts", "web/src/user.ts", "web/src/rendering.tsx"] {
+            assert made.rows.get_cloned(path) == alone.rows.get_cloned(path)
+        }
+        let tops: Vec<str> = []
+        for e in made.elements { if e.parent is .None && !e.kind.starts_with("jvm.external") { tops.push("${e.kind} ${e.qualified_name}") } }
+        assert std.text.join(tops, "; ") == "jvm.gradle_module root; ecma.npm_package shared; ecma.npm_package web; ecma.external_package react; ecma.external_package globalThis; ecma.external_package node:fs; ecma.external_package node:path"
+    }
+}
+
+test "a language keeps the symbols of each of its grammars, and refuses one that was not opened" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let first = script_at(mut tools, "typescript", "store.ts", "a.ts")?
+        let _ = script_at(mut tools, "tsx", "ui.tsx", "b.tsx")?
+        let again = script_at(mut tools, "typescript", "store.ts", "a.ts")?
+        assert first.facts == again.facts
+        let (source, tree, _) = parsed_corpus("kinds")?
+        let other: Result<aleph.core.FileFacts, ToolboxError> = try tools.read("typescript", "flow", "a.ts", move source, move tree)
+        assert other is .Err(e) && e.problem == "a file was given before the grammar"
+    }
+}

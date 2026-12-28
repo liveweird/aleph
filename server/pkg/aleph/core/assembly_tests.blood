@@ -80,3 +80,34 @@ test "what is inside an element is as many ids after it as it has inside" {
         }
     }
 }
+
+test "what the repository writes is bounded and escaped on its way into an element" {
+    assert container_key("x.module", "a|b#") == "x.module:a%7Cb%23"
+    let long = "n".repeat(5_000)
+    let element = container_element("toy.thing", .None, long, long, true, container_key("x", long))
+    assert element.name.len() == MAX_ELEMENT_NAME && element.qualified_name.len() == MAX_QUALIFIED_NAME
+    assert element.key.len() == MAX_KEY && element.file is .None && element.line_start == 0 && element.is_test
+}
+
+test "a file and its declarations are named after what holds them" {
+    let holder = container_element("toy.holder", .None, "h", "h", true, "h")
+    let out = Assembly { elements: [holder], files: [], notes: [] }
+    let declared = Declaration {
+        kind: "toy.thing", parent: .None, name: "f", signature: Signature.none(), modifiers: [],
+        properties: Properties {}, origin: .Written, line_start: 1, line_end: 2,
+    }
+    let inner = declared.clone()
+    inner.parent = .Some(0)
+    inner.name = ""
+    let facts = FileFacts {
+        path: "d/a.toy", file_kind: "toy.file", declared_namespace: "", imports: [], declarations: [declared, inner],
+        lines: 3, origin: .Written, status: .Parsed,
+    }
+    let file = add_file_element(facts, 0, false, .Generated, mut out)
+    assert add_declaration_elements(std.BTreeMap.new(), facts, file, "d/a.toy::", mut out) == [2u64, 3]
+    assert out.elements[1].name == "a.toy" && out.elements[1].key == "file:d/a.toy"
+    assert out.elements[2].qualified_name == "d/a.toy::f"
+    assert out.elements[3].qualified_name == "d/a.toy::f.<anonymous>"
+    // Under a test holder all is test code, and what is in a generated file is generated.
+    for i in 1..4 { assert out.elements[i].is_test && out.elements[i].origin == .Generated }
+}
