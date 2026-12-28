@@ -5,6 +5,7 @@ set -eu
 out=${1:?usage: repos.sh <folder>}
 sources=$(cd "$(dirname "$0")/sources" && pwd)
 shop=$(cd "$(dirname "$0")/shared" && pwd)
+mixed=$(cd "$(dirname "$0")/mixed" && pwd)
 
 # It empties the folder, so it takes only one that is empty or that it filled itself.
 marker=.aleph-fixtures
@@ -100,6 +101,12 @@ rates 2 2
 git -C hub commit --quiet -am 'feat: a rare rate'
 rates 2 3
 git -C hub commit --quiet -am 'feat: the base is three'
+
+# `mixed` holds a server in Kotlin and a web app in TypeScript, JSX and JavaScript. Read only.
+git init --quiet --initial-branch=main mixed
+cp -R "$mixed/." mixed/
+git -C mixed add --all
+git -C mixed commit --quiet -m 'feat: orders'
 
 # Nothing is committed in it, so it can be added and never gets a revision: what a journey needs to
 # see a repository without results, however fast the worker is.

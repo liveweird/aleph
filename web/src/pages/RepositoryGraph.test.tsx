@@ -651,7 +651,7 @@ describe("too many files for one picture", () => {
     // What the server cut from a picture that is not drawn is not said.
     expect(completeness()).not.toHaveTextContent("most connected");
 
-    await userEvent.type(screen.getByRole("combobox", { name: "Package" }), "http");
+    await userEvent.type(screen.getByRole("combobox", { name: "Package or folder" }), "http");
     await waitFor(() => expect(listed.at(-1)!.get("q")).toBe("http"));
     expect(Object.fromEntries(listed.at(-1)!)).toMatchObject({ category: "NAMESPACE", external: "false", test: "false" });
     await userEvent.click(await screen.findByRole("option", { name: "app.http" }));
@@ -677,7 +677,7 @@ describe("too many files for one picture", () => {
     };
     renderPage("?revision=8&level=FILE");
 
-    await userEvent.click(await screen.findByRole("combobox", { name: "Package" }));
+    await userEvent.click(await screen.findByRole("combobox", { name: "Package or folder" }));
 
     expect(await screen.findByRole("option", { name: "app · core/commonMain" })).toBeInTheDocument();
     expect(screen.getByRole("option", { name: "app · server" })).toBeInTheDocument();
@@ -698,7 +698,7 @@ describe("too many files for one picture", () => {
     expect(await screen.findByText(/^Too many files to read in one picture/)).toBeInTheDocument();
     expect(
       await screen.findByText(
-        "The list covers the whole repository, not only this module. Only the first 1 of 1,250 packages by name are offered. Type to find another.",
+        "The list covers the whole repository, not only this module. Only the first 1 of 1,250 packages and folders by name are offered. Type to find another.",
       ),
     ).toBeInTheDocument();
   });
@@ -707,7 +707,7 @@ describe("too many files for one picture", () => {
     server.element = () => new Promise<Response>(() => {}) as unknown as Response;
     renderPage("?revision=8&level=FILE");
 
-    await userEvent.type(await screen.findByRole("combobox", { name: "Package" }), "http");
+    await userEvent.type(await screen.findByRole("combobox", { name: "Package or folder" }), "http");
     await userEvent.click(await screen.findByRole("option", { name: "app.http" }));
 
     await expectAddress("revision=8&level=FILE&scope=1");
