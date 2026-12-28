@@ -5,6 +5,11 @@ which case the owner may still change it. A reversed decision stays, marked as r
 
 | Date | Decision | Why | By |
 |---|---|---|---|
+| 2026-12-28 | Files are grouped by coupling at the index and shown on the graph page, by package and by coupling, with the package as the colour. | The owner judged a throwaway page of both views on three projects and wanted both. | Owner |
+| 2026-12-28 | A group is what most of 30 runs agree on, and each file says how often it stands there. | One run moves one file in several when a twentieth of the ties go. The run most like the others chose unlikely sides. | Claude |
+| 2026-12-28 | There are two sizes of groups, fewer and more. The page opens on fewer; it opens by coupling for the whole repository and by package inside one. | Neither size is right for every question, and a free number would promise a precision that is not there. | Claude, confirmed by the owner |
+| 2026-12-28 | An index whose grouping fails or takes too long is published without groups. | They are a view of what is already stored. Losing the index for them would be worse. | Claude |
+| 2026-12-28 | Aleph lists no misplaced files. | 5 of 21 were worth reading. | Claude, confirmed by the owner |
 | 2026-12-28 | The picture of a query starts without candidate dependencies, and with them where the query itself asks for them. The graph of a scope still starts with them. | A query follows candidates only when asked, so the picture of "nothing calls it" showed calls to what nothing calls. | Claude, confirmed by the owner |
 | 2026-12-28 | The web keeps an answer to a query for an hour after nothing shows it any more, and drops it when the user signs in or out. | Coming back to it then costs no query time. The answer of a picture can be a megabyte, so it is not kept for as long as the page is open. | Claude |
 | 2026-12-28 | Where the query itself is wrong, the page shows only why. Any other refusal keeps the switches, filters and pager, with the last answer dimmed below. | A change of the view can be what was refused, and the controls are the way to undo it. They are stored, so a reload would repeat the refusal. | Claude |

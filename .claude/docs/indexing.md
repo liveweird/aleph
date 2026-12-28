@@ -51,7 +51,9 @@ One `revisions` row per commit indexed, with `revision_components` (what produce
    platform binds what they name, and the core scores the constructs of each file. Dependencies and unresolved names
    are written as they come, so no parse tree or reference list outlives its batch.
 
-Then the elements, with their weights, the roll-ups, the counts and the rows of the files are written.
+Then the elements, with their weights, the roll-ups, the counts and the rows of the files are written. After the history
+and the changes the files are grouped by how they use each other (`model.md`, "Groups by coupling"). Where that fails or
+takes too long the revision is published without groups, and the last attempt of a job leaves them out.
 
 - A row of `files` for each file a plugin claims by its extension (the registry answers, the worker knows none), and
   one for each link and submodule, which are never followed. Mode 100755 is a file like any other.
@@ -635,6 +637,16 @@ The page by history was timed with the elements and their history put beside eac
 `LEFT JOIN` now, which is simpler and no slower. In `psql`, on the same data at a load of 7 to 10, the join took 200 to
 230 ms with statistics (a hash join) against 330 to 420 ms for the grouped form, and 380 to 460 ms without (a probe of
 the primary key for each element) against 360 to 390 ms.
+
+### Groups by coupling (2026-12-28)
+
+Grouping, naming, writing and analyzing took 362 ms on Toadie, 94 ms on Flow and 90 ms on Lettuce in the real worker, of
+jobs of half a minute. The grouping alone, both sizes together, took 15 to 35 ms on each, about 0.5 s on a generated
+project of 11,000 files with 114,103 uses, and 0.7 to 0.9 s where those files use each other at random.
+
+The API answered 690 to 933 files in 24 to 37 ms, with 234 to 322 KB. On a generated revision of 400,000 elements with
+11,112 files and 216,680 ties, asked for its 5,000 most connected files, counting them took 67 ms, the files 22 ms and
+the ties 25 to 34 ms, with and without statistics.
 
 ### The picture of a query's result (2026-12-28)
 
