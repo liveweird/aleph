@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Alert, Button, Group, Modal, Radio, Select, Stack, Text, TextInput } from "@mantine/core";
 import type { RepositoryResponse, SourceControlBody } from "../api/repositories";
 import type { useSourceControl } from "../hooks/useSourceControl";
-import { SOURCE_HOST_LABELS, type SourceHost } from "../utils/sourceLinks";
+import { hostOf, SOURCE_HOST_LABELS, type SourceHost } from "../utils/sourceLinks";
 import CodeText from "./CodeText";
 
 const CHOICE_LABELS = {
@@ -42,7 +42,13 @@ export default function SourceControlModal({ source }: { source: ReturnType<type
   const { t } = useTranslation();
   const { target, opened, form, failure, pending, cancel, submit } = source;
   const control = target?.sourceControl;
-  const unknown = control?.detectedUrl !== undefined && control.detectedHost === undefined;
+  const unknownKind = control?.detectedUrl !== undefined && control.detectedHost === undefined;
+  // Another choice in force may well have links, whatever was detected.
+  const noLinks = unknownKind && control.choice === "DETECTED";
+  const address = form.values.url.trim();
+  const leadsTo = hostOf(address);
+  // Whoever can write into the repository's folder chose this text, and saving it sends every reader there.
+  const fromRepository = unknownKind && address === control.detectedUrl;
   return (
     <Modal opened={opened} onClose={cancel} title={t("repositories.source.title")} centered>
       <form
@@ -55,7 +61,7 @@ export default function SourceControlModal({ source }: { source: ReturnType<type
         <Stack gap="md">
           <Text size="sm">{t("repositories.source.intro")}</Text>
           {control && <Detected control={control} />}
-          {unknown && (
+          {noLinks && (
             <Alert color="gray" variant="light">
               {t("repositories.source.unknownHelp")}
             </Alert>
@@ -66,6 +72,7 @@ export default function SourceControlModal({ source }: { source: ReturnType<type
                 <Radio
                   key={choice}
                   value={choice}
+                  disabled={pending}
                   label={t(CHOICE_LABELS[choice])}
                   data-autofocus={form.values.choice === choice || undefined}
                 />
@@ -76,8 +83,25 @@ export default function SourceControlModal({ source }: { source: ReturnType<type
             <>
               <TextInput
                 label={t("repositories.source.url")}
-                description={t("repositories.source.urlHint")}
+                description={
+                  <>
+                    {t("repositories.source.urlHint")}
+                    {leadsTo !== undefined && (
+                      <Text span inherit display="block" c="var(--mantine-color-text)" fw={600}>
+                        {t("repositories.source.leadsTo", { host: leadsTo })}
+                      </Text>
+                    )}
+                    {fromRepository && (
+                      <Text span inherit display="block" c="var(--mantine-color-text)">
+                        {t("repositories.source.checkHost")}
+                      </Text>
+                    )}
+                  </>
+                }
+                // Under the field, where the host follows what is typed.
+                inputWrapperOrder={["label", "input", "description", "error"]}
                 required
+                disabled={pending}
                 type="url"
                 // The server's limit is in bytes, and an address it takes is ASCII.
                 maxLength={2000}
@@ -87,6 +111,7 @@ export default function SourceControlModal({ source }: { source: ReturnType<type
                 label={t("repositories.source.kind")}
                 required
                 allowDeselect={false}
+                disabled={pending}
                 data={(Object.keys(SOURCE_HOST_LABELS) as SourceHost[]).map((host) => ({
                   value: host,
                   label: t(SOURCE_HOST_LABELS[host]),

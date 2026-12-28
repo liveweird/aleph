@@ -67,6 +67,7 @@ export function graphData(
       kind: node.kind,
       kindLabel: label === undefined ? undefined : revealHidden(label),
       qualifiedName: revealHidden(node.qualifiedName),
+      path: node.category === "FILE" && !node.external ? node.qualifiedName : undefined,
       category: node.category,
       external: node.external,
       test: node.test,

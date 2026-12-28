@@ -33,8 +33,11 @@ export interface Source {
   /** Without a trailing `/`. Its percent escapes are as they were stored. */
   base: string;
   origin: string;
-  /** The host as a reader is told it, with its port where it has one. */
-  host: string;
+  /**
+   * The repository as a reader is told it: the host, its port and the whole path, so that a repository is not taken for
+   * another on the same host.
+   */
+  repository: string;
 }
 
 /**
@@ -53,7 +56,18 @@ function baseOf(url: string): Omit<Source, "family"> | undefined {
     }
     let end = pathname.length;
     while (pathname[end - 1] === "/") end -= 1;
-    return { base: origin + pathname.slice(0, end), origin, host };
+    const path = pathname.slice(0, end);
+    return { base: origin + path, origin, repository: host + path };
+  } catch {
+    return undefined;
+  }
+}
+
+/** The host a browser takes from a typed address; none while it is not an `http` or `https` address. */
+export function hostOf(address: string): string | undefined {
+  if (!/^https?:\/\//i.test(address)) return undefined;
+  try {
+    return new URL(address).host;
   } catch {
     return undefined;
   }

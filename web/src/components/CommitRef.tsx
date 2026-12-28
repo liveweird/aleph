@@ -23,7 +23,7 @@ export default function CommitRef({ commit, length, ...text }: TextProps & { com
   return (
     <Box component="span" style={{ display: "inline-flex", alignItems: "center", gap: 4, verticalAlign: "bottom" }}>
       {words}
-      <ExternalSourceLink href={href} label={t("common.source.openCommit", { commit: short, host: source.host })} />
+      <ExternalSourceLink href={href} label={t("common.source.openCommit", { commit: short, repository: source.repository })} />
     </Box>
   );
 }

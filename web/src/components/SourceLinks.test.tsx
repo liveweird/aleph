@@ -1,5 +1,8 @@
 import { describe, expect, test, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
+import { SourceScope } from "../hooks/useSourceScope";
+import i18n from "../i18n";
+import { sourceOf } from "../utils/sourceLinks";
 import { currentRevision } from "../test/fixtures";
 import { renderWithProviders, screen } from "../test/render";
 import { InSourceScope } from "../test/sourceScope";
@@ -17,7 +20,7 @@ describe("the ways to the source control", () => {
         <SourcePlace path="src/Cart.kt" lineStart={3} lineEnd={5} />
       </InSourceScope>,
     );
-    const link = screen.getByRole("link", { name: "Open src/Cart.kt:3-5 in github.com" });
+    const link = screen.getByRole("link", { name: "Open src/Cart.kt:3-5 in github.com/acme/shop" });
     expect(link).toHaveAttribute("href", `${REPOSITORY}/blob/${SHA}/src/Cart.kt#L3-L5`);
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
@@ -51,7 +54,7 @@ describe("the ways to the source control", () => {
       </InSourceScope>,
     );
     expect(screen.getByText("Cart.kt")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Open src/a\\u202Ekt.kt:9 in github.com" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Open src/a\\u202Ekt.kt:9 in github.com/acme/shop" })).toHaveAttribute(
       "href",
       `${REPOSITORY}/blob/${SHA}/src/a%E2%80%AEkt.kt#L9`,
     );
@@ -65,11 +68,11 @@ describe("the ways to the source control", () => {
       </InSourceScope>,
     );
     expect(screen.getByText("0123456789")).toHaveAttribute("title", SHA);
-    expect(screen.getByRole("link", { name: "Open commit 0123456789 in github.com" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Open commit 0123456789 in github.com/acme/shop" })).toHaveAttribute(
       "href",
       `${REPOSITORY}/commit/${SHA}`,
     );
-    expect(screen.getByRole("link", { name: "Open src/Cart.kt in github.com" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Open src/Cart.kt in github.com/acme/shop" })).toHaveAttribute(
       "href",
       `${REPOSITORY}/blob/${SHA}/src/Cart.kt`,
     );
@@ -84,8 +87,27 @@ describe("the ways to the source control", () => {
       </InSourceScope>,
     );
     expect(screen.getAllByRole("link").map((link) => link.getAttribute("aria-label"))).toEqual([
-      "Open src/Cart.kt in github.com",
+      "Open src/Cart.kt in github.com/acme/shop",
     ]);
+  });
+
+  test.each([
+    ["en", "Open src/Cart.kt in", "Open commit 0123456789 in"],
+    ["pl", "Otwórz src/Cart.kt w repozytorium", "Otwórz commit 0123456789 w repozytorium"],
+  ])("name the host and the whole repository, in %s", async (language, place, commit) => {
+    await i18n.changeLanguage(language);
+    // Another repository on the same host must not read like the right one.
+    const url = "https://github.com/someone-else/group/shop";
+    renderWithProviders(
+      <SourceScope.Provider value={{ source: sourceOf({ choice: "SET", url, host: "GITHUB" }), commit: SHA }}>
+        <SourcePlace path="src/Cart.kt" />
+        <CommitRef commit={SHA} />
+      </SourceScope.Provider>,
+    );
+    for (const words of [place, commit]) {
+      const link = screen.getByRole("link", { name: `${words} github.com/someone-else/group/shop` });
+      expect(link).toHaveAttribute("title", `${words} github.com/someone-else/group/shop`);
+    }
   });
 
   test("are not there outside the page of a repository that has an address", () => {

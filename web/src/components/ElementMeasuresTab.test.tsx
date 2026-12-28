@@ -281,7 +281,7 @@ describe("Measures of an element, with the repository's address known", () => {
     );
     const path = "src/main/kotlin/shop/cart/Cart.kt";
     expect(rows()[0]).toHaveTextContent("Cart.kt:14");
-    expect(within(rows()[0]).getByRole("link", { name: `Open ${path}:14 in github.com` })).toHaveAttribute(
+    expect(within(rows()[0]).getByRole("link", { name: `Open ${path}:14 in github.com/acme/shop` })).toHaveAttribute(
       "href",
       `https://github.com/acme/shop/blob/${currentRevision.commit.id}/${path}#L14`,
     );

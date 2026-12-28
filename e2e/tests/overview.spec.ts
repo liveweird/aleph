@@ -135,13 +135,13 @@ test("a place and a commit lead to the source control, at the indexed commit", a
 
   await page.goto(`/repositories/${journey.id}`);
   await expect(fact(page, "Source links")).toHaveText(`${repository}GitHub, detected from the origin remote`);
-  const read = link(`Open commit ${commit.slice(0, 10)} in github.com`);
+  const read = link(`Open commit ${commit.slice(0, 10)} in github.com/Made-Up-Org/Journey`);
   await expect(read).toHaveAttribute("href", `${repository}/commit/${commit}`);
   await expect(read).toHaveAttribute("target", "_blank");
   await expect(read).toHaveAttribute("rel", "noopener noreferrer");
 
   await pages(page).getByRole("link", { name: "Files", exact: true }).click();
-  await expect(link(`Open ${order} in github.com`)).toHaveAttribute("href", `${file}/${order}`);
+  await expect(link(`Open ${order} in github.com/Made-Up-Org/Journey`)).toHaveAttribute("href", `${file}/${order}`);
   const files = page.getByRole("table", { name: "Files" });
   await expect(files.getByRole("row").filter({ hasText: "vendor/lib" })).toBeVisible();
   await expect(files.getByRole("row").filter({ hasText: "vendor/lib" }).getByRole("link")).toHaveCount(0);
@@ -151,7 +151,7 @@ test("a place and a commit lead to the source control, at the indexed commit", a
   await page.getByRole("textbox", { name: "Name" }).fill("Order");
   await page.getByRole("table", { name: "Elements" }).getByRole("button", { name: "Order", exact: true }).click();
   await dialog(page, "Order");
-  await expect(link(`Open ${order}:3-5 in github.com`)).toHaveAttribute("href", `${file}/${order}#L3-L5`);
+  await expect(link(`Open ${order}:3-5 in github.com/Made-Up-Org/Journey`)).toHaveAttribute("href", `${file}/${order}#L3-L5`);
 });
 
 for (const scheme of ["light", "dark"] as const) {

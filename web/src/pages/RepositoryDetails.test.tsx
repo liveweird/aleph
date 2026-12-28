@@ -5,6 +5,7 @@ import { Route, Routes } from "react-router-dom";
 import { QueryClient } from "@tanstack/react-query";
 import type { IndexJob, IndexJobErrorCode } from "../api/indexJobs";
 import type { RepositoryResponse } from "../api/repositories";
+import i18n from "../i18n";
 import { currentRevision, indexJob, kindList, openJob, repositoryResponse, revisionResponse, sourceControl } from "../test/fixtures";
 import { jsonResponse, mockFetch, type MockRoute } from "../test/http";
 import { act, renderWithProviders, screen, waitFor, within } from "../test/render";
@@ -29,7 +30,7 @@ interface Answers {
   jobs?: (url: string) => IndexJob[] | Response;
   request?: () => Response;
   cancel?: () => Response;
-  save?: () => Response;
+  save?: () => Response | Promise<Response>;
 }
 
 function stubApi(answers: Answers = {}) {
@@ -610,7 +611,7 @@ describe("Where a repository's source is shown", () => {
     const running = await notice("Reading the code");
     expect(running).toHaveTextContent("Results come from the earlier index of commit 0123456789, made ");
     for (const place of [running, section("Indexed commit")]) {
-      expect(within(place).getByRole("link", { name: "Open commit 0123456789 in github.com" })).toHaveAttribute("href", href);
+      expect(within(place).getByRole("link", { name: "Open commit 0123456789 in github.com/acme/shop" })).toHaveAttribute("href", href);
     }
   });
 
@@ -674,7 +675,7 @@ describe("Where a repository's source is shown", () => {
     expect(toast).toHaveBeenCalledWith(expect.objectContaining({ message: "Source links saved" }));
     await waitFor(() => expect(fact()).toHaveTextContent(`${ALIAS}GitLab, set by an administrator`));
     expect(
-      within(section("Indexed commit")).getByRole("link", { name: "Open commit 0123456789 in work-git" }),
+      within(section("Indexed commit")).getByRole("link", { name: "Open commit 0123456789 in work-git/team/shop" }),
     ).toHaveAttribute("href", `${ALIAS}/-/commit/${SHA}`);
     toast.mockRestore();
   });
@@ -721,5 +722,82 @@ describe("Where a repository's source is shown", () => {
     status = 204;
     await save();
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  test.each<[string, RepositoryResponse["sourceControl"]]>([
+    ["set to another address", { choice: "SET", url: "https://git.example.com/a/b", host: "GITHUB", detectedUrl: ALIAS }],
+    ["switched off", { choice: "NONE", detectedUrl: ALIAS }],
+  ])("does not say that there are no links for an unknown family once they are %s", async (_, control) => {
+    signInAsAdmin();
+    stubApi({ repository: () => at(control) });
+    renderPage();
+    const { dialog } = await openDialog();
+
+    expect(dialog).toHaveTextContent("The kind of hosting is unknown");
+    expect(dialog).not.toHaveTextContent("Aleph does not know what kind of hosting this is");
+  });
+
+  test.each([
+    ["en", "Source links", "To another address", /^Address/, "Links will lead to", "This address was read from the repository. Check the host before you save."],
+    ["pl", "Linki do kodu", "Na inny adres", /^Adres/, "Linki będą prowadzić do", "Ten adres odczytano z repozytorium. Przed zapisaniem sprawdź host."],
+  ])("says before saving which host the links will lead to, and that the address is the repository's, in %s", async (language, title, another, field, leads, check) => {
+    signInAsAdmin();
+    await i18n.changeLanguage(language);
+    stubApi({ repository: () => UNKNOWN });
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: title }));
+    const dialog = await screen.findByRole("dialog", { name: title });
+    await user.click(within(dialog).getByRole("radio", { name: another }));
+    const address = within(dialog).getByRole("textbox", { name: field });
+
+    expect(address).toHaveValue(ALIAS);
+    expect(address).toHaveAccessibleDescription(new RegExp(`${leads} work-git`));
+    expect(address).toHaveAccessibleDescription(new RegExp(check.replaceAll(".", "\\.")));
+
+    // As a browser reads it, which is not as it may look.
+    await user.clear(address);
+    await user.type(address, "https://github.com@evil.example/a");
+    expect(address).toHaveAccessibleDescription(new RegExp(`${leads} evil\\.example`));
+    expect(dialog).not.toHaveTextContent(check);
+
+    await user.clear(address);
+    await user.type(address, "evil.example");
+    expect(dialog).not.toHaveTextContent(leads);
+  });
+
+  test("holds the choice and the fields still while a save is on its way", async () => {
+    signInAsAdmin();
+    let answer: (response: Response) => void = () => {};
+    stubApi({
+      repository: () => at({ choice: "SET", url: "https://git.example.com/a/b", host: "GITHUB" }),
+      save: () => new Promise<Response>((resolve) => (answer = resolve)),
+    });
+    renderPage();
+    const { user, dialog } = await openDialog();
+    const fields = () => [
+      ...within(dialog).getAllByRole("radio"),
+      within(dialog).getByRole("textbox", { name: /Address/ }),
+      within(dialog).getByRole("combobox", { name: /Kind of hosting/ }),
+    ];
+    for (const field of fields()) expect(field).toBeEnabled();
+
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    for (const field of fields()) expect(field).toBeDisabled();
+
+    // A refusal gives them back, with the reason on the field it is about.
+    answer(jsonResponse(400, { title: "Refused" }));
+    await waitFor(() => expect(within(dialog).getByRole("textbox", { name: /Address/ })).toBeEnabled());
+    for (const field of fields()) expect(field).toBeEnabled();
+    expect(within(dialog).getByRole("textbox", { name: /Address/ })).toHaveAccessibleDescription(/cannot be used/);
+  });
+
+  test("says in Polish that an administrator set the address", async () => {
+    signInAsUser();
+    await i18n.changeLanguage("pl");
+    stubApi({ repository: () => at({ choice: "SET", url: "https://git.example.com/a/b", host: "GITEA" }) });
+    renderPage();
+
+    expect(await screen.findByText("Gitea lub Forgejo, ustawiony przez administratora/administratorkę")).toBeInTheDocument();
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { commitUrl, fileUrl, sourceOf, type Source, type SourceHost } from "./sourceLinks";
+import { commitUrl, fileUrl, hostOf, sourceOf, type Source, type SourceHost } from "./sourceLinks";
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 const SHA_256 = `${SHA}${SHA.slice(0, 24)}`;
@@ -58,9 +58,33 @@ describe("source links", () => {
     }
   });
 
+  test("names a repository by its host and its whole path", () => {
+    expect(source("GITHUB").repository).toBe("git.example.com/team/shop");
+    expect(source("GITLAB", "https://git.example.com/group/sub/shop/").repository).toBe("git.example.com/group/sub/shop");
+    expect(source("GITHUB", "https://git.example.com").repository).toBe("git.example.com");
+  });
+
+  test.each<[string, string]>([
+    ["https://github.com/a/b", "github.com"],
+    ["HTTP://Git.Example.com:3000/a", "git.example.com:3000"],
+    // What a reader might take for one host, and a browser for another.
+    ["https://github.com@evil.example/a/b", "evil.example"],
+    ["https://evil.example\\@github.com/a/b", "evil.example"],
+    ["https://g\u0456thub.com/a/b", "xn--gthub-n2e.com"],
+  ])("reads the host of %j as a browser does: %s", (address, host) => {
+    expect(hostOf(address)).toBe(host);
+  });
+
+  test.each(["", "github.com/a/b", "https:github.com/a/b", "https://", "javascript:alert(1)", "ssh://git@host/a"])(
+    "reads no host of %j",
+    (address) => {
+      expect(hostOf(address)).toBeUndefined();
+    },
+  );
+
   test("keeps the escapes an address was stored with, and its port", () => {
     const at = source("GITEA", "http://git.example.com:3000/a%20team/shop");
-    expect(at.host).toBe("git.example.com:3000");
+    expect(at.repository).toBe("git.example.com:3000/a%20team/shop");
     expect(fileUrl(at, SHA, "a b.kt")).toBe(`http://git.example.com:3000/a%20team/shop/src/commit/${SHA}/a%20b.kt`);
   });
 

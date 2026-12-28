@@ -227,10 +227,10 @@ describe("the reach of a file, with the repository's address known", () => {
     const picture = await thePicture();
     const repository = "https://github.com/acme/shop";
     const file = `${repository}/blob/${currentRevision.commit.id}/src`;
-    const link = (place: string) => screen.getByRole("link", { name: `Open ${place} in github.com` });
+    const link = (place: string) => screen.getByRole("link", { name: `Open ${place} in github.com/acme/shop` });
 
     expect(link("src/Rates.kt")).toHaveAttribute("href", `${file}/Rates.kt`);
-    expect(screen.queryByRole("link", { name: "Open src/Rates.kt:9 in github.com" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Open src/Rates.kt:9 in github.com/acme/shop" })).not.toBeInTheDocument();
 
     await userEvent.click(within(picture).getByRole("button", { name: /Rates\.base,/ }));
     expect(link("src/Rates.kt:9")).toHaveAttribute("href", `${file}/Rates.kt#L9`);
@@ -239,7 +239,7 @@ describe("the reach of a file, with the repository's address known", () => {
     // No link is inside a button of the picture.
     expect(picture.querySelector("a")).toBeNull();
 
-    expect(await screen.findByRole("link", { name: "Open commit 89abcdef in github.com" })).toHaveAttribute(
+    expect(await screen.findByRole("link", { name: "Open commit 89abcdef in github.com/acme/shop" })).toHaveAttribute(
       "href",
       `${repository}/commit/89abcdef0123456789abcdef0123456789abcdef`,
     );

@@ -280,6 +280,7 @@ test("an administrator says where a repository's source is shown, and switches t
   await open.getByRole("radio", { name: "To another address" }).check();
   const address = open.getByRole("textbox", { name: "Address" });
   await expect(address).toHaveValue(detected);
+  await expect(address).toHaveAccessibleDescription(/Links will lead to github\.com/);
 
   problems.expectFailure(400, `/api/v1/repositories/${repository.id}/source-control`);
   await address.fill("https://made-up-user:made-up-s3cr3t@git.example.test/team/plain");
@@ -287,6 +288,7 @@ test("an administrator says where a repository's source is shown, and switches t
   await expect(address).toHaveAccessibleDescription(/This address cannot be used\./);
 
   await address.fill(other);
+  await expect(address).toHaveAccessibleDescription(/Links will lead to git\.example\.test/);
   await open.getByRole("combobox", { name: "Kind of hosting" }).click();
   await page.getByRole("option", { name: "GitLab" }).click();
   await open.getByRole("button", { name: "Save" }).click();
@@ -295,7 +297,7 @@ test("an administrator says where a repository's source is shown, and switches t
   await expect(trigger).toBeFocused();
   await expect(fact).toContainText(`${other}GitLab, set by an administrator`);
   await expect(commitLink).toHaveAttribute("href", `${other}/-/commit/${commit}`);
-  await expect(commitLink).toHaveAccessibleName(`Open commit ${commit.slice(0, 10)} in git.example.test`);
+  await expect(commitLink).toHaveAccessibleName(`Open commit ${commit.slice(0, 10)} in git.example.test/team/plain`);
 
   // From the list, by the row's menu.
   await page.goto("/repositories");

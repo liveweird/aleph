@@ -28,7 +28,7 @@ function usePlaceLink({ path, lineStart, lineEnd }: Place): { href: string; labe
   const href = fileUrl(source, commit, path, lineStart, lineEnd);
   if (href === undefined) return undefined;
   const place = `${revealHidden(path)}${linesOf(lineStart, lineEnd)}`;
-  return { href, label: t("common.source.openPlace", { place, host: source.host }) };
+  return { href, label: t("common.source.openPlace", { place, repository: source.repository }) };
 }
 
 /** The icon alone, for a place that is told in other words. Nothing where there is no page to open. */

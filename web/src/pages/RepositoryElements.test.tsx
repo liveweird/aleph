@@ -780,7 +780,7 @@ describe("Elements page, with the repository's address known", () => {
     const elements = await table();
 
     const link = await within(elements).findByRole("link");
-    expect(link).toHaveAccessibleName(`Open ${path} in github.com`);
+    expect(link).toHaveAccessibleName(`Open ${path} in github.com/acme/shop`);
     expect(link).toHaveAttribute("href", `https://github.com/acme/shop/blob/${currentRevision.commit.id}/${path}`);
     expect(link.closest("button")).toBeNull();
   });

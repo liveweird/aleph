@@ -405,14 +405,14 @@ describe("Change together page, with the repository's address known", () => {
     const repository = "https://github.com/acme/shop";
 
     for (const path of [CART, WEB]) {
-      const open = within(row).getByRole("link", { name: `Open ${path} in github.com` });
+      const open = within(row).getByRole("link", { name: `Open ${path} in github.com/acme/shop` });
       expect(open).toHaveAttribute("href", `${repository}/blob/${currentRevision.commit.id}/${path}`);
       expect(open.closest("button")).toBeNull();
     }
 
     await userEvent.click(within(row).getByRole("button", { name: `Commits that changed ${CART} and ${WEB}` }));
     const list = await screen.findByRole("list", { name: `Commits that changed both ${CART} and ${WEB}` });
-    expect(within(list).getByRole("link", { name: "Open commit 89abcdef in github.com" })).toHaveAttribute(
+    expect(within(list).getByRole("link", { name: "Open commit 89abcdef in github.com/acme/shop" })).toHaveAttribute(
       "href",
       `${repository}/commit/89abcdef0123456789abcdef0123456789abcdef`,
     );

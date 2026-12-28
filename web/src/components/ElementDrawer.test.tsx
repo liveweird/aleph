@@ -329,7 +329,7 @@ describe("Element drawer, with the repository's address known", () => {
       </InSourceScope>,
     );
     const drawer = await open();
-    const link = (place: string) => within(drawer).findByRole("link", { name: `Open ${place} in github.com` });
+    const link = (place: string) => within(drawer).findByRole("link", { name: `Open ${place} in github.com/acme/shop` });
 
     expect(await link("src/main/kotlin/shop/cart/Cart.kt:12-30")).toHaveAttribute(
       "href",

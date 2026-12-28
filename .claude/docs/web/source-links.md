@@ -19,6 +19,8 @@ is served: the contract, `RepositorySourceControl` and `setRepositorySourceContr
   address without a user name, password, query or fragment; a full commit id; each name of a path escaped, and a path
   with `.`, `..` or an empty name refused; lines that are positive integers; the result still under the repository's own
   address. The stored address may hold percent escapes, which are kept as they are.
+- **A link is written from the path as stored**, never from the text that is read. `utils/hiddenText.ts` writes out what
+  cannot be seen, and a path written so names no file. The graph's elements keep a file's `path` beside its names.
 - Aleph asks the host for nothing: no favicon, no preview. The link carries `rel="noopener noreferrer"`.
 
 | Family | A file, lines 3 to 5 | A commit |
@@ -38,7 +40,8 @@ shows only another form, for one line. Where it is wrong, the right file still o
   its links by using them. `PlaceLink` is the icon alone, for a place told in other words (the reach picture).
   `components/QualifiedName.tsx` writes a file's qualified name, which is its path, as a place.
 - **Beside, never inside.** Where the words open an element, pass `onOpen`: the button and the link are then siblings.
-- Its label names the place and the host, as the icon says neither.
+- Its label names the place and the repository: the host, its port and the whole path, as `github.com/org/repo`. The
+  icon says neither, and the host alone would not tell a wrong repository from the right one.
 - A commit that was not pushed is linked too, and the host answers that it has no such page. So may an address detected
   from a stale `origin`.
 - **No icon** beside a submodule, which is not a file of the repository, and none where only a name is written (graph
@@ -49,7 +52,12 @@ shows only another form, for one line. Where it is wrong, the right file still o
 
 An administrator opens "Source links" on a repository's page or in its row of the list
 (`components/SourceControlModal.tsx`): what was detected is shown whatever is chosen, and another address starts from the
-one in force or detected. A detected address on a host that is not well known (an SSH alias, a company's own server) has
+one in force or detected. Under the field stands the host the links will lead to, as the browser reads what is typed. The
+fields are still while a save is on its way. A detected address on a host that is not well known (an SSH alias, a company's own server) has
 no family, so it has no links until the administrator chooses "another address" and says which family it is.
+
+**The detected address is text from the repository.** Whoever can write into its folder chose it, and saving it sends
+every reader's links there. Where the family is unknown and the field holds the detected address, the dialog says so and
+asks for the host to be checked.
 
 Every signed-in user sees the address and where it came from, among the facts of the repository's page.

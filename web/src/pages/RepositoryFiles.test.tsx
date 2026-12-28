@@ -235,11 +235,11 @@ describe("Files page, with the repository's address known", () => {
     renderPage();
     const files = await table();
 
-    const link = await within(files).findByRole("link", { name: "Open src/Cart.kt in github.com" });
+    const link = await within(files).findByRole("link", { name: "Open src/Cart.kt in github.com/acme/shop" });
     expect(link).toHaveAttribute("href", at(SHA, "src/Cart.kt"));
     // Beside the button that opens the element, never inside it.
     expect(within(files).getByRole("button", { name: /Cart\.kt$/ })).not.toContainElement(link);
-    expect(within(files).getByRole("link", { name: "Open src/Bad\\u200B.kt in github.com" })).toHaveAttribute(
+    expect(within(files).getByRole("link", { name: "Open src/Bad\\u200B.kt in github.com/acme/shop" })).toHaveAttribute(
       "href",
       at(SHA, "src/Bad%E2%80%8B.kt"),
     );
@@ -275,7 +275,7 @@ describe("Files page, with the repository's address known", () => {
     expect(screen.queryByRole("link", { name: /^Open / })).not.toBeInTheDocument();
 
     await act(async () => answer(jsonResponse(200, { items: [FILES[0]], page: 1, pageSize: 20, total: 1 })));
-    expect(await screen.findByRole("link", { name: "Open src/Cart.kt in github.com" })).toHaveAttribute(
+    expect(await screen.findByRole("link", { name: "Open src/Cart.kt in github.com/acme/shop" })).toHaveAttribute(
       "href",
       at(newer, "src/Cart.kt"),
     );

@@ -31,6 +31,8 @@ export interface GraphElement extends Measured {
   /** The kind in its language's words (`listKinds`); without it the id's own words are shown. */
   kindLabel?: string;
   qualifiedName?: string;
+  /** Of a file of the repository, its path as stored, which a link is written from. The names above are for reading. */
+  path?: string;
   category: ElementCategory;
   external: boolean;
   test: boolean;

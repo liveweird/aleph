@@ -90,10 +90,10 @@ The journeys run once every other spec has ended, one after another, and each le
 1. The administrator opens an indexed repository whose `origin` is on GitHub, with a user name and a secret in it.
    - *Expected*: the address without either, "detected from the origin remote", and a link to the indexed commit there.
 2. They open "Source links", choose another address and enter one with a user name and a password.
-   - *Expected*: what was detected is shown, the field starts with it, and the address with a password is refused on the
-     field.
+   - *Expected*: what was detected is shown, the field starts with it, the host the links will lead to stands under it,
+     and the address with a password is refused on the field.
 3. They enter an address without one, choose GitLab and save.
-   - *Expected*: "Source links saved", the focus back on the button, the new address "set by an administrator", and the
+   - *Expected*: its host under the field before the save, then "Source links saved", the focus back on the button, the new address "set by an administrator", and the
      commit's link written as GitLab writes it.
 4. In the list, they switch the links off from the row's menu and open the repository.
    - *Expected*: "Switched off", the commit id with no link.

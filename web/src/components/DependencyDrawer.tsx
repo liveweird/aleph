@@ -36,8 +36,9 @@ function End({ heading, element, onOpen }: { heading: string; element: GraphElem
             {element.kindLabel ?? kindWords(element.kind)}
           </Text>
           {element.qualifiedName !== undefined && (
-            <Code style={{ overflowWrap: "anywhere" }}>
-              <QualifiedName element={{ ...element, qualifiedName: element.qualifiedName }} />
+            // A block, so that the grey stays behind a place, which is a box of its own with its link beside it.
+            <Code style={{ display: "block", width: "fit-content", overflowWrap: "anywhere" }}>
+              <QualifiedName element={{ ...element, qualifiedName: element.path ?? element.qualifiedName }} />
             </Code>
           )}
         </div>
