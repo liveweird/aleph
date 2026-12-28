@@ -539,8 +539,13 @@ So that they stay this fast:
   did not end in 5 s. So the places are read from the end whose range of ids is smaller, one probe for each element and
   one for each dependency. The cost follows the smaller end, however large the
   other is.
-  `statistics_tests.blood` reads a revision of 23,000 elements under a limit of 1.5 s, without statistics, with stale
-  ones and with a `work_mem` of 64 kB.
+  A probe with a range at the other end is one range of pairs, `(source_id, target_id) BETWEEN (s, low) AND (s, high)`,
+  and no equality beside it. With `source_id = s` and a range of `target_id`, PostgreSQL without statistics took the
+  index by target and read the whole range for each of 7,502 sources: 1.4 s where it now takes under 0.1 s. With the
+  equality beside the pairs, a target of 200,000 dependencies was read whole for 1,000 of them: 778 pages, not 15.
+  `statistics_tests.blood` reads a revision of 23,000 elements under a limit of 0.6 s, without statistics, with stale
+  ones and with a `work_mem` of 64 kB. The limit grows with the time a fixed piece of work takes on the machine
+  (`testing.md` "Server"); queries and their pictures keep the API's own limits there.
 - **The places are found once.** The totals and the page come from one statement, which holds the dependencies it found
   in PostgreSQL and sends only those two. Between modules of 500,000 and 1.35 million elements, in 2 million, a request
   takes 1.7 to 1.8 s, against 1.1 to 1.3 s for two statements with joins the planner chooses while its statistics are

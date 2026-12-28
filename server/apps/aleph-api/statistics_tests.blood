@@ -21,6 +21,13 @@ priv const SOURCE_SET: i64 = 7503
 
 priv const LIBRARY: i64 = 15005
 
+/// What the [[yardstick]] takes on the machine the limits of these tests were set on, an idle one of
+/// 18 cores.
+priv const YARDSTICK_MILLIS: i64 = 100
+
+/// What a read of the large revision may take there. The slowest takes 0.3 s.
+priv const READ_MILLIS: i64 = 600
+
 /// Enough rows that reading one table again for each row of another takes longer than a statement
 /// may, and few enough to load in a moment.
 priv fn seed_large(revision: i64) needs { sql.Db } fails { sql.Error } {
@@ -76,6 +83,24 @@ priv fn seed_large_measures(revision: i64) needs { sql.Db } fails { sql.Error } 
     // A history for every callable, which the sorts by it read.
     let _ = sql"INSERT INTO element_changes (revision_id, element_id, changes, recent, fixes, unknown, hotspot, reaching, recent_reaching, reached) SELECT revision_id, id, id % 97, (id % 11) * 700, 0, 0, (id * 97) % 1001, NULL, NULL, NULL FROM elements WHERE revision_id = ${revision} AND category = 'CALLABLE'".exec()?
     let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES (${revision}, 'changes', '1')".exec()?
+}
+
+/// The milliseconds of a piece of work that never changes, the slowest of three. It is of the reads'
+/// kind, short walks and sorts for each row, but reads no table, so no statistics change its plan.
+priv fn yardstick() -> i64 needs { sql.Db } fails { sql.Error } {
+    let slowest: i64 = 0
+    for _ in 0..3 {
+        let took = sql"WITH work AS MATERIALIZED (SELECT sum(w.steps) AS steps FROM generate_series(1, 120000) AS g(n) CROSS JOIN LATERAL (WITH RECURSIVE up AS (SELECT g.n AS id, 0 AS step UNION ALL SELECT up.id / 2, up.step + 1 FROM up WHERE up.step < 5) SELECT max(up.step) AS steps FROM up OFFSET 0) AS w) SELECT CAST(1000 * extract(epoch FROM clock_timestamp() - statement_timestamp()) AS BIGINT) FROM work WHERE steps > 0".scalar<i64>()?
+        slowest = std.num.max(slowest, took)
+    }
+    slowest
+}
+
+/// The limit `millis` for the machine the tests run on: longer where the [[yardstick]] takes longer
+/// than where the limit was set. A plan gone wrong is many times slower on any machine, so it still
+/// fails.
+priv fn patient_millis(millis: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    std.num.max(millis, millis * yardstick()? / YARDSTICK_MILLIS)
 }
 
 /// What the reads of one revision answered: those that failed, and every body in order.
@@ -151,6 +176,17 @@ priv fn read_names(revision: i64) -> Vec<str> {
     names
 }
 
+/// Connections whose reads may take `millis`, far less than the API allows them, so that a slow plan
+/// is a failure. The last of two options holds, and `pool_config` writes a limit of its own.
+///
+/// The API gives a query and its picture limits of their own (`queries/management.blood`), which hold
+/// instead of this one and do not grow with it.
+priv fn limited(schema: str, millis: i64, more: str) -> Option<sql.pg.PoolConfig> {
+    let .Some(pool) = aleph.store.pool_config(schema) else { return .None }
+    pool.pg.options = std.text.concat(pool.pg.options, " -c statement_timeout=${millis}${more}")
+    .Some(pool)
+}
+
 /// A read that lists nothing would agree with itself whatever it left out.
 priv fn lists_nothing(body: str) -> bool {
     std.text.contains(body, "\"total\":0}") || std.text.contains(body, "\"total\":0,")
@@ -198,13 +234,10 @@ priv fn differing(revision: i64, found: Answers, wanted: Answers) -> str {
 @tag("db")
 test "the reads of a revision stay quick and whole without its statistics and with little memory" {
     let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
-    let schema = "${url}&options=-c%20search_path%3Dt_statistics"
+    let schema = "${url}&options=-c%20search_path%3Dt_statistics%20-c%20jit%3Doff"
     let .Some(loading) = aleph.store.pool_config(schema) else { assert false; return }
-    // The reads may take far less than the API allows them, so that a slow plan is a failure here.
-    let limited = "${schema}%20-c%20jit%3Doff%20-c%20statement_timeout%3D1500"
-    let .Some(reading) = aleph.store.pool_config(limited) else { assert false; return }
-    // Too little memory to hash a list of a few thousand ids, as a far larger revision has with more.
-    let .Some(cramped) = aleph.store.pool_config("${limited}%20-c%20work_mem%3D64kB") else { assert false; return }
+    // The limit of the reads that follow, measured anew before each pass, since a machine's load changes.
+    let millis: i64 = 0
     let first: i64 = 0
     let second: i64 = 0
     let token = ""
@@ -219,11 +252,13 @@ test "the reads of a revision stay quick and whole without its statistics and wi
         first = seeded_revision(job_target("one", admin)?, admin, "READY", true)?
         second = seeded_revision(job_target("two", admin)?, admin, "READY", true)?
         seed_large(first)?
+        millis = patient_millis(READ_MILLIS)?
     }
     let analyze = "ANALYZE elements; ANALYZE element_changes; ANALYZE element_measures; ANALYZE dependencies; ANALYZE dependency_rollups; ANALYZE unresolved_references"
     let never = Answers { failed: "", bodies: [] }
     let stale = Answers { failed: "", bodies: [] }
     // Statistics have never been taken.
+    let .Some(reading) = limited(schema, millis, "") else { assert false; return }
     provide { std.sys.Host, sql.pg.Open(reading), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(30), .None, route_table(), AuthPolicy {}, []) } {
         never = large_reads(first, token)
     }
@@ -231,18 +266,28 @@ test "the reads of a revision stay quick and whole without its statistics and wi
     provide { std.sys.Host, sql.pg.Open(loading) } {
         sql.exec_script(analyze)?
         seed_large(second)?
+        millis = patient_millis(READ_MILLIS)?
     }
+    let .Some(reading) = limited(schema, millis, "") else { assert false; return }
     provide { std.sys.Host, sql.pg.Open(reading), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(30), .None, route_table(), AuthPolicy {}, []) } {
         stale = large_reads(second, token)
     }
     provide { std.sys.Host, sql.pg.Open(loading) } {
         sql.exec_script(analyze)?
+        millis = patient_millis(READ_MILLIS)?
     }
+    let .Some(reading) = limited(schema, millis, "") else { assert false; return }
     provide { std.sys.Host, sql.pg.Open(reading), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(30), .None, route_table(), AuthPolicy {}, []) } {
         let known = large_reads(first, token)
         assert known.failed == ""
         assert never.failed == ""
         assert differing(first, never, known) == ""
+    }
+    // Too little memory to hash a list of a few thousand ids, as a far larger revision has with more.
+    provide { std.sys.Host, sql.pg.Open(loading) } { millis = patient_millis(READ_MILLIS)? }
+    let .Some(cramped) = limited(schema, millis, " -c work_mem=64kB") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(cramped) } {
+        assert sql"SELECT current_setting('statement_timeout')::interval = make_interval(secs => ${millis} / 1000.0)".scalar<bool>()?
     }
     provide { std.sys.Host, sql.pg.Open(cramped), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(30), .None, route_table(), AuthPolicy {}, []) } {
         let little = large_reads(second, token)

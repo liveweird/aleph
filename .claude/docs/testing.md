@@ -20,6 +20,9 @@ Every test runs in a container through `make`. Put a test on the lowest level th
   streams the parser writes for them (`make corpus` rewrites them, `make check-corpus` compares).
 - One test: `make shell-blood`, then `blood test -k 'part of the test name'`.
 - A test tagged `db` works in a schema of its own: `persistence.md` "Tests".
+- A test of speed takes its limit from `patient_millis` (`statistics_tests.blood`): longer where a fixed piece of work in
+  PostgreSQL takes longer than on the machine the limit was set on. When one fails on a slow runner only, look at the
+  plan before the limit: the first such failure was a plan that read a range again for every row.
 - To interrupt an index job at a known point, `index_tests.blood` puts a layer over the database that stops, breaks or
   changes the repository when a chosen statement runs, or lets a trigger change the job's row.
 
