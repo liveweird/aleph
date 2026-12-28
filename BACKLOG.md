@@ -120,6 +120,11 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## History
 
+- [new] **Choose the period of history to look at.** The last N days, weeks or months, or from one date to another, for
+  hotspots, changes, reach, co-change and the list of commits alike. Today every number covers the whole history, and
+  recent changes halve every 90 days. Commits are stored with their dates, but the sums are made once by the index job, so
+  a period means counting when asked. Open: whether "the last" counts from today or from the indexed commit, and what the
+  halving means inside a period.
 - [new] **Follow a function whose body changed while it was renamed or moved.** It is found again only by the same code,
   names aside. One that is merely similar starts its history again.
 - [new] **Follow what one branch adds while another renames the file.** The two meet only in the merge, which is not read,
