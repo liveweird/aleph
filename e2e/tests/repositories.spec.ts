@@ -3,7 +3,7 @@
 // themselves, so they run once every other spec has ended (playwright.config.ts), one after another,
 // and each leaves no repository behind.
 import { admin, call } from "../contract/support.mjs";
-import { dialog, expect, expectScheme, newUser, rowAction, scan, signIn, test as base, unique } from "./helpers";
+import { dialog, expect, expectScheme, freshRepository, newUser, rowAction, scan, signIn, test as base, unique } from "./helpers";
 
 /** Set up first and so taken down last: a page still open would ask for a repository that is gone. */
 const test = base.extend<{ cleared: void }>({
@@ -126,6 +126,7 @@ test("an administrator adds a repository, and everyone can read it", async ({ ad
   await theirs.getByRole("link", { name, exact: true }).click();
   await expect(theirs.getByRole("heading", { name, exact: true })).toBeVisible();
   await expect(theirs.getByRole("definition").first()).toHaveText("group/nested");
+  await expect(theirs.getByRole("button", { name: "Source links" })).toHaveCount(0);
   await expect(theirs.getByRole("link", { name: "Repositories", exact: true })).toHaveAttribute("aria-current", "page");
 });
 
@@ -252,9 +253,75 @@ test("a repository whose first index failed says so where its code would be list
   await scan(page, "the files of a repository without results");
 });
 
+test("an administrator says where a repository's source is shown, and switches the links off", async ({
+  adminPage: page,
+  problems,
+}) => {
+  const repository = await freshRepository("plain");
+  const { token } = await admin();
+  const { body } = await call("getRepository", { token, params: { id: repository.id }, expect: 200 });
+  const commit: string = body.currentRevision.commit.id;
+  const detected = "https://github.com/made-up-org/plain";
+  const other = "https://git.example.test/team/plain";
+  // The addresses are read and never followed: the host is not asked for anything.
+  const commitLink = page.getByRole("link", { name: new RegExp(`^Open commit ${commit.slice(0, 10)} in `) });
+  const fact = page.locator("dl > div").filter({ has: page.getByRole("term").filter({ hasText: /^Source links$/ }) });
+
+  await page.goto(`/repositories/${repository.id}`);
+  await expect(fact).toContainText(`${detected}GitHub, detected from the origin remote`);
+  await expect(commitLink).toHaveAttribute("href", `${detected}/commit/${commit}`);
+  // The remote carries a user name and a secret, of which nothing is kept.
+  await expect(page.getByRole("main")).not.toContainText("made-up-s3cr3t");
+
+  const trigger = page.getByRole("button", { name: "Source links" });
+  await trigger.click();
+  const open = await dialog(page, "Source links");
+  await expect(open).toContainText(detected);
+  await open.getByRole("radio", { name: "To another address" }).check();
+  const address = open.getByRole("textbox", { name: "Address" });
+  await expect(address).toHaveValue(detected);
+  await expect(address).toHaveAccessibleDescription(/Links will lead to github\.com/);
+
+  problems.expectFailure(400, `/api/v1/repositories/${repository.id}/source-control`);
+  await address.fill("https://made-up-user:made-up-s3cr3t@git.example.test/team/plain");
+  await open.getByRole("button", { name: "Save" }).click();
+  await expect(address).toHaveAccessibleDescription(/This address cannot be used\./);
+
+  await address.fill(other);
+  await expect(address).toHaveAccessibleDescription(/Links will lead to git\.example\.test/);
+  await open.getByRole("combobox", { name: "Kind of hosting" }).click();
+  await page.getByRole("option", { name: "GitLab" }).click();
+  await open.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Source links saved")).toBeVisible();
+  await expect(open).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect(fact).toContainText(`${other}GitLab, set by an administrator`);
+  await expect(commitLink).toHaveAttribute("href", `${other}/-/commit/${commit}`);
+  await expect(commitLink).toHaveAccessibleName(`Open commit ${commit.slice(0, 10)} in git.example.test/team/plain`);
+
+  // From the list, by the row's menu.
+  await page.goto("/repositories");
+  await rowAction(page, repository.name, `Source links of ${repository.name}`);
+  const again = await dialog(page, "Source links");
+  await again.getByRole("radio", { name: "Nowhere: show no links" }).check();
+  await again.getByRole("button", { name: "Save" }).click();
+  await expect(again).toBeHidden();
+  await page.getByRole("link", { name: repository.name, exact: true }).click();
+  await expect(fact).toContainText("Switched off");
+  await expect(page.getByText(commit.slice(0, 10))).toBeVisible();
+  await expect(commitLink).toHaveCount(0);
+
+  await trigger.click();
+  const back = await dialog(page, "Source links");
+  await back.getByRole("radio", { name: "To the detected address" }).check();
+  await back.getByRole("button", { name: "Save" }).click();
+  await expect(back).toBeHidden();
+  await expect(commitLink).toHaveAttribute("href", `${detected}/commit/${commit}`);
+});
+
 for (const scheme of ["light", "dark"] as const) {
   test(`the repository pages pass axe in the ${scheme} scheme`, async ({ newDevice, adminState }) => {
-    test.slow(); // six scans
+    test.slow(); // eight scans
     const repository = await register("group/nested");
     const page = await newDevice({ colorScheme: scheme, storageState: adminState });
     await page.goto("/repositories");
@@ -289,5 +356,14 @@ for (const scheme of ["light", "dark"] as const) {
     await page.getByRole("link", { name: repository.name }).click();
     await expect(page.getByRole("heading", { name: repository.name })).toBeVisible();
     await scan(page, "the repository page");
+
+    await page.getByRole("button", { name: "Source links" }).click();
+    const source = await dialog(page, "Source links");
+    await scan(page, "the source links");
+    await source.getByRole("radio", { name: "To another address" }).check();
+    await expect(source.getByRole("textbox", { name: "Address" })).toBeVisible();
+    await scan(page, "another address for the source links");
+    await source.getByRole("button", { name: "Cancel" }).click();
+    await expect(source).toBeHidden();
   });
 }

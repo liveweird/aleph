@@ -5,7 +5,8 @@ import { Route, Routes } from "react-router-dom";
 import { QueryClient } from "@tanstack/react-query";
 import type { IndexJob, IndexJobErrorCode } from "../api/indexJobs";
 import type { RepositoryResponse } from "../api/repositories";
-import { currentRevision, indexJob, kindList, openJob, repositoryResponse, revisionResponse } from "../test/fixtures";
+import i18n from "../i18n";
+import { currentRevision, indexJob, kindList, openJob, repositoryResponse, revisionResponse, sourceControl } from "../test/fixtures";
 import { jsonResponse, mockFetch, type MockRoute } from "../test/http";
 import { act, renderWithProviders, screen, waitFor, within } from "../test/render";
 import { signInAsAdmin, signInAsUser } from "../test/session";
@@ -29,10 +30,16 @@ interface Answers {
   jobs?: (url: string) => IndexJob[] | Response;
   request?: () => Response;
   cancel?: () => Response;
+  save?: () => Response | Promise<Response>;
 }
 
 function stubApi(answers: Answers = {}) {
   const routes: MockRoute[] = [
+    {
+      method: "PUT",
+      match: "/api/v1/repositories/3/source-control",
+      respond: answers.save ?? (() => new Response(null, { status: 204 })),
+    },
     {
       match: "/api/v1/repositories/3",
       respond: () => {
@@ -572,5 +579,225 @@ describe("Repository overview", () => {
     done = true;
     await act(() => client.invalidateQueries({ queryKey: ["repositories"] }));
     expect(await within(jobs).findByText("Succeeded")).toBeInTheDocument();
+  });
+});
+
+describe("Where a repository's source is shown", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const SHA = currentRevision.commit.id;
+  const fact = () => screen.getByText("Source links", { selector: "dt" }).nextElementSibling as HTMLElement;
+  const at = (control: RepositoryResponse["sourceControl"]) => repositoryResponse({ ...INDEXED, sourceControl: control });
+  /** An origin written as an SSH alias, whose family Aleph cannot know. */
+  const ALIAS = "https://work-git/team/shop";
+  const UNKNOWN = at({ choice: "DETECTED", url: ALIAS, detectedUrl: ALIAS });
+
+  const puts = (api: ReturnType<typeof stubApi>) =>
+    api.mock.calls.filter(([, init]) => init?.method === "PUT").map(([url, init]) => [url, JSON.parse(init!.body as string)]);
+
+  async function openDialog() {
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Source links" }));
+    return { user, dialog: await screen.findByRole("dialog", { name: "Source links" }) };
+  }
+
+  test("leads from the commit that was read, and from the one the earlier results come from", async () => {
+    signInAsUser();
+    stubApi({ repository: () => repositoryResponse({ currentRevision, latestJob: openJob(), sourceControl }) });
+    renderPage();
+    await screen.findByRole("heading", { level: 3, name: "Indexed commit" });
+
+    const href = `https://github.com/acme/shop/commit/${SHA}`;
+    const running = await notice("Reading the code");
+    expect(running).toHaveTextContent("Results come from the earlier index of commit 0123456789, made ");
+    for (const place of [running, section("Indexed commit")]) {
+      expect(within(place).getByRole("link", { name: "Open commit 0123456789 in github.com/acme/shop" })).toHaveAttribute("href", href);
+    }
+  });
+
+  test.each<[string, RepositoryResponse["sourceControl"], string]>([
+    ["an address detected on a known host", sourceControl, "https://github.com/acme/shopGitHub, detected from the origin remote"],
+    [
+      "an address an administrator set",
+      { choice: "SET", url: "https://git.example.com/a/b", host: "GITEA" },
+      "https://git.example.com/a/bGitea or Forgejo, set by an administrator",
+    ],
+    [
+      "a detected address of an unknown family",
+      { choice: "DETECTED", url: ALIAS, detectedUrl: ALIAS },
+      `${ALIAS}Detected from the origin remote. The kind of hosting is unknown, so there are no links.`,
+    ],
+    ["no address", { choice: "DETECTED" }, "No address detected"],
+    ["links switched off", { choice: "NONE", detectedUrl: ALIAS }, "Switched off"],
+  ])("says of %s what counts and where it came from, to every user", async (_, control, words) => {
+    signInAsUser();
+    stubApi({ repository: () => at(control) });
+    renderPage();
+    await screen.findByRole("heading", { level: 2, name: "Shop" });
+
+    expect(fact()).toHaveTextContent(words);
+    expect(screen.queryByRole("button", { name: "Source links" })).not.toBeInTheDocument();
+  });
+
+  test("starts another address from a detected one of an unknown family, for the administrator to say the kind", async () => {
+    signInAsAdmin();
+    const toast = vi.spyOn(notifications, "show").mockReturnValue("id");
+    let repository = UNKNOWN;
+    const api = stubApi({
+      repository: () => repository,
+      save: () => {
+        repository = at({ choice: "SET", url: ALIAS, host: "GITLAB", detectedUrl: ALIAS });
+        return new Response(null, { status: 204 });
+      },
+    });
+    renderPage();
+    const { user, dialog } = await openDialog();
+
+    expect(dialog).toHaveTextContent(`Detected at the last index${ALIAS}The kind of hosting is unknown`);
+    expect(dialog).toHaveTextContent("Aleph does not know what kind of hosting this is");
+    expect(within(dialog).getByRole("radio", { name: "To the detected address" })).toBeChecked();
+    expect(within(dialog).queryByRole("textbox", { name: /Address/ })).not.toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("radio", { name: "To another address" }));
+    expect(within(dialog).getByRole("textbox", { name: /Address/ })).toHaveValue(ALIAS);
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(within(dialog).getByRole("combobox", { name: /Kind of hosting/ })).toHaveAccessibleDescription(
+      "Choose the kind of hosting",
+    );
+    expect(puts(api)).toEqual([]);
+
+    await user.click(within(dialog).getByRole("combobox", { name: /Kind of hosting/ }));
+    await user.click(screen.getByRole("option", { name: "GitLab" }));
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(puts(api)).toEqual([["/api/v1/repositories/3/source-control", { choice: "SET", url: ALIAS, host: "GITLAB" }]]);
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ message: "Source links saved" }));
+    await waitFor(() => expect(fact()).toHaveTextContent(`${ALIAS}GitLab, set by an administrator`));
+    expect(
+      within(section("Indexed commit")).getByRole("link", { name: "Open commit 0123456789 in work-git/team/shop" }),
+    ).toHaveAttribute("href", `${ALIAS}/-/commit/${SHA}`);
+    toast.mockRestore();
+  });
+
+  test("keeps the dialog on a refusal and says why, and sends a choice without its pair", async () => {
+    signInAsAdmin();
+    vi.spyOn(notifications, "show").mockReturnValue("id");
+    let status = 400;
+    const api = stubApi({
+      repository: () => at({ choice: "SET", url: "https://git.example.com/a/b", host: "GITHUB", detectedUrl: ALIAS }),
+      save: () => (status === 204 ? new Response(null, { status }) : jsonResponse(status, { title: "Refused" })),
+    });
+    renderPage();
+    const { user, dialog } = await openDialog();
+    const address = () => within(dialog).getByRole("textbox", { name: /Address/ });
+    const save = () => user.click(within(dialog).getByRole("button", { name: "Save" }));
+    // What was detected stays in sight beside another choice.
+    expect(dialog).toHaveTextContent(ALIAS);
+
+    await user.clear(address());
+    await save();
+    expect(address()).toHaveAccessibleDescription(/Enter the address/);
+    expect(puts(api)).toEqual([]);
+
+    await user.type(address(), "  https://me:secret@git.example.com/a/b ");
+    await save();
+    await waitFor(() => expect(address()).toHaveAccessibleDescription(/This address cannot be used\./));
+    expect(puts(api).at(-1)![1]).toEqual({
+      choice: "SET",
+      url: "https://me:secret@git.example.com/a/b",
+      host: "GITHUB",
+    });
+
+    status = 500;
+    await save();
+    expect(await within(dialog).findByText("Save failed (500)")).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("radio", { name: "Nowhere: show no links" }));
+    status = 404;
+    await save();
+    expect(await within(dialog).findByText("This repository no longer exists.")).toBeInTheDocument();
+    expect(puts(api).at(-1)![1]).toEqual({ choice: "NONE" });
+
+    status = 204;
+    await save();
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  test.each<[string, RepositoryResponse["sourceControl"]]>([
+    ["set to another address", { choice: "SET", url: "https://git.example.com/a/b", host: "GITHUB", detectedUrl: ALIAS }],
+    ["switched off", { choice: "NONE", detectedUrl: ALIAS }],
+  ])("does not say that there are no links for an unknown family once they are %s", async (_, control) => {
+    signInAsAdmin();
+    stubApi({ repository: () => at(control) });
+    renderPage();
+    const { dialog } = await openDialog();
+
+    expect(dialog).toHaveTextContent("The kind of hosting is unknown");
+    expect(dialog).not.toHaveTextContent("Aleph does not know what kind of hosting this is");
+  });
+
+  test.each([
+    ["en", "Source links", "To another address", /^Address/, "Links will lead to", "This address was read from the repository. Check the host before you save."],
+    ["pl", "Linki do kodu", "Na inny adres", /^Adres/, "Linki będą prowadzić do", "Ten adres odczytano z repozytorium. Przed zapisaniem sprawdź host."],
+  ])("says before saving which host the links will lead to, and that the address is the repository's, in %s", async (language, title, another, field, leads, check) => {
+    signInAsAdmin();
+    await i18n.changeLanguage(language);
+    stubApi({ repository: () => UNKNOWN });
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: title }));
+    const dialog = await screen.findByRole("dialog", { name: title });
+    await user.click(within(dialog).getByRole("radio", { name: another }));
+    const address = within(dialog).getByRole("textbox", { name: field });
+
+    expect(address).toHaveValue(ALIAS);
+    expect(address).toHaveAccessibleDescription(new RegExp(`${leads} work-git`));
+    expect(address).toHaveAccessibleDescription(new RegExp(check.replaceAll(".", "\\.")));
+
+    // As a browser reads it, which is not as it may look.
+    await user.clear(address);
+    await user.type(address, "https://github.com@evil.example/a");
+    expect(address).toHaveAccessibleDescription(new RegExp(`${leads} evil\\.example`));
+    expect(dialog).not.toHaveTextContent(check);
+
+    await user.clear(address);
+    await user.type(address, "evil.example");
+    expect(dialog).not.toHaveTextContent(leads);
+  });
+
+  test("holds the choice and the fields still while a save is on its way", async () => {
+    signInAsAdmin();
+    let answer: (response: Response) => void = () => {};
+    stubApi({
+      repository: () => at({ choice: "SET", url: "https://git.example.com/a/b", host: "GITHUB" }),
+      save: () => new Promise<Response>((resolve) => (answer = resolve)),
+    });
+    renderPage();
+    const { user, dialog } = await openDialog();
+    const fields = () => [
+      ...within(dialog).getAllByRole("radio"),
+      within(dialog).getByRole("textbox", { name: /Address/ }),
+      within(dialog).getByRole("combobox", { name: /Kind of hosting/ }),
+    ];
+    for (const field of fields()) expect(field).toBeEnabled();
+
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    for (const field of fields()) expect(field).toBeDisabled();
+
+    // A refusal gives them back, with the reason on the field it is about.
+    answer(jsonResponse(400, { title: "Refused" }));
+    await waitFor(() => expect(within(dialog).getByRole("textbox", { name: /Address/ })).toBeEnabled());
+    for (const field of fields()) expect(field).toBeEnabled();
+    expect(within(dialog).getByRole("textbox", { name: /Address/ })).toHaveAccessibleDescription(/cannot be used/);
+  });
+
+  test("says in Polish that an administrator set the address", async () => {
+    signInAsUser();
+    await i18n.changeLanguage("pl");
+    stubApi({ repository: () => at({ choice: "SET", url: "https://git.example.com/a/b", host: "GITEA" }) });
+    renderPage();
+
+    expect(await screen.findByText("Gitea lub Forgejo, ustawiony przez administratora/administratorkę")).toBeInTheDocument();
   });
 });

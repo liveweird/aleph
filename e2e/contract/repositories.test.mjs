@@ -1,6 +1,7 @@
 // listRepositoryCandidates: 200, 401, 403. listRepositories: 200, 400, 401. createRepository: 201,
 // 400, 401, 403, 409. getRepository: 200, 400, 401, 404. updateRepository: 204, 400, 401, 403, 404,
-// 409. deleteRepository: 204, 400, 401, 403, 404.
+// 409. deleteRepository: 204, 400, 401, 403, 404. setRepositorySourceControl: 204, 400, 401, 403,
+// 404.
 //
 // One file, because a location is registered once at a time and Node runs the files side by side.
 // The candidates are the folders of fixtures/repos.sh, as the running worker found them.
@@ -13,6 +14,7 @@ import {
   BASE_URL,
   BOGUS_TOKEN,
   call,
+  endedJob,
   HABITS_LOCATION,
   HUB_LOCATION,
   MIXED_LOCATION,
@@ -20,6 +22,7 @@ import {
   newSession,
   SCRATCH_LOCATION,
   SHARED_LOCATION,
+  sharedRepository,
   unique,
 } from "./support.mjs";
 
@@ -37,8 +40,11 @@ const REFUSED = {
   worktree: "GIT_FILE",
 };
 
+/** What the origin of `plain` holds besides its address (fixtures/repos.sh), and no answer may. */
+const HIDDEN = ["made-up-user", "made-up-s3cr3t"];
+
 /** @typedef {{ location: string, status: string, refusal?: string, isRegistered: boolean }} Candidate */
-/** @typedef {{ id: number, name: string, location: string, createdAt: number, latestJob?: any, currentRevision?: any }} Repository */
+/** @typedef {{ id: number, name: string, location: string, createdAt: number, latestJob?: any, currentRevision?: any, sourceControl: any }} Repository */
 
 /**
  * What of a repository stays while the worker indexes it: its jobs and revisions move on.
@@ -229,14 +235,108 @@ test("a repository is renamed, then removed, and its location is free again", as
   assert.notEqual(again.id, repository.id);
 });
 
+/** @param {unknown} answer */
+function assertNothingHidden(answer) {
+  const text = JSON.stringify(answer);
+  for (const hidden of HIDDEN) assert.ok(!text.includes(hidden), `an answer holds ${hidden}`);
+}
+
+test("the address of the source is read from the origin, without the user name or secret it holds", async (t) => {
+  const { token } = await admin();
+  const repository = await registered(t, "plain");
+  const params = { id: repository.id };
+  // Nothing is read before the first index.
+  assert.deepEqual(repository.sourceControl, { choice: "DETECTED" });
+  assert.equal((await endedJob(repository.latestJob.id)).status, "SUCCEEDED");
+
+  const read = (await call("getRepository", { token, params, expect: 200 })).body;
+  const url = "https://github.com/made-up-org/plain";
+  assert.deepEqual(read.sourceControl, { choice: "DETECTED", url, host: "GITHUB", detectedUrl: url, detectedHost: "GITHUB" });
+  // Nothing else about the repository holds it either.
+  assertNothingHidden(read);
+  assertNothingHidden(await list({ pageSize: 100 }));
+  assertNothingHidden(await candidates());
+  assertNothingHidden((await call("listIndexJobs", { token, params, expect: 200 })).body);
+  assertNothingHidden((await call("getRevision", { token, params: { id: read.currentRevision.id }, expect: 200 })).body);
+});
+
+test("an origin in the form of SSH is on the web at the same place, its host in lower case", async () => {
+  const shared = await sharedRepository();
+  // Every signed-in user sees where it is hosted.
+  const { token } = await newSession();
+  const { sourceControl } = (await call("getRepository", { token, params: { id: shared.id }, expect: 200 })).body;
+  const url = "https://github.com/Made-Up-Org/Shop";
+  assert.deepEqual(sourceControl, { choice: "DETECTED", url, host: "GITHUB", detectedUrl: url, detectedHost: "GITHUB" });
+});
+
+test("an administrator sets another address or switches links off, and what was detected stays", async (t) => {
+  const { token } = await admin();
+  const repository = await registered(t, "plain");
+  const params = { id: repository.id };
+  assert.equal((await endedJob(repository.latestJob.id)).status, "SUCCEEDED");
+  const detected = { detectedUrl: "https://github.com/made-up-org/plain", detectedHost: "GITHUB" };
+  /** @param {Record<string, string | null>} body */
+  const set = (body) => call("setRepositorySourceControl", { token, params, body, expect: 204 });
+  const shown = async () => (await call("getRepository", { token, params, expect: 200 })).body.sourceControl;
+
+  await set({ choice: "SET", url: "HTTPS://Git.Example.TEST/Group/Repo.git/", host: "GITLAB" });
+  const chosen = { choice: "SET", url: "https://git.example.test/Group/Repo", host: "GITLAB", ...detected };
+  assert.deepEqual(await shown(), chosen);
+  assert.deepEqual((await list({ q: repository.name })).items[0].sourceControl, chosen);
+  // A member that is null counts as absent.
+  await set({ choice: "NONE", url: null, host: null });
+  assert.deepEqual(await shown(), { choice: "NONE", ...detected });
+  await set({ choice: "DETECTED" });
+  assert.deepEqual(await shown(), { choice: "DETECTED", url: detected.detectedUrl, host: detected.detectedHost, ...detected });
+});
+
+test("an address that is not of the stored form is 400, and is not repeated", async (t) => {
+  const { token } = await admin();
+  const repository = await registered(t, "plain");
+  const params = { id: repository.id };
+  const [, secret] = HIDDEN;
+  const host = "GITHUB";
+  const urls = [
+    `https://bot:${secret}@github.com/org/repo`,
+    `https://${secret}@github.com/org/repo`,
+    `javascript:alert('${secret}')`,
+    `data:text/plain,${secret}`,
+    `https://github.com/org/repo?token=${secret}`,
+    `https://github.com/org/repo#${secret}`,
+    `https://github.com/${secret}/..`,
+    `https://github.com/${secret}\0`,
+    `https://github.com:65536/${secret}`,
+  ];
+  const bodies = [
+    ...urls.map((url) => ({ choice: "SET", url, host })),
+    { choice: "SET" },
+    { choice: "SET", url: "https://example.test/a" },
+    { choice: "SET", url: null, host },
+    { choice: "SET", host },
+    { choice: "SET", url: "https://example.test/a", host: "SVN" },
+    { choice: "NONE", url: `https://${secret}@example.test/a` },
+    { choice: "DETECTED", host },
+    { choice: "OFF" },
+    {},
+  ];
+  for (const body of bodies) {
+    const refused = await call("setRepositorySourceControl", { token, params, body, expect: 400 });
+    assertNothingHidden(refused.body);
+  }
+  await call("setRepositorySourceControl", { token, params, rawBody: "{ not json", expect: 400 });
+  assert.equal((await call("getRepository", { token, params, expect: 200 })).body.sourceControl.choice, "DETECTED");
+});
+
 test("an id that is none is 400, and one nothing has is 404", async () => {
   const { token } = await admin();
   for (const id of BAD_IDS) {
     await call("getRepository", { token, params: { id }, expect: 400 });
     await call("updateRepository", { token, params: { id }, body: { name: "n" }, expect: 400 });
     await call("deleteRepository", { token, params: { id }, expect: 400 });
+    await call("setRepositorySourceControl", { token, params: { id }, body: { choice: "NONE" }, expect: 400 });
   }
   await call("getRepository", { token, params: { id: NO_SUCH_ID }, expect: 404 });
+  await call("setRepositorySourceControl", { token, params: { id: NO_SUCH_ID }, body: { choice: "NONE" }, expect: 404 });
 });
 
 test("without a session everything is 401, before anything else is looked at", async () => {
@@ -247,6 +347,7 @@ test("without a session everything is 401, before anything else is looked at", a
   await call("getRepository", { params, expect: 401 });
   await call("updateRepository", { params, rawBody: "{ not json", expect: 401 });
   await call("deleteRepository", { params, expect: 401 });
+  await call("setRepositorySourceControl", { params, rawBody: "{ not json", expect: 401 });
 });
 
 test("a regular user changes nothing and sees no candidates", async (t) => {
@@ -259,5 +360,7 @@ test("a regular user changes nothing and sees no candidates", async (t) => {
   await call("updateRepository", { token, params, body: { name: unique() }, expect: 403 });
   await call("updateRepository", { token, params: { id: "abc" }, rawBody: "{ not json", expect: 403 });
   await call("deleteRepository", { token, params, expect: 403 });
+  await call("setRepositorySourceControl", { token, params, body: { choice: "NONE" }, expect: 403 });
+  await call("setRepositorySourceControl", { token, params: { id: "abc" }, rawBody: "{ not json", expect: 403 });
   assert.deepEqual(identity((await call("getRepository", { token, params, expect: 200 })).body), identity(repository));
 });

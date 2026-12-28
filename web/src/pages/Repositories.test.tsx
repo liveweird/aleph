@@ -8,7 +8,7 @@ import {
   type RepositoryCandidate,
   type RepositoryResponse,
 } from "../api/repositories";
-import { currentRevision, indexJob, openJob, repositoryResponse } from "../test/fixtures";
+import { currentRevision, indexJob, openJob, repositoryResponse, sourceControl } from "../test/fixtures";
 import { jsonResponse, mockFetch, type MockRoute } from "../test/http";
 import { act, renderWithProviders, screen, waitFor, within } from "../test/render";
 import { signInAsAdmin, signInAsUser } from "../test/session";
@@ -566,5 +566,32 @@ describe("Repositories page", () => {
     await act(() => vi.advanceTimersByTimeAsync(20_000));
     expect(listUrls(api)).toHaveLength(settled);
     vi.useRealTimers();
+  });
+});
+
+describe("Source links from the list", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  test("opens the same dialog from a row's menu, and switches the links off", async () => {
+    signInAsAdmin();
+    const toast = vi.spyOn(notifications, "show").mockReturnValue("id");
+    const api = stubApi(list(() => pageOf([repositoryResponse({ sourceControl })])), {
+      method: "PUT",
+      match: "/api/v1/repositories/3/source-control",
+      respond: new Response(null, { status: 204 }),
+    });
+    renderPage();
+    const { user, dialog } = await openRowAction("Source links of Shop");
+    expect(dialog).toHaveAccessibleName("Source links");
+    expect(dialog).toHaveTextContent("https://github.com/acme/shopGitHub");
+
+    await user.click(within(dialog).getByRole("radio", { name: "Nowhere: show no links" }));
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(sent(api, "PUT")).toEqual([JSON.stringify({ choice: "NONE" })]);
+    // The list is read again.
+    await waitFor(() => expect(listUrls(api)).toHaveLength(2));
+    toast.mockRestore();
   });
 });

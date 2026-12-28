@@ -4,7 +4,7 @@ import { Link as RouterLink } from "react-router-dom";
 import { Alert, Anchor, Button, Menu, Stack, Table, Text } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { IconFolders, IconPencil, IconPlus, IconRefresh, IconTrash } from "@tabler/icons-react";
+import { IconExternalLink, IconFolders, IconPencil, IconPlus, IconRefresh, IconTrash } from "@tabler/icons-react";
 import type { ParseKeys } from "i18next";
 import {
   deleteRepository,
@@ -28,11 +28,13 @@ import PaginationBar from "../components/PaginationBar";
 import RenameRepositoryModal from "../components/RenameRepositoryModal";
 import RowActionsMenu from "../components/RowActionsMenu";
 import SortHeader from "../components/SortHeader";
+import SourceControlModal from "../components/SourceControlModal";
 import TableLoadingRow from "../components/TableLoadingRow";
 import { useDeleteConfirm } from "../hooks/useDeleteConfirm";
 import { useIndexNow } from "../hooks/useIndexNow";
 import { usePagedSort } from "../hooks/usePagedSort";
 import { useRenameRepository } from "../hooks/useRenameRepository";
+import { useSourceControl } from "../hooks/useSourceControl";
 import { isString, useStoredState } from "../hooks/useStoredState";
 import { formatDateTime } from "../utils/dateTime";
 import { loadErrorMessage, saveErrorMessage } from "../utils/saveError";
@@ -77,6 +79,7 @@ export default function Repositories() {
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["repositories"] });
 
   const rename = useRenameRepository();
+  const source = useSourceControl();
 
   const deleteConfirm = useDeleteConfirm<RepositoryResponse>({
     mutationFn: async (row) => {
@@ -142,6 +145,13 @@ export default function Repositories() {
               aria-label={t("repositories.renameAria", { name: repository.name })}
             >
               {t("repositories.rename")}
+            </Menu.Item>
+            <Menu.Item
+              leftSection={<IconExternalLink size={14} />}
+              onClick={() => source.request(repository)}
+              aria-label={t("repositories.source.rowAria", { name: repository.name })}
+            >
+              {t("repositories.source.title")}
             </Menu.Item>
             <Menu.Item
               leftSection={<IconRefresh size={14} />}
@@ -253,6 +263,7 @@ export default function Repositories() {
         <>
           <AddRepositoryModal opened={adding} onClose={() => setAdding(false)} />
           <RenameRepositoryModal rename={rename} />
+          <SourceControlModal source={source} />
           <ConfirmDeleteModal
             confirm={deleteConfirm}
             title={t("repositories.removeTitle")}

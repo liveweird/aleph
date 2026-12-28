@@ -34,7 +34,8 @@ The journeys run once every other spec has ended, one after another, and each le
 2. They open "Add repository" again.
    - *Expected*: the folder is under "Already added" and cannot be chosen.
 3. A regular user opens the list and then the repository.
-   - *Expected*: no row actions; the repository's page shows the folder, with "Repositories" marked in the sidebar.
+   - *Expected*: no row actions; the repository's page shows the folder and offers no "Source links", with
+     "Repositories" marked in the sidebar.
 
 ## Scenario: a name or a folder that is already used is refused on its field
 
@@ -84,8 +85,25 @@ The journeys run once every other spec has ended, one after another, and each le
 3. They go on to its files.
    - *Expected*: the same, with no table.
 
+## Scenario: an administrator says where a repository's source is shown, and switches the links off
+
+1. The administrator opens an indexed repository whose `origin` is on GitHub, with a user name and a secret in it.
+   - *Expected*: the address without either, "detected from the origin remote", and a link to the indexed commit there.
+2. They open "Source links", choose another address and enter one with a user name and a password.
+   - *Expected*: what was detected is shown, the field starts with it, the host the links will lead to stands under it,
+     and the address with a password is refused on the field.
+3. They enter an address without one, choose GitLab and save.
+   - *Expected*: its host under the field before the save, then "Source links saved", the focus back on the button, the new address "set by an administrator", and the
+     commit's link written as GitLab writes it.
+4. In the list, they switch the links off from the row's menu and open the repository.
+   - *Expected*: "Switched off", the commit id with no link.
+5. They choose the detected address again.
+   - *Expected*: the link to GitHub is back.
+
+No link is followed.
+
 ## Scenario: the repository pages pass axe in the <scheme> scheme
 
 1. An administrator opens the list, a row's menu, the rename and remove dialogs, the dialog that adds one, with a folder
-   already added, and a repository's page, in each colour scheme.
+   already added, a repository's page and its source links, in each colour scheme.
    - *Expected*: no violation of the WCAG 2.0 and 2.1 A and AA rules.

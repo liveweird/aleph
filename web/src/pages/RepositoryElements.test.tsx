@@ -14,6 +14,7 @@ import {
   repositoryResponse,
   revisionMeasures,
   revisionResponse,
+  sourceControl,
 } from "../test/fixtures";
 import { jsonResponse, mockFetch } from "../test/http";
 import { act, renderWithProviders, screen, waitFor, within } from "../test/render";
@@ -755,5 +756,32 @@ describe("Elements page", () => {
     stubApi();
     renderPage();
     expect(await screen.findByText(/^Files not read: 6\. They are in no score/)).toBeInTheDocument();
+  });
+});
+
+describe("Elements page, with the repository's address known", () => {
+  beforeEach(() => signInAsUser());
+
+  afterEach(() => {
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  });
+
+  test("leads from a file's qualified name, which is its path, and from no other", async () => {
+    const path = "src/main/kotlin/shop/cart/Cart.kt";
+    stubApi({
+      repository: () => ({ ...INDEXED, sourceControl }),
+      elements: () => [
+        elementSummary({ id: 7, name: "Cart" }),
+        elementSummary({ id: 8, name: "Cart.kt", category: "FILE", qualifiedName: path }),
+      ],
+    });
+    renderPage();
+    const elements = await table();
+
+    const link = await within(elements).findByRole("link");
+    expect(link).toHaveAccessibleName(`Open ${path} in github.com/acme/shop`);
+    expect(link).toHaveAttribute("href", `https://github.com/acme/shop/blob/${currentRevision.commit.id}/${path}`);
+    expect(link.closest("button")).toBeNull();
   });
 });

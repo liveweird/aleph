@@ -1,12 +1,12 @@
 import { Alert, Progress, Stack, Text } from "@mantine/core";
-import { useTranslation } from "react-i18next";
+import { Trans, useTranslation } from "react-i18next";
 import { readingPass, type IndexJob } from "../api/indexJobs";
 import type { RepositoryResponse } from "../api/repositories";
 import { isAdmin } from "../api/session";
 import { formatDateTime } from "../utils/dateTime";
 import { formatCount } from "../utils/format";
-import { shortCommit } from "../utils/commit";
 import { JOB_ERROR_LABELS } from "../utils/indexLabels";
+import CommitRef from "./CommitRef";
 import JobErrorDetail from "./JobErrorDetail";
 
 /** The last phase counts commits. It has no total while the commits to store are being looked for. */
@@ -90,12 +90,16 @@ export default function IndexStateNotice({ repository }: { repository: Repositor
   }
   if (!job || job.status === "SUCCEEDED") return null;
 
-  const shown = revision
-    ? t("indexing.state.older", {
-        commit: shortCommit(revision.commit.id),
-        date: formatDateTime(revision.indexedAt, i18n.resolvedLanguage),
-      })
-    : t("indexing.state.noResults");
+  const shown = revision ? (
+    <Trans
+      t={t}
+      i18nKey="indexing.state.older"
+      values={{ date: formatDateTime(revision.indexedAt, i18n.resolvedLanguage) }}
+      components={{ commit: <CommitRef commit={revision.commit.id} /> }}
+    />
+  ) : (
+    t("indexing.state.noResults")
+  );
 
   const title = {
     PENDING: t("indexing.state.pendingTitle"),

@@ -20,8 +20,17 @@ export function loginResponse(
 export function repositoryResponse(
   overrides: Partial<components["schemas"]["RepositoryResponse"]> = {},
 ): components["schemas"]["RepositoryResponse"] {
-  return { id: 3, name: "Shop", location: "kotlin/shop", createdAt: 1_790_000_000_000, ...overrides };
+  return { id: 3, name: "Shop", location: "kotlin/shop", createdAt: 1_790_000_000_000, sourceControl: { choice: "DETECTED" }, ...overrides };
 }
+
+/** A repository whose origin is on GitHub, so that its places and commits can be opened there. */
+export const sourceControl: components["schemas"]["RepositorySourceControl"] = {
+  choice: "DETECTED",
+  url: "https://github.com/acme/shop",
+  host: "GITHUB",
+  detectedUrl: "https://github.com/acme/shop",
+  detectedHost: "GITHUB",
+};
 
 export function userResponse(
   overrides: Partial<components["schemas"]["UserResponse"]> = {},

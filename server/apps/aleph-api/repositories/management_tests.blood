@@ -64,6 +64,7 @@ test "an administrator registers, renames and removes a repository, and everybod
         assert (created.header("Location") ?? "") == "/api/v1/repositories/${id}"
         assert repository.name == "Plain one" && repository.location == "plain" && repository.created_at > 0
         let answer = created.body_text()?
+        assert std.text.ends_with(answer, "\"sourceControl\":{\"choice\":\"DETECTED\"}}")
         assert send(.Get, "/api/v1/repositories/${id}", token, "").body_text()? == answer
         assert send(.Get, "/api/v1/repositories/${id}", theirs, "").body_text()? == answer
         assert send(.Get, "/api/v1/repositories", theirs, "").body_text()? == "{\"items\":[${answer}],\"page\":1,\"pageSize\":20,\"total\":1}"
@@ -304,5 +305,98 @@ test "a repository shows its latest job and its current revision, on its own and
         let _ = sql"UPDATE revisions SET status = 'DISCARDED', discarded_at = 200 WHERE id = $revision".exec()?
         assert holds(send(.Get, "/api/v1/repositories/${done}", token, "")) == "SUCCEEDED/${built} -"
         sql.exec_script("DROP SCHEMA t_repository_overview CASCADE")?
+    }
+}
+
+/// The `sourceControl` of a repository, as it stands in the answer.
+priv fn source_of(id: i64, token: str) -> str needs { http.App } {
+    let res = send(.Get, "/api/v1/repositories/${id}", token, "")
+    assert res.status == 200
+    let parts: Vec<str> = std.text.split(res.body_text() ?? "", "\"sourceControl\":")
+    assert parts.len() == 2
+    // It is the last member, so only the repository's own brace follows.
+    parts[1][0..(parts[1].len() - 1)].clone()
+}
+
+priv fn set_body(url: str, host: str) -> str { "{\"choice\":\"SET\",\"url\":\"${url}\",\"host\":\"${host}\"}" }
+
+@tag("db")
+test "an administrator sets where a repository's source is shown, and a refused address comes back nowhere" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_repository_source") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_repository_source")?
+        let admin = add_admin("admin@example.test")?
+        let person = add_person("Person", "person@example.test")?
+        let token = session_of(admin)?
+        let theirs = session_of(person)?
+        let id = stored_repository("plain", admin)?
+        let path = "/api/v1/repositories/${id}/source-control"
+
+        // Nothing is chosen, and nothing was read from the repository yet.
+        assert source_of(id, token) == "{\"choice\":\"DETECTED\"}"
+        // What an index read counts, also on a host of no known family.
+        let _ = sql"UPDATE repositories SET detected_source_url = 'https://git.example.test/org/repo' WHERE id = $id".exec()?
+        assert source_of(id, theirs) == "{\"choice\":\"DETECTED\",\"url\":\"https://git.example.test/org/repo\",\"detectedUrl\":\"https://git.example.test/org/repo\"}"
+        let _ = sql"UPDATE repositories SET detected_source_url = 'https://github.com/org/repo', detected_source_host = 'GITHUB' WHERE id = $id".exec()?
+        let found = "\"detectedUrl\":\"https://github.com/org/repo\",\"detectedHost\":\"GITHUB\""
+        let detected = "{\"choice\":\"DETECTED\",\"url\":\"https://github.com/org/repo\",\"host\":\"GITHUB\",${found}}"
+        assert source_of(id, token) == detected
+        assert send(.Put, path, token, "{\"choice\":\"DETECTED\"}").status == 204
+
+        let secret = "made-up-s3cr3t"
+        for body in [
+            "", "{", "{}", "{\"choice\":1}", "{\"choice\":\"OFF\"}", "{\"choice\":\"SET\"}", "{\"choice\":\"SET\",\"url\":\"https://example.test/a\"}",
+            "{\"choice\":\"SET\",\"host\":\"GITHUB\"}", set_body("https://example.test/a", "SVN"),
+            "{\"choice\":\"NONE\",\"url\":\"https://${secret}@github.com/a\"}", "{\"choice\":\"DETECTED\",\"host\":\"GITHUB\"}",
+            set_body("https://bot:${secret}@github.com/org/repo", "GITHUB"), set_body("https://${secret}@github.com/org/repo", "GITHUB"),
+            set_body("javascript:alert('${secret}')", "GITHUB"), set_body("data:text/plain,${secret}", "GITHUB"),
+            set_body("https://github.com/org/repo?token=${secret}", "GITHUB"), set_body("https://github.com/org/repo#${secret}", "GITHUB"),
+            set_body("https://github.com/${secret}/..", "GITHUB"), set_body("https://github.com/${secret}\\u0000", "GITHUB"),
+        ] {
+            let bad = send(.Put, path, token, body)
+            assert bad.status == 400
+            assert !std.text.contains(bad.body_text()?, secret)
+        }
+        // The role is looked at before the id and the body.
+        assert send(.Put, path, theirs, "{").status == 403
+        assert send(.Put, path, theirs, "{\"choice\":\"NONE\"}").status == 403
+        assert send(.Put, "/api/v1/repositories/abc/source-control", theirs, "{").status == 403
+        assert send(.Put, "/api/v1/repositories/abc/source-control", token, "{\"choice\":\"NONE\"}").status == 400
+        assert send(.Put, "/api/v1/repositories/2147483647/source-control", token, "{\"choice\":\"NONE\"}").status == 404
+        // None of that changed or recorded anything, and nor did choosing what was chosen.
+        assert source_of(id, token) == detected
+        assert !std.text.contains(audit_text(), "source_control_changed")
+        assert !std.text.contains(audit_text(), secret)
+
+        // Stored in the one form: the host in lower case, without the ending.
+        assert send(.Put, path, token, set_body("https://Git.Example.TEST/Group/Repo.git/", "GITLAB")).status == 204
+        let address = "https://git.example.test/Group/Repo"
+        assert source_of(id, theirs) == "{\"choice\":\"SET\",\"url\":\"${address}\",\"host\":\"GITLAB\",${found}}"
+        let own = send(.Get, "/api/v1/repositories/${id}", token, "").body_text()?.clone()
+        assert send(.Get, "/api/v1/repositories", token, "").body_text()? == "{\"items\":[${own}],\"page\":1,\"pageSize\":20,\"total\":1}"
+        // The same again, however it is spelled, is no change.
+        assert send(.Put, path, token, set_body(address, "GITLAB")).status == 204
+        assert send(.Put, path, token, set_body("${address}/", "GITLAB")).status == 204
+        assert send(.Put, path, token, set_body(address, "GITEA")).status == 204
+        assert send(.Put, path, token, "{\"choice\":\"NONE\"}").status == 204
+        assert source_of(id, token) == "{\"choice\":\"NONE\",${found}}"
+        assert send(.Put, path, token, "{\"choice\":\"NONE\"}").status == 204
+        assert send(.Put, path, token, "{\"choice\":\"DETECTED\"}").status == 204
+        assert source_of(id, token) == detected
+
+        let lines = audit_text()
+        let changed = "audit=repository.source_control_changed by_user_id=\"${admin}\" repository_id=\"${id}\""
+        assert std.text.contains(lines, "${changed} choice_from=\"DETECTED\" choice_to=\"SET\" url_to=\"${address}\" host_to=\"GITLAB\"")
+        assert std.text.contains(lines, "${changed} choice_from=\"SET\" choice_to=\"SET\" url_from=\"${address}\" url_to=\"${address}\" host_from=\"GITLAB\" host_to=\"GITEA\"")
+        assert std.text.contains(lines, "${changed} choice_from=\"SET\" choice_to=\"NONE\" url_from=\"${address}\" host_from=\"GITEA\"")
+        assert std.text.contains(lines, "${changed} choice_from=\"NONE\" choice_to=\"DETECTED\"")
+        assert std.text.split_views(lines, "audit=repository.source_control_changed").len() == 5
+
+        // A removed repository is none, and stays as it was.
+        assert send(.Delete, "/api/v1/repositories/${id}", token, "").status == 204
+        assert send(.Put, path, token, "{\"choice\":\"NONE\"}").status == 404
+        assert sql"SELECT source_choice FROM repositories WHERE id = $id".scalar<str>()? == "DETECTED"
+        sql.exec_script("DROP SCHEMA t_repository_source CASCADE")?
     }
 }

@@ -6,6 +6,7 @@ import { formatDate } from "../utils/dateTime";
 import { formatCount } from "../utils/format";
 import { COMMIT_KIND_LABELS } from "../utils/indexLabels";
 import CodeText from "./CodeText";
+import CommitRef from "./CommitRef";
 import PagedList from "./PagedList";
 
 /** Commits, the latest first: the first line, the kind, the date and the id of each. No authors. */
@@ -37,9 +38,7 @@ export default function CommitList({
             <Text size="xs" c="dimmed">
               {formatDate(row.authoredAt, i18n.resolvedLanguage)}
             </Text>
-            <Text size="xs" c="dimmed" ff="monospace">
-              {row.commit.slice(0, 8)}
-            </Text>
+            <CommitRef commit={row.commit} length={8} size="xs" c="dimmed" ff="monospace" />
             {row.reached && (
               <Text size="xs">
                 {t("reach.commit", { value: formatCount(row.reached.others, i18n.resolvedLanguage) })}{" "}

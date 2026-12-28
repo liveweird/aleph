@@ -29,3 +29,46 @@ test "a folder name is shown with its unsafe characters written out" {
     assert printable("a\nb\u{0}c\u{7f}\u{2066}") == "a\\u000ab\\u0000c\\u007f\\u2066"
     assert printable("a\u{200b}b\u{200d}c\u{e0041}") == "a\\u200bb\u{200d}c\\udb40\\udc41"
 }
+
+/// `choice url host` in the stored form, `-` for what is absent, or the reason of the refusal.
+priv fn chosen_as(choice: str, url: Option<str>, host: Option<str>) -> str {
+    match source_setting(choice, url, host) {
+        .Ok(setting) => "${setting.source_choice} ${setting.source_url ?? "-"} ${setting.source_host ?? "-"}",
+        .Err(why) => why.clone(),
+    }
+}
+
+test "an address and its family are taken with the choice SET, and only with it" {
+    assert chosen_as("DETECTED", .None, .None) == "DETECTED - -"
+    assert chosen_as("NONE", .None, .None) == "NONE - -"
+    for family in ["GITHUB", "GITLAB", "BITBUCKET", "GITEA"] {
+        assert chosen_as("SET", .Some("https://example.test/a"), .Some(family.clone())) == "SET https://example.test/a $family"
+    }
+    assert chosen_as("SET", .Some("https://Git.Example.Test:3000/Org/Repo.git/"), .Some("GITEA")) == "SET https://git.example.test:3000/Org/Repo GITEA"
+    for choice in ["DETECTED", "NONE"] {
+        assert chosen_as(choice, .Some("https://example.test/a"), .None) == SOURCE_PAIR_REFUSED
+        assert chosen_as(choice, .None, .Some("GITHUB")) == SOURCE_PAIR_REFUSED
+        assert chosen_as(choice, .Some(""), .Some("")) == SOURCE_PAIR_REFUSED
+    }
+    assert chosen_as("SET", .None, .None) == SOURCE_PAIR_MISSING
+    assert chosen_as("SET", .Some("https://example.test/a"), .None) == SOURCE_PAIR_MISSING
+    assert chosen_as("SET", .None, .Some("GITHUB")) == SOURCE_PAIR_MISSING
+    for choice in ["", "set", "Detected", "OFF"] {
+        assert chosen_as(choice, .None, .None) == BAD_SOURCE_CHOICE
+    }
+    for family in ["", "github", "SVN", "GITHUB "] {
+        assert chosen_as("SET", .Some("https://example.test/a"), .Some(family.clone())) == BAD_SOURCE_HOST
+    }
+}
+
+test "a refused address is answered with a fixed reason, which holds nothing of what was sent" {
+    for url in [
+        "", "example.test/a", "git@github.com:org/repo", "ssh://github.com/org/repo", "javascript:alert(1)",
+        "data:text/html,made-up-s3cr3t", "https://made-up-s3cr3t@github.com/org/repo",
+        "https://bot:made-up-s3cr3t@github.com/org/repo", "https://github.com/org/repo?token=made-up-s3cr3t",
+        "https://github.com/org/repo#made-up-s3cr3t", "https://github.com/org/../repo", "https://github.com/org/%2e%2E/repo",
+        "https://github.com/org/repo ", "https://github.com/org/re\u{0}po", "https://github.com",
+    ] {
+        assert chosen_as("SET", .Some(url.clone()), .Some("GITHUB")) == BAD_SOURCE_URL
+    }
+}

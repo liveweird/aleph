@@ -441,6 +441,111 @@ test "a file name with a line break reaches no line of the log" {
     }
 }
 
+/// `choice url host detected_url detected_host`, without what is empty.
+priv fn sources() -> str needs { sql.Db } fails { sql.Error } {
+    said(sql"SELECT concat_ws(' ', source_choice, source_url, source_host, detected_source_url, detected_source_host) FROM repositories")?
+}
+
+/// Every row of every table in `schema`, as text.
+priv fn everything(schema: str) -> str needs { sql.Db } fails { sql.Error } {
+    said(sql"SELECT string_agg(query_to_xml(format('SELECT * FROM %I.%I', schemaname, tablename), false, false, '')::TEXT, '') FROM pg_tables WHERE schemaname = $schema")?
+}
+
+@tag("db")
+test "a job records where origin is hosted, without its user name and token, and leaves an administrator's choice alone" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_source")?) } {
+            migrated("t_source")?
+            let (root, path) = fresh()?
+            let _ = git_in(path, ["remote", "add", "origin", "https://made-up-bot:made-up-s3cr3t@github.com/made-up/sample.git"])?
+            let _ = queued("repo", 10)?
+            let repository = sql"SELECT id FROM repositories".scalar<i64>()?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Capture } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                assert run_next(root, Limits.standard(), signals)? is .Published
+                assert sources()? == "DETECTED https://github.com/made-up/sample GITHUB"
+
+                // Another address chosen: the next job records what it finds beside it.
+                let _ = sql"UPDATE repositories SET source_choice = 'SET', source_url = 'https://git.example.test/mine', source_host = 'GITEA'".exec()?
+                let _ = git_in(path, ["remote", "set-url", "origin", "made-up-s3cr3t@gitlab.com:made-up/other.git"])?
+                let _ = another_job(repository, 20)?
+                assert run_next(root, Limits.standard(), signals)? is .Published
+                assert sources()? == "SET https://git.example.test/mine GITEA https://gitlab.com/made-up/other GITLAB"
+
+                // A host of no known family, and links switched off.
+                let _ = sql"UPDATE repositories SET source_choice = 'NONE', source_url = NULL, source_host = NULL".exec()?
+                let _ = git_in(path, ["remote", "set-url", "origin", "ssh://made-up-bot:made-up-s3cr3t@git.example.test:2222/made-up/sample"])?
+                let _ = another_job(repository, 30)?
+                assert run_next(root, Limits.standard(), signals)? is .Published
+                assert sources()? == "NONE https://git.example.test/made-up/sample"
+
+                // A job that fails, and one whose switch the database refuses, say nothing of it either.
+                let _ = git_in(path, ["remote", "set-url", "origin", "https://made-up-bot:made-up-s3cr3t@github.com/made-up/later"])?
+                let limits = Limits.standard()
+                limits.files = 1
+                let failing = another_job(repository, 40)?
+                assert run_next(root, limits, signals)? is .Failed
+                assert job_text(failing)? == "FAILED 1 TOO_MANY_FILES"
+                let broken = another_job(repository, 50)?
+                provide { Meddle("SET current_revision_id", .Break, root) } {
+                    assert run_next(root, Limits.standard(), signals)? is .Abandoned
+                }
+                assert sources()? == "NONE https://git.example.test/made-up/sample"
+                let _ = sql"UPDATE index_jobs SET lease_until = 0 WHERE id = $broken".exec()?
+                assert run_next(root, Limits.standard(), signals)? is .Published
+                assert sources()? == "NONE https://github.com/made-up/later GITHUB"
+
+                // Without an origin there is nothing to propose.
+                let _ = git_in(path, ["remote", "remove", "origin"])?
+                let _ = another_job(repository, 60)?
+                assert run_next(root, Limits.standard(), signals)? is .Published
+                assert sources()? == "NONE"
+
+                let stored = everything("t_source")?
+                assert stored.contains("the first commit")
+                assert !stored.contains("s3cr3t") && !stored.contains("made-up-bot")
+                let logged = std.sys.Stdio.CaptureControl.stderr_text()?
+                assert logged.contains("source_address=found") && logged.contains("source_address=none")
+                assert !logged.contains("s3cr3t") && !logged.contains("made-up") && !logged.contains("github.com")
+            }
+            sql.exec_script("DROP SCHEMA t_source CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a config that proposes nothing never fails a job" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_unread")?) } {
+            migrated("t_unread")?
+            let (root, path) = fresh()?
+            let _ = git_in(path, ["remote", "add", "origin", "https://github.com/made-up/sample"])?
+            let _ = queued("repo", 10)?
+            let repository = sql"SELECT id FROM repositories".scalar<i64>()?
+            let plain = std.text.from_utf8_lossy(std.sys.Fs.read("$path/.git/config")?.view_of())
+            provide { std.sys.Signals.Test, std.sys.Stdio.Capture } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                assert run_next(root, Limits.standard(), signals)? is .Published
+                assert sources()? == "DETECTED https://github.com/made-up/sample GITHUB"
+                let requested: i64 = 20
+                // A line that goes on in the next one, and a file over the limit.
+                for config in ["${plain}[alias]\n\tx = log \\\n\t-1\n", "$plain#${std.text.repeat("x", 262_144)}\n"] {
+                    put("$path/.git/config", config)?
+                    let job = another_job(repository, requested)?
+                    requested += 1
+                    assert run_next(root, Limits.standard(), signals)? is .Published
+                    assert job_text(job)? == "SUCCEEDED 1"
+                    assert sources()? == "DETECTED"
+                }
+                assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("source_address=unreadable")
+            }
+            sql.exec_script("DROP SCHEMA t_unread CASCADE")?
+        }
+    }
+}
+
 test "a write that ended the job as cancelled says so, whatever was meant" {
     provide { std.sys.Stdio.Null } {
         assert closed(1, .Ok(.Some("CANCELLED")), .Failed) is .Cancelled

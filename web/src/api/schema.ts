@@ -282,6 +282,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/repositories/{id}/source-control": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set where the source of a repository is shown
+         * @description ADMIN only. Aleph serves no source code: a client links to the repository in its source
+         *     control. This sets which address those links lead to, and replaces the whole choice:
+         *
+         *     - `DETECTED`, how a repository starts: what the last index read from the `origin` remote,
+         *     - `SET`: `url` and `host` as given here,
+         *     - `NONE`: no address, so no links.
+         *
+         *     `url` and `host` are required with `SET` and refused with the other two. `url` is an `http`
+         *     or `https` address: a host of ASCII letters, digits, `-` and `.`, an optional port up to
+         *     65535, and a path of `A-Z a-z 0-9 . _ ~ % + -` and `/`. It has no user name or password, no
+         *     query, no fragment, no `..` segment and no whitespace. It is stored with its scheme and host
+         *     in lower case and without a trailing `/` or `.git`, and what is left is at most 500 bytes. A
+         *     refused value is not repeated in the answer.
+         *
+         *     The role is checked first (`403`), then the id and the body (`400`), then the repository
+         *     (`404`). No index changes a choice, and what an index detected is kept beside it.
+         */
+        put: operations["setRepositorySourceControl"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/repositories/{id}/index-jobs": {
         parameters: {
             query?: never;
@@ -1054,6 +1091,35 @@ export interface components {
             /** @description The same rules as `RepositoryCreateRequest.name`. */
             name: string;
         };
+        /**
+         * @description Which address of a repository counts: the one the last index read from it (`DETECTED`), the one an administrator set (`SET`), or none (`NONE`).
+         * @enum {string}
+         */
+        SourceChoice: "DETECTED" | "SET" | "NONE";
+        /**
+         * @description A family of hosting, which says how the address of a file or of a commit is written.
+         * @enum {string}
+         */
+        SourceHost: "GITHUB" | "GITLAB" | "BITBUCKET" | "GITEA";
+        /** @description Where the source of a repository is shown. Every address here is `http` or `https` without a user name, password, query or fragment, its host in lower case. */
+        RepositorySourceControl: {
+            choice: components["schemas"]["SourceChoice"];
+            /** @description The address that counts: the one set with `SET`, `detectedUrl` with `DETECTED`. Absent with `NONE`, and with `DETECTED` where none was detected. */
+            url?: string;
+            /** @description The family of the host of `url`. Absent where `url` is, and for a detected address on a host that is not one of the well known ones: then no link can be written. */
+            host?: components["schemas"]["SourceHost"];
+            /** @description What the last published index read from the `origin` remote, whatever the choice. Text from the repository, held to the form above. Absent when it read none. */
+            detectedUrl?: string;
+            /** @description Known for `github.com`, `gitlab.com`, `bitbucket.org`, `codeberg.org` and `gitea.com`, absent for any other host. */
+            detectedHost?: components["schemas"]["SourceHost"];
+        };
+        RepositorySourceControlRequest: {
+            choice: components["schemas"]["SourceChoice"];
+            /** @description Required with `SET`, refused otherwise; `null` counts as absent. The rules are those of `setRepositorySourceControl`. */
+            url?: string | null;
+            /** @description Required with `SET`, refused otherwise; `null` counts as absent. */
+            host?: components["schemas"]["SourceHost"] | null;
+        };
         RepositoryResponse: {
             /** Format: int32 */
             id: number;
@@ -1069,6 +1135,7 @@ export interface components {
             currentRevision?: components["schemas"]["RevisionSummary"];
             /** @description The job requested last: the open one if there is one, else the last that ended. Absent when there is none. */
             latestJob?: components["schemas"]["IndexJob"];
+            sourceControl: components["schemas"]["RepositorySourceControl"];
         };
         RepositoryPage: {
             items: components["schemas"]["RepositoryResponse"][];
@@ -3147,6 +3214,35 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    setRepositorySourceControl: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RepositorySourceControlRequest"];
+            };
+        };
+        responses: {
+            /** @description Set */
             204: {
                 headers: {
                     [name: string]: unknown;

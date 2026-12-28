@@ -683,7 +683,8 @@ Per API-CACHE-003, each concurrency-sensitive write documents its defense:
   update (`PUT /users/{id}/language`): writers are few and scoped. Two administrators editing the
   same account simultaneously can overwrite each other — a deliberate trade-off at this scale.
   The same holds for renaming a repository (`PUT /repositories/{id}`, ADMIN only): the name is all
-  that changes.
+  that changes. And for choosing where its source is shown (`PUT /repositories/{id}/source-control`,
+  ADMIN only): the choice is replaced whole, and the audit trail has what it was.
 - **Domain-guarded** — demoting or deleting the last active administrator answers `409`, and a
   duplicate active email answers `409`. So does a repository name (whatever its case) or location
   that another repository holds. A repository and its first index job are written in one

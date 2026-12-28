@@ -11,6 +11,7 @@ import {
   kindList,
   repositoryResponse,
   revisionResponse,
+  sourceControl,
 } from "../test/fixtures";
 import { jsonResponse, mockFetch } from "../test/http";
 import { act, renderWithProviders, screen, waitFor, within } from "../test/render";
@@ -215,5 +216,68 @@ describe("Files page", () => {
     });
     renderPage();
     expect(await screen.findByRole("row", { name: /New\.kt/ })).toBeInTheDocument();
+  });
+});
+
+describe("Files page, with the repository's address known", () => {
+  beforeEach(() => signInAsUser());
+
+  afterEach(() => {
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  });
+
+  const at = (commit: string, path: string) => `https://github.com/acme/shop/blob/${commit}/${path}`;
+  const SHA = currentRevision.commit.id;
+
+  test("leads from each file to its page at the indexed commit, and nowhere from a submodule", async () => {
+    stubApi({ repository: () => ({ ...INDEXED, sourceControl }) });
+    renderPage();
+    const files = await table();
+
+    const link = await within(files).findByRole("link", { name: "Open src/Cart.kt in github.com/acme/shop" });
+    expect(link).toHaveAttribute("href", at(SHA, "src/Cart.kt"));
+    // Beside the button that opens the element, never inside it.
+    expect(within(files).getByRole("button", { name: /Cart\.kt$/ })).not.toContainElement(link);
+    expect(within(files).getByRole("link", { name: "Open src/Bad\\u200B.kt in github.com/acme/shop" })).toHaveAttribute(
+      "href",
+      at(SHA, "src/Bad%E2%80%8B.kt"),
+    );
+    expect(within(within(files).getAllByRole("row")[3]).queryByRole("link")).not.toBeInTheDocument();
+  });
+
+  test("never links what an earlier revision held at the commit of a newer one", async () => {
+    const newer = "fedcba9876543210fedcba9876543210fedcba98";
+    let repository = { ...INDEXED, sourceControl };
+    let answer: (response: Response) => void = () => {};
+    stubApi({
+      repository: () => repository,
+      files: (url) => (url.includes("/revisions/6/") ? new Promise<Response>((resolve) => (answer = resolve)) : FILES),
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPage(queryClient);
+    await userEvent.click(await screen.findByRole("button", { name: /Cart\.kt$/ }));
+    const drawer = await screen.findByRole("dialog", { name: "Cart" });
+    expect(within(drawer).getByRole("link")).toHaveAttribute(
+      "href",
+      `${at(SHA, "src/main/kotlin/shop/cart/Cart.kt")}#L12-L30`,
+    );
+
+    repository = {
+      ...REINDEXED,
+      sourceControl,
+      currentRevision: { ...currentRevision, id: 6, commit: { ...currentRevision.commit, id: newer } },
+    };
+    await act(() => queryClient.invalidateQueries({ queryKey: ["repositories"] }));
+
+    // The rows and the panel of the earlier revision are gone before there is anything of the newer one.
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.queryByRole("link", { name: /^Open / })).not.toBeInTheDocument();
+
+    await act(async () => answer(jsonResponse(200, { items: [FILES[0]], page: 1, pageSize: 20, total: 1 })));
+    expect(await screen.findByRole("link", { name: "Open src/Cart.kt in github.com/acme/shop" })).toHaveAttribute(
+      "href",
+      at(newer, "src/Cart.kt"),
+    );
   });
 });

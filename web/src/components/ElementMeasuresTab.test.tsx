@@ -2,9 +2,10 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import type { ElementDetail } from "../api/elements";
 import type { Revision } from "../api/revisions";
-import { detailMeasures, elementDetail, revisionMeasures, revisionResponse } from "../test/fixtures";
+import { currentRevision, detailMeasures, elementDetail, revisionMeasures, revisionResponse } from "../test/fixtures";
 import { jsonResponse, mockFetch } from "../test/http";
 import { renderWithProviders, screen, within } from "../test/render";
+import { InSourceScope } from "../test/sourceScope";
 import ElementMeasuresTab from "./ElementMeasuresTab";
 
 function render(
@@ -264,5 +265,25 @@ describe("Measures of an element", () => {
 
     expect(screen.getByText(words)).toBeInTheDocument();
     expect(screen.queryByRole("heading")).not.toBeInTheDocument();
+  });
+});
+
+describe("Measures of an element, with the repository's address known", () => {
+  test("leads from each construct to its line of the whole path, where only the file's name is written", () => {
+    renderWithProviders(
+      <InSourceScope>
+        <ElementMeasuresTab
+          element={elementDetail({ measures: detailMeasures() })}
+          revision={revisionResponse({ measures: revisionMeasures() })}
+          onOpenElement={() => {}}
+        />
+      </InSourceScope>,
+    );
+    const path = "src/main/kotlin/shop/cart/Cart.kt";
+    expect(rows()[0]).toHaveTextContent("Cart.kt:14");
+    expect(within(rows()[0]).getByRole("link", { name: `Open ${path}:14 in github.com/acme/shop` })).toHaveAttribute(
+      "href",
+      `https://github.com/acme/shop/blob/${currentRevision.commit.id}/${path}#L14`,
+    );
   });
 });

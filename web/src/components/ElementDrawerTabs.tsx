@@ -20,6 +20,7 @@ import ElementLink from "./ElementLink";
 import ElementMeasuresTab from "./ElementMeasuresTab";
 import NotComputed from "./NotComputed";
 import PagedList from "./PagedList";
+import QualifiedName from "./QualifiedName";
 import SourcePlace from "./SourcePlace";
 
 interface TabProps {
@@ -58,7 +59,7 @@ function Dependencies({ revisionId, elementId, onOpenElement, bound, read, direc
             </Text>
           </Group>
           <Text size="xs" c="dimmed">
-            <CodeText text={row.element.qualifiedName} />
+            <QualifiedName element={row.element} />
           </Text>
           <Group gap="md">
             {row.counts.map((entry) => (

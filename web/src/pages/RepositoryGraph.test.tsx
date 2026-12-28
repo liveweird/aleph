@@ -849,6 +849,8 @@ describe("the panels", () => {
 
     await expectAddress("revision=9&level=NAMESPACE");
     expect(await screen.findByText(/A newer index replaced/)).toBeInTheDocument();
+    // Its places would be linked at the newer commit, so the panel of the earlier revision does not stay.
+    expect(screen.queryByRole("dialog", { name: "Dependency" })).not.toBeInTheDocument();
   });
 
   test("says when no place is listed, and when the places cannot be loaded", async () => {

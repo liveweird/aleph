@@ -9,6 +9,7 @@ import { formatCount } from "../utils/format";
 import { revealHidden } from "../utils/hiddenText";
 import { layoutReach, MEMBERS_AT_ONCE } from "../utils/reachLayout";
 import classes from "./ReachPicture.module.css";
+import { PlaceLink } from "./SourcePlace";
 
 const at = ({ x, y, width, height }: { x: number; y: number; width: number; height: number }) => ({
   left: x,
@@ -26,6 +27,9 @@ interface Place {
   height: number;
   /** The element behind it; none for the folded row. */
   id?: number;
+  /** Where it is written; none for the folded row. */
+  path?: string;
+  line?: number;
   name: string;
   number: string;
   words: string;
@@ -37,11 +41,13 @@ interface Place {
  */
 export default function ReachPicture({
   name,
+  path,
   reach,
   onOpen,
 }: {
-  /** The file whose changes these are. */
+  /** The file whose changes these are, and its path. */
   name: string;
+  path: string;
   reach: ElementReach;
   onOpen: (elementId: number) => void;
 }) {
@@ -58,6 +64,8 @@ export default function ReachPicture({
     ...picture.members.map(({ member, label, files, direct, ...rect }) => ({
       ...rect,
       id: member.id,
+      path,
+      line: member.line,
       name: revealHidden(label),
       number: `${member.changes === undefined ? "–" : count(member.changes)} → ${count(files)}`,
       words: t("reach.member", {
@@ -74,6 +82,7 @@ export default function ReachPicture({
     ...picture.files.map(({ file, ...rect }) => ({
       ...rect,
       id: file.id,
+      path: file.path,
       name: revealHidden(file.name),
       number: count(file.changes),
       words: t("reach.reached", { path: revealHidden(file.path), changes: count(file.changes) }),
@@ -135,6 +144,7 @@ export default function ReachPicture({
             <Button size="compact-xs" variant="default" onClick={() => onOpen(keptPlace.id!)}>
               {t("reach.open", { name: keptPlace.name })}
             </Button>
+            <PlaceLink path={keptPlace.path!} lineStart={keptPlace.line} />
             <Button size="compact-xs" variant="subtle" color="gray" onClick={release}>
               {t("reach.release")}
             </Button>

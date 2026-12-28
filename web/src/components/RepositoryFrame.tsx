@@ -9,7 +9,9 @@ import type { RepositoryResponse } from "../api/repositories";
 import { isAdmin } from "../api/session";
 import { useIndexNow } from "../hooks/useIndexNow";
 import { useRepository } from "../hooks/useRepository";
+import { SourceScope } from "../hooks/useSourceScope";
 import { loadErrorMessage } from "../utils/saveError";
+import { sourceOf } from "../utils/sourceLinks";
 import EditPageLoadState from "./EditPageLoadState";
 import PageHeader from "./PageHeader";
 import RepositoryNav from "./RepositoryNav";
@@ -19,7 +21,7 @@ const WINDOW_HEIGHT = "calc(100dvh - var(--app-shell-header-height, 0px) - 2 * v
 
 /**
  * What every page of one repository starts with: the id in the address, the repository, its name, its pages and an
- * administrator's "Index now". With `fill` the page is at least as tall as the window, for a child that takes the rest.
+ * administrator's "Index now", and where the source of its current revision is shown. With `fill` the page is at least as tall as the window, for a child that takes the rest.
  */
 export default function RepositoryFrame({
   actions,
@@ -90,7 +92,10 @@ export default function RepositoryFrame({
           {indexNow.error}
         </Alert>
       )}
-      {children(data)}
+      {/* Every view below reads the current revision, so that is the commit its places are linked at. */}
+      <SourceScope.Provider value={{ source: sourceOf(data.sourceControl), commit: data.currentRevision?.commit.id }}>
+        {children(data)}
+      </SourceScope.Provider>
     </Stack>
   );
 }

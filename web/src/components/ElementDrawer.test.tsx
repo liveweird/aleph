@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { elementDetail, elementSummary, kindList, revisionResponse } from "../test/fixtures";
+import { currentRevision, elementDetail, elementSummary, kindList, revisionResponse } from "../test/fixtures";
 import { jsonResponse, mockFetch } from "../test/http";
 import { renderWithProviders, screen, within } from "../test/render";
 import { signInAsUser } from "../test/session";
+import { InSourceScope } from "../test/sourceScope";
 import ElementDrawer from "./ElementDrawer";
 
 const other = { id: 8, name: "Order", qualifiedName: "shop.Order", kind: "kotlin.class", category: "TYPE" as const, external: false };
@@ -294,5 +295,52 @@ describe("Element drawer", () => {
     await user.click(await within(drawer).findByRole("tab", { name: "Measures" }));
     // The fixture's revision was made without measuring.
     expect(within(drawer).getByRole("tabpanel")).toHaveTextContent("Not measured. Index again.");
+  });
+});
+
+describe("Element drawer, with the repository's address known", () => {
+  beforeEach(() => signInAsUser());
+  afterEach(() => vi.unstubAllGlobals());
+
+  const blob = `https://github.com/acme/shop/blob/${currentRevision.commit.id}`;
+  const file = { ...other, id: 9, name: "Order.kt", qualifiedName: "src/Order.kt", kind: "kotlin.file", category: "FILE" as const };
+  const counts = [{ kind: "kotlin.calls", category: "CALL", certainty: "EXACT", count: 1 }];
+
+  test("leads to where the element is written, to a file it depends on and to an unresolved place", async () => {
+    stubApi({
+      dependencies: () => page([{ element: file, counts }]),
+      unresolved: page([
+        {
+          id: 1,
+          source: { ...other, id: 7 },
+          name: "gone",
+          kind: "kotlin.calls",
+          category: "CALL",
+          reason: "NOT_FOUND",
+          path: "src/main/kotlin/shop/cart/Cart.kt",
+          line: 14,
+          count: 1,
+        },
+      ]),
+    });
+    renderWithProviders(
+      <InSourceScope>
+        <Page />
+      </InSourceScope>,
+    );
+    const drawer = await open();
+    const link = (place: string) => within(drawer).findByRole("link", { name: `Open ${place} in github.com/acme/shop` });
+
+    expect(await link("src/main/kotlin/shop/cart/Cart.kt:12-30")).toHaveAttribute(
+      "href",
+      `${blob}/src/main/kotlin/shop/cart/Cart.kt#L12-L30`,
+    );
+    expect(await link("src/Order.kt")).toHaveAttribute("href", `${blob}/src/Order.kt`);
+
+    await userEvent.click(within(drawer).getByRole("tab", { name: "Unresolved" }));
+    expect(await link("src/main/kotlin/shop/cart/Cart.kt:14")).toHaveAttribute(
+      "href",
+      `${blob}/src/main/kotlin/shop/cart/Cart.kt#L14`,
+    );
   });
 });

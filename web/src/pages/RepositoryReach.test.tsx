@@ -3,9 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { Route, Routes } from "react-router-dom";
 import type { ElementReach } from "../api/codeMap";
 import i18n from "../i18n";
-import { currentRevision, elementDetail, elementMeasures, indexJob, kindList, repositoryResponse, revisionMeasures, revisionResponse } from "../test/fixtures";
+import { currentRevision, elementDetail, elementMeasures, indexJob, kindList, repositoryResponse, revisionMeasures, revisionResponse, sourceControl } from "../test/fixtures";
 import { jsonResponse, mockFetch } from "../test/http";
-import { act, renderWithProviders, screen, waitFor, within } from "../test/render";
+import { act, cleanup, renderWithProviders, screen, waitFor, within } from "../test/render";
 import { signInAsUser } from "../test/session";
 import RepositoryReach from "./RepositoryReach";
 
@@ -36,9 +36,9 @@ const REACH: ElementReach = {
   truncated: false,
 };
 
-function stubApi({ rows = [row(7, "Rates.kt", 3), row(8, "Other.kt", 1), row(9, "Calm.kt", 0)], reach = REACH as ElementReach | Response, measures = revisionMeasures() as ReturnType<typeof revisionMeasures> | Response } = {}) {
+function stubApi({ rows = [row(7, "Rates.kt", 3), row(8, "Other.kt", 1), row(9, "Calm.kt", 0)], reach = REACH as ElementReach | Response, measures = revisionMeasures() as ReturnType<typeof revisionMeasures> | Response, control = repositoryResponse().sourceControl } = {}) {
   const api = mockFetch([
-    { match: "/api/v1/repositories/3", respond: () => jsonResponse(200, repositoryResponse({ currentRevision, latestJob: indexJob() })) },
+    { match: "/api/v1/repositories/3", respond: () => jsonResponse(200, repositoryResponse({ currentRevision, latestJob: indexJob(), sourceControl: control })) },
     { match: /\/api\/v1\/revisions\/\d+$/, respond: () => (measures instanceof Response ? measures : jsonResponse(200, revisionResponse({ measures }))) },
     { match: "/api/v1/kinds", respond: () => jsonResponse(200, kindList) },
     { match: /\/elements\?/, respond: () => jsonResponse(200, { items: rows, page: 1, pageSize: 100, total: rows.length }) },
@@ -47,7 +47,7 @@ function stubApi({ rows = [row(7, "Rates.kt", 3), row(8, "Other.kt", 1), row(9, 
       match: /\/elements\/\d+\/commits\?/,
       respond: () =>
         jsonResponse(200, {
-          items: [{ commit: "89abcdef0123456789", authoredAt: 1_790_000_000_000, kind: "FIX", summary: "fix: the base", reached: { others: 6, through: { id: 21, name: "base" } } }],
+          items: [{ commit: "89abcdef0123456789abcdef0123456789abcdef", authoredAt: 1_790_000_000_000, kind: "FIX", summary: "fix: the base", reached: { others: 6, through: { id: 21, name: "base" } } }],
           page: 1, pageSize: 20, total: 1,
         }),
     },
@@ -73,6 +73,8 @@ const urls = (api: ReturnType<typeof stubApi>) => api.mock.calls.map(([url]) => 
 describe("the reach of a file", () => {
   beforeEach(() => signInAsUser());
   afterEach(async () => {
+    // Unmounted first, or what still listens to the language changes outside `act`.
+    cleanup();
     vi.unstubAllGlobals();
     localStorage.clear();
     await i18n.changeLanguage("en");
@@ -209,5 +211,37 @@ describe("the reach of a file", () => {
     stubApi();
     renderPage();
     expect(await screen.findByRole("group", { name: /^Dokąd sięgnęły zmiany pliku Rates\.kt/ })).toBeInTheDocument();
+  });
+});
+
+describe("the reach of a file, with the repository's address known", () => {
+  beforeEach(() => signInAsUser());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  test("leads to the file, to the function and the file that are chosen, and to each commit", async () => {
+    stubApi({ rows: [{ ...row(7, "Rates.kt", 3), qualifiedName: "src/Rates.kt" }], control: sourceControl });
+    renderPage();
+    const picture = await thePicture();
+    const repository = "https://github.com/acme/shop";
+    const file = `${repository}/blob/${currentRevision.commit.id}/src`;
+    const link = (place: string) => screen.getByRole("link", { name: `Open ${place} in github.com/acme/shop` });
+
+    expect(link("src/Rates.kt")).toHaveAttribute("href", `${file}/Rates.kt`);
+    expect(screen.queryByRole("link", { name: "Open src/Rates.kt:9 in github.com/acme/shop" })).not.toBeInTheDocument();
+
+    await userEvent.click(within(picture).getByRole("button", { name: /Rates\.base,/ }));
+    expect(link("src/Rates.kt:9")).toHaveAttribute("href", `${file}/Rates.kt#L9`);
+    await userEvent.click(within(picture).getByRole("button", { name: /^Rome\.kt/ }));
+    expect(link("src/Rome.kt")).toHaveAttribute("href", `${file}/Rome.kt`);
+    // No link is inside a button of the picture.
+    expect(picture.querySelector("a")).toBeNull();
+
+    expect(await screen.findByRole("link", { name: "Open commit 89abcdef in github.com/acme/shop" })).toHaveAttribute(
+      "href",
+      `${repository}/commit/89abcdef0123456789abcdef0123456789abcdef`,
+    );
   });
 });

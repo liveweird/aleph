@@ -14,6 +14,7 @@ import CertaintyBadge from "./CertaintyBadge";
 import CodeText from "./CodeText";
 import DataTable from "./DataTable";
 import LoadingBlock from "./LoadingBlock";
+import QualifiedName from "./QualifiedName";
 import SourcePlace from "./SourcePlace";
 
 const SITES_PER_PAGE = 20;
@@ -35,8 +36,9 @@ function End({ heading, element, onOpen }: { heading: string; element: GraphElem
             {element.kindLabel ?? kindWords(element.kind)}
           </Text>
           {element.qualifiedName !== undefined && (
-            <Code style={{ overflowWrap: "anywhere" }}>
-              <CodeText text={element.qualifiedName} />
+            // A block, so that the grey stays behind a place, which is a box of its own with its link beside it.
+            <Code style={{ display: "block", width: "fit-content", overflowWrap: "anywhere" }}>
+              <QualifiedName element={{ ...element, qualifiedName: element.path ?? element.qualifiedName }} />
             </Code>
           )}
         </div>

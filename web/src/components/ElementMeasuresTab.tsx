@@ -88,7 +88,11 @@ function Constructs({ element, own }: { element: ElementDetail; own: ElementDeta
             {items.map((item, index) => (
               <Table.Tr key={index}>
                 <Table.Td className={classes.wholePlace}>
-                  {file === undefined ? item.line : <SourcePlace path={file} lineStart={item.line} />}
+                  {element.path === undefined ? (
+                    item.line
+                  ) : (
+                    <SourcePlace path={element.path} shown={file} lineStart={item.line} />
+                  )}
                 </Table.Td>
                 <Table.Td>{t(item.role ? ROLE_LABELS[item.role] : "measures.role.unknown")}</Table.Td>
                 <Table.Td ta="right">{count(item.level)}</Table.Td>

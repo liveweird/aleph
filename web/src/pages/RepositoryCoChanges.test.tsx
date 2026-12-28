@@ -15,6 +15,7 @@ import {
   kindList,
   repositoryResponse,
   revisionResponse,
+  sourceControl,
 } from "../test/fixtures";
 import { jsonResponse, mockFetch } from "../test/http";
 import { act, renderWithProviders, screen, waitFor, within } from "../test/render";
@@ -386,5 +387,34 @@ describe("Change together page", () => {
     expect(await screen.findByRole("table", { name: "Zmieniane razem" })).toBeInTheDocument();
     expect(await screen.findByText("8 z 10 (80%)")).toBeInTheDocument();
     expect(await screen.findByText("×8,0")).toBeInTheDocument();
+  });
+});
+
+describe("Change together page, with the repository's address known", () => {
+  beforeEach(() => signInAsUser());
+
+  afterEach(() => {
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  });
+
+  test("leads from both files of a pair and from each commit that changed them", async () => {
+    stubApi({ repository: () => ({ ...INDEXED, sourceControl }) });
+    renderPage();
+    const row = await rowOf(CART);
+    const repository = "https://github.com/acme/shop";
+
+    for (const path of [CART, WEB]) {
+      const open = within(row).getByRole("link", { name: `Open ${path} in github.com/acme/shop` });
+      expect(open).toHaveAttribute("href", `${repository}/blob/${currentRevision.commit.id}/${path}`);
+      expect(open.closest("button")).toBeNull();
+    }
+
+    await userEvent.click(within(row).getByRole("button", { name: `Commits that changed ${CART} and ${WEB}` }));
+    const list = await screen.findByRole("list", { name: `Commits that changed both ${CART} and ${WEB}` });
+    expect(within(list).getByRole("link", { name: "Open commit 89abcdef in github.com/acme/shop" })).toHaveAttribute(
+      "href",
+      `${repository}/commit/89abcdef0123456789abcdef0123456789abcdef`,
+    );
   });
 });
