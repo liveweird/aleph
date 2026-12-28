@@ -96,12 +96,8 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Coupling
 
-- [new] **Group strongly coupled elements in the dependency graph, and compare the groups with the packages and modules.**
-  The owner's idea: do the boundaries in the code match how it hangs together? Measured on three projects (`model.md`
-  "Groups by coupling"). Worth building are the topics inside a large package, and the features of a web app whose
-  folders are layers; single misplaced files are not (5 of 21 were worth reading). Draw the groups with each box in the
-  colour of its real package, switch between grouping by package and by coupling, and show only what lasts over many
-  runs. Later the same from files that change together, kept as a second signal.
+- [new] **Group files that change together,** beside the groups by coupling and never merged with them, as a second signal.
+- [new] **Ask for groups by coupling in the query language:** the files of a group, or what crosses two groups.
 - [new] **Show dependencies whose two ends change often but separately.** They are healthy boundaries, the other half of
   comparing dependencies with co-change (`model.md` section 4).
 - [new] **Count co-change by pull request too,** beside the count by commit and never added to it.

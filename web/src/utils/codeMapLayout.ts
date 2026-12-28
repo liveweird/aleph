@@ -1,5 +1,6 @@
 // Where everything on the code map goes: nested rectangles, each as large as the lines of the files drawn in it.
 import type { CodeMap, MapContainer, MapFile } from "../api/codeMap";
+import { withoutCommonStart } from "./packageNames";
 
 interface Rect {
   x: number;
@@ -93,21 +94,10 @@ export function squarify<T extends { weight: number }>(items: readonly T[], area
   return placed;
 }
 
-const separatorOf = (name: string) => ["::", "/", "."].find((one) => name.includes(one));
-
 /** By id, what each package is called without what all of them begin with. */
 function shortNames(containers: readonly MapContainer[]): Map<number, string> {
-  const packages = containers.filter((one) => one.category === "NAMESPACE").map((one) => one.name);
-  const separator = packages.map(separatorOf).find((one) => one !== undefined);
-  let common = 0;
-  if (separator !== undefined && packages.length > 1) {
-    const [first, ...rest] = packages.map((name) => name.split(separator));
-    const at = first.findIndex((segment, index) => rest.some((other) => other[index] !== segment));
-    common = at === -1 ? first.length : at;
-  }
-  const short = ({ name, category }: MapContainer) =>
-    (category === "NAMESPACE" && separator !== undefined && name.split(separator).slice(common).join(separator)) || name;
-  return new Map(containers.map((one) => [one.id, short(one)]));
+  const short = withoutCommonStart(containers.filter((one) => one.category === "NAMESPACE").map((one) => one.name));
+  return new Map(containers.map((one) => [one.id, one.category === "NAMESPACE" ? short(one.name) : one.name]));
 }
 
 function treeOf(map: CodeMap): Node[] {

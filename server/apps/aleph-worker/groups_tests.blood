@@ -1,0 +1,79 @@
+namespace aleph_worker
+
+/// The groups of the current revision: `COARSE 0 home, days off true: A.kt B.kt`.
+priv fn groups_now() -> str needs { sql.Db } fails { sql.Error } {
+    said(sql"SELECT string_agg(concat_ws(' ', g.grain, g.id, nullif(array_to_string(g.words, ', '), ''), g.settled::TEXT) || ': ' || (SELECT string_agg(e.name, ' ' ORDER BY e.name) FROM file_group_members m JOIN elements e ON e.revision_id = m.revision_id AND e.id = m.element_id WHERE m.revision_id = g.revision_id AND m.grain = g.grain AND m.group_id = g.id), '; ' ORDER BY g.grain, g.id) FROM file_groups g JOIN repositories r ON r.current_revision_id = g.revision_id JOIN revision_components c ON c.revision_id = g.revision_id AND c.component = 'groups'")?
+}
+
+@tag("db")
+test "files are grouped by what product code surely uses, and by nothing else" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_groups_code")?) } {
+            migrated("t_groups_code")?
+            let _ = queued("repo", 10)?
+            let revision = stored("BUILDING", 0, 0)?
+            let _ = sql"UPDATE repositories SET current_revision_id = $revision".exec()?
+            let _ = sql"INSERT INTO kinds (target, name, plugin, category) VALUES ('DEPENDENCY', 'calls', 'p', 'CALL'), ('DEPENDENCY', 'imports', 'p', 'IMPORT')".exec()?
+            // Two triangles, 0 to 2 and 3 to 5; 6 is a test, 7 generated, 8 external, and 9 only possibly used.
+            let _ = sql"INSERT INTO elements (revision_id, id, size, last_id, kind_id, category, is_external, is_test, origin, connections, name, qualified_name, key) SELECT $revision, n, 0, CASE WHEN n <> 8 THEN n END, 1, 'FILE', n = 8, n = 6, CASE n WHEN 7 THEN 'GENERATED' ELSE 'WRITTEN' END, 0, (CASE WHEN n < 3 THEN 'Home' ELSE 'Goal' END) || chr(65 + n) || '.kt', 'q' || n, 'k' || n FROM generate_series(0, 9) n".exec()?
+            let _ = sql"INSERT INTO dependency_rollups (revision_id, level, source_id, target_id, kind_id, certainty, count, test_count) SELECT $revision, 'FILE', s, t, k.id, CASE WHEN t = 9 THEN 'CANDIDATE' ELSE 'EXACT' END, 4, 0 FROM (VALUES (0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3), (6, 0), (6, 3), (0, 7), (3, 7), (0, 8), (3, 8), (0, 9)) AS u (s, t) JOIN kinds k ON k.name = 'calls'".exec()?
+            // An import is a weak tie, and what stands inside a file is none.
+            let _ = sql"INSERT INTO dependency_rollups (revision_id, level, source_id, target_id, kind_id, certainty, count, test_count) SELECT $revision, 'FILE', s, t, k.id, 'EXACT', 1, 0 FROM (VALUES (2, 3), (9, 9)) AS u (s, t) JOIN kinds k ON k.name = 'imports'".exec()?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                let duty = Duty.new("/nowhere")
+                let running = Running { claim: claimed("w", now_ms())?, limits: Limits.standard(), renew_due: std.sys.Clock.now() + 60_000_000_000 }
+                running.limits.batch_rows = 2
+                duty.record_groups(signals, mut running, revision)?
+                let each = "0 home true: HomeA.kt HomeB.kt HomeC.kt; "
+                let other = "1 goal true: GoalD.kt GoalE.kt GoalF.kt"
+                assert groups_now()? == "COARSE ${each}COARSE ${other}; FINE ${each}FINE ${other}"
+                assert said(sql"SELECT string_agg(first_id || '-' || second_id, ' ' ORDER BY first_id, second_id) FROM file_ties")? == "0-1 0-2 1-2 2-3 3-4 3-5 4-5"
+                assert said(sql"SELECT string_agg(first_id || '-' || second_id, ' ') FROM (SELECT * FROM file_ties ORDER BY weight LIMIT 1) t")? == "2-3"
+                // A second attempt groups them too. The third goes without, in case this is what ended the ones before.
+                let _ = sql"TRUNCATE file_groups, file_group_members, file_ties".exec()?
+                let _ = sql"DELETE FROM revision_components WHERE component = 'groups'".exec()?
+                running.claim.attempt = 3
+                duty.record_groups(signals, mut running, revision)?
+                assert groups_now()? == ""
+                running.claim.attempt = 2
+                let _ = sql"UPDATE index_jobs SET attempt = 2".exec()?
+                duty.record_groups(signals, mut running, revision)?
+                assert groups_now()? == "COARSE ${each}COARSE ${other}; FINE ${each}FINE ${other}"
+            }
+            sql.exec_script("DROP SCHEMA t_groups_code CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "an index groups its files, and goes without the groups when they take too long" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_groups_index")?) } {
+            migrated("t_groups_index")?
+            let (root, path) = fresh()?
+            put("$path/Core.kt", corpus_text("seen_core")?)?
+            put("$path/Server.kt", corpus_text("seen_server")?)?
+            saved_all(path, "feat: two files")?
+            let _ = queued("repo", 10)?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                assert run_next(root, Limits.standard(), signals)? is .Published
+                assert groups_now()? == "COARSE 0 false: Core.kt Server.kt; FINE 0 false: Core.kt; FINE 1 false: Server.kt"
+                provide { Meddle("INSERT INTO \"file_group_members\"", .Slow, root) } {
+                    assert again(root, 20, Limits.standard(), signals)? is .Published
+                }
+                assert groups_now()? == ""
+                // A stop in the middle gives the job back, and what it left behind is in nobody's way.
+                provide { Meddle("INSERT INTO \"file_group_members\"", .Stop, root) } {
+                    assert again(root, 30, Limits.standard(), signals)? is .Released
+                }
+                assert run_next(root, Limits.standard(), signals)? is .Published
+                assert groups_now()? == "COARSE 0 false: Core.kt Server.kt; FINE 0 false: Core.kt; FINE 1 false: Server.kt"
+            }
+            sql.exec_script("DROP SCHEMA t_groups_index CASCADE")?
+        }
+    }
+}

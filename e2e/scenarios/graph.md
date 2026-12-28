@@ -4,7 +4,8 @@
 - **Actors**: the seed administrator (reads only, but for indexing again)
 - **Given**: the repository `shared` of [fixtures/repos.sh](../fixtures/repos.sh), whose dependencies are counted by hand in
   [fixtures/shared.expected.mjs](../fixtures/shared.expected.mjs), and `redrawn`, a copy of it that only this spec uses;
-  and `mixed`, with a server in Kotlin and a web app in TypeScript and JavaScript
+  and `mixed`, with a server in Kotlin and a web app in TypeScript and JavaScript; and `hub`, where six files of two
+  packages use a seventh
 
 ## Scenario: the graph opens on packages and says what it leaves out
 
@@ -54,3 +55,20 @@
    - *Expected*: "A newer index replaced the one in the address, so the graph starts from the top.", for the new index.
 3. They open an address of an element that the index does not have.
    - *Expected*: "That place is not in this index, so the graph starts from the top."
+
+## Scenario: the files stand in groups, by coupling and by package
+
+1. An administrator opens the graph of a repository and chooses the picture "Groups".
+   - *Expected*: seven squares, grouped by coupling, a sentence with the files, packages and groups, and that one test
+     file is left out; the choice in the address.
+2. They choose to group by package.
+   - *Expected*: one box for each of the three packages, and the grouping in the address.
+3. They click the square of `Rates.kt` and close the panel with Escape.
+   - *Expected*: the panel of the file.
+4. They reload the page.
+   - *Expected*: the groups by package again.
+
+## Scenario: the groups pass axe in the <scheme> scheme
+
+1. An administrator opens the groups in each colour scheme, points at a file and opens the table.
+   - *Expected*: no violation of the WCAG 2.0 and 2.1 A and AA rules.

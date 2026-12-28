@@ -4,8 +4,7 @@ import { IconTopologyStar3 } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigationType } from "react-router-dom";
-import { getElement, getGraph, type ElementDetail, type ElementRef, type Graph, type Level } from "../api/graph";
-import { ApiError } from "../api/http";
+import { getGraph, type ElementDetail, type ElementRef, type Graph, type Level } from "../api/graph";
 import type { RepositoryResponse } from "../api/repositories";
 import { useFocusAfterMove } from "../hooks/useFocusAfterMove";
 import { useGraphFilterState } from "../hooks/useGraphFilterState";
@@ -16,6 +15,7 @@ import { useGraphPanel } from "../hooks/useGraphPanel";
 import { useGraphScope } from "../hooks/useGraphScope";
 import { useRevision } from "../hooks/useRevision";
 import { useRevisionGone } from "../hooks/useRevisionGone";
+import { useScopeElement } from "../hooks/useScopeElement";
 import { LARGE_GRAPH_NODES } from "../utils/graphLayout";
 import { drillLevel, graphData, LEVEL_LABELS, levelsInside } from "../utils/graphScope";
 import { loadErrorMessage } from "../utils/saveError";
@@ -28,6 +28,7 @@ import GraphMarkSelect from "./GraphMarkSelect";
 import GraphPackageChoice from "./GraphPackageChoice";
 import GraphPanels from "./GraphPanels";
 import GraphPicture, { EmptiedPicture, NothingMarked, STALE_OPACITY } from "./GraphPicture";
+import GraphViewSwitch from "./GraphViewSwitch";
 import LoadingBlock from "./LoadingBlock";
 import ScopeBreadcrumbs from "./ScopeBreadcrumbs";
 
@@ -45,6 +46,7 @@ function ScopeBar({
   onMove,
   onLevel,
   onMark,
+  viewSwitch,
 }: {
   trailRef: Ref<HTMLDivElement>;
   scoped: boolean;
@@ -56,6 +58,7 @@ function ScopeBar({
   onLevel: (level: Level) => void;
   mark: GraphMarkChoice;
   onMark: (mark: GraphMarkChoice) => void;
+  viewSwitch: ReactNode;
 }) {
   const { t } = useTranslation();
   // The level stays where the new scope allows it.
@@ -66,9 +69,11 @@ function ScopeBar({
   };
   return (
     <>
-      <Box flex={1} miw={0} ref={trailRef}>
+      {/* Narrower than this the switch and the controls go to the next line, not the names into a column. */}
+      <Box flex="1 1 10rem" miw={0} ref={trailRef}>
         <ScopeBreadcrumbs scoped={scoped} path={element ? [...element.ancestors, element] : []} onOpen={open} />
       </Box>
+      {viewSwitch}
       <Group gap={8}>
         <Text size="xs" fw={500} c="dimmed" id="graph-level">
           {t("graph.level.label")}
@@ -138,19 +143,10 @@ export default function RepositoryGraphView({
   const { dependencyKinds, kindIds, kindLabels, isLoading: kindsLoading } = useGraphKinds();
   const filters = useGraphFilterState("graph", kindIds, kindsLoading);
 
-  const element = useQuery({
-    queryKey: ["revisions", revision.id, "elements", scopeId],
-    queryFn: () => getElement(revision.id, scopeId!),
-    enabled: scopeId !== undefined,
-  });
-  const unknownScope = element.error instanceof ApiError && element.error.status === 404;
-  useEffect(() => {
-    if (unknownScope) lose();
-  }, [unknownScope, lose]);
+  const { element: scopeElement, error: scopeError } = useScopeElement(revision.id, scopeId, lose);
 
   // The levels inside the scope are known once its element is: until then there is none to ask for, and a level it
   // does not allow is replaced.
-  const scopeElement = scopeId === undefined ? undefined : element.data;
   const levels = scopeId !== undefined && !scopeElement ? [] : levelsInside(scopeElement?.category);
   const level: Level | undefined = scope.level !== undefined && levels.includes(scope.level) ? scope.level : levels[0];
   const wrongLevel = level !== undefined && level !== scope.level;
@@ -207,7 +203,7 @@ export default function RepositoryGraphView({
   const noEdges = edgeless(graph.data) ? t(narrowed ? FILTERED_OUT : NO_DEPENDENCIES) : undefined;
 
   // A picture of what the address says stays when asking for it again fails; the one before it does not.
-  const failure = graph.error ?? (unknownScope ? null : element.error);
+  const failure = graph.error ?? scopeError;
   const keeps = drawn !== undefined && !stale;
 
   const canvas = () => {
@@ -296,6 +292,7 @@ export default function RepositoryGraphView({
               onLevel={(next) => scope.show(scopeId, next)}
               mark={mark}
               onMark={setMark}
+              viewSwitch={<GraphViewSwitch view="dependencies" onLook={scope.look} />}
             />
             {queryToggle}
           </>

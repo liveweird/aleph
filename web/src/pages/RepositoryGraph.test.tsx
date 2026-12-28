@@ -128,6 +128,11 @@ function renderPage(search = "", queryClient?: QueryClient) {
 const node = (name: string) => screen.findByRole("button", { name: new RegExp(`^${name.replaceAll(".", "\\.")} `) });
 const completeness = () => screen.getByRole("region", { name: "What this picture leaves out" });
 const chip = (name: string) => screen.getByRole("checkbox", { name });
+/** The radios of the level: the page has another set, for the picture. */
+const levelRadios = () =>
+  within(screen.getByRole("radiogroup", { name: "Level" }))
+    .getAllByRole("radio")
+    .map((radio) => radio.getAttribute("value"));
 const openFilters = () => userEvent.click(screen.getByRole("button", { name: /Filters/ }));
 
 beforeEach(() => {
@@ -230,7 +235,7 @@ describe("the graph page", () => {
     expect(completeness()).toHaveTextContent("Unresolved: 12 of 340 references written here.");
     expect(current()).toBe("Whole repository");
     // Declarations and members need a scope.
-    expect(screen.getAllByRole("radio").map((radio) => radio.getAttribute("value"))).toEqual([
+    expect(levelRadios()).toEqual([
       "MODULE",
       "NAMESPACE",
       "FILE",
@@ -366,7 +371,7 @@ describe("the graph page", () => {
     await waitFor(() => expect(current()).toBe("app.http"));
     await expectAddress("revision=8&level=FILE&scope=1");
     await waitFor(() => expect(asked.at(-1)!.get("scopeId")).toBe("1"));
-    expect(screen.getAllByRole("radio").map((radio) => radio.getAttribute("value"))).toEqual([
+    expect(levelRadios()).toEqual([
       "FILE",
       "DECLARATION",
       "MEMBER",

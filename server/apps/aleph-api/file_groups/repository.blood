@@ -1,0 +1,75 @@
+/// The files of product code with the groups the worker found, for a picture of them. The caller reads them in one
+/// snapshot (`one_snapshot`), as the elements.
+namespace aleph_api
+
+/// One file, with the group it is in. Without one, nothing sure ties it to another, or the revision was not grouped.
+@derive(sql.Row)
+pub struct GroupedFileRecord {
+    pub id: i64,
+    pub name: str,
+    pub path: Option<str>,
+    pub package_id: Option<i64>,
+    pub group_id: Option<i64>,
+    pub together: Option<i64>,
+}
+
+@derive(sql.Row)
+pub struct FileGroupRecord {
+    pub id: i64,
+    pub files: i64,
+    pub settled: bool,
+    pub central_id: i64,
+    pub central_name: str,
+}
+
+@derive(sql.Row)
+pub struct GroupWordRecord { pub group_id: i64, pub word: str }
+
+@derive(sql.Row)
+pub struct GroupedPackageRecord { pub id: i64, pub name: str, pub qualified_name: str, pub module: Option<str> }
+
+@derive(sql.Row, Copy)
+pub struct FileTieRecord { pub first_id: i64, pub second_id: i64 }
+
+/// The files in the scope: those of product code, and those that are never grouped.
+@derive(sql.Row, Copy)
+pub struct ScopeFilesRecord { pub product: i64, pub tests: i64, pub generated: i64 }
+
+/// What takes the files of the scope out of the elements `e`. An external element holds none, and has no `last_id`.
+priv fn files_of_scope(revision: i64, scope: Option<i64>) -> sql.Query {
+    let hidden = hidden_revision(revision)
+    let inside: sql.Query = match scope {
+        .Some(id) => sql"AND e.id >= $id AND e.id <= (SELECT s.last_id FROM elements AS s WHERE s.revision_id = ${hidden} AND s.id = $id)",
+        .None => sql.frag(""),
+    }
+    sql"e.revision_id = ${hidden} AND e.category = 'FILE' AND NOT e.is_external ${inside}"
+}
+
+pub fn count_scope_files(revision: i64, scope: Option<i64>) -> ScopeFilesRecord needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FILTER (WHERE NOT e.is_test AND e.origin = 'WRITTEN') AS product, count(*) FILTER (WHERE e.is_test) AS tests, count(*) FILTER (WHERE NOT e.is_test AND e.origin <> 'WRITTEN') AS generated FROM elements AS e WHERE ${files_of_scope(revision, scope)}".query_one<ScopeFilesRecord>()?
+}
+
+/// The `limit` most connected files of product code, by id. Rows that a job left behind when its grouping failed
+/// are not read: only the component says that they are whole.
+pub fn grouped_files(revision: i64, scope: Option<i64>, grain: str, limit: i64) -> Vec<GroupedFileRecord> needs { sql.Db } fails { sql.Error } {
+    sql"WITH chosen AS MATERIALIZED (SELECT e.id, e.name, e.path, e.namespace_id FROM elements AS e WHERE ${files_of_scope(revision, scope)} AND NOT e.is_test AND e.origin = 'WRITTEN' ORDER BY e.connections DESC, e.id LIMIT $limit) SELECT c.id, c.name, c.path, c.namespace_id AS package_id, m.group_id, m.together::BIGINT AS together FROM chosen AS c LEFT JOIN file_group_members AS m ON m.revision_id = ${hidden_revision(revision)} AND m.grain = $grain AND m.element_id = c.id AND EXISTS (SELECT 1 FROM revision_components AS r WHERE r.revision_id = $revision AND r.component = 'groups') ORDER BY c.id".query_as<GroupedFileRecord>()?
+}
+
+pub fn file_groups_of(revision: i64, grain: str, ids: [i64]) -> Vec<FileGroupRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT g.id, g.files, g.settled, g.central_id, e.name AS central_name FROM file_groups AS g JOIN elements AS e ON e.revision_id = g.revision_id AND e.id = g.central_id WHERE g.revision_id = ${hidden_revision(revision)} AND g.grain = $grain AND g.id = ANY(CAST(${id_array(ids)} AS INTEGER[])) ORDER BY g.id".query_as<FileGroupRecord>()?
+}
+
+/// The words of these groups, the most telling of each first.
+pub fn words_of_groups(revision: i64, grain: str, ids: [i64]) -> Vec<GroupWordRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT g.id AS group_id, w.word FROM file_groups AS g CROSS JOIN LATERAL unnest(g.words) WITH ORDINALITY AS w(word, at) WHERE g.revision_id = ${hidden_revision(revision)} AND g.grain = $grain AND g.id = ANY(CAST(${id_array(ids)} AS INTEGER[])) ORDER BY g.id, w.at".query_as<GroupWordRecord>()?
+}
+
+pub fn packages_of(revision: i64, ids: [i64]) -> Vec<GroupedPackageRecord> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT e.id, e.name, e.qualified_name, m.qualified_name AS module FROM elements AS e LEFT JOIN elements AS m ON m.revision_id = e.revision_id AND m.id = e.module_id WHERE e.revision_id = ${hidden_revision(revision)} AND e.id = ANY(CAST(${id_array(ids)} AS INTEGER[])) ORDER BY e.qualified_name, e.id".query_as<GroupedPackageRecord>()?
+}
+
+/// The ties with both ends among `ids`, the strongest first.
+pub fn ties_between(revision: i64, ids: [i64], limit: i64) -> Vec<FileTieRecord> needs { sql.Db } fails { sql.Error } {
+    let among = id_array(ids)
+    sql"SELECT t.first_id, t.second_id FROM file_ties AS t WHERE t.revision_id = ${hidden_revision(revision)} AND t.first_id = ANY(CAST($among AS INTEGER[])) AND t.second_id = ANY(CAST($among AS INTEGER[])) ORDER BY t.weight DESC, t.first_id, t.second_id LIMIT $limit".query_as<FileTieRecord>()?
+}

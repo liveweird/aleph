@@ -1,0 +1,171 @@
+namespace aleph.core
+
+priv fn uses_between(files: [u32], places: u64) -> Vec<FileUse> {
+    let out: Vec<FileUse> = []
+    for source in files { for target in files { if source < target { out.push(FileUse { source, target, places }) } } }
+    out
+}
+
+priv fn grouped(files: u64, uses: Vec<FileUse>, fineness: f64) -> Groups {
+    let grouping = Grouping.new(files, uses.view_of(), fineness)
+    while grouping.step() {}
+    grouping.finish()
+}
+
+/// The files of each group, sorted, and `?` behind one that is not settled.
+priv fn groups_text(groups: Groups) -> Vec<str> {
+    let out: Vec<str> = []
+    for group in groups.groups {
+        let files = group.files.clone()
+        files.sort()
+        let words: Vec<str> = []
+        for file in files { words.push("$file") }
+        out.push("${std.text.join(words, " ")}${if group.settled { "" } else { "?" }}")
+    }
+    out
+}
+
+test "files that use each other stand together, and one use between them does not join two groups" {
+    let uses = uses_between([0, 1, 2, 3, 4], 3)
+    for use in uses_between([5, 6, 7, 8], 3) { uses.push(use) }
+    uses.push(FileUse { source: 0, target: 5, places: 1 })
+    let groups = grouped(9, uses, 1.0)
+    assert groups_text(groups) == ["0 1 2 3 4", "5 6 7 8"]
+    for member in groups.members {
+        assert (member ?? Membership { group: 0, together: 0 }).is_steady()
+    }
+}
+
+test "a file that nothing ties to another has no group, and a use of itself is no tie" {
+    let uses = uses_between([0, 1, 2], 1)
+    uses.push(FileUse { source: 3, target: 3, places: 9 })
+    let groups = grouped(5, uses, 1.0)
+    assert groups_text(groups) == ["0 1 2"]
+    assert groups.members[3] is .None
+    assert groups.members[4] is .None
+}
+
+test "two files alone are not a settled group" {
+    assert groups_text(grouped(2, uses_between([0, 1], 4), 1.0)) == ["0 1?"]
+}
+
+test "nothing to group gives no groups" {
+    assert grouped(0, [], 1.0).groups.len() == 0
+    assert grouped(3, [], 1.0).groups.len() == 0
+}
+
+test "what every file uses does not hold them together" {
+    let uses = uses_between([0, 1, 2, 3], 2)
+    for use in uses_between([4, 5, 6, 7], 2) { uses.push(use) }
+    for source in 0..8u64 { uses.push(FileUse { source: source.to_u32(), target: 8, places: 5 }) }
+    let groups = grouped(9, uses, 1.0)
+    assert groups.members[0] is .Some(first) && groups.members[4] is .Some(second) && first.group != second.group
+}
+
+test "a part of the code is grouped the same whatever else is in the repository" {
+    let ring: Vec<FileUse> = []
+    // Six triangles in a ring: how many groups they make depends on the size of what is looked at.
+    for i in 0..6u32 {
+        for use in uses_between([3 * i, 3 * i + 1, 3 * i + 2], 1) { ring.push(use) }
+        ring.push(FileUse { source: 3 * i, target: (3 * i + 4) % 18, places: 1 })
+    }
+    let alone = grouped(18, ring, 1.0)
+    let beside = ring.clone()
+    for from in 0..20u32 { for use in uses_between([18 + 4 * from, 19 + 4 * from, 20 + 4 * from, 21 + 4 * from], 40) { beside.push(use) } }
+    for from in 0..19u32 { beside.push(FileUse { source: 18 + 4 * from, target: 22 + 4 * from, places: 40 }) }
+    let small: Vec<str> = []
+    for text in groups_text(grouped(98, beside, 1.0)) {
+        if (std.num.parse_u64(std.text.split(text.replace("?", ""), " ")[0]) ?? 99) < 18 { small.push(text.clone()) }
+    }
+    let expected = groups_text(alone)
+    expected.sort()
+    small.sort()
+    assert small == expected
+}
+
+test "a higher fineness gives no fewer groups, and the same input the same ones" {
+    let uses: Vec<FileUse> = []
+    let chance = std.rand.seeded(7)
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    for _ in 0..900 {
+        let source = chance.below(200)
+        let target = (source / 20) * 20 + chance.below(20)
+        if chance.below(8) == 0 { target = chance.below(200) }
+        if source != target && seen.insert(source * 200 + target) {
+            uses.push(FileUse { source: source.to_u32(), target: target.to_u32(), places: 1 + chance.below(6) })
+        }
+    }
+    let few = grouped(200, uses, 1.0)
+    assert groups_text(few) == groups_text(grouped(200, uses, 1.0))
+    assert few.members == grouped(200, uses, 1.0).members
+    assert grouped(200, uses, 3.0).groups.len() >= few.groups.len()
+}
+
+test "a file that goes either way does not tie two groups, and is not steady" {
+    let uses: Vec<FileUse> = []
+    for i in 0..4u32 { uses.push(FileUse { source: i, target: i + 1, places: 1 }) }
+    let grouping = Grouping.new(5, uses.view_of(), 1.0)
+    // The file in the middle stands with the first two in half of the runs, and with the last two in the others.
+    for run in 0..GROUPING_RUNS { grouping.found.push(if run % 2 == 0 { [0, 0, 0, 1, 1] } else { [0, 0, 1, 1, 1] }) }
+    let groups = grouping.finish()
+    assert groups.groups.len() == 2
+    let together: Vec<u64> = []
+    for member in groups.members { together.push((member ?? Membership { group: 9, together: 999 }).together) }
+    assert together[2] == 50
+    assert groups.groups[0].files.len() == 3
+    assert groups.groups[1].files.len() == 2
+}
+
+test "with more sets than may be compared the later runs are left out, and every file still has a group" {
+    let uses: Vec<FileUse> = []
+    let chance = std.rand.seeded(3)
+    for source in 0..120u64 {
+        for _ in 0..3 {
+            let target = chance.below(120)
+            if target > source { uses.push(FileUse { source: source.to_u32(), target: target.to_u32(), places: 1 }) }
+        }
+    }
+    uses.sort()
+    uses.dedup()
+    let bounded = Grouping.new(120, uses.view_of(), 1.0)
+    bounded.most_blocks = 20
+    while bounded.step() {}
+    let groups = bounded.finish()
+    assert groups.groups.len() <= 30
+    for use in uses { assert groups.members[use.source.to_u64()] is .Some(_) }
+}
+
+test "where even one run makes more sets than may be compared, its groups are the answer and not one of everything" {
+    // Forty sets of four files, all of which also use one file.
+    let uses: Vec<FileUse> = []
+    for i in 0..40u32 {
+        for a in 0..4u32 {
+            uses.push(FileUse { source: 1 + i * 4 + a, target: 0, places: 1 })
+            for b in 0..a { uses.push(FileUse { source: 1 + i * 4 + a, target: 1 + i * 4 + b, places: 5 }) }
+        }
+    }
+    uses.sort()
+    for most in [0u64, 10] {
+        let grouping = Grouping.new(161, uses.view_of(), 1.0)
+        grouping.most_blocks = most
+        while grouping.step() {}
+        let groups = grouping.finish()
+        assert groups.groups.len() == 40
+        for i in 0..40u64 {
+            let first = (groups.members[1 + i * 4] ?? Membership { group: 99, together: 0 }).group
+            for a in 1..4u64 { assert (groups.members[1 + i * 4 + a] ?? Membership { group: 98, together: 0 }).group == first }
+        }
+    }
+}
+
+test "a tie is kept when it is among the strongest of one of its files" {
+    let uses: Vec<FileUse> = []
+    for i in 1..5u32 { uses.push(FileUse { source: 0, target: i, places: i.to_u64() }) }
+    let kept: Vec<str> = []
+    for tie in Grouping.new(5, uses.view_of(), 1.0).strongest(1) { kept.push("${tie.one}-${tie.other}") }
+    assert kept == ["0-4", "0-3", "0-2", "0-1"]
+    uses = [FileUse { source: 0, target: 1, places: 9 }, FileUse { source: 1, target: 2, places: 1 }, FileUse { source: 0, target: 2, places: 1 }, FileUse { source: 2, target: 0, places: 3 }]
+    kept.clear()
+    for tie in Grouping.new(3, uses.view_of(), 1.0).strongest(1) { kept.push("${tie.one}-${tie.other}") }
+    assert kept == ["0-1", "0-2"]
+}

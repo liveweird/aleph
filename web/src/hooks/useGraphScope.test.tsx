@@ -27,3 +27,24 @@ describe("the scope in the address", () => {
     expect(result.current.location.hash).toBe(QUERY);
   });
 });
+
+describe("the picture in the address", () => {
+  test("holds the settings of the groups, a chosen grouping wherever it moves", async () => {
+    const { result } = at(`/repositories/3/graph?view=groups${QUERY}`);
+    await waitFor(() => expect(result.current.location.search).toBe("?revision=8&view=groups"));
+    expect([result.current.scope.view, result.current.scope.by, result.current.scope.grain]).toEqual(["groups", "coupling", "COARSE"]);
+
+    act(() => result.current.scope.cut("FINE"));
+    await waitFor(() => expect(result.current.location.search).toBe("?revision=8&view=groups&grain=FINE"));
+    act(() => result.current.scope.arrange("package"));
+    await waitFor(() => expect(result.current.location.search).toBe("?revision=8&view=groups&by=package&grain=FINE"));
+    // Inside a place by package is the default, and the choice stays all the same.
+    act(() => result.current.scope.show(4));
+    await waitFor(() => expect(result.current.location.search).toBe("?revision=8&view=groups&by=package&grain=FINE&scope=4"));
+    expect(result.current.scope.by).toBe("package");
+    act(() => result.current.scope.look("dependencies"));
+    await waitFor(() => expect(result.current.location.search).toBe("?revision=8&scope=4"));
+    expect(result.current.location.hash).toBe(QUERY);
+    expect(result.current.location.state).toEqual({ switched: true });
+  });
+});

@@ -458,7 +458,7 @@ above rests on:
 - **What it cannot see:** the users are those of today, not of the day of the change. What a commit removed has none
   left, and a new enum entry or interface member counts as reaching nobody.
 
-## 4. Coupling (built: fan-in and fan-out, showing them, and co-change by commit)
+## 4. Coupling (built: fan-in and fan-out, showing them, co-change by commit, and groups by coupling)
 
 How far a change spreads.
 
@@ -580,11 +580,26 @@ dependency joins, not even a possible one.
   to 2.3 times as long, with 3 shared commits 4 to 8 times, and most finds sink. The lines were drawn on the findings
   they are judged by.
 
-**Groups by coupling (tried, not built).** The owner's question: do the packages and modules match how the code hangs
-together? Tried on 2026-12-28 on the product files of Toadie, Flow and Lettuce with a script outside Aleph. Two files are
-tied by their exact and container dependencies (the logarithm of the places; an import alone counts little). What many
-files use counts less for each of them, or shared code ties everything together. The groups are those of the Louvain
-method, server and web app apart. "Alike" is the adjusted Rand index: 0 is chance, 1 the same groups.
+**Groups by coupling (built).** The owner's question: do the packages and modules match how the code hangs together? The
+index groups the files of product code, and the graph page draws them. The rules:
+
+- **What is grouped:** files of the repository that are neither tests nor generated.
+- **What ties two files:** their exact and container dependencies, by the logarithm of the places. An import alone
+  counts little, a candidate nothing. What many files use counts less for each of them (divided by the root of its
+  users), or shared code ties everything together.
+- **What a group is:** the Louvain method runs 30 times, each time without a twentieth of the ties. Files that no run
+  takes apart stay together, and such sets are joined while on average they share a group in at least half of the runs.
+  Parts of the code with no tie between them are never in one group. In a part with more than 3,000 such sets only the
+  first runs are compared, down to one, whose groups are then taken as they are.
+- **What is said of it:** a file has the share of the runs in which it stands with its group, and is steady from 70%. A
+  group is settled when it has at least three files and is steady itself. It is named by up to three words that are
+  common in the names of its files and rare elsewhere, and by its most central file where no word is.
+- **Two sizes:** fewer, larger groups (`COARSE`, shown first) and more, smaller ones (`FINE`).
+- **The rules have a version,** the component `groups`. A revision without it was not grouped, which is not the same as
+  having no groups.
+
+It was first tried on 2026-12-28 on the product files of Toadie, Flow and Lettuce with a script outside Aleph, server
+and web app apart. "Alike" is the adjusted Rand index: 0 is chance, 1 the same groups.
 
 | | Toadie | Flow | Lettuce |
 |---|---|---|---|
@@ -610,6 +625,25 @@ method, server and web app apart. "Alike" is the adjusted Rand index: 0 is chanc
 - **The groups are only fairly steady.** One in several assignments changes when a twentieth of the ties go, and how
   shared code is weighed moves the parts of a package (alike 0.2 to 0.7). So a picture has to show what lasts over many
   runs and leave the rest open, and must not name a file misplaced on the word of one run.
+
+What Aleph itself finds on the same three projects (2026-12-28), the smaller groups in brackets:
+
+| | Toadie | Flow | Lettuce |
+|---|---|---|---|
+| Server: groups alike packages | 0.43 (0.39) | 0.50 (0.35) | 0.48 (0.63) |
+| Web app: groups alike folders | 0.00 (0.00) | 0.00 (0.00) | 0.01 (0.01) |
+| Server: files that are steady | 91% (85%) | 92% (88%) | 98% (93%) |
+| Web app: files that are steady | 82% (88%) | 88% (88%) | 85% (84%) |
+| Groups, and how many of them are settled | 31, 25 (64, 46) | 43, 36 (71, 58) | 46, 37 (73, 50) |
+
+- **Taking the one run most like the others was worse.** It could choose the unlikely side: Flow's deep dive stood with
+  the reports in 34% of the runs and was drawn there. What most runs agree on leaves 82% to 98% of the files steady with
+  the larger groups, against 65% to 89% before.
+- **Joining by single ties chains.** Sets joined wherever any two of them agree grew into groups of 266 to 403 files, so
+  the average over all of both sets decides.
+- **The names were read, all of the larger groups and all of the smaller.** Most say what the group is about ("deep dive,
+  filter", "days off, budgets", "sso"). A third of the smaller groups has no common word, most of them of one or two files,
+  and up to five names of a project appear twice, often once for the server and once for the web app.
 
 All three projects are by one author and built alike, so this says nothing yet of other code.
 

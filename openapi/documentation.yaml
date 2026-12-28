@@ -936,6 +936,52 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
+  /api/v1/revisions/{id}/file-groups:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [revisions]
+      operationId: getFileGroups
+      summary: The files of a revision in groups that use each other
+      description: |
+        Any signed-in user. The files of product code, in the whole revision or inside `scopeId`, each with the group
+        it is in and the package that holds it. A group is of files that use each other more than they use others,
+        whatever package they are in, so the two can be compared. Test code, generated code and libraries are never
+        grouped. Groups are found over the whole revision: a scope chooses what is answered, and changes no group.
+
+        They are what most of many runs agree on, each made without a small part of the dependencies. `together` says
+        how much of the runs agree on a file. `grain` chooses between fewer, larger groups and more, smaller ones.
+
+        The answer is bounded and says what it left out: `files` are the `limit` most connected of `totalFiles`, and
+        `groups` and `packages` those of these files. An unknown `scopeId` is `400`. A revision that is not there, or
+        not readable, is `404`. One without the component `groups` was not grouped: its files have no group then.
+      parameters:
+        - name: grain
+          in: query
+          required: false
+          schema: { $ref: '#/components/schemas/GroupGrain' }
+          description: How fine the groups are, `COARSE` when it is not given.
+        - name: scopeId
+          in: query
+          required: false
+          schema: { type: integer, format: int32, minimum: 0 }
+          description: Only what is inside this element.
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 5000, default: 2000 }
+          description: The most `files` to answer with.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FileGroups' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+
   /api/v1/revisions/{id}/co-changes:
     parameters:
       - $ref: '#/components/parameters/ResourceId'
@@ -2625,6 +2671,112 @@ components:
         test: { type: boolean }
         lines: { type: integer, format: int64, minimum: 0 }
         measures: { $ref: '#/components/schemas/ElementMeasures' }
+
+    GroupGrain:
+      type: string
+      enum: [COARSE, FINE]
+      description: '`COARSE` gives fewer, larger groups, `FINE` more, smaller ones.'
+
+    FileGroups:
+      type: object
+      required: [grain, groups, packages, files, ties, totalFiles, truncated, leftOut]
+      properties:
+        scopeId: { type: integer, format: int32, minimum: 0, description: Absent for the whole revision. }
+        grain: { $ref: '#/components/schemas/GroupGrain' }
+        groups:
+          type: array
+          maxItems: 5000
+          description: The groups that `files` are in, the largest first.
+          items: { $ref: '#/components/schemas/FileGroup' }
+        packages:
+          type: array
+          maxItems: 5000
+          description: The packages, or folders, that hold `files`, by name.
+          items: { $ref: '#/components/schemas/GroupedPackage' }
+        files:
+          type: array
+          maxItems: 5000
+          description: The most connected files, by id.
+          items: { $ref: '#/components/schemas/GroupedFile' }
+        ties:
+          type: array
+          maxItems: 20000
+          description: |
+            Which of `files` use each other, in either direction, the strongest first. Of each file only the 20
+            strongest are known, and only sure dependencies count. At most the 20000 strongest are given: with that
+            many, others can be missing.
+          items: { $ref: '#/components/schemas/FileTie' }
+        totalFiles: { type: integer, format: int64, minimum: 0, description: All files of product code in the scope. }
+        truncated: { type: boolean, description: '`files` holds fewer than `totalFiles`.' }
+        leftOut:
+          type: object
+          description: The files in the scope that are never grouped.
+          required: [test, generated]
+          properties:
+            test: { type: integer, format: int64, minimum: 0 }
+            generated: { type: integer, format: int64, minimum: 0, description: Those that are no test code. }
+
+    FileGroup:
+      type: object
+      required: [id, words, centralFile, files, settled]
+      properties:
+        id: { type: integer, format: int32, minimum: 0, description: 'Its place among the groups of this grain, the largest being 0.' }
+        words:
+          type: array
+          maxItems: 3
+          description: |
+            What the names of its files have in common and the others have not, the most telling first. Empty where
+            there is nothing of that sort.
+          items: { type: string, description: Text from the repository. }
+        centralFile:
+          type: object
+          description: The file with the strongest ties inside the group. It need not be among `files`.
+          required: [id, name]
+          properties:
+            id: { type: integer, format: int32, minimum: 0 }
+            name: { type: string, description: Text from the repository. }
+        files: { type: integer, format: int64, minimum: 1, description: 'All its files, also those outside the scope or not in the answer.' }
+        settled:
+          type: boolean
+          description: Whether it is a group to speak of. It has at least three files, and the runs agree on most of them.
+
+    GroupedPackage:
+      type: object
+      required: [id, name, qualifiedName]
+      properties:
+        id: { type: integer, format: int32, minimum: 0 }
+        name: { type: string, description: Text from the repository. }
+        qualifiedName: { type: string, description: Text from the repository. }
+        module:
+          type: string
+          description: |
+            The qualified name of the module that holds it, which tells two packages of one name apart. Text from the
+            repository. Absent where no module does.
+
+    GroupedFile:
+      type: object
+      required: [id, name, path]
+      properties:
+        id: { type: integer, format: int32, minimum: 0 }
+        name: { type: string, description: Text from the repository. }
+        path: { type: string, description: Text from the repository. }
+        packageId: { type: integer, format: int32, minimum: 0, description: Absent for a file that no package holds. }
+        groupId: { type: integer, format: int32, minimum: 0, description: 'Absent for a file that has no sure dependency on another file of product code, nor one on it.' }
+        together:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 100
+          description: |
+            In how much of the runs it stood with the other files of its group, in percent, on average. From 70 it is
+            steady. Absent without a group.
+
+    FileTie:
+      type: object
+      required: [firstId, secondId]
+      properties:
+        firstId: { type: integer, format: int32, minimum: 0 }
+        secondId: { type: integer, format: int32, minimum: 0 }
 
     FileDependency:
       type: string

@@ -1,0 +1,161 @@
+/// What a group of files is about, in words their names have in common.
+namespace aleph.core
+
+/// A group says no more words than these, a phrase being one.
+const MOST_WORDS: u64 = 3
+/// A shorter word says too little.
+const FEWEST_LETTERS: u64 = 3
+/// How many files of the group have the word, at the least: this many, and this much in percent.
+const FEWEST_WITH: u64 = 2
+const LEAST_WITH: u64 = 15
+/// How much of all files with the word, in the same part of the code, are in the group, in percent.
+const LEAST_OWN: u64 = 40
+/// Two words are a phrase when so much of the files with either have them side by side, in percent.
+const PHRASE: u64 = 80
+
+/// One word of a file name: as it is written, and what it is counted as.
+priv struct NameWord { form: str, stem: str }
+
+/// A word that may name a group.
+priv struct Candidate { stem: str, with: u64, everywhere: u64 }
+
+/// For each group its words, the most telling first; none where the names have nothing in common
+/// that is not as common elsewhere. `names` are the names of the files, by their places.
+pub fn group_words(groups: Groups, names: [str]) -> Vec<Vec<str>> {
+    let words: Vec<Vec<NameWord>> = []
+    for name in names { words.push(words_of(name)) }
+    let everywhere: std.BTreeMap<(u32, str), u64> = std.BTreeMap.new()
+    for group in groups.groups {
+        for file in group.files {
+            for word in words[file] { count_one(mut everywhere, (group.part, word.stem.clone())) }
+        }
+    }
+    let out: Vec<Vec<str>> = []
+    for group in groups.groups { out.push(words_of_group(group, words, everywhere)) }
+    out
+}
+
+priv fn count_one<K: std.Ord>(mut counts: std.BTreeMap<K, u64>, move key: K) {
+    let before = counts.get_cloned(key) ?? 0
+    counts.insert(key, before + 1)
+}
+
+priv fn words_of_group(group: Group, words: Vec<Vec<NameWord>>, everywhere: std.BTreeMap<(u32, str), u64>) -> Vec<str> {
+    let with: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let forms: std.BTreeMap<(str, str), u64> = std.BTreeMap.new()
+    let beside: std.BTreeMap<(str, str), u64> = std.BTreeMap.new()
+    for file in group.files {
+        for i in 0..words[file].len() {
+            let stem = words[file][i].stem.clone()
+            count_one(mut with, stem.clone())
+            count_one(mut forms, (stem.clone(), words[file][i].form.clone()))
+            if i > 0 { count_one(mut beside, (words[file][i - 1].stem.clone(), stem)) }
+        }
+    }
+    let found: Vec<Candidate> = []
+    for (stem, count) in with.entries_cloned() {
+        let all = everywhere.get_cloned((group.part, stem.clone())) ?? count
+        if count < FEWEST_WITH || count * 100 < LEAST_WITH * group.files.len() || count * 100 < LEAST_OWN * all { continue }
+        found.push(Candidate { stem: stem.clone(), with: count, everywhere: all })
+    }
+    // Common here and rare elsewhere: the two shares multiplied.
+    found.sort_by(|a: Candidate, b: Candidate| -> std.Ordering {
+        let by_score = (b.with * b.with * a.everywhere).cmp(a.with * a.with * b.everywhere)
+        if by_score is .Equal { a.stem.cmp(b.stem) } else { by_score }
+    })
+    let phrases: Vec<Vec<str>> = []
+    for word in found {
+        let joined = false
+        for i in 0..phrases.len() {
+            let first = phrases[i][0].clone()
+            let last = phrases[i][phrases[i].len() - 1].clone()
+            if is_phrase(with, beside, last, word.stem) {
+                phrases[i].push(word.stem.clone())
+                joined = true
+            } else if is_phrase(with, beside, word.stem, first) {
+                let longer: Vec<str> = [word.stem.clone()]
+                for stem in phrases[i] { longer.push(stem.clone()) }
+                phrases[i] = longer
+                joined = true
+            }
+            if joined { break }
+        }
+        if !joined && phrases.len() < MOST_WORDS { phrases.push([word.stem.clone()]) }
+    }
+    let out: Vec<str> = []
+    for phrase in phrases {
+        let shown: Vec<str> = []
+        for stem in phrase { shown.push(usual_form(forms, stem)) }
+        out.push(std.text.join(shown, " "))
+    }
+    out
+}
+
+priv fn is_phrase(with: std.BTreeMap<str, u64>, beside: std.BTreeMap<(str, str), u64>, first: str, second: str) -> bool {
+    let together = beside.get_cloned((first.clone(), second.clone())) ?? 0
+    let most = std.num.max(with.get_cloned(first) ?? 0, with.get_cloned(second) ?? 0)
+    together > 0 && together * 100 >= PHRASE * most
+}
+
+/// How the word is written most often in the group, the shorter one of two.
+priv fn usual_form(forms: std.BTreeMap<(str, str), u64>, stem: str) -> str {
+    let best = stem.clone()
+    let most: u64 = 0
+    for ((of, form), count) in forms.entries_cloned() {
+        if of != stem { continue }
+        if count > most || (count == most && form.len() < best.len()) {
+            best = form.clone()
+            most = count
+        }
+    }
+    best
+}
+
+/// The words of a file name, without what follows its last dot, each stem once: at a capital, a
+/// digit and any sign, so `KpiGridTable`, `kpi-grid-table` and `KPIGridTable` have the same ones.
+priv fn words_of(name: str) -> Vec<NameWord> {
+    let letters: Vec<u32> = []
+    let end: u64 = 0
+    for c in name.chars() {
+        if c == '.' && letters.len() > 0 { end = letters.len() }
+        let code: u32 = c
+        letters.push(code)
+    }
+    if end > 0 { letters.truncate(end) }
+    let out: Vec<NameWord> = []
+    let current = std.text.Builder.new()
+    for i in 0..letters.len() {
+        let c = letters[i]
+        let starts = is_upper(c) && i > 0 && (!is_upper(letters[i - 1]) || (i + 1 < letters.len() && is_lower(letters[i + 1])))
+        if starts || !is_letter(c) {
+            add_word(mut out, current.to_str())
+            current.clear()
+        }
+        if is_letter(c) { let _ = current.push_scalar(if is_upper(c) { c + 32 } else { c }) }
+    }
+    add_word(mut out, current.to_str())
+    out
+}
+
+priv fn is_upper(c: u32) -> bool { c >= 'A' && c <= 'Z' }
+priv fn is_lower(c: u32) -> bool { c >= 'a' && c <= 'z' }
+/// Any sign that is not one of ASCII is taken for a letter.
+priv fn is_letter(c: u32) -> bool { is_upper(c) || is_lower(c) || c > 127 }
+
+priv fn add_word(mut out: Vec<NameWord>, form: str) {
+    if form.len() < FEWEST_LETTERS { return }
+    let stem = stem_of(form)
+    for word in out { if word.stem == stem { return } }
+    out.push(NameWord { form: form.clone(), stem })
+}
+
+/// A word and its plural are one word, by the endings of English, which names in code mostly use.
+priv fn stem_of(word: str) -> str {
+    if word.len() <= 3 { return word.clone() }
+    if word.ends_with("ies") { return "${std.text.strip_suffix(word, "ies") ?? word}y" }
+    for ending in ["sses", "xes", "ches", "shes"] {
+        if word.ends_with(ending) { return (std.text.strip_suffix(word, "es") ?? word).clone() }
+    }
+    if word.ends_with("ss") || word.ends_with("us") || word.ends_with("is") { return word.clone() }
+    (std.text.strip_suffix(word, "s") ?? word).clone()
+}

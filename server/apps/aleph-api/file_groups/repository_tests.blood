@@ -1,0 +1,48 @@
+namespace aleph_api
+
+/// The sample, grouped: `Order.kt` and `OrderService.kt` with `ledger.rs`, which is not steady, in one group.
+priv fn seed_groups(revision: i64) needs { sql.Db } fails { sql.Error } {
+    seed_sample(revision)?
+    let _ = sql"INSERT INTO file_groups VALUES ($revision, 'COARSE', 0, 3, 7, TRUE, '{order,ledger}'), ($revision, 'FINE', 0, 2, 7, FALSE, '{}'), ($revision, 'FINE', 1, 1, 14, FALSE, '{}')".exec()?
+    let _ = sql"INSERT INTO file_group_members VALUES ($revision, 'COARSE', 3, 0, 100), ($revision, 'COARSE', 7, 0, 100), ($revision, 'COARSE', 14, 0, 40), ($revision, 'FINE', 3, 0, 100), ($revision, 'FINE', 7, 0, 100), ($revision, 'FINE', 14, 1, 0)".exec()?
+    let _ = sql"INSERT INTO file_ties VALUES ($revision, 3, 7, 900), ($revision, 3, 14, 2000), ($revision, 7, 14, 900)".exec()?
+}
+
+/// The files of the picture: `3 in 0 100% 7 in 0 100% 14 alone`.
+priv fn grouped_text(revision: i64, scope: Option<i64>, grain: str, limit: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let out: Vec<str> = []
+    for f in grouped_files(revision, scope, grain, limit)? {
+        out.push(match f.group_id { .Some(group) => "${f.id} in $group ${f.together ?? -1}%", .None => "${f.id} alone" })
+    }
+    std.text.join(out, ", ")
+}
+
+@tag("db")
+test "a picture of groups holds product code alone, and no groups a job left half done" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_groups_reads") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_groups_reads")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_groups(revision)?
+        assert grouped_text(revision, .None, "COARSE", 9)? == "3 alone, 7 alone, 14 alone"
+        let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, 'groups', '1')".exec()?
+        assert grouped_text(revision, .None, "COARSE", 9)? == "3 in 0 100%, 7 in 0 100%, 14 in 0 40%"
+        assert grouped_text(revision, .None, "FINE", 9)? == "3 in 0 100%, 7 in 0 100%, 14 in 1 0%"
+        assert grouped_text(revision, .Some(13), "COARSE", 9)? == "14 in 0 40%"
+        assert grouped_text(revision, .Some(24), "COARSE", 9)? == ""
+        let _ = sql"UPDATE elements SET connections = id WHERE revision_id = $revision".exec()?
+        assert grouped_text(revision, .None, "COARSE", 2)? == "7 in 0 100%, 14 in 0 40%"
+        let ties: Vec<str> = []
+        for t in ties_between(revision, [3, 7, 14], 2)? { ties.push("${t.first_id}-${t.second_id}") }
+        assert ties == ["3-14", "3-7"]
+        assert ties_between(revision, [3, 14], 9)?.len() == 1
+        let _ = sql"UPDATE elements SET origin = 'GENERATED' WHERE revision_id = $revision AND id IN (7, 22)".exec()?
+        let whole = count_scope_files(revision, .None)?
+        assert whole.product == 2 && whole.tests == 1 && whole.generated == 1
+        assert grouped_text(revision, .None, "COARSE", 9)? == "3 in 0 100%, 14 in 0 40%"
+        sql.exec_script("DROP SCHEMA t_groups_reads CASCADE")?
+    }
+}

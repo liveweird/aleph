@@ -10,6 +10,35 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    version: "0.10.0",
+    date: "2026-12-28",
+    en: `**See which files belong together, whatever package they are in**
+
+- **Press Groups on the graph page.** Every file is a square, and the files that use each other most stand together. The
+  colour is the package, so you see at once where a group and a package match and where they do not.
+- **Look at it both ways.** Group by coupling to see what the code holds together, or by package to see which groups a
+  package is made of. Choose fewer, larger groups or more, smaller ones.
+- **A group is named by what its files have in common**, such as "days off, budgets", or by its most central file.
+- **It says how sure it is.** A group is what most of 30 runs agree on. A hollow square is a file that is not steady in
+  its group, and what forms no steady group is set apart.
+- **Point at a file** to see what it is closest to, press it for its details, or press a package to colour it. A
+  table lists the groups with their packages.
+- **Tests, generated files and libraries are left out.** Projects indexed before need to be indexed again.`,
+    pl: `**Zobacz, które pliki należą do siebie, niezależnie od pakietu**
+
+- **Naciśnij Grupy na stronie grafu.** Każdy plik to kwadrat, a pliki, które najczęściej używają się nawzajem, stoją
+  razem. Kolor oznacza pakiet, więc od razu widać, gdzie grupa i pakiet się pokrywają, a gdzie nie.
+- **Patrz na to z obu stron.** Grupuj według powiązań, żeby zobaczyć, co trzyma się razem w kodzie, albo według pakietu,
+  żeby zobaczyć, z jakich grup składa się pakiet. Wybierz mniej większych grup albo więcej mniejszych.
+- **Nazwa grupy pochodzi od tego, co wspólne w nazwach jej plików**, na przykład „days off, budgets”, albo od pliku,
+  który stoi w jej środku.
+- **Widać, na ile to pewne.** Grupa to to, co do czego zgadza się większość z 30 przebiegów. Pusty kwadrat to plik
+  niepewny w swojej grupie, a to, co nie tworzy pewnej grupy, stoi osobno.
+- **Wskaż plik**, żeby zobaczyć, z czym jest najbliżej, naciśnij go, żeby poznać szczegóły, albo naciśnij pakiet, żeby
+  go pokolorować. Tabela wymienia grupy i ich pakiety.
+- **Testy, pliki wygenerowane i biblioteki są pominięte.** Projekty zindeksowane wcześniej trzeba zindeksować ponownie.`,
+  },
+  {
     version: "0.9.0",
     date: "2026-12-28",
     en: `**Ask questions of the code in a query language**

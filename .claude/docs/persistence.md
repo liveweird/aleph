@@ -118,7 +118,12 @@ with each element, after the sums, and the rows of `element_measures` as it read
 writes the columns for parts yet: unrelated parts are held back (`model.md` §5). NULL in any of these is "not measured"
 and never 0; a revision made before keeps NULL. The migration's comment lists what a writer has to keep.
 
-The API answers them (`apps/aleph-api/measures`). Whether a revision was measured is asked of its roots: one of the
+Migration 13 (`groups_tables.blood`) adds the groups of files that use each other: `file_groups` and
+`file_group_members`, both once for each `grain`, and `file_ties`, the strongest ties of each file for the picture. The
+index job writes them after everything else (`apps/aleph-worker/groups.blood`) and the component `groups` last. **Only
+that component says the rows are whole:** a job whose grouping failed can leave some behind, so every reader asks for it.
+
+The API answers what is measured (`apps/aleph-api/measures`). Whether a revision was measured is asked of its roots: one of the
 repository has a `cognitive`, or the second reading took no file. Fan numbers were counted where such a root has a
 `fan_in`.
 
@@ -234,7 +239,7 @@ The one longer limit is the worker's `ANALYZE` after a job's last row, 30 second
 ## Planner statistics
 
 The index job analyzes `elements`, `element_measures`, `dependencies`, `dependency_rollups`, `unresolved_references`,
-the tables of the history and those of the changes itself, before it publishes. While a table lists every revision it holds in its statistics, which it does up to some 100 of them, a
+the tables of the history, those of the changes and those of the file groups itself, before it publishes. While a table lists every revision it holds in its statistics, which it does up to some 100 of them, a
 revision it has not seen is estimated at one row, and a join of its elements and dependencies becomes a cross product:
 on Toadie and Flow `listDependencySites` then ended after 4 s with 503 and the graph took 1.4 to 2.8 s, against 10 to
 40 ms once analyzed. Autovacuum does the same work only up to a minute later. The job runs into it as well: counting the changes of the
