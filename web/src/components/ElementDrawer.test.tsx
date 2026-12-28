@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { currentRevision, elementDetail, elementSummary, kindList, revisionResponse } from "../test/fixtures";
 import { jsonResponse, mockFetch } from "../test/http";
-import { renderWithProviders, screen, within } from "../test/render";
+import { renderWithProviders, screen, waitFor, within } from "../test/render";
 import { signInAsUser } from "../test/session";
 import { InSourceScope } from "../test/sourceScope";
 import ElementDrawer from "./ElementDrawer";
@@ -113,6 +113,20 @@ describe("Element drawer", () => {
     expect(within(drawer).getByText("Depends on", { selector: "dt" }).nextElementSibling).toHaveTextContent("5 +2 candidate");
     expect(within(drawer).getByText("Unresolved", { selector: "dt" }).nextElementSibling).toHaveTextContent("6");
     expect(within(drawer).getByText(/Its dependencies are missing/)).toBeInTheDocument();
+  });
+
+  test("leads to the element's own page, by a link that a modified click can open in a new tab", async () => {
+    stubApi();
+    renderWithProviders(<Page />);
+    // The link stands beside the title and is no part of the dialog's name.
+    const drawer = await open("Cart");
+
+    expect(await within(drawer).findByRole("link", { name: "Open page" })).toHaveAttribute(
+      "href",
+      "/repositories/3/element?revision=5&id=7",
+    );
+    // Enter on what the panel opens with closes it, and does not leave the page.
+    await waitFor(() => expect(within(drawer).getByRole("button", { name: "Close" })).toHaveFocus());
   });
 
   test("lets a long name around it wrap", async () => {

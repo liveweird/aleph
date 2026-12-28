@@ -518,6 +518,20 @@ describe("Elements page", () => {
     expect(await cell(/^total/)).toBeEmptyDOMElement();
   });
 
+  test("searches the name its address asks for, by the name alone, and keeps the order", async () => {
+    localStorage.setItem("aleph.viewSettings.elements.filter.categories", JSON.stringify(["FILE"]));
+    localStorage.setItem("aleph.viewSettings.elements.filter.test", JSON.stringify("false"));
+    const api = stubApi();
+    renderPage(undefined, "?q=price");
+    await table();
+
+    await waitFor(() => expect(lastQuery(api).get("q")).toBe("price"));
+    const query = lastQuery(api);
+    for (const filter of ["category", "kind", "test", "origin", "external"]) expect(query.has(filter)).toBe(false);
+    expect(query.get("sort")).toBe("-fanIn");
+    expect(await screen.findByText("Only names with “price” are listed.")).toBeInTheDocument();
+  });
+
   test("opens on the files by the measure of the code map's link", async () => {
     const api = stubApi();
     renderPage(undefined, "?files=recentChanges");

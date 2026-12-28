@@ -1,5 +1,6 @@
-import { Code, Group, Stack, Tabs, Text } from "@mantine/core";
+import { Anchor, Code, Group, Stack, Text } from "@mantine/core";
 import { useTranslation } from "react-i18next";
+import { Link as RouterLink } from "react-router-dom";
 import {
   listElementDependencies,
   listElements,
@@ -8,8 +9,6 @@ import {
   type ElementSummary,
   type UnresolvedReference,
 } from "../api/elements";
-import type { ElementDetail } from "../api/elements";
-import type { Revision } from "../api/revisions";
 import { useKinds } from "../hooks/useKinds";
 import { formatCount } from "../utils/format";
 import { UNRESOLVED_LABELS } from "../utils/indexLabels";
@@ -17,13 +16,13 @@ import CertainCount from "./CertainCount";
 import CertaintyBadge from "./CertaintyBadge";
 import CodeText from "./CodeText";
 import ElementLink from "./ElementLink";
-import ElementMeasuresTab from "./ElementMeasuresTab";
+import ElementName from "./ElementName";
 import NotComputed from "./NotComputed";
 import PagedList from "./PagedList";
 import QualifiedName from "./QualifiedName";
-import SourcePlace from "./SourcePlace";
+import SourcePlace, { PlaceLink } from "./SourcePlace";
 
-interface TabProps {
+export interface ListProps {
   revisionId: number;
   elementId: number;
   onOpenElement: (elementId: number) => void;
@@ -33,7 +32,7 @@ interface TabProps {
   read: boolean;
 }
 
-function Dependencies({ revisionId, elementId, onOpenElement, bound, read, direction }: TabProps & { direction: "OUTGOING" | "INCOMING" }) {
+export function Dependencies({ revisionId, elementId, onOpenElement, bound, read, direction }: ListProps & { direction: "OUTGOING" | "INCOMING" }) {
   const { t, i18n } = useTranslation();
   const { elementKindLabel, dependencyKindLabel } = useKinds();
   if (!bound) return <NotComputed>{t("elements.drawer.dependenciesNotComputed")}</NotComputed>;
@@ -80,7 +79,7 @@ function Dependencies({ revisionId, elementId, onOpenElement, bound, read, direc
   );
 }
 
-function Unresolved({ revisionId, elementId, onOpenElement, bound, read }: TabProps) {
+export function Unresolved({ revisionId, elementId, onOpenElement, bound, read }: ListProps) {
   const { t, i18n } = useTranslation();
   const { dependencyKindLabel } = useKinds();
   if (!bound) return <NotComputed>{t("elements.drawer.dependenciesNotComputed")}</NotComputed>;
@@ -127,7 +126,18 @@ function Unresolved({ revisionId, elementId, onOpenElement, bound, read }: TabPr
   );
 }
 
-function Contains({ revisionId, elementId, onOpenElement, bound, read }: TabProps) {
+/**
+ * The direct children of an element. With `hrefOf` a child's name is a link to its page; without it the name opens the
+ * child where the list is. A file among them has its way into the source control beside it.
+ */
+export function Contains({
+  revisionId,
+  elementId,
+  onOpenElement,
+  bound,
+  read,
+  hrefOf,
+}: ListProps & { hrefOf?: (elementId: number) => string }) {
   const { t } = useTranslation();
   const { elementKindLabel } = useKinds();
   return (
@@ -141,10 +151,17 @@ function Contains({ revisionId, elementId, onOpenElement, bound, read }: TabProp
       {(row) => (
         <Stack gap={2}>
           <Group gap="xs" align="baseline">
-            <ElementLink name={row.name} onOpen={() => onOpenElement(row.id)} />
+            {hrefOf ? (
+              <Anchor component={RouterLink} to={hrefOf(row.id)} size="sm" fw={500} maw="100%">
+                <ElementName name={row.name} />
+              </Anchor>
+            ) : (
+              <ElementLink name={row.name} onOpen={() => onOpenElement(row.id)} />
+            )}
             <Text size="xs" c="dimmed">
               {elementKindLabel(row.kind)}
             </Text>
+            {row.category === "FILE" && !row.external && row.path !== undefined && <PlaceLink path={row.path} />}
           </Group>
           <Group gap="md">
             <Text size="xs">
@@ -157,40 +174,5 @@ function Contains({ revisionId, elementId, onOpenElement, bound, read }: TabProp
         </Stack>
       )}
     </PagedList>
-  );
-}
-
-/** What an element is connected to and what it holds, each read when its tab is opened, and what was measured. */
-export default function ElementDrawerTabs({
-  element,
-  revision,
-  ...props
-}: TabProps & { element: ElementDetail; revision: Revision }) {
-  const { t } = useTranslation();
-  return (
-    <Tabs defaultValue="dependsOn" keepMounted={false}>
-      <Tabs.List>
-        <Tabs.Tab value="dependsOn">{t("elements.drawer.dependsOn")}</Tabs.Tab>
-        <Tabs.Tab value="usedBy">{t("elements.drawer.usedBy")}</Tabs.Tab>
-        <Tabs.Tab value="unresolved">{t("elements.drawer.unresolved")}</Tabs.Tab>
-        <Tabs.Tab value="contains">{t("elements.drawer.contains")}</Tabs.Tab>
-        <Tabs.Tab value="measures">{t("measures.tab")}</Tabs.Tab>
-      </Tabs.List>
-      <Tabs.Panel value="dependsOn" pt="sm">
-        <Dependencies {...props} direction="OUTGOING" />
-      </Tabs.Panel>
-      <Tabs.Panel value="usedBy" pt="sm">
-        <Dependencies {...props} direction="INCOMING" />
-      </Tabs.Panel>
-      <Tabs.Panel value="unresolved" pt="sm">
-        <Unresolved {...props} />
-      </Tabs.Panel>
-      <Tabs.Panel value="contains" pt="sm">
-        <Contains {...props} />
-      </Tabs.Panel>
-      <Tabs.Panel value="measures" pt="sm">
-        <ElementMeasuresTab element={element} revision={revision} onOpenElement={props.onOpenElement} />
-      </Tabs.Panel>
-    </Tabs>
   );
 }

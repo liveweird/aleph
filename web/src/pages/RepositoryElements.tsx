@@ -41,6 +41,7 @@ import {
   START_VIEW,
   storeElementView,
   storeFilesBy,
+  storeNameSearch,
   type ElementViewName,
 } from "../utils/elementViews";
 import { formatCount } from "../utils/format";
@@ -168,7 +169,10 @@ function Filters({ filters }: { filters: ReturnType<typeof useElementFilters> })
   );
 }
 
-/** A view asked for in the address, as the links of the overview and of the code map do, put into what the list starts with, once. */
+/**
+ * What the address asks the list for, put into what the list starts with, once: a view, as the links of the overview and
+ * of the code map do, or a name to search, as the page of an element that is gone does.
+ */
 function useViewFromAddress() {
   const [search] = useSearchParams();
   const { hash } = useLocation();
@@ -179,10 +183,12 @@ function useViewFromAddress() {
     if (isElementView(view)) storeElementView(view);
     const files = search.get("files");
     if (isElementSortField(files)) storeFilesBy(files);
+    const name = search.get("q");
+    if (name !== null) storeNameSearch(name);
   });
   useEffect(() => {
     // The fragment holds the query and stays, which `setSearchParams` would drop.
-    if (search.has("view") || search.has("files")) void navigate({ search: "", hash }, { replace: true });
+    if (["view", "files", "q"].some((asked) => search.has(asked))) void navigate({ search: "", hash }, { replace: true });
   }, [search, hash, navigate]);
 }
 

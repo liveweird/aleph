@@ -149,21 +149,32 @@ export function storeFilesBy(field: ElementSortField) {
   store({ ...ELEMENT_VIEWS.shared, field });
 }
 
+/**
+ * A search by name asked for in the address, as the page of an element that is gone does: by the name alone, so that
+ * nothing else leaves a match out. The order stays.
+ */
+export function storeNameSearch(name: string) {
+  storeFilters({ name, categories: [], kinds: [], declared: "any", test: "", origin: "" });
+}
+
+function storeFilters(filters: Record<string, unknown>) {
+  for (const [filter, value] of Object.entries(filters)) {
+    writeStoredJson(`${ELEMENT_SETTINGS_KEY}.filter.${filter}`, value);
+  }
+}
+
 export const isElementSortField = (value: unknown): value is ElementSortField =>
   (ELEMENT_SORT_FIELDS as readonly unknown[]).includes(value);
 
 function store(view: Pick<ElementView, "categories" | "field" | "dir" | "test" | "origin">) {
-  const filters = {
+  storeFilters({
     name: "",
     categories: view.categories,
     kinds: [],
     declared: "own",
     test: view.test,
     origin: view.origin,
-  };
-  for (const [filter, value] of Object.entries(filters)) {
-    writeStoredJson(`${ELEMENT_SETTINGS_KEY}.filter.${filter}`, value);
-  }
+  });
   const paging = readStoredJson(`${ELEMENT_SETTINGS_KEY}.paging`) as object | undefined;
   writeStoredJson(`${ELEMENT_SETTINGS_KEY}.paging`, { ...paging, sortField: view.field, sortDir: view.dir });
 }

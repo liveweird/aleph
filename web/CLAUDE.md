@@ -14,6 +14,7 @@ The code map and the picture of what the changes of a file reached: [code-map](.
 Files that keep changing together, on their page and in the element panel: [co-changes](../.claude/docs/web/co-changes.md).
 Asking the element list and the graph with a query, and the editor: [query](../.claude/docs/web/query.md).
 Links from file paths, places and commit ids to the source control: [source-links](../.claude/docs/web/source-links.md).
+The page of one element and its lasting address: [element-page](../.claude/docs/web/element-page.md).
 
 ## Running it
 
