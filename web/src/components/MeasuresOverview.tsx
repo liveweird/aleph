@@ -23,7 +23,7 @@ import ScoreSpreadView from "./ScoreSpreadView";
 /** What the list is asked for to find the first of a view. */
 function firstOf(name: ElementViewName, fan: boolean): ElementListQuery {
   const view = ELEMENT_VIEWS[name];
-  const sort = shownSort(view.field, view.dir, { complexity: true, fan, changes: true });
+  const sort = shownSort(view.field, view.dir, { complexity: true, fan, changes: true, reach: true });
   return {
     page: 1,
     pageSize: 1,
@@ -40,10 +40,13 @@ function TopElement({
   revisionId,
   query,
   number,
+  leads = () => true,
   onOpen,
 }: {
   revisionId: number;
   query: ElementListQuery;
+  /** Whether the first of the list answers the question at all: the first of nothing but zeros does not. */
+  leads?: (element: ElementSummary) => boolean;
   number: (element: ElementSummary) => ReactNode;
   onOpen: (elementId: number) => void;
 }) {
@@ -55,7 +58,7 @@ function TopElement({
   useRevisionGone(error);
   if (isError) return <Text size="sm">{loadErrorMessage(error, t)}</Text>;
   if (!data) return "…";
-  if (data.items.length === 0) return <NotComputed>{t("measures.answer.none")}</NotComputed>;
+  if (data.items.length === 0 || !leads(data.items[0])) return <NotComputed>{t("measures.answer.none")}</NotComputed>;
   const element = data.items[0];
   return (
     <Stack gap={2} align="flex-start">
@@ -132,11 +135,29 @@ function Questions({ revision, onOpen }: { revision: Revision; onOpen: (elementI
     ) : (
       <NotComputed>{t(missingChangesLabel(revision))}</NotComputed>
     ),
+    shared: revision.measures?.reachCounted ? (
+      <TopElement
+        revisionId={revision.id}
+        query={firstOf("shared", fan)}
+        leads={({ measures }) => measures?.changes?.reaching !== 0}
+        onOpen={onOpen}
+        number={({ measures }) =>
+          measures?.changes?.reaching === undefined
+            ? t("measures.notMeasured")
+            : t("measures.answer.reached", {
+                total: formatCount(measures.changes.reaching, i18n.resolvedLanguage),
+                recent: formatDecimal(measures.changes.recentReaching ?? 0, i18n.resolvedLanguage),
+              })
+        }
+      />
+    ) : (
+      <NotComputed>{t(missingChangesLabel(revision))}</NotComputed>
+    ),
   };
 
   return (
     <Facts
-      cols={{ base: 1, sm: 2, lg: 4 }}
+      cols={{ base: 1, sm: 2, lg: 3 }}
       items={ELEMENT_VIEW_NAMES.map((name) => {
         const question = t(ELEMENT_VIEWS[name].label);
         return {

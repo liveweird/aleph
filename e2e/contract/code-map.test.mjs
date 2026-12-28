@@ -53,6 +53,11 @@ test("the reach of a file says who is disturbed when it changes, and through wha
   assert.deepEqual(commits.items.map((/** @type {any} */ commit) => commit.summary), ["feat: the base is three", "fix: the base is two"]);
   assert.deepEqual(commits.items[0].reached, { others: 6, through: { id: base.id, name: "base" } });
 
+  // The graph's boxes carry the same numbers.
+  const graph = (await call("getGraph", { token, params: { id }, query: { level: "FILE", test: "false" }, expect: 200 })).body;
+  const drawn = graph.nodes.find((/** @type {any} */ node) => node.id === rates.id);
+  assert.deepEqual(drawn.measures, rates.measures);
+
   const none = (await call("getElementReach", { token, params: { id, elementId: next.id }, expect: 200 })).body;
   assert.deepEqual(none, { members: [], files: [], links: [], totalFiles: 0, truncated: false });
 });

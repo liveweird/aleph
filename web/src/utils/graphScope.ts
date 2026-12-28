@@ -72,6 +72,7 @@ export function graphData(
       test: node.test,
       parent: node.parent ? { id: String(node.parent.id), name: revealHidden(node.parent.name) } : null,
       context,
+      measures: node.measures,
     };
   };
   return {

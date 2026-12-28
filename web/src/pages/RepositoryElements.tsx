@@ -39,12 +39,14 @@ import {
   ELEMENT_SORT_FIELDS,
   ELEMENT_VIEW_NAMES,
   ELEMENT_VIEWS,
+  isElementSortField,
   isElementView,
   measuredBy,
   sameCategories,
   shownSort,
   START_VIEW,
   storeElementView,
+  storeFilesBy,
   type ElementSortField,
   type ElementViewName,
   type Measured,
@@ -208,6 +210,8 @@ function MeasuresNotices({
       const gap = historyGapLabel(revision);
       notices.push(gap ? `${t("measures.notice.noHistory")} ${t(gap)}` : t("measures.notice.noChanges"));
     }
+    // Without a history at all the notice above says it.
+    if (!why && measured.changes === true && measured.reach === false) notices.push(t("codeMap.notCounted"));
     if (byScore && measured.complexity === false) notices.push(t("measures.notice.noComplexity"));
     if (!why && containers && unread > 0) {
       notices.push(t("measures.notice.lowerBound", { value: formatCount(unread, i18n.resolvedLanguage) }));
@@ -224,12 +228,15 @@ function MeasuresNotices({
 function ElementRow({
   element,
   places,
+  reach,
   bound,
   resolved,
   onOpen,
 }: {
   element: ElementSummary;
   places: boolean;
+  /** Whether the list has the column of the changes that reached many others. */
+  reach: boolean;
   bound: boolean | undefined;
   resolved: boolean | undefined;
   onOpen: () => void;
@@ -277,6 +284,21 @@ function ElementRow({
         {places && <CertainCount totals={element.dependsOn} computed={bound} />}
         {!places && (fan ? counterparts(fan.fanOut, fan.possibleFanOut) : notMeasured)}
       </Table.Td>
+      {reach && (
+        <Table.Td>
+          {changes?.reaching === undefined ? (
+            // Nothing else can have it, which is not that it was not measured.
+            (element.category === "FILE" || element.category === "TYPE") && notMeasured
+          ) : (
+            <>
+              {formatDecimal(changes.recentReaching ?? 0, i18n.resolvedLanguage)}{" "}
+              <Text span size="xs" c="dimmed">
+                {t("measures.reachedOf", { value: formatCount(changes.reaching, i18n.resolvedLanguage) })}
+              </Text>
+            </>
+          )}
+        </Table.Td>
+      )}
       <Table.Td>{changes ? formatCount(changes.total, i18n.resolvedLanguage) : notMeasured}</Table.Td>
       <Table.Td>{changes ? formatDecimal(changes.recent, i18n.resolvedLanguage) : notMeasured}</Table.Td>
       <Table.Td>
@@ -292,16 +314,18 @@ function ElementRow({
   );
 }
 
-/** A view asked for in the address, as the overview's links do, put into what the list starts with, once. */
+/** A view asked for in the address, as the links of the overview and of the code map do, put into what the list starts with, once. */
 function useViewFromAddress() {
   const [search, setSearch] = useSearchParams();
   // Before the filters and the order are read from the device.
   useState(() => {
     const view = search.get("view");
     if (isElementView(view)) storeElementView(view);
+    const files = search.get("files");
+    if (isElementSortField(files)) storeFilesBy(files);
   });
   useEffect(() => {
-    if (search.has("view")) setSearch({}, { replace: true });
+    if (search.has("view") || search.has("files")) setSearch({}, { replace: true });
   }, [search, setSearch]);
 }
 
@@ -354,6 +378,9 @@ function Elements({ repositoryId, revisionId }: { repositoryId: number; revision
   useRevisionGone(error);
   const withoutReferences = revision.data?.files.withoutReferences ?? 0;
   const places = measured.fan === false;
+  // Only files and types have it, so a list without them has no such column, unless it is ordered by it.
+  const reach = asked.length === 0 || asked.includes("FILE") || asked.includes("TYPE") || order.field === "recentReaching";
+  const columns = reach ? 10 : 9;
 
   const bound = revision.data && revision.data.dependencies !== undefined;
   const resolved = revision.data && revision.data.resolution !== undefined;
@@ -410,6 +437,7 @@ function Elements({ repositoryId, revisionId }: { repositoryId: number; revision
     dependedOn: measured.fan === true,
     reaches: measured.fan === true,
     hotspots: measured.changes === true,
+    shared: measured.reach === true,
   };
 
   const renderBody = () => {
@@ -419,6 +447,7 @@ function Elements({ repositoryId, revisionId }: { repositoryId: number; revision
           key={element.id}
           element={element}
           places={places}
+          reach={reach}
           bound={bound}
           resolved={resolved}
           onOpen={() => selection.open(element.id)}
@@ -427,10 +456,10 @@ function Elements({ repositoryId, revisionId }: { repositoryId: number; revision
     }
     if (isError) return null;
     // Until the revision is here, what an empty list means is not known.
-    if (!data || revision.isPending) return <TableLoadingRow colSpan={9} />;
+    if (!data || revision.isPending) return <TableLoadingRow colSpan={columns} />;
     return (
       <Table.Tr>
-        <Table.Td colSpan={9}>
+        <Table.Td colSpan={columns}>
           <EmptyState icon={IconListSearch} label={t("elements.noMatch")} />
         </Table.Td>
       </Table.Tr>
@@ -489,7 +518,7 @@ function Elements({ repositoryId, revisionId }: { repositoryId: number; revision
           {loadErrorMessage(error, t)}
         </Alert>
       )}
-      <Table.ScrollContainer minWidth={1120}>
+      <Table.ScrollContainer minWidth={reach ? 1240 : 1120}>
         <DataTable label={t("indexing.nav.elements")}>
           <Table.Thead>
             <Table.Tr>
@@ -503,6 +532,8 @@ function Elements({ repositoryId, revisionId }: { repositoryId: number; revision
               {places
                 ? sortHeader("depOut", t("measures.column.dependsOnPlaces"), "measures.explain.dependsOnPlaces")
                 : sortHeader("fanOut", t("measures.column.uses"), "measures.explain.uses")}
+              {reach &&
+                measureHeader("recentReaching", t("measures.column.reached"), "measures.explain.reached", measured.reach)}
               {measureHeader("changes", t("measures.column.changes"), "measures.explain.changes", measured.changes)}
               {measureHeader("recentChanges", t("measures.column.recent"), "measures.explain.recent", measured.changes)}
               <Table.Th>{t("elements.unresolved")}</Table.Th>

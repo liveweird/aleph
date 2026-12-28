@@ -68,6 +68,7 @@ priv struct GraphNodeResponse {
     @std.Json(rename: "dependsOn") depends_on: DependencyTotals,
     @std.Json(rename: "usedBy") used_by: DependencyTotals,
     unresolved: i64,
+    @std.Json(omit_empty) measures: Option<ElementMeasuresResponse>,
 }
 
 @derive(std.Json)
@@ -99,7 +100,7 @@ priv struct GraphResponse {
     unresolved: i64,
 }
 
-priv fn graph_node(element: NodeRecord) -> GraphNodeResponse {
+priv fn graph_node(element: NodeRecord, move measures: Option<ElementMeasuresResponse>) -> GraphNodeResponse {
     let parent: Option<FrameResponse> = match element.parent_id {
         .Some(id) => .Some(FrameResponse { id, name: element.parent_name.clone() ?? "" }),
         .None => .None,
@@ -110,14 +111,28 @@ priv fn graph_node(element: NodeRecord) -> GraphNodeResponse {
         file_status: element.file_status.clone(),
         depends_on: DependencyTotals { exact: element.out_exact, container: element.out_container, candidate: element.out_candidate },
         used_by: DependencyTotals { exact: element.in_exact, container: element.in_container, candidate: element.in_candidate },
-        unresolved: element.unresolved,
+        unresolved: element.unresolved, measures,
     }
 }
 
 priv fn graph_node_list(revision: i64, ids: [i64]) -> Vec<GraphNodeResponse> needs { sql.Db } fails { sql.Error } {
     let out: Vec<GraphNodeResponse> = []
     if ids.len == 0 { return out }
-    for element in graph_elements(revision, ids)? { out.push(graph_node(element)) }
+    let measured = elements_of(revision, ids)?
+    // Where each stands in `measured`, which has an order of its own.
+    let places: std.BTreeMap<i64, u64> = std.BTreeMap.new()
+    let at: u64 = 0
+    for one in measured.view_of() {
+        places.insert(one.id, at)
+        at += 1
+    }
+    for element in graph_elements(revision, ids)? {
+        let measures: Option<ElementMeasuresResponse> = match places.get_cloned(element.id) {
+            .Some(place) => element_measures_of(measured[place]),
+            .None => .None,
+        }
+        out.push(graph_node(element, move measures))
+    }
     out
 }
 

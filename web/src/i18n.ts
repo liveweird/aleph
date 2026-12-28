@@ -11,12 +11,14 @@ import enCommon from "./locales/en/common.json";
 import enAppShell from "./locales/en/appShell.json";
 import enAuth from "./locales/en/auth.json";
 import enChangelog from "./locales/en/changelog.json";
+import enCodeMap from "./locales/en/codeMap.json";
 import enCoChanges from "./locales/en/coChanges.json";
 import enElements from "./locales/en/elements.json";
 import enGraph from "./locales/en/graph.json";
 import enHome from "./locales/en/home.json";
 import enIndexing from "./locales/en/indexing.json";
 import enMeasures from "./locales/en/measures.json";
+import enReach from "./locales/en/reach.json";
 import enRepositories from "./locales/en/repositories.json";
 import enUsers from "./locales/en/users.json";
 
@@ -59,12 +61,14 @@ export const en = {
   appShell: enAppShell,
   auth: enAuth,
   changelog: enChangelog,
+  codeMap: enCodeMap,
   coChanges: enCoChanges,
   elements: enElements,
   graph: enGraph,
   home: enHome,
   indexing: enIndexing,
   measures: enMeasures,
+  reach: enReach,
   repositories: enRepositories,
   users: enUsers,
 };

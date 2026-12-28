@@ -3,6 +3,7 @@ import type { ParseKeys } from "i18next";
 import type { ElementDetail, ElementDetailFan, FlowConstruct } from "../api/elements";
 import type { Revision } from "../api/revisions";
 import { HISTORY_GAP_LABELS } from "./indexLabels";
+import type { MapMeasure } from "./mapMeasures";
 
 /**
  * Why a measure is missing. Indexing again helps only where the revision was made without measuring it: where no file
@@ -42,6 +43,17 @@ export function historyGapLabel(revision: Revision): ParseKeys | undefined {
 
 /** Why it is not known how often anything changed: the history is not all there, or it was read before Aleph counted. */
 export const missingChangesLabel = (revision: Revision): ParseKeys => historyGapLabel(revision) ?? "measures.indexAgain";
+
+/** Why nothing in the revision has the measure of a picture; undefined where it was measured. */
+export function missingMeasureLabel(measure: MapMeasure, revision: Revision): ParseKeys | undefined {
+  const { measures } = revision;
+  const why = unmeasured(revision);
+  if (why || !measures) return UNMEASURED_LABELS[why ?? "NOT_MEASURED"];
+  if (measure === "cognitive") return measures.complexity ? undefined : "measures.spread.noComplexity";
+  if (measure === "fanIn") return measures.fanCounted ? undefined : missingGroupLabel(revision);
+  if (!measures.changesCounted) return missingChangesLabel(revision);
+  return measure === "recentReaching" && !measures.reachCounted ? "codeMap.notCounted" : undefined;
+}
 
 /** The fewest commits of a known kind of which a share of fixes says something. Fewer are only counted. */
 export const FEWEST_FOR_SHARE = 5;

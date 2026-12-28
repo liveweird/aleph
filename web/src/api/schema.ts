@@ -2090,6 +2090,7 @@ export interface components {
             usedBy: components["schemas"]["DependencyTotals"];
             /** Format: int64 */
             unresolved: number;
+            measures?: components["schemas"]["ElementMeasures"];
         };
         /** @description All that the dependencies asked for say about one ordered pair of nodes. */
         GraphEdge: {

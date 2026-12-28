@@ -1,9 +1,13 @@
+import { useContext } from "react";
 import { Button, Group, Popover, Stack, Text } from "@mantine/core";
 import { IconInfoCircle } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
+import { GraphMarkContext } from "../hooks/useGraphNodeEvents";
 import { CATEGORY_LABELS } from "../utils/graphLabels";
 import { CERTAINTIES, ELEMENT_CATEGORIES, type Certainty } from "../utils/graphModel";
+import { MAP_MEASURE_STYLES } from "../utils/mapMeasures";
 import { CertaintyLine } from "./CertaintyBadge";
+import CodeMapLegend from "./CodeMapLegend";
 import GraphCategoryGlyph from "./GraphCategoryGlyph";
 
 const CERTAINTY_HELP: Record<Certainty, "graph.legend.EXACT" | "graph.legend.CONTAINER" | "graph.legend.CANDIDATE"> = {
@@ -15,6 +19,7 @@ const CERTAINTY_HELP: Record<Certainty, "graph.legend.EXACT" | "graph.legend.CON
 /** What the glyphs, the lines, the dashed box and the accent mean, and the keys that drive the canvas. */
 export default function GraphLegend() {
   const { t } = useTranslation();
+  const mark = useContext(GraphMarkContext);
   return (
     <Popover position="bottom-end" shadow="md" withArrow width={300}>
       <Popover.Target>
@@ -46,6 +51,14 @@ export default function GraphLegend() {
           ))}
           <Text size="xs">{t("graph.legend.context")}</Text>
           <Text size="xs">{t("graph.legend.selection")}</Text>
+          {mark && (
+            <>
+              <Text size="xs" fw={600} mt={4}>
+                {t("graph.mark.legend", { measure: t(MAP_MEASURE_STYLES[mark].label) })}
+              </Text>
+              <CodeMapLegend measure={mark} />
+            </>
+          )}
           <Text size="xs" fw={600} mt={4}>
             {t("graph.legend.keyboard")}
           </Text>

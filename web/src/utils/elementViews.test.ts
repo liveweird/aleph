@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { revisionMeasures, revisionResponse } from "../test/fixtures";
-import { awaitsMeasures, isElementView, measuredBy, shownSort, storeElementView } from "./elementViews";
+import { awaitsMeasures, isElementSortField, isElementView, measuredBy, shownSort, storeElementView, storeFilesBy } from "./elementViews";
 
-const all = { complexity: true, fan: true, changes: true };
-const unknown = { complexity: undefined, fan: undefined, changes: undefined };
+const all = { complexity: true, fan: true, changes: true, reach: true };
+const unknown = { complexity: undefined, fan: undefined, changes: undefined, reach: undefined };
 
 describe("the order the element list shows", () => {
   test("is the one asked for where its measure is there", () => {
@@ -35,6 +35,13 @@ describe("the order the element list shows", () => {
     }
   });
 
+  test("falls back to the names where it was not counted what a change reached", () => {
+    expect(shownSort("recentReaching", "desc", all)).toEqual({ field: "recentReaching", dir: "desc" });
+    expect(shownSort("recentReaching", "desc", { ...all, reach: false })).toEqual({ field: "qualifiedName", dir: "asc" });
+    expect(awaitsMeasures("recentReaching", { ...all, reach: undefined })).toBe(true);
+    expect(awaitsMeasures("recentReaching", { ...unknown, reach: true })).toBe(false);
+  });
+
   test("waits only for the measure it depends on", () => {
     expect(awaitsMeasures("cognitive", unknown)).toBe(true);
     expect(awaitsMeasures("fanOut", unknown)).toBe(true);
@@ -52,8 +59,9 @@ describe("what a revision has", () => {
       complexity: false,
       fan: false,
       changes: false,
+      reach: false,
     });
-    expect(measuredBy(revisionResponse(), false)).toEqual({ complexity: false, fan: false, changes: false });
+    expect(measuredBy(revisionResponse(), false)).toEqual({ complexity: false, fan: false, changes: false, reach: false });
   });
 
   test("is not known before it is read, and is assumed where it cannot be", () => {
@@ -77,7 +85,15 @@ describe("a stored view", () => {
     expect(stored("paging")).toEqual({ pageSize: 60, sortField: "cognitive", sortDir: "desc" });
   });
 
-  test("is one of the three", () => {
+  test("can be the files by one measure", () => {
+    storeFilesBy("cognitive");
+    expect(stored("filter.categories")).toEqual(["FILE"]);
+    expect(stored("paging")).toMatchObject({ sortField: "cognitive", sortDir: "desc" });
+    expect(isElementSortField("cognitive")).toBe(true);
+    expect(isElementSortField("size")).toBe(false);
+  });
+
+  test("is one of the known ones", () => {
     expect(isElementView("reaches")).toBe(true);
     expect(isElementView("nonsense")).toBe(false);
     expect(isElementView(null)).toBe(false);

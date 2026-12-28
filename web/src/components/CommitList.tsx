@@ -3,6 +3,7 @@ import type { QueryKey } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { ElementCommit } from "../api/elements";
 import { formatDate } from "../utils/dateTime";
+import { formatCount } from "../utils/format";
 import { COMMIT_KIND_LABELS } from "../utils/indexLabels";
 import CodeText from "./CodeText";
 import PagedList from "./PagedList";
@@ -39,6 +40,12 @@ export default function CommitList({
             <Text size="xs" c="dimmed" ff="monospace">
               {row.commit.slice(0, 8)}
             </Text>
+            {row.reached && (
+              <Text size="xs">
+                {t("reach.commit", { value: formatCount(row.reached.others, i18n.resolvedLanguage) })}{" "}
+                <CodeText text={row.reached.through.name} />
+              </Text>
+            )}
           </Group>
         </Stack>
       )}

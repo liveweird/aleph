@@ -9,6 +9,7 @@ Sign-in, roles and the account rules as the user meets them:
 [sign-in and accounts](../.claude/docs/web/sign-in-and-accounts.md).
 The graph page and the canvas under it: [the dependency graph](../.claude/docs/web/graph.md).
 The measures of the overview, the element list and the element panel: [measures](../.claude/docs/web/measures.md).
+The code map and the picture of what the changes of a file reached: [code-map](../.claude/docs/web/code-map.md).
 Files that keep changing together, on their page and in the element panel: [co-changes](../.claude/docs/web/co-changes.md).
 
 ## Running it

@@ -13,6 +13,7 @@ const DECLARATIONS: ElementCategory[] = ["TYPE", "EXTENSION", "CALLABLE", "VALUE
 const NARROWED: { categories: ElementCategory[]; words: [ParseKeys, ParseKeys] }[] = [
   { categories: ["TYPE"], words: ["elements.leftOut.types", "elements.leftOut.typesNoTests"] },
   { categories: ["CALLABLE"], words: ["elements.leftOut.callables", "elements.leftOut.callablesNoTests"] },
+  { categories: ["FILE"], words: ["elements.leftOut.files", "elements.leftOut.filesNoTests"] },
   { categories: DECLARATIONS, words: ["elements.leftOut.containers", "elements.leftOut.both"] },
 ];
 

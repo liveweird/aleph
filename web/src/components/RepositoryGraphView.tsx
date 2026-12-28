@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
-import { Alert, Box, Button, Group, SegmentedControl, Stack, Text } from "@mantine/core";
+import { Alert, Box, Button, Group, NativeSelect, SegmentedControl, Stack, Text } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
 import { IconTopologyStar3 } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
@@ -7,15 +7,20 @@ import { useTranslation } from "react-i18next";
 import { getElement, getGraph, type ElementDetail, type ElementRef, type Graph, type Level } from "../api/graph";
 import { ApiError } from "../api/http";
 import type { RepositoryResponse } from "../api/repositories";
+import type { Revision } from "../api/revisions";
 import { useFocusAfterMove } from "../hooks/useFocusAfterMove";
 import { useGraphFilterState } from "../hooks/useGraphFilterState";
+import { GraphMarkContext } from "../hooks/useGraphNodeEvents";
 import { useGraphScope } from "../hooks/useGraphScope";
 import { useKinds } from "../hooks/useKinds";
 import { useRevision } from "../hooks/useRevision";
 import { useRevisionGone } from "../hooks/useRevisionGone";
+import { useStoredState } from "../hooks/useStoredState";
 import { LARGE_GRAPH_NODES } from "../utils/graphLayout";
-import type { GraphSelection } from "../utils/graphModel";
+import type { GraphElement, GraphSelection } from "../utils/graphModel";
 import { drillLevel, graphData, LEVEL_LABELS, levelsInside } from "../utils/graphScope";
+import { isMapMeasure, MAP_MEASURE_STYLES, MAP_MEASURES, type MapMeasure } from "../utils/mapMeasures";
+import { missingMeasureLabel } from "../utils/measures";
 import { loadErrorMessage } from "../utils/saveError";
 import DependencyDrawer from "./DependencyDrawer";
 import DependencyGraph from "./DependencyGraph";
@@ -51,15 +56,22 @@ const EMPTIED = {
  */
 type Panel = { selection: GraphSelection | null; closed: boolean; asked?: boolean; view: string };
 
-/** Where the graph stands and at which level it is drawn. */
+/** No mark, as the device remembers it. */
+const NO_MARK = "none";
+type Mark = MapMeasure | typeof NO_MARK;
+const isMark = (value: unknown) => value === NO_MARK || isMapMeasure(value);
+
+/** Where the graph stands, at which level it is drawn and what its boxes are marked with. */
 function ScopeBar({
   trailRef,
   scoped,
   element,
   level,
   levels,
+  mark,
   onMove,
   onLevel,
+  onMark,
 }: {
   trailRef: Ref<HTMLDivElement>;
   scoped: boolean;
@@ -69,6 +81,8 @@ function ScopeBar({
   levels: Level[];
   onMove: (scopeId: number | undefined, level: Level) => void;
   onLevel: (level: Level) => void;
+  mark: Mark;
+  onMark: (mark: Mark) => void;
 }) {
   const { t } = useTranslation();
   // The level stays where the new scope allows it.
@@ -93,6 +107,19 @@ function ScopeBar({
           onChange={(next) => onLevel(next as Level)}
           data={levels.map((value) => ({ value, label: t(LEVEL_LABELS[value]) }))}
         />
+        <Text size="xs" fw={500} c="dimmed" id="graph-mark">
+          {t("graph.mark.label")}
+        </Text>
+        <NativeSelect
+          size="xs"
+          aria-labelledby="graph-mark"
+          value={mark}
+          onChange={(event) => onMark(event.currentTarget.value as Mark)}
+          data={[
+            { value: NO_MARK, label: t("graph.mark.none") },
+            ...MAP_MEASURES.map((value) => ({ value, label: t(MAP_MEASURE_STYLES[value].label) })),
+          ]}
+        />
       </Group>
     </>
   );
@@ -104,6 +131,29 @@ function LoadFailure({ error }: { error: unknown }) {
     <Alert color="red" variant="light">
       {loadErrorMessage(error, t)}
     </Alert>
+  );
+}
+
+/** Says why every box is hatched, where every box is: else the reader would have to guess. */
+function NothingMarked({
+  measure,
+  nodes,
+  revision,
+}: {
+  measure: MapMeasure;
+  nodes: readonly GraphElement[];
+  revision: Revision | undefined;
+}) {
+  const { t } = useTranslation();
+  const inside = nodes.filter((node) => !node.context && !node.external);
+  const { of } = MAP_MEASURE_STYLES[measure];
+  if (!revision || inside.length === 0 || inside.some((node) => of(node) !== undefined)) return null;
+  const canHave = inside.some((node) => node.category === "FILE" || node.category === "TYPE");
+  const otherwise = measure === "recentReaching" && !canHave ? "graph.mark.onlyFiles" : "graph.mark.nothing";
+  return (
+    <Text size="xs" c="dimmed">
+      {t(missingMeasureLabel(measure, revision) ?? otherwise)}
+    </Text>
   );
 }
 
@@ -153,6 +203,9 @@ export default function RepositoryGraphView({
   };
   // Asked for what the graph cannot say: whether dependencies were looked for at all, and in which files they were not.
   const facts = useRevision(revision.id);
+
+  const [mark, setMark] = useStoredState<Mark>("graph.mark", NO_MARK, isMark);
+  const measure = mark === NO_MARK ? null : mark;
 
   const kinds = useKinds();
   const dependencyKinds = useMemo(() => kinds.dependencyKinds ?? [], [kinds.dependencyKinds]);
@@ -307,14 +360,17 @@ export default function RepositoryGraphView({
     }
     return (
       <PictureFrame stale={stale}>
-        <DependencyGraph
-          key={`${graph.data!.level} ${graph.data!.scopeId}`}
-          nodes={drawn.nodes}
-          edges={drawn.edges}
-          selection={selection}
-          onSelectionChange={select}
-          onOpenNode={openNode}
-        />
+        {measure !== null && <NothingMarked measure={measure} nodes={drawn.nodes} revision={facts.data} />}
+        <GraphMarkContext.Provider value={measure}>
+          <DependencyGraph
+            key={`${graph.data!.level} ${graph.data!.scopeId}`}
+            nodes={drawn.nodes}
+            edges={drawn.edges}
+            selection={selection}
+            onSelectionChange={select}
+            onOpenNode={openNode}
+          />
+        </GraphMarkContext.Provider>
       </PictureFrame>
     );
   };
@@ -338,6 +394,8 @@ export default function RepositoryGraphView({
             levels={levels}
             onMove={goTo}
             onLevel={(next) => scope.show(scopeId, next)}
+            mark={mark}
+            onMark={setMark}
           />
         }
       >
