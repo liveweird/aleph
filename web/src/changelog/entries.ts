@@ -10,6 +10,42 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    version: "0.11.0",
+    date: "2026-12-29",
+    en: `**Go from any name to its page, and from there to the source**
+
+- **Names are links.** Wherever Aleph names a class, a function or a file it knows, a thin line under the name says that
+  you can open it. A click shows the details beside what you are reading; a middle click, or Cmd or Ctrl with a click,
+  opens the page of the element in a new tab.
+- **Every element and file has a page of its own**, with its measures, what it depends on, what uses it and how it
+  changed. Press Open page in the panel.
+- **The address of a page lasts.** Copy link gives one that finds the same element after the project is indexed again.
+  It stops working when the element is renamed or moved, and then the page says so.
+- **Look at the code where it lives.** The icon beside a file, a place in the code or a commit opens it in your source
+  control, at the commit that was indexed: GitHub, GitLab, Bitbucket, Gitea or Forgejo. Aleph keeps no source code.
+- **The address comes from the project itself.** An administrator can correct it or switch the links off.
+- **The places behind a dependency load faster** when the database knows little about a project yet, for example after
+  it was restored.
+
+Projects indexed before need to be indexed again, or be given their address, to get links to the source.`,
+    pl: `**Przejdź od każdej nazwy do jej strony, a stamtąd do źródła**
+
+- **Nazwy są linkami.** Wszędzie, gdzie Aleph wymienia klasę, funkcję albo plik, który zna, cienka linia pod nazwą mówi,
+  że można ją otworzyć. Kliknięcie pokazuje szczegóły obok tego, co czytasz, a środkowy przycisk albo kliknięcie z Cmd
+  lub Ctrl otwiera stronę elementu w nowej karcie.
+- **Każdy element i plik ma własną stronę**: miary, od czego zależy, co go używa i jak się zmieniał. Naciśnij
+  Otwórz stronę w panelu.
+- **Adres strony jest trwały.** Kopiuj link daje adres, który znajdzie ten sam element po ponownym zindeksowaniu
+  projektu. Przestaje działać, gdy element zmieni nazwę albo miejsce, i wtedy strona o tym mówi.
+- **Zobacz kod tam, gdzie jest.** Ikona obok pliku, miejsca w kodzie albo commita otwiera go w systemie kontroli wersji,
+  w zindeksowanym commicie: GitHub, GitLab, Bitbucket, Gitea albo Forgejo. Aleph nie przechowuje kodu źródłowego.
+- **Adres pochodzi z samego projektu.** Administrator/ka może go poprawić albo wyłączyć linki.
+- **Miejsca stojące za zależnością wczytują się szybciej**, gdy baza danych wie o projekcie jeszcze niewiele, na
+  przykład po odtworzeniu z kopii.
+
+Projekty zindeksowane wcześniej trzeba zindeksować ponownie albo podać ich adres, żeby pojawiły się linki do źródła.`,
+  },
+  {
     version: "0.10.0",
     date: "2026-12-28",
     en: `**See which files belong together, whatever package they are in**
