@@ -106,10 +106,14 @@ function sendWithToken(path: string, init: RequestInit, token: string | null): P
 export class ApiError extends Error {
   status: number;
   body: unknown;
-  constructor(status: number, body: unknown) {
+  /** The `Retry-After` header in seconds, when the answer carried one. The date form is not read: the server sends none. */
+  retryAfter: number | undefined;
+  constructor(status: number, body: unknown, headers?: Headers) {
     super(`API ${status}`);
     this.status = status;
     this.body = body;
+    const wait = headers?.get("Retry-After");
+    this.retryAfter = wait && /^\d+$/.test(wait) ? Number(wait) : undefined;
   }
 
   /** The RFC 7807 `type` URI, when the problem body carried one. */
@@ -167,12 +171,12 @@ export async function safeJson(res: Response): Promise<unknown> {
  */
 export async function jsonRequest<T>(input: string, init?: RequestInit): Promise<T> {
   const res = await authedFetch(input, init);
-  if (!res.ok) throw new ApiError(res.status, await safeJson(res));
+  if (!res.ok) throw new ApiError(res.status, await safeJson(res), res.headers);
   return (await res.json()) as T;
 }
 
 /** [jsonRequest]'s sibling for 201/204-style responses whose body is ignored. */
 export async function voidRequest(input: string, init?: RequestInit): Promise<void> {
   const res = await authedFetch(input, init);
-  if (!res.ok) throw new ApiError(res.status, await safeJson(res));
+  if (!res.ok) throw new ApiError(res.status, await safeJson(res), res.headers);
 }

@@ -39,6 +39,17 @@ describe.each(["light", "dark"] as const)("the %s scheme's greys and reds (WCAG 
     }
   });
 
+  it("the words of a query are readable in its editor, comments and faults too", () => {
+    for (const ink of ["code-keyword", "code-string", "code-number"].map((name) => `--aleph-${name}`)) {
+      expectReadable(scheme, `var(${ink})`, "var(--mantine-color-body)");
+    }
+    // A comment and a fault in the editor; the hint and the findings on the section's panel around it.
+    for (const surface of ["var(--mantine-color-body)", "var(--mantine-color-default-hover)"]) {
+      expectReadable(scheme, "var(--mantine-color-dimmed)", surface);
+      expectReadable(scheme, "var(--mantine-color-error)", surface);
+    }
+  });
+
   it("what is written on every shade of the code map is readable", () => {
     for (const shade of [0, 1, 2, 3, 4, 5]) {
       expectReadable(scheme, `var(--aleph-map-ink-${shade})`, `var(--aleph-map-${shade})`);

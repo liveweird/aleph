@@ -38,6 +38,21 @@ const GRAPH_INK = {
   dark: { container: DIMMED_INK.dark, type: "#00b692", callable: "#d98201", value: "#ad587b" },
 } as const;
 
+/**
+ * The words of a query in its editor, each 4.5:1 on the editor's surface in its scheme (`themeContrast.test.tsx`).
+ * A comment is written in the dimmed ink and a fault in the red one.
+ */
+const CODE_INK = {
+  light: { keyword: "#8a3800", string: "#0b6b3a", number: "#005f73" },
+  dark: { keyword: "#f0a868", string: "#7bd3a0", number: "#6cc7da" },
+} as const;
+
+const code = (scheme: "light" | "dark") => ({
+  "--aleph-code-keyword": CODE_INK[scheme].keyword,
+  "--aleph-code-string": CODE_INK[scheme].string,
+  "--aleph-code-number": CODE_INK[scheme].number,
+});
+
 /** Edges and box outlines: quiet, and still 3:1 against the canvas. */
 const GRAPH_LINE = { light: "var(--mantine-color-gray-6)", dark: "var(--mantine-color-dark-2)" } as const;
 
@@ -98,6 +113,7 @@ export const cssVariablesResolver: CSSVariablesResolver = () => ({
     ...corrections("light"),
     ...graph("light"),
     ...map("light"),
+    ...code("light"),
     "--aleph-accent-ink": ACCENT_INK.light,
     "--aleph-chart-bar": CHART_BAR.light,
     "--mantine-color-teal-light-color": TEAL_INK,
@@ -106,6 +122,7 @@ export const cssVariablesResolver: CSSVariablesResolver = () => ({
     ...corrections("dark"),
     ...graph("dark"),
     ...map("dark"),
+    ...code("dark"),
     "--aleph-accent-ink": ACCENT_INK.dark,
     "--aleph-chart-bar": CHART_BAR.dark,
     "--mantine-color-anchor": ACCENT_INK.dark,
