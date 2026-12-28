@@ -12,7 +12,9 @@
      element's keys in its fragment.
 2. They reload, then go back and forward.
    - *Expected*: the same class again; Back returns to the list, so the address took the place of the link's own.
-3. They follow the file in the breadcrumbs, then the class in what the file holds, then go back.
+3. They follow the path under "Written in", then go back.
+   - *Expected*: the page of the file, then the class again.
+4. They follow the file in the breadcrumbs, then the class in what the file holds, then go back.
    - *Expected*: each page with its own heading and address.
 
 ## Scenario: a package leads to its files and their source

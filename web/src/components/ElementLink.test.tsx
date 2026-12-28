@@ -95,6 +95,19 @@ describe("the name of an element as a link", () => {
     expect(screen.getByRole("link", { name: "Open Cart" })).toHaveAttribute("href", PAGE);
   });
 
+  test("hands the written name to a link that holds more than it", () => {
+    render(
+      <ElementLink element={{ id: 7, name: "" }} variant="row">
+        {(name) => (
+          <>
+            <span>{name}</span> 9.3
+          </>
+        )}
+      </ElementLink>,
+    );
+    expect(screen.getByRole("link", { name: "(no name) 9.3" })).toHaveAttribute("href", PAGE);
+  });
+
   test("is only the name where elements have no page", () => {
     renderWithProviders(<ElementLink element={{ id: 7, name: "Cart" }} onOpen={() => {}} />);
     expect(screen.getByText("Cart")).toBeInTheDocument();

@@ -73,16 +73,34 @@ function Summary({
   );
 }
 
-/** The picture of one file and what goes with it. Another file is another one of these, so an open panel ends with it. */
-function FileReach({ file, reach, revisionId }: { file: ReachingFile; reach: ElementReach; revisionId: number }) {
+interface FileReachProps {
+  file: ReachingFile;
+  revisionId: number;
+  /** Absent while it is read, and where it could not be. */
+  reach: ElementReach | undefined;
+  error: Error | null;
+}
+
+/** What is known of one file's reach: the picture and what goes with it, once it was read. */
+function Reached({
+  file,
+  reach,
+  error,
+  revisionId,
+  onOpen,
+}: FileReachProps & { onOpen: (elementId: number) => void }) {
   const { t, i18n } = useTranslation();
-  const selection = useElementSelection(revisionId);
+  if (error) {
+    return (
+      <Alert color="red" variant="light">
+        {loadErrorMessage(error, t)}
+      </Alert>
+    );
+  }
+  if (!reach) return <LoadingBlock mih={200} />;
   return (
     <>
-      <Text size="xs" c="dimmed">
-        <SourcePlace path={file.qualifiedName} elementId={file.id} onOpen={selection.open} />
-      </Text>
-      <Summary file={file} reach={reach} onOpen={selection.open} />
+      <Summary file={file} reach={reach} onOpen={onOpen} />
       {reach.truncated && (
         <Text size="sm">
           {t("reach.truncated", {
@@ -92,7 +110,7 @@ function FileReach({ file, reach, revisionId }: { file: ReachingFile; reach: Ele
         </Text>
       )}
       <Paper withBorder radius="md" p="sm">
-        <ReachPicture name={file.name} path={file.qualifiedName} reach={reach} onOpen={selection.open} />
+        <ReachPicture name={file.name} path={file.qualifiedName} reach={reach} onOpen={onOpen} />
       </Paper>
       <Title order={3} size="h5">
         {t("reach.commits")}
@@ -101,8 +119,25 @@ function FileReach({ file, reach, revisionId }: { file: ReachingFile; reach: Ele
         label={t("reach.commits")}
         queryKey={["element-commits", revisionId, file.id, "reaching"]}
         load={(page, pageSize) => listElementCommits(revisionId, file.id, { page, pageSize, reaching: true })}
-        onOpenElement={selection.open}
+        onOpenElement={onOpen}
       />
+    </>
+  );
+}
+
+/**
+ * One file: where it is, which is known before its reach is, and what was reached. Another file is another one of these,
+ * so an open panel ends with it.
+ */
+function FileReach(props: FileReachProps) {
+  const { file, revisionId } = props;
+  const selection = useElementSelection(revisionId);
+  return (
+    <>
+      <Text size="xs" c="dimmed">
+        <SourcePlace path={file.qualifiedName} elementId={file.id} onOpen={selection.open} />
+      </Text>
+      <Reached {...props} onOpen={selection.open} />
       <ElementPanel revisionId={revisionId} selection={selection} />
     </>
   );
@@ -142,10 +177,10 @@ export default function RepositoryReachView({
     queryFn: () => getElementReach(revision.id, file!.id),
     enabled: file !== undefined,
   });
-  const error = list.error ?? (elsewhere ? single.error : null) ?? reach.error;
-  useRevisionGone(error);
+  const listError = list.error ?? (elsewhere ? single.error : null);
+  useRevisionGone(listError ?? reach.error);
   // Without the facts nobody knows whether none was found or none was counted.
-  const unknown = error ?? (file ? null : facts.error);
+  const unknown = listError ?? (file ? null : facts.error);
 
   const whyNone = () => {
     const missing = facts.data && missingMeasureLabel("recentReaching", facts.data);
@@ -167,8 +202,7 @@ export default function RepositoryReachView({
       if (facts.isPending) return <LoadingBlock mih={200} />;
       return <EmptyState icon={IconTopologyStar3} label={t(whyNone())} />;
     }
-    if (!reach.data) return <LoadingBlock mih={200} />;
-    return <FileReach key={file.id} file={file} reach={reach.data} revisionId={revision.id} />;
+    return <FileReach key={file.id} file={file} revisionId={revision.id} reach={reach.data} error={reach.error} />;
   };
 
   const label = (one: ReachingFile) => {

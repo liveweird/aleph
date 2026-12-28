@@ -36,13 +36,13 @@ const REACH: ElementReach = {
   truncated: false,
 };
 
-function stubApi({ rows = [row(7, "Rates.kt", 3), row(8, "Other.kt", 1), row(9, "Calm.kt", 0)], reach = REACH as ElementReach | Response, measures = revisionMeasures() as ReturnType<typeof revisionMeasures> | Response, control = repositoryResponse().sourceControl } = {}) {
+function stubApi({ rows = [row(7, "Rates.kt", 3), row(8, "Other.kt", 1), row(9, "Calm.kt", 0)], reach = REACH as ElementReach | Response | Promise<Response>, measures = revisionMeasures() as ReturnType<typeof revisionMeasures> | Response, control = repositoryResponse().sourceControl } = {}) {
   const api = mockFetch([
     { match: "/api/v1/repositories/3", respond: () => jsonResponse(200, repositoryResponse({ currentRevision, latestJob: indexJob(), sourceControl: control })) },
     { match: /\/api\/v1\/revisions\/\d+$/, respond: () => (measures instanceof Response ? measures : jsonResponse(200, revisionResponse({ measures }))) },
     { match: "/api/v1/kinds", respond: () => jsonResponse(200, kindList) },
     { match: /\/elements\?/, respond: () => jsonResponse(200, { items: rows, page: 1, pageSize: 100, total: rows.length }) },
-    { match: /\/elements\/\d+\/reach$/, respond: () => (reach instanceof Response ? reach : jsonResponse(200, reach)) },
+    { match: /\/elements\/\d+\/reach$/, respond: () => (reach instanceof Response || reach instanceof Promise ? reach : jsonResponse(200, reach)) },
     {
       match: /\/elements\/\d+\/commits\?/,
       respond: () =>
@@ -99,6 +99,21 @@ describe("the reach of a file", () => {
     expect(urls(api).some((url) => url.includes("/elements/7/commits?") && url.includes("reaching=true"))).toBe(true);
     // The nav says where this page belongs.
     expect(screen.getByRole("link", { name: "Map" })).toHaveAttribute("aria-current", "page");
+  });
+
+  test.each([
+    ["while it is read", () => new Promise<Response>(() => {})],
+    ["when it could not be read", () => jsonResponse(500, {})],
+  ])("says which file it is, with the ways to it, %s", async (_, answer) => {
+    stubApi({ reach: answer(), control: sourceControl });
+    renderPage();
+    const path = await screen.findByRole("link", { name: /shop\.cart\.Cart$/ });
+
+    expect(path).toHaveAttribute("href", "/repositories/3/element?revision=5&id=7");
+    expect(screen.getByRole("link", { name: /^Open .*shop\.cart\.Cart in github\.com\/acme\/shop$/ })).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: /^What the changes of/ })).not.toBeInTheDocument();
+    await userEvent.click(path);
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
   });
 
   test("shows the lines of what is chosen, keeps them, and opens its panel", async () => {

@@ -212,6 +212,23 @@ describe("The page of one element", () => {
     expect(await within(contains).findByRole("link", { name: "Last" })).toBeInTheDocument();
   });
 
+  test("leads from where it is written to the page of that file", async () => {
+    const file = elementDetail({ id: 9, name: "Cart.kt", qualifiedName: PATH, category: "FILE", kind: "kotlin.file", key: FILE_KEY, ancestors: [] });
+    const cart = { ...CART, ancestors: [...CART.ancestors, ref(FILE_CHILD)] };
+    stubApi({ element: (_, id) => (id === 9 ? file : id === 7 ? cart : undefined) });
+    const user = userEvent.setup();
+    renderPage();
+    await heading("Cart");
+
+    const written = within(screen.getByText("Written in").nextElementSibling as HTMLElement);
+    const path = written.getByRole("link", { name: /Cart\.kt ?:12-30$/ });
+    expect(path).toHaveAttribute("href", "/repositories/3/element?revision=5&id=9");
+    expect(written.getByRole("link", { name: linkTo(`${PATH}:12-30`) })).toHaveAttribute("href", `${at(currentRevision.commit.id, PATH)}#L12-L30`);
+
+    await user.click(path);
+    expect(await heading("Cart.kt")).toHaveFocus();
+  });
+
   test("leads up by its breadcrumbs, and Back and Forward bring the pages again with their headings in focus", async () => {
     stubApi();
     const user = userEvent.setup();

@@ -120,6 +120,40 @@ describe("Element drawer", () => {
     expect(within(drawer).getByText(/Its dependencies are missing/)).toBeInTheDocument();
   });
 
+  const CART_KT = "src/main/kotlin/shop/cart/Cart.kt";
+  const holder = { id: 8, name: "Cart.kt", qualifiedName: CART_KT, kind: "kotlin.file", category: "FILE" as const, external: false };
+
+  test("leads from where an element is written to the file's page, and from the icon to the lines", async () => {
+    stubApi({ element: () => jsonResponse(200, elementDetail({ ancestors: [...elementDetail().ancestors, holder] })) });
+    const user = userEvent.setup();
+    renderWithProviders(
+      <InSourceScope>
+        <Page />
+      </InSourceScope>,
+    );
+    const drawer = await open();
+    const written = within(within(drawer).getByText("Written in").nextElementSibling as HTMLElement);
+    const path = written.getByRole("link", { name: /Cart\.kt ?:12-30$/ });
+    const icon = written.getByRole("link", { name: `Open ${CART_KT}:12-30 in github.com/acme/shop` });
+
+    expect(path).toHaveAttribute("href", "/repositories/1/element?revision=5&id=8");
+    expect(icon).toHaveAttribute("href", `https://github.com/acme/shop/blob/${currentRevision.commit.id}/${CART_KT}#L12-L30`);
+    expect(path).not.toContainElement(icon);
+    // A plain click opens the file in the panel: id 8 is what the panel asks for next.
+    await user.click(path);
+    expect(await open("Order")).toBeInTheDocument();
+  });
+
+  test("writes the path as text where the element is the file itself", async () => {
+    stubApi({ element: () => jsonResponse(200, elementDetail({ name: "Cart.kt", category: "FILE", qualifiedName: CART_KT })) });
+    renderWithProviders(<Page />);
+    const drawer = await open("Cart.kt");
+    const written = within(drawer).getByText("Written in").nextElementSibling as HTMLElement;
+
+    expect(written).toHaveTextContent(`${CART_KT}:12-30`);
+    expect(within(written).queryByRole("link")).not.toBeInTheDocument();
+  });
+
   test("leads to the element's own page, by a link that a modified click can open in a new tab", async () => {
     stubApi();
     // Read before the panel opens, so that the link is there when the panel takes the focus.

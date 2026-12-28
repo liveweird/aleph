@@ -21,7 +21,6 @@ import { missingMeasureLabel } from "../utils/measures";
 import { loadErrorMessage } from "../utils/saveError";
 import CodeMap from "./CodeMap";
 import CodeMapLegend from "./CodeMapLegend";
-import CodeText from "./CodeText";
 import ElementLink from "./ElementLink";
 import ElementPanel from "./ElementPanel";
 import EmptyState from "./EmptyState";
@@ -72,15 +71,19 @@ function Strongest({
               onBlur={() => onPoint(undefined)}
             >
               <ElementLink element={file} onOpen={onOpen} variant="row" fw={400}>
-                <Group justify="space-between" gap="xs" wrap="nowrap">
-                  <Text component="span" size="sm" style={{ overflowWrap: "anywhere" }}>
-                    <CodeText text={file.name} />
-                  </Text>
-                  <Text component="span" size="sm" style={{ fontVariantNumeric: "tabular-nums" }}>
-                    {number(file)}
-                  </Text>
-                </Group>
-                <div className={classes.bar} style={{ width: `${(100 * of(file)!) / most}%` }} />
+                {(name) => (
+                  <>
+                    <Group justify="space-between" gap="xs" wrap="nowrap">
+                      <Text component="span" size="sm" style={{ overflowWrap: "anywhere" }}>
+                        {name}
+                      </Text>
+                      <Text component="span" size="sm" style={{ fontVariantNumeric: "tabular-nums" }}>
+                        {number(file)}
+                      </Text>
+                    </Group>
+                    <div className={classes.bar} style={{ width: `${(100 * of(file)!) / most}%` }} />
+                  </>
+                )}
               </ElementLink>
             </li>
           ))}

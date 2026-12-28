@@ -22,13 +22,17 @@ export default function ElementLink({
 }: Pick<AnchorProps, "size" | "fw" | "inherit" | "className" | "style"> & {
   element: { id: number; name: string };
   onOpen?: (elementId: number) => void;
-  /** Where the link is told in other words than the name, or holds more than the name. */
-  children?: ReactNode;
+  /**
+   * Where the link is told in other words than the name, or holds more than the name. A function is handed the name as
+   * it is written, so that a view never writes one itself (`test/names.test.ts`).
+   */
+  children?: ReactNode | ((name: ReactNode) => ReactNode);
   /** `row` for a link that holds more than the name: the line is then under the name alone. */
   variant?: "name" | "row";
 }) {
   const pageOf = useElementPage();
-  const words = children ?? <ElementName name={element.name} />;
+  const written = <ElementName name={element.name} />;
+  const words = typeof children === "function" ? children(written) : (children ?? written);
   if (!pageOf) return words;
   const open = (event: MouseEvent) => {
     // Anything but a plain click is left to the browser and the router: a new tab, a new window, a download.

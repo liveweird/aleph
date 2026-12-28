@@ -31,19 +31,28 @@ An element or a file that is named, where its id is known, is a link to its page
   is known, a name is plain text.
 - **A link looks like one:** a thin grey line under it at rest, at 3:1 on every surface, and the accent on pointing and
   focus (`theme.module.css`, `themeContrast.test.tsx`). Text that is not a link has no line.
-- `web/src/test/names.test.ts` fails on a view that writes a name, a path or a commit id by itself.
+- **"Written in"** leads to the page of the file, whose id is that of the holder which is a file. The icon beside it
+  leads to the lines in the source control. Where the element is that file, the path is text.
+
+**What `web/src/test/names.test.ts` checks**, by reading the sources: that `ElementName`, `CodePath` and `shortCommit`
+are used by their one component; and that every `<CodeText>`, every `<SourcePlace>` without `elementId` and every
+`revealHidden` written as the content of an element is listed there with the reason why it is no link.
+
+It does **not** see a name written as bare text (`{file.name}`), one put into a translated sentence or an attribute, an
+`elementId` that is there and `undefined`, an `ElementLink` without `onOpen` in a view that has a panel, or a
+`QualifiedName` given a name. Those are for review.
 
 What stays as it was, on purpose:
 
 - Graph boxes, map tiles, the squares, headings and package buttons of the groups, and the breadcrumbs of a scope select
   or change the scope. So do the places, frames and centre of the reach picture; "Open …" under it is the link.
-- A second link to the same element: the qualified name beside a name, "Written in" and the line of a construct, whose
-  file is linked above. The panel's title and the page's heading are the element itself.
+- A second link to the same element: the qualified name beside a name, and the line of a construct, whose file is linked
+  above. The panel's title and the page's heading are the element itself.
 - What is no element: the words of a group, the name of an unresolved reference.
 - Where no element can hold a link: an option of a list to choose from, a tooltip, a button of a legend.
 - Where the API names an element without its id: the holder of a function in the reach picture (`ReachMember.owner`), the
-  file of a place (the `path` of `DependencySite`, `UnresolvedReference` and `ElementDetail`), and the module of a package
-  in a group (`GroupedPackage.module`).
+  file of a place (the `path` of `DependencySite` and `UnresolvedReference`), and the module of a package in a group
+  (`GroupedPackage.module`).
 
 ## The address
 

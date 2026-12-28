@@ -813,6 +813,8 @@ describe("Elements page, with the repository's address known", () => {
     expect(link).toHaveAccessibleName(`Open ${path} in github.com/acme/shop`);
     expect(within(elements).getAllByRole("link")).toHaveLength(3);
     expect(link).toHaveAttribute("href", `https://github.com/acme/shop/blob/${currentRevision.commit.id}/${path}`);
-    expect(link.closest("button")).toBeNull();
+    // Beside the name's link, and inside no other.
+    expect(within(elements).getByRole("link", { name: "Cart.kt" })).not.toContainElement(link);
+    expect(link.parentElement?.closest("a")).toBeNull();
   });
 });

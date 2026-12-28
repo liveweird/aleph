@@ -239,7 +239,7 @@ describe("Files page, with the repository's address known", () => {
 
     const link = await within(files).findByRole("link", { name: "Open src/Cart.kt in github.com/acme/shop" });
     expect(link).toHaveAttribute("href", at(SHA, "src/Cart.kt"));
-    // Beside the button that opens the element, never inside it.
+    // Beside the link to the element, never inside it.
     expect(within(files).getByRole("link", { name: /Cart\.kt$/ })).not.toContainElement(link);
     expect(within(files).getByRole("link", { name: "Open src/Bad\\u200B.kt in github.com/acme/shop" })).toHaveAttribute(
       "href",

@@ -13,6 +13,7 @@ import type { FileStatus } from "../api/revisions";
 import CodeText from "../components/CodeText";
 import CommitRef from "../components/CommitRef";
 import ElementName from "../components/ElementName";
+import ElementLink from "../components/ElementLink";
 import ElementView from "../components/ElementView";
 import IndexStateNotice from "../components/IndexStateNotice";
 import LoadingBlock from "../components/LoadingBlock";
@@ -23,7 +24,6 @@ import { useRevision } from "../hooks/useRevision";
 import { useRevisionAsked } from "../hooks/useRevisionGone";
 import { formatDateTime } from "../utils/dateTime";
 import {
-  elementPagePath,
   lastingFragment,
   readElementAddress,
   searchedName,
@@ -180,10 +180,10 @@ function Gone({
         </Alert>
       )}
       {file && (
-        // Text and no `CodeText`, whose box the underline would not reach.
-        <Anchor component={RouterLink} to={elementPagePath(repositoryId, revision.id, file.id)} size="sm" underline="always">
+        // The name is inside a sentence, so it is text there and no `CodeText`.
+        <ElementLink element={file} fw={400}>
           {t("elements.page.openFile", { name: revealHidden(file.name) })}
-        </Anchor>
+        </ElementLink>
       )}
       <Anchor
         component={RouterLink}

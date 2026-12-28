@@ -66,6 +66,8 @@ function Summary({ element, revision, onOpenElement }: ViewProps) {
   const { elementKindLabel } = useKinds();
   const bound = revision === undefined ? undefined : revision.dependencies !== undefined;
   const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
+  // What the element is written in, where that is not the element itself.
+  const file = element.ancestors.find((one) => one.category === "FILE");
   // Absent for an element that is not written in a file.
   const read = element.referencesRead !== false;
   // As `CertainCount`: a number the element has is shown; only nothing needs to know whether it was looked for.
@@ -81,7 +83,13 @@ function Summary({ element, revision, onOpenElement }: ViewProps) {
     {
       label: t("elements.drawer.place"),
       value: element.path ? (
-        <SourcePlace path={element.path} lineStart={element.lineStart} lineEnd={element.lineEnd} />
+        <SourcePlace
+          path={element.path}
+          lineStart={element.lineStart}
+          lineEnd={element.lineEnd}
+          elementId={file?.id}
+          onOpen={onOpenElement}
+        />
       ) : (
         t("elements.drawer.noPlace")
       ),

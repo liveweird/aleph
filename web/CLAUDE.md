@@ -60,7 +60,8 @@ API from the same origin.
   a place in the code through `components/SourcePlace.tsx`, a name or a signature through `components/CodeText.tsx`,
   and a place that takes text only through `revealHidden`. What they write out is one rule, in `utils/hiddenText.ts`.
 - An element or a file that is named and whose id is known is a link: `components/ElementLink.tsx` writes it (a path
-  `components/SourcePlace.tsx` with `elementId`), never plain text or a button. `test/names.test.ts` holds it.
+  `components/SourcePlace.tsx` with `elementId`), never plain text or a button. `test/names.test.ts` catches
+  most of what breaks this; `element-page.md` says what it misses.
 - The version stamp (`components/VersionStamp.tsx`) is at the bottom of the sidebar and under the sign-in card. The
   commit and time come from `GIT_SHA` and `GIT_COMMIT_TIME`, else from git, else read `unknown`.
 
