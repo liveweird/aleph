@@ -636,6 +636,47 @@ The page by history was timed with the elements and their history put beside eac
 230 ms with statistics (a hash join) against 330 to 420 ms for the grouped form, and 380 to 460 ms without (a probe of
 the primary key for each element) against 360 to 390 ms.
 
+### The picture of a query's result (2026-12-28)
+
+`queryGraph` with `limit=500`, on one generated revision of 306,032 elements (2 modules, 30 packages, 3,000 files, 3,000
+classes, 300,000 functions) with 4,001 external ones, 1.5 million dependencies and 311,611 sums by file, on a throwaway
+database in memory, in a test build, on a machine with a load of about 3. The whole request, once never analyzed and once
+analyzed, in ms. Rows are those the edges were made from; deep is how many nodes hold one id at most.
+
+| Nodes | Deep | Rows | Request |
+|---|---|---|---|
+| 2 modules | 1 | 308,611 sums | 340 to 360 |
+| 500 of 3,000 files | 1 | 10,959 sums | 45 to 70 |
+| 500 of 3,000 types | 1 | 159,259 dependencies | 360 to 480 |
+| 500 of 108,920 callables | 1 | 664 dependencies | 290 to 390 |
+| 500 of 6,033 modules, packages, files and types | 2 | 76,097 dependencies | 190 to 220 |
+| 500 of modules and types, the modules among them | | over 400,000 dependencies: no edges | 590 to 780 |
+
+- Given to the pairs of nodes in Blood, 160,000 rows take 30 ms. Read and decoded, 309,000 sums take 310 to 330 ms and
+  159,000 dependencies 300 to 420 ms, so the cap of 400,000 rows is not far from what the 600 ms of the statement allow.
+- The counts and the choice of the nodes pass over the whole result: 50 to 60 ms each at 109,000 elements, and the
+  counts 180 to 250 ms at 300,000 (above).
+- A repository of the design size has more sums by file than the cap, so the picture of its modules would come without
+  edges (`BACKLOG.md`).
+- The 500 nodes themselves were read in 1.3 s on a revision without statistics of its own: joined to their files,
+  PostgreSQL read the whole revision for each. Each file is now looked up by itself, 5 ms (`elements_of`, which
+  `getGraph` and the code map use too).
+
+**What the mapping costs at its worst.** It never waits, so no timeout ends it (`blood.md`), and what a row costs grows
+with the square of how deep the nodes nest: 250 functions one inside another, twice, with calls between the innermost,
+make 62,500 additions for each row. So it counts its work and gives up at 15,000,000 units (`MAX_MAPPING_WORK`), and the
+picture comes without edges. Measured in memory in the release build that serves, under a load of 7 to 26:
+
+| Step | Bounded by | At its worst |
+|---|---|---|
+| Which nodes hold each stretch of ids | the work limit; 500 nodes and 100,000 external ids | 1 ms for two chains of 250; 100,000 external ids 15 ms (test build). Its lists hold at most 15,000,000 numbers, 120 MB |
+| Rows of the same stretches added up | 400,000 rows | 40 to 50 ms (310 ms in a test build) |
+| Given to the pairs of nodes | the work limit, a unit taking 3 to 16 ns | under 250 ms |
+| Pairs put in order | 250,000 pairs | with the two steps before, 70 ms for 239,000 pairs from 400,000 rows |
+| The answer written | 5,000 edges of at most 27 counts each | 7.9 MB in 5 ms (23 ms in a test build) |
+
+400,000 rows between 504 nodes that nest five deep, every stretch another, take 5,300,000 units and 80 to 90 ms in all.
+
 ## How far syntax alone gets (2026-12-27)
 
 A prototype bound names with the planned rules and was compared with the compiled classes of Toadie, Flow and Lettuce.

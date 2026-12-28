@@ -32,6 +32,11 @@ above, read every release note in between, then run `make toolchain lock gate`.
 - `workspace.blood` takes one `Grant` per target package.
 - The HTTP server runs one request at a time per process. `AlephApp` ends a request after 4 seconds, so slow work
   belongs in the worker.
+- `with_timeout` cannot end a loop that never waits. It cancels, and only a wait notices: 600 ms of arithmetic under a
+  100 ms limit runs its 600 ms, and only then does the caller get `std.tasks.Timeout`, the result thrown away (tried
+  on 0.0.23). So the 4 s of a request do not bound work in memory, and nobody else is answered meanwhile. Work whose
+  size the data decides counts what it does and gives up past a fixed number (`MAX_MAPPING_WORK` in
+  `aleph-api/queries/edges.blood`).
 - A layer goes in `provide { ... }` only in `main` or a test. Every other function names the services it `needs`.
 - Look an API up before using it: `blood show --sig NAME` in `make shell-blood`.
 - `blood lint --dead` also reports what only tests use, in library packages too. A function lands with its first caller.

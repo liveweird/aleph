@@ -132,10 +132,22 @@ priv fn query_reads() -> Vec<(str, str)> {
     ]
 }
 
+/// Queries whose pictures join the tables: nodes that nest, with the edges read from the
+/// dependencies, and between modules from the sums by file.
+priv fn graph_reads() -> Vec<(str, str)> {
+    [
+        ("", "MATCH (t:type) RETURN t"),
+        ("limit=500&external=false", "MATCH (c:callable) RETURN c"),
+        ("test=false", "MATCH (e) RETURN e"),
+        ("", "MATCH (m:module) RETURN m"),
+    ]
+}
+
 /// What each of the answers of [[large_reads]] is of.
 priv fn read_names(revision: i64) -> Vec<str> {
     let names = read_paths(revision)
     for (params, text) in query_reads() { names.push("query ?$params: $text") }
+    for (params, text) in graph_reads() { names.push("picture ?$params: $text") }
     names
 }
 
@@ -160,6 +172,14 @@ priv fn large_reads(revision: i64, token: str) -> Answers needs { http.App } {
         // A sort by the history that lists no history would show nothing about reading it.
         let historyless = params.starts_with("sort=-changes") && !std.text.contains(body, "\"changes\":{")
         if res.status != 200 || lists_nothing(body) || historyless { failed.push("${res.status} query ?$params") }
+        bodies.push(body)
+    }
+    for (params, text) in graph_reads() {
+        let res = send(.Post, "/api/v1/revisions/${revision}/query/graph?$params", token, query_body(text))
+        let body: str = res.body_text() ?? ""
+        // Edges left out for their time would say nothing about reading them.
+        let bare = std.text.contains(body, "\"edges\":[]") || !std.text.contains(body, "\"edgesCounted\":true")
+        if res.status != 200 || bare { failed.push("${res.status} picture ?$params: $text") }
         bodies.push(body)
     }
     Answers { failed: std.text.join(failed, "; "), bodies }

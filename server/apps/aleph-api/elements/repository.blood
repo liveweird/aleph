@@ -209,9 +209,28 @@ pub fn page_of_ids(revision: i64, ids: str, shown: ShownElements, page: PageRequ
     page_rows(revision, sql"SELECT e.revision_id, e.id FROM ${elements_listed(revision, ids)} ${counted} WHERE ${external_kept(shown)} AND ${test_kept(shown)}", page)?
 }
 
-/// These elements, by id.
+/// An element of an answer that becomes a node of its picture.
+@derive(sql.Row, Copy)
+pub struct PickedNode {
+    pub id: i64,
+    /// The last id inside it; none for an external element, whose ids inside are no range.
+    pub last_id: Option<i64>,
+    pub external: bool,
+    /// Whether it is a module, a namespace or a file.
+    pub coarse: bool,
+}
+
+/// The `limit` of those of `ids` that are shown with the most connections, in the order of
+/// [[most_connected]].
+pub fn most_connected_of_ids(revision: i64, ids: str, shown: ShownElements, limit: i64) -> Vec<PickedNode> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT e.id, e.last_id, e.is_external AS external, e.category IN ('MODULE', 'NAMESPACE', 'FILE') AS coarse FROM ${elements_listed(revision, ids)} WHERE ${external_kept(shown)} AND ${test_kept(shown)} ORDER BY e.connections DESC, e.dep_in DESC, e.id LIMIT ${limit}".query_as<PickedNode>()?
+}
+
+/// These elements, by id, a picture's worth of them. Their files are probed one by one: joined,
+/// PostgreSQL without statistics of the revision reads all of it for each of them.
 pub fn elements_of(revision: i64, ids: [i64]) -> Vec<ElementRecord> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT ${sql.frag(ELEMENT_COLUMNS)} FROM elements AS e ${sql.frag(ELEMENT_JOINS)} ${changes_join(revision)} WHERE e.revision_id = $revision AND e.id = ANY(CAST(${id_array(ids)} AS INTEGER[])) ORDER BY e.id".query_as<ElementRecord>()?
+    let file = sql.frag("LEFT JOIN LATERAL (SELECT f.path FROM elements AS f WHERE f.revision_id = e.revision_id AND f.id = e.file_id ORDER BY f.id OFFSET 0) AS f ON TRUE")
+    sql"SELECT ${sql.frag(ELEMENT_COLUMNS)} FROM ${elements_listed(revision, id_array(ids))} JOIN kinds AS k ON k.id = e.kind_id ${file} ${changes_join(revision)} ORDER BY e.id".query_as<ElementRecord>()?
 }
 
 pub fn find_element(revision: i64, id: i64) -> Option<ElementRecord> needs { sql.Db } fails { sql.Error } {

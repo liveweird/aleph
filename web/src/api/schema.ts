@@ -869,6 +869,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/revisions/{id}/query/graph": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The dependencies between the elements a query returns
+         * @description Any signed-in user. Runs a query as `queryElements` does, with the same body, refusals and query time, and
+         *     answers the picture of the elements it returns. A revision that is not there, or not readable, is `404`.
+         *
+         *     - `external` and `test` choose which elements of the answer are shown, as for `queryElements`: `totalNodes`
+         *       counts what is left, `leftOut` what each drops by itself. `nodes` are the `limit` of them with the most
+         *       connections, in the order of `getGraph`; `truncated` says that there are more.
+         *     - Elements of any levels are nodes side by side, and one may be inside another. There is an edge from `a` to
+         *       `b` when a dependency has its source in `a` (`a` itself or inside it), its target in `b`, and its source
+         *       outside `b`. So a type and its method can both take a dependency; nothing leads from a node into one that
+         *       holds it, and into a node inside `a` only from what is outside that node.
+         *     - `category`, `kind` and `certainty` (lists) choose which dependencies are counted, as for `getGraph`. `test`
+         *       narrows them by their source too: a dependency is test code when its source is.
+         *     - There are at most 5000 `edges`, the heaviest, in the order of `getGraph`; `edgesTruncated` says that there are
+         *       more. Where they are too much to read or to work out in the time of the request, the answer has its nodes, no
+         *       `edges` and `edgesCounted: false`: that says nothing about whether the nodes depend on each other.
+         *     - `references` and `unresolved` are those of the whole revision. A dependency that stayed unresolved has no
+         *       edge.
+         */
+        post: operations["queryGraph"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -2286,6 +2324,32 @@ export interface components {
             total: number;
             leftOut: components["schemas"]["QueryLeftOut"];
         };
+        QueryGraph: {
+            nodes: components["schemas"]["GraphNode"][];
+            edges: components["schemas"]["GraphEdge"][];
+            /**
+             * Format: int64
+             * @description The elements of the answer that `external` and `test` leave.
+             */
+            totalNodes: number;
+            /** @description `nodes` holds fewer than `totalNodes`. */
+            truncated: boolean;
+            /** @description Some edges between the answered nodes were left out. */
+            edgesTruncated: boolean;
+            /** @description `false` where the edges were too much to read or to work out in time: `edges` is then empty, whatever the nodes depend on. */
+            edgesCounted: boolean;
+            leftOut: components["schemas"]["QueryLeftOut"];
+            /**
+             * Format: int64
+             * @description The references written in the revision, whatever the filters.
+             */
+            references: number;
+            /**
+             * Format: int64
+             * @description Those of `references` that stayed unresolved, so that no edge stands for them.
+             */
+            unresolved: number;
+        };
         /** @description RFC 7807 problem detail. Served as `application/problem+json`. */
         ProblemDetail: {
             /**
@@ -3654,6 +3718,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["QueryElementPage"];
+                };
+            };
+            400: components["responses"]["QueryRefused"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["QueryBudgetSpent"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    queryGraph: {
+        parameters: {
+            query?: {
+                /** @description A list, `category=CALL&category=ACCESS`. Dependencies of any of them. */
+                category?: components["parameters"]["DependencyCategoryFilter"];
+                /** @description A list of dependency kinds (`listKinds`). Any of them. */
+                kind?: components["parameters"]["DependencyKindFilter"];
+                /** @description A list. Dependencies of any of these certainties. */
+                certainty?: components["parameters"]["CertaintyFilter"];
+                /** @description `true` for only what is declared outside the repository, `false` for only what is inside it; absent for both. */
+                external?: components["parameters"]["ExternalFilter"];
+                /** @description `true` for only test code, `false` for only the rest; absent for both. */
+                test?: components["parameters"]["TestFilter"];
+                /** @description The most `nodes` to answer with. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QueryText"];
+            };
+        };
+        responses: {
+            /** @description The nodes of the answer and the dependencies between them */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueryGraph"];
                 };
             };
             400: components["responses"]["QueryRefused"];

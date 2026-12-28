@@ -1450,3 +1450,124 @@ test "queries stay quick and whole without statistics of the revision and with l
         sql.exec_script("DROP SCHEMA t_query_statistics CASCADE")?
     }
 }
+
+// ── The edges of a result's picture ──────────────────────────────────────────────────────────────
+
+/// A request that never ends.
+priv const NO_DEADLINE: u64 = 18_446_744_073_709_551_615
+
+/// Those of the elements `ids` that are nodes of a picture, all of them.
+priv fn all_picked(revision: i64, ids: [i64]) -> Vec<PickedNode> needs { sql.Db } fails { sql.Error } {
+    most_connected_of_ids(revision, id_array(ids), ShownElements { external: .None, test_code: .None }, 500)?
+}
+
+priv fn every_dependency() -> GraphFilter {
+    GraphFilter { categories: [], kinds: [], certainties: [], external: .None, test_code: .None }
+}
+
+/// The edge of a query's only hop.
+priv fn hop_link(text: str) -> Option<aleph.query.Link> {
+    let .Some(plan) = planned(text) else { return .None }
+    for stage in plan.stages.view_of() {
+        if stage.work is .Hop { link, .. } { return .Some(link.clone()) }
+    }
+    .None
+}
+
+/// The pairs of `ids` for which the condition of a `Check` stage holds, as `a>b`.
+priv fn checked_pairs(revision: i64, ids: [i64], link: aleph.query.Link) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let s = Statement { revision, limit: 1, nodes: [], ctes: [], answers: [], broken: false }
+    let linked = linked_condition(s, .Element(0), .Element(1), link)
+    let among = id_array(ids)
+    let pairs = sql"SELECT CAST(e0.id AS BIGINT) * 4294967296 + e1.id AS id FROM elements AS e0 CROSS JOIN elements AS e1 WHERE e0.revision_id = ${revision} AND e1.revision_id = ${revision} AND e0.id = ANY(CAST(${among} AS INTEGER[])) AND e1.id = ANY(CAST(${among} AS INTEGER[])) AND ${linked} ORDER BY 1".query_as<IdRecord>()?
+    let out: Vec<str> = []
+    for pair in pairs { out.push("${pair.id / 4_294_967_296}>${pair.id % 4_294_967_296}") }
+    out
+}
+
+/// [[edges_in_time]] as the API calls it: in a transaction, which its savepoint needs.
+priv fn edges_in_transaction(
+    revision: i64, picked: [PickedNode], filter: GraphFilter, caps: EdgeCaps,
+) -> Option<QueryEdges> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> Option<QueryEdges> {
+        provide { sql.InTx(tx.id()) } { edges_in_time(revision, picked, filter, caps)? }
+    })?
+}
+
+/// The pairs of the edges of a picture of `ids`, as `a>b`, by the ids.
+priv fn drawn_pairs(revision: i64, ids: [i64], filter: GraphFilter) -> Vec<str> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let picked = all_picked(revision, ids)?
+    let .Some(edges) = edges_in_transaction(revision, picked.view_of(), filter, EdgeCaps { rows: 100_000, inside: 1_000, millis: 5_000, deadline: NO_DEADLINE })? else { return ["not counted"] }
+    let keys: Vec<i64> = []
+    for row in edges.rows { keys.push(row.source_id * 4_294_967_296 + row.target_id) }
+    keys.sort()
+    let out: Vec<str> = []
+    for key in keys {
+        let pair = "${key / 4_294_967_296}>${key % 4_294_967_296}"
+        if out.len() == 0 || out[out.len() - 1] != pair { out.push(pair) }
+    }
+    out
+}
+
+@tag("db")
+test "an edge of a result's picture is there exactly when a Check of the query language says so" {
+    let .Some(config) = provide { std.sys.SystemEnv } { query_pool("t_query_edges") } else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_query_edges")?
+        let revision = query_revision("one")?
+        finish_query_world(revision, QueryDice { state: 7 }, 60, true)?
+        let ids: Vec<i64> = []
+        for id in 0..33 { ids.push(id.to_i64()) }
+        for (text, filter) in [
+            ("MATCH (a)-[{certainty: 'any'}]->(b) RETURN a, b", every_dependency()),
+            ("MATCH (a)-->(b) RETURN a, b", GraphFilter { certainties: ["EXACT", "CONTAINER"], ..every_dependency() }),
+            ("MATCH (a)-[:calls {certainty: 'any'}]->(b) RETURN a, b", GraphFilter { categories: ["CALL"], ..every_dependency() }),
+            ("MATCH (a)-[:kotlin.reads {certainty: 'any'}]->(b) RETURN a, b", GraphFilter { kinds: ["kotlin.reads"], ..every_dependency() }),
+        ] {
+            let .Some(link) = hop_link(text) else { assert false; return }
+            // Every element of the revision as a node, so every way of holding one another is among them.
+            let wanted = checked_pairs(revision, ids.view_of(), link)?
+            assert wanted.len() > 10
+            let got = std.text.join(drawn_pairs(revision, ids.view_of(), filter)?, " ")
+            let want = std.text.join(wanted, " ")
+            std.test.assert_eq("$text GOT $got WANT $want", got == want, true)
+        }
+        // Some nodes only: an external type with what is inside it, a module, a class and its method.
+        let .Some(any) = hop_link("MATCH (a)-[{certainty: 'any'}]->(b) RETURN a, b") else { assert false; return }
+        let few: [i64; 7] = [3, 4, 9, 20, 23, 28, 29]
+        std.test.assert_eq("a few", std.text.join(drawn_pairs(revision, few, every_dependency())?, " "), std.text.join(checked_pairs(revision, few, any)?, " "))
+        sql.exec_script("DROP SCHEMA t_query_edges CASCADE")?
+    }
+}
+
+@tag("db")
+test "between modules, namespaces and files the sums by file give the edges of the dependencies" {
+    let .Some(config) = provide { std.sys.SystemEnv } { query_pool("t_query_coarse") } else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_query_coarse")?
+        let revision = query_revision("one")?
+        finish_query_world(revision, QueryDice { state: 11 }, 150, true)?
+        // The sums as indexing writes them, not as the test world derives them.
+        roll_up_as_indexed(revision)?
+        // The modules, the namespaces, internal and external, and the files.
+        let coarse: [i64; 12] = [0, 1, 2, 8, 15, 16, 20, 21, 22, 27, 28, 3]
+        let picked = all_picked(revision, coarse[0..11])?
+        assert all_coarse(picked.view_of()) && picked.len() == 11
+        assert !all_coarse(all_picked(revision, coarse)?.view_of())
+        for filter in [
+            every_dependency(),
+            GraphFilter { test_code: .Some(true), ..every_dependency() },
+            GraphFilter { test_code: .Some(false), ..every_dependency() },
+            GraphFilter { certainties: ["EXACT"], categories: ["CALL", "IMPORT"], ..every_dependency() },
+        ] {
+            let caps = EdgeCaps { rows: 100_000, inside: 1_000, millis: 5_000, deadline: NO_DEADLINE }
+            let .Some(raw) = edges_read(revision, picked.view_of(), false, filter, caps)? else { assert false; return }
+            let .Some(summed) = edges_read(revision, picked.view_of(), true, filter, caps)? else { assert false; return }
+            assert raw.pairs > 0 && summed.pairs == raw.pairs
+            let got = edge_lines(summed)
+            let want = edge_lines(raw)
+            std.test.assert_eq("GOT $got WANT $want", got == want, true)
+        }
+        sql.exec_script("DROP SCHEMA t_query_coarse CASCADE")?
+    }
+}

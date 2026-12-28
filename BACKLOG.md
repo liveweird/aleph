@@ -21,6 +21,9 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   its own.
 - [new] **Show the lines of code behind an edge in the graph of a query.** The places are looked up by level, and the
   result of a query mixes levels.
+- [new] **Draw the edges of a query's picture of modules on a large repository.** They are made from the sums by file,
+  400,000 at most, and 300,000 generated elements already have 310,000. Where every node is a module the module sums
+  would do, or the sums could be added up in the database first.
 
 ## Languages and frameworks
 

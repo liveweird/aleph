@@ -979,3 +979,34 @@ priv fn exists_condition(mut s: Statement, block: aleph.query.Subplan) -> sql.Qu
     }
     sql"EXISTS (SELECT 1 FROM (SELECT 1) AS one ${sql.join_queries(joins.view_of(), " ")} WHERE TRUE ${sql.join_queries(wheres.view_of(), " ")} OFFSET 0)"
 }
+
+// ── The edges of a result's picture ──────────────────────────────────────────────────────────────
+
+/// The dependencies that start in `sources` and end in `targets`, ranges that do not meet, at most
+/// `limit` rows of them. `coarse` reads the sums by file in place of the dependencies, as a `coarse`
+/// edge of a query does. `filter` chooses as it does on the graph: the kinds, the certainties, and
+/// test code by the source.
+pub fn links_between(
+    revision: i64, sources: [IdRange], targets: [IdRange], coarse: bool, filter: GraphFilter, limit: i64,
+) -> Vec<LinkRow> needs { sql.Db } fails { sql.Error } {
+    let level: GraphLevel = if coarse { .File } else { .Member }
+    let table: sql.Query = if coarse {
+        sql.frag("dependency_rollups AS r WHERE r.level = 'FILE' AND")
+    } else {
+        sql.frag("dependencies AS r WHERE")
+    }
+    let lows: Vec<i64> = []
+    let highs: Vec<i64> = []
+    for range in sources {
+        lows.push(range.low)
+        highs.push(range.high)
+    }
+    let reached: Vec<str> = []
+    for range in targets { reached.push("[${range.low},${range.high}]") }
+    let written = std.text.join(reached, ",")
+    let multirange = "{${written}}"
+    // One value, made once: PostgreSQL finds a target in it by halves.
+    let within = sql"(SELECT CAST(${multirange} AS int4multirange))"
+    let row = sql"SELECT r.source_id, r.target_id, r.kind_id, r.certainty, CAST(${summed_count(level, filter.test_code)} AS BIGINT) AS places FROM ${table} r.revision_id = ${hidden_revision(revision)} AND r.source_id BETWEEN n.low AND n.high AND ${within} @> r.target_id ${summed_test(level, filter.test_code)} ${counted_rows(filter)} ORDER BY r.source_id, r.target_id OFFSET 0"
+    sql"SELECT d.source_id, d.target_id, k.category, d.certainty, d.places FROM (SELECT p.* FROM unnest(CAST(${id_array(lows)} AS INTEGER[]), CAST(${id_array(highs)} AS INTEGER[])) AS n(low, high) CROSS JOIN LATERAL (${row}) AS p LIMIT ${limit}) AS d JOIN kinds AS k ON k.id = d.kind_id".query_as<LinkRow>()?
+}

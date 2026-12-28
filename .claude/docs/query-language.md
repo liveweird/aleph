@@ -5,7 +5,7 @@ it are in `decisions.md` (2026-12-28).
 
 **What exists.** `server/pkg/aleph/query` reads a query, checks it and plans it. `apps/aleph-api/queries` turns a plan
 into SQL, which the `query` command of `aleph-api` runs (`operations.md`), and serves it over HTTP: a query is checked,
-and the elements it returns are listed ("The API"). The graph of a result and the web follow. The package is pure
+and the elements it returns are listed or drawn as a graph ("The API"). The web follows. The package is pure
 (`caps: []`) and names no language: the kinds of the plugins are handed to it as data.
 
 | Function | Gives |
@@ -263,8 +263,9 @@ on the order of a millisecond for an ordinary one.
 |---|---|---|
 | `checkQuery`, `POST /api/v1/query/check` | `{query}` | `{diagnostics, absence, measures}` |
 | `queryElements`, `POST /api/v1/revisions/{id}/query/elements` | `{query}`; in the URL `page`, `pageSize`, `sort`, `external`, `test` | a page of the elements of the result, `total`, `leftOut {external, test}` |
+| `queryGraph`, `POST /api/v1/revisions/{id}/query/graph` | `{query}`; in the URL `limit`, `category`, `kind`, `certainty`, `external`, `test` | `nodes`, `edges`, `totalNodes`, `truncated`, `edgesTruncated`, `edgesCounted`, `leftOut`, `references`, `unresolved` |
 
-Both are for every signed-in user and change nothing. They are `POST` because Blood's server refuses a request head over
+All are for every signed-in user and change nothing. They are `POST` because Blood's server refuses a request head over
 8 KiB, and 2,000 letters of three bytes each are 18,000 bytes written into a URL.
 
 - **`checkQuery`** needs no revision and reads no database. A text that does not check clean is a 200 with the findings,
@@ -273,9 +274,25 @@ Both are for every signed-in user and change nothing. They are `POST` because Bl
 - **`external` and `test`** show with `true` that alone, with `false` the rest, and without the parameter both. `total`
   counts what both leave. `leftOut` counts what each drops by itself: an element that both drop counts in both, and it
   is 0 without the parameter.
-- **One moment.** The page is read in the transaction that ran the query. The query has its 2 s, then the statement of
-  the counts 600 ms and that of the page's rows 1 s, all under the 4 s of a request. The ids of the result go back to
-  PostgreSQL as one array (`indexing.md`, "What the queries need").
+- **The picture.** The nodes are the `limit` elements of the shown result with the most connections, in the order of
+  `getGraph`; elements of any levels, one inside another. An edge `a -> b` is there under the rule of "What a query
+  means": a dependency has its source in `a`, its target in `b`, and its source outside `b`. `category`, `kind` and
+  `certainty` choose the dependencies as they do for `getGraph`, so without `certainty` candidates count too, which the
+  query follows only when asked. `test` also narrows them by their source. At most 5,000 edges, the heaviest.
+- **Its edges** are read for the outermost ranges of ids the nodes cover, so a row is read once, and are then given to
+  the pairs of nodes in Blood (`apps/aleph-api/queries/edges.blood`). Where every node is a module, namespace or file,
+  the sums by file are read in place of the dependencies.
+- **Edges that are too much.** The answer is a 200 with its nodes, no edges and `edgesCounted: false` where there are
+  more than 400,000 rows or 100,000 ids inside the external nodes, where a statement of the edges runs past its time,
+  where no time is left for one, or where the nodes nest so deep that giving the rows to the pairs would be more than
+  15,000,000 steps in memory (`indexing.md`). The read is under a savepoint: a cancelled statement spends its
+  transaction, which the driver then refuses to commit.
+- **One moment.** The page or the picture is read in the transaction that ran the query. The query has its 2 s. After
+  it, a page's statement of the counts has 600 ms and that of its rows 1 s. A statement about a picture's nodes has at
+  most 500 ms and one about its edges at most 600 ms, and never more than what is left of the request's 4 s less what is
+  kept back for what follows: 300 ms for the nodes, 700 ms for the edges. With less than 50 ms left of that, the edges
+  are left out, and without it for the nodes the query is too slow. The time is counted from when the query time is
+  charged. The ids of the result go back to PostgreSQL as one array (`indexing.md`, "What the queries need").
 - **Query time** is limited for each user (`security.md`, "The query budget"). A revision that is not there costs its
   lookup.
 
@@ -283,7 +300,7 @@ Both are for every signed-in user and change nothing. They are `POST` because Bl
 |---|---|---|
 | `query-invalid` | 400 | The text does not parse or check. `detail` names the code, line and column of the first finding and no word of the query |
 | `query-too-broad` | 400 | A stage comes to more than `MAX_QUERY_ROWS` rows |
-| `query-too-slow` | 400 | The query ran past its 2 s, the counts past 600 ms or the rows of the page past 1 s |
+| `query-too-slow` | 400 | The query ran past its 2 s, the counts of a page past 600 ms or its rows past 1 s, or a read of a picture's nodes past 500 ms or past what was left for it |
 | `query-budget-spent` | 429 | The caller's query time is used up. `Retry-After` says for how many seconds |
 
 A 400 without a type of its own is a malformed request: an id, a parameter, or a body that is no `{query}`. A fault of

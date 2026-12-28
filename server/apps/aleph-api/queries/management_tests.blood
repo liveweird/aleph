@@ -21,6 +21,33 @@ priv struct RefusalBody {
     @std.Json(omit_empty) detail: Option<str>,
 }
 
+@derive(std.Json)
+priv struct DrawnCountBody {
+    category: str,
+    certainty: str,
+    count: i64,
+}
+
+@derive(std.Json)
+priv struct DrawnEdgeBody {
+    @std.Json(rename: "sourceId") source_id: i64,
+    @std.Json(rename: "targetId") target_id: i64,
+    counts: Vec<DrawnCountBody>,
+}
+
+@derive(std.Json)
+priv struct DrawnBody {
+    nodes: Vec<IdBody>,
+    edges: Vec<DrawnEdgeBody>,
+    @std.Json(rename: "totalNodes") total_nodes: i64,
+    truncated: bool,
+    @std.Json(rename: "edgesTruncated") edges_truncated: bool,
+    @std.Json(rename: "edgesCounted") edges_counted: bool,
+    @std.Json(rename: "leftOut") left_out: AnswerLeftOutBody,
+    references: i64,
+    unresolved: i64,
+}
+
 priv fn query_body(text: str) -> str { std.json.encode(QueryTextRequest { query: text.clone() }) }
 
 priv fn body_of(res: http.TestRes) -> str {
@@ -51,6 +78,48 @@ priv fn answer_line(res: http.TestRes) -> str {
 
 priv fn asked(revision: i64, params: str, token: str, text: str) -> str needs { http.App } {
     answer_line(send(.Post, "/api/v1/revisions/${revision}/query/elements${params}", token, query_body(text)))
+}
+
+/// A picture: `nodes 7,4 of 2, left out 0+0; 7>4 CALL/EXACT 1`, the edges after the semicolon, or
+/// what kept them out. A refusal is its [[refusal_line]].
+priv fn pictured_line(res: http.TestRes) -> str {
+    if res.status != 200 { return refusal_line(res) }
+    let read: Option<DrawnBody> = try res.json<DrawnBody>()
+    let .Some(drawn) = read else { return "unreadable" }
+    let nodes: Vec<str> = []
+    for node in drawn.nodes.view_of() { nodes.push("${node.id}") }
+    let cut = if drawn.truncated { ", cut" } else { "" }
+    let lost = if drawn.edges_truncated { ", edges cut" } else { "" }
+    let uncounted = if drawn.edges_counted { "" } else { ", not counted" }
+    "${std.text.join(nodes, ",")} of ${drawn.total_nodes}${cut}${lost}${uncounted}, left out ${drawn.left_out.external}+${drawn.left_out.test_code}; ${edge_listing(drawn.edges.view_of())}"
+}
+
+/// `7>4 CALL/EXACT 1, ...`, in the order of the answer.
+priv fn edge_listing(edges: [DrawnEdgeBody]) -> str {
+    let out: Vec<str> = []
+    for edge in edges {
+        let counts: Vec<str> = []
+        for count in edge.counts.view_of() { counts.push("${count.category}/${count.certainty} ${count.count}") }
+        out.push("${edge.source_id}>${edge.target_id} ${std.text.join(counts, " ")}")
+    }
+    std.text.join(out, ", ")
+}
+
+@derive(std.Json)
+priv struct EdgesBody {
+    edges: Vec<DrawnEdgeBody>,
+}
+
+/// The edges `getGraph` answers, written the same way.
+priv fn graph_edges_of(revision: i64, params: str, token: str) -> str needs { http.App } {
+    let res = send(.Get, "/api/v1/revisions/${revision}/graph${params}", token, "")
+    let read: Option<EdgesBody> = try res.json<EdgesBody>()
+    let .Some(drawn) = read else { return "unreadable" }
+    edge_listing(drawn.edges.view_of())
+}
+
+priv fn pictured(revision: i64, params: str, token: str, text: str) -> str needs { http.App } {
+    pictured_line(send(.Post, "/api/v1/revisions/${revision}/query/graph${params}", token, query_body(text)))
 }
 
 /// What `checkQuery` says of a text.
@@ -119,7 +188,9 @@ test "a signed-in user checks a query and runs it, nobody else does" {
         for token in [session_of(admin)?, session_of(member)?] {
             assert asked(revision, "", token, text) == "4,7 of 2, left out 0+0"
             assert checked_line(token, text) == "200 {\"diagnostics\":[],\"absence\":false,\"measures\":[]}"
+            assert pictured(revision, "", token, text).starts_with("4,7 of 2, left out 0+0; ")
         }
+        assert pictured(revision, "", "none", text) == "401 - Sign in to continue"
         assert asked(revision, "", "none", text) == "401 - Sign in to continue"
         assert checked_line("none", text).starts_with("401 ")
         // Who is not signed in learns nothing of what a body should be.
@@ -137,8 +208,9 @@ test "a body that is no query is a plain 400, and no text of one ends the proces
         finish_query_world(revision, QueryDice { state: 1 }, 0, true)?
         let token = session_of(add_person("Person", "person@example.test")?)?
         let elements = "/api/v1/revisions/${revision}/query/elements"
+        let graph = "/api/v1/revisions/${revision}/query/graph"
         for body in ["", "{not json", "{}", "[]", "\"MATCH\"", "{\"query\": 7}", "{\"query\": null}", "{\"other\": \"x\"}"] {
-            for path in ["/api/v1/query/check", elements.clone()] {
+            for path in ["/api/v1/query/check", elements.clone(), graph.clone()] {
                 let res = send(.Post, path, token, body)
                 std.test.assert_eq("$path $body: ${refusal_line(res)}", refusal_line(res) == "400 - The body must be a query", true)
             }
@@ -150,7 +222,7 @@ test "a body that is no query is a plain 400, and no text of one ends the proces
             "{\"query\": \"MATCH (a:\\ud800) RETURN a\"}", "{\"query\": \"MATCH (a:\\udc00\\ud800) RETURN a\"}", "{\"query\": \"MATCH (a)\\u0000 RETURN a\"}",
             "{\"query\": \"\\ud800\"}", "{\"query\": \"'\\\\ud800\"}", "{\"more\": $deep, \"query\": \"x\"}", "{\"query\": $deep}",
         ] {
-            for path in ["/api/v1/query/check", elements.clone()] {
+            for path in ["/api/v1/query/check", elements.clone(), graph.clone()] {
                 let status = send(.Post, path, token, body).status
                 std.test.assert_eq("$path: $status", status == 200 || status == 400, true)
             }
@@ -234,6 +306,130 @@ test "the elements of an answer come in pages, sorted as the list of elements so
         assert asked(revision + 1_000, "", token, callables) == "404 - No such revision"
         assert answer_line(send(.Post, "/api/v1/revisions/abc/query/elements", token, query_body(callables))).starts_with("400 - The id")
         sql.exec_script("DROP SCHEMA t_query_pages CASCADE")?
+    }
+}
+
+@tag("db")
+test "the picture of an answer: its nodes, the edges between them, and what it says of the rest" {
+    let .Some(config) = provide { std.sys.SystemEnv } { query_pool("t_query_picture") } else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_query_picture")?
+        let revision = query_revision("one")?
+        finish_query_world(revision, QueryDice { state: 1 }, 0, true)?
+        let token = session_of(add_person("Person", "person@example.test")?)?
+        let callables = "MATCH (c:callable) RETURN c"
+        // By connections, then by what uses them, then by id. The heaviest edge first, so what is only a
+        // candidate comes last; 26 calls itself, which is no edge.
+        let nodes = "4,10,25,13,26,7,30,31,11,14,18,19 of 12, left out 0+0"
+        let edges = "7>4 CALL/EXACT 1, 10>4 CALL/CONTAINER 1, 10>13 CALL/EXACT 1, 10>30 CALL/EXACT 1, 18>4 CALL/EXACT 1, 19>31 CALL/EXACT 1, 25>10 CALL/EXACT 1, 25>26 CALL/EXACT 1, 26>25 CALL/EXACT 1, 11>13 CALL/CANDIDATE 1"
+        let whole = pictured(revision, "", token, callables)
+        std.test.assert_eq("callables $whole", whole == "${nodes}; ${edges}", true)
+        std.test.assert_eq("three", pictured(revision, "?limit=3", token, callables), "4,10,25 of 12, cut, left out 0+0; 10>4 CALL/CONTAINER 1, 25>10 CALL/EXACT 1")
+        std.test.assert_eq("in the repository", pictured(revision, "?external=false", token, callables), "4,10,25,13,26,7,11,14,18,19 of 10, left out 2+0; 7>4 CALL/EXACT 1, 10>4 CALL/CONTAINER 1, 10>13 CALL/EXACT 1, 18>4 CALL/EXACT 1, 25>10 CALL/EXACT 1, 25>26 CALL/EXACT 1, 26>25 CALL/EXACT 1, 11>13 CALL/CANDIDATE 1")
+        std.test.assert_eq("one certainty", pictured(revision, "?certainty=CANDIDATE&limit=500", token, callables), "${nodes}; 11>13 CALL/CANDIDATE 1")
+        // A class and its method are both nodes: what leaves the method inside leaves it for the class too.
+        let nested = "MATCH (n) WHERE n.name IN ['Order', 'total', 'Line'] RETURN n"
+        std.test.assert_eq("nested", pictured(revision, "", token, nested), "4,3,6,7 of 4, left out 0+0; 3>4 CALL/EXACT 1, 6>4 CALL/EXACT 1, 7>4 CALL/EXACT 1")
+        // Modules are summed by file. Test code is left out of the sums by the source: 19 calls 31.
+        let modules = "MATCH (m:module) RETURN m"
+        std.test.assert_eq("modules", pictured(revision, "", token, modules), "20,0,27 of 3, left out 0+0; 0>27 CALL/EXACT 2 TYPE_USE/EXACT 2, 0>20 REALIZATION/EXACT 1 TYPE_USE/EXACT 1, 20>0 CALL/EXACT 1")
+        std.test.assert_eq("without tests", pictured(revision, "?test=false", token, modules), "20,0,27 of 3, left out 0+0; 0>27 CALL/EXACT 1 TYPE_USE/EXACT 2, 0>20 REALIZATION/EXACT 1 TYPE_USE/EXACT 1, 20>0 CALL/EXACT 1")
+        // The same edges in the same order as the picture of the modules that needs no query.
+        for (params, listed) in [("", "${graph_edges_of(revision, "?level=MODULE", token)}"), ("?test=false", graph_edges_of(revision, "?level=MODULE&test=false", token))] {
+            let got = pictured(revision, params, token, modules)
+            std.test.assert_eq("GOT $got LISTED $listed", listed.len() > 0 && got.ends_with("; ${listed}"), true)
+        }
+        let reading = "MATCH (n) WHERE n.name IN ['total', 'id'] RETURN n"
+        std.test.assert_eq("by name", pictured(revision, "", token, reading), "4,5,7 of 3, left out 0+0; 4>5 ACCESS/EXACT 1, 7>4 CALL/EXACT 1")
+        std.test.assert_eq("one kind", pictured(revision, "?kind=kotlin.reads", token, reading), "4,5,7 of 3, left out 0+0; 4>5 ACCESS/EXACT 1")
+        std.test.assert_eq("one category", pictured(revision, "?category=CALL", token, reading), "4,5,7 of 3, left out 0+0; 7>4 CALL/EXACT 1")
+        std.test.assert_eq("nothing", pictured(revision, "", token, "MATCH (n {name: 'nothing'}) RETURN n"), " of 0, left out 0+0; ")
+        let body = send(.Post, "/api/v1/revisions/${revision}/query/graph", token, query_body(callables))
+        let answer = body_of(body)
+        assert answer.contains("\"references\":22,\"unresolved\":3") && answer.contains("\"edgesCounted\":true,")
+        assert pictured(revision + 1_000, "", token, callables).starts_with("404 ")
+        for params in ["?limit=0", "?limit=501", "?limit=x", "?certainty=sure", "?category=CALL_", "?kind=no.kind", "?external=1", "?test=yes"] {
+            std.test.assert_eq(params.clone(), pictured(revision, params, token, callables).starts_with("400 - "), true)
+        }
+        sql.exec_script("DROP SCHEMA t_query_picture CASCADE")?
+    }
+}
+
+@tag("db")
+test "edges that take too long are left out and nothing else is, and the pool's only connection is as it was" {
+    let .Some(config) = provide { std.sys.SystemEnv } { query_pool("t_query_uncounted") } else { assert false; return }
+    let .Some(locker) = provide { std.sys.SystemEnv } { query_pool("public") } else { assert false; return }
+    let one: sql.pg.PoolConfig = config.clone()
+    one.max_size = 1
+    provide { std.sys.Host, sql.pg.Open(one), std.tasks.PoolTasks, AuditMemory } {
+        fresh_schema("t_query_uncounted")?
+        let revision = query_revision("one")?
+        finish_query_world(revision, QueryDice { state: 1 }, 0, true)?
+        let token = session_of(add_person("Person", "person@example.test")?)?
+        // Neither query reads a dependency, so only the edges wait for the locks.
+        let callables = "MATCH (c:callable {name: 'total'}) RETURN c"
+        let modules = "MATCH (m:module) RETURN m"
+        let own = sql"SHOW statement_timeout".scalar<str>()?
+        let connection = sql"SELECT pg_backend_pid()".scalar<i64>()?
+        provide { AlephApp(std.time.seconds(30), .None, route_table(), AuthPolicy {}, []) } {
+            let counted = pictured(revision, "", token, callables)
+            provide { sql.pg.Open(locker.clone()) } {
+                for (table, text, bare) in [
+                    ("dependencies", callables.clone(), "4,7 of 2, left out 0+0; "),
+                    ("dependency_rollups", modules, "20,0,27 of 3, left out 0+0; "),
+                ] {
+                    sql.tx_write(|mut tx| {
+                        provide { sql.InTx(tx.id()) } { let _ = sql"LOCK TABLE t_query_uncounted.${sql.frag(table)} IN ACCESS EXCLUSIVE MODE".exec()? }
+                        let started = std.sys.Clock.now()
+                        let answer = pictured(revision, "", token, text)
+                        let millis = (std.sys.Clock.now() - started) / 1_000_000
+                        std.test.assert_eq("$answer after $millis ms", answer == bare.replace(", left", ", not counted, left"), true)
+                        std.test.assert_eq("after $millis ms", millis >= 600 && millis < 1_600, true)
+                    })?
+                }
+            }
+            // The request's own connection, after both.
+            assert sql"SELECT pg_backend_pid()".scalar<i64>()? == connection
+            assert sql"SHOW statement_timeout".scalar<str>()? == own
+            assert pictured(revision, "", token, callables) == counted
+            // What the nodes are read from is another matter: without them there is no picture.
+            provide { sql.pg.Open(locker.clone()) } {
+                sql.tx_write(|mut tx| {
+                    provide { sql.InTx(tx.id()) } { let _ = sql"LOCK TABLE t_query_uncounted.element_changes IN ACCESS EXCLUSIVE MODE".exec()? }
+                    assert pictured(revision, "", token, callables).starts_with("400 urn:aleph:problem:query-too-slow ")
+                })?
+            }
+            assert sql"SELECT pg_backend_pid()".scalar<i64>()? == connection
+            assert pictured(revision, "", token, callables) == counted
+        }
+        // More dependencies than the cap: the query world's own are 19, all of them between its elements.
+        let ids: Vec<i64> = []
+        for id in 0..33 { ids.push(id.to_i64()) }
+        let picked = all_picked(revision, ids.view_of())?
+        let filter = every_dependency()
+        assert edges_in_transaction(revision, picked.view_of(), filter, EdgeCaps { rows: 19, inside: 1_000, millis: 5_000, deadline: NO_DEADLINE })? is .Some(_)
+        assert edges_in_transaction(revision, picked.view_of(), filter, EdgeCaps { rows: 18, inside: 1_000, millis: 5_000, deadline: NO_DEADLINE })? is .None
+        // The ids inside the external nodes have a cap of their own: each counts for every node that holds it.
+        assert edges_in_transaction(revision, picked.view_of(), filter, EdgeCaps { rows: 100, inside: 17, millis: 5_000, deadline: NO_DEADLINE })? is .Some(_)
+        assert edges_in_transaction(revision, picked.view_of(), filter, EdgeCaps { rows: 100, inside: 16, millis: 5_000, deadline: NO_DEADLINE })? is .None
+        // A request with no more left than is kept back for the answer reads no edge, though nothing is
+        // in the way; one with time to spare does.
+        let spent = std.sys.Clock.now() + 700_000_000
+        assert edges_in_transaction(revision, picked.view_of(), filter, EdgeCaps { rows: 100, inside: 1_000, millis: 5_000, deadline: spent })? is .None
+        let ample = std.sys.Clock.now() + 10_000_000_000
+        assert edges_in_transaction(revision, picked.view_of(), filter, EdgeCaps { rows: 100, inside: 1_000, millis: 5_000, deadline: ample })? is .Some(_)
+        // Between the two, a statement gets the rest and no more: 300 ms here, not the 5 s of the caps.
+        sql.tx_write(|mut tx| {
+            provide { sql.InTx(tx.id()) } { let _ = sql"LOCK TABLE dependencies IN ACCESS EXCLUSIVE MODE".exec()? }
+            provide { sql.pg.Open(config.clone()) } {
+                let started = std.sys.Clock.now()
+                let left = EdgeCaps { rows: 100, inside: 1_000, millis: 5_000, deadline: started + 1_000_000_000 }
+                assert edges_in_transaction(revision, picked.view_of(), filter, left)? is .None
+                let millis = (std.sys.Clock.now() - started) / 1_000_000
+                std.test.assert_eq("after $millis ms", millis >= 250 && millis < 900, true)
+            }
+        })?
+        sql.exec_script("DROP SCHEMA t_query_uncounted CASCADE")?
     }
 }
 
@@ -328,6 +524,8 @@ test "a user whose query time is used up gets 429 before any of the query is run
                 assert again != token && send(.Post, path, again, query_body(text)).status == 429
                 // Nor was the revision looked for, which one that is not there shows.
                 assert send(.Post, "/api/v1/revisions/${revision + 1_000}/query/elements", token, query_body(text)).status == 429
+                // The picture takes its time from the same budget.
+                assert send(.Post, "/api/v1/revisions/${revision}/query/graph", token, query_body(text)).status == 429
                 // What runs nothing is not held back, and nor is anybody else.
                 assert checked_line(token, text).starts_with("200 ")
                 assert send(.Post, path, token, query_body("MATCH (a:typ) RETURN a")).status == 400
@@ -436,6 +634,8 @@ test "a query writes no audit event, and no line of the log holds a word of it" 
                 assert asked(revision, "", token, text).contains(" of 12,")
                 assert asked(revision, "", token, "MATCH (a:Zyzzyva7) RETURN a").starts_with("400 ")
                 assert asked(revision + 1_000, "", token, text).starts_with("404 ")
+                assert pictured(revision, "", token, text).contains(" of 12,")
+                assert pictured(revision, "", token, "MATCH (a:Zyzzyva7) RETURN a").starts_with("400 ")
                 let broad = asked(wide, "", token, "MATCH (a)-[:calls]->(h {name: 'hub'}), (b)-[:calls]->(h), (c)-[:calls]->(h) WHERE a.name <> 'Zyzzyva7' RETURN a, b, c")
                 assert broad.starts_with("400 urn:aleph:problem:query-too-broad ")
                 // A fault of the database, until the time is used up.
@@ -583,5 +783,44 @@ test "the contract lists the codes, features and measures of the server, no more
             std.test.assert_eq("$name: $many", many >= least, true)
             std.test.assert_eq("$name", sorted_words(listed_words(spec, schema)), sorted_words(declared))
         }
+    }
+}
+
+test "a statement of a picture gets what is left of its request, less what is kept back" {
+    // Deadline and now are readings of one clock, in nanoseconds.
+    assert millis_left(9_000_000_000, 5_000_000_000) == 4_000
+    assert millis_left(9_000_000_000, 8_999_000_000) == 1
+    assert millis_left(9_000_000_000, 9_500_000_000) == 0
+    // All of the most while there is room for it, then what remains, then nothing.
+    assert statement_share(4_000, EDGE_STATEMENT_MILLIS, EDGE_RESERVE_MILLIS) is .Some(600)
+    assert statement_share(1_300, EDGE_STATEMENT_MILLIS, EDGE_RESERVE_MILLIS) is .Some(600)
+    assert statement_share(900, EDGE_STATEMENT_MILLIS, EDGE_RESERVE_MILLIS) is .Some(200)
+    assert statement_share(750, EDGE_STATEMENT_MILLIS, EDGE_RESERVE_MILLIS) is .Some(50)
+    assert statement_share(749, EDGE_STATEMENT_MILLIS, EDGE_RESERVE_MILLIS) is .None
+    assert statement_share(0, EDGE_STATEMENT_MILLIS, EDGE_RESERVE_MILLIS) is .None
+    assert statement_share(4_000, GRAPH_STATEMENT_MILLIS, NODE_RESERVE_MILLIS) is .Some(500)
+    assert statement_share(500, GRAPH_STATEMENT_MILLIS, NODE_RESERVE_MILLIS) is .Some(200)
+    assert statement_share(349, GRAPH_STATEMENT_MILLIS, NODE_RESERVE_MILLIS) is .None
+}
+
+@tag("db")
+test "a picture with more pairs than it may hold keeps the heaviest and says that it cut" {
+    let .Some(config) = provide { std.sys.SystemEnv } { query_pool("t_query_crowded") } else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(30), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_query_crowded")?
+        let revision = query_revision("one")?
+        let token = session_of(add_person("Person", "person@example.test")?)?
+        // 80 functions that all call one another: 6,320 pairs of the same weight, so the ids decide.
+        for id in 33..113 { sample_element(revision, id.to_i64(), -1, "kotlin.function", "crowd", "q.crowd.${id}", false, false)? }
+        let _ = sql"INSERT INTO dependencies (revision_id, source_id, target_id, kind_id, certainty, count, lines) SELECT ${revision}, s.id, t.id, k.id, 'EXACT', 1, ARRAY[1] FROM generate_series(33, 112) AS s(id) CROSS JOIN generate_series(33, 112) AS t(id) CROSS JOIN kinds AS k WHERE s.id <> t.id AND k.target = 'DEPENDENCY' AND k.name = 'kotlin.calls'".exec()?
+        let res = send(.Post, "/api/v1/revisions/${revision}/query/graph", token, query_body("MATCH (c:callable {name: 'crowd'}) RETURN c"))
+        let drawn = res.json<DrawnBody>()?
+        assert drawn.total_nodes == 80 && drawn.nodes.len() == 80 && !drawn.truncated
+        assert drawn.edges_truncated && drawn.edges_counted
+        assert drawn.edges.len().to_i64() == MAX_EDGES
+        // 63 whole rows of 79 targets, and 23 of the next.
+        let last = drawn.edges[drawn.edges.len() - 1].source_id * 1_000 + drawn.edges[drawn.edges.len() - 1].target_id
+        std.test.assert_eq("first and last ${last}", drawn.edges[0].source_id == 33 && drawn.edges[0].target_id == 34 && last == 96_055, true)
+        sql.exec_script("DROP SCHEMA t_query_crowded CASCADE")?
     }
 }

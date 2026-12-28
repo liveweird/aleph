@@ -273,7 +273,7 @@ and nothing limits how often one user asks for those (`BACKLOG.md`). Queries are
 ## The query budget
 
 A query can be written to use all the time it is allowed, so each user has a limited time for `queryElements`
-(`apps/aleph-api/queries/budget.blood`). `checkQuery` reads no database and is not limited.
+and `queryGraph`, together (`apps/aleph-api/queries/budget.blood`). `checkQuery` reads no database and is not limited.
 
 - A user has up to 10 s, and 250 ms of it comes back each second: over a long run, a quarter of the API's time. It is
   one budget for an account, whatever its sessions.

@@ -1240,6 +1240,59 @@ paths:
         '429': { $ref: '#/components/responses/QueryBudgetSpent' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
+  /api/v1/revisions/{id}/query/graph:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    post:
+      tags: [query]
+      operationId: queryGraph
+      summary: The dependencies between the elements a query returns
+      description: |
+        Any signed-in user. Runs a query as `queryElements` does, with the same body, refusals and query time, and
+        answers the picture of the elements it returns. A revision that is not there, or not readable, is `404`.
+
+        - `external` and `test` choose which elements of the answer are shown, as for `queryElements`: `totalNodes`
+          counts what is left, `leftOut` what each drops by itself. `nodes` are the `limit` of them with the most
+          connections, in the order of `getGraph`; `truncated` says that there are more.
+        - Elements of any levels are nodes side by side, and one may be inside another. There is an edge from `a` to
+          `b` when a dependency has its source in `a` (`a` itself or inside it), its target in `b`, and its source
+          outside `b`. So a type and its method can both take a dependency; nothing leads from a node into one that
+          holds it, and into a node inside `a` only from what is outside that node.
+        - `category`, `kind` and `certainty` (lists) choose which dependencies are counted, as for `getGraph`. `test`
+          narrows them by their source too: a dependency is test code when its source is.
+        - There are at most 5000 `edges`, the heaviest, in the order of `getGraph`; `edgesTruncated` says that there are
+          more. Where they are too much to read or to work out in the time of the request, the answer has its nodes, no
+          `edges` and `edgesCounted: false`: that says nothing about whether the nodes depend on each other.
+        - `references` and `unresolved` are those of the whole revision. A dependency that stayed unresolved has no
+          edge.
+      parameters:
+        - $ref: '#/components/parameters/DependencyCategoryFilter'
+        - $ref: '#/components/parameters/DependencyKindFilter'
+        - $ref: '#/components/parameters/CertaintyFilter'
+        - $ref: '#/components/parameters/ExternalFilter'
+        - $ref: '#/components/parameters/TestFilter'
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 500, default: 300 }
+          description: The most `nodes` to answer with.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/QueryText' }
+      responses:
+        '200':
+          description: The nodes of the answer and the dependencies between them
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/QueryGraph' }
+        '400': { $ref: '#/components/responses/QueryRefused' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/QueryBudgetSpent' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -3128,6 +3181,42 @@ components:
           minimum: 0
           description: The elements of the answer that `external` and `test` leave, before pagination.
         leftOut: { $ref: '#/components/schemas/QueryLeftOut' }
+
+    QueryGraph:
+      type: object
+      required: [nodes, edges, totalNodes, truncated, edgesTruncated, edgesCounted, leftOut, references, unresolved]
+      properties:
+        nodes:
+          type: array
+          maxItems: 500
+          items: { $ref: '#/components/schemas/GraphNode' }
+        edges:
+          type: array
+          maxItems: 5000
+          items: { $ref: '#/components/schemas/GraphEdge' }
+        totalNodes:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The elements of the answer that `external` and `test` leave.
+        truncated: { type: boolean, description: '`nodes` holds fewer than `totalNodes`.' }
+        edgesTruncated: { type: boolean, description: Some edges between the answered nodes were left out. }
+        edgesCounted:
+          type: boolean
+          description: >-
+            `false` where the edges were too much to read or to work out in time: `edges` is then empty, whatever the
+            nodes depend on.
+        leftOut: { $ref: '#/components/schemas/QueryLeftOut' }
+        references:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The references written in the revision, whatever the filters.
+        unresolved:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Those of `references` that stayed unresolved, so that no edge stands for them.
 
     ProblemDetail:
       type: object

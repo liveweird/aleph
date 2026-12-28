@@ -116,6 +116,13 @@ pub fn ids_inside(revision: i64, id: i64) -> Vec<i64> needs { sql.Db } fails { s
     ids_of(sql"WITH RECURSIVE inside AS (SELECT $id::integer AS id UNION ALL SELECT e.id FROM inside AS i CROSS JOIN LATERAL (SELECT e.id FROM elements AS e WHERE e.revision_id = ${hidden_revision(revision)} AND e.parent_id = i.id ORDER BY e.parent_id, e.id OFFSET 0) AS e) SELECT id FROM inside".query_as<IdRecord>()?)
 }
 
+/// What is inside each of these external elements, itself included, all in one statement, at most
+/// `limit` rows. One span for each id: theirs are no range.
+pub fn ids_inside_each(revision: i64, ids: [i64], limit: i64) -> Vec<HeldSpan> needs { sql.Db } fails { sql.Error } {
+    if ids.len == 0 { return [] }
+    sql"WITH RECURSIVE inside AS (SELECT n.id AS node, n.id AS id FROM unnest(CAST(${id_array(ids)} AS INTEGER[])) AS n(id) UNION ALL SELECT i.node, c.id FROM inside AS i CROSS JOIN LATERAL (SELECT e.id FROM elements AS e WHERE e.revision_id = ${hidden_revision(revision)} AND e.parent_id = i.id ORDER BY e.parent_id, e.id OFFSET 0) AS c) SELECT node, id AS low, id AS high FROM inside LIMIT ${limit}".query_as<HeldSpan>()?
+}
+
 /// What a graph is asked to show and count.
 pub struct GraphFilter {
     /// The dependency categories, kinds and certainties counted; an empty list counts all.
