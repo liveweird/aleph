@@ -30,6 +30,12 @@ test "the url of origin is read as Git reads it" {
             // The first one counts, as it does for a fetch.
             "[remote \"origin\"]\n\turl = https://github.com/org/repo\n\turl = https://example.test/second\n",
             "[user]\n\tname = \"a \\\"b\\\"\\t\\\\\" ; x\n[remote \"origin\"]\n\turl = https://github.com/org/repo\n",
+            // The dotted form Git once wrote, in any case.
+            "[remote.origin]\n\turl = https://github.com/org/repo\n",
+            "[Remote.ORIGIN]\n\turl = https://github.com/org/repo\n",
+            // A comment after a blank that cuts no `@` off, and one inside quotes.
+            "[remote \"origin\"]\n\turl = https://github.com/org/repo # the main one\n",
+            "[remote \"origin\"]\n\turl = \"https://github.com/org/repo\" ;main\n",
         ] {
             assert proposed_from(config)? == SHOWN
         }
@@ -43,7 +49,8 @@ test "no origin, another remote, or one that is no web page proposes nothing" {
             "[core]\n\tbare = true\n",
             "[remote \"upstream\"]\n\turl = https://github.com/org/repo\n",
             "[remote \"Origin\"]\n\turl = https://github.com/org/repo\n",
-            "[remote.origin]\n\turl = https://github.com/org/repo\n",
+            "[remote.upstream]\n\turl = https://github.com/org/repo\n",
+            "[remote.origin \"other\"]\n\turl = https://github.com/org/repo\n",
             "[remote \"origin\"]\n\tpushurl = https://github.com/org/repo\n",
             "[remote \"origin\"]\n\turl = /srv/git/repo.git\n",
             "[remote \"origin\"]\n\turl = file:///srv/git/repo.git\n",
@@ -54,6 +61,50 @@ test "no origin, another remote, or one that is no web page proposes nothing" {
             assert proposed_from(config)? == "none"
         }
         assert proposal_of(mount()?) == .Missing
+    }
+}
+
+test "as in Git, an empty url and then a url gives that url" {
+    provide { std.sys.SystemFs } {
+        for config in [
+            "[remote \"origin\"]\n\turl =\n\turl = https://github.com/org/repo\n",
+            "[remote \"origin\"]\n\turl = https://example.test/earlier\n\turl =\n\turl = https://github.com/org/repo\n",
+            "[remote \"origin\"]\n\turl = https://example.test/earlier\n[remote.origin]\n\turl = \"\"\n\turl = https://github.com/org/repo\n",
+        ] {
+            assert proposed_from(config)? == SHOWN
+        }
+    }
+}
+
+test "as in Git, a url and then an empty url gives none" {
+    provide { std.sys.SystemFs } {
+        for config in [
+            "${PLAIN}\turl =\n",
+            "${PLAIN}\turl = \"\"\n",
+            "${PLAIN}[remote \"origin\"]\n\turl = # none\n",
+        ] {
+            assert proposed_from(config)? == "none"
+        }
+    }
+}
+
+test "a url that a comment may have cut in the middle of a password proposes nothing" {
+    provide { std.sys.SystemFs } {
+        for remote in [
+            // Git reads `https://bot:12/s3cr3t` out of the first two, which holds half the secret.
+            "https://bot:12/s3cr3t#x@github.com/org/repo",
+            "https://bot:12/s3cr3t;x@github.com/org/repo",
+            "https://bot:12/s3cr3t #x@github.com/org/repo",
+            "https://bot:12/s3cr3t\t; x@github.com/org/repo",
+            "https://bot:12/s3cr3t#more",
+            "https://bot:12/s3cr3t;more",
+            "\"https://bot:12/s3cr3t\"#x",
+        ] {
+            let proposal = proposal_of(configured("[remote \"origin\"]\n\turl = $remote\n")?)
+            assert proposal == .Unreadable
+        }
+        // Also in a url that would not count.
+        assert proposed_from("${PLAIN}\turl = https://bot:12/s3cr3t#x@github.com/org/repo\n")? == "unreadable"
     }
 }
 

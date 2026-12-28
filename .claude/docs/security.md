@@ -120,6 +120,9 @@ To link to the source control, the job reads the `url` of the remote `origin` fr
 - Only that file is opened, without following a link, and at most 256 KiB of it. `include` and `includeIf` are not
   followed and `insteadOf` is not applied. A larger file, a line that goes on in the next one or anything else that
   cannot be understood proposes no address.
+- Nor does a `url` of `origin` that a `#` or `;` cuts with no blank before it, or with an `@` in what is cut off. Git
+  reads `https://bot:12/s3cr3t` out of `https://bot:12/s3cr3t#x@host/repo`, which is half a password with no `@` left to
+  drop it by.
 - The userinfo is dropped in memory, before anything is written (`aleph.core.remote_web_address`). The remote as it was
   is neither stored nor logged, and no error text holds it. The log says only whether an address was found.
 - A stored address is `http://` or `https://`, a host, maybe a port, and a path, of a small set of ASCII characters: no

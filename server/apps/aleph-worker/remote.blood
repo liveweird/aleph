@@ -77,10 +77,12 @@ priv fn proposed_by(config: str) -> Proposal {
         }
         if at == line.len() || is_comment(line.byte(at)) { continue }
         let .Some(entry) = entry_of(line, at) else { return .Unreadable }
-        if !in_origin || entry.key != "url" || !(found is .None) { continue }
+        if !in_origin || entry.key != "url" { continue }
         // A `url` without a value is one Git refuses.
         let .Some(value) = entry.value else { return .Unreadable }
-        found = .Some(value.clone())
+        if value.doubtful { return .Unreadable }
+        // As in Git, an empty one forgets those before it, and otherwise the first counts.
+        if value.text == "" { found = .None } else if found is .None { found = .Some(value.text.clone()) }
     }
     match found {
         .Some(remote) => match aleph.core.remote_web_address(remote) {
@@ -93,7 +95,7 @@ priv fn proposed_by(config: str) -> Proposal {
 
 @derive(Copy)
 priv struct Header {
-    /// Whether it opens `[remote "origin"]`.
+    /// Whether it opens `[remote "origin"]`, or `[remote.origin]` as Git once wrote it.
     origin: bool,
     /// Where the line goes on.
     end: u64,
@@ -105,7 +107,8 @@ priv fn header_of(line: str) -> Option<Header> {
     while at < line.len() && (is_name_byte(line.byte(at)) || line.byte(at) == '.') { at += 1 }
     if at == 1 || at == line.len() { return .None }
     let name = std.text.ascii_lower_str(line[1..at].clone())
-    if line.byte(at) == ']' { return .Some(Header { origin: false, end: at + 1 }) }
+    // In the dotted form the case of the subsection does not count.
+    if line.byte(at) == ']' { return .Some(Header { origin: name == "remote.origin", end: at + 1 }) }
     let quote = blanks_end(line, at)
     if quote == at || quote == line.len() || line.byte(quote) != '"' { return .None }
     let subsection: Vec<u8> = []
@@ -123,11 +126,18 @@ priv fn header_of(line: str) -> Option<Header> {
     .Some(Header { origin, end: at + 2 })
 }
 
+priv struct Value {
+    text: str,
+    /// A comment cut it with no blank before the `#` or `;`, or cut off an `@`. What is left may
+    /// then be the start of a password, as of `https://bot:12/s3cr3t#x@host/repo`.
+    doubtful: bool,
+}
+
 priv struct Setting {
     /// In lower case, since Git does not tell the cases apart.
     key: str,
     /// `None` for a name alone on its line.
-    value: Option<str>,
+    value: Option<Value>,
 }
 
 /// `name` or `name = value` from `from` on.
@@ -147,15 +157,19 @@ priv fn entry_of(line: str, from: u64) -> Option<Setting> {
 /// A value as Git reads it: quoted in whole or in part, with its escapes, up to a comment. `None`
 /// for a quote that does not close, an escape Git does not know and a value that goes on in the next
 /// line.
-priv fn value_of(line: str, from: u64) -> Option<str> {
+priv fn value_of(line: str, from: u64) -> Option<Value> {
     let out: Vec<u8> = []
     // How much of `out` stays: blanks at the end do not, unless they were quoted.
     let kept: u64 = 0
     let quoted = false
+    let doubtful = false
     let at = blanks_end(line, from)
     while at < line.len() {
         let byte = line.byte(at)
-        if !quoted && is_comment(byte) { break }
+        if !quoted && is_comment(byte) {
+            doubtful = !is_blank(line.byte(at - 1)) || std.text.find_byte_in(line, at, line.len(), '@') < line.len()
+            break
+        }
         if byte == '"' {
             quoted = !quoted
         } else if byte == '\\' {
@@ -172,7 +186,7 @@ priv fn value_of(line: str, from: u64) -> Option<str> {
         at += 1
     }
     if quoted { return .None }
-    .Some(std.text.from_utf8_lossy(out.view_of()[0..kept]))
+    .Some(Value { text: std.text.from_utf8_lossy(out.view_of()[0..kept]), doubtful })
 }
 
 priv fn is_blank(byte: u8) -> bool { byte == ' ' || byte == '\t' || byte == '\r' }

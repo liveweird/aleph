@@ -111,7 +111,9 @@ the candidates and refused ones among them, the entries left out for their names
 
 Of a job it logs `job=<id>` and then `attempt=<n> claimed`, `problem=<code>`, `closed=<status>` or `ended=` with
 `published`, `released`, `cancelled`, `lost_lease`, `failed` or `abandoned`. `queue=unavailable` is logged once when the
-queue cannot be read, `lease=not_renewed` and `heartbeat=failed` for each write that failed. A job that gets through
+queue cannot be read, `lease=not_renewed` and `heartbeat=failed` for each write that failed. A job that has opened the
+repository logs `source_address=found`, `none` or `unreadable`: whether its `config` says where it is hosted, never the
+address. A job that gets through
 its two passes logs the counts of files, elements, references, notes and faults with the time of each pass, then
 `store_ms`, and for the history `history=<state> added= gone= history_ms=` and `history_rules=<done or not_done> rules_ms=`, then
 `changes=<done or not_done> changes_ms=` for the changes of each element. `cause=timeout`, `cause=constraint` or

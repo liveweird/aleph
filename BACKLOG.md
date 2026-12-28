@@ -272,6 +272,9 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   it. The theme entries already do this.
 - [new] **Cover more browser journeys.** Missing: the lockout message, an expired session, sorting and paging, the theme
   switcher, narrow screens, keyboard only, Firefox and WebKit.
+- [new] **Recognise the SSH host aliases of well-known hosts.** A remote through `ssh.github.com`, `altssh.gitlab.com` or
+  `altssh.bitbucket.org`, which hosts offer for SSH on port 443, is proposed as a web address at that name. It is not the
+  host of the web pages, and no family is known for it, so it gets no links.
 
 ## Rules (after comprehension and measurement)
 
