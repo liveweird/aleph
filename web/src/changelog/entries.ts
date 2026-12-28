@@ -10,6 +10,44 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    version: "0.9.0",
+    date: "2026-12-28",
+    en: `**Ask questions of the code in a query language**
+
+- **Press Query on the graph or on the elements,** write what you look for, and what it finds is drawn or listed. The
+  language is a small part of Cypher: \`MATCH (a:type)-[:depends]->(b:type), (b)-[:depends]->(a) RETURN a, b\` finds the
+  types that depend on each other both ways.
+- **What a query can ask:** what an element is, what is measured of it (complexity, changes, how many use it), what it
+  depends on and through how many steps, and what is missing, such as functions that nothing was found to call.
+- **The editor helps.** It suggests words, marks a mistake where it stands and says what is wrong. The examples are a
+  good start.
+- **The graph and the list lead to each other** with the same query, and the address holds it, so you can send it on.
+- **What an answer leaves out, it says**: test code and libraries, which are off at first, what was not counted, and that
+  a call not found is no proof that there is none. Dependencies that are only possible are not drawn until you switch
+  them on or the query asks for them.
+- **Everyone has their share of query time**: 10 seconds saved up, which fill again. Most queries take a few
+  milliseconds.
+
+There is no need to index your repositories again.`,
+    pl: `**Zadawaj kodowi pytania w języku zapytań**
+
+- **Naciśnij Zapytanie na grafie albo na liście elementów,** napisz, czego szukasz, a wynik zostanie narysowany albo
+  wypisany. Język to mała część Cyphera: \`MATCH (a:type)-[:depends]->(b:type), (b)-[:depends]->(a) RETURN a, b\`
+  znajduje typy, które zależą od siebie nawzajem.
+- **O co można pytać:** czym element jest, co o nim zmierzono (złożoność, zmiany, ilu go używa), od czego zależy i przez
+  ile kroków, a także czego brakuje, na przykład o funkcje, dla których nie znaleziono żadnego wywołania.
+- **Edytor pomaga.** Podpowiada słowa, zaznacza błąd tam, gdzie jest, i mówi, na czym polega. Dobrze zacząć od
+  przykładów.
+- **Graf i lista prowadzą do siebie nawzajem** z tym samym zapytaniem, a adres je zawiera, więc można go wysłać dalej.
+- **Co odpowiedź pomija, o tym mówi**: o kodzie testów i bibliotekach, które na początku są wyłączone, o tym, czego nie
+  policzono, i o tym, że nieznalezione wywołanie nie dowodzi, że go nie ma. Zależności tylko możliwe nie są rysowane,
+  dopóki ich nie włączysz albo zapytanie o nie nie poprosi.
+- **Każdy ma swój przydział czasu na zapytania**: 10 sekund zapasu, który się odnawia. Większość zapytań trwa kilka
+  milisekund.
+
+Nie trzeba ponownie indeksować repozytoriów.`,
+  },
+  {
     version: "0.8.0",
     date: "2026-12-28",
     en: `**Aleph reads TypeScript and JavaScript too**
