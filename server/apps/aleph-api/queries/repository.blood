@@ -118,31 +118,50 @@ priv const RESOLVED: i64 = 1
 priv const KEPT: i64 = 2
 priv const ELEMENT: i64 = 3
 
+/// Gives every statement that follows in this transaction `millis` to run, after which PostgreSQL
+/// cancels it (`sql.Error.Timeout`) and the transaction is spent. The connection has its own limit
+/// back afterwards.
+pub fn statement_time(millis: i64) needs { sql.Db } fails { sql.Error } {
+    // A limit of 0 would be none.
+    let limit = "${std.num.max(millis, 1)}"
+    let _ = sql"SELECT set_config('statement_timeout', ${limit}, TRUE)".scalar<str>()?
+}
+
+/// The answer of a plan inside a transaction of the caller that has run nothing yet. It takes the
+/// transaction's one snapshot, gives the statements their time and finds the revision, so what the
+/// caller reads next is of the same moment as the answer. A statement over its time fails with
+/// `sql.Error.Timeout`: this never answers `TooSlow`.
+pub fn query_in_transaction(revision: i64, plan: aleph.query.Plan, caps: QueryCaps) -> QueryOutcome needs { sql.Db } fails { sql.Error } {
+    let .Some(statement) = statement_of(revision, plan, caps.rows) else { return .NotBuilt }
+    answered_here(revision, plan, statement, caps, .Ids)?
+}
+
+priv fn answered_here(
+    revision: i64, plan: aleph.query.Plan, statement: sql.Query, caps: QueryCaps, asked: Asked,
+) -> QueryOutcome needs { sql.Db } fails { sql.Error } {
+    one_snapshot()?
+    statement_time(caps.millis)?
+    if find_revision(revision)? is .None { return .NoSuchRevision }
+    if asked is .Explain { return explained(statement)? }
+    let outcome = outcome_of(plan, caps.rows, statement.query_as<QueryRow>()?)
+    if !(asked is .Names) { return outcome }
+    match outcome {
+        .Found(found) => {
+            let names = element_names(revision, found.elements)?
+            .Found(QueryRows { elements: found.elements.clone(), stages: found.stages.clone(), names })
+        },
+        other => other,
+    }
+}
+
 priv fn answered_in_snapshot(
     revision: i64, plan: aleph.query.Plan, caps: QueryCaps, asked: Asked,
 ) -> QueryOutcome needs { sql.Db } fails { sql.Error } {
     let .Some(statement) = statement_of(revision, plan, caps.rows) else { return .NotBuilt }
-    // A limit of 0 would be none.
-    let millis = "${std.num.max(caps.millis, 1)}"
     // PostgreSQL cancels a statement that runs past the limit, which leaves its transaction spent: the
     // error goes out of the transaction, which is rolled back, and is turned into the refusal here.
     let answered: Result<QueryOutcome, sql.Error> = try sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> QueryOutcome {
-        provide { sql.InTx(tx.id()) } {
-            one_snapshot()?
-            // For this transaction alone: the connection has its own limit back after it.
-            let _ = sql"SELECT set_config('statement_timeout', ${millis}, TRUE)".scalar<str>()?
-            if find_revision(revision)? is .None { return .NoSuchRevision }
-            if asked is .Explain { return explained(statement)? }
-            let outcome = outcome_of(plan, caps.rows, statement.query_as<QueryRow>()?)
-            if !(asked is .Names) { return outcome }
-            match outcome {
-                .Found(found) => {
-                    let names = element_names(revision, found.elements)?
-                    .Found(QueryRows { elements: found.elements.clone(), stages: found.stages.clone(), names })
-                },
-                other => other,
-            }
-        }
+        provide { sql.InTx(tx.id()) } { answered_here(revision, plan, statement, caps, asked)? }
     })
     match answered {
         .Ok(outcome) => outcome,

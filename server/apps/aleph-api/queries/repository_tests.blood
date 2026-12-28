@@ -1278,6 +1278,34 @@ test "a query over a cap or over its time is refused, and nothing is cut" {
     }
 }
 
+@tag("db")
+test "a query inside a transaction leaves it at the query's moment, for what the caller reads next" {
+    let config: Option<sql.pg.PoolConfig> = provide { std.sys.SystemEnv } { query_pool("t_query_transaction") }
+    let .Some(pool) = config else { assert false; return }
+    let one: sql.pg.PoolConfig = pool.clone()
+    one.max_size = 1
+    provide { std.sys.Host, sql.pg.Open(one) } {
+        fresh_schema("t_query_transaction")?
+        let revision = query_revision("one")?
+        finish_query_world(revision, QueryDice { state: 1 }, 0, true)?
+        let own = sql"SHOW statement_timeout".scalar<str>()?
+        let .Some(all) = planned("MATCH (a:callable) RETURN a") else { assert false; return }
+        sql.tx_with(sql.TxMode.ReadOnly, |mut tx| {
+            provide { sql.InTx(tx.id()) } {
+                let answered = query_in_transaction(revision, all, standard_query_caps())?
+                let .Found(found) = answered else { assert false; return }
+                assert found.elements.len() == 12
+                assert sql"SELECT current_setting('transaction_isolation') || ', read only ' || current_setting('transaction_read_only')".scalar<str>()? == "repeatable read, read only on"
+                assert sql"SHOW statement_timeout".scalar<str>()? == "2s"
+                statement_time(600)?
+                assert sql"SHOW statement_timeout".scalar<str>()? == "600ms"
+            }
+        })?
+        assert sql"SHOW statement_timeout".scalar<str>()? == own
+        sql.exec_script("DROP SCHEMA t_query_transaction CASCADE")?
+    }
+}
+
 /// That `text` is answered where a stage may read `cap` rows, and with one fewer refused at `stage`.
 priv fn pinned(revision: i64, text: str, cap: i64, stage: u64, work: str) needs { sql.Db, std.test.Asserts } fails { sql.Error } {
     let .Some(plan) = planned(text) else { std.test.assert_eq("$text is not planned", false, true); return }

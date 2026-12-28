@@ -268,7 +268,39 @@ a client on this machine or on Docker's default bridge can reach the API, and th
 refused before anything is hashed. There is no limit per caller. Do not expose the API to a network you do not trust.
 
 A signed-in user can do the same with reads: the largest graph, or the places between two large modules, takes seconds,
-and nothing limits how often one user asks (`BACKLOG.md`).
+and nothing limits how often one user asks for those (`BACKLOG.md`). Queries are limited, below.
+
+## The query budget
+
+A query can be written to use all the time it is allowed, so each user has a limited time for `queryElements`
+(`apps/aleph-api/queries/budget.blood`). `checkQuery` reads no database and is not limited.
+
+- A user has up to 10 s, and 250 ms of it comes back each second: over a long run, a quarter of the API's time. It is
+  one budget for an account, whatever its sessions.
+- A request is let in while something is left. Before the first statement of its query it is charged 4 s, the whole time
+  of a request, and afterwards it gets back what it did not use, measured on a monotonic clock from before the
+  transaction to after it. So from a full budget one user can take about 17 s of the API at once: 13 s of requests that
+  each give back the rest, and one more that uses the whole 4 s.
+- A refusal by the query is given back like an answer: a revision that is not there costs its lookup, and a query that
+  is too broad or too slow the time it took. So is a checked query that gets no SQL, a fault found before its statement
+  runs.
+- A request that is cancelled, or ends in a database error, keeps the whole charge, also where no statement ran.
+- With nothing left the answer is 429, `urn:aleph:problem:query-budget-spent`, with the seconds to wait in
+  `Retry-After`. No statement of the query has run by then.
+- A request that is refused before it is charged costs nothing: no session, a bad id or parameter, a body that is no
+  query, a query that does not check clean.
+- The counts are in memory, one entry for each user with less than the full 10 s, so there are never more than there
+  are accounts. A restart forgets them.
+
+**What it leaves open.** It is for each account, so several accounts have several budgets, and it does not cover the
+other reads. It bounds time only: the temporary files and the memory of the database have no limit (`BACKLOG.md`). A
+cancelled statement can run on in the database for the rest of its own limit, at most 2 s. Who uses their time up is not
+recorded.
+
+**The words of a query** reach no log. A problem's `detail` holds none, and a query writes nothing to the audit trail.
+They reach the database as bound values, and the stack's PostgreSQL is told to log no such value
+(`log_parameter_max_length=0` and `log_parameter_max_length_on_error=0` in `docker-compose.yaml`), so a statement it
+cancels is logged with its placeholders. The message of a finding repeats words of the query and is never logged.
 
 ## Accounts
 

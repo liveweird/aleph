@@ -4,8 +4,9 @@ A small, read-only subset of openCypher, as in Toadie, over one revision. A quer
 it are in `decisions.md` (2026-12-28).
 
 **What exists.** `server/pkg/aleph/query` reads a query, checks it and plans it. `apps/aleph-api/queries` turns a plan
-into SQL, which the `query` command of `aleph-api` runs (`operations.md`); the HTTP API and the web follow. The package
-is pure (`caps: []`) and names no language: the kinds of the plugins are handed to it as data.
+into SQL, which the `query` command of `aleph-api` runs (`operations.md`), and serves it over HTTP: a query is checked,
+and the elements it returns are listed ("The API"). The graph of a result and the web follow. The package is pure
+(`caps: []`) and names no language: the kinds of the plugins are handed to it as data.
 
 | Function | Gives |
 |---|---|
@@ -253,6 +254,43 @@ too, and was read through the whole revision for each id (4 s where the index by
 connection, so nothing grows without bound, but 10,000 different queries then kept 64 of them, 30 to 46 MB in the
 PostgreSQL backend against 4.6 MB, and pushed the API's own out of the cache. Unprepared, a query is parsed each time,
 on the order of a millisecond for an ordinary one.
+
+## The API
+
+`apps/aleph-api/queries/management.blood`. The contract is `openapi/documentation.yaml`.
+
+| Operation | Takes | Answers |
+|---|---|---|
+| `checkQuery`, `POST /api/v1/query/check` | `{query}` | `{diagnostics, absence, measures}` |
+| `queryElements`, `POST /api/v1/revisions/{id}/query/elements` | `{query}`; in the URL `page`, `pageSize`, `sort`, `external`, `test` | a page of the elements of the result, `total`, `leftOut {external, test}` |
+
+Both are for every signed-in user and change nothing. They are `POST` because Blood's server refuses a request head over
+8 KiB, and 2,000 letters of three bytes each are 18,000 bytes written into a URL.
+
+- **`checkQuery`** needs no revision and reads no database. A text that does not check clean is a 200 with the findings,
+  no absence and no measures.
+- **`sort`** takes what `listElements` takes, and is by id without one.
+- **`external` and `test`** show with `true` that alone, with `false` the rest, and without the parameter both. `total`
+  counts what both leave. `leftOut` counts what each drops by itself: an element that both drop counts in both, and it
+  is 0 without the parameter.
+- **One moment.** The page is read in the transaction that ran the query. The query has its 2 s, then the statement of
+  the counts 600 ms and that of the page's rows 1 s, all under the 4 s of a request. The ids of the result go back to
+  PostgreSQL as one array (`indexing.md`, "What the queries need").
+- **Query time** is limited for each user (`security.md`, "The query budget"). A revision that is not there costs its
+  lookup.
+
+| `type`, after `urn:aleph:problem:` | Status | When |
+|---|---|---|
+| `query-invalid` | 400 | The text does not parse or check. `detail` names the code, line and column of the first finding and no word of the query |
+| `query-too-broad` | 400 | A stage comes to more than `MAX_QUERY_ROWS` rows |
+| `query-too-slow` | 400 | The query ran past its 2 s, the counts past 600 ms or the rows of the page past 1 s |
+| `query-budget-spent` | 429 | The caller's query time is used up. `Retry-After` says for how many seconds |
+
+A 400 without a type of its own is a malformed request: an id, a parameter, or a body that is no `{query}`. A fault of
+the server, such as a checked query that gets no plan or no SQL, is a 500 that names only the fault.
+
+The codes, features and measures are the names of the variants of `pkg/aleph/query` in upper snake case. A test holds
+the lists of the contract to the server's.
 
 ## What is refused
 

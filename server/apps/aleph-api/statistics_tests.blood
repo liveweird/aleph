@@ -73,6 +73,9 @@ priv fn seed_large_measures(revision: i64) needs { sql.Db } fails { sql.Error } 
     let _ = sql"INSERT INTO element_measures (revision_id, element_id, own_cognitive, cyclomatic, depth, in_passed, constructs, constructs_with_points, construct_lines, construct_levels, construct_points, construct_roles, construct_passed) SELECT revision_id, id, cognitive, 2, 1, 0, 1, 1, CAST('{7}' AS INTEGER[]), CAST('{0}' AS INTEGER[]), CAST('{1}' AS INTEGER[]), CAST('{1}' AS SMALLINT[]), CAST('{f}' AS BOOLEAN[]) FROM elements WHERE revision_id = ${revision} AND category = 'CALLABLE' AND cognitive > 0".exec()?
     let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) SELECT revision_id, 'cognitive.product', CAST(cognitive AS TEXT), count(*) FROM elements WHERE revision_id = ${revision} AND category = 'CALLABLE' AND cognitive IS NOT NULL GROUP BY revision_id, cognitive".exec()?
     let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES (${revision}, 'measures', '1')".exec()?
+    // A history for every callable, which the sorts by it read.
+    let _ = sql"INSERT INTO element_changes (revision_id, element_id, changes, recent, fixes, unknown, hotspot, reaching, recent_reaching, reached) SELECT revision_id, id, id % 97, (id % 11) * 700, 0, 0, (id * 97) % 1001, NULL, NULL, NULL FROM elements WHERE revision_id = ${revision} AND category = 'CALLABLE'".exec()?
+    let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES (${revision}, 'changes', '1')".exec()?
 }
 
 /// What the reads of one revision answered: those that failed, and every body in order.
@@ -118,6 +121,29 @@ priv fn read_paths(revision: i64) -> Vec<str> {
     ]
 }
 
+/// Queries of the query language, each with the parameters of its page: the statement of the query,
+/// the tally of its ids and the page of them, sorted by a column, by the history and by id.
+priv fn query_reads() -> Vec<(str, str)> {
+    [
+        ("sort=-cognitive", "MATCH (f:callable) WHERE f.cognitive > 15 RETURN f"),
+        ("sort=name&pageSize=100&external=false", "MATCH (t:type) RETURN t"),
+        ("sort=-changes&page=100", "MATCH (e) RETURN e"),
+        ("test=false", "MATCH (a:callable)-[:calls]->(t:type {name: 'e3'}) RETURN a"),
+    ]
+}
+
+/// What each of the answers of [[large_reads]] is of.
+priv fn read_names(revision: i64) -> Vec<str> {
+    let names = read_paths(revision)
+    for (params, text) in query_reads() { names.push("query ?$params: $text") }
+    names
+}
+
+/// A read that lists nothing would agree with itself whatever it left out.
+priv fn lists_nothing(body: str) -> bool {
+    std.text.contains(body, "\"total\":0}") || std.text.contains(body, "\"total\":0,")
+}
+
 /// Every read of the revision that joins its tables.
 priv fn large_reads(revision: i64, token: str) -> Answers needs { http.App } {
     let failed: Vec<str> = []
@@ -125,8 +151,15 @@ priv fn large_reads(revision: i64, token: str) -> Answers needs { http.App } {
     for path in read_paths(revision) {
         let res = send(.Get, path, token, "")
         let body: str = res.body_text() ?? ""
-        // A read that lists nothing would agree with itself whatever it left out.
-        if res.status != 200 || std.text.contains(body, "\"total\":0}") { failed.push("${res.status} ${path}") }
+        if res.status != 200 || lists_nothing(body) { failed.push("${res.status} ${path}") }
+        bodies.push(body)
+    }
+    for (params, text) in query_reads() {
+        let res = send(.Post, "/api/v1/revisions/${revision}/query/elements?$params", token, query_body(text))
+        let body: str = res.body_text() ?? ""
+        // A sort by the history that lists no history would show nothing about reading it.
+        let historyless = params.starts_with("sort=-changes") && !std.text.contains(body, "\"changes\":{")
+        if res.status != 200 || lists_nothing(body) || historyless { failed.push("${res.status} query ?$params") }
         bodies.push(body)
     }
     Answers { failed: std.text.join(failed, "; "), bodies }
@@ -134,7 +167,7 @@ priv fn large_reads(revision: i64, token: str) -> Answers needs { http.App } {
 
 /// The reads of the revision whose answers differ.
 priv fn differing(revision: i64, found: Answers, wanted: Answers) -> str {
-    let paths = read_paths(revision)
+    let paths = read_names(revision)
     let out: Vec<str> = []
     for i in 0..paths.len() {
         if found.bodies[i] != wanted.bodies[i] { out.push(paths[i].clone()) }
@@ -158,7 +191,7 @@ test "the reads of a revision stay quick and whole without its statistics and wi
     provide { std.sys.Host, sql.pg.Open(loading) } {
         fresh_schema("t_statistics")?
         // Nothing but this test may take statistics.
-        for table in ["elements", "element_measures", "dependencies", "dependency_rollups", "unresolved_references"] {
+        for table in ["elements", "element_changes", "element_measures", "dependencies", "dependency_rollups", "unresolved_references"] {
             sql.exec_script("ALTER TABLE ${table} SET (autovacuum_enabled = false)")?
         }
         let admin = add_admin("admin@example.test")?
@@ -167,7 +200,7 @@ test "the reads of a revision stay quick and whole without its statistics and wi
         second = seeded_revision(job_target("two", admin)?, admin, "READY", true)?
         seed_large(first)?
     }
-    let analyze = "ANALYZE elements; ANALYZE element_measures; ANALYZE dependencies; ANALYZE dependency_rollups; ANALYZE unresolved_references"
+    let analyze = "ANALYZE elements; ANALYZE element_changes; ANALYZE element_measures; ANALYZE dependencies; ANALYZE dependency_rollups; ANALYZE unresolved_references"
     let never = Answers { failed: "", bodies: [] }
     let stale = Answers { failed: "", bodies: [] }
     // Statistics have never been taken.

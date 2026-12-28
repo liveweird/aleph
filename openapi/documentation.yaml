@@ -70,6 +70,7 @@ tags:
   - name: index-jobs
   - name: revisions
   - name: kinds
+  - name: query
 
 paths:
   /api/v1/login:
@@ -609,6 +610,36 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/KindList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+
+  /api/v1/query/check:
+    post:
+      tags: [query]
+      operationId: checkQuery
+      summary: Check a query
+      description: |
+        Any signed-in user. Says what is wrong with a query of the query language, or, for one with nothing wrong, what
+        its answer is to say about it. It needs no revision and reads nothing: the words of a query are those of the
+        language and of the plugins, as `listKinds` gives them. It runs nothing and costs none of the caller's query
+        time.
+
+        A query that is wrong is a `200` with `diagnostics`, not a `400`: the first fault that keeps the text from being
+        read, or else every other one, at most 50, in the order of the text. `400` is a body that is not one.
+
+        It is a `POST` because a query does not fit the request line. It changes nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/QueryText' }
+      responses:
+        '200':
+          description: What the query is
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/QueryCheck' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
@@ -1159,6 +1190,56 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
+  /api/v1/revisions/{id}/query/elements:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    post:
+      tags: [query]
+      operationId: queryElements
+      summary: List the elements a query returns
+      description: |
+        Any signed-in user. Runs a query of the query language over a revision and answers one page of the elements it
+        returns, each once. A revision that is not there, or not readable, is `404`.
+
+        It is a `POST` because a query does not fit the request line, and so that a query stays out of logs of
+        addresses. It changes nothing in the revision; it uses some of the caller's query time.
+
+        - The answer is shown through `external` and `test`, which leave out elements after the query has run: a
+          pattern of the query matches them all the same. `total` counts what is left, and `leftOut` says how many
+          elements of the whole answer each of the two drops, so one that both drop counts in both.
+        - Sortable fields and their order are those of `listElements`; one of them. Default is `id`; `id` ascending is
+          always appended as a deterministic tiebreaker.
+        - `400` with a `type` of its own says that the query is wrong, too broad or too slow (`QueryRefused`).
+
+        **Query time.** Each user has up to 10 s of query time saved up and gets 250 ms back each second: over a long
+        run a quarter of the time, and from a full budget about 17 s of requests one after another. A request is let in
+        while some is left, and is charged the time its query and page take; one for a revision that is not there costs
+        that lookup. One that is cancelled or ends in a database error is charged 4 s, all the time a request has. With
+        none left the answer is `429`, and `Retry-After` says when some is back. A request refused before its query
+        runs, such as one with a query that does not check, is not charged.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Sort'
+        - $ref: '#/components/parameters/ExternalFilter'
+        - $ref: '#/components/parameters/TestFilter'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/QueryText' }
+      responses:
+        '200':
+          description: A page of the elements the query returns
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/QueryElementPage' }
+        '400': { $ref: '#/components/responses/QueryRefused' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/QueryBudgetSpent' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -1330,6 +1411,28 @@ components:
       description: >-
         The job has ended: it cannot be cancelled. The problem's `type` is
         `urn:aleph:problem:index-job-finished`.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ProblemDetail' }
+    QueryRefused:
+      description: >-
+        The request was refused. A problem with a `type` is about the query: `urn:aleph:problem:query-invalid` when it
+        does not parse or check (`detail` says the line and column of the first fault, without a word of the query;
+        `checkQuery` says what is wrong), `urn:aleph:problem:query-too-broad` when a step of it comes to more rows than
+        an answer may have, `urn:aleph:problem:query-too-slow` when it runs past its time. One without a `type` of its
+        own is a malformed request: an id, a query parameter or a body that is not one. Clients decide by `type`, never
+        by `detail`.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ProblemDetail' }
+    QueryBudgetSpent:
+      description: >-
+        The caller's query time is used up. The problem's `type` is `urn:aleph:problem:query-budget-spent`.
+      headers:
+        Retry-After:
+          required: true
+          description: Seconds until some query time is back.
+          schema: { type: integer, minimum: 1 }
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/ProblemDetail' }
@@ -2922,6 +3025,109 @@ components:
           minimum: 0
           description: >-
             Those of `references` that stayed unresolved, so that no edge stands for them.
+
+    QueryText:
+      type: object
+      required: [query]
+      properties:
+        query:
+          type: string
+          maxLength: 2000
+          description: >-
+            A query of the query language. At most 2,000 UTF-16 code units, so a character above U+FFFF counts as two;
+            a longer one is refused as `TOO_LONG`.
+
+    QueryDiagnosticCode:
+      type: string
+      description: What kind of fault it is.
+      enum:
+        [SYNTAX, UNSUPPORTED, TOO_LONG, TOO_MANY, BAD_RANGE, UNKNOWN_LABEL, UNKNOWN_EDGE_TYPE,
+         UNKNOWN_PROPERTY, UNKNOWN_CERTAINTY, UNKNOWN_VARIABLE, UNKNOWN_VALUE, DUPLICATE_VARIABLE, WRONG_TYPE,
+         NOTHING_RETURNED]
+
+    QueryDiagnosticFeature:
+      type: string
+      description: What exactly, where the code alone does not say it.
+      enum:
+        [EXPECTED_TOKEN, EXPECTED_VARIABLE, EXPECTED_NAME, EXPECTED_PROPERTY, EXPECTED_VALUE, EXPECTED_STRING,
+         EXPECTED_END, RESERVED_VARIABLE, BROKEN_ARROW, UNCLOSED_STRING, UNCLOSED_NAME, UNCLOSED_COMMENT,
+         ILLEGAL_CHARACTER, BAD_ESCAPE, NUMBER_OUT_OF_RANGE, WRITE, CALL, WITH, UNWIND, UNION, ORDER_BY, SKIP,
+         LIMIT, OPTIONAL_MATCH, CASE, XOR, PARAMETER, FUNCTION, PATH_VARIABLE, EDGE_VARIABLE, UNDIRECTED_EDGE,
+         PROJECTION, REGEX, NESTED_EXISTS, EXISTS_MATCH, PATTERN_PREDICATE, SEVERAL_LABELS, NODE_WHERE,
+         EDGE_PROPERTY, PATH_IN_EXISTS, CONSTANT_CONDITION, LOWER_BOUND, CONTAINS_BOUNDS, CONTAINS_MIXED,
+         CONTAINS_CERTAINTY, PATH_ENDS, DISCONNECTED, EXISTS_START, QUERY_TEXT, STRING_LITERAL, QUOTED_NAME,
+         NODE_PATTERNS, VARIABLES, NESTING, LIST_VALUES, PATH_STEPS, QUERY_STEPS, BOUND_IN_EXISTS,
+         TEXT_PROPERTY, NUMBER_PROPERTY, BOOLEAN_PROPERTY]
+
+    QueryMeasure:
+      type: string
+      description: A family of measures a revision may lack (`RevisionMeasures`).
+      enum:
+        [COMPLEXITY, FAN, CHANGES, REACH]
+
+    QueryDiagnostic:
+      type: object
+      required: [code, message, line, column, endLine, endColumn]
+      properties:
+        code: { $ref: '#/components/schemas/QueryDiagnosticCode' }
+        feature: { $ref: '#/components/schemas/QueryDiagnosticFeature' }
+        subject:
+          type: string
+          description: >-
+            The word of the query the fault is about, such as an unknown label, or what was expected. It is the
+            caller's own text: show it as plain text.
+        suggestion: { type: string, description: What may have been meant instead of `subject`. }
+        message:
+          type: string
+          description: The fault in English, for a plain answer. It can repeat `subject`.
+        line: { type: integer, format: int64, minimum: 1, description: 'Where the fault starts. A line ends at a line feed.' }
+        column: { type: integer, format: int64, minimum: 1, description: In UTF-16 code units. }
+        endLine: { type: integer, format: int64, minimum: 1 }
+        endColumn: { type: integer, format: int64, minimum: 1, description: The place after the last character. }
+
+    QueryCheck:
+      type: object
+      required: [diagnostics, absence, measures]
+      properties:
+        diagnostics:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/QueryDiagnostic' }
+          description: Empty for a query with nothing wrong.
+        absence:
+          type: boolean
+          description: >-
+            The query asks for something that is not there, such as what nothing calls. An answer then says that none
+            was found, which is not that there is none. `false` while there are `diagnostics`.
+        measures:
+          type: array
+          items: { $ref: '#/components/schemas/QueryMeasure' }
+          description: >-
+            The measures the query reads. A revision without one of them has no value for it, so a condition on it
+            holds for nothing. Empty while there are `diagnostics`.
+
+    QueryLeftOut:
+      type: object
+      required: [external, test]
+      properties:
+        external: { type: integer, format: int64, minimum: 0, description: Elements the `external` parameter drops. 0 without it. }
+        test: { type: integer, format: int64, minimum: 0, description: Elements the `test` parameter drops. 0 without it. }
+
+    QueryElementPage:
+      type: object
+      required: [items, page, pageSize, total, leftOut]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ElementSummary' }
+        page: { $ref: '#/components/schemas/PageNumber' }
+        pageSize: { $ref: '#/components/schemas/PageSizeValue' }
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The elements of the answer that `external` and `test` leave, before pagination.
+        leftOut: { $ref: '#/components/schemas/QueryLeftOut' }
 
     ProblemDetail:
       type: object

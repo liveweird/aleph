@@ -1,0 +1,119 @@
+namespace aleph_api
+
+/// What the user has left at `now`.
+priv fn left_of(b: QueryBudget, user: i64, now: u64) -> i64 { b.held(user, now).left }
+
+priv fn taken(mut b: QueryBudget, user: i64, now: u64) -> bool { b.take(user, now) is .None }
+
+/// Sets what a user had left at `now`, below zero included.
+priv fn standing(mut b: QueryBudget, user: i64, left: i64, now: u64) {
+    b.users.insert(user, Allowance { left, since: now })
+}
+
+test "a user starts with the full budget and each request takes its charge before it runs" {
+    let b = QueryBudget.new()
+    assert left_of(b, 1, 5_000) == QUERY_BUDGET_MILLIS
+    assert taken(mut b, 1, 5_000)
+    assert left_of(b, 1, 5_000) == 6_000
+    assert taken(mut b, 1, 5_000)
+    assert taken(mut b, 1, 5_000)
+    // It may go below zero by what one charge is more than what was left.
+    assert left_of(b, 1, 5_000) == -2_000
+    assert b.take(1, 5_000) == .Some(9)
+    // A request that is refused takes nothing.
+    assert left_of(b, 1, 5_000) == -2_000
+}
+
+test "what a request did not use is given back, and what it used over its charge is taken" {
+    let b = QueryBudget.new()
+    assert taken(mut b, 1, 0)
+    b.settle(1, 30, 0)
+    assert left_of(b, 1, 0) == 9_970
+    assert taken(mut b, 1, 0)
+    b.settle(1, 4_500, 0)
+    assert left_of(b, 1, 0) == 5_470
+    // Nothing is saved beyond the budget, and a full one needs no entry.
+    assert taken(mut b, 1, 100_000)
+    b.settle(1, 0, 100_000)
+    assert left_of(b, 1, 100_000) == QUERY_BUDGET_MILLIS
+    assert b.users.len() == 0
+}
+
+test "a request that gives nothing back has paid in full" {
+    let b = QueryBudget.new()
+    assert taken(mut b, 1, 0)
+    assert taken(mut b, 1, 0)
+    assert taken(mut b, 1, 0)
+    assert !taken(mut b, 1, 0)
+}
+
+test "a quarter of a second of query time comes back each second, up to the budget" {
+    let b = QueryBudget.new()
+    standing(mut b, 1, 0, 1_000)
+    assert left_of(b, 1, 1_000) == 0
+    assert left_of(b, 1, 2_000) == 250
+    assert left_of(b, 1, 5_000) == 1_000
+    assert left_of(b, 1, 40_999) == 9_999
+    assert left_of(b, 1, 41_000) == QUERY_BUDGET_MILLIS
+    assert left_of(b, 1, 1_000_000_000) == QUERY_BUDGET_MILLIS
+    assert left_of(b, 1, std.u64.MAX) == QUERY_BUDGET_MILLIS
+    standing(mut b, 1, -3_999, 0)
+    assert left_of(b, 1, 16_000) == 1
+}
+
+test "time too short for a whole millisecond is kept, not lost to requests in between" {
+    let b = QueryBudget.new()
+    standing(mut b, 1, 0, 0)
+    // Every 3 ms: less than the 4 that give one millisecond back.
+    for i in 1..1_001 { b.settle(1, QUERY_CHARGE_MILLIS, i * 3) }
+    assert left_of(b, 1, 3_000) == 750
+}
+
+test "the wait is in whole seconds, rounded up, and at least one" {
+    let b = QueryBudget.new()
+    standing(mut b, 1, 0, 0)
+    assert b.take(1, 0) == .Some(1)
+    standing(mut b, 1, -249, 0)
+    assert b.take(1, 0) == .Some(1)
+    standing(mut b, 1, -250, 0)
+    assert b.take(1, 0) == .Some(2)
+    // The time gone by counts, to the millisecond.
+    assert b.take(1, 4) == .Some(1)
+    standing(mut b, 1, -3_999, 0)
+    assert b.take(1, 0) == .Some(16)
+    // After the wait it is let in.
+    assert b.take(1, 16_000) == .None
+}
+
+test "one millisecond left lets a request in" {
+    let b = QueryBudget.new()
+    standing(mut b, 1, 1, 0)
+    assert taken(mut b, 1, 0)
+    assert left_of(b, 1, 0) == -3_999
+}
+
+test "users are counted apart, and entries that are full again are dropped" {
+    let b = QueryBudget.new()
+    for _i in 0..3 { assert taken(mut b, 1, 0) }
+    assert !taken(mut b, 1, 0)
+    assert taken(mut b, 2, 0)
+    assert left_of(b, 2, 0) == 6_000
+    assert b.users.len() == 2
+    // The second user is full again after 16 seconds, the first is not.
+    assert taken(mut b, 3, 16_000)
+    assert b.users.len() == 2
+    assert b.users.contains(1) && b.users.contains(3) && !b.users.contains(2)
+    assert taken(mut b, 4, 100_000)
+    assert b.users.len() == 1
+}
+
+test "a clock that stands behind gives nothing back and takes nothing" {
+    let b = QueryBudget.new()
+    standing(mut b, 1, 100, 10_000)
+    assert left_of(b, 1, 0) == 100
+    standing(mut b, 2, 0, 10_000)
+    assert b.take(2, 0) == .Some(1)
+    assert left_of(b, 1, 0) == 100
+    b.settle(1, QUERY_CHARGE_MILLIS, 0)
+    assert left_of(b, 1, 10_000) == 100
+}

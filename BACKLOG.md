@@ -181,6 +181,8 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Give the worker and the database no way out.** Neither needs the network. If Blood's PostgreSQL driver speaks
   over a Unix socket, both can run with `network_mode: none`.
 - [new] **Limit the memory of the API.** Only the worker has a limit.
+- [new] **Record who uses up their query time.** An audit event with the user's id and nothing of the query, at most
+  once per user in a while.
 - [new] **Limit the walk up the scopes of an element from outside.** It recurses once for each level, and how deep the
   names of a library nest is chosen by the repository that imports them.
 - [new] **Test the analysis with files built to be slow or deep.** A file whose resolution is slow, with its time
@@ -220,9 +222,6 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Limit the heavy reads of one signed-in user.** The API answers one request at a time, so a loop over the
   largest graph or the places between two modules keeps it from everyone else, and a statement that ran past the 4
   seconds of its request runs on in the database for up to 5.
-- [new] **Limit how much query time one signed-in user can take.** Any query can be written to use its whole 2 seconds,
-  and the API answers one request at a time. Needed before the query language is reachable over HTTP by people who do
-  not trust each other.
 - [new] **Limit the temporary files and memory of the database.** Neither has a limit in the Compose stack, and PostgreSQL
   writes the whole text of a statement it cancels to its log, up to half a megabyte for the largest query.
 - [new] **Keep the element reads quick in a revision without statistics.** At 400,000 elements one element then takes

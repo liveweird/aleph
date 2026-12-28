@@ -1,0 +1,587 @@
+/// The operations of the query language through the app: who may call them, what they refuse and how,
+/// the pages, the budget, and the words the contract lists.
+namespace aleph_api
+
+@derive(std.Json, Copy)
+priv struct AnswerLeftOutBody {
+    external: i64,
+    @std.Json(rename: "test") test_code: i64,
+}
+
+@derive(std.Json)
+priv struct AnswerBody {
+    items: Vec<IdBody>,
+    total: i64,
+    @std.Json(rename: "leftOut") left_out: AnswerLeftOutBody,
+}
+
+@derive(std.Json)
+priv struct RefusalBody {
+    @std.Json(rename: "type", omit_empty) kind: Option<str>,
+    @std.Json(omit_empty) detail: Option<str>,
+}
+
+priv fn query_body(text: str) -> str { std.json.encode(QueryTextRequest { query: text.clone() }) }
+
+priv fn body_of(res: http.TestRes) -> str {
+    let body: str = try { res.body_text()? } catch {
+        std.Malformed { .. } => return "unreadable",
+    }
+    body
+}
+
+/// The status of a refusal with its `type` and its `detail`, where it has them.
+priv fn refusal_line(res: http.TestRes) -> str {
+    let read: Option<RefusalBody> = try res.json<RefusalBody>()
+    let .Some(problem) = read else { return "${res.status} unreadable" }
+    "${res.status} ${problem.kind ?? "-"} ${problem.detail ?? "-"}"
+}
+
+/// The ids of a page of an answer, the total and what the two switches leave out:
+/// `4,7 of 12, left out 0+0`, external then test. A refusal is its [[refusal_line]].
+priv fn answer_line(res: http.TestRes) -> str {
+    if res.status != 200 { return refusal_line(res) }
+    let read: Option<AnswerBody> = try res.json<AnswerBody>()
+    let .Some(page) = read else { return "unreadable" }
+    let ids: Vec<str> = []
+    for item in page.items.view_of() { ids.push("${item.id}") }
+    let joined = std.text.join(ids, ",")
+    "${joined} of ${page.total}, left out ${page.left_out.external}+${page.left_out.test_code}"
+}
+
+priv fn asked(revision: i64, params: str, token: str, text: str) -> str needs { http.App } {
+    answer_line(send(.Post, "/api/v1/revisions/${revision}/query/elements${params}", token, query_body(text)))
+}
+
+/// What `checkQuery` says of a text.
+priv fn checked_line(token: str, text: str) -> str needs { http.App } {
+    let res = send(.Post, "/api/v1/query/check", token, query_body(text))
+    "${res.status} ${body_of(res)}"
+}
+
+/// `text` with a comment behind it that brings it to `units` UTF-16 code units, filled with `letter`,
+/// which counts `per` of them.
+priv fn padded(text: str, units: u64, letter: str, per: u64) -> str {
+    // The query is ASCII, so its bytes are its units.
+    let out = "$text //"
+    let at = out.len()
+    while at + per <= units {
+        out.push(letter)
+        at += per
+    }
+    while at < units {
+        out.push("x")
+        at += 1
+    }
+    out
+}
+
+/// That the callables of the revision, sorted by `field` both ways, come from a query as they come from
+/// the list of elements, with both switches off and on.
+priv fn assert_sorted_as_listed(revision: i64, token: str, field: str) needs { http.App, std.test.Asserts } {
+    for sort in [field.clone(), "-$field"] {
+        for switches in ["", "&external=false&test=false"] {
+            let params = "pageSize=7&page=2&sort=$sort$switches"
+            let listed = send(.Get, "/api/v1/revisions/${revision}/elements?category=CALLABLE&$params", token, "")
+            let queried = send(.Post, "/api/v1/revisions/${revision}/query/elements?$params", token, query_body("MATCH (c:callable) RETURN c"))
+            let list = body_of(listed)
+            let answer = body_of(queried)
+            std.test.assert_eq("$params: $answer", listed.status == 200 && queried.status == 200 && list.len() > 100 && answer.starts_with(list[0..list.len() - 1]), true)
+        }
+    }
+}
+
+/// Three patterns around the hub of [[hub_revision]].
+priv const STAR: str = "MATCH (a)-[:calls]->(h {name: 'hub'}), (b)-[:calls]->(h), (c)-[:calls]->(h) RETURN a, b, c"
+
+/// A revision in which 80 callables call one: [[STAR]] comes to 512,000 rows from 81 elements.
+priv fn hub_revision(admin: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    let wide = seeded_revision(job_target("wide", admin)?, admin, "READY", true)?
+    sample_element(wide, 0, -1, "kotlin.function", "hub", "q.hub", false, false)?
+    for id in 1..81 {
+        sample_element(wide, id.to_i64(), -1, "kotlin.function", "caller$id", "q.caller$id", false, false)?
+        sample_dependency(wide, id.to_i64(), 0, "kotlin.calls", "EXACT", 1, "{1}")?
+    }
+    derive_columns(wide)?
+    wide
+}
+
+@tag("db")
+test "a signed-in user checks a query and runs it, nobody else does" {
+    let .Some(config) = provide { std.sys.SystemEnv } { query_pool("t_query_who") } else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_query_who")?
+        let revision = query_revision("one")?
+        finish_query_world(revision, QueryDice { state: 1 }, 0, true)?
+        let admin = sql"SELECT id FROM users WHERE email = 'admin@example.test'".scalar<i64>()?
+        let member = add_person("Person", "person@example.test")?
+        let text = "MATCH (c:callable {name: 'total'}) RETURN c"
+        for token in [session_of(admin)?, session_of(member)?] {
+            assert asked(revision, "", token, text) == "4,7 of 2, left out 0+0"
+            assert checked_line(token, text) == "200 {\"diagnostics\":[],\"absence\":false,\"measures\":[]}"
+        }
+        assert asked(revision, "", "none", text) == "401 - Sign in to continue"
+        assert checked_line("none", text).starts_with("401 ")
+        // Who is not signed in learns nothing of what a body should be.
+        assert send(.Post, "/api/v1/query/check", "none", "{not json").status == 401
+        sql.exec_script("DROP SCHEMA t_query_who CASCADE")?
+    }
+}
+
+@tag("db")
+test "a body that is no query is a plain 400, and no text of one ends the process" {
+    let .Some(config) = provide { std.sys.SystemEnv } { query_pool("t_query_bodies") } else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_query_bodies")?
+        let revision = query_revision("one")?
+        finish_query_world(revision, QueryDice { state: 1 }, 0, true)?
+        let token = session_of(add_person("Person", "person@example.test")?)?
+        let elements = "/api/v1/revisions/${revision}/query/elements"
+        for body in ["", "{not json", "{}", "[]", "\"MATCH\"", "{\"query\": 7}", "{\"query\": null}", "{\"other\": \"x\"}"] {
+            for path in ["/api/v1/query/check", elements.clone()] {
+                let res = send(.Post, path, token, body)
+                std.test.assert_eq("$path $body: ${refusal_line(res)}", refusal_line(res) == "400 - The body must be a query", true)
+            }
+        }
+        // Escapes that make no character, bytes that are no text, and nesting far beyond any query: each
+        // is answered, and the process is there for the next.
+        let deep = std.text.repeat("[", 200_000)
+        for body in [
+            "{\"query\": \"MATCH (a:\\ud800) RETURN a\"}", "{\"query\": \"MATCH (a:\\udc00\\ud800) RETURN a\"}", "{\"query\": \"MATCH (a)\\u0000 RETURN a\"}",
+            "{\"query\": \"\\ud800\"}", "{\"query\": \"'\\\\ud800\"}", "{\"more\": $deep, \"query\": \"x\"}", "{\"query\": $deep}",
+        ] {
+            for path in ["/api/v1/query/check", elements.clone()] {
+                let status = send(.Post, path, token, body).status
+                std.test.assert_eq("$path: $status", status == 200 || status == 400, true)
+            }
+        }
+        let bytes: Vec<u8> = std.slice.to_vec<u8>("{\"query\": \"MATCH (a:callable) RETURN a \"}")
+        bytes[bytes.len() - 3] = 255u8
+        let broken = http.call_req(http.TestReq.post(elements).bearer(token).header("Content-Type", "application/json").body_bytes(bytes))
+        assert broken.status == 400
+        assert asked(revision, "", token, "MATCH (c:callable {name: 'total'}) RETURN c") == "4,7 of 2, left out 0+0"
+        sql.exec_script("DROP SCHEMA t_query_bodies CASCADE")?
+    }
+}
+
+@tag("db")
+test "a query is checked: its faults with their places, and what its answer is to say" {
+    let .Some(config) = provide { std.sys.SystemEnv } { query_pool("t_query_check") } else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_query_check")?
+        let token = session_of(add_person("Person", "person@example.test")?)?
+        assert checked_line(token, "MATCH (a:typ) RETURN a") == "200 {\"diagnostics\":[{\"code\":\"UNKNOWN_LABEL\",\"subject\":\"typ\",\"suggestion\":\"type\",\"message\":\"there is no label `typ`\",\"line\":1,\"column\":10,\"endLine\":1,\"endColumn\":13}],\"absence\":false,\"measures\":[]}"
+        assert checked_line(token, "MATCH (a)\nRETURN a LIMIT 1") == "200 {\"diagnostics\":[{\"code\":\"UNSUPPORTED\",\"feature\":\"LIMIT\",\"message\":\"LIMIT is not supported\",\"line\":2,\"column\":10,\"endLine\":2,\"endColumn\":15}],\"absence\":false,\"measures\":[]}"
+        // Each finding, in the order of the text, and nothing about the answer of a query that is wrong.
+        let two = checked_line(token, "MATCH (a:typ) WHERE a.fanIn = 0 AND a.nam = 'x' RETURN a")
+        assert two.contains("\"code\":\"UNKNOWN_LABEL\"") && two.contains("\"code\":\"UNKNOWN_PROPERTY\"") && two.ends_with("\"absence\":false,\"measures\":[]}")
+        assert checked_line(token, "MATCH (f:callable) WHERE NOT EXISTS { (f)<-[:calls]-() } RETURN f") == "200 {\"diagnostics\":[],\"absence\":true,\"measures\":[]}"
+        assert checked_line(token, "MATCH (f:callable) WHERE f.hotspot > 1 AND f.reaching > 0 AND f.fanIn = 0 RETURN f") == "200 {\"diagnostics\":[],\"absence\":true,\"measures\":[\"COMPLEXITY\",\"FAN\",\"CHANGES\",\"REACH\"]}"
+        assert checked_line(token, padded("MATCH (a) RETURN a", 2_000, "ż", 1)) == "200 {\"diagnostics\":[],\"absence\":false,\"measures\":[]}"
+        assert checked_line(token, padded("MATCH (a) RETURN a", 2_001, "ż", 1)).contains("\"code\":\"TOO_LONG\",\"feature\":\"QUERY_TEXT\"")
+        // A character above U+FFFF counts two units.
+        assert checked_line(token, padded("MATCH (a) RETURN a", 2_000, "𝒳", 2)).contains("\"diagnostics\":[]")
+        assert checked_line(token, padded("MATCH (a) RETURN a", 2_001, "𝒳", 2)).contains("\"code\":\"TOO_LONG\"")
+        assert checked_line(token, "").contains("\"feature\":\"EXPECTED_TOKEN\"")
+        sql.exec_script("DROP SCHEMA t_query_check CASCADE")?
+    }
+}
+
+@tag("db")
+test "the elements of an answer come in pages, sorted as the list of elements sorts them" {
+    let .Some(config) = provide { std.sys.SystemEnv } { query_pool("t_query_pages") } else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_query_pages")?
+        let revision = query_revision("one")?
+        finish_query_world(revision, QueryDice { state: 1 }, 0, true)?
+        let token = session_of(add_person("Person", "person@example.test")?)?
+        let callables = "MATCH (c:callable) RETURN c"
+        // Twelve callables, 30 and 31 external, 18 and 19 test code.
+        assert asked(revision, "", token, callables) == "4,7,10,11,13,14,18,19,25,26,30,31 of 12, left out 0+0"
+        assert asked(revision, "?pageSize=5", token, callables) == "4,7,10,11,13 of 12, left out 0+0"
+        assert asked(revision, "?pageSize=5&page=3", token, callables) == "30,31 of 12, left out 0+0"
+        assert asked(revision, "?page=9", token, callables) == " of 12, left out 0+0"
+        assert asked(revision, "?sort=name", token, callables) == "18,30,11,13,14,19,26,31,25,10,4,7 of 12, left out 0+0"
+        assert asked(revision, "?sort=-name&pageSize=4&page=2", token, callables) == "31,26,19,14 of 12, left out 0+0"
+        // What has no history comes last.
+        assert asked(revision, "?sort=-changes", token, callables) == "26,7,25,14,13,11,10,19,18,4,30,31 of 12, left out 0+0"
+        // The two switches, and both leftOut numbers.
+        assert asked(revision, "?external=false", token, callables) == "4,7,10,11,13,14,18,19,25,26 of 10, left out 2+0"
+        assert asked(revision, "?test=false", token, callables) == "4,7,10,11,13,14,25,26,30,31 of 10, left out 0+2"
+        assert asked(revision, "?external=false&test=false", token, callables) == "4,7,10,11,13,14,25,26 of 8, left out 2+2"
+        assert asked(revision, "?external=true", token, callables) == "30,31 of 2, left out 10+0"
+        assert asked(revision, "?test=true", token, callables) == "18,19 of 2, left out 0+10"
+        // One that both drop counts in both.
+        assert asked(revision, "?external=true&test=true", token, callables) == " of 0, left out 10+10"
+        assert asked(revision, "?sort=name", token, "MATCH (c:callable {name: 'nobody'}) RETURN c") == " of 0, left out 0+0"
+
+        // Every sort, both ways, gives the rows and the order of the list of elements.
+        for field in ELEMENT_SORTS { assert_sorted_as_listed(revision, token, field) }
+
+        // Rows of history without the component that says they count: neither list sorts by them.
+        let admin = sql"SELECT id FROM users WHERE email = 'admin@example.test'".scalar<i64>()?
+        let bare = seeded_revision(job_target("bare", admin)?, admin, "READY", true)?
+        seed_query_world(bare)?
+        finish_query_world(bare, QueryDice { state: 1 }, 0, false)?
+        assert sql"SELECT count(*) FROM element_changes WHERE revision_id = ${bare} AND changes > 0".scalar<i64>()? > 0
+        assert asked(bare, "?sort=-changes", token, callables) == "4,7,10,11,13,14,18,19,25,26,30,31 of 12, left out 0+0"
+        for field in ["changes", "recentChanges", "hotspot", "recentReaching"] { assert_sorted_as_listed(bare, token, field) }
+
+        for params in ["?page=0", "?pageSize=101", "?sort=size", "?sort=name,id", "?external=maybe", "?test=1", "?test=true&test=true"] {
+            let answer = asked(revision, params, token, callables)
+            std.test.assert_eq("$params: $answer", answer.starts_with("400 - "), true)
+        }
+        assert asked(revision + 1_000, "", token, callables) == "404 - No such revision"
+        assert answer_line(send(.Post, "/api/v1/revisions/abc/query/elements", token, query_body(callables))).starts_with("400 - The id")
+        sql.exec_script("DROP SCHEMA t_query_pages CASCADE")?
+    }
+}
+
+@tag("db")
+test "a query that is wrong, too deep, too broad or too slow is refused by a type of its own" {
+    let .Some(config) = provide { std.sys.SystemEnv } { query_pool("t_query_refusals") } else { assert false; return }
+    let .Some(second) = provide { std.sys.SystemEnv } { query_pool("t_query_refusals") } else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(30), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_query_refusals")?
+        let revision = query_revision("one")?
+        finish_query_world(revision, QueryDice { state: 1 }, 0, true)?
+        let token = session_of(add_person("Person", "person@example.test")?)?
+        let invalid = "400 urn:aleph:problem:query-invalid The query is not one the server takes: "
+        // The place of the first finding, and no word of the query.
+        assert asked(revision, "", token, "MATCH (a:Zebra) RETURN a") == "${invalid}UNKNOWN_LABEL at line 1, column 10"
+        assert asked(revision, "", token, "MATCH (a)\nWHERE a.zebra = 'Secret' AND a.quagga = 1 RETURN a") == "${invalid}UNKNOWN_PROPERTY at line 2, column 9"
+        assert asked(revision, "", token, "MATCH (a) WHERE a.name = 'Secret RETURN a") == "${invalid}SYNTAX at line 1, column 26"
+        assert asked(revision, "", token, "MATCH (a) DELETE a") == "${invalid}UNSUPPORTED at line 1, column 11"
+        assert asked(revision, "", token, padded("MATCH (a:callable) RETURN a", 2_001, "x", 1)).starts_with("${invalid}TOO_LONG")
+        assert asked(revision, "", token, padded("MATCH (c:callable {name: 'total'}) RETURN c", 2_000, "ż", 1)) == "4,7 of 2, left out 0+0"
+        assert asked(revision, "", token, padded("MATCH (c:callable {name: 'total'}) RETURN c", 2_000, "𝒳", 2)) == "4,7 of 2, left out 0+0"
+
+        // The deepest nesting that is taken is answered, one level more is refused.
+        let deep = aleph.query.MAX_NESTING
+        assert asked(revision, "", token, "MATCH (a:callable) WHERE ${std.text.repeat("NOT ", deep)}a.test RETURN a") == "18,19 of 2, left out 0+0"
+        assert asked(revision, "", token, "MATCH (a:callable) WHERE ${std.text.repeat("NOT ", deep + 1)}a.test RETURN a").starts_with("${invalid}TOO_MANY")
+        assert checked_line(token, largest_query()).contains("\"diagnostics\":[]")
+        let largest = asked(revision, "", token, largest_query())
+        std.test.assert_eq(largest, largest.contains(" of ") || largest.starts_with("400 urn:aleph:problem:query-too-"), true)
+
+        let wide = hub_revision(add_admin("other@example.test")?)?
+        assert asked(wide, "", token, STAR) == "400 urn:aleph:problem:query-too-broad A step of the query comes to more than 300000 rows: narrow the query"
+
+        // A statement held up by a lock runs past the query's two seconds, and then the page's.
+        sql.tx_write(|mut tx| {
+            provide { sql.InTx(tx.id()) } { let _ = sql"LOCK TABLE dependencies IN ACCESS EXCLUSIVE MODE".exec()? }
+            provide { sql.pg.Open(second), AlephApp(std.time.seconds(30), .None, route_table(), AuthPolicy {}, []) } {
+                let slow = "400 urn:aleph:problem:query-too-slow The query takes too long to answer: narrow the query"
+                assert asked(revision, "", token, "MATCH (a)-[:calls]->(b {name: 'total'}) RETURN a") == slow
+            }
+        })?
+        let .Some(third) = provide { std.sys.SystemEnv } { query_pool("t_query_refusals") } else { assert false; return }
+        sql.tx_write(|mut tx| {
+            // Nothing before the page reads this table.
+            provide { sql.InTx(tx.id()) } {
+                let _ = sql"LOCK TABLE files IN ACCESS EXCLUSIVE MODE".exec()?
+                let _ = sql"LOCK TABLE element_changes IN ACCESS EXCLUSIVE MODE".exec()?
+            }
+            provide { sql.pg.Open(third), AlephApp(std.time.seconds(30), .None, route_table(), AuthPolicy {}, []) } {
+                let started = std.sys.Clock.now()
+                let answer = asked(revision, "?sort=-changes", token, "MATCH (c:callable {name: 'total'}) RETURN c")
+                let millis = (std.sys.Clock.now() - started) / 1_000_000
+                std.test.assert_eq("$answer after $millis ms", answer.starts_with("400 urn:aleph:problem:query-too-slow "), true)
+                // The rows of the page have 1 s: more than the counts' 600 ms, less than the query's 2 s.
+                std.test.assert_eq("after $millis ms", millis >= 900 && millis < 1_900, true)
+            }
+        })?
+        sql.exec_script("DROP SCHEMA t_query_refusals CASCADE")?
+    }
+}
+
+@tag("db")
+test "a user whose query time is used up gets 429 before any of the query is run, others go on" {
+    let .Some(config) = provide { std.sys.SystemEnv } { query_pool("t_query_budget") } else { assert false; return }
+    let .Some(second) = provide { std.sys.SystemEnv } { query_pool("t_query_budget") } else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory } {
+        fresh_schema("t_query_budget")?
+        let revision = query_revision("one")?
+        finish_query_world(revision, QueryDice { state: 1 }, 0, true)?
+        let person = add_person("Person", "person@example.test")?
+        let token = session_of(person)?
+        let again = session_of(person)?
+        let other = session_of(add_person("Other", "second@example.test")?)?
+        let text = "MATCH (a)-[:calls]->(b:callable {name: 'total'}) RETURN b"
+        let path = "/api/v1/revisions/${revision}/query/elements"
+        sql.tx_write(|mut tx| {
+            provide { sql.InTx(tx.id()) } { let _ = sql"LOCK TABLE revisions IN ACCESS EXCLUSIVE MODE".exec()? }
+            // The API gives a request one second here, which a query waiting for the lock runs past.
+            provide { sql.pg.Open(second), AlephApp(std.time.seconds(1), .None, route_table(), AuthPolicy {}, []) } {
+                // A cancelled request has paid in full, so the third takes what is left.
+                for _i in 0..3 { assert send(.Post, path, token, query_body(text)).status == 503 }
+                let started = std.sys.Clock.now()
+                let refused = send(.Post, path, token, query_body(text))
+                let millis = (std.sys.Clock.now() - started) / 1_000_000
+                assert refused.status == 429
+                assert refusal_line(refused).starts_with("429 urn:aleph:problem:query-budget-spent Your queries have used up their time: try again in ")
+                let wait = refused.header("Retry-After") ?? ""
+                std.test.assert_eq("Retry-After $wait after $millis ms", wait.len() == 1 && wait != "0", true)
+                // No statement of the query ran: it would have waited for the lock.
+                std.test.assert_eq("after $millis ms", millis < 500, true)
+                // The time is the account's, whichever of its sessions asks.
+                assert again != token && send(.Post, path, again, query_body(text)).status == 429
+                // Nor was the revision looked for, which one that is not there shows.
+                assert send(.Post, "/api/v1/revisions/${revision + 1_000}/query/elements", token, query_body(text)).status == 429
+                // What runs nothing is not held back, and nor is anybody else.
+                assert checked_line(token, text).starts_with("200 ")
+                assert send(.Post, path, token, query_body("MATCH (a:typ) RETURN a")).status == 400
+                assert send(.Post, path, other, query_body(text)).status == 503
+            }
+        })?
+        // A request that is answered gets back what it did not use: twenty in a row are all let in.
+        provide { AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+            for _i in 0..20 { assert asked(revision, "", token, "MATCH (c:callable {name: 'total'}) RETURN c") == "4,7 of 2, left out 0+0" }
+        }
+        sql.exec_script("DROP SCHEMA t_query_budget CASCADE")?
+    }
+}
+
+@tag("db")
+test "a refused query gives back the time it did not use, one that fails gives back none" {
+    let .Some(config) = provide { std.sys.SystemEnv } { query_pool("t_query_refunds") } else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(30), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_query_refunds")?
+        let revision = query_revision("one")?
+        finish_query_world(revision, QueryDice { state: 1 }, 0, true)?
+        let wide = hub_revision(add_admin("other@example.test")?)?
+        let token = session_of(add_person("Person", "person@example.test")?)?
+        let text = "MATCH (c:callable {name: 'total'}) RETURN c"
+        // Without the refund the third of these would take the last of the time, and the fourth be refused.
+        for _i in 0..5 { assert asked(revision + 1_000, "", token, text) == "404 - No such revision" }
+        for _i in 0..5 { assert asked(wide, "", token, STAR).starts_with("400 urn:aleph:problem:query-too-broad ") }
+        assert asked(revision, "", token, text) == "4,7 of 2, left out 0+0"
+
+        // A fault of the database, which is no timeout: the query's statement finds no table.
+        let failing = session_of(add_person("Other", "second@example.test")?)?
+        sql.exec_script("ALTER TABLE elements RENAME TO elements_away")?
+        for _i in 0..3 {
+            let status = send(.Post, "/api/v1/revisions/${revision}/query/elements", failing, query_body(text)).status
+            std.test.assert_eq("$status", status == 500, true)
+        }
+        assert asked(revision, "", failing, text).starts_with("429 urn:aleph:problem:query-budget-spent ")
+        sql.exec_script("ALTER TABLE elements_away RENAME TO elements")?
+        sql.exec_script("DROP SCHEMA t_query_refunds CASCADE")?
+    }
+}
+
+@tag("db")
+test "a page that times out and a cancelled request leave the pool's only connection fit for the next" {
+    let .Some(config) = provide { std.sys.SystemEnv } { query_pool("t_query_reuse") } else { assert false; return }
+    // Holds the locks. It finds no table unless told where one is, so a request on it would fail.
+    let .Some(locker) = provide { std.sys.SystemEnv } { query_pool("public") } else { assert false; return }
+    let one: sql.pg.PoolConfig = config.clone()
+    one.max_size = 1
+    provide { std.sys.Host, sql.pg.Open(one), std.tasks.PoolTasks, AuditMemory } {
+        fresh_schema("t_query_reuse")?
+        let revision = query_revision("one")?
+        finish_query_world(revision, QueryDice { state: 1 }, 0, true)?
+        let token = session_of(add_person("Person", "person@example.test")?)?
+        let text = "MATCH (c:callable {name: 'total'}) RETURN c"
+        let path = "/api/v1/revisions/${revision}/query/elements"
+        let own = sql"SHOW statement_timeout".scalar<str>()?
+        // None of those the query and its page set.
+        std.test.assert_eq(own.clone(), own != "600ms" && own != "1s" && own != "2s", true)
+        let connection = sql"SELECT pg_backend_pid()".scalar<i64>()?
+
+        provide { AlephApp(std.time.seconds(30), .None, route_table(), AuthPolicy {}, []) } {
+            provide { sql.pg.Open(locker.clone()) } {
+                sql.tx_write(|mut tx| {
+                    provide { sql.InTx(tx.id()) } { let _ = sql"LOCK TABLE t_query_reuse.element_changes IN ACCESS EXCLUSIVE MODE".exec()? }
+                    assert asked(revision, "?sort=-changes", token, text).starts_with("400 urn:aleph:problem:query-too-slow ")
+                })?
+            }
+            assert sql"SELECT pg_backend_pid()".scalar<i64>()? == connection
+            assert sql"SHOW statement_timeout".scalar<str>()? == own
+            assert asked(revision, "?sort=-changes", token, text) == "7,4 of 2, left out 0+0"
+            assert sql"SHOW statement_timeout".scalar<str>()? == own
+        }
+        // The request is given one second here, less than the query's statement may wait.
+        provide { AlephApp(std.time.seconds(1), .None, route_table(), AuthPolicy {}, []) } {
+            provide { sql.pg.Open(locker) } {
+                sql.tx_write(|mut tx| {
+                    provide { sql.InTx(tx.id()) } { let _ = sql"LOCK TABLE t_query_reuse.revisions IN ACCESS EXCLUSIVE MODE".exec()? }
+                    assert send(.Post, path, token, query_body(text)).status == 503
+                })?
+            }
+            assert asked(revision, "", token, text) == "4,7 of 2, left out 0+0"
+            assert sql"SHOW statement_timeout".scalar<str>()? == own
+        }
+        sql.exec_script("DROP SCHEMA t_query_reuse CASCADE")?
+    }
+}
+
+@tag("db")
+test "a query writes no audit event, and no line of the log holds a word of it" {
+    let .Some(config) = provide { std.sys.SystemEnv } { query_pool("t_query_silent") } else { assert false; return }
+    let .Some(second) = provide { std.sys.SystemEnv } { query_pool("t_query_silent") } else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory } {
+        fresh_schema("t_query_silent")?
+        let revision = query_revision("one")?
+        finish_query_world(revision, QueryDice { state: 1 }, 0, true)?
+        let wide = hub_revision(add_admin("other@example.test")?)?
+        let token = session_of(add_person("Person", "person@example.test")?)?
+        // Every text holds the marker, as a literal and, where it is refused for it, as a label.
+        let text = "MATCH (c:callable) WHERE c.name <> 'Zyzzyva7' RETURN c"
+        let path = "/api/v1/revisions/${revision}/query/elements"
+        provide { std.sys.Stdio.Capture } {
+            provide { AlephApp(std.time.seconds(30), .None, route_table(), AuthPolicy {}, []) } {
+                assert checked_line(token, text).starts_with("200 ")
+                assert checked_line(token, "MATCH (a:Zyzzyva7) RETURN a").starts_with("200 ")
+                assert asked(revision, "", token, text).contains(" of 12,")
+                assert asked(revision, "", token, "MATCH (a:Zyzzyva7) RETURN a").starts_with("400 ")
+                assert asked(revision + 1_000, "", token, text).starts_with("404 ")
+                let broad = asked(wide, "", token, "MATCH (a)-[:calls]->(h {name: 'hub'}), (b)-[:calls]->(h), (c)-[:calls]->(h) WHERE a.name <> 'Zyzzyva7' RETURN a, b, c")
+                assert broad.starts_with("400 urn:aleph:problem:query-too-broad ")
+                // A fault of the database, until the time is used up.
+                sql.exec_script("ALTER TABLE elements RENAME TO elements_away")?
+                for _i in 0..3 { assert send(.Post, path, token, query_body(text)).status == 500 }
+                assert send(.Post, path, token, query_body(text)).status == 429
+                sql.exec_script("ALTER TABLE elements_away RENAME TO elements")?
+            }
+            // A cancelled request.
+            sql.tx_write(|mut tx| {
+                provide { sql.InTx(tx.id()) } { let _ = sql"LOCK TABLE revisions IN ACCESS EXCLUSIVE MODE".exec()? }
+                provide { sql.pg.Open(second), AlephApp(std.time.seconds(1), .None, route_table(), AuthPolicy {}, []) } {
+                    assert send(.Post, path, token, query_body(text)).status == 503
+                }
+            })?
+            // The fault and the cancelled request left their lines, so there is a log to look in.
+            let log = std.sys.Stdio.Capture.stderr_text()?
+            assert log.contains("op=queryElements error=") && log.contains("op=queryElements error=timeout")
+            std.test.assert_eq(log.clone(), std.text.lower(log).contains("zyzzyva7"), false)
+        }
+        std.test.assert_eq("audit events", AuditTrail.lines().len(), 0u64)
+        sql.exec_script("DROP SCHEMA t_query_silent CASCADE")?
+    }
+}
+
+/// The callables of the revision that pass `condition`, all on one page.
+priv fn passing(revision: i64, token: str, condition: str) -> str needs { http.App } {
+    asked(revision, "?pageSize=100", token, "MATCH (a:callable) WHERE ${condition} RETURN a")
+}
+
+@tag("db")
+test "a number beyond what a column holds is compared as a number, on every property that is one" {
+    let .Some(config) = provide { std.sys.SystemEnv } { query_pool("t_query_numbers") } else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(30), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_query_numbers")?
+        let revision = query_revision("one")?
+        finish_query_world(revision, QueryDice { state: 1 }, 6, true)?
+        let token = session_of(add_person("Person", "person@example.test")?)?
+        let most = "9223372036854775807"
+        let least = "-9223372036854775808"
+        let none = " of 0, left out 0+0"
+        for property in ["size", "lines", "depIn", "depOut", "unresolved", "cognitive", "fanIn", "fanOut", "changes", "reaching", "recentChanges", "recentReaching", "hotspot"] {
+            let p = "a.$property"
+            let measured = passing(revision, token, "$p IS NOT NULL")
+            let zero = passing(revision, token, "$p = 0")
+            std.test.assert_eq("$property: $measured", measured.ends_with(", left out 0+0") && measured != none, true)
+            for (condition, wanted) in [
+                ("$p = $most", none.clone()), ("$p = $least", none.clone()), ("$p > $most", none.clone()), ("$p < $least", none.clone()),
+                ("$p > 3000000000", none.clone()), ("$p < -3000000000", none.clone()),
+                ("$p <> $most", measured.clone()), ("$p <= $most", measured.clone()), ("$p >= $least", measured.clone()),
+                ("$p < 3000000000", measured.clone()), ("$p > -3000000000", measured.clone()),
+                ("$p IN [$most, $least, 3000000000, 0]", zero.clone()), ("$p IN [$most, $least]", none.clone()),
+            ] {
+                let found = passing(revision, token, condition.clone())
+                std.test.assert_eq("$condition: $found, not $wanted", found == wanted, true)
+            }
+            for value in [most.clone(), least.clone(), "3000000000"] {
+                let mapped = asked(revision, "", token, "MATCH (a:callable {$property: $value}) RETURN a")
+                std.test.assert_eq("{$property: $value}: $mapped", mapped == none, true)
+            }
+            // At a node that a walk comes to, and in a condition about two.
+            let walked = asked(revision, "", token, "MATCH (b)-[:calls]->(a:callable) WHERE $p > $most OR b.size = $least RETURN a")
+            std.test.assert_eq("$property walked: $walked", walked == none, true)
+        }
+        // A decimal with more digits than any number type of the column or of Blood holds.
+        let tiny = "0.${std.text.repeat("0", 900)}1"
+        let huge = "${std.text.repeat("9", 900)}.5"
+        for property in ["recentChanges", "recentReaching", "hotspot"] {
+            let p = "a.$property"
+            assert passing(revision, token, "$p < $huge") == passing(revision, token, "$p IS NOT NULL")
+            assert passing(revision, token, "$p > $huge") == none
+            assert passing(revision, token, "$p < $tiny") == passing(revision, token, "$p = 0")
+            assert passing(revision, token, "$p > $tiny") == passing(revision, token, "$p > 0")
+            assert passing(revision, token, "$p IN [$huge, $tiny]") == none
+        }
+        // One more than the largest is no number of the language.
+        assert passing(revision, token, "a.size = 9223372036854775808").starts_with("400 urn:aleph:problem:query-invalid ")
+        sql.exec_script("DROP SCHEMA t_query_numbers CASCADE")?
+    }
+}
+
+/// The variants of an enum of `source`, as the contract words them.
+priv fn declared_words(source: str, name: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let inside = false
+    for line in std.text.split_views(source, "\n") {
+        let text: str = std.text.trim(line)
+        if text == "pub enum $name {" {
+            inside = true
+            continue
+        }
+        if !inside || std.text.starts_with(text, "//") { continue }
+        if text == "}" { break }
+        words.push(contract_word(text))
+    }
+    words
+}
+
+/// The words of the enum of the schema `name` in the contract.
+priv fn listed_words(spec: str, name: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let found = false
+    let inside = false
+    for line in std.text.split_views(spec, "\n") {
+        if line == "    $name:" {
+            found = true
+            continue
+        }
+        if !found { continue }
+        let text: str = std.text.trim(line)
+        if text == "enum:" {
+            inside = true
+            continue
+        }
+        if !inside { continue }
+        for part in std.text.split_views(std.text.replace(std.text.replace(text, "[", ""), "]", ""), ",") {
+            let word: str = std.text.trim(part)
+            if word != "" { words.push(word) }
+        }
+        if std.text.ends_with(text, "]") { break }
+    }
+    words
+}
+
+priv fn sorted_words(move words: Vec<str>) -> str {
+    words.sort()
+    std.text.join(words, " ")
+}
+
+test "a word of the contract is the variant's name in upper snake case" {
+    assert contract_word("Code.Syntax") == "SYNTAX"
+    assert contract_word("Code.UnknownEdgeType") == "UNKNOWN_EDGE_TYPE"
+    assert contract_word("Feature.ExistsStart") == "EXISTS_START"
+    assert contract_word("Changes") == "CHANGES"
+}
+
+test "the contract lists the codes, features and measures of the server, no more and no less" {
+    provide { std.sys.SystemFs } {
+        let spec = std.text.from_utf8_lossy(std.sys.Fs.read("../openapi/documentation.yaml")?)
+        let ast = std.text.from_utf8_lossy(std.sys.Fs.read("pkg/aleph/query/ast.blood")?)
+        let checks = std.text.from_utf8_lossy(std.sys.Fs.read("pkg/aleph/query/checks.blood")?)
+        for (source, name, schema, least) in [(ast.clone(), "Code", "QueryDiagnosticCode", 14u64), (ast, "Feature", "QueryDiagnosticFeature", 40u64), (checks, "Measure", "QueryMeasure", 4u64)] {
+            let declared = declared_words(source, name)
+            let many = declared.len()
+            std.test.assert_eq("$name: $many", many >= least, true)
+            std.test.assert_eq("$name", sorted_words(listed_words(spec, schema)), sorted_words(declared))
+        }
+    }
+}

@@ -132,15 +132,81 @@ pub fn count_elements(revision: i64, filter: ElementFilter) -> i64 needs { sql.D
     sql"SELECT count(*) FROM elements AS e WHERE e.revision_id = $revision ${conditions}".scalar<i64>()?
 }
 
-/// The ids of the page are chosen first, so that only its rows are read whole.
-pub fn page_of_elements(revision: i64, filter: ElementFilter, page: PageRequest) -> Vec<ElementRecord> needs { sql.Db } fails { sql.Error } {
-    let conditions = sql.join_queries(element_conditions(filter), " ")
+/// Whether the sort reads what the history says of an element.
+priv fn sorted_by_history(page: PageRequest) -> bool {
+    let field = page.sort[0].field.clone()
+    field == "changes" || field == "recentChanges" || field == "hotspot" || field == "recentReaching"
+}
+
+/// The rows of one page. `chosen` gives `revision_id` and `id` of every element of the list from
+/// `elements` as `e`, with `element_changes` as `c` where the sort reads it. The ids of the page are
+/// chosen first, so that only its rows are read whole.
+priv fn page_rows(revision: i64, chosen: sql.Query, page: PageRequest) -> Vec<ElementRecord> needs { sql.Db } fails { sql.Error } {
     let limit = page.page_size.to_i64()
     let offset = (page.page - 1).to_i64() * limit
-    let field = page.sort[0].field.clone()
+    sql"SELECT ${sql.frag(ELEMENT_COLUMNS)} FROM (${chosen} ORDER BY ${element_order(page.sort[0])} LIMIT ${limit} OFFSET ${offset}) AS chosen JOIN elements AS e ON e.revision_id = chosen.revision_id AND e.id = chosen.id ${sql.frag(ELEMENT_JOINS)} ${changes_join(revision)} ORDER BY ${element_order(page.sort[0])}".query_as<ElementRecord>()?
+}
+
+pub fn page_of_elements(revision: i64, filter: ElementFilter, page: PageRequest) -> Vec<ElementRecord> needs { sql.Db } fails { sql.Error } {
+    let conditions = sql.join_queries(element_conditions(filter), " ")
     // Read only when they sort the list.
-    let counted = if field == "changes" || field == "recentChanges" || field == "hotspot" || field == "recentReaching" { changes_join(revision) } else { sql.frag("") }
-    sql"SELECT ${sql.frag(ELEMENT_COLUMNS)} FROM (SELECT e.revision_id, e.id FROM elements AS e ${counted} WHERE e.revision_id = $revision ${conditions} ORDER BY ${element_order(page.sort[0])} LIMIT ${limit} OFFSET ${offset}) AS chosen JOIN elements AS e ON e.revision_id = chosen.revision_id AND e.id = chosen.id ${sql.frag(ELEMENT_JOINS)} ${changes_join(revision)} ORDER BY ${element_order(page.sort[0])}".query_as<ElementRecord>()?
+    let counted = if sorted_by_history(page) { changes_join(revision) } else { sql.frag("") }
+    page_rows(revision, sql"SELECT e.revision_id, e.id FROM elements AS e ${counted} WHERE e.revision_id = $revision ${conditions}", page)?
+}
+
+// The elements of an answer that is known by its ids, such as that of a query, which can be hundreds
+// of thousands. `ids` is one array value ([[id_array]]) and each statement reads it in one pass:
+// PostgreSQL probes the primary key for the values, or filters one read of the revision by a hash of
+// them, never once for each row (`.claude/docs/indexing.md`, "The page of a query's result").
+
+/// Which of such an answer is shown: test code and what is declared outside the repository, each
+/// `true` for that alone, `false` for the rest, none for both.
+@derive(Copy)
+pub struct ShownElements {
+    pub external: Option<bool>,
+    pub test_code: Option<bool>,
+}
+
+@derive(sql.Row, Copy)
+pub struct AnswerTally {
+    /// The elements of the answer that are shown.
+    pub total: i64,
+    /// Those each of the two leaves out; one that both leave out counts in both.
+    pub left_external: i64,
+    pub left_test: i64,
+}
+
+/// The elements `ids` of the revision, as `e`.
+priv fn elements_listed(revision: i64, ids: str) -> sql.Query {
+    sql"(SELECT e.* FROM elements AS e WHERE e.revision_id = ${hidden_revision(revision)} AND e.id = ANY(CAST(${ids} AS INTEGER[])) OFFSET 0) AS e"
+}
+
+priv fn external_kept(shown: ShownElements) -> sql.Query {
+    match shown.external {
+        .Some(wanted) => sql"e.is_external = ${wanted}",
+        .None => sql.frag("TRUE"),
+    }
+}
+
+priv fn test_kept(shown: ShownElements) -> sql.Query {
+    match shown.test_code {
+        .Some(wanted) => sql"e.is_test = ${wanted}",
+        .None => sql.frag("TRUE"),
+    }
+}
+
+/// How many of `ids` are shown, and how many each of the two leaves out.
+pub fn tally_of_ids(revision: i64, ids: str, shown: ShownElements) -> AnswerTally needs { sql.Db } fails { sql.Error } {
+    let external = external_kept(shown)
+    let test_code = test_kept(shown)
+    sql"SELECT count(*) FILTER (WHERE ${external} AND ${test_code}) AS total, count(*) FILTER (WHERE NOT (${external})) AS left_external, count(*) FILTER (WHERE NOT (${test_code})) AS left_test FROM ${elements_listed(revision, ids)}".query_one<AnswerTally>()?
+}
+
+/// The page of those of `ids` that are shown.
+pub fn page_of_ids(revision: i64, ids: str, shown: ShownElements, page: PageRequest) -> Vec<ElementRecord> needs { sql.Db } fails { sql.Error } {
+    // Read only when they sort the list.
+    let counted = if sorted_by_history(page) { changes_join(revision) } else { sql.frag("") }
+    page_rows(revision, sql"SELECT e.revision_id, e.id FROM ${elements_listed(revision, ids)} ${counted} WHERE ${external_kept(shown)} AND ${test_kept(shown)}", page)?
 }
 
 /// These elements, by id.

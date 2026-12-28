@@ -550,6 +550,8 @@ So that they stay this fast:
   own and applies the conditions outside it. With the category among them, PostgreSQL, without statistics of the
   revision, took the index by category and read every element of it for each id: on the 23,000 elements of
   `queries/repository_tests.blood` a query then ran past 1.5 s.
+- **The ids of a query's result go back as one array, read in one pass.** The page of them takes `id = ANY(...)` on the
+  primary key, not one probe for each id. The history that sorts a page is a plain join by its primary key. Measured below.
 
 ### Reading what was measured (2026-12-27)
 
@@ -609,6 +611,30 @@ packages is open until one is indexed.
 - **Start at the narrow end.** The callers of hard callables took over 2 s from the side of the callables, and 8 ms from
   the hard ones.
 - **The time limit holds.** The largest statements a query could give, 0.5 MB, ended within 30 ms of it.
+
+### The page of a query's result (2026-12-28)
+
+`queryElements` with the largest result there is, 300,000 ids, from one revision of 303,000 generated elements beside
+another like it, each callable with a row of history, on a throwaway database in memory with the API's session settings,
+on a machine with a load of 10 to 16. Analyzed or not made no difference. Ranges of two runs each, in ms.
+
+| Read | Time |
+|---|---|
+| The query, `MATCH (f:callable) RETURN f` | 800 to 1,000 |
+| The counts | 180 to 250 |
+| A page by id, name, qualified name or cognitive | 190 to 290 |
+| Page 2,000 of 100 rows by `-name` | 330 to 390 |
+| A page by changes, hotspot or recent reaching | 530 to 800 |
+| The whole request, sorted by id | 1,070 to 1,560 |
+
+The statement of the counts has 600 ms and that of the page's rows 1 s, which the history sorts need. With one
+`LATERAL` probe for each id the counts and a page by name took 430 to 510 ms and a page by history 1,000 to 2,000 ms.
+The largest of the three projects above has 34,078 elements, a ninth of this.
+
+The page by history was timed with the elements and their history put beside each other and grouped by id. It is a plain
+`LEFT JOIN` now, which is simpler and no slower. In `psql`, on the same data at a load of 7 to 10, the join took 200 to
+230 ms with statistics (a hash join) against 330 to 420 ms for the grouped form, and 380 to 460 ms without (a probe of
+the primary key for each element) against 360 to 390 ms.
 
 ## How far syntax alone gets (2026-12-27)
 
