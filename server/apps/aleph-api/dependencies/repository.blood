@@ -216,14 +216,17 @@ pub struct Edge {
 priv fn between(revision: i64, edge: Edge, filter: GraphFilter) -> sql.Query {
     let by_source = edge.source.size <= edge.target.size
     let other = if by_source { edge.target } else { edge.source }
-    // A range of ids narrows the probe's index to the other end. A walked list would be searched
-    // through it id by id, so it is left to the probe of each dependency.
-    let toward: sql.Query = match other.walked {
-        .Some(_) => sql.frag(""),
-        .None => {
-            let column: sql.Query = if by_source { sql.frag("r.target_id") } else { sql.frag("r.source_id") }
-            sql"AND ${held_by(other, column)}"
-        },
+    // The probe of one element `s` or `t` of the end that drives. A range of ids narrows it to the other
+    // end, as a range of pairs, which bounds both columns of the index that starts with the element.
+    // With an equality and a range of its own, PostgreSQL without statistics takes the index by the
+    // other end and reads that whole range for every element; with the equality beside the pairs, it
+    // reads all of the element's dependencies. A walked list would be searched through the index id by
+    // id, so it is left to the probe of each dependency.
+    let probed: sql.Query = match (other.walked, by_source) {
+        (.None, true) => sql"(r.source_id, r.target_id) BETWEEN (s.id, ${other.id}) AND (s.id, ${other.last})",
+        (.None, false) => sql"(r.target_id, r.source_id) BETWEEN (t.id, ${other.id}) AND (t.id, ${other.last})",
+        (.Some(_), true) => sql.frag("r.source_id = s.id"),
+        (.Some(_), false) => sql.frag("r.target_id = t.id"),
     }
     let tested: sql.Query = match filter.test_code {
         .Some(wanted) => sql"AND o.is_test = ${wanted}",
@@ -233,11 +236,11 @@ priv fn between(revision: i64, edge: Edge, filter: GraphFilter) -> sql.Query {
     let source_stands = stood_for(revision, edge.source, edge.source_drawn, edge.level, edge.scope)
     let target_stands = stood_for(revision, edge.target, edge.target_drawn, edge.level, edge.scope)
     let itself: sql.Query = if edge.source.id == edge.target.id { sql.frag("AND FALSE") } else { sql.frag("") }
-    let kept = sql"${itself} ${toward} ${counted_rows(filter)}"
+    let kept = sql"${itself} ${counted_rows(filter)}"
     if by_source {
-        return sql"(SELECT o.id, o.file_id FROM ${sources} AND ${source_stands} ${written_at(edge.level)} ${tested} ORDER BY o.id OFFSET 0) AS s CROSS JOIN LATERAL (SELECT * FROM dependencies AS r WHERE r.revision_id = ${hidden_revision(revision)} AND r.source_id = s.id ${kept} ORDER BY r.source_id, r.target_id OFFSET 0) AS r CROSS JOIN LATERAL (SELECT o.id FROM elements AS o WHERE o.revision_id = ${hidden_revision(revision)} AND o.id = r.target_id AND (${target_stands}) IS TRUE ORDER BY o.id OFFSET 0) AS t"
+        return sql"(SELECT o.id, o.file_id FROM ${sources} AND ${source_stands} ${written_at(edge.level)} ${tested} ORDER BY o.id OFFSET 0) AS s CROSS JOIN LATERAL (SELECT * FROM dependencies AS r WHERE r.revision_id = ${hidden_revision(revision)} AND ${probed} ${kept} ORDER BY r.source_id, r.target_id OFFSET 0) AS r CROSS JOIN LATERAL (SELECT o.id FROM elements AS o WHERE o.revision_id = ${hidden_revision(revision)} AND o.id = r.target_id AND (${target_stands}) IS TRUE ORDER BY o.id OFFSET 0) AS t"
     }
-    sql"(SELECT o.id FROM ${sources} AND ${target_stands} ORDER BY o.id OFFSET 0) AS t CROSS JOIN LATERAL (SELECT * FROM dependencies AS r WHERE r.revision_id = ${hidden_revision(revision)} AND r.target_id = t.id ${kept} ORDER BY r.target_id, r.source_id OFFSET 0) AS r CROSS JOIN LATERAL (SELECT o.id, o.file_id FROM elements AS o WHERE o.revision_id = ${hidden_revision(revision)} AND o.id = r.source_id AND (${source_stands}) IS TRUE ${written_at(edge.level)} ${tested} ORDER BY o.id OFFSET 0) AS s"
+    sql"(SELECT o.id FROM ${sources} AND ${target_stands} ORDER BY o.id OFFSET 0) AS t CROSS JOIN LATERAL (SELECT * FROM dependencies AS r WHERE r.revision_id = ${hidden_revision(revision)} AND ${probed} ${kept} ORDER BY r.target_id, r.source_id OFFSET 0) AS r CROSS JOIN LATERAL (SELECT o.id, o.file_id FROM elements AS o WHERE o.revision_id = ${hidden_revision(revision)} AND o.id = r.source_id AND (${source_stands}) IS TRUE ${written_at(edge.level)} ${tested} ORDER BY o.id OFFSET 0) AS s"
 }
 
 /// One place of a page, with the totals of all of them. A page that lists no place is one row with

@@ -182,10 +182,11 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Operation
 
-- [new] **Make the tests of speed independent of the machine.** On 2026-12-28 CI failed twice where a slow runner took a
-  query over its time limit: `statistics_tests` and the test of queries without statistics (1.5 s), and the contract test
-  that expects `query-too-broad` and got `query-too-slow`. Compare the plans, or a time against one taken in the same
-  run.
+- [new] **Climb from an element to its module once in a query.** A query with modules at one end of an edge walks up from
+  every row it found, often from the same element: 55,000 walks for 7,500 elements, most of the 0.8 s of
+  `MATCH (f:callable)-[:calls]->(m:module), (m)-[:calls]->(f) RETURN f` on 23,000 elements. Walk from the distinct ones.
+- [new] **Let the test of reads without statistics give queries and pictures more time on a slow machine.** They run
+  under the API's fixed limits (600 ms for a picture's edges), so a machine several times slower may still fail there.
 - [new] **Keep the tests that hash passwords or read many rows from failing on a busy machine.** Two tests tagged `db` (the
   password change and the reads without statistics) ran into their time limits while other gates ran beside them.
 - [new] **Test the parser on arm64 in CI.** The C library makes other calls there, and Ubuntu 26.04 broke the parser on arm64 only.

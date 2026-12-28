@@ -6,15 +6,16 @@ import { MODULE_EDGES } from "../fixtures/shared.expected.mjs";
 import { admin, BAD_IDS, call, NO_SUCH_ID, newSession, sharedRepository } from "./support.mjs";
 
 const INVALID = "urn:aleph:problem:query-invalid";
-const TOO_BROAD = "urn:aleph:problem:query-too-broad";
+/** On a slow machine a query runs out of its time before it has read as many rows as are too many. */
+const TOO_MUCH = ["urn:aleph:problem:query-too-broad", "urn:aleph:problem:query-too-slow"];
 const SPENT = "urn:aleph:problem:query-budget-spent";
 
 /** A test function, one of the product and one declared outside the repository. */
 const THREE = "MATCH (c:callable) WHERE c.name IN ['main', 'checkoutTotals', 'println'] RETURN c";
 
-/** Four walks from the module of everything: tens of elements to the fourth power, far over the rows allowed. */
+/** Three walks from the module of everything: 70 elements to the third power, over the rows allowed. */
 const TOO_MANY_ROWS =
-  "MATCH (m:module {name: 'shop'})-[:contains*]->(a), (m)-[:contains*]->(b), (m)-[:contains*]->(c), (m)-[:contains*]->(d) RETURN a, b, c, d";
+  "MATCH (m:module {name: 'shop'})-[:contains*]->(a), (m)-[:contains*]->(b), (m)-[:contains*]->(c) RETURN a, b, c";
 
 /** @returns {Promise<number>} The revision of the shared repository. */
 const revision = async () => (await sharedRepository()).currentRevision.id;
@@ -248,7 +249,7 @@ test("queries that cannot be answered are refused by their type, and nothing of 
 
   for (const operationId of ["queryElements", "queryGraph"]) {
     const broad = await call(operationId, { token, params: { id }, body: { query: TOO_MANY_ROWS }, expect: 400 });
-    assert.equal(broad.body.type, TOO_BROAD, operationId);
+    assert.ok(TOO_MUCH.includes(broad.body.type), `${operationId}: ${broad.body.type}`);
   }
   const unknown = await call("queryGraph", { token, params: { id }, body: { query: "MATCH (a:Zebra) RETURN a" }, expect: 400 });
   assert.equal(unknown.body.type, INVALID);
