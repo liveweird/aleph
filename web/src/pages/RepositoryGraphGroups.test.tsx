@@ -578,6 +578,12 @@ describe("the groups on the graph page", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "The same as a table" }));
     const rows = within(screen.getByRole("table", { name: "Groups as a table" })).getAllByRole("row");
+    // The packages lead to their pages, and so does the file a group is named after; a group's words are no element.
+    const table = within(screen.getByRole("table", { name: "Groups as a table" }));
+    for (const name of ["Money.kt", "dev.shop.cart"]) {
+      expect(table.getAllByRole("link", { name })[0].getAttribute("href")).toMatch(/\/element\?revision=\d+&id=\d+$/);
+    }
+    expect(table.queryByRole("link", { name: /order/ })).not.toBeInTheDocument();
     expect(rows.map((row) => row.textContent).slice(1)).toEqual([
       "cart, order887%dev.shop.cart 4, dev.shop.db 1, dev.shop.mail 1, dev.shop.pay 1, dev.shop.web 1",
       "around Money.kt3100%dev.shop.pay 3",

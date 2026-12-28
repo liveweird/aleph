@@ -21,7 +21,7 @@ export default function CoChangedWith({
 }: {
   revision: Revision;
   elementId: number;
-  onOpenElement: (elementId: number) => void;
+  onOpenElement?: (elementId: number) => void;
 }) {
   const { t, i18n } = useTranslation();
   const [all, setAll] = useState(false);
@@ -51,6 +51,7 @@ export default function CoChangedWith({
           buttonName={t("coChanges.commits.button", files)}
           label={t("coChanges.commits.list", files)}
           queryKey={["co-change-commits", revision.id, pair.id]}
+          onOpenElement={onOpenElement}
           load={(page, pageSize) => listCoChangeCommits(revision.id, pair.id, { page, pageSize })}
         />
       </Stack>

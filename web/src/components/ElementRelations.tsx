@@ -1,6 +1,5 @@
-import { Anchor, Code, Group, Stack, Text } from "@mantine/core";
+import { Code, Group, Stack, Text } from "@mantine/core";
 import { useTranslation } from "react-i18next";
-import { Link as RouterLink } from "react-router-dom";
 import {
   listElementDependencies,
   listElements,
@@ -16,7 +15,6 @@ import CertainCount from "./CertainCount";
 import CertaintyBadge from "./CertaintyBadge";
 import CodeText from "./CodeText";
 import ElementLink from "./ElementLink";
-import ElementName from "./ElementName";
 import NotComputed from "./NotComputed";
 import PagedList from "./PagedList";
 import QualifiedName from "./QualifiedName";
@@ -25,7 +23,8 @@ import SourcePlace, { PlaceLink } from "./SourcePlace";
 export interface ListProps {
   revisionId: number;
   elementId: number;
-  onOpenElement: (elementId: number) => void;
+  /** What a plain click on a name does in the panel; on the element's page a name is followed (`ElementLink`). */
+  onOpenElement?: (elementId: number) => void;
   /** Whether names were bound for this revision; without that there is nothing to count, which is not none. */
   bound: boolean;
   /** False where the references of the element's file were not read: a list with nothing in it is then not none. */
@@ -52,7 +51,7 @@ export function Dependencies({ revisionId, elementId, onOpenElement, bound, read
       {(row) => (
         <Stack gap={2}>
           <Group gap="xs" align="baseline">
-            <ElementLink name={row.element.name} onOpen={() => onOpenElement(row.element.id)} />
+            <ElementLink element={row.element} onOpen={onOpenElement} />
             <Text size="xs" c="dimmed">
               {elementKindLabel(row.element.kind)}
             </Text>
@@ -114,7 +113,7 @@ export function Unresolved({ revisionId, elementId, onOpenElement, bound, read }
               <Text size="xs" c="dimmed">
                 {t("elements.drawer.writtenIn")}
               </Text>
-              <ElementLink name={row.source.name} onOpen={() => onOpenElement(row.source.id)} />
+              <ElementLink element={row.source} onOpen={onOpenElement} />
             </Group>
           )}
           <Text size="xs">
@@ -126,18 +125,8 @@ export function Unresolved({ revisionId, elementId, onOpenElement, bound, read }
   );
 }
 
-/**
- * The direct children of an element. With `hrefOf` a child's name is a link to its page; without it the name opens the
- * child where the list is. A file among them has its way into the source control beside it.
- */
-export function Contains({
-  revisionId,
-  elementId,
-  onOpenElement,
-  bound,
-  read,
-  hrefOf,
-}: ListProps & { hrefOf?: (elementId: number) => string }) {
+/** The direct children of an element. A file among them has its way into the source control beside it. */
+export function Contains({ revisionId, elementId, onOpenElement, bound, read }: ListProps) {
   const { t } = useTranslation();
   const { elementKindLabel } = useKinds();
   return (
@@ -151,13 +140,7 @@ export function Contains({
       {(row) => (
         <Stack gap={2}>
           <Group gap="xs" align="baseline">
-            {hrefOf ? (
-              <Anchor component={RouterLink} to={hrefOf(row.id)} size="sm" fw={500} maw="100%">
-                <ElementName name={row.name} />
-              </Anchor>
-            ) : (
-              <ElementLink name={row.name} onOpen={() => onOpenElement(row.id)} />
-            )}
+            <ElementLink element={row} onOpen={onOpenElement} />
             <Text size="xs" c="dimmed">
               {elementKindLabel(row.kind)}
             </Text>

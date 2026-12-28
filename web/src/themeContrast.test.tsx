@@ -50,6 +50,13 @@ describe.each(["light", "dark"] as const)("the %s scheme's greys and reds (WCAG 
     }
   });
 
+  it("the line under a name that is a link is seen on every surface", () => {
+    for (const surface of [...SURFACES[scheme], "var(--mantine-color-body)"]) {
+      const pair = [resolved("var(--aleph-link-line)"), resolved(surface)] as const;
+      expect(contrast(...pair), `${pair[0]} on ${surface} ${pair[1]}`).toBeGreaterThanOrEqual(3);
+    }
+  });
+
   it("what is written on every shade of the code map is readable", () => {
     for (const shade of [0, 1, 2, 3, 4, 5]) {
       expectReadable(scheme, `var(--aleph-map-ink-${shade})`, `var(--aleph-map-${shade})`);

@@ -192,7 +192,12 @@ function Fan({ element, revision, fan }: { element: ElementDetail; revision: Rev
   );
 }
 
-function Changes({ element, revision, changes }: MeasuresProps & { changes: ElementChanges }) {
+function Changes({
+  element,
+  revision,
+  changes,
+  onOpenElement,
+}: MeasuresProps & { changes: ElementChanges; onOpenElement?: (elementId: number) => void }) {
   const { t, i18n } = useTranslation();
   const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
   const known = changes.total - changes.unknownKind;
@@ -249,6 +254,7 @@ function Changes({ element, revision, changes }: MeasuresProps & { changes: Elem
           key={element.id}
           label={t("measures.changes.commits")}
           queryKey={["element-commits", revision.id, element.id]}
+          onOpenElement={onOpenElement}
           load={(page, pageSize) => listElementCommits(revision.id, element.id, { page, pageSize })}
         />
       )}
@@ -266,7 +272,7 @@ export default function ElementMeasuresTab({
   onOpenElement,
   partOrder = 3,
 }: MeasuresProps & {
-  onOpenElement: (elementId: number) => void;
+  onOpenElement?: (elementId: number) => void;
   /** The level of the headings of its parts: 4 where the measures have a heading of their own above them. */
   partOrder?: 3 | 4;
 }) {
@@ -312,7 +318,12 @@ export default function ElementMeasuresTab({
       </Part>
       <Part order={partOrder} title={t("measures.changes.title")}>
         {measures?.changes ? (
-          <Changes element={element} revision={revision} changes={measures.changes} />
+          <Changes
+            element={element}
+            revision={revision}
+            changes={measures.changes}
+            onOpenElement={onOpenElement}
+          />
         ) : (
           <NotComputed>
             {t(revision.measures?.changesCounted ? "measures.changes.noBeginning" : missingChangesLabel(revision))}

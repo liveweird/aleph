@@ -2,8 +2,8 @@
 
 Every element (module, package, file, type, function, value, one of a library) has a page at
 `/repositories/:id/element`, with an address that can be kept. The panel stays the quick look beside a list or a picture,
-and has "Open page" beside its title: a real link, so a modified click opens a new tab. Names in other views still open
-the panel only.
+and has "Open page" beside its title: a real link, so a modified click opens a new tab. A name of an element or a file in
+other views leads here too.
 
 ## What it shows
 
@@ -18,6 +18,32 @@ the panel only.
 - The heading names the element, and so does the document's title. The repository is named above it, as the way back.
 - The heading takes the focus when the page comes to be about another element, Back and Forward included. After a new
   index it takes it back only where nothing else has it.
+
+## Names lead to it
+
+An element or a file that is named, where its id is known, is a link to its page.
+
+- **`components/ElementLink.tsx` writes every linked name**, as a real `<a href>`, so that the status bar, the context
+  menu, a middle click and a click with Cmd, Ctrl or Shift work as on any link. Where the view has a panel (`onOpen`), a
+  plain click and Enter open that instead. `components/SourcePlace.tsx` writes a path: given `elementId`, its words are
+  such a link, and the source icon stands beside it.
+- The address comes from `components/RepositoryFrame.tsx` (`hooks/useElementPage.ts`). Outside it, or before a revision
+  is known, a name is plain text.
+- **A link looks like one:** a thin grey line under it at rest, at 3:1 on every surface, and the accent on pointing and
+  focus (`theme.module.css`, `themeContrast.test.tsx`). Text that is not a link has no line.
+- `web/src/test/names.test.ts` fails on a view that writes a name, a path or a commit id by itself.
+
+What stays as it was, on purpose:
+
+- Graph boxes, map tiles, the squares, headings and package buttons of the groups, and the breadcrumbs of a scope select
+  or change the scope. So do the places, frames and centre of the reach picture; "Open …" under it is the link.
+- A second link to the same element: the qualified name beside a name, "Written in" and the line of a construct, whose
+  file is linked above. The panel's title and the page's heading are the element itself.
+- What is no element: the words of a group, the name of an unresolved reference.
+- Where no element can hold a link: an option of a list to choose from, a tooltip, a button of a legend.
+- Where the API names an element without its id: the holder of a function in the reach picture (`ReachMember.owner`), the
+  file of a place (the `path` of `DependencySite`, `UnresolvedReference` and `ElementDetail`), and the module of a package
+  in a group (`GroupedPackage.module`).
 
 ## The address
 

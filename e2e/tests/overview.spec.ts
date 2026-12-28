@@ -55,7 +55,7 @@ test("from an element to what it depends on, and on to the next", async ({ admin
   await page.goto(`/repositories/${journey.id}/elements`);
   await page.getByRole("button", { name: /^Filters/ }).click();
   await page.getByRole("textbox", { name: "Name" }).fill("Order");
-  await page.getByRole("table", { name: "Elements" }).getByRole("button", { name: "Order", exact: true }).click();
+  await page.getByRole("table", { name: "Elements" }).getByRole("link", { name: "Order", exact: true }).click();
 
   const order = await dialog(page, "Order");
   await expect(fact(page, "Written in")).toHaveText("core/src/main/kotlin/shop/core/Order.kt:3-5");
@@ -66,7 +66,7 @@ test("from an element to what it depends on, and on to the next", async ({ admin
   await expect(used.filter({ hasText: "shop.core.Customer" })).toContainText("property type × 1");
   await expect(used.filter({ hasText: "kotlin.Int" })).toContainText("external type");
 
-  await item.getByRole("button", { name: "Item", exact: true }).click();
+  await item.getByRole("link", { name: "Item", exact: true }).click();
   const next = await dialog(page, "Item");
   await expect(fact(page, "Written in")).toHaveText("core/src/main/kotlin/shop/core/Item.kt:3-5");
   await next.getByRole("tab", { name: "Used by" }).click();
@@ -149,7 +149,7 @@ test("a place and a commit lead to the source control, at the indexed commit", a
   await pages(page).getByRole("link", { name: "Elements", exact: true }).click();
   await page.getByRole("button", { name: /^Filters/ }).click();
   await page.getByRole("textbox", { name: "Name" }).fill("Order");
-  await page.getByRole("table", { name: "Elements" }).getByRole("button", { name: "Order", exact: true }).click();
+  await page.getByRole("table", { name: "Elements" }).getByRole("link", { name: "Order", exact: true }).click();
   await dialog(page, "Order");
   await expect(link(`Open ${order}:3-5 in github.com/Made-Up-Org/Journey`)).toHaveAttribute("href", `${file}/${order}#L3-L5`);
 });
@@ -165,7 +165,7 @@ for (const scheme of ["light", "dark"] as const) {
 
     await pages(page).getByRole("link", { name: "Elements" }).click();
     const elements = page.getByRole("table", { name: "Elements" });
-    const order = elements.getByRole("button", { name: "Order", exact: true });
+    const order = elements.getByRole("link", { name: "Order", exact: true });
     await expect(order).toBeVisible();
     await scan(page, "the elements");
     await order.click();

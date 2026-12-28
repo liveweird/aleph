@@ -12,9 +12,11 @@
      the scores as a chart.
 2. They ask for the numbers of the chart.
    - *Expected*: a table with one function of score 7.
-3. They open `discount` and its tab "Measures".
+3. They middle click the name `discount`, then click it with Cmd or Ctrl.
+   - *Expected*: the function's page in a new tab each time; the repository's page stays as it was, with no panel.
+4. They press Enter on the name, and open the tab "Measures".
    - *Expected*: its scores and depth, and the constructs that add to it, two of them on line 7.
-4. They ask for its commits.
+5. They ask for its commits.
    - *Expected*: the one commit that changed it after it was made, by the first line of its message.
 
 ## Scenario: the views of the element list, reached from the overview and chosen on the page

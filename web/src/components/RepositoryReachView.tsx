@@ -14,8 +14,8 @@ import { formatCount, formatDecimal } from "../utils/format";
 import { revealHidden } from "../utils/hiddenText";
 import { missingMeasureLabel } from "../utils/measures";
 import { loadErrorMessage } from "../utils/saveError";
-import CodeText from "./CodeText";
 import CommitList from "./CommitList";
+import ElementLink from "./ElementLink";
 import ElementPanel from "./ElementPanel";
 import EmptyState from "./EmptyState";
 import Facts from "./Facts";
@@ -37,7 +37,15 @@ interface ReachingFile {
 const reaches = (file: ReachingFile) => (file.measures?.changes?.reaching ?? 0) > 0;
 
 /** What the picture shows, in numbers: how often the file changed, how far that went, and what carries most of it. */
-function Summary({ file, reach }: { file: ReachingFile; reach: ElementReach }) {
+function Summary({
+  file,
+  reach,
+  onOpen,
+}: {
+  file: ReachingFile;
+  reach: ElementReach;
+  onOpen: (elementId: number) => void;
+}) {
   const { t, i18n } = useTranslation();
   const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
   const changes = file.measures!.changes!;
@@ -57,7 +65,7 @@ function Summary({ file, reach }: { file: ReachingFile; reach: ElementReach }) {
         { label: t("reach.facts.files"), value: count(reach.totalFiles) },
         {
           label: t("reach.facts.leads"),
-          value: leads ? <CodeText text={leads.name} /> : "—",
+          value: leads ? <ElementLink element={leads} onOpen={onOpen} inherit /> : "—",
           hint: leads && t("reach.facts.leadsHint", { files: count(files.get(leads.id)!), total: count(reach.totalFiles) }),
         },
       ]}
@@ -71,7 +79,10 @@ function FileReach({ file, reach, revisionId }: { file: ReachingFile; reach: Ele
   const selection = useElementSelection(revisionId);
   return (
     <>
-      <Summary file={file} reach={reach} />
+      <Text size="xs" c="dimmed">
+        <SourcePlace path={file.qualifiedName} elementId={file.id} onOpen={selection.open} />
+      </Text>
+      <Summary file={file} reach={reach} onOpen={selection.open} />
       {reach.truncated && (
         <Text size="sm">
           {t("reach.truncated", {
@@ -90,6 +101,7 @@ function FileReach({ file, reach, revisionId }: { file: ReachingFile; reach: Ele
         label={t("reach.commits")}
         queryKey={["element-commits", revisionId, file.id, "reaching"]}
         load={(page, pageSize) => listElementCommits(revisionId, file.id, { page, pageSize, reaching: true })}
+        onOpenElement={selection.open}
       />
       <ElementPanel revisionId={revisionId} selection={selection} />
     </>
@@ -191,11 +203,6 @@ export default function RepositoryReachView({
             label: label(one),
           }))}
         />
-      )}
-      {file && (
-        <Text size="xs" c="dimmed">
-          <SourcePlace path={file.qualifiedName} />
-        </Text>
       )}
       {body()}
     </Stack>

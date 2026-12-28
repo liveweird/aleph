@@ -249,8 +249,6 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Web app
 
-- [new] **Make every name of an element, file or commit a link, in every view.** Still plain: the panel of a dependency,
-  the places in the panel of an element, qualified names and commits. One component for names and one for places.
 - [new] **One switch between our own code and what is external, the same on every page.** The owner's rule: a dependency is
   internal when both ends are written in the repository and external when one is not, both are worth knowing, and the
   external ones must be easy to leave out everywhere. Today the graph, the query and the element list each keep a choice

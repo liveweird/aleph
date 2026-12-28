@@ -96,7 +96,9 @@ describe("Elements page", () => {
     const api = stubApi();
     renderPage();
     const elements = await table();
-    const row = (await within(elements).findByRole("button", { name: /Cart/ })).closest("tr") as HTMLElement;
+    const name = await within(elements).findByRole("link", { name: /Cart/ });
+    expect(name.getAttribute("href")).toMatch(/^\/repositories\/3\/element\?revision=5&id=\d+$/);
+    const row = name.closest("tr") as HTMLElement;
     expect(await within(row).findByText("Class")).toBeInTheDocument();
     const cells = within(row).getAllByRole("cell");
     expect(cells[1]).toHaveTextContent("shop.cart.Cart");
@@ -135,7 +137,7 @@ describe("Elements page", () => {
     });
     renderPage();
     const elements = await table();
-    const row = (await within(elements).findByRole("button", { name: "(no name)" })).closest("tr") as HTMLElement;
+    const row = (await within(elements).findByRole("link", { name: "(no name)" })).closest("tr") as HTMLElement;
     await waitFor(() => expect(within(row).getAllByText("not computed")).toHaveLength(3));
     expect(within(row).getByText("test, external")).toBeInTheDocument();
     expect(screen.getByText(/made without reading declarations/)).toBeInTheDocument();
@@ -148,7 +150,7 @@ describe("Elements page", () => {
     });
     renderPage();
     const elements = await table();
-    const row = (await within(elements).findByRole("button", { name: /Cart/ })).closest("tr") as HTMLElement;
+    const row = (await within(elements).findByRole("link", { name: /Cart/ })).closest("tr") as HTMLElement;
     expect(await screen.findByText(/made without reading declarations/)).toBeInTheDocument();
     const cells = within(row).getAllByRole("cell").map((cell) => cell.textContent);
     expect(cells.slice(3)).toEqual(["not measured", "9", "5 +2 candidate", "not measured", "not measured", "not measured", "6"]);
@@ -295,11 +297,11 @@ describe("Elements page", () => {
     const user = userEvent.setup();
     renderPage(client);
     const elements = await table();
-    await user.click(await within(elements).findByRole("button", { name: /Cart/ }));
+    await user.click(await within(elements).findByRole("link", { name: /Cart/ }));
     expect(await screen.findByRole("dialog", { name: "Cart" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    await user.click(within(elements).getByRole("button", { name: /Cart/ }));
+    await user.click(within(elements).getByRole("link", { name: /Cart/ }));
     await screen.findByRole("dialog", { name: "Cart" });
 
     repository = repositoryResponse({ currentRevision: { ...currentRevision, id: 6 }, latestJob: indexJob() });
@@ -363,15 +365,15 @@ describe("Elements page", () => {
     const user = userEvent.setup();
     renderPage(client);
     const elements = await table();
-    await within(elements).findByRole("button", { name: /Cart/ });
+    await within(elements).findByRole("link", { name: /Cart/ });
     await user.click(within(elements).getByRole("button", { name: "Name" }));
     await waitFor(() => expect(lastQuery(api).get("sort")).toBe("name"));
-    expect(within(elements).getByRole("button", { name: /Cart/ })).toBeInTheDocument();
+    expect(within(elements).getByRole("link", { name: /Cart/ })).toBeInTheDocument();
 
     repository = REINDEXED;
     await act(() => client.invalidateQueries({ queryKey: ["repositories"] }));
     await waitFor(() => expect(listed(api).at(-1)).toContain("/revisions/6/"));
-    expect(within(elements).queryByRole("button", { name: /Cart/ })).not.toBeInTheDocument();
+    expect(within(elements).queryByRole("link", { name: /Cart/ })).not.toBeInTheDocument();
   });
 
   test("gives the focus back to the row the panel was opened from", async () => {
@@ -379,12 +381,12 @@ describe("Elements page", () => {
     const user = userEvent.setup();
     renderPage();
     const elements = await table();
-    const row = await within(elements).findByRole("button", { name: /Cart/ });
+    const row = await within(elements).findByRole("link", { name: /Cart/ });
     row.focus();
     await user.keyboard("{Enter}");
     const drawer = await screen.findByRole("dialog", { name: "Cart" });
     // A link inside the panel moves on to another element; the way back is still the row.
-    await user.click(await within(drawer).findByRole("button", { name: "cart" }));
+    await user.click(await within(drawer).findByRole("link", { name: "cart" }));
     await screen.findByRole("dialog", { name: "cart" });
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
@@ -402,7 +404,7 @@ describe("Elements page", () => {
       },
     });
     renderPage();
-    expect(await screen.findByRole("button", { name: /Basket/ })).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: /Basket/ })).toBeInTheDocument();
   });
 
   test.each(["element", "dependencies"] as const)(
@@ -416,12 +418,12 @@ describe("Elements page", () => {
       stubApi({ repository: () => repository, [read]: gone });
       const user = userEvent.setup();
       renderPage();
-      await user.click(await within(await table()).findByRole("button", { name: /Cart/ }));
+      await user.click(await within(await table()).findByRole("link", { name: /Cart/ }));
       expect(await screen.findByText(/indexed again, so the panel was closed/)).toBeInTheDocument();
     },
   );
 
-  const row = async () => (await within(await table()).findByRole("button", { name: /Cart/ })).closest("tr") as HTMLElement;
+  const row = async () => (await within(await table()).findByRole("link", { name: /Cart/ })).closest("tr") as HTMLElement;
   const view = (name: string) => screen.getByRole("button", { name, pressed: false });
   const header = (name: string) => screen.getByRole("columnheader", { name });
 
@@ -513,7 +515,7 @@ describe("Elements page", () => {
     stubApi({ elements: () => [elementSummary({ name: "Cart", category: "TYPE" }), elementSummary({ id: 99, name: "total", category: "CALLABLE" })] });
     renderPage(undefined, "?files=recentReaching");
     const cell = async (name: RegExp) =>
-      within((await within(await table()).findByRole("button", { name })).closest("tr") as HTMLElement).getAllByRole("cell")[6];
+      within((await within(await table()).findByRole("link", { name })).closest("tr") as HTMLElement).getAllByRole("cell")[6];
     expect(await cell(/^Cart/)).toHaveTextContent("not measured");
     expect(await cell(/^total/)).toBeEmptyDOMElement();
   });
@@ -806,8 +808,10 @@ describe("Elements page, with the repository's address known", () => {
     renderPage();
     const elements = await table();
 
-    const link = await within(elements).findByRole("link");
+    // The names lead into Aleph; one link leads out, beside the qualified name of the file.
+    const link = await within(elements).findByRole("link", { name: /^Open / });
     expect(link).toHaveAccessibleName(`Open ${path} in github.com/acme/shop`);
+    expect(within(elements).getAllByRole("link")).toHaveLength(3);
     expect(link).toHaveAttribute("href", `https://github.com/acme/shop/blob/${currentRevision.commit.id}/${path}`);
     expect(link.closest("button")).toBeNull();
   });

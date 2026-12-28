@@ -491,7 +491,7 @@ describe("The page of one element", () => {
     const user = userEvent.setup();
     renderPage();
     const list = await screen.findByRole("list", { name: "Depends on" });
-    await user.click(within(list).getByRole("button", { name: "cart" }));
+    await user.click(within(list).getByRole("link", { name: "cart" }));
     expect(await heading("cart")).toHaveFocus();
   });
 });

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Alert, Anchor, Box, Flex, Group, Paper, SegmentedControl, Stack, Switch, Text, Title, UnstyledButton, useMatches } from "@mantine/core";
+import { Alert, Anchor, Box, Flex, Group, Paper, SegmentedControl, Stack, Switch, Text, Title, useMatches } from "@mantine/core";
 import { IconMap2 } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -22,6 +22,7 @@ import { loadErrorMessage } from "../utils/saveError";
 import CodeMap from "./CodeMap";
 import CodeMapLegend from "./CodeMapLegend";
 import CodeText from "./CodeText";
+import ElementLink from "./ElementLink";
 import ElementPanel from "./ElementPanel";
 import EmptyState from "./EmptyState";
 import LoadingBlock from "./LoadingBlock";
@@ -62,25 +63,25 @@ function Strongest({
         {files.length === 0 && <Text size="sm">{t(measured ? "codeMap.noneStrong" : "measures.notMeasured")}</Text>}
         <Stack component="ol" gap={6} p={0} m={0} style={{ listStyle: "none" }}>
           {files.map((file) => (
-            <li key={file.id}>
-              <UnstyledButton
-                w="100%"
-                onClick={() => onOpen(file.id)}
-                onMouseEnter={() => onPoint(file.id)}
-                onMouseLeave={() => onPoint(undefined)}
-                onFocus={() => onPoint(file.id)}
-                onBlur={() => onPoint(undefined)}
-              >
+            // The pointer and the focus of the link inside show the file's tile on the map.
+            <li
+              key={file.id}
+              onMouseEnter={() => onPoint(file.id)}
+              onMouseLeave={() => onPoint(undefined)}
+              onFocus={() => onPoint(file.id)}
+              onBlur={() => onPoint(undefined)}
+            >
+              <ElementLink element={file} onOpen={onOpen} variant="row" fw={400}>
                 <Group justify="space-between" gap="xs" wrap="nowrap">
-                  <Text size="sm" style={{ overflowWrap: "anywhere" }}>
+                  <Text component="span" size="sm" style={{ overflowWrap: "anywhere" }}>
                     <CodeText text={file.name} />
                   </Text>
-                  <Text size="sm" style={{ fontVariantNumeric: "tabular-nums" }}>
+                  <Text component="span" size="sm" style={{ fontVariantNumeric: "tabular-nums" }}>
                     {number(file)}
                   </Text>
                 </Group>
                 <div className={classes.bar} style={{ width: `${(100 * of(file)!) / most}%` }} />
-              </UnstyledButton>
+              </ElementLink>
             </li>
           ))}
         </Stack>

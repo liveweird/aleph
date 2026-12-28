@@ -61,10 +61,18 @@ test("a file of the map says what its changes reached, and through what", async 
   await expect(commits.getByRole("listitem")).toHaveCount(2);
   await expect(commits.getByRole("listitem").first()).toContainText("feat: the base is three");
   await expect(commits.getByRole("listitem").first()).toContainText("reached 6, most through base");
+  // What a change reached most through is a link to that function's page.
+  await commits.getByRole("listitem").first().getByRole("link", { name: "base", exact: true }).click();
+  await dialog(page, "base");
 });
 
 test("the list has the same files, the strongest first", async ({ adminPage: page }) => {
   await page.goto(`/repositories/${hub.id}/map`);
+  // A name of the list beside the map is a link that opens the panel here.
+  await page.getByRole("region", { name: "Strongest here" }).getByRole("link").first().click();
+  await dialog(page, "Rates.kt");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await page.getByRole("link", { name: "The whole list" }).click();
   await expect(page.getByRole("button", { name: "Shared code that keeps changing" })).toHaveAttribute("aria-pressed", "true");
   const rows = page.getByRole("table", { name: "Elements" }).getByRole("row");

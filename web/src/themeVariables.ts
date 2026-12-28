@@ -7,6 +7,9 @@ import type { CSSVariablesResolver } from "@mantine/core";
  */
 export const ACCENT_INK = { light: "var(--mantine-color-aleph-7)", dark: "var(--mantine-color-aleph-3)" } as const;
 
+/** The line under a name that is a link: quiet, and still 3:1 against every surface a name stands on. */
+const LINK_LINE = { light: "#80878f", dark: "#8a8a8a" } as const;
+
 /** A chart's one series: the accent, at a step that reads as a filled mark on both surfaces. */
 const CHART_BAR = { light: "var(--mantine-color-aleph-7)", dark: "var(--mantine-color-aleph-4)" } as const;
 
@@ -115,6 +118,7 @@ export const cssVariablesResolver: CSSVariablesResolver = () => ({
     ...map("light"),
     ...code("light"),
     "--aleph-accent-ink": ACCENT_INK.light,
+    "--aleph-link-line": LINK_LINE.light,
     "--aleph-chart-bar": CHART_BAR.light,
     "--mantine-color-teal-light-color": TEAL_INK,
   },
@@ -124,6 +128,7 @@ export const cssVariablesResolver: CSSVariablesResolver = () => ({
     ...map("dark"),
     ...code("dark"),
     "--aleph-accent-ink": ACCENT_INK.dark,
+    "--aleph-link-line": LINK_LINE.dark,
     "--aleph-chart-bar": CHART_BAR.dark,
     "--mantine-color-anchor": ACCENT_INK.dark,
     "--mantine-color-aleph-text": ACCENT_INK.dark,

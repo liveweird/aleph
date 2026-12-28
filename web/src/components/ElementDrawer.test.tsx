@@ -6,7 +6,7 @@ import { currentRevision, elementDetail, elementSummary, kindList, revisionRespo
 import { jsonResponse, mockFetch } from "../test/http";
 import { renderWithProviders, screen, waitFor, within } from "../test/render";
 import { signInAsUser } from "../test/session";
-import { InSourceScope } from "../test/sourceScope";
+import { InElementPages, InSourceScope } from "../test/sourceScope";
 import ElementDrawer from "./ElementDrawer";
 
 const other = { id: 8, name: "Order", qualifiedName: "shop.Order", kind: "kotlin.class", category: "TYPE" as const, external: false };
@@ -44,7 +44,11 @@ const onClose = vi.fn();
 
 function Page() {
   const [elementId, setElementId] = useState(7);
-  return <ElementDrawer revisionId={5} elementId={elementId} onClose={onClose} onOpenElement={setElementId} />;
+  return (
+    <InElementPages>
+      <ElementDrawer revisionId={5} elementId={elementId} onClose={onClose} onOpenElement={setElementId} />
+    </InElementPages>
+  );
 }
 
 const open = async (name = "Cart") => screen.findByRole("dialog", { name });
@@ -138,7 +142,7 @@ describe("Element drawer", () => {
     stubApi();
     renderWithProviders(<Page />);
     const around = within(await open()).getByRole("navigation", { name: "Declared inside" });
-    expect(within(around).getByRole("button", { name: "cart" })).toHaveStyle({ whiteSpace: "normal", overflowWrap: "anywhere" });
+    expect(within(around).getByRole("link", { name: "cart" })).toHaveStyle({ whiteSpace: "normal", overflowWrap: "anywhere" });
   });
 
   test("shows every other property there is", async () => {
@@ -229,7 +233,9 @@ describe("Element drawer", () => {
     expect(await within(drawer).findByText("Nothing outside it was found to use it.")).toBeInTheDocument();
 
     await user.click(within(drawer).getByRole("tab", { name: "Depends on" }));
-    await user.click(await within(drawer).findByRole("button", { name: /Order/ }));
+    const used = await within(drawer).findByRole("link", { name: /Order/ });
+    expect(used).toHaveAttribute("href", "/repositories/1/element?revision=5&id=8");
+    await user.click(used);
     expect(await open("Order")).toBeInTheDocument();
   });
 
@@ -261,14 +267,14 @@ describe("Element drawer", () => {
     expect(within(unresolved).getByText("Nothing by this name was found")).toBeInTheDocument();
     expect(unresolved).toHaveTextContent("a/B.kt:4");
     // Only the one written in something inside says where.
-    expect(within(unresolved).getAllByRole("button", { name: /Order/ })).toHaveLength(1);
-    await user.click(within(unresolved).getByRole("button", { name: /Order/ }));
+    expect(within(unresolved).getAllByRole("link", { name: /Order/ })).toHaveLength(1);
+    await user.click(within(unresolved).getByRole("link", { name: /Order/ }));
     expect(await open("Order")).toBeInTheDocument();
 
     const next = await open("Order");
     await user.click(await within(next).findByRole("tab", { name: "Contains" }));
     const contains = await within(next).findByRole("list", { name: "Contains" });
-    await user.click(within(contains).getByRole("button", { name: /Order/ }));
+    await user.click(within(contains).getByRole("link", { name: /Order/ }));
     expect(contains).toBeInTheDocument();
   });
 
@@ -278,7 +284,9 @@ describe("Element drawer", () => {
     const user = userEvent.setup();
     renderWithProviders(<Page />);
     const drawer = await open();
-    await user.click(within(within(drawer).getByRole("navigation", { name: "Declared inside" })).getByRole("button", { name: /Order/ }));
+    const around = within(within(drawer).getByRole("navigation", { name: "Declared inside" })).getByRole("link", { name: /Order/ });
+    expect(around).toHaveAttribute("href", "/repositories/1/element?revision=5&id=8");
+    await user.click(around);
     expect(await open("Order")).toBeInTheDocument();
   });
 

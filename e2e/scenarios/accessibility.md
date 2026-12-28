@@ -5,6 +5,14 @@
 
 Each scenario runs once per colour scheme, light and dark, with axe on the WCAG 2.0 and 2.1 A and AA rules.
 
+## Scenario: a name that is a link is marked as one in the <scheme> scheme
+
+1. An administrator opens the element list of the `shared` repository of [fixtures/repos.sh](../fixtures/repos.sh), and
+   points at the first name.
+   - *Expected*: the name has a line under it at rest, and another colour of line while pointed at.
+2. They click it.
+   - *Expected*: the panel of the element, whose title has no line under it.
+
 ## Scenario: the sign-in page passes axe in the <scheme> scheme
 
 1. A visitor sees the empty form, then the form with its field errors, then a refused sign-in.

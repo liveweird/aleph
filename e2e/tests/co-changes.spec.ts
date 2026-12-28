@@ -40,11 +40,11 @@ test("two files without a dependency that change together, down to the commits",
 
 test("a file says what it changes together with", async ({ adminPage: page }) => {
   await page.goto(`/repositories/${habits.id}/co-changes`);
-  await page.getByRole("table", { name: "Change together" }).getByRole("button", { name: DISCOUNT, exact: true }).click();
+  await page.getByRole("table", { name: "Change together" }).getByRole("link", { name: DISCOUNT, exact: true }).click();
   const element = await dialog(page, "Discount.kt");
   await element.getByRole("tab", { name: "Measures" }).click();
   const others = element.getByRole("list", { name: "Changes together with", exact: true });
-  await expect(others).toContainText("Refund.kt");
+  await expect(others.getByRole("link", { name: REFUND, exact: true })).toHaveAttribute("href", /\/element\?revision=\d+&id=\d+$/);
   await expect(others).toContainText("Changed together in 5 commits");
   await expect(others).not.toContainText("README.md");
   await element.getByRole("button", { name: "Show them", exact: true }).click();
@@ -59,7 +59,7 @@ for (const scheme of ["light", "dark"] as const) {
     await page.getByRole("button", { name: `Commits that changed ${DISCOUNT} and ${REFUND}`, exact: true }).click();
     await expect(page.getByText("feat: round 5")).toBeVisible();
     await scan(page, "the pairs with the commits of one");
-    await page.getByRole("button", { name: DISCOUNT, exact: true }).click();
+    await page.getByRole("link", { name: DISCOUNT, exact: true }).click();
     const element = await dialog(page, "Discount.kt");
     await element.getByRole("tab", { name: "Measures" }).click();
     await expect(element.getByRole("list", { name: "Changes together with", exact: true })).toBeVisible();

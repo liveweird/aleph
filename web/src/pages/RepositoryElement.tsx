@@ -268,7 +268,6 @@ function Found({
     void navigate({ search: "", hash: lastingFragment(element) }, { replace: true });
   }, [element, askedId, revision.id, queryClient, navigate]);
 
-  const hrefOf = (id: number) => elementPagePath(repositoryId, revision.id, id);
   const told = (message: string) => (
     <NoElement repositoryId={repositoryId} focusedRef={focusedRef} name={asked?.name} message={message} />
   );
@@ -315,13 +314,7 @@ function Found({
         </Group>
         <CopyLink element={element} />
       </Group>
-      <ElementView
-        element={element}
-        revision={computed.data}
-        revisionId={revision.id}
-        onOpenElement={(id) => void navigate(hrefOf(id))}
-        hrefOf={hrefOf}
-      />
+      <ElementView element={element} revision={computed.data} revisionId={revision.id} />
     </Stack>
   );
 }

@@ -89,6 +89,13 @@ describe("the reach of a file", () => {
     expect(within(picture).getByRole("button", { name: "Rome.kt 3. src/Rome.kt. Changes that reached it: 3." })).toBeInTheDocument();
     expect(screen.getByText("2 of 2 files")).toBeInTheDocument();
     expect(await screen.findByText(/reached 6, most through/)).toBeInTheDocument();
+    // What a change reached most through, the file shown, and the function that reaches the most are named as links.
+    const page = (id: number) => `/repositories/3/element?revision=5&id=${id}`;
+    const commits = screen.getByRole("list", { name: "The changes that reached 5 or more" });
+    expect(within(commits).getByRole("link", { name: "base" })).toHaveAttribute("href", page(21));
+    // The row's qualified name is its path here.
+    expect(screen.getByRole("link", { name: /shop\.cart\.Cart$/ })).toHaveAttribute("href", page(7));
+    expect(screen.getByText("Reaches the most").nextElementSibling?.querySelector("a")).toHaveAttribute("href", page(21));
     expect(urls(api).some((url) => url.includes("/elements/7/commits?") && url.includes("reaching=true"))).toBe(true);
     // The nav says where this page belongs.
     expect(screen.getByRole("link", { name: "Map" })).toHaveAttribute("aria-current", "page");
@@ -106,7 +113,8 @@ describe("the reach of a file", () => {
     expect(within(picture).getByRole("button", { name: /North\.kt/ })).toHaveAttribute("data-off");
     expect(within(picture).getByRole("button", { name: /Rome\.kt/ })).not.toHaveAttribute("data-off");
 
-    await userEvent.click(screen.getByRole("button", { name: "Open rare" }));
+    expect(screen.getByRole("link", { name: "Open rare" }).getAttribute("href")).toMatch(/&id=\d+$/);
+    await userEvent.click(screen.getByRole("link", { name: "Open rare" }));
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());

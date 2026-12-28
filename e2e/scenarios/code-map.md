@@ -24,11 +24,13 @@
    - *Expected*: `North.kt` steps back, `Rome.kt` does not.
 3. They read the list under the picture.
    - *Expected*: two commits, each with how many files it reached and through what.
+4. They follow `base` in the first of them.
+   - *Expected*: the panel of that function.
 
 ## Scenario: the list has the same files, the strongest first
 
-1. An administrator follows "The whole list" from the map.
-   - *Expected*: the element list with the view "Shared code that keeps changing" pressed, seven files, `Rates.kt` first
+1. An administrator follows the first name of the list beside the map, closes the panel, and follows "The whole list".
+   - *Expected*: first the panel of `Rates.kt`, then the element list with the view "Shared code that keeps changing" pressed, seven files, `Rates.kt` first
      with both of its changes that reached many.
 
 ## Scenario: the graph marks each file with a chosen measure

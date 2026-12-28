@@ -7,6 +7,7 @@ import { formatCount } from "../utils/format";
 import { COMMIT_KIND_LABELS } from "../utils/indexLabels";
 import CodeText from "./CodeText";
 import CommitRef from "./CommitRef";
+import ElementLink from "./ElementLink";
 import PagedList from "./PagedList";
 
 /** Commits, the latest first: the first line, the kind, the date and the id of each. No authors. */
@@ -14,10 +15,13 @@ export default function CommitList({
   label,
   queryKey,
   load,
+  onOpenElement,
 }: {
   label: string;
   queryKey: QueryKey;
   load: (page: number, pageSize: number) => Promise<{ items: ElementCommit[]; total: number }>;
+  /** What a plain click on the name of what a change reached most does, where the view opens elements. */
+  onOpenElement?: (elementId: number) => void;
 }) {
   const { t, i18n } = useTranslation();
   return (
@@ -42,7 +46,7 @@ export default function CommitList({
             {row.reached && (
               <Text size="xs">
                 {t("reach.commit", { value: formatCount(row.reached.others, i18n.resolvedLanguage) })}{" "}
-                <CodeText text={row.reached.through.name} />
+                <ElementLink element={row.reached.through} onOpen={onOpenElement} inherit />
               </Text>
             )}
           </Group>

@@ -133,7 +133,7 @@ const address = () => screen.getByRole("status", { name: "Address" }).textConten
 const section = () => screen.findByRole("button", { name: "Query" });
 const editor = () => screen.findByRole("textbox", { name: "Query" });
 const rows = async () => within(await screen.findByRole("table", { name: "Elements" }));
-const found = async () => (await rows()).findByRole("button", { name: /Cart/ });
+const found = async () => (await rows()).findByRole("link", { name: /Cart/ });
 const run = () => screen.getByRole("button", { name: "Run" });
 
 async function write(text: string) {
@@ -396,7 +396,7 @@ describe("Elements page with a query", () => {
     expect(screen.queryByText(/server's words/)).not.toBeInTheDocument();
     // No count and no rows. Where the query is wrong in itself, no control of the view either.
     expect(announced()).not.toContain("The query found");
-    expect(screen.queryByRole("button", { name: /Cart/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Cart/ })).not.toBeInTheDocument();
     if (type === "query-invalid") {
       expect(screen.queryByRole("switch")).not.toBeInTheDocument();
       expect(screen.queryByRole("table")).not.toBeInTheDocument();

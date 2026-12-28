@@ -95,7 +95,8 @@ function Files({ repositoryId, revisionId }: { repositoryId: number; revisionId:
         <Table.Td style={{ minWidth: 240 }}>
           <SourcePlace
             path={file.path}
-            onOpen={elementId === undefined ? undefined : () => selection.open(elementId)}
+            elementId={elementId}
+            onOpen={selection.open}
             // A submodule is another repository at this path, not a file of this one.
             linked={file.skipReason !== "SUBMODULE"}
           />

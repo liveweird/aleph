@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { Alert, Button, Code, Divider, Drawer, Group, Pagination, Stack, Table, Text, Title } from "@mantine/core";
+import { Alert, Code, Divider, Drawer, Group, Pagination, Stack, Table, Text, Title } from "@mantine/core";
 import { useTranslation } from "react-i18next";
 import { listDependencySites, type Level, type SiteQuery } from "../api/graph";
 import { useRevisionGone } from "../hooks/useRevisionGone";
@@ -11,48 +11,42 @@ import { formatCount } from "../utils/format";
 import { PAGER_CONTROL_NAMES } from "../utils/pager";
 import { loadErrorMessage } from "../utils/saveError";
 import CertaintyBadge from "./CertaintyBadge";
-import CodeText from "./CodeText";
 import DataTable from "./DataTable";
+import ElementLink from "./ElementLink";
 import LoadingBlock from "./LoadingBlock";
 import QualifiedName from "./QualifiedName";
 import SourcePlace from "./SourcePlace";
 
 const SITES_PER_PAGE = 20;
 
-function End({ heading, element, onOpen }: { heading: string; element: GraphElement; onOpen: () => void }) {
+function End({
+  heading,
+  element,
+  onOpen,
+}: {
+  heading: string;
+  element: GraphElement;
+  onOpen: (elementId: number) => void;
+}) {
   const { t } = useTranslation();
   return (
-    <Stack gap={2} component="section" aria-label={heading}>
+    <Stack gap={2} component="section" aria-label={heading} style={{ overflowWrap: "anywhere" }}>
       <Text size="xs" c="dimmed" fw={600}>
         {heading}
       </Text>
-      <Group gap="xs" justify="space-between" wrap="nowrap" align="flex-start">
-        <div style={{ minWidth: 0, overflowWrap: "anywhere" }}>
-          <Text size="sm" fw={600}>
-            <CodeText text={element.name} />
-          </Text>
-          {/* The exact kind says what a reader asks; the neutral category waits in the tooltip. */}
-          <Text size="xs" c="dimmed" w="fit-content" title={t(CATEGORY_LABELS[element.category])}>
-            {element.kindLabel ?? kindWords(element.kind)}
-          </Text>
-          {element.qualifiedName !== undefined && (
-            // A block, so that the grey stays behind a place, which is a box of its own with its link beside it.
-            <Code style={{ display: "block", width: "fit-content", overflowWrap: "anywhere" }}>
-              <QualifiedName element={{ ...element, qualifiedName: element.path ?? element.qualifiedName }} />
-            </Code>
-          )}
-        </div>
-        {/* The name stands beside it: only a screen reader needs it again, and a long one would leave no room. */}
-        <Button
-          variant="default"
-          size="xs"
-          onClick={onOpen}
-          style={{ flexShrink: 0 }}
-          aria-label={t("graph.dependencyPanel.details", { name: element.name })}
-        >
-          {t("graph.dependencyPanel.show")}
-        </Button>
-      </Group>
+      <div>
+        <ElementLink element={{ id: Number(element.id), name: element.name }} onOpen={onOpen} fw={600} />
+      </div>
+      {/* The exact kind says what a reader asks; the neutral category waits in the tooltip. */}
+      <Text size="xs" c="dimmed" w="fit-content" title={t(CATEGORY_LABELS[element.category])}>
+        {element.kindLabel ?? kindWords(element.kind)}
+      </Text>
+      {element.qualifiedName !== undefined && (
+        // A block, so that the grey stays behind a place, which is a box of its own with its link beside it.
+        <Code style={{ display: "block", width: "fit-content", overflowWrap: "anywhere" }}>
+          <QualifiedName element={{ ...element, qualifiedName: element.path ?? element.qualifiedName }} />
+        </Code>
+      )}
     </Stack>
   );
 }
@@ -71,12 +65,14 @@ function Evidence({
   sourceId,
   targetId,
   kindLabels,
+  onOpenElement,
 }: {
   revisionId: number;
   asked: PlacesAsked;
   sourceId: number;
   targetId: number;
   kindLabels: ReadonlyMap<string, string>;
+  onOpenElement: (elementId: number) => void;
 }) {
   const { t } = useTranslation();
   const [page, setPage] = useState(1);
@@ -123,9 +119,9 @@ function Evidence({
                 <SourcePlace path={site.path} lineStart={site.line} />
                 <Group gap="xs">
                   <Text size="xs" style={{ overflowWrap: "anywhere" }}>
-                    <CodeText text={site.source.name} />{" "}
+                    <ElementLink element={site.source} onOpen={onOpenElement} inherit />{" "}
                     {revealHidden(kindLabels.get(site.kind) ?? kindWords(site.kind))}{" "}
-                    <CodeText text={site.target.name} />
+                    <ElementLink element={site.target} onOpen={onOpenElement} inherit />
                   </Text>
                   <CertaintyBadge certainty={site.certainty} />
                 </Group>
@@ -187,8 +183,8 @@ export default function DependencyDrawer({
   return (
     <Drawer opened position="right" size="lg" onClose={onClose} title={t("graph.dependencyPanel.title")}>
       <Stack gap="md">
-        <End heading={t("graph.dependencyPanel.from")} element={source} onOpen={() => onOpenElement(sourceId)} />
-        <End heading={t("graph.dependencyPanel.to")} element={target} onOpen={() => onOpenElement(targetId)} />
+        <End heading={t("graph.dependencyPanel.from")} element={source} onOpen={onOpenElement} />
+        <End heading={t("graph.dependencyPanel.to")} element={target} onOpen={onOpenElement} />
         <Divider />
         <DataTable label={t("graph.dependencyPanel.counts")}>
           <Table.Thead>
@@ -217,6 +213,7 @@ export default function DependencyDrawer({
             sourceId={sourceId}
             targetId={targetId}
             kindLabels={kindLabels}
+            onOpenElement={onOpenElement}
           />
         )}
       </Stack>

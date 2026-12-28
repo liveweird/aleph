@@ -107,7 +107,7 @@ function Answer({
         onEnter={onEnter}
         onOpen={onOpen}
       />
-      <FileGroupsTable data={data} />
+      <FileGroupsTable data={data} onOpen={onOpen} />
     </Stack>
   );
 }
