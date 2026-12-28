@@ -1,5 +1,6 @@
 // The picture of files in groups: which box and cell each square stands in, and which packages have a hue.
 import type { FileGroups, GroupedFile } from "../api/fileGroups";
+import { revealHidden } from "./hiddenText";
 import { withoutCommonStart } from "./packageNames";
 
 /** What makes a box: the files that use each other, or the package that holds them. */
@@ -46,16 +47,38 @@ export interface Box {
 }
 
 export interface Named {
-  /** As the API gives it. */
+  /** As the API gives it; the qualified name where nothing shorter tells the package apart. */
   full: string;
   /** Without what all packages of the answer begin with. */
   short: string;
+  /** The module that holds it, told where another package has the name. */
+  module?: string;
 }
 
+/** How often each of [keys] is there. */
+function tallied(keys: readonly string[]): Map<string, number> {
+  const times = new Map<string, number>();
+  for (const key of keys) times.set(key, (times.get(key) ?? 0) + 1);
+  return times;
+}
+
+/** By package id, what each package is called, no two alike: two of one name are told apart by their modules. */
 export function packageNames(data: FileGroups): Map<number, Named> {
   const short = withoutCommonStart(data.packages.map((one) => one.name));
-  return new Map(data.packages.map((one) => [one.id, { full: one.name, short: short(one.name) }]));
+  const names = tallied(data.packages.map((one) => one.name));
+  const inModules = tallied(data.packages.map((one) => JSON.stringify([one.name, one.module])));
+  return new Map(
+    data.packages.map(({ id, name, qualifiedName, module }): [number, Named] => {
+      if (names.get(name) === 1) return [id, { full: name, short: short(name) }];
+      if (module && inModules.get(JSON.stringify([name, module])) === 1) return [id, { full: name, short: short(name), module }];
+      return [id, { full: qualifiedName, short: qualifiedName }];
+    }),
+  );
 }
+
+/** A package's name as one string, for a place that takes text only. */
+export const packageText = (named: Named, form: "full" | "short") =>
+  [named[form], ...(named.module === undefined ? [] : [named.module])].map(revealHidden).join(" · ");
 
 /** How a group is called: its words, and what tells it from another that would read the same. */
 export interface GroupName {
@@ -142,7 +165,7 @@ function partsBy(files: readonly GroupedFile[], of: (file: GroupedFile) => About
 function folded(cells: Cell[]): Cell[] {
   if (cells.length <= FEW) return cells;
   const small = cells.filter((cell) => cell.files.length < SMALL);
-  if (small.length === 0) return cells;
+  if (small.length < 2) return cells;
   const others: Cell = { key: "others", about: { kind: "others", of: small.length }, files: small.flatMap((cell) => cell.files) };
   return [...cells.filter((cell) => cell.files.length >= SMALL), others];
 }
@@ -184,8 +207,8 @@ export function boxesOf(data: FileGroups, by: Grouping): Box[] {
   const [outer, inner] = by === "coupling" ? [group, packageOf] : [packageOf, group];
   return atTheEnd(partsBy(data.files, outer, place)).map((part) => {
     const cells = partsBy(part.files, inner, place);
-    // Among the groups of a package, what is not settled or tied to nothing is never folded: it is told apart.
-    const apart = by === "package" ? cells.filter((cell) => AT_THE_END.includes(cell.about.kind)) : [];
+    // What is not settled, tied to nothing or in no package is neither group nor package: never folded, never counted.
+    const apart = cells.filter((cell) => AT_THE_END.includes(cell.about.kind));
     const rest = cells.filter((cell) => !apart.includes(cell));
     return boxOf(part, ordered([...folded(rest), ...atTheEnd(apart)], place));
   });
@@ -241,5 +264,5 @@ export function togglePick(picks: readonly Pick[], packageId: number): Pick[] {
   return [...rest, { packageId, hue: oldest.hue }];
 }
 
-/** How wide a cell's grid of squares is: somewhat wider than tall, and never a thin column. */
-export const gridColumns = (files: number) => Math.max(3, Math.ceil(Math.sqrt(files * 1.9)));
+/** How wide a cell's grid of squares is: a few in one row, more somewhat wider than tall. */
+export const gridColumns = (files: number) => (files <= 5 ? Math.max(3, files) : Math.ceil(Math.sqrt(files * 1.9)));

@@ -1924,6 +1924,11 @@ export interface components {
             name: string;
             /** @description Text from the repository. */
             qualifiedName: string;
+            /**
+             * @description The qualified name of the module that holds it, which tells two packages of one name apart. Text from the
+             *     repository. Absent where no module does.
+             */
+            module?: string;
         };
         GroupedFile: {
             /** Format: int32 */

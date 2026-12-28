@@ -24,14 +24,17 @@ interface Shown {
   grain: GroupGrain;
 }
 
-/** Each picture's address holds its own settings, and no default of the groups. */
+/**
+ * Each picture's address holds its own settings. A grouping the reader chose is kept, also where it is the place's own,
+ * so that a move does not forget it.
+ */
 function addressOf(revision: string, scope: number | undefined, level: Level | undefined, { view, by, grain }: Shown) {
   const at: Record<string, string> = scope === undefined ? {} : { scope: String(scope) };
   if (view === "dependencies") return { revision, ...(level === undefined ? {} : { level }), ...at };
   return {
     revision,
     view,
-    ...(by === undefined || by === defaultGrouping(scope) ? {} : { by }),
+    ...(by === undefined ? {} : { by }),
     ...(grain === "COARSE" ? {} : { grain }),
     ...at,
   };
@@ -92,8 +95,16 @@ export function useGraphScope(currentRevision: number) {
       const top = scopeId === undefined ? topLevel(undefined) : undefined;
       setParams(address(scopeId, top, { view: next }), { state: { switched: true } });
     },
-    arrange: (by: Grouping) => setParams(address(scopeId, undefined, { by })),
-    cut: (next: GroupGrain) => setParams(address(scopeId, undefined, { grain: next })),
+    arrange: (by: Grouping) => {
+      setNotice(null);
+      setParams(address(scopeId, undefined, { by }));
+    },
+    cut: (next: GroupGrain) => {
+      setNotice(null);
+      setParams(address(scopeId, undefined, { grain: next }));
+    },
+    /** Moves the groups up to what holds the scope, without a step in the history. */
+    raise: (scope: number | undefined) => setParams(address(scope, undefined), { replace: true }),
     /** Corrects the level of the scope without a step in the history. */
     correct: (next: Level) => setParams(address(scopeId, next), { replace: true }),
     /** The scope is not in this revision. */

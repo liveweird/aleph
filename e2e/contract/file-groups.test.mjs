@@ -21,6 +21,7 @@ test("the file groups give every file of product code with its group, its packag
   assert.deepEqual(group.centralFile, { id: rates.id, name: "Rates.kt" });
   assert.equal(all.files.filter((/** @type {any} */ file) => file.groupId === group.id).length, group.files);
   assert.ok(all.files.every((/** @type {any} */ file) => all.packages.some((/** @type {any} */ one) => one.id === file.packageId)));
+  assert.ok(all.packages.every((/** @type {any} */ one) => typeof one.module === "string"), "each lies in a module");
   const ofRates = all.ties.filter((/** @type {any} */ tie) => tie.firstId === rates.id || tie.secondId === rates.id);
   assert.equal(ofRates.length, 6, "one with each file that uses it");
 

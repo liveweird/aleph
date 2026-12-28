@@ -14,5 +14,5 @@ export function useScopeElement(revisionId: number, scopeId: number | undefined,
   useEffect(() => {
     if (unknown) lose();
   }, [unknown, lose]);
-  return { element: scopeId === undefined ? undefined : data, unknown, error: unknown ? null : error };
+  return { element: scopeId === undefined ? undefined : data, error: unknown ? null : error };
 }

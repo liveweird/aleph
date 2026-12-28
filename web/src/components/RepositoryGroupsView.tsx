@@ -1,9 +1,10 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Alert, Box, Group, SegmentedControl, Stack, Text } from "@mantine/core";
 import { IconTopologyStar3 } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { getFileGroups, type FileGroups, type GroupGrain } from "../api/fileGroups";
+import type { ElementDetail } from "../api/graph";
 import type { RepositoryResponse } from "../api/repositories";
 import { useElementSelection } from "../hooks/useElementSelection";
 import { useFocusAfterMove } from "../hooks/useFocusAfterMove";
@@ -23,6 +24,9 @@ import { STALE_OPACITY } from "./GraphPicture";
 import GraphViewSwitch from "./GraphViewSwitch";
 import LoadingBlock from "./LoadingBlock";
 import ScopeBreadcrumbs from "./ScopeBreadcrumbs";
+
+/** Files are the smallest thing the groups draw: what lies inside one is shown as its file. */
+const holdsFiles = ({ category }: ElementDetail) => category === "MODULE" || category === "NAMESPACE" || category === "FILE";
 
 /** The test and generated files of the scope, which are never grouped; nothing where there are none. */
 function useLeftOut({ leftOut }: { leftOut: FileGroups["leftOut"] }): string | undefined {
@@ -55,12 +59,15 @@ function Answer({
   data,
   by,
   scopeId,
+  unread,
   onEnter,
   onOpen,
 }: {
   data: FileGroups;
   by: Grouping;
   scopeId: number | undefined;
+  /** The files of the revision whose references were not read: such a file can look tied to nothing. */
+  unread: number;
   onEnter: (packageId: number) => void;
   onOpen: (fileId: number) => void;
 }) {
@@ -73,9 +80,11 @@ function Answer({
   const leftOut = useLeftOut(data);
   const held = new Set(data.files.flatMap((file) => file.packageId ?? [])).size;
   const groups = data.groups.filter((group) => group.settled).length;
+  const root = useRef<HTMLDivElement>(null);
+  const toPicture = () => root.current!.querySelector<HTMLElement>('[data-place][tabindex="0"]')!.focus();
 
   return (
-    <Stack gap="xs">
+    <Stack gap="xs" ref={root}>
       <Text size="sm">
         {t("fileGroups.summary", {
           files: t("codeMap.total", value(data.files.length)),
@@ -84,8 +93,9 @@ function Answer({
         })}
         {data.truncated && ` ${t("fileGroups.truncated", { shown: count(data.files.length), total: count(data.totalFiles) })}`}
         {leftOut && ` ${leftOut}`}
+        {unread > 0 && ` ${t("indexing.overview.dependenciesMissing", { value: count(unread) })}`}
       </Text>
-      <FileGroupsLegend names={packageNames(data)} picks={picks} onPick={pick} />
+      <FileGroupsLegend names={packageNames(data)} picks={picks} onPick={pick} onLast={toPicture} />
       <FileGroupsPicture
         // Another arrangement starts at its own first place, with nothing lit.
         key={`${by} ${data.grain}`}
@@ -145,18 +155,27 @@ export default function RepositoryGroupsView({
     scope.show(to);
   };
   const selection = useElementSelection(revision.id);
-  const { element, unknown, error: scopeError } = useScopeElement(revision.id, scopeId, lose);
+  const { element, error: scopeError } = useScopeElement(revision.id, scopeId, lose);
+  // A link or the other picture may stand on a type or a function: the groups stand on its file.
+  const within = element !== undefined && !holdsFiles(element);
+  const file = element?.ancestors.find((ancestor) => ancestor.category === "FILE")?.id;
+  const { raise } = scope;
+  useEffect(() => {
+    if (within) raise(file);
+  }, [within, file, raise]);
+  const placed = scopeId === undefined || (element !== undefined && !within);
   const facts = useRevision(revision.id);
   const grouped = facts.data?.components.some((one) => one.component === "groups");
 
   const groups = useQuery({
     queryKey: ["revisions", revision.id, "file-groups", grain, scopeId],
     queryFn: () => getFileGroups(revision.id, { grain, scopeId }),
-    enabled: grouped === true && !unknown,
+    enabled: grouped === true && placed,
     // The picture stays while another grain is on its way, never across places or revisions.
     placeholderData: (previous, query) =>
       query?.queryKey[1] === revision.id && query.queryKey[4] === scopeId ? previous : undefined,
   });
+  useRevisionGone(facts.error);
   useRevisionGone(groups.error);
   const { data, isPlaceholderData: stale } = groups;
   const failure = facts.error ?? groups.error ?? scopeError;
@@ -178,6 +197,7 @@ export default function RepositoryGroupsView({
           data={data}
           by={by}
           scopeId={scopeId}
+          unread={facts.data?.files.withoutReferences ?? 0}
           onEnter={goTo}
           onOpen={selection.open}
         />
@@ -205,28 +225,31 @@ export default function RepositoryGroupsView({
         {queryToggle}
       </Group>
       {queryPanel}
-      <Group gap="xs 20px">
-        <Choice<Grouping>
-          id="groups-by"
-          label={t("fileGroups.by.label")}
-          value={by}
-          options={[
-            { value: "coupling", label: t("fileGroups.by.coupling") },
-            { value: "package", label: t("fileGroups.by.package") },
-          ]}
-          onChange={scope.arrange}
-        />
-        <Choice<GroupGrain>
-          id="groups-grain"
-          label={t("fileGroups.grain.label")}
-          value={grain}
-          options={[
-            { value: "COARSE", label: t("fileGroups.grain.COARSE") },
-            { value: "FINE", label: t("fileGroups.grain.FINE") },
-          ]}
-          onChange={scope.cut}
-        />
-      </Group>
+      {/* With nothing to arrange there is nothing to choose. */}
+      {grouped !== false && data?.files.length !== 0 && (
+        <Group style={{ columnGap: 24, rowGap: 10 }}>
+          <Choice<Grouping>
+            id="groups-by"
+            label={t("fileGroups.by.label")}
+            value={by}
+            options={[
+              { value: "coupling", label: t("fileGroups.by.coupling") },
+              { value: "package", label: t("fileGroups.by.package") },
+            ]}
+            onChange={scope.arrange}
+          />
+          <Choice<GroupGrain>
+            id="groups-grain"
+            label={t("fileGroups.grain.label")}
+            value={grain}
+            options={[
+              { value: "COARSE", label: t("fileGroups.grain.COARSE") },
+              { value: "FINE", label: t("fileGroups.grain.FINE") },
+            ]}
+            onChange={scope.cut}
+          />
+        </Group>
+      )}
       {failure && (
         <Alert color="red" variant="light">
           {loadErrorMessage(failure, t)}

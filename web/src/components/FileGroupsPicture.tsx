@@ -1,4 +1,5 @@
 import {
+  Fragment,
   memo,
   useId,
   useLayoutEffect,
@@ -20,11 +21,11 @@ import {
   groupNames,
   isUnsteady,
   packageNames,
+  packageText,
   tiesOf,
   type About,
   type Box,
   type Cell,
-  type GroupName,
   type Grouping,
   type Pick,
 } from "../utils/fileGroups";
@@ -32,6 +33,7 @@ import { formatCount } from "../utils/format";
 import { revealHidden } from "../utils/hiddenText";
 import CodeText from "./CodeText";
 import FileGroupName, { ABOUT_LABELS, useGroupWords } from "./FileGroupName";
+import PackageName from "./PackageName";
 import mapClasses from "./CodeMap.module.css";
 import classes from "./FileGroups.module.css";
 
@@ -51,40 +53,33 @@ interface BoxesProps extends Actions {
   scopeId: number | undefined;
 }
 
-/** Which group a file is in: by name where it is one to speak of. */
-function useGroupSaid(): (file: GroupedFile, name: GroupName | undefined) => string {
-  const { t } = useTranslation();
-  const words = useGroupWords();
-  return (file, name) => {
-    if (name) return `${t("fileGroups.group")} ${words(name)}`;
-    return t(file.groupId === undefined ? "fileGroups.loose" : "fileGroups.unsettled");
-  };
-}
+/** What is said of a file whose group has no name. */
+const unnamed = (file: GroupedFile) => (file.groupId === undefined ? "fileGroups.loose" : "fileGroups.unsettled");
 
 /** Everything in the picture. Memoised: a hint must not draw thousands of squares again. */
 const Boxes = memo(function Boxes({ data, boxes, picks, scopeId, onPick, onEnter }: BoxesProps) {
   const { t, i18n } = useTranslation();
   const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
-  const groupSaid = useGroupSaid();
+  const words = useGroupWords();
   const names = useMemo(() => packageNames(data), [data]);
   const groups = useMemo(() => groupNames(data), [data]);
   const hueOf = (packageId: number | undefined) => picks.find((pick) => pick.packageId === packageId)?.hue ?? "rest";
 
-  /** A file's name, its package, its group, and that the group is not steady where it is drawn hollow. */
+  /** A file's name, its package, its group, and that it is not steady there where it is drawn hollow. */
   const said = (file: GroupedFile) => {
     const held = file.packageId === undefined ? undefined : names.get(file.packageId);
     const group = file.groupId === undefined ? undefined : groups.get(file.groupId);
     return [
       revealHidden(file.name),
-      held ? `${t("fileGroups.package")} ${revealHidden(held.full)}` : t("fileGroups.noPackage"),
-      groupSaid(file, group),
+      held ? `${t("fileGroups.package")} ${packageText(held, "full")}` : t("fileGroups.noPackage"),
+      group ? `${t("fileGroups.group")} ${words(group)}` : t(unnamed(file)),
       ...(isUnsteady(file) ? [t("fileGroups.notSteady")] : []),
     ].join(", ");
   };
 
   /** A package's name, which gives it a colour or takes it away. */
   const packageButton = (id: number, place: string, files: number, onDoubleClick?: () => void) => {
-    const { full, short } = names.get(id)!;
+    const named = names.get(id)!;
     const coloured = hueOf(id) !== "rest";
     return (
       <button
@@ -93,14 +88,14 @@ const Boxes = memo(function Boxes({ data, boxes, picks, scopeId, onPick, onEnter
         data-place={place}
         tabIndex={-1}
         aria-pressed={coloured}
-        title={t(coloured ? "fileGroups.uncolour" : "fileGroups.colour", { name: revealHidden(full) })}
+        title={t(coloured ? "fileGroups.uncolour" : "fileGroups.colour", { name: packageText(named, "full") })}
         // The second click of a double one would take back what the first did.
         onClick={(event) => {
           if (event.detail < 2) onPick(id);
         }}
         onDoubleClick={onDoubleClick}
       >
-        <CodeText text={short} />{" "}
+        <PackageName named={named} form="short" />{" "}
         <span className={classes.count}>{count(files)}</span>
       </button>
     );
@@ -150,8 +145,8 @@ const Boxes = memo(function Boxes({ data, boxes, picks, scopeId, onPick, onEnter
             className={classes.enter}
             data-place={`${key} enter`}
             tabIndex={-1}
-            aria-label={t("fileGroups.enter", { name: revealHidden(names.get(about.id)!.full) })}
-            title={t("fileGroups.enter", { name: revealHidden(names.get(about.id)!.full) })}
+            aria-label={t("fileGroups.enter", { name: packageText(names.get(about.id)!, "full") })}
+            title={t("fileGroups.enter", { name: packageText(names.get(about.id)!, "full") })}
             onClick={() => onEnter(about.id)}
           >
             <IconCornerDownRight size={14} aria-hidden="true" />
@@ -240,7 +235,6 @@ export default function FileGroupsPicture({
   const ties = useMemo(() => tiesOf(data), [data]);
   const names = useMemo(() => packageNames(data), [data]);
   const groups = useMemo(() => groupNames(data), [data]);
-  const groupSaid = useGroupSaid();
   /** The square that is pointed at, and everything lit with it. */
   const lit = useRef<HTMLElement[]>([]);
 
@@ -297,9 +291,7 @@ export default function FileGroupsPicture({
   const shown = hint?.file;
   const held = shown?.packageId === undefined ? undefined : names.get(shown.packageId);
   const group = shown?.groupId === undefined ? undefined : groups.get(shown.groupId);
-  const closest = shown
-    ? (ties.get(shown.id) ?? []).slice(0, CLOSEST).map((id) => revealHidden(files.get(id)!.name))
-    : [];
+  const closest = shown ? (ties.get(shown.id) ?? []).slice(0, CLOSEST).map((id) => files.get(id)!) : [];
 
   return (
     <div
@@ -335,13 +327,37 @@ export default function FileGroupsPicture({
           <strong>
             <CodeText text={hint.file.name} />
           </strong>
-          <span>{held ? `${t("fileGroups.package")} ${revealHidden(held.full)}` : t("fileGroups.noPackage")}</span>
           <span>
-            {groupSaid(hint.file, group)}
+            {held ? (
+              <>
+                {t("fileGroups.package")} <PackageName named={held} form="full" />
+              </>
+            ) : (
+              t("fileGroups.noPackage")
+            )}
+          </span>
+          <span>
+            {group ? (
+              <>
+                {t("fileGroups.group")} <FileGroupName name={group} />
+              </>
+            ) : (
+              t(unnamed(hint.file))
+            )}
             {hint.file.together !== undefined &&
               `, ${t("fileGroups.together", { percent: formatCount(hint.file.together, i18n.resolvedLanguage) })}`}
           </span>
-          {closest.length > 0 && <span>{`${t("fileGroups.closest")} ${closest.join(", ")}`}</span>}
+          {closest.length > 0 && (
+            <span>
+              {t("fileGroups.closest")}{" "}
+              {closest.map((file, index) => (
+                <Fragment key={file.id}>
+                  {index > 0 && ", "}
+                  <CodeText text={file.name} />
+                </Fragment>
+              ))}
+            </span>
+          )}
         </div>
       )}
     </div>

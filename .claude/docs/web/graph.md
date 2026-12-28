@@ -2,7 +2,7 @@
 
 The canvas and its layout worker, ported from Toadie. It draws plain data and knows no language: the neutral category of
 an element drives its colour and shape, and the exact kind is only ever shown as words. Its page is
-`/repositories/:id/graph`.
+`/repositories/:id/graph`. The other picture of that page, files in groups, is in [file-groups](file-groups.md).
 
 ## The page (`pages/RepositoryGraph.tsx`, `components/RepositoryGraphView.tsx`)
 

@@ -10,6 +10,7 @@ import {
   isUnsteady,
   openingPicks,
   packageNames,
+  packageText,
   parseGrouping,
   tiesOf,
   togglePick,
@@ -92,6 +93,43 @@ describe("the boxes by package", () => {
       ],
     });
     expect(boxesOf(data, "package")[0].cells.map((cell) => cell.key)).toEqual(["group 0", "others", "unsettled", "loose"]);
+  });
+});
+
+describe("files that lie in no package", () => {
+  test("keep their own cell in a crowded box, and are not counted among the other packages", () => {
+    const data = fileGroups({
+      files: [101, 101, 101, 102, 103, 104, undefined].map((packageId, index) => groupedFile(index, `F${index}.kt`, { packageId })),
+    });
+    const [box] = boxesOf(data, "coupling");
+    expect(box.cells.map((cell) => cell.about)).toEqual([
+      { kind: "package", id: 101 },
+      { kind: "others", of: 3 },
+      { kind: "homeless" },
+    ]);
+  });
+});
+
+describe("two packages of one name", () => {
+  const twin = (id: number, module?: string, qualifiedName = "dev.shop.cart") => ({ id, name: "dev.shop.cart", qualifiedName, module });
+  const named = (...packages: FileGroups["packages"]) =>
+    [...packageNames(fileGroups({ packages: [...packages, { id: 9, name: "dev.shop.pay", qualifiedName: "dev.shop.pay", module: ":server" }] })).values()];
+
+  test("are told apart by their modules, and no other package is", () => {
+    const [server, web, pay] = named(twin(1, ":server"), twin(2, ":web"));
+    expect(server).toEqual({ full: "dev.shop.cart", short: "cart", module: ":server" });
+    expect(web).toEqual({ full: "dev.shop.cart", short: "cart", module: ":web" });
+    expect(pay).toEqual({ full: "dev.shop.pay", short: "pay" });
+    expect([packageText(server, "full"), packageText(web, "short"), packageText(pay, "short")]).toEqual([
+      "dev.shop.cart · :server",
+      "cart · :web",
+      "pay",
+    ]);
+  });
+
+  test("go by their qualified names where the module says no more, or there is none", () => {
+    const same = named(twin(1, ":app", "app/main.cart"), twin(2, ":app", "app/test.cart"), twin(3, undefined, "lib.cart"));
+    expect(same.slice(0, 3)).toEqual(["app/main.cart", "app/test.cart", "lib.cart"].map((name) => ({ full: name, short: name })));
   });
 });
 
@@ -227,6 +265,6 @@ describe("the rest of the picture", () => {
   });
 
   test("lays a cell out wider than tall", () => {
-    expect([gridColumns(1), gridColumns(12), gridColumns(200)]).toEqual([3, 5, 20]);
+    expect([1, 4, 5, 6, 12, 200].map(gridColumns)).toEqual([3, 4, 5, 4, 5, 20]);
   });
 });

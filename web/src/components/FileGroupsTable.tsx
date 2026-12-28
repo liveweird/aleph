@@ -5,9 +5,9 @@ import { useTranslation } from "react-i18next";
 import type { FileGroups } from "../api/fileGroups";
 import { groupNames, groupRows, packageNames, type About } from "../utils/fileGroups";
 import { formatCount } from "../utils/format";
-import CodeText from "./CodeText";
 import DataTable from "./DataTable";
 import FileGroupName, { ABOUT_LABELS } from "./FileGroupName";
+import PackageName from "./PackageName";
 import ScrollRegion from "./ScrollRegion";
 
 /** The groups of the picture as a table, closed until asked for. */
@@ -20,7 +20,7 @@ export default function FileGroupsTable({ data }: { data: FileGroups }) {
   const names = packageNames(data);
   const name = (about: About) => {
     if (about.kind === "group") return <FileGroupName name={groups.get(about.id)!} />;
-    if (about.kind === "package") return <CodeText text={names.get(about.id)!.full} />;
+    if (about.kind === "package") return <PackageName named={names.get(about.id)!} form="full" />;
     return t(ABOUT_LABELS[about.kind as keyof typeof ABOUT_LABELS]);
   };
   const label = t("fileGroups.table.label");
@@ -55,7 +55,8 @@ export default function FileGroupsTable({ data }: { data: FileGroups }) {
                     <Table.Td>{name(row.about)}</Table.Td>
                     <Table.Td ta="right">{count(row.files)}</Table.Td>
                     <Table.Td ta="right">
-                      {row.steady === undefined ? "–" : `${count(Math.round((100 * row.steady) / row.files))}%`}
+                      {/* Rounded down: 100% is said only where every file is steady. */}
+                      {row.steady === undefined ? "–" : `${count(Math.floor((100 * row.steady) / row.files))}%`}
                     </Table.Td>
                     <Table.Td>
                       {row.packages.map((held, index) => (
