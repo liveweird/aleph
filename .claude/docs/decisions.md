@@ -5,6 +5,7 @@ which case the owner may still change it. A reversed decision stays, marked as r
 
 | Date | Decision | Why | By |
 |---|---|---|---|
+| 2026-12-28 | Aleph keeps and shows no source code. It links to the place in the source control's own pages, such as GitHub. | The owner does not want code in Aleph. The host of the repository also keeps deciding who may read it. | Owner |
 | 2026-12-28 | Files are grouped by coupling at the index and shown on the graph page, by package and by coupling, with the package as the colour. | The owner judged a throwaway page of both views on three projects and wanted both. | Owner |
 | 2026-12-28 | A group is what most of 30 runs agree on, and each file says how often it stands there. | One run moves one file in several when a twentieth of the ties go. The run most like the others chose unlikely sides. | Claude |
 | 2026-12-28 | There are two sizes of groups, fewer and more. The page opens on fewer; it opens by coupling for the whole repository and by package inside one. | Neither size is right for every question, and a free number would promise a precision that is not there. | Claude, confirmed by the owner |
