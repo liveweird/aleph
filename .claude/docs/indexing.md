@@ -303,6 +303,11 @@ sources by another program: is the name on the line, and is it declared in that 
 not pass, and all seven are right when read: four go through a file that hands the name on, and three are names taken apart
 from an array. The check does not see a wrong choice between two things of one name in one file.
 
+**Files made to be slow or deep.** 286 files, 17 MB: one `var` with 100,000 names, 60,000 declarations of one name with
+30,000 aliases, 64 files that hand on all of each other, blocks nested 60,000 deep, 200 pieces of real code with characters
+swapped. No trap and no fault, 10 files skipped as too deep, 233 MiB at the end. Both reading passes took 29 s, writing
+282,000 elements 37 s, comparing the commit 14 s.
+
 What is not found is really not there: globals of k6, a constant that Vite writes in, packages that no `package.json` names.
 Of the pairs of files that change together, those whose dependency cannot be told went from 1,118 to 748.
 
