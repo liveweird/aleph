@@ -1,0 +1,445 @@
+/// What the imports of a file bring, and the outcome of each reference. A name is looked up in what a file offers and followed
+/// through what it hands on to the declaration. One file is resolved at a time, against the table of
+/// all of them.
+namespace aleph.lang.ecma
+
+/// Files a name is followed through.
+const MAX_HOPS: u64 = 8
+/// Files of which one file hands on every name.
+const MAX_STARS: u64 = 64
+/// What following one reference may cost, and what all of a file may.
+const MAX_STEPS: u64 = 10_000
+const MAX_FILE_STEPS: u64 = 2_000_000
+
+/// What a file offers under a name.
+@derive(Copy)
+priv enum Offer {
+    /// A declaration of it: the element.
+    Declared(u64)
+    /// Something without a declaration, such as an expression that is the default.
+    Held
+    /// What one of its imports brings, by the place of the import.
+    Handed(u64)
+}
+
+/// What one import of a file asks for.
+priv struct Imported {
+    to: Destination,
+    /// The name asked of it; none for the file or package as a whole.
+    name: Option<str>,
+}
+
+priv struct SourceFile {
+    path: str,
+    element: u64,
+    /// Whether all of it was read.
+    whole: bool,
+    /// The elements of its declarations.
+    declarations: Vec<u64>,
+    imports: Vec<Imported>,
+    offers: std.BTreeMap<str, Vec<Offer>>,
+    /// The imports of which every name is handed on.
+    stars: Vec<u64>,
+    /// There are more of those than are followed.
+    more_stars: bool,
+}
+
+pub struct Resolver {
+    files: Vec<SourceFile>,
+    /// The place in `files` of each file given to `build`; none for one that was left out.
+    numbers: Vec<Option<u64>>,
+    /// The place in `files` by path.
+    paths: std.BTreeMap<str, u64>,
+    /// What the package file of each directory names as dependencies.
+    dependencies: std.BTreeMap<str, std.BTreeSet<str>>,
+    /// The names of the packages of the repository that have a source file.
+    own: std.BTreeSet<str>,
+    /// The names every file can use without importing them.
+    globals: std.BTreeSet<str>,
+    known: Elements,
+    outside: Externals,
+    /// What following the names of the file being resolved has cost.
+    steps: u64,
+}
+
+priv fn imported(
+    import: aleph.core.Import, importer: str, paths: std.BTreeMap<str, u64>,
+    dependencies: std.BTreeMap<str, std.BTreeSet<str>>, own: std.BTreeSet<str>,
+) -> Imported {
+    if import.path.len() == 0 { return Imported { to: .Nothing, name: .None } }
+    let name: Option<str> = if import.path.len() > 1 && !import.is_wildcard {
+        .Some(import.path[1].clone())
+    } else {
+        .None
+    }
+    Imported { to: destination_of(import.path[0], importer, paths, dependencies, own), name }
+}
+
+/// What one file offers; `declarations` are the elements of its declarations.
+priv fn add_offers(mut file: SourceFile, exports: [aleph.core.Export], declarations: [u64]) {
+    // Gathered by name first, so that many offers of one name are not copied for each.
+    let named: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let names: Vec<str> = []
+    let held: Vec<Vec<Offer>> = []
+    for i in 0..exports.len() {
+        let name = exports[i].name.clone()
+        if name == "" {
+            let .Some(at) = exports[i].import else { continue }
+            if at >= file.imports.len() { continue }
+            if file.stars.len() >= MAX_STARS {
+                file.more_stars = true
+            } else {
+                file.stars.push(at)
+            }
+            continue
+        }
+        let offer: Offer = if exports[i].declaration is .Some(d) {
+            if d < declarations.len() { .Declared(declarations[d]) } else { .Held }
+        } else if exports[i].import is .Some(at) {
+            if at < file.imports.len() { .Handed(at) } else { .Held }
+        } else {
+            .Held
+        }
+        if !named.contains(name) {
+            named.insert(name.clone(), held.len())
+            names.push(name.clone())
+            let none: Vec<Offer> = []
+            held.push(none)
+        }
+        let at = named.get_cloned(name) ?? 0
+        held[at].push(offer)
+    }
+    for i in 0..names.len() {
+        let offers: Vec<Offer> = []
+        std.mem.swap(mut offers, mut held[i])
+        file.offers.insert(names[i].clone(), offers)
+    }
+}
+
+/// Builds the table of what every file imports and offers, letting go of each file's outline as it
+/// is entered. `files` and `outlines` are those `assemble` took and returned, in the same order;
+/// `elements` are those it made.
+pub fn Resolver.build(
+    plugins: [aleph.core.Plugin], texts: [PackageFile], elements: [aleph.core.Element],
+    places: [aleph.core.FilePlace], move outlines: Vec<aleph.core.FileFacts>, globals: [str],
+) -> Resolver {
+    let r = Resolver {
+        files: [], numbers: [], paths: std.BTreeMap.new(), dependencies: std.BTreeMap.new(), own: std.BTreeSet.new(),
+        globals: std.BTreeSet.new(), known: elements_of(plugins, elements), outside: new_externals(elements.len()), steps: 0,
+    }
+    for i in 0..globals.len() { let _ = r.globals.insert(globals[i].clone()) }
+    let names: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for i in 0..texts.len() {
+        let directory = directory_of(texts[i].path)
+        if !is_package_file(texts[i].path) || r.dependencies.contains(directory) { continue }
+        let read = read_package_json(texts[i].text)
+        r.dependencies.insert(directory.clone(), read.dependencies.clone())
+        if read.name != "" { names.insert(directory, read.name.clone()) }
+    }
+    // A package file without sources is a sample of one, whose name may be that of a real package.
+    let sources: Vec<str> = []
+    for i in 0..outlines.len() { sources.push(outlines[i].path.clone()) }
+    for directory in layout([], texts, sources).packages {
+        if names.get_cloned(directory) is .Some(name) { let _ = r.own.insert(name) }
+    }
+    // Every path first: an import may name a file that comes later.
+    let count: u64 = 0
+    for i in 0..outlines.len() {
+        if i >= places.len() { break }
+        if places[i].file is .None {
+            r.numbers.push(.None)
+            continue
+        }
+        r.paths.insert(outlines[i].path.clone(), count)
+        r.numbers.push(.Some(count))
+        count += 1
+    }
+    let at: u64 = 0
+    for one in move outlines {
+        let place = at
+        at += 1
+        if place >= r.numbers.len() || r.numbers[place] is .None { continue }
+        let .Some(element) = places[place].file else { continue }
+        r.known.add_file(element, r.files.len())
+        for i in 0..one.shapes.len() {
+            if i >= places[place].declarations.len() { break }
+            if one.shapes[i].is_contract || one.shapes[i].is_alias { r.known.only_a_type(places[place].declarations[i]) }
+        }
+        let file = SourceFile {
+            path: one.path.clone(), element, whole: one.status is .Parsed, declarations: places[place].declarations.clone(),
+            imports: [], offers: std.BTreeMap.new(), stars: [], more_stars: false,
+        }
+        for i in 0..one.imports.len() {
+            file.imports.push(imported(one.imports[i], one.path, r.paths, r.dependencies, r.own))
+        }
+        add_offers(mut file, one.exports.view_of(), places[place].declarations.view_of())
+        r.files.push(file)
+    }
+    r
+}
+
+/// The elements from outside made since the last call, in the order of their ids, which follow
+/// those of the repository's elements. They are handed over, not kept.
+pub fn Resolver.take_external_elements(mut r: Resolver) -> Vec<aleph.core.Element> {
+    let out: Vec<aleph.core.Element> = []
+    std.mem.swap(mut out, mut r.outside.elements)
+    out
+}
+
+/// What a name was found to be.
+enum Target {
+    /// A declaration, or a file as a whole.
+    Whole(u64)
+    /// Something this file holds without a declaration.
+    Within(u64)
+    /// In a package from outside: the package and the name in it, or none for the package.
+    Package(str, Option<str>)
+}
+
+/// A name still to be looked up in a file.
+struct Asked {
+    file: u64,
+    name: str,
+    hops: u64,
+}
+
+/// The state of following one reference.
+struct Search {
+    /// In the order they are to be looked at: the nearer first.
+    queue: Vec<Asked>,
+    asked: std.BTreeSet<str>,
+    found: Vec<Target>,
+    /// What tells the targets found apart.
+    held: std.BTreeSet<str>,
+    steps: u64,
+    /// A bound was reached, so there may be more than was found.
+    cut: bool,
+    /// What was not found may still be there: a file not read whole, or a star that leads outside.
+    open: bool,
+    /// More than one file fits a specifier on the way.
+    ambiguous: bool,
+}
+
+fn new_search() -> Search {
+    Search {
+        queue: [], asked: std.BTreeSet.new(), found: [], held: std.BTreeSet.new(), steps: 0, cut: false,
+        open: false, ambiguous: false,
+    }
+}
+
+/// One more target; one past what can be told apart is enough to know that there are too many.
+priv fn Search.take(mut s: Search, move target: Target) {
+    if s.found.len() > aleph.core.MAX_CANDIDATES { return }
+    let told = match target {
+        .Whole(element) => "$element",
+        .Within(element) => "$element",
+        .Package(package, name) => if name is .Some(n) {
+            "of ${aleph.core.key_escaped(package)}|$n"
+        } else {
+            "package $package"
+        },
+    }
+    if s.held.insert(told) { s.found.push(target) }
+}
+
+priv fn Search.ask(mut s: Search, file: u64, name: str, hops: u64) {
+    s.steps += 1
+    if s.steps > MAX_STEPS { return }
+    if s.asked.insert("$file $name") { s.queue.push(Asked { file, name: name.clone(), hops }) }
+}
+
+/// The name in each of these files, one step further.
+priv fn Search.follow(mut s: Search, to: Vec<u64>, name: str, hops: u64) {
+    if hops >= MAX_HOPS {
+        s.cut = true
+        return
+    }
+    for file in to { s.ask(file, name, hops + 1) }
+}
+
+/// Follows what the import of a file brings: an export that hands it on.
+priv fn Resolver.handed_on(r: Resolver, file: u64, import: u64, hops: u64, mut s: Search) {
+    let wanted = r.files[file].imports[import].name.clone()
+    match r.files[file].imports[import].to {
+        .Files(to) => {
+            if to.len() > 1 { s.ambiguous = true }
+            if wanted is .Some(name) {
+                s.follow(to, name, hops)
+            } else {
+                for other in to { s.take(.Whole(r.files[other].element)) }
+            }
+        },
+        .Crowd => { s.cut = true },
+        .Outside(package) => { s.take(.Package(package.clone(), wanted.clone())) },
+        // The file offers it, and where it comes from cannot be shown.
+        .Nothing => { s.take(.Within(r.files[file].element)) },
+    }
+}
+
+/// What one file offers under a name: what it says itself, else what its stars may bring.
+priv fn Resolver.look_at(r: Resolver, at: u64, mut s: Search) {
+    let file = s.queue[at].file
+    let hops = s.queue[at].hops
+    let name = s.queue[at].name.clone()
+    if !r.files[file].whole { s.open = true }
+    if r.files[file].offers.get_view(name) is .Some(offers) {
+        for i in 0..offers.len() {
+            s.steps += 1
+            if s.steps > MAX_STEPS { return }
+            match offers[i] {
+                .Declared(element) => s.take(.Whole(element)),
+                .Held => s.take(.Within(r.files[file].element)),
+                .Handed(import) => r.handed_on(file, import, hops, mut s),
+            }
+        }
+        return
+    }
+    // A star never hands on a default.
+    if name == "default" { return }
+    if r.files[file].more_stars { s.cut = true }
+    for import in r.files[file].stars {
+        s.steps += 1
+        if s.steps > MAX_STEPS { return }
+        match r.files[file].imports[import].to {
+            .Files(to) => {
+                if to.len() > 1 { s.ambiguous = true }
+                s.follow(to, name, hops)
+            },
+            .Crowd => { s.cut = true },
+            .Outside(_) => { s.open = true },
+            .Nothing => { s.open = true },
+        }
+    }
+}
+
+priv fn Resolver.walk(r: Resolver, mut s: Search) {
+    let at: u64 = 0
+    while at < s.queue.len() && s.steps <= MAX_STEPS {
+        r.look_at(at, mut s)
+        at += 1
+    }
+}
+
+fn done(bucket: aleph.core.Bucket) -> aleph.core.Outcome { aleph.core.Outcome { bucket, reason: .None } }
+
+fn missed(reason: aleph.core.Unbound) -> aleph.core.Outcome {
+    aleph.core.Outcome { bucket: .Unresolved, reason: .Some(reason) }
+}
+
+priv fn link(
+    mut links: Vec<aleph.core.Link>, reference: u64, target: u64, kind: str, certainty: aleph.core.Certainty,
+) {
+    links.push(aleph.core.Link { reference, target, kind: kind.clone(), certainty })
+}
+
+/// The bucket of a reference and its links, from what its name was found to mean. `as_type` tells how a
+/// name from outside is meant.
+fn Resolver.settle(
+    mut r: Resolver, facts: aleph.core.FileFacts, at: u64, meant: Meant, as_type: bool, mut links: Vec<aleph.core.Link>,
+) -> aleph.core.Outcome {
+    if meant.missed is .Some(reason) { return missed(reason) }
+    let count = meant.found.len()
+    if count > aleph.core.MAX_CANDIDATES { return missed(.TooMany) }
+    let value_kind = value_kind_of(facts.references[at])
+    if count == 0 {
+        // A search that was cut short claims nothing.
+        if meant.cut { return missed(.TooMany) }
+        if !meant.open || meant.start.len() == 0 { return missed(.NotFound) }
+        let certainty: aleph.core.Certainty = if meant.start.len() == 1 { .Container } else { .Candidate }
+        for file in meant.start { link(mut links, at, r.files[file].element, value_kind, certainty) }
+        return done(if meant.start.len() == 1 { aleph.core.Bucket.Container } else { .Candidate })
+    }
+    let sure = meant.is_sure()
+    let outside: u64 = 0
+    let within = false
+    for i in 0..count {
+        let certainty: aleph.core.Certainty = if sure { .Exact } else { .Candidate }
+        let kind = value_kind.clone()
+        let target: u64 = match meant.found[i] {
+            .Whole(element) => {
+                kind = r.known.kind_for(facts.references[at], element)
+                element
+            },
+            .Within(element) => {
+                within = true
+                if sure { certainty = .Container }
+                element
+            },
+            .Package(package, name) => {
+                outside += 1
+                if name is .Some(n) { r.outside.member(package, n, as_type) } else { r.outside.package(package) }
+            },
+        }
+        link(mut links, at, target, kind, certainty)
+    }
+    if outside == count { return done(.External) }
+    if !sure { return done(.Candidate) }
+    done(if within { aleph.core.Bucket.Container } else { .Exact })
+}
+
+/// The kind of dependency on something that is neither a type nor a callable of the repository.
+priv fn value_kind_of(reference: aleph.core.Reference) -> str {
+    if reference.value_kind == "" { reference.kind.clone() } else { reference.value_kind.clone() }
+}
+
+/// What an import of the file brings.
+fn Resolver.brought(mut r: Resolver, import: aleph.core.Import, file: u64) -> Meant {
+    let asked = imported(import, r.files[file].path, r.paths, r.dependencies, r.own)
+    match asked.to {
+        .Files(to) => {
+            if asked.name is .Some(name) { return r.offered(to, name) }
+            let s = new_search()
+            if to.len() > 1 { s.ambiguous = true }
+            for other in to { s.take(.Whole(r.files[other].element)) }
+            meant_by(to, s)
+        },
+        .Crowd => nothing_meant(.TooMany),
+        .Outside(package) => {
+            let s = new_search()
+            s.take(.Package(package.clone(), asked.name.clone()))
+            meant_by([], s)
+        },
+        .Nothing => nothing_meant(.NotFound),
+    }
+}
+
+/// What the files offer under a name.
+fn Resolver.offered(mut r: Resolver, files: Vec<u64>, name: str) -> Meant {
+    if r.steps > MAX_FILE_STEPS { return nothing_meant(.TooMany) }
+    let s = new_search()
+    if files.len() > 1 { s.ambiguous = true }
+    for file in files { s.ask(file, name, 0) }
+    r.walk(mut s)
+    r.steps += s.steps
+    meant_by(files, s)
+}
+
+/// The outcome and the links of every reference of a file: the one at `at` in the list given to
+/// `build`, read again in full. A file that was left out, or whose declarations are not those the
+/// table took, has all its references unresolved.
+pub fn Resolver.resolve(mut r: Resolver, facts: aleph.core.FileFacts, at: u64) -> aleph.core.FileResolution {
+    let out = aleph.core.FileResolution { outcomes: [], links: [] }
+    let file = (r.numbers.get_cloned(at) ?? .None) ?? r.files.len()
+    if file >= r.files.len() || r.files[file].declarations.len() != facts.declarations.len() {
+        for _ in 0..facts.references.len() { out.outcomes.push(missed(.NotFound)) }
+        return out
+    }
+    r.steps = 0
+    let names = r.names_in(facts, file)
+    for i in 0..facts.references.len() {
+        let outcome = if facts.references[i].use_as == .Import {
+            let import = facts.references[i].import ?? names.brought.len()
+            if import < names.brought.len() {
+                r.settle(facts, i, names.brought[import], names.only_types[import], mut out.links)
+            } else {
+                missed(.NotFound)
+            }
+        } else if facts.references[i].term is .Some(term) {
+            r.settle_term(facts, i, term, names, mut out.links)
+        } else {
+            missed(.NotFound)
+        }
+        out.outcomes.push(outcome)
+    }
+    out
+}

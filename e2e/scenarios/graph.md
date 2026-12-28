@@ -3,7 +3,8 @@
 - **Spec**: [tests/graph.spec.ts](../tests/graph.spec.ts)
 - **Actors**: the seed administrator (reads only, but for indexing again)
 - **Given**: the repository `shared` of [fixtures/repos.sh](../fixtures/repos.sh), whose dependencies are counted by hand in
-  [fixtures/shared.expected.mjs](../fixtures/shared.expected.mjs), and `redrawn`, a copy of it that only this spec uses
+  [fixtures/shared.expected.mjs](../fixtures/shared.expected.mjs), and `redrawn`, a copy of it that only this spec uses;
+  and `mixed`, with a server in Kotlin and a web app in TypeScript and JavaScript
 
 ## Scenario: the graph opens on packages and says what it leaves out
 
@@ -12,6 +13,13 @@
      each of which can be pressed; that libraries and test code are left out, and how many references are unresolved.
 2. They press "Show libraries and test code".
    - *Expected*: the test package and the package `kotlin` appear, and nothing is said to be left out.
+
+## Scenario: a web app stands beside its server, by its folders
+
+1. An administrator opens the graph of a repository with a Kotlin server and a web app.
+   - *Expected*: the package of the server and the folders of the web app.
+2. They click the line from the folder of the pages to that of the API.
+   - *Expected*: a panel with both ends and the places in the page's file, although it imports through `index.ts`.
 
 ## Scenario: an element opens into what it holds, and Back returns
 

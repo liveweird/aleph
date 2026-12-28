@@ -1,0 +1,76 @@
+namespace aleph.lang.typescript
+
+/// The names of a corpus file that are bound in a scope of it, as `name` or `name=declaration`, each once.
+priv fn bound_names(facts: aleph.core.FileFacts, names: Names) -> Vec<str> {
+    let slots = names.slots.entries_cloned()
+    let out: Vec<str> = []
+    for slot in slots {
+        let row = slot.0.clone()
+        for b in names.bindings {
+            if b.slot != slot.1 { continue }
+            if b.declaration is .Some(d) { row = "${slot.0}=${facts.declarations[d].name}" }
+        }
+        out.push(row)
+    }
+    out
+}
+
+test "a name stands for what the innermost scope binds, and for the outer again when that is left" {
+    let names = Names {
+        parents: [], silent: [], opens: std.BTreeMap.new(), scopes: [[0u64, 1], [2u64]],
+        bindings: [
+            Binding { slot: 0, declaration: .None, outer: .None }, Binding { slot: 1, declaration: .Some(7), outer: .None },
+            Binding { slot: 0, declaration: .Some(3), outer: .None },
+        ],
+        slots: std.BTreeMap.new(), current: [.None, .None],
+    }
+    names.slots.insert(slot_key("a", false), 0)
+    names.slots.insert(slot_key("a", true), 1)
+    assert names.look_up("a", false) == .Free && names.look_up("b", false) == .Free
+    names.enter(0)
+    // The type and the value of one name are two things.
+    assert names.look_up("a", false) == .Local && names.look_up("a", true) == .Declared(7)
+    names.enter(1)
+    assert names.look_up("a", false) == .Declared(3)
+    names.leave(1)
+    assert names.look_up("a", false) == .Local
+    names.leave(0)
+    assert names.look_up("a", false) == .Free && names.look_up("a", true) == .Free
+}
+
+test "a name bound twice in one scope is whole again after it" {
+    let names = Names {
+        parents: [], silent: [], opens: std.BTreeMap.new(), scopes: [[0u64, 1]],
+        bindings: [
+            Binding { slot: 0, declaration: .Some(1), outer: .None }, Binding { slot: 0, declaration: .Some(2), outer: .None },
+        ],
+        slots: std.BTreeMap.new(), current: [.None],
+    }
+    names.slots.insert(slot_key("a", false), 0)
+    names.enter(0)
+    assert names.look_up("a", false) == .Declared(2)
+    names.leave(0)
+    assert names.look_up("a", false) == .Free
+}
+
+test "the names of the file itself are bound in no scope, and those of a body are" {
+    provide { std.sys.SystemFs } {
+        let source = std.sys.Fs.read("$CORPUS/typescript/corpus/nested.ts")?
+        let stream = std.sys.Fs.read("$CORPUS/typescript/golden/header.syntax")?
+        for b in std.sys.Fs.read("$CORPUS/typescript/golden/nested.syntax")? { stream.push(b) }
+        let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+        sizes.insert(1, source.len())
+        let reader = aleph.core.SyntaxReader.new(move sizes)
+        let done: Vec<aleph.core.SyntaxTree> = []
+        reader.push(stream.view_of(), mut done)?
+        let symbols = Symbols.new(reader.grammar)?
+        let unit = Unit.new(symbols, move aleph.core.SourceTree.new(move source, move done.pop()?)?)
+        let walk = declarations_in(unit, "nested.ts", .Parsed)
+        assert bound_names(walk.facts, names_of(unit, walk.nodes)) == [
+            "type Deep=Deep", "type Inner=Inner", "type Mode=Mode", "type Row=Row", "type Window=Window", "value A=A",
+            "value Inner=Inner", "value Mode=Mode", "value a", "value arrow", "value blockLocal", "value given=given",
+            "value helper=helper", "value inArrow=inArrow", "value inBlock=inBlock", "value inMethod=inMethod",
+            "value inSpace=inSpace", "value local", "value make=make", "value notMine", "value value", "value x",
+        ]
+    }
+}

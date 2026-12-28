@@ -8,8 +8,6 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Languages and frameworks
 
-- [todo] **Add TypeScript and JavaScript as the second language.** In 287 of the 1,118 pairs of files whose dependency
-  cannot be told, both are one of these. The three projects at hand have web apps to try it on.
 - [new] **Add Java as a language.** Enterprise code mixes Java and Kotlin in one repository, so names must
   resolve in both directions.
 - [new] **Add Spring and Quarkus as framework plugins.** Injection, endpoints, configuration and persistence create
@@ -37,6 +35,28 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   call. kotlinc refuses the line too, so only code that does not compile is affected.
 - [new] **Follow what `this[0]` gives on a `List<T>` receiver.** A member of it stays unresolved, although the bound of
   `T` shows what it is.
+
+### TypeScript and JavaScript
+
+- [new] **Follow the written types of values.** `order.total` and `api.load()` are not followed, although the parameter often
+  says `: Order`. About one in eight references outside tests has an unknown receiver.
+- [new] **Make the functions of an object elements.** `const api = { load() {} }` is one value today, with all the code of
+  its functions. So is an object type: its fields are no elements.
+- [new] **See through `memo`, `forwardRef` and `lazy`.** The component they wrap is a value, so its code is not among the
+  functions.
+- [new] **Find an inherited member.** `this.run()` of a base class is not found, although `extends` names the class.
+- [new] **Read `tsconfig.json`** for `paths`, `baseUrl` and the globals it brings. An import such as `@/api` is not found
+  without it. None of the three projects uses one.
+- [new] **Follow an import of a package of the same repository.** It takes the workspaces and the `exports` of `package.json`.
+- [new] **Read `require` and `module.exports`.** Older JavaScript has no other imports, so its files look unrelated.
+- [new] **Read `namespace`, `declare module` and `declare global`.** What they hold is found, and the block is not.
+- [new] **Say both when an import means both.** An interface and a constant of one name give two candidates today.
+- [new] **Give style sheets, pictures and data files an element.** An import of one is dropped. It is the same question as
+  configuration files for a framework.
+- [new] **Leave copied libraries out.** A committed `node_modules` or bundle is read as source and only marked generated.
+- [new] **Nest folders.** `src` and `src/pages` stand side by side in the graph and the map.
+- [new] **Keep one list of what test code is.** The platforms and the pairs that change together each have their own.
+- [new] **Say on the page that a revision was indexed before a language existed.** Its files look as if nothing can read them.
 
 ## Complexity
 

@@ -1,0 +1,105 @@
+namespace aleph.lang.typescript
+
+/// The whole name of a term: `~` is a declaration of a body, `?` what is not known.
+priv fn term_text(facts: aleph.core.FileFacts, term: u64) -> str {
+    match facts.terms[term].sort {
+        .Name => facts.terms[term].name.clone(),
+        .Local => "~${facts.terms[term].name}",
+        .This | .Super => "${facts.terms[term].name}(${facts.declarations[facts.terms[term].declaration ?? 0].name})",
+        .Member => "${term_text(facts, facts.terms[term].of ?? 0)}.${facts.terms[term].name}",
+        _ => "?",
+    }
+}
+
+/// `line source kind name` of every use of a name.
+priv fn use_rows(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in facts.references {
+        let .Some(term) = r.term else { continue }
+        let source = if r.source is .Some(s) { facts.declarations[s].name.clone() } else { "(file)" }
+        let kind = r.kind.replace("typescript.", "")
+        if r.use_as == .Value { kind = "object" }
+        if r.use_as == .CallableRef && r.value_kind == "typescript.reads" { kind = "reads" }
+        out.push("${r.line} $source $kind ${term_text(facts, term)}")
+    }
+    out
+}
+
+test "every name that is no local is a reference, with what is done with it" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("typescript/names.ts")?
+        assert findings(facts) == []
+        // Checked by hand against the file: the parameters, the names of loops, of a `catch`, of a body and of
+        // types are locals, and a `var` is known before its line.
+        assert use_rows(facts) == [
+            "7 High reads ~Low", "9 Port extends_interface Closeable", "9 Port extends_interface api.Named",
+            "9 Port object api", "9 send return_type Money", "9 key property_type Level", "10 Both aliases Port",
+            "10 Both aliases Money", "10 Both uses_type LIMIT", "10 Both aliases React.FC", "10 Both object React",
+            "11 Mapped aliases Level", "13 make instantiates Base", "14 Account annotated_with Tagged",
+            "15 Account extends Base", "15 Account implements Port", "15 Account uses_type Money",
+            "15 Account implements api.Closable", "15 Account object api", "16 level property_type Level",
+            "16 level reads Level.High", "16 level object Level", "17 constructor parameter_type Port",
+            "17 constructor parameter_type Money", "17 constructor reads LIMIT", "18 Account annotated_with Bound",
+            "18 pay annotated_with Inject", "18 pay reads Base", "18 pay parameter_type Money",
+            "18 pay return_type Level", "19 pay writes this(Account).level", "19 pay reads Level.Low",
+            "19 pay object Level", "20 pay calls this(Account).run", "21 pay calls this(Account).port.send",
+            "21 pay object this(Account).port", "22 pay calls super(Account).run", "25 pay calls ?.map",
+            "25 pay reads this(Account).level", "27 rate property_type Money", "27 rate calls load",
+            "30 use reads LIMIT", "30 use parameter_type Options", "32 use calls store", "33 use calls api.fetch",
+            "33 use object api", "33 use uses_type Money", "33 use reads count", "34 use reads Account",
+            "34 use writes count", "34 use writes count", "34 use writes count", "34 use reads LIMIT",
+            "35 use calls store", "36 use writes count", "37 use calls ~helper", "37 use calls store",
+            "38 use writes count", "38 use writes api.state", "38 use object api", "39 use writes count",
+            "40 use reads count", "40 use reads LIMIT", "40 use reads LIMIT", "41 helper reads ~helper",
+            "44 use calls ?.area", "44 use calls api.shapes.circle", "44 use object api.shapes", "44 use object api",
+            "44 use uses_type Both", "47 (file) calls console.log", "47 (file) object console",
+            "47 (file) calls Math.max", "47 (file) object Math", "47 (file) reads use.name", "47 (file) object use",
+            "47 (file) reads missing", "48 twice reads ~inner",
+        ]
+    }
+}
+
+test "an element of JSX renders a component, and one of the page is no reference" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("tsx/rendering.tsx")?
+        assert findings(facts) == []
+        assert use_rows(facts) == [
+            "5 Page parameter_type Render", "7 Page renders Shown", "7 Page reads Local", "8 Page renders Card.Body",
+            "8 Page object Card", "8 Page renders Local", "9 Page renders Icons.Close", "9 Page object Icons",
+            "10 Page calls ?.map", "10 Page renders Card",
+        ]
+    }
+}
+
+test "names in a tree the grammar would never give are read without a trap, into sound facts" {
+    provide { std.sys.SystemFs } {
+        for step in 1..45 {
+            assert findings(read_as("typescript/names.ts", step * 7)?) == []
+            assert findings(read_as("tsx/rendering.tsx", step * 7)?) == []
+        }
+    }
+}
+
+test "what an import of an asset brings is a value, and nothing the repository has" {
+    provide { std.sys.SystemFs } {
+        assert use_rows(sample("tsx/assets.tsx")?) == ["7 Shown renders Panel", "8 Other calls register", "8 Other calls ?.map", "8 Other reads String"]
+    }
+}
+
+test "what `this` is follows the member, and an enum knows its quoted names" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("typescript/enclosed.ts")?
+        let rows: Vec<str> = []
+        for row in use_rows(facts) { if std.text.starts_with(row, "19 ") || std.text.starts_with(row, "2") { rows.push(row.clone()) } }
+        assert rows == [
+            "19 make calls ~this.run", "19 make calls ~this.go", "20 call calls this(Kept).go",
+            "20 call calls this(Kept).run", "21 Kept calls ?.go", "29 F reads ~D",
+        ]
+    }
+}
+
+test "broken text gives no name that is empty, and no trap" {
+    provide { std.sys.SystemFs } {
+        for r in sample("typescript/odd.ts")?.references { assert r.name != "" }
+    }
+}

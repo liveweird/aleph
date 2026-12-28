@@ -141,3 +141,122 @@ pub fn Assembly.number_in_preorder(mut a: Assembly) -> Vec<u64> {
     move_to(mut a.elements, numbers)
     last_inside(a.elements)
 }
+
+/// The longest name, full name and written head of an element.
+pub const MAX_ELEMENT_NAME: u64 = 256
+pub const MAX_QUALIFIED_NAME: u64 = 700
+pub const MAX_DETAIL_TEXT: u64 = 500
+
+/// Names and paths come from the repository: none goes into an element as it is.
+pub fn element_text(text: str, limit: u64) -> str { bounded(readable(text), limit) }
+
+/// The key of an element that is told apart by one text: `<sort>:<text>`.
+pub fn container_key(sort: str, rest: str) -> str {
+    element_text("$sort:${key_escaped(rest)}", MAX_KEY)
+}
+
+/// An element that no file holds.
+pub fn container_element(
+    kind: str, parent: Option<u64>, name: str, qualified_name: str, is_test: bool, key: str,
+) -> Element {
+    Element {
+        kind: kind.clone(), name: element_text(name, MAX_ELEMENT_NAME),
+        qualified_name: element_text(qualified_name, MAX_QUALIFIED_NAME), key: key.clone(), detail: "", modifiers: [],
+        parent, file: .None, line_start: 0, line_end: 0, properties: Properties {}, origin: .Written, is_test,
+        evidence: "",
+    }
+}
+
+priv fn last_name_of(path: str) -> str {
+    let parts = path.split("/")
+    if parts.len() == 0 { path.clone() } else { parts[parts.len() - 1].clone() }
+}
+
+/// The element of one file, inside `holder`. `is_test` and `origin` are what the platform makes of
+/// the path and of what the file says of itself; a file in a test holder is test code as well.
+pub fn add_file_element(facts: FileFacts, holder: u64, is_test: bool, origin: Origin, mut out: Assembly) -> u64 {
+    let index = out.elements.len()
+    let under_test = is_test || out.elements[holder].is_test
+    out.elements.push(Element {
+        kind: facts.file_kind.clone(), name: element_text(last_name_of(facts.path), MAX_ELEMENT_NAME),
+        qualified_name: element_text(facts.path, MAX_QUALIFIED_NAME), key: container_key("file", facts.path),
+        detail: "", modifiers: [], parent: .Some(holder), file: .Some(index), line_start: 1, line_end: facts.lines,
+        properties: Properties {}, origin, is_test: under_test, evidence: "", read: .Some(facts.status),
+    })
+    index
+}
+
+priv fn parameter_list(parameters: Vec<Parameter>) -> str {
+    let out = ""
+    for i in 0..parameters.len() {
+        if out.len() > MAX_DETAIL_TEXT * 4 { break }
+        if i > 0 { out.push(", ") }
+        out.push(parameters[i].type_text)
+        if parameters[i].is_variadic { out.push("...") }
+    }
+    out
+}
+
+/// The written head of a declaration, for a reader.
+priv fn written_head(category: Option<ElementCategory>, declaration: Declaration) -> str {
+    let takes = category == .Some(.Callable)
+    let is_type = category == .Some(.Type)
+    let signature = declaration.signature
+    let out = ""
+    if signature.context.len() > 0 { out.push("context(${std.text.join(signature.context, ", ")}) ") }
+    if signature.type_parameters.len() > 0 && takes {
+        out.push("<${std.text.join(signature.type_parameters, ", ")}> ")
+    }
+    if signature.receiver != "" { out.push("${signature.receiver}.") }
+    out.push(declaration.name)
+    if signature.type_parameters.len() > 0 && is_type {
+        out.push("<${std.text.join(signature.type_parameters, ", ")}>")
+    }
+    if takes { out.push("(${parameter_list(signature.parameters)})") }
+    if signature.result != "" {
+        out.push(if is_type { " = " } else { ": " })
+        out.push(signature.result)
+    }
+    if signature.bounds.len() > 0 { out.push(" where ${std.text.join(signature.bounds, ", ")}") }
+    element_text(out, MAX_DETAIL_TEXT)
+}
+
+/// The elements of the declarations of one file, in their order. `before_name` stands before the
+/// name of one directly in the file in its full name; every other one is named after its holder,
+/// with a dot.
+pub fn add_declaration_elements(
+    categories: std.BTreeMap<str, ElementCategory>, facts: FileFacts, file: u64, before_name: str,
+    mut out: Assembly,
+) -> Vec<u64> {
+    let placed: Vec<u64> = []
+    let keys = declaration_keys(categories, facts.declarations)
+    for i in 0..facts.declarations.len() {
+        let holder = file
+        let before = before_name.clone()
+        if facts.declarations[i].parent is .Some(p) {
+            if p < i {
+                holder = placed[p]
+                let around = out.elements[holder].qualified_name.clone()
+                before = if around == "" { "" } else { "$around." }
+            }
+        }
+        let name = element_text(facts.declarations[i].name, MAX_ELEMENT_NAME)
+        let short = if name == "" { "<anonymous>" } else { name.clone() }
+        let qualified = "$before$short"
+        let inherited = out.elements[holder].origin == .Generated
+        let origin: Origin = if inherited { .Generated } else { facts.declarations[i].origin }
+        let is_test = out.elements[holder].is_test
+        let modifiers: Vec<str> = []
+        for word in facts.declarations[i].modifiers { modifiers.push(element_text(word, MAX_ELEMENT_NAME)) }
+        let detail = written_head(categories.get_cloned(facts.declarations[i].kind), facts.declarations[i])
+        placed.push(out.elements.len())
+        out.elements.push(Element {
+            kind: facts.declarations[i].kind.clone(), name,
+            qualified_name: element_text(qualified, MAX_QUALIFIED_NAME), key: element_text(keys[i], MAX_KEY),
+            detail, modifiers, parent: .Some(holder), file: .Some(file), line_start: facts.declarations[i].line_start,
+            line_end: facts.declarations[i].line_end, properties: facts.declarations[i].properties, origin, is_test,
+            evidence: "",
+        })
+    }
+    placed
+}

@@ -1,0 +1,608 @@
+/// What one file declares, read from its syntax tree alone: types, callables and values with their
+/// neutral properties. What it imports and exports is read on the same way (`modules.blood`). The walk
+/// keeps its own stack, because the tree can be thousands of levels deep.
+namespace aleph.lang.typescript
+
+const FILE_KIND: str = "typescript.file"
+const CLASS: str = "typescript.class"
+const INTERFACE: str = "typescript.interface"
+const TYPE_ALIAS: str = "typescript.type_alias"
+const FUNCTION: str = "typescript.function"
+const METHOD: str = "typescript.method"
+const CONSTRUCTOR: str = "typescript.constructor"
+const PROPERTY: str = "typescript.property"
+/// The most values, type parameters and words kept of one declaration.
+const MAX_LISTED: u64 = 255
+const MAX_FORMS: u64 = 1_000
+/// How far into a comment the mark of generated code is looked for.
+const HEADER_BYTES: u64 = 2_048
+
+@derive(Copy)
+priv struct Context {
+    /// The declaration around what is read; none for the file.
+    owner: Option<u64>,
+    /// Whether this is the body of a declared class or interface.
+    members: bool,
+    /// Whether what is written here is a statement of the file itself, or of a namespace in it.
+    top: bool,
+    /// Whether it is a statement of a namespace or of a module that is only described here.
+    enclosed: bool,
+    /// Whether a block written here is the body of a namespace, whose statements are its own.
+    opens: bool,
+    /// The namespaces around it, by their place in `Walk.spaces`.
+    space: Option<u64>,
+    /// Whether it follows `export`, and `export default`.
+    exported: bool,
+    is_default: bool,
+    /// Whether the variables written here can change.
+    mutable: bool,
+}
+
+@derive(Copy)
+priv struct Task {
+    node: u64,
+    context: Context,
+}
+
+priv struct Walk {
+    facts: aleph.core.FileFacts,
+    /// For each element kind, the kinds that can hold it.
+    holders: std.BTreeMap<str, Vec<str>>,
+    /// The first declaration each node wrote; an accessor's is its property.
+    nodes: std.BTreeMap<u64, u64>,
+    /// The signatures of functions that the same block writes with a body, which are no declarations.
+    overloads: std.BTreeSet<u64>,
+    /// The full names of the namespaces.
+    spaces: Vec<str>,
+    /// The declarations that stand in a block, so that the rest of the file does not know them.
+    enclosed: std.BTreeSet<u64>,
+    /// The property a class already has for its getter or setter.
+    accessors: std.BTreeMap<str, u64>,
+    /// The statements of the file itself, by name.
+    named: std.BTreeMap<str, Vec<u64>>,
+    /// The imports the file can use, by the name it uses.
+    bound: std.BTreeMap<str, u64>,
+    /// `export { a as b }` and `export default a`, told once everything is read.
+    offered: Vec<Offer>,
+}
+
+/// Reads one file. One the tool did not parse has no declarations, and its status says so. `source` is
+/// the text the tree was made from.
+pub fn extract(
+    symbols: Symbols, path: str, move source: Vec<u8>, move tree: aleph.core.SyntaxTree,
+) -> aleph.core.FileFacts fails { aleph.core.SourceMismatch } {
+    let status = tree.status
+    let unit = Unit.new(symbols, move aleph.core.SourceTree.new(move source, move tree)?)
+    let walk = declarations_in(unit, path, status)
+    let facts = walk.facts
+    for i in 0..facts.declarations.len() {
+        let shape = aleph.core.Shape.none()
+        // These two are names of types alone; a class and an enum are values too.
+        shape.is_contract = facts.declarations[i].kind == INTERFACE
+        shape.is_alias = facts.declarations[i].kind == TYPE_ALIAS
+        shape.is_enclosed = walk.enclosed.contains(i)
+        facts.shapes.push(shape)
+    }
+    read_references(unit, walk.nodes, mut facts)
+    read_flow(unit, walk.nodes, mut facts)
+    facts
+}
+
+/// Only what a file declares and in which nodes, for a version of the past.
+pub fn declared_in(
+    symbols: Symbols, move source: Vec<u8>, move tree: aleph.core.SyntaxTree,
+) -> aleph.core.DeclaredNodes fails { aleph.core.SourceMismatch } {
+    let status = tree.status
+    let unit = Unit.new(symbols, move aleph.core.SourceTree.new(move source, move tree)?)
+    let walk = declarations_in(unit, "", status)
+    aleph.core.DeclaredNodes { declarations: walk.facts.declarations, nodes: walk.nodes }
+}
+
+priv fn declarations_in(unit: Unit, path: str, status: aleph.core.FileStatus) -> Walk {
+    let holders: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new()
+    for k in manifest().element_kinds { holders.insert(k.id.clone(), k.contained_in.clone()) }
+    let walk = Walk {
+        facts: aleph.core.FileFacts {
+            path: path.clone(), file_kind: FILE_KIND, declared_namespace: "", imports: [], declarations: [],
+            lines: unit.lines(), origin: .Written, status,
+        },
+        holders, nodes: std.BTreeMap.new(), overloads: overloads_of(unit), spaces: [], enclosed: std.BTreeSet.new(), accessors: std.BTreeMap.new(),
+        named: std.BTreeMap.new(), bound: std.BTreeMap.new(), offered: [],
+    }
+    let stack: Vec<Task> = []
+    if unit.len() > 0 {
+        let context = Context {
+            owner: .None, members: false, top: true, enclosed: false, opens: false, space: .None, exported: false, is_default: false, mutable: false,
+        }
+        stack.push(Task { node: 0, context })
+    }
+    loop {
+        let task = try { stack.pop()? } catch { std.NotFound { .. } => break }
+        let .Some(context) = visit(unit, mut walk, task) else { continue }
+        let children = unit.children(task.node)
+        // So that they are read in document order.
+        let at = children.len()
+        while at > 0 {
+            at -= 1
+            stack.push(Task { node: children[at], context })
+        }
+    }
+    settle_offers(mut walk)
+    walk
+}
+
+/// The signatures of functions beside whose body they stand: in the same block, under one name.
+priv fn overloads_of(unit: Unit) -> std.BTreeSet<u64> {
+    let blocks: Vec<u64> = []
+    let written: std.BTreeSet<str> = std.BTreeSet.new()
+    let signatures: Vec<(u64, str)> = []
+    for i in 0..unit.len() {
+        while blocks.len() > 0 && unit.after(blocks[blocks.len() - 1]) <= i { blocks.truncate(blocks.len() - 1) }
+        let sort = unit.node(i)
+        if sort is .Program | .Block { blocks.push(i) }
+        if !(sort is .FunctionDeclaration | .FunctionSignature) { continue }
+        let block = if blocks.len() > 0 { blocks[blocks.len() - 1] } else { 0 }
+        let key = "$block ${unit.own_name(i)}"
+        if sort == .FunctionDeclaration { let _ = written.insert(key) } else { signatures.push((i, key)) }
+    }
+    let out: std.BTreeSet<u64> = std.BTreeSet.new()
+    for one in signatures { if written.contains(one.1) { let _ = out.insert(one.0) } }
+    out
+}
+
+/// The place of a namespace's full name, or that of the one around when the node only wraps another.
+priv fn open_space(unit: Unit, node: u64, around: Option<u64>, mut walk: Walk) -> Option<u64> {
+    let name = ""
+    for child in unit.children(node) {
+        if unit.node(child) == .Block {
+            if name == "" { return around }
+            let full = if around is .Some(outer) { "${walk.spaces[outer]}.$name" } else { name.clone() }
+            walk.spaces.push(aleph.core.bounded(full, MAX_NAME))
+            return .Some(walk.spaces.len() - 1)
+        }
+        if unit.node(child) != .Comment { name = unit.text(child) }
+    }
+    around
+}
+
+/// What holds for code that is no statement of the file and no member.
+priv fn within(context: Context, owner: Option<u64>) -> Context {
+    Context {
+        owner, members: false, top: false, enclosed: context.enclosed, opens: false, space: .None, exported: false,
+        is_default: false, mutable: false,
+    }
+}
+
+/// Reads one node. Returns what holds for its children, or none when they say nothing.
+priv fn visit(unit: Unit, mut walk: Walk, task: Task) -> Option<Context> {
+    let node = task.node
+    let context = task.context
+    match unit.node(node) {
+        .Program => {
+            read_header(unit, node, mut walk)
+            .Some(context)
+        },
+        .ImportStatement => {
+            read_import(unit, node, mut walk)
+            .None
+        },
+        .ExportStatement => read_export(unit, node, context, mut walk),
+        // Written around a declaration, they change nothing of where it stands.
+        .ExpressionStatement | .ClassBody | .InterfaceBody | .EnumBody => .Some(context),
+        // `namespace X { .. }` and `declare global { .. }`: the block in them holds statements.
+        .ModuleBlock | .Ambient => {
+            let inner = context
+            inner.opens = context.top
+            if context.top { inner.space = open_space(unit, node, context.space, mut walk) }
+            .Some(inner)
+        },
+        .Block => {
+            // Any other block is code.
+            if !context.opens { return .Some(within(context, context.owner)) }
+            let inner = context
+            inner.enclosed = true
+            inner.opens = false
+            inner.exported = false
+            .Some(inner)
+        },
+        .Comment | .TypeAnnotation | .TypeParameters => .None,
+        .Lexical => {
+            let inner = context
+            inner.mutable = !unit.has(node, .ConstWord)
+            .Some(inner)
+        },
+        .Declarator => read_variable(unit, node, context, mut walk),
+        .FunctionDeclaration => read_function(unit, node, node, context, mut walk),
+        .Arrow | .FunctionExpression => {
+            // One that is the file's default export has no other declaration.
+            if context.is_default { return read_function(unit, node, node, context, mut walk) }
+            .Some(within(context, context.owner))
+        },
+        .FunctionSignature => {
+            if !walk.overloads.contains(node) { let _ = read_function(unit, node, node, context, mut walk) }
+            .None
+        },
+        .ClassDeclaration => read_class(unit, node, context, mut walk),
+        .ClassExpression => {
+            if context.is_default { return read_class(unit, node, context, mut walk) }
+            // Its members are of no declared class.
+            .Some(within(context, context.owner))
+        },
+        .InterfaceDeclaration => read_type(unit, node, INTERFACE, context, mut walk),
+        .TypeAlias => {
+            let _ = read_type(unit, node, TYPE_ALIAS, context, mut walk)
+            .None
+        },
+        .EnumDeclaration => read_type(unit, node, "typescript.enum", context, mut walk),
+        .PropertyName | .Text | .EnumAssignment => {
+            read_entry(unit, node, context, mut walk)
+            .Some(within(context, context.owner))
+        },
+        .Method => read_method(unit, node, context, mut walk),
+        .MethodSignature => {
+            if !is_overload(unit, node, unit.len()) { let _ = read_method(unit, node, context, mut walk) }
+            .None
+        },
+        .Field | .PropertySignature => read_property(unit, node, context, mut walk),
+        .Call => {
+            read_dynamic_import(unit, node, context.owner, mut walk)
+            .Some(within(context, context.owner))
+        },
+        _ => .Some(within(context, context.owner)),
+    }
+}
+
+/// Whether a signature in a class is one more form of the method that follows it, whose body is written once.
+priv fn is_overload(unit: Unit, node: u64, last: u64) -> bool {
+    let name = unit.own_name(node)
+    let at = unit.after(node)
+    // So many forms no class has.
+    for _ in 0..MAX_FORMS {
+        if at >= last { return false }
+        let sort = unit.node(at)
+        if sort == .Method { return unit.own_name(at) == name }
+        if sort == .MethodSignature && unit.own_name(at) != name { return false }
+        // Between two forms stand a `;` and comments.
+        if !(sort is .MethodSignature | .Comment | .Other) { return false }
+        at = unit.after(at)
+    }
+    false
+}
+
+/// A comment before everything else can say that a program wrote the file.
+priv fn read_header(unit: Unit, node: u64, mut walk: Walk) {
+    for child in unit.children(node) {
+        if unit.node(child) == .HashBang { continue }
+        if unit.node(child) != .Comment { return }
+        for mark in [
+            "@generated", "DO NOT EDIT", "Do not edit", "do not edit", "auto-generated", "Auto-generated", "autogenerated",
+            "Autogenerated", "utomatically generated", "ode generated",
+        ] {
+            if unit.mentions(child, mark, HEADER_BYTES) { walk.facts.origin = .Generated }
+        }
+    }
+}
+
+/// The words before the name of a declaration.
+priv fn words_of(unit: Unit, node: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for child in unit.children(node) {
+        let sort = unit.node(child)
+        if is_name(sort) || sort is .Parameters | .ClassBody { break }
+        if sort is .Modifier | .Accessibility | .GetWord | .SetWord && out.len() < 16 { out.push(unit.text(child)) }
+        if sort == .StarWord { out.push("generator") }
+    }
+    out
+}
+
+/// The kind of the declaration around, or the file's.
+priv fn kind_of(walk: Walk, owner: Option<u64>) -> str {
+    if owner is .Some(i) { walk.facts.declarations[i].kind.clone() } else { FILE_KIND }
+}
+
+/// The nearest declaration around that can hold the kind; none when not even the file can.
+priv fn place(walk: Walk, kind: str, owner: Option<u64>) -> Option<Option<u64>> {
+    let .Some(allowed) = walk.holders.get_view(kind) else { return .None }
+    let at = owner
+    loop {
+        if allowed.contains(kind_of(walk, at)) { return .Some(at) }
+        let .Some(i) = at else { return .None }
+        at = walk.facts.declarations[i].parent
+    }
+}
+
+priv struct Head {
+    kind: str,
+    name: str,
+    signature: aleph.core.Signature,
+    modifiers: Vec<str>,
+    properties: aleph.core.Properties,
+}
+
+/// Adds the declaration that `node` writes and returns its place in the list.
+priv fn declare(unit: Unit, node: u64, context: Context, move head: Head, mut walk: Walk) -> Option<u64> {
+    let .Some(parent) = place(walk, head.kind, context.owner) else { return .None }
+    let form: aleph.core.Form = if head.kind == CONSTRUCTOR { .Constructor } else { .Ordinary }
+    let index = walk.facts.declarations.len()
+    if context.top {
+        if context.exported { head.modifiers.push("export") }
+        if context.is_default { head.modifiers.push("default") }
+        if !context.enclosed {
+            let known = walk.named.get_cloned(head.name) ?? []
+            // More of one name are too many to tell apart, wherever it is used.
+            if known.len() <= aleph.core.MAX_CANDIDATES {
+                known.push(index)
+                let _ = walk.named.insert(head.name.clone(), known)
+            }
+            if context.exported {
+                walk.facts.exports.push(aleph.core.Export {
+                    name: if context.is_default { "default" } else { head.name.clone() }, declaration: .Some(index),
+                    import: .None, line: unit.first_line(node),
+                })
+            }
+        }
+    }
+    if parent is .None && (!context.top || context.enclosed) { let _ = walk.enclosed.insert(index) }
+    // The namespaces around it are no elements, and two of them can hold one name.
+    let discriminator = if context.space is .Some(space) { walk.spaces[space].clone() } else { "" }
+    walk.facts.declarations.push(aleph.core.Declaration {
+        kind: head.kind, parent, name: head.name, signature: head.signature, modifiers: head.modifiers,
+        properties: head.properties, origin: walk.facts.origin, line_start: unit.first_line(node),
+        line_end: unit.last_line(node), form, discriminator,
+    })
+    if !walk.nodes.contains(node) { let _ = walk.nodes.insert(node, index) }
+    .Some(index)
+}
+
+/// What holds inside a declaration; broken text that could not be declared keeps what held outside.
+priv fn holding(declared: Option<u64>, context: Context) -> Context {
+    within(context, if declared is .Some(_) { declared } else { context.owner })
+}
+
+/// Who can see a statement: whoever imports what the file exports, else the file. In a body nobody else can.
+priv fn seen(context: Context) -> Option<aleph.core.Visibility> {
+    .Some(if context.top && context.exported { .Public } else { .Private })
+}
+
+priv fn type_parameters_of(unit: Unit, node: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(list) = unit.child(node, .TypeParameters) else { return out }
+    for child in unit.children(list) {
+        if unit.node(child) == .TypeParameter && out.len() < MAX_LISTED { out.push(unit.own_name(child)) }
+    }
+    out
+}
+
+/// What the type parameters must be, as `T:Bound`.
+priv fn bounds_of(unit: Unit, node: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(list) = unit.child(node, .TypeParameters) else { return out }
+    for child in unit.children(list) {
+        if unit.node(child) != .TypeParameter || out.len() >= MAX_LISTED { continue }
+        let .Some(constraint) = unit.child(child, .Constraint) else { continue }
+        let parts = unit.children(constraint)
+        // `extends` and the type.
+        if parts.len() > 1 { out.push("${unit.own_name(child)}:${unit.type_text(parts[parts.len() - 1])}") }
+    }
+    out
+}
+
+/// The values a callable takes. One without a type is `any`, which is what it means. `this` is no value
+/// that a caller passes.
+priv fn parameters_of(unit: Unit, node: u64) -> Vec<aleph.core.Parameter> {
+    let out: Vec<aleph.core.Parameter> = []
+    let .Some(list) = unit.child(node, .Parameters) else {
+        // `x => x` writes its one parameter without parentheses.
+        if unit.node(node) == .Arrow && unit.has(node, .Name) {
+            out.push(aleph.core.Parameter { type_text: "any", has_default: false, is_variadic: false })
+        }
+        return out
+    }
+    for child in unit.children(list) {
+        if unit.node(child) != .Parameter || unit.has(child, .This) || out.len() >= MAX_LISTED { continue }
+        let written = unit.annotated(child)
+        out.push(aleph.core.Parameter {
+            type_text: if written == "" { "any" } else { written },
+            has_default: unit.has(child, .Equals) || unit.has(child, .Question),
+            is_variadic: unit.has(child, .RestPattern),
+        })
+    }
+    out
+}
+
+/// `result` is the type written for a value, or for what a callable gives.
+priv fn signature_of(unit: Unit, node: u64, move parameters: Vec<aleph.core.Parameter>) -> aleph.core.Signature {
+    aleph.core.Signature {
+        type_parameters: type_parameters_of(unit, node), receiver: "", parameters, result: unit.annotated(node),
+        bounds: bounds_of(unit, node),
+    }
+}
+
+/// `written` holds the parameters: the declaration itself, or the function a constant is given.
+priv fn read_function(unit: Unit, node: u64, written: u64, context: Context, mut walk: Walk) -> Option<Context> {
+    let name = unit.own_name(node)
+    // `x => x` has a name in the place of its own, which is that of its parameter.
+    if unit.node(node) == .Arrow { name = "" }
+    if name == "" {
+        if !context.is_default { return .Some(within(context, context.owner)) }
+        name = "default"
+    }
+    let is_static: Option<bool> = if context.top { .Some(true) } else { .Some(false) }
+    let head = Head {
+        kind: FUNCTION, name, signature: signature_of(unit, written, parameters_of(unit, written)),
+        modifiers: words_of(unit, written), properties: aleph.core.Properties { visibility: seen(context), is_static },
+    }
+    .Some(holding(declare(unit, node, context, move head, mut walk), context))
+}
+
+/// A constant or a variable of the file. One whose value is written as a function is a function. Those of
+/// a body are local and no elements.
+priv fn read_variable(unit: Unit, node: u64, context: Context, mut walk: Walk) -> Option<Context> {
+    if !context.top { return .Some(within(context, context.owner)) }
+    let parts = unit.children(node)
+    if parts.len() == 0 { return .None }
+    let last = parts[parts.len() - 1]
+    if unit.node(parts[0]) == .Name && unit.node(last) is .Arrow | .FunctionExpression {
+        return read_function(unit, node, last, context, mut walk)
+    }
+    let first: Option<u64> = .None
+    let names = unit.bound(parts[0])
+    for i in 0..names.len() {
+        let head = Head {
+            kind: "typescript.variable", name: unit.name(names[i]), signature: aleph.core.Signature.none(), modifiers: [],
+            properties: aleph.core.Properties {
+                visibility: seen(context), is_static: .Some(true), is_mutable: .Some(context.mutable),
+            },
+        }
+        // The type of a pattern is that of the whole, not of one name in it.
+        if unit.node(parts[0]) == .Name { head.signature.result = unit.annotated(node) }
+        // What the variables are given belongs to the first of them.
+        let declared = declare(unit, if i == 0 { node } else { names[i] }, context, move head, mut walk)
+        if i == 0 { first = declared }
+    }
+    .Some(holding(first, context))
+}
+
+priv fn read_class(unit: Unit, node: u64, context: Context, mut walk: Walk) -> Option<Context> {
+    let words = words_of(unit, node)
+    let abstractness: Option<aleph.core.Abstractness> = if words.contains("abstract") { .Some(.Abstract) } else { .None }
+    let name = unit.own_name(node)
+    if name == "" && context.is_default { name = "default" }
+    read_named_type(unit, node, CLASS, name, words, abstractness, context, mut walk)
+}
+
+priv fn read_type(unit: Unit, node: u64, kind: str, context: Context, mut walk: Walk) -> Option<Context> {
+    let abstractness: Option<aleph.core.Abstractness> = if kind == INTERFACE { .Some(.Abstract) } else { .None }
+    let words: Vec<str> = if unit.has(node, .ConstWord) { ["const"] } else { [] }
+    read_named_type(unit, node, kind, unit.own_name(node), words, abstractness, context, mut walk)
+}
+
+priv fn read_named_type(
+    unit: Unit, node: u64, kind: str, name: str, move modifiers: Vec<str>, abstractness: Option<aleph.core.Abstractness>,
+    context: Context, mut walk: Walk,
+) -> Option<Context> {
+    if name == "" { return .Some(within(context, context.owner)) }
+    let signature = signature_of(unit, node, [])
+    if kind == TYPE_ALIAS { signature.result = aliased(unit, node) }
+    let head = Head {
+        kind: kind.clone(), name: name.clone(), signature, modifiers,
+        properties: aleph.core.Properties { visibility: seen(context), abstractness },
+    }
+    let declared = declare(unit, node, context, move head, mut walk)
+    let inside = holding(declared, context)
+    inside.members = declared is .Some(_)
+    .Some(inside)
+}
+
+/// What an alias stands for.
+priv fn aliased(unit: Unit, node: u64) -> str {
+    let after = false
+    for child in unit.children(node) {
+        if after && unit.node(child) != .Comment { return unit.type_text(child) }
+        if unit.node(child) == .Equals { after = true }
+    }
+    ""
+}
+
+/// An entry of an enum, with or without a value. A name anywhere else declares nothing.
+priv fn read_entry(unit: Unit, node: u64, context: Context, mut walk: Walk) {
+    if !context.members || kind_of(walk, context.owner) != "typescript.enum" { return }
+    let name = if unit.node(node) == .EnumAssignment { unit.own_name(node) } else { unit.name(node) }
+    let head = Head {
+        kind: "typescript.enum_member", name, signature: aleph.core.Signature.none(), modifiers: [],
+        properties: aleph.core.Properties { visibility: .Some(.Public), is_static: .Some(true), is_mutable: .Some(false) },
+    }
+    let _ = declare(unit, node, context, move head, mut walk)
+}
+
+priv fn member_visibility(name: str, words: Vec<str>) -> Option<aleph.core.Visibility> {
+    if words.contains("private") || name.starts_with("#") { return .Some(.Private) }
+    if words.contains("protected") { return .Some(.Subtypes) }
+    .Some(.Public)
+}
+
+priv fn read_method(unit: Unit, node: u64, context: Context, mut walk: Walk) -> Option<Context> {
+    // The method of an object or of a class without a declaration is a function written in place.
+    if !context.members { return .Some(within(context, context.owner)) }
+    let name = unit.own_name(node)
+    if name == "" { return .Some(within(context, context.owner)) }
+    let words = words_of(unit, node)
+    if words.contains("get") || words.contains("set") { return .Some(read_accessor(unit, node, name, words, context, mut walk)) }
+    let of_interface = kind_of(walk, context.owner) == INTERFACE
+    let is_constructor = name == "constructor" && !of_interface
+    let abstractness: Option<aleph.core.Abstractness> = if of_interface || words.contains("abstract") { .Some(.Abstract) } else { .None }
+    let head = Head {
+        kind: if is_constructor { CONSTRUCTOR } else { METHOD }, name: name.clone(),
+        signature: signature_of(unit, node, parameters_of(unit, node)), modifiers: words.clone(),
+        properties: aleph.core.Properties {
+            visibility: member_visibility(name, words), abstractness: if is_constructor { .None } else { abstractness },
+            is_static: .Some(words.contains("static")),
+        },
+    }
+    let declared = declare(unit, node, context, move head, mut walk)
+    if is_constructor { read_parameter_properties(unit, node, context, mut walk) }
+    .Some(holding(declared, context))
+}
+
+/// `constructor(private readonly key: string)` declares a property of the class.
+priv fn read_parameter_properties(unit: Unit, node: u64, context: Context, mut walk: Walk) {
+    let .Some(list) = unit.child(node, .Parameters) else { return }
+    for child in unit.children(list) {
+        if unit.node(child) != .Parameter { continue }
+        let words = words_of(unit, child)
+        if words.len() == 0 { continue }
+        let name = unit.own_name(child)
+        if name == "" { continue }
+        add_property(unit, child, name, words, context, mut walk)
+    }
+}
+
+priv fn add_property(unit: Unit, node: u64, name: str, words: Vec<str>, context: Context, mut walk: Walk) -> Option<u64> {
+    let signature = aleph.core.Signature.none()
+    signature.result = unit.annotated(node)
+    let abstractness: Option<aleph.core.Abstractness> = if words.contains("abstract") || kind_of(walk, context.owner) == INTERFACE {
+        .Some(.Abstract)
+    } else {
+        .None
+    }
+    let head = Head {
+        kind: PROPERTY, name: name.clone(), signature, modifiers: words.clone(),
+        properties: aleph.core.Properties {
+            visibility: member_visibility(name, words), abstractness, is_static: .Some(words.contains("static")),
+            is_mutable: .Some(!words.contains("readonly")),
+        },
+    }
+    declare(unit, node, context, move head, mut walk)
+}
+
+priv fn read_property(unit: Unit, node: u64, context: Context, mut walk: Walk) -> Option<Context> {
+    if !context.members { return .Some(within(context, context.owner)) }
+    let name = unit.own_name(node)
+    if name == "" { return .Some(within(context, context.owner)) }
+    .Some(holding(add_property(unit, node, name, words_of(unit, node), context, mut walk), context))
+}
+
+/// A getter and a setter of one name are one property, which can change when it has a setter.
+priv fn read_accessor(unit: Unit, node: u64, name: str, words: Vec<str>, context: Context, mut walk: Walk) -> Context {
+    let is_setter = words.contains("set")
+    let owner = context.owner ?? 0
+    let key = "$owner ${words.contains("static")} $name"
+    if walk.accessors.get_cloned(key) is .Some(known) {
+        let _ = walk.nodes.insert(node, known)
+        // Further down there is other code between the two.
+        let end = walk.facts.declarations[known].line_end
+        if unit.first_line(node) <= end + 1 && unit.last_line(node) > end {
+            walk.facts.declarations[known].line_end = unit.last_line(node)
+        }
+        if is_setter { walk.facts.declarations[known].properties.is_mutable = .Some(true) }
+        return within(context, .Some(known))
+    }
+    let kept: Vec<str> = []
+    for word in words { if word != "get" && word != "set" { kept.push(word.clone()) } }
+    let declared = add_property(unit, node, name, kept, context, mut walk)
+    if declared is .Some(made) {
+        walk.facts.declarations[made].properties.is_mutable = .Some(is_setter)
+        let _ = walk.accessors.insert(key, made)
+    }
+    holding(declared, context)
+}

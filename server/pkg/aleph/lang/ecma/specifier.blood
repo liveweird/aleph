@@ -1,0 +1,155 @@
+/// What the specifier of an import means: files of the repository, a package outside it, or
+/// nothing that can be shown.
+namespace aleph.lang.ecma
+
+priv enum Destination {
+    /// Files of the repository that fit, one to `aleph.core.MAX_CANDIDATES`.
+    Files(Vec<u64>)
+    /// More files fit than are told apart.
+    Crowd
+    /// A package outside the repository.
+    Outside(str)
+    Nothing
+}
+
+/// The endings a specifier may leave out.
+priv fn source_endings() -> Vec<str> {
+    [".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"]
+}
+
+/// What a source may be written as where the specifier names what is compiled from it.
+priv fn compiled_from() -> Vec<(str, Vec<str>)> {
+    [(".js", [".ts", ".tsx"]), (".jsx", [".tsx"]), (".mjs", [".mts"]), (".cjs", [".cts"])]
+}
+
+/// The modules Node has of its own.
+priv fn is_node_module(name: str) -> bool {
+    let modules: Vec<str> = [
+        "assert", "async_hooks", "buffer", "child_process", "cluster", "console", "constants", "crypto", "dgram",
+        "diagnostics_channel", "dns", "domain", "events", "fs", "http", "http2", "https", "inspector", "module",
+        "net", "os", "path", "perf_hooks", "process", "punycode", "querystring", "readline", "repl", "stream",
+        "string_decoder", "sys", "timers", "tls", "trace_events", "tty", "url", "util", "v8", "vm", "wasi",
+        "worker_threads", "zlib",
+    ]
+    modules.contains(name)
+}
+
+priv fn is_relative(specifier: str) -> bool {
+    specifier == "." || specifier == ".." || specifier.starts_with("./") || specifier.starts_with("../")
+}
+
+/// `specifier` without a `?query` or a `#hash`.
+priv fn without_suffix(specifier: str) -> str {
+    let bytes: [u8] = specifier
+    for at in 0..bytes.len() {
+        if bytes[at] == '?' || bytes[at] == '#' { return std.text.from_utf8_lossy(bytes[0..at]) }
+    }
+    specifier.clone()
+}
+
+/// The path a relative specifier means from the file `importer`, and whether it can only be a
+/// directory. None when it leaves the repository.
+priv fn path_of(importer: str, specifier: str) -> Option<(str, bool)> {
+    let directory = directory_of(importer)
+    let parts: Vec<str> = []
+    if directory != "" {
+        for part in directory.split("/") { parts.push(part.clone()) }
+    }
+    let last = ""
+    for part in without_suffix(specifier).split("/") {
+        last = part.clone()
+        if part == "" || part == "." { continue }
+        if part != ".." {
+            parts.push(part.clone())
+        } else if parts.len() > 0 {
+            parts.truncate(parts.len() - 1)
+        } else {
+            return .None
+        }
+    }
+    .Some((std.text.join(parts, "/"), last == "" || last == "." || last == ".."))
+}
+
+priv fn add_fitting(files: std.BTreeMap<str, u64>, stem: str, endings: Vec<str>, mut out: Vec<u64>) {
+    for ending in endings {
+        if files.get_cloned("$stem$ending") is .Some(file) { out.push(file) }
+    }
+}
+
+priv fn fitting(found: Vec<u64>) -> Destination {
+    if found.len() > aleph.core.MAX_CANDIDATES { .Crowd } else { .Files(found.clone()) }
+}
+
+/// The files of the first group that has one: the path as written, with an ending, the index of the
+/// directory of that name, and what a compiled name is compiled from.
+priv fn files_at(files: std.BTreeMap<str, u64>, path: str, only_directory: bool) -> Destination {
+    let found: Vec<u64> = []
+    if !only_directory {
+        if files.get_cloned(path) is .Some(file) { return .Files([file]) }
+        add_fitting(files, path, source_endings(), mut found)
+        if found.len() > 0 { return fitting(found) }
+    }
+    add_fitting(files, under(path, "index"), source_endings(), mut found)
+    if found.len() > 0 { return fitting(found) }
+    if !only_directory {
+        for pair in compiled_from() {
+            if !path.ends_with(pair.0) { continue }
+            let bytes: [u8] = path
+            let stem = std.text.from_utf8_lossy(bytes[0..(bytes.len() - pair.0.len())])
+            add_fitting(files, stem, pair.1, mut found)
+        }
+        if found.len() > 0 { return fitting(found) }
+    }
+    .Nothing
+}
+
+/// The package a bare specifier is in: `@scope/name` of `@scope/name/deep`, else the first part.
+priv fn package_of(specifier: str) -> Option<str> {
+    let parts = specifier.split("/")
+    if parts.len() == 0 || parts[0] == "" { return .None }
+    if !parts[0].starts_with("@") { return .Some(parts[0].clone()) }
+    if parts.len() < 2 || parts[0] == "@" || parts[1] == "" { return .None }
+    .Some("${parts[0]}/${parts[1]}")
+}
+
+/// Whether a package file at or above the importing file names the package. All of them count: what a
+/// package installs is found from every directory below it.
+priv fn is_depended_on(
+    dependencies: std.BTreeMap<str, std.BTreeSet<str>>, importer: str, package: str,
+) -> bool {
+    let at = directory_of(importer)
+    loop {
+        if dependencies.get_view(at) is .Some(named) {
+            if named.contains(package) || (!package.starts_with("@") && named.contains("@types/$package")) { return true }
+        }
+        if at == "" { return false }
+        at = directory_of(at)
+    }
+}
+
+/// What `specifier` means in the file `importer`. `files` holds the number of every source file by
+/// its path, `dependencies` what the package file of each directory names, `own` the names of the
+/// packages of the repository: such a package is not outside, and which of its files is meant is
+/// not read yet.
+priv fn destination_of(
+    specifier: str, importer: str, files: std.BTreeMap<str, u64>,
+    dependencies: std.BTreeMap<str, std.BTreeSet<str>>, own: std.BTreeSet<str>,
+) -> Destination {
+    if is_relative(specifier) {
+        let .Some(path) = path_of(importer, specifier) else { return .Nothing }
+        return files_at(files, path.0, path.1)
+    }
+    if specifier.starts_with("#") { return .Nothing }
+    if specifier.starts_with("node:") {
+        let bytes: [u8] = specifier
+        let rest = std.text.from_utf8_lossy(bytes[5..bytes.len()])
+        let .Some(module) = package_of(rest) else { return .Nothing }
+        return .Outside("node:$module")
+    }
+    let .Some(package) = package_of(without_suffix(specifier)) else { return .Nothing }
+    if own.contains(package) { return .Nothing }
+    if is_depended_on(dependencies, importer, package) { return .Outside(package) }
+    // `fs` and `node:fs` are one module.
+    if is_node_module(package) { return .Outside("node:$package") }
+    .Nothing
+}

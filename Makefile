@@ -12,11 +12,15 @@ PARSER_TEST_IMAGE ?= aleph-parser-test
 # Its tests run under what docker-compose.yaml gives the worker that will run it.
 AS_WORKER := --network none --cap-drop ALL --security-opt no-new-privileges:true --read-only --pids-limit 256 \
 	--user 10001 --tmpfs /tmp:exec,mode=1777
-# Its golden streams, written or compared by a container that sees only the parser's tests and the
-# corpus the Kotlin plugin is tested on.
+PARSER_LANGUAGES := kotlin typescript tsx
+# Their golden streams, written or compared by a container that sees only the parser's tests and the
+# corpora the plugins are tested on.
 GOLDEN = docker run --rm --network none --user $(DEV_UID) -v "$(CURDIR)/tools/aleph-syntax/tests:/tests$(1)" \
-	-v "$(CURDIR)/server/pkg/aleph/lang/kotlin/testdata:/kotlin$(1)" $(PARSER_IMAGE) sh -c \
-	'for dir in /tests /kotlin; do sh /tests/golden.sh $(2) /opt/aleph-syntax/out/parse-kotlin $$dir || exit 1; done'
+	-v "$(CURDIR)/server/pkg/aleph/lang/kotlin/testdata:/kotlin$(1)" \
+	-v "$(CURDIR)/server/pkg/aleph/lang/typescript/testdata:/typescript$(1)" $(PARSER_IMAGE) sh -c \
+	'for one in kotlin:/tests kotlin:/kotlin typescript:/tests/typescript typescript:/typescript/typescript \
+		tsx:/tests/tsx tsx:/typescript/tsx; do \
+		sh /tests/golden.sh $(2) /opt/aleph-syntax/out/parse-$${one%%:*} $${one\#*:} || exit 1; done'
 # The data about common libraries that the Kotlin plugin is told, read from the jars pinned in one
 # file. The first container downloads what is missing into build/ and has a network; the second
 # writes and has none. No gate runs either.
@@ -29,7 +33,7 @@ UNMOUNT := status=$$?; rmdir web/node_modules 2>/dev/null; exit $$status
 UNMOUNT_E2E := status=$$?; rmdir e2e/node_modules 2>/dev/null; exit $$status
 
 .DEFAULT_GOAL := help
-.PHONY: help toolchain fetch lock check lint check-tests test build shell-blood backend-gate gate \
+.PHONY: parser-test-image $(PARSER_LANGUAGES:%=test-parser-%) help toolchain fetch lock check lint check-tests test build shell-blood backend-gate gate \
 	test-db routes up down logs dev-web image-check \
 	web-install contract-gate web-gate gen-api check-routes \
 	e2e-up test-contract test-e2e e2e-down e2e-static \
@@ -122,9 +126,14 @@ library-data: ## Rewrite what the Kotlin plugin is told of common libraries, fro
 		-v "$(CURDIR)/server/pkg/aleph/lang/kotlin/libraries.blood:/out/libraries.blood" $(LIBRARY_IMAGE) \
 		java Generate.java write pins.txt /jars /in/defaults.blood /out/libraries.blood
 
-test-parser: ## Test parse-kotlin, as built and under AddressSanitizer and UBSan
+# One container for each parser: `make -j3 test-parser` runs them side by side.
+test-parser: $(PARSER_LANGUAGES:%=test-parser-%) ## Test the parsers, as built and under AddressSanitizer and UBSan
+
+parser-test-image:
 	docker build --target parser-test -t $(PARSER_TEST_IMAGE) .
-	docker run --rm $(AS_WORKER) $(PARSER_TEST_IMAGE)
+
+$(PARSER_LANGUAGES:%=test-parser-%): test-parser-%: parser-test-image
+	docker run --rm $(AS_WORKER) $(PARSER_TEST_IMAGE) sh tests/run.sh $*
 
 parser-image:
 	docker build --target parser-build -t $(PARSER_IMAGE) .

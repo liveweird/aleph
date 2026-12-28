@@ -271,6 +271,46 @@ was due.
 | Container or candidate only | 1.8% | 1.3% | 2.4% |
 | Not found, or only a prefix found | 1.3% | 1.4% | 1.7% |
 
+## TypeScript and JavaScript on real code (2026-12-28)
+
+The same three projects with the second language, in a stack of its own beside the real one. The machine had other work.
+
+| Measure | Toadie `3489ed58` | Flow | Lettuce |
+|---|---|---|---|
+| Files, lines | 894, 154,217 | 798, 127,667 | 851, 145,295 |
+| Files with text that was not understood | 9 | 0 | 2 |
+| Functions and methods, types | 2,904, 672 | 2,507, 707 | 2,235, 699 |
+| References outside tests, in tests | 26,315, 91,660 | 27,134, 82,687 | 27,694, 77,816 |
+| Declarations of both languages: parse, read, extract | 5.7 to 6.7 s | 6.6 to 7.6 s | 4.5 to 8.7 s |
+| References of both languages | 12 to 19 s | 19 s | 6 to 8 s |
+| Reading all commits again, once | 40 s | 69 s | not noted |
+
+No run had a fault, and no file was skipped.
+
+| Share of references outside tests | Toadie | Flow | Lettuce |
+|---|---|---|---|
+| Bound exactly | 48.7% | 56.6% | 52.8% |
+| To something outside the repository | 38.5% | 29.7% | 34.9% |
+| Receiver's type not known | 12.8% | 13.6% | 11.9% |
+| Not found | 0.0% | 0.0% | 0.3% |
+
+In tests 30 to 33% have an unknown receiver, because a test is mostly `expect(..).toBe(..)` and `screen.getByRole(..)`. Reads
+of a member of a value are not among the references at all (`plugins.md` "What fits badly"), so these shares cannot be held
+against those of Kotlin.
+
+**Is what is called exact right?** 12,000 exact links, 4,000 of each project picked by a hash, were checked against the
+sources by another program: is the name on the line, and is it declared in that file, or its file imported there? Seven did
+not pass, and all seven are right when read: four go through a file that hands the name on, and three are names taken apart
+from an array. The check does not see a wrong choice between two things of one name in one file.
+
+**Files made to be slow or deep.** 286 files, 17 MB: one `var` with 100,000 names, 60,000 declarations of one name with
+30,000 aliases, 64 files that hand on all of each other, blocks nested 60,000 deep, 200 pieces of real code with characters
+swapped. No trap and no fault, 10 files skipped as too deep, 233 MiB at the end. Both reading passes took 29 s, writing
+282,000 elements 37 s, comparing the commit 14 s.
+
+What is not found is really not there: globals of k6, a constant that Vite writes in, packages that no `package.json` names.
+Of the pairs of files that change together, those whose dependency cannot be told went from 1,118 to 748.
+
 ## The history of real projects (2026-12-27)
 
 A copy of a database with the three projects in it, upgraded and indexed twice in a Compose stack of its own (release

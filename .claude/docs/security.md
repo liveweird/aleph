@@ -144,7 +144,7 @@ because some scripts and emoji need them. Flags spelled with tag characters are 
 
 ## Hostile source files
 
-The files of an indexed repository are untrusted, and the parser that reads them is C code. `parse-kotlin` reads them
+The files of an indexed repository are untrusted, and the parser that reads them is C code. A `parse-*` program reads them
 first and then confines itself: it can write to its two outputs and use memory and processor time within limits, and it
 can do nothing else. It cannot open a file, reach the network or the database, start a program or trace another process.
 [syntax-format.md](syntax-format.md) "The sandbox" has the steps and the limits.

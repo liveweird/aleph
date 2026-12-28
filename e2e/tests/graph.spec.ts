@@ -1,7 +1,7 @@
 // The dependency graph of a small code base whose dependencies are counted by hand
 // (../fixtures/shared, shared.expected.mjs). `shared` is only read; `redrawn`, a copy of it, is this
-// spec's own, for the journey that indexes it again.
-import { admin, call, endedJob, sharedRepository } from "../contract/support.mjs";
+// spec's own, for the journey that indexes it again. `mixed` has a server in Kotlin and a web app.
+import { admin, call, endedJob, mixedRepository, sharedRepository } from "../contract/support.mjs";
 import { dialog, expect, freshRepository, test } from "./helpers";
 import type { Page } from "@playwright/test";
 
@@ -29,7 +29,7 @@ const INTO_CORE =
 test("the graph opens on packages and says what it leaves out", async ({ adminPage: page }) => {
   await page.goto(`/repositories/${shared.id}`);
   await page.getByRole("link", { name: "Open the graph" }).click();
-  await expect(level(page, "Packages")).toBeChecked();
+  await expect(level(page, "Packages and folders")).toBeChecked();
   await expect(scope(page)).toHaveText("Whole repository");
   await expect(leftOut(page)).toContainText("Libraries and test code are left out.");
   await expect(leftOut(page)).toContainText(/Unresolved: \d+ of \d+ references written here\. No line stands for them\./);
@@ -53,6 +53,17 @@ test("the graph opens on packages and says what it leaves out", async ({ adminPa
   await expect(leftOut(page)).not.toContainText("left out");
 });
 
+test("a web app stands beside its server, by its folders", async ({ adminPage: page }) => {
+  const mixed = await mixedRepository();
+  await page.goto(`/repositories/${mixed.id}/graph`);
+  await expect(node(page, /^mixed package, Namespace$/)).toBeVisible();
+  await expect(node(page, /src\/pages directory, Namespace$/)).toBeVisible();
+  // Through `api/index.ts`, which only hands the names on, to the file that declares them.
+  await edge(page, /src\/pages to .*src\/api\./).click();
+  const places = await dialog(page, "Dependency");
+  await expect(places.getByText(/Orders\.tsx/).first()).toBeVisible();
+});
+
 test("an element opens into what it holds, and Back returns", async ({ adminPage: page }) => {
   await page.goto(`/repositories/${shared.id}/graph`);
   await node(page, APP).dblclick();
@@ -66,7 +77,7 @@ test("an element opens into what it holds, and Back returns", async ({ adminPage
   await expect(leftOut(page)).toContainText(/Unresolved: 1 of \d+ references written here\./);
 
   await page.goBack();
-  await expect(level(page, "Packages")).toBeChecked();
+  await expect(level(page, "Packages and folders")).toBeChecked();
   await expect(scope(page)).toHaveText("Whole repository");
   await expect(page).not.toHaveURL(/[?&]scope=/);
 

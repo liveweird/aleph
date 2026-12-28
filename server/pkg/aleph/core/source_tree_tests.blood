@@ -1,0 +1,35 @@
+namespace aleph.core
+
+/// The tree of `text`: a root and one leaf from `start` to `end`.
+priv fn small_tree(text: str, start: u64, end: u64) -> SourceTree fails { StreamError, SourceMismatch, std.NotFound } {
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, text.len())
+    let reader = SyntaxReader.new(move sizes)
+    let stream = "H\taleph-syntax\t1\ttoy\t1\nS\t1\t1\tfile\nS\t2\t1\tword\nR\nF\t1\t${text.len()}\n"
+    stream.push("N\t0\t1\t0\t0\t${text.len()}\t0\nN\t1\t2\t0\t$start\t$end\t0\nE\t1\tok\t2\t0\nZ\t1\n")
+    let done: Vec<SyntaxTree> = []
+    let bytes: [u8] = stream
+    reader.push(bytes, mut done)?
+    reader.finish()?
+    let source: Vec<u8> = []
+    let given: [u8] = text
+    for b in given { source.push(b) }
+    SourceTree.new(move source, move done.pop()?)?
+}
+
+test "a node has its text and its lines, and the text has to be the tree's" {
+    let file = small_tree("one\ntwo three\nfour\n", 4, 13)?
+    assert file.len() == 2 && file.children(0) == [1] && file.children(1) == [] && file.symbol(1) == 2
+    assert file.text(1) == "two three" && file.first_line(1) == 2 && file.last_line(1) == 2
+    assert file.lines() == 3 && file.first_line(0) == 1 && file.last_line(0) == 3
+    assert file.mentions(1, "three", 100) && !file.mentions(1, "three", 5) && !file.mentions(1, "four", 100)
+    // A node past the end is empty.
+    assert file.text(9) == ""
+    assert small_tree("", 0, 0)?.lines() == 1 && small_tree("a", 0, 1)?.lines() == 1
+    let sizes = small_tree("ab", 0, 1)?
+    let refused = try {
+        let _ = SourceTree.new([97u8], sizes.tree)?
+        false
+    } catch { SourceMismatch { parsed_bytes, source_bytes } => parsed_bytes == 2 && source_bytes == 1 }
+    assert refused
+}

@@ -76,7 +76,7 @@ the OpenAPI contract. `aleph-worker health` succeeds when the worker's last hear
 ## The image
 
 It is distroless: no shell, no `curl`, no package manager. `docker exec` can run only `aleph-api`, `aleph-worker` and
-`parse-kotlin`. To see its processes and its network, join the container from an image that has tools:
+a `parse-*` program. To see its processes and its network, join the container from an image that has tools:
 
 ```sh
 docker run --rm -it --network container:aleph-net --pid container:aleph-api postgres:18-alpine sh

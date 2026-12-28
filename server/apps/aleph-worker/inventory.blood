@@ -27,8 +27,8 @@ pub struct Listing {
     priv next: u64,
     priv entries: u64,
     priv limits: Limits,
-    /// Each file extension a plugin claims, with the plugin.
-    priv extensions: Vec<(str, str)>,
+    /// Which plugin reads a file is the answer of its readers.
+    priv readers: Vec<aleph.core.SourceReader>,
     pub found: Vec<Found>,
     /// The files some platform has a use for (`Toolbox.project_file`), whatever language they are in.
     pub project: Vec<ProjectEntry>,
@@ -43,14 +43,12 @@ pub struct Listing {
 }
 
 pub fn Listing.new(tree: git.Oid, limits: Limits) -> Listing {
-    let extensions: Vec<(str, str)> = []
     let platforms: Vec<str> = []
-    for plugin in aleph.plugins.all() {
-        platforms.push(plugin.id.clone())
-        for extension in plugin.file_extensions { extensions.push((extension.clone(), plugin.id.clone())) }
-    }
+    let plugins = aleph.plugins.all()
+    for plugin in plugins { platforms.push(plugin.id.clone()) }
+    let readers = aleph.core.source_readers(plugins.view_of())
     Listing {
-        trees: [tree], paths: [""], next: 0, entries: 0, limits: limits.clone(), extensions, found: [],
+        trees: [tree], paths: [""], next: 0, entries: 0, limits: limits.clone(), readers, found: [],
         project: [], platforms, tools: aleph.plugins.Shipped.new(),
         without_language: 0, name_not_utf8: 0, path_too_long: 0, duplicate_name: 0,
     }
@@ -65,15 +63,8 @@ priv fn is_project_file(listing: Listing, path: str) -> bool {
 
 /// The plugin whose language a file of this name is written in.
 priv fn language_of(listing: Listing, name: str) -> Option<str> {
-    let longest: u64 = 0
-    let found: Option<str> = .None
-    for (extension, plugin) in listing.extensions {
-        if extension.len() > longest && std.text.ends_with(name, extension) {
-            longest = extension.len()
-            found = .Some(plugin.clone())
-        }
-    }
-    found
+    let .Some(at) = aleph.core.reader_for(listing.readers.view_of(), name) else { return .None }
+    .Some(listing.readers[at].plugin.clone())
 }
 
 /// Reads the next tree. False when there is none left.

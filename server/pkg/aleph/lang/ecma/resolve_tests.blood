@@ -1,0 +1,374 @@
+namespace aleph.lang.ecma
+
+/// Adds an import with its reference. `from` is the specifier and, after it, the name asked for.
+priv fn toy_import_of(
+    mut facts: aleph.core.FileFacts, kind: str, move from: Vec<str>, alias: str, is_wildcard: bool, binds: bool,
+) -> u64 {
+    facts.imports.push(aleph.core.Import { path: from, alias: alias.clone(), is_wildcard, line: 1, binds })
+    let at = facts.imports.len() - 1
+    facts.references.push(aleph.core.Reference {
+        source: .None, scope: .None, use_as: .Import, kind: kind.clone(), type_kind: "", value_kind: "",
+        name: "import", term: .None, type_ref: .None, import: .Some(at), line: 1,
+    })
+    at
+}
+
+/// `import {name} from "specifier"`.
+priv fn toy_named(mut facts: aleph.core.FileFacts, specifier: str, name: str) {
+    let _ = toy_import_of(mut facts, "toy.imports", [specifier.clone(), name.clone()], name, false, true)
+}
+
+priv fn toy_offer(mut facts: aleph.core.FileFacts, name: str, declaration: Option<u64>, import: Option<u64>) {
+    facts.exports.push(aleph.core.Export { name: name.clone(), declaration, import, line: 1 })
+}
+
+/// `export function name`.
+priv fn toy_exported(mut facts: aleph.core.FileFacts, name: str) {
+    let at = toy_declare(mut facts, "toy.function", .None, name)
+    toy_offer(mut facts, name, .Some(at), .None)
+}
+
+/// `export {name as offered} from "specifier"`.
+priv fn toy_handed_on(mut facts: aleph.core.FileFacts, specifier: str, name: str, offered: str) {
+    let at = toy_import_of(mut facts, "toy.reexports", [specifier.clone(), name.clone()], offered, false, false)
+    toy_offer(mut facts, offered, .None, .Some(at))
+}
+
+/// `export * from "specifier"`, or with a name `export * as name from`.
+priv fn toy_star(mut facts: aleph.core.FileFacts, specifier: str, name: str) {
+    let at = toy_import_of(mut facts, "toy.reexports", [specifier.clone()], name, true, false)
+    toy_offer(mut facts, name, .None, .Some(at))
+}
+
+priv struct Resolved {
+    /// For each file, one row for each reference: its bucket, the reason, and each target with its
+    /// certainty.
+    rows: Vec<Vec<str>>,
+    /// The elements from outside, as `kind qualified name`.
+    outside: Vec<str>,
+}
+
+/// Indexes the files and resolves them all, checking every one.
+priv fn toy_resolve_with(files: Vec<aleph.core.FileFacts>, move texts: Vec<PackageFile>) -> Resolved {
+    let plugins = toy_plugins()
+    let paths: Vec<str> = []
+    let outlines: Vec<aleph.core.FileFacts> = []
+    for f in files {
+        assert aleph.core.check_file(plugins, f) == []
+        outlines.push(aleph.core.outline(f.clone()))
+    }
+    let done = assemble(plugins, texts, paths, outlines)
+    let elements = done.elements.clone()
+    let resolver = Resolver.build(plugins, texts, elements, done.files, outlines, ["Promise", "console", "window"])
+    let checker = aleph.core.Checker.new(plugins)
+    checker.add(elements)
+    let out = Resolved { rows: [], outside: [] }
+    for i in 0..files.len() {
+        let resolved = resolver.resolve(files[i], i)
+        let outside = resolver.take_external_elements()
+        checker.add(outside)
+        for e in outside {
+            out.outside.push("${e.kind} ${e.qualified_name}")
+            elements.push(e.clone())
+        }
+        let placed = done.files[i].file ?? 0
+        assert checker.resolution(files[i], placed, done.files[i].declarations, resolved) == []
+        assert checker.dependencies(aleph.core.dependencies(files[i], placed, done.files[i].declarations, resolved))
+            == []
+        let rows: Vec<str> = []
+        for r in 0..resolved.outcomes.len() {
+            let row = "${resolved.outcomes[r].bucket}".replace("Bucket.", "")
+            if resolved.outcomes[r].reason is .Some(reason) { row.push(" $reason".replace("Unbound.", "")) }
+            for l in resolved.links {
+                if l.reference != r { continue }
+                let certainty = "${l.certainty}".replace("Certainty.", "")
+                row.push(" ${elements[l.target].qualified_name} $certainty")
+            }
+            rows.push(row)
+        }
+        out.rows.push(rows)
+    }
+    // Every element from outside is numbered after the repository's, its package before it.
+    assert aleph.core.check_revision(plugins, elements).len() == aleph.core.check_revision(plugins, done.elements).len()
+    out
+}
+
+priv fn toy_dependencies() -> Vec<PackageFile> {
+    [PackageFile { path: "package.json", text: "{\"dependencies\":{\"react\":\"19\",\"zod\":\"4\"}}" }]
+}
+
+/// The rows of the last file, the one that imports.
+priv fn rows_of_user(files: Vec<aleph.core.FileFacts>) -> Vec<str> {
+    let last = files.len() - 1
+    toy_resolve_with(files, toy_dependencies()).rows[last].clone()
+}
+
+test "a name is bound to the declaration, a namespace and a side effect to the file" {
+    let lib = toy_facts("src/lib.ts")
+    toy_exported(mut lib, "greet")
+    let at = toy_declare(mut lib, "toy.type", .None, "Box")
+    toy_offer(mut lib, "default", .Some(at), .None)
+    let user = toy_facts("src/user.ts")
+    toy_named(mut user, "./lib", "greet")
+    toy_named(mut user, "./lib", "default")
+    toy_named(mut user, "./lib.js", "greet")
+    let _ = toy_import_of(mut user, "toy.imports", ["./lib"], "ns", true, true)
+    let _ = toy_import_of(mut user, "toy.imports", ["./lib"], "", false, false)
+    toy_named(mut user, "./lib", "absent")
+    toy_named(mut user, "./gone", "greet")
+    toy_named(mut user, "../../up", "greet")
+    assert rows_of_user([lib, user]) == [
+        "Exact src/lib.ts::greet Exact", "Exact src/lib.ts::Box Exact", "Exact src/lib.ts::greet Exact",
+        "Exact src/lib.ts Exact", "Exact src/lib.ts Exact", "Unresolved NotFound", "Unresolved NotFound",
+        "Unresolved NotFound",
+    ]
+}
+
+test "a name is followed through what is handed on, stars and local exports of imports" {
+    let a = toy_facts("a.ts")
+    toy_exported(mut a, "one")
+    let b = toy_facts("b.ts")
+    toy_handed_on(mut b, "./a", "one", "two")
+    let c = toy_facts("c.ts")
+    toy_star(mut c, "./b", "")
+    toy_star(mut c, "./a", "space")
+    let d = toy_facts("d.ts")
+    let at = toy_import_of(mut d, "toy.imports", ["./c", "two"], "local", false, true)
+    toy_offer(mut d, "three", .None, .Some(at))
+    let user = toy_facts("user.ts")
+    toy_named(mut user, "./d", "three")
+    toy_named(mut user, "./c", "space")
+    toy_named(mut user, "./c", "one")
+    assert rows_of_user([a, b, c, d, user]) == [
+        "Exact a.ts::one Exact", "Exact a.ts Exact", "Unresolved NotFound",
+    ]
+}
+
+test "what a file says itself comes before its stars, and a star hands on no default" {
+    let a = toy_facts("a.ts")
+    toy_exported(mut a, "x")
+    let at = toy_declare(mut a, "toy.function", .None, "f")
+    toy_offer(mut a, "default", .Some(at), .None)
+    let barrel = toy_facts("barrel.ts")
+    toy_star(mut barrel, "./a", "")
+    toy_exported(mut barrel, "x")
+    let user = toy_facts("user.ts")
+    toy_named(mut user, "./barrel", "x")
+    toy_named(mut user, "./barrel", "default")
+    assert rows_of_user([a, barrel, user]) == ["Exact barrel.ts::x Exact", "Unresolved NotFound"]
+}
+
+test "two declarations under one name are candidates, the same one twice is not" {
+    let a = toy_facts("a.ts")
+    toy_exported(mut a, "x")
+    toy_exported(mut a, "y")
+    let b = toy_facts("b.ts")
+    toy_exported(mut b, "x")
+    let c = toy_facts("c.ts")
+    toy_star(mut c, "./a", "")
+    let barrel = toy_facts("barrel.ts")
+    for from in ["./a", "./b", "./c"] { toy_star(mut barrel, from, "") }
+    let user = toy_facts("user.ts")
+    toy_named(mut user, "./barrel", "x")
+    toy_named(mut user, "./barrel", "y")
+    assert rows_of_user([a, b, c, barrel, user]) == [
+        "Candidate a.ts::x Candidate b.ts::x Candidate", "Exact a.ts::y Exact",
+    ]
+}
+
+test "an export without a declaration, or that leads nowhere, is held by its file" {
+    let a = toy_facts("a.ts")
+    toy_offer(mut a, "default", .None, .None)
+    let b = toy_facts("b.ts")
+    toy_handed_on(mut b, "./a", "default", "made")
+    toy_handed_on(mut b, "./styles.css", "default", "style")
+    let user = toy_facts("user.ts")
+    toy_named(mut user, "./a", "default")
+    toy_named(mut user, "./b", "made")
+    toy_named(mut user, "./b", "style")
+    assert rows_of_user([a, b, user]) == [
+        "Container a.ts Container", "Container a.ts Container", "Container b.ts Container",
+    ]
+}
+
+test "a name not found is held by the file where the file may still have it" {
+    let faulty = toy_facts("faulty.ts")
+    faulty.status = .Faulty
+    let slow = toy_facts("slow.ts")
+    slow.status = .Timeout
+    let over_slow = toy_facts("over_slow.ts")
+    toy_star(mut over_slow, "./slow", "")
+    let over_outside = toy_facts("over_outside.ts")
+    toy_star(mut over_outside, "react", "")
+    let over_nothing = toy_facts("over_nothing.ts")
+    toy_star(mut over_nothing, "./gone", "")
+    let whole = toy_facts("whole.ts")
+    let user = toy_facts("user.ts")
+    for specifier in ["./faulty", "./slow", "./over_slow", "./over_outside", "./over_nothing", "./whole"] {
+        toy_named(mut user, specifier, "x")
+    }
+    toy_named(mut user, "./over_outside", "default")
+    assert rows_of_user([faulty, slow, over_slow, over_outside, over_nothing, whole, user]) == [
+        "Container faulty.ts Container", "Container slow.ts Container", "Container over_slow.ts Container",
+        "Container over_outside.ts Container", "Container over_nothing.ts Container", "Unresolved NotFound",
+        "Unresolved NotFound",
+    ]
+}
+
+test "files that hand on to one another end, and a name is followed through eight of them" {
+    let a = toy_facts("a.ts")
+    toy_star(mut a, "./b", "")
+    let b = toy_facts("b.ts")
+    toy_star(mut b, "./a", "")
+    toy_handed_on(mut b, "./a", "loop", "loop")
+    toy_handed_on(mut a, "./b", "loop", "loop")
+    let files: Vec<aleph.core.FileFacts> = [a, b]
+    let end = toy_facts("h0.ts")
+    toy_exported(mut end, "deep")
+    files.push(end)
+    for i in 1..10 {
+        let link = toy_facts("h$i.ts")
+        if i % 2 == 0 {
+            toy_star(mut link, "./h${i - 1}", "")
+        } else {
+            toy_handed_on(mut link, "./h${i - 1}", "deep", "deep")
+        }
+        files.push(link)
+    }
+    let user = toy_facts("user.ts")
+    toy_named(mut user, "./a", "x")
+    toy_named(mut user, "./a", "loop")
+    toy_named(mut user, "./h8", "deep")
+    toy_named(mut user, "./h9", "deep")
+    files.push(user)
+    assert rows_of_user(files) == [
+        "Unresolved NotFound", "Unresolved NotFound", "Exact h0.ts::deep Exact", "Unresolved TooMany",
+    ]
+}
+
+test "what is found past a bound is a candidate at most" {
+    let near = toy_facts("near.ts")
+    toy_exported(mut near, "x")
+    let files: Vec<aleph.core.FileFacts> = [near]
+    for i in 0..10 {
+        let link = toy_facts("far$i.ts")
+        toy_star(mut link, if i == 9 { "./gone" } else { "./far${i + 1}" }, "")
+        files.push(link)
+    }
+    let many = toy_facts("many.ts")
+    for _ in 0..(MAX_STARS + 1) { toy_star(mut many, "./near", "") }
+    let top = toy_facts("top.ts")
+    toy_star(mut top, "./near", "")
+    toy_star(mut top, "./far0", "")
+    files.push(many)
+    files.push(top)
+    let user = toy_facts("user.ts")
+    toy_named(mut user, "./top", "x")
+    toy_named(mut user, "./many", "x")
+    toy_named(mut user, "./many", "y")
+    files.push(user)
+    assert rows_of_user(files) == [
+        "Candidate near.ts::x Candidate", "Candidate near.ts::x Candidate", "Unresolved TooMany",
+    ]
+}
+
+test "a reference that would cost too much is left unresolved" {
+    let files: Vec<aleph.core.FileFacts> = []
+    // Sixty-four files that each hand on the same sixty-four others, which hand on those again.
+    for layer in 0..4 {
+        for i in 0..64 {
+            let facts = toy_facts("l$layer/f$i.ts")
+            if layer < 3 {
+                for j in 0..64 { toy_star(mut facts, "../l${layer + 1}/f$j", "") }
+            }
+            files.push(facts)
+        }
+    }
+    let user = toy_facts("user.ts")
+    toy_named(mut user, "./l0/f0", "absent")
+    files.push(user)
+    assert rows_of_user(files) == ["Unresolved TooMany"]
+}
+
+test "files that fit one specifier are candidates, for the file and for a name in them" {
+    let one = toy_facts("x.ts")
+    toy_exported(mut one, "a")
+    toy_exported(mut one, "b")
+    let other = toy_facts("x.js")
+    toy_exported(mut other, "a")
+    let user = toy_facts("user.ts")
+    let _ = toy_import_of(mut user, "toy.imports", ["./x"], "", false, false)
+    toy_named(mut user, "./x", "a")
+    toy_named(mut user, "./x", "b")
+    toy_named(mut user, "./x", "absent")
+    assert rows_of_user([one, other, user]) == [
+        "Candidate x.ts Candidate x.js Candidate", "Candidate x.ts::a Candidate x.js::a Candidate",
+        "Candidate x.ts::b Candidate", "Unresolved NotFound",
+    ]
+}
+
+test "more declarations under one name than are told apart say nothing" {
+    let barrel = toy_facts("barrel.ts")
+    let files: Vec<aleph.core.FileFacts> = []
+    for i in 0..9 {
+        let facts = toy_facts("m$i.ts")
+        toy_exported(mut facts, "x")
+        files.push(facts)
+        toy_star(mut barrel, "./m$i", "")
+    }
+    files.push(barrel)
+    let user = toy_facts("user.ts")
+    toy_named(mut user, "./barrel", "x")
+    files.push(user)
+    assert rows_of_user(files) == ["Unresolved TooMany"]
+}
+
+test "what is outside is made once, a type where it is imported as one, also through a file that hands it on" {
+    let barrel = toy_facts("barrel.ts")
+    toy_handed_on(mut barrel, "zod", "z", "z")
+    toy_star(mut barrel, "react", "all")
+    let user = toy_facts("user.ts")
+    let _ = toy_import_of(mut user, "toy.imports", ["react", "useState"], "useState", false, true)
+    let _ = toy_import_of(mut user, "toy.imports_type", ["react", "Props"], "Props", false, true)
+    let _ = toy_import_of(mut user, "toy.imports", ["react"], "React", true, true)
+    let _ = toy_import_of(mut user, "toy.imports", ["react/jsx-runtime"], "", false, false)
+    let _ = toy_import_of(mut user, "toy.imports", ["node:path", "join"], "join", false, true)
+    toy_named(mut user, "react", "useState")
+    toy_named(mut user, "./barrel", "z")
+    toy_named(mut user, "./barrel", "all")
+    toy_named(mut user, "left-pad", "pad")
+    let done = toy_resolve_with([barrel, user], toy_dependencies())
+    assert done.rows[0] == ["External zod::z Exact", "External react Exact"]
+    assert done.rows[1] == [
+        "External react::useState Exact", "External react::Props Exact", "External react Exact",
+        "External react Exact", "External node:path::join Exact", "External react::useState Exact",
+        "External zod::z Exact", "External react Exact", "Unresolved NotFound",
+    ]
+    assert done.outside == [
+        "ecma.external_package zod", "ecma.external_value zod::z", "ecma.external_package react",
+        "ecma.external_value react::useState", "ecma.external_type react::Props",
+        "ecma.external_package node:path", "ecma.external_value node:path::join",
+    ]
+}
+
+test "a reference that is no import is not bound, and facts other than those taken bind nothing" {
+    let lib = toy_facts("lib.ts")
+    toy_exported(mut lib, "f")
+    let user = toy_facts("user.ts")
+    toy_named(mut user, "./lib", "f")
+    user.references.push(aleph.core.Reference {
+        source: .None, scope: .None, use_as: .Call, kind: "toy.calls", type_kind: "", value_kind: "",
+        name: "f", term: .None, type_ref: .None, import: .None, line: 1,
+    })
+    let outlines: Vec<aleph.core.FileFacts> = [aleph.core.outline(lib.clone()), aleph.core.outline(user.clone())]
+    let texts: Vec<PackageFile> = []
+    let paths: Vec<str> = []
+    let done = assemble(toy_plugins(), texts, paths, outlines)
+    let resolver = Resolver.build(toy_plugins(), texts, done.elements, done.files, outlines, [])
+    let resolved = resolver.resolve(user, 1)
+    assert resolved.links.len() == 1 && resolved.outcomes[1].reason == .Some(.NotFound)
+    let again = user.clone()
+    let _ = toy_declare(mut again, "toy.function", .None, "extra")
+    assert resolver.resolve(again, 1).links.len() == 0
+    assert resolver.resolve(user, 7).links.len() == 0
+}

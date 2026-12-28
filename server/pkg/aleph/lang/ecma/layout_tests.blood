@@ -1,0 +1,45 @@
+namespace aleph.lang.ecma
+
+priv fn package_at(path: str, text: str) -> PackageFile { PackageFile { path: path.clone(), text: text.clone() } }
+
+/// `source [package directory]`, `-` for a source under no package.
+priv fn home_rows(l: Layout, sources: [str]) -> Vec<str> {
+    let rows: Vec<str> = []
+    for i in 0..sources.len() {
+        let home = if l.homes[i] is .Some(p) { "[${l.packages[p]}]" } else { "-" }
+        rows.push("${sources[i]} $home")
+    }
+    rows
+}
+
+test "a source is in the nearest package above it, and packages nest" {
+    let sources = ["apps/web/src/main.ts", "apps/web/plugins/p/a.ts", "scripts/build.js", "index.ts"]
+    let l = layout(
+        [
+            "package.json", "apps/web/package.json", "apps/web/plugins/p/package.json", "apps/empty/package.json",
+            "apps/web/node_modules/react/package.json", "gradle/build.gradle.kts",
+        ],
+        [],
+        sources,
+    )
+    // A package with no source below it is no element.
+    assert l.packages == ["", "apps/web", "apps/web/plugins/p"]
+    assert l.parents == [.None, .Some(0), .Some(1)]
+    assert home_rows(l, sources) == [
+        "apps/web/src/main.ts [apps/web]", "apps/web/plugins/p/a.ts [apps/web/plugins/p]",
+        "scripts/build.js []", "index.ts []",
+    ]
+}
+
+test "a source under no package has none, and a text names a package as a path does" {
+    let sources = ["a-b/x.ts", "a/y.ts", "loose/z.ts", "a/b/c/d.ts"]
+    let l = layout([], [package_at("a/package.json", "{}"), package_at("a/b/package.json", "{}")], sources)
+    assert l.packages == ["a", "a/b"] && l.parents == [.None, .Some(0)]
+    assert home_rows(l, sources) == ["a-b/x.ts -", "a/y.ts [a]", "loose/z.ts -", "a/b/c/d.ts [a/b]"]
+}
+
+test "what was installed makes no package, also where it holds a source" {
+    let sources = ["node_modules/left/index.js"]
+    let l = layout(["node_modules/left/package.json"], [], sources)
+    assert l.packages.len() == 0 && l.homes == [.None]
+}

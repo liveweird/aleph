@@ -5,9 +5,8 @@ Everything Aleph knows about a platform, a language or a framework is in its plu
 together and say what one must answer (`plugins/join.blood`, `plugins/toolbox.blood`):
 `server/scripts/check-core-neutral.sh`, part of `make lint`, fails when one of these does. Tests outside the core may.
 
-**Built**: the vocabulary and the rules that check it, the reader of the syntax stream, the Gradle layout, Kotlin
-declarations and references, their assembly into elements and the binding of names to them. The worker and the database
-are next. Everything under "Planned" is a design, not code.
+**Built**: the vocabulary and the rules that check it, the reader of the syntax stream, two platforms and two languages.
+Everything under "Planned" is a design, not code.
 
 ## Roles
 
@@ -19,7 +18,8 @@ are next. Everything under "Planned" is a design, not code.
 
 A language or a platform ends in one root; a framework may span several. Only a language claims file extensions.
 
-Shipped: `jvm` (platform) and `kotlin` (language). Java, Rust and Spring exist only as test data in
+Shipped: the platforms `jvm` and `ecma`, and the languages `kotlin` on the first and `typescript`, which is
+JavaScript too, on the second. Java, Rust and Spring exist only as test data in
 `server/pkg/aleph/plugins`, so that the vocabulary is not fitted to Kotlin alone.
 
 ## The declaration
@@ -36,9 +36,24 @@ Shipped: `jvm` (platform) and `kotlin` (language). Java, Rust and Spring exist o
 | `element_kinds` | `id`, `category`, `at_top`, `external`, `part_of_module`, `contained_in` and `sets_up` |
 | `dependency_kinds` | `id` and `category` |
 | `syntax` | The parser tool, the stream format and its version |
+| `syntax.dialects` | For a language that needs more than one grammar: for each its name, parser tool, file extensions and change words |
 | `flow_roles` | For a language, the roles its constructs of a flow take. With none, its code is not measured |
 | `syntax.changes` | Which nodes are comments, imports, names and declarations, and whose text counts as written. The core compares two versions of a file with it. With none, its changes are not compared |
-| `lock_files` | Endings of the names of files that a package manager writes |
+| `lock_files` | The names of files that a package manager writes, or what their names end in when it starts with a dot |
+
+**Grammars.** A language reads each file through one grammar, and each grammar has a parser tool of its own. Without
+`syntax.dialects` there is one, named by the plugin's id, with the contract's `tool` and `changes`. With dialects those two
+say nothing: each dialect names its grammar (the language of its tool's `H` line), its tool, its part of the plugin's
+extensions and its own change words. `aleph.core.source_readers` lists what every plugin reads with, and
+`aleph.core.reader_for` picks the reader of a path, by the longest extension it ends in.
+
+The worker runs one tool for each grammar and stores its version as `parser.<grammar>`. It gives the grammar's name to
+`open`, `read` and `declared_in`, and a language keeps one symbol table for each. The kinds, the elements and their keys
+are the plugin's, whichever grammar read the file.
+
+Two versions of a file are compared by the symbols of a grammar, which two grammars number differently. So both sides of
+a change are read by the grammar of the path the change has, also when the file moved from a name that another grammar
+takes. A declaration that moved between two files of different grammars is not found again by its code.
 
 A plugin keeps its own words in the kind ids, and each kind has exactly one category. Views and metrics that work for
 every language read the category; filters and rules can use the exact kind. A kind id is meant to be permanent once an
@@ -58,6 +73,9 @@ index can store it.
 
 Containment is the place of declaration and is the only tree. The categories have no fixed order: a namespace can be a
 block inside a file. Only a module kind may set `at_top`, and an empty `contained_in` then means "only at the top".
+
+One exception, for code outside the repository: an external module may hold external types, callables and values
+directly. What an npm package offers has no namespace between, and which file of the package has it nobody said.
 
 Two more things an element kind says:
 
@@ -108,6 +126,8 @@ plugins that share a root, so `java.module` and `rust.module` may differ. The re
 - Plugin ids and kind ids are unique, and a kind id starts with its plugin's id.
 - A version is at least 1.
 - No two plugins claim one file extension, and only a language claims any.
+- With dialects, a dialect takes only extensions its plugin claims, and each of those has exactly one dialect. No two
+  readers of any plugins share a tool or a grammar name.
 - A word for a kind has one category, within the limits above.
 - A language has a syntax contract; a platform and a framework have none. Only a language reports constructs of a flow.
 - A platform builds on nothing. A language builds directly on platforms only. A framework has a language among the
@@ -116,7 +136,7 @@ plugins that share a root, so `java.module` and `rust.module` may differ. The re
 - A language finds a `File` kind and a `Module` kind in itself or in what it builds on.
 - `contained_in` names only kinds of the plugin or of plugins it builds on, directly or through others.
 - The categories fit the table above. Only a module kind sits at the top or is part of a module, and an external kind
-  sits in nothing but external kinds.
+  sits in nothing but external kinds. An external module may hold external declarations directly.
 - Following containers from any kind reaches one that can sit at the top.
 
 `server/pkg/aleph/plugins/conformance_tests.blood` runs the same rules over the shipped plugins and the Java, Rust and
@@ -145,7 +165,7 @@ revision together: `aleph.core.Element`. A language without a platform does both
 
 ### `FileFacts`
 
-The path, the file's element kind, the declared namespace (empty for none), the imports, the declarations, what
+The path, the file's element kind, the declared namespace (empty for none), the imports, the exports, the declarations, what
 resolving names needs, the references, the constructs of its flow, the number of lines, the origin of the whole file
 and its **read status**.
 
@@ -160,6 +180,10 @@ trait of a Rust `impl`, the supertypes of an anonymous object), the language's o
 properties, an origin and its lines. Types are the text written, without comments and annotations,
 with one spacing, so that reformatting changes nothing. A declaration is put under the nearest one around it whose kind
 can hold its kind: broken text can write one where the language allows none.
+
+An **export** is a name the file offers to others where the language has such a list: the name, and the declaration it is,
+the import it hands on, or neither. An **import** says with `binds` whether it brings a name into the file; `export .. from`
+does not. A language whose files see each other's names by their package leaves the exports empty.
 
 A **reference** is a name that may become a dependency; see "From names to dependencies".
 
@@ -237,6 +261,13 @@ before a capital (`testFixtures`) are test sets, and everything under `src/<test
 module are its loose sources, and a file outside every module is in loose sources at the top. Whether a loose file is
 test code is unknown: it counts as production code, and the assembly says how many there are. Build and settings files
 inside sources or resources are data.
+
+**The `ecma` platform** runs no package manager either. A package is a directory with a `package.json` that has a source
+file somewhere below it, outside `node_modules`; a package inside another is held by it. Every directory with a source file
+is a namespace of the nearest package, named by its path from the package: they are not nested in each other. Files under
+no package are in loose sources. Code is test code in a folder named `test`, `tests`, `__tests__`, `__mocks__`, `e2e`,
+`cypress` or `playwright`, and in a file with `.test.` or `.spec.` in its name. It is generated in a folder named
+`generated` or `__generated__`, and in a file whose first comment says so.
 
 ### Stable keys
 
@@ -541,6 +572,36 @@ each way is certain, the type above has no type arguments, and everything else b
 language as `Enum` is to an enum class, is above it too; else it, or the first, unsure. So is the type of the items of a
 collection made from several arguments, and whatever is taken from an unsure value.
 
+### The lookup of the `ecma` platform
+
+A name of a TypeScript or JavaScript file is one of these, in this order:
+
+1. **A local**, a parameter or a type parameter. The language finds these itself, with the scopes, hoisting and shadowing
+   of the language. They are no references.
+2. **A declaration of the file**, or what an **import** brings. A declaration wins.
+3. **A name that every file has**, such as `Promise` or `document`. The language gives the list. These are elements of one
+   external package named `globalThis`, which is what JavaScript calls the object that holds them.
+4. Nobody's: `NotFound`.
+
+A name is looked for as a type where a type is written, and as a value elsewhere; a class and an enum are both.
+
+**Imports.** A relative specifier is tried as written, then with each ending the platform knows, then as a directory with an
+`index` file; `./a.js` also finds `a.ts`, as the TypeScript compiler does. A bare specifier is a package from outside when a
+`package.json` at or above the file names it (or its `@types`), or when it is a module of Node.js: `fs` and `node:fs` are one
+package, `node:fs`. A package of this repository is not outside, and an import of one by its name is `NotFound` for now, as
+is anything that only `tsconfig.json` explains. A deep path belongs to its package: `lodash/fp` is `lodash`.
+
+**Exports.** What an import asks for is looked up in the exports of the file and followed through files that hand it on, up
+to 8 files and 64 `export *` in one. A name that a file takes over from a package with `export *` ends at the file, as
+`Container`. Two files that both offer a name through `export *` make it a `Candidate`.
+
+**Members.** A member of a namespace import is an export of that file. One of something outside is outside, one level deep:
+`vi.fn()` is `vitest::vi.fn`. One of a class or an enum named by its name is its static member. One of `this` is a member of
+the class around it, a static one in a static member and one of its instances elsewhere. Anything else is
+`ReceiverUnknown`: types of values are not followed.
+
+Following names may take 10,000 steps for one reference and 2 million for one file.
+
 ### What is bounded
 
 A file made to be expensive costs itself, never the run: steps per reference and per file, depth 48 for types of terms,
@@ -627,6 +688,78 @@ to the declaration that makes the object.
 
 Lambdas, anonymous functions, parameters, locals and accessors are not elements; what they contain belongs to the
 enclosing element. Annotation arguments are constants, so nothing is declared in them.
+
+### `ecma`: platform, shipped
+
+What npm packages and folders are, for every language that runs on JavaScript. It declares no dependency kinds.
+
+| Kind | Category | Sits in | Also |
+|---|---|---|---|
+| `ecma.npm_package` | Module | top, `ecma.npm_package` | |
+| `ecma.loose_sources` | Module | top (files under no `package.json`) | |
+| `ecma.directory` | Namespace | `ecma.npm_package`, `ecma.loose_sources` | |
+| `ecma.external_package` | Module | top (a package from npm, a module of Node.js, or `globalThis`) | external |
+| `ecma.external_type`, `_value` | Type, Value | `ecma.external_package` | external |
+
+There is no external callable: an import does not say whether what it names is a function. Its use does, and that is the kind
+of the dependency. A name is an external type when every use of it in the first file that needs it is one of a type.
+
+A package and a folder are named by their directory, not by the `name` in `package.json`, and their keys are
+`ecma.module:<directory>` and `ecma.directory:<package key>|<directory>`. The qualified name of a declaration is
+`<path of the file>::<name>`, with `.` between a type and its member, because a name alone says nothing here.
+
+### `typescript`: language, shipped, builds on `ecma`
+
+It reads `.ts`, `.mts` and `.cts` with one grammar and `.tsx`, `.js`, `.jsx`, `.mjs` and `.cjs` with the other. JavaScript
+is not a language of its own: the two import each other freely, and what JavaScript writes is a part of what TypeScript
+does. All ids start with `typescript.`. **Code** is a function, method, constructor, variable or property.
+
+| Kind | Category | Sits in |
+|---|---|---|
+| `file` | File | `ecma.directory` |
+| `class` | Type | file, code (a class expression too, when it is given a name) |
+| `interface`, `type_alias`, `enum` | Type | file, code |
+| `enum_member` | Value | enum |
+| `function` | Callable | file, code |
+| `method` | Callable | class, interface (a getter or setter too) |
+| `constructor` | Callable | class |
+| `property` | Value | class, interface (a parameter with `private`, `public`, `readonly` too) |
+| `variable` | Value | file |
+
+- A `const` whose value is written as a function **is a function**: `const Panel = () => ..`. So is a field of a class whose
+  value is one, as a method. A function handed to a call is not, so `memo(() => ..)` is a variable.
+- A default export without a name is named `default`.
+- Overload signatures are one function with its body, not several.
+- Locals are no elements, and neither is a constant inside a function whose value is one. A function declared there is.
+- What a namespace holds is an element of the file, and the namespace is not an element: its name is the discriminator in
+  the keys. The rest of the file does not find these, nor what a callback or a block declares.
+- A field of an object literal is none, not even a function there.
+
+| Dependency kind | Category | Source | Target |
+|---|---|---|---|
+| `typescript.imports` | Import | the file | what is named; the file or the package for `* as` and for an import for its effects |
+| `typescript.imports_type` | Import | the file | the same, for `import type`, which leaves nothing when the code runs |
+| `typescript.imports_dynamically` | Import | where it is written | the file or package of `import("..")` |
+| `typescript.reexports` | Import | the file | what `export .. from` hands on |
+| `typescript.extends` | Inheritance | a class | the class it takes over |
+| `typescript.implements` | Realization | a class | the interface |
+| `typescript.extends_interface` | Realization | an interface | the interface |
+| `typescript.property_type`, `parameter_type`, `return_type`, `variable_type` | TypeUse | what has the type | the written type |
+| `typescript.aliases` | TypeUse | a type alias | each type it names |
+| `typescript.uses_type` | TypeUse | where it is written | any other type named, and `typeof a` |
+| `typescript.calls` | Call | where it is written | what is called |
+| `typescript.instantiates` | Call | where it is written | the class after `new` |
+| `typescript.renders` | Call | where it is written | the component of a JSX element |
+| `typescript.references_callable` | Call | where it is written | a function that is named and not called, as a handler |
+| `typescript.reads`, `writes` | Access | where it is written | a variable, property or enum member |
+| `typescript.annotated_with` | Annotation | the class or member | the decorator |
+
+An import of a style sheet, a picture or a data file is no dependency, since no element stands for it, and what it brings
+counts as a local.
+
+**Constructs of a flow** (`lang/typescript/flow.blood`): `if`, an `else if` and `else` as in Kotlin; `? :` is a branch with
+an otherwise; `switch` and each `case`; every loop; `catch`; `break` and `continue` with a label; `&&` and `||`
+operators; functions written in place are passed functions. `??`, `?.`, `try`, `finally` and `default` report nothing.
 
 ### `java`: test data only, builds on `jvm`
 
@@ -721,6 +854,16 @@ derived from.
 | Kotlin receiver of a function type that a library of the repository declares | the written type | Members of the receiver | A DSL from outside gives no receiver |
 | Kotlin function passed to a function from outside | none | Members of the types around are candidates in it | Whether it has a receiver, and what that has |
 | Kotlin overloads that only the second argument or a later one tells apart | `kotlin.function` | Candidates, or the holder | The types of further arguments are not compared |
+| TypeScript member of a value (`order.total`) | none for a read | A call is an unresolved receiver; a read says nothing | Types of values are not followed. It is most of what a file calls: tests and `map` |
+| TypeScript inherited member (`this.run()` of a base class) | none | An unresolved receiver | `extends` is not followed |
+| TypeScript interface and constant of one name, imported once | both | Two candidates | It means both, one as a type and one as a value |
+| TypeScript component behind `memo`, `forwardRef` or `lazy` | `typescript.variable` | A value that is rendered | That it is a function; its code belongs to the value |
+| TypeScript object with functions (`const api = { load() {} }`) | `typescript.variable` | One value with all the code | Its functions as elements |
+| TypeScript namespace, `declare module` | what they hold, in the file | The names without the namespace | The namespace, and that they add to another module |
+| TypeScript declaration merging (an interface written twice) | one element each | Two types of one name | That they are one type |
+| TypeScript imports through `tsconfig.json` paths or by the name of a workspace package | none | `NotFound` | Neither file is read for it |
+| CommonJS (`require`, `module.exports`) | a call of a global | An external call | The dependency between the files |
+| TypeScript generic argument, conditional and mapped types | `uses_type`, `aliases` | The types they name | What they compute |
 | Java overloads that differ by argument types only | `java.method` | `Container`, the type that holds them | Which one; needs types of arguments |
 | Java static imports, inner-class visibility, checked exceptions | `java.imports`, `java.throws` | The same | The lookup order differs from Kotlin's where both see a name |
 | Java with Lombok or records | `java.class`, `.record` | Calls end at the type (`Container`) | What is generated is not declared |
@@ -795,13 +938,13 @@ the rules that are its own (Java's order of imports, static members and overload
 2. Create the package under `server/pkg/aleph/lang/` with `caps: []`, a `manifest()` and a test file that states the
    whole table. Languages that share modules and packages share a platform. Its extractor comes with a corpus in
    `testdata/corpus/` that has every element kind and every dependency kind of the table, and the streams the parser
-   writes for it. It emits references and hands its `Library` data to the platform.
+   writes for it. A language with several grammars has a folder for each. It emits references and hands its `Library` data to the platform.
 3. Set the role, `builds_on`, version 1, and for a language its file extensions and syntax contract.
 4. Name the kinds by the rules under "Naming kinds": the same relation keeps the name it already has.
 5. Add it to `server/pkg/aleph/plugins/registry.blood` and that package's dependencies. It is the only file that names
    concrete plugins: its manifest in `all()`, a variant of `Language` or `Platform`, and the arms of `Shipped` that the
    compiler then asks for. `Shipped` answers the `Toolbox` trait, which is all the worker knows of a plugin. A new
-   parser is a tool `parse-<language>` in the runtime image.
+   parser is a tool `parse-<grammar>` in the runtime image.
 6. When a language or framework that exists as test data is built, move its fixture into the package and delete the
    fixture.
 7. Run `make backend-gate`.

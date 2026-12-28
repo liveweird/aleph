@@ -1,7 +1,7 @@
 #!/bin/sh
 # Compiles the parser. Runs inside a container that has the toolchain image's clang.
 #   sh build.sh vendor MODE SOURCES OUT   the fetched sources, into OUT/obj
-#   sh build.sh tool MODE SOURCES OUT     our sources, linked with them into OUT/parse-kotlin
+#   sh build.sh tool MODE SOURCES OUT     our sources, linked with them into OUT/parse-LANGUAGE, one for each
 # MODE is `release`, or `sanitize` for AddressSanitizer and UndefinedBehaviorSanitizer.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -12,6 +12,11 @@ out=$4
 CC=${CC:-clang-18}
 obj=$out/obj
 mkdir -p "$obj"
+# Each language: its name, which is also that of our binding and of the program, its pin, and where its
+# generated parser is. TypeScript has two grammars, because `<T>x` is a cast in one and JSX in the other.
+languages='kotlin tree-sitter-kotlin tree-sitter-kotlin/src
+typescript tree-sitter-typescript tree-sitter-typescript/typescript/src
+tsx tree-sitter-typescript tree-sitter-typescript/tsx/src'
 
 case $(uname -m) in
     x86_64) branch=-fcf-protection=full ;;
@@ -37,11 +42,18 @@ case $step in
         [ "$mode" = sanitize ] && theirs="$theirs -fno-sanitize=function"
         $CC $common $theirs -I"$sources/tree-sitter/lib/include" -I"$sources/tree-sitter/lib/src" \
             -c "$sources/tree-sitter/lib/src/lib.c" -o "$obj/lib.o"
-        # parser.c is one large table and switches the optimizer off for itself.
-        $CC $common $theirs -I"$sources/tree-sitter-kotlin/src" \
-            -c "$sources/tree-sitter-kotlin/src/parser.c" -o "$obj/parser.o"
-        $CC $common $theirs -I"$sources/tree-sitter-kotlin/src" \
-            -c "$sources/tree-sitter-kotlin/src/scanner.c" -o "$obj/scanner.o"
+        # parser.c is one large table and switches the optimizer off for itself. The grammars do not
+        # depend on each other, so they compile side by side.
+        pids=
+        while read -r name _pin src; do
+            $CC $common $theirs -I"$sources/$src" -c "$sources/$src/parser.c" -o "$obj/$name-parser.o" < /dev/null &
+            pids="$pids $!"
+            $CC $common $theirs -I"$sources/$src" -c "$sources/$src/scanner.c" -o "$obj/$name-scanner.o" < /dev/null &
+            pids="$pids $!"
+        done <<LANGUAGES
+$languages
+LANGUAGES
+        for pid in $pids; do wait "$pid"; done
         ;;
     tool)
         ours='-Wall -Wextra -Wpedantic -Wformat=2 -Wconversion -Wsign-conversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes
@@ -49,21 +61,27 @@ case $step in
         # The version names the emitter and both pins, so any change to them shows in every stream.
         emitter=$(cat "$here/VERSION")
         library=$(awk '$1 == "tree-sitter" { print $4 }' "$here/sources.pins")
-        grammar=$(awk '$1 == "tree-sitter-kotlin" { print substr($3, 1, 12) }' "$here/sources.pins")
-        version="$emitter+tree-sitter.$library+kotlin.$grammar"
-        for name in main input parse stream kotlin sandbox; do
+        compile() {
             # -isystem: the upstream header does not pass our warnings and is not ours to fix.
-            $CC $common $ours -isystem "$sources/tree-sitter/lib/include" -DTOOL_VERSION="\"$version\"" \
-                -c "$here/$name.c" -o "$obj/$name.o"
-        done
-        $CC $common -pie -Wl,-z,relro,-z,now,-z,noexecstack "$obj/main.o" "$obj/input.o" "$obj/parse.o" \
-            "$obj/stream.o" "$obj/kotlin.o" "$obj/sandbox.o" "$obj/lib.o" "$obj/parser.o" "$obj/scanner.o" \
-            -o "$out/parse-kotlin"
+            $CC $common $ours -isystem "$sources/tree-sitter/lib/include" -DTOOL_VERSION="\"$1\"" \
+                -c "$here/$2.c" -o "$obj/$3.o" < /dev/null
+        }
+        for name in input parse stream sandbox; do compile "$emitter" $name $name; done
+        while read -r name pin _src; do
+            grammar=$(awk -v pin="$pin" '$1 == pin { print substr($3, 1, 12) }' "$here/sources.pins")
+            compile "$emitter+tree-sitter.$library+$name.$grammar" main "$name-main"
+            compile "$emitter" "$name" "$name"
+            $CC $common -pie -Wl,-z,relro,-z,now,-z,noexecstack "$obj/$name-main.o" "$obj/input.o" "$obj/parse.o" \
+                "$obj/stream.o" "$obj/$name.o" "$obj/sandbox.o" "$obj/lib.o" "$obj/$name-parser.o" \
+                "$obj/$name-scanner.o" -o "$out/parse-$name" < /dev/null
+        done <<LANGUAGES
+$languages
+LANGUAGES
         # The licence texts travel with the program.
         mkdir -p "$out/licenses"
         cp "$sources/tree-sitter/LICENSE" "$out/licenses/tree-sitter.txt"
         cp "$sources/tree-sitter/lib/src/unicode/LICENSE" "$out/licenses/tree-sitter-unicode.txt"
-        cp "$sources/tree-sitter-kotlin/LICENSE" "$out/licenses/tree-sitter-kotlin.txt"
+        for pin in tree-sitter-kotlin tree-sitter-typescript; do cp "$sources/$pin/LICENSE" "$out/licenses/$pin.txt"; done
         ;;
     *) echo "unknown step: $step" >&2; exit 2 ;;
 esac

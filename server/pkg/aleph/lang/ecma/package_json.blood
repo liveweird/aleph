@@ -1,0 +1,259 @@
+/// What a `package.json` names: the package and what it depends on. The text comes from the
+/// repository and may be anything, and a trap would end the worker, so it is read byte by byte,
+/// without recursion, and only as far as it is JSON.
+namespace aleph.lang.ecma
+
+/// Brackets inside one another that are followed.
+const MAX_DEPTH: u64 = 512
+/// The names of dependencies that are kept.
+const MAX_DEPENDENCIES: u64 = 10_000
+
+priv struct PackageJson {
+    /// Empty when it gives none.
+    name: str,
+    /// What the maps of dependencies name.
+    dependencies: std.BTreeSet<str>,
+    /// Why not all of it was read; empty when all was.
+    problem: str,
+}
+
+/// What may come next.
+@derive(Eq, Show, Copy)
+priv enum Expected {
+    Value
+    /// After `[`.
+    ValueOrEnd
+    Key
+    /// After `{`.
+    KeyOrEnd
+    Colon
+    CommaOrEnd
+    Nothing
+}
+
+priv struct Scan {
+    /// The brackets that are open.
+    open: Vec<u8>,
+    expected: Expected,
+    /// The last key of the outermost object.
+    key: str,
+    /// Inside one of its maps of dependencies.
+    in_map: bool,
+    found: PackageJson,
+}
+
+priv struct Text {
+    value: str,
+    /// Where the text goes on after the closing quote.
+    end: u64,
+}
+
+priv fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+
+priv fn is_word_byte(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '+' || c == '-'
+}
+
+priv fn hex_value(c: u8) -> Option<u64> {
+    if c >= '0' && c <= '9' { return .Some((c - '0').to_u64()) }
+    if c >= 'a' && c <= 'f' { return .Some((c - 'a').to_u64() + 10) }
+    if c >= 'A' && c <= 'F' { return .Some((c - 'A').to_u64() + 10) }
+    .None
+}
+
+/// The four hexadecimal digits at `at`.
+priv fn code_at(bytes: [u8], at: u64) -> Option<u64> {
+    if at + 4 > bytes.len() { return .None }
+    let code: u64 = 0
+    for i in at..(at + 4) {
+        let .Some(digit) = hex_value(bytes[i]) else { return .None }
+        code = code * 16 + digit
+    }
+    .Some(code)
+}
+
+priv fn push_character(mut out: Vec<u8>, code: u64) {
+    if code < 128 {
+        out.push(code.to_u8())
+    } else if code < 2048 {
+        out.push((192 + code / 64).to_u8())
+        out.push((128 + code % 64).to_u8())
+    } else if code < 65536 {
+        out.push((224 + code / 4096).to_u8())
+        out.push((128 + (code / 64) % 64).to_u8())
+        out.push((128 + code % 64).to_u8())
+    } else {
+        out.push((240 + code / 262144).to_u8())
+        out.push((128 + (code / 4096) % 64).to_u8())
+        out.push((128 + (code / 64) % 64).to_u8())
+        out.push((128 + code % 64).to_u8())
+    }
+}
+
+/// The character of `\u` whose digits start at `at`, and where the text goes on. Half of a pair
+/// without the other is U+FFFD.
+priv fn escaped_code(bytes: [u8], at: u64) -> Option<(u64, u64)> {
+    let .Some(code) = code_at(bytes, at) else { return .None }
+    let next = at + 4
+    if code < 0xD800 || code > 0xDFFF { return .Some((code, next)) }
+    if code < 0xDC00 && next + 2 <= bytes.len() && bytes[next] == '\\' && bytes[next + 1] == 'u' {
+        if code_at(bytes, next + 2) is .Some(low) {
+            if low >= 0xDC00 && low <= 0xDFFF {
+                return .Some((65536 + (code - 0xD800) * 1024 + (low - 0xDC00), next + 6))
+            }
+        }
+    }
+    .Some((0xFFFD, next))
+}
+
+/// The string whose opening quote is at `at`; none when it does not end or is written wrongly.
+priv fn string_at(bytes: [u8], at: u64) -> Option<Text> {
+    let out: Vec<u8> = []
+    let i = at + 1
+    while i < bytes.len() {
+        let c = bytes[i]
+        if c == '"' { return .Some(Text { value: std.text.from_utf8_lossy(out.view_of()), end: i + 1 }) }
+        if c < 32 { return .None }
+        if c != '\\' {
+            out.push(c)
+            i += 1
+            continue
+        }
+        if i + 1 >= bytes.len() { return .None }
+        let written = bytes[i + 1]
+        i += 2
+        if written == '"' || written == '\\' || written == '/' {
+            out.push(written)
+        } else if written == 'n' {
+            out.push('\n')
+        } else if written == 't' {
+            out.push('\t')
+        } else if written == 'r' {
+            out.push('\r')
+        } else if written == 'b' {
+            out.push(8)
+        } else if written == 'f' {
+            out.push(12)
+        } else if written == 'u' {
+            let .Some(code) = escaped_code(bytes, i) else { return .None }
+            push_character(mut out, code.0)
+            i = code.1
+        } else {
+            return .None
+        }
+    }
+    .None
+}
+
+priv fn is_dependency_map(key: str) -> bool {
+    key == "dependencies" || key == "devDependencies" || key == "peerDependencies" || key == "optionalDependencies"
+}
+
+priv fn after_value(mut s: Scan) {
+    s.expected = if s.open.len() == 0 { .Nothing } else { .CommaOrEnd }
+}
+
+/// A string where a key is expected.
+priv fn Scan.take_key(mut s: Scan, move key: str) {
+    s.expected = .Colon
+    if s.open.len() == 1 {
+        s.key = key
+    } else if s.open.len() == 2 && s.in_map {
+        if s.found.dependencies.len() < MAX_DEPENDENCIES {
+            let _ = s.found.dependencies.insert(key)
+        } else if !s.found.dependencies.contains(key) {
+            s.found.problem = "it names more than $MAX_DEPENDENCIES dependencies"
+        }
+    }
+}
+
+/// An object or a list opens; false when it is nested too deeply.
+priv fn Scan.open_one(mut s: Scan, bracket: u8) -> bool {
+    if s.open.len() >= MAX_DEPTH {
+        s.found.problem = "it is nested too deeply"
+        return false
+    }
+    let is_object = bracket == '{'
+    if is_object && s.open.len() == 1 && is_dependency_map(s.key) { s.in_map = true }
+    s.open.push(bracket)
+    s.expected = if is_object { .KeyOrEnd } else { .ValueOrEnd }
+    true
+}
+
+/// A closing bracket; false when it closes nothing that may end here.
+priv fn Scan.close_one(mut s: Scan, bracket: u8) -> bool {
+    if s.open.len() == 0 { return false }
+    let opened: u8 = if bracket == '}' { '{' } else { '[' }
+    if s.open[s.open.len() - 1] != opened { return false }
+    let empty: Expected = if bracket == '}' { .KeyOrEnd } else { .ValueOrEnd }
+    if s.expected != .CommaOrEnd && s.expected != empty { return false }
+    s.open.truncate(s.open.len() - 1)
+    if s.open.len() <= 1 { s.in_map = false }
+    after_value(mut s)
+    true
+}
+
+/// Takes what starts at `at` and gives where the text goes on; none where it stops being JSON.
+priv fn Scan.step(mut s: Scan, bytes: [u8], at: u64) -> Option<u64> {
+    let c = bytes[at]
+    let value = s.expected is .Value | .ValueOrEnd
+    // The whole of it is one object.
+    if s.open.len() == 0 && value && c != '{' { return .None }
+    if c == '"' {
+        let .Some(text) = string_at(bytes, at) else { return .None }
+        if s.expected is .Key | .KeyOrEnd {
+            s.take_key(text.value.clone())
+        } else if value {
+            if s.open.len() == 1 && s.key == "name" { s.found.name = text.value.clone() }
+            after_value(mut s)
+        } else {
+            return .None
+        }
+        return .Some(text.end)
+    }
+    if c == '{' || c == '[' {
+        if !value || !s.open_one(c) { return .None }
+    } else if c == '}' || c == ']' {
+        if !s.close_one(c) { return .None }
+    } else if c == ':' {
+        if s.expected != .Colon { return .None }
+        s.expected = .Value
+    } else if c == ',' {
+        if s.expected != .CommaOrEnd || s.open.len() == 0 { return .None }
+        if s.open.len() == 1 { s.key = "" }
+        s.expected = if s.open[s.open.len() - 1] == '{' { .Key } else { .Value }
+    } else {
+        // A number, `true`, `false` or `null`.
+        if !value || !is_word_byte(c) { return .None }
+        let end = at
+        while end < bytes.len() && is_word_byte(bytes[end]) { end += 1 }
+        let word = std.text.from_utf8_lossy(bytes[at..end])
+        if !(c == '-' || (c >= '0' && c <= '9') || word == "true" || word == "false" || word == "null") { return .None }
+        after_value(mut s)
+        return .Some(end)
+    }
+    .Some(at + 1)
+}
+
+priv fn read_package_json(text: str) -> PackageJson {
+    let bytes: [u8] = text
+    let s = Scan {
+        open: [], expected: .Value, key: "", in_map: false,
+        found: PackageJson { name: "", dependencies: std.BTreeSet.new(), problem: "" },
+    }
+    // A byte order mark says nothing.
+    let at: u64 = if bytes.len() >= 3 && bytes[0] == 239 && bytes[1] == 187 && bytes[2] == 191 { 3 } else { 0 }
+    while at < bytes.len() {
+        if is_blank(bytes[at]) {
+            at += 1
+            continue
+        }
+        let .Some(next) = s.step(bytes, at) else { break }
+        at = next
+    }
+    if s.found.problem == "" && (at < bytes.len() || s.expected != .Nothing) {
+        s.found.problem = "it is not JSON from byte $at"
+    }
+    let Scan { open: _, expected: _, key: _, in_map: _, found } = move s
+    found
+}

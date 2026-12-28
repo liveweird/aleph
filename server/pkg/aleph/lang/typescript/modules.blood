@@ -1,0 +1,205 @@
+/// What a file takes from other modules and what it offers to them. Which file a specifier means is for
+/// the platform to say; here it is kept as written. How each form is told: `.claude/docs/plugins.md`.
+namespace aleph.lang.typescript
+
+/// The endings of files that a bundler takes as they are. No language declares anything in them.
+const ASSETS: [str; 38] = [
+    ".css", ".scss", ".sass", ".less", ".styl", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".ico", ".bmp",
+    ".json", ".json5", ".yaml", ".yml", ".toml", ".xml", ".csv", ".txt", ".md", ".mdx", ".html", ".pdf", ".woff", ".woff2",
+    ".ttf", ".otf", ".eot", ".mp3", ".mp4", ".webm", ".wasm", ".graphql", ".gql", ".glsl",
+]
+
+/// `export { local as name }`, or `export default local` with the name `default`.
+priv struct Offer {
+    name: str,
+    local: str,
+    line: u64,
+}
+
+/// Whether an import takes a file as it is: `./app.css`, or `./worker.js?url`.
+fn is_asset(specifier: str) -> bool {
+    let parts = specifier.split("?")
+    if parts.len() > 1 && specifier.starts_with(".") { return true }
+    for ending in ASSETS { if parts[0].ends_with(ending) { return true } }
+    false
+}
+
+priv struct Taken {
+    /// The specifier, and the name asked for when it is one.
+    path: Vec<str>,
+    /// The name it has in this file; empty when it keeps its own or has none.
+    alias: str,
+    is_wildcard: bool,
+    binds: bool,
+    kind: str,
+    line: u64,
+}
+
+/// Adds an import and the reference to what it names, and gives its place in the list.
+priv fn take(mut walk: Walk, owner: Option<u64>, move taken: Taken) -> u64 {
+    let at = walk.facts.imports.len()
+    let specifier = taken.path[0].clone()
+    let name = taken.path[taken.path.len() - 1].clone()
+    if taken.binds && (taken.path.len() > 1 || taken.is_wildcard) {
+        let local = if taken.alias == "" { name.clone() } else { taken.alias.clone() }
+        let _ = walk.bound.insert(local, at)
+    }
+    walk.facts.imports.push(aleph.core.Import {
+        path: taken.path, alias: taken.alias, is_wildcard: taken.is_wildcard, line: taken.line, binds: taken.binds,
+    })
+    // No element stands for a style sheet or a picture.
+    if !is_asset(specifier) {
+        walk.facts.references.push(aleph.core.Reference {
+            source: owner, scope: .None, use_as: .Import, kind: taken.kind, type_kind: "", value_kind: "", name,
+            term: .None, type_ref: .None, import: .Some(at), line: taken.line,
+        })
+    }
+    at
+}
+
+/// The names a specifier writes: what is asked for, and what it is called here.
+priv fn asked(unit: Unit, node: u64) -> (str, str) {
+    let names: Vec<str> = []
+    for child in unit.children(node) {
+        if unit.node(child) is .Name | .Text | .DefaultWord { names.push(unit.name(child)) }
+    }
+    if names.len() == 0 { return ("", "") }
+    let alias = if names.len() > 1 && names[1] != names[0] { names[1].clone() } else { "" }
+    (names[0].clone(), alias)
+}
+
+priv fn read_import(unit: Unit, node: u64, mut walk: Walk) {
+    let line = unit.first_line(node)
+    if unit.child(node, .ImportRequire) is .Some(clause) {
+        let specifier = unit.specifier(clause)
+        let alias = unit.own_name(clause)
+        if specifier == "" || alias == "" { return }
+        let _ = take(mut walk, .None, Taken {
+            path: [specifier], alias, is_wildcard: true, binds: true, kind: "typescript.imports", line,
+        })
+        return
+    }
+    let specifier = unit.specifier(node)
+    if specifier == "" { return }
+    let only_types = unit.has(node, .TypeWord)
+    let kind = if only_types { "typescript.imports_type" } else { "typescript.imports" }
+    let .Some(clause) = unit.child(node, .ImportClause) else {
+        let _ = take(mut walk, .None, Taken { path: [specifier], alias: "", is_wildcard: false, binds: false, kind, line })
+        return
+    }
+    for part in unit.children(clause) {
+        let sort = unit.node(part)
+        if sort == .Name {
+            let _ = take(mut walk, .None, Taken {
+                path: [specifier.clone(), "default"], alias: unit.name(part), is_wildcard: false, binds: true,
+                kind: kind.clone(), line: unit.first_line(part),
+            })
+        } else if sort == .NamespaceImport {
+            let _ = take(mut walk, .None, Taken {
+                path: [specifier.clone()], alias: unit.own_name(part), is_wildcard: true, binds: true, kind: kind.clone(),
+                line: unit.first_line(part),
+            })
+        } else if sort == .NamedImports {
+            for one in unit.children(part) {
+                if unit.node(one) != .ImportSpecifier { continue }
+                let (name, alias) = asked(unit, one)
+                if name == "" { continue }
+                let of_type = only_types || unit.has(one, .TypeWord)
+                let _ = take(mut walk, .None, Taken {
+                    path: [specifier.clone(), name], alias, is_wildcard: false, binds: true,
+                    kind: if of_type { "typescript.imports_type" } else { "typescript.imports" }, line: unit.first_line(one),
+                })
+            }
+        }
+    }
+}
+
+/// `import("./x")` names a module where the code runs. One whose module is worked out names none.
+priv fn read_dynamic_import(unit: Unit, node: u64, owner: Option<u64>, mut walk: Walk) {
+    if !unit.has(node, .ImportWord) { return }
+    let .Some(arguments) = unit.child(node, .Arguments) else { return }
+    let specifier = unit.specifier(arguments)
+    if specifier == "" { return }
+    let _ = take(mut walk, owner, Taken {
+        path: [specifier], alias: "", is_wildcard: false, binds: false, kind: "typescript.imports_dynamically",
+        line: unit.first_line(node),
+    })
+}
+
+/// Hands on what an import brings under a name; an empty one stands for all of it.
+priv fn hand_on(mut walk: Walk, path: Vec<str>, is_wildcard: bool, name: str, line: u64) {
+    let at = take(mut walk, .None, Taken {
+        path: path.clone(), alias: "", is_wildcard, binds: false, kind: "typescript.reexports", line,
+    })
+    walk.facts.exports.push(aleph.core.Export { name: name.clone(), declaration: .None, import: .Some(at), line })
+}
+
+/// Reads what an export says besides a declaration, and gives what holds for that.
+priv fn read_export(unit: Unit, node: u64, context: Context, mut walk: Walk) -> Option<Context> {
+    let line = unit.first_line(node)
+    let specifier = unit.specifier(node)
+    if unit.child(node, .NamespaceExport) is .Some(whole) {
+        if specifier != "" { hand_on(mut walk, [specifier], true, unit.own_name(whole), line) }
+        return .None
+    }
+    if unit.child(node, .ExportClause) is .Some(clause) {
+        for one in unit.children(clause) {
+            if unit.node(one) != .ExportSpecifier { continue }
+            let (local, alias) = asked(unit, one)
+            if local == "" { continue }
+            let name = if alias == "" { local.clone() } else { alias }
+            if specifier != "" {
+                hand_on(mut walk, [specifier.clone(), local], false, name, unit.first_line(one))
+            } else if !context.enclosed {
+                walk.offered.push(Offer { name, local, line: unit.first_line(one) })
+            }
+        }
+        return .None
+    }
+    if unit.has(node, .StarWord) {
+        if specifier != "" { hand_on(mut walk, [specifier], true, "", line) }
+        return .None
+    }
+    let inner = context
+    inner.exported = true
+    // `export = x` offers one thing, as a default does.
+    inner.is_default = unit.has(node, .DefaultWord) || unit.has(node, .Equals)
+    if inner.is_default && !context.enclosed { offer_default(unit, node, line, mut walk) }
+    .Some(inner)
+}
+
+/// `export default x` offers what `x` names. An expression has no name: the file offers it all the same.
+priv fn offer_default(unit: Unit, node: u64, line: u64, mut walk: Walk) {
+    for child in unit.children(node) {
+        let sort = unit.node(child)
+        if sort is .Decorator | .Comment | .DefaultWord | .Equals || unit.text(child) == "export" { continue }
+        if sort == .Name {
+            walk.offered.push(Offer { name: "default", local: unit.name(child), line })
+        } else if !(sort is .FunctionDeclaration | .FunctionSignature | .ClassDeclaration | .InterfaceDeclaration | .Arrow
+            | .FunctionExpression | .ClassExpression) {
+            // Those are declared, and say so themselves.
+            walk.facts.exports.push(aleph.core.Export { name: "default", declaration: .None, import: .None, line })
+        }
+        return
+    }
+}
+
+/// Finds what the names offered apart from their declaration mean, now that every one is known. A name can
+/// stand for a type and for a value.
+priv fn settle_offers(mut walk: Walk) {
+    let offered = std.mem.take(mut walk.offered)
+    for one in offered {
+        if walk.named.get_cloned(one.local) is .Some(places) {
+            for at in places {
+                walk.facts.declarations[at].properties.visibility = .Some(.Public)
+                walk.facts.exports.push(aleph.core.Export {
+                    name: one.name.clone(), declaration: .Some(at), import: .None, line: one.line,
+                })
+            }
+            continue
+        }
+        walk.facts.exports.push(aleph.core.Export {
+            name: one.name.clone(), declaration: .None, import: walk.bound.get_cloned(one.local), line: one.line,
+        })
+    }
+}

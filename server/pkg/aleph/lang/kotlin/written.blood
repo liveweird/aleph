@@ -10,38 +10,23 @@ const MAX_TYPE: u64 = 200
 const MAX_PARTS: u64 = 64
 
 pub struct Unit {
-    priv source: Vec<u8>,
-    priv tree: aleph.core.SyntaxTree,
+    priv file: aleph.core.SourceTree,
     priv nodes: Vec<Node>,
-    priv newlines: Vec<u64>,
 }
 
-pub fn Unit.new(symbols: Symbols, move source: Vec<u8>, move tree: aleph.core.SyntaxTree) -> Unit {
+pub fn Unit.new(symbols: Symbols, move file: aleph.core.SourceTree) -> Unit {
     let nodes: Vec<Node> = []
-    for i in 0..tree.len() { nodes.push(symbols.node(tree.symbol(i))) }
-    let newlines: Vec<u64> = []
-    for i in 0..source.len() {
-        if source[i] == '\n' { newlines.push(i) }
-    }
-    Unit { source, tree, nodes, newlines }
+    for i in 0..file.len() { nodes.push(symbols.node(file.symbol(i))) }
+    Unit { file, nodes }
 }
 
 pub fn Unit.len(u: Unit) -> u64 { u.nodes.len() }
 
 pub fn Unit.node(u: Unit, i: u64) -> Node { u.nodes.get_cloned(i) ?? .Other }
 
-pub fn Unit.after(u: Unit, i: u64) -> u64 { u.tree.after(i) }
+pub fn Unit.after(u: Unit, i: u64) -> u64 { u.file.after(i) }
 
-pub fn Unit.children(u: Unit, i: u64) -> Vec<u64> {
-    let out: Vec<u64> = []
-    let after = u.after(i)
-    let at = i + 1
-    while at < after && at < u.len() {
-        out.push(at)
-        at = u.after(at)
-    }
-    out
-}
+pub fn Unit.children(u: Unit, i: u64) -> Vec<u64> { u.file.children(i) }
 
 /// The first child that is a written type.
 pub fn Unit.written_type(u: Unit, i: u64) -> Option<u64> {
@@ -59,16 +44,9 @@ pub fn Unit.child(u: Unit, i: u64, node: Node) -> Option<u64> {
     .None
 }
 
-/// The bytes of the node, as far as the file has them.
-priv fn Unit.bytes(u: Unit, i: u64) -> [u8] {
-    let end = u.tree.end(i)
-    let last = if end < u.source.len() { end } else { u.source.len() }
-    let start = u.tree.start(i)
-    let first = if start < last { start } else { last }
-    u.source.view_of()[first..last]
-}
+priv fn Unit.bytes(u: Unit, i: u64) -> [u8] { u.file.bytes(i) }
 
-pub fn Unit.text(u: Unit, i: u64) -> str { std.text.from_utf8_lossy(u.bytes(i)) }
+pub fn Unit.text(u: Unit, i: u64) -> str { u.file.text(i) }
 
 /// How many bytes the node's text takes, told without copying it.
 pub fn Unit.size(u: Unit, i: u64) -> u64 { u.bytes(i).len() }
@@ -94,11 +72,7 @@ pub fn Unit.number_type(u: Unit, i: u64) -> str {
 }
 
 /// Whether the text of the node holds `part`, looking at its first `limit` bytes.
-pub fn Unit.mentions(u: Unit, i: u64, part: str, limit: u64) -> bool {
-    let bytes = u.bytes(i)
-    let to = if bytes.len() < limit { bytes.len() } else { limit }
-    std.bytes.find(bytes, 0, to, part) < to
-}
+pub fn Unit.mentions(u: Unit, i: u64, part: str, limit: u64) -> bool { u.file.mentions(i, part, limit) }
 
 /// A name without the backticks that let it hold spaces or a keyword.
 pub fn Unit.name(u: Unit, i: u64) -> str {
@@ -127,36 +101,11 @@ pub fn Unit.parts(u: Unit, i: u64) -> Vec<str> {
     out
 }
 
-/// From 1.
-pub fn Unit.line_of(u: Unit, offset: u64) -> u64 {
-    let low: u64 = 0
-    let high = u.newlines.len()
-    while low < high {
-        let middle = low + (high - low) / 2
-        if u.newlines[middle] < offset { low = middle + 1 } else { high = middle }
-    }
-    low + 1
-}
+pub fn Unit.lines(u: Unit) -> u64 { u.file.lines() }
 
-pub fn Unit.lines(u: Unit) -> u64 {
-    let size = u.source.len()
-    if size == 0 { return 1 }
-    if u.source[size - 1] == '\n' { u.newlines.len() } else { u.newlines.len() + 1 }
-}
+pub fn Unit.first_line(u: Unit, i: u64) -> u64 { u.file.first_line(i) }
 
-pub fn Unit.first_line(u: Unit, i: u64) -> u64 {
-    let line = u.line_of(u.tree.start(i))
-    let lines = u.lines()
-    if line < lines { line } else { lines }
-}
-
-pub fn Unit.last_line(u: Unit, i: u64) -> u64 {
-    let start = u.tree.start(i)
-    let end = u.tree.end(i)
-    let line = u.line_of(if end > start { end - 1 } else { start })
-    let lines = u.lines()
-    if line < lines { line } else { lines }
-}
+pub fn Unit.last_line(u: Unit, i: u64) -> u64 { u.file.last_line(i) }
 
 priv fn is_word(b: u8) -> bool {
     (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '`' || b >= 128

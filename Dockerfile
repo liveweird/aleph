@@ -43,7 +43,7 @@ RUN --mount=type=cache,target=/cache/blood,uid=1000,sharing=locked \
     blood pkg fetch && blood check && blood build --release aleph_api.main -o /work/build/aleph-api \
     && blood build --release aleph_worker.main -o /work/build/aleph-worker
 
-# ── parser-build: parse-kotlin, a C program around tree-sitter ──────────────────────────────────
+# ── parser-build: parse-kotlin, parse-typescript and parse-tsx, C programs around tree-sitter ───
 # The pinned sources are fetched here and every file used is checked against its SHA-256
 # (tools/aleph-syntax/sources.pins). The layers are ordered so that a change to our own C neither
 # fetches again nor compiles the grammar again.
@@ -70,7 +70,7 @@ USER dev
 RUN sh build.sh vendor sanitize sources asan && sh build.sh tool sanitize sources asan
 COPY --chown=dev tools/aleph-syntax/tests tests
 RUN sh tests/build.sh sources
-CMD ["sh", "tests/run.sh"]
+CMD ["sh", "-c", "for language in kotlin typescript tsx; do sh tests/run.sh $language || exit 1; done"]
 
 # ── runtime-base: a C library, CA certificates and time zones. No shell and no package manager ──
 # The parser needs the C.UTF-8 locale, which this image leaves out. It comes from the toolchain, so that
@@ -85,7 +85,7 @@ FROM toolchain AS runtime-check
 USER root
 COPY --from=runtime-base / /runtime
 COPY --from=server-build --chown=root:root /work/build/aleph-api /work/build/aleph-worker /runtime/usr/local/bin/
-COPY --from=parser-build --chown=root:root /opt/aleph-syntax/out/parse-kotlin /runtime/usr/local/bin/
+COPY --from=parser-build --chown=root:root /opt/aleph-syntax/out/parse-* /runtime/usr/local/bin/
 COPY --from=parser-build --chown=root:root /opt/aleph-syntax/out/licenses /runtime/usr/share/licenses/aleph-syntax/
 # Both programs start on this C library, and the health command fails while nothing answers.
 RUN set -e; chroot /runtime /usr/local/bin/aleph-api routes > /dev/null; \
@@ -98,8 +98,9 @@ RUN set -e; chroot /runtime /usr/local/bin/aleph-api routes > /dev/null; \
 # the build when an update of the library makes another. Not when cross-building: an emulator cannot
 # install the filter.
 ARG BUILDPLATFORM TARGETPLATFORM
-RUN [ "$BUILDPLATFORM" != "$TARGETPLATFORM" ] \
-    || chroot /runtime /usr/local/bin/parse-kotlin --file /usr/share/licenses/aleph-syntax/tree-sitter-unicode.txt > /dev/null
+RUN [ "$BUILDPLATFORM" != "$TARGETPLATFORM" ] || for language in kotlin typescript tsx; do \
+    chroot /runtime /usr/local/bin/parse-$language --file /usr/share/licenses/aleph-syntax/tree-sitter-unicode.txt \
+        > /dev/null || exit 1; done
 # Unicode versions disagree on whether U+088F is a letter, so the same tree on both sides says that the
 # parser that ships reads the locale it was tested with.
 RUN [ "$BUILDPLATFORM" != "$TARGETPLATFORM" ] || { \

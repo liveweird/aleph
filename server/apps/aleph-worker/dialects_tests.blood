@@ -1,0 +1,247 @@
+/// A language that reads its files through two grammars, from the listing to the stored rows.
+namespace aleph_worker
+
+/// Kotlin as it would be with a second grammar for files ending `.ktx`. Its trees are Kotlin's, so
+/// everything past the parser is the shipped code.
+priv fn two_grammars() -> Vec<aleph.core.Plugin> {
+    let plugins = aleph.plugins.all()
+    for plugin in mut plugins {
+        if plugin.id != "kotlin" { continue }
+        let .Some(syntax) = plugin.syntax else { continue }
+        let dialects: Vec<aleph.core.Dialect> = []
+        for (grammar, extension) in [("kotlin", ".kt"), ("ktx", ".ktx")] {
+            dialects.push(aleph.core.Dialect {
+                grammar: grammar.clone(), tool: "parse-$grammar", file_extensions: [extension.clone()],
+                changes: syntax.changes.clone(),
+            })
+        }
+        plugin.file_extensions = [".kt", ".ktx"]
+        plugin.syntax = .Some(aleph.core.SyntaxContract { tool: "", format: syntax.format.clone(), version: syntax.version, dialects })
+    }
+    plugins
+}
+
+/// The shipped plugins declared as `two_grammars`, refusing a tree or a file that does not belong to
+/// the grammar it is said to be of.
+priv struct TwoGrammars { inner: aleph.plugins.Shipped }
+
+impl aleph.plugins.Toolbox for TwoGrammars {
+    fn plugins(t: Self) -> Vec<aleph.core.Plugin> { two_grammars() }
+
+    fn project_file(t: Self, platform: str, path: str) -> Option<aleph.plugins.ProjectFile> {
+        t.inner.project_file(platform, path)
+    }
+
+    fn open(mut t: Self, language: str, grammar_name: str, grammar: aleph.core.Grammar) fails { aleph.plugins.ToolboxError } {
+        if grammar.language != grammar_name {
+            fail aleph.plugins.ToolboxError { plugin: language.clone(), problem: "the tree of ${grammar.language} came for $grammar_name" }
+        }
+        t.inner.open(language, grammar_name, grammar)?
+    }
+
+    fn read(
+        t: Self, language: str, grammar_name: str, path: str, move source: Vec<u8>, move tree: aleph.core.SyntaxTree,
+    ) -> aleph.core.FileFacts fails { aleph.plugins.ToolboxError } {
+        if path.ends_with(".ktx") != (grammar_name == "ktx") {
+            fail aleph.plugins.ToolboxError { plugin: language.clone(), problem: "$path came for $grammar_name" }
+        }
+        t.inner.read(language, grammar_name, path, move source, move tree)?
+    }
+
+    fn assemble(
+        mut t: Self, platform: str, move texts: Vec<aleph.plugins.ProjectText>, paths: [str], outlines: [aleph.core.FileFacts],
+    ) -> aleph.core.Assembly {
+        t.inner.assemble(platform, move texts, paths, outlines)
+    }
+
+    fn link(
+        mut t: Self, platform: str, elements: [aleph.core.Element], places: [aleph.core.FilePlace],
+        move outlines: Vec<aleph.core.FileFacts>,
+    ) {
+        t.inner.link(platform, elements, places, move outlines)
+    }
+
+    fn resolve(mut t: Self, platform: str, at: u64, facts: aleph.core.FileFacts) -> aleph.core.FileResolution {
+        t.inner.resolve(platform, at, facts)
+    }
+
+    fn outside(mut t: Self, platform: str) -> Vec<aleph.core.Element> { t.inner.outside(platform) }
+}
+
+/// A tool of one grammar, which its name ends in: it replays as `replay` does, names its grammar in
+/// the header and in its version, and notes in `given-<grammar>` which files of the corpus it got.
+priv const GRAMMAR_TOOL: str = r##"#!/bin/sh
+here=${0%/*}
+grammar=${0##*/parse-}
+corpus=$(cat "$here/corpus")
+tab=$(printf '\t')
+while IFS=$tab read -r id path; do
+    for source in "$corpus"/corpus/*.kt; do
+        if cmp -s "$source" "$path"; then basename "$source" .kt >> "$here/given-$grammar"; break; fi
+    done
+done < "$2"
+sh "$here/replay" "$@" | awk -F'\t' -v grammar="$grammar" 'BEGIN { OFS = "\t" } NR == 1 { $4 = grammar; $5 = "replayed+" grammar } { print }'
+"##
+
+/// A folder with a tool for each of the two grammars.
+priv fn grammar_bench() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let root = replay_bench()?
+    let script: [u8] = GRAMMAR_TOOL
+    for name in ["parse-kotlin", "parse-ktx"] {
+        let tool = std.path.OsPath.from_str("$root/tools/$name")
+        let file = std.sys.Fs.open_mode_os(tool, .Truncate, 448)?
+        let written: Result<(), std.sys.IoError> = try std.sys.Fs.write_all(file, script)
+        std.sys.Fs.close(file)?
+        written?
+    }
+    root
+}
+
+/// The files of the corpus a tool was given, each named once.
+priv fn given(bench: str, grammar: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let names: std.BTreeSet<str> = std.BTreeSet.new()
+    for line in std.text.split(std.sys.Fs.read_text("$bench/tools/given-$grammar")?, "\n") {
+        if line != "" { let _ = names.insert(line.clone()) }
+    }
+    std.text.join(names.to_vec_cloned(), " ")
+}
+
+/// A repository `shop` with files of both grammars in one module.
+priv fn two_grammar_shop() -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let (pid, nonce) = std.sys.Fs.temp_seed("grammars")
+    let root = "/tmp/aleph-grammars-$pid-$nonce"
+    let path = "$root/shop"
+    std.sys.Fs.make_dir_all("$path/$SHOP_MAIN")?
+    std.sys.Fs.write("$path/settings.gradle.kts", std.slice.to_vec<u8>("include(\":app\")\n"))?
+    for (name, file) in [("kinds", "kinds.kt"), ("properties", "properties.kt"), ("dependencies", "dependencies.ktx")] {
+        let source = std.sys.Fs.read("$REPLAY_CORPUS/corpus/${name}.kt")?
+        std.sys.Fs.write("$path/$SHOP_MAIN/$file", source)?
+    }
+    let _ = git_in(path, ["init", "-q", "-b", "main"])?
+    let _ = git_in(path, ["add", "-A"])?
+    let _ = git_in(path, ["-c", "user.name=a", "-c", "user.email=a@example.test", "commit", "-qm", "shop"])?
+    root
+}
+
+/// The listing of the shop, by the readers of the two grammars.
+priv fn two_grammar_listing(mut opened: Opened) -> Listing needs { std.sys.Fs } fails { Failure } {
+    let listing = Listing.new(opened.tree, Limits.standard())
+    listing.readers = aleph.core.source_readers(two_grammars().view_of())
+    while listing.step(mut opened)? {}
+    listing
+}
+
+test "the two grammars of a language are plugins that fit together" {
+    assert aleph.core.validate(two_grammars().view_of()) == []
+}
+
+test "each grammar is asked for its own files, and a file no grammar takes for none" {
+    let commit = Commit { files: [], project: [] }
+    for path in ["a.kt", "b.ktx", "c.kt", "d.txt"] { commit.files.push(SourceFile { path: path.clone(), language: "kotlin" }) }
+    let outlining = Outlining.new(TwoGrammars { inner: aleph.plugins.Shipped.new() }, move commit)
+    let found: Vec<str> = []
+    for ask in outlining.asks() {
+        found.push("${ask.reader.plugin} ${ask.reader.grammar} ${ask.reader.tool} ${std.text.join(ask.paths, " ")}")
+    }
+    assert found == ["kotlin kotlin parse-kotlin a.kt c.kt", "kotlin ktx parse-ktx b.ktx"]
+}
+
+test "a change is read by the grammar of its path, on both sides of a file that moved to another" {
+    let reading = Reading {
+        commit: 1, kind: .Fix, changes: [], moved: [Moved { from: 2, to: 1, likeness: 100 }], partial: false, pairs: [],
+        natures: std.BTreeMap.new(), pieces: [], whole: true, gaps: std.BTreeSet.new(), unread: std.BTreeSet.new(),
+    }
+    let changes = [
+        ("MODIFIED", "a.ktx", "a1", "a2"), ("ADDED", "new.ktx", "", "m2"), ("DELETED", "old.kt", "m1", ""),
+        ("DELETED", "gone.ktx", "g1", ""), ("ADDED", "d.kt", "", "d2"),
+    ]
+    for (kind, path, before, after) in changes {
+        reading.changes.push(ReadableChange {
+            commit_id: 1, path_id: reading.changes.len().to_i64() + 1, path: path.clone(), kind: kind.clone(), entry: "FILE",
+            before_oid: if before == "" { .None } else { .Some(before.clone()) },
+            after_oid: if after == "" { .None } else { .Some(after.clone()) },
+        })
+    }
+    plan_reading(mut reading, aleph.core.source_readers(two_grammars().view_of()), [])
+    let found: Vec<str> = []
+    for pair in reading.pairs {
+        let before: str = pair.before ?? "-"
+        let after: str = pair.after ?? "-"
+        found.push("${pair.language} ${pair.grammar} $before $after")
+    }
+    assert found == ["kotlin ktx a1 a2", "kotlin ktx m1 m2", "kotlin ktx g1 -", "kotlin kotlin - d2"]
+    let read: Vec<str> = []
+    for (grammar, id) in versions_of([reading], [(0, 1)]) { read.push("$grammar $id") }
+    assert read == ["ktx m1", "ktx m2"]
+}
+
+@tag("db")
+test "the files of each grammar go to its own tool, and both parsers are stored with the revision" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_grammars")?) } {
+            migrated("t_grammars")?
+            let root = two_grammar_shop()?
+            let bench = grammar_bench()?
+            let _ = queued("shop", 10)?
+            let claim = claimed("w", now_ms())?
+            let revision = building(claim)?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                let duty = Duty.new(root)
+                duty.parser = parser_bench_settings(bench)
+                let limits = Limits.standard()
+                let running = Running { claim, limits, renew_due: std.sys.Clock.now() + limits.renew_ns }
+                let opened = open_head("$root/shop/.git")?
+                let listing = two_grammar_listing(mut opened)?
+                let tools = TwoGrammars { inner: aleph.plugins.Shipped.new() }
+                let passed = duty.analyze_by(mut tools, signals, mut running, revision, listing, mut opened)?
+                assert std.text.join(passed.analysis.faults, "; ") == ""
+                duty.store(signals, mut running, revision, listing, passed)?
+                assert given(bench, "kotlin")? == "kinds properties"
+                assert given(bench, "ktx")? == "dependencies"
+                assert one("SELECT string_agg(component || ' ' || (version LIKE '%+' || substr(component, 8))::TEXT, ', ' ORDER BY component) FROM revision_components WHERE component LIKE 'parser.%'")? == "parser.kotlin true, parser.ktx true"
+                assert one("SELECT string_agg(concat_ws(' ', regexp_replace(path, '.*/', ''), plugin, status, references_read), ', ' ORDER BY path) FROM files")? == "dependencies.ktx kotlin INDEXED t, kinds.kt kotlin INDEXED t, properties.kt kotlin INDEXED t"
+            }
+            std.sys.Fs.remove_tree(bench)?
+            std.sys.Fs.remove_tree(root)?
+            sql.exec_script("DROP SCHEMA t_grammars CASCADE")?
+        }
+    }
+}
+
+@tag("db")
+test "a version of a file of the past is parsed by the tool of its grammar" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_past_grammars")?) } {
+            migrated("t_past_grammars")?
+            let root = two_grammar_shop()?
+            let bench = grammar_bench()?
+            let _ = queued("shop", 10)?
+            let claim = claimed("w", now_ms())?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                let duty = Duty.new(root)
+                duty.parser = parser_bench_settings(bench)
+                let limits = Limits.standard()
+                let running = Running { claim, limits, renew_due: std.sys.Clock.now() + limits.renew_ns }
+                let opened = open_head("$root/shop/.git")?
+                let listing = two_grammar_listing(mut opened)?
+                let wanted: Vec<(str, str)> = []
+                for found in listing.found {
+                    wanted.push((if found.path.ends_with(".ktx") { "ktx" } else { "kotlin" }, found.oid.to_hex()))
+                }
+                let prints = Prints.new()
+                duty.take_prints(signals, mut running, mut opened, two_grammars(), wanted, mut prints, std.u64.MAX)?
+                for (grammar, id) in wanted { assert prints.place(grammar, id) is .Some(_) }
+                assert prints.prints.len() == 3
+                assert given(bench, "kotlin")? == "kinds properties"
+                assert given(bench, "ktx")? == "dependencies"
+            }
+            std.sys.Fs.remove_tree(bench)?
+            std.sys.Fs.remove_tree(root)?
+            sql.exec_script("DROP SCHEMA t_past_grammars CASCADE")?
+        }
+    }
+}

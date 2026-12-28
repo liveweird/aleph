@@ -1,0 +1,59 @@
+namespace aleph.lang.ecma
+
+priv fn names_of(found: PackageJson) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in found.dependencies.to_vec_cloned() { out.push(name.clone()) }
+    out
+}
+
+test "the name and the keys of the four maps of dependencies are read, and nothing else" {
+    let lines = [
+        "{ \"name\": \"@shop/web\", \"version\": \"1.0.0\", \"private\": true,",
+        "  \"scripts\": { \"name\": \"no\", \"build\": \"vite {\" },",
+        "  \"dependencies\": { \"react\": \"^19\", \"@tanstack/query\": \"5\" },",
+        "  \"devDependencies\": { \"vite\": \"8\" }, \"peerDependencies\": { \"react-dom\": \"*\" },",
+        "  \"optionalDependencies\": { \"fsevents\": \"2\" },",
+        "  \"bundledDependencies\": [\"no\"], \"overrides\": { \"dependencies\": { \"no\": \"1\" } },",
+        "  \"files\": [ {\"dependencies\": {\"no\": \"1\"}}, -1.5e3, null, false ]",
+        "}",
+    ]
+    let text = std.text.join(lines.to_vec(), "\n")
+    let found = read_package_json(text)
+    assert found.name == "@shop/web" && found.problem == ""
+    assert names_of(found) == ["@tanstack/query", "fsevents", "react", "react-dom", "vite"]
+}
+
+test "escapes are read, and a byte order mark is passed over" {
+    let text = "{\"name\":\"a\\/b\\u0041\\u00e9\\u20ac\\ud83d\\ude00\\udc00\\t\\\"\"}"
+    let found = read_package_json("\u{feff}$text")
+    assert found.problem == ""
+    assert found.name == "a/bA\u{e9}\u{20ac}\u{1f600}\u{fffd}\t\""
+}
+
+test "broken text gives what was read before it broke, and says so" {
+    let cut = read_package_json("{\"name\":\"a\",\"dependencies\":{\"react\":\"1\",\"vi")
+    assert cut.name == "a" && names_of(cut) == ["react"] && cut.problem != ""
+    for text in [
+        "", "  ", "[1]", "\"name\"", "{", "{\"name\" \"a\"}", "{\"name\":}", "{\"a\":1,}", "{\"a\":[1}", "{}}",
+        "{} x", "{\"a\":\"\\x\"}", "{\"a\":\"\\u12\"}", "{\"a\":\"\\", "{\"a\":nope}", "// no\n{}", "{\"a\":\"\n\"}",
+    ] {
+        assert read_package_json(text).problem != ""
+    }
+    assert read_package_json("{}").problem == "" && read_package_json("{\"a\":[],\"b\":{}}").problem == ""
+}
+
+test "text nested without end is given up, and costs no more than its length" {
+    let deep = read_package_json("{\"name\":\"a\",\"x\":${"[".repeat(1_000_000)}")
+    assert deep.name == "a" && deep.problem == "it is nested too deeply"
+    let within = read_package_json("{\"x\":${"[".repeat(500)}${"]".repeat(500)},\"name\":\"b\"}")
+    assert within.name == "b" && within.problem == ""
+}
+
+test "a large text is read, and only so many dependencies are kept" {
+    let entries: Vec<str> = []
+    for i in 0..10_005 { entries.push("\"p$i\":\"1\"") }
+    let text = "{\"dependencies\":{${std.text.join(entries, ",")}},\"name\":\"${"n".repeat(2_000_000)}\"}"
+    let found = read_package_json(text)
+    assert found.dependencies.len() == 10_000 && found.name.len() == 2_000_000
+    assert found.problem == "it names more than 10000 dependencies"
+}

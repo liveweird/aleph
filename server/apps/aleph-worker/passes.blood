@@ -13,7 +13,7 @@ pub struct Passed {
     pub paths: Vec<str>,
     /// The size of each source file that the commit gave one for, by its path.
     pub sizes: std.BTreeMap<str, u64>,
-    /// The tool that parsed each language.
+    /// The tool that parsed each grammar.
     pub parsers: Vec<Component>,
     pub kinds: KindIds,
 }
@@ -71,7 +71,7 @@ priv fn parser_failure(fault: ParserFault) -> Failure {
     }
 }
 
-/// The run of one language's parser over the files a pass asks for.
+/// The run of one reader's parser over the files a pass asks for.
 priv fn Duty.feed(
     duty: Duty, running: Running, listing: Listing, at: std.BTreeMap<str, u64>, ask: Ask,
 ) -> Feed needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Failure } {
@@ -83,17 +83,12 @@ priv fn Duty.feed(
     let settings = duty.parser.clone()
     settings.max_file_bytes = running.limits.max_file_bytes
     settings.max_failed = running.limits.max_failed_files
-    let plugins = aleph.plugins.all()
-    for i in 0..plugins.len() {
-        if plugins[i].id != ask.language { continue }
-        try { return Feed.open(move settings, plugins[i].clone(), move wanted, running.claim.attempt >= 2)? } catch {
-            ParserError { fault, detail } => {
-                std.sys.Stdio.eprintln("level=error job=${running.claim.job} parser=\"${detail}\"")
-                fail parser_failure(fault)
-            },
-        }
+    try { Feed.open(move settings, ask.reader, move wanted, running.claim.attempt >= 2)? } catch {
+        ParserError { fault, detail } => {
+            std.sys.Stdio.eprintln("level=error job=${running.claim.job} parser=\"${detail}\"")
+            fail parser_failure(fault)
+        },
     }
-    fail failure(.ParserUnavailable, "NO_TOOL")
 }
 
 priv fn Duty.step(
@@ -117,9 +112,11 @@ priv fn Duty.step(
     }
 }
 
-/// Makes the readers of a plugin ready for the trees of a feed.
-priv fn open_reader(job: i64, mut tools: aleph.plugins.Shipped, language: str, grammar: aleph.core.Grammar) needs { std.sys.Stdio } fails { Failure } {
-    try { tools.open(language, grammar)? } catch {
+/// Makes the reader of a plugin ready for the trees of a feed.
+priv fn open_reader<T: aleph.plugins.Toolbox>(
+    job: i64, mut tools: T, source: aleph.core.SourceReader, grammar: aleph.core.Grammar,
+) needs { std.sys.Stdio } fails { Failure } {
+    try { tools.open(source.plugin, source.grammar, grammar)? } catch {
         aleph.plugins.ToolboxError { plugin, problem } => {
             std.sys.Stdio.eprintln("level=error job=${job} plugin=${plugin} problem=\"${problem}\"")
             fail failure(.ParserUnavailable, "GRAMMAR")
@@ -278,9 +275,17 @@ pub fn Duty.analyze(
     mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64, listing: Listing,
     mut opened: Opened,
 ) -> Passed needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    let tools = aleph.plugins.Shipped.new()
+    duty.analyze_by(mut tools, signals, mut running, revision, listing, mut opened)?
+}
+
+/// `analyze` with the plugins to ask.
+fn Duty.analyze_by<T: aleph.plugins.Toolbox>(
+    mut duty: Duty, mut tools: T, signals: std.sys.SignalWatcher, mut running: Running, revision: i64,
+    listing: Listing, mut opened: Opened,
+) -> Passed needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
     let job = running.claim.job
     let started = std.sys.Clock.now()
-    let tools = aleph.plugins.Shipped.new()
     let Sources { commit, at } = sources_of(listing)
     let paths: Vec<str> = []
     for i in 0..commit.files.len() { paths.push(commit.files[i].path.clone()) }
@@ -293,8 +298,8 @@ pub fn Duty.analyze(
         let feed = duty.feed(running, listing, at, ask)?
         defer feed.close()
         let grammar = feed.grammar()
-        parsers.push(Component { component: "parser.${ask.language}", version: grammar.tool.clone() })
-        open_reader(job, mut tools, ask.language, grammar)?
+        parsers.push(Component { component: "parser.${ask.reader.grammar}", version: grammar.tool.clone() })
+        open_reader(job, mut tools, ask.reader, grammar)?
         loop {
             match move duty.step(signals, mut running, mut feed, mut opened)? {
                 .Waiting => {},
@@ -306,7 +311,7 @@ pub fn Duty.analyze(
                         broken += 1
                         if broken > running.limits.max_failed_files { fail failure(.TooManyFailedFiles, "") }
                     }
-                    try { outlining.take(mut tools, ask.language, move read)? } catch {
+                    try { outlining.take(mut tools, ask.reader.plugin, ask.reader.grammar, move read)? } catch {
                         aleph.plugins.ToolboxError { plugin, problem } => fail reader_failure(job, plugin, problem),
                     }
                     unmark(running)?
@@ -330,21 +335,21 @@ pub fn Duty.analyze(
     let total: u64 = 0
     for ask in asks { total += ask.paths.len() }
     if !resolving(running.claim, total)? { fail halt_of(running)? }
-    let kinds = record_kinds(aleph.plugins.all().view_of())?
+    let kinds = record_kinds(tools.plugins().view_of())?
     if kinds.changed.len() > 0 { fail changed_kinds(job, kinds.changed.view_of()) }
     let pending = Pending { dependencies: [], unresolved: [], next_unresolved: 0, measures: [], rows: 0 }
     let count = PassCount { done: 0, total }
     for ask in asks {
         let feed = duty.feed(running, listing, at, ask)?
         defer feed.close()
-        open_reader(job, mut tools, ask.language, feed.grammar())?
+        open_reader(job, mut tools, ask.reader, feed.grammar())?
         loop {
             match move duty.step(signals, mut running, mut feed, mut opened)? {
                 .Waiting => {},
                 .Taking { .. } => {},
                 .Over => break,
                 .Given { read, size: _ } => {
-                    let taken: Taken = try { linking.take(mut tools, ask.language, move read)? } catch {
+                    let taken: Taken = try { linking.take(mut tools, ask.reader.plugin, ask.reader.grammar, move read)? } catch {
                         aleph.plugins.ToolboxError { plugin, problem } => fail reader_failure(job, plugin, problem),
                         Stray { rows } => fail stray_failure(job, rows.view_of()),
                     }

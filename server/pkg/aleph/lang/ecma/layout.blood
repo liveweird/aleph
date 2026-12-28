@@ -1,0 +1,61 @@
+/// The packages of a repository and which of them each source file is in. A package is a directory
+/// with a `package.json`, outside what was installed, that has a source file below it.
+namespace aleph.lang.ecma
+
+/// A `package.json` and its text.
+pub struct PackageFile {
+    pub path: str,
+    pub text: str,
+}
+
+priv struct Layout {
+    /// The directories of the packages, each before those inside it.
+    packages: Vec<str>,
+    /// For each package, the nearest one around it.
+    parents: Vec<Option<u64>>,
+    /// For each source, in the order given, the nearest package at or above it.
+    homes: Vec<Option<u64>>,
+}
+
+/// The value kept for this directory or the nearest one above it.
+priv fn nearest_of(index: std.BTreeMap<str, u64>, directory: str) -> Option<u64> {
+    let at = directory.clone()
+    loop {
+        if index.get_cloned(at) is .Some(found) { return .Some(found) }
+        if at == "" { return .None }
+        at = directory_of(at)
+    }
+}
+
+/// `paths` may be every path of the repository; only package files matter among them and among
+/// `texts`.
+priv fn layout(paths: [str], texts: [PackageFile], sources: [str]) -> Layout {
+    let declared: std.BTreeSet<str> = std.BTreeSet.new()
+    for i in 0..paths.len() {
+        if is_package_file(paths[i]) { let _ = declared.insert(directory_of(paths[i])) }
+    }
+    for i in 0..texts.len() {
+        if is_package_file(texts[i].path) { let _ = declared.insert(directory_of(texts[i].path)) }
+    }
+    // The packages with a source below them. A directory walked once has had all above it walked.
+    let walked: std.BTreeSet<str> = std.BTreeSet.new()
+    let used: std.BTreeSet<str> = std.BTreeSet.new()
+    for i in 0..sources.len() {
+        let at = directory_of(sources[i])
+        while walked.insert(at.clone()) {
+            if declared.contains(at) { let _ = used.insert(at.clone()) }
+            if at == "" { break }
+            at = directory_of(at)
+        }
+    }
+    let out = Layout { packages: used.to_vec_cloned(), parents: [], homes: [] }
+    let index: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in 0..out.packages.len() {
+        let directory = out.packages[i].clone()
+        let parent: Option<u64> = if directory == "" { .None } else { nearest_of(index, directory_of(directory)) }
+        out.parents.push(parent)
+        index.insert(directory, i)
+    }
+    for i in 0..sources.len() { out.homes.push(nearest_of(index, directory_of(sources[i]))) }
+    out
+}

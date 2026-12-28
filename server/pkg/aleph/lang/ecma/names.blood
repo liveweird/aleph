@@ -1,0 +1,290 @@
+/// What the names in the code of a file mean: a declaration of the file, what an import brings, a member of
+/// either, or a name that every file has. The language has told the locals apart already. The type of a value
+/// is not followed, so what is asked of one stays unknown.
+namespace aleph.lang.ecma
+
+/// What stands for the names no file imports, as `Promise` and `document`: what JavaScript itself calls the
+/// object that holds them. No package can have that name, which has a capital letter.
+const GLOBAL: str = "globalThis"
+
+/// What an element can be named as.
+@derive(Copy, Eq)
+priv enum Side {
+    /// A type and a value, as a class.
+    Both
+    /// A type alone, as an interface.
+    TypeOnly
+    Callable
+    Value
+    Other
+}
+
+/// The elements of the repository, as far as naming them asks.
+struct Elements {
+    priv sides: Vec<Side>,
+    /// Whether an element is of each instance of the type that holds it, and not of the type.
+    priv of_instances: Vec<bool>,
+    /// What a type holds, by its element and the name.
+    priv members: std.BTreeMap<str, Vec<u64>>,
+    /// The place of a file in the resolver's list, by its element.
+    priv files: std.BTreeMap<u64, u64>,
+}
+
+fn elements_of(plugins: [aleph.core.Plugin], elements: [aleph.core.Element]) -> Elements {
+    let categories = aleph.core.categories_of(plugins)
+    let out = Elements { sides: [], of_instances: [], members: std.BTreeMap.new(), files: std.BTreeMap.new() }
+    for i in 0..elements.len() {
+        out.sides.push(match categories.get_cloned(elements[i].kind) {
+            .Some(.Type) => .Both,
+            .Some(.Callable) => .Callable,
+            .Some(.Value) => .Value,
+            _ => .Other,
+        })
+        out.of_instances.push(elements[i].properties.is_static == .Some(false))
+        let .Some(p) = elements[i].parent else { continue }
+        if p >= i || out.sides[p] != .Both { continue }
+        let key = "$p ${elements[i].name}"
+        if out.members.get_cloned(key) is .Some(known) {
+            // One more than is told apart is enough to know that there are too many.
+            if known.len() <= aleph.core.MAX_CANDIDATES {
+                known.push(i)
+                let _ = out.members.replace(key, known) ?? []
+            }
+        } else {
+            out.members.insert(key, [i])
+        }
+    }
+    out
+}
+
+fn Elements.add_file(mut e: Elements, element: u64, file: u64) { e.files.insert(element, file) }
+
+fn Elements.only_a_type(mut e: Elements, element: u64) {
+    if element < e.sides.len() { e.sides[element] = .TypeOnly }
+}
+
+priv fn Elements.side(e: Elements, element: u64) -> Side { e.sides.get_cloned(element) ?? .Other }
+
+/// Whether the element can be named where a type is written, or where a value is.
+priv fn Elements.fits(e: Elements, element: u64, as_type: bool) -> bool {
+    match e.side(element) {
+        .Both => true,
+        .TypeOnly => as_type,
+        .Callable | .Value => !as_type,
+        .Other => true,
+    }
+}
+
+/// The kind of dependency that a reference is on the element.
+fn Elements.kind_for(e: Elements, reference: aleph.core.Reference, element: u64) -> str {
+    let kind = match e.side(element) {
+        .Both | .TypeOnly => reference.type_kind.clone(),
+        .Value | .Other => reference.value_kind.clone(),
+        .Callable => reference.kind.clone(),
+    }
+    if kind == "" { reference.kind.clone() } else { kind }
+}
+
+/// What a name was found to mean.
+struct Meant {
+    /// The files it was looked up in, when it was in any.
+    start: Vec<u64>,
+    found: Vec<Target>,
+    /// There may be more than was found, for the reasons `Search` tells.
+    cut: bool,
+    open: bool,
+    ambiguous: bool,
+    /// Why nothing can be said.
+    missed: Option<aleph.core.Unbound>,
+}
+
+fn nothing_meant(reason: aleph.core.Unbound) -> Meant {
+    Meant { start: [], found: [], cut: false, open: false, ambiguous: false, missed: .Some(reason) }
+}
+
+fn meant_by(start: Vec<u64>, s: Search) -> Meant {
+    if s.steps > MAX_STEPS { return nothing_meant(.TooMany) }
+    Meant { start: start.clone(), found: s.found.clone(), cut: s.cut, open: s.open, ambiguous: s.ambiguous, missed: .None }
+}
+
+/// Exactly these, each in full.
+priv fn only(move found: Vec<Target>) -> Meant {
+    Meant { start: [], found, cut: false, open: false, ambiguous: false, missed: .None }
+}
+
+/// Whether it can only mean the one thing found.
+fn Meant.is_sure(m: Meant) -> bool { m.missed is .None && m.found.len() == 1 && !m.cut && !m.ambiguous }
+
+/// The names one file can use.
+struct FileNames {
+    /// What each of its imports brings.
+    brought: Vec<Meant>,
+    /// Whether an import is meant as a type alone: it says so, or the file uses it for nothing else.
+    only_types: Vec<bool>,
+    /// The import that brings a name.
+    priv imports: std.BTreeMap<str, u64>,
+    /// The declarations of the file itself, by name.
+    priv own: std.BTreeMap<str, Vec<u64>>,
+    /// What each term means.
+    priv terms: Vec<Meant>,
+}
+
+priv fn local_name(import: aleph.core.Import) -> str {
+    if import.alias != "" { return import.alias.clone() }
+    if import.is_wildcard || import.path.len() < 2 { return "" }
+    import.path[import.path.len() - 1].clone()
+}
+
+fn Resolver.names_in(mut r: Resolver, facts: aleph.core.FileFacts, file: u64) -> FileNames {
+    let names = FileNames { brought: [], only_types: [], imports: std.BTreeMap.new(), own: std.BTreeMap.new(), terms: [] }
+    for i in 0..facts.imports.len() {
+        names.brought.push(r.brought(facts.imports[i], file))
+        names.only_types.push(false)
+        let local = local_name(facts.imports[i])
+        if facts.imports[i].binds && local != "" && !names.imports.contains(local) { names.imports.insert(local, i) }
+    }
+    for i in 0..facts.declarations.len() {
+        // The language finds what is known in a block alone.
+        if facts.declarations[i].parent is .Some(_) || facts.shapes[i].is_enclosed { continue }
+        let name = facts.declarations[i].name.clone()
+        let known = names.own.get_cloned(name) ?? []
+        if known.len() > aleph.core.MAX_CANDIDATES { continue }
+        known.push(r.files[file].declarations[i])
+        if known.len() == 1 { names.own.insert(name, known) } else { let _ = names.own.replace(name, known) ?? [] }
+    }
+    // Where a type is written, a name means another thing than where a value is.
+    let as_type: Vec<bool> = []
+    for _ in 0..facts.terms.len() { as_type.push(false) }
+    for i in 0..facts.references.len() {
+        let .Some(term) = facts.references[i].term else { continue }
+        if term < as_type.len() && facts.references[i].use_as == .Type { as_type[term] = true }
+    }
+    names.note_types(facts, as_type)
+    // A term follows the one before its dot.
+    for i in 0..facts.terms.len() {
+        let meant = r.meaning(facts, i, as_type[i], file, names)
+        names.terms.push(meant)
+    }
+    names
+}
+
+/// Finds the imports that are meant as types alone.
+priv fn FileNames.note_types(mut n: FileNames, facts: aleph.core.FileFacts, as_type: Vec<bool>) {
+    let as_value: Vec<bool> = []
+    for _ in 0..n.brought.len() { as_value.push(false) }
+    for i in 0..facts.terms.len() {
+        if facts.terms[i].sort != .Name { continue }
+        let .Some(import) = n.imports.get_cloned(facts.terms[i].name) else { continue }
+        if as_type[i] { n.only_types[import] = true } else { as_value[import] = true }
+    }
+    for i in 0..as_value.len() { if as_value[i] { n.only_types[i] = false } }
+    for i in 0..facts.references.len() {
+        if facts.references[i].use_as != .Import || !facts.references[i].kind.ends_with("imports_type") { continue }
+        let import = facts.references[i].import ?? n.only_types.len()
+        if import < n.only_types.len() { n.only_types[import] = true }
+    }
+}
+
+priv fn Resolver.meaning(
+    mut r: Resolver, facts: aleph.core.FileFacts, at: u64, as_type: bool, file: u64, names: FileNames,
+) -> Meant {
+    match facts.terms[at].sort {
+        .Name => r.meaning_of_name(facts.terms[at].name, as_type, names),
+        .Local | .This => {
+            let declaration = facts.terms[at].declaration ?? facts.declarations.len()
+            if declaration >= r.files[file].declarations.len() { return nothing_meant(.NotFound) }
+            only([.Whole(r.files[file].declarations[declaration])])
+        },
+        .Member => {
+            let of = facts.terms[at].of ?? at
+            if of >= names.terms.len() { return nothing_meant(.ReceiverUnknown) }
+            let by_instance = facts.terms[of].sort == .This
+            r.meaning_of_member(names.terms[of], facts.terms[at].name, as_type, by_instance)
+        },
+        _ => nothing_meant(.ReceiverUnknown),
+    }
+}
+
+/// Of what was found, what fits the place the name is written in; all of it when nothing does.
+priv fn Resolver.fitting(r: Resolver, move meant: Meant, as_type: bool) -> Meant {
+    if meant.found.len() < 2 { return meant }
+    let kept: Vec<Target> = []
+    for target in meant.found {
+        let fits = if target is .Whole(element) { r.known.fits(element, as_type) } else { true }
+        if fits { kept.push(target.clone()) }
+    }
+    if kept.len() > 0 { meant.found = kept }
+    meant
+}
+
+priv fn Resolver.meaning_of_name(r: Resolver, name: str, as_type: bool, names: FileNames) -> Meant {
+    if names.own.get_view(name) is .Some(declared) {
+        let found: Vec<Target> = []
+        for i in 0..declared.len() {
+            if r.known.fits(declared[i], as_type) { found.push(.Whole(declared[i])) }
+        }
+        if found.len() > 0 { return only(found) }
+    }
+    if names.imports.get_cloned(name) is .Some(import) { return r.fitting(names.brought[import].clone_meant(), as_type) }
+    if r.globals.contains(name) { return only([.Package(GLOBAL, .Some(name.clone()))]) }
+    nothing_meant(.NotFound)
+}
+
+priv fn Meant.clone_meant(m: Meant) -> Meant {
+    Meant { start: m.start.clone(), found: m.found.clone(), cut: m.cut, open: m.open, ambiguous: m.ambiguous, missed: m.missed }
+}
+
+/// A member of a file, of a class or an enum by its name, or of something outside. Nothing else says what its
+/// members are without the type of a value. A class named by its name has only what is static, and an instance
+/// only what is not. A language gives the `this` of a static member as the class.
+priv fn Resolver.meaning_of_member(mut r: Resolver, of: Meant, name: str, as_type: bool, by_instance: bool) -> Meant {
+    if !of.is_sure() || name == "" { return nothing_meant(.ReceiverUnknown) }
+    match of.found[0] {
+        .Whole(element) => {
+            if r.known.files.get_cloned(element) is .Some(file) {
+                let offered = r.offered([file], name)
+                return r.fitting(offered, as_type)
+            }
+            let found: Vec<Target> = []
+            for one in r.known.members.get_cloned("$element $name") ?? [] {
+                if by_instance == r.known.of_instances[one] { found.push(.Whole(one)) }
+            }
+            // It can come from a type that is taken over.
+            if found.len() == 0 { nothing_meant(.ReceiverUnknown) } else { only(found) }
+        },
+        .Within(_) => nothing_meant(.ReceiverUnknown),
+        .Package(package, held) => {
+            let .Some(holder) = held else { return only([.Package(package.clone(), .Some(name.clone()))]) }
+            // The default of a package is the package to most who import it, and `window` holds the globals.
+            let whole = holder == "default" || (package == GLOBAL && (holder == "window" || holder == GLOBAL))
+            if whole { return only([.Package(package.clone(), .Some(name.clone()))]) }
+            if holder.contains(".") { return nothing_meant(.ReceiverUnknown) }
+            only([.Package(package.clone(), .Some("$holder.$name"))])
+        },
+    }
+}
+
+/// Whether the name says nothing by itself before a dot: it is a module, or what holds global names. A language
+/// of this platform says `.Value` of what stands before a dot, and of nothing else.
+priv fn Resolver.is_prefix(r: Resolver, meant: Meant) -> bool {
+    if !meant.is_sure() { return false }
+    match meant.found[0] {
+        .Whole(element) => r.known.files.contains(element),
+        .Within(_) => false,
+        .Package(package, name) => package == GLOBAL || name is .None || name == .Some("default"),
+    }
+}
+
+/// The outcome of a reference to what a term names.
+fn Resolver.settle_term(
+    mut r: Resolver, facts: aleph.core.FileFacts, at: u64, term: u64, names: FileNames, mut links: Vec<aleph.core.Link>,
+) -> aleph.core.Outcome {
+    if term >= names.terms.len() { return missed(.NotFound) }
+    if facts.references[at].use_as == .Value && r.is_prefix(names.terms[term]) { return done(.Prefix) }
+    let as_type = facts.references[at].use_as == .Type
+    if facts.terms[term].sort == .Name && !names.own.contains(facts.terms[term].name) {
+        // The import and its uses are of one element outside.
+        if names.imports.get_cloned(facts.terms[term].name) is .Some(import) { as_type = names.only_types[import] }
+    }
+    r.settle(facts, at, names.terms[term], as_type, mut links)
+}

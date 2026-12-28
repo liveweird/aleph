@@ -1,0 +1,216 @@
+/// One file with its tree, and what its nodes write: names, types as written, module specifiers.
+namespace aleph.lang.typescript
+
+/// The longest name, written type and module specifier kept as they are.
+const MAX_NAME: u64 = 256
+const MAX_TYPE: u64 = 200
+const MAX_SPECIFIER: u64 = 1_024
+
+pub struct Unit {
+    priv file: aleph.core.SourceTree,
+    priv nodes: Vec<Node>,
+}
+
+pub fn Unit.new(symbols: Symbols, move file: aleph.core.SourceTree) -> Unit {
+    let nodes: Vec<Node> = []
+    for i in 0..file.len() { nodes.push(symbols.node(file.symbol(i))) }
+    Unit { file, nodes }
+}
+
+pub fn Unit.len(u: Unit) -> u64 { u.nodes.len() }
+
+pub fn Unit.node(u: Unit, i: u64) -> Node { u.nodes.get_cloned(i) ?? .Other }
+
+pub fn Unit.after(u: Unit, i: u64) -> u64 { u.file.after(i) }
+
+pub fn Unit.children(u: Unit, i: u64) -> Vec<u64> { u.file.children(i) }
+
+pub fn Unit.text(u: Unit, i: u64) -> str { u.file.text(i) }
+
+pub fn Unit.mentions(u: Unit, i: u64, part: str, limit: u64) -> bool { u.file.mentions(i, part, limit) }
+
+pub fn Unit.lines(u: Unit) -> u64 { u.file.lines() }
+
+pub fn Unit.first_line(u: Unit, i: u64) -> u64 { u.file.first_line(i) }
+
+pub fn Unit.last_line(u: Unit, i: u64) -> u64 { u.file.last_line(i) }
+
+/// The first child of the sort.
+pub fn Unit.child(u: Unit, i: u64, node: Node) -> Option<u64> {
+    for c in u.children(i) {
+        if u.node(c) == node { return .Some(c) }
+    }
+    .None
+}
+
+pub fn Unit.has(u: Unit, i: u64, node: Node) -> bool { u.child(i, node) is .Some(_) }
+
+/// What a string says between its quotes. An escape is kept as it is written: no module and hardly any
+/// property has one in its name.
+pub fn Unit.quoted(u: Unit, i: u64, limit: u64) -> str {
+    let bytes = u.file.bytes(i)
+    let from: u64 = 0
+    let to = bytes.len()
+    if to >= 2 && (bytes[0] == '"' || bytes[0] == '\'') && bytes[to - 1] == bytes[0] {
+        from = 1
+        to -= 1
+    }
+    aleph.core.bounded(aleph.core.readable(std.text.from_utf8_lossy(bytes[from..to])), limit)
+}
+
+/// The name a node writes: an identifier, a quoted name without its quotes, or what a computed one says.
+pub fn Unit.name(u: Unit, i: u64) -> str {
+    if u.node(i) == .Text { return u.quoted(i, MAX_NAME) }
+    aleph.core.bounded(aleph.core.readable(u.text(i)), MAX_NAME)
+}
+
+pub fn is_name(node: Node) -> bool {
+    node is .Name | .TypeName | .PropertyName | .PrivateName | .ComputedName | .Text | .Number | .ShorthandPattern
+}
+
+/// The first child that is a name; empty when there is none.
+pub fn Unit.own_name(u: Unit, i: u64) -> str {
+    for c in u.children(i) {
+        if is_name(u.node(c)) { return u.name(c) }
+        // What follows is no name of the node.
+        if u.node(c) is .Parameters | .Equals | .Colon | .ClassBody { return "" }
+    }
+    ""
+}
+
+/// The module an import or an export names; empty when it names none.
+pub fn Unit.specifier(u: Unit, i: u64) -> str {
+    let .Some(text) = u.child(i, .Text) else { return "" }
+    u.quoted(text, MAX_SPECIFIER)
+}
+
+/// The names a pattern binds, each with its node, in the order written.
+pub fn Unit.bound(u: Unit, pattern: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let stack: Vec<u64> = [pattern]
+    loop {
+        let i = try { stack.pop()? } catch { std.NotFound { .. } => break }
+        let sort = u.node(i)
+        if sort is .Name | .ShorthandPattern {
+            out.push(i)
+            continue
+        }
+        if !(sort is .ObjectPattern | .ArrayPattern | .RestPattern | .PairPattern | .DefaultPattern) { continue }
+        let parts: Vec<u64> = []
+        for c in u.children(i) {
+            // The key of a pair is no name of this file, and a default is read, not bound.
+            if sort == .PairPattern && u.node(c) == .Colon { parts.clear() } else { parts.push(c) }
+            if sort == .DefaultPattern && u.node(c) == .Equals { break }
+        }
+        while parts.len() > 0 {
+            stack.push(parts[parts.len() - 1])
+            parts.truncate(parts.len() - 1)
+        }
+    }
+    out
+}
+
+priv fn is_word(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$' || b == '#' || b >= 128
+}
+
+priv fn stands_apart(token: str) -> bool { token == "|" || token == "&" || token == "=>" || token == "=" || token == "?" }
+
+/// The text of a type while it is put together, in one spacing: `{ a: string; b?: A | B }`. Laying a type
+/// out anew then changes nothing.
+struct Spaced {
+    out: str,
+    last: str,
+    /// The brackets that are open.
+    open: Vec<str>,
+}
+
+fn Spaced.add(mut s: Spaced, written: str) {
+    let token = written.clone()
+    // A union that has a line for each type starts with a `|`, which says nothing.
+    if token == "|" || token == "&" {
+        for before in ["", "(", "<", "[", "{", ",", ";", ":", "?:", "=", "?", "=>", "|", "&"] { if s.last == before { return } }
+    }
+    // Members are told apart by either.
+    if token == "," && s.open.len() > 0 && s.open[s.open.len() - 1] == "{" { token = ";" }
+    let opens = token == "{" || token == "(" || token == "[" || token == "<"
+    let closes = token == "}" || token == ")" || token == "]" || token == ">"
+    if closes {
+        if s.open.len() > 0 { s.open.truncate(s.open.len() - 1) }
+        if s.last == "," || s.last == ";" {
+            s.drop_last(1)
+            // What was before it ends something: only a `}` stands apart from that.
+            s.last = ")"
+        }
+    }
+    // `b?: A`, and no choice between two types.
+    if token == ":" && s.last == "?" {
+        // In broken text the `?` can be the first thing written, or follow a bracket.
+        s.drop_last(if s.out.ends_with(" ?") { 2 } else { 1 })
+        token = "?:"
+    }
+    if s.apart(token) { s.out.push(" ") }
+    if opens { s.open.push(token.clone()) }
+    s.out.push(token)
+    s.last = token
+}
+
+/// Takes back the last bytes, which are of ASCII.
+priv fn Spaced.drop_last(mut s: Spaced, count: u64) {
+    let kept: [u8] = s.out
+    let shorter = std.text.from_utf8_lossy(kept[0..(kept.len() - count)])
+    s.out = shorter
+}
+
+/// Whether a space stands before the token.
+priv fn Spaced.apart(s: Spaced, token: str) -> bool {
+    let last = s.last.clone()
+    let before: [u8] = last
+    let next: [u8] = token
+    if before.len() == 0 || next.len() == 0 || token == "?:" { return false }
+    if last == "," || last == ";" || last == ":" || last == "?:" || stands_apart(last) { return true }
+    if stands_apart(token) { return last != "(" && last != "<" }
+    if last == "{" { return token != "}" }
+    if token == "}" { return true }
+    is_word(before[before.len() - 1]) && (is_word(next[0]) || token == "{" || next[0] == '"' || next[0] == '\'' || next[0] == '`')
+}
+
+/// The text of a type from the token after a `:` on, or of the whole node when it starts with none. A
+/// comment is no part of it.
+pub fn Unit.type_text(u: Unit, i: u64) -> str {
+    let text = Spaced { out: "", last: "", open: [] }
+    let after = u.after(i)
+    let at = i
+    let first = true
+    while at < after && at < u.len() {
+        let sort = u.node(at)
+        if sort == .Comment {
+            at = u.after(at)
+            continue
+        }
+        // A quoted text is one token.
+        let whole = sort is .Text | .Template
+        let next = u.after(at)
+        if !whole && next != at + 1 {
+            at += 1
+            continue
+        }
+        let token = u.text(at)
+        at = next
+        if token == "" { continue }
+        if first {
+            first = false
+            if token == ":" { continue }
+        }
+        text.add(token)
+        if text.out.len() > MAX_TYPE * 8 { break }
+    }
+    aleph.core.bounded(aleph.core.readable(text.out), MAX_TYPE)
+}
+
+/// The type written after the name of a parameter, a property or a variable, or after the parameters of a
+/// callable; empty when none is.
+pub fn Unit.annotated(u: Unit, i: u64) -> str {
+    let .Some(annotation) = u.child(i, .TypeAnnotation) else { return "" }
+    u.type_text(annotation)
+}

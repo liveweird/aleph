@@ -1,11 +1,20 @@
 # The `aleph-syntax` stream and the parser tool
 
 A parser tool reads source files and writes their concrete syntax trees to standard output. It says what is in the text
-and nothing about what it means: elements, dependencies and metrics are decided in Blood. There is one tool per language;
-today it is `parse-kotlin`, built from `tools/aleph-syntax/` around tree-sitter and the pinned Kotlin grammar.
+and nothing about what it means: elements, dependencies and metrics are decided in Blood. There is one tool per grammar;
+they are built from `tools/aleph-syntax/` around tree-sitter and the pinned grammars.
+
+| Tool | `H` language | Reads |
+|---|---|---|
+| `parse-kotlin` | `kotlin` | Kotlin |
+| `parse-typescript` | `typescript` | TypeScript without JSX, where `<T>x` is a cast and `<T>(x) => x` a function |
+| `parse-tsx` | `tsx` | TypeScript with JSX, and JavaScript, whose syntax it covers |
+
+A language plugin names the tool of each grammar it reads and may read through several
+([plugins.md](plugins.md) "The declaration"). The worker refuses a tool whose `H` language is not that grammar's name.
 
 The golden streams in `tools/aleph-syntax/tests/golden/` are examples: `header.syntax` followed by any one other file
-there is a whole stream.
+there is a whole stream. Those of the other two tools are in `tests/typescript/` and `tests/tsx/`.
 
 ## Running the tool
 
@@ -223,7 +232,7 @@ the compile commands, which the build records in it.
 
 - Any change to the letters, the columns or their meaning raises the integer in the `H` line. A reader refuses a version
   it does not know.
-- The tool version is `<tools/aleph-syntax/VERSION>+tree-sitter.<release>+kotlin.<commit>`. Raise `VERSION` when our own
+- The tool version is `<tools/aleph-syntax/VERSION>+tree-sitter.<release>+<language>.<commit>`. Raise `VERSION` when our own
   code changes what a stream says; the other two follow `sources.pins`. The same input and tool version give the same
   stream.
 
@@ -243,8 +252,11 @@ uid 10001. The sandbox tests (`tests/sandbox.sh`) try each forbidden thing in a 
 sandbox code, look at the running parser from outside, and make each step fail. They run a second time against a build
 with no sandbox, where every check must fail. Looking for leaks needs `ptrace`, so it runs without the sandbox too.
 
-A new corpus file is a `.kt` file in `tools/aleph-syntax/tests/corpus/`, written for this repository; `make corpus` adds
-its golden stream. The same two targets cover `server/pkg/aleph/lang/kotlin/testdata/`, the corpus the Blood plugin is
+A new corpus file goes to `tools/aleph-syntax/tests/corpus/`, or to `tests/typescript/corpus/` and `tests/tsx/corpus/`,
+and is written for this repository; `make corpus` adds its golden stream. Two files of one corpus may not differ in
+their ending alone. `tests/suite.sh` puts every tool through the same checks with texts of its own language; the sandbox
+tests run with `parse-kotlin` only, because all tools link the same object. `make -j3 test-parser` runs the tools side by
+side. `make corpus` and `make check-corpus` also cover `server/pkg/aleph/lang/kotlin/testdata/`, the corpus the Blood plugin is
 tested on; its tests pin what is read from each file.
 
 ## Reading in Blood
@@ -264,11 +276,15 @@ name maps to every symbol that has it, because a grammar can give one name to se
    lacks fails the build; add it. Check the licence files and `THIRD-PARTY-NOTICES.md`.
 3. `make test-parser`, then `make corpus` and read the diff: a symbol that changed name or a tree that changed shape
    matters to the Blood plugins.
-4. Parse real code again: every `.kt` file of Toadie, Flow and Lettuce had status `ok` at the current pins.
+4. Parse real code again: every `.kt` file of Toadie, Flow and Lettuce had status `ok` at the current pins. Of their
+   2,543 TypeScript and JavaScript files, 11 had `errors`. Ten write `typeof import("..")` as a type argument,
+   which the grammar lacks, and one has U+0000 in its strings.
 
 Neither Dependabot nor `make image-check` sees these sources, so a fix upstream arrives only when the pins move.
 
 ## Another language
 
 Add a binding like `kotlin.c` (program name, language name, grammar), its grammar to `sources.pins` and
-`sources.sha256`, and its objects to `build.sh`. The rest of the tool does not know the language.
+`sources.sha256`, a line to `languages` in `build.sh` and its pin to the licences copied there, its name to `PARSER_LANGUAGES` and `GOLDEN` in the `Makefile`, to
+the checks of the `Dockerfile` and to `tests/build.sh`, its texts to `tests/suite.sh` and a corpus. The rest of the tool
+does not know the language.

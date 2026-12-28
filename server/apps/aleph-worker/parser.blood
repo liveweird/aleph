@@ -122,7 +122,7 @@ pub enum ParserStep {
 pub enum ParserFault {
     /// The tool is not there or cannot be started.
     NoTool
-    /// Its stream is not the format or the language the plugin reads, or changed during the run.
+    /// Its stream is not the format or the grammar the plugin reads, or changed during the run.
     WrongTool
     /// The tool could not install its sandbox.
     Sandbox
@@ -181,6 +181,7 @@ priv struct End {
 pub linear struct Parser {
     priv settings: ParserSettings,
     priv program: str,
+    /// The grammar the tool has to name in its header.
     priv language: str,
     priv waiting: std.VecDeque<ParserFile>,
     priv waiting_bytes: u64,
@@ -200,18 +201,17 @@ pub linear struct Parser {
     priv header: aleph.core.SyntaxReader,
 }
 
-/// Starts a run for one plugin's files, after the tool has parsed an empty file: a missing tool, one
-/// of another format or language, or one that cannot install its sandbox fails here, before any file
+/// Starts a run for one reader's files, after the tool has parsed an empty file: a missing tool, one
+/// of another format or grammar, or one that cannot install its sandbox fails here, before any file
 /// of the repository is read. What an earlier process left in the scratch folder is removed.
-pub fn Parser.open(move settings: ParserSettings, plugin: aleph.core.Plugin) -> Parser
+pub fn Parser.open(move settings: ParserSettings, source: aleph.core.SourceReader) -> Parser
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ParserError } {
-    let .Some(contract) = plugin.syntax else { fail parser_error(.WrongTool, "the plugin reads no syntax trees") }
-    if contract.format != "aleph-syntax" || "${contract.version}" != aleph.core.STREAM_FORMAT {
+    if source.format != "aleph-syntax" || "${source.version}" != aleph.core.STREAM_FORMAT {
         fail parser_error(.WrongTool, "the worker does not read this stream format")
     }
     let parser = Parser {
-        program: "${settings.tools}/${contract.tool}",
-        language: plugin.id.clone(),
+        program: "${settings.tools}/${source.tool}",
+        language: source.grammar.clone(),
         stop_at: std.sys.Clock.now() + settings.job_ns,
         settings,
         waiting: std.VecDeque.new(),
@@ -475,7 +475,7 @@ priv fn Batch.accept(mut b: Batch, move trees: Vec<aleph.core.SyntaxTree>) -> bo
     true
 }
 
-/// Whether the header, once it is there, is of the plugin's language and, after the first run, of the
+/// Whether the header, once it is there, is of the reader's grammar and, after the first run, of the
 /// same tool version.
 priv fn aleph.core.SyntaxReader.speaks(r: aleph.core.SyntaxReader, language: str, tool: str) -> bool {
     !r.ready() || (r.grammar.language == language && (tool == "" || r.grammar.tool == tool))

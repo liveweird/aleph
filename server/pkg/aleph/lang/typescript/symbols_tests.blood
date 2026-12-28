@@ -1,0 +1,45 @@
+namespace aleph.lang.typescript
+
+/// The grammar that the parser wrote at the top of a stream.
+priv fn grammar_of(folder: str) -> aleph.core.Grammar needs { std.sys.Fs } fails { std.sys.IoError, aleph.core.StreamError } {
+    let reader = aleph.core.SyntaxReader.new(std.BTreeMap.new())
+    let done: Vec<aleph.core.SyntaxTree> = []
+    reader.push(std.sys.Fs.read("$CORPUS/$folder/golden/header.syntax")?.view_of(), mut done)?
+    reader.grammar.clone()
+}
+
+test "both grammars have every name the plugin reads, and only one has those of JSX" {
+    provide { std.sys.SystemFs } {
+        for folder in ["typescript", "tsx"] {
+            let grammar = grammar_of(folder)?
+            let symbols = Symbols.new(grammar)?
+            for entry in table() {
+                let ids = grammar.symbols(entry.name, entry.named)
+                assert (ids.len() > 0) == (!entry.of_jsx || folder == "tsx")
+                for id in ids { assert symbols.node(id) == entry.node }
+            }
+            assert symbols.node(65_535) == .Other
+        }
+    }
+}
+
+test "every word of the comparison of two versions is a name of both grammars" {
+    provide { std.sys.SystemFs } {
+        for folder in ["typescript", "tsx"] {
+            let grammar = grammar_of(folder)?
+            let words = change_words()
+            for list in [words.comments.clone(), words.imports.clone(), words.names.clone(), words.declares.clone(), words.verbatim.clone()] {
+                for word in list { assert grammar.symbols(word, true).len() > 0 }
+            }
+        }
+    }
+}
+
+test "a grammar without a name is another one" {
+    let reader = aleph.core.SyntaxReader.new(std.BTreeMap.new())
+    let done: Vec<aleph.core.SyntaxTree> = []
+    let text: [u8] = "H\taleph-syntax\t1\ttypescript\tmade-up\nS\t1\t1\tprogram\nR\n"
+    reader.push(text, mut done)?
+    let made: Result<Symbols, MissingSymbol> = try Symbols.new(reader.grammar)
+    assert made is .Err(e) && e.name == "hash_bang_line"
+}

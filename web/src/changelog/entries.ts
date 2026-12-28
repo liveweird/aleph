@@ -10,6 +10,37 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    version: "0.8.0",
+    date: "2026-12-28",
+    en: `**Aleph reads TypeScript and JavaScript too**
+
+- **The web app is on the map and the graph,** beside the server: \`.ts\`, \`.tsx\`, \`.js\`, \`.jsx\`, \`.mjs\` and the
+  like. A \`package.json\` makes a module, and a folder is what a package is in Kotlin.
+- **Everything else works on it as well**: how hard a function is to read, what is used most, hotspots, changes that reached
+  many, and files that change together.
+- **Dependencies in the words of the language**: what a file imports, which component renders which, which function is
+  passed on as a handler, which type a parameter has. An import that goes through an \`index.ts\` leads to the place where
+  the thing is written.
+- **What Aleph cannot know, it says.** It does not work out the types of values, so a call such as \`order.total()\` counts
+  as unresolved. Tests are full of these.
+
+**Index your repositories again** to see it. The first time takes a minute or two longer, because every commit is read once
+more.`,
+    pl: `**Aleph czyta też TypeScript i JavaScript**
+
+- **Aplikacja webowa jest na mapie i na grafie,** obok serwera: \`.ts\`, \`.tsx\`, \`.js\`, \`.jsx\`, \`.mjs\` i podobne.
+  Plik \`package.json\` tworzy moduł, a folder jest tym, czym w Kotlinie pakiet.
+- **Cała reszta też na nich działa**: jak trudno czyta się funkcję, co jest najczęściej używane, punkty zapalne, zmiany,
+  które dotknęły wielu, i pliki zmieniane razem.
+- **Zależności w słowach języka**: co importuje plik, który komponent wyświetla który, którą funkcję przekazano jako
+  obsługę zdarzenia, jaki typ ma parametr. Import przechodzący przez \`index.ts\` prowadzi tam, gdzie rzecz jest napisana.
+- **Czego Aleph nie wie, o tym mówi.** Nie ustala typów wartości, więc wywołanie takie jak \`order.total()\` liczy się jako
+  nierozwiązane. W testach jest ich pełno.
+
+**Zindeksuj repozytoria ponownie**, aby to zobaczyć. Za pierwszym razem potrwa to minutę lub dwie dłużej, bo każdy commit
+zostanie przeczytany jeszcze raz.`,
+  },
+  {
     version: "0.7.0",
     date: "2026-12-28",
     en: `**Aleph draws a map of the code, and shows which changes reached many others**

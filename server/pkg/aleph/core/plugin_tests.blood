@@ -69,7 +69,8 @@ test "a plugin declared twice is reported with its kinds and extensions" {
     let found = beside(language("a"))
     assert found == [
         "plugin a is declared twice", "kind a.file is declared twice", "kind a.class is declared twice",
-        "kind a.calls is declared twice", "file extension .a is claimed again by a",
+        "kind a.calls is declared twice", "file extension .a is claimed again by a", "grammar a is read again by a",
+        "parser tool parse-a is used again by a",
     ]
 }
 
@@ -254,6 +255,15 @@ test "an external kind sits only at the top or in an external kind" {
     stray.external = true
     q.element_kinds.push(stray)
     assert beside(q) == ["kind b.stray is external and cannot sit in b.file, which is not"]
+    // Without a namespace between, only what is outside sits in a module.
+    let r = language("b")
+    let package = root_module("b.imported")
+    package.external = true
+    let given = element("b.given", .Callable, "b.imported")
+    given.external = true
+    r.element_kinds.push(package)
+    r.element_kinds.push(given)
+    assert beside(r) == []
 }
 
 test "kinds that only hold each other have no way to the top" {
@@ -282,4 +292,81 @@ test "the table of which category holds which" {
     assert holders_of(.Type) == declared
     assert holders_of(.Callable) == declared
     assert holders_of(.Value) == declared
+}
+
+fn dialect(grammar: str, extensions: Vec<str>) -> Dialect {
+    Dialect { grammar: grammar.clone(), tool: "parse-$grammar", file_extensions: extensions.clone(), changes: .None }
+}
+
+fn with_dialects(move p: Plugin, move dialects: Vec<Dialect>) -> Plugin {
+    p.syntax = .Some(SyntaxContract { tool: "", format: "aleph-syntax", version: 1, dialects })
+    p
+}
+
+/// A language that reads `.id` through one grammar and `.idx` and `.idy` through another.
+fn two_dialects(id: str) -> Plugin {
+    let p = language(id)
+    p.file_extensions = [".$id", ".${id}x", ".${id}y"]
+    with_dialects(p, [dialect("${id}_plain", [".$id"]), dialect("${id}_more", [".${id}x", ".${id}y"])])
+}
+
+/// A reader as `plugin grammar tool extensions`.
+fn reader_line(reader: SourceReader) -> str {
+    "${reader.plugin} ${reader.grammar} ${reader.tool} ${std.text.join(reader.file_extensions, "|")}"
+}
+
+test "a language with dialects fits together with one that has none" {
+    assert beside(two_dialects("b")) == []
+}
+
+test "a plugin without dialects has one reader, named by it, and one with dialects a reader for each" {
+    let words = ChangeWords { comments: ["remark"], imports: [], names: [], declares: [], verbatim: [] }
+    let one = language("a")
+    one.syntax = .Some(SyntaxContract { tool: "read-a", format: "aleph-syntax", version: 1, changes: .Some(words.clone()) })
+    let two = two_dialects("b")
+    let readers = source_readers([platform("p"), one, two])
+    let found: Vec<str> = []
+    for reader in readers { found.push(reader_line(reader)) }
+    assert found == ["a a read-a .a", "b b_plain parse-b_plain .b", "b b_more parse-b_more .bx|.by"]
+    for reader in readers { assert reader.format == "aleph-syntax" && reader.version == 1 }
+    assert readers[0].changes == .Some(words) && readers[1].changes is .None
+}
+
+test "the reader of a path is that of the longest extension it ends in" {
+    let readers = source_readers([two_dialects("b"), language("a"), with_dialects(language("c"), [dialect("deep", [".x.a"])])])
+    assert reader_for(readers, "dir/one.b") == .Some(0)
+    assert reader_for(readers, "one.by") == .Some(1)
+    assert reader_for(readers, "one.a") == .Some(2)
+    assert reader_for(readers, "one.x.a") == .Some(3)
+    assert reader_for(readers, "one.a.txt") is .None
+    assert reader_for(readers, "a") is .None
+}
+
+test "a dialect takes only extensions its plugin claims" {
+    let p = language("b")
+    let foreign = with_dialects(p, [dialect("own", [".b", ".z"])])
+    assert beside(foreign) == ["dialect own of b takes .z, which b does not claim"]
+}
+
+test "each extension of a plugin with dialects has exactly one of them" {
+    let p = language("b")
+    p.file_extensions = [".b", ".bx"]
+    let split = with_dialects(p, [dialect("first", [".b"]), dialect("second", [".b"])])
+    assert beside(split) == ["file extension .b of b is taken by 2 dialects", "file extension .bx of b has no dialect"]
+}
+
+test "no two readers share a tool or a grammar name" {
+    let p = two_dialects("b")
+    let same = dialect("b_more", [".bx", ".by"])
+    same.tool = "parse-b_plain"
+    let tool_twice = with_dialects(p, [dialect("b_plain", [".b"]), same])
+    assert beside(tool_twice) == ["parser tool parse-b_plain is used again by b"]
+    // A dialect cannot take the name of the grammar another plugin has for its own.
+    let named = language("b")
+    let grammar = dialect("a", [".b"])
+    grammar.tool = "parse-other"
+    assert beside(with_dialects(named, [grammar])) == ["grammar a is read again by b"]
+    let other = language("b")
+    other.syntax = .Some(SyntaxContract { tool: "parse-a", format: "aleph-syntax", version: 1 })
+    assert beside(other) == ["parser tool parse-a is used again by b"]
 }

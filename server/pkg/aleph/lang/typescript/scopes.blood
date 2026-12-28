@@ -1,0 +1,262 @@
+/// Which names of a file are its own business: parameters, variables of a body, type parameters. A name
+/// bound in the code around it is a local, or a declaration of a body; every other name is for the platform
+/// to find. The passes go over the nodes in document order and keep what is open on a stack of their own.
+namespace aleph.lang.typescript
+
+/// What a name stands for in the scope it is bound in.
+@derive(Copy)
+struct Binding {
+    slot: u64,
+    /// The declaration it is, when it is an element.
+    declaration: Option<u64>,
+    /// What the name stood for outside, while the scope is open.
+    outer: Option<u64>,
+}
+
+/// The names of one file.
+struct Names {
+    /// The node around each node; the first one is its own.
+    parents: Vec<u64>,
+    /// The names that use nothing: where something is given its name, and what says nothing by itself.
+    silent: Vec<bool>,
+    /// The scope that each node opens.
+    opens: std.BTreeMap<u64, u64>,
+    /// The bindings of each scope.
+    scopes: Vec<Vec<u64>>,
+    bindings: Vec<Binding>,
+    /// A number for each name that is bound anywhere, those of types and those of values apart.
+    slots: std.BTreeMap<str, u64>,
+    /// What each slot stands for where the reading is.
+    current: Vec<Option<u64>>,
+}
+
+@derive(Copy)
+priv struct OpenScope {
+    /// The first node after it.
+    after: u64,
+    scope: u64,
+    /// Whether a `var` stays in it.
+    of_function: bool,
+}
+
+priv fn slot_key(name: str, is_type: bool) -> str { if is_type { "type $name" } else { "value $name" } }
+
+priv fn is_function(node: Node) -> bool {
+    node is .FunctionDeclaration | .FunctionSignature | .FunctionExpression | .Arrow | .Method | .MethodSignature | .FunctionType
+}
+
+priv fn opens_scope(node: Node) -> bool {
+    is_function(node) || node is .Block | .SwitchBody | .Loop | .Catch | .ClassDeclaration | .ClassExpression | .InterfaceDeclaration
+        | .TypeAlias | .EnumBody | .IndexSignature | .ConditionalType
+}
+
+/// Reads what every scope binds. `nodes` gives the declaration that each node wrote.
+priv fn names_of(unit: Unit, nodes: std.BTreeMap<u64, u64>) -> Names {
+    let n = Names {
+        parents: [], silent: [], opens: std.BTreeMap.new(), scopes: [], bindings: [], slots: std.BTreeMap.new(), current: [],
+    }
+    for _ in 0..unit.len() {
+        n.parents.push(0)
+        n.silent.push(false)
+    }
+    for i in 0..unit.len() { for c in unit.children(i) { n.parents[c] = i } }
+    let open: Vec<OpenScope> = []
+    let at: u64 = 0
+    while at < unit.len() {
+        while open.len() > 0 && open[open.len() - 1].after <= at { open.truncate(open.len() - 1) }
+        let sort = unit.node(at)
+        // What a file takes and hands on is no use of a name in it, nor is the end of an element.
+        if sort is .ImportStatement | .ExportClause | .NamespaceExport | .JsxClose | .JsxSpaced {
+            for i in at..unit.after(at) { n.silent[i] = true }
+            at = unit.after(at)
+            continue
+        }
+        n.bind_name_of(unit, nodes, at, open)
+        if opens_scope(sort) {
+            let scope = n.scopes.len()
+            let none: Vec<u64> = []
+            n.scopes.push(none)
+            n.opens.insert(at, scope)
+            open.push(OpenScope { after: unit.after(at), scope, of_function: is_function(sort) })
+        }
+        n.bind_inside(unit, nodes, at, open)
+        at += 1
+    }
+    for _ in 0..n.slots.len() { n.current.push(.None) }
+    n
+}
+
+/// Binds a name in the scope, or only marks it where it is a name of the file, which none is around.
+priv fn Names.bind(mut n: Names, unit: Unit, name: u64, is_type: bool, scope: Option<u64>, declaration: Option<u64>) {
+    n.silent[name] = true
+    let .Some(inside) = scope else { return }
+    let key = slot_key(unit.name(name), is_type)
+    let slot = n.slots.get_cloned(key) ?? n.slots.len()
+    if slot == n.slots.len() { n.slots.insert(key, slot) }
+    n.scopes[inside].push(n.bindings.len())
+    n.bindings.push(Binding { slot, declaration, outer: .None })
+}
+
+priv fn innermost(open: Vec<OpenScope>) -> Option<u64> {
+    if open.len() == 0 { .None } else { .Some(open[open.len() - 1].scope) }
+}
+
+/// Where a `var` belongs.
+priv fn of_function(open: Vec<OpenScope>) -> Option<u64> {
+    let at = open.len()
+    while at > 0 {
+        at -= 1
+        if open[at].of_function { return .Some(open[at].scope) }
+    }
+    .None
+}
+
+/// The first child that names something.
+priv fn name_node(unit: Unit, node: u64) -> Option<u64> {
+    for c in unit.children(node) {
+        if unit.node(c) is .Name | .TypeName { return .Some(c) }
+        if unit.node(c) is .Parameters | .ClassBody | .Block { return .None }
+    }
+    .None
+}
+
+/// The name of a declaration belongs to the scope around it.
+priv fn Names.bind_name_of(mut n: Names, unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, open: Vec<OpenScope>) {
+    let sort = unit.node(node)
+    let (is_type, is_value) = match sort {
+        .FunctionDeclaration | .FunctionSignature => (false, true),
+        .ClassDeclaration | .EnumDeclaration => (true, true),
+        .InterfaceDeclaration | .TypeAlias => (true, false),
+        .ModuleBlock => (false, true),
+        _ => return,
+    }
+    if sort == .ModuleBlock {
+        // `namespace A.B`: what its name holds is no use of anything.
+        for c in unit.children(node) {
+            if unit.node(c) == .Block { break }
+            for i in c..unit.after(c) { n.silent[i] = true }
+        }
+    }
+    let .Some(name) = name_node(unit, node) else { return }
+    let declaration = nodes.get_cloned(node)
+    if is_type { n.bind(unit, name, true, innermost(open), declaration) }
+    if is_value { n.bind(unit, name, false, innermost(open), declaration) }
+}
+
+/// Binds every name of a pattern as a local.
+priv fn Names.bind_pattern(mut n: Names, unit: Unit, pattern: u64, scope: Option<u64>) {
+    for name in unit.bound(pattern) { n.bind(unit, name, false, scope, .None) }
+}
+
+/// What a node binds inside the scope it opened, or in the one it stands in.
+priv fn Names.bind_inside(mut n: Names, unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, open: Vec<OpenScope>) {
+    let here = innermost(open)
+    match unit.node(node) {
+        .Declarator => {
+            let parts = unit.children(node)
+            if parts.len() == 0 { return }
+            let around = n.parents[node]
+            let scope = if around + 1 < unit.len() && unit.node(around + 1) == .VarWord { of_function(open) } else { here }
+            let names = unit.bound(parts[0])
+            for i in 0..names.len() {
+                n.bind(unit, names[i], false, scope, nodes.get_cloned(if i == 0 { node } else { names[i] }))
+            }
+        },
+        .Parameter => {
+            for c in unit.children(node) {
+                if unit.node(c) is .Name | .ObjectPattern | .ArrayPattern | .RestPattern {
+                    n.bind_pattern(unit, c, here)
+                    return
+                }
+            }
+        },
+        // `x => x`.
+        .Arrow => {
+            for c in unit.children(node) {
+                if unit.node(c) == .Name {
+                    n.bind_pattern(unit, c, here)
+                    return
+                }
+                if !(unit.node(c) is .Modifier | .Comment) { return }
+            }
+        },
+        // Only their own code knows the names of these.
+        .FunctionExpression => {
+            if name_node(unit, node) is .Some(name) { n.bind(unit, name, false, here, .None) }
+        },
+        .ClassExpression => {
+            let .Some(name) = name_node(unit, node) else { return }
+            n.bind(unit, name, false, here, nodes.get_cloned(node))
+            n.bind(unit, name, true, here, nodes.get_cloned(node))
+        },
+        .TypeParameter | .MappedName | .Infer => {
+            if name_node(unit, node) is .Some(name) { n.bind(unit, name, true, here, .None) }
+        },
+        .IndexSignature => {
+            if name_node(unit, node) is .Some(name) { n.bind(unit, name, false, here, .None) }
+        },
+        .Catch => {
+            for c in unit.children(node) {
+                if unit.node(c) == .Block { return }
+                n.bind_pattern(unit, c, here)
+            }
+        },
+        // `for (const x of xs)`: without the word, a variable from outside is written.
+        .Loop => {
+            let declares = false
+            for c in unit.children(node) {
+                if declares {
+                    n.bind_pattern(unit, c, here)
+                    return
+                }
+                declares = unit.node(c) is .ConstWord | .VarWord || unit.text(c) == "let"
+            }
+        },
+        // The members of an enum know each other by name.
+        .PropertyName | .Text => {
+            let around = n.parents[node]
+            if !(unit.node(around) is .EnumAssignment | .EnumBody) { return }
+            let entry = if unit.node(around) == .EnumAssignment { around } else { node }
+            if unit.node(n.parents[entry]) != .EnumBody { return }
+            if entry != node && unit.children(entry)[0] != node { return }
+            n.bind(unit, node, false, here, nodes.get_cloned(entry))
+        },
+        _ => {},
+    }
+}
+
+/// Brings the names of the scope that a node opens, for as long as it is read.
+fn Names.enter(mut n: Names, scope: u64) {
+    for i in 0..n.scopes[scope].len() {
+        let binding = n.scopes[scope][i]
+        let slot = n.bindings[binding].slot
+        n.bindings[binding].outer = n.current[slot]
+        n.current[slot] = .Some(binding)
+    }
+}
+
+fn Names.leave(mut n: Names, scope: u64) {
+    let i = n.scopes[scope].len()
+    while i > 0 {
+        i -= 1
+        let binding = n.scopes[scope][i]
+        n.current[n.bindings[binding].slot] = n.bindings[binding].outer
+    }
+}
+
+/// What a name is found to be where the reading is.
+@derive(Copy, Eq)
+enum Found {
+    /// Of the code around it, and no element.
+    Local
+    /// A declaration of the code around it.
+    Declared(u64)
+    /// Of the file, of an import, or of nobody here.
+    Free
+}
+
+fn Names.look_up(n: Names, name: str, is_type: bool) -> Found {
+    let .Some(slot) = n.slots.get_cloned(slot_key(name, is_type)) else { return .Free }
+    let .Some(binding) = n.current[slot] else { return .Free }
+    if n.bindings[binding].declaration is .Some(d) { .Declared(d) } else { .Local }
+}
