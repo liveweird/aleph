@@ -536,6 +536,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/revisions/{id}/elements/locate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Find an element of a revision by its key
+         * @description Any signed-in user. Element ids are numbered anew in every revision; `key` and `fileKey` of an
+         *     element (`ElementDetail`) stay, so they find it again in another revision. An element that was
+         *     removed, renamed or moved, or whose parameters changed, has another key. Declarations that are alike in all a
+         *     key holds are numbered in the order they are written, so one added before them takes the key of the next.
+         *
+         *     An element that is not there is a `200` without `element`. With a `fileKey`, `file` is that
+         *     file, where the revision still has it, whether the element is there or not. Only a revision
+         *     that is not there, or not readable, is `404`.
+         *
+         *     `key` alone finds what is written in no file: a module, a namespace such as a package, a file,
+         *     and what is declared outside the repository. `key` with `fileKey` finds what is written in
+         *     that file. The same `key` may stand in several files.
+         *
+         *     The id in the path and the body are checked first (`400`), then the revision (`404`). A `POST`
+         *     because a key may be longer than a URL should be; it changes nothing.
+         */
+        post: operations["locateElement"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/revisions/{id}/elements/{elementId}": {
         parameters: {
             query?: never;
@@ -2250,6 +2286,20 @@ export interface components {
             measures?: components["schemas"]["ElementMeasures"];
         };
         ElementDetail: components["schemas"]["ElementSummary"] & {
+            /**
+             * @description What finds the element again in another revision (`locateElement`), together with `fileKey`: the two name
+             *     one element of a revision, `key` alone need not. It is built from what the repository writes, so it is text
+             *     from the repository, and a client passes it on as it is. What it is by sort of element:
+             *
+             *     - a module or a package: of its directory, and for a package of its name; no `fileKey`,
+             *     - a file: of its path; no `fileKey`,
+             *     - a declaration: of its sort, name and, for a callable, parameter types, after those of the declarations
+             *       around it; unique in its file only, so it comes with `fileKey`,
+             *     - what is declared outside the repository: of its full name; no `fileKey`.
+             */
+            key: string;
+            /** @description The `key` of the file the element is written in. Absent for a file itself and for what is written in no file: a module, a package, what is declared outside the repository. Text from the repository. */
+            fileKey?: string;
             /** @description The declaration's head as written. Text from the repository. */
             signature?: string;
             /** @description The language's own words, as written. */
@@ -2284,6 +2334,18 @@ export interface components {
             /** @description The elements around it, the outermost first. For display. */
             ancestors: components["schemas"]["ElementRef"][];
             measures?: components["schemas"]["ElementDetailMeasures"];
+        };
+        ElementLocateRequest: {
+            /** @description `ElementDetail.key`. No NUL, and no half of a surrogate pair alone. */
+            key: string;
+            /** @description `ElementDetail.fileKey`, left out for an element that has none. Held to what `key` is. */
+            fileKey?: string;
+        };
+        ElementLocation: {
+            /** @description The element with the keys. Absent where the revision has none. */
+            element?: components["schemas"]["ElementRef"];
+            /** @description The file `fileKey` names, present also where the element is not. Absent without a `fileKey`, and where the revision has no such file. */
+            file?: components["schemas"]["ElementRef"];
         };
         ElementPage: {
             items: components["schemas"]["ElementSummary"][];
@@ -3544,6 +3606,44 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    locateElement: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ElementLocateRequest"];
+            };
+        };
+        responses: {
+            /** @description What the revision has under the keys */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElementLocation"];
+                };
+            };
+            /** @description A bad id, or a body that is not such a request: `key` or `fileKey` empty, over 700 characters or with a NUL, text that is not UTF-8, or one half of a surrogate pair alone */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             500: components["responses"]["InternalServerError"];

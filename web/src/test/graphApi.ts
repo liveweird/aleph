@@ -53,6 +53,7 @@ export function elementDetail(id: number, over: Partial<Schemas["ElementDetail"]
     modifiers: [],
     references: 0,
     ancestors: [],
+    key: `jvm.package:n${id}`,
     ...over,
   };
 }

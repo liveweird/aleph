@@ -143,12 +143,16 @@ To link to the source control, the job reads the `url` of the remote `origin` fr
 
 - Every signed-in user lists and reads repositories, their index jobs and their revisions, with the paths of the files
   and the first line of the commit message. Of the history they see only whether it is there and how many commits and
-  changes it has; the names and emails of authors and co-authors are stored and not served. They also read everything the analysis found: every element with its name,
-  signature, modifiers and lines; every dependency with the files and lines it is written at; the names that resolved to
-  nothing; the id of the user who requested each job; and the versions of the parser and the plugins. So whoever has an
-  account knows the shape of every registered repository. There are no rights per repository. Only an administrator sees
-  the candidates, registers, renames and removes a repository, sets where its source is shown, and requests and cancels
+  changes it has; the names and emails of authors and co-authors are stored and not served. They also read everything
+  the analysis found: every element with its name, signature, modifiers, lines and key (which holds paths, names and
+  parameter types); every dependency with the files and lines it is written at; the names that resolved to nothing; the
+  id of the user who requested each job; and the versions of the parser and the plugins. So whoever has an account knows
+  the shape of every registered repository. There are no rights per repository. Only an administrator sees the
+  candidates, registers, renames and removes a repository, sets where its source is shown, and requests and cancels
   index jobs.
+- A key is what finds an element again (`locateElement`): text from the repository that a client sends back, compared
+  byte for byte in a bound parameter. One that is empty, over 700 characters, holds a NUL or is not UTF-8 is a 400, and
+  so is one half of a surrogate pair alone, which the JSON decoder would otherwise read as U+FFFD, another key.
 - Every signed-in user also sees where each repository is hosted: the address that counts and the one detected. Aleph
   serves no source; who may read it there is for the host to decide.
 - The address and the paths are text from outside, so the web app writes a link only through the checks of

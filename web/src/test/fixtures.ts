@@ -134,6 +134,7 @@ export function elementSummary(overrides: Partial<Schemas["ElementSummary"]> = {
 export function elementDetail(overrides: Partial<Schemas["ElementDetail"]> = {}): Schemas["ElementDetail"] {
   return {
     ...(elementSummary() as Omit<Schemas["ElementSummary"], "measures">),
+    key: "type:Cart",
     modifiers: ["data"],
     references: 80,
     ancestors: [{ id: 2, name: "cart", qualifiedName: "shop.cart", kind: "jvm.package", category: "NAMESPACE", external: false }],

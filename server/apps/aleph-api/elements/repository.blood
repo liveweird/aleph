@@ -251,10 +251,13 @@ pub struct ElementDetailRecord {
     pub refs: i64,
     /// Of the file it is written in; none when it is written in none.
     pub references_read: Option<bool>,
+    pub key: str,
+    /// The key of the file it is written in; none for a file itself and for what is written in none.
+    pub file_key: Option<str>,
 }
 
 pub fn element_detail(revision: i64, id: i64) -> ElementDetailRecord needs { sql.Db } fails { sql.Error } {
-    sql"SELECT e.detail, e.visibility, e.abstractness, e.is_mutable, e.is_static, e.line_start, e.line_end, e.evidence, e.refs, s.references_read FROM elements AS e LEFT JOIN elements AS f ON f.revision_id = e.revision_id AND f.id = e.file_id LEFT JOIN files AS s ON s.revision_id = f.revision_id AND s.path = f.path WHERE e.revision_id = $revision AND e.id = $id".query_one<ElementDetailRecord>()?
+    sql"SELECT e.detail, e.visibility, e.abstractness, e.is_mutable, e.is_static, e.line_start, e.line_end, e.evidence, e.refs, s.references_read, e.key, CASE WHEN f.id <> e.id THEN f.key END AS file_key FROM elements AS e LEFT JOIN elements AS f ON f.revision_id = e.revision_id AND f.id = e.file_id LEFT JOIN files AS s ON s.revision_id = f.revision_id AND s.path = f.path WHERE e.revision_id = $revision AND e.id = $id".query_one<ElementDetailRecord>()?
 }
 
 @derive(sql.Row)
@@ -278,6 +281,23 @@ pub struct ElementRef {
     pub kind: str,
     pub category: str,
     pub external: bool,
+}
+
+/// The probe of [[element_of_key]]: the columns of `uq_elements_identity`, as the index writes them,
+/// and nothing else. The revision is hidden and the kind joined outside, so that a revision without
+/// statistics is not read whole through another index.
+priv fn identity_probe(revision: i64, file: Option<i64>, key: str) -> sql.Query {
+    let within = match file {
+        .Some(id) => sql"nullif(file_id, id) = ${id}",
+        .None => sql.frag("nullif(file_id, id) IS NULL"),
+    }
+    sql"SELECT e.id, e.name, e.qualified_name, k.name AS kind, e.category, e.is_external AS external FROM (SELECT id, name, qualified_name, kind_id, category, is_external FROM elements WHERE revision_id = ${hidden_revision(revision)} AND ${within} AND key = ${key} OFFSET 0) AS e JOIN kinds AS k ON k.id = e.kind_id"
+}
+
+/// The element of the revision that `key` names among those written in the file `file`, or with
+/// none among the others: modules, namespaces, files and what is declared outside the repository.
+pub fn element_of_key(revision: i64, file: Option<i64>, key: str) -> Option<ElementRef> needs { sql.Db } fails { sql.Error } {
+    sql"${identity_probe(revision, file, key)}".query_opt<ElementRef>()?
 }
 
 /// The elements around one, the outermost first. A parent has a smaller id than its child, so the

@@ -311,6 +311,12 @@ A segment is `<sort>:<receiver.><name>`, for a callable with `(<parameter types>
 - A segment over 300 bytes and a key over 700 bytes are cut and end in a digest. No two keys of one file are alike,
   whatever a plugin reports.
 
+**What the API does with them.** An element's id is new in every revision, its key is not, so `ElementDetail` gives
+`key` and, for what is written in a file, `fileKey`, the key of that file. `locateElement` finds the element with them in
+any revision. The two are what `uq_elements_identity` holds unique: a key without a file is looked for among modules,
+namespaces, files and what is outside the repository. A plugin that forms a key differently also breaks the addresses
+people kept.
+
 **What history does with them.** The changes of a commit are stored by path and local key, so a renamed file changes one
 key, its own. A declaration that moved or was renamed is a new element, and its history is followed to it by its code
 (`core/lineage.blood`). The elements of a revision find their history by their keys: a plugin that forms a key differently

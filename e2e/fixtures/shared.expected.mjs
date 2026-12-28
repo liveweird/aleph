@@ -121,6 +121,19 @@ export const ELEMENTS = {
   ),
 };
 
+/**
+ * The keys of one element of each sort, written by the rules of `plugins.md`, "Stable keys", with the
+ * full name Aleph shows. `fileKey` is that of the file, for what is written in one.
+ */
+export const KEYS = /** @type {Record<string, { key: string, fileKey?: string, qualifiedName: string }>} */ ({
+  "module:core": { key: "jvm.module:core", qualifiedName: ":core" },
+  "package:core/main/shop.core": { key: "jvm.package:jvm.set:core/src/main|shop.core", qualifiedName: "shop.core" },
+  [BOOK]: { key: `file:${BOOK}`, qualifiedName: BOOK },
+  [`${BOOK}#Book`]: { key: "type:Book", fileKey: `file:${BOOK}`, qualifiedName: "shop.core.Book" },
+  [`${BOOK}#Book.price`]: { key: "type:Book|callable:price()", fileKey: `file:${BOOK}`, qualifiedName: "shop.core.Book.price" },
+  "external:kotlin.Int": { key: "jvm.external-type:kotlin.Int", qualifiedName: "kotlin.Int" },
+});
+
 /** The elements of test code; no other is. */
 export const TEST_ELEMENTS = ["set:app/test", "package:app/test/shop.app", TEST, `${TEST}#checkoutTotals`];
 

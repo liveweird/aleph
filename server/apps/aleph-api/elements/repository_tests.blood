@@ -124,3 +124,54 @@ test "elements are searched for text as it is written, and filtered by kind" {
         sql.exec_script("DROP SCHEMA t_element_reads CASCADE")?
     }
 }
+
+/// The plan of the probe that [[element_of_key]] runs.
+priv fn probe_plan(revision: i64, file: Option<i64>, key: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"EXPLAIN (FORMAT JSON) ${identity_probe(revision, file, key)}".scalar<str>()?
+}
+
+/// What of the two kinds of probe does not read one entry of the identity index, with all three of
+/// its columns as the index's condition.
+priv fn unindexed_probes(revision: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let found: Vec<str> = []
+    // A type, and the file it is written in; the file itself, which is in none.
+    let probes: [(Option<i64>, str); 2] = [(Option.Some(2), "e3"), (Option.None, "e2")]
+    for (file, key) in probes {
+        let plan = probe_plan(revision, file, key)?
+        let condition: str = if file is .None { "AND (NULLIF(file_id, id) IS NULL) AND" } else { "AND (NULLIF(file_id, id) = " }
+        let on_index = std.text.contains(plan, "\"Index Name\": \"uq_elements_identity\"")
+        let whole_key = std.text.contains(plan, condition) && std.text.contains(plan, "\"Index Cond\": \"((revision_id = ") && std.text.contains(plan, "((key)::text = '${key}'::text))\"")
+        // The only other table is `kinds`.
+        if !on_index || !whole_key { found.push(plan) }
+    }
+    std.text.join(found, "\n")
+}
+
+@tag("db")
+test "an element is found by its keys with one probe of the identity index, with statistics or without" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_element_probe") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_element_probe")?
+        // Nothing but this test may take statistics.
+        sql.exec_script("ALTER TABLE elements SET (autovacuum_enabled = false)")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let first = seeded_revision(job_target("one", admin)?, admin, "READY", true)?
+        let second = seeded_revision(job_target("two", admin)?, admin, "READY", true)?
+        seed_large(first)?
+        let never = unindexed_probes(first)?
+        assert never == ""
+        sql.exec_script("ANALYZE elements")?
+        seed_large(second)?
+        // The second revision was loaded after the statistics were taken.
+        let stale = unindexed_probes(second)?
+        assert stale == ""
+        sql.exec_script("ANALYZE elements")?
+        let known = unindexed_probes(second)?
+        assert known == ""
+        let inside: i64 = if element_of_key(second, .Some(2), "e3")? is .Some(found) { found.id } else { -1 }
+        let file: i64 = if element_of_key(second, .None, "e2")? is .Some(found) { found.id } else { -1 }
+        assert inside == 3 && file == 2
+        sql.exec_script("DROP SCHEMA t_element_probe CASCADE")?
+    }
+}
