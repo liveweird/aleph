@@ -4,7 +4,7 @@
 - **Actors**: the seed administrator (reads, and indexes again or cancels)
 - **Given**: two repositories of [fixtures/repos.sh](../fixtures/repos.sh) that only this spec uses: `journey`, a copy of
   the code base counted by hand in [fixtures/shared.expected.mjs](../fixtures/shared.expected.mjs), and `large`, two
-  thousand files
+  thousand files; `journey` has an `origin` on GitHub
 
 ## Scenario: the overview counts what was read and what was not
 
@@ -35,6 +35,18 @@
 2. They cancel the job.
    - *Expected*: "Cancellation requested", then "The last index was cancelled"; the numbers and the elements of the
      first index are still there.
+
+## Scenario: a place and a commit lead to the source control, at the indexed commit
+
+1. An administrator opens an indexed repository.
+   - *Expected*: its address, detected from the `origin` remote, and beside the commit a link to that commit's page there,
+     which opens in a new tab.
+2. They go to its files.
+   - *Expected*: beside each path a link to the file at the indexed commit, and none beside the submodule.
+3. They open a class among the elements.
+   - *Expected*: beside where it is written a link to those lines of the file at the indexed commit.
+
+No link is followed.
 
 ## Scenario: the pages of an indexed repository pass axe in the <scheme> scheme
 

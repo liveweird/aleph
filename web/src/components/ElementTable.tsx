@@ -8,11 +8,11 @@ import { useKinds } from "../hooks/useKinds";
 import type { ElementSortField, Measured } from "../utils/elementViews";
 import { formatCount, formatDecimal } from "../utils/format";
 import CertainCount from "./CertainCount";
-import CodeText from "./CodeText";
 import ColumnHelp from "./ColumnHelp";
 import DataTable from "./DataTable";
 import ElementLink from "./ElementLink";
 import GraphCategoryGlyph from "./GraphCategoryGlyph";
+import QualifiedName from "./QualifiedName";
 import Score from "./Score";
 import SortHeader, { type SortDir } from "./SortHeader";
 import TableLoadingRow from "./TableLoadingRow";
@@ -59,7 +59,7 @@ function ElementRow({
       </Table.Td>
       <Table.Td style={{ minWidth: 200 }}>
         <Text size="sm" ff="monospace">
-          <CodeText text={element.qualifiedName} />
+          <QualifiedName element={element} />
         </Text>
       </Table.Td>
       <Table.Td>

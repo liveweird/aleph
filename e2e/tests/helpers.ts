@@ -149,7 +149,9 @@ export async function scan(page: Page, what: string): Promise<void> {
  * The repository of a fixture folder that one spec owns, registered anew through the API, once it has
  * its first revision. A run that was cut short, or a single spec run twice, may have left one.
  */
-export async function freshRepository(location: string): Promise<{ id: number; currentRevision: { id: number } }> {
+export async function freshRepository(
+  location: string,
+): Promise<{ id: number; name: string; currentRevision: { id: number } }> {
   const { token } = await admin();
   await candidate(location);
   const left = await repositoryAt(location);

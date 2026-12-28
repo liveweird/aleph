@@ -14,6 +14,7 @@ import CertaintyBadge from "./CertaintyBadge";
 import CodeText from "./CodeText";
 import DataTable from "./DataTable";
 import LoadingBlock from "./LoadingBlock";
+import QualifiedName from "./QualifiedName";
 import SourcePlace from "./SourcePlace";
 
 const SITES_PER_PAGE = 20;
@@ -36,7 +37,7 @@ function End({ heading, element, onOpen }: { heading: string; element: GraphElem
           </Text>
           {element.qualifiedName !== undefined && (
             <Code style={{ overflowWrap: "anywhere" }}>
-              <CodeText text={element.qualifiedName} />
+              <QualifiedName element={{ ...element, qualifiedName: element.qualifiedName }} />
             </Code>
           )}
         </div>

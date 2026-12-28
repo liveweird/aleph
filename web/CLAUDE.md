@@ -13,6 +13,7 @@ The measures of the overview, the element list and the element panel: [measures]
 The code map and the picture of what the changes of a file reached: [code-map](../.claude/docs/web/code-map.md).
 Files that keep changing together, on their page and in the element panel: [co-changes](../.claude/docs/web/co-changes.md).
 Asking the element list and the graph with a query, and the editor: [query](../.claude/docs/web/query.md).
+Links from file paths, places and commit ids to the source control: [source-links](../.claude/docs/web/source-links.md).
 
 ## Running it
 

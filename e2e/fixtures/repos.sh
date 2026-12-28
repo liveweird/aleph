@@ -120,6 +120,8 @@ git init --quiet --initial-branch=main empty
 # for: two copies of it, and one large enough that a job of it can be watched and cancelled.
 git clone --quiet --no-hardlinks shared journey
 git clone --quiet --no-hardlinks shared redrawn
+# The journeys follow its links to the source control, which no network of theirs reaches.
+git -C journey remote set-url origin 'git@github.com:Made-Up-Org/Journey.git'
 
 git init --quiet --initial-branch=main large
 part=0

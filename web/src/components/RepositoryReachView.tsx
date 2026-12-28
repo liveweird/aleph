@@ -21,6 +21,7 @@ import EmptyState from "./EmptyState";
 import Facts from "./Facts";
 import LoadingBlock from "./LoadingBlock";
 import ReachPicture from "./ReachPicture";
+import SourcePlace from "./SourcePlace";
 
 /** How many files are offered: the most that one page of the list holds. */
 const OFFERED = 100;
@@ -80,7 +81,7 @@ function FileReach({ file, reach, revisionId }: { file: ReachingFile; reach: Ele
         </Text>
       )}
       <Paper withBorder radius="md" p="sm">
-        <ReachPicture name={file.name} reach={reach} onOpen={selection.open} />
+        <ReachPicture name={file.name} path={file.qualifiedName} reach={reach} onOpen={selection.open} />
       </Paper>
       <Title order={3} size="h5">
         {t("reach.commits")}
@@ -193,7 +194,7 @@ export default function RepositoryReachView({
       )}
       {file && (
         <Text size="xs" c="dimmed">
-          <CodeText text={file.qualifiedName} />
+          <SourcePlace path={file.qualifiedName} />
         </Text>
       )}
       {body()}

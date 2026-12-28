@@ -246,8 +246,6 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Web app
 
-- [new] **Open the source of an element, a place or a commit in the source control,** such as GitHub, at the indexed commit
-  and the exact lines. Aleph never holds the code itself. It does not know yet where a repository is hosted.
 - [new] **Give each element a page with an address of its own.** Everything the panel shows, and what the element holds. The
   panel stays as the quick look on the graph and the map. An element's id changes with every index, so the address needs
   something that does not.

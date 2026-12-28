@@ -9,6 +9,7 @@ type RepositoryCandidateList = components["schemas"]["RepositoryCandidateList"];
 type RepositoryPage = components["schemas"]["RepositoryPage"];
 type RepositoryCreateBody = components["schemas"]["RepositoryCreateRequest"];
 type RepositoryUpdateBody = components["schemas"]["RepositoryUpdateRequest"];
+export type SourceControlBody = components["schemas"]["RepositorySourceControlRequest"];
 type RepositoryListQuery = NonNullable<paths["/api/v1/repositories"]["get"]["parameters"]["query"]>;
 
 /** The problem `type`s of the 409s the contract documents for `createRepository` and `updateRepository`. */
@@ -35,6 +36,10 @@ export function createRepository(body: RepositoryCreateBody): Promise<Repository
 
 export function updateRepository(id: number, body: RepositoryUpdateBody): Promise<void> {
   return voidRequest(`/api/v1/repositories/${id}`, { method: "PUT", body: JSON.stringify(body) });
+}
+
+export function setRepositorySourceControl(id: number, body: SourceControlBody): Promise<void> {
+  return voidRequest(`/api/v1/repositories/${id}/source-control`, { method: "PUT", body: JSON.stringify(body) });
 }
 
 export function deleteRepository(id: number): Promise<void> {

@@ -25,6 +25,7 @@ import ElementName from "./ElementName";
 import Facts, { type Fact } from "./Facts";
 import GraphCategoryGlyph from "./GraphCategoryGlyph";
 import LoadingBlock from "./LoadingBlock";
+import QualifiedName from "./QualifiedName";
 import SourcePlace from "./SourcePlace";
 
 /** The properties that every language answers in the same words, where it answers them. */
@@ -76,7 +77,7 @@ function Details({
   };
 
   const facts: Fact[] = [
-    { label: t("elements.qualifiedName"), value: <CodeText text={element.qualifiedName} /> },
+    { label: t("elements.qualifiedName"), value: <QualifiedName element={element} /> },
     { label: t("elements.kind"), value: elementKindLabel(element.kind), hint: element.kind },
     {
       label: t("elements.drawer.place"),

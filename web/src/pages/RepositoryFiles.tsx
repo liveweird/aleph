@@ -1,4 +1,4 @@
-import { Alert, Anchor, Select, Stack, Table, Text } from "@mantine/core";
+import { Alert, Select, Stack, Table, Text } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
 import { useQuery } from "@tanstack/react-query";
 import { IconFiles } from "@tabler/icons-react";
@@ -93,13 +93,12 @@ function Files({ repositoryId, revisionId }: { repositoryId: number; revisionId:
     return (
       <Table.Tr key={file.path}>
         <Table.Td style={{ minWidth: 240 }}>
-          {elementId === undefined ? (
-            <SourcePlace path={file.path} />
-          ) : (
-            <Anchor component="button" type="button" size="sm" ta="left" onClick={() => selection.open(elementId)}>
-              <SourcePlace path={file.path} />
-            </Anchor>
-          )}
+          <SourcePlace
+            path={file.path}
+            onOpen={elementId === undefined ? undefined : () => selection.open(elementId)}
+            // A submodule is another repository at this path, not a file of this one.
+            linked={file.skipReason !== "SUBMODULE"}
+          />
         </Table.Td>
         <Table.Td>
           <Status file={file} />

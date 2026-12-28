@@ -144,6 +144,8 @@ To link to the source control, the job reads the `url` of the remote `origin` fr
   index jobs.
 - Every signed-in user also sees where each repository is hosted: the address that counts and the one detected. Aleph
   serves no source; who may read it there is for the host to decide.
+- The address and the paths are text from outside, so the web app writes a link only through the checks of
+  [source links](web/source-links.md) "Writing the address", opens it without a referrer and asks the host for nothing.
 - A repository is registered with the location of a candidate with status `OK`, compared as stored; any other is a 409
   (`repository-not-a-candidate`). So the API takes no path of the host and none of its own making, and answers only with
   locations relative to the mounted folder.

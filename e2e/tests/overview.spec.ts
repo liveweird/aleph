@@ -2,6 +2,7 @@
 // answer is counted by hand (../fixtures/shared), and `large`, big enough that a job of it can be
 // watched and cancelled, are this spec's own.
 import type { Page } from "@playwright/test";
+import { admin, call } from "../contract/support.mjs";
 import { dialog, expect, expectScheme, freshRepository, scan, test } from "./helpers";
 
 test.describe.configure({ mode: "default" });
@@ -120,6 +121,37 @@ test("a second index keeps the first readable, and can be cancelled", async ({ a
   await pages(page).getByRole("link", { name: "Elements" }).click();
   await expect(page.getByRole("table", { name: "Elements" }).getByRole("row").nth(1)).toBeVisible();
   await expect(page.getByText("The last index was cancelled")).toBeVisible();
+});
+
+test("a place and a commit lead to the source control, at the indexed commit", async ({ adminPage: page }) => {
+  const { token } = await admin();
+  const { body } = await call("getRepository", { token, params: { id: journey.id }, expect: 200 });
+  const commit: string = body.currentRevision.commit.id;
+  const repository = "https://github.com/Made-Up-Org/Journey";
+  const file = `${repository}/blob/${commit}`;
+  const order = "core/src/main/kotlin/shop/core/Order.kt";
+  // The addresses are read and never followed: the host is not asked for anything.
+  const link = (name: string) => page.getByRole("link", { name, exact: true });
+
+  await page.goto(`/repositories/${journey.id}`);
+  await expect(fact(page, "Source links")).toHaveText(`${repository}GitHub, detected from the origin remote`);
+  const read = link(`Open commit ${commit.slice(0, 10)} in github.com`);
+  await expect(read).toHaveAttribute("href", `${repository}/commit/${commit}`);
+  await expect(read).toHaveAttribute("target", "_blank");
+  await expect(read).toHaveAttribute("rel", "noopener noreferrer");
+
+  await pages(page).getByRole("link", { name: "Files", exact: true }).click();
+  await expect(link(`Open ${order} in github.com`)).toHaveAttribute("href", `${file}/${order}`);
+  const files = page.getByRole("table", { name: "Files" });
+  await expect(files.getByRole("row").filter({ hasText: "vendor/lib" })).toBeVisible();
+  await expect(files.getByRole("row").filter({ hasText: "vendor/lib" }).getByRole("link")).toHaveCount(0);
+
+  await pages(page).getByRole("link", { name: "Elements", exact: true }).click();
+  await page.getByRole("button", { name: /^Filters/ }).click();
+  await page.getByRole("textbox", { name: "Name" }).fill("Order");
+  await page.getByRole("table", { name: "Elements" }).getByRole("button", { name: "Order", exact: true }).click();
+  await dialog(page, "Order");
+  await expect(link(`Open ${order}:3-5 in github.com`)).toHaveAttribute("href", `${file}/${order}#L3-L5`);
 });
 
 for (const scheme of ["light", "dark"] as const) {

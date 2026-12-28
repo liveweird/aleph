@@ -3,12 +3,12 @@ import { Alert, List, Paper, SimpleGrid, Stack, Table, Text, Title } from "@mant
 import { useTranslation } from "react-i18next";
 import type { ResolutionTally, Revision } from "../api/revisions";
 import { useKinds } from "../hooks/useKinds";
-import { shortCommit } from "../utils/commit";
 import { formatDateTime } from "../utils/dateTime";
 import { formatBytes, formatCount, formatShare } from "../utils/format";
 import { CATEGORY_LABELS, DEPENDENCY_LABELS } from "../utils/graphLabels";
 import { CHANGE_NATURE_LABELS, COMMIT_KIND_LABELS, HISTORY_GAP_LABELS, SKIP_REASON_LABELS, UNLISTED_LABELS } from "../utils/indexLabels";
 import CodeText from "./CodeText";
+import CommitRef from "./CommitRef";
 import DataTable from "./DataTable";
 import Facts, { type Fact } from "./Facts";
 import GraphCategoryGlyph from "./GraphCategoryGlyph";
@@ -80,11 +80,7 @@ function Commit({ revision }: { revision: Revision }) {
         items={[
           {
             label: t("indexing.overview.commitId"),
-            value: (
-              <Text span ff="monospace" size="sm" title={commit.id}>
-                {shortCommit(commit.id)}
-              </Text>
-            ),
+            value: <CommitRef commit={commit.id} ff="monospace" size="sm" />,
           },
           { label: t("indexing.overview.summary"), value: <CodeText text={commit.summary} /> },
           { label: t("indexing.overview.committed"), value: formatDateTime(commit.time, i18n.resolvedLanguage) },

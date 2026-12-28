@@ -12,11 +12,11 @@ import { formatCount, formatDecimal } from "../utils/format";
 import { missingChangesLabel, missingGroupLabel, UNMEASURED_LABELS, unmeasured, unreadFiles } from "../utils/measures";
 import { loadErrorMessage } from "../utils/saveError";
 import CertainCount from "./CertainCount";
-import CodeText from "./CodeText";
 import ElementLink from "./ElementLink";
 import ElementPanel from "./ElementPanel";
 import Facts from "./Facts";
 import NotComputed from "./NotComputed";
+import QualifiedName from "./QualifiedName";
 import Score from "./Score";
 import ScoreSpreadView from "./ScoreSpreadView";
 
@@ -64,7 +64,7 @@ function TopElement({
     <Stack gap={2} align="flex-start">
       <ElementLink name={element.name} onOpen={() => onOpen(element.id)} />
       <Text size="xs" c="dimmed">
-        <CodeText text={element.qualifiedName} />
+        <QualifiedName element={element} />
       </Text>
       <Text size="sm">{number(element)}</Text>
     </Stack>
