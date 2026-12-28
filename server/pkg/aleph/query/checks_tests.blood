@@ -1,0 +1,215 @@
+namespace aleph.query
+
+/// Each finding as its code, its feature, what it covers and what it suggests.
+fn findings(text: str) -> str {
+    let query = match try parse(text) {
+        .Ok(found) => found,
+        .Err(found) => return "not read: ${shown_refusal(found)}",
+    }
+    let out: Vec<str> = []
+    for d in check(query, shipped()) {
+        let code = "${d.code}".replace("Code.", "")
+        let feature = match d.feature {
+            .Some(f) => " $f".replace("Feature.", ""),
+            .None => "",
+        }
+        let said = match d.suggestion {
+            .Some(s) => " (${s})",
+            .None => "",
+        }
+        out.push("$code$feature `${covered(text, d.span)}`$said")
+    }
+    std.text.join(out, "; ")
+}
+
+fn assert_findings(text: str, want: str) needs { std.test.Asserts } {
+    let got = findings(text)
+    std.test.assert_eq("$text gave: $got", got, want)
+}
+
+test "the examples check clean" {
+    for example in examples() { assert_findings(example, "") }
+    // The second of the others names a kind of a shipped plugin in every place.
+    for other in others() { assert_findings(other, "") }
+}
+
+test "a property with a set of words equals only one of them, in any casing" {
+    assert_findings(
+        "MATCH (a {category: 'TYPE', origin: 'Generated'}) WHERE a.kind IN ['kotlin.class', 'Kotlin.Object', null] AND a.visibility <> 'Public' AND 'final' = a.abstractness AND a.category <> null RETURN a",
+        "")
+    for word in ["module", "namespace", "file", "type", "extension", "callable", "value"] {
+        assert_findings("MATCH (a) WHERE a.category = '$word' RETURN a", "")
+    }
+    assert_findings("MATCH (a {category: 'class'}) RETURN a", "UnknownValue `'class'`")
+    assert_findings("MATCH (a) WHERE a.category = 'typ' RETURN a", "UnknownValue `'typ'` (type)")
+    assert_findings("MATCH (a) WHERE a.kind <> 'class' RETURN a", "UnknownValue `'class'` (kotlin.class)")
+    assert_findings("MATCH (a) WHERE 'writen' = a.origin RETURN a", "UnknownValue `'writen'` (written)")
+    assert_findings("MATCH (a) WHERE a.visibility IN ['public', 'internal', 'privat'] RETURN a",
+        "UnknownValue `'internal'`; UnknownValue `'privat'` (private)")
+    assert_findings("MATCH (a {abstractness: 'sealed'}) RETURN a", "UnknownValue `'sealed'`")
+    // A part of a word is any text, and so is what has no set of words; a number is a wrong type.
+    assert_findings(
+        "MATCH (a) WHERE a.kind CONTAINS 'clas' AND a.visibility STARTS WITH 'x' AND a.category ENDS WITH 'x' AND a.name = 'x' RETURN a",
+        "")
+    assert_findings("MATCH (a) WHERE a.category < 'x' RETURN a", "")
+    assert_findings("MATCH (a) WHERE a.category = 1 RETURN a", "WrongType TextProperty `1`")
+}
+
+test "a label and an edge type are a neutral word or a kind of a plugin" {
+    assert_findings("MATCH (a:Type|kotlin.class)-[:CALLS|kotlin.implements]->(:`kotlin.object`) RETURN a", "")
+    assert_findings("MATCH (a:tipe) RETURN a", "UnknownLabel `tipe` (type)")
+    assert_findings("MATCH (a:class) RETURN a", "UnknownLabel `class` (kotlin.class)")
+    assert_findings("MATCH (a:kotlin.clas) RETURN a", "UnknownLabel `kotlin.clas` (kotlin.class)")
+    assert_findings("MATCH (a:qqqqqqqq) RETURN a", "UnknownLabel `qqqqqqqq`")
+    assert_findings("MATCH (a)-[:call]->(b) RETURN a", "UnknownEdgeType `call` (calls)")
+    assert_findings("MATCH (a)-[:calls|usestype]->(b) RETURN a", "UnknownEdgeType `usestype` (uses_type)")
+    assert_findings("MATCH (a) WHERE EXISTS { (a)-[:call]->(:qqqqqqqq) } RETURN a",
+        "UnknownEdgeType `call` (calls); UnknownLabel `qqqqqqqq`")
+}
+
+test "a property is one of the table, in a map and in a condition" {
+    assert_findings("MATCH (a {nam: 'x'}) RETURN a", "UnknownProperty `nam` (name)")
+    assert_findings("MATCH (a) WHERE a.fanin > 1 RETURN a", "UnknownProperty `fanin` (fanIn)")
+    assert_findings("MATCH (a) WHERE a.`Qualified` = 'x' RETURN a", "UnknownProperty ``Qualified`` (qualifiedName)")
+    assert_findings("MATCH (a) WHERE a.wat IS NULL OR a.wat2 IN [1] OR a.wat3 CONTAINS 'x' OR a.wat4 RETURN a",
+        "UnknownProperty `wat` (path); UnknownProperty `wat2` (path); UnknownProperty `wat3` (path); UnknownProperty `wat4` (path)")
+}
+
+test "a certainty is one of four words" {
+    for word in ["exact", "container", "candidate", "any"] {
+        assert_findings("MATCH (a)-[{certainty: '$word'}]->(b) RETURN a", "")
+    }
+    assert_findings("MATCH (a)-[{certainty: 'Exact'}]->(b) RETURN a", "UnknownCertainty `'Exact'` (exact)")
+    assert_findings("MATCH (a)-[{certainty: 'sure'}]->(b) RETURN a", "UnknownCertainty `'sure'`")
+}
+
+test "a condition fits the type of its property" {
+    assert_findings(
+        "MATCH (a), (b) WHERE a.size > 1.5 AND a.hotspot = 1 AND a.size = b.lines AND a.name < b.name AND a.test <> b.static AND a.name = null AND a.test = true AND a.size < null AND a.name IN ['x', null] AND a.external IS NULL AND NOT a.mutable RETURN a",
+        "")
+    assert_findings("MATCH (a) WHERE a.name = 1 RETURN a", "WrongType TextProperty `1`")
+    assert_findings("MATCH (a) WHERE 'x' = a.size RETURN a", "WrongType NumberProperty `'x'`")
+    assert_findings("MATCH (a) WHERE a.test = 'true' RETURN a", "WrongType BooleanProperty `'true'`")
+    assert_findings("MATCH (a {size: '3', test: 1, name: true}) RETURN a",
+        "WrongType NumberProperty `'3'`; WrongType BooleanProperty `1`; WrongType TextProperty `true`")
+    assert_findings("MATCH (a) WHERE a.test > false RETURN a", "WrongType BooleanProperty `test`")
+    assert_findings("MATCH (a) WHERE false <= a.test RETURN a", "WrongType BooleanProperty `test`")
+    assert_findings("MATCH (a), (b) WHERE a.test < b.test RETURN a", "WrongType BooleanProperty `test`")
+    assert_findings("MATCH (a), (b) WHERE a.name = b.size RETURN a", "WrongType TextProperty `size`")
+    assert_findings("MATCH (a) WHERE a.size IN [1, '2', 3] RETURN a", "WrongType NumberProperty `'2'`")
+    assert_findings("MATCH (a) WHERE a.size STARTS WITH '1' RETURN a", "WrongType NumberProperty `size`")
+    assert_findings("MATCH (a) WHERE a.name AND a.size RETURN a",
+        "WrongType TextProperty `name`; WrongType NumberProperty `size`")
+}
+
+test "a variable is bound by a MATCH before it is used" {
+    assert_findings("MATCH (first) RETURN frist", "UnknownVariable `frist` (first)")
+    assert_findings("MATCH (a) WHERE b.test RETURN a", "UnknownVariable `b` (a)")
+    assert_findings("MATCH (a) WHERE A.test RETURN a", "UnknownVariable `A` (a)")
+    // A WHERE sees its own clause and those before it.
+    assert_findings("MATCH (a) WHERE b.test MATCH (b) RETURN a", "UnknownVariable `b` (a)")
+    assert_findings("MATCH (a) MATCH (b) WHERE a.test AND b.test RETURN a, b, a", "")
+    assert_findings("MATCH (:type) RETURN *", "NothingReturned `*`")
+    assert_findings("MATCH (:type) WHERE EXISTS { (a) } RETURN *", "NothingReturned `*`")
+}
+
+test "what only an EXISTS binds is its own" {
+    assert_findings("MATCH (a) WHERE EXISTS { (a)-->(b) WHERE b.test AND a.test } RETURN a", "")
+    assert_findings("MATCH (a) WHERE EXISTS { (a)-->(b) } AND b.test RETURN a", "UnknownVariable BoundInExists `b`")
+    assert_findings("MATCH (a) WHERE EXISTS { (a)-->(b) } RETURN b", "UnknownVariable BoundInExists `b`")
+    // The name is free again: for another block and for a later clause, with other labels too.
+    assert_findings(
+        "MATCH (a) WHERE EXISTS { (a)-->(b:type) } AND EXISTS { (a)-->(b:file) } MATCH (b:value) RETURN b", "")
+}
+
+test "a variable keeps the labels of its first mention with some" {
+    assert_findings("MATCH (a:type|file)-->(a), (a:File|TYPE|file) RETURN a", "")
+    assert_findings("MATCH (a)-->(a:type), (a) RETURN a", "")
+    assert_findings("MATCH (a:type), (a:file) RETURN a", "DuplicateVariable `a`")
+    assert_findings("MATCH (a)-->(a:type) MATCH (a:type|file) RETURN a", "DuplicateVariable `a`")
+    assert_findings("MATCH (a:type) WHERE EXISTS { (a:file) } RETURN a", "DuplicateVariable `a`")
+    // Labels given inside a block are gone after it.
+    assert_findings("MATCH (a) WHERE EXISTS { (a:file) } MATCH (a:type) RETURN a", "")
+}
+
+test "contains takes neither bounds nor a certainty, and mixes with no dependency" {
+    assert_findings("MATCH (a)-[:contains]->(b)<-[:CONTAINS*]-(c) RETURN a", "")
+    assert_findings("MATCH (a)-[:contains*1..3]->(b) RETURN a", "Unsupported ContainsBounds `*1..3`")
+    assert_findings("MATCH (a)-[:contains*0..]->(b) RETURN a", "Unsupported ContainsBounds `*0..`")
+    assert_findings("MATCH (a)-[:contains|calls]->(b) RETURN a", "Unsupported ContainsMixed `-[:contains|calls]->`")
+    assert_findings("MATCH (a)-[:depends|contains]->(b) RETURN a", "Unsupported ContainsMixed `-[:depends|contains]->`")
+    assert_findings("MATCH (a)-[:contains {certainty: 'any'}]->(b) RETURN a", "Unsupported ContainsCertainty `'any'`")
+}
+
+test "a path of several steps does not stand inside EXISTS, containment at any depth does" {
+    assert_findings("MATCH (a)-[*]->(b) WHERE EXISTS { (a)-[:contains*]->() } RETURN a", "")
+    assert_findings("MATCH (a) WHERE EXISTS { (a)-[:calls*1..2]->() } RETURN a", "Unsupported PathInExists `*1..2`")
+    assert_findings("MATCH (a) WHERE NOT EXISTS { (a)<-[*]-() } RETURN a", "Unsupported PathInExists `*`")
+}
+
+test "every finding is told, in the order of the text" {
+    assert_findings("MATCH (a:tipe) WHERE c.wat = 1 RETURN d",
+        "UnknownLabel `tipe` (type); UnknownVariable `c` (a); UnknownProperty `wat` (path); UnknownVariable `d` (a)")
+}
+
+fn asks(text: str) -> bool {
+    match try parse("MATCH (x) $text RETURN x") {
+        .Ok(query) => absence(query),
+        .Err(_) => false,
+    }
+}
+
+test "a query asks for what is missing by NOT EXISTS over an edge or by a count that may be 0" {
+    let asking: Vec<str> = [
+        "WHERE NOT EXISTS { (x)<-[:calls]-() }",
+        "WHERE x.test AND NOT (x.static OR EXISTS { (x)-->() })",
+        "WHERE NOT NOT NOT EXISTS { (x)-->() }",
+        "WHERE x.fanIn = 0", "WHERE 0 = x.fanOut", "WHERE x.depIn < 3", "WHERE x.depOut <= 0", "WHERE 1 > x.depIn",
+        "WHERE x.depIn >= 0", "WHERE x.depIn > -1", "WHERE x.depIn <> 5", "WHERE x.depIn < 0.5", "WHERE x.depIn > -0.5",
+        "WHERE x.depIn IN [2, 0]", "WHERE NOT x.depIn > 0", "WHERE NOT x.depIn IN [1, 2]", "WHERE NOT 0 < x.fanIn",
+        "WHERE EXISTS { (x)-->(y) WHERE y.depIn = 0 }",
+        // One dependency edge is enough, and a count inside a block of containment still counts.
+        "WHERE NOT EXISTS { (x)-[:contains]->()-[:calls]->() }",
+        "WHERE NOT EXISTS { (x)-[:contains]->(), (x)-->() }",
+        "WHERE EXISTS { (x)-[:contains]->(m) WHERE m.fanIn = 0 }",
+        "WHERE NOT EXISTS { (x)-[:contains]->(m) WHERE m.depIn > 0 }",
+    ]
+    for text in asking { std.test.assert_eq(text, "${asks(text)}", "true") }
+    let examples = examples()
+    for i in 0..examples.len() { assert absence(parse(examples[i])?) == (i == 3) }
+    let plain: Vec<str> = [
+        "", "WHERE EXISTS { (x)<-[:calls]-() }", "WHERE NOT NOT EXISTS { (x)-->() }", "WHERE NOT EXISTS { (x:type) }",
+        "WHERE NOT EXISTS { (x)-[:contains]->() }", "WHERE NOT EXISTS { (x)<-[:Contains*]-(:file)-[:contains]->() }",
+        "WHERE x.fanIn > 0", "WHERE x.fanIn >= 1", "WHERE x.depIn = 3", "WHERE 0 < x.depIn", "WHERE x.depIn IN [1]",
+        "WHERE NOT x.depIn = 0", "WHERE x.depIn IS NULL", "WHERE x.depIn = null", "WHERE x.size = 0",
+        "WHERE x.unresolved = 0", "WHERE x.depIn = x.depOut", "WHERE x.depIn < -1.5", "WHERE x.name = 'x'",
+    ]
+    for text in plain { std.test.assert_eq(text, "${asks(text)}", "false") }
+    assert absence(parse("MATCH (x {depIn: 0}) RETURN x")?)
+    assert !absence(parse("MATCH (x {depIn: 2, size: 0}) RETURN x")?)
+}
+
+fn read_by(text: str) -> str {
+    let out: Vec<str> = []
+    match try parse(text) {
+        .Ok(query) => {
+            for m in measures(query) { out.push("$m".replace("Measure.", "")) }
+        },
+        .Err(found) => return shown_refusal(found),
+    }
+    std.text.join(out, " ")
+}
+
+test "the measures a query reads are told, each once and in one order" {
+    let examples = examples()
+    assert read_by(examples[2]) == "Complexity Changes"
+    assert read_by("MATCH (a) WHERE a.depIn = 0 RETURN a") == ""
+    assert read_by("MATCH (a) WHERE a.reaching > 1 AND a.changes > 1 AND a.fanOut > 1 AND a.cognitive > 1 RETURN a") ==
+        "Complexity Fan Changes Reach"
+    assert read_by("MATCH (a {hotspot: 1}) RETURN a") == "Complexity Changes"
+    assert read_by("MATCH (a) WHERE a.fanIn IS NULL OR 1 < a.fanOut RETURN a") == "Fan"
+    assert read_by(
+        "MATCH (a) WHERE NOT EXISTS { (a)-->({cognitive: 1}) WHERE a.recentReaching IN [1] } RETURN a") ==
+        "Complexity Reach"
+    assert read_by("MATCH (a) WHERE a.recentChanges > a.size RETURN a") == "Changes"
+}

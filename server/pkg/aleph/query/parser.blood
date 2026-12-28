@@ -1,0 +1,602 @@
+/// A recursive-descent parser. It stops at the first thing it cannot take. Only `NOT`, parentheses
+/// and `EXISTS` make it call itself, and it counts them before it does; everything else is a loop.
+namespace aleph.query
+
+priv struct Parser {
+    /// The last one is `End`, and `at` never passes it.
+    tokens: Vec<Token>,
+    at: u64,
+    depth: u64,
+    in_exists: bool,
+    nodes: u64,
+    /// The variable names so far, to count them.
+    variables: Vec<str>,
+}
+
+/// The query `text` says, or the first thing that keeps it from being one.
+pub fn parse(text: str) -> Query fails { Diagnostic } {
+    let p = Parser { tokens: lex(text)?, at: 0, depth: 0, in_exists: false, nodes: 0, variables: [] }
+    let clauses: Vec<Clause> = []
+    while p.is_word(0, "match") {
+        p.skip()
+        let patterns = patterns(mut p)?
+        let condition = where_clause(mut p)?
+        clauses.push(Clause { patterns, condition })
+    }
+    if clauses.len() == 0 { fail p.unexpected(.ExpectedToken, "MATCH") }
+    if !p.is_word(0, "return") { fail p.unexpected(.ExpectedToken, "RETURN") }
+    p.skip()
+    let returns = returns(mut p)?
+    if !(p.kind(0) is .End) { fail p.unexpected(.ExpectedEnd, "") }
+    Query { clauses, returns }
+}
+
+priv fn Parser.kind(p: Parser, ahead: u64) -> TokenKind {
+    let found = p.tokens.get_view(p.at + ahead)
+    if found is .Some(t) { t.kind } else { .End }
+}
+
+/// Where the token `ahead` of this one is, and the end of the text past the last one.
+priv fn Parser.span(p: Parser, ahead: u64) -> Span {
+    let found = p.tokens.get_view(p.at + ahead)
+    if found is .Some(t) { return t.span }
+    let last = p.tokens.get_view(p.tokens.len() - 1)
+    if last is .Some(t) { t.span } else { Span { line: 1, column: 1, end_line: 1, end_column: 1 } }
+}
+
+/// The text of the token the parser is at.
+priv fn Parser.text(p: Parser) -> str {
+    let found = p.tokens.get_view(p.at)
+    if found is .Some(t) { t.text.clone() } else { "" }
+}
+
+priv fn Parser.skip(mut p: Parser) {
+    if p.at + 1 < p.tokens.len() { p.at += 1 }
+}
+
+/// The token the parser is at, as a name, and on to the next.
+priv fn Parser.take(mut p: Parser) -> Name {
+    let name = Name { text: p.text(), span: p.span(0) }
+    p.skip()
+    name
+}
+
+/// Whether the token `ahead` is this keyword, in any casing. `word` is in lower case.
+priv fn Parser.is_word(p: Parser, ahead: u64, word: str) -> bool {
+    let found = p.tokens.get_view(p.at + ahead)
+    if found is .Some(t) { t.kind is .Word && std.text.lower(t.text) == word } else { false }
+}
+
+/// Whether the token `ahead` can name a variable.
+priv fn Parser.is_variable(p: Parser, ahead: u64) -> bool {
+    let found = p.tokens.get_view(p.at + ahead)
+    if found is .Some(t) { t.kind is .Word && !is_reserved(t.text) } else { false }
+}
+
+/// What a keyword of Cypher that is not taken is refused as.
+priv fn refused_word(word: str) -> Option<Feature> {
+    let w = std.text.lower(word)
+    if w == "create" || w == "merge" || w == "set" || w == "delete" || w == "detach" || w == "remove" ||
+        w == "foreach" || w == "load" {
+        return .Some(.Write)
+    }
+    if w == "call" { return .Some(.Call) }
+    if w == "with" { return .Some(.With) }
+    if w == "unwind" { return .Some(.Unwind) }
+    if w == "union" { return .Some(.Union) }
+    if w == "order" { return .Some(.OrderBy) }
+    if w == "skip" { return .Some(.Skip) }
+    if w == "limit" { return .Some(.Limit) }
+    if w == "optional" { return .Some(.OptionalMatch) }
+    if w == "case" { return .Some(.Case) }
+    if w == "xor" { return .Some(.Xor) }
+    .None
+}
+
+/// A keyword, taken or refused, is no variable.
+priv fn is_reserved(word: str) -> bool {
+    let w = std.text.lower(word)
+    w == "match" || w == "where" || w == "return" || w == "distinct" || w == "and" || w == "or" || w == "not" ||
+        w == "in" || w == "contains" || w == "starts" || w == "ends" || w == "is" || w == "null" || w == "true" ||
+        w == "false" || w == "as" || w == "exists" || refused_word(w).is_some()
+}
+
+/// Whether the token `ahead` is a keyword.
+priv fn Parser.is_keyword(p: Parser, ahead: u64) -> bool {
+    let found = p.tokens.get_view(p.at + ahead)
+    if found is .Some(t) { t.kind is .Word && is_reserved(t.text) } else { false }
+}
+
+/// The error for a keyword written where a variable belongs.
+priv fn Parser.reserved(p: Parser) -> Diagnostic { syntax(.ReservedVariable, p.text(), p.span(0)) }
+
+/// A keyword before a `.` is meant as a variable: say so, not what the keyword is.
+priv fn Parser.refuse_reserved_variable(p: Parser) fails { Diagnostic } {
+    if p.is_keyword(0) && p.kind(1) is .Dot { fail p.reserved() }
+}
+
+/// The error for the token the parser is at, where something else was expected. A thing this
+/// language does not take is named as such, wherever it stands.
+priv fn Parser.unexpected(p: Parser, expected: Feature, subject: str) -> Diagnostic {
+    let span = p.span(0)
+    let kind = p.kind(0)
+    if kind is .Parameter { return unsupported(.Parameter, span) }
+    if kind is .RegexMatch { return unsupported(.Regex, span) }
+    if kind is .Word && refused_word(p.text()) is .Some(what) { return unsupported(what, span) }
+    syntax(expected, subject, span)
+}
+
+/// Past the token of this kind, which must be here. `written` is how it looks.
+priv fn Parser.expect(mut p: Parser, kind: TokenKind, written: str) -> Span fails { Diagnostic } {
+    if p.kind(0) != kind { fail p.unexpected(.ExpectedToken, written) }
+    let span = p.span(0)
+    p.skip()
+    span
+}
+
+/// Whether the token of this kind is here, and past it if it is.
+priv fn Parser.accept(mut p: Parser, kind: TokenKind) -> bool {
+    if p.kind(0) != kind { return false }
+    p.skip()
+    true
+}
+
+priv fn returns(mut p: Parser) -> Returns fails { Diagnostic } {
+    if p.is_word(0, "distinct") { p.skip() }
+    if p.kind(0) is .Star {
+        let span = p.span(0)
+        p.skip()
+        return .All(span)
+    }
+    let names: Vec<Name> = []
+    loop {
+        names.push(returned(mut p)?)
+        if !p.accept(.Comma) { break }
+    }
+    .Variables(names)
+}
+
+priv fn returned(mut p: Parser) -> Name fails { Diagnostic } {
+    if !p.is_variable(0) {
+        if p.kind(0) is .Number | .Text | .LeftBracket | .LeftBrace { fail unsupported(.Projection, p.span(0)) }
+        if p.is_keyword(0) { fail p.reserved() }
+        fail p.unexpected(.ExpectedVariable, "")
+    }
+    if p.kind(1) is .LeftParen { fail unsupported(.Function, p.span(0)) }
+    let name = p.take()
+    if p.kind(0) is .Dot || p.is_word(0, "as") { fail unsupported(.Projection, p.span(0)) }
+    name
+}
+
+priv fn patterns(mut p: Parser) -> Vec<Pattern> fails { Diagnostic } {
+    let out: Vec<Pattern> = []
+    loop {
+        out.push(pattern(mut p)?)
+        if !p.accept(.Comma) { break }
+    }
+    out
+}
+
+priv fn pattern(mut p: Parser) -> Pattern fails { Diagnostic } {
+    if p.is_variable(0) {
+        if p.kind(1) is .Equal && p.kind(2) is .LeftParen { fail unsupported(.PathVariable, p.span(0)) }
+        if p.kind(1) is .LeftParen { fail unsupported(.Function, p.span(0)) }
+    }
+    let first = node(mut p)?
+    let span = first.span
+    let nodes: Vec<Node> = []
+    nodes.push(first)
+    let edges: Vec<Edge> = []
+    while p.kind(0) is .Minus | .Less {
+        edges.push(edge(mut p)?)
+        let next = node(mut p)?
+        span = span.until(next.span)
+        nodes.push(next)
+    }
+    Pattern { nodes, edges, span }
+}
+
+priv fn node(mut p: Parser) -> Node fails { Diagnostic } {
+    let start = p.expect(.LeftParen, "(")?
+    p.nodes += 1
+    if p.nodes > MAX_NODE_PATTERNS { fail too_many(.NodePatterns, start) }
+    let variable: Option<Name> = .None
+    if p.is_variable(0) {
+        let name = p.take()
+        if !p.variables.contains(name.text) {
+            if p.variables.len() >= MAX_VARIABLES { fail too_many(.Variables, name.span) }
+            p.variables.push(name.text.clone())
+        }
+        variable = .Some(name)
+    } else if p.kind(0) is .Quoted {
+        fail syntax(.ExpectedVariable, "", p.span(0))
+    } else if p.kind(0) is .Word && (!p.is_word(0, "where") || p.kind(1) is .Colon | .RightParen | .LeftBrace) {
+        // `(where a.x)` is a WHERE inside the node; `(where:type)` means a variable.
+        fail p.reserved()
+    }
+    let labels = labels(mut p)?
+    let properties: Vec<Entry> = []
+    if p.accept(.LeftBrace) {
+        loop {
+            properties.push(entry(mut p)?)
+            if !p.accept(.Comma) { break }
+        }
+        let _ = p.expect(.RightBrace, "}")?
+    }
+    if p.is_word(0, "where") { fail unsupported(.NodeWhere, p.span(0)) }
+    let end = p.expect(.RightParen, ")")?
+    Node { variable, labels, properties, span: start.until(end) }
+}
+
+priv fn labels(mut p: Parser) -> Vec<Name> fails { Diagnostic } {
+    let out: Vec<Name> = []
+    if !p.accept(.Colon) { return out }
+    loop {
+        out.push(dotted_name(mut p)?)
+        if !p.accept(.Pipe) { break }
+    }
+    if p.kind(0) is .Colon { fail unsupported(.SeveralLabels, p.span(0)) }
+    out
+}
+
+/// A label or an edge type: a name, or two with a dot between them. Keywords are names here.
+priv fn dotted_name(mut p: Parser) -> Name fails { Diagnostic } {
+    let first = name(mut p, .ExpectedName)?
+    if !p.accept(.Dot) { return first }
+    let second = name(mut p, .ExpectedName)?
+    Name { text: "${first.text}.${second.text}", span: first.span.until(second.span) }
+}
+
+priv fn name(mut p: Parser, expected: Feature) -> Name fails { Diagnostic } {
+    if !(p.kind(0) is .Word | .Quoted) { fail p.unexpected(expected, "") }
+    p.take()
+}
+
+priv fn entry(mut p: Parser) -> Entry fails { Diagnostic } {
+    let property = name(mut p, .ExpectedProperty)?
+    let _ = p.expect(.Colon, ":")?
+    Entry { property, value: value(mut p)? }
+}
+
+/// That `-` is here and touches the character `after`.
+priv fn Parser.must_touch(p: Parser, after: u64) fails { Diagnostic } {
+    if !(p.kind(0) is .Minus) { fail p.unexpected(.ExpectedToken, "-") }
+    if !p.touches(after) { fail syntax(.BrokenArrow, "", p.span(0)) }
+}
+
+/// Whether the token the parser is at starts at the character `after`.
+priv fn Parser.touches(p: Parser, after: u64) -> bool {
+    let found = p.tokens.get_view(p.at)
+    if found is .Some(t) { t.from == after } else { false }
+}
+
+/// The character after the token the parser is at.
+priv fn Parser.end_of(p: Parser) -> u64 {
+    let found = p.tokens.get_view(p.at)
+    if found is .Some(t) { t.to } else { 0 }
+}
+
+/// `-->`, `<--`, `-[...]->`, `<-[...]-`. `--` and `<-->` are read to be refused.
+priv fn edge(mut p: Parser) -> Edge fails { Diagnostic } {
+    let start = p.span(0)
+    let incoming = p.kind(0) is .Less
+    if incoming {
+        let head = p.end_of()
+        p.skip()
+        p.must_touch(head)?
+    }
+    let after = p.end_of()
+    p.skip()
+    let body = edge_body(mut p, after)?
+    arrow_end(mut p, start, incoming, move body)?
+}
+
+/// What stands between the two dashes of an arrow, and where the second of them must start.
+priv struct Body {
+    types: Vec<Name>,
+    range: Option<Range>,
+    certainty: Option<Name>,
+    after: u64,
+}
+
+priv fn edge_body(mut p: Parser, after: u64) -> Body fails { Diagnostic } {
+    let body = Body { types: [], range: .None, certainty: .None, after }
+    if !(p.kind(0) is .LeftBracket) { return body }
+    if !p.touches(after) { fail syntax(.BrokenArrow, "", p.span(0)) }
+    p.skip()
+    if p.is_variable(0) { fail unsupported(.EdgeVariable, p.span(0)) }
+    if p.accept(.Colon) {
+        loop {
+            body.types.push(dotted_name(mut p)?)
+            if !p.accept(.Pipe) { break }
+        }
+    }
+    if p.kind(0) is .Star { body.range = .Some(range(mut p)?) }
+    if p.accept(.LeftBrace) { body.certainty = .Some(certainty(mut p)?) }
+    body.after = p.end_of()
+    let _ = p.expect(.RightBracket, "]")?
+    body
+}
+
+priv fn arrow_end(mut p: Parser, start: Span, incoming: bool, move body: Body) -> Edge fails { Diagnostic } {
+    let Body { types, range, certainty, after } = move body
+    let end = p.span(0)
+    let next = p.end_of()
+    p.must_touch(after)?
+    p.skip()
+    let outgoing = false
+    if p.kind(0) is .Greater {
+        if !p.touches(next) { fail syntax(.BrokenArrow, "", p.span(0)) }
+        end = p.span(0)
+        p.skip()
+        outgoing = true
+    }
+    let span = start.until(end)
+    if incoming == outgoing { fail unsupported(.UndirectedEdge, span) }
+    let direction: Direction = if incoming { .Left } else { .Right }
+    Edge { direction, types, range, certainty, span }
+}
+
+/// `*`, `*n`, `*n..`, `*..m`, `*n..m`.
+priv fn range(mut p: Parser) -> Range fails { Diagnostic } {
+    let start = p.span(0)
+    p.skip()
+    let end = start
+    let low: Option<u64> = .None
+    let high: Option<u64> = .None
+    if p.kind(0) is .Number {
+        end = p.span(0)
+        low = .Some(steps(mut p)?)
+    }
+    if p.kind(0) is .DotDot {
+        end = p.span(0)
+        p.skip()
+        if p.kind(0) is .Number {
+            end = p.span(0)
+            high = .Some(steps(mut p)?)
+        }
+    } else {
+        // Without `..` a number is both bounds.
+        if low is .Some(n) { high = .Some(n) }
+    }
+    let span = start.until(end)
+    let min = low ?? 1
+    let max = high ?? MAX_PATH_STEPS
+    if min > 1 { fail unsupported(.LowerBound, span) }
+    if max < min { fail refusal(.BadRange, .None, "", span) }
+    Range { min, max, bounded: low.is_some() || high.is_some(), span }
+}
+
+/// A bound of a range: a whole number no larger than a path may be long.
+priv fn steps(mut p: Parser) -> u64 fails { Diagnostic } {
+    let span = p.span(0)
+    let written = p.text()
+    if written.contains(".") { fail refusal(.BadRange, .None, "", span) }
+    let n: u64 = try { std.num.parse_u64(written)? } catch {
+        std.Malformed { .. } => fail refusal(.BadRange, .None, "", span),
+        std.Overflow {} => fail too_many(.PathSteps, span),
+    }
+    if n > MAX_PATH_STEPS { fail too_many(.PathSteps, span) }
+    p.skip()
+    n
+}
+
+/// The `certainty: '...'}` after the `{` of an edge.
+priv fn certainty(mut p: Parser) -> Name fails { Diagnostic } {
+    let key = name(mut p, .ExpectedProperty)?
+    if key.text != "certainty" {
+        let refused = unsupported(.EdgeProperty, key.span)
+        fail Diagnostic { suggestion: .Some("certainty"), ..refused }
+    }
+    let _ = p.expect(.Colon, ":")?
+    if !(p.kind(0) is .Text) { fail p.unexpected(.ExpectedString, "") }
+    let word = p.take()
+    if p.kind(0) is .Comma { fail unsupported(.EdgeProperty, p.span(0)) }
+    let _ = p.expect(.RightBrace, "}")?
+    word
+}
+
+priv fn where_clause(mut p: Parser) -> Option<Condition> fails { Diagnostic } {
+    if !p.is_word(0, "where") { return .None }
+    p.skip()
+    .Some(disjunction(mut p)?)
+}
+
+/// One level further into the text, refused before the parser goes there.
+priv fn Parser.enter(mut p: Parser) fails { Diagnostic } {
+    if p.depth >= MAX_NESTING { fail too_many(.Nesting, p.span(0)) }
+    p.depth += 1
+}
+
+priv fn disjunction(mut p: Parser) -> Condition fails { Diagnostic } {
+    let first = conjunction(mut p)?
+    if !p.is_word(0, "or") { return first }
+    let parts: Vec<Condition> = []
+    parts.push(first)
+    while p.is_word(0, "or") {
+        p.skip()
+        parts.push(conjunction(mut p)?)
+    }
+    .Or(parts)
+}
+
+priv fn conjunction(mut p: Parser) -> Condition fails { Diagnostic } {
+    let first = negation(mut p)?
+    if !p.is_word(0, "and") { return first }
+    let parts: Vec<Condition> = []
+    parts.push(first)
+    while p.is_word(0, "and") {
+        p.skip()
+        parts.push(negation(mut p)?)
+    }
+    .And(parts)
+}
+
+priv fn negation(mut p: Parser) -> Condition fails { Diagnostic } {
+    p.refuse_reserved_variable()?
+    if !p.is_word(0, "not") { return predicate(mut p)? }
+    p.enter()?
+    p.skip()
+    let inner = negation(mut p)?
+    p.depth -= 1
+    .Not(Box.new(inner))
+}
+
+priv fn predicate(mut p: Parser) -> Condition fails { Diagnostic } {
+    if p.is_word(0, "exists") { return exists(mut p)? }
+    if !(p.kind(0) is .LeftParen) { return comparison(mut p)? }
+    if starts_node(p) { fail unsupported(.PatternPredicate, p.span(0)) }
+    p.enter()?
+    p.skip()
+    let inner = disjunction(mut p)?
+    let _ = p.expect(.RightParen, ")")?
+    p.depth -= 1
+    inner
+}
+
+/// Whether the `(` here can only open a node pattern, never a condition in parentheses.
+priv fn starts_node(p: Parser) -> bool {
+    if p.kind(1) is .Colon | .RightParen { return true }
+    if !p.is_variable(1) { return false }
+    p.kind(2) is .Colon | .LeftBrace || (p.kind(2) is .RightParen && p.kind(3) is .Minus | .Less)
+}
+
+priv fn exists(mut p: Parser) -> Condition fails { Diagnostic } {
+    let word = p.span(0)
+    p.skip()
+    if p.kind(0) is .LeftParen { fail unsupported(.Function, word) }
+    if p.in_exists { fail unsupported(.NestedExists, word) }
+    if !(p.kind(0) is .LeftBrace) { fail p.unexpected(.ExpectedToken, "{") }
+    p.enter()?
+    p.skip()
+    if p.is_word(0, "match") || p.is_word(0, "optional") { fail unsupported(.ExistsMatch, p.span(0)) }
+    p.in_exists = true
+    let patterns = patterns(mut p)?
+    let condition = where_clause(mut p)?
+    let _ = p.expect(.RightBrace, "}")?
+    p.in_exists = false
+    p.depth -= 1
+    .Exists(Box.new(Block { patterns, condition }))
+}
+
+priv fn comparison_of(kind: TokenKind) -> Option<Comparison> {
+    match kind {
+        .Equal => .Some(.Equal),
+        .NotEqual => .Some(.NotEqual),
+        .Less => .Some(.Less),
+        .LessOrEqual => .Some(.LessOrEqual),
+        .Greater => .Some(.Greater),
+        .GreaterOrEqual => .Some(.GreaterOrEqual),
+        .Word | .Quoted | .Text | .Number | .Parameter | .RegexMatch | .LeftParen | .RightParen | .LeftBracket |
+        .RightBracket | .LeftBrace | .RightBrace | .Colon | .Comma | .Dot | .DotDot | .Pipe | .Star | .Minus |
+        .End => .None,
+    }
+}
+
+/// A predicate about one or two properties. One about none is refused: it says nothing of the code.
+priv fn comparison(mut p: Parser) -> Condition fails { Diagnostic } {
+    let start = p.span(0)
+    let left = operand(mut p)?
+    if comparison_of(p.kind(0)) is .Some(op) {
+        p.skip()
+        let right = operand(mut p)?
+        if left is .Value(_) && right is .Value(literal) {
+            fail unsupported(.ConstantCondition, start.until(literal.span))
+        }
+        return .Compare { op, left, right }
+    }
+    let property: PropertyRef = match move left {
+        .Property(found) => found,
+        .Value(literal) => fail unsupported(.ConstantCondition, literal.span),
+    }
+    if p.is_word(0, "contains") {
+        p.skip()
+        return text_match(mut p, .Contains, move property)?
+    }
+    if p.is_word(0, "starts") || p.is_word(0, "ends") {
+        let op: TextOperator = if p.is_word(0, "starts") { .StartsWith } else { .EndsWith }
+        p.skip()
+        if !p.is_word(0, "with") { fail p.unexpected(.ExpectedToken, "WITH") }
+        p.skip()
+        return text_match(mut p, op, move property)?
+    }
+    if p.is_word(0, "in") {
+        p.skip()
+        let values = list(mut p)?
+        return .Member { property, values }
+    }
+    if p.is_word(0, "is") {
+        p.skip()
+        let negated = p.is_word(0, "not")
+        if negated { p.skip() }
+        if !p.is_word(0, "null") { fail p.unexpected(.ExpectedToken, "NULL") }
+        p.skip()
+        return .Null { property, negated }
+    }
+    .Truth(property)
+}
+
+priv fn text_match(mut p: Parser, op: TextOperator, move property: PropertyRef) -> Condition fails { Diagnostic } {
+    if !(p.kind(0) is .Text) { fail p.unexpected(.ExpectedString, "") }
+    .Match { op, property, value: value(mut p)? }
+}
+
+priv fn list(mut p: Parser) -> Vec<Value> fails { Diagnostic } {
+    let _ = p.expect(.LeftBracket, "[")?
+    let out: Vec<Value> = []
+    loop {
+        if out.len() >= MAX_LIST_VALUES { fail too_many(.ListValues, p.span(0)) }
+        out.push(value(mut p)?)
+        if !p.accept(.Comma) { break }
+    }
+    let _ = p.expect(.RightBracket, "]")?
+    out
+}
+
+priv fn operand(mut p: Parser) -> Operand fails { Diagnostic } {
+    p.refuse_reserved_variable()?
+    if !p.is_variable(0) { return .Value(value(mut p)?) }
+    if p.kind(1) is .LeftParen { fail unsupported(.Function, p.span(0)) }
+    let variable = p.take()
+    let _ = p.expect(.Dot, ".")?
+    let property = name(mut p, .ExpectedProperty)?
+    .Property(PropertyRef { variable, property })
+}
+
+priv fn value(mut p: Parser) -> Value fails { Diagnostic } {
+    let start = p.span(0)
+    if p.kind(0) is .Text {
+        let text = p.text()
+        p.skip()
+        return Value { literal: .Text(text), span: start }
+    }
+    if p.kind(0) is .Number { return number_value(mut p, "", start)? }
+    if p.kind(0) is .Minus && p.kind(1) is .Number {
+        p.skip()
+        return number_value(mut p, "-", start)?
+    }
+    let literal: Literal = if p.is_word(0, "true") {
+        .Boolean(true)
+    } else if p.is_word(0, "false") {
+        .Boolean(false)
+    } else if p.is_word(0, "null") {
+        .Null
+    } else {
+        if p.is_variable(0) && p.kind(1) is .LeftParen { fail unsupported(.Function, start) }
+        fail p.unexpected(.ExpectedValue, "")
+    }
+    p.skip()
+    Value { literal, span: start }
+}
+
+/// The number here, after the sign that started at `start`.
+priv fn number_value(mut p: Parser, sign: str, start: Span) -> Value fails { Diagnostic } {
+    let span = start.until(p.span(0))
+    let written = "${sign}${p.text()}"
+    p.skip()
+    if written.contains(".") { return Value { literal: .Decimal(written), span } }
+    let n: i64 = try { std.num.parse_i64(written)? } catch {
+        std.Malformed { .. } | std.Overflow {} => fail syntax(.NumberOutOfRange, "", span),
+    }
+    Value { literal: .Integer(n), span }
+}

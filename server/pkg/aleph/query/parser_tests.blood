@@ -1,0 +1,603 @@
+namespace aleph.query
+
+/// The four queries the language was made for.
+fn examples() -> Vec<str> {
+    [
+        "MATCH (a:type)-[:depends*1..3]->(t:type {name: 'EntityService'}) RETURN a, t",
+        "MATCH (a:type)-[:calls]->(r:type) WHERE r.name ENDS WITH 'Repository' AND NOT a.name ENDS WITH 'Service' RETURN a, r",
+        "MATCH (f:callable) WHERE f.cognitive > 15 AND f.changes > 10 AND f.test = false RETURN f",
+        "MATCH (f:callable) WHERE NOT EXISTS { (f)<-[:calls]-() } RETURN f",
+    ]
+}
+
+/// What the four do not have: other predicates, a certainty, containment, names in backticks,
+/// comments, escapes and a character above U+FFFF.
+fn others() -> Vec<str> {
+    [
+        "MATCH (t:type) WHERE t.external = false AND NOT EXISTS { (t)<-[:depends]-() } RETURN t",
+        r#"MATCH (n:`kotlin.class`|file)-[:contains*]->(m {visibility: 'PUBLIC'})<-[:calls {certainty: 'any'}]-(x) // of
+        /* two */ WHERE m.kind IN ['kotlin.function'] OR x.name STARTS WITH "a\u00e9\uD83D\uDE00😀" AND x.path IS NOT NULL
+        RETURN DISTINCT *"#,
+    ]
+}
+
+/// The code, the feature and the place, such as `Unsupported Limit 1:20-25`.
+fn shown_refusal(d: Diagnostic) -> str {
+    let feature = match d.feature {
+        .Some(what) => " $what".replace("Feature.", ""),
+        .None => "",
+    }
+    let code = "${d.code}".replace("Code.", "")
+    "$code$feature ${d.span.line}:${d.span.column}-${d.span.end_column}"
+}
+
+/// What of `text` a span covers, counted apart from the lexer.
+fn covered(text: str, span: Span) -> str {
+    let out = ""
+    let line: u64 = 1
+    let column: u64 = 1
+    for c in text.chars() {
+        let code: u32 = c
+        let inside = (line > span.line || (line == span.line && column >= span.column)) &&
+            (line < span.end_line || (line == span.end_line && column < span.end_column))
+        if inside { std.text.push_char(mut out, c) }
+        if code == '\n' {
+            line += 1
+            column = 1
+        } else {
+            column += if code > 0xFFFF { 2 } else { 1 }
+        }
+    }
+    out
+}
+
+/// That `text` is refused as `what`, with a span over exactly `over`.
+fn assert_refused(text: str, what: str, over: str) needs { std.test.Asserts } {
+    let got = match try parse(text) {
+        .Ok(_) => "taken",
+        .Err(found) => {
+            let code = "${found.code}".replace("Code.", "")
+            let feature = match found.feature {
+                .Some(f) => " $f".replace("Feature.", ""),
+                .None => "",
+            }
+            "$code$feature over `${covered(text, found.span)}`"
+        },
+    }
+    std.test.assert_eq("$text gave: $got", got, "$what over `$over`")
+}
+
+fn shown_literal(literal: Literal) -> str {
+    match literal {
+        .Text(t) => "'$t'",
+        .Integer(n) => "$n",
+        .Decimal(d) => "dec $d",
+        .Boolean(b) => "$b",
+        .Null => "null",
+    }
+}
+
+fn shown_property(p: PropertyRef) -> str { "${p.variable.text}.${p.property.text}" }
+
+fn shown_operand(operand: Operand) -> str {
+    match operand {
+        .Property(p) => shown_property(p),
+        .Value(v) => shown_literal(v.literal),
+    }
+}
+
+fn shown_names(names: [Name]) -> str {
+    let out: Vec<str> = []
+    for n in names { out.push(n.text.clone()) }
+    std.text.join(out, "|")
+}
+
+fn shown_node(node: Node) -> str {
+    let out = "("
+    if node.variable is .Some(v) { out.push(v.text) }
+    if node.labels.len() > 0 { out.push(":${shown_names(node.labels)}") }
+    for entry in node.properties { out.push(" {${entry.property.text} ${shown_literal(entry.value.literal)}}") }
+    "$out)"
+}
+
+fn shown_edge(edge: Edge) -> str {
+    let body = shown_names(edge.types)
+    if edge.range is .Some(r) { body.push(if r.bounded { " *${r.min}..${r.max}" } else { " *" }) }
+    if edge.certainty is .Some(word) { body.push(" {${word.text}}") }
+    if edge.direction is .Right { "-[$body]->" } else { "<-[$body]-" }
+}
+
+fn shown_patterns(patterns: [Pattern]) -> str {
+    let out: Vec<str> = []
+    for pattern in patterns {
+        let text = ""
+        for i in 0..pattern.nodes.len() {
+            if i > 0 { text.push(shown_edge(pattern.edges[i - 1])) }
+            text.push(shown_node(pattern.nodes[i]))
+        }
+        out.push(text)
+    }
+    std.text.join(out, ", ")
+}
+
+fn shown_parts(parts: [Condition]) -> str {
+    let out: Vec<str> = []
+    for part in parts { out.push(shown_condition(part)) }
+    std.text.join(out, " ")
+}
+
+fn shown_condition(condition: Condition) -> str {
+    match condition {
+        .Or(parts) => "(or ${shown_parts(parts)})",
+        .And(parts) => "(and ${shown_parts(parts)})",
+        .Not(inner) => "(not ${shown_condition(inner.view())})",
+        .Exists(boxed) => {
+            let block = boxed.view()
+            let inside = shown_patterns(block.patterns)
+            if block.condition is .Some(w) { inside.push(" where ${shown_condition(w)}") }
+            "(exists $inside)"
+        },
+        .Compare { op, left, right } => {
+            let sign = "$op".replace("Comparison.", "")
+            "($sign ${shown_operand(left)} ${shown_operand(right)})"
+        },
+        .Member { property, values } => {
+            let out: Vec<str> = []
+            for v in values { out.push(shown_literal(v.literal)) }
+            "(in ${shown_property(property)} ${std.text.join(out, " ")})"
+        },
+        .Match { op, property, value } => {
+            let sign = "$op".replace("TextOperator.", "")
+            "($sign ${shown_property(property)} ${shown_literal(value.literal)})"
+        },
+        .Null { property, negated } => {
+            let word = if negated { "present" } else { "absent" }
+            "($word ${shown_property(property)})"
+        },
+        .Truth(property) => shown_property(property),
+    }
+}
+
+fn shown(query: Query) -> str {
+    let out = ""
+    for clause in query.clauses {
+        out.push("MATCH ${shown_patterns(clause.patterns)} ")
+        if clause.condition is .Some(w) { out.push("WHERE ${shown_condition(w)} ") }
+    }
+    match query.returns {
+        .All(_) => out.push("RETURN *"),
+        .Variables(names) => out.push("RETURN ${shown_names(names)}"),
+    }
+    out
+}
+
+/// That `WHERE text` reads as `tree`.
+fn assert_condition(text: str, tree: str) needs { std.test.Asserts } {
+    let query = "MATCH (a), (b) WHERE $text RETURN a"
+    let got = match try parse(query) {
+        .Ok(found) => shown(found),
+        .Err(found) => shown_refusal(found),
+    }
+    std.test.assert_eq("$text gave: $got", got, "MATCH (a), (b) WHERE $tree RETURN a")
+}
+
+fn assert_reads(text: str, tree: str) needs { std.test.Asserts } {
+    let got = match try parse(text) {
+        .Ok(found) => shown(found),
+        .Err(found) => shown_refusal(found),
+    }
+    std.test.assert_eq("$text gave: $got", got, tree)
+}
+
+test "clauses, patterns and what is returned" {
+    assert_reads("MATCH (a) RETURN a", "MATCH (a) RETURN a")
+    assert_reads("match () return distinct *", "MATCH () RETURN *")
+    assert_reads("MATCH (a), (b)-->(a) MATCH (c)<--(a) RETURN a, b, c",
+        "MATCH (a), (b)-[]->(a) MATCH (c)<-[]-(a) RETURN a|b|c")
+    assert_reads("MATCH (a)-[]->(b)<-[]-(c)-->(d) RETURN *", "MATCH (a)-[]->(b)<-[]-(c)-[]->(d) RETURN *")
+}
+
+test "labels and edge types are names with at most one dot, keywords and backticks included" {
+    assert_reads("MATCH (:type|kotlin.class|`kotlin.object`) RETURN *", "MATCH (:type|kotlin.class|kotlin.object) RETURN *")
+    assert_reads("MATCH (a)-[:calls|kotlin.implements|contains]->(:set|return) RETURN a",
+        "MATCH (a)-[calls|kotlin.implements|contains]->(:set|return) RETURN a")
+    assert_reads("MATCH (a)<-[:`x y`]-(:Type) RETURN a", "MATCH (a)<-[x y]-(:Type) RETURN a")
+}
+
+test "ranges" {
+    let cases: Vec<(str, str)> = [
+        ("*", " *"), ("*..", " *"), ("*0", " *0..0"), ("*1", " *1..1"), ("*0..", " *0..10"), ("*1..", " *1..10"),
+        ("*..3", " *1..3"), ("*1..3", " *1..3"), ("*0..10", " *0..10"),
+    ]
+    for case in cases {
+        assert_reads("MATCH (a)-[${case.0}]->(b) RETURN a", "MATCH (a)-[${case.1}]->(b) RETURN a")
+        assert_reads("MATCH (a)-[:calls${case.0}]->(b) RETURN a", "MATCH (a)-[calls${case.1}]->(b) RETURN a")
+    }
+}
+
+test "the certainty of an edge and the properties of a node" {
+    assert_reads("MATCH (a)-[:calls*1..2 {certainty: 'any'}]->(b) RETURN a",
+        "MATCH (a)-[calls *1..2 {any}]->(b) RETURN a")
+    assert_reads("MATCH (a)<-[{certainty: \"candidate\"}]-(b) RETURN a", "MATCH (a)<-[ {candidate}]-(b) RETURN a")
+    assert_reads(
+        "MATCH (a:type {name: 'x', `size`: 3, lines: -4, hotspot: -0.5, test: true, static: FALSE, path: null}) RETURN a",
+        "MATCH (a:type {name 'x'} {size 3} {lines -4} {hotspot dec -0.5} {test true} {static false} {path null}) RETURN a")
+}
+
+test "OR binds less than AND, and AND less than NOT" {
+    assert_condition("a.x = 1 OR a.y = 2 AND NOT a.z = 3 OR a.test",
+        "(or (Equal a.x 1) (and (Equal a.y 2) (not (Equal a.z 3))) a.test)")
+    assert_condition("(a.x = 1 OR a.y = 2) AND a.z = 3", "(and (or (Equal a.x 1) (Equal a.y 2)) (Equal a.z 3))")
+    assert_condition("a.x and a.y AnD a.z", "(and a.x a.y a.z)")
+    assert_condition("NOT NOT a.x", "(not (not a.x))")
+    assert_condition("not ((a.x))", "(not a.x)")
+}
+
+test "every predicate" {
+    assert_condition("a.x = b.x", "(Equal a.x b.x)")
+    assert_condition("a.x <> 'y'", "(NotEqual a.x 'y')")
+    assert_condition("a.x != 1.5", "(NotEqual a.x dec 1.5)")
+    assert_condition("a.x<-1", "(Less a.x -1)")
+    assert_condition("1 <= a.x", "(LessOrEqual 1 a.x)")
+    assert_condition("a.x > - 2", "(Greater a.x -2)")
+    assert_condition("a.x >= -9223372036854775808", "(GreaterOrEqual a.x -9223372036854775808)")
+    assert_condition("a.x IN [1, 'b', true, null]", "(in a.x 1 'b' true null)")
+    assert_condition("a.x contains 'y'", "(Contains a.x 'y')")
+    assert_condition("a.x STARTS WITH 'y'", "(StartsWith a.x 'y')")
+    assert_condition("a.x ends with 'y'", "(EndsWith a.x 'y')")
+    assert_condition("a.x IS NULL", "(absent a.x)")
+    assert_condition("a.x is not null", "(present a.x)")
+    assert_condition("a.`fanIn` = 0", "(Equal a.fanIn 0)")
+}
+
+test "EXISTS holds patterns and a condition of their own" {
+    assert_condition("EXISTS { (a)-->(c) }", "(exists (a)-[]->(c))")
+    assert_condition("NOT EXISTS {(a)<-[:calls]-(), (b:type)-[:contains*]->(c) WHERE c.test OR (a.x = 1)}",
+        "(not (exists (a)<-[calls]-(), (b:type)-[contains *]->(c) where (or c.test (Equal a.x 1))))")
+    assert_condition("EXISTS { (a) } AND EXISTS { (b) }", "(and (exists (a)) (exists (b)))")
+}
+
+test "what this language does not take is refused by name, at its place" {
+    let cases: Vec<(str, str, str)> = [
+        ("CREATE (a) RETURN a", "Unsupported Write", "CREATE"),
+        ("MATCH (a) merge (b) RETURN a", "Unsupported Write", "merge"),
+        ("MATCH (a) SET a.x = 1", "Unsupported Write", "SET"),
+        ("MATCH (a) DELETE a", "Unsupported Write", "DELETE"),
+        ("MATCH (a) DETACH DELETE a", "Unsupported Write", "DETACH"),
+        ("MATCH (a) REMOVE a.x", "Unsupported Write", "REMOVE"),
+        ("MATCH (a) FOREACH", "Unsupported Write", "FOREACH"),
+        ("LOAD CSV", "Unsupported Write", "LOAD"),
+        ("CALL db.labels()", "Unsupported Call", "CALL"),
+        ("MATCH (a) WITH a RETURN a", "Unsupported With", "WITH"),
+        ("UNWIND [1] AS x", "Unsupported Unwind", "UNWIND"),
+        ("MATCH (a) RETURN a UNION MATCH (b) RETURN b", "Unsupported Union", "UNION"),
+        ("MATCH (a) RETURN a ORDER BY a.name", "Unsupported OrderBy", "ORDER"),
+        ("MATCH (a) RETURN a SKIP 2", "Unsupported Skip", "SKIP"),
+        ("MATCH (a) RETURN a LIMIT 5", "Unsupported Limit", "LIMIT"),
+        ("MATCH (a) OPTIONAL MATCH (a)-->(b) RETURN a", "Unsupported OptionalMatch", "OPTIONAL"),
+        ("MATCH (a) WHERE CASE a.x END RETURN a", "Unsupported Case", "CASE"),
+        ("MATCH (a) WHERE a.x XOR a.y RETURN a", "Unsupported Xor", "XOR"),
+        ("MATCH (a) WHERE a.x = $$p RETURN a", "Unsupported Parameter", "$$p"),
+        ("MATCH (a $$props) RETURN a", "Unsupported Parameter", "$$props"),
+        ("MATCH (a) WHERE toLower(a.x) = 'a' RETURN a", "Unsupported Function", "toLower"),
+        ("MATCH (a) WHERE a.x = toLower('A') RETURN a", "Unsupported Function", "toLower"),
+        ("MATCH (a {name: f('A')}) RETURN a", "Unsupported Function", "f"),
+        ("MATCH (a) WHERE exists(a.x) RETURN a", "Unsupported Function", "exists"),
+        ("MATCH (a) RETURN count(a)", "Unsupported Function", "count"),
+        ("MATCH shortestPath((a)-->(b)) RETURN a", "Unsupported Function", "shortestPath"),
+        ("MATCH p = (a)-->(b) RETURN a", "Unsupported PathVariable", "p"),
+        ("MATCH (a)-[r]->(b) RETURN a", "Unsupported EdgeVariable", "r"),
+        ("MATCH (a)-[r:calls]->(b) RETURN a", "Unsupported EdgeVariable", "r"),
+        ("MATCH (a)--(b) RETURN a", "Unsupported UndirectedEdge", "--"),
+        ("MATCH (a)-[:calls]-(b) RETURN a", "Unsupported UndirectedEdge", "-[:calls]-"),
+        ("MATCH (a)<-->(b) RETURN a", "Unsupported UndirectedEdge", "<-->"),
+        ("MATCH (a) RETURN a.name", "Unsupported Projection", "."),
+        ("MATCH (a) RETURN a AS b", "Unsupported Projection", "AS"),
+        ("MATCH (a) RETURN 1", "Unsupported Projection", "1"),
+        ("MATCH (a) WHERE a.name =~ 'x.*' RETURN a", "Unsupported Regex", "=~"),
+        ("MATCH (a) WHERE EXISTS { (a) WHERE EXISTS { (a) } } RETURN a", "Unsupported NestedExists", "EXISTS"),
+        ("MATCH (a) WHERE EXISTS { MATCH (a)-->(b) } RETURN a", "Unsupported ExistsMatch", "MATCH"),
+        ("MATCH (a) WHERE EXISTS { OPTIONAL MATCH (a) } RETURN a", "Unsupported ExistsMatch", "OPTIONAL"),
+        ("MATCH (a) WHERE (a)-->(:type) RETURN a", "Unsupported PatternPredicate", "("),
+        ("MATCH (a) WHERE NOT (a)<--() RETURN a", "Unsupported PatternPredicate", "("),
+        ("MATCH (a) WHERE ((:type)-->(a)) RETURN a", "Unsupported PatternPredicate", "("),
+        ("MATCH (a) WHERE (a {x: 1})-->() RETURN a", "Unsupported PatternPredicate", "("),
+        ("MATCH (a) WHERE () RETURN a", "Unsupported PatternPredicate", "("),
+        ("MATCH (a:type:callable) RETURN a", "Unsupported SeveralLabels", ":"),
+        ("MATCH (a WHERE a.x) RETURN a", "Unsupported NodeWhere", "WHERE"),
+        ("MATCH (a)-[:calls {weight: 'x'}]->(b) RETURN a", "Unsupported EdgeProperty", "weight"),
+        ("MATCH (a)-[{certainty: 'any', x: 1}]->(b) RETURN a", "Unsupported EdgeProperty", ","),
+        ("MATCH (a) WHERE 1 = 1 RETURN a", "Unsupported ConstantCondition", "1 = 1"),
+        ("MATCH (a) WHERE 'a' <> 'b' RETURN a", "Unsupported ConstantCondition", "'a' <> 'b'"),
+        ("MATCH (a) WHERE true RETURN a", "Unsupported ConstantCondition", "true"),
+        ("MATCH (a) WHERE 'a' IN ['a'] RETURN a", "Unsupported ConstantCondition", "'a'"),
+        ("MATCH (a) WHERE 'ab' CONTAINS 'a' RETURN a", "Unsupported ConstantCondition", "'ab'"),
+        ("MATCH (a) WHERE null IS NULL RETURN a", "Unsupported ConstantCondition", "null"),
+        ("MATCH (a)-[*2]->(b) RETURN a", "Unsupported LowerBound", "*2"),
+        ("MATCH (a)-[*2..3]->(b) RETURN a", "Unsupported LowerBound", "*2..3"),
+        ("MATCH (a)-[*3..]->(b) RETURN a", "Unsupported LowerBound", "*3.."),
+    ]
+    for case in cases { assert_refused(case.0, case.1, case.2) }
+}
+
+test "a range ends no earlier than it starts and is written in whole numbers" {
+    assert_refused("MATCH (a)-[*..0]->(b) RETURN a", "BadRange", "*..0")
+    assert_refused("MATCH (a)-[*1..0]->(b) RETURN a", "BadRange", "*1..0")
+    assert_refused("MATCH (a)-[*1.5]->(b) RETURN a", "BadRange", "1.5")
+    assert_refused("MATCH (a)-[*1..2.5]->(b) RETURN a", "BadRange", "2.5")
+}
+
+test "what is not the grammar is refused with what was expected" {
+    let cases: Vec<(str, str, str)> = [
+        ("", "Syntax ExpectedToken", ""),
+        ("RETURN a", "Syntax ExpectedToken", "RETURN"),
+        ("MATCH (a)", "Syntax ExpectedToken", ""),
+        ("MATCH (a) WHERE a.x", "Syntax ExpectedToken", ""),
+        ("MATCH (a) b RETURN a", "Syntax ExpectedToken", "b"),
+        ("MATCH a RETURN a", "Syntax ExpectedToken", "a"),
+        ("MATCH (a b) RETURN a", "Syntax ExpectedToken", "b"),
+        ("MATCH (`a`) RETURN a", "Syntax ExpectedVariable", "`a`"),
+        ("MATCH (a:) RETURN a", "Syntax ExpectedName", ")"),
+        ("MATCH (a:x.) RETURN a", "Syntax ExpectedName", ")"),
+        ("MATCH (a:x|) RETURN a", "Syntax ExpectedName", ")"),
+        ("MATCH (a)-[:]->(b) RETURN a", "Syntax ExpectedName", "]"),
+        ("MATCH (a {}) RETURN a", "Syntax ExpectedProperty", "}"),
+        ("MATCH (a {x 1}) RETURN a", "Syntax ExpectedToken", "1"),
+        ("MATCH (a {x: }) RETURN a", "Syntax ExpectedValue", "}"),
+        ("MATCH (a {x: y}) RETURN a", "Syntax ExpectedValue", "y"),
+        ("MATCH (a {x: [1]}) RETURN a", "Syntax ExpectedValue", "["),
+        ("MATCH (a)-[{certainty: any}]->(b) RETURN a", "Syntax ExpectedString", "any"),
+        ("MATCH (a)->(b) RETURN a", "Syntax ExpectedToken", ">"),
+        ("MATCH (a)-(b) RETURN a", "Syntax ExpectedToken", "("),
+        ("MATCH (a)<(b) RETURN a", "Syntax ExpectedToken", "("),
+        ("MATCH (a)- ->(b) RETURN a", "Syntax BrokenArrow", "-"),
+        ("MATCH (a)-/**/->(b) RETURN a", "Syntax BrokenArrow", "-"),
+        ("MATCH (a)- >(b) RETURN a", "Syntax ExpectedToken", ">"),
+        ("MATCH (a)-- >(b) RETURN a", "Syntax BrokenArrow", ">"),
+        ("MATCH (a)< -(b) RETURN a", "Syntax BrokenArrow", "-"),
+        ("MATCH (a)<- [:calls]-(b) RETURN a", "Syntax BrokenArrow", "["),
+        ("MATCH (a)- [:calls]->(b) RETURN a", "Syntax BrokenArrow", "["),
+        ("MATCH (a)-[:calls] ->(b) RETURN a", "Syntax BrokenArrow", "-"),
+        ("MATCH (a)-[:calls]- >(b) RETURN a", "Syntax BrokenArrow", ">"),
+        ("MATCH (a)-[:calls->(b) RETURN a", "Syntax ExpectedToken", "-"),
+        ("MATCH (a) WHERE a RETURN a", "Syntax ExpectedToken", "RETURN"),
+        ("MATCH (a) WHERE a. RETURN", "Syntax ExpectedToken", ""),
+        ("MATCH (a) WHERE a.1 = 1 RETURN a", "Syntax ExpectedProperty", "1"),
+        ("MATCH (a) WHERE a.x = RETURN a", "Syntax ExpectedValue", "RETURN"),
+        ("MATCH (a) WHERE a.x IN 1 RETURN a", "Syntax ExpectedToken", "1"),
+        ("MATCH (a) WHERE a.x IN [] RETURN a", "Syntax ExpectedValue", "]"),
+        ("MATCH (a) WHERE a.x IN [1 RETURN a", "Syntax ExpectedToken", "RETURN"),
+        ("MATCH (a) WHERE a.x CONTAINS 1 RETURN a", "Syntax ExpectedString", "1"),
+        ("MATCH (a) WHERE a.x STARTS 'y' RETURN a", "Syntax ExpectedToken", "'y'"),
+        ("MATCH (a) WHERE a.x IS 1 RETURN a", "Syntax ExpectedToken", "1"),
+        ("MATCH (a) WHERE (a.x = 1 RETURN a", "Syntax ExpectedToken", "RETURN"),
+        ("MATCH (a) WHERE EXISTS (a) RETURN a", "Unsupported Function", "EXISTS"),
+        ("MATCH (a) WHERE EXISTS a RETURN a", "Syntax ExpectedToken", "a"),
+        ("MATCH (a) WHERE EXISTS { (a) RETURN a", "Syntax ExpectedToken", "RETURN"),
+        ("MATCH (a) WHERE a.x = 9223372036854775808 RETURN a", "Syntax NumberOutOfRange", "9223372036854775808"),
+        ("MATCH (a) WHERE a.x = -9223372036854775809 RETURN a", "Syntax NumberOutOfRange", "-9223372036854775809"),
+        ("MATCH (a) RETURN", "Syntax ExpectedVariable", ""),
+        ("MATCH (a) RETURN a,", "Syntax ExpectedVariable", ""),
+        ("MATCH (a) RETURN *, a", "Syntax ExpectedEnd", ","),
+        ("MATCH (a) RETURN a b", "Syntax ExpectedEnd", "b"),
+        ("MATCH (a) RETURN a MATCH (b)", "Syntax ExpectedEnd", "MATCH"),
+    ]
+    for case in cases { assert_refused(case.0, case.1, case.2) }
+}
+
+test "a keyword cannot name a variable, and is named as reserved" {
+    let cases: Vec<(str, str)> = [
+        ("MATCH (order:type) RETURN order", "order"),
+        ("MATCH (call:callable) RETURN call", "call"),
+        ("MATCH (Set) RETURN a", "Set"),
+        ("MATCH (return) RETURN a", "return"),
+        ("MATCH (where:type) RETURN a", "where"),
+        ("MATCH (where) RETURN a", "where"),
+        ("MATCH (a)-->(limit {name: 'x'}) RETURN a", "limit"),
+        ("MATCH (a) WHERE EXISTS { (a)-->(end:type), (skip) } RETURN a", "skip"),
+        ("MATCH (a) RETURN order", "order"),
+        ("MATCH (a) RETURN a, call", "call"),
+        ("MATCH (a) WHERE order.size > 1 RETURN a", "order"),
+        ("MATCH (a) WHERE a.size > load.size RETURN a", "load"),
+        ("MATCH (a) WHERE (set.test) RETURN a", "set"),
+        ("MATCH (a) WHERE not.test RETURN a", "not"),
+        ("MATCH (a) WHERE NOT exists.test RETURN a", "exists"),
+    ]
+    for case in cases {
+        assert_refused(case.0, "Syntax ReservedVariable", case.1)
+        match try parse(case.0) {
+            .Ok(_) => assert false,
+            .Err(found) => assert found.subject == .Some(case.1.clone()),
+        }
+    }
+    // After `:` and after `.` a keyword is a name.
+    assert taken("MATCH (a:order)-[:set]->(b {limit: 1}) WHERE a.call = 1 RETURN a")
+}
+
+test "a refusal says what was expected, and suggests certainty for another edge property" {
+    match try parse("MATCH (a RETURN a") {
+        .Ok(_) => assert false,
+        .Err(found) => assert found.subject == .Some(")") && found.message == "expected `)`",
+    }
+    match try parse("MATCH (a)-[{Certainty: 'any'}]->(b) RETURN a") {
+        .Ok(_) => assert false,
+        .Err(found) => assert found.suggestion == .Some("certainty"),
+    }
+}
+
+test "a place on a later line and after a character of two units" {
+    match try parse("MATCH (a {name: '😀'})\r\n  LIMIT 1") {
+        .Ok(_) => assert false,
+        .Err(found) => assert found.span == Span { line: 2, column: 3, end_line: 2, end_column: 8 },
+    }
+    match try parse("MATCH (a {name: '😀'}) LIMIT 1") {
+        .Ok(_) => assert false,
+        .Err(found) => assert found.span == Span { line: 1, column: 24, end_line: 1, end_column: 29 },
+    }
+    // A node spans from its first parenthesis to its last.
+    let query = parse("MATCH (a:`😀`)\n-->(bb) RETURN a")?
+    let pattern = query.clauses[0].patterns[0].clone()
+    assert pattern.nodes[0].span == Span { line: 1, column: 7, end_line: 1, end_column: 15 }
+    assert pattern.edges[0].span == Span { line: 2, column: 1, end_line: 2, end_column: 4 }
+    assert pattern.span == Span { line: 1, column: 7, end_line: 2, end_column: 8 }
+}
+
+/// `count` node patterns in one pattern, or with each its own variable.
+fn chain(count: u64, named: bool) -> str {
+    let nodes: Vec<str> = []
+    for i in 0..count {
+        nodes.push(if named { "(v$i)" } else { "()" })
+    }
+    std.text.join(nodes, "-->")
+}
+
+test "the node patterns and the variables of a query are counted, those inside EXISTS included" {
+    assert taken("MATCH ${chain(MAX_NODE_PATTERNS, false)} RETURN *")
+    assert_refused("MATCH ${chain(MAX_NODE_PATTERNS + 1, false)} RETURN *", "TooMany NodePatterns", "(")
+    assert_refused("MATCH ${chain(MAX_NODE_PATTERNS, false)} WHERE EXISTS { () } RETURN *", "TooMany NodePatterns", "(")
+
+    assert taken("MATCH ${chain(MAX_VARIABLES, true)} RETURN *")
+    // One name, however often it is written, is one variable.
+    assert taken("MATCH ${std.text.repeat("(a)-->", 15)}(a) RETURN a")
+    assert MAX_VARIABLES == MAX_NODE_PATTERNS
+}
+
+fn nested(depth: u64, open: str, close: str) -> str {
+    "MATCH (a) WHERE ${std.text.repeat(open, depth)}a.test${std.text.repeat(close, depth)} RETURN a"
+}
+
+fn is_too_deep(text: str) -> bool {
+    match try parse(text) {
+        .Ok(_) => false,
+        .Err(found) => found.code is .TooMany && found.feature is .Some(.Nesting),
+    }
+}
+
+test "NOT, parentheses and EXISTS go only so deep" {
+    for pair in [("NOT ", ""), ("(", ")")] {
+        assert taken(nested(MAX_NESTING, pair.0, pair.1))
+        assert is_too_deep(nested(MAX_NESTING + 1, pair.0, pair.1))
+    }
+    assert_refused(nested(MAX_NESTING + 1, "(", ")"), "TooMany Nesting", "(")
+    let inside = "EXISTS { (a) WHERE a.test }"
+    assert taken(nested(MAX_NESTING - 1, "NOT ", "").replace("a.test", inside))
+    assert is_too_deep(nested(MAX_NESTING, "NOT ", "").replace("a.test", inside))
+    // Two that follow each other are no deeper than one.
+    let one = "${std.text.repeat("(", 20)}a.x${std.text.repeat(")", 20)}"
+    assert taken("MATCH (a) WHERE $one AND $one RETURN a")
+}
+
+test "a list holds only so many values" {
+    let values: Vec<str> = []
+    for i in 0..MAX_LIST_VALUES { values.push("$i") }
+    let list = std.text.join(values, ",")
+    assert taken("MATCH (a) WHERE a.x IN [$list] RETURN a")
+    assert_refused("MATCH (a) WHERE a.x IN [$list, 99] RETURN a", "TooMany ListValues", "99")
+}
+
+test "a path takes only so many steps" {
+    assert taken("MATCH (a)-[*..10]->(b) RETURN a")
+    assert_refused("MATCH (a)-[*..11]->(b) RETURN a", "TooMany PathSteps", "11")
+    assert_refused("MATCH (a)-[*11]->(b) RETURN a", "TooMany PathSteps", "11")
+    assert_refused("MATCH (a)-[*..99999999999999999999]->(b) RETURN a", "TooMany PathSteps", "99999999999999999999")
+}
+
+fn taken(text: str) -> bool {
+    let read = try parse(text)
+    read.is_ok()
+}
+
+/// Reads `text` and, when it is a query, everything else there is to do with one. Nothing of it may
+/// trap; whatever comes back has a place inside the text or just after it.
+fn read_whatever(vocabulary: Vocabulary, text: str) {
+    match try parse(text) {
+        .Ok(query) => {
+            let found = check(query, vocabulary)
+            for d in found { assert d.span.line >= 1 && d.span.column >= 1 }
+            let _ = absence(query)
+            let _ = measures(query)
+        },
+        .Err(found) => {
+            assert found.span.line >= 1 && found.span.column >= 1
+            assert found.span.end_line >= found.span.line
+            assert found.message != ""
+        },
+    }
+}
+
+fn shipped() -> Vocabulary { Vocabulary.new(aleph.plugins.all().view_of()) }
+
+test "every beginning and every end of the examples is read without a trap" {
+    let vocabulary = shipped()
+    let all = examples()
+    for other in others() { all.push(other.clone()) }
+    for example in all {
+        let prefix = ""
+        for c in example.chars() {
+            std.text.push_char(mut prefix, c)
+            read_whatever(vocabulary, prefix)
+        }
+        let suffix = ""
+        let chars: Vec<std.text.Char> = []
+        for c in example.chars() { chars.push(c) }
+        chars.reverse()
+        for c in chars {
+            suffix = "${std.text.from_scalar(c)}$suffix"
+            read_whatever(vocabulary, suffix)
+        }
+    }
+}
+
+test "hostile text is read without a trap" {
+    let vocabulary = shipped()
+    let cases: Vec<str> = [
+        "", " ", "\n\n\n", "\u{0}", "\u{feff}MATCH (a) RETURN a", "😀", "'", "\"", "`", "\\", "$$", "/", "/*", "/**",
+        "'\\", "'\\u", "'\\uD800", "'\\uD800\\", "'\\uD800\\u", "'\\uD800\\uD800'", "'\\uFFFF'", "\"\\uDFFF\"",
+        "MATCH", "MATCH (", "MATCH (a)-", "MATCH (a)<", "MATCH (a)-[", "MATCH (a)-[*", "MATCH (a)-[*1..",
+        "MATCH (a {", "MATCH (a) WHERE", "MATCH (a) WHERE NOT", "MATCH (a) WHERE EXISTS {", "MATCH (a) WHERE a.x IN [",
+        "MATCH (a) WHERE a.x = -", "MATCH (a) WHERE a.x = 1.", "MATCH (a) WHERE a.x = .5 RETURN a",
+        "MATCH (a) WHERE a.size = ${std.text.repeat("9", 1_900)} RETURN a",
+        "MATCH (a) WHERE a.hotspot = 0.${std.text.repeat("9", 1_900)} RETURN a",
+        "MATCH (a)-[*${std.text.repeat("9", 1_900)}]->(b) RETURN a",
+        "MATCH (a) WHERE ${std.text.repeat("(", 1_900)}",
+        "MATCH (a) WHERE ${std.text.repeat("NOT ", 490)}a.x RETURN a",
+        "MATCH (a) WHERE ${std.text.repeat("NOT(", 490)}",
+        "MATCH (a) WHERE ${std.text.repeat("EXISTS{(a)WHERE ", 100)}",
+        "MATCH (a) WHERE a.x${std.text.repeat(" OR a.x", 270)} RETURN a",
+        "MATCH (a) WHERE a.x${std.text.repeat(" AND a.x", 240)} RETURN a",
+        "MATCH (a:x${std.text.repeat("|x", 900)}) RETURN a",
+        "MATCH (a)-[:x${std.text.repeat("|x", 900)}]->(b) RETURN a",
+        "MATCH (a) RETURN a${std.text.repeat(",a", 900)}",
+        std.text.repeat("MATCH () ", 200),
+        std.text.repeat("(", 2_000), std.text.repeat(")", 2_000), std.text.repeat("-", 2_000),
+        std.text.repeat("<", 2_000), std.text.repeat("`", 2_000), std.text.repeat("`", 1_999),
+        std.text.repeat("'", 1_999), std.text.repeat("*/", 1_000), std.text.repeat("😀", 1_000),
+        std.text.repeat("😀", 1_001), std.text.repeat("a", 100_000),
+    ]
+    for case in cases { read_whatever(vocabulary, case) }
+}
+
+test "words put together at random are read without a trap" (seed: u64) {
+    let vocabulary = shipped()
+    let words: Vec<str> = [
+        "MATCH", "WHERE", "RETURN", "EXISTS", "NOT", "AND", "OR", "IN", "IS", "NULL", "STARTS", "WITH", "CONTAINS",
+        "(", ")", "[", "]", "{", "}", ":", ",", ".", "..", "|", "*", "-", "<", ">", "=", "<>", "a", "b", "type",
+        "calls", "contains", "depends", "name", "size", "fanIn", "test", "'x'", "1", "1.5", "certainty", "-->", "<--",
+        "MATCH (a)", "RETURN a", "-[:calls]->", " ",
+    ]
+    // Seeds are 0 to 7; a small generator of our own, which stays far from overflowing.
+    let state: u64 = seed + 1
+    for _ in 0..400 {
+        let text = "MATCH (a)"
+        state = (state * 1_103_515_245 + 12_345) % 2_147_483_648
+        let length = (state / 65_536) % 30
+        for _ in 0..length {
+            state = (state * 1_103_515_245 + 12_345) % 2_147_483_648
+            let word = words[(state / 65_536) % words.len()].clone()
+            text.push(" ")
+            text.push(word)
+        }
+        read_whatever(vocabulary, text)
+        read_whatever(vocabulary, "$text RETURN a")
+    }
+}

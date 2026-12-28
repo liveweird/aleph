@@ -1,16 +1,17 @@
 #!/bin/sh
 # The core knows no platform, language or framework: everything about one is data in its plugin.
-# The worker, and the parts of `plugins` that only put platforms together and name what a platform
-# must answer, know none either. This fails when a file of these names one; the tests of the last
-# three may, since they need a language to run. The names are the directories under pkg/aleph/lang
-# and a few that have no package yet, together with every file extension a manifest or a fixture
-# claims on one line. check-core-neutral_test.sh shows what is caught and what is not.
+# The worker, the query language, and the parts of `plugins` that only put platforms together and
+# name what a platform must answer, know none either. This fails when a file of these names one; the
+# tests of all but the core may, since they need a language to run. The names are the directories
+# under pkg/aleph/lang and a few that have no package yet, together with every file extension a
+# manifest or a fixture claims on one line. check-core-neutral_test.sh shows what is caught and what
+# is not.
 #
 # Usage: check-core-neutral.sh [workspace directory]
 set -eu
 cd "${1:-.}"
 between='pkg/aleph/plugins/join.blood pkg/aleph/plugins/toolbox.blood'
-[ -d pkg/aleph/core ] && [ -d pkg/aleph/lang ] && [ -d apps/aleph-worker ] &&
+[ -d pkg/aleph/core ] && [ -d pkg/aleph/lang ] && [ -d pkg/aleph/query ] && [ -d apps/aleph-worker ] &&
     [ -f pkg/aleph/plugins/join.blood ] && [ -f pkg/aleph/plugins/toolbox.blood ] ||
     { echo 'core check: no core and plugins here' >&2; exit 2; }
 
@@ -49,6 +50,7 @@ status=0
 grep -rnP --exclude-dir=.blood -- "$pattern" pkg/aleph/core || status=$?
 judge "$status"
 status=0
-grep -rnP --exclude-dir=.blood --exclude='*_tests.blood' -- "$pattern" apps/aleph-worker $between || status=$?
+grep -rnP --exclude-dir=.blood --exclude='*_tests.blood' -- "$pattern" apps/aleph-worker pkg/aleph/query $between ||
+    status=$?
 judge "$status"
 echo 'ok: the core names no plugin'

@@ -5,7 +5,7 @@ set -eu
 script=$(cd "$(dirname "$0")" && pwd)/check-core-neutral.sh
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/pkg/aleph/core" "$work/pkg/aleph/plugins" "$work/apps/aleph-worker"
+mkdir -p "$work/pkg/aleph/core" "$work/pkg/aleph/plugins" "$work/pkg/aleph/query" "$work/apps/aleph-worker"
 : > "$work/pkg/aleph/plugins/join.blood"
 : > "$work/pkg/aleph/plugins/toolbox.blood"
 for name in c go jvm kotlin typescript; do mkdir -p "$work/pkg/aleph/lang/$name"; done
@@ -55,6 +55,8 @@ expect miss 'let name = "build.kts"'
 expect miss 'pub contained_in: Vec<str>,'
 
 expect_in apps/aleph-worker/sample.blood hit 'let id = "kotlin.package"'
+expect_in pkg/aleph/query/sample.blood hit '/// Such as `kotlin.class`.'
+expect_in pkg/aleph/query/sample_tests.blood miss 'let id = "kotlin.class"'
 expect_in pkg/aleph/plugins/join.blood hit '/// Such as a Gradle module.'
 expect_in pkg/aleph/plugins/toolbox.blood hit 'if isKotlin() {}'
 expect_in apps/aleph-worker/sample_tests.blood miss 'let id = "kotlin.package"'

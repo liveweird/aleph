@@ -1,0 +1,190 @@
+# The query language
+
+A small, read-only subset of openCypher, as in Toadie, over one revision. A query returns elements. The choices behind
+it are in `decisions.md` (2026-12-28).
+
+**What exists.** `server/pkg/aleph/query` reads a query and checks it. Nothing runs one yet: the plan, the SQL, the API
+and the web follow. The package is pure (`caps: []`) and names no language: the kinds of the plugins are handed to it
+as data. Three rules below are left to the plan and are not checked yet: the two ends of a path name the same labels,
+every pattern of a `MATCH` shares a variable with another, and every pattern inside `EXISTS` starts from a variable that
+is bound.
+
+| Function | Gives |
+|---|---|
+| `parse(text)` | The tree of the query, or the first thing that keeps the text from being one |
+| `check(query, vocabulary)` | Everything else that is wrong with it, in the order of the text |
+| `absence(query)` | Whether it asks for something that is missing |
+| `measures(query)` | Which measures of a revision it reads |
+| `Vocabulary.new(plugins)` | The words a query may use: the neutral ones and the plugins' kinds |
+
+A Blood trap ends the API process, so no text may cause one. The lexer works on characters, never on byte offsets, and
+stops at the length cap. The parser calls itself only for `NOT`, parentheses and `EXISTS`, and counts the depth before
+it does. A chain of `AND` or of `OR` is one list, so no tree is deeper than the text nests.
+
+## Examples
+
+The questions the language was made for. `server/pkg/aleph/query` tests that all four read and check clean.
+
+```
+MATCH (a:type)-[:depends*1..3]->(t:type {name: 'EntityService'}) RETURN a, t
+MATCH (a:type)-[:calls]->(r:type) WHERE r.name ENDS WITH 'Repository' AND NOT a.name ENDS WITH 'Service' RETURN a, r
+MATCH (f:callable) WHERE f.cognitive > 15 AND f.changes > 10 AND f.test = false RETURN f
+MATCH (f:callable) WHERE NOT EXISTS { (f)<-[:calls]-() } RETURN f
+```
+
+## Grammar
+
+```
+query        := matchClause+ RETURN DISTINCT? ('*' | variable (',' variable)*) EOF
+matchClause  := MATCH pattern (',' pattern)* (WHERE expression)?
+pattern      := node (edge node)*
+node         := '(' variable? (':' label ('|' label)*)? propertyMap? ')'
+edge         := '-' body? '->' | '<-' body? '-'                -- '-->' and '<--' mean depends
+body         := '[' (':' edgeType ('|' edgeType)*)? range? certaintyMap? ']'
+label, edgeType := name ('.' name)?                            -- a neutral word, or a kind as <plugin>.<word>
+range        := '*' (INTEGER? ('..' INTEGER?)?)?
+certaintyMap := '{' certainty ':' STRING '}'                   -- exact | container | candidate | any
+propertyMap  := '{' property ':' literal (',' property ':' literal)* '}'
+expression   := OR / AND / NOT / '(' ')' over predicates, in that order of binding
+predicate    := EXISTS '{' pattern (',' pattern)* (WHERE expression)? '}'
+              | operand (('=' | '<>' | '!=' | '<' | '<=' | '>' | '>=') operand
+                | IN '[' literal (',' literal)* ']' | CONTAINS STRING | STARTS WITH STRING
+                | ENDS WITH STRING | IS NOT? NULL)?
+operand      := variable '.' property | literal
+literal      := STRING | '-'? NUMBER | TRUE | FALSE | NULL
+```
+
+- Keywords take any casing. A variable is `[A-Za-z_][A-Za-z0-9_]*` and no keyword: `(order:type)` and `(call:callable)`
+  are refused, with the word named as reserved. The keywords are those of the grammar and of the clauses refused below.
+  A keyword is a name after `:` and after `.`, which is how `contains` is both the string operator and the edge type.
+- A name may be in backticks, where two backticks stand for one. A variable may not.
+- A string takes `'` or `"` and the escapes `\\ \' \" \n \t \r \uXXXX`. A character above U+FFFF is two `\u` escapes, a
+  pair. Half a pair and `\u0000` are refused, as is a NUL character in a string or a name.
+- A number is digits, with a fraction or not. A whole number must fit 64 bits. A decimal is kept as written.
+- Comments are `// ...` and `/* ... */`.
+- An arrow has no space or comment inside it, so `a.x < -1` is a comparison.
+- A line ends at a line feed. Positions are 1-based, a column counts UTF-16 code units, as the editor's offsets do, and
+  the end is the place after the last character.
+
+## Words
+
+**Labels:** `module`, `namespace`, `file`, `type`, `extension`, `callable`, `value` (the category), or an element kind of
+a plugin. **Edge types:** `depends` (any dependency), `contains` (parent to child), the nine categories `imports`,
+`inherits`, `implements`, `extension_of`, `uses_type`, `calls`, `accesses`, `annotated_with`, `wired_to`, or a
+dependency kind of a plugin. Both take any casing.
+
+**Properties** are written exactly, and all are neutral.
+
+| Property | Type |
+|---|---|
+| `name`, `qualifiedName`, `path` (the file it is written in) | text |
+| `kind`, `category`, `origin`, `visibility`, `abstractness` | text, the contract's words in lower case |
+| `external`, `test`, `static`, `mutable` | true or false |
+| `size`, `lines` | whole number: elements inside; lines from first to last |
+| `depIn`, `depOut`, `unresolved` | whole number: places (exact and container); references |
+| `cognitive`, `fanIn`, `fanOut`, `changes`, `reaching` | whole number |
+| `recentChanges`, `recentReaching` | decimal, as the page shows it |
+| `hotspot` | decimal, in per cent, 0 to 100, as the page shows it |
+
+**Values.** Five properties take a word of a set, in any casing:
+
+| Property | Words |
+|---|---|
+| `category` | `module`, `namespace`, `file`, `type`, `extension`, `callable`, `value` |
+| `kind` | the element kinds of the plugins |
+| `origin` | `written`, `generated`, `synthesized` |
+| `visibility` | `public`, `module`, `namespace`, `subtypes`, `private` |
+| `abstractness` | `abstract`, `open`, `final` |
+
+With `=`, `<>`, `IN` and in a property map another word is refused. `CONTAINS`, `STARTS WITH` and `ENDS WITH` take any
+text. `Vocabulary.values` gives the words, for the checks now and the editor's completion later. **The SQL step has to
+fold these values too**: the database holds them in upper case (`origin`, `visibility`, `abstractness`, `category`) or
+as the kind was declared, and a query that was taken in any casing must find the same rows.
+
+## What a query means
+
+The rules the plan and the SQL are written to.
+
+**One step.** `(a)-[:T]->(b)` holds when a stored dependency of type T has its source in a (a itself or inside it), its
+target in b, and its source outside b.
+
+| Case | Holds? |
+|---|---|
+| a and b have nothing in common | whenever such a dependency exists |
+| a is b | never: a dependency wholly inside b is inside it |
+| a inside b, as a method in its class | never: the source is inside b |
+| b inside a, as a class and its method | when the source is outside b |
+
+So `NOT EXISTS { (x)<-[:T]-() }` is true exactly when no T-dependency enters x from outside x, which is what `usedBy`
+counts. The rule is not symmetric: "x depends on nothing outside itself" is asked with `x.depOut = 0`, not with a
+pattern. "Members that use other members of their own type" is written with containment:
+`(t)-[:contains]->(m)-[:calls]->(n)<-[:contains]-(t)`.
+
+**Certainty.** Exact and container dependencies are followed. `{certainty: 'any'}` or one certainty asks for others.
+
+**Several steps.** `-[:T*1..3]->` runs between elements that carry the labels of its two ends, which must be the same,
+and each step is the step above. The lower bound is 0 or 1, and `*` alone is 1 to 10. Exactly n steps are written as n
+edges. `contains` is parent to direct child and `contains*` is any depth.
+
+**External and test elements** match like any other; `x.external = false` and `x.test = false` narrow. What the page
+shows of the result is chosen by its own two switches. External elements are never a source.
+
+**NULL** follows SQL's three-valued logic: `x.cognitive > 15` and `NOT x.cognitive > 15` both drop what was not
+measured, and `x.cognitive IS NULL` finds it. `EXISTS` is never unknown.
+
+**Variables.** A `WHERE` sees the variables of its own `MATCH` and of those before it. What only an `EXISTS` binds is
+its own. A mention without labels refers to the variable; the first mention with labels gives them, and a later one
+must give the same.
+
+## What is refused
+
+Each refusal has a code, most have a feature, and all have a place. `parse` stops at the first; `check` tells them all.
+
+| Code | Feature | What |
+|---|---|---|
+| `Syntax` | `ExpectedToken` (subject: what), `ExpectedVariable`, `ExpectedName`, `ExpectedProperty`, `ExpectedValue`, `ExpectedString`, `ExpectedEnd` | not the grammar |
+| `Syntax` | `ReservedVariable` (subject: the word) | a keyword where a variable belongs |
+| `Syntax` | `BrokenArrow`, `UnclosedString`, `UnclosedName`, `UnclosedComment`, `IllegalCharacter` (subject), `BadEscape`, `NumberOutOfRange` | not a word of the language |
+| `Unsupported` | `Write` (`CREATE MERGE SET DELETE DETACH REMOVE FOREACH LOAD`), `Call`, `With`, `Unwind`, `Union`, `OrderBy`, `Skip`, `Limit`, `OptionalMatch`, `Case`, `Xor` | a clause of Cypher |
+| `Unsupported` | `Parameter`, `Function`, `Regex`, `PathVariable`, `EdgeVariable`, `UndirectedEdge` (`--`, `<-->`), `Projection` (`a.x`, `AS`) | a form of Cypher |
+| `Unsupported` | `NestedExists`, `ExistsMatch`, `PatternPredicate`, `PathInExists`, `SeveralLabels` (`:A:B`), `NodeWhere`, `EdgeProperty` | a form of Cypher |
+| `Unsupported` | `ConstantCondition` | a condition about no property: two literals, or one on its own |
+| `Unsupported` | `LowerBound` | a range that starts above 1, `*3` included |
+| `Unsupported` | `ContainsBounds`, `ContainsMixed`, `ContainsCertainty` | `contains` with bounds, with dependency types, with a certainty |
+| `TooLong` | `QueryText`, `StringLiteral` | a cap |
+| `TooMany` | `NodePatterns`, `Variables`, `Nesting`, `ListValues`, `PathSteps` | a cap |
+| `BadRange` | | the upper bound below the lower, or a bound that is no whole number |
+| `UnknownLabel`, `UnknownEdgeType`, `UnknownProperty`, `UnknownCertainty` | | with a suggestion where one is near |
+| `UnknownValue` | | a word that `category`, `kind`, `origin`, `visibility` or `abstractness` never has |
+| `UnknownVariable` | none, or `BoundInExists` | not bound by a `MATCH` here |
+| `DuplicateVariable` | | given other labels than before |
+| `WrongType` | `TextProperty`, `NumberProperty`, `BooleanProperty` (what the property holds; subject: it) | a value or an operator that does not fit; true and false have no order |
+| `NothingReturned` | | `RETURN *` with no variable |
+
+A diagnostic is `{code, feature?, subject?, suggestion?, message, span}`. The message is English; the web words its own
+from the code, the feature and the subject. A suggestion is a name that differs only in casing, or else the nearest one
+few letters away, one that starts with the word, or from three letters on one that holds it.
+
+## Caps
+
+Constants of `ast.blood`.
+
+| Cap | Value |
+|---|---|
+| Query | 2,000 UTF-16 code units |
+| String literal | 256 UTF-16 code units |
+| Node patterns, `EXISTS` included | 16 |
+| Variable names | 16 |
+| `NOT`, parentheses and `EXISTS` within one another | 32 |
+| Values of an `IN` list | 50 |
+| Steps of a path | 10 |
+
+## Absence and measures
+
+`absence` is true when an `EXISTS` with a dependency edge stands under an odd number of `NOT`, or a comparison of
+`fanIn`, `fanOut`, `depIn` or `depOut` with a number holds for 0, inside an `EXISTS` and in a property map too. The
+answer then says that nothing was found, which is not that there is nothing. An `EXISTS` whose edges are all `contains`
+does not count: containment is certain.
+
+`measures` names the families read: `Complexity` (`cognitive`, `hotspot`), `Fan` (`fanIn`, `fanOut`), `Changes`
+(`changes`, `recentChanges`, `hotspot`), `Reach` (`reaching`, `recentReaching`).
