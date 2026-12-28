@@ -96,6 +96,13 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Coupling
 
+- [new] **Group strongly coupled elements in the dependency graph, and compare the groups with the packages and modules.**
+  The owner's idea: do the boundaries in the code match how it hangs together? The mismatches are the point: a file
+  whose ties go to another package, two packages that are one, one package that is several. Draw the groups with each
+  box in the colour of its real package, and switch between grouping by package and by coupling. Measure first: group
+  the files of Toadie, Flow and Lettuce and read about 20 mismatches against the code. Beware of shared code that ties
+  all together, of packages cut by layer (another design, not a fault), and of groups that change with a small change of
+  the code. Later the same from files that change together, kept as a second signal.
 - [new] **Show dependencies whose two ends change often but separately.** They are healthy boundaries, the other half of
   comparing dependencies with co-change (`model.md` section 4).
 - [new] **Count co-change by pull request too,** beside the count by commit and never added to it.
@@ -235,6 +242,13 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Web app
 
+- [new] **One switch between our own code and what is external, the same on every page.** The owner's rule: a dependency is
+  internal when both ends are written in the repository and external when one is not, both are worth knowing, and the
+  external ones must be easy to leave out everywhere. Today the graph, the query and the element list each keep a choice
+  of their own, and the panel of an element lists both kinds together with no filter.
+- [new] **Show who uses a library.** Pick `java.sql` or Exposed and see which packages and files touch it, and which of
+  them should not. A query answers it already: on Toadie only test code uses `java.sql`, and 19 packages use Exposed.
+  Packages of one library should be grouped under it: Toadie has 171 external packages and groups of packages.
 - [new] **Make a dense graph readable.** From about 300 elements or 1,500 dependencies the picture is faint lines. Try
   summing up by package, hiding weak dependencies, or another layout.
 - [new] **Let the element list be asked for everything under an element.** `parentId` reaches only direct children, and
