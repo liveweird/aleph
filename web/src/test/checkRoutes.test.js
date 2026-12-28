@@ -33,6 +33,7 @@ const table = () => [
   route("getRepository", "GET", "/api/v1/repositories/{id}", 200, "Authenticated"),
   route("updateRepository", "PUT", "/api/v1/repositories/{id}", 204, "Admin"),
   route("deleteRepository", "DELETE", "/api/v1/repositories/{id}", 204, "Admin"),
+  route("setRepositorySourceControl", "PUT", "/api/v1/repositories/{id}/source-control", 204, "Admin"),
   route("listIndexJobs", "GET", "/api/v1/repositories/{id}/index-jobs", 200, "Authenticated"),
   route("requestIndexJob", "POST", "/api/v1/repositories/{id}/index-jobs", 202, "Admin"),
   route("getIndexJob", "GET", "/api/v1/index-jobs/{id}", 200, "Authenticated"),
@@ -145,7 +146,7 @@ describe("check-routes command", () => {
   test("exits 0 on a match", () => {
     const result = run(file("routes.json", table()), file("waiting.json", pending));
     expect(result.stderr).toBe("");
-    expect(result.stdout).toContain(`37 served, ${pending.length} pending`);
+    expect(result.stdout).toContain(`38 served, ${pending.length} pending`);
     expect(result.status).toBe(0);
   });
 
@@ -158,7 +159,7 @@ describe("check-routes command", () => {
     }
     const result = run(file("routes.json", table()), join(directory, "no-pending.json"), file("served.json", served));
     expect(result.stderr).toBe("");
-    expect(result.stdout).toContain("37 served, 0 pending");
+    expect(result.stdout).toContain("38 served, 0 pending");
     expect(result.status).toBe(0);
   });
 

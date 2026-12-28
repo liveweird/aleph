@@ -75,9 +75,23 @@ priv fn has_location(location: str) -> bool needs { sql.Db } fails { sql.Error }
     sql"SELECT EXISTS (SELECT 1 FROM repositories WHERE location = $location AND NOT marked_as_deleted)".scalar<bool>()?
 }
 
+/// Which address of a repository counts, with the administrator's own when that is the one.
+@derive(Eq, Show, sql.Row)
+pub struct SourceSetting {
+    /// `DETECTED`, `SET` or `NONE`.
+    pub source_choice: str,
+    /// Both there exactly with `SET` (migration 14).
+    pub source_url: Option<str>,
+    pub source_host: Option<str>,
+}
+
 /// A repository with what a reader of it wants to know at once.
 pub struct RepositoryOverview {
     pub repository: RepositoryRecord,
+    pub source: SourceSetting,
+    /// What the last published index read from the repository, whatever the setting.
+    pub detected_url: Option<str>,
+    pub detected_host: Option<str>,
     pub current_revision: Option<RevisionSummaryRecord>,
     /// The job requested last, which is the open one when there is one.
     pub latest_job: Option<JobRecord>,
@@ -92,6 +106,11 @@ priv struct OverviewRow {
     name: Option<str>,
     location: Option<str>,
     created_at: Option<i64>,
+    source_choice: Option<str>,
+    source_url: Option<str>,
+    source_host: Option<str>,
+    detected_source_url: Option<str>,
+    detected_source_host: Option<str>,
     revision_id: Option<i64>,
     commit_oid: Option<str>,
     commit_time: Option<i64>,
@@ -116,7 +135,7 @@ priv struct OverviewRow {
     job_error_detail: Option<str>,
 }
 
-priv const OVERVIEW_COLUMNS: str = "r.id, r.name, r.location, r.created_at, v.id AS revision_id, v.commit_oid, v.commit_time, v.commit_summary, v.indexed_at, j.id AS job_id, j.status AS job_status, j.requested_by_user_id AS job_requested_by, j.requested_at AS job_requested_at, j.started_at AS job_started_at, j.finished_at AS job_finished_at, j.attempt AS job_attempt, j.max_attempts AS job_max_attempts, j.cancel_requested_at AS job_cancel_requested_at, j.phase AS job_phase, j.files_done AS job_files_done, j.files_total AS job_files_total, j.commits_done AS job_commits_done, j.commits_total AS job_commits_total, j.revision_id AS job_revision_id, j.error_code AS job_error_code, j.error_detail AS job_error_detail"
+priv const OVERVIEW_COLUMNS: str = "r.id, r.name, r.location, r.created_at, r.source_choice, r.source_url, r.source_host, r.detected_source_url, r.detected_source_host, v.id AS revision_id, v.commit_oid, v.commit_time, v.commit_summary, v.indexed_at, j.id AS job_id, j.status AS job_status, j.requested_by_user_id AS job_requested_by, j.requested_at AS job_requested_at, j.started_at AS job_started_at, j.finished_at AS job_finished_at, j.attempt AS job_attempt, j.max_attempts AS job_max_attempts, j.cancel_requested_at AS job_cancel_requested_at, j.phase AS job_phase, j.files_done AS job_files_done, j.files_total AS job_files_total, j.commits_done AS job_commits_done, j.commits_total AS job_commits_total, j.revision_id AS job_revision_id, j.error_code AS job_error_code, j.error_detail AS job_error_detail"
 
 /// What `OVERVIEW_COLUMNS` reads beside `r`: the revision `r` points at, and its latest job, found
 /// by the index on `(repository_id, id)`.
@@ -145,7 +164,11 @@ priv fn overview_of(row: OverviewRow) -> Option<RepositoryOverview> {
         }),
         .None => .None,
     }
-    .Some(RepositoryOverview { repository, current_revision, latest_job })
+    let source = SourceSetting { source_choice: row.source_choice.clone() ?? "", source_url: row.source_url.clone(), source_host: row.source_host.clone() }
+    .Some(RepositoryOverview {
+        repository, source, detected_url: row.detected_source_url.clone(), detected_host: row.detected_source_host.clone(),
+        current_revision, latest_job,
+    })
 }
 
 /// A repository that was not removed.
@@ -195,7 +218,7 @@ pub fn page_of_repositories(search: Option<str>, page: PageRequest) -> Repositor
     let limit = page.page_size.to_i64()
     let offset = (page.page - 1).to_i64() * limit
     let columns = sql.frag(OVERVIEW_COLUMNS)
-    let rows: Vec<OverviewRow> = sql"WITH matching AS (SELECT id, name, location, created_at, current_revision_id FROM repositories WHERE NOT marked_as_deleted ${matching}), shown AS (SELECT * FROM matching AS r ORDER BY ${within} LIMIT ${limit} OFFSET ${offset}) SELECT counted.total, ${columns} FROM (SELECT count(*) AS total FROM matching) AS counted LEFT JOIN shown AS r ON TRUE ${overview_joins()} ORDER BY ${order}".query_as<OverviewRow>()?
+    let rows: Vec<OverviewRow> = sql"WITH matching AS (SELECT id, name, location, created_at, current_revision_id, source_choice, source_url, source_host, detected_source_url, detected_source_host FROM repositories WHERE NOT marked_as_deleted ${matching}), shown AS (SELECT * FROM matching AS r ORDER BY ${within} LIMIT ${limit} OFFSET ${offset}) SELECT counted.total, ${columns} FROM (SELECT count(*) AS total FROM matching) AS counted LEFT JOIN shown AS r ON TRUE ${overview_joins()} ORDER BY ${order}".query_as<OverviewRow>()?
     let total: i64 = 0
     let repositories: Vec<RepositoryOverview> = []
     for row in rows {
@@ -220,6 +243,12 @@ pub fn rename_repository(id: i64, name: str) -> Renaming needs { sql.Db } fails 
         .Err(sql.Error.UniqueViolation) => .NameTaken,
         .Err(e) => fail e,
     }
+}
+
+/// Replaces which address of a repository counts, and answers what it was before, or `None` for no
+/// repository. What an index read is left as it is.
+pub fn set_source_setting(id: i64, setting: SourceSetting) -> Option<SourceSetting> needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE repositories SET source_choice = ${setting.source_choice}, source_url = ${setting.source_url}, source_host = ${setting.source_host} FROM (SELECT id, source_choice, source_url, source_host FROM repositories WHERE id = $id AND NOT marked_as_deleted FOR NO KEY UPDATE) AS old WHERE repositories.id = old.id RETURNING old.source_choice, old.source_url, old.source_host".query_opt<SourceSetting>()?
 }
 
 @derive(Copy, Eq, Show)

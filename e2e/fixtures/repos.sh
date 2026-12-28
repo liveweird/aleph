@@ -34,6 +34,8 @@ repository scratch
 repository group/nested
 repository 'with space'
 git clone --quiet --bare --no-hardlinks plain bare.git
+# `plain` says where it is hosted, with a made-up user name and secret that no answer may hold.
+git -C plain remote add origin 'https://made-up-user:made-up-s3cr3t@github.com/made-up-org/plain.git'
 
 # `shared` holds a small code base with a known answer (shared.expected.mjs), and beside it what is
 # recorded and never read: a file over the size limit of 1 MiB, made here rather than kept in Git, a
@@ -58,6 +60,8 @@ git -C shared commit --quiet -m 'feat: open the shop'
 cp "$shop/$pricing" shared/$pricing
 git -C shared add $pricing
 git -C shared commit --quiet -m 'A shop'
+# Its origin is written the way SSH takes it, the host in capitals, which the web does not tell apart.
+git -C shared remote add origin 'git@GitHub.com:Made-Up-Org/Shop.git'
 
 # `habits` holds files that five commits changed together. Discount.kt and Refund.kt say nothing of each other, Till.kt
 # uses Discount.kt and changed once more on its own, till.yaml is in a language Aleph does not read, and a readme and a

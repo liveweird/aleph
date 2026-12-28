@@ -125,6 +125,9 @@ To link to the source control, the job reads the `url` of the remote `origin` fr
 - A stored address is `http://` or `https://`, a host, maybe a port, and a path, of a small set of ASCII characters: no
   userinfo, no query, no fragment. A check of migration 14 holds the database to the same, whoever writes to it.
 - A secret is recognised by where it stands. What a remote has as its host or in its path is taken to be none.
+- An administrator may set another address (`setRepositorySourceControl`). It is held to the same form, and userinfo
+  there is refused, not dropped. A refused value may hold a token, so it is repeated in no answer and written to no log.
+  An accepted one is written to the audit trail, with the one it replaces.
 
 ### What the API takes and shows
 
@@ -134,7 +137,10 @@ To link to the source control, the job reads the `url` of the remote `origin` fr
   signature, modifiers and lines; every dependency with the files and lines it is written at; the names that resolved to
   nothing; the id of the user who requested each job; and the versions of the parser and the plugins. So whoever has an
   account knows the shape of every registered repository. There are no rights per repository. Only an administrator sees
-  the candidates, registers, renames and removes a repository, and requests and cancels index jobs.
+  the candidates, registers, renames and removes a repository, sets where its source is shown, and requests and cancels
+  index jobs.
+- Every signed-in user also sees where each repository is hosted: the address that counts and the one detected. Aleph
+  serves no source; who may read it there is for the host to decide.
 - A repository is registered with the location of a candidate with status `OK`, compared as stored; any other is a 409
   (`repository-not-a-candidate`). So the API takes no path of the host and none of its own making, and answers only with
   locations relative to the mounted folder.
@@ -411,6 +417,7 @@ are not signed in. Never record a password, a hash, a token or a database URL.
 | `password.change_denied` | `by_user_id`, `user_id`, `reason` (`wrong_current_password`, `account_changed`) | A change of your own password was refused |
 | `repository.created` | `by_user_id`, `repository_id`, `name`, `location`, `job_id` | An administrator registered a repository, which queued its first index job |
 | `repository.renamed` | `by_user_id`, `repository_id`, `name_from`, `name_to` | A repository got another name |
+| `repository.source_control_changed` | `by_user_id`, `repository_id`, `choice_from`, `choice_to`, and `url_from`, `host_from`, `url_to`, `host_to` where the choice before or after is `SET` | Where a repository's source is shown was set to something else. Setting what is there writes nothing. What an index detects is not recorded |
 | `repository.deleted` | `by_user_id`, `repository_id`, and `cancelled_job_id` when an index job was open | A repository was removed |
 | `index_job.requested` | `by_user_id`, `repository_id`, `job_id` | An administrator queued an index job. A request answered with the open job writes nothing |
 | `index_job.cancel_requested` | `by_user_id`, `repository_id`, `job_id`, `status` (`CANCELLED`, `RUNNING`) | An administrator cancelled a waiting job, or asked a running one to stop. Asking again writes nothing |

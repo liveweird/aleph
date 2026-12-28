@@ -68,7 +68,8 @@ highest id, which is the open one if there is one.
 
 Migration 14 (`source_control_tables.blood`) adds where a repository is hosted. Its comment lists what a writer has to
 keep. `source_choice` is `DETECTED`, `SET` or `NONE`; a repository that was there before is `DETECTED` with no address
-until its next index. `source_url` and `source_host` are an administrator's, both there exactly with `SET`.
+until its next index. `source_url` and `source_host` are an administrator's, both there exactly with `SET`, and the API
+writes them with the choice (`set_source_setting`).
 `detected_source_url` and `detected_source_host` are the worker's, written when a revision is published and whatever the
 choice, so a choice outlasts every index. A `*_host` column is the family of the hosting (`GITHUB`, `GITLAB`,
 `BITBUCKET`, `GITEA`), not a host name, and NULL for a host of no known family. The checks on the two addresses repeat

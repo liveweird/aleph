@@ -18,8 +18,9 @@ info:
     (`ADMIN`) are carried as the `roles` array and only ever ADD privileges on top of that
     baseline. `ADMIN` is the management role and owns the `/users` surface; a regular user
     reads only their own account and changes only their own language and password. Every
-    signed-in user lists and reads repositories; only `ADMIN` sees the candidates and
-    registers, renames and removes a repository.
+    signed-in user lists and reads repositories, and sees where each is hosted; only `ADMIN`
+    sees the candidates, registers, renames and removes a repository and sets where its source
+    is shown.
     Authorization is evaluated before the request is validated. A query parameter an operation
     knows is given once, unless it is described as a list: given again, it is a `400`. Unknown ones
     are ignored.
@@ -494,6 +495,44 @@ paths:
         cancelled, and a running one is asked to stop.
       responses:
         '204': { description: Removed }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+
+  /api/v1/repositories/{id}/source-control:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    put:
+      tags: [repositories]
+      operationId: setRepositorySourceControl
+      summary: Set where the source of a repository is shown
+      description: |
+        ADMIN only. Aleph serves no source code: a client links to the repository in its source
+        control. This sets which address those links lead to, and replaces the whole choice:
+
+        - `DETECTED`, how a repository starts: what the last index read from the `origin` remote,
+        - `SET`: `url` and `host` as given here,
+        - `NONE`: no address, so no links.
+
+        `url` and `host` are required with `SET` and refused with the other two. `url` is an `http`
+        or `https` address: a host of ASCII letters, digits, `-` and `.`, an optional port, and a
+        path of `A-Z a-z 0-9 . _ ~ % + -` and `/`. It has no user name or password, no query, no
+        fragment, no `..` segment and no whitespace. It is stored with its host in lower case and
+        without a trailing `/` or `.git`, and what is left is at most 500 bytes. A refused value is
+        not repeated in the answer.
+
+        The role is checked first (`403`), then the id and the body (`400`), then the repository
+        (`404`). No index changes a choice, and what an index detected is kept beside it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RepositorySourceControlRequest'
+      responses:
+        '204': { description: Set }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -1775,9 +1814,64 @@ components:
           maxLength: 100
           description: The same rules as `RepositoryCreateRequest.name`.
 
+    SourceChoice:
+      type: string
+      enum: [DETECTED, SET, NONE]
+      description: >-
+        Which address of a repository counts: the one the last index read from it (`DETECTED`), the
+        one an administrator set (`SET`), or none (`NONE`).
+
+    SourceHost:
+      type: string
+      enum: [GITHUB, GITLAB, BITBUCKET, GITEA]
+      description: A family of hosting, which says how the address of a file or of a commit is written.
+
+    RepositorySourceControl:
+      type: object
+      required: [choice]
+      description: >-
+        Where the source of a repository is shown. Every address here is `http` or `https` without a
+        user name, password, query or fragment, its host in lower case.
+      properties:
+        choice: { $ref: '#/components/schemas/SourceChoice' }
+        url:
+          type: string
+          description: >-
+            The address that counts: the one set with `SET`, `detectedUrl` with `DETECTED`. Absent
+            with `NONE`, and with `DETECTED` where none was detected.
+        host:
+          allOf: [{ $ref: '#/components/schemas/SourceHost' }]
+          description: >-
+            The family of the host of `url`. Absent where `url` is, and for a detected address on a
+            host that is not one of the well known ones: then no link can be written.
+        detectedUrl:
+          type: string
+          description: >-
+            What the last published index read from the `origin` remote, whatever the choice. Text
+            from the repository, held to the form above. Absent when it read none.
+        detectedHost:
+          allOf: [{ $ref: '#/components/schemas/SourceHost' }]
+          description: >-
+            Known for `github.com`, `gitlab.com`, `bitbucket.org`, `codeberg.org` and `gitea.com`,
+            absent for any other host.
+
+    RepositorySourceControlRequest:
+      type: object
+      required: [choice]
+      properties:
+        choice: { $ref: '#/components/schemas/SourceChoice' }
+        url:
+          type: string
+          description: >-
+            Required with `SET`, refused otherwise. The rules are those of
+            `setRepositorySourceControl`.
+        host:
+          allOf: [{ $ref: '#/components/schemas/SourceHost' }]
+          description: Required with `SET`, refused otherwise.
+
     RepositoryResponse:
       type: object
-      required: [id, name, location, createdAt]
+      required: [id, name, location, createdAt, sourceControl]
       properties:
         id: { type: integer, format: int32, minimum: 0 }
         name: { type: string }
@@ -1796,6 +1890,7 @@ components:
           description: >-
             The job requested last: the open one if there is one, else the last that ended. Absent
             when there is none.
+        sourceControl: { $ref: '#/components/schemas/RepositorySourceControl' }
 
     RepositoryPage:
       type: object

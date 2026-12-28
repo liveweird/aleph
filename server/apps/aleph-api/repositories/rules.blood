@@ -1,11 +1,40 @@
-/// What a repository's name may hold, and how the name of a folder is shown.
+/// What a repository's name may hold, what an administrator may choose for the address of its
+/// source, and how the name of a folder is shown.
 namespace aleph_api
 
 priv const MAX_REPOSITORY_NAME_CHARS: u64 = 100
 
+priv const BAD_SOURCE_CHOICE: str = "choice must be DETECTED, SET or NONE"
+priv const SOURCE_PAIR_MISSING: str = "url and host are required with the choice SET"
+priv const SOURCE_PAIR_REFUSED: str = "url and host are given only with the choice SET"
+priv const BAD_SOURCE_HOST: str = "host must be GITHUB, GITLAB, BITBUCKET or GITEA"
+priv const BAD_SOURCE_URL: str = "url must be an http or https address with a path, without a user name, password, query, fragment, `..` or whitespace, of at most 500 bytes"
+
 /// The stored form of a name: surrounding whitespace gone, 1 to 100 characters, and safe to show
 /// (see [[aleph.core.is_safe_name]]). `None` otherwise.
 pub fn repository_name(raw: str) -> Option<str> { trimmed_name(raw, MAX_REPOSITORY_NAME_CHARS) }
+
+/// What an administrator chose, in the stored form, or why it is refused. The reason is a fixed
+/// text: what was sent may hold a password or a token, which goes into no answer and no log.
+pub fn source_setting(choice: str, url: Option<str>, host: Option<str>) -> Result<SourceSetting, str> {
+    if choice == "DETECTED" || choice == "NONE" {
+        if !(url is .None) || !(host is .None) { return .Err(SOURCE_PAIR_REFUSED) }
+        return .Ok(SourceSetting { source_choice: choice.clone(), source_url: .None, source_host: .None })
+    }
+    if choice != "SET" { return .Err(BAD_SOURCE_CHOICE) }
+    let .Some(given) = url else { return .Err(SOURCE_PAIR_MISSING) }
+    let .Some(family) = host else { return .Err(SOURCE_PAIR_MISSING) }
+    if !is_source_host(family) { return .Err(BAD_SOURCE_HOST) }
+    let .Some(address) = aleph.core.web_address(given) else { return .Err(BAD_SOURCE_URL) }
+    .Ok(SourceSetting { source_choice: choice.clone(), source_url: .Some(address), source_host: .Some(family.clone()) })
+}
+
+priv fn is_source_host(word: str) -> bool {
+    for host in [aleph.core.SourceHost.Github, .Gitlab, .Bitbucket, .Gitea] {
+        if aleph.core.source_host_word(host) == word { return true }
+    }
+    false
+}
 
 /// `text` with every character that [[aleph.core.is_unprintable]] names written as `\uXXXX`, for
 /// showing the name of a folder, which whoever can write into the mounted folder chooses. It is for

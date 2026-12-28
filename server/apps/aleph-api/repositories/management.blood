@@ -21,6 +21,16 @@ priv struct CandidateList {
     truncated: bool,
 }
 
+/// Where the source of a repository is shown. `url` and `host` are those that count for the choice.
+@derive(std.Json)
+priv struct SourceControlResponse {
+    choice: str,
+    @std.Json(omit_empty) url: Option<str>,
+    @std.Json(omit_empty) host: Option<str>,
+    @std.Json(rename: "detectedUrl", omit_empty) detected_url: Option<str>,
+    @std.Json(rename: "detectedHost", omit_empty) detected_host: Option<str>,
+}
+
 @derive(std.Json)
 priv struct RepositoryResponse {
     id: i64,
@@ -29,6 +39,7 @@ priv struct RepositoryResponse {
     @std.Json(rename: "createdAt") created_at: i64,
     @std.Json(rename: "currentRevision", omit_empty) current_revision: Option<RevisionSummaryResponse>,
     @std.Json(rename: "latestJob", omit_empty) latest_job: Option<JobResponse>,
+    @std.Json(rename: "sourceControl") source_control: SourceControlResponse,
 }
 
 @derive(std.Json)
@@ -50,6 +61,20 @@ priv struct RepositoryUpdateRequest {
     name: str,
 }
 
+@derive(std.Json)
+priv struct SourceControlRequest {
+    choice: str,
+    url: Option<str>,
+    host: Option<str>,
+}
+
+priv fn source_control_response(overview: RepositoryOverview) -> SourceControlResponse {
+    let choice = overview.source.source_choice
+    let url: Option<str> = if choice == "SET" { overview.source.source_url.clone() } else if choice == "DETECTED" { overview.detected_url.clone() } else { .None }
+    let host: Option<str> = if choice == "SET" { overview.source.source_host.clone() } else if choice == "DETECTED" { overview.detected_host.clone() } else { .None }
+    SourceControlResponse { choice: choice.clone(), url, host, detected_url: overview.detected_url.clone(), detected_host: overview.detected_host.clone() }
+}
+
 priv fn repository_response(overview: RepositoryOverview) -> RepositoryResponse {
     let repository = overview.repository
     let current_revision: Option<RevisionSummaryResponse> = match overview.current_revision {
@@ -62,7 +87,7 @@ priv fn repository_response(overview: RepositoryOverview) -> RepositoryResponse 
     }
     RepositoryResponse {
         id: repository.id, name: repository.name.clone(), location: repository.location.clone(), created_at: repository.created_at,
-        current_revision, latest_job,
+        current_revision, latest_job, source_control: source_control_response(overview),
     }
 }
 
@@ -149,6 +174,31 @@ pub fn update_repository(who: Principal, req: http.Request) -> http.Response nee
         .NotFound => no_such_repository(),
         .NameTaken => conflict("repository-name-taken", REPOSITORY_NAME_TAKEN),
     }
+}
+
+pub fn set_repository_source_control(who: Principal, req: http.Request) -> http.Response needs { sql.Db, Audit } fails { sql.Error } {
+    let id: i64 = match path_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    let .Some(request) = json_body<SourceControlRequest>(req) else { return bad_request("The body must be a source control with a choice") }
+    let setting: SourceSetting = match source_setting(request.choice, request.url, request.host) {
+        .Ok(found) => move found,
+        .Err(why) => return bad_request(why),
+    }
+    let .Some(before) = set_source_setting(id, setting)? else { return no_such_repository() }
+    if before != setting { record_source_change(who.user_id, id, before, setting) }
+    http.Response.no_content()
+}
+
+/// An address is named only where there is one, before or after: that of the choice `SET`.
+priv fn record_source_change(by: i64, id: i64, before: SourceSetting, after: SourceSetting) needs { Audit } {
+    let fields: Vec<(str, str)> = [("by_user_id", "${by}"), ("repository_id", "${id}"), ("choice_from", before.source_choice.clone()), ("choice_to", after.source_choice.clone())]
+    if before.source_url is .Some(url) { fields.push(("url_from", url.clone())) }
+    if after.source_url is .Some(url) { fields.push(("url_to", url.clone())) }
+    if before.source_host is .Some(host) { fields.push(("host_from", host.clone())) }
+    if after.source_host is .Some(host) { fields.push(("host_to", host.clone())) }
+    Audit.record("repository.source_control_changed", fields.view_of())
 }
 
 pub fn delete_repository(who: Principal, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, Audit } fails { sql.Error } {
