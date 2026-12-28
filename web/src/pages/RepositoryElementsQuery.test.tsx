@@ -139,8 +139,9 @@ const run = () => screen.getByRole("button", { name: "Run" });
 async function write(text: string) {
   const box = await editor();
   await userEvent.clear(box);
-  // `{`, `[` are `userEvent`'s own marks.
-  await userEvent.type(box, text.replace(/[{[]/g, "$&$&"));
+  // At once: each letter typed would render the page again.
+  await userEvent.click(box);
+  await userEvent.paste(text);
 }
 
 describe("Elements page with a query", () => {

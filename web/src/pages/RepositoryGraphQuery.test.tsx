@@ -235,11 +235,9 @@ describe("Graph page with a query", () => {
   });
 
   test("says that the lines were cut, and that a dense picture can be narrowed", async () => {
-    const nodes = Array.from({ length: 40 }, (_, i) => type(i + 1, `T${i + 1}`));
-    const edges = nodes.flatMap((from) =>
-      nodes.filter((to) => to.id > from.id).map((to) => ({ sourceId: from.id, targetId: to.id, counts: counts("CANDIDATE") })),
-    );
-    stubApi({ graph: () => answer({ nodes, edges: edges.concat(edges.slice(0, 300)), edgesTruncated: true }) });
+    // One line many times over: how many there are is what counts here, and drawing a thousand would take seconds.
+    const edges = Array.from({ length: 1_001 }, () => ({ sourceId: 1, targetId: 2, counts: counts("CANDIDATE") }));
+    stubApi({ graph: () => answer({ edges, edgesTruncated: true }) });
     renderPage();
     const said = await notes();
     expect(said).toHaveTextContent("heaviest dependencies are drawn. Narrow the query to see the others.");
