@@ -9,21 +9,39 @@ priv struct Binding {
     labels: Vec<str>,
 }
 
+/// An end of a path: its variable, where it has one, and the labels written there.
+priv struct PathEnd {
+    variable: Option<str>,
+    labels: Vec<str>,
+}
+
+/// An edge of a `MATCH` with a range of steps.
+priv struct Stepped {
+    left: PathEnd,
+    right: PathEnd,
+    span: Span,
+}
+
 priv struct Checker {
     bound: Vec<Binding>,
     /// Names that only an `EXISTS` had, to say so when one is used outside.
     local: Vec<str>,
     in_exists: bool,
+    /// The paths of the `MATCH` clauses. Their ends are compared when every clause is read, since a
+    /// later mention may be the one that labels a variable.
+    paths: Vec<Stepped>,
     found: Vec<Diagnostic>,
 }
 
 /// Everything that is wrong with the query, in the order of the text.
 pub fn check(query: Query, vocabulary: Vocabulary) -> Vec<Diagnostic> {
-    let c = Checker { bound: [], local: [], in_exists: false, found: [] }
+    let c = Checker { bound: [], local: [], in_exists: false, paths: [], found: [] }
     for clause in query.clauses {
         for pattern in clause.patterns { check_pattern(mut c, vocabulary, pattern) }
         if clause.condition is .Some(condition) { check_condition(mut c, vocabulary, condition) }
     }
+    check_connected(mut c, query)
+    check_path_ends(mut c)
     match query.returns {
         .All(span) => if c.bound.len() == 0 { c.found.push(refusal(.NothingReturned, .None, "", span)) },
         .Variables(names) => {
@@ -64,19 +82,115 @@ priv fn bound_at(mut c: Checker, name: Name) -> bool {
 priv fn check_pattern(mut c: Checker, vocabulary: Vocabulary, pattern: Pattern) {
     for node in pattern.nodes { check_node(mut c, vocabulary, node) }
     for edge in pattern.edges { check_edge(mut c, vocabulary, edge) }
+    // Inside an `EXISTS` a path of dependencies is refused as such.
+    if !c.in_exists { note_paths(mut c, pattern) }
 }
 
-priv fn check_node(mut c: Checker, vocabulary: Vocabulary, node: Node) {
+priv fn folded_labels(node: Node) -> Vec<str> {
     let labels: Vec<str> = []
     for label in node.labels {
-        if vocabulary.label(label.text).is_none() {
-            c.found.push(unknown(.UnknownLabel, label, label_words(vocabulary)))
-        }
         let folded = std.text.lower(label.text)
         if !labels.contains(folded) { labels.push(folded) }
     }
     labels.sort()
-    if node.variable is .Some(variable) { bind(mut c, variable, move labels) }
+    labels
+}
+
+priv fn path_end(node: Node) -> PathEnd {
+    let variable: Option<str> = if node.variable is .Some(v) { .Some(v.text.clone()) } else { .None }
+    PathEnd { variable, labels: folded_labels(node) }
+}
+
+/// Containment at any depth has no steps, so its ends are free.
+priv fn has_contains(edge: Edge) -> bool {
+    for edge_type in edge.types {
+        if std.text.lower(edge_type.text) == "contains" { return true }
+    }
+    false
+}
+
+priv fn note_paths(mut c: Checker, pattern: Pattern) {
+    for i in 0..pattern.edges.len() {
+        let .Some(edge) = pattern.edges.get_view(i) else { continue }
+        if edge.range.is_none() || has_contains(edge) { continue }
+        let .Some(left) = pattern.nodes.get_view(i) else { continue }
+        let .Some(right) = pattern.nodes.get_view(i + 1) else { continue }
+        c.paths.push(Stepped { left: path_end(left), right: path_end(right), span: edge.span })
+    }
+}
+
+/// The labels of an end: those of its variable, however it is mentioned here.
+priv fn end_labels(c: Checker, end: PathEnd) -> Vec<str> {
+    if end.variable is .Some(name) && index_of(c, name) is .Some(i) { return c.bound[i].labels.clone() }
+    end.labels.clone()
+}
+
+priv fn check_path_ends(mut c: Checker) {
+    let wrong: Vec<Span> = []
+    for path in c.paths {
+        let left = end_labels(c, path.left)
+        if left.len() == 0 || left != end_labels(c, path.right) { wrong.push(path.span) }
+    }
+    for span in wrong { c.found.push(unsupported(.PathEnds, span)) }
+}
+
+priv fn variables_of(pattern: Pattern) -> Vec<str> {
+    let out: Vec<str> = []
+    for node in pattern.nodes {
+        if node.variable is .Some(v) { out.push(v.text.clone()) }
+    }
+    out
+}
+
+priv fn shares(names: Vec<str>, known: Vec<str>) -> bool {
+    for name in names {
+        if known.contains(name) { return true }
+    }
+    false
+}
+
+/// The patterns of the `MATCH` clauses hang together through shared variables: apart, every match of
+/// one part would be paired with every match of the other. Each part after the first is told, at its
+/// first pattern.
+priv fn check_connected(mut c: Checker, query: Query) {
+    let names: Vec<Vec<str>> = []
+    let spans: Vec<Span> = []
+    for clause in query.clauses {
+        for pattern in clause.patterns {
+            names.push(variables_of(pattern))
+            spans.push(pattern.span)
+        }
+    }
+    let joined: Vec<u64> = []
+    let reached: Vec<str> = []
+    while joined.len() < names.len() {
+        let next: Option<u64> = .None
+        let first: Option<u64> = .None
+        for i in 0..names.len() {
+            if joined.contains(i) { continue }
+            if first.is_none() { first = .Some(i) }
+            if shares(names[i], reached) {
+                next = .Some(i)
+                break
+            }
+        }
+        if next.is_none() && joined.len() > 0 && first is .Some(i) {
+            c.found.push(unsupported(.Disconnected, spans[i]))
+        }
+        let chosen: Option<u64> = if next.is_some() { next } else { first }
+        let .Some(i) = chosen else { break }
+        joined.push(i)
+        for name in names[i] { reached.push(name.clone()) }
+    }
+}
+
+priv fn check_node(mut c: Checker, vocabulary: Vocabulary, node: Node) {
+    for label in node.labels {
+        if vocabulary.label(label.text).is_none() {
+            c.found.push(unknown(.UnknownLabel, label, label_words(vocabulary)))
+        }
+    }
+    if node.variable is .Some(variable) { bind(mut c, variable, folded_labels(node)) }
     for entry in node.properties {
         let .Some(p) = known_property(mut c, entry.property) else { continue }
         check_value(mut c, p, entry.value)
@@ -109,7 +223,7 @@ priv fn check_edge(mut c: Checker, vocabulary: Vocabulary, edge: Edge) {
             .None => c.found.push(unknown(.UnknownEdgeType, edge_type, edge_type_words(vocabulary))),
         }
     }
-    if edge.certainty is .Some(word) && !is_certainty(word.text) {
+    if edge.certainty is .Some(word) && certainty_set(.Some(word.text.clone())).is_none() {
         c.found.push(unknown(.UnknownCertainty, word, certainties()))
     }
     if contains > 0 {
@@ -123,7 +237,16 @@ priv fn check_edge(mut c: Checker, vocabulary: Vocabulary, edge: Edge) {
 
 priv fn certainties() -> Vec<str> { ["exact", "container", "candidate", "any"] }
 
-priv fn is_certainty(word: str) -> bool { certainties().contains(word) }
+/// The certainties a word of `{certainty: '...'}` stands for, and with no word those that are followed
+/// without one.
+priv fn certainty_set(word: Option<str>) -> Option<Vec<aleph.core.Certainty>> {
+    let .Some(written) = word else { return .Some([.Exact, .Container]) }
+    if written == "exact" { return .Some([.Exact]) }
+    if written == "container" { return .Some([.Container]) }
+    if written == "candidate" { return .Some([.Candidate]) }
+    if written == "any" { return .Some([.Exact, .Container, .Candidate]) }
+    .None
+}
 
 priv fn known_property(mut c: Checker, name: Name) -> Option<Property> {
     let found = property(name.text)
@@ -249,11 +372,19 @@ priv fn check_comparison(mut c: Checker, vocabulary: Vocabulary, op: Comparison,
 }
 
 /// Inside an `EXISTS` the variables of the query are seen, and what it binds is its own: it is gone
-/// after it, and so are labels it gave to a variable of the query.
+/// after it, and so are labels it gave to a variable of the query. Each of its patterns shares a
+/// variable with what is bound, or with a pattern before it, so none stands on its own.
 priv fn check_block(mut c: Checker, vocabulary: Vocabulary, block: Block) {
     let outer = c.bound.clone()
+    let seen: Vec<str> = []
+    for b in outer { seen.push(b.name.clone()) }
     c.in_exists = true
-    for pattern in block.patterns { check_pattern(mut c, vocabulary, pattern) }
+    for pattern in block.patterns {
+        let names = variables_of(pattern)
+        if !shares(names, seen) { c.found.push(unsupported(.ExistsStart, pattern.span)) }
+        for name in names { seen.push(name.clone()) }
+        check_pattern(mut c, vocabulary, pattern)
+    }
     if block.condition is .Some(condition) { check_condition(mut c, vocabulary, condition) }
     c.in_exists = false
     for i in outer.len()..c.bound.len() { c.local.push(c.bound[i].name.clone()) }

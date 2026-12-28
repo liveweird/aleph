@@ -85,7 +85,7 @@ test "a certainty is one of four words" {
 
 test "a condition fits the type of its property" {
     assert_findings(
-        "MATCH (a), (b) WHERE a.size > 1.5 AND a.hotspot = 1 AND a.size = b.lines AND a.name < b.name AND a.test <> b.static AND a.name = null AND a.test = true AND a.size < null AND a.name IN ['x', null] AND a.external IS NULL AND NOT a.mutable RETURN a",
+        "MATCH (a)-->(b) WHERE a.size > 1.5 AND a.hotspot = 1 AND a.size = b.lines AND a.name < b.name AND a.test <> b.static AND a.name = null AND a.test = true AND a.size < null AND a.name IN ['x', null] AND a.external IS NULL AND NOT a.mutable RETURN a",
         "")
     assert_findings("MATCH (a) WHERE a.name = 1 RETURN a", "WrongType TextProperty `1`")
     assert_findings("MATCH (a) WHERE 'x' = a.size RETURN a", "WrongType NumberProperty `'x'`")
@@ -94,8 +94,8 @@ test "a condition fits the type of its property" {
         "WrongType NumberProperty `'3'`; WrongType BooleanProperty `1`; WrongType TextProperty `true`")
     assert_findings("MATCH (a) WHERE a.test > false RETURN a", "WrongType BooleanProperty `test`")
     assert_findings("MATCH (a) WHERE false <= a.test RETURN a", "WrongType BooleanProperty `test`")
-    assert_findings("MATCH (a), (b) WHERE a.test < b.test RETURN a", "WrongType BooleanProperty `test`")
-    assert_findings("MATCH (a), (b) WHERE a.name = b.size RETURN a", "WrongType TextProperty `size`")
+    assert_findings("MATCH (a)-->(b) WHERE a.test < b.test RETURN a", "WrongType BooleanProperty `test`")
+    assert_findings("MATCH (a)-->(b) WHERE a.name = b.size RETURN a", "WrongType TextProperty `size`")
     assert_findings("MATCH (a) WHERE a.size IN [1, '2', 3] RETURN a", "WrongType NumberProperty `'2'`")
     assert_findings("MATCH (a) WHERE a.size STARTS WITH '1' RETURN a", "WrongType NumberProperty `size`")
     assert_findings("MATCH (a) WHERE a.name AND a.size RETURN a",
@@ -107,10 +107,10 @@ test "a variable is bound by a MATCH before it is used" {
     assert_findings("MATCH (a) WHERE b.test RETURN a", "UnknownVariable `b` (a)")
     assert_findings("MATCH (a) WHERE A.test RETURN a", "UnknownVariable `A` (a)")
     // A WHERE sees its own clause and those before it.
-    assert_findings("MATCH (a) WHERE b.test MATCH (b) RETURN a", "UnknownVariable `b` (a)")
-    assert_findings("MATCH (a) MATCH (b) WHERE a.test AND b.test RETURN a, b, a", "")
+    assert_findings("MATCH (a) WHERE b.test MATCH (b)-->(a) RETURN a", "UnknownVariable `b` (a)")
+    assert_findings("MATCH (a) MATCH (b)-->(a) WHERE a.test AND b.test RETURN a, b, a", "")
     assert_findings("MATCH (:type) RETURN *", "NothingReturned `*`")
-    assert_findings("MATCH (:type) WHERE EXISTS { (a) } RETURN *", "NothingReturned `*`")
+    assert_findings("MATCH (:type) WHERE EXISTS { (a) } RETURN *", "Unsupported ExistsStart `(a)`; NothingReturned `*`")
 }
 
 test "what only an EXISTS binds is its own" {
@@ -119,7 +119,7 @@ test "what only an EXISTS binds is its own" {
     assert_findings("MATCH (a) WHERE EXISTS { (a)-->(b) } RETURN b", "UnknownVariable BoundInExists `b`")
     // The name is free again: for another block and for a later clause, with other labels too.
     assert_findings(
-        "MATCH (a) WHERE EXISTS { (a)-->(b:type) } AND EXISTS { (a)-->(b:file) } MATCH (b:value) RETURN b", "")
+        "MATCH (a) WHERE EXISTS { (a)-->(b:type) } AND EXISTS { (a)-->(b:file) } MATCH (a)-->(b:value) RETURN b", "")
 }
 
 test "a variable keeps the labels of its first mention with some" {
@@ -142,9 +142,62 @@ test "contains takes neither bounds nor a certainty, and mixes with no dependenc
 }
 
 test "a path of several steps does not stand inside EXISTS, containment at any depth does" {
-    assert_findings("MATCH (a)-[*]->(b) WHERE EXISTS { (a)-[:contains*]->() } RETURN a", "")
+    assert_findings("MATCH (a:type)-[*]->(b:type) WHERE EXISTS { (a)-[:contains*]->() } RETURN a", "")
     assert_findings("MATCH (a) WHERE EXISTS { (a)-[:calls*1..2]->() } RETURN a", "Unsupported PathInExists `*1..2`")
     assert_findings("MATCH (a) WHERE NOT EXISTS { (a)<-[*]-() } RETURN a", "Unsupported PathInExists `*`")
+}
+
+test "the two ends of a path name the same labels, in any casing and order" {
+    for text in [
+        "MATCH (a:type)-[:depends*]->(b:Type) RETURN a",
+        "MATCH (a:type|file)-[*0..3]->(:File|TYPE|file) RETURN a",
+        "MATCH (a:type), (b:type), (a)<-[*]-(b) RETURN a",
+        "MATCH (a)-[:calls*]->(b:type), (a:type) RETURN a",
+        "MATCH (a)-[:calls*]->(b:type) MATCH (a:type) RETURN a",
+        "MATCH (a:type)-[*]->(a) RETURN a",
+        // Containment at any depth has no steps.
+        "MATCH (a:file)-[:contains*]->(b) RETURN a",
+    ] { assert_findings(text, "") }
+    assert_findings("MATCH (a:type)-[*]->(b:file) RETURN a", "Unsupported PathEnds `-[*]->`")
+    assert_findings("MATCH (a:type)-[:calls*]->(b) RETURN a", "Unsupported PathEnds `-[:calls*]->`")
+    assert_findings("MATCH (a)-[:calls*0]->(b) RETURN a", "Unsupported PathEnds `-[:calls*0]->`")
+    assert_findings("MATCH (a)<-[*1]-(a) RETURN a", "Unsupported PathEnds `<-[*1]-`")
+    // A category and a kind within it are not the same labels, and each path is told.
+    assert_findings("MATCH (a:type)-[*]->(b:kotlin.class)-[*]->(c:type) RETURN a",
+        "Unsupported PathEnds `-[*]->`; Unsupported PathEnds `-[*]->`")
+    // What a block says of a variable does not count outside it.
+    assert_findings("MATCH (a)-[*]->(b:type) WHERE EXISTS { (a:type) } RETURN a", "Unsupported PathEnds `-[*]->`")
+}
+
+test "the patterns of the MATCH clauses hang together through variables" {
+    for text in [
+        "MATCH (a), (b)-->(c), (c)-->(a) RETURN a",
+        "MATCH (a), (b) MATCH (a)-->(b) RETURN a",
+        "MATCH (a)-->(b) MATCH (c)-->(b) RETURN a",
+    ] { assert_findings(text, "") }
+    assert_findings("MATCH (a), (b) RETURN a", "Unsupported Disconnected `(b)`")
+    assert_findings("MATCH (a) MATCH (b)-->(c) RETURN a", "Unsupported Disconnected `(b)-->(c)`")
+    assert_findings("MATCH (a)-->(), (:type) RETURN a", "Unsupported Disconnected `(:type)`")
+    // Each part after the first is told once, at its first pattern.
+    assert_findings("MATCH (a), (b), (b)-->(c), (d), (a)-->(e) RETURN a",
+        "Unsupported Disconnected `(b)`; Unsupported Disconnected `(d)`")
+    // What a block binds joins nothing.
+    assert_findings("MATCH (a), (b) WHERE EXISTS { (a)-->(b) } RETURN a", "Unsupported Disconnected `(b)`")
+}
+
+test "every pattern inside EXISTS starts from a bound variable" {
+    for text in [
+        "MATCH (a) WHERE EXISTS { (x)-->(a) } RETURN a",
+        "MATCH (a) WHERE EXISTS { (a)-->(x), (x)-->(y) } RETURN a",
+        "MATCH (a) MATCH (a)-->(b) WHERE EXISTS { (b)-->() } RETURN a",
+    ] { assert_findings(text, "") }
+    assert_findings("MATCH (a) WHERE EXISTS { (x)-->(y) } RETURN a", "Unsupported ExistsStart `(x)-->(y)`")
+    assert_findings("MATCH (a) WHERE NOT EXISTS { (:type) } RETURN a", "Unsupported ExistsStart `(:type)`")
+    // An earlier pattern counts, a later one does not; what hangs on a refused one is not told again.
+    assert_findings("MATCH (a) WHERE EXISTS { (x)-->(y), (y)-->(a) } RETURN a", "Unsupported ExistsStart `(x)-->(y)`")
+    // A variable of a later clause is not bound yet.
+    assert_findings("MATCH (a) WHERE EXISTS { (b)-->() } MATCH (a)-->(b) RETURN a",
+        "Unsupported ExistsStart `(b)-->()`")
 }
 
 test "every finding is told, in the order of the text" {

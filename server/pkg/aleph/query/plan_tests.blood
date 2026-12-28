@@ -1,0 +1,564 @@
+namespace aleph.query
+
+// A plan is shown as one line of its nodes, then a line for each stage: the work, the conditions in
+// brackets, after `|` the nodes bound and after `/` those still needed. An edge runs from its source to
+// its target.
+
+fn drawn_labels(labels: Vec<Label>) -> str {
+    let out: Vec<str> = []
+    for label in labels {
+        match label {
+            .Category(category) => out.push(element_word(category)),
+            .Kind(id) => out.push(id.clone()),
+        }
+    }
+    std.text.join(out, "|")
+}
+
+fn drawn_node(nodes: Vec<Slot>, number: u64) -> str {
+    let .Some(slot) = nodes.get_view(number) else { return "no node $number" }
+    if slot.variable is .Some(name) { name.clone() } else { "_$number" }
+}
+
+fn drawn_numbers(nodes: Vec<Slot>, numbers: Vec<u64>) -> str {
+    let out = ""
+    for number in numbers {
+        out.push(" ")
+        out.push(drawn_node(nodes, number))
+    }
+    out
+}
+
+fn drawn_relation(relation: Relation) -> str {
+    match relation {
+        .Contains { deep } => if deep { "contains*" } else { "contains" },
+        .Dependency { categories, kinds, certainties } => {
+            let words: Vec<str> = []
+            for category in categories { words.push(dependency_word(category)) }
+            for kind in kinds { words.push(kind.clone()) }
+            let followed: Vec<str> = []
+            for certainty in certainties { followed.push("$certainty".replace("Certainty.", "")) }
+            let sure = std.text.join(followed, " ")
+            let which = if words.len() == 0 { "depends" } else { std.text.join(words, "|") }
+            if sure == "Exact Container" { which } else { "$which {$sure}" }
+        },
+    }
+}
+
+fn drawn_link(nodes: Vec<Slot>, link: Link) -> str {
+    "${drawn_node(nodes, link.source)} -${drawn_relation(link.relation)}-> ${drawn_node(nodes, link.target)}"
+}
+
+fn drawn_field(nodes: Vec<Slot>, field: Field) -> str { "${drawn_node(nodes, field.node)}.${field.property.word()}" }
+
+fn drawn_term(nodes: Vec<Slot>, term: Term) -> str {
+    match term {
+        .Field(field) => drawn_field(nodes, field),
+        .Value(literal) => shown_literal(literal),
+    }
+}
+
+fn drawn_comparison(op: Comparison) -> str {
+    match op {
+        .Equal => "=",
+        .NotEqual => "<>",
+        .Less => "<",
+        .LessOrEqual => "<=",
+        .Greater => ">",
+        .GreaterOrEqual => ">=",
+    }
+}
+
+fn drawn_test(nodes: Vec<Slot>, holds: Test) -> str {
+    match holds {
+        .Or(parts) => "or(${drawn_each(nodes, parts, ", ")})",
+        .And(parts) => "and(${drawn_each(nodes, parts, ", ")})",
+        .Not(inner) => "not(${drawn_test(nodes, inner.view())})",
+        .Exists(boxed) => {
+            let sub = boxed.view()
+            let lines: Vec<str> = []
+            for stage in sub.stages { lines.push(drawn_stage(nodes, stage)) }
+            "exists(given${drawn_numbers(nodes, sub.given)}: ${std.text.join(lines, " ; ")})"
+        },
+        .Labels { node, labels } => "${drawn_node(nodes, node)} is ${drawn_labels(labels)}",
+        .Compare { op, of, to } => "${drawn_field(nodes, of)} ${drawn_comparison(op)} ${drawn_term(nodes, to)}",
+        .Member { of, values } => {
+            let shown_values: Vec<str> = []
+            for value in values { shown_values.push(shown_literal(value)) }
+            "${drawn_field(nodes, of)} in [${std.text.join(shown_values, ", ")}]"
+        },
+        .Match { op, of, text } => {
+            let written = match op {
+                .Contains => "CONTAINS",
+                .StartsWith => "STARTS WITH",
+                .EndsWith => "ENDS WITH",
+            }
+            "${drawn_field(nodes, of)} $written '$text'"
+        },
+        .Null { of, negated } => "${drawn_field(nodes, of)} is ${if negated { "not " } else { "" }}null",
+        .Truth(field) => drawn_field(nodes, field),
+    }
+}
+
+fn drawn_each(nodes: Vec<Slot>, tests: Vec<Test>, between: str) -> str {
+    let out: Vec<str> = []
+    for holds in tests { out.push(drawn_test(nodes, holds)) }
+    std.text.join(out, between)
+}
+
+fn drawn_tests(nodes: Vec<Slot>, tests: Vec<Test>) -> str {
+    if tests.len() == 0 { "" } else { " [${drawn_each(nodes, tests, "; ")}]" }
+}
+
+fn drawn_work(nodes: Vec<Slot>, work: Work) -> str {
+    match work {
+        .Seed { node, tests } => "seed ${drawn_node(nodes, node)}${drawn_tests(nodes, tests)}",
+        .Hop { link, found, bare, tests } => {
+            let end = if found is .Source { link.source } else { link.target }
+            let mark = if bare { " bare" } else { "" }
+            "hop ${drawn_link(nodes, link)} finds ${drawn_node(nodes, end)}$mark${drawn_tests(nodes, tests)}"
+        },
+        .Path { link, found, steps, tests } => {
+            let end = if found is .Source { link.source } else { link.target }
+            "path ${steps.min}..${steps.max} ${drawn_link(nodes, link)} finds ${drawn_node(nodes, end)}${drawn_tests(nodes, tests)}"
+        },
+        .Check { link, steps } => {
+            let range = if steps.min == 1 && steps.max == 1 { "" } else { " ${steps.min}..${steps.max}" }
+            "check$range ${drawn_link(nodes, link)}"
+        },
+        .Filter { tests } => "filter${drawn_tests(nodes, tests)}",
+        .Result { returned } => "result${drawn_numbers(nodes, returned)}",
+    }
+}
+
+fn drawn_stage(nodes: Vec<Slot>, stage: Stage) -> str {
+    "${drawn_work(nodes, stage.work)} |${drawn_numbers(nodes, stage.bound)} /${drawn_numbers(nodes, stage.needed)}"
+}
+
+/// The plan of `text`, or why there is none.
+fn drawn(text: str) -> str {
+    let query = match try parse(text) {
+        .Ok(found) => found,
+        .Err(found) => return "not read: ${shown_refusal(found)}",
+    }
+    let made = match try plan(query, shipped()) {
+        .Ok(found) => found,
+        .Err(refused) => return drawn_refusal(refused),
+    }
+    let slots: Vec<str> = []
+    for i in 0..made.nodes.len() {
+        let labels = if made.nodes[i].labels.len() == 0 { "" } else { ":${drawn_labels(made.nodes[i].labels)}" }
+        slots.push("${drawn_node(made.nodes, i)}$labels")
+    }
+    let lines: Vec<str> = ["nodes ${std.text.join(slots, " ")}"]
+    for stage in made.stages { lines.push(drawn_stage(made.nodes, stage)) }
+    std.text.join(lines, "\n")
+}
+
+fn drawn_refusal(refused: PlanError) -> str {
+    match refused {
+        .Refused(findings) => {
+            let out: Vec<str> = []
+            for d in findings { out.push(shown_refusal(d)) }
+            "refused: ${std.text.join(out, "; ")}"
+        },
+        .Incomplete => "incomplete",
+    }
+}
+
+fn assert_plan(text: str, want: Vec<str>) needs { std.test.Asserts } {
+    let got = drawn(text)
+    std.test.assert_eq("$text gave:\n$got", got, std.text.join(want, "\n"))
+}
+
+/// The line of the first stage, without what follows the conditions.
+fn first_seed(text: str) -> str {
+    let got = drawn(text)
+    let lines = got.split("\n")
+    let .Some(line) = lines.get_cloned(1) else { return got }
+    let words = line.split(" ")
+    words.get_cloned(1) ?? got
+}
+
+test "the plan of each example" {
+    let examples = examples()
+    assert_plan(examples[0], [
+        "nodes a:type t:type",
+        "seed t [t.name = 'EntityService'] | t / t",
+        "path 1..3 a -depends-> t finds a | a t / a t",
+        "result a t | a t /",
+    ])
+    assert_plan(examples[1], [
+        "nodes a:type r:type",
+        "seed r [r.name ENDS WITH 'Repository'] | r / r",
+        "hop a -calls-> r finds a [not(a.name ENDS WITH 'Service')] | a r / a r",
+        "result a r | a r /",
+    ])
+    assert_plan(examples[2], [
+        "nodes f:callable",
+        "seed f [f.cognitive > 15; f.changes > 10; f.test = false] | f / f",
+        "result f | f /",
+    ])
+    // Nothing is asked of the caller, so the SQL needs no walk up from it.
+    assert_plan(examples[3], [
+        "nodes f:callable _1",
+        "seed f [not(exists(given f: hop _1 -calls-> f finds _1 bare | f _1 /))] | f / f",
+        "result f | f /",
+    ])
+}
+
+test "containment on both sides of a call is followed down and then checked" {
+    assert_plan("MATCH (t:type)-[:contains]->(m)-[:calls]->(n)<-[:contains]-(t) RETURN t", [
+        "nodes t:type m n",
+        "seed t | t / t",
+        "hop t -contains-> m finds m | t m / t m",
+        "hop m -calls-> n finds n | t m n / t n",
+        "check t -contains-> n | t m n / t",
+        "result t | t m n /",
+    ])
+}
+
+test "a mutual dependency is one edge followed and one checked" {
+    assert_plan("MATCH (a:type)-->(b:type), (b)-->(a) RETURN a, b", [
+        "nodes a:type b:type",
+        "seed a | a / a",
+        "hop a -depends-> b finds b | a b / a b",
+        "check b -depends-> a | a b / a b",
+        "result a b | a b /",
+    ])
+}
+
+test "the MATCH clauses make one plan, and a node that is read no more is dropped" {
+    assert_plan(
+        "MATCH (a:type)-[:calls]->(b) WHERE a.test = false MATCH (b)<-[:imports]-(c:file {name: 'x.kt'}) WHERE a.name < c.name RETURN c, a",
+        [
+            "nodes a:type b c:file",
+            "seed c [c.name = 'x.kt'] | c / c",
+            "hop c -imports-> b finds b | b c / b c",
+            "hop a -calls-> b finds a [a.test = false] | a b c / a c",
+            "filter [a.name < c.name] | a b c / a c",
+            "result c a | a b c /",
+        ])
+}
+
+test "the direction of a hop follows from the node it starts at" {
+    assert_plan("MATCH (a {name: 'x'})-[:calls]->(b) RETURN a, b", [
+        "nodes a b",
+        "seed a [a.name = 'x'] | a / a",
+        "hop a -calls-> b finds b | a b / a b",
+        "result a b | a b /",
+    ])
+    assert_plan("MATCH (a)-[:calls]->(b {name: 'x'}) RETURN a, b", [
+        "nodes a b",
+        "seed b [b.name = 'x'] | b / b",
+        "hop a -calls-> b finds a | a b / a b",
+        "result a b | a b /",
+    ])
+    assert_plan("MATCH (a {name: 'x'})<-[:calls]-(b) RETURN b", [
+        "nodes a b",
+        "seed a [a.name = 'x'] | a / a",
+        "hop b -calls-> a finds b | a b / b",
+        "result b | a b /",
+    ])
+    assert_plan("MATCH (a)<--(b {name: 'x'}) RETURN a", [
+        "nodes a b",
+        "seed b [b.name = 'x'] | b / b",
+        "hop b -depends-> a finds a | a b / a",
+        "result a | a b /",
+    ])
+}
+
+test "a node that asks nothing and is read by nothing is marked bare" {
+    assert_plan("MATCH (a:type)-->(b) RETURN a", [
+        "nodes a:type b",
+        "seed a | a / a",
+        "hop a -depends-> b finds b bare | a b / a",
+        "result a | a b /",
+    ])
+    // A label, a condition, containment or a later use each take the mark away.
+    assert_plan("MATCH (a {name: 'x'})-->(:type), (a)-->(b {test: true}), (a)-[:contains]->(), (a)-->()-->(c) RETURN a", [
+        "nodes a _1:type b _3 _4 c",
+        "seed a [a.name = 'x'] | a / a",
+        "hop a -depends-> _1 finds _1 | a _1 / a",
+        "hop a -depends-> b finds b [b.test = true] | a _1 b / a",
+        "hop a -contains-> _3 finds _3 | a _1 b _3 / a",
+        "hop a -depends-> _4 finds _4 | a _1 b _3 _4 / a _4",
+        "hop _4 -depends-> c finds c bare | a _1 b _3 _4 c / a",
+        "result a | a _1 b _3 _4 c /",
+    ])
+}
+
+test "the most constrained node is read first, and the first in the text among equals" {
+    let cases: Vec<(str, str)> = [
+        ("MATCH (a)-->(b) RETURN a", "a"),
+        ("MATCH (a:type)-->(b:type) RETURN a", "a"),
+        ("MATCH (a)-->(b:type) RETURN a", "b"),
+        ("MATCH (a:type)-->(b:kotlin.class) RETURN a", "b"),
+        ("MATCH (a:type|kotlin.class)-->(b:kotlin.object) RETURN a", "b"),
+        ("MATCH (a:kotlin.class)-->(b) WHERE b.name CONTAINS 'x' RETURN a", "b"),
+        ("MATCH (a)-->(b) WHERE a.name STARTS WITH 'x' AND b.qualifiedName = 'x' RETURN a", "b"),
+        ("MATCH (a {qualifiedName: 'x'})-->(b {name: 'y'}) RETURN a", "b"),
+        ("MATCH (a)-->(b) WHERE a.qualifiedName = 'q' AND b.name IN ['x', 'y'] RETURN a", "b"),
+        ("MATCH (a)-->(b) WHERE 'x' = b.name RETURN a", "b"),
+        ("MATCH (a)-->(b) WHERE a.category = 'type' AND b.kind = 'kotlin.class' RETURN a", "b"),
+        ("MATCH (a)-->(b) WHERE b.category IN ['type'] RETURN a", "b"),
+        // What may not hold, or is no equality and no name, narrows nothing.
+        ("MATCH (a:type)-->(b) WHERE b.name = 'x' OR b.name = 'y' RETURN a", "a"),
+        ("MATCH (a:type)-->(b) WHERE NOT b.name = 'x' RETURN a", "a"),
+        ("MATCH (a:type)-->(b) WHERE b.name <> 'x' AND b.path = 'x' AND b.name = a.name RETURN a", "a"),
+        ("MATCH (a:type)-->(b) WHERE b.qualifiedName ENDS WITH 'x' AND b.test RETURN a", "a"),
+    ]
+    for case in cases { std.test.assert_eq(case.0, first_seed(case.0), case.1) }
+}
+
+test "of two nodes to go to, the more constrained is taken first" {
+    assert_plan("MATCH (a {name: 'x'})-->(b), (a)-->(c:type) RETURN a, b, c", [
+        "nodes a b c:type",
+        "seed a [a.name = 'x'] | a / a",
+        "hop a -depends-> c finds c | a c / a c",
+        "hop a -depends-> b finds b | a b c / a b c",
+        "result a b c | a b c /",
+    ])
+    // Among equals the node that stands first in the text, whatever edge names it first.
+    assert_plan("MATCH (b)-->(), (a {name: 'x'})-->(c), (a)-->(b) RETURN a, b, c", [
+        "nodes b _1 a c",
+        "seed a [a.name = 'x'] | a / a",
+        "hop a -depends-> b finds b | b a / b a",
+        "hop b -depends-> _1 finds _1 bare | b _1 a / b a",
+        "hop a -depends-> c finds c | b _1 a c / b a c",
+        "result a b c | b _1 a c /",
+    ])
+}
+
+test "a path starts at no step or at one" {
+    for range in ["*0", "*0..0"] {
+        assert_plan("MATCH (a:type)-[:calls$range]->(b:type) RETURN a, b", [
+            "nodes a:type b:type",
+            "seed a | a / a",
+            "path 0..0 a -calls-> b finds b | a b / a b",
+            "result a b | a b /",
+        ])
+    }
+    let ranges: Vec<(str, str)> = [("*", "1..10"), ("*0..", "0..10"), ("*0..3", "0..3"), ("*..4", "1..4"), ("*2..2", "")]
+    for case in ranges {
+        let want = if case.1 == "" { "not read" } else { "path ${case.1} a -calls-> b finds b" }
+        assert drawn("MATCH (a:type)-[:calls${case.0}]->(b:type) RETURN a, b").contains(want)
+    }
+    // Exactly one step is a single edge.
+    for range in ["*1", "*1..1"] {
+        assert drawn("MATCH (a:type)-[:calls$range]->(b:type) RETURN a, b").contains("\nhop a -calls-> b finds b |")
+    }
+}
+
+test "only the end a path finds is kept where the other is read no more" {
+    assert_plan("MATCH (a:type)-[:depends*1..3]->(t:type {name: 'X'}) WHERE a.test = false RETURN a", [
+        "nodes a:type t:type",
+        "seed t [t.name = 'X'] | t / t",
+        "path 1..3 a -depends-> t finds a [a.test = false] | a t / a",
+        "result a | a t /",
+    ])
+}
+
+test "the labels of the ends of a path may come from a later mention" {
+    assert_plan("MATCH (a)-[:calls*]->(b:type), (a:Type) RETURN a", [
+        "nodes a:type b:type",
+        "seed a | a / a",
+        "path 1..10 a -calls-> b finds b | a b / a",
+        "result a | a b /",
+    ])
+}
+
+test "a node met again closes a cycle, which is checked" {
+    assert_plan("MATCH (a:type)-[:calls]->(b)-[:calls]->(a) RETURN a", [
+        "nodes a:type b",
+        "seed a | a / a",
+        "hop a -calls-> b finds b | a b / a b",
+        "check b -calls-> a | a b / a",
+        "result a | a b /",
+    ])
+    assert_plan("MATCH (a:type)-[:depends*]->(a) RETURN a", [
+        "nodes a:type",
+        "seed a | a / a",
+        "check 1..10 a -depends-> a | a / a",
+        "result a | a /",
+    ])
+    assert_plan("MATCH (a:type)-[:calls]->(b), (a)-[:imports]->(b) RETURN b", [
+        "nodes a:type b",
+        "seed a | a / a",
+        "hop a -calls-> b finds b | a b / a b",
+        "check a -imports-> b | a b / b",
+        "result b | a b /",
+    ])
+}
+
+test "a pattern of one node is read and returned" {
+    assert_plan("MATCH (a:type), (a) RETURN *", ["nodes a:type", "seed a | a / a", "result a | a /"])
+    assert_plan("MATCH (:type) MATCH (a) RETURN a", ["refused: Unsupported Disconnected 1:21-24"])
+    assert_plan("MATCH (a)-->(:type) RETURN *", [
+        "nodes a _1:type",
+        "seed _1 | _1 / _1",
+        "hop a -depends-> _1 finds a | a _1 / a",
+        "result a | a _1 /",
+    ])
+}
+
+test "an edge follows categories, kinds or anything, of the certainties it names" {
+    let cases: Vec<(str, str)> = [
+        ("[:calls|IMPORTS|Kotlin.Implements|calls {certainty: 'any'}]",
+            "calls|imports|kotlin.implements {Exact Container Candidate}"),
+        ("[:calls|depends]", "depends"),
+        ("[{certainty: 'exact'}]", "depends {Exact}"),
+        ("[:calls {certainty: 'container'}]", "calls {Container}"),
+        ("[:calls {certainty: 'candidate'}]", "calls {Candidate}"),
+        ("[:CONTAINS]", "contains"),
+        ("[:contains*]", "contains*"),
+    ]
+    for case in cases {
+        let got = drawn("MATCH (a)-${case.0}->(b) RETURN a, b")
+        std.test.assert_eq("${case.0} gave:\n$got", got.contains("hop a -${case.1}-> b finds b |"), true)
+    }
+}
+
+test "AND is split, anything else stays whole and waits for all its nodes" {
+    assert_plan(
+        "MATCH (a)-->(b) WHERE (a.test AND (a.static AND b.test)) AND (a.name = 'x' OR b.name = 'y') AND NOT (a.size > 1 AND b.size > 1) AND (a.test OR a.static) RETURN a",
+        [
+            "nodes a b",
+            "seed a [a.test; a.static; or(a.test, a.static)] | a / a",
+            "hop a -depends-> b finds b [b.test] | a b / a b",
+            "filter [or(a.name = 'x', b.name = 'y'); not(and(a.size > 1, b.size > 1))] | a b / a",
+            "result a | a b /",
+        ])
+}
+
+test "a condition has its property on the left and a word of a set in one form" {
+    assert_plan(
+        "MATCH (a:Type|TYPE) WHERE 3 < a.size AND 'PUBLIC' = a.visibility AND a.category IN ['TYPE', 'File', null] AND a.kind <> 'Kotlin.Class' AND a.origin STARTS WITH 'Gen' AND a.name CONTAINS 'Ab' AND a.path IS NOT NULL AND a.external IS NULL AND 'x' >= a.name RETURN a",
+        [
+            "nodes a:type",
+            "seed a [a.size > 3; a.visibility = 'public'; a.category in ['type', 'file', null]; a.kind <> 'kotlin.class'; a.origin STARTS WITH 'gen'; a.name CONTAINS 'Ab'; a.path is not null; a.external is null; a.name <= 'x'] | a / a",
+            "result a | a /",
+        ])
+}
+
+test "an EXISTS holds what it says of a node of the query to itself" {
+    assert_plan("MATCH (a) WHERE NOT EXISTS { (a:file)-[:contains]->(:type) WHERE a.test } RETURN a", [
+        "nodes a _1:type",
+        "seed a [not(exists(given a: filter [a is file; a.test] | a / a ; hop a -contains-> _1 finds _1 | a _1 /))] | a / a",
+        "result a | a /",
+    ])
+    // Labels the node has already are not asked again.
+    assert_plan("MATCH (a:type) WHERE EXISTS { (a:TYPE) } RETURN a", [
+        "nodes a:type",
+        "seed a [exists(given a: )] | a / a",
+        "result a | a /",
+    ])
+    // A later clause may label it otherwise than the block did.
+    assert_plan("MATCH (a) WHERE NOT EXISTS { (a:file) } MATCH (a:type) RETURN a", [
+        "nodes a:type",
+        "seed a [not(exists(given a: filter [a is file] | a /))] | a / a",
+        "result a | a /",
+    ])
+    // What only the block binds takes its own labels, whichever mention gives them, and is another
+    // node than one a later clause names alike.
+    assert_plan("MATCH (a) WHERE EXISTS { (a)-->(b), (b:type)-->(a) } MATCH (a)-->(b:file) RETURN a", [
+        "nodes a b:file b:type",
+        "seed b | b / b",
+        "hop a -depends-> b finds a [exists(given a: hop a -depends-> b finds b | a b / a b ; check b -depends-> a | a b /)] | a b / a",
+        "result a | a b /",
+    ])
+}
+
+test "an EXISTS over two nodes of the query waits for both" {
+    assert_plan(
+        "MATCH (a:type)-[:calls]->(b:type) WHERE NOT EXISTS { (a)-[:imports]->(b) } AND EXISTS { (a)-->(c)-->(b) WHERE c.name = a.name } RETURN a",
+        [
+            "nodes a:type b:type c",
+            "seed a | a / a",
+            "hop a -calls-> b finds b | a b / a b",
+            "filter [not(exists(given a b: check a -imports-> b | a b /)); exists(given a b: hop a -depends-> c finds c | a b c / a b c ; filter [c.name = a.name] | a b c / b c ; check c -depends-> b | a b c /)] | a b / a",
+            "result a | a b /",
+        ])
+}
+
+test "a query that does not check clean has no plan, and is told why" {
+    let cases: Vec<str> = [
+        "MATCH (a), (b) RETURN a", "MATCH (a:tipe) RETURN a", "MATCH (a)-[:nope]->() RETURN a", "MATCH (a) RETURN b",
+        "MATCH (a) WHERE a.wat = 1 RETURN a", "MATCH (a)-[{certainty: 'x'}]->() RETURN a", "MATCH (a)-[*]->(b) RETURN a",
+        "MATCH (a) WHERE EXISTS { (x)-->(y) } RETURN a", "MATCH (a) WHERE a.size = 'x' RETURN a", "MATCH (:type) RETURN *",
+    ]
+    for case in cases {
+        let findings = check(parse(case)?, shipped())
+        assert findings.len() > 0
+        std.test.assert_eq(case, drawn(case), drawn_refusal(.Refused(findings)))
+    }
+}
+
+/// A small generator of our own, which stays far from overflowing.
+@derive(Copy)
+struct Dice {
+    state: u64,
+}
+
+fn Dice.below(mut d: Dice, bound: u64) -> u64 {
+    d.state = (d.state * 1_103_515_245 + 12_345) % 2_147_483_648
+    (d.state / 65_536) % bound
+}
+
+/// Whether every stage reads only nodes that are bound by then, and needs only bound ones.
+fn sound(stages: Vec<Stage>) -> bool {
+    for stage in stages {
+        let reads: Vec<u64> = []
+        work_reads(stage.work, mut reads)
+        for node in reads {
+            if !stage.bound.contains(node) { return false }
+        }
+        for node in stage.needed {
+            if !stage.bound.contains(node) { return false }
+        }
+    }
+    true
+}
+
+test "queries put together at random are planned whenever they check clean" (seed: u64) {
+    let vocabulary = shipped()
+    let nodes: Vec<str> = ["(a)", "(b)", "(c:type)", "(d)", "()", "(:type)", "(a:type)", "(b {name: 'x'})"]
+    let edges: Vec<str> = ["-->", "<--", "-[:contains]->", "<-[:contains*]-", "-[:calls]->", "-[:imports]->"]
+    let conditions: Vec<str> = [
+        "a.test", "a.name = b.name", "c.size > 1 OR d.test", "NOT EXISTS { (a)-->(b) }", "EXISTS { (a)-->(z)-->(b) }",
+        "EXISTS { (b)-[:contains]->(z:type) WHERE z.name = a.name }", "EXISTS { (z)-->(a), (z)-->(y) WHERE y.test }",
+    ]
+    // Seeds are 0 to 7.
+    let dice = Dice { state: seed + 1 }
+    let planned: u64 = 0
+    for _ in 0..300 {
+        let patterns: Vec<str> = []
+        for _ in 0..(1 + dice.below(3)) {
+            let pattern = nodes[dice.below(nodes.len())].clone()
+            for _ in 0..dice.below(3) {
+                pattern.push(edges[dice.below(edges.len())].clone())
+                pattern.push(nodes[dice.below(nodes.len())].clone())
+            }
+            patterns.push(pattern)
+        }
+        let text = "MATCH ${std.text.join(patterns, ", ")}"
+        if dice.below(2) == 0 { text.push(" WHERE ${conditions[dice.below(conditions.len())]} AND ${conditions[dice.below(conditions.len())]}") }
+        text.push(" RETURN *")
+        // The longest of them name more nodes than a query may.
+        let query = match try parse(text) {
+            .Ok(found) => found,
+            .Err(_) => continue,
+        }
+        if check(query, vocabulary).len() > 0 { continue }
+        planned += 1
+        let got = drawn(text)
+        std.test.assert_eq("$text gave:\n$got", got.starts_with("nodes "), true)
+        match try plan(query, vocabulary) {
+            .Ok(made) => std.test.assert_eq("$text gave:\n$got", sound(made.stages), true),
+            .Err(_) => std.test.assert_eq(text, "refused", "planned"),
+        }
+    }
+    assert planned > 20
+    // The generator is used up as it goes: each query is another one.
+    assert dice.state != seed + 1
+}

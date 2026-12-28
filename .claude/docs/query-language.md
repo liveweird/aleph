@@ -3,16 +3,15 @@
 A small, read-only subset of openCypher, as in Toadie, over one revision. A query returns elements. The choices behind
 it are in `decisions.md` (2026-12-28).
 
-**What exists.** `server/pkg/aleph/query` reads a query and checks it. Nothing runs one yet: the plan, the SQL, the API
+**What exists.** `server/pkg/aleph/query` reads a query, checks it and plans it. Nothing runs one yet: the SQL, the API
 and the web follow. The package is pure (`caps: []`) and names no language: the kinds of the plugins are handed to it
-as data. Three rules below are left to the plan and are not checked yet: the two ends of a path name the same labels,
-every pattern of a `MATCH` shares a variable with another, and every pattern inside `EXISTS` starts from a variable that
-is bound.
+as data.
 
 | Function | Gives |
 |---|---|
 | `parse(text)` | The tree of the query, or the first thing that keeps the text from being one |
 | `check(query, vocabulary)` | Everything else that is wrong with it, in the order of the text |
+| `plan(query, vocabulary)` | The stages that answer it; one that does not check clean is refused with what `check` finds |
 | `absence(query)` | Whether it asks for something that is missing |
 | `measures(query)` | Which measures of a revision it reads |
 | `Vocabulary.new(plugins)` | The words a query may use: the neutral ones and the plugins' kinds |
@@ -97,9 +96,10 @@ dependency kind of a plugin. Both take any casing.
 | `abstractness` | `abstract`, `open`, `final` |
 
 With `=`, `<>`, `IN` and in a property map another word is refused. `CONTAINS`, `STARTS WITH` and `ENDS WITH` take any
-text. `Vocabulary.values` gives the words, for the checks now and the editor's completion later. **The SQL step has to
-fold these values too**: the database holds them in upper case (`origin`, `visibility`, `abstractness`, `category`) or
-as the kind was declared, and a query that was taken in any casing must find the same rows.
+text. `Vocabulary.values` gives the words, for the checks now and the editor's completion later. In a plan every text
+that meets such a property is in the casing of the set: a whole word as `Vocabulary.values` gives it, any other text in
+lower case. **The SQL step turns it into the database's casing** (upper case for `origin`, `visibility`, `abstractness`
+and `category`), so that a query written in any casing finds the same rows.
 
 ## What a query means
 
@@ -123,8 +123,14 @@ pattern. "Members that use other members of their own type" is written with cont
 **Certainty.** Exact and container dependencies are followed. `{certainty: 'any'}` or one certainty asks for others.
 
 **Several steps.** `-[:T*1..3]->` runs between elements that carry the labels of its two ends, which must be the same,
-and each step is the step above. The lower bound is 0 or 1, and `*` alone is 1 to 10. Exactly n steps are written as n
-edges. `contains` is parent to direct child and `contains*` is any depth.
+and each step is the step above. The labels compare as sets, in any casing, and a variable's are those of its first
+mention with some, wherever that stands. Ends without labels are refused: any level would count in between. The lower
+bound is 0 or 1, and `*` alone is 1 to 10. Exactly n steps are written as n edges. `contains` is parent to direct child
+and `contains*` is any depth; containment has no such rule about its ends.
+
+**One query, one whole.** The patterns of all `MATCH` clauses hang together through shared variables, since two parts
+apart would pair every match of one with every match of the other. Inside an `EXISTS`, each pattern shares a variable
+with what is bound by then, or with a pattern before it in the same block.
 
 **External and test elements** match like any other; `x.external = false` and `x.test = false` narrow. What the page
 shows of the result is chosen by its own two switches. External elements are never a source.
@@ -135,6 +141,38 @@ measured, and `x.cognitive IS NULL` finds it. `EXISTS` is never unknown.
 **Variables.** A `WHERE` sees the variables of its own `MATCH` and of those before it. What only an `EXISTS` binds is
 its own. A mention without labels refers to the variable; the first mention with labels gives them, and a later one
 must give the same.
+
+## The plan
+
+`plan` turns a checked query into data: its nodes, by number, and a list of stages. Everything is resolved (labels,
+edge types, certainties, properties, words), so the SQL step reads neither the text nor the vocabulary. The package
+holds no SQL and no column names.
+
+| Stage | What it does |
+|---|---|
+| `Seed` | gives the first node its elements, with the conditions on it alone |
+| `Hop` | follows one edge from a node that has its element to one that has none, with the conditions on the new node |
+| `Path` | a hop repeated, 0 or 1 to at most 10 steps; the conditions are those of the end, the labels of every step |
+| `Check` | an edge, or a path, between two nodes that both have their element |
+| `Filter` | conditions on several nodes, at the first stage after which all of them have their element |
+| `Result` | the nodes of `RETURN`, whose elements together are the answer |
+
+- **Order.** The first node is the most constrained: an equality on `name`, then on `qualifiedName` (`=` or `IN`), then
+  `CONTAINS`, `STARTS WITH` or `ENDS WITH` on `name`, then an exact kind, then a category, then nothing. Only a condition
+  that must hold counts, not one under `OR` or `NOT`. From there an edge between two nodes that have their element is
+  checked at once; else the edge to the most constrained next node is followed. Ties go to what stands first in the
+  text.
+- **Conditions.** `AND` is split, `OR` and `NOT` stay whole. A property is on the left of its comparison.
+- **What is carried.** Each stage says which nodes are bound after it and which of them a later stage still reads. A
+  path whose start is read no more needs only the set of its ends.
+- **`bare`.** A hop whose new node has no label and no condition and is read by nothing asks only whether the edge
+  exists, so the SQL needs no walk up from it: `NOT EXISTS { (f)<-[:calls]-() }`.
+- **`EXISTS`** is a plan of its own that starts from the nodes of the query it reads, and holds where it has a row. It
+  has no `Seed` and no `Result`, and it can be empty, which always holds: `EXISTS { (a) }`. What it says of a node of
+  the query, labels too, holds only inside it.
+
+`PlanError` is `Refused` with the findings, or `Incomplete`, which says that the planner left something of a checked
+query out. No query is known to give it.
 
 ## What is refused
 
@@ -151,6 +189,9 @@ Each refusal has a code, most have a feature, and all have a place. `parse` stop
 | `Unsupported` | `ConstantCondition` | a condition about no property: two literals, or one on its own |
 | `Unsupported` | `LowerBound` | a range that starts above 1, `*3` included |
 | `Unsupported` | `ContainsBounds`, `ContainsMixed`, `ContainsCertainty` | `contains` with bounds, with dependency types, with a certainty |
+| `Unsupported` | `PathEnds` | a path whose ends name different labels, or none; placed at the edge |
+| `Unsupported` | `Disconnected` | `MATCH` patterns that fall into parts with no variable in common; each part after the first, at its first pattern |
+| `Unsupported` | `ExistsStart` | a pattern inside `EXISTS` that shares no variable with what is bound or with an earlier pattern of the block |
 | `TooLong` | `QueryText`, `StringLiteral` | a cap |
 | `TooMany` | `NodePatterns`, `Variables`, `Nesting`, `ListValues`, `PathSteps` | a cap |
 | `BadRange` | | the upper bound below the lower, or a bound that is no whole number |

@@ -18,7 +18,7 @@ printf '%s\n' "$out" | grep -q '^ok: 0 lint findings$' || { echo 'lint: findings
 # Naming a root replaces Blood's own, so the two programs are named too.
 dead=$(blood lint --dead --entry aleph_api.main --entry aleph_worker.main \
     --entry aleph.core.framework_key --entry aleph.core.Library.empty \
-    --entry aleph.query.parse --entry aleph.query.check --entry aleph.query.absence --entry aleph.query.measures \
+    --entry aleph.query.parse --entry aleph.query.plan --entry aleph.query.absence --entry aleph.query.measures \
     --entry aleph.query.Vocabulary.new 2>&1) || { printf '%s\n' "$dead"; exit 1; }
 printf '%s\n' "$dead" | tail -n 3
 printf '%s\n' "$dead" | grep -q '^total: 0 dead (0 lines), 0 only tests use it (0 lines)$' || {
