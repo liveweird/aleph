@@ -5,6 +5,7 @@ which case the owner may still change it. A reversed decision stays, marked as r
 
 | Date | Decision | Why | By |
 |---|---|---|---|
+| 2026-12-28 | The picture of a query starts without candidate dependencies, and with them where the query itself asks for them. The graph of a scope still starts with them. | A query follows candidates only when asked, so the picture of "nothing calls it" showed calls to what nothing calls. | Claude, confirmed by the owner |
 | 2026-12-28 | The web keeps an answer to a query for an hour after nothing shows it any more, and drops it when the user signs in or out. | Coming back to it then costs no query time. The answer of a picture can be a megabyte, so it is not kept for as long as the page is open. | Claude |
 | 2026-12-28 | Where the query itself is wrong, the page shows only why. Any other refusal keeps the switches, filters and pager, with the last answer dimmed below. | A change of the view can be what was refused, and the controls are the way to undo it. They are stored, so a reload would repeat the refusal. | Claude |
 | 2026-12-28 | The query a page is asked with stands in the fragment of its address (`#query=`), not in its parameters. | A reload sends the address to Blood's server, which refuses a request head over 8 KiB. A fragment is never sent, so it is in no log either, and the address can still be shared. | Claude |

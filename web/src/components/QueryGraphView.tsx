@@ -16,7 +16,9 @@ import { useQueryAnswer } from "../hooks/useQueryAnswer";
 import { queryCheckOptions } from "../hooks/useQueryCheck";
 import { useRevision } from "../hooks/useRevision";
 import { answerFrames, mayHoldOne } from "../utils/queryFrames";
+import { asksForCandidates } from "../utils/queryLanguage";
 import { LARGE_GRAPH_NODES } from "../utils/graphLayout";
+import { CERTAINTIES } from "../utils/graphModel";
 import { drillLevel, graphData } from "../utils/graphScope";
 import AnswerStatus from "./AnswerStatus";
 import DependencyGraph from "./DependencyGraph";
@@ -32,6 +34,20 @@ import QueryRefusalAlert from "./QueryRefusalAlert";
 
 /** The two switches of the list, so that both pages of a query show the same elements. */
 const SHOWN = { external: "query.external", test: "query.test" };
+
+/**
+ * A query follows candidates only where it asks for them, and so does its picture: otherwise "nothing calls it" would
+ * show calls. The choice for queries that ask is kept apart, so that it hides nothing they asked for.
+ */
+const SURE_ONLY = { ...SHOWN, certainties: "query.hiddenCertainties", uncertain: ["CANDIDATE"] } as const;
+const WITH_CANDIDATES = { ...SHOWN, certainties: "query.asked.hiddenCertainties", uncertain: [] } as const;
+
+/** What the filters keep out of the lines: nothing, only the candidates, or more. */
+function hiddenLines({ category, kind, certainty }: ReturnType<typeof useGraphFilterState>["values"]) {
+  if (category ?? kind) return "more";
+  if (!certainty) return "nothing";
+  return certainty.length === CERTAINTIES.length - 1 && !certainty.includes("CANDIDATE") ? "candidates" : "more";
+}
 
 /**
  * The picture of what a query returns, drawn with the graph's canvas, filters and panels. The query chooses the
@@ -58,9 +74,10 @@ export default function QueryGraphView({
   const { data: check, isError: checkFailed } = useQuery(queryCheckOptions(query));
   const { mark, setMark, measure } = useGraphMark();
   const { dependencyKinds, kindIds, kindLabels, isLoading: kindsLoading } = useGraphKinds();
-  const filters = useGraphFilterState("graph", kindIds, kindsLoading, SHOWN);
+  const filters = useGraphFilterState("graph", kindIds, kindsLoading, asksForCandidates(query) ? WITH_CANDIDATES : SURE_ONLY);
   const { values } = filters;
   const nothingAsked = filters.emptied.length > 0;
+  const hides = hiddenLines(values);
   const { data, error, deadline, stale, previous, invalid } = useQueryAnswer({
     queryKey: [...queryAnswerKey(revision.id, query), "graph", values],
     queryFn: () => queryGraph(revision.id, query, { ...values, limit: LARGE_GRAPH_NODES }),
@@ -166,7 +183,7 @@ export default function QueryGraphView({
             revision={facts.data}
             check={check}
             checkFailed={checkFailed}
-            narrowed={Boolean(values.category ?? values.kind ?? values.certainty)}
+            hides={hides}
             nested={drawn!.nested}
             onShowLeftOut={filters.showLeftOut}
           />

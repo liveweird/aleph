@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { StringStream } from "@codemirror/language";
-import { cypherStream, stringLiteral, type CypherStreamState } from "./queryLanguage";
+import { asksForCandidates, cypherStream, stringLiteral, type CypherStreamState } from "./queryLanguage";
 
 /** One line through the real `StreamParser`, as `[text, tag]` per token that has a tag. */
 function tokens(line: string, state: CypherStreamState = { blockComment: false }) {
@@ -56,4 +56,13 @@ describe("cypherStream", () => {
   test("escapes a string literal", () => {
     expect(stringLiteral("a'b\\c")).toBe("'a\\'b\\\\c'");
   });
+});
+
+describe("asksForCandidates", () => {
+  test.each([
+    ["(a)-[:calls {certainty: 'any'}]->(b)", true],
+    ['(a)-[:calls*1..3 { CERTAINTY : "Candidate" }]->(b)', true],
+    ["(a)-[:calls {certainty: 'exact'}]->(b)", false],
+    ["(a {name: 'candidate'})-[:calls]->(b)", false],
+  ])("%s", (pattern, asks) => expect(asksForCandidates(`MATCH ${pattern} RETURN a`)).toBe(asks));
 });

@@ -53,6 +53,26 @@ describe("useGraphFilterState", () => {
     expect(result.current.values).toEqual({});
   });
 
+  test("starts and resets with the certainties a picture starts without, and counts only what differs", () => {
+    const start = { external: "q.external", test: "q.test", certainties: "q.certainties", uncertain: ["CANDIDATE"] } as const;
+    const { result } = renderHook(() => useGraphFilterState("graph", KINDS, false, start));
+    expect(result.current.values.certainty).toEqual(["EXACT", "CONTAINER"]);
+    expect(result.current.activeFilterCount).toBe(0);
+
+    act(() => result.current.certainties.setHidden(new Set()));
+    expect(result.current.values.certainty).toBeUndefined();
+    expect(result.current.activeFilterCount).toBe(1);
+    // The graph of a scope keeps its own choice.
+    expect(mount().result.current).toMatchObject({ activeFilterCount: 0, values: { external: false, test: false } });
+
+    act(() => result.current.certainties.setHidden(new Set(["EXACT"])));
+    expect(result.current.activeFilterCount).toBe(1);
+    act(() => result.current.reset());
+    expect(result.current.values.certainty).toEqual(["EXACT", "CONTAINER"]);
+    act(() => result.current.showEverything());
+    expect(result.current.values).toEqual({});
+  });
+
   test("names the lists that are off as a whole", () => {
     const { result } = mount();
 

@@ -170,7 +170,13 @@ describe("Graph page with a query", () => {
       `/repositories/3/elements${fragment(QUERY)}`,
     );
     expect(address()).toBe(fragment(QUERY));
-    expect(Object.fromEntries(lastAsked(api))).toEqual({ external: "false", test: "false", limit: "300" });
+    expect(lastAsked(api).toString().split("&").sort()).toEqual([
+      "certainty=CONTAINER",
+      "certainty=EXACT",
+      "external=false",
+      "limit=300",
+      "test=false",
+    ]);
     expect(asked(api).at(-1)?.[1]?.method).toBe("POST");
     expect(await notes()).toHaveTextContent("Unresolved: 120 of 1,500 references in this revision. No line stands for them.");
     // A file named after the one type in it frames nothing.
@@ -268,15 +274,27 @@ describe("Graph page with a query", () => {
   test("says that there is no line between these, or none left by the filters", async () => {
     const api = stubApi({ graph: () => answer({ edges: [] }) });
     renderPage();
-    expect(await notes()).toHaveTextContent("No dependency between these elements.");
+    expect(await notes()).toHaveTextContent("No certain dependency between these elements. Candidates are switched off");
+    expect(lastAsked(api).getAll("certainty")).toEqual(["EXACT", "CONTAINER"]);
     await userEvent.click(screen.getByRole("button", { name: /^Filters/ }));
     await userEvent.click(screen.getByRole("checkbox", { name: "candidate" }));
+    await waitFor(async () => expect(await notes()).toHaveTextContent("No dependency between these elements."));
+    expect(lastAsked(api).getAll("certainty")).toEqual([]);
+    await userEvent.click(screen.getByRole("checkbox", { name: "exact" }));
     await waitFor(async () => expect(await notes()).toHaveTextContent("No dependency is left after the filters"));
-    expect(lastAsked(api).getAll("certainty")).toEqual(["EXACT", "CONTAINER"]);
+  });
+
+  test("draws candidates at once where the query asks for them", async () => {
+    localStorage.setItem("aleph.viewSettings.query.hiddenCertainties", '["CANDIDATE"]');
+    const api = stubApi();
+    renderPage(fragment("MATCH (a:type)-[:calls {certainty: 'any'}]->(b:type) RETURN a, b"));
+    await node("Order");
+    expect(asked(api)).toHaveLength(1);
+    expect(lastAsked(api).getAll("certainty")).toEqual([]);
   });
 
   test("asks nothing while a whole list of filters is off, and offers the way back", async () => {
-    localStorage.setItem("aleph.viewSettings.graph.filter.hiddenCertainties", '["EXACT","CONTAINER","CANDIDATE"]');
+    localStorage.setItem("aleph.viewSettings.query.hiddenCertainties", '["EXACT","CONTAINER","CANDIDATE"]');
     const api = stubApi();
     renderPage();
     expect(await screen.findByText("Every certainty is switched off.")).toBeInTheDocument();
@@ -358,7 +376,7 @@ describe("Graph page with a query", () => {
   test("keeps the picture and the focus where a change of the filters fails, and asks nothing to return", async () => {
     const api = stubApi({
       graph: (url) =>
-        url.searchParams.getAll("certainty").length > 0 ? jsonResponse(500, { title: "Server error", status: 500 }) : answer(),
+        url.searchParams.getAll("certainty").length === 0 ? jsonResponse(500, { title: "Server error", status: 500 }) : answer(),
     });
     renderPage();
     await node("Order");

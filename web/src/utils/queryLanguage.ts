@@ -168,3 +168,9 @@ export const cypherStream: StreamParser<CypherStreamState> = {
   token,
   tokenTable: TOKEN_TABLE,
 };
+
+/**
+ * Whether a query names candidates among the certainties it follows. Read off the text, so that its picture is asked for
+ * once, with the right filters, and does not wait for the check.
+ */
+export const asksForCandidates = (query: string) => /\bcertainty\s*:\s*(["'])(candidate|any)\1/i.test(query);

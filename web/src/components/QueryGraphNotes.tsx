@@ -6,6 +6,13 @@ import { measuredBy } from "../utils/elementViews";
 import { formatCount } from "../utils/format";
 import GraphNotes, { DENSE_EDGES } from "./GraphNotes";
 
+/** Why there is no line, by what the filters keep out. */
+const NO_LINES = {
+  nothing: "graph.completeness.noDependencies",
+  candidates: "query.graph.noneSure",
+  more: "graph.completeness.filteredOut",
+} as const;
+
 /** What brings back the parts of an answer that the two switches keep out, and how many they are. */
 function useOffer(graph: QueryGraph, onShowLeftOut: () => void) {
   const { t, i18n } = useTranslation();
@@ -35,7 +42,7 @@ export default function QueryGraphNotes({
   revision,
   check,
   checkFailed,
-  narrowed,
+  hides,
   nested,
   onShowLeftOut,
 }: {
@@ -43,8 +50,8 @@ export default function QueryGraphNotes({
   revision: Revision | undefined;
   check: QueryCheck | undefined;
   checkFailed: boolean;
-  /** Whether a filter on the dependencies is set. */
-  narrowed: boolean;
+  /** What the filters on the dependencies keep out. */
+  hides: keyof typeof NO_LINES;
   /** Whether an element of the picture may be inside another of it. */
   nested: boolean;
   onShowLeftOut: () => void;
@@ -61,7 +68,7 @@ export default function QueryGraphNotes({
     if (!graph.edgesCounted) return [t("query.graph.notCounted")];
     if (unbound) return [t("graph.completeness.notBound")];
     if (nodes.length > 1 && edges.length === 0) {
-      return [t(narrowed ? "graph.completeness.filteredOut" : "graph.completeness.noDependencies")];
+      return [t(NO_LINES[hides])];
     }
     return [];
   };

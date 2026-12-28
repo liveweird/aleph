@@ -12,15 +12,22 @@ interface GraphFilterValues {
   test?: false;
 }
 
-/** One list of switches: what is stored is what is OFF, so that a new value starts on. */
-function useSwitches<T extends string>(key: string, all: readonly T[]) {
-  const [stored, setStored] = useStoredState<string[]>(key, [], isStringArray);
+const NONE: readonly never[] = [];
+
+/** One list of switches: what is stored is what is OFF, so that a new value starts on. [off] are those that start off. */
+function useSwitches<T extends string>(key: string, all: readonly T[], off: readonly T[] = NONE) {
+  const [stored, setStored] = useStoredState<string[]>(key, [...off], isStringArray);
   const hidden = new Set(all.filter((value) => stored.includes(value)));
   const shown = all.filter((value) => !hidden.has(value));
+  const setHidden = (next: ReadonlySet<T>) => setStored(all.filter((value) => next.has(value)));
   return {
     stored,
     hidden,
-    setHidden: (next: ReadonlySet<T>) => setStored(all.filter((value) => next.has(value))),
+    setHidden,
+    /** Back to how the list starts. */
+    reset: () => setHidden(new Set(off)),
+    /** Whether the list differs from how it starts. */
+    changed: hidden.size !== off.length || off.some((value) => !hidden.has(value)),
     /** The values to ask for; `undefined` for all of them. */
     narrowed: hidden.size === 0 ? undefined : shown,
     none: all.length > 0 && shown.length === 0,
@@ -34,23 +41,37 @@ function useSwitches<T extends string>(key: string, all: readonly T[]) {
 const DEFAULT_EXTERNAL = false;
 const DEFAULT_TEST = false;
 
+/** Where a picture keeps its switches, and how it starts, where that is not the graph's own way. */
+interface GraphFilterStart {
+  external: string;
+  test: string;
+  certainties: string;
+  /** The certainties that start switched off. */
+  uncertain: readonly Certainty[];
+}
+
 /**
  * The graph page's filters, stored on the device under `aleph.viewSettings.<viewKey>.filter.*`. [kinds] are the exact
  * dependency kinds the server knows; while they load, `ready` holds the request back if a stored choice needs them.
- * `emptied` names the lists switched off as a whole: with one of them there is nothing to ask for. [shownKeys] are
- * where the two switches of libraries and test code are kept, for a picture that shares them with a list.
+ * `emptied` names the lists switched off as a whole: with one of them there is nothing to ask for. [start] is for a
+ * picture that shares the switches of libraries and test code with a list, and starts with other certainties.
  */
 export function useGraphFilterState(
   viewKey: string,
   kinds: readonly string[],
   kindsLoading = false,
-  shownKeys = { external: `${viewKey}.filter.external`, test: `${viewKey}.filter.test` },
+  start: GraphFilterStart = {
+    external: `${viewKey}.filter.external`,
+    test: `${viewKey}.filter.test`,
+    certainties: `${viewKey}.filter.hiddenCertainties`,
+    uncertain: NONE,
+  },
 ) {
   const categories = useSwitches(`${viewKey}.filter.hiddenCategories`, DEPENDENCY_CATEGORIES);
   const exactKinds = useSwitches(`${viewKey}.filter.hiddenKinds`, kinds);
-  const certainties = useSwitches(`${viewKey}.filter.hiddenCertainties`, CERTAINTIES);
-  const [external, setExternal] = useStoredState(shownKeys.external, DEFAULT_EXTERNAL, isBoolean);
-  const [test, setTest] = useStoredState(shownKeys.test, DEFAULT_TEST, isBoolean);
+  const certainties = useSwitches(start.certainties, CERTAINTIES, start.uncertain);
+  const [external, setExternal] = useStoredState(start.external, DEFAULT_EXTERNAL, isBoolean);
+  const [test, setTest] = useStoredState(start.test, DEFAULT_TEST, isBoolean);
 
   const values: GraphFilterValues = {
     category: categories.narrowed,
@@ -71,7 +92,9 @@ export function useGraphFilterState(
     certainties.setHidden(new Set());
   };
   const reset = () => {
-    everyDependency();
+    categories.reset();
+    exactKinds.reset();
+    certainties.reset();
     setExternal(DEFAULT_EXTERNAL);
     setTest(DEFAULT_TEST);
   };
@@ -80,7 +103,7 @@ export function useGraphFilterState(
     setExternal(true);
     setTest(true);
   };
-  const lists = [values.category, values.kind, values.certainty].filter((value) => value !== undefined).length;
+  const lists = [categories, exactKinds, certainties].filter((list) => list.changed).length;
 
   return {
     values,

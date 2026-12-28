@@ -48,9 +48,10 @@ an element drives its colour and shape, and the exact kind is only ever shown as
 The same canvas, legend, filters, mark and panels as the graph of a scope; what both use is in `components/Graph*.tsx` and
 `hooks/useGraph*.ts`. The query chooses the elements, so there is no scope and no level.
 
-- **The filters are the graph's own** (categories, kinds, certainty, under the same keys), so the two pictures read alike.
-  A query follows exact and container dependencies only, while the picture draws candidates too, dashed, and says so. The
-  switches for libraries and test code are the query's, shared with the list.
+- **The filters of categories and kinds are the graph's own**, under the same keys, so the two pictures read alike.
+  **Candidates start switched off**, unlike in the graph of a scope: a query follows them only where it asks, and "nothing
+  calls it" would otherwise show calls. Where the text of the query names `candidate` or `any` they start on, and the
+  choice made there is kept apart. The switches for libraries and test code are the query's, shared with the list.
 - **Containment is no line**, and is read off frames made from each node's `parent` (`utils/queryFrames.ts`). The API
   gives a parent only as far as the next coarser level: a method's is its outermost type, a type's its file, a file's its
   package. So a type is framed with its methods, and a file or a package with the files or types they are the parent of,
