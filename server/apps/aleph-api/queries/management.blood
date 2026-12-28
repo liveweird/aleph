@@ -338,11 +338,11 @@ priv fn edges_read(
 /// The query over a revision and what its elements are made into, in one transaction. None for a plan
 /// with no statement, which is a fault.
 priv fn query_answered_as(
-    revision: i64, plan: aleph.query.Plan, shown: ShownElements, shape: AnswerShape, deadline: u64,
+    revision: i64, plan: aleph.query.Plan, caps: QueryCaps, shown: ShownElements, shape: AnswerShape, deadline: u64,
 ) -> Option<http.Response> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let answered: Result<Option<http.Response>, sql.Error> = try sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> Option<http.Response> {
         provide { sql.InTx(tx.id()) } {
-            match query_in_transaction(revision, plan, standard_query_caps())? {
+            match query_in_transaction(revision, plan, caps)? {
                 .Found(found) => match shape {
                     .Page { page } => .Some(answer_page(revision, found.elements, shown, page)?),
                     .Graph { filter, limit } => .Some(answer_graph(revision, found.elements, shown, filter, limit, deadline)?),
@@ -376,7 +376,7 @@ priv fn asked_query(
         .Err(refusal) => return move refusal,
     }
     let deadline = started + REQUEST_SECONDS.to_u64() * 1_000_000_000
-    let answer = query_answered_as(revision, plan, shown, shape, deadline)?
+    let answer = query_answered_as(revision, plan, standard_query_caps(), shown, shape, deadline)?
     settle(budget, who.user_id, started)
     let .Some(found) = answer else { fail QueryFault { name: "query_not_built" } }
     move found

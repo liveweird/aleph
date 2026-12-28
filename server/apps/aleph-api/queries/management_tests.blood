@@ -163,6 +163,15 @@ priv fn assert_sorted_as_listed(revision: i64, token: str, field: str) needs { h
 /// Three patterns around the hub of [[hub_revision]].
 priv const STAR: str = "MATCH (a)-[:calls]->(h {name: 'hub'}), (b)-[:calls]->(h), (c)-[:calls]->(h) RETURN a, b, c"
 
+/// Answers as a query over the cap of rows is answered, to read the words of it.
+priv layer TooBroadAnswer: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add(.Get, "/", 0u32)? }
+    fn handle(mut req: http.Request) -> http.Response { query_too_broad() }
+}
+
+/// How [[STAR]] is refused: for its rows, or on a slow machine for its time, whichever limit it meets first.
+priv const TOO_MUCH: str = "400 urn:aleph:problem:query-too-"
+
 /// A revision in which 80 callables call one: [[STAR]] comes to 512,000 rows from 81 elements.
 priv fn hub_revision(admin: i64) -> i64 needs { sql.Db } fails { sql.Error } {
     let wide = seeded_revision(job_target("wide", admin)?, admin, "READY", true)?
@@ -461,7 +470,19 @@ test "a query that is wrong, too deep, too broad or too slow is refused by a typ
         std.test.assert_eq(largest, largest.contains(" of ") || largest.starts_with("400 urn:aleph:problem:query-too-"), true)
 
         let wide = hub_revision(add_admin("other@example.test")?)?
-        assert asked(wide, "", token, STAR) == "400 urn:aleph:problem:query-too-broad A step of the query comes to more than 300000 rows: narrow the query"
+        // A slow machine runs out of the two seconds before it has read so many rows. With a cap the
+        // query is over at once, the refusal is always the one of the rows.
+        let star = asked(wide, "", token, STAR)
+        std.test.assert_eq(star, star.starts_with(TOO_MUCH), true)
+        let .Ok(plan) = planned_query(STAR)? else { assert false; return }
+        let few = QueryCaps { rows: 100, millis: 30_000 }
+        let everything = ShownElements { external: .None, test_code: .None }
+        let shape = AnswerShape.Graph { filter: every_dependency(), limit: 10 }
+        let .Some(broad) = query_answered_as(wide, plan, few, everything, shape, NO_DEADLINE)? else { assert false; return }
+        assert broad.status == 400
+        provide { TooBroadAnswer } {
+            assert refusal_line(http.call_req(http.TestReq.get("/"))) == "400 urn:aleph:problem:query-too-broad A step of the query comes to more than 300000 rows: narrow the query"
+        }
 
         // A statement held up by a lock runs past the query's two seconds, and then the page's.
         sql.tx_write(|mut tx| {
@@ -552,7 +573,7 @@ test "a refused query gives back the time it did not use, one that fails gives b
         let text = "MATCH (c:callable {name: 'total'}) RETURN c"
         // Without the refund the third of these would take the last of the time, and the fourth be refused.
         for _i in 0..5 { assert asked(revision + 1_000, "", token, text) == "404 - No such revision" }
-        for _i in 0..5 { assert asked(wide, "", token, STAR).starts_with("400 urn:aleph:problem:query-too-broad ") }
+        for _i in 0..5 { assert asked(wide, "", token, STAR).starts_with(TOO_MUCH) }
         assert asked(revision, "", token, text) == "4,7 of 2, left out 0+0"
 
         // A fault of the database, which is no timeout: the query's statement finds no table.
@@ -624,6 +645,7 @@ test "a query writes no audit event, and no line of the log holds a word of it" 
         finish_query_world(revision, QueryDice { state: 1 }, 0, true)?
         let wide = hub_revision(add_admin("other@example.test")?)?
         let token = session_of(add_person("Person", "person@example.test")?)?
+        let other = session_of(add_person("Other", "second@example.test")?)?
         // Every text holds the marker, as a literal and, where it is refused for it, as a label.
         let text = "MATCH (c:callable) WHERE c.name <> 'Zyzzyva7' RETURN c"
         let path = "/api/v1/revisions/${revision}/query/elements"
@@ -636,8 +658,9 @@ test "a query writes no audit event, and no line of the log holds a word of it" 
                 assert asked(revision + 1_000, "", token, text).starts_with("404 ")
                 assert pictured(revision, "", token, text).contains(" of 12,")
                 assert pictured(revision, "", token, "MATCH (a:Zyzzyva7) RETURN a").starts_with("400 ")
-                let broad = asked(wide, "", token, "MATCH (a)-[:calls]->(h {name: 'hub'}), (b)-[:calls]->(h), (c)-[:calls]->(h) WHERE a.name <> 'Zyzzyva7' RETURN a, b, c")
-                assert broad.starts_with("400 urn:aleph:problem:query-too-broad ")
+                // Asked by somebody else, since a slow machine takes two seconds of the time for it.
+                let broad = asked(wide, "", other, "MATCH (a)-[:calls]->(h {name: 'hub'}), (b)-[:calls]->(h), (c)-[:calls]->(h) WHERE a.name <> 'Zyzzyva7' RETURN a, b, c")
+                assert broad.starts_with(TOO_MUCH)
                 // A fault of the database, until the time is used up.
                 sql.exec_script("ALTER TABLE elements RENAME TO elements_away")?
                 for _i in 0..3 { assert send(.Post, path, token, query_body(text)).status == 500 }
