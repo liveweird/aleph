@@ -149,21 +149,41 @@ export function storeFilesBy(field: ElementSortField) {
   store({ ...ELEMENT_VIEWS.shared, field });
 }
 
+/**
+ * A search by name asked for in the address, as the page of an element that is gone does: by the name alone, so that
+ * nothing else leaves a match out. The order stays.
+ */
+export function storeNameSearch(name: string) {
+  storeFilters({ name: searchable(name), categories: [], kinds: [], declared: "any", test: "", origin: "" });
+}
+
+/**
+ * A name from an address as the list can be asked for it. The filter is remembered, so what the API refuses would fail
+ * the list on every visit: the NUL character, and a request line too long for the server. A search by the start of a
+ * longer name still finds it.
+ */
+const searchable = (name: string) => Array.from(name.replaceAll("\0", "")).slice(0, MAX_NAME_SEARCH).join("");
+
+const MAX_NAME_SEARCH = 200;
+
+function storeFilters(filters: Record<string, unknown>) {
+  for (const [filter, value] of Object.entries(filters)) {
+    writeStoredJson(`${ELEMENT_SETTINGS_KEY}.filter.${filter}`, value);
+  }
+}
+
 export const isElementSortField = (value: unknown): value is ElementSortField =>
   (ELEMENT_SORT_FIELDS as readonly unknown[]).includes(value);
 
 function store(view: Pick<ElementView, "categories" | "field" | "dir" | "test" | "origin">) {
-  const filters = {
+  storeFilters({
     name: "",
     categories: view.categories,
     kinds: [],
     declared: "own",
     test: view.test,
     origin: view.origin,
-  };
-  for (const [filter, value] of Object.entries(filters)) {
-    writeStoredJson(`${ELEMENT_SETTINGS_KEY}.filter.${filter}`, value);
-  }
+  });
   const paging = readStoredJson(`${ELEMENT_SETTINGS_KEY}.paging`) as object | undefined;
   writeStoredJson(`${ELEMENT_SETTINGS_KEY}.paging`, { ...paging, sortField: view.field, sortDir: view.dir });
 }

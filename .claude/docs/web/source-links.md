@@ -10,7 +10,8 @@ is served: the contract, `RepositorySourceControl` and `setRepositorySourceContr
   both there is no icon anywhere, and the text stands as before.
 - **The commit is the current revision's.** `components/RepositoryFrame.tsx` provides it (`hooks/useSourceScope.ts`), and
   every view of a repository reads that revision. A panel of an earlier one is closed when a new one comes
-  (`useElementSelection`, `useGraphPanel`). A view that ever showed another revision would need a scope of its own.
+  (`useElementSelection`, `useGraphPanel`), and the [page of an element](element-page.md) looks its element up in the new
+  one. A view that ever showed another revision would need a scope of its own.
 - A commit's own page needs no revision.
 
 ## Writing the address

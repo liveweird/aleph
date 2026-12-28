@@ -149,7 +149,24 @@ priv struct ElementDetailResponse {
     references: i64,
     @std.Json(rename: "referencesRead", omit_empty) references_read: Option<bool>,
     ancestors: Vec<ElementRef>,
+    key: str,
+    @std.Json(rename: "fileKey", omit_empty) file_key: Option<str>,
 }
+
+@derive(std.Json)
+priv struct ElementLocateRequest {
+    key: str,
+    @std.Json(rename: "fileKey") file_key: Option<str>,
+}
+
+@derive(std.Json)
+priv struct ElementLocationResponse {
+    @std.Json(omit_empty) element: Option<ElementRef>,
+    @std.Json(omit_empty) file: Option<ElementRef>,
+}
+
+priv const BAD_LOCATE_BODY: str = "The body must be the key of an element, with the key of its file if it is written in one"
+priv const BAD_KEY: str = "key and fileKey must be 1 to 700 characters, without NUL"
 
 priv fn element_summary(element: ElementRecord, move measures: Option<ElementMeasuresResponse>) -> ElementSummaryResponse {
     ElementSummaryResponse {
@@ -252,8 +269,99 @@ pub fn get_element(req: http.Request) -> http.Response needs { sql.Db } fails { 
                 summary: element_summary(element, measures), signature: detail.detail.clone(), modifiers, visibility: detail.visibility.clone(),
                 abstractness: detail.abstractness.clone(), is_mutable: detail.is_mutable, is_static: detail.is_static,
                 line_start: detail.line_start, line_end: detail.line_end, evidence: detail.evidence.clone(), references: detail.refs,
-                references_read: detail.references_read, ancestors,
+                references_read: detail.references_read, ancestors, key: detail.key.clone(), file_key: detail.file_key.clone(),
             })
+        }
+    })?
+}
+
+/// Whether `text` can be a stored key: the column holds [[aleph.core.MAX_KEY]] characters and no
+/// NUL, and every element has a key.
+priv fn can_be_key(text: str) -> bool {
+    if text.len() == 0 || text.contains("\u{0}") { return false }
+    let characters: u64 = 0
+    for _c in text.chars() {
+        characters += 1
+        if characters > aleph.core.MAX_KEY { return false }
+    }
+    true
+}
+
+/// The UTF-16 unit that a `\uXXXX` at `at` writes, if one is there.
+priv fn escaped_unit(bytes: [u8], at: u64) -> Option<u64> {
+    if at + 6 > bytes.len() || bytes[at] != 92u8 || bytes[at + 1] != 117u8 { return .None }
+    let unit: u64 = 0
+    for i in at + 2..at + 6 {
+        let byte = bytes[i]
+        let digit: u8 = if byte >= 48u8 && byte <= 57u8 {
+            byte - 48u8
+        } else if byte >= 65u8 && byte <= 70u8 {
+            byte - 55u8
+        } else if byte >= 97u8 && byte <= 102u8 {
+            byte - 87u8
+        } else {
+            return .None
+        }
+        unit = unit * 16 + digit.to_u64()
+    }
+    .Some(unit)
+}
+
+/// Whether a JSON body writes one half of a surrogate pair alone, which the decoder reads as U+FFFD,
+/// so that the key would be another than the one sent. `body` is one that decoded: every `\` in it
+/// starts an escape in a string.
+priv fn writes_lone_surrogate(body: [u8]) -> bool {
+    let at: u64 = 0
+    while at < body.len() {
+        if body[at] != 92u8 {
+            at += 1
+            continue
+        }
+        // Any other escape is two bytes, a `\\` too, so what follows one is not read as an escape.
+        let .Some(unit) = escaped_unit(body, at) else {
+            at += 2
+            continue
+        }
+        at += 6
+        if unit >= 0xDC00 && unit <= 0xDFFF { return true }
+        if unit >= 0xD800 && unit <= 0xDBFF {
+            let .Some(second) = escaped_unit(body, at) else { return true }
+            if second < 0xDC00 || second > 0xDFFF { return true }
+            at += 6
+        }
+    }
+    false
+}
+
+/// The file of the revision whose key is `key`; none where the key names something else.
+priv fn file_of_key(revision: i64, key: str) -> Option<ElementRef> needs { sql.Db } fails { sql.Error } {
+    let .Some(found) = element_of_key(revision, .None, key)? else { return .None }
+    if found.category == "FILE" { .Some(move found) } else { .None }
+}
+
+/// Where the element with these keys is in the revision. That it is not there is an answer, not a
+/// 404: the caller holds an address that another revision gave it.
+pub fn locate_element(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let id: i64 = match path_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    let .Some(request) = json_body<ElementLocateRequest>(req) else { return bad_request(BAD_LOCATE_BODY) }
+    if writes_lone_surrogate(req.body_bytes()) { return bad_request(BAD_LOCATE_BODY) }
+    if !can_be_key(request.key) { return bad_request(BAD_KEY) }
+    if request.file_key is .Some(file_key) && !can_be_key(file_key) { return bad_request(BAD_KEY) }
+    sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
+        provide { sql.InTx(tx.id()) } {
+            one_snapshot()?
+            if find_revision(id)? is .None { return no_such_revision() }
+            let location: ElementLocationResponse = match request.file_key {
+                .None => ElementLocationResponse { element: element_of_key(id, .None, request.key)?, file: .None },
+                .Some(file_key) => match file_of_key(id, file_key)? {
+                    .Some(file) => ElementLocationResponse { element: element_of_key(id, .Some(file.id), request.key)?, file: .Some(move file) },
+                    .None => ElementLocationResponse { element: .None, file: .None },
+                },
+            }
+            http.Response.json(200, location)
         }
     })?
 }

@@ -559,6 +559,10 @@ So that they stay this fast:
   own and applies the conditions outside it. With the category among them, PostgreSQL, without statistics of the
   revision, took the index by category and read every element of it for each id: on the 23,000 elements of
   `queries/repository_tests.blood` a query then ran past 1.5 s.
+- **An element by its keys is the identity index and nothing else.** `locateElement` probes `uq_elements_identity` for
+  the file, then for the element, with the revision hidden and the kind joined outside (`OFFSET 0`). With the revision
+  in plain sight, a revision loaded after the statistics were taken got another plan. A test in
+  `elements/repository_tests.blood` reads the plans without statistics, with stale ones and with fresh ones.
 - **The ids of a query's result go back as one array, read in one pass.** The page of them takes `id = ANY(...)` on the
   primary key, not one probe for each id. The history that sorts a page is a plain join by its primary key. Measured below.
 

@@ -248,9 +248,6 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Web app
 
-- [new] **Give each element a page with an address of its own.** Everything the panel shows, and what the element holds. The
-  panel stays as the quick look on the graph and the map. An element's id changes with every index, so the address needs
-  something that does not.
 - [new] **Make every name of an element, file or commit a link, in every view.** Still plain: the panel of a dependency,
   the places in the panel of an element, qualified names and commits. One component for names and one for places.
 - [new] **One switch between our own code and what is external, the same on every page.** The owner's rule: a dependency is
@@ -272,6 +269,14 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   it. The theme entries already do this.
 - [new] **Cover more browser journeys.** Missing: the lockout message, an expired session, sorting and paging, the theme
   switcher, narrow screens, keyboard only, Firefox and WebKit.
+- [new] **Follow a renamed function from a kept address to its new one.** The page of an element says it is gone,
+  although the history may know what it became (`element_pieces`).
+- [new] **Link a module or a package to its folder in the source control.** Only files, and what is written in them, have
+  a link; a folder is reached through its files.
+- [new] **Say when the indexed commit is in no remote-tracking ref.** A commit that was not pushed is linked like any
+  other, and the host answers that it has no such page.
+- [new] **Let an administrator write the link templates of another host.** Only the four known families have links, so a
+  host that lays its pages out differently has none.
 - [new] **Recognise the SSH host aliases of well-known hosts.** A remote through `ssh.github.com`, `altssh.gitlab.com` or
   `altssh.bitbucket.org`, which hosts offer for SSH on port 443, is proposed as a web address at that name. It is not the
   host of the web pages, and no family is known for it, so it gets no links.

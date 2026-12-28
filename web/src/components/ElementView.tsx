@@ -1,0 +1,261 @@
+import type { ReactNode } from "react";
+import { Alert, Anchor, Badge, Breadcrumbs, Code, Group, SimpleGrid, Stack, Tabs, Text, Title } from "@mantine/core";
+import { useTranslation } from "react-i18next";
+import { Link as RouterLink } from "react-router-dom";
+import type { ElementDetail } from "../api/elements";
+import type { Revision } from "../api/revisions";
+import { useKinds } from "../hooks/useKinds";
+import { formatCount } from "../utils/format";
+import { CATEGORY_LABELS } from "../utils/graphLabels";
+import {
+  ABSTRACTNESS_LABELS,
+  FILE_STATUS_LABELS,
+  ORIGIN_LABELS,
+  VISIBILITY_LABELS,
+} from "../utils/indexLabels";
+import CertainCount from "./CertainCount";
+import CodeText, { CodeLines } from "./CodeText";
+import ElementMeasuresTab from "./ElementMeasuresTab";
+import ElementName from "./ElementName";
+import { Contains, Dependencies, Unresolved, type ListProps } from "./ElementRelations";
+import Facts, { type Fact } from "./Facts";
+import GraphCategoryGlyph from "./GraphCategoryGlyph";
+import QualifiedName from "./QualifiedName";
+import SourcePlace from "./SourcePlace";
+
+interface ViewProps {
+  element: ElementDetail;
+  revision: Revision | undefined;
+  revisionId: number;
+  /** Shows another element, for the names that are buttons. */
+  onOpenElement: (elementId: number) => void;
+  /**
+   * Given on the element's own page: where another element's page is. What is around the element and what it holds are
+   * then links, and the layout is a page's.
+   */
+  hrefOf?: (elementId: number) => string;
+}
+
+/** The properties that every language answers in the same words, where it answers them. */
+function Properties({ element }: { element: ElementDetail }) {
+  const { t } = useTranslation();
+  const words = [
+    element.visibility && t(VISIBILITY_LABELS[element.visibility]),
+    element.abstractness && t(ABSTRACTNESS_LABELS[element.abstractness]),
+    element.mutable !== undefined && t(element.mutable ? "elements.mutable" : "elements.immutable"),
+    element.static !== undefined && t(element.static ? "elements.static" : "elements.instance"),
+    element.test && t("graph.node.test"),
+    element.external && t("graph.node.external"),
+    element.origin !== "WRITTEN" && t(ORIGIN_LABELS[element.origin]),
+  ].filter((word): word is string => typeof word === "string");
+  return (
+    <Group gap={6}>
+      <Badge variant="light" color="gray" tt="none" leftSection={<GraphCategoryGlyph category={element.category} size={12} />}>
+        {t(CATEGORY_LABELS[element.category])}
+      </Badge>
+      {words.map((word) => (
+        <Badge key={word} variant="outline" color="gray" tt="none">
+          {word}
+        </Badge>
+      ))}
+    </Group>
+  );
+}
+
+/** What the element is: its properties, what is around it, where it is written and what is counted of it. */
+function Summary({ element, revision, onOpenElement, hrefOf }: ViewProps) {
+  const { t, i18n } = useTranslation();
+  const { elementKindLabel } = useKinds();
+  const bound = revision === undefined ? undefined : revision.dependencies !== undefined;
+  const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
+  // Absent for an element that is not written in a file.
+  const read = element.referencesRead !== false;
+  // As `CertainCount`: a number the element has is shown; only nothing needs to know whether it was looked for.
+  const own = (value: number) => {
+    if (value === 0 && bound === false) return t("indexing.notComputed");
+    if (value === 0 && !read) return t("indexing.files.notRead");
+    return count(value);
+  };
+
+  const facts: Fact[] = [
+    { label: t("elements.qualifiedName"), value: <QualifiedName element={element} /> },
+    { label: t("elements.kind"), value: elementKindLabel(element.kind), hint: element.kind },
+    {
+      label: t("elements.drawer.place"),
+      value: element.path ? (
+        <SourcePlace path={element.path} lineStart={element.lineStart} lineEnd={element.lineEnd} />
+      ) : (
+        t("elements.drawer.noPlace")
+      ),
+    },
+  ];
+  if (element.fileStatus) {
+    facts.push({ label: t("indexing.files.status"), value: t(FILE_STATUS_LABELS[element.fileStatus]) });
+  }
+  if (element.modifiers.length > 0) {
+    facts.push({
+      label: t("elements.drawer.modifiers"),
+      value: (
+        <Group gap={4} component="span">
+          {element.modifiers.map((modifier) => (
+            <Code key={modifier}>
+              <CodeText text={modifier} />
+            </Code>
+          ))}
+        </Group>
+      ),
+    });
+  }
+  if (element.evidence !== undefined) {
+    facts.push({ label: t("elements.drawer.evidence"), value: <CodeText text={element.evidence} /> });
+  }
+
+  return (
+    <Stack gap="md">
+      <Properties element={element} />
+      {element.ancestors.length > 0 && (
+        <nav aria-label={t("elements.drawer.ancestors")}>
+          <Breadcrumbs
+            style={{ flexWrap: "wrap", rowGap: 4 }}
+            // Mantine keeps each item on one line, so one long name would be wider than the panel.
+            styles={{ breadcrumb: { whiteSpace: "normal", overflowWrap: "anywhere", lineHeight: 1.4, textAlign: "start" } }}
+          >
+            {element.ancestors.map((ancestor) =>
+              hrefOf ? (
+                <Anchor key={ancestor.id} component={RouterLink} to={hrefOf(ancestor.id)} size="xs">
+                  <ElementName name={ancestor.name} />
+                </Anchor>
+              ) : (
+                <Anchor
+                  key={ancestor.id}
+                  component="button"
+                  type="button"
+                  size="xs"
+                  onClick={() => onOpenElement(ancestor.id)}
+                >
+                  <ElementName name={ancestor.name} />
+                </Anchor>
+              ),
+            )}
+          </Breadcrumbs>
+        </nav>
+      )}
+      <Facts items={facts} cols={hrefOf ? { base: 1, xs: 2, lg: 3 } : { base: 1, sm: 2 }} />
+      {element.signature !== undefined && <CodeLines text={element.signature} />}
+      {!read && (
+        <Alert color="gray" variant="light">
+          {t("elements.drawer.referencesMissing")}
+        </Alert>
+      )}
+      <Facts
+        cols={hrefOf ? { base: 2, sm: 3, lg: 5 } : { base: 2, sm: 3 }}
+        items={[
+          { label: t("elements.dependsOn"), value: <CertainCount totals={element.dependsOn} computed={bound} read={read} /> },
+          { label: t("elements.usedBy"), value: <CertainCount totals={element.usedBy} computed={bound} /> },
+          {
+            label: t("elements.unresolved"),
+            value: own(element.unresolved),
+          },
+          { label: t("elements.drawer.references"), value: own(element.references) },
+          { label: t("elements.drawer.inside"), value: count(element.size) },
+        ]}
+      />
+      <Text size="xs" c="dimmed">
+        {t("elements.drawer.countsHint")}
+      </Text>
+    </Stack>
+  );
+}
+
+/**
+ * What an element is connected to, each list read when its tab is opened. In the panel ([inTabs]) what it holds and
+ * what was measured are tabs too; on its page they stand in view.
+ */
+function Relations({ lists, inTabs }: { lists: ListProps; inTabs?: { element: ElementDetail; revision: Revision } }) {
+  const { t } = useTranslation();
+  return (
+    <Tabs defaultValue="dependsOn" keepMounted={false}>
+      <Tabs.List>
+        <Tabs.Tab value="dependsOn">{t("elements.drawer.dependsOn")}</Tabs.Tab>
+        <Tabs.Tab value="usedBy">{t("elements.drawer.usedBy")}</Tabs.Tab>
+        <Tabs.Tab value="unresolved">{t("elements.drawer.unresolved")}</Tabs.Tab>
+        {inTabs && <Tabs.Tab value="contains">{t("elements.drawer.contains")}</Tabs.Tab>}
+        {inTabs && <Tabs.Tab value="measures">{t("measures.tab")}</Tabs.Tab>}
+      </Tabs.List>
+      <Tabs.Panel value="dependsOn" pt="sm">
+        <Dependencies {...lists} direction="OUTGOING" />
+      </Tabs.Panel>
+      <Tabs.Panel value="usedBy" pt="sm">
+        <Dependencies {...lists} direction="INCOMING" />
+      </Tabs.Panel>
+      <Tabs.Panel value="unresolved" pt="sm">
+        <Unresolved {...lists} />
+      </Tabs.Panel>
+      {inTabs && (
+        <>
+          <Tabs.Panel value="contains" pt="sm">
+            <Contains {...lists} />
+          </Tabs.Panel>
+          <Tabs.Panel value="measures" pt="sm">
+            <ElementMeasuresTab {...inTabs} onOpenElement={lists.onOpenElement} />
+          </Tabs.Panel>
+        </>
+      )}
+    </Tabs>
+  );
+}
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <Stack component="section" gap="sm" aria-label={title}>
+      <Title order={3} size="h4">
+        {title}
+      </Title>
+      {children}
+    </Stack>
+  );
+}
+
+/**
+ * Everything that is shown of one element, the same in its panel and on its page. The lists need the revision, which
+ * says what was computed for it at all.
+ */
+export default function ElementView(props: ViewProps) {
+  const { t } = useTranslation();
+  const { element, revision, revisionId, onOpenElement, hrefOf } = props;
+  if (!revision) return <Summary {...props} />;
+  const lists: ListProps = {
+    revisionId,
+    elementId: element.id,
+    onOpenElement,
+    bound: revision.dependencies !== undefined,
+    read: element.referencesRead !== false,
+  };
+  if (!hrefOf) {
+    return (
+      <>
+        <Summary {...props} />
+        <Relations lists={lists} inTabs={{ element, revision }} />
+      </>
+    );
+  }
+  return (
+    <>
+      <Summary {...props} />
+      {/* One column where two would be too narrow for the tables among the measures. */}
+      <SimpleGrid cols={{ base: 1, lg: 2 }} spacing="xl" verticalSpacing="xl">
+        <Stack gap="xl" miw={0}>
+          <Section title={t("elements.drawer.contains")}>
+            <Contains {...lists} hrefOf={hrefOf} />
+          </Section>
+          <Relations lists={lists} />
+        </Stack>
+        <Stack miw={0}>
+          <Section title={t("measures.tab")}>
+            <ElementMeasuresTab element={element} revision={revision} onOpenElement={onOpenElement} partOrder={4} />
+          </Section>
+        </Stack>
+      </SimpleGrid>
+    </>
+  );
+}

@@ -6,7 +6,7 @@ import { consumeSignedOut } from "./auth";
 import { APP_VERSION } from "./changelog/version";
 import { loginResponse, repositoryResponse, userResponse } from "./test/fixtures";
 import { mockFetch } from "./test/http";
-import { renderWithProviders, screen, waitFor, within } from "./test/render";
+import { fireEvent, renderWithProviders, screen, waitFor, within } from "./test/render";
 
 const api = () =>
   mockFetch([
@@ -84,6 +84,15 @@ describe("App shell", () => {
     ])("%s is a page of the shell", async (route, title) => {
       renderApp(route);
       expect(await screen.findByRole("heading", { level: 2, name: title })).toBeInTheDocument();
+    });
+
+    test("the skip link moves the focus to the content and leaves the fragment of the address", async () => {
+      // A query, or an element's keys, stand in the fragment.
+      renderApp("/repositories/3/elements#query=x");
+      const skip = await screen.findByRole("link", { name: "Skip to main content" });
+      // Not followed: the browser would put `#main-content` where that fragment is.
+      expect(fireEvent.click(skip)).toBe(false);
+      expect(screen.getByRole("main")).toHaveFocus();
     });
 
     test("the navbar version stamp links to the changelog, where the what's-new dot clears", async () => {

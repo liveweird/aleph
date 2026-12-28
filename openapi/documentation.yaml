@@ -802,6 +802,51 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
+  /api/v1/revisions/{id}/elements/locate:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    post:
+      tags: [revisions]
+      operationId: locateElement
+      summary: Find an element of a revision by its key
+      description: |
+        Any signed-in user. Element ids are numbered anew in every revision; `key` and `fileKey` of an
+        element (`ElementDetail`) stay, so they find it again in another revision. An element that was
+        removed, renamed or moved, or whose parameters changed, has another key. Declarations that are alike in all a
+        key holds are numbered in the order they are written, so one added before them takes the key of the next.
+
+        An element that is not there is a `200` without `element`. With a `fileKey`, `file` is that
+        file, where the revision still has it, whether the element is there or not. Only a revision
+        that is not there, or not readable, is `404`.
+
+        `key` alone finds what is written in no file: a module, a namespace such as a package, a file,
+        and what is declared outside the repository. `key` with `fileKey` finds what is written in
+        that file. The same `key` may stand in several files.
+
+        The id in the path and the body are checked first (`400`), then the revision (`404`). A `POST`
+        because a key may be longer than a URL should be; it changes nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ElementLocateRequest' }
+      responses:
+        '200':
+          description: What the revision has under the keys
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ElementLocation' }
+        '400':
+          description: >-
+            A bad id, or a body that is not such a request: `key` or `fileKey` empty, over 700 characters or with a NUL,
+            text that is not UTF-8, or one half of a surrogate pair alone
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetail' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+
   /api/v1/revisions/{id}/elements/{elementId}:
     parameters:
       - $ref: '#/components/parameters/ResourceId'
@@ -3109,8 +3154,29 @@ components:
       allOf:
         - $ref: '#/components/schemas/ElementSummary'
         - type: object
-          required: [modifiers, references, ancestors]
+          required: [modifiers, references, ancestors, key]
           properties:
+            key:
+              type: string
+              minLength: 1
+              maxLength: 700
+              description: |
+                What finds the element again in another revision (`locateElement`), together with `fileKey`: the two name
+                one element of a revision, `key` alone need not. It is built from what the repository writes, so it is text
+                from the repository, and a client passes it on as it is. What it is by sort of element:
+
+                - a module or a package: of its directory, and for a package of its name; no `fileKey`,
+                - a file: of its path; no `fileKey`,
+                - a declaration: of its sort, name and, for a callable, parameter types, after those of the declarations
+                  around it; unique in its file only, so it comes with `fileKey`,
+                - what is declared outside the repository: of its full name; no `fileKey`.
+            fileKey:
+              type: string
+              minLength: 1
+              maxLength: 700
+              description: >-
+                The `key` of the file the element is written in. Absent for a file itself and for what is written in no
+                file: a module, a package, what is declared outside the repository. Text from the repository.
             signature: { type: string, description: The declaration's head as written. Text from the repository. }
             modifiers:
               type: array
@@ -3149,6 +3215,33 @@ components:
               items: { $ref: '#/components/schemas/ElementRef' }
               description: The elements around it, the outermost first. For display.
             measures: { $ref: '#/components/schemas/ElementDetailMeasures' }
+
+    ElementLocateRequest:
+      type: object
+      required: [key]
+      properties:
+        key:
+          type: string
+          minLength: 1
+          maxLength: 700
+          description: '`ElementDetail.key`. No NUL, and no half of a surrogate pair alone.'
+        fileKey:
+          type: string
+          minLength: 1
+          maxLength: 700
+          description: '`ElementDetail.fileKey`, left out for an element that has none. Held to what `key` is.'
+
+    ElementLocation:
+      type: object
+      properties:
+        element:
+          allOf: [{ $ref: '#/components/schemas/ElementRef' }]
+          description: The element with the keys. Absent where the revision has none.
+        file:
+          allOf: [{ $ref: '#/components/schemas/ElementRef' }]
+          description: >-
+            The file `fileKey` names, present also where the element is not. Absent without a `fileKey`, and where the
+            revision has no such file.
 
     ElementPage:
       type: object

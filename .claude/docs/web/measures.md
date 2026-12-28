@@ -1,7 +1,8 @@
 # Measures in the web app (`web/`)
 
 How the pages of one repository show what was measured: the "Measures" section of the overview, the columns and views of
-the element list, and the "Measures" tab of the element panel. What the numbers mean: [model](../model.md).
+the element list, and the "Measures" tab of the element panel, which on the [page of an element](element-page.md) is a
+section in view. What the numbers mean: [model](../model.md).
 
 ## What is said and what is not
 

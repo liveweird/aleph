@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
-import { Alert, Button, Stack } from "@mantine/core";
+import { Alert, Anchor, Button, Group, Stack } from "@mantine/core";
 import { IconRefresh } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
-import { Navigate, useParams } from "react-router-dom";
+import { Link as RouterLink, Navigate, useParams } from "react-router-dom";
 import { ApiError } from "../api/http";
 import { isOpenJob } from "../api/indexJobs";
 import type { RepositoryResponse } from "../api/repositories";
@@ -26,11 +26,14 @@ const WINDOW_HEIGHT = "calc(100dvh - var(--app-shell-header-height, 0px) - 2 * v
 export default function RepositoryFrame({
   actions,
   fill = false,
+  titled = true,
   children,
 }: {
   /** A page's own actions, after "Index now": the last is its primary one. */
   actions?: (repository: RepositoryResponse) => ReactNode;
   fill?: boolean;
+  /** False for a page about one thing in the repository, which has that thing's name for its heading. */
+  titled?: boolean;
   children: (repository: RepositoryResponse) => ReactNode;
 }) {
   const { t } = useTranslation();
@@ -60,33 +63,39 @@ export default function RepositoryFrame({
   }
 
   const own = actions?.(data);
+  const buttons = (isAdmin() || own) && (
+    <>
+      {isAdmin() && (
+        <Button
+          // Where there are results to read, reading them comes first.
+          variant={data.currentRevision ? "default" : "filled"}
+          leftSection={<IconRefresh size={16} />}
+          loading={indexNow.pendingId === data.id}
+          // A repository has one open job at most, so asking again would change nothing.
+          disabled={isOpenJob(data.latestJob)}
+          onClick={() => void indexNow.request(data.id)}
+        >
+          {t("indexing.indexNow")}
+        </Button>
+      )}
+      {own}
+    </>
+  );
   return (
     <Stack gap="md" mih={fill ? WINDOW_HEIGHT : undefined}>
-      <PageHeader
-        title={data.name}
-        backTo={back}
-        actions={
-          (isAdmin() || own) && (
-            <>
-              {isAdmin() && (
-                <Button
-                  // Where there are results to read, reading them comes first.
-                  variant={data.currentRevision ? "default" : "filled"}
-                  leftSection={<IconRefresh size={16} />}
-                  loading={indexNow.pendingId === data.id}
-                  // A repository has one open job at most, so asking again would change nothing.
-                  disabled={isOpenJob(data.latestJob)}
-                  onClick={() => void indexNow.request(data.id)}
-                >
-                  {t("indexing.indexNow")}
-                </Button>
-              )}
-              {own}
-            </>
-          )
-        }
-        toolbar={<RepositoryNav repositoryId={data.id} />}
-      />
+      {titled ? (
+        <PageHeader title={data.name} backTo={back} actions={buttons} toolbar={<RepositoryNav repositoryId={data.id} />} />
+      ) : (
+        <Stack gap="sm">
+          <Group justify="space-between" wrap="wrap" gap="sm">
+            <Anchor component={RouterLink} to={`/repositories/${data.id}`} fw={600} style={{ overflowWrap: "anywhere" }}>
+              {data.name}
+            </Anchor>
+            {buttons}
+          </Group>
+          <RepositoryNav repositoryId={data.id} />
+        </Stack>
+      )}
       {indexNow.error && (
         <Alert color="red" variant="light">
           {indexNow.error}

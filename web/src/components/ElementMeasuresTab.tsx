@@ -38,10 +38,10 @@ interface MeasuresProps {
   revision: Revision;
 }
 
-function Part({ title, children }: { title: string; children: ReactNode }) {
+function Part({ title, order, children }: { title: string; order: 3 | 4; children: ReactNode }) {
   return (
     <Stack component="section" gap="sm">
-      <Title order={3} size="h5">
+      <Title order={order} size="h5">
         {title}
       </Title>
       {children}
@@ -264,7 +264,12 @@ export default function ElementMeasuresTab({
   element,
   revision,
   onOpenElement,
-}: MeasuresProps & { onOpenElement: (elementId: number) => void }) {
+  partOrder = 3,
+}: MeasuresProps & {
+  onOpenElement: (elementId: number) => void;
+  /** The level of the headings of its parts: 4 where the measures have a heading of their own above them. */
+  partOrder?: 3 | 4;
+}) {
   const { t, i18n } = useTranslation();
   const why = unmeasured(revision);
   if (why === "NOTHING_READ") return <NotComputed>{t(UNMEASURED_LABELS[why])}</NotComputed>;
@@ -272,7 +277,7 @@ export default function ElementMeasuresTab({
   if (!measures && element.external) return <NotComputed>{t("measures.drawer.external")}</NotComputed>;
   // Read from the history and not measured on the element, so a file without measures has it too.
   const together = element.category === "FILE" && !element.external && (
-    <Part title={t("coChanges.panel.title")}>
+    <Part order={partOrder} title={t("coChanges.panel.title")}>
       <CoChangedWith revision={revision} elementId={element.id} onOpenElement={onOpenElement} />
     </Part>
   );
@@ -299,13 +304,13 @@ export default function ElementMeasuresTab({
           {t("measures.drawer.lowerBound", { value: formatCount(unread, i18n.resolvedLanguage) })}
         </Alert>
       )}
-      <Part title={t("measures.drawer.complexity")}>
+      <Part order={partOrder} title={t("measures.drawer.complexity")}>
         {measures?.complexity ? <Complexity element={element} complexity={measures.complexity} /> : missing}
       </Part>
-      <Part title={t("measures.fan.title")}>
+      <Part order={partOrder} title={t("measures.fan.title")}>
         {measures?.fan ? <Fan element={element} revision={revision} fan={measures.fan} /> : missing}
       </Part>
-      <Part title={t("measures.changes.title")}>
+      <Part order={partOrder} title={t("measures.changes.title")}>
         {measures?.changes ? (
           <Changes element={element} revision={revision} changes={measures.changes} />
         ) : (

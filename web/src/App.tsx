@@ -22,6 +22,7 @@ const EditUser = lazy(() => import("./pages/EditUser"));
 const Repositories = lazy(() => import("./pages/Repositories"));
 const RepositoryDetails = lazy(() => import("./pages/RepositoryDetails"));
 const RepositoryCoChanges = lazy(() => import("./pages/RepositoryCoChanges"));
+const RepositoryElement = lazy(() => import("./pages/RepositoryElement"));
 const RepositoryElements = lazy(() => import("./pages/RepositoryElements"));
 const RepositoryFiles = lazy(() => import("./pages/RepositoryFiles"));
 const RepositoryMap = lazy(() => import("./pages/RepositoryMap"));
@@ -73,7 +74,15 @@ function Shell() {
       padding="md"
     >
       <AppShell.Header>
-        <a href="#main-content" className="skip-link">
+        {/* Following the link would replace the address's fragment, where a query or an element's keys are kept. */}
+        <a
+          href="#main-content"
+          className="skip-link"
+          onClick={(event) => {
+            event.preventDefault();
+            document.getElementById("main-content")?.focus();
+          }}
+        >
           {t("appShell.skipToContent")}
         </a>
         <Group h={48} px={{ base: "xs", sm: "md" }} justify="space-between" wrap="nowrap">
@@ -145,6 +154,7 @@ export default function App() {
             <Route index element={<Home />} />
             <Route path="repositories" element={<Repositories />} />
             <Route path="repositories/:id" element={<RepositoryDetails />} />
+            <Route path="repositories/:id/element" element={<RepositoryElement />} />
             <Route path="repositories/:id/elements" element={<RepositoryElements />} />
             <Route path="repositories/:id/co-changes" element={<RepositoryCoChanges />} />
             <Route path="repositories/:id/files" element={<RepositoryFiles />} />

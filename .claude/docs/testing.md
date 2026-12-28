@@ -131,6 +131,7 @@ test title and a `## Scenario:` heading differ, or when a spec has no line here.
 - [Managing accounts, and what a regular user cannot reach](../../e2e/scenarios/users.md)
 - [Adding, renaming and removing repositories](../../e2e/scenarios/repositories.md)
 - [What an indexed repository says: numbers, elements, files, a second index](../../e2e/scenarios/overview.md)
+- [The page of one element: its address, what it leads to, one that is gone](../../e2e/scenarios/element-page.md)
 - [How hard the code is to read: overview, views of the elements, an element's measures](../../e2e/scenarios/measures.md)
 - [The code map, what the changes of a file reached, the mark on the graph](../../e2e/scenarios/code-map.md)
 - [Files that change together: their page, the commits of a pair, the element panel](../../e2e/scenarios/co-changes.md)

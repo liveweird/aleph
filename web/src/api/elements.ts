@@ -29,6 +29,14 @@ export function listElements(revisionId: number, q: ElementListQuery): Promise<E
   return jsonRequest<ElementPage>(`/api/v1/revisions/${revisionId}/elements?${params}`);
 }
 
+/** What the revision has under an element's keys; a `POST` only because a key may be longer than a URL should be. */
+export function locateElement(
+  revisionId: number,
+  body: components["schemas"]["ElementLocateRequest"],
+): Promise<components["schemas"]["ElementLocation"]> {
+  return jsonRequest(`/api/v1/revisions/${revisionId}/elements/locate`, { method: "POST", body: JSON.stringify(body) });
+}
+
 export function listElementDependencies(
   revisionId: number,
   elementId: number,

@@ -5,6 +5,38 @@ priv struct IdBody {
     id: i64,
 }
 
+@derive(std.Json, Copy)
+priv struct LocationBody {
+    element: Option<IdBody>,
+    file: Option<IdBody>,
+}
+
+/// The ids `locateElement` answers, `-` for none: `element 5, file 3`; or the status of a refusal.
+priv fn located(revision: i64, token: str, body: str) -> str needs { http.App } {
+    let res = send(.Post, "/api/v1/revisions/${revision}/elements/locate", token, body)
+    if res.status != 200 { return "status ${res.status}" }
+    let answered: Option<LocationBody> = try res.json<LocationBody>()
+    let .Some(found) = answered else { return "unreadable" }
+    let element: str = if found.element is .Some(one) { "${one.id}" } else { "-" }
+    let file: str = if found.file is .Some(one) { "${one.id}" } else { "-" }
+    "element ${element}, file ${file}"
+}
+
+/// The status of `locateElement` for a body that need not be text.
+priv fn located_status(revision: i64, token: str, before: str, middle: [u8], after: str) -> u16 needs { http.App } {
+    let body: Vec<u8> = []
+    let head: [u8] = before
+    for byte in head { body.push(byte) }
+    for byte in middle { body.push(byte) }
+    let tail: [u8] = after
+    for byte in tail { body.push(byte) }
+    http.call_req(http.TestReq.new(.Post, "/api/v1/revisions/${revision}/elements/locate").bearer(token).header("Content-Type", "application/json").body_bytes(body.view_of())).status
+}
+
+priv fn key_body(key: str) -> str { "{\"key\":\"${key}\"}" }
+
+priv fn in_file_body(key: str, file_key: str) -> str { "{\"key\":\"${key}\",\"fileKey\":\"${file_key}\"}" }
+
 @derive(std.Json)
 priv struct PageBody {
     items: Vec<IdBody>,
@@ -112,7 +144,7 @@ test "the kinds, the elements of a revision and one element are served" {
 
         let total = send(.Get, "${elements}/5", token, "")
         assert total.status == 200
-        assert total.body_text()? == "{\"id\":5,\"parentId\":4,\"name\":\"total\",\"qualifiedName\":\"shop.Order.total\",\"kind\":\"kotlin.function\",\"category\":\"CALLABLE\",\"external\":false,\"test\":false,\"origin\":\"WRITTEN\",\"path\":\"src/Order.kt\",\"size\":0,\"dependsOn\":{\"exact\":0,\"container\":0,\"candidate\":4},\"usedBy\":{\"exact\":3,\"container\":0,\"candidate\":0},\"unresolved\":0,\"signature\":\"fun total(): Money\",\"modifiers\":[\"public\",\"suspend\"],\"visibility\":\"PUBLIC\",\"abstractness\":\"FINAL\",\"lineStart\":10,\"lineEnd\":12,\"references\":4,\"referencesRead\":true,\"ancestors\":[{\"id\":0,\"name\":\"app\",\"qualifiedName\":\"app\",\"kind\":\"jvm.gradle_module\",\"category\":\"MODULE\",\"external\":false},{\"id\":1,\"name\":\"main\",\"qualifiedName\":\"app.main\",\"kind\":\"jvm.source_set\",\"category\":\"MODULE\",\"external\":false},{\"id\":2,\"name\":\"shop\",\"qualifiedName\":\"shop\",\"kind\":\"jvm.package\",\"category\":\"NAMESPACE\",\"external\":false},{\"id\":3,\"name\":\"Order.kt\",\"qualifiedName\":\"shop/Order.kt\",\"kind\":\"kotlin.file\",\"category\":\"FILE\",\"external\":false},{\"id\":4,\"name\":\"Order\",\"qualifiedName\":\"shop.Order\",\"kind\":\"kotlin.class\",\"category\":\"TYPE\",\"external\":false}]}"
+        assert total.body_text()? == "{\"id\":5,\"parentId\":4,\"name\":\"total\",\"qualifiedName\":\"shop.Order.total\",\"kind\":\"kotlin.function\",\"category\":\"CALLABLE\",\"external\":false,\"test\":false,\"origin\":\"WRITTEN\",\"path\":\"src/Order.kt\",\"size\":0,\"dependsOn\":{\"exact\":0,\"container\":0,\"candidate\":4},\"usedBy\":{\"exact\":3,\"container\":0,\"candidate\":0},\"unresolved\":0,\"signature\":\"fun total(): Money\",\"modifiers\":[\"public\",\"suspend\"],\"visibility\":\"PUBLIC\",\"abstractness\":\"FINAL\",\"lineStart\":10,\"lineEnd\":12,\"references\":4,\"referencesRead\":true,\"ancestors\":[{\"id\":0,\"name\":\"app\",\"qualifiedName\":\"app\",\"kind\":\"jvm.gradle_module\",\"category\":\"MODULE\",\"external\":false},{\"id\":1,\"name\":\"main\",\"qualifiedName\":\"app.main\",\"kind\":\"jvm.source_set\",\"category\":\"MODULE\",\"external\":false},{\"id\":2,\"name\":\"shop\",\"qualifiedName\":\"shop\",\"kind\":\"jvm.package\",\"category\":\"NAMESPACE\",\"external\":false},{\"id\":3,\"name\":\"Order.kt\",\"qualifiedName\":\"shop/Order.kt\",\"kind\":\"kotlin.file\",\"category\":\"FILE\",\"external\":false},{\"id\":4,\"name\":\"Order\",\"qualifiedName\":\"shop.Order\",\"kind\":\"kotlin.class\",\"category\":\"TYPE\",\"external\":false}],\"key\":\"shop.Order.total\",\"fileKey\":\"shop/Order.kt\"}"
         let property = send(.Get, "${elements}/6", token, "").body_text()?
         assert std.text.contains(property, "\"modifiers\":[],\"mutable\":false,\"static\":true,\"lineStart\":7,\"lineEnd\":7,\"references\":0,")
         // An element of a framework, and one whose file was read for its declarations only.
@@ -122,7 +154,7 @@ test "the kinds, the elements of a revision and one element are served" {
         // Written in no file: no path, and nothing to say about reading one.
         let module = send(.Get, "${elements}/0", token, "").body_text()?
         assert !std.text.contains(module, "\"path\"") && !std.text.contains(module, "referencesRead") && !std.text.contains(module, "parentId")
-        assert std.text.ends_with(module, "\"references\":20,\"ancestors\":[]}")
+        assert std.text.ends_with(module, "\"references\":20,\"ancestors\":[],\"key\":\"app\"}")
 
         assert refusal_of("${elements}/99", token) == "404 {\"title\":\"Not Found\",\"status\":404,\"detail\":\"No such element\"}"
         for path in ["${elements}/x", "${elements}/05", "/api/v1/revisions/x/elements", "/api/v1/revisions/x/elements/1"] {
@@ -141,5 +173,111 @@ test "the kinds, the elements of a revision and one element are served" {
             assert send(.Get, path, token, "").status == 404
         }
         sql.exec_script("DROP SCHEMA t_element_operations CASCADE")?
+    }
+}
+
+test "a key is text of 1 to 700 characters without NUL" {
+    assert can_be_key("a") && can_be_key("ż".repeat(700)) && can_be_key("x".repeat(700))
+    assert !can_be_key("") && !can_be_key("x".repeat(701)) && !can_be_key("a\u{0}b")
+}
+
+test "half a surrogate pair written alone is found, and nothing else is taken for one" {
+    for alone in ["\\ud800", "\\uDBFF", "\\udc00", "\\uDFFF", "a\\ud800b", "\\ud800\\n", "\\ud800\\ud800", "\\udc00\\ud800", "\\\\\\ud800", "\\ud83d\\ude00\\ud800"] {
+        let body: [u8] = key_body(alone)
+        assert writes_lone_surrogate(body)
+    }
+    for whole in ["", "a", "\\ud83d\\ude00", "\\uD83D\\uDE00", "\\u0041\\ue000\\ud7ff", "\\\\ud800", "\\\\\\n", "\\\"", "😀", "�"] {
+        let body: [u8] = key_body(whole)
+        assert !writes_lone_surrogate(body)
+    }
+    // Cut short, which no body that decoded is: it ends, and reads nothing past the end.
+    for cut in ["\\", "\\u", "\\ud8", "\\ud800\\u"] {
+        let body: [u8] = cut
+        let _ = writes_lone_surrogate(body)
+    }
+}
+
+@tag("db")
+test "an element is found again by its keys, in whatever revision and under whatever id" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_element_locate") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_element_locate")?
+        let admin = add_admin("admin@example.test")?
+        let person = add_person("Person", "person@example.test")?
+        let token = session_of(person)?
+        let revision = seeded_revision(job_target("one", admin)?, admin, "READY", true)?
+        seed_sample(revision)?
+        // One key in two files.
+        let _ = sql"UPDATE elements SET key = 'callable:post()' WHERE revision_id = $revision AND id IN (16, 23)".exec()?
+        // The same code in a later revision, numbered otherwise.
+        let later = seeded_revision(job_target("two", admin)?, admin, "READY", true)?
+        sample_element(later, 0, -1, "kotlin.file", "Order.kt", "shop/Order.kt", false, false)?
+        sample_element(later, 1, 0, "kotlin.function", "total", "shop.Order.total", false, false)?
+        let _ = sql"UPDATE elements SET file_id = 0 WHERE revision_id = $later".exec()?
+
+        let elements = "/api/v1/revisions/${revision}/elements"
+        // What `getElement` gives finds the element.
+        let total = send(.Get, "${elements}/5", token, "").body_text()?
+        assert std.text.ends_with(total, "\"key\":\"shop.Order.total\",\"fileKey\":\"shop/Order.kt\"}")
+        // A file, a module, a package and what is outside the repository are in no file.
+        let written_in_none: [(i64, str); 4] = [(3, "shop/Order.kt"), (0, "app"), (2, "shop"), (26, "org.springframework.web.RestController")]
+        for (id, key) in written_in_none {
+            let read = send(.Get, "${elements}/${id}", token, "").body_text()?
+            assert std.text.ends_with(read, "\"key\":\"${key}\"}")
+            assert located(revision, token, key_body(key)) == "element ${id}, file -"
+        }
+
+        assert located(revision, token, in_file_body("shop.Order.total", "shop/Order.kt")) == "element 5, file 3"
+        assert located(later, token, in_file_body("shop.Order.total", "shop/Order.kt")) == "element 1, file 0"
+        assert located(later, token, key_body("shop/Order.kt")) == "element 0, file -"
+        assert located(revision, token, in_file_body("callable:post()", "bank/ledger.rs")) == "element 16, file 14"
+        assert located(revision, token, in_file_body("callable:post()", "bank/tests.rs")) == "element 23, file 22"
+        // Alone, a key names nothing that is written in a file.
+        assert located(revision, token, key_body("callable:post()")) == "element -, file -"
+        assert located(revision, token, key_body("shop.Order.total")) == "element -, file -"
+        // The element is gone and its file is not; the file is gone; the second key names no file.
+        assert located(revision, token, in_file_body("shop.Order.gone", "shop/Order.kt")) == "element -, file 3"
+        assert located(revision, token, in_file_body("shop.Order.total", "shop/OrderService.kt")) == "element -, file 7"
+        assert located(revision, token, in_file_body("shop.Order.total", "shop/Gone.kt")) == "element -, file -"
+        assert located(revision, token, in_file_body("shop.Order", "shop")) == "element -, file -"
+        assert located(revision, token, key_body("gone")) == "element -, file -"
+        // A file is not written in itself.
+        assert located(revision, token, in_file_body("shop/Order.kt", "shop/Order.kt")) == "element -, file 3"
+        assert located(revision, token, "{\"key\":\"app\",\"fileKey\":null,\"other\":1}") == "element 0, file -"
+        // Keys are compared as they are.
+        assert located(revision, token, key_body("APP")) == "element -, file -"
+        assert located(revision, token, key_body("app ")) == "element -, file -"
+        assert located(revision, token, key_body("%")) == "element -, file -"
+
+        let answered = send(.Post, "${elements}/locate", token, in_file_body("shop.Order.gone", "shop/Order.kt"))
+        assert answered.body_text()? == "{\"file\":{\"id\":3,\"name\":\"Order.kt\",\"qualifiedName\":\"shop/Order.kt\",\"kind\":\"kotlin.file\",\"category\":\"FILE\",\"external\":false}}"
+        assert send(.Post, "${elements}/locate", token, key_body("gone")).body_text()? == "{}"
+
+        // What is as long as the column holds is looked for, whatever its bytes.
+        let longest = "ż".repeat(700)
+        assert located(revision, token, key_body(longest)) == "element -, file -"
+        assert located(revision, token, in_file_body(longest, longest)) == "element -, file -"
+        assert located(revision, token, key_body("\\ud83d\\ude00")) == "element -, file -"
+        for bad in ["", "{}", "[]", "null", "{\"key\":null}", "{\"key\":5}", "{\"key\":\"a\",\"fileKey\":5}", "{\"fileKey\":\"shop/Order.kt\"}", "{\"key\":\"a\",\"key\":\"b\"}", "{\"key\":\"a\"", key_body(""), in_file_body("app", ""), key_body("x".repeat(701)), in_file_body("app", "x".repeat(701)), key_body("x".repeat(100_000)), key_body("a\\u0000b"), in_file_body("app", "a\\u0000b"), key_body("a\\ud800b"), key_body("\\udc00"), in_file_body("app", "\\ud800"), "{\"key\":\"a\",\"x\":${"[".repeat(5_000)}${"]".repeat(5_000)}}"] {
+            assert located(revision, token, bad) == "status 400"
+        }
+        // A raw NUL, a byte UTF-8 has no use for, a surrogate written as bytes, a longer spelling of
+        // NUL and a character cut short.
+        let unreadable: Vec<Vec<u8>> = [[0u8], [255u8], [237u8, 160u8, 128u8], [192u8, 128u8], [226u8]]
+        for bytes in unreadable {
+            assert located_status(revision, token, "{\"key\":\"a", bytes.view_of(), "\"}") == 400
+            assert located_status(revision, token, "{\"key\":\"app\",\"fileKey\":\"a", bytes.view_of(), "\"}") == 400
+        }
+
+        assert send(.Post, "${elements}/locate", "none", key_body("app")).status == 401
+        assert send(.Post, "/api/v1/revisions/x/elements/locate", token, key_body("app")).status == 400
+        assert located(2147483647, token, key_body("app")) == "status 404"
+        // The path is no element's id, and an element's path takes no POST.
+        assert send(.Post, "${elements}/5", token, key_body("app")).status == 405
+        assert send(.Get, "${elements}/locate", token, "").status == 405
+        let _ = sql"UPDATE revisions SET status = 'BUILDING', indexed_at = NULL WHERE id = $later".exec()?
+        assert located(later, token, key_body("shop/Order.kt")) == "status 404"
+        sql.exec_script("DROP SCHEMA t_element_locate CASCADE")?
     }
 }

@@ -24,6 +24,7 @@ them, and how all of that changed over the Git history. Kotlin comes first; lang
 | Files in groups, on the graph page | `.claude/docs/web/file-groups.md` |
 | The code map and the reach picture | `.claude/docs/web/code-map.md` |
 | Links from the web app to the source control | `.claude/docs/web/source-links.md` |
+| The page of an element and its address | `.claude/docs/web/element-page.md` |
 | What Aleph measures and why | `.claude/docs/model.md` |
 | Past decisions | `.claude/docs/decisions.md` |
 | What to work on next | `BACKLOG.md` |

@@ -258,7 +258,7 @@ describe("Files page, with the repository's address known", () => {
     renderPage(queryClient);
     await userEvent.click(await screen.findByRole("button", { name: /Cart\.kt$/ }));
     const drawer = await screen.findByRole("dialog", { name: "Cart" });
-    expect(within(drawer).getByRole("link")).toHaveAttribute(
+    expect(within(drawer).getByRole("link", { name: /^Open src/ })).toHaveAttribute(
       "href",
       `${at(SHA, "src/main/kotlin/shop/cart/Cart.kt")}#L12-L30`,
     );

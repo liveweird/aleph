@@ -1,9 +1,9 @@
-// listKinds: 200, 401. listElements, getElement, listElementCommits and getGraph: 200, 400, 401, 404. They read the
-// revision of the shared fixture (fixtures/shared), where the class of Book.kt extends the class of
+// listKinds: 200, 401. listElements, getElement, locateElement, listElementCommits and getGraph: 200, 400, 401, 404.
+// They read the revision of the shared fixture (fixtures/shared), where the class of Book.kt extends the class of
 // Item.kt.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { SUMMARY } from "../fixtures/shared.expected.mjs";
+import { KEYS, SUMMARY } from "../fixtures/shared.expected.mjs";
 import { admin, BAD_IDS, call, NO_SUCH_ID, newSession, sharedRepository } from "./support.mjs";
 
 /** @returns {Promise<number>} The revision of the shared repository. */
@@ -28,6 +28,50 @@ test("the elements of a revision are searched, and one is described with what is
   assert.equal(body.referencesRead, true);
   assert.equal(body.ancestors.at(-1).name, "Book.kt");
   assert.ok(body.dependsOn.exact > 0, "it extends the other class");
+});
+
+test("an element is found again by the keys it gives", async () => {
+  const { token } = await newSession();
+  const id = await revision();
+  for (const [place, { key, fileKey, qualifiedName }] of Object.entries(KEYS)) {
+    const body = fileKey === undefined ? { key } : { key, fileKey };
+    const found = (await call("locateElement", { token, params: { id }, body, expect: 200 })).body;
+    assert.equal(found.element?.qualifiedName, qualifiedName, place);
+    assert.equal(found.file?.qualifiedName, fileKey?.slice("file:".length), place);
+    const read = (await call("getElement", { token, params: { id, elementId: found.element.id }, expect: 200 })).body;
+    assert.deepEqual([read.key, read.fileKey], [key, fileKey], place);
+  }
+});
+
+test("an element that is not there is an answer, with its file where that is still there", async () => {
+  const { token } = await newSession();
+  const id = await revision();
+  const { fileKey } = KEYS["core/src/main/kotlin/shop/core/Book.kt#Book"] ?? {};
+  const locate = async (/** @type {{ key: string, fileKey?: string }} */ body) =>
+    (await call("locateElement", { token, params: { id }, body, expect: 200 })).body;
+
+  const gone = await locate({ key: "type:Magazine", fileKey });
+  assert.equal(gone.element, undefined);
+  assert.equal(gone.file.name, "Book.kt");
+  // A declaration is nothing without its file, and no key finds it in another.
+  assert.deepEqual(await locate({ key: "type:Book" }), {});
+  assert.deepEqual(await locate({ key: "type:Book", fileKey: "file:core/src/main/kotlin/shop/core/Magazine.kt" }), {});
+});
+
+test("a key no element can have is a 400, and only a revision that is not there a 404", async () => {
+  const { token } = await admin();
+  const id = await revision();
+  const key = "jvm.module:core";
+  for (const bad of BAD_IDS) await call("locateElement", { token, params: { id: bad }, body: { key }, expect: 400 });
+  // Empty, over the length of the column, with a NUL and with half a surrogate pair.
+  for (const bad of ["", "k".repeat(701), "a\u0000b", "a\ud800b"]) {
+    await call("locateElement", { token, params: { id }, body: { key: bad }, expect: 400 });
+    await call("locateElement", { token, params: { id }, body: { key, fileKey: bad }, expect: 400 });
+  }
+  await call("locateElement", { token, params: { id }, body: {}, expect: 400 });
+  await call("locateElement", { token, params: { id }, rawBody: "{", expect: 400 });
+  await call("locateElement", { token, params: { id: NO_SUCH_ID }, body: { key }, expect: 404 });
+  await call("locateElement", { params: { id }, body: { key }, expect: 401 });
 });
 
 test("a function tells how often it changed, and by which commits", async () => {
