@@ -51,7 +51,8 @@ API from the same origin.
 - An administrator page starts with `if (!isAdmin()) return <Navigate to="/" replace />` and disables its queries for
   anyone else. Hiding is for navigation only: the server authorizes.
 - Every page is a `Stack gap="md"` that starts with `components/PageHeader.tsx`: its title is the `order={2}` heading
-  tests locate, and its `actions` are the one place for the page's primary button. No `Container`, no wrapping `Paper`.
+  tests locate, and its `actions` are the one place for the page's primary button. The page of an element is the one
+  exception: its heading names the element. No `Container`, no wrapping `Paper`.
   Width caps are left-aligned and come from `utils/layout.ts`.
 - The one spinner is `components/LoadingBlock.tsx`; the one empty state is `components/EmptyState.tsx`.
 - A page says plainly what it cannot do yet. No sample data and no button that does nothing.

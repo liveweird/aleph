@@ -73,3 +73,15 @@ describe("the address of an element", () => {
     expect(searchedName(address)).toBe(term);
   });
 });
+
+describe("the search for an element whose name was too long for its address", () => {
+  test("is not made with what is left of its end, which may be a piece of a folder", () => {
+    const path = `${"feature/".repeat(24)}checkout/Cart.kt`;
+    const fragment = lastingFragment({ key: `file:${path}`, qualifiedName: path });
+    const read = readElementAddress("", fragment);
+    expect(read).toMatchObject({ form: "lasting" });
+    if (read.form !== "lasting") return;
+    expect(read.name).not.toBe(path);
+    expect(searchedName(read)).toBeUndefined();
+  });
+});

@@ -60,10 +60,11 @@ export function readElementAddress(search: string, hash: string): ElementAddress
 /**
  * What the element list is asked for to find an element by the name in its address. The list searches names and the
  * address holds a qualified name, so it is the last part of that: of a file's path, else of a dotted name. None where
- * there is no name to search, as of a declaration without one.
+ * there is no name to search, as of a declaration without one, and none where the hint was cut: what is left of its end
+ * may be a piece of a folder.
  */
 export function searchedName({ key, name }: { key: string; name?: string }): string | undefined {
-  if (name === undefined) return undefined;
+  if (name === undefined || Array.from(name).length >= MAX_NAME_HINT) return undefined;
   // A file's key starts so (`plugins.md`, "Stable keys"), and its name holds dots.
   const last = name.split(key.startsWith("file:") ? "/" : /[./:]/).at(-1);
   return last === "" || last === "<anonymous>" ? undefined : last;

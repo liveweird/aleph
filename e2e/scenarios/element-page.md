@@ -32,6 +32,15 @@
 3. They follow the search for the name.
    - *Expected*: the element list, asked for that name, which nothing matches.
 
+## Scenario: skipping to the content keeps the address, and the page is worked by keyboard
+
+1. On the page of a class they use "Skip to main content" with the keyboard.
+   - *Expected*: the content has the focus, and the address still holds the element's keys.
+2. They reach a function the class holds with Tab and press Enter.
+   - *Expected*: the function's page, its heading in focus.
+3. On the element list with a query in the address, they use the skip link again.
+   - *Expected*: the address and the query are as they were.
+
 ## Scenario: the page of an element passes axe and fits a narrow screen in the <scheme> scheme
 
 1. A device that prefers the scheme opens the page of a type, of a file and of an element that is gone, wide and 390 px

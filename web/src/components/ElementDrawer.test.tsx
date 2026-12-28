@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
+import { QueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { currentRevision, elementDetail, elementSummary, kindList, revisionResponse } from "../test/fixtures";
 import { jsonResponse, mockFetch } from "../test/http";
@@ -117,7 +118,11 @@ describe("Element drawer", () => {
 
   test("leads to the element's own page, by a link that a modified click can open in a new tab", async () => {
     stubApi();
-    renderWithProviders(<Page />);
+    // Read before the panel opens, so that the link is there when the panel takes the focus.
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(["revisions", 5], revisionResponse());
+    queryClient.setQueryData(["revisions", 5, "elements", 7], elementDetail());
+    renderWithProviders(<Page />, { queryClient });
     // The link stands beside the title and is no part of the dialog's name.
     const drawer = await open("Cart");
 

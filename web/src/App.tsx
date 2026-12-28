@@ -74,7 +74,15 @@ function Shell() {
       padding="md"
     >
       <AppShell.Header>
-        <a href="#main-content" className="skip-link">
+        {/* Following the link would replace the address's fragment, where a query or an element's keys are kept. */}
+        <a
+          href="#main-content"
+          className="skip-link"
+          onClick={(event) => {
+            event.preventDefault();
+            document.getElementById("main-content")?.focus();
+          }}
+        >
           {t("appShell.skipToContent")}
         </a>
         <Group h={48} px={{ base: "xs", sm: "md" }} justify="space-between" wrap="nowrap">

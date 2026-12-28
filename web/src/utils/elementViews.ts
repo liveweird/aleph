@@ -154,8 +154,17 @@ export function storeFilesBy(field: ElementSortField) {
  * nothing else leaves a match out. The order stays.
  */
 export function storeNameSearch(name: string) {
-  storeFilters({ name, categories: [], kinds: [], declared: "any", test: "", origin: "" });
+  storeFilters({ name: searchable(name), categories: [], kinds: [], declared: "any", test: "", origin: "" });
 }
+
+/**
+ * A name from an address as the list can be asked for it. The filter is remembered, so what the API refuses would fail
+ * the list on every visit: the NUL character, and a request line too long for the server. A search by the start of a
+ * longer name still finds it.
+ */
+const searchable = (name: string) => Array.from(name.replaceAll("\0", "")).slice(0, MAX_NAME_SEARCH).join("");
+
+const MAX_NAME_SEARCH = 200;
 
 function storeFilters(filters: Record<string, unknown>) {
   for (const [filter, value] of Object.entries(filters)) {

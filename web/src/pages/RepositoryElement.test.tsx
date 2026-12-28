@@ -15,6 +15,7 @@ import {
   revisionResponse,
   sourceControl,
 } from "../test/fixtures";
+import i18n from "../i18n";
 import { jsonResponse, mockFetch } from "../test/http";
 import { act, cleanup, renderWithProviders, screen, waitFor, within } from "../test/render";
 import { signInAsUser } from "../test/session";
@@ -56,7 +57,7 @@ const FILE_CHILD = elementSummary({ id: 9, name: "Cart.kt", qualifiedName: PATH,
 const page = <T,>(items: T[], total = items.length) => ({ items, page: 1, pageSize: 20, total });
 
 interface Answers {
-  repository?: () => RepositoryResponse | Response;
+  repository?: () => RepositoryResponse | Response | Promise<Response>;
   locate?: (revisionId: number, body: { key: string; fileKey?: string }) => unknown;
   element?: (revisionId: number, id: number) => ElementDetail | Response | undefined;
   children?: (url: string) => unknown;
@@ -142,6 +143,7 @@ describe("The page of one element", () => {
     cleanup();
     notifications.clean();
     vi.unstubAllGlobals();
+    return i18n.changeLanguage("en");
   });
 
   test("finds the element of a lasting address by its keys, names it and gives it the focus", async () => {
@@ -280,7 +282,8 @@ describe("The page of one element", () => {
 
     expect(title).toHaveFocus();
     expect(document.title).toBe("shop.cart.Cart.gone · Aleph");
-    const said = screen.getByText(/has no element at this address/);
+    // Once its file is known to have been read as a whole.
+    const said = await screen.findByText(/has no element at this address/);
     expect(said).toHaveTextContent(/removed, renamed or moved, or its parameters changed/);
     expect(said).toHaveTextContent(currentRevision.commit.id.slice(0, 7));
     expect(said).toHaveTextContent(/2026/);
@@ -312,6 +315,61 @@ describe("The page of one element", () => {
     renderPage(lasting({ key: "k" }));
     expect(await heading("Not in the current index")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Open the element list" })).toHaveAttribute("href", "/repositories/3/elements");
+  });
+
+  test.each([
+    ["SKIPPED", "Its file was not read in that index, so the element may still be in it."],
+    ["SYNTAX_ERRORS", "Its file was read only in part, as the parser could not take all of it, so the element may still be in it."],
+  ] as const)("names no change to the code as the cause where the file is %s", async (fileStatus, why) => {
+    stubApi({
+      locate: () => ({ file: ref(FILE_CHILD) }),
+      element: () => elementDetail({ id: 9, name: "Cart.kt", qualifiedName: PATH, category: "FILE", kind: "kotlin.file", key: FILE_KEY, fileStatus }),
+    });
+    renderPage(lasting({ key: "type:Cart", in: FILE_KEY, name: "shop.cart.Cart" }));
+    const said = await screen.findByText(/has no element at this address/);
+    expect(said).toHaveTextContent(why);
+    expect(said).not.toHaveTextContent(/removed, renamed or moved/);
+    expect(screen.getByRole("link", { name: "Open the page of its file, Cart.kt" })).toBeInTheDocument();
+  });
+
+  test.each([
+    ["an id of an earlier index", "/repositories/3/element?revision=4&id=7", /made from an earlier index/],
+    ["an id the index has no element for", "/repositories/3/element?revision=5&id=99", /no element with this number/],
+  ])("keeps saying what it said while the repository is read again, for %s", async (_, route, message) => {
+    let polled = false;
+    stubApi({
+      repository: () => (polled ? new Promise<Response>(() => {}) : INDEXED),
+      element: () => jsonResponse(404, {}),
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPage(route, queryClient);
+    const said = await screen.findByText(message);
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    const title = screen.getByRole("heading", { level: 2, name: "Element" });
+    expect(title).toHaveFocus();
+
+    // As a poll does while an index job is open.
+    polled = true;
+    await act(async () => {
+      void queryClient.refetchQueries({ queryKey: ["repositories"] });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(queryClient.isFetching({ queryKey: ["repositories"] })).toBe(1);
+    expect(said).toBeInTheDocument();
+    expect(title).toHaveFocus();
+  });
+
+  test("does not call a link stale before the repository has answered, as what was read before may be behind it", async () => {
+    let answer: (response: Response) => void = () => {};
+    stubApi({ repository: () => new Promise<Response>((resolve) => (answer = resolve)) });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(["repositories", "one", 3], INDEXED);
+    renderPage("/repositories/3/element?revision=6&id=7", queryClient);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(screen.queryByText(/made from an earlier index/)).not.toBeInTheDocument();
+
+    await act(async () => answer(jsonResponse(200, REINDEXED)));
+    expect(await heading("Cart")).toBeInTheDocument();
   });
 
   test("finds the element again in a newer index, and links only what was read of it to its commit", async () => {
@@ -401,6 +459,13 @@ describe("The page of one element", () => {
     expect(await heading("shop.cart.Cart")).toBeInTheDocument();
     expect(screen.getByText(/so there is nothing to show of this element/)).toBeInTheDocument();
     expect(asked(api).filter((url) => url.includes("/revisions"))).toEqual([]);
+  });
+
+  test("says in Polish that there is nothing to show of the element yet", async () => {
+    await i18n.changeLanguage("pl");
+    stubApi({ repository: () => repositoryResponse() });
+    renderPage();
+    expect(await screen.findByText("To repozytorium nie ma jeszcze indeksu, więc nie ma czego pokazać o tym elemencie.")).toBeInTheDocument();
   });
 
   test("says that the repository is not there", async () => {

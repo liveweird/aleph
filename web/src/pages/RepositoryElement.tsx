@@ -1,13 +1,15 @@
 import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { Alert, Anchor, Button, Group, Stack, Title } from "@mantine/core";
-import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconLink } from "@tabler/icons-react";
+import type { ParseKeys } from "i18next";
 import { Trans, useTranslation } from "react-i18next";
 import { Link as RouterLink, useHref, useLocation, useNavigate } from "react-router-dom";
 import { locateElement, type ElementDetail } from "../api/elements";
 import { getElement } from "../api/graph";
 import { ApiError } from "../api/http";
 import type { RepositoryResponse } from "../api/repositories";
+import type { FileStatus } from "../api/revisions";
 import CodeText from "../components/CodeText";
 import CommitRef from "../components/CommitRef";
 import ElementName from "../components/ElementName";
@@ -18,7 +20,7 @@ import RepositoryFrame from "../components/RepositoryFrame";
 import { PlaceLink } from "../components/SourcePlace";
 import { useCopyText } from "../hooks/useCopyText";
 import { useRevision } from "../hooks/useRevision";
-import { useRevisionGone } from "../hooks/useRevisionGone";
+import { useRevisionAsked } from "../hooks/useRevisionGone";
 import { formatDateTime } from "../utils/dateTime";
 import {
   elementPagePath,
@@ -125,6 +127,13 @@ function NoElement({
   );
 }
 
+/** Why an element may not be there, by how much of its file was read. */
+const GONE_MESSAGES = {
+  INDEXED: "elements.page.gone",
+  SYNTAX_ERRORS: "elements.page.goneFileInPart",
+  SKIPPED: "elements.page.goneFileSkipped",
+} as const satisfies Record<FileStatus, ParseKeys>;
+
 /** What the page says of an element its revision does not have under the keys of the address. */
 function Gone({
   repositoryId,
@@ -143,6 +152,13 @@ function Gone({
   const { t, i18n } = useTranslation();
   const term = searchedName(address);
   const list = `/repositories/${repositoryId}/elements`;
+  // What was not read of the file may hold the element still, so no cause is named before that is known.
+  const read = useQuery({
+    // The page of the file reads it under the same key.
+    queryKey: ["revisions", revision.id, "elements", file?.id],
+    queryFn: () => getElement(revision.id, file!.id),
+    enabled: file !== undefined,
+  });
   return (
     <>
       <HintHeading
@@ -151,14 +167,18 @@ function Gone({
         name={address.name}
         otherwise={t("elements.page.goneTitle")}
       />
-      <Alert color="gray" variant="light" title={address.name ? t("elements.page.goneTitle") : undefined}>
-        <Trans
-          t={t}
-          i18nKey="elements.page.gone"
-          values={{ date: formatDateTime(revision.indexedAt, i18n.resolvedLanguage) }}
-          components={{ commit: <CommitRef commit={revision.commit.id} /> }}
-        />
-      </Alert>
+      {file && read.isLoading ? (
+        <LoadingBlock />
+      ) : (
+        <Alert color="gray" variant="light" title={address.name ? t("elements.page.goneTitle") : undefined}>
+          <Trans
+            t={t}
+            i18nKey={GONE_MESSAGES[read.data?.fileStatus ?? "INDEXED"]}
+            values={{ date: formatDateTime(revision.indexedAt, i18n.resolvedLanguage) }}
+            components={{ commit: <CommitRef commit={revision.commit.id} /> }}
+          />
+        </Alert>
+      )}
       {file && (
         // Text and no `CodeText`, whose box the underline would not reach.
         <Anchor component={RouterLink} to={elementPagePath(repositoryId, revision.id, file.id)} size="sm" underline="always">
@@ -230,8 +250,12 @@ function Found({
   });
   const computed = useRevision(revision.id);
   const error = located.error ?? detail.error;
-  useRevisionGone(error);
-  const asking = useIsFetching({ queryKey: ["repositories", "one", repositoryId] }) > 0;
+  const status = error instanceof ApiError ? error.status : undefined;
+  // The repository that was read before may be behind the link, and a 404 may mean that the revision was replaced.
+  const confirmed = useRevisionAsked(
+    repositoryId,
+    stale ? `${address.revisionId}/${address.elementId}` : status === 404 ? error : undefined,
+  );
 
   // The address of a link within Aleph gives way to the one that lasts, in its place in the history.
   const element = detail.data;
@@ -249,8 +273,7 @@ function Found({
     <NoElement repositoryId={repositoryId} focusedRef={focusedRef} name={asked?.name} message={message} />
   );
 
-  // The repository that was read before may be behind the link.
-  if (stale) return asking ? <LoadingBlock /> : told(t("elements.page.staleLink"));
+  if (stale) return confirmed ? told(t("elements.page.staleLink")) : <LoadingBlock />;
   if (asked && located.data && !located.data.element) {
     return (
       <Gone
@@ -263,9 +286,7 @@ function Found({
     );
   }
   if (!element) {
-    const status = error instanceof ApiError ? error.status : undefined;
-    // A 404 may mean that the revision was replaced, which the repository then says.
-    if (!error || (status === 404 && asking)) return <LoadingBlock />;
+    if (!error || (status === 404 && !confirmed)) return <LoadingBlock />;
     // The server holds the keys to their limits.
     if (status === 400 && asked) return told(t("elements.page.badAddress"));
     if (status === 404 && !asked) return told(t("elements.page.noSuchId"));

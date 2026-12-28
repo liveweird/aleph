@@ -31,6 +31,7 @@ the panel only.
   nothing.
 - **`name` is only a hint.** It is shown as text, cut to 200 characters, and nothing is decided by it.
 - The keys stand in the fragment, which is never sent to a server: a key may be longer than a URL should be.
+- Nothing else may write the fragment: "Skip to content" moves the focus and leaves the address as it is.
 - Ids are numbered anew by each index, so the second form is good for one. Only `utils/elementAddress.ts` writes and
   reads either.
 
@@ -46,14 +47,26 @@ when a read answers 404.
 Never an error page: the frame of the repository stays, with words and the way to the element list.
 
 - **Gone**: the revision has nothing under the keys. The page says the name of the hint, the indexed commit and date, and
-  that the element was removed, renamed or moved, or its parameters changed. It links to the page of its file where that
-  is still there, and to the element list asked for the name.
+  that the element was removed, renamed or moved, or its parameters changed. Where its file is there and was not read, or
+  only in part, it says that instead, as the element may still be in it. It links to the page of that file, and to the
+  element list asked for the name.
 - The list searches names and the hint is a qualified name, so it is asked for the last part of it. A link to the list
-  with `q` sets every other filter aside, as the device remembers them.
+  with `q` sets every other filter aside, as the device remembers them; what the API would refuse of it is not kept. A
+  hint that was cut is not searched.
 - A malformed address, an address by id from an earlier index, an id the current one has no element for, and a
   repository never indexed each say so. A repository that is not there answers as on its other pages.
 
-## A limit
+## How long an address lasts
 
 **Declarations that are alike are numbered in the order they are written** (`#2`, `#3`), so adding one before them makes
 a kept address name its neighbour. Nothing on the page can tell, as both are there under their keys.
+
+**Bounds and context parameters are in a key only where declarations are otherwise alike** ([plugins](../plugins.md)
+"Stable keys"). So adding a second declaration of the same sort, receiver, name and parameter types also adds them to the
+key of the first, where it has them, and an address kept from before reads as gone.
+
+Tried on 2026-12-28 on Toadie, from commit `ee4f0961` to `3489ed58`, 40 commits and some 61,000 added lines later: of
+2,500 addresses picked at random, 2,461 (98.4%) still named their element, and none named one with another name. All
+types, files, packages and modules were found. Of the 39 gone, 27 have an element of the same name in the new index:
+the ones read were functions and constructors whose parameters changed. A `#2` that became its neighbour keeps its name,
+so this count would not show it.

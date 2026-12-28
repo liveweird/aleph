@@ -1,6 +1,6 @@
 // The page of one element: how it is reached, what its address holds and what it says of an element that is not there.
 // It only reads the repository `shared` of ../fixtures/repos.sh.
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { sharedRepository } from "../contract/support.mjs";
 import { dialog, expect, expectScheme, scan, test } from "./helpers";
 
@@ -96,6 +96,45 @@ test("a copied address brings the page again, and an element that is gone is tol
   await page.getByRole("link", { name: "Search the element list for “Magazine”", exact: true }).click();
   await expect(page.getByText("Only names with “Magazine” are listed.", { exact: true })).toBeVisible();
   await expect(page.getByText("No element matches these filters.", { exact: true })).toBeVisible();
+});
+
+/** Enter on the first link of every page, which a keyboard reaches before anything else. */
+async function skipToContent(page: Page) {
+  await page.getByRole("link", { name: "Skip to main content", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("main")).toBeFocused();
+}
+
+/** Tab until the focus is there, as a person would. */
+async function tabTo(page: Page, target: Locator) {
+  await expect(target).toBeVisible();
+  for (let presses = 0; presses < 40; presses++) {
+    await page.keyboard.press("Tab");
+    if (await target.evaluate((element) => element === document.activeElement)) return;
+  }
+  await expect(target, "reached by Tab").toBeFocused();
+}
+
+test("skipping to the content keeps the address, and the page is worked by keyboard", async ({ adminPage: page }) => {
+  await page.goto(bookClass());
+  await expect(title(page)).toBeFocused();
+  await skipToContent(page);
+  expect(path(page)).toBe(bookClass());
+  await expect(title(page)).toHaveText("Book");
+
+  await tabTo(page, contains(page).getByRole("link", { name: "price", exact: true }));
+  await page.keyboard.press("Enter");
+  await expect(title(page)).toHaveText("price");
+  await expect(title(page)).toBeFocused();
+
+  // A query stands in the fragment too.
+  const query = "MATCH (t:type) RETURN t";
+  await page.goto(`/repositories/${shared.id}/elements#query=${encodeURIComponent(query)}`);
+  const editor = page.getByRole("textbox", { name: "Query", exact: true });
+  await expect(editor).toHaveText(query);
+  await skipToContent(page);
+  expect(path(page)).toBe(`/repositories/${shared.id}/elements#query=${encodeURIComponent(query)}`);
+  await expect(editor).toHaveText(query);
 });
 
 for (const scheme of ["light", "dark"] as const) {

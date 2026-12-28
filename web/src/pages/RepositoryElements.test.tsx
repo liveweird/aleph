@@ -518,6 +518,19 @@ describe("Elements page", () => {
     expect(await cell(/^total/)).toBeEmptyDOMElement();
   });
 
+  // The search is remembered, so what the API refuses would fail the list on every visit.
+  test.each([
+    ["the NUL character", "pri%00ce", "price"],
+    ["a name longer than a request line can carry", "x".repeat(9000), "x".repeat(200)],
+  ])("remembers nothing the API refuses of a search from its address: %s", async (_, given, searched) => {
+    const api = stubApi();
+    renderPage(undefined, `?q=${given}`);
+    await table();
+
+    await waitFor(() => expect(lastQuery(api).get("q")).toBe(searched));
+    expect(localStorage.getItem("aleph.viewSettings.elements.filter.name")).toBe(JSON.stringify(searched));
+  });
+
   test("searches the name its address asks for, by the name alone, and keeps the order", async () => {
     localStorage.setItem("aleph.viewSettings.elements.filter.categories", JSON.stringify(["FILE"]));
     localStorage.setItem("aleph.viewSettings.elements.filter.test", JSON.stringify("false"));
