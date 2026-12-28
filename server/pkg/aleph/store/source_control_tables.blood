@@ -1,0 +1,33 @@
+/// Migration 14: where each repository is hosted, so that what Aleph shows can link there. Released
+/// SQL never changes: add a migration instead.
+namespace aleph.store
+
+/// What whoever writes these has to keep:
+///
+/// - `source_choice` says whose address counts: the worker's (`DETECTED`), an administrator's (`SET`)
+///   or none (`NONE`). `source_url` and `source_host` are the administrator's, both there exactly with
+///   `SET`.
+/// - `detected_source_url` and `detected_source_host` are what the last published index job read
+///   from the repository, whatever the choice. A host of no known family has an address and no kind.
+/// - A `*_host` is the family of the hosting, which says how a link is written, not its name.
+/// - An address has the form `aleph.core.web_address` gives, at most 500 bytes of ASCII: the checks
+///   repeat that rule, so that no userinfo, and so no password or token, can be stored.
+priv const SOURCE_CONTROL_TABLES: str = r#"
+ALTER TABLE repositories
+    ADD COLUMN source_choice VARCHAR(8) NOT NULL DEFAULT 'DETECTED' CHECK (source_choice IN ('DETECTED', 'SET', 'NONE')),
+    ADD COLUMN source_url VARCHAR(500) CHECK (
+        source_url ~ '^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[A-Za-z0-9._~%+/-]*$'
+        AND source_url !~ '(/|\.git)$'
+        AND source_url !~ '^https?://[^/]+/(.*/)?(\.|%2[eE]){2}(/|$)'),
+    ADD COLUMN source_host VARCHAR(9) CHECK (source_host IN ('GITHUB', 'GITLAB', 'BITBUCKET', 'GITEA')),
+    ADD COLUMN detected_source_url VARCHAR(500) CHECK (
+        detected_source_url ~ '^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[A-Za-z0-9._~%+/-]*$'
+        AND detected_source_url !~ '(/|\.git)$'
+        AND detected_source_url !~ '^https?://[^/]+/(.*/)?(\.|%2[eE]){2}(/|$)'),
+    ADD COLUMN detected_source_host VARCHAR(9) CHECK (detected_source_host IN ('GITHUB', 'GITLAB', 'BITBUCKET', 'GITEA')),
+    ADD CHECK ((source_choice = 'SET') = (source_url IS NOT NULL)),
+    ADD CHECK ((source_url IS NULL) = (source_host IS NULL)),
+    ADD CHECK (detected_source_host IS NULL OR detected_source_url IS NOT NULL);
+"#
+
+priv fn source_control_tables() -> sql.Migration { sql.Migration { version: 14, name: "source_control", up: SOURCE_CONTROL_TABLES.clone() } }

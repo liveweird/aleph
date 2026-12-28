@@ -5,6 +5,7 @@ which case the owner may still change it. A reversed decision stays, marked as r
 
 | Date | Decision | Why | By |
 |---|---|---|---|
+| 2026-12-28 | The worker proposes a repository's web address from its `origin` remote at each index. An administrator can set another or switch links off, and no index changes that. User names and secrets in the remote are dropped before anything is stored or logged. | Links work without setting anything up, and a wrong guess can be corrected. An address typed by hand only would leave every repository without links at first. | Claude, confirmed by the owner |
 | 2026-12-28 | Aleph keeps and shows no source code. It links to the place in the source control's own pages, such as GitHub. | The owner does not want code in Aleph. The host of the repository also keeps deciding who may read it. | Owner |
 | 2026-12-28 | Files are grouped by coupling at the index and shown on the graph page, by package and by coupling, with the package as the colour. | The owner judged a throwaway page of both views on three projects and wanted both. | Owner |
 | 2026-12-28 | A group is what most of 30 runs agree on, and each file says how often it stands there. | One run moves one file in several when a twentieth of the ties go. The run most like the others chose unlikely sides. | Claude |

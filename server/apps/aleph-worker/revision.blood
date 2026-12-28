@@ -62,9 +62,18 @@ priv fn insert_files(revision: i64, rows: [FileRow]) needs { sql.Db } fails { sq
 }
 
 /// Makes the revision the repository's current one and ends the job, in one transaction: the
-/// counts, what produced it, the switch, and the one before discarded. False, and nothing changed,
-/// when the job may not go on or the repository was removed.
-pub fn publish(claim: Claim, revision: i64, listing: Listing, history: HistoryEnd, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+/// counts, what produced it, the switch, and the one before discarded. With the switch goes the
+/// address the repository proposed, `None` when it proposed none; what an administrator chose is
+/// not the worker's to write. False, and nothing changed, when the job may not go on or the
+/// repository was removed.
+pub fn publish(claim: Claim, revision: i64, listing: Listing, history: HistoryEnd, address: Option<str>, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let host: Option<str> = match address {
+        .Some(found) => match aleph.core.host_kind(found) {
+            .Some(kind) => .Some(aleph.core.source_host_word(kind)),
+            .None => .None,
+        },
+        .None => .None,
+    }
     sql.tx_write(|mut tx| -> bool {
         // The repository first, then its job: the order in which the API removes one.
         let present: Option<i64> = tx.scalar_opt<i64>(sql"SELECT id FROM repositories WHERE id = ${claim.repository} AND NOT marked_as_deleted FOR NO KEY UPDATE")?
@@ -79,7 +88,7 @@ pub fn publish(claim: Claim, revision: i64, listing: Listing, history: HistoryEn
         // Gone only if something outside the worker changed it; then nothing above may stand.
         let ready: Option<i64> = tx.scalar_opt<i64>(sql"UPDATE revisions SET status = 'READY', indexed_at = $now WHERE id = $revision AND status = 'BUILDING' RETURNING id")?
         if ready is .None { fail sql.Error.NotFound }
-        let _ = tx.exec(sql"UPDATE repositories SET current_revision_id = $revision WHERE id = ${claim.repository}")?
+        let _ = tx.exec(sql"UPDATE repositories SET current_revision_id = $revision, detected_source_url = ${address}, detected_source_host = ${host} WHERE id = ${claim.repository}")?
         true
     })?
 }

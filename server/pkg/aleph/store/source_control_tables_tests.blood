@@ -1,0 +1,110 @@
+namespace aleph.store
+
+/// A repository with what an administrator chose, and the address that goes with it.
+priv fn chosen(choice: str, url: Option<str>, host: Option<str>) -> sql.Query {
+    sql"UPDATE repositories SET source_choice = $choice, source_url = ${url}, source_host = ${host}"
+}
+
+priv fn found(url: Option<str>, host: Option<str>) -> sql.Query {
+    sql"UPDATE repositories SET detected_source_url = ${url}, detected_source_host = ${host}"
+}
+
+/// `choice url host url host`, without what is empty.
+priv fn sources() -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT string_agg(concat_ws(' ', source_choice, source_url, source_host, detected_source_url, detected_source_host), ' | ' ORDER BY id) FROM repositories".scalar<str>()?
+}
+
+priv fn add_hosted(name: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO repositories (name, location, created_at, created_by_user_id) SELECT $name, $name, 1, id FROM users".exec()?
+}
+
+@tag("db")
+test "a repository that was there before asks for nothing and has no address" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = pool_config("${url}&options=-c%20search_path%3Dt_store_source_old") else { assert false; return }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, sql.pg.Open(config) } {
+        sql.exec_script("DROP SCHEMA IF EXISTS t_store_source_old CASCADE; CREATE SCHEMA t_store_source_old")?
+        let before: Vec<sql.Migration> = []
+        for migration in migrations() {
+            if migration.version < 14 { before.push(migration.clone()) }
+        }
+        assert sql.migrate(before)? == 13
+        let _ = sql"INSERT INTO users (name, email, password_hash) VALUES ('n', 'a@example.test', 'h')".exec()?
+        add_hosted("old")?
+        assert sql.migrate(migrations())? >= 1
+        assert sources()? == "DETECTED"
+        sql.exec_script("DROP SCHEMA t_store_source_old CASCADE")?
+    }
+}
+
+@tag("db")
+test "the address of a repository is stored only in its form, and a chosen one only with its choice" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = pool_config("${url}&options=-c%20search_path%3Dt_store_source") else { assert false; return }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, sql.pg.Open(config) } {
+        sql.exec_script("DROP SCHEMA IF EXISTS t_store_source CASCADE; CREATE SCHEMA t_store_source")?
+        let _ = sql.migrate(migrations())?
+        let _ = sql"INSERT INTO users (name, email, password_hash) VALUES ('n', 'a@example.test', 'h')".exec()?
+        add_hosted("r")?
+        assert sources()? == "DETECTED"
+
+        // Every family the core can name, and every shape of address it can give.
+        for host in [aleph.core.SourceHost.Github, .Gitlab, .Bitbucket, .Gitea] {
+            let word = aleph.core.source_host_word(host)
+            assert chosen("SET", .Some("https://example.test/a"), .Some(word.clone())).exec()? == 1
+            assert found(.Some("https://example.test/a"), .Some(word)).exec()? == 1
+        }
+        let longest = "https://example.test/${std.text.repeat("a", 479)}"
+        let given: Vec<str> = []
+        for remote in [
+            "https://bot:made-up@github.com/org/repo.git", "http://10.0.0.7:8080/a/b", "git@git.example.test:/srv/repo",
+            "ssh://git@host.example.test:22/~user/a_b%20c+d", "https://../repo",
+            "https://example.test//a//b", "https://example.test/a/.git", "https://example.test/a.GIT", longest.clone(),
+        ] {
+            let .Some(address) = aleph.core.remote_web_address(remote) else { assert false; return }
+            given.push(address)
+        }
+        // Hosts no remote gives, which an administrator may still write.
+        for text in ["https://./.git./a.", "https://-:1/.../..a/a.."] {
+            let .Some(address) = aleph.core.web_address(text) else { assert false; return }
+            given.push(address)
+        }
+        for address in given {
+            assert chosen("SET", .Some(address.clone()), .Some("GITHUB")).exec()? == 1
+            assert found(.Some(address.clone()), .None).exec()? == 1
+        }
+        assert longest.len() == 500
+
+        for bad in [
+            "github.com/org/repo", "ssh://github.com/org/repo", "git@github.com:org/repo", "javascript:alert(1)",
+            "data:text/html,x", "HTTPS://github.com/org/repo", "https://bot@github.com/org/repo",
+            "https://bot:made-up@github.com/org/repo", "https://github.com/org@/repo", "https://github.com",
+            "https://github.com/", "https://github.com/org/", "https://github.com/org.git", "https://github.com/a?b",
+            "https://github.com/a#b", "https://github.com/a b", "https://github.com/a\n", "https://github.com/a\t",
+            "https://github.com/ż", "https://github.com/a\\b", "https://git_hub.com/a", "https://github.com:/a",
+            "https://github.com:123456/a", "https:///a", "https://github.com/..", "https://github.com/a/../b",
+            "https://github.com/%2E%2e/a", "https://github.com/.%2e", " https://github.com/a",
+        ] {
+            assert refused(chosen("SET", .Some(bad.clone()), .Some("GITHUB")))
+            assert refused(found(.Some(bad.clone()), .None))
+        }
+        // Longer than the column.
+        let longer: Result<i64, sql.Error> = try found(.Some("${longest}a"), .None).exec()
+        assert longer is .Err(_)
+
+        assert refused(chosen("SOME", .None, .None))
+        assert refused(chosen("SET", .None, .None))
+        assert refused(chosen("SET", .Some("https://example.test/a"), .None))
+        assert refused(chosen("DETECTED", .Some("https://example.test/a"), .Some("GITHUB")))
+        assert refused(chosen("NONE", .Some("https://example.test/a"), .Some("GITHUB")))
+        assert refused(chosen("NONE", .None, .Some("GITHUB")))
+        assert refused(chosen("SET", .Some("https://example.test/a"), .Some("SVN")))
+        assert refused(found(.Some("https://example.test/a"), .Some("SVN")))
+        assert refused(found(.None, .Some("GITHUB")))
+        assert chosen("NONE", .None, .None).exec()? == 1
+        assert chosen("DETECTED", .None, .None).exec()? == 1
+        assert found(.None, .None).exec()? == 1
+        assert sources()? == "DETECTED"
+        sql.exec_script("DROP SCHEMA t_store_source CASCADE")?
+    }
+}

@@ -1,0 +1,127 @@
+namespace aleph.core
+
+/// What a remote stands for, or `-`.
+priv fn from(remote: str) -> str { remote_web_address(remote) ?? "-" }
+
+/// What a value is stored as, or `-`.
+priv fn stored(text: str) -> str { web_address(text) ?? "-" }
+
+test "an https or http remote keeps its scheme, host, port and path, and loses its userinfo and ending" {
+    assert from("https://github.com/org/repo") == "https://github.com/org/repo"
+    assert from("https://github.com/org/repo.git") == "https://github.com/org/repo"
+    assert from("https://github.com/org/repo.git/") == "https://github.com/org/repo"
+    assert from("https://github.com/org/repo/.git") == "https://github.com/org/repo"
+    assert from("https://github.com/org/repo.git.git//") == "https://github.com/org/repo"
+    assert from("http://git.example.test:3000/group/sub/repo.git") == "http://git.example.test:3000/group/sub/repo"
+    assert from("https://dev-1.example.test/~user/a_b%20c+d") == "https://dev-1.example.test/~user/a_b%20c+d"
+}
+
+test "a user name, a password or a token is dropped, and never comes out" {
+    for remote in [
+        "https://made-up-s3cr3t@github.com/org/repo.git",
+        "https://bot:made-up-s3cr3t@github.com/org/repo.git",
+        "https://oauth2:made-up-s3cr3t@github.com/org/repo",
+        "https://bot:made-up@s3cr3t@github.com/org/repo",
+        "https://bot:made up?s3cr3t#@github.com/org/repo",
+        "ssh://bot:made-up-s3cr3t@github.com/org/repo.git",
+        "made-up-s3cr3t@github.com:org/repo.git",
+    ] {
+        assert from(remote) == "https://github.com/org/repo"
+    }
+    // A secret that breaks out of the userinfo leaves no address at all.
+    for remote in [
+        "https://bot:made/up@github.com/org/repo",
+        "https://bot:12/s3cr3t@github.com/org/repo",
+        "https://made-up/s3cr3t@github.com/org/repo",
+        "https://bot/:made-up@github.com/org/repo",
+        "https://made-up?s3cr3t@/org/repo",
+        "https:///made-up@github.com/org/repo",
+        "https:/made-up@github.com/org/repo",
+        "https//bot:made-up@github.com/org/repo",
+        "oauth2:made-up-s3cr3t@github.com/org/repo",
+        "bot:made-up@github.com:org/repo",
+        "ssh://bot:made/up@github.com/org/repo",
+        "https://github.com/org/repo?token=made-up",
+        "https://github.com/org/repo#made-up",
+        "https://made-up%40github.com/org/repo",
+    ] {
+        assert from(remote) == "-"
+    }
+}
+
+test "SSH and Git remotes are taken to be on the web at the same host and path, without their port" {
+    assert from("ssh://github.com/org/repo.git") == "https://github.com/org/repo"
+    assert from("ssh://git@github.com:2222/org/repo.git") == "https://github.com/org/repo"
+    assert from("ssh://git@github.com:/org/repo") == "https://github.com/org/repo"
+    assert from("git+ssh://git@gitlab.com/group/sub/repo.git") == "https://gitlab.com/group/sub/repo"
+    assert from("git://git.example.test:9418/repo.git") == "https://git.example.test/repo"
+    assert from("git@github.com:org/repo.git") == "https://github.com/org/repo"
+    assert from("github.com:org/repo") == "https://github.com/org/repo"
+    assert from("git@git.example.test:/srv/repo.git") == "https://git.example.test/srv/repo"
+    // A mistyped one, whose "port" would be part of the path.
+    assert from("ssh://git@github.com:org/repo") == "-"
+}
+
+test "a path on a machine, a Windows drive and any other scheme name no address" {
+    for remote in [
+        "", "repo", "/srv/git/repo.git", "../repo", "./a:b", "a/b:c",
+        "file:///srv/git/repo.git", "file://host/repo",
+        "C:/repos/app", "C:\\repos\\app", "c:app", "git@c:app", "ssh://c/app", "https://c/app",
+        "ftp://example.test/repo", "HTTPS://github.com/org/repo", "javascript://example.test/%0Aalert(1)",
+        "javascript:alert(1)", "data:text/html,<script>alert(1)</script>", "ext::sh -c id", "hg::http://example.test/repo",
+        "https://github.com", "https://github.com/", "https://github.com/.git", "git@github.com:", "git@github.com:.git",
+        ":org/repo", "https://[::1]/repo", "[git@example.test:22]:repo",
+    ] {
+        assert from(remote) == "-"
+    }
+}
+
+test "only the stored form is taken as it is" {
+    assert stored("https://github.com/org/repo") == "https://github.com/org/repo"
+    assert stored("http://10.0.0.7:8080/repo.git/") == "http://10.0.0.7:8080/repo"
+    // One letter is a fine host where no drive can be meant.
+    assert stored("https://c/repo") == "https://c/repo"
+    for bad in [
+        "github.com/org/repo", "//github.com/org/repo", "ssh://github.com/org/repo", "git@github.com:org/repo",
+        "javascript:alert(1)", "data:text/html,x", " https://github.com/org/repo", "https://github.com/org/repo ",
+        "https://github.com/org/repo\n", "https://github.com/or g/repo", "https://git hub.com/org/repo",
+        "https://bot@github.com/org/repo", "https://bot:made-up@github.com/org/repo", "https://github.com/org@/repo",
+        "https://github.com/org/repo?a=b", "https://github.com/org/repo#a", "https://github.com?x/repo",
+        "https://github.com/org\\repo", "https://github.com/org/\"repo", "https://github.com/org/<repo>",
+        "https://github.com/org/r\u{202e}epo", "https://github.com/org/repo\u{0}", "https://gıthub.com/org/repo",
+        "https://github.com/żółć", "https://github.com/org/..", "https://github.com/org/../repo",
+        "https://github.com/%2E%2e/repo", "https://github.com/.%2E/repo", "https://github.com/%2e./repo",
+        "https://github.com:/repo", "https://github.com:123456/repo", "https://github.com:80a/repo",
+        "https://:443/repo", "https:///repo", "https://git_hub.com/repo",
+    ] {
+        assert stored(bad) == "-"
+    }
+    assert stored("https://github.com/a/.../.b/c..d") == "https://github.com/a/.../.b/c..d"
+}
+
+test "an address longer than 500 bytes is not stored, and its ending is taken off first" {
+    let head = "https://example.test/"
+    let longest = "$head${std.text.repeat("a", 500 - head.len())}"
+    assert longest.len() == 500
+    assert stored(longest) == longest
+    assert stored("$longest.git/") == longest
+    assert stored("${longest}a") == "-"
+    // Taking a great many endings off costs no more than reading them.
+    assert stored("$head${std.text.repeat("a", 3)}${std.text.repeat(".git", 50_000)}") == "${head}aaa"
+}
+
+test "a few hosts are known by their exact name, and each family has its stored word" {
+    let words: Vec<str> = []
+    for address in ["https://github.com/a", "http://gitlab.com/a/b", "https://bitbucket.org/a", "https://codeberg.org/a", "https://gitea.com/a"] {
+        let .Some(host) = host_kind(address) else { assert false; return }
+        words.push(source_host_word(host))
+    }
+    assert words == ["GITHUB", "GITLAB", "BITBUCKET", "GITEA", "GITEA"]
+    for other in [
+        "https://example.test/a", "https://www.github.com/a", "https://github.com.example.test/a",
+        "https://notgithub.com/a", "https://github.com:443/a", "https://GitHub.com/a", "https://example.test/github.com",
+        "github.com", "",
+    ] {
+        assert host_kind(other) is .None
+    }
+}

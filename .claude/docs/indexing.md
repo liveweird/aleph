@@ -71,6 +71,12 @@ in case grouping is what ended the ones before. The time limit of the whole job 
 Paths are stored as the repository writes them, control characters included. Whoever shows one treats it as text from
 the repository.
 
+**Where the repository is hosted** is read once a job, after `HEAD` is opened, from the `url` of its remote `origin`
+(`remote.blood`; `security.md`, "The repositories folder"). The job logs `source_address=found`, `none` or `unreadable`,
+never the address. The transaction that publishes the revision writes it to `repositories.detected_source_url` and
+`detected_source_host`, and empties both where nothing was found. A `config` that cannot be read or understood proposes
+nothing and never fails or holds up a job.
+
 A revision is built as `BUILDING` in batches of 500 rows. The worker then analyzes the large tables, so that the planner
 knows the new rows before anybody asks for them (`persistence.md`). One last transaction adds the counts, marks the one
 before `DISCARDED`, makes the new one `READY` and points `repositories.current_revision_id` at it. A reader that follows

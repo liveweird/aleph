@@ -112,6 +112,20 @@ signed in sees them. Only what reads as a Git object or ref can end up in a revi
 The worker's memory is limited (`operations.md`): the Git library reads some files whole, and a repository that asks for
 more ends the worker, not the machine.
 
+### The address of the repository
+
+To link to the source control, the job reads the `url` of the remote `origin` from the `config` of the git directory
+(`apps/aleph-worker/remote.blood`). A remote often holds a user name and a token.
+
+- Only that file is opened, without following a link, and at most 256 KiB of it. `include` and `includeIf` are not
+  followed and `insteadOf` is not applied. A larger file, a line that goes on in the next one or anything else that
+  cannot be understood proposes no address.
+- The userinfo is dropped in memory, before anything is written (`aleph.core.remote_web_address`). The remote as it was
+  is neither stored nor logged, and no error text holds it. The log says only whether an address was found.
+- A stored address is `http://` or `https://`, a host, maybe a port, and a path, of a small set of ASCII characters: no
+  userinfo, no query, no fragment. A check of migration 14 holds the database to the same, whoever writes to it.
+- A secret is recognised by where it stands. What a remote has as its host or in its path is taken to be none.
+
 ### What the API takes and shows
 
 - Every signed-in user lists and reads repositories, their index jobs and their revisions, with the paths of the files

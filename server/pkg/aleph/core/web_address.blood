@@ -1,0 +1,164 @@
+/// Where a repository is hosted, as a web address in the one form Aleph stores: `http://` or
+/// `https://`, a host of ASCII letters, digits, `-` and `.`, a port if there is one, and a path of
+/// `A-Za-z0-9 . _ ~ % + -` and `/` with no `..` in it. So there is no userinfo, no query and no
+/// fragment, and a user name or a token cannot be part of it. Migration 14 holds the stored
+/// addresses to the same rule, and the two have to agree: an address that passes here and not there
+/// would end an index job.
+namespace aleph.core
+
+/// The longest address that is stored, in bytes.
+priv const MAX_ADDRESS_BYTES: u64 = 500
+
+/// A family of hosting, which says how the address of a file or of a commit is written.
+@derive(Eq, Show, Copy)
+pub enum SourceHost { Github, Gitlab, Bitbucket, Gitea }
+
+/// The stored form of a family.
+pub fn source_host_word(host: SourceHost) -> str {
+    match host {
+        .Github => "GITHUB",
+        .Gitlab => "GITLAB",
+        .Bitbucket => "BITBUCKET",
+        .Gitea => "GITEA",
+    }
+}
+
+/// The family of a stored address. It is known for a few hosts by their exact name; any other host,
+/// and one of these with a port, has none.
+pub fn host_kind(address: str) -> Option<SourceHost> {
+    let parts: Vec<str> = std.text.split(address, "/")
+    // `https:`, an empty part, then the host.
+    if parts.len() < 3 { return .None }
+    match parts[2] {
+        "github.com" => .Some(.Github),
+        "gitlab.com" => .Some(.Gitlab),
+        "bitbucket.org" => .Some(.Bitbucket),
+        "codeberg.org" => .Some(.Gitea),
+        "gitea.com" => .Some(.Gitea),
+        _ => .None,
+    }
+}
+
+/// `text` in the stored form, its trailing `/` and `.git` removed, or `None` when it is no http(s)
+/// address of that form. Nothing else is taken out of it: userinfo is refused, not dropped.
+pub fn web_address(text: str) -> Option<str> {
+    let scheme: str = if std.text.starts_with(text, "https://") { "https://" } else if std.text.starts_with(text, "http://") { "http://" } else { return .None }
+    let rest: str = text[scheme.len()..text.len()].clone()
+    let slash = std.text.find_byte_in(rest, 0, rest.len(), '/')
+    let end = trimmed_end(rest, slash)
+    // Without a path it names no repository.
+    if end <= slash { return .None }
+    let authority: str = rest[0..slash].clone()
+    let path: str = rest[slash..end].clone()
+    if !is_authority(authority) || !is_path(path) { return .None }
+    let address = "${scheme}${authority}${path}"
+    if address.len() > MAX_ADDRESS_BYTES { return .None }
+    .Some(address)
+}
+
+/// The web address that the URL of a Git remote stands for, or `None` for one that names no host,
+/// such as a path on this machine. It is the only place where userinfo is dropped. The remote may
+/// hold a password or a token: it is not to be stored or logged.
+pub fn remote_web_address(remote: str) -> Option<str> {
+    if std.bytes.find(remote, 0, remote.len(), "://") < remote.len() { from_url(remote) } else { from_scp(remote) }
+}
+
+/// `scheme://[userinfo@]host[:port]/path`. Over SSH or Git's own protocol the web is taken to be at
+/// the same host and path, over HTTPS, and the port says nothing about it.
+priv fn from_url(remote: str) -> Option<str> {
+    let at = std.bytes.find(remote, 0, remote.len(), "://")
+    let scheme: str = remote[0..at].clone()
+    let web: str = match scheme {
+        "http" => "http",
+        "https" => "https",
+        "ssh" => "https",
+        "git+ssh" => "https",
+        "git" => "https",
+        _ => return .None,
+    }
+    let rest: str = remote[(at + 3)..remote.len()].clone()
+    let slash = std.text.find_byte_in(rest, 0, rest.len(), '/')
+    let host = after_userinfo(rest[0..slash].clone())
+    if scheme != "http" && scheme != "https" {
+        let colon = std.text.find_byte_in(host, 0, host.len(), ':')
+        // What is no number is no port, and may be part of the path of a mistyped remote.
+        if colon < host.len() && !is_digits(host, colon + 1) { return .None }
+        host = host[0..colon].clone()
+    }
+    // A name of one letter is a drive of Windows.
+    if std.text.find_byte_in(host, 0, host.len(), ':') < 2 { return .None }
+    web_address("$web://$host${rest[slash..rest.len()]}")
+}
+
+/// `[userinfo@]host:path`, what Git takes for SSH when the colon comes before any `/`.
+priv fn from_scp(remote: str) -> Option<str> {
+    let colon = std.text.find_byte_in(remote, 0, remote.len(), ':')
+    if colon == remote.len() || std.text.find_byte_in(remote, 0, colon, '/') < colon { return .None }
+    let host = after_userinfo(remote[0..colon].clone())
+    // A single letter is a drive of Windows.
+    if host.len() < 2 { return .None }
+    let start = colon + 1
+    while start < remote.len() && remote.byte(start) == '/' { start += 1 }
+    web_address("https://$host/${remote[start..remote.len()]}")
+}
+
+/// What follows the last `@`.
+priv fn after_userinfo(authority: str) -> str {
+    match std.bytes.rfind_byte(authority, '@') {
+        .Some(at) => authority[(at + 1)..authority.len()].clone(),
+        .None => authority.clone(),
+    }
+}
+
+/// Where `text` ends once every trailing `/` and `.git` is taken off what follows `from`.
+priv fn trimmed_end(text: str, from: u64) -> u64 {
+    let end = text.len()
+    while end > from {
+        if text.byte(end - 1) == '/' {
+            end -= 1
+        } else if end - from >= 4 && text.matches_at(end - 4, ".git") {
+            end -= 4
+        } else {
+            break
+        }
+    }
+    end
+}
+
+priv fn is_letter_or_digit(byte: u8) -> bool {
+    (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9')
+}
+
+/// Whether `text` is digits from `from` on, none included.
+priv fn is_digits(text: str, from: u64) -> bool {
+    for i in from..text.len() {
+        if text.byte(i) < '0' || text.byte(i) > '9' { return false }
+    }
+    true
+}
+
+/// `host` or `host:port`.
+priv fn is_authority(authority: str) -> bool {
+    let colon = std.text.find_byte_in(authority, 0, authority.len(), ':')
+    if colon == 0 { return false }
+    for i in 0..colon {
+        let byte = authority.byte(i)
+        if !is_letter_or_digit(byte) && byte != '-' && byte != '.' { return false }
+    }
+    if colon == authority.len() { return true }
+    let digits = authority.len() - colon - 1
+    digits >= 1 && digits <= 5 && is_digits(authority, colon + 1)
+}
+
+/// The characters of a path, and no part of it that a browser reads as `..`.
+priv fn is_path(path: str) -> bool {
+    for i in 0..path.len() {
+        let byte = path.byte(i)
+        if !is_letter_or_digit(byte) && byte != '/' && byte != '.' && byte != '_' && byte != '~' && byte != '%' && byte != '+' && byte != '-' { return false }
+    }
+    for part in std.text.split(path, "/") {
+        let name = std.text.ascii_lower_str(part)
+        if name == ".." || name == ".%2e" || name == "%2e." || name == "%2e%2e" { return false }
+    }
+    true
+}

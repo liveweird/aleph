@@ -1,0 +1,191 @@
+/// Where a repository says it is hosted: the `url` of its remote `origin`, read from the `config` of
+/// its git directory. Only that file is opened, so `include` and `includeIf` are not followed, and
+/// `insteadOf` is not applied. The remote may hold a password or a token, so it goes no further than
+/// this file: what comes out is the web address without it, and nothing here logs or keeps the rest.
+namespace aleph_worker
+
+/// The most bytes of a `config` that are read. A larger one proposes nothing.
+priv const MAX_CONFIG_BYTES: u64 = 262_144
+
+/// What the repository proposes as its address. Nothing that goes wrong here fails a job.
+@derive(Eq, Show)
+pub enum Proposal {
+    /// In the stored form (`aleph.core.web_address`).
+    Found(str),
+    /// No `origin`, or one that is no address of a web page.
+    Missing,
+    /// The `config` could not be read or understood.
+    Unreadable,
+}
+
+/// The word for the log, which never holds the address itself.
+pub fn proposal_word(proposal: Proposal) -> str {
+    match proposal {
+        .Found(_) => "found",
+        .Missing => "none",
+        .Unreadable => "unreadable",
+    }
+}
+
+pub fn Proposal.address(proposal: Proposal) -> Option<str> {
+    match proposal {
+        .Found(address) => .Some(address.clone()),
+        _ => .None,
+    }
+}
+
+/// Reads the git directory of a repository that an [[Inspection]] passed. The open neither waits for
+/// a writer nor follows a link.
+pub fn proposal_of(git_dir: str) -> Proposal needs { std.sys.Fs } {
+    try {
+        let file = std.sys.Fs.open("$git_dir/config", .ReadNonBlockNoFollow)?
+        let read: Result<Option<std.bytes.Bytes>, std.sys.IoError> = try bytes_of(file)
+        std.sys.Fs.close(move file)?
+        match read? {
+            .Some(bytes) => proposed_by(std.text.from_utf8_lossy(bytes.view_of())),
+            .None => .Unreadable,
+        }
+    } catch {
+        std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => .Missing,
+        std.sys.IoError { .. } => .Unreadable,
+    }
+}
+
+/// All of an ordinary file of at most [[MAX_CONFIG_BYTES]], or `None` for anything else.
+priv fn bytes_of(file: std.os.Fd) -> Option<std.bytes.Bytes> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !(std.sys.Fs.stat_fd(file)?.kind is .File) { return .None }
+    let bytes = std.bytes.Bytes.new()
+    // One byte more than may be, to tell a file of the limit from a longer one.
+    let _ = std.sys.Fs.read_at(file, 0, MAX_CONFIG_BYTES + 1, mut bytes)?
+    if bytes.len() > MAX_CONFIG_BYTES { return .None }
+    .Some(bytes)
+}
+
+priv fn proposed_by(config: str) -> Proposal {
+    let found: Option<str> = .None
+    let in_origin = false
+    let lines: Vec<str> = std.text.split(config, "\n")
+    for i in 0..lines.len() {
+        let line: str = std.text.trim(lines[i])
+        // Git passes over a byte order mark at the start of the file.
+        if i == 0 && std.text.starts_with(line, "\u{feff}") { line = std.text.trim(line[3..line.len()].clone()) }
+        let at: u64 = 0
+        if std.text.starts_with(line, "[") {
+            let .Some(header) = header_of(line) else { return .Unreadable }
+            in_origin = header.origin
+            at = blanks_end(line, header.end)
+        }
+        if at == line.len() || is_comment(line.byte(at)) { continue }
+        let .Some(entry) = entry_of(line, at) else { return .Unreadable }
+        if !in_origin || entry.key != "url" || !(found is .None) { continue }
+        // A `url` without a value is one Git refuses.
+        let .Some(value) = entry.value else { return .Unreadable }
+        found = .Some(value.clone())
+    }
+    match found {
+        .Some(remote) => match aleph.core.remote_web_address(remote) {
+            .Some(address) => .Found(address),
+            .None => .Missing,
+        },
+        .None => .Missing,
+    }
+}
+
+@derive(Copy)
+priv struct Header {
+    /// Whether it opens `[remote "origin"]`.
+    origin: bool,
+    /// Where the line goes on.
+    end: u64,
+}
+
+/// `[name]` or `[name "subsection"]` at the start of `line`.
+priv fn header_of(line: str) -> Option<Header> {
+    let at: u64 = 1
+    while at < line.len() && (is_name_byte(line.byte(at)) || line.byte(at) == '.') { at += 1 }
+    if at == 1 || at == line.len() { return .None }
+    let name = std.text.ascii_lower_str(line[1..at].clone())
+    if line.byte(at) == ']' { return .Some(Header { origin: false, end: at + 1 }) }
+    let quote = blanks_end(line, at)
+    if quote == at || quote == line.len() || line.byte(quote) != '"' { return .None }
+    let subsection: Vec<u8> = []
+    at = quote + 1
+    while at < line.len() && line.byte(at) != '"' {
+        if line.byte(at) == '\\' {
+            at += 1
+            if at == line.len() { return .None }
+        }
+        subsection.push(line.byte(at))
+        at += 1
+    }
+    if at + 1 >= line.len() || line.byte(at + 1) != ']' { return .None }
+    let origin = name == "remote" && std.text.from_utf8_lossy(subsection.view_of()) == "origin"
+    .Some(Header { origin, end: at + 2 })
+}
+
+priv struct Setting {
+    /// In lower case, since Git does not tell the cases apart.
+    key: str,
+    /// `None` for a name alone on its line.
+    value: Option<str>,
+}
+
+/// `name` or `name = value` from `from` on.
+priv fn entry_of(line: str, from: u64) -> Option<Setting> {
+    let at = from
+    while at < line.len() && is_name_byte(line.byte(at)) { at += 1 }
+    let first = line.byte(from)
+    if at == from || !((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z')) { return .None }
+    let key = std.text.ascii_lower_str(line[from..at].clone())
+    let next = blanks_end(line, at)
+    if next == line.len() || is_comment(line.byte(next)) { return .Some(Setting { key, value: .None }) }
+    if line.byte(next) != '=' { return .None }
+    let .Some(value) = value_of(line, next + 1) else { return .None }
+    .Some(Setting { key, value: .Some(value) })
+}
+
+/// A value as Git reads it: quoted in whole or in part, with its escapes, up to a comment. `None`
+/// for a quote that does not close, an escape Git does not know and a value that goes on in the next
+/// line.
+priv fn value_of(line: str, from: u64) -> Option<str> {
+    let out: Vec<u8> = []
+    // How much of `out` stays: blanks at the end do not, unless they were quoted.
+    let kept: u64 = 0
+    let quoted = false
+    let at = blanks_end(line, from)
+    while at < line.len() {
+        let byte = line.byte(at)
+        if !quoted && is_comment(byte) { break }
+        if byte == '"' {
+            quoted = !quoted
+        } else if byte == '\\' {
+            at += 1
+            if at == line.len() { return .None }
+            let next = line.byte(at)
+            let meant: u8 = if next == '\\' || next == '"' { next } else if next == 'n' { '\n' } else if next == 't' { '\t' } else if next == 'b' { 8 } else { return .None }
+            out.push(meant)
+            kept = out.len()
+        } else {
+            out.push(byte)
+            if quoted || !is_blank(byte) { kept = out.len() }
+        }
+        at += 1
+    }
+    if quoted { return .None }
+    .Some(std.text.from_utf8_lossy(out.view_of()[0..kept]))
+}
+
+priv fn is_blank(byte: u8) -> bool { byte == ' ' || byte == '\t' || byte == '\r' }
+
+priv fn is_comment(byte: u8) -> bool { byte == '#' || byte == ';' }
+
+/// A byte of a section's or a key's name.
+priv fn is_name_byte(byte: u8) -> bool {
+    (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') || byte == '-'
+}
+
+priv fn blanks_end(line: str, from: u64) -> u64 {
+    let at = from
+    while at < line.len() && is_blank(line.byte(at)) { at += 1 }
+    at
+}

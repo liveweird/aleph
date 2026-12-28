@@ -1,0 +1,127 @@
+namespace aleph_worker
+
+/// A git directory whose `config` holds `config`.
+priv fn configured(config: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = mount()?
+    put("$dir/config", config)?
+    dir
+}
+
+/// The address proposed for a repository with this `config`, or the word for why there is none.
+priv fn proposed_from(config: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let proposal = proposal_of(configured(config)?)
+    proposal.address() ?? proposal_word(proposal)
+}
+
+priv const PLAIN: str = "[remote \"origin\"]\n\turl = https://github.com/org/repo.git\n"
+priv const SHOWN: str = "https://github.com/org/repo"
+
+test "the url of origin is read as Git reads it" {
+    provide { std.sys.SystemFs } {
+        for config in [
+            PLAIN.clone(),
+            "[core]\n\tbare = false\n\tignorecase\n[remote \"origin\"]\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n\turl=git@github.com:org/repo.git\n[branch \"main\"]\n\tremote = origin\n",
+            "[remote \"upstream\"]\n\turl = https://example.test/other\n[remote \"origin\"]\n\turl = https://github.com/org/repo\n",
+            "[REMOTE \"origin\"]\n  URL   =   \"https://github.com/org/repo\"   # a comment\n",
+            "[remote \"origin\"] url = https://github.com/org/re\"po\" ; a comment\n",
+            "; [remote \"origin\"]\n# url = https://example.test/no \\\n[remote \"origin\"]\n\turl = https://github.com/org/repo\n",
+            "\u{feff}[remote \"origin\"]\r\n\turl = https://github.com/org/repo\r\n",
+            "[remote \"ori\\gin\"]\n\turl = https://github.com/org/repo\n",
+            // The first one counts, as it does for a fetch.
+            "[remote \"origin\"]\n\turl = https://github.com/org/repo\n\turl = https://example.test/second\n",
+            "[user]\n\tname = \"a \\\"b\\\"\\t\\\\\" ; x\n[remote \"origin\"]\n\turl = https://github.com/org/repo\n",
+        ] {
+            assert proposed_from(config)? == SHOWN
+        }
+    }
+}
+
+test "no origin, another remote, or one that is no web page proposes nothing" {
+    provide { std.sys.SystemFs } {
+        for config in [
+            "",
+            "[core]\n\tbare = true\n",
+            "[remote \"upstream\"]\n\turl = https://github.com/org/repo\n",
+            "[remote \"Origin\"]\n\turl = https://github.com/org/repo\n",
+            "[remote.origin]\n\turl = https://github.com/org/repo\n",
+            "[remote \"origin\"]\n\tpushurl = https://github.com/org/repo\n",
+            "[remote \"origin\"]\n\turl = /srv/git/repo.git\n",
+            "[remote \"origin\"]\n\turl = file:///srv/git/repo.git\n",
+            "[remote \"origin\"]\n\turl =\n",
+            "[remote \"origin\"]\n\turl = \" https://github.com/org/repo\"\n",
+            "[remote \"origin\"]\n[other]\n\turl = https://github.com/org/repo\n",
+        ] {
+            assert proposed_from(config)? == "none"
+        }
+        assert proposal_of(mount()?) == .Missing
+    }
+}
+
+test "included files are not opened, and insteadOf is not applied" {
+    provide { std.sys.SystemFs } {
+        let dir = mount()?
+        put("$dir/more", PLAIN.clone())?
+        put("$dir/config", "[include]\n\tpath = more\n[includeIf \"gitdir:/\"]\n\tpath = $dir/more\n")?
+        assert proposal_of(dir) == .Missing
+        assert proposed_from("[url \"https://example.test/\"]\n\tinsteadOf = https://github.com/\n$PLAIN")? == SHOWN
+    }
+}
+
+test "what cannot be understood proposes nothing" {
+    provide { std.sys.SystemFs } {
+        for config in [
+            "[remote \"origin\"]\n\turl = https://github.com/\\\norg/repo\n",
+            "[alias]\n\tx = log \\\n[remote \"origin\"]\n\turl = https://github.com/org/repo\n",
+            "${PLAIN}[alias]\n\tx = a \\\n\tb\n",
+            "[remote \"origin\"]\n\turl = \"https://github.com/org/repo\n",
+            "[remote \"origin\"]\n\turl = https://github.com/org\\repo\n",
+            "[remote \"origin\"]\n\turl\n",
+            "[remote \"origin\"\n\turl = https://github.com/org/repo\n",
+            "[remote origin]\n\turl = https://github.com/org/repo\n",
+            "[remote \"origin]\n",
+            "[remote \"origin\\",
+            "[remote",
+            "[]\n$PLAIN",
+            "1 = x\n$PLAIN",
+            "not a setting\n$PLAIN",
+        ] {
+            assert proposed_from(config)? == "unreadable"
+        }
+    }
+}
+
+test "the remote's user name and token are in nothing that comes out" {
+    provide { std.sys.SystemFs } {
+        for remote in ["https://bot:made-up-s3cr3t@github.com/org/repo", "bot:made-up-s3cr3t@github.com/org/repo"] {
+            let proposal = proposal_of(configured("[remote \"origin\"]\n\turl = $remote\n")?)
+            let out = "${proposal_word(proposal)} ${proposal.address() ?? ""}"
+            assert !out.contains("s3cr3t") && !out.contains("bot")
+        }
+    }
+}
+
+test "a config over 256 KiB, a link, a folder or a pipe in its place is not read, and nothing waits" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let filler = "#${std.text.repeat("x", 262_144 - PLAIN.len() - 2)}\n"
+        let largest = "$PLAIN$filler"
+        assert largest.len() == 262_144
+        assert proposed_from(largest)? == SHOWN
+        assert proposed_from("$largest\n")? == "unreadable"
+
+        let dir = configured(PLAIN.clone())?
+        std.sys.Fs.rename("$dir/config", "$dir/elsewhere")?
+        std.sys.Fs.symlink("$dir/elsewhere", "$dir/config")?
+        assert proposal_of(dir) == .Unreadable
+
+        let folder = mount()?
+        std.sys.Fs.make_dir_all("$folder/config")?
+        assert proposal_of(folder) == .Unreadable
+
+        let pipe = mount()?
+        let command: std.sys.Command = std.sys.command("mkfifo")
+        std.sys.arg(mut command, "$pipe/config")
+        command.env = .Some(["PATH=/usr/bin:/bin"])
+        assert std.sys.Process.run_status(command)?.status is .Code(0)
+        assert proposal_of(pipe) == .Unreadable
+    }
+}
