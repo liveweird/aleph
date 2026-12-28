@@ -1,0 +1,33 @@
+namespace aleph_api
+
+@tag("db")
+test "the file groups say what each is about, what holds its files and what is left out" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_groups_operation") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_groups_operation")?
+        let admin = add_admin("admin@example.test")?
+        let token = session_of(admin)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_groups(revision)?
+        let path = "/api/v1/revisions/${revision}/file-groups"
+        let packages = "\"packages\":[{\"id\":13,\"name\":\"bank\",\"qualifiedName\":\"bank\"},{\"id\":2,\"name\":\"shop\",\"qualifiedName\":\"shop\"}]"
+        // Not grouped yet: the files are there, and in no group.
+        let before = send(.Get, path, token, "").body_text()?
+        assert before == "{\"grain\":\"COARSE\",\"groups\":[],$packages,\"files\":[{\"id\":3,\"name\":\"Order.kt\",\"path\":\"src/Order.kt\",\"packageId\":2},{\"id\":7,\"name\":\"OrderService.kt\",\"path\":\"src/OrderService.kt\",\"packageId\":2},{\"id\":14,\"name\":\"ledger.rs\",\"path\":\"src/ledger.rs\",\"packageId\":13}],\"ties\":[],\"totalFiles\":3,\"truncated\":false,\"leftOut\":{\"test\":1,\"generated\":0}}"
+        let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, 'groups', '1')".exec()?
+        let whole = send(.Get, path, token, "").body_text()?
+        assert whole.contains("\"groups\":[{\"id\":0,\"words\":[\"order\",\"ledger\"],\"centralFile\":{\"id\":7,\"name\":\"OrderService.kt\"},\"files\":3,\"settled\":true}]")
+        assert whole.contains("{\"id\":14,\"name\":\"ledger.rs\",\"path\":\"src/ledger.rs\",\"packageId\":13,\"groupId\":0,\"together\":40}")
+        assert whole.contains("\"ties\":[{\"firstId\":3,\"secondId\":14},{\"firstId\":3,\"secondId\":7},{\"firstId\":7,\"secondId\":14}]")
+        let scoped = send(.Get, "${path}?grain=FINE&scopeId=2&limit=1", token, "").body_text()?
+        assert scoped.contains("\"scopeId\":2,\"grain\":\"FINE\"") && scoped.contains("\"words\":[]") && scoped.contains("\"totalFiles\":2,\"truncated\":true,\"leftOut\":{\"test\":0,\"generated\":0}")
+        for refused in ["${path}?scopeId=99", "${path}?scopeId=x", "${path}?limit=0", "${path}?limit=5001", "${path}?grain=coarse", "/api/v1/revisions/x/file-groups"] {
+            assert send(.Get, refused, token, "").status == 400
+        }
+        assert send(.Get, "/api/v1/revisions/999/file-groups", token, "").status == 404
+        assert send(.Get, path, "none", "").status == 401
+        sql.exec_script("DROP SCHEMA t_groups_operation CASCADE")?
+    }
+}

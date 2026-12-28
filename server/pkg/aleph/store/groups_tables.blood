@@ -1,0 +1,51 @@
+/// Migration 13: which files of a revision use each other so much that they form a group. Released SQL
+/// never changes: add a migration instead.
+namespace aleph.store
+
+/// These rows follow from the dependencies and the rules, and a migration may drop them.
+///
+/// What whoever writes them has to keep:
+///
+/// - They belong to a revision, and count only when it has the component `groups`.
+/// - `grain` says how fine the groups are; each grain is a grouping of its own. A group's `id` is its place
+///   among those of its grain, from 0, the largest first. `files` counts its members, and `central_id` is
+///   the one with the strongest ties inside it.
+/// - `words` is what the names of its files have in common, and empty where that is nothing.
+/// - `settled` is false for a group that is none to speak of: too small, or one the runs do not agree on.
+/// - Only files of product code are members, and only those that something sure ties to another. `together`
+///   is in how much of the runs a file stood with the others of its group, in percent.
+/// - `file_ties` has the strongest ties of each file, the lower id first, and `weight`, in millionths, only orders them.
+/// - Like the other large tables they have no foreign keys, and whoever deletes the large rows of a revision
+///   deletes these.
+priv const GROUPS_TABLES: str = r#"
+CREATE TABLE file_groups (
+    revision_id BIGINT NOT NULL,
+    grain VARCHAR(6) NOT NULL CHECK (grain IN ('COARSE', 'FINE')),
+    id INTEGER NOT NULL CHECK (id >= 0),
+    files INTEGER NOT NULL CHECK (files > 0),
+    central_id INTEGER NOT NULL,
+    settled BOOLEAN NOT NULL,
+    words TEXT[] NOT NULL CHECK (cardinality(words) <= 3 AND array_position(words, NULL) IS NULL),
+    PRIMARY KEY (revision_id, grain, id)
+);
+
+CREATE TABLE file_group_members (
+    revision_id BIGINT NOT NULL,
+    grain VARCHAR(6) NOT NULL CHECK (grain IN ('COARSE', 'FINE')),
+    element_id INTEGER NOT NULL,
+    group_id INTEGER NOT NULL CHECK (group_id >= 0),
+    together SMALLINT NOT NULL CHECK (together BETWEEN 0 AND 100),
+    PRIMARY KEY (revision_id, grain, element_id)
+);
+
+CREATE TABLE file_ties (
+    revision_id BIGINT NOT NULL,
+    first_id INTEGER NOT NULL,
+    second_id INTEGER NOT NULL,
+    weight INTEGER NOT NULL CHECK (weight > 0),
+    PRIMARY KEY (revision_id, first_id, second_id),
+    CHECK (first_id < second_id)
+);
+"#
+
+priv fn groups_tables() -> sql.Migration { sql.Migration { version: 13, name: "groups", up: GROUPS_TABLES.clone() } }

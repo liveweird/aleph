@@ -1,0 +1,24 @@
+namespace aleph.store
+
+@tag("db")
+test "the tables of file groups refuse rows that contradict themselves" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = pool_config("${url}&options=-c%20search_path%3Dt_store_groups") else { assert false; return }
+    provide { std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, sql.pg.Open(config) } {
+        sql.exec_script("DROP SCHEMA IF EXISTS t_store_groups CASCADE; CREATE SCHEMA t_store_groups")?
+        let _ = sql.migrate(migrations())?
+        assert sql"INSERT INTO file_groups VALUES (1, 'COARSE', 0, 3, 7, TRUE, '{home,days off}'), (1, 'FINE', 0, 1, 7, FALSE, '{}')".exec()? == 2
+        assert refused(sql"INSERT INTO file_groups VALUES (1, 'MIDDLE', 1, 3, 7, TRUE, '{}')")
+        assert refused(sql"INSERT INTO file_groups VALUES (1, 'FINE', 1, 0, 7, TRUE, '{}')")
+        assert refused(sql"INSERT INTO file_groups VALUES (1, 'FINE', 1, 3, 7, TRUE, '{a,b,c,d}')")
+        assert refused(sql"INSERT INTO file_groups VALUES (1, 'FINE', 1, 3, 7, TRUE, '{a,NULL}')")
+        assert sql"INSERT INTO file_group_members VALUES (1, 'COARSE', 7, 0, 100), (1, 'FINE', 7, 0, 0)".exec()? == 2
+        // A file is in one group of each grain.
+        assert sql"INSERT INTO file_group_members VALUES (1, 'COARSE', 7, 1, 50) ON CONFLICT DO NOTHING".exec()? == 0
+        assert refused(sql"INSERT INTO file_group_members VALUES (1, 'COARSE', 8, 1, 101)")
+        assert sql"INSERT INTO file_ties VALUES (1, 7, 8, 5)".exec()? == 1
+        assert refused(sql"INSERT INTO file_ties VALUES (1, 9, 8, 5)")
+        assert refused(sql"INSERT INTO file_ties VALUES (1, 7, 9, 0)")
+        sql.exec_script("DROP SCHEMA t_store_groups CASCADE")?
+    }
+}

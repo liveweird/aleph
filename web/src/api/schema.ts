@@ -653,6 +653,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/revisions/{id}/file-groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * The files of a revision in groups that use each other
+         * @description Any signed-in user. The files of product code, in the whole revision or inside `scopeId`, each with the group
+         *     it is in and the package that holds it. A group is of files that use each other more than they use others,
+         *     whatever package they are in, so the two can be compared. Test code, generated code and libraries are never
+         *     grouped. Groups are found over the whole revision: a scope chooses what is answered, and changes no group.
+         *
+         *     They are what most of many runs agree on, each made without a small part of the dependencies. `together` says
+         *     how much of the runs agree on a file. `grain` chooses between fewer, larger groups and more, smaller ones.
+         *
+         *     The answer is bounded and says what it left out: `files` are the `limit` most connected of `totalFiles`, and
+         *     `groups` and `packages` those of these files. An unknown `scopeId` is `400`. A revision that is not there, or
+         *     not readable, is `404`. One without the component `groups` was not grouped: its files have no group then.
+         */
+        get: operations["getFileGroups"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/revisions/{id}/co-changes": {
         parameters: {
             query?: never;
@@ -1816,6 +1848,111 @@ export interface components {
             /** Format: int64 */
             lines: number;
             measures?: components["schemas"]["ElementMeasures"];
+        };
+        /**
+         * @description `COARSE` gives fewer, larger groups, `FINE` more, smaller ones.
+         * @enum {string}
+         */
+        GroupGrain: "COARSE" | "FINE";
+        FileGroups: {
+            /**
+             * Format: int32
+             * @description Absent for the whole revision.
+             */
+            scopeId?: number;
+            grain: components["schemas"]["GroupGrain"];
+            /** @description The groups that `files` are in, the largest first. */
+            groups: components["schemas"]["FileGroup"][];
+            /** @description The packages, or folders, that hold `files`, by name. */
+            packages: components["schemas"]["GroupedPackage"][];
+            /** @description The most connected files, by id. */
+            files: components["schemas"]["GroupedFile"][];
+            /**
+             * @description Which of `files` use each other, in either direction, the strongest first. Of each file only the 20
+             *     strongest are known, and only sure dependencies count.
+             */
+            ties: components["schemas"]["FileTie"][];
+            /**
+             * Format: int64
+             * @description All files of product code in the scope.
+             */
+            totalFiles: number;
+            /** @description `files` holds fewer than `totalFiles`. */
+            truncated: boolean;
+            /** @description The files in the scope that are never grouped. */
+            leftOut: {
+                /** Format: int64 */
+                test: number;
+                /**
+                 * Format: int64
+                 * @description Those that are no test code.
+                 */
+                generated: number;
+            };
+        };
+        FileGroup: {
+            /**
+             * Format: int32
+             * @description Its place among the groups of this grain, the largest being 0.
+             */
+            id: number;
+            /**
+             * @description What the names of its files have in common and the others have not, the most telling first. Empty where
+             *     there is nothing of that sort.
+             */
+            words: string[];
+            /** @description The file with the strongest ties inside the group. It need not be among `files`. */
+            centralFile: {
+                /** Format: int32 */
+                id: number;
+                /** @description Text from the repository. */
+                name: string;
+            };
+            /**
+             * Format: int64
+             * @description All its files, also those outside the scope or not in the answer.
+             */
+            files: number;
+            /** @description Whether it is a group to speak of. It has at least three files, and the runs agree on most of them. */
+            settled: boolean;
+        };
+        GroupedPackage: {
+            /** Format: int32 */
+            id: number;
+            /** @description Text from the repository. */
+            name: string;
+            /** @description Text from the repository. */
+            qualifiedName: string;
+        };
+        GroupedFile: {
+            /** Format: int32 */
+            id: number;
+            /** @description Text from the repository. */
+            name: string;
+            /** @description Text from the repository. */
+            path: string;
+            /**
+             * Format: int32
+             * @description Absent for a file that no package holds.
+             */
+            packageId?: number;
+            /**
+             * Format: int32
+             * @description Absent for a file that has no sure dependency on another file of product code, nor one on it.
+             */
+            groupId?: number;
+            /**
+             * Format: int32
+             * @description In how much of the runs it stood with the other files of its group, in percent, on average. From 70 it is
+             *     steady. Absent without a group.
+             */
+            together?: number;
+        };
+        FileTie: {
+            /** Format: int32 */
+            firstId: number;
+            /** Format: int32 */
+            secondId: number;
         };
         /**
          * @description What the code has between two files, in either direction.
@@ -3465,6 +3602,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CodeMap"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    getFileGroups: {
+        parameters: {
+            query?: {
+                /** @description How fine the groups are, `COARSE` when it is not given. */
+                grain?: components["schemas"]["GroupGrain"];
+                /** @description Only what is inside this element. */
+                scopeId?: number;
+                /** @description The most `files` to answer with. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["ResourceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileGroups"];
                 };
             };
             400: components["responses"]["BadRequest"];

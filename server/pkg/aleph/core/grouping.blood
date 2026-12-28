@@ -1,0 +1,532 @@
+/// Files grouped by how strongly they use each other, whatever package they are in. What the numbers
+/// mean and why it is done this way: `.claude/docs/model.md`, "Groups by coupling".
+///
+/// The groups are those of the Louvain method, found `GROUPING_RUNS` times, each time without a
+/// twentieth of the ties. What most runs agree on is the answer, and a file is steady when it
+/// stands with the same files in most of them. The seeds are fixed: the same files and uses, in the
+/// same order, give the same groups.
+///
+/// With n files and t ties, `Grouping.new` is O(t log t), a step O(t) for each round of moves, of
+/// which there are at most `MOST_ROUNDS` at each size of the net, and `Grouping.finish`
+/// O(n * runs + b * b * runs) for b sets of files that no run takes apart. Memory is O(t + n * runs + b * b). Nothing here recurses.
+namespace aleph.core
+
+/// The version of the rules, recorded with a revision. Raised when the same code would be grouped,
+/// or its groups named, in another way.
+pub const GROUPING_RULES: u64 = 1
+
+pub const GROUPING_RUNS: u64 = 30
+
+/// Of so many ties each run leaves out one.
+const LEFT_OUT: u64 = 20
+/// Moves gain less and less; what is not settled by then goes around in circles.
+const MOST_ROUNDS: u64 = 30
+/// What an import weighs that nothing else goes along with.
+const IMPORT_WEIGHT: f64 = 0.5
+/// A gain below this is the error of the sums.
+const LEAST_GAIN: f64 = 0.000000000001
+/// Fewer files are no group.
+const FEWEST_FILES: u64 = 3
+/// How much of the runs a file stands with the same files in, in percent, to be steady.
+const STEADY: u64 = 70
+/// In how much of the runs two sets of files stand together, on average, to be one group.
+const AGREED: f32 = 0.5
+/// The most sets of files that the runs are compared on, in one part of the code: 36 MB and under a second.
+const MOST_BLOCKS: u64 = 3_000
+
+/// One file uses another, both by their places among the files. A pair is there once.
+@derive(Eq, Ord, Show, Copy)
+pub struct FileUse {
+    pub source: u32,
+    pub target: u32,
+    /// The places that use it, 0 where it is imported and nothing more is known.
+    pub places: u64,
+}
+
+/// What two files have between them, in both directions together. `one` is the lower of the two.
+@derive(Copy)
+pub struct Tie { pub one: u32, pub other: u32, pub weight: f64 }
+
+/// The ties by file, or by group of files: those of `i` are from `starts[i]` to `starts[i + 1]`.
+priv struct Net {
+    starts: Vec<u64>,
+    ends: Vec<u32>,
+    weights: Vec<f64>,
+    /// Twice what is tied inside each.
+    inside: Vec<f64>,
+    /// The part of the code each is in: nothing ties two parts.
+    parts: Vec<u32>,
+}
+
+pub struct Grouping {
+    priv files: u64,
+    priv fineness: f64,
+    priv most_blocks: u64,
+    priv ties: Vec<Tie>,
+    priv parts: Vec<u32>,
+    /// The group of each file, for each run.
+    priv found: Vec<Vec<u32>>,
+}
+
+/// A group, by its place in `Groups.groups`. The largest comes first.
+@derive(Eq, Show)
+pub struct Group {
+    /// Its files, the one with the strongest ties inside the group first.
+    pub files: Vec<u64>,
+    /// The part of the code it is in, by a number of that part: nothing ties two parts.
+    pub part: u32,
+    /// Whether it is one: it has three files, and most of them are steady.
+    pub settled: bool,
+}
+
+@derive(Eq, Show, Copy)
+pub struct Membership {
+    pub group: u64,
+    /// In how much of the runs it stands with the files of its group, in percent, on average.
+    pub together: u64,
+}
+
+pub fn Membership.is_steady(m: Membership) -> bool { m.together >= STEADY }
+
+pub struct Groups {
+    /// One for each file, none for one that nothing ties to another.
+    pub members: Vec<Option<Membership>>,
+    pub groups: Vec<Group>,
+}
+
+/// `fineness` 1 gives the groups of the plain method, more gives more and smaller ones.
+pub fn Grouping.new(files: u64, uses: [FileUse], fineness: f64) -> Grouping {
+    let ties = ties_of(files, uses)
+    Grouping { files, fineness, most_blocks: MOST_BLOCKS, parts: parts_of(files, ties), ties, found: [] }
+}
+
+/// What everybody uses says little about any one that uses it, so a use counts less the more files
+/// use the same one. Without that, shared code ties everything together.
+priv fn ties_of(files: u64, uses: [FileUse]) -> Vec<Tie> {
+    let users: Vec<u64> = zeros(files)
+    for use in uses { users[use.target.to_u64()] += 1 }
+    let ties: Vec<Tie> = []
+    for use in uses {
+        if use.source == use.target { continue }
+        let plain = if use.places == 0 { IMPORT_WEIGHT } else { std.f64.log2(1.0 + use.places.to_f64()) }
+        let weight = plain / std.f64.sqrt(users[use.target.to_u64()].to_f64())
+        ties.push(if use.source < use.target {
+            Tie { one: use.source, other: use.target, weight }
+        } else {
+            Tie { one: use.target, other: use.source, weight }
+        })
+    }
+    ties.sort_by(|a: Tie, b: Tie| -> std.Ordering { if a.one != b.one { a.one.cmp(b.one) } else { a.other.cmp(b.other) } })
+    let kept: u64 = 0
+    for i in 0..ties.len() {
+        let tie = ties[i]
+        if kept > 0 && ties[kept - 1].one == tie.one && ties[kept - 1].other == tie.other {
+            ties[kept - 1].weight += tie.weight
+            continue
+        }
+        ties[kept] = tie
+        kept += 1
+    }
+    ties.truncate(kept)
+    ties
+}
+
+priv fn zeros(count: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for _ in 0..count { out.push(0) }
+    out
+}
+
+priv fn nothing(count: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for _ in 0..count { out.push(0.0) }
+    out
+}
+
+/// The first file of the part each file is in.
+priv fn parts_of(files: u64, ties: Vec<Tie>) -> Vec<u32> {
+    let above: Vec<u32> = []
+    for i in 0..files { above.push(i.to_u32()) }
+    for tie in ties {
+        let one = top_of(mut above, tie.one)
+        let other = top_of(mut above, tie.other)
+        if one < other { above[other.to_u64()] = one } else { above[one.to_u64()] = other }
+    }
+    for i in 0..files { above[i] = top_of(mut above, i.to_u32()) }
+    above
+}
+
+/// Halves the way up as it goes, so that no way stays long.
+priv fn top_of(mut above: Vec<u32>, file: u32) -> u32 {
+    let at = file.to_u64()
+    while above[at] != at.to_u32() {
+        above[at] = above[above[at].to_u64()]
+        at = above[at].to_u64()
+    }
+    at.to_u32()
+}
+
+/// One more run. False once there are enough, or when there is nothing to group.
+pub fn Grouping.step(mut g: Grouping) -> bool {
+    if g.found.len() >= GROUPING_RUNS || g.ties.len() == 0 { return false }
+    let chance = std.rand.seeded(g.found.len())
+    let kept: Vec<Tie> = []
+    for tie in g.ties { if chance.below(LEFT_OUT) != 0 { kept.push(tie) } }
+    let net = net_of(g.files, kept, g.parts)
+    let group: Vec<u32> = []
+    for i in 0..g.files { group.push(i.to_u32()) }
+    loop {
+        let (joined, count) = net.settle(g.fineness, mut chance)
+        if count == net.parts.len() { break }
+        for i in 0..g.files { group[i] = joined[group[i].to_u64()] }
+        net = net.shrink(joined, count)
+    }
+    g.found.push(group)
+    true
+}
+
+/// The `most` strongest ties of each file, one that both files count among theirs once.
+pub fn Grouping.strongest(g: Grouping, most: u64) -> Vec<Tie> {
+    let order: Vec<u64> = []
+    for i in 0..g.ties.len() { order.push(i) }
+    order.sort_by(|a: u64, b: u64| -> std.Ordering {
+        if g.ties[a].weight > g.ties[b].weight { return .Less }
+        if g.ties[a].weight < g.ties[b].weight { return .Greater }
+        a.cmp(b)
+    })
+    let taken = zeros(g.files)
+    let out: Vec<Tie> = []
+    for i in order {
+        let (one, other) = (g.ties[i].one.to_u64(), g.ties[i].other.to_u64())
+        if taken[one] >= most && taken[other] >= most { continue }
+        taken[one] += 1
+        taken[other] += 1
+        out.push(g.ties[i])
+    }
+    out
+}
+
+priv fn net_of(files: u64, ties: Vec<Tie>, parts: Vec<u32>) -> Net {
+    let starts = zeros(files + 1)
+    for tie in ties {
+        starts[tie.one.to_u64() + 1] += 1
+        starts[tie.other.to_u64() + 1] += 1
+    }
+    for i in 0..files { starts[i + 1] += starts[i] }
+    let next = starts.clone()
+    let ends: Vec<u32> = []
+    for _ in 0..2 * ties.len() { ends.push(0) }
+    let weights = nothing(2 * ties.len())
+    for tie in ties {
+        for (from, to) in [(tie.one, tie.other), (tie.other, tie.one)] {
+            let at = next[from.to_u64()]
+            ends[at] = to
+            weights[at] = tie.weight
+            next[from.to_u64()] = at + 1
+        }
+    }
+    Net { starts, ends, weights, inside: nothing(files), parts: parts.clone() }
+}
+
+/// Moves each to the neighbouring group where it gains most, until nothing moves. Gives the group of
+/// each, numbered from 0, and how many there are.
+priv fn Net.settle(net: Net, fineness: f64, mut chance: std.rand.Rng) -> (Vec<u32>, u64) {
+    let count = net.parts.len()
+    let own: Vec<f64> = []
+    // By the number of a part, which is one of a file: there are as many places as the largest needs.
+    let in_part: std.BTreeMap<u32, f64> = std.BTreeMap.new()
+    for i in 0..count {
+        let sum = net.inside[i]
+        for at in net.starts[i]..net.starts[i + 1] { sum += net.weights[at] }
+        own.push(sum)
+        in_part.insert(net.parts[i], (in_part.get_cloned(net.parts[i]) ?? 0.0) + sum)
+    }
+    // How much a group resists one more, for each unit of its ties: the parts are grouped apart.
+    let pull: Vec<f64> = []
+    for i in 0..count {
+        let whole = in_part.get_cloned(net.parts[i]) ?? 0.0
+        pull.push(if whole > 0.0 { fineness * own[i] / whole } else { 0.0 })
+    }
+    let group: Vec<u32> = []
+    let order: Vec<u32> = []
+    for i in 0..count {
+        group.push(i.to_u32())
+        order.push(i.to_u32())
+    }
+    chance.shuffle(mut order)
+    let total = own.clone()
+    let links = nothing(count)
+    let met: Vec<u32> = []
+    for _ in 0..MOST_ROUNDS {
+        let moved = false
+        for file in order {
+            let i = file.to_u64()
+            for at in net.starts[i]..net.starts[i + 1] {
+                let there = group[net.ends[at].to_u64()]
+                if links[there.to_u64()] == 0.0 { met.push(there) }
+                links[there.to_u64()] += net.weights[at]
+            }
+            let here = group[i]
+            total[here.to_u64()] -= own[i]
+            let best = here
+            let most = links[here.to_u64()] - total[here.to_u64()] * pull[i]
+            for there in met {
+                let gain = links[there.to_u64()] - total[there.to_u64()] * pull[i]
+                if gain > most + LEAST_GAIN {
+                    best = there
+                    most = gain
+                }
+                links[there.to_u64()] = 0.0
+            }
+            met.clear()
+            total[best.to_u64()] += own[i]
+            if best != here {
+                group[i] = best
+                moved = true
+            }
+        }
+        if !moved { break }
+    }
+    numbered(group)
+}
+
+/// The same groups, numbered from 0 by their first member, and how many there are.
+priv fn numbered(group: Vec<u32>) -> (Vec<u32>, u64) {
+    let numbers = zeros(group.len())
+    let out: Vec<u32> = []
+    let count: u64 = 0
+    for one in group {
+        if numbers[one.to_u64()] == 0 {
+            count += 1
+            numbers[one.to_u64()] = count
+        }
+        out.push((numbers[one.to_u64()] - 1).to_u32())
+    }
+    (out, count)
+}
+
+/// The members of each group one after the other, and where those of each start.
+priv fn members_of(group: Vec<u32>, count: u64) -> (Vec<u64>, Vec<u64>) {
+    let starts = zeros(count + 1)
+    for one in group { starts[one.to_u64() + 1] += 1 }
+    for i in 0..count { starts[i + 1] += starts[i] }
+    let next = starts.clone()
+    let members = zeros(group.len())
+    for i in 0..group.len() {
+        let one = group[i].to_u64()
+        members[next[one]] = i
+        next[one] += 1
+    }
+    (members, starts)
+}
+
+/// The net of the groups.
+priv fn Net.shrink(net: Net, group: Vec<u32>, count: u64) -> Net {
+    let (members, firsts) = members_of(group, count)
+    let out = Net { starts: [0], ends: [], weights: [], inside: nothing(count), parts: [] }
+    let links = nothing(count)
+    let met: Vec<u32> = []
+    for one in 0..count {
+        for m in firsts[one]..firsts[one + 1] {
+            let i = members[m]
+            out.inside[one] += net.inside[i]
+            for at in net.starts[i]..net.starts[i + 1] {
+                let there = group[net.ends[at].to_u64()]
+                if there.to_u64() == one {
+                    out.inside[one] += net.weights[at]
+                    continue
+                }
+                if links[there.to_u64()] == 0.0 { met.push(there) }
+                links[there.to_u64()] += net.weights[at]
+            }
+        }
+        for there in met {
+            out.ends.push(there)
+            out.weights.push(links[there.to_u64()])
+            links[there.to_u64()] = 0.0
+        }
+        met.clear()
+        out.starts.push(out.ends.len())
+        out.parts.push(net.parts[members[firsts[one]]])
+    }
+    out
+}
+
+/// Files that stand together in every run, as one: what is agreed on is worked out for these.
+priv struct Blocks {
+    /// The block of each file, in the order they were given.
+    of: Vec<u32>,
+    /// How many files each has.
+    sizes: Vec<u64>,
+    /// One file of each.
+    first: Vec<u64>,
+}
+
+/// The blocks of these files. The work after this grows with the square of their number, so with more than
+/// `most` of them it stops at the runs that made fewer: files that only the later ones take apart then
+/// stay together, but are not counted as steady for it.
+priv fn blocks_of(files: [u64], found: Vec<Vec<u32>>, most: u64) -> Blocks {
+    let of: Vec<u32> = []
+    for _ in files { of.push(0) }
+    let count: u64 = 1
+    for run in found {
+        let numbers: std.BTreeMap<(u32, u32), u32> = std.BTreeMap.new()
+        let next: Vec<u32> = []
+        for i in 0..files.len() {
+            let key = (of[i], run[files[i]])
+            let number = numbers.get_cloned(key) ?? numbers.len().to_u32()
+            if number.to_u64() == numbers.len() { numbers.insert(key, number) }
+            next.push(number)
+        }
+        if numbers.len() > most { break }
+        of = next
+        count = numbers.len()
+    }
+    let out = Blocks { sizes: zeros(count), first: zeros(count), of }
+    for i in 0..files.len() {
+        let block = out.of[i].to_u64()
+        if out.sizes[block] == 0 { out.first[block] = files[i] }
+        out.sizes[block] += 1
+    }
+    out
+}
+
+/// In how much of the runs each block stands with each other one, a row for each.
+priv fn shares_of(blocks: Blocks, found: Vec<Vec<u32>>) -> Vec<Vec<f32>> {
+    let out: Vec<Vec<f32>> = []
+    for one in blocks.first {
+        let row: Vec<f32> = []
+        for other in blocks.first {
+            let runs: u64 = 0
+            for run in found { if run[one] == run[other] { runs += 1 } }
+            row.push(runs.to_f32() / found.len().to_f32())
+        }
+        out.push(row)
+    }
+    out
+}
+
+/// What the runs agree on: the two blocks that stand together most are joined, again and again, as long as
+/// their files do so in half of the runs, on average. Gives the block that stands for each. Joining by the
+/// average, and not by the nearest, keeps a row of doubtful files from tying two groups together.
+priv fn agreed(blocks: Blocks, mut shares: Vec<Vec<f32>>) -> Vec<u64> {
+    let count = blocks.sizes.len()
+    let sizes = blocks.sizes.clone()
+    let into: Vec<u64> = []
+    for i in 0..count { into.push(i) }
+    // The way from one to the one it stands with most, on to the one that one does, until two choose each
+    // other. Nothing done elsewhere changes that they do, so the way is kept.
+    let way: Vec<u64> = []
+    for start in 0..count {
+        if into[start] != start { continue }
+        way.push(start)
+        while way.len() > 0 {
+            let at = way[way.len() - 1]
+            let before = if way.len() > 1 { way[way.len() - 2] } else { at }
+            let best = before
+            let most = if before == at { 0.0f32 } else { shares[at][before] }
+            for other in 0..count {
+                if other != at && into[other] == other && shares[at][other] > most {
+                    best = other
+                    most = shares[at][other]
+                }
+            }
+            // Only the first of a way can have nobody: any other was chosen for standing with the one before it.
+            if best == at || most < AGREED { break }
+            if best != before {
+                way.push(best)
+                continue
+            }
+            let (mine, theirs) = (sizes[at].to_f32(), sizes[best].to_f32())
+            for other in 0..count {
+                if other == at || other == best { continue }
+                let share = (shares[at][other] * mine + shares[best][other] * theirs) / (mine + theirs)
+                shares[best][other] = share
+                shares[other][best] = share
+            }
+            sizes[best] += sizes[at]
+            into[at] = best
+            way.truncate(way.len() - 2)
+            if way.len() == 0 { way.push(best) }
+        }
+        way.clear()
+    }
+    for i in 0..count {
+        let at = i
+        while into[at] != at { at = into[at] }
+        into[i] = at
+    }
+    into
+}
+
+/// Adds for each file how many of its group are with it in the run. `seen` holds a 0 for each, before and after.
+priv fn add_together(members: Vec<u64>, starts: Vec<u64>, run: Vec<u32>, mut seen: Vec<u64>, mut together: Vec<u64>) {
+    for one in 0..starts.len() - 1 {
+        for m in starts[one]..starts[one + 1] { seen[run[members[m]].to_u64()] += 1 }
+        for m in starts[one]..starts[one + 1] { together[members[m]] += seen[run[members[m]].to_u64()] - 1 }
+        for m in starts[one]..starts[one + 1] { seen[run[members[m]].to_u64()] = 0 }
+    }
+}
+
+/// The groups that most runs agree on.
+pub fn Grouping.finish(g: Grouping) -> Groups {
+    let tied: Vec<bool> = []
+    for _ in 0..g.files { tied.push(false) }
+    for tie in g.ties {
+        tied[tie.one.to_u64()] = true
+        tied[tie.other.to_u64()] = true
+    }
+    let out = Groups { members: [], groups: [] }
+    for _ in 0..g.files { out.members.push(.None) }
+    if g.found.len() == 0 { return out }
+    let group: Vec<u32> = []
+    for i in 0..g.files { group.push(i.to_u32()) }
+    // Nothing ties two parts, so each is agreed on alone.
+    let (all, firsts) = members_of(g.parts, g.files)
+    for part in 0..g.files {
+        let files = all.view_of()[firsts[part]..firsts[part + 1]]
+        if files.len() < 2 { continue }
+        let blocks = blocks_of(files, g.found, g.most_blocks)
+        let shares = shares_of(blocks, g.found)
+        let into = agreed(blocks, mut shares)
+        for i in 0..files.len() { group[files[i]] = blocks.first[into[blocks.of[i].to_u64()]].to_u32() }
+    }
+    let (members, starts) = members_of(group, g.files)
+    let seen = zeros(g.files)
+    let together = zeros(g.files)
+    for run in g.found { add_together(members, starts, run, mut seen, mut together) }
+    let strength = nothing(g.files)
+    for tie in g.ties {
+        if group[tie.one.to_u64()] != group[tie.other.to_u64()] { continue }
+        strength[tie.one.to_u64()] += tie.weight
+        strength[tie.other.to_u64()] += tie.weight
+    }
+    for one in 0..g.files {
+        let files: Vec<u64> = []
+        for m in starts[one]..starts[one + 1] { if tied[members[m]] { files.push(members[m]) } }
+        if files.len() == 0 { continue }
+        let others = files.len() - 1
+        let steady: u64 = 0
+        for file in files {
+            let share = if others == 0 { 0 } else { together[file] * 100 / (others * g.found.len()) }
+            let member = Membership { group: 0, together: share }
+            if member.is_steady() { steady += 1 }
+            out.members[file] = .Some(member)
+        }
+        files.sort_by(|a: u64, b: u64| -> std.Ordering {
+            if strength[a] > strength[b] { return .Less }
+            if strength[a] < strength[b] { return .Greater }
+            a.cmp(b)
+        })
+        out.groups.push(Group { settled: files.len() >= FEWEST_FILES && 2 * steady > files.len(), part: g.parts[files[0]], files })
+    }
+    out.groups.sort_by(|a: Group, b: Group| -> std.Ordering {
+        if a.files.len() != b.files.len() { b.files.len().cmp(a.files.len()) } else { a.files[0].cmp(b.files[0]) }
+    })
+    for at in 0..out.groups.len() {
+        for file in out.groups[at].files {
+            if out.members[file] is .Some(member) { out.members[file] = .Some(Membership { group: at, together: member.together }) }
+        }
+    }
+    out
+}

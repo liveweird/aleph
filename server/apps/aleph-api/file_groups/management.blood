@@ -1,0 +1,128 @@
+/// The operation behind the picture of file groups. Who may call it is in `routes.blood`.
+namespace aleph_api
+
+priv const MAX_TIES: i64 = 20_000
+
+@derive(std.Json)
+priv struct CentralFileResponse { id: i64, name: str }
+
+@derive(std.Json)
+priv struct FileGroupResponse {
+    id: i64,
+    words: Vec<str>,
+    @std.Json(rename: "centralFile") central_file: CentralFileResponse,
+    files: i64,
+    settled: bool,
+}
+
+@derive(std.Json)
+priv struct GroupedPackageResponse {
+    id: i64,
+    name: str,
+    @std.Json(rename: "qualifiedName") qualified_name: str,
+}
+
+@derive(std.Json)
+priv struct GroupedFileResponse {
+    id: i64,
+    name: str,
+    path: str,
+    @std.Json(rename: "packageId", omit_empty) package_id: Option<i64>,
+    @std.Json(rename: "groupId", omit_empty) group_id: Option<i64>,
+    @std.Json(omit_empty) together: Option<i64>,
+}
+
+@derive(std.Json, Copy)
+priv struct FileTieResponse {
+    @std.Json(rename: "firstId") first_id: i64,
+    @std.Json(rename: "secondId") second_id: i64,
+}
+
+@derive(std.Json, Copy)
+priv struct NeverGroupedResponse { @std.Json(rename: "test") tests: i64, generated: i64 }
+
+@derive(std.Json)
+priv struct FileGroupsResponse {
+    @std.Json(rename: "scopeId", omit_empty) scope_id: Option<i64>,
+    grain: str,
+    groups: Vec<FileGroupResponse>,
+    packages: Vec<GroupedPackageResponse>,
+    files: Vec<GroupedFileResponse>,
+    ties: Vec<FileTieResponse>,
+    @std.Json(rename: "totalFiles") total_files: i64,
+    truncated: bool,
+    @std.Json(rename: "leftOut") left_out: NeverGroupedResponse,
+}
+
+struct GroupsRequest {
+    grain: str,
+    scope: Option<i64>,
+    limit: i64,
+}
+
+priv fn groups_request(query: str) -> Result<GroupsRequest, str> {
+    let grain: Option<str> = choice_param(query, "grain", ["COARSE", "FINE"])?
+    let scope: Option<i64> = id_param(query, "scopeId")?
+    let .Some(limit) = number_param(query, "limit", DEFAULT_FILES, MAX_FILES) else { return .Err("limit must be one number from 1 to ${MAX_FILES}") }
+    .Ok(GroupsRequest { grain: text_or(grain, "COARSE"), scope, limit: limit.to_i64() })
+}
+
+pub fn get_file_groups(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let id: i64 = match path_id(req) {
+        .Ok(found) => found,
+        .Err(refusal) => return move refusal,
+    }
+    let query: str = match query_of(req) {
+        .Ok(found) => found.clone(),
+        .Err(refusal) => return move refusal,
+    }
+    let asked: GroupsRequest = match groups_request(query) {
+        .Ok(found) => move found,
+        .Err(why) => return bad_request(why),
+    }
+    sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
+        provide { sql.InTx(tx.id()) } {
+            one_snapshot()?
+            if find_revision(id)? is .None { return no_such_revision() }
+            if asked.scope is .Some(scope) && find_element(id, scope)? is .None { return unknown_element("scopeId") }
+            read_file_groups(id, asked)?
+        }
+    })?
+}
+
+priv fn read_file_groups(id: i64, asked: GroupsRequest) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let in_scope = count_scope_files(id, asked.scope)?
+    let files: Vec<GroupedFileResponse> = []
+    let ids: Vec<i64> = []
+    let group_ids: std.BTreeSet<i64> = std.BTreeSet.new()
+    let package_ids: std.BTreeSet<i64> = std.BTreeSet.new()
+    for f in grouped_files(id, asked.scope, asked.grain, asked.limit)? {
+        ids.push(f.id)
+        if f.group_id is .Some(group) { let _ = group_ids.insert(group) }
+        if f.package_id is .Some(package) { let _ = package_ids.insert(package) }
+        files.push(GroupedFileResponse { id: f.id, name: f.name.clone(), path: text_or(f.path, ""), package_id: f.package_id, group_id: f.group_id, together: f.together })
+    }
+    let groups: Vec<FileGroupResponse> = []
+    let ties: Vec<FileTieResponse> = []
+    if group_ids.len() > 0 {
+        let asked_groups = group_ids.to_vec_cloned()
+        let words = words_of_groups(id, asked.grain, asked_groups)?
+        for g in file_groups_of(id, asked.grain, asked_groups)? {
+            let own: Vec<str> = []
+            for word in words { if word.group_id == g.id { own.push(word.word.clone()) } }
+            groups.push(FileGroupResponse { id: g.id, words: own, central_file: CentralFileResponse { id: g.central_id, name: g.central_name.clone() }, files: g.files, settled: g.settled })
+        }
+        for t in ties_between(id, ids, MAX_TIES)? { ties.push(FileTieResponse { first_id: t.first_id, second_id: t.second_id }) }
+    }
+    let packages: Vec<GroupedPackageResponse> = []
+    if package_ids.len() > 0 {
+        for p in packages_of(id, package_ids.to_vec_cloned())? {
+            packages.push(GroupedPackageResponse { id: p.id, name: p.name.clone(), qualified_name: p.qualified_name.clone() })
+        }
+    }
+    let truncated = in_scope.product > files.len().to_i64()
+    http.Response.json(200, FileGroupsResponse {
+        scope_id: asked.scope, grain: asked.grain.clone(), groups, packages, files, ties, total_files: in_scope.product, truncated,
+        left_out: NeverGroupedResponse { tests: in_scope.tests, generated: in_scope.generated },
+    })
+}

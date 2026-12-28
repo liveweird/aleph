@@ -1,0 +1,137 @@
+/// The files of a revision in groups that use each other, whatever package they are in
+/// (`.claude/docs/model.md`, "Groups by coupling"). It follows from the sums by file
+/// (`dependency_rollups`), and needs no history.
+namespace aleph_worker
+
+/// How fine the groups are, by the names the API gives them.
+priv fn grains() -> Vec<(str, f64)> { [("COARSE", 1.0), ("FINE", 2.0)] }
+
+/// How many ties of each file are kept, to show what it stands with.
+priv const TIES_KEPT: u64 = 20
+
+@derive(sql.Row)
+priv struct ProductFile { id: i64, name: str }
+
+@derive(sql.Row, Copy)
+priv struct UsedRow { source_id: i64, target_id: i64, places: i64 }
+
+/// The files of product code, by id, and which of them uses which.
+priv struct Product { ids: Vec<i64>, names: Vec<str>, uses: Vec<aleph.core.FileUse> }
+
+/// Groups the files. Without the groups the revision has all else.
+pub fn Duty.record_groups(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    if running.claim.attempt > LAST_ATTEMPT_WITH_READINGS { return }
+    let started = std.sys.Clock.now()
+    let done = try {
+        duty.group_files(signals, mut running, revision)?
+        true
+    } catch {
+        sql.Error.UniqueViolation => unread(running.claim.job, "groups"),
+        sql.Error.ForeignKeyViolation => unread(running.claim.job, "groups"),
+        sql.Error.Constraint => unread(running.claim.job, "groups"),
+        sql.Error.Timeout => too_slow(running.claim.job, "groups"),
+        _ => ?,
+    }
+    std.sys.Stdio.eprintln("level=info job=${running.claim.job} groups=${if done { "done" } else { "not_done" }} groups_ms=${(std.sys.Clock.now() - started) / 1_000_000}")
+}
+
+priv fn Duty.group_files(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    let product = duty.product_of(signals, mut running, revision)?
+    for (grain, fineness) in grains() {
+        let grouping = aleph.core.Grouping.new(product.ids.len(), product.uses.view_of(), fineness)
+        while grouping.step() { duty.keep(signals, mut running)? }
+        let groups = grouping.finish()
+        let words = aleph.core.group_words(groups, product.names.view_of())
+        duty.write_groups(signals, mut running, revision, grain, product, groups, words)?
+        // The ties are the same for every grain.
+        if grain == "COARSE" { duty.write_ties(signals, mut running, revision, product, grouping.strongest(TIES_KEPT))? }
+    }
+    duty.gather_statistics(signals, mut running, ["file_groups", "file_group_members", "file_ties"])?
+    let rules = "${aleph.core.GROUPING_RULES}"
+    let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, 'groups', $rules)".exec()?
+}
+
+/// Test code, generated code and libraries use much and are used by much without belonging to anything, and
+/// a possible dependency may be none.
+priv fn Duty.product_of(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64) -> Product needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    let most = running.limits.batch_rows
+    let out = Product { ids: [], names: [], uses: [] }
+    let places: std.BTreeMap<i64, u64> = std.BTreeMap.new()
+    let last: i64 = -1
+    loop {
+        duty.keep(signals, mut running)?
+        let rows = sql"SELECT id, name FROM elements WHERE revision_id = $revision AND id > $last AND category = 'FILE' AND NOT is_external AND NOT is_test AND origin = 'WRITTEN' ORDER BY id LIMIT ${most.to_i64()}".query_as<ProductFile>()?
+        for row in rows {
+            places.insert(row.id, out.ids.len())
+            out.ids.push(row.id)
+            out.names.push(row.name.clone())
+            last = row.id
+        }
+        if rows.len() < most { break }
+    }
+    let from: u64 = 0
+    while from < out.ids.len() {
+        duty.keep(signals, mut running)?
+        let to = slice_end(from, out.ids.len(), FILES_AT_ONCE)
+        let asked = id_array(out.ids.view_of()[from..to])
+        for row in sql"SELECT d.source_id, d.target_id, COALESCE(sum(d.count) FILTER (WHERE k.category <> 'IMPORT'), 0)::BIGINT AS places FROM dependency_rollups d JOIN kinds k ON k.id = d.kind_id WHERE d.revision_id = $revision AND d.level = 'FILE' AND d.source_id = ANY(CAST($asked AS INTEGER[])) AND d.certainty <> 'CANDIDATE' AND d.source_id <> d.target_id GROUP BY d.source_id, d.target_id ORDER BY d.source_id, d.target_id".query_as<UsedRow>()? {
+            let .Some(source) = places.get_cloned(row.source_id) else { continue }
+            let .Some(target) = places.get_cloned(row.target_id) else { continue }
+            out.uses.push(aleph.core.FileUse { source: source.to_u32(), target: target.to_u32(), places: row.places.to_u64() })
+        }
+        from = to
+    }
+    out
+}
+
+/// How many files are asked for their uses in one statement.
+priv const FILES_AT_ONCE: u64 = 500
+
+priv fn Duty.write_groups(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64, grain: str, product: Product, groups: aleph.core.Groups, words: Vec<Vec<str>>) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    let rows: Vec<Vec<sql.Val>> = []
+    for i in 0..groups.groups.len() {
+        rows.push([
+            sql.int(revision), sql.text(grain), sql.int(i.to_i64()), sql.int(groups.groups[i].files.len().to_i64()),
+            sql.int(product.ids[groups.groups[i].files[0]]), sql.bool(groups.groups[i].settled), sql.text(text_array(words[i].view_of())),
+        ])
+    }
+    duty.write_group_rows(signals, mut running, "file_groups", ["revision_id", "grain", "id", "files", "central_id", "settled", "words"], rows)?
+    rows = []
+    for i in 0..product.ids.len() {
+        let .Some(member) = groups.members[i] else { continue }
+        rows.push([sql.int(revision), sql.text(grain), sql.int(product.ids[i]), sql.int(member.group.to_i64()), sql.int(member.together.to_i64())])
+    }
+    duty.write_group_rows(signals, mut running, "file_group_members", ["revision_id", "grain", "element_id", "group_id", "together"], rows)?
+}
+
+priv fn Duty.write_ties(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, revision: i64, product: Product, ties: Vec<aleph.core.Tie>) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    let rows: Vec<Vec<sql.Val>> = []
+    // The places of the files follow their ids, so the lower place is the lower id.
+    for tie in ties { rows.push([sql.int(revision), sql.int(product.ids[tie.one.to_u64()]), sql.int(product.ids[tie.other.to_u64()]), sql.int(std.num.max((tie.weight * 1_000_000.0).to_i64(), 1))]) }
+    duty.write_group_rows(signals, mut running, "file_ties", ["revision_id", "first_id", "second_id", "weight"], rows)?
+}
+
+/// Writes the rows, each batch of them only while the job may go on.
+priv fn Duty.write_group_rows(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Running, table: str, columns: [str], rows: Vec<Vec<sql.Val>>) needs { sql.Db, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { Halt, Failure, sql.Error, std.sys.IoError } {
+    let from: u64 = 0
+    while from < rows.len() {
+        duty.keep(signals, mut running)?
+        let to = slice_end(from, rows.len(), running.limits.batch_rows)
+        if !write_group_batch(running, table, columns, rows.view_of()[from..to])? { fail halt_of(running)? }
+        from = to
+    }
+}
+
+priv fn write_group_batch(running: Running, table: str, columns: [str], rows: [Vec<sql.Val>]) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> bool {
+        provide { sql.InTx(tx.id()) } {
+            if !held(running.claim, now_ms(), running.limits.lease_ms)? { return false }
+            insert_group_rows(table, columns, rows)?
+        }
+        true
+    })?
+}
+
+priv fn insert_group_rows(table: str, columns: [str], rows: [Vec<sql.Val>]) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.insert_many(table, columns, rows, |row, mut values| { for value in row { values.push(value.clone()) } })?
+}
