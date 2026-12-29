@@ -191,7 +191,7 @@ that a later stage reads (`n0`, `l0`, ...), and `s<stage>_0` is what a stage han
 | Stage | SQL |
 |---|---|
 | `Seed` | the elements of the revision with the labels and conditions |
-| `Hop` | `p`: a `LATERAL` probe from each row; `g`: one row for each thing found; `r`: the element looked up, or walked up from |
+| `Hop` | `p`: a `LATERAL` probe from each row; `g`: one row for each thing found; `r`: the element looked up, or walked up from, once for each |
 | `Path` | `p`, `g` and `r` again for each step; `c<stage>_<step>` is `r` distinct, `EXCEPT` the earlier steps; then the conditions of the end |
 | `Check` | `EXISTS` between the two elements, read by the index of the end that holds fewer ids; for a path, the steps from the source, keeping the rows that came to the target |
 | `Filter` | the rows of `elements` of the nodes it reads, joined by the primary key, and the conditions |
@@ -215,6 +215,12 @@ element is drawn as at the file level. That rests on two things no shipped plugi
 inside a file (a test holds the manifests to it; the core would allow a namespace there), and no dependency is written
 at something coarser than a file, such as a module or a package. Such a dependency is left out of the sums by file, so
 a `coarse` edge would miss it.
+
+**One walk for each element.** Many rows of `g` can have found the same element: with 23,000 elements,
+`(f:callable)-[:calls]->(m:module)` finds 14,000 targets 55,000 times. So `r` packs the rows into one for each element
+found (`array_agg`), walks up from it once, and unpacks the rows beside what the walk came to (`unnest`). A join of the
+walks to the rows would say the same, but without statistics PostgreSQL may do it row by row. A stage that carries no
+other node has one row for each element already. Inside an `EXISTS` each row still walks for itself.
 
 **Nothing of a query is written into the statement.** Every literal, kind name, category and pattern is a bound value;
 `LIKE` patterns are escaped first. Certainties, properties and operators, and which category a word stands for, select
