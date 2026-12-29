@@ -117,7 +117,7 @@ test "build files among a set's sources and resources are not builds" {
 
 test "without build files everything is loose, and test directories are still seen" {
     let sources = ["src/main/java/a/A.java", "src/test/java/a/ATest.java", "Main.kt"]
-    let l = layout([], ["pom.xml"], sources)
+    let l = layout([], ["package.json"], sources)
     assert l.modules.len() == 0 && l.source_sets.len() == 1
     assert source_rows(l, sources) == [
         "src/main/java/a/A.java - loose", "src/test/java/a/ATest.java - loose test", "Main.kt - loose",
@@ -141,13 +141,17 @@ test "the directory helpers keep to the repository" {
 test "test sets are known by their names, and everything in them is test code" {
     let sources = [
         "a/src/integrationTests/kotlin/A.kt", "a/src/smoke-test/kotlin/B.kt", "a/src/testFixtures/kotlin/C.kt",
-        "a/src/testing/kotlin/D.kt", "a/src/test/resources/E.kt", "a/src/jvmTest/snippets/F.kt",
+        "a/src/testing/kotlin/D.kt", "a/src/test/resources/E.kt", "a/src/jvmTest/snippets/F.kt", "a/src/it/java/G.java",
+        "a/src/it/shop/src/main/java/H.java", "a/src/it/unibo/Main.java", "a/src/it/resources/I.kt",
     ]
     let l = layout([], ["a/build.gradle"], sources)
     assert source_rows(l, sources) == [
         "a/src/integrationTests/kotlin/A.kt :a integrationTests test", "a/src/smoke-test/kotlin/B.kt :a smoke-test test",
         "a/src/testFixtures/kotlin/C.kt :a testFixtures test", "a/src/testing/kotlin/D.kt :a testing",
         "a/src/test/resources/E.kt :a loose test", "a/src/jvmTest/snippets/F.kt :a loose test",
+        "a/src/it/java/G.java :a it test", "a/src/it/shop/src/main/java/H.java :a loose",
+        // `it` is also a package.
+        "a/src/it/unibo/Main.java :a loose", "a/src/it/resources/I.kt :a loose test",
     ]
     // A directory of that name can hold a real module.
     assert module_rows(layout([], ["src/testing/core/build.gradle"], [])) == ["[src/testing/core] :src:testing:core core -"]
@@ -177,4 +181,174 @@ test "the lines of settings files that are not followed are counted, as `layout`
     let said = layout(files, [], []).unread
     assert said.len() > 0
     assert check_build(files, []).unfollowed == said.len()
+}
+
+priv fn pom(path: str, artifact: str, modules: [str]) -> SettingsFile {
+    let listed = ""
+    for m in modules { listed.push("<module>$m</module>\n") }
+    settings(path, "<project><artifactId>$artifact</artifactId><modules>\n$listed</modules></project>")
+}
+
+/// `directory name tool parent`, one row for each module.
+priv fn built_rows(l: Layout) -> Vec<str> {
+    let rows: Vec<str> = []
+    for m in l.modules {
+        let parent = if m.parent is .Some(p) { l.modules[p].name.clone() } else { "-" }
+        let tool = if m.tool == .Maven { "maven" } else { "gradle" }
+        rows.push("[${m.directory}] ${m.name} $tool $parent")
+    }
+    rows
+}
+
+test "every pom makes a module, named by its `artifactId` and nested by its directory" {
+    let files = [
+        pom("pom.xml", "shop", ["core", "audit"]),
+        pom("core/pom.xml", "shop-core", []),
+        pom("audit/pom.xml", "shop-audit", ["audit-api"]),
+        pom("audit/audit-api/pom.xml", "shop-audit-api", []),
+        pom("e2e/client/pom.xml", "ui-client", []),
+    ]
+    let sources = ["audit/audit-api/src/main/java/a/A.java", "core/src/it/java/a/CoreIT.java", "audit/Tool.kt"]
+    let paths = ["pom.xml", "core/pom.xml", "audit/pom.xml", "audit/audit-api/pom.xml", "e2e/client/pom.xml"]
+    let l = layout(files, paths, sources)
+    assert built_rows(l) == [
+        "[] shop maven -", "[audit] shop-audit maven shop", "[audit/audit-api] shop-audit-api maven shop-audit",
+        "[core] shop-core maven shop", "[e2e/client] ui-client maven shop",
+    ]
+    let rows: Vec<str> = []
+    for i in 0..sources.len() {
+        let set = l.source_sets[l.placements[i].set].directory.clone()
+        rows.push("$set ${l.placements[i].is_test}")
+    }
+    assert rows == ["audit/audit-api/src/main false", "core/src/it true", "audit false"]
+    assert l.unread.len() == 0
+    assert l.modules[1].project == ""
+}
+
+test "a module of a profile, and a listed pom file, are followed" {
+    let text = "<project><artifactId>root</artifactId><profiles><profile><modules><module>a/pom.xml</module><module>./b/</module></modules></profile></profiles></project>"
+    let l = layout([settings("pom.xml", text), pom("a/pom.xml", "a", [".."]), pom("b/pom.xml", "b", [])], [], [])
+    assert built_rows(l) == ["[] root maven -", "[a] a maven root", "[b] b maven root"]
+    assert l.unread.len() == 0
+}
+
+test "a module that is not there, is outside, or has another project file is reported with its line" {
+    let files = [
+        pom("sub/pom.xml", "sub", [
+            "missing", "../../away", "/etc", "other/pom-two.xml", "none/pom.xml", "src/it/demo", "$${name}",
+            "../src/test/projects/x.xml",
+        ]),
+    ]
+    let paths = ["sub/pom.xml", "sub/src/it/demo/pom.xml"]
+    let l = layout(files, paths, [])
+    assert built_rows(l) == ["[sub] sub maven -"]
+    // What the text alone refuses comes before what the repository does.
+    assert l.unread == [
+        "sub/pom.xml:8", "sub/pom.xml:2", "sub/pom.xml:3", "sub/pom.xml:4", "sub/pom.xml:5", "sub/pom.xml:6",
+        "sub/pom.xml:7", "sub/pom.xml:9",
+    ]
+    assert check_build(files, paths).unfollowed == l.unread.len()
+}
+
+test "a directory that Gradle and Maven both build is one module, Gradle's" {
+    let files = [
+        settings("settings.gradle", "rootProject.name = 'clinic'\ninclude 'web'"),
+        pom("pom.xml", "spring-clinic", ["web", "tool"]),
+        pom("web/pom.xml", "web-maven", []),
+        pom("tool/pom.xml", "tool", ["plugin"]),
+    ]
+    let l = layout(files, ["build.gradle", "pom.xml", "web/pom.xml", "tool/pom.xml", "tool/plugin/build.gradle"], [])
+    assert built_rows(l) == [
+        "[] clinic gradle -", "[tool] tool maven clinic", "[tool/plugin] plugin gradle tool", "[web] web gradle clinic",
+    ]
+    // The pom's `plugin` has no pom of its own.
+    assert l.unread == ["tool/pom.xml:2"]
+}
+
+test "a pom among a set's sources or resources makes no module" {
+    let paths = [
+        "src/main/resources/template/pom.xml", "src/test/java/pom.xml", "src/it/demo/pom.xml",
+        "a/src/integrationTest/projects/p/pom.xml", "my-pom.xml", "pom.xml.bak", "src/it/pom.xml",
+        "x/src/it/a/b/pom.xml",
+    ]
+    for path in paths { assert !is_pom_file(path) }
+    assert layout([pom("src/it/demo/pom.xml", "demo", ["x"])], paths, []).modules.len() == 0
+    assert is_pom_file("pom.xml") && is_pom_file("src/testing/core/pom.xml") && is_pom_file("src/italy/pom.xml")
+    // Only a pom is data for being below `src/it`: a build file there is one.
+    assert module_rows(layout([], ["src/it/demo/build.gradle"], [])) == ["[src/it/demo] :src:it:demo demo -"]
+}
+
+test "a pom that gives no name is named by its directory, and what is wrong in it is said" {
+    let files = [
+        settings("a/pom.xml", "<!DOCTYPE project>\n<project><artifactId>x</artifactId></project>"),
+        settings("b/pom.xml", "<project>\n<artifactId>$${x}</artifactId></project>"),
+        settings("c/pom.xml", "<project/>"),
+    ]
+    // The last one is listed without its text, as a file too large to read is.
+    let l = layout(files, ["a/pom.xml", "b/pom.xml", "c/pom.xml", "d/pom.xml", "pom.xml"], [])
+    assert built_rows(l) == ["[] root maven -", "[a] a maven root", "[b] b maven root", "[c] c maven root", "[d] d maven root"]
+    assert l.unread == ["a/pom.xml:1", "b/pom.xml:2"]
+    assert check_build(files, []).unfollowed == 2
+}
+
+test "poms count towards the most modules a repository may have" {
+    let paths: Vec<str> = []
+    for i in 0..10_000u64 { paths.push("m$i/pom.xml") }
+    assert !check_build([], paths.view_of()).too_many_modules
+    paths.push("more/pom.xml")
+    paths.push("and-more/pom.xml")
+    assert check_build([], paths.view_of()).too_many_modules
+    assert layout([], paths.view_of(), []).modules.len() == 10_001
+}
+
+test "a project file of another name makes no module, not even a root or past the limit" {
+    let files = [pom("a/pom.xml", "a", ["../x.xml", "made/up/x.xml", "other.xml"])]
+    let l = layout(files, ["a/pom.xml"], [])
+    assert built_rows(l) == ["[a] a maven -"]
+    assert l.unread == ["a/pom.xml:2", "a/pom.xml:3", "a/pom.xml:4"]
+    let flood: Vec<SettingsFile> = []
+    for name in ["one", "two", "three"] {
+        let listed = ""
+        for i in 0..4_000u64 { listed.push("<module>m$i/x.xml</module>\n") }
+        flood.push(settings("$name/pom.xml", "<project><modules>\n$listed</modules></project>"))
+    }
+    assert !check_build(flood.view_of(), []).too_many_modules
+    assert layout(flood.view_of(), [], []).modules.len() == 3
+}
+
+test "what is not followed is said up to a limit, for one pom and for all files, and all of it is counted" {
+    // One pom, with what the text alone refuses and what the repository does.
+    let missing = ""
+    for i in 0..3_000u64 { missing.push("<module>m$i</module>\n") }
+    let one = [settings("pom.xml", "<project><modules>\n${"<module/>\n".repeat(60)}$missing</modules></project>")]
+    let said = layout(one, [], []).unread
+    assert said.len() == 101 && said[0] == "pom.xml:2" && said[99] == "pom.xml:101" && said[100] == "and 2960 more"
+    assert check_build(one, []).unfollowed == 3_060
+    // Many poms in long folders.
+    let deep = "d".repeat(500)
+    let many: Vec<SettingsFile> = []
+    for i in 10..22u64 {
+        many.push(settings("$deep/$i/pom.xml", "<project><modules>\n${"<module/>\n".repeat(200)}</modules></project>"))
+    }
+    let all = layout(many.view_of(), [], []).unread
+    assert all.len() == MAX_UNREAD && all[0] == "$deep/10/pom.xml:2" && all[MAX_UNREAD - 1] == "and 1401 more"
+    assert check_build(many.view_of(), []).unfollowed == 2_400
+}
+
+test "the limit on what is said holds for settings files, and a list that fits is all there" {
+    let fits = [settings("settings.gradle", "include x\n".repeat(MAX_UNREAD))]
+    let said = layout(fits, [], []).unread
+    assert said.len() == MAX_UNREAD && said[MAX_UNREAD - 1] == "settings.gradle:1000"
+    assert check_build(fits, []).unfollowed == MAX_UNREAD
+    let over = [settings("settings.gradle", "include x\n".repeat(MAX_UNREAD + 1))]
+    let cut = layout(over, [], []).unread
+    assert cut.len() == MAX_UNREAD && cut[MAX_UNREAD - 2] == "settings.gradle:999" && cut[MAX_UNREAD - 1] == "and 2 more"
+    assert check_build(over, []).unfollowed == MAX_UNREAD + 1
+    let away = ""
+    for i in 0..1_100u64 { away.push("include(\":x$i\")\nproject(\":x$i\").projectDir = file(\"../x\")\n") }
+    let outside = [settings("settings.gradle", away)]
+    let moved = layout(outside, [], []).unread
+    assert moved.len() == MAX_UNREAD && moved[0] == "settings.gradle: :x0 is outside the repository"
+    assert moved[MAX_UNREAD - 1] == "and 101 more"
+    assert check_build(outside, []).unfollowed == 1_100
 }

@@ -1380,9 +1380,9 @@ export interface components {
              *     With `REPOSITORY_CORRUPT` it may be `REF`: `HEAD` goes through too many symbolic refs.
              *     With `PARSER_UNAVAILABLE` it is one of `NO_TOOL`, `WRONG_TOOL`, `SANDBOX`, `SCRATCH`,
              *     `BROKEN` and `GRAMMAR`. With `BUILD_TOO_LARGE` it is `PROJECT_FILES` (over 1,000 settings
-             *     files), `PROJECT_TEXT` (over 8 MiB of them together), `MODULES` (over 10,000), `ELEMENTS`
-             *     (over 3,000,000, those from outside included) or `ROWS` (over 20,000,000 rows of
-             *     dependencies and unresolved names together).
+             *     files, poms and `package.json` together), `PROJECT_TEXT` (over 8 MiB of them together),
+             *     `MODULES` (over 10,000), `ELEMENTS` (over 3,000,000, those from outside included) or `ROWS`
+             *     (over 20,000,000 rows of dependencies and unresolved names together).
              */
             errorDetail?: string;
         };

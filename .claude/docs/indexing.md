@@ -208,7 +208,7 @@ only from the last 64 KiB of its message.
 | The same of all commits that the history reaches | 20,000,000 | The same |
 | Declarations of one file version | 20,000 | What is in the file is not measured |
 | Pairs of files that change together | 200,000 | The weakest are left out, and the revision says how many |
-| Settings files of a revision | 1,000 | `FAILED`, `BUILD_TOO_LARGE` `PROJECT_FILES` |
+| Settings files, poms and `package.json` of a revision | 1,000 | `FAILED`, `BUILD_TOO_LARGE` `PROJECT_FILES` |
 | Their text together | 8 MiB | `FAILED`, `BUILD_TOO_LARGE` `PROJECT_TEXT` |
 | Modules of a revision | 10,000 | `FAILED`, `BUILD_TOO_LARGE` `MODULES` |
 | Elements of a revision, those from outside included | 3,000,000 | `FAILED`, `BUILD_TOO_LARGE` `ELEMENTS` |

@@ -253,16 +253,32 @@ How Kotlin answers:
 
 ### Layout
 
-No Gradle is run. A module is every project that `settings.gradle(.kts)` includes and every directory with a build file.
+No Gradle and no Maven is run. A module is every project that `settings.gradle(.kts)` includes, every directory with a
+build file and every directory with a `pom.xml`; modules nest by directory. A directory is one module: where both tools
+build it, it is a `jvm.gradle_module` with its Gradle name, and a directory with a pom alone is a `jvm.maven_module`.
 What a settings file computes, and what it changes in ways that are not read (`includeFlat`, `settings.include`, lists,
 `apply from`), is listed as unread with its file and line. At most 4,000 projects of one file and 32 parts of one project
-path are taken.
+path are taken. Everything unread is counted; the list holds at most 100 lines of one pom and 1,000 entries in all, the
+last of which then says how many more there are.
 
-A source set is `src/<name>/kotlin` or `src/<name>/java` of a module. `test`, `*Test`, `*Tests`, `*-test` and `test`
-before a capital (`testFixtures`) are test sets, and everything under `src/<test set>/` is test code. Other files of a
-module are its loose sources, and a file outside every module is in loose sources at the top. Whether a loose file is
-test code is unknown: it counts as production code, and the assembly says how many there are. Build and settings files
-inside sources or resources are data.
+A Maven module is named by its own `project/artifactId`, never its parent's, and by its directory when there is none or
+the pom is too large to be read. An `artifactId` or `<module>` that needs a property, uses an entity other than the five
+predefined and the numbered ones, or holds a character that cannot be seen or that reorders text is unread, and so is an
+`artifactId` over 256 bytes. Nothing is inherited from a parent pom. `<modules>`, those of every profile included, only
+serve to report, since every pom makes its module by itself: unread is a module that is absolute, leaves the repository,
+names a directory without a pom, or names a project file other than `pom.xml` (the file is not read and makes no
+module). A `sourceDirectory` outside `src/<name>/java` or `src/<name>/kotlin` is unread too, and so is a
+`testSourceDirectory` outside the `java` or `kotlin` of a test set; `${basedir}` and `${project.basedir}` at the start of
+either are understood. A pom that declares a document type, nests more than 64 elements or is not a whole `<project>`
+document is not read at all. A value over 1,024 bytes is unread, and at most 4,000 modules of one pom are taken.
+
+A source set is `src/<name>/kotlin` or `src/<name>/java` of a module. `test`, `it`, `*Test`, `*Tests`, `*-test` and
+`test` before a capital (`testFixtures`) are test sets, and everything under `src/<test set>/` is test code. `src/it`
+counts as one only where `java`, `kotlin`, `groovy` or `resources` follows, since `it` also starts a package. Other files
+of a module are its loose sources, and a file outside every module is in loose sources at the top. Whether a loose file
+is test code is unknown: it counts as production code, and the assembly says how many there are. Build files, settings
+files and poms inside sources or resources are data, and so is every pom below `src/it/`, where Maven's invoker plugin
+keeps its projects.
 
 **The `ecma` platform** runs no package manager either. A package is a directory with a `package.json` that has a source
 file somewhere below it, outside `node_modules`; a package inside another is held by it. Every directory with a source file
@@ -679,9 +695,10 @@ It declares no dependency kinds.
 
 | Kind | Category | Sits in | Also |
 |---|---|---|---|
-| `jvm.gradle_module` | Module | top, `jvm.gradle_module` | |
-| `jvm.source_set` | Module | `jvm.gradle_module` | part of its module |
-| `jvm.loose_sources` | Module | top, `jvm.gradle_module` (files outside any source set) | part of its module |
+| `jvm.gradle_module` | Module | top, `jvm.gradle_module`, `jvm.maven_module` | |
+| `jvm.maven_module` | Module | top, `jvm.gradle_module`, `jvm.maven_module` | |
+| `jvm.source_set` | Module | `jvm.gradle_module`, `jvm.maven_module` | part of its module |
+| `jvm.loose_sources` | Module | top, `jvm.gradle_module`, `jvm.maven_module` (files outside any source set) | part of its module |
 | `jvm.package` | Namespace | `jvm.source_set`, `jvm.loose_sources` | |
 | `jvm.external_group` | Module | top (external packages that share their first two name parts) | external |
 | `jvm.external_package` | Namespace | `jvm.external_group` | external |
@@ -816,8 +833,8 @@ does. All ids start with `typescript.`. **Code** is a function, method, construc
 An import of a style sheet, a picture or a data file is no dependency, since no element stands for it, and what it brings
 counts as a local.
 
-**Constructs of a flow** (`lang/typescript/flow.blood`): `if`, an `else if` and `else` as in Kotlin; `? :` is a branch with
-an otherwise; `switch` and each `case`; every loop; `catch`; `break` and `continue` with a label; `&&` and `||`
+**Constructs of a flow** (`lang/typescript/flow.blood`): `if`, an `else if` and `else` as in Kotlin; `? :` is a
+branch; `switch` and each `case`; every loop; `catch`; `break` and `continue` with a label; `&&` and `||`
 operators; functions written in place are passed functions. `??`, `?.`, `try`, `finally` and `default` report nothing.
 
 ### `java`: language, shipped, builds on `jvm`

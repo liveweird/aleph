@@ -21,6 +21,7 @@ export const HABITS_LOCATION = "habits";
 /** The fixture folder of the repository in which one file is used by many and keeps changing. Read, never changed. */
 export const HUB_LOCATION = "hub";
 export const MIXED_LOCATION = "mixed";
+export const MAVEN_LOCATION = "maven";
 /** The fixture folder of the repository that index-jobs.test.mjs registers and changes. */
 export const SCRATCH_LOCATION = "scratch";
 
@@ -153,6 +154,9 @@ export const hubRepository = () => indexedRepository(HUB_LOCATION);
 
 /** The repository with a Kotlin server and a web app, once it has a revision. */
 export const mixedRepository = () => indexedRepository(MIXED_LOCATION);
+
+/** The repository of a Maven build with Java and Kotlin in one package, once it has a revision. */
+export const mavenRepository = () => indexedRepository(MAVEN_LOCATION);
 
 /**
  * A repository that tests only read, registered by whoever asks first, once it has a revision.
