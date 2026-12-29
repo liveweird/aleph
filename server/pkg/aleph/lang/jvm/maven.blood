@@ -9,6 +9,8 @@ namespace aleph.lang.jvm
 /// More open elements, listed modules and value bytes than any real pom has.
 const MAX_NESTING: u64 = 64
 const MAX_LISTED: u64 = 4_000
+/// The most lines of one pom that are kept as not read; the others are only counted.
+const MAX_POM_UNREAD: u64 = 100
 const MAX_VALUE_BYTES: u64 = 1_024
 /// The longest `artifactId` that names a module.
 const MAX_ARTIFACT_BYTES: u64 = 256
@@ -27,8 +29,10 @@ pub struct Pom {
     pub artifact: str,
     /// The modules it lists, those of every profile included: which profile is active is unknown.
     pub modules: Vec<PomModule>,
-    /// The lines of what could not be read. A file that is not read has one, and nothing else.
+    /// The first lines of what could not be read. A file that is not read has one, and nothing else.
     pub unread: Vec<u64>,
+    /// How many more lines could not be read.
+    pub more_unread: u64,
     /// Whether the project's `artifactId` has been met.
     priv named: bool,
 }
@@ -39,8 +43,9 @@ priv enum Wanted {
     Nothing
     Artifact
     Module
-    /// Where the sources or the test sources are.
+    /// Where the sources are.
     Sources
+    TestSources
 }
 
 /// The value being collected.
@@ -86,7 +91,11 @@ priv fn line_at(bytes: [u8], at: u64, mut lines: Lines) -> u64 {
     lines.line
 }
 
-priv fn not_read(line: u64) -> Pom { Pom { artifact: "", modules: [], unread: [line], named: false } }
+priv fn not_read(line: u64) -> Pom { Pom { artifact: "", modules: [], unread: [line], more_unread: 0, named: false } }
+
+priv fn miss(line: u64, mut out: Pom) {
+    if out.unread.len() < MAX_POM_UNREAD { out.unread.push(line) } else { out.more_unread += 1 }
+}
 
 priv fn is_blank(b: u8) -> bool { b == ' ' || b == '\t' || b == '\r' || b == '\n' }
 
@@ -166,9 +175,10 @@ priv fn wanted_at(bytes: [u8], open: Vec<Tag>) -> Wanted {
     } else if is_path(bytes, open, ["project", "modules", "module"])
         || is_path(bytes, open, ["project", "profiles", "profile", "modules", "module"]) {
         .Module
-    } else if is_path(bytes, open, ["project", "build", "sourceDirectory"])
-        || is_path(bytes, open, ["project", "build", "testSourceDirectory"]) {
+    } else if is_path(bytes, open, ["project", "build", "sourceDirectory"]) {
         .Sources
+    } else if is_path(bytes, open, ["project", "build", "testSourceDirectory"]) {
+        .TestSources
     } else {
         .Nothing
     }
@@ -263,8 +273,9 @@ priv fn read_text(bytes: [u8], at: u64, mut value: Value) -> u64 {
 }
 
 /// Whether a source directory, as written, is one `set_at` knows: `src/<name>/java` or `kotlin`, in
-/// the module or below it. `basedir` is the module's own directory, so naming it changes nothing.
-priv fn is_usual_sources(written: str) -> bool {
+/// the module or below it, and for test sources a set that is taken for tests. `basedir` is the
+/// module's own directory, so naming it changes nothing.
+priv fn is_usual_sources(written: str, for_tests: bool) -> bool {
     let rest = written.clone()
     for prefix in ["$${project.basedir}/", "$${basedir}/"] {
         if rest.starts_with(prefix) { rest = slice_of(rest, prefix.len(), rest.len()) }
@@ -273,6 +284,16 @@ priv fn is_usual_sources(written: str) -> bool {
     let .Some(directory) = resolved("", rest) else { return false }
     let parts = directory.split("/")
     parts.len() >= 3 && parts[0] == "src" && (parts[2] == "java" || parts[2] == "kotlin")
+        && (!for_tests || is_test_set(parts[1]))
+}
+
+/// Whether nothing in the text could break a line, reorder how it reads or sit in it unseen.
+priv fn is_printable(text: str) -> bool {
+    for c in text.chars() {
+        let code: u32 = c
+        if aleph.core.is_unprintable(code) { return false }
+    }
+    true
 }
 
 /// Takes the value that has been collected, and ends it.
@@ -281,23 +302,27 @@ priv fn take(mut value: Value, mut out: Pom) {
     let to = bytes.len()
     while to > 0 && is_blank(bytes[to - 1]) { to -= 1 }
     let text = std.text.from_utf8_lossy(bytes[0..to])
-    let taken = !value.broken && !has_nul(text) && !text.contains("$${")
+    let whole = !value.broken && is_printable(text)
+    let taken = whole && !text.contains("$${")
     match value.wanted {
         .Artifact => {
             if !out.named {
                 out.named = true
-                if taken && text.len() <= MAX_ARTIFACT_BYTES { out.artifact = text.clone() } else { out.unread.push(value.line) }
+                if taken && text.len() <= MAX_ARTIFACT_BYTES { out.artifact = text.clone() } else { miss(value.line, mut out) }
             }
         },
         .Module => {
             if taken && text != "" && out.modules.len() < MAX_LISTED {
                 out.modules.push(PomModule { written: text.clone(), line: value.line })
             } else {
-                out.unread.push(value.line)
+                miss(value.line, mut out)
             }
         },
         .Sources => {
-            if value.broken || has_nul(text) || !is_usual_sources(text) { out.unread.push(value.line) }
+            if !whole || !is_usual_sources(text, false) { miss(value.line, mut out) }
+        },
+        .TestSources => {
+            if !whole || !is_usual_sources(text, true) { miss(value.line, mut out) }
         },
         .Nothing => {},
     }
@@ -309,7 +334,7 @@ priv fn take(mut value: Value, mut out: Pom) {
 pub fn read_pom(text: str) -> Pom {
     if text.len() > MAX_SETTINGS_BYTES { return not_read(1) }
     let bytes: [u8] = text
-    let out = Pom { artifact: "", modules: [], unread: [], named: false }
+    let out = Pom { artifact: "", modules: [], unread: [], more_unread: 0, named: false }
     let open: Vec<Tag> = []
     let value = Value { wanted: .Nothing, depth: 0, line: 0, text: [], broken: false }
     let lines = Lines { counted: 0, line: 1 }

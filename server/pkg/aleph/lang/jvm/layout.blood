@@ -8,6 +8,8 @@ namespace aleph.lang.jvm
 /// The most modules a repository may have. Each becomes elements, and a few small settings files can
 /// name millions.
 priv const MAX_MODULES: u64 = 10_000
+/// The most entries `Layout.unread` has, the one that says how many more lines there are included.
+const MAX_UNREAD: u64 = 1_000
 
 /// A build file whose text is read: a Gradle settings file or a pom.
 pub struct SettingsFile {
@@ -57,7 +59,8 @@ pub struct Layout {
     pub source_sets: Vec<SourceSet>,
     /// One for each source, in the order they were given.
     pub placements: Vec<Placement>,
-    /// What in the settings files and poms could not be read, as `path:line`.
+    /// What in the settings files and poms could not be read, as `path:line`. When that is not all
+    /// of it, the last entry says how many more lines there are.
     pub unread: Vec<str>,
 }
 
@@ -75,14 +78,34 @@ pub fn is_build_file(path: str) -> bool {
 
 /// Whether the file is a Maven project, which its directory and its text both say something about.
 /// One among the sources or resources of a set is test data or a template.
-pub fn is_pom_file(path: str) -> bool { last_part(path) == "pom.xml" && !inside_a_source_set(path) }
+pub fn is_pom_file(path: str) -> bool {
+    last_part(path) == "pom.xml" && !inside_a_source_set(path) && !below_src_it(path)
+}
 
-/// A source set is for tests when its name says so, as `test`, `it`, `jvmTest`, `integrationTests`,
+/// A source set is for tests when its name says so, as `test`, `jvmTest`, `integrationTests`,
 /// `smoke-test` or `testFixtures` do. `testing` is just a word.
 priv fn is_test_name(name: str) -> bool {
-    if name == "test" || name == "it" || name.ends_with("Test") || name.ends_with("Tests") || name.ends_with("-test") { return true }
+    if name == "test" || name.ends_with("Test") || name.ends_with("Tests") || name.ends_with("-test") { return true }
     let bytes: [u8] = name
     name.starts_with("test") && bytes.len() > 4 && bytes[4] >= 'A' && bytes[4] <= 'Z'
+}
+
+/// Whether the set `src/<name>`, which holds sources, is for tests. `it` is where Maven's
+/// integration tests are, but only over sources or resources: it is also a package, as the Italian
+/// ones start.
+priv fn is_test_set(name: str) -> bool { name == "it" || is_test_name(name) }
+
+priv fn is_source_kind(kind: str) -> bool {
+    kind == "kotlin" || kind == "java" || kind == "groovy" || kind == "resources"
+}
+
+/// Maven's invoker plugin keeps the projects it tries a plugin on below `src/it/`.
+priv fn below_src_it(path: str) -> bool {
+    let parts = path.split("/")
+    for at in 0..parts.len() {
+        if parts[at] == "src" && at + 2 < parts.len() && parts[at + 1] == "it" { return true }
+    }
+    false
 }
 
 priv fn slice_of(text: str, from: u64, to: u64) -> str {
@@ -144,7 +167,8 @@ priv fn set_at(parts: Vec<str>, from: u64) -> Option<str> {
 priv fn in_test_set(path: str) -> bool {
     let parts = path.split("/")
     for at in 0..parts.len() {
-        if parts[at] == "src" && at + 2 < parts.len() && is_test_name(parts[at + 1]) { return true }
+        if parts[at] != "src" || at + 2 >= parts.len() { continue }
+        if is_test_name(parts[at + 1]) || (is_test_set(parts[at + 1]) && is_source_kind(parts[at + 2])) { return true }
     }
     false
 }
@@ -155,8 +179,7 @@ priv fn inside_a_source_set(path: str) -> bool {
     let parts = path.split("/")
     for at in 0..parts.len() {
         if parts[at] != "src" || at + 3 >= parts.len() { continue }
-        let kind = parts[at + 2].clone()
-        if kind == "kotlin" || kind == "java" || kind == "groovy" || kind == "resources" { return true }
+        if is_source_kind(parts[at + 2]) { return true }
         if is_test_name(parts[at + 1]) { return true }
     }
     false
@@ -175,6 +198,29 @@ priv struct PomFile {
     pom: Pom,
 }
 
+/// What of the build files is not followed: the first of it, and how many lines there are.
+priv struct Unread {
+    said: Vec<str>,
+    lines: u64,
+}
+
+/// An entry is only put together when it is kept.
+priv fn unread_line(mut unread: Unread, path: str, line: u64) {
+    if unread.said.len() < MAX_UNREAD { unread.said.push("$path:$line") }
+    unread.lines += 1
+}
+
+/// What `Layout.unread` holds.
+priv fn entries_of(unread: Unread) -> Vec<str> {
+    let out = unread.said.clone()
+    if unread.lines > out.len() {
+        out.truncate(MAX_UNREAD - 1)
+        let more = unread.lines - out.len()
+        out.push("and $more more")
+    }
+    out
+}
+
 priv struct Build {
     directory: str,
     /// The settings file that counts here.
@@ -183,7 +229,7 @@ priv struct Build {
 }
 
 /// The settings files that count, one for each directory: Gradle takes `settings.gradle` first.
-priv fn builds_of(settings: [SettingsFile], mut unread: Vec<str>) -> Vec<Build> {
+priv fn builds_of(settings: [SettingsFile], mut unread: Unread) -> Vec<Build> {
     let chosen: std.BTreeMap<str, u64> = std.BTreeMap.new()
     for i in 0..settings.len() {
         let path = settings[i].path.clone()
@@ -200,7 +246,7 @@ priv fn builds_of(settings: [SettingsFile], mut unread: Vec<str>) -> Vec<Build> 
     for entry in chosen.entries_cloned() {
         let file = entry.1
         let read = read_settings(settings[file].path, settings[file].text)
-        for line in read.unread { unread.push("${settings[file].path}:$line") }
+        for line in read.unread { unread_line(mut unread, settings[file].path, line) }
         out.push(Build { directory: entry.0.clone(), file: settings[file].path.clone(), settings: read })
     }
     out
@@ -221,7 +267,7 @@ priv fn directory_name(directory: str) -> str {
 }
 
 /// The projects one build includes, with the ones their paths pass through, as Gradle makes them.
-priv fn add_included(build: Build, mut modules: std.BTreeMap<str, Draft>, mut unread: Vec<str>) {
+priv fn add_included(build: Build, mut modules: std.BTreeMap<str, Draft>, mut unread: Unread) {
     let moved: std.BTreeMap<str, str> = std.BTreeMap.new()
     for entry in build.settings.directories {
         if moved.contains(entry.0) {
@@ -243,7 +289,8 @@ priv fn add_included(build: Build, mut modules: std.BTreeMap<str, Draft>, mut un
             if directory is .Some(at) {
                 add_module(mut modules, at, part, .Gradle, project)
             } else {
-                unread.push("${build.file}: $project is outside the repository")
+                if unread.said.len() < MAX_UNREAD { unread.said.push("${build.file}: $project is outside the repository") }
+                unread.lines += 1
             }
         }
     }
@@ -263,28 +310,17 @@ priv fn project_of(builds: std.BTreeSet<str>, directory: str) -> str {
     }
 }
 
-/// What a `<module>` of a pom names. Every pom makes its module by itself, so this only reports what
-/// is not followed: a directory with no pom to read, and a project file of another name, whose
-/// directory still is a module.
-priv fn follow(
-    from: PomFile, listed: PomModule, projects: std.BTreeMap<str, Option<u64>>, mut modules: std.BTreeMap<str, Draft>,
-    mut unread: Vec<str>,
-) {
-    if resolved(from.directory, listed.written) is .Some(at) {
-        if projects.contains(at) || (last_part(at) == "pom.xml" && projects.contains(directory_of(at))) { return }
-        let directory = directory_of(at)
-        // A `pom.xml` that is named and not there makes nothing.
-        let is_other_file = at.ends_with(".xml") && last_part(at) != "pom.xml"
-        if is_other_file && !inside_a_source_set(under(directory, "pom.xml")) {
-            add_module(mut modules, directory, directory_name(directory), .Maven, "")
-        }
-    }
-    unread.push("${from.path}:${listed.line}")
+/// Whether what a `<module>` of a pom names is there to be read: a directory with a pom, or that
+/// pom itself. Every pom makes its module by itself, so what is listed only says what is not
+/// followed, a project file of another name included: it makes no module.
+priv fn is_followed(base: str, written: str, projects: std.BTreeMap<str, Option<u64>>) -> bool {
+    let .Some(at) = resolved(base, written) else { return false }
+    projects.contains(at) || (last_part(at) == "pom.xml" && projects.contains(directory_of(at)))
 }
 
 /// The Maven projects: one for each directory with a pom, named by the `artifactId` of its text.
 /// A pom with no text, being too large to be given, is named by its directory.
-priv fn add_projects(settings: [SettingsFile], paths: [str], mut modules: std.BTreeMap<str, Draft>, mut unread: Vec<str>) {
+priv fn add_projects(settings: [SettingsFile], paths: [str], mut modules: std.BTreeMap<str, Draft>, mut unread: Unread) {
     // Each directory with a pom, and which of those read is its.
     let projects: std.BTreeMap<str, Option<u64>> = std.BTreeMap.new()
     let poms: Vec<PomFile> = []
@@ -309,14 +345,20 @@ priv fn add_projects(settings: [SettingsFile], paths: [str], mut modules: std.BT
         add_module(mut modules, directory, name, .Maven, "")
     }
     for i in 0..poms.len() {
-        for line in poms[i].pom.unread { unread.push("${poms[i].path}:$line") }
-        for listed in poms[i].pom.modules { follow(poms[i], listed, projects, mut modules, mut unread) }
+        let lines = poms[i].pom.unread.clone()
+        let more = poms[i].pom.more_unread
+        for listed in poms[i].pom.modules {
+            if is_followed(poms[i].directory, listed.written, projects) { continue }
+            if lines.len() < MAX_POM_UNREAD { lines.push(listed.line) } else { more += 1 }
+        }
+        for line in lines { unread_line(mut unread, poms[i].path, line) }
+        unread.lines += more
     }
 }
 
 /// Gradle's modules first: a directory that both tools build keeps its Gradle name.
 priv fn modules_of(
-    builds: Vec<Build>, settings: [SettingsFile], paths: [str], mut unread: Vec<str>,
+    builds: Vec<Build>, settings: [SettingsFile], paths: [str], mut unread: Unread,
 ) -> std.BTreeMap<str, Draft> {
     let modules: std.BTreeMap<str, Draft> = std.BTreeMap.new()
     for build in builds { add_module(mut modules, build.directory, root_name(build), .Gradle, ":") }
@@ -357,15 +399,15 @@ pub struct BuildCheck {
     /// the limit.
     pub too_many_modules: bool,
     /// The lines of settings files and poms that are not followed, those naming a project outside
-    /// the repository included: as many as `layout` says in `unread`.
+    /// the repository included: all of them, of which `layout` says the first in `unread`.
     pub unfollowed: u64,
 }
 
 pub fn check_build(settings: [SettingsFile], paths: [str]) -> BuildCheck {
-    let unread: Vec<str> = []
+    let unread = Unread { said: [], lines: 0 }
     let builds = builds_of(settings, mut unread)
     let modules = modules_of(builds, settings, paths, mut unread)
-    BuildCheck { too_many_modules: modules.len() > MAX_MODULES, unfollowed: unread.len() }
+    BuildCheck { too_many_modules: modules.len() > MAX_MODULES, unfollowed: unread.lines }
 }
 
 /// Lays out a repository. `settings` are the files `is_settings_file` and `is_pom_file` name, with
@@ -373,8 +415,10 @@ pub fn check_build(settings: [SettingsFile], paths: [str]) -> BuildCheck {
 /// among them; `sources` are the files of the languages on this platform.
 pub fn layout(settings: [SettingsFile], paths: [str], sources: [str]) -> Layout {
     let out = Layout { modules: [], source_sets: [], placements: [], unread: [] }
-    let builds = builds_of(settings, mut out.unread)
-    let drafts = modules_of(builds, settings, paths, mut out.unread)
+    let unread = Unread { said: [], lines: 0 }
+    let builds = builds_of(settings, mut unread)
+    let drafts = modules_of(builds, settings, paths, mut unread)
+    out.unread = entries_of(unread)
     let index: std.BTreeMap<str, u64> = std.BTreeMap.new()
     for entry in drafts.entries_cloned() {
         let directory = entry.0.clone()
@@ -395,7 +439,7 @@ pub fn layout(settings: [SettingsFile], paths: [str], sources: [str]) -> Layout 
         let set = known ?? out.source_sets.len()
         if known is .None {
             sets.insert(key, set)
-            let is_test = !is_loose && is_test_name(name)
+            let is_test = !is_loose && is_test_set(name)
             out.source_sets.push(SourceSet { module, name, directory, is_loose, is_test })
         }
         out.placements.push(Placement { set, is_test: out.source_sets[set].is_test || in_test_set(path) })

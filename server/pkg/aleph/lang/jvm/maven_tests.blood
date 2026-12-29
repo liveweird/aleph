@@ -89,7 +89,7 @@ priv fn written_modules(pom: Pom) -> Vec<str> {
 
 /// Whether nothing of the file was taken, and `line` is said.
 priv fn is_refused(pom: Pom, line: u64) -> bool {
-    pom.artifact == "" && pom.modules.len() == 0 && pom.unread == [line]
+    pom.artifact == "" && pom.modules.len() == 0 && pom.unread == [line] && pom.more_unread == 0
 }
 
 test "poms of three real shapes are read in full" {
@@ -231,9 +231,41 @@ test "deep nesting, floods of modules and oversized poms are refused or cut shor
     let within = MAX_NESTING - 1
     assert read_pom("<project>${"<a>".repeat(within)}${"</a>".repeat(within)}</project>").unread.len() == 0
     let many = read_pom("<project><modules>${"<module>m</module>".repeat(58_000)}</modules></project>")
-    assert many.modules.len() == MAX_LISTED && many.unread.len() == 58_000 - MAX_LISTED
+    assert many.modules.len() == MAX_LISTED
+    assert many.unread.len() == MAX_POM_UNREAD && many.more_unread == 58_000 - MAX_LISTED - MAX_POM_UNREAD
+    let empty = read_pom("<project><modules>${"<module/>".repeat(116_000)}</modules></project>")
+    assert empty.modules.len() == 0 && empty.unread.len() == MAX_POM_UNREAD
+    assert empty.more_unread == 116_000 - MAX_POM_UNREAD
     assert is_refused(read_pom("<project><modules>${"<module>".repeat(120_000)}"), 1)
     assert is_refused(read_pom("<project>${"<!--".repeat(200_000)}"), 1)
     assert is_refused(read_pom("<project><artifactId>${"&".repeat(1_000_000)}"), 1)
     assert is_refused(read_pom(pom_of("<!--${"x".repeat(MAX_SETTINGS_BYTES)}-->")), 1)
+}
+
+test "a value with a character that cannot be seen or that reorders text is unread" {
+    for value in [
+        "shop&#10;x", "abc&#x202E;fed", "a&#9;b", "a&#x85;b", "a&#x200B;b", "a\u{1B}b", "a\u{2028}b", "a\nb",
+        "<![CDATA[a\u{2066}b]]>",
+    ] {
+        let pom = read_pom(pom_of("<artifactId>$value</artifactId>\n<modules><module>$value</module></modules>"))
+        assert pom.artifact == "" && pom.modules.len() == 0 && pom.unread.len() == 2
+    }
+    let sources = read_pom(pom_of("<build><sourceDirectory>src/m\u{1B}in/java</sourceDirectory></build>"))
+    assert sources.unread == [2]
+    // Around a value they are only space, and a joiner is part of a script.
+    let joined = read_pom(pom_of("<artifactId>\n\ta\u{200D}b\r\n</artifactId>"))
+    assert joined.artifact == "a\u{200D}b" && joined.unread.len() == 0
+}
+
+test "test sources are in a set that is taken for tests" {
+    for usual in ["src/test/java", "src/it/java", "src/integrationTest/kotlin", "src/testFixtures/java", "src/smoke-test/java"] {
+        let pom = read_pom(pom_of("<build><testSourceDirectory>$usual</testSourceDirectory></build>"))
+        assert pom.unread.len() == 0
+    }
+    for other in ["src/tests/java", "src/main/java", "src/testing/kotlin"] {
+        let tests = read_pom(pom_of("<build><testSourceDirectory>$other</testSourceDirectory></build>"))
+        assert tests.unread == [2]
+        let main = read_pom(pom_of("<build><sourceDirectory>$other</sourceDirectory></build>"))
+        assert main.unread.len() == 0
+    }
 }
