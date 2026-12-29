@@ -3,11 +3,14 @@ namespace aleph.lang.java
 /// The corpus is beside this package; a test starts in the workspace root.
 priv const CORPUS: str = "pkg/aleph/lang/java/testdata"
 
-priv const FILES: [str; 26] = [
-    "annotations", "anonymous", "broken", "change_base", "change_code", "change_comments", "change_imports",
-    "change_layout", "change_names", "change_other", "change_text", "change_type", "enums", "flow", "generated",
-    "generated_annotation", "initializers", "kinds", "members", "modern", "module-info", "package-info", "records",
-    "reformatted", "repeated", "signatures",
+priv const FILES: [str; 44] = [
+    "across_calls_j2k", "across_java", "annotations", "anonymous", "broken", "change_base", "change_code",
+    "change_comments", "change_imports", "change_layout", "change_names", "change_other", "change_text",
+    "change_type", "enums", "flow", "generated", "generated_annotation", "initializers", "kinds", "members", "modern",
+    "module-info", "names_base", "names_forms", "names_gaps", "names_generics", "names_jdk", "names_members", "names_overloads",
+    "names_overloads_far", "names_records_enums", "names_refs", "names_scope", "names_shadow",
+    "names_static", "names_static_use",
+    "names_types", "names_unwritten", "package-info", "records", "reformatted", "repeated", "signatures",
 ]
 
 /// The facts of one corpus file, from the stream the parser wrote for it.
@@ -91,7 +94,8 @@ priv fn import_rows(facts: aleph.core.FileFacts) -> Vec<str> {
     let out: Vec<str> = []
     for i in facts.imports {
         let star = if i.is_wildcard { ".*" } else { "" }
-        out.push("${i.line} ${std.text.join(i.path, ".")}$star")
+        let members = if i.is_static { "static " } else { "" }
+        out.push("${i.line} $members${std.text.join(i.path, ".")}$star")
     }
     out
 }
@@ -120,7 +124,8 @@ test "types, callables and values of every kind are read with what they say of t
             "41-42 annotation_type Audited <  [Namespace Abstract]",
         ]
         assert import_rows(facts) == [
-            "4 java.util.List", "5 java.util.*", "6 java.util.Objects.requireNonNull", "7 shop.money.Money.*",
+            // One member, and all members of a type, are told from a type and from all of a package.
+            "4 java.util.List", "5 java.util.*", "6 static java.util.Objects.requireNonNull", "7 static shop.money.Money.*",
         ]
     }
 }
@@ -443,6 +448,19 @@ test "laying a file out anew and writing comments changes no key and no signatur
     }
 }
 
+test "a receiver written as a parameter is none, in the signature as in the shape" {
+    provide { std.sys.SystemFs } {
+        // `<T> T same(@Deprecated Forms this, T value)` takes one argument.
+        let found: u64 = 0
+        for d in sample("names_forms")?.declarations {
+            if d.name != "same" { continue }
+            assert written(d.signature) == "<T> (T) : T"
+            found += 1
+        }
+        assert found == 1
+    }
+}
+
 test "every element kind of the table but the file is read from the corpus" {
     provide { std.sys.SystemFs } {
         let found: std.BTreeSet<str> = std.BTreeSet.new()
@@ -453,13 +471,18 @@ test "every element kind of the table but the file is read from the corpus" {
     }
 }
 
-test "every file of the corpus gives sound facts, and none has a name it refers to" {
+test "every file of the corpus gives sound facts, a shape for each declaration and the names it refers to" {
     provide { std.sys.SystemFs } {
+        let silent: Vec<str> = []
         for name in FILES {
             let facts = sample(name)?
             assert "$name ${findings(facts)}" == "$name []"
-            assert facts.references.len() == 0 && facts.shapes.len() == 0 && facts.types.len() == 0
+            assert facts.shapes.len() == facts.declarations.len()
+            if facts.references.len() == 0 { silent.push(name.clone()) }
         }
+        // One file writes nothing but a value of a basic type, the other only what a module requires,
+        // which is not read.
+        assert std.text.join(silent, " ") == "generated module-info"
     }
 }
 
@@ -500,10 +523,22 @@ test "a file that was not read says so" {
     }
 }
 
-test "a tree the grammar would never give is read without a trap, into sound facts" {
-    provide { std.sys.SystemFs } {
-        for name in FILES {
-            for step in 1..24 { assert "$name ${findings(read_as(name, step * 13)?)}" == "$name []" }
-        }
+/// Every file of one half of the corpus, with its symbols moved in every way tried.
+priv fn expect_sound_however_moved(half: u64) needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
+} {
+    for i in 0..FILES.len() {
+        if i % 2 != half { continue }
+        let name = FILES[i]
+        for step in 1..24 { assert "$name ${findings(read_as(name, step * 13)?)}" == "$name []" }
     }
+}
+
+// Two tests and not one: together they take longer than a test may.
+test "a tree the grammar would never give is read without a trap, into sound facts" {
+    provide { std.sys.SystemFs } { expect_sound_however_moved(0)? }
+}
+
+test "a tree the grammar would never give is read without a trap, the other half of the corpus too" {
+    provide { std.sys.SystemFs } { expect_sound_however_moved(1)? }
 }

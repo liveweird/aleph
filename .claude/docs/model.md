@@ -495,9 +495,11 @@ depends on. This counts elements, not places: a helper called forty times from o
   were all unread, but that holds a module that was read, says 0 and not NULL. This way a root that only holds other
   modules has a value, by which a reader tells that the revision was measured. **0** says that something of the element
   was read and nothing was found.
-- **A language whose names are not read** (it declares no kind of dependency: Java, so far) has neither number for any
+- **A language whose names are not read** (it declares no kind of dependency; no shipped one, now that Java's are read) has neither number for any
   of its elements: nothing could have been found to use them. A package or module that holds only such has none; one
   that also holds another language shows that one's numbers, a lower bound.
+- **Two languages in one repository** are counted together: a Java class that only Kotlin uses is used. The kind of such
+  a dependency is one of the language it is written in, and follows what it reaches and not how it is written.
 - **A lower bound.** A name that stayed unresolved joins nothing, so both numbers can be short: the element's
   `unresolved` says by how much at most for fan-out, and the revision's share of resolved names is all there is for
   fan-in. A file whose references were not read lowers the fan-in of what it uses.

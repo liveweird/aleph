@@ -61,7 +61,9 @@ pub fn Resolver.resolve(mut r: Resolver, facts: aleph.core.FileFacts, at: u64) -
     }
     let loaded = r.table.load(facts, file)
     r.work.start_file(facts.references.len(), loaded.terms)
-    r.outside.start_file(facts)
+    let library = r.table.files[file].library
+    let no_values = library < r.table.libraries.len() && r.table.libraries[library].types_are_no_values
+    r.outside.start_file(facts, library, no_values)
     // Where the links of each reference start and end, as they are not found in their order.
     let found: Vec<aleph.core.Link> = []
     let spans: Vec<(u64, u64)> = []
@@ -179,9 +181,12 @@ priv fn look_up(
         return callee(t, mut w, id).0
     }
     if use_as == .CallableRef {
+        // A name with nothing before it is that of a type, whose constructors are meant.
+        if sort == .Name && is_phased(t, loaded.file) { return constructor_of(t, mut w, id, reference_call()) }
         if sort == .Member {
             let base = of_type(t, mut w, t.terms[id].of)
             let hit = member_name(t, mut w, name, reference_to(t, id), true, base, scope)
+            if is_phased(t, loaded.file) { return callable_or_type(t, mut w, id, base, hit) }
             if !is_empty(hit) && hit.inside is .None && hit.reason is .None { return hit }
             return member_name(t, mut w, name, reference_call(), false, base, scope)
         }
@@ -191,6 +196,7 @@ priv fn look_up(
         return if value.reason is .Some(_) { hit } else { value }
     }
     if sort == .Member {
+        if t.terms[id].or_plain { return constant_or_name(t, mut w, id) }
         let base = of_type(t, mut w, t.terms[id].of)
         return member_name(t, mut w, name, reference_call(), false, base, scope)
     }
@@ -261,7 +267,7 @@ priv fn link_symbol(
         },
         .CallableRef => link(
             mut links, at, target,
-            if is_type(t, s) {
+            if is_type(t, s) || t.symbols[s].form == .Constructor {
                 type_kind
             } else if t.symbols[s].category is .Value {
                 value_kind
@@ -284,12 +290,12 @@ priv fn link_holder(facts: aleph.core.FileFacts, at: u64, holder: u64, mut links
 }
 
 priv fn link_outside(
-    mut x: Externals, facts: aleph.core.FileFacts, at: u64, full: str, sure: bool,
+    t: Table, mut x: Externals, facts: aleph.core.FileFacts, at: u64, full: str, sure: bool,
     mut links: Vec<aleph.core.Link>,
 ) {
     let use_as = facts.references[at].use_as
     let certainty: aleph.core.Certainty = if sure { .Exact } else { .Candidate }
-    let is_value = reads_value(x, facts, at, full)
+    let is_value = reads_value(t, x, facts, at, full)
     if is_value {
         let _ = x.read.insert(full.clone())
     } else {
@@ -307,15 +313,20 @@ priv fn link_outside(
             link(mut links, at, target, facts.references[at].value_kind, certainty)
             link(mut links, at, target, kind, certainty)
         },
+        .Value => {
+            let names_type = !is_value && x.types_are_no_values
+            link(mut links, at, target, if names_type { facts.references[at].type_kind.clone() } else { kind }, certainty)
+        },
         _ => link(mut links, at, target, kind, certainty),
     }
 }
 
 /// Whether the reference reads a value from outside. A capitalized name that something else is
 /// named after is taken for the type or object it usually is, unless it is written as a constant.
-priv fn reads_value(x: Externals, facts: aleph.core.FileFacts, at: u64, full: str) -> bool {
+priv fn reads_value(t: Table, x: Externals, facts: aleph.core.FileFacts, at: u64, full: str) -> bool {
     let use_as = facts.references[at].use_as
     if !(use_as == .Value || use_as == .Write || use_as == .Update) { return false }
+    if x.types.contains(full) || (x.types_are_no_values && t.declared.contains("${x.library} $full")) { return false }
     let parts = full.split(".")
     if parts.len() == 0 { return true }
     let last = parts[parts.len() - 1]
@@ -352,7 +363,7 @@ priv fn settle(
             for i in 0..hit.outside.len() {
                 if count + i >= aleph.core.MAX_CANDIDATES { break }
                 let full = hit.outside[i].clone()
-                link_outside(mut x, facts, at, full, false, mut links)
+                link_outside(t, mut x, facts, at, full, false, mut links)
             }
             return done(.Candidate)
         }
@@ -375,7 +386,7 @@ priv fn settle(
     if hit.outside.len() > 0 {
         for i in 0..hit.outside.len() {
             let full = hit.outside[i].clone()
-            link_outside(mut x, facts, at, full, hit.sure && hit.outside.len() == 1, mut links)
+            link_outside(t, mut x, facts, at, full, hit.sure && hit.outside.len() == 1, mut links)
         }
         return done(.External)
     }
@@ -420,9 +431,10 @@ priv fn resolve_import(
     if i >= facts.imports.len() { return missed(.NotFound) }
     let full = std.text.join(facts.imports[i].path, ".")
     let is_wildcard = facts.imports[i].is_wildcard
+    let is_static = facts.imports[i].is_static
     let file = loaded.file
     let kind = facts.references[at].kind.clone()
-    if is_wildcard {
+    if is_wildcard && !is_static {
         let packages = package_elements_of(t, full, file)
         if packages.len() == 1 {
             link(mut links, at, packages[0], kind, .Exact)
@@ -435,7 +447,9 @@ priv fn resolve_import(
         }
     }
     let want: Want = if is_wildcard { .Types } else { .Any }
-    let found = full_name(t, mut w, full, file, want, any_call())
+    w.site = .None
+    let named = Imported { full: full.clone(), is_static: is_static && !is_wildcard }
+    let found = imported_name(t, mut w, named, file, want, any_call())
     if w.exhausted() { return missed(.TooMany) }
     if found.repository {
         // Past a bound or in a circle nothing is certain.
@@ -445,10 +459,10 @@ priv fn resolve_import(
     // A wildcard names a package or a type; any other import that is no type names a function or a
     // value, and how the file uses it says which.
     let parts = facts.imports[i].path.len()
-    let is_value = !is_wildcard
+    let is_value = !is_wildcard && !x.types.contains(full)
         && (x.read.contains(full)
             || (!x.used.contains(full) && parts > 0 && constant_shaped(facts.imports[i].path[parts - 1])))
-    let target = outside_element(mut x, full, is_value, is_wildcard)
+    let target = outside_element(mut x, full, is_value, is_wildcard && !is_static)
     link(mut links, at, target, kind, .Exact)
     done(.External)
 }

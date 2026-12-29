@@ -364,6 +364,43 @@ The machine was busy with other work, so the times are upper bounds.
 constructors in a record of 255 components 20 s for the job. The type is now worked out once for all names, and only the
 first compact constructor takes the components: 0.4 s and 0.3 s to read.
 
+## Java names on real code (2026-12-29)
+
+**Against javac.** `javac` of the JDK 21 read each project without its libraries and told what each name means that it could
+tell. What it says of the project's own declarations was compared with Aleph's links. Here are the names it told and
+the share of them that Aleph names exactly:
+
+| | Names | Types | Calls | Fields | Constructors | Imports |
+|---|---|---|---|---|---|---|
+| Spring PetClinic | 988 | 94.1% | 83.2% | 100% | 100% of 6 | 100% |
+| Quarkus super heroes | 6,131 | 99.5% | 97.3% | 98.8% | 9 of 10 | 100% |
+| DGS framework | 1,153 | 94.7% | 77.9% | 94.9% | 16 of 29 | 97.3% |
+| Apollo | 55,215 | 99.6% | 94.1% | 99.9% | 99.2% | 99.2% |
+| Conductor | 175,314 | 98.3% | 93.0% | 99.6% | 88.9% | 93.4% |
+
+**No exact link is known to be wrong.** In 34 places of the five `javac` names another declaration. The 2 of Apollo were read,
+and Aleph is right. The 32 of Conductor are of two sorts, of which some were read: overloads that take a type of a library
+that `javac` did not have, and classes without a name, where it names the class and Aleph the constructor. 24 links of Conductor that only Aleph has, picked by chance, are right when read. What this cannot show: names that
+`javac` itself cannot tell without the libraries, what Lombok would write, and two files of Conductor on which it fails. Nor
+does it show what these projects do not write: a review of the code found a dozen ways to a wrong exact link that the comparison
+had not shown, such as a protected constructor of another package beside a public one. They are mended and pinned by tests.
+
+**Read or written.** At all 61,918 uses of a field that could be compared, line by line, Aleph says read, written or both as
+`javac` does. The comparison was added after a test had found that `this.x = x` on a final field counted as a read: 665
+places in Apollo and 1,193 in Conductor.
+
+What is not exact is mostly a value taken from a list or a stream (`tasks.get(0).getId()`, `t -> t.getId()`), which is an
+unknown receiver. Then come classes that exist in two modules (candidates), types of the own package inside a class that
+extends a framework type (candidates), and what Lombok writes (on the type). Of the constructors most that are missing are
+called by enum constants, which is not read.
+
+**Kotlin beside it.** Komga, Toadie, Flow and Lettuce were indexed before and after: every row of elements, dependencies
+and unresolved names is the same. In the DGS framework 1,069 unresolved rows of Kotlin went, and the links to Java
+that were read are right. 21 came: getters and elements of annotations that Kotlin reads as properties.
+
+**Time.** With the history already read, the job took 8 and 14 s for Apollo and 20 and 36 s for Conductor in two runs, by how
+busy the machine was. Memory was not measured.
+
 ## The history of real projects (2026-12-27)
 
 A copy of a database with the three projects in it, upgraded and indexed twice in a Compose stack of its own (release

@@ -6,8 +6,7 @@ two files that only put platforms together and say what one must answer (`plugin
 `plugins/toolbox.blood`): `server/scripts/check-core-neutral.sh`, part of `make lint`, fails when one of these does.
 Tests outside the core may.
 
-**Built**: the vocabulary and the rules that check it, the reader of the syntax stream, two platforms and three languages,
-one of which, `java`, reads no names yet.
+**Built**: the vocabulary and the rules that check it, the reader of the syntax stream, two platforms and three languages.
 Everything under "Planned" is a design, not code.
 
 ## Roles
@@ -21,8 +20,8 @@ Everything under "Planned" is a design, not code.
 A language or a platform ends in one root; a framework may span several. Only a language claims file extensions.
 
 Shipped: the platforms `jvm` and `ecma`, the languages `java` and `kotlin` on the first, and `typescript`, which is
-JavaScript too, on the second. Rust, Spring and the dependency kinds of Java exist only as test data in
-`server/pkg/aleph/plugins`, so that the vocabulary is not fitted to Kotlin alone.
+JavaScript too, on the second. Rust and Spring exist only as test data in `server/pkg/aleph/plugins`, so that the
+vocabulary is not fitted to the languages shipped.
 
 ## The declaration
 
@@ -142,7 +141,7 @@ plugins that share a root, so `java.module` and `rust.module` may differ. The re
 - Following containers from any kind reaches one that can sit at the top.
 
 `server/pkg/aleph/plugins/conformance_tests.blood` runs the same rules over the shipped plugins and, together with them,
-the dependency kinds of Java and the Rust and Spring fixtures. It also requires that every category has some plugin's construct.
+the Rust and Spring fixtures. It also requires that every category has some plugin's construct.
 
 ## From files to elements
 
@@ -185,7 +184,8 @@ can hold its kind: broken text can write one where the language allows none.
 
 An **export** is a name the file offers to others where the language has such a list: the name, and the declaration it is,
 the import it hands on, or neither. An **import** says with `binds` whether it brings a name into the file; `export .. from`
-does not. A language whose files see each other's names by their package leaves the exports empty.
+does not. With `is_static` it brings members of a type, not the type. A language whose files see each other's names by
+their package leaves the exports empty.
 
 A **reference** is a name that may become a dependency; see "From names to dependencies".
 
@@ -398,7 +398,7 @@ Three parties, one question each:
 - The **language** says what is written: a `Reference`, and the terms, written types, scopes and declaration heads
   (`Shape`) it points into. It decides nothing about what a name means.
 - The **platform** decides what it means: one symbol table and one lookup order for every language on it, so that Java
-  will share both with Kotlin and see Kotlin's declarations.
+  and Kotlin share both and see each other's declarations.
 - The **core** holds what every platform has to answer: the buckets, the certainties, the rows and the checks.
 
 A language also hands over `aleph.core.Library`, which is data: the names that need no import, what the functions of
@@ -465,11 +465,37 @@ the name is used and up to three dependency kinds. The use and what the target t
 | `Supertype` | a supertype | for a contract | for anything else | |
 | `Call` | `name(..)` | a callable | a type that is created | a value that is invoked |
 | `Value` | a read | a value | a type that is not a value | |
-| `Write` | an assignment | a value that can change | | one that cannot |
+| `Write` | an assignment | a value that can change | | one that cannot. In Java that is a write too: a constructor gives a final field its value |
 | `Update` | `+=`, `++` | also, when the value can change | | the read |
 | `CallableRef` | `::name` | a callable | a type | a value |
 
 Locals and parameters are not references. What a local was given is kept as a term, which is how its type is known.
+
+### What a language tells of its lookups
+
+Where languages differ in what a written name or call means, or in how one reaches what another declares, the difference
+is data, so that the platform names no language. Each default is what happens without the field. The JVM platform acts on
+all of these but `instance_name`; what one language does not see of another yet is under "Between Java and Kotlin".
+
+| Where | Field | Says |
+|---|---|---|
+| `Import` | `is_static` | It brings members of a type, not the type |
+| `CallShape` | `meant` | What the writing of the call allows: `Any` (a callable, a type that is created, a value that is invoked), `Callable` (only a callable, never a type or a value of that name) or `Type` (only a type that is created, by its constructors) |
+| `CallShape` | `from_below` | The call is made by what takes the type over, which may use a constructor marked for subtypes from another package |
+| `Term` | `or_plain` | For a member: the one of the type of `of` where that type has such an entry, else the plain name |
+| `Shape` | `read_by_call` | The value is also read by calling its name without arguments, which gives its own type |
+| `Library` | `phased` | A call is tried without converting values, then with, then with a variable number of arguments |
+| `Library` | `boxes` | A plain type and the type that wraps its values |
+| `Library` | `types_are_no_values` | The name of a type is never a value, so one from outside is used and not read, and an import that is not static names a type |
+| `Library` | `same_as` | What a type of the language is called on the platform: `plain`, and `boxed` where it is written as a type that also has no value |
+| `Library` | `subtypes_in_package` | What is marked for subtypes is also seen in its package, and by no one else |
+| `Library` | `through_holder` | What a file declares at its top that is no type is reached from another language through a holder |
+| `Library` | `outward_accessors`, `inward_accessors` | How a value is reached through callables from another language, and which callables of another language are read and assigned as values. Each is a `prefix`, whether it `writes`, and whether it `keeps` the prefix in the value's name |
+| `Library` | `instance_name` | The static value through which another language reaches the only instance of a type |
+
+The Java reader sets the first five, and Java's library `phased`, `boxes`,
+`subtypes_in_package` and `types_are_no_values`. Kotlin's library gives
+`same_as`, `through_holder` and the accessors, which are used only where a repository holds both languages.
 
 ### What `resolve` answers
 
@@ -599,6 +625,48 @@ each way is certain, the type above has no type arguments, and everything else b
 language as `Enum` is to an enum class, is above it too; else it, or the first, unsure. So is the type of the items of a
 collection made from several arguments, and whatever is taken from an unsure value.
 
+### Java's own rules on the JVM platform
+
+They hold for a library that is `phased`, by the language of the place and not of what is named.
+
+**Bare names.** Java searches type by type, from the inside out, and the innermost type that has a member of the name ends
+the search, whether or not it takes the arguments. A call never means a value or a type of that name, and `new T(..)`
+never a method. Static imports come after the types around: those by name, then the wildcards.
+
+**A type from outside around the place** may have a member of the name that nobody reads. What is found further out, in an
+outer type, the package or a wildcard import, is then a candidate, unless `answers` (for a type name `declares`) says that
+the type from outside lacks the name. Two things stay certain: what an import by name brings, a static one too, because
+the file imports it to use it; and a type in `java.lang` and the class's own name. Java's library has `answers` and
+`declares` for the JDK types that are commonly extended and for none of a framework.
+
+**Choosing among overloads.** Each argument is strict (the same type, a subtype, a wider plain type), loose (boxed or
+unboxed), unknown or impossible for its parameter. Callables that fit strictly come first, then those that fit loosely, then
+those with a variable number of arguments. One left is exact; of several that are fully known the most specific is; else
+the link goes to the type that holds them, or to each as a candidate. An array never refuses and never makes certain.
+
+**A member the build writes.** A type with a Lombok annotation that adds members is marked by the reader
+(`has_unwritten_members`). A name such a type does not declare is a `Container` link to it, and what it gives is unknown.
+Where a type it takes over declares the name, that one is a candidate, since the build may write a nearer one.
+
+**Protected.** A constructor marked so is seen from its package, from `super(..)` and from `new T(..) {}`, and by no other
+`new`. A member that is not static is seen from another package only through a value of the class of the place or one below.
+
+### Between Java and Kotlin
+
+| From | Seen | Not seen yet |
+|---|---|---|
+| Java, of Kotlin | Types, constructors, member functions and enum entries, by their names | Aliases (Java has no such name), extensions, what stands at the top of a file, properties and their accessors, `INSTANCE`, `internal` and `suspend` declarations |
+| Kotlin, of Java | Types, constructors, methods, visible fields, statics, enum constants and the components of a record | A getter or setter read or assigned as a property |
+
+What is not seen is `NotFound` and never a guess, and it leaves nothing further out certain: a bare Kotlin `title` in a
+class that extends a Java class with `getTitle()` is a candidate. A Java call that leaves out arguments with Kotlin
+defaults is possible, never certain.
+
+**One type under two names.** A type that passes between the languages is compared by its name on the platform
+(`same_as`): `kotlin.Int` is `int`, and `java.lang.Integer` where it may be null. A type without a row makes the
+answer "possible" and never "no". A Kotlin value that may be null is possible for a plain type (`int`), never certain: a
+check for null before the call is not followed. A repository of one language never uses any of this.
+
 ### The lookup of the `ecma` platform
 
 A name of a TypeScript or JavaScript file is one of these, in this order:
@@ -682,6 +750,8 @@ value counts a step of the file, and past the bound such a reference is `TooMany
 A file made to be expensive costs itself, never the run: steps per reference and per file, depth 48 for types of terms,
 64 supertypes, 24 levels of a written signature, 64 declarations of one name weighed (more make the name crowded), 8
 alias hops, 64 parameters and type parameters, 4 companions and 64 wildcard imports per file.
+For Java and between the languages: 8 overloads compared pairwise, 4 names of one platform type and 16 leading capitals in a
+getter's name.
 
 The references of a file are resolved from the outside in: those inside more functions that receive something come later.
 What such a function receives follows from a call a level further out, which is then remembered; taken from the inside
@@ -839,8 +909,7 @@ operators; functions written in place are passed functions. `??`, `?.`, `try`, `
 
 ### `java`: language, shipped, builds on `jvm`
 
-It reads `.java` files with one grammar: **what a file declares and how hard its code is to follow, and not yet what its
-names mean.**
+It reads `.java` files with one grammar.
 
 | Element kinds | Category |
 |---|---|
@@ -852,16 +921,36 @@ names mean.**
 A named type can be declared in a file, a type's body, a callable, a field's initialiser and an enum constant's
 arguments or body. An enum constant's body holds fields, methods and initialisers too.
 
-**No dependency kinds yet,** which says that the names of its files are not read:
+| Dependency kinds | Category |
+|---|---|
+| `java.imports` | Import |
+| `java.extends` | Inheritance |
+| `java.implements`, `.extends_interface` | Realization |
+| `java.field_type`, `.parameter_type`, `.return_type`, `.throws`, `.permits`, `.uses_type` | TypeUse |
+| `java.calls`, `.instantiates`, `.references_callable` | Call |
+| `java.reads`, `.writes` | Access |
+| `java.annotated_with` | Annotation |
 
-- Its files count as not read for references (`DEPENDENCIES_NOT_READ`), and what its elements use and are used by is
-  unmeasured, never 0. A package or module that also holds Kotlin shows the numbers of the Kotlin alone.
-- The JVM platform gives Kotlin no sight of it: a name in Kotlin that means something declared in Java is treated as
-  before Java was read, as something from outside.
+**What is named** (`lang/java/references.blood`):
+
+- `new T(..)` is `java.instantiates` with the constructor as its target, or the type where none is written or the package
+  stands before the name. `this(..)` and `super(..)` are `java.calls` of a constructor.
+- An anonymous class extends or implements the type it is made as, and the place that makes it instantiates that type.
+- `Outer` in `new Outer.Inner()`, `Outer.this` and `Outer.super` is a type use of its own.
+- A plain type (`int`) is a type from outside, as `String` is. An array is the use of the type of its items.
+- A pattern variable (`o instanceof T t`) is followed after `&&`, in the first branch of an `if` or `? :` that asks for it,
+  after an `if` that leaves otherwise, and in the guard and body of a `case`. Elsewhere, an `else` after a negated test
+  included, the name is doubted: it gives no read, and a call on it has an unknown receiver.
+
+**Not read as names:** the elements an annotation is given by name, the constructor that an enum constant calls, the
+implicit `super()`, labels, what a `module-info.java` says, and Javadoc.
+
+**What it is told of the JDK** (`lang/java/jdk.blood`, written by `make library-data` from the pinned image): the types of
+`java.lang` and nine more packages, what each takes over, and what the types that can be extended have.
 
 **What is declared** (`lang/java/declarations.blood`):
 
-- The package, and every import; that one is `static` is not kept. An import with text the grammar could not take, as
+- The package, and every import, with whether it is `static`. An import with text the grammar could not take, as
   `import module`, is left out.
 - A record's components are values of the record, and its compact constructor takes them, so that writing it out keeps
   its key.
@@ -881,18 +970,6 @@ statements before `super(..)` or `this(..)`, `import module`, and an annotation 
 `case x:` that falls through to the next is a case of its own, `case a, b` is one); every loop; `catch`; `break` and
 `continue` with a label; `&&` and `||`; lambdas are passed functions. `try`, `finally`, `synchronized`, `assert`,
 `yield`, a guard and `instanceof` report nothing, and nothing an annotation is given does.
-
-**Planned, and test data until then** (`plugins/fixture_java_tests.blood`):
-
-| Dependency kinds | Category |
-|---|---|
-| `java.imports` | Import |
-| `java.extends` | Inheritance |
-| `java.implements`, `.extends_interface` | Realization |
-| `java.field_type`, `.parameter_type`, `.return_type`, `.throws`, `.permits`, `.uses_type` | TypeUse |
-| `java.calls`, `.instantiates`, `.references_callable` | Call |
-| `java.reads`, `.writes` | Access |
-| `java.annotated_with` | Annotation |
 
 ### `rust`: test data only, its own root
 
@@ -980,9 +1057,11 @@ derived from.
 | TypeScript imports through `tsconfig.json` paths or by the name of a workspace package | none | `NotFound` | Neither file is read for it |
 | CommonJS (`require`, `module.exports`) | a call of a global | An external call | The dependency between the files |
 | TypeScript generic argument, conditional and mapped types | `uses_type`, `aliases` | The types they name | What they compute |
-| Java overloads that differ by argument types only | `java.method` | `Container`, the type that holds them | Which one; needs types of arguments |
-| Java static imports, inner-class visibility, checked exceptions | `java.imports`, `java.throws` | The same | The lookup order differs from Kotlin's where both see a name |
-| Java with Lombok or records | `java.class`, `.record` | Calls end at the type (`Container`) | What is generated is not declared |
+| Java overloads where the type of an argument is not known | `java.method` | `Container`, the type that holds them, or candidates | Which one |
+| Java value that comes out of a collection, a stream or another generic type from outside (`list.get(0).name()`, `x -> x.name()`) | none | An unresolved receiver | What the collection holds is not followed. It is most of what stays unresolved |
+| Java class below a framework type | none | Types of its own package are candidates in it | The framework type may declare a type of that name |
+| Java local taken into a class written in a method, where that class inherits a field of the same name | none | The local | Java means the field. No case in the projects tried |
+| Java with Lombok | `java.class` | Names it does not declare end at the type (`Container`) | What is generated is not declared |
 | Rust method call on a generic bound | `rust.calls` | The trait's method, else a candidate | Which `impl` runs |
 | Rust paths (`crate::`, `super::`), `use` trees and macro-made items | `rust.imports` | An import edge | A platform of its own: the JVM lookup order does not apply |
 | Kotlin override without written visibility | none | Unknown visibility | What it replaces says |
@@ -1044,8 +1123,8 @@ None of this exists in code. Each part lands with its first production caller.
 | Binding a plugin id to its functions | An `if` chain in `plugins/registry.blood` | Registry |
 
 A platform's symbol table is a concrete type wrapped in an enum in the registry, so no `dyn` is needed and a second
-platform adds a variant. A second JVM language adds its extractor and library data; the table and the lookup order get
-the rules that are its own (Java's order of imports, static members and overloads).
+platform adds a variant. Another JVM language adds its extractor and library data; the table and the lookup order get the
+rules that are its own, as data where they can.
 
 ## Adding a language or framework
 

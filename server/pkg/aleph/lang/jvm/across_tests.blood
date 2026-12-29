@@ -1,0 +1,493 @@
+namespace aleph.lang.jvm
+
+/// The library of a language with names of its own for the types that the strict one calls by the
+/// platform's: `soft.Int` is `int`, and `base.Integer` where there may be no value.
+priv fn soft_library() -> aleph.core.Library {
+    let library = aleph.core.Library.empty("toy.file")
+    for name in ["Int", "Long", "Word", "List", "FullList", "Any", "Rare", "Same"] {
+        library.types.push(aleph.core.Named { name: name.clone(), full: "soft.$name" })
+    }
+    library.own = "soft"
+    library.root = "soft.Any"
+    library.closed = ["soft.Int", "soft.Long", "soft.Word", "soft.List", "soft.FullList", "soft.Rare"]
+    library.final_types = ["soft.Int", "soft.Long", "soft.Word"]
+    library.wider = [aleph.core.Wider { name: "soft.FullList", also: ["soft.List"] }]
+    library.literals = [aleph.core.Wider { name: "soft.Int", also: ["soft.Long"] }]
+    library.generated = [
+        aleph.core.Generated { kind: "toy.type", modifier: "enum", names: [], supertypes: ["soft.Choice"] },
+    ]
+    for row in [
+        ("Int", "int", "base.Integer"), ("Long", "long", "base.Long"), ("Word", "base.String", ""), ("List", "base.List", ""),
+        ("FullList", "base.List", ""), ("Any", "base.Object", ""), ("Choice", "base.Choice", ""),
+    ] {
+        library.same_as.push(aleph.core.Same { name: "soft.${row.0}", plain: row.1.clone(), boxed: row.2.clone() })
+    }
+    library
+}
+
+priv fn both_libraries() -> Vec<aleph.core.Library> { [soft_library(), telling_library()] }
+
+/// A type `Tool` with a callable `go` for each of these lists of parameters, numbered from 1.
+priv fn tool_with(strict: bool, declared: Vec<str>) -> aleph.core.FileFacts {
+    let listed: Vec<(str, Option<u64>, str)> = [("toy.type", .None, "Tool")]
+    for _ in declared { listed.push(("toy.callable", .Some(0), "go")) }
+    let a = if strict { strict_file("Tool.x", "p", listed) } else { toy_file("Tool.x", "p", listed) }
+    for i in 0..declared.len() { takes_these(mut a, i + 1, words_of(declared[i])) }
+    a
+}
+
+/// What a call of `go` on a `Tool` of the other language means with these arguments.
+priv fn picked_across(strict_site: bool, declared: Vec<str>, given: str) -> str {
+    let user = if strict_site { strict_file("User.x", "p", []) } else { toy_file("User.x", "p", []) }
+    let tool = toy_term(mut user, .Typed, "", .None, 0)
+    user.terms[tool].type_ref = .Some(toy_type(mut user, "Tool", 0))
+    toy_call(mut user, "go", .Some(tool), 0)
+    passes(mut user, words_of(given), 0, if strict_site { aleph.core.Meant.Callable } else { .Any })
+    told_with(both_libraries(), [tool_with(!strict_site, declared), user])[0].clone()
+}
+
+test "a call of the strict language takes what another declares under the platform's names" {
+    assert picked_across(true, ["Int", "Word"], "int") == "Exact 1"
+    assert picked_across(true, ["Int", "Word"], "String") == "Exact 2"
+    // `Int?` is the wrapping type, and so taken only with a conversion.
+    assert picked_across(true, ["Int?", "Long"], "int") == "Exact 2"
+    assert picked_across(true, ["Int?", "Long?"], "Integer") == "Exact 1"
+    assert picked_across(true, ["Any", "Word"], "String") == "Exact 2"
+    assert picked_across(true, ["FullList<Int>", "Word"], "List<Integer>") == "Exact 1"
+}
+
+test "a call of a language with other names takes what the strict one declares under its own" {
+    assert picked_across(false, ["int", "String"], "Int") == "Exact 1"
+    assert picked_across(false, ["int", "String"], "Word") == "Exact 2"
+    assert picked_across(false, ["Integer", "Long"], "Long") == "Exact 2"
+    assert picked_across(false, ["List", "String"], "FullList") == "Exact 1"
+    assert picked_across(false, ["List", "String"], "List") == "Exact 1"
+    assert picked_across(false, ["Object"], "Word") == "Exact 1"
+}
+
+test "a type no row tells of may be anything in the other language, and never refuses" {
+    // `Rare` has no name on the platform; `Task` and `Number` have none in the soft language.
+    assert picked_across(true, ["Rare", "Int"], "int") == "Container 0"
+    assert picked_across(true, ["Rare", "Int"], "String") == "Exact 1"
+    assert picked_across(false, ["Task", "String"], "Int") == "Exact 1"
+    assert picked_across(false, ["Task", "Number"], "Int") == "Container 0"
+    assert picked_across(false, ["Number"], "Int") == "Exact 1"
+}
+
+test "what a declaration of another language gives has the name of the place that reads it" {
+    // `Maker.make` of the one gives a value that is passed to `Taker.go` of the other.
+    for strict_site in [true, false] {
+        let maker = if strict_site { toy_file("Maker.x", "p", [("toy.type", .None, "Maker"), ("toy.callable", .Some(0), "make"), ("toy.callable", .Some(0), "guess")]) } else {
+            strict_file("Maker.x", "p", [("toy.type", .None, "Maker"), ("toy.callable", .Some(0), "make"), ("toy.callable", .Some(0), "guess")])
+        }
+        maker.shapes[1].result = .Some(spelled(mut maker, if strict_site { "Word" } else { "String" }, 2))
+        maker.shapes[2].result = .Some(spelled(mut maker, if strict_site { "Rare" } else { "Number" }, 3))
+        let user = if strict_site { strict_file("User.x", "p", [("toy.type", .None, "Taker"), ("toy.callable", .Some(0), "go"), ("toy.callable", .Some(0), "go")]) } else {
+            toy_file("User.x", "p", [("toy.type", .None, "Taker"), ("toy.callable", .Some(0), "go"), ("toy.callable", .Some(0), "go")])
+        }
+        takes_these(mut user, 1, [if strict_site { "String" } else { "Word" }])
+        takes_these(mut user, 2, [if strict_site { "int" } else { "Int" }])
+        let expected: Vec<str> = []
+        for name in ["make", "guess"] {
+            let value = toy_term(mut user, .Typed, "", .None, 1)
+            user.terms[value].type_ref = .Some(toy_type(mut user, "Maker", 1))
+            let made = toy_term(mut user, .Call, name, .Some(value), 1)
+            toy_call(mut user, "go", .None, 1)
+            let shape = aleph.core.CallShape {
+                count: 1, named: [], has_lambda: false, type_arguments: [], first: .Some(made), result: .None,
+            }
+            let at = user.terms.len() - 1
+            user.terms[at].call = .Some(shape)
+            expected.push(if name == "make" { "Exact 1:1" } else { "Container 1:0" })
+        }
+        assert told_with(both_libraries(), [maker, user]) == expected
+    }
+}
+
+test "a member that replaces one of another language is the only one there is" {
+    for strict_below in [true, false] {
+        for one in [("Int", "int"), ("Int?", "Integer"), ("Word", "String"), ("FullList<Int>", "List<Integer>")] {
+            let base = tool_with(!strict_below, [if strict_below { one.0.clone() } else { one.1.clone() }])
+            let listed: Vec<(str, Option<u64>, str)> = [("toy.type", .None, "Below"), ("toy.callable", .Some(0), "go")]
+            let below = if strict_below { strict_file("Below.x", "p", listed) } else { toy_file("Below.x", "p", listed) }
+            below.shapes[0].supertypes = [toy_type(mut below, "Tool", 0)]
+            takes_these(mut below, 1, [if strict_below { one.1.clone() } else { one.0.clone() }])
+            toy_call(mut below, "go", .None, 1)
+            passes(mut below, ["?"], 1, if strict_below { aleph.core.Meant.Callable } else { .Any })
+            assert told_with(both_libraries(), [base, below]) == ["Exact 1:1"]
+        }
+    }
+}
+
+test "what a language says of its enumerations holds under the platform's names" {
+    // `base.Choice` is `base.Ordered` too; `Text` is a type that no enumeration is known not to be.
+    let level = toy_file("Level.x", "p", [("toy.type", .None, "Level")])
+    level.declarations[0].modifiers = ["enum"]
+    let user = strict_file("User.x", "p", [
+        ("toy.type", .None, "Taker"), ("toy.callable", .Some(0), "go"), ("toy.callable", .Some(0), "go"),
+    ])
+    let library = telling_library()
+    library.types.push(aleph.core.Named { name: "Ordered", full: "base.Ordered" })
+    takes_these(mut user, 1, ["Ordered"])
+    takes_these(mut user, 2, ["int"])
+    toy_call(mut user, "go", .None, 1)
+    passes(mut user, ["Level"], 1, .Callable)
+    assert told_with([soft_library(), library], [level, user]) == ["Exact 1:1"]
+}
+
+test "a repository of one language is read the same with the other's library beside it" {
+    let files: Vec<aleph.core.FileFacts> = [tool_with(false, ["Int", "Word", "Rare", "Any"])]
+    for given in ["Int", "Word", "Rare", "?", "FullList"] {
+        toy_call(mut files[0], "go", .None, 1)
+        passes(mut files[0], [given.clone()], 1, .Any)
+    }
+    assert told_with([soft_library()], files) == told_with(both_libraries(), files)
+    let table = Table.new(both_libraries())
+    let done = assemble(toy_plugins(), [], [], files)
+    let _ = table.add(files[0], aleph.core.categories_of(toy_plugins()), done.elements, done.files[0])
+    assert !table.mixed && !table.closed.contains("1 int")
+}
+
+/// The soft library with what the language shows others: values through `get`, `set` and `is`, and
+/// what is at the top of a file through a holder.
+priv fn showing_libraries() -> Vec<aleph.core.Library> {
+    let soft = soft_library()
+    soft.through_holder = true
+    soft.inward_accessors = [
+        aleph.core.Accessor { prefix: "is", writes: false, keeps: true },
+        aleph.core.Accessor { prefix: "get", writes: false, keeps: false },
+    ]
+    soft.outward_accessors = [
+        aleph.core.Accessor { prefix: "is", writes: false, keeps: true },
+        aleph.core.Accessor { prefix: "get", writes: false, keeps: false },
+        aleph.core.Accessor { prefix: "set", writes: true, keeps: false },
+    ]
+    soft.generated.push(aleph.core.Generated { kind: "toy.type", modifier: "data", names: ["copy"], supertypes: [] })
+    [soft, telling_library()]
+}
+
+/// A soft file with one declaration of every sort that another language sees or does not.
+priv fn soft_shop() -> aleph.core.FileFacts {
+    let a = toy_file("Shop.x", "p", [
+        ("toy.type", .None, "Shop"), ("toy.callable", .Some(0), "open"), ("toy.value", .Some(0), "size"),
+        ("toy.callable", .Some(0), "added"), ("toy.callable", .Some(0), "inside"), ("toy.value", .Some(0), "HIGH"),
+        ("toy.type", .Some(0), "Part"), ("toy.callable", .None, "loose"), ("toy.type", .None, "Other"),
+        ("toy.type", .Some(0), "Shared"), ("toy.callable", .Some(9), "lifted"), ("toy.value", .Some(9), "LIMIT"),
+        ("toy.callable", .Some(0), "later"),
+    ])
+    a.declarations[12].modifiers = ["suspend"]
+    a.declarations[0].modifiers = ["data"]
+    a.shapes[3].receiver = .Some(spelled(mut a, "Int", 0))
+    a.declarations[4].properties = aleph.core.Properties { visibility: .Some(.Module) }
+    a.shapes[5].is_instance = true
+    a.shapes[8].is_alias = true
+    a.shapes[8].result = .Some(toy_type(mut a, "Shop", 0))
+    a.shapes[9].is_companion = true
+    a
+}
+
+test "another language sees what a declaration is called there, and nothing else is claimed" {
+    let user = strict_file("User.x", "p", [("toy.type", .None, "User"), ("toy.callable", .Some(0), "run")])
+    let shop = toy_term(mut user, .Typed, "", .None, 2)
+    user.terms[shop].type_ref = .Some(toy_type(mut user, "Shop", 2))
+    for name in ["open", "added", "inside", "copy", "getSize", "loose", "later"] {
+        toy_call(mut user, name, .Some(shop), 2)
+        passes(mut user, [], 2, .Callable)
+    }
+    toy_read(mut user, "size", .Some(shop), 2)
+    let named = toy_term(mut user, .Name, "Shop", .None, 2)
+    toy_read(mut user, "HIGH", .Some(named), 2)
+    for name in ["Shop", "Other"] { toy_named_type(mut user, name, 2) }
+    toy_call(mut user, "loose", .None, 2)
+    passes(mut user, [], 2, .Callable)
+    assert told_with(showing_libraries(), [soft_shop(), user.clone()]) == [
+        "Exact 1", "NotFound", "NotFound", "Container 0", "NotFound", "NotFound", "NotFound", "NotFound", "Exact 5",
+        "Exact 0", "NotFound", "NotFound",
+    ]
+    // In its own language, or where a library says nothing of it, a value is read as it is.
+    assert told_with(both_libraries(), [soft_shop(), user])[7] == "Exact 2"
+}
+
+test "a name further out is not certain beside a type of another language that may have it" {
+    // `Below` takes `Shop` over inside `Around`, which has every one of the names.
+    let names = ["getSize", "setSize", "getHeight", "lifted", "open"]
+    let listed: Vec<(str, Option<u64>, str)> = [("toy.type", .None, "Around"), ("toy.type", .Some(0), "Below")]
+    for name in names { listed.push(("toy.callable", .Some(0), name.clone())) }
+    listed.push(("toy.value", .Some(0), "LIMIT"))
+    let user = strict_file("User.x", "p", listed)
+    user.shapes[1].is_inner = true
+    user.shapes[1].supertypes = [toy_type(mut user, "Shop", 0)]
+    for name in names { toy_call(mut user, name, .None, 2) }
+    toy_read(mut user, "LIMIT", .None, 2)
+    assert told_with(showing_libraries(), [soft_shop(), user])
+        == ["NotFound", "NotFound", "Exact 1:4", "NotFound", "Exact 1", "NotFound"]
+}
+
+test "the names a value may have behind a callable" {
+    let accessors = showing_libraries()[0].outward_accessors.clone()
+    assert behind_accessor(accessors, "getSize") == ["isSize", "size", "Size"]
+    assert behind_accessor(accessors, "isOpen") == ["isOpen"] && behind_accessor(accessors, "get").len() == 0
+    assert behind_accessor(accessors, "setURL") == ["isURL", "uRL", "URL"]
+}
+
+test "a parameter that another language may leave out makes a shorter call possible, never certain" {
+    let a = toy_file("Shop.x", "p", [
+        ("toy.type", .None, "Shop"), ("toy.callable", .Some(0), "Shop"), ("toy.callable", .Some(0), "go"),
+    ])
+    a.declarations[1].form = .Constructor
+    for at in [1u64, 2] {
+        takes_these(mut a, at, ["Int", "Int"])
+        a.shapes[at].parameters[1].has_default = true
+    }
+    let user = strict_file("User.x", "p", [])
+    let shop = toy_term(mut user, .Typed, "", .None, 0)
+    user.terms[shop].type_ref = .Some(toy_type(mut user, "Shop", 0))
+    for given in ["int int", "int", ""] {
+        toy_call(mut user, "go", .Some(shop), 0)
+        passes(mut user, words_of(given), 0, .Callable)
+        creates_one(mut user, "Shop", given, 0)
+    }
+    assert told_with(showing_libraries(), [a, user])
+        == ["Exact 2", "Exact 1", "Candidate 2", "Container 0", "Candidate 2", "Container 0"]
+}
+
+/// A strict type `Pair` with the parts `left: int` and `right: String` in its head, and `right()`
+/// written.
+priv fn strict_pair() -> aleph.core.FileFacts {
+    let a = strict_file("Pair.x", "p", [
+        ("toy.type", .None, "Pair"), ("toy.value", .Some(0), "left"), ("toy.value", .Some(0), "right"),
+        ("toy.callable", .Some(0), "right"),
+    ])
+    takes_these(mut a, 0, ["int", "String"])
+    for at in [1u64, 2] {
+        a.shapes[at].read_by_call = true
+        a.shapes[at].result = .Some(spelled(mut a, if at == 1 { "int" } else { "String" }, 1))
+    }
+    a.shapes[3].result = .Some(spelled(mut a, "String", 1))
+    a
+}
+
+test "a type made from its head is created by it, and its parts are read by calling them" {
+    for strict_site in [true, false] {
+        let whole = if strict_site { "int" } else { "Int" }
+        let word = if strict_site { "String" } else { "Word" }
+        let listed: Vec<(str, Option<u64>, str)> = [
+            ("toy.type", .None, "User"), ("toy.callable", .Some(0), "go"), ("toy.callable", .Some(0), "go"),
+        ]
+        let user = if strict_site { strict_file("User.x", "p", listed) } else { toy_file("User.x", "p", listed) }
+        takes_these(mut user, 1, [whole.clone()])
+        takes_these(mut user, 2, [word.clone()])
+        creates_one(mut user, "Pair", "$whole $word", 1)
+        if !strict_site {
+            // Written as any call is.
+            passes(mut user, [whole.clone(), word.clone()], 1, .Any)
+        }
+        let pair = toy_term(mut user, .Typed, "", .None, 1)
+        user.terms[pair].type_ref = .Some(toy_type(mut user, "Pair", 1))
+        for name in ["left", "right"] {
+            toy_call(mut user, name, .Some(pair), 1)
+            let read = user.terms.len() - 1
+            toy_call(mut user, "go", .None, 1)
+            let at = user.terms.len() - 1
+            user.terms[at].call = .Some(aleph.core.CallShape {
+                count: 1, named: [], has_lambda: false, type_arguments: [], first: .Some(read), result: .None,
+            })
+        }
+        let part = toy_term(mut user, .Component, "", .Some(pair), 1)
+        user.terms[part].position = 1
+        toy_call(mut user, "go", .None, 1)
+        let at = user.terms.len() - 1
+        user.terms[at].call = .Some(aleph.core.CallShape {
+            count: 1, named: [], has_lambda: false, type_arguments: [], first: .Some(part), result: .None,
+        })
+        assert told_with(both_libraries(), [strict_pair(), user])
+            == ["Exact 0", "Exact 1", "Exact 1:1", "Exact 3", "Exact 1:2", "Exact 1:2"]
+    }
+}
+
+test "a member that only may have been made is inside the type, for every language" {
+    let a = strict_file("Filled.x", "p", [("toy.type", .None, "Filled"), ("toy.value", .Some(0), "name")])
+    marked(mut a, 1, .Private, false)
+    a.shapes[0].has_unwritten_members = true
+    for strict_site in [true, false] {
+        let user = if strict_site { strict_file("User.x", "p", []) } else { toy_file("User.x", "p", []) }
+        let value = toy_term(mut user, .Typed, "", .None, 0)
+        user.terms[value].type_ref = .Some(toy_type(mut user, "Filled", 0))
+        toy_call(mut user, "getName", .Some(value), 0)
+        let made = if strict_site { "Container 0" } else { "Exact 0" }
+        toy_call(mut user, "Filled", .None, 0)
+        passes(mut user, ["?"], 0, if strict_site { aleph.core.Meant.Type } else { .Any })
+        assert told_with(both_libraries(), [a.clone(), user]) == ["Container 0", made]
+    }
+}
+
+test "a name alone beside what it is compared with is the constant of that type, or what it is alone" {
+    let a = strict_file("Level.x", "p", [("toy.type", .None, "Level"), ("toy.value", .Some(0), "HIGH")])
+    a.shapes[1].is_instance = true
+    let user = strict_file("User.x", "p", [
+        ("toy.type", .None, "User"), ("toy.value", .Some(0), "HIGH"), ("toy.value", .Some(0), "LOW"),
+    ])
+    for at in [1u64, 2] { marked(mut user, at, .Private, true) }
+    let expected: Vec<str> = []
+    for one in [
+        ("Level", "HIGH", "Exact 1"), ("Level", "LOW", "Exact 1:2"), ("int", "HIGH", "Exact 1:1"),
+        ("Integer", "HIGH", "Exact 1:1"), ("String", "LOW", "Exact 1:2"), ("Task", "HIGH", "External base.Task.HIGH"),
+        ("?", "HIGH", "ReceiverUnknown"),
+    ] {
+        let of = toy_term(mut user, if one.0 == "?" { aleph.core.TermSort.Unknown } else { .Typed }, "", .None, 1)
+        if one.0 != "?" { user.terms[of].type_ref = .Some(toy_type(mut user, one.0, 1)) }
+        toy_read(mut user, one.1, .Some(of), 1)
+        let last = user.terms.len() - 1
+        user.terms[last].or_plain = true
+        expected.push(one.2.clone())
+    }
+    assert told_with(both_libraries(), [a, user]) == expected
+}
+
+test "the callables a value of the name may be read by" {
+    let accessors = showing_libraries()[0].inward_accessors.clone()
+    assert read_through(accessors, "url") == ["getUrl", "getURl", "getURL"]
+    assert read_through(accessors, "aB") == ["getAB"] && read_through(accessors, "isOpen")[0] == "isOpen"
+    assert read_through(accessors, "URL").len() == 0
+}
+
+test "what is further out or added to a type gives way to a member that another language is read by" {
+    // `Low` is taken over from the strict language; `Made` gets members that no text shows.
+    let low = strict_file("Low.x", "p", [
+        ("toy.type", .None, "Low"), ("toy.callable", .Some(0), "getTitle"), ("toy.type", .None, "Made"),
+        ("toy.callable", .Some(0), "plain"),
+    ])
+    low.shapes[2].has_unwritten_members = true
+    let user = toy_file("User.x", "p", [
+        ("toy.value", .None, "title"), ("toy.value", .None, "width"), ("toy.type", .None, "User"),
+        ("toy.callable", .Some(2), "run"), ("toy.callable", .None, "added"), ("toy.callable", .None, "added"),
+    ])
+    user.shapes[2].supertypes = [toy_type(mut user, "Low", 0)]
+    user.shapes[4].receiver = .Some(toy_type(mut user, "Low", 0))
+    user.shapes[5].receiver = .Some(toy_type(mut user, "Made", 0))
+    toy_read(mut user, "title", .None, 4)
+    toy_read(mut user, "width", .None, 4)
+    for of in ["Low", "Made"] {
+        let value = toy_term(mut user, .Typed, "", .None, 0)
+        user.terms[value].type_ref = .Some(toy_type(mut user, of, 0))
+        toy_call(mut user, "added", .Some(value), 0)
+    }
+    assert told_with(showing_libraries(), [low, user]) == ["Candidate 1:0", "Exact 1:1", "Exact 1:4", "Candidate 1:5"]
+}
+
+test "a part that a written callable reads is not named from another language" {
+    let user = toy_file("User.x", "p", [])
+    let pair = toy_term(mut user, .Typed, "", .None, 0)
+    user.terms[pair].type_ref = .Some(toy_type(mut user, "Pair", 0))
+    for name in ["left", "right"] { toy_read(mut user, name, .Some(pair), 0) }
+    assert told_with(both_libraries(), [strict_pair(), user]) == ["Exact 1", "NotFound"]
+}
+
+test "a name asked of sixty-four types of another language costs a few steps for each" {
+    let listed: Vec<(str, Option<u64>, str)> = []
+    for i in 0..63 { listed.push(("toy.type", .None, "T$i")) }
+    let chain = toy_file("Chain.x", "p", listed)
+    for i in 0..62 { chain.shapes[i].supertypes = [toy_type(mut chain, "T${i + 1}", 0)] }
+    let user = strict_file("User.x", "p", [("toy.type", .None, "User"), ("toy.callable", .Some(0), "run")])
+    user.shapes[0].supertypes = [toy_type(mut user, "T0", 0)]
+    toy_call(mut user, "getSomething", .None, 2)
+    let files: Vec<aleph.core.FileFacts> = [chain, user]
+    let done = assemble(toy_plugins(), [], [], files)
+    let resolver = Resolver.build(showing_libraries(), toy_plugins(), done.elements, done.files, files.clone())
+    let resolved = resolver.resolve(files[1], 1)
+    assert resolved.outcomes[0].reason == .Some(.NotFound)
+    let spent = FILE_STEPS + FILE_STEPS_EACH * files[1].references.len() - resolver.work.left
+    assert spent < 64 * 16
+}
+
+test "a value that may be missing never makes a plain parameter certain, and a refused one stays so" {
+    assert picked_across(false, ["int", "Object"], "Int") == "Exact 1"
+    // `Int?` is taken by `int` only after a check that is not followed.
+    assert picked_across(false, ["int", "Object"], "Int?") == "Container 0"
+    assert picked_across(false, ["int", "String"], "Int?") == "Exact 1"
+    assert picked_across(false, ["Integer", "Object"], "Int?") == "Exact 1"
+    // What another callable gives says whether it may be missing where its type is written.
+    let tool = tool_with(true, ["int", "Object"])
+    let user = toy_file("User.x", "p", [
+        ("toy.callable", .None, "one"), ("toy.callable", .None, "perhaps"), ("toy.callable", .None, "untold"),
+        ("toy.value", .None, "held"),
+    ])
+    for one in [(0u64, "Int"), (1, "Int?"), (3, "Int")] { user.shapes[one.0].result = .Some(spelled(mut user, one.1, 0)) }
+    let whole = toy_term(mut user, .Typed, "", .None, 0)
+    user.terms[whole].type_ref = .Some(spelled(mut user, "Int", 0))
+    user.shapes[2].body = .Some(whole)
+    let of = toy_term(mut user, .Typed, "", .None, 0)
+    user.terms[of].type_ref = .Some(toy_type(mut user, "Tool", 0))
+    for name in ["one", "perhaps", "untold", "held"] {
+        let given = toy_term(mut user, if name == "held" { aleph.core.TermSort.Name } else { .Call }, name, .None, 0)
+        if name != "held" {
+            user.terms[given].call = .Some(aleph.core.CallShape {
+                count: 0, named: [], has_lambda: false, type_arguments: [], first: .None, result: .None,
+            })
+        }
+        toy_call(mut user, "go", .Some(of), 0)
+        let at = user.terms.len() - 1
+        user.terms[at].call = .Some(aleph.core.CallShape {
+            count: 1, named: [], has_lambda: false, type_arguments: [], first: .Some(given), result: .None,
+        })
+    }
+    assert told_with(both_libraries(), [tool, user]) == ["Exact 1", "Container 0", "Container 0", "Exact 1"]
+}
+
+test "another language is not certain of what may be made nearer, or is marked for subtypes elsewhere" {
+    let base = strict_file("Base.x", "far", [
+        ("toy.type", .None, "Base"), ("toy.callable", .Some(0), "getId"), ("toy.callable", .Some(0), "add"),
+        ("toy.callable", .Some(0), "add"),
+    ])
+    marked(mut base, 2, .Subtypes, false)
+    takes_these(mut base, 2, ["String"])
+    takes_these(mut base, 3, ["Object"])
+    let made = strict_file("Made.x", "far", [("toy.type", .None, "Made"), ("toy.type", .None, "Plain")])
+    made.shapes[0].has_unwritten_members = true
+    for at in [0u64, 1] { made.shapes[at].supertypes = [toy_type(mut made, "Base", 0)] }
+    let user = toy_file("User.x", "p", [("toy.type", .None, "User"), ("toy.callable", .Some(0), "run")])
+    toy_import(mut user, ["far"], true)
+    user.shapes[0].supertypes = [toy_type(mut user, "Base", 0)]
+    for one in [("Made", "getId", ""), ("Plain", "getId", ""), ("Base", "add", "Word"), ("User", "add", "Word")] {
+        let value = toy_term(mut user, .Typed, "", .None, 2)
+        user.terms[value].type_ref = .Some(toy_type(mut user, one.0, 2))
+        toy_call(mut user, one.1, .Some(value), 2)
+        passes(mut user, words_of(one.2), 2, .Any)
+    }
+    let rows = told_with(both_libraries(), [base, made, user])
+    assert rows[1] == "Candidate 1" && rows[2] == "Exact 1"
+    assert rows[3] == "Candidate 3" && rows[4] == "Exact 2"
+}
+
+test "of two callables of another language that are written alike neither replaces the other unless it takes the same" {
+    let base = strict_file("Base.x", "p", [("toy.type", .None, "Base"), ("toy.callable", .Some(0), "go"), ("toy.callable", .Some(0), "run")])
+    takes_these(mut base, 1, ["String[]"])
+    takes_these(mut base, 2, ["int[]"])
+    let below = strict_file("Below.x", "p", [("toy.type", .None, "Below"), ("toy.callable", .Some(0), "go"), ("toy.callable", .Some(0), "run")])
+    below.shapes[0].supertypes = [toy_type(mut below, "Base", 0)]
+    for at in [1u64, 2] { takes_these(mut below, at, ["int[]"]) }
+    let user = toy_file("User.x", "p", [])
+    let value = toy_term(mut user, .Typed, "", .None, 0)
+    user.terms[value].type_ref = .Some(toy_type(mut user, "Below", 0))
+    for name in ["go", "run"] {
+        toy_call(mut user, name, .Some(value), 0)
+        passes(mut user, ["?"], 0, .Any)
+    }
+    let rows = told_with(both_libraries(), [base, below, user])
+    assert rows == ["Candidate 1:1 1", "Exact 1:2"]
+}
+
+test "a constructor that is not seen from another language does not take the place of a callable further out" {
+    let a = strict_file("Tag.x", "p", [("toy.type", .None, "Tag"), ("toy.callable", .Some(0), "Tag")])
+    a.declarations[1].form = .Constructor
+    marked(mut a, 1, .Private, false)
+    takes_these(mut a, 1, ["String"])
+    let far = toy_file("Far.x", "q", [("toy.callable", .None, "Tag")])
+    takes_these(mut far, 0, ["Word"])
+    let user = toy_file("User.x", "p", [])
+    toy_import(mut user, ["q"], true)
+    toy_call(mut user, "Tag", .None, 0)
+    passes(mut user, ["Word"], 0, .Any)
+    let rows = told_with(both_libraries(), [a, far, user])
+    assert rows[1] == "Exact 1:0"
+}

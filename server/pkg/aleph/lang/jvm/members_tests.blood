@@ -1,0 +1,453 @@
+namespace aleph.lang.jvm
+
+/// The strict library with what some types from outside answer to: `lib.Known` to `ping` and `near`,
+/// `lib.Quiet` to nothing.
+priv fn telling_library() -> aleph.core.Library {
+    let library = strict_library()
+    library.answers = [
+        aleph.core.Answers { name: "lib.Known", to: ["ping", "near"] }, aleph.core.Answers { name: "lib.Quiet", to: [] },
+        aleph.core.Answers { name: "base.Choice", to: ["order"] },
+    ]
+    library.declares = [
+        aleph.core.DeclaredTypes { package: "lib.Known", types: ["Entry"] },
+        aleph.core.DeclaredTypes { package: "lib.Quiet", types: [] },
+        aleph.core.DeclaredTypes { package: "base.Choice", types: [] },
+    ]
+    library.generated = [
+        aleph.core.Generated { kind: "strict.type", modifier: "enum", names: ["values"], supertypes: ["base.Choice"] },
+    ]
+    library
+}
+
+/// Imports a type from outside and makes the declaration take it over.
+priv fn takes_over(mut facts: aleph.core.FileFacts, at: u64, name: str) {
+    toy_import(mut facts, ["lib", name.clone()], false)
+    let written = toy_type(mut facts, name, 0)
+    facts.shapes[at].supertypes.push(written)
+}
+
+/// Those of the last references, after `skipped` of them, as `told_by` tells them.
+priv fn told_after(skipped: u64, files: Vec<aleph.core.FileFacts>) -> Vec<str> {
+    let rows = told_by(telling_library(), files)
+    let out: Vec<str> = []
+    for i in skipped..rows.len() { out.push(rows[i].clone()) }
+    out
+}
+
+/// `Outer` with `go()`, `near()` and `far()`, and inside it `Inner` with `go(int)`, where the tests
+/// call from.
+priv fn nested_types() -> aleph.core.FileFacts {
+    let a = strict_file("Outer.x", "p", [
+        ("toy.type", .None, "Outer"), ("toy.callable", .Some(0), "go"), ("toy.callable", .Some(0), "near"),
+        ("toy.callable", .Some(0), "far"), ("toy.type", .Some(0), "Inner"), ("toy.callable", .Some(4), "go"),
+        ("toy.callable", .Some(4), "run"),
+    ])
+    a.shapes[4].is_inner = true
+    takes_these(mut a, 5, ["int"])
+    a
+}
+
+test "the innermost type that has the name ends the search, whether it takes the arguments or not" {
+    let a = nested_types()
+    toy_call(mut a, "go", .None, 7)
+    toy_call(mut a, "near", .None, 7)
+    toy_call(mut a, "show", .None, 7)
+    toy_call(mut a, "gone", .None, 7)
+    assert told_after(0, [a]) == ["Candidate 5", "Exact 2", "External base.Object.show", "NotFound"]
+}
+
+test "a type from outside around the place leaves certain only what it is known not to have" {
+    // `Quiet` has neither, `Known` has `near`, and of `Other` nothing is known.
+    for one in [
+        ("Quiet", "Exact 2", "Exact 3"), ("Known", "Container 4", "Exact 3"), ("Other", "Candidate 2", "Candidate 3"),
+    ] {
+        let a = nested_types()
+        takes_over(mut a, 4, one.0)
+        toy_call(mut a, "near", .None, 7)
+        toy_call(mut a, "far", .None, 7)
+        toy_call(mut a, "gone", .None, 7)
+        let missing = if one.0 == "Other" { "Container 4" } else { "NotFound" }
+        assert told_after(1, [a]) == [one.1.clone(), one.2.clone(), missing]
+    }
+}
+
+test "what a type has of its own is certain beside a type from outside only with the very types it takes" {
+    let a = strict_file("Tool.x", "p", [
+        ("toy.type", .None, "Tool"), ("toy.callable", .Some(0), "exact"), ("toy.callable", .Some(0), "wide"),
+        ("toy.callable", .Some(0), "same"), ("toy.callable", .Some(0), "none"),
+    ])
+    takes_over(mut a, 0, "Other")
+    takes_these(mut a, 1, ["int"])
+    takes_these(mut a, 2, ["long"])
+    takes_these(mut a, 3, ["Tool"])
+    let calls = [("exact", "int"), ("wide", "int"), ("exact", "?"), ("none", ""), ("same", "Tool"), ("gone", "")]
+    for call in calls {
+        toy_call(mut a, call.0, .None, 1)
+        passes(mut a, words_of(call.1), 1, .Callable)
+    }
+    assert told_after(1, [a]) == ["Exact 1", "Candidate 2", "Candidate 1", "Exact 4", "Exact 3", "Container 0"]
+}
+
+test "a callable every value has gives way only to one that takes the arguments as well" {
+    let a = strict_file("Tool.x", "p", [("toy.type", .None, "Tool"), ("toy.callable", .Some(0), "same")])
+    takes_these(mut a, 1, ["Object"])
+    for given in ["Tool", "int", "?"] {
+        toy_call(mut a, "same", .None, 1)
+        passes(mut a, [given.clone()], 1, .Callable)
+    }
+    assert told_after(0, [a]) == ["Exact 1", "Candidate 1", "Candidate 1"]
+}
+
+test "a type the language takes over by itself is one of those from outside" {
+    let a = strict_file("Level.x", "p", [
+        ("toy.type", .None, "Around"), ("toy.callable", .Some(0), "order"), ("toy.callable", .Some(0), "free"),
+        ("toy.type", .Some(0), "Level"), ("toy.type", .None, "Free"),
+    ])
+    a.declarations[3].modifiers = ["enum"]
+    marked(mut a, 1, .Public, true)
+    marked(mut a, 2, .Public, true)
+    for name in ["order", "values", "free"] { toy_call(mut a, name, .None, 4) }
+    toy_named_type(mut a, "Free", 4)
+    // Listed for the supertype, written by the language, and known to be in neither.
+    assert told_after(0, [a]) == ["Container 3", "Container 3", "Exact 2", "Exact 4"]
+}
+
+test "a type name further out is certain where the type from outside is known not to declare it" {
+    for one in [("Quiet", "Exact 1", "Exact 1"), ("Known", "External lib.Known.Entry", "Exact 2"), ("Other", "Candidate 1", "Candidate 2")] {
+        let a = strict_file("Tool.x", "p", [
+            ("toy.type", .None, "Tool"), ("toy.type", .None, "Entry"), ("toy.type", .None, "Part"),
+        ])
+        takes_over(mut a, 0, one.0)
+        toy_named_type(mut a, "Entry", 1)
+        toy_named_type(mut a, "Part", 1)
+        toy_named_type(mut a, "Task", 1)
+        // Outside the type itself its members are not in sight.
+        toy_named_type(mut a, "Entry", 0)
+        let part = if one.0 == "Other" { "Candidate 2" } else { "Exact 2" }
+        assert told_after(1, [a]) == [one.1.clone(), part, "External base.Task", "Exact 1"]
+    }
+}
+
+test "what an import brings by name is certain beside any type from outside, and what a wildcard brings is not" {
+    let checks = strict_file("Checks.x", "p", [
+        ("toy.type", .None, "Checks"), ("toy.callable", .Some(0), "check"), ("toy.value", .Some(0), "limit"),
+    ])
+    marked(mut checks, 0, .Public, true)
+    marked(mut checks, 1, .Public, true)
+    marked(mut checks, 2, .Public, true)
+    for by_name in [true, false] {
+        let user = strict_file("User.x", "q", [("toy.type", .None, "User")])
+        // Nothing is known of what `lib.Other` has.
+        takes_over(mut user, 0, "Other")
+        if by_name {
+            toy_import(mut user, ["p", "Checks"], false)
+            static_import(mut user, ["p", "Checks", "check"], false)
+            static_import(mut user, ["p", "Checks", "limit"], false)
+        } else {
+            toy_import(mut user, ["p"], true)
+            static_import(mut user, ["p", "Checks"], true)
+        }
+        toy_named_type(mut user, "Checks", 1)
+        toy_call(mut user, "check", .None, 1)
+        toy_read(mut user, "limit", .None, 1)
+        let sure = if by_name { "Exact" } else { "Candidate" }
+        assert told_after(user.references.len() - 3, [checks.clone(), user]) == ["$sure 0", "$sure 1", "$sure 2"]
+    }
+}
+
+test "a member that replaces one above is the only one, with the word for it or without" {
+    // The same parameters; a filled type parameter, which only the word shows; and another parameter.
+    for one in [("Dog", "Dog", false, "Exact 4"), ("'T", "Dog", true, "Exact 4"), ("'T", "Dog", false, "Candidate 4 2"),
+        ("int", "Dog", true, "Exact 4")] {
+        let a = strict_file("Tool.x", "p", [
+            ("toy.type", .None, "Dog"), ("toy.type", .None, "Base"), ("toy.callable", .Some(1), "go"),
+            ("toy.type", .None, "Tool"), ("toy.callable", .Some(3), "go"),
+        ])
+        a.declarations[1].signature.type_parameters = ["T"]
+        a.shapes[3].supertypes = [toy_type(mut a, "Base", 0)]
+        takes_these(mut a, 2, [one.0.clone()])
+        takes_these(mut a, 4, [one.1.clone()])
+        if one.2 { a.declarations[4].modifiers = ["override"] }
+        toy_call(mut a, "go", .None, 4)
+        passes(mut a, ["Dog"], 4, .Callable)
+        assert told_after(0, [a]) == [one.3.clone()]
+    }
+}
+
+test "of a class and a contract that both declare a callable the one of the class is meant" {
+    let a = strict_file("Tool.x", "p", [
+        ("toy.type", .None, "Base"), ("toy.callable", .Some(0), "go"), ("toy.type", .None, "Going"),
+        ("toy.callable", .Some(2), "go"), ("toy.type", .None, "Tool"), ("toy.type", .None, "Running"),
+        ("toy.callable", .Some(5), "go"), ("toy.type", .None, "Both"),
+    ])
+    a.shapes[2].is_contract = true
+    a.shapes[5].is_contract = true
+    a.shapes[4].supertypes = [toy_type(mut a, "Going", 0), toy_type(mut a, "Base", 0)]
+    a.shapes[7].supertypes = [toy_type(mut a, "Going", 0), toy_type(mut a, "Running", 0)]
+    toy_call(mut a, "go", .None, 5)
+    toy_call(mut a, "go", .None, 8)
+    assert told_after(0, [a]) == ["Exact 1", "Candidate 3 6"]
+}
+
+test "a value of a nearer type is meant before one further out or above, and two at once are not certain" {
+    let a = strict_file("Tool.x", "p", [
+        ("toy.type", .None, "Base"), ("toy.value", .Some(0), "size"), ("toy.value", .Some(0), "own"),
+        ("toy.type", .None, "One"), ("toy.value", .Some(3), "LIMIT"), ("toy.type", .None, "Two"),
+        ("toy.value", .Some(5), "LIMIT"), ("toy.type", .None, "Around"), ("toy.value", .Some(7), "size"),
+        ("toy.value", .Some(7), "wide"), ("toy.type", .Some(7), "Tool"), ("toy.value", .Some(10), "own"),
+    ])
+    a.shapes[10].is_inner = true
+    a.shapes[10].supertypes = [toy_type(mut a, "Base", 0), toy_type(mut a, "One", 0), toy_type(mut a, "Two", 0)]
+    for at in [3u64, 5] { a.shapes[at].is_contract = true }
+    for name in ["size", "own", "wide", "LIMIT"] { toy_read(mut a, name, .None, 11) }
+    assert told_after(0, [a]) == ["Exact 1", "Exact 11", "Exact 9", "Candidate 4 6"]
+}
+
+test "a bare name that is read is a value, else a type, else the start of a package" {
+    let a = strict_file("Tool.x", "shop.tools", [
+        ("toy.type", .None, "Tool"), ("toy.value", .Some(0), "Part"), ("toy.type", .None, "Part"),
+        ("toy.type", .None, "Rest"), ("toy.type", .None, "URI"),
+    ])
+    for name in ["Part", "Rest", "URI", "shop"] { toy_read(mut a, name, .None, 1) }
+    assert told_after(0, [a]) == ["Exact 1", "Exact 3", "Exact 4", "Prefix"]
+    // Written as a constant is, a name may be one of the type from outside.
+    let b = strict_file("Tool.x", "shop.tools", [
+        ("toy.type", .None, "Tool"), ("toy.type", .None, "URI"), ("toy.type", .None, "Rest"),
+    ])
+    b.shapes[0].supertypes = []
+    takes_over(mut b, 0, "Other")
+    toy_read(mut b, "URI", .None, 1)
+    toy_read(mut b, "count", .None, 1)
+    assert told_after(1, [b]) == ["Candidate 1", "Container 0"]
+}
+
+test "the body of a constant has its own members and those of the type that holds it" {
+    let a = strict_file("Level.x", "p", [
+        ("toy.type", .None, "Level"), ("toy.callable", .Some(0), "go"), ("toy.callable", .Some(0), "stay"),
+        ("toy.value", .Some(0), "HIGH"), ("toy.callable", .Some(3), "go"), ("toy.callable", .Some(3), "only"),
+    ])
+    a.shapes[3].is_instance = true
+    for name in ["go", "stay", "only"] { toy_call(mut a, name, .None, 5) }
+    let above = toy_term(mut a, .Super, "", .None, 5)
+    toy_call(mut a, "go", .Some(above), 5)
+    toy_read(mut a, "HIGH", .None, 5)
+    assert told_after(0, [a]) == ["Exact 4", "Exact 2", "Exact 5", "Exact 1", "Exact 3"]
+}
+
+test "what a type takes over is reached from inside it, and what is above from outside is a guess" {
+    let a = strict_file("Tool.x", "p", [
+        ("toy.type", .None, "Base"), ("toy.callable", .Some(0), "go"), ("toy.type", .None, "Tool"),
+        ("toy.callable", .Some(2), "go"), ("toy.type", .None, "Alone"), ("toy.type", .None, "Far"),
+    ])
+    a.shapes[2].supertypes = [toy_type(mut a, "Base", 0)]
+    takes_over(mut a, 5, "Other")
+    for scope in [4u64, 5, 6] {
+        let above = toy_term(mut a, .Super, "", .None, scope)
+        toy_call(mut a, if scope == 4 { "go" } else { "show" }, .Some(above), scope)
+    }
+    assert told_after(1, [a]) == ["Exact 1", "External base.Object.show", "External lib.Other.show"]
+}
+
+/// A creating call of the type of this name, with arguments of these types.
+priv fn creates_one(mut facts: aleph.core.FileFacts, name: str, given: str, scope: u64) {
+    toy_call(mut facts, name, .None, scope)
+    passes(mut facts, words_of(given), scope, .Type)
+}
+
+test "what is created is a constructor where one is certain, else the type" {
+    let a = strict_file("Tool.x", "p", [
+        ("toy.type", .None, "Plain"), ("toy.type", .None, "Tool"), ("toy.callable", .Some(1), "Tool"),
+        ("toy.callable", .Some(1), "Tool"), ("toy.type", .None, "Pair"), ("toy.type", .None, "Filled"),
+        ("toy.callable", .Some(5), "Filled"), ("toy.callable", .None, "Plain"),
+    ])
+    for at in [2u64, 3, 6] { a.declarations[at].form = .Constructor }
+    takes_these(mut a, 3, ["int"])
+    takes_these(mut a, 4, ["int", "String"])
+    takes_these(mut a, 6, ["long"])
+    a.shapes[5].has_unwritten_members = true
+    let made = [
+        ("Plain", "", "Exact 0"), ("Tool", "", "Exact 2"), ("Tool", "int", "Exact 3"), ("Tool", "int int", "Container 1"),
+        ("Pair", "int String", "Exact 4"), ("Pair", "", "Container 4"), ("Filled", "long", "Exact 6"),
+        ("Filled", "int", "Container 5"), ("Filled", "", "Container 5"), ("Trouble", "String", "External base.Trouble"),
+    ]
+    let expected: Vec<str> = []
+    for one in made {
+        creates_one(mut a, one.0, one.1, 0)
+        expected.push(one.2.clone())
+    }
+    assert told_after(0, [a]) == expected
+}
+
+test "a constructor calls another of its type or of the one above, and an inner type is created on a value" {
+    let a = strict_file("Tool.x", "p", [
+        ("toy.type", .None, "Base"), ("toy.callable", .Some(0), "Base"), ("toy.type", .None, "Tool"),
+        ("toy.callable", .Some(2), "Tool"), ("toy.callable", .Some(2), "Tool"), ("toy.type", .Some(2), "Inner"),
+        ("toy.callable", .Some(5), "Inner"), ("toy.callable", .Some(2), "Base"),
+    ])
+    for at in [1u64, 3, 4, 6] { a.declarations[at].form = .Constructor }
+    a.shapes[2].supertypes = [toy_type(mut a, "Base", 0)]
+    takes_these(mut a, 4, ["int"])
+    creates_one(mut a, "Tool", "", 0)
+    // A callable of the name of the type above is passed over.
+    creates_one(mut a, "Base", "", 5)
+    let value = toy_term(mut a, .Typed, "", .None, 0)
+    a.terms[value].type_ref = .Some(toy_type(mut a, "Tool", 0))
+    let around = toy_term(mut a, .Name, "Tool", .None, 0)
+    let package = toy_term(mut a, .Name, "p", .None, 0)
+    for of in [("Inner", value), ("Inner", around), ("Base", package)] {
+        toy_call(mut a, of.0, .Some(of.1), 0)
+        passes(mut a, [], 0, .Type)
+    }
+    assert told_after(0, [a]) == ["Exact 3", "Exact 1", "Exact 6", "Exact 6", "Exact 1"]
+}
+
+/// A name after a value or type, or alone, that is named and not called.
+priv fn names_callable(mut facts: aleph.core.FileFacts, name: str, of: Option<u64>) {
+    let term = toy_term(mut facts, if of is .Some(_) { aleph.core.TermSort.Member } else { .Name }, name, of, 0)
+    toy_reference(mut facts, .CallableRef, "toy.calls", name, .Some(term), .None, .None)
+}
+
+test "a callable that is named and not called is certain only where there is one, and is never a value" {
+    let a = strict_file("Tool.x", "p", [
+        ("toy.type", .None, "Tool"), ("toy.callable", .Some(0), "one"), ("toy.callable", .Some(0), "two"),
+        ("toy.callable", .Some(0), "two"), ("toy.value", .Some(0), "size"),
+    ])
+    takes_these(mut a, 3, ["int"])
+    for name in ["one", "two", "show", "size"] {
+        let of = toy_term(mut a, .Name, "Tool", .None, 0)
+        names_callable(mut a, name, .Some(of))
+    }
+    assert told_after(0, [a]) == ["Exact 1", "Container 0", "External base.Object.show", "NotFound"]
+}
+
+test "the constructors of a type that is named are meant, and no callable of its name" {
+    let a = strict_file("Tool.x", "p", [
+        ("toy.type", .None, "Tool"), ("toy.callable", .Some(0), "Tool"), ("toy.callable", .Some(0), "Tool"),
+        ("toy.type", .Some(0), "Two"), ("toy.callable", .Some(3), "Two"), ("toy.callable", .Some(3), "Two"),
+        ("toy.type", .Some(0), "None"), ("toy.type", .Some(0), "Both"), ("toy.callable", .Some(0), "Both"),
+    ])
+    for at in [1u64, 4, 5] { a.declarations[at].form = .Constructor }
+    takes_these(mut a, 5, ["int"])
+    names_callable(mut a, "Tool", .None)
+    names_callable(mut a, "Trouble", .None)
+    for name in ["Two", "None", "Both"] {
+        let of = toy_term(mut a, .Name, "Tool", .None, 0)
+        names_callable(mut a, name, .Some(of))
+    }
+    assert told_after(0, [a]) == ["Exact 1", "External base.Trouble", "Container 3", "Exact 6", "Candidate 8"]
+}
+
+test "a word of the language is certain beside any wildcard import" {
+    let a = strict_file("Tool.x", "p", [
+        ("toy.type", .None, "Tool"), ("toy.callable", .Some(0), "go"), ("toy.callable", .Some(0), "go"),
+    ])
+    toy_import(mut a, ["lib", "more"], true)
+    takes_these(mut a, 1, ["int"])
+    takes_these(mut a, 2, ["String"])
+    toy_call(mut a, "go", .None, 1)
+    passes(mut a, ["int"], 1, .Callable)
+    toy_named_type(mut a, "int", 1)
+    assert told_after(1, [a]) == ["Exact 1", "External int"]
+}
+
+test "overloads of one name from several static imports are chosen among together" {
+    let one = strict_file("One.x", "p", [("toy.type", .None, "One"), ("toy.callable", .Some(0), "check")])
+    let two = strict_file("Two.x", "p", [("toy.type", .None, "Two"), ("toy.callable", .Some(0), "check")])
+    takes_these(mut one, 1, ["int"])
+    takes_these(mut two, 1, ["String"])
+    marked(mut one, 1, .Public, true)
+    marked(mut two, 1, .Public, true)
+    for outside in [false, true] {
+        let user = strict_file("User.x", "q", [])
+        static_import(mut user, ["p", "One"], true)
+        static_import(mut user, ["p", "Two"], true)
+        if outside { static_import(mut user, ["lib", "Checks"], true) }
+        toy_call(mut user, "check", .None, 0)
+        passes(mut user, ["String"], 0, .Callable)
+        toy_call(mut user, "verify", .None, 0)
+        let rows = told_after(if outside { 3 } else { 2 }, [one.clone(), two.clone(), user])
+        assert rows == if outside {
+            ["Candidate 1:1 lib.Checks.check", "External lib.Checks.verify"]
+        } else {
+            ["Exact 1:1", "NotFound"]
+        }
+    }
+}
+
+test "sixty-four static wildcard imports are asked for a name none of them has in few steps" {
+    let files: Vec<aleph.core.FileFacts> = []
+    let user = strict_file("User.x", "q", [])
+    for i in 0..64 {
+        let one = strict_file("T$i.x", "p", [("toy.type", .None, "T$i"), ("toy.callable", .Some(0), "has$i")])
+        marked(mut one, 1, .Public, true)
+        files.push(one)
+        static_import(mut user, ["p", "T$i"], true)
+    }
+    toy_call(mut user, "nowhere", .None, 0)
+    toy_call(mut user, "has63", .None, 0)
+    let outlines: Vec<aleph.core.FileFacts> = []
+    files.push(user)
+    for f in files { outlines.push(aleph.core.outline(f.clone())) }
+    let done = assemble(toy_plugins(), [], [], outlines)
+    let resolver = Resolver.build([strict_library()], toy_plugins(), done.elements, done.files, outlines)
+    let resolved = resolver.resolve(files[64], 64)
+    assert resolved.outcomes[64].reason == .Some(.NotFound) && resolved.outcomes[65].bucket == .Exact
+    let spent = FILE_STEPS + FILE_STEPS_EACH * 66 - resolver.work.left
+    assert spent < 66 * 64 * 8
+}
+
+test "a type from outside that is written as a constant is still a type where types are no values" {
+    for strict in [true, false] {
+        let library = telling_library()
+        library.types_are_no_values = strict
+        library.declares.push(aleph.core.DeclaredTypes { package: "lib.wide", types: ["UUID"] })
+        let user = strict_file("User.x", "q", [("toy.type", .None, "User")])
+        toy_import(mut user, ["lib", "URI"], false)
+        toy_import(mut user, ["lib", "wide"], true)
+        for name in ["URI", "UUID"] {
+            toy_read(mut user, name, .None, 1)
+            toy_call(mut user, "make", .Some(user.terms.len() - 1), 1)
+        }
+        let outlines: Vec<aleph.core.FileFacts> = [aleph.core.outline(user.clone())]
+        let done = assemble(toy_plugins(), [], [], outlines)
+        let resolver = Resolver.build([library, aleph.core.Library.empty("toy.file")], toy_plugins(), done.elements, done.files, outlines)
+        let resolved = resolver.resolve(user, 0)
+        let kinds: Vec<str> = []
+        for l in resolved.links {
+            if user.references[l.reference].use_as == .Value { kinds.push(l.kind.clone()) }
+        }
+        let told = if strict { "toy.uses" } else { "toy.reads" }
+        assert kinds == [told.clone(), told.clone()]
+    }
+}
+
+test "a static import by name from outside is meant whatever the types around take over" {
+    let user = strict_file("User.x", "q", [
+        ("toy.type", .None, "User"), ("toy.callable", .Some(0), "run"),
+    ])
+    takes_over(mut user, 0, "lib.Unknown")
+    static_import(mut user, ["lib", "Checks", "check"], false)
+    static_import(mut user, ["lib", "Checks", "twice"], false)
+    static_import(mut user, ["lib", "Others", "twice"], false)
+    for name in ["check", "twice"] { toy_call(mut user, name, .None, 2) }
+    let rows = resolve_with([telling_library(), aleph.core.Library.empty("toy.file")], [user])[0]
+    let count = rows.len()
+    assert rows[count - 2] == "External toy.calls lib.Checks.check Exact"
+    assert rows[count - 1] == "External toy.calls lib.Checks.twice Candidate toy.calls lib.Others.twice Candidate"
+}
+
+test "a value of the name does not keep a callable from being made, and one of the name does" {
+    let base = strict_file("Base.x", "p", [
+        ("toy.type", .None, "Base"), ("toy.callable", .Some(0), "id"), ("toy.callable", .Some(0), "title"),
+    ])
+    let made = strict_file("Made.x", "p", [
+        ("toy.type", .None, "Made"), ("toy.value", .Some(0), "id"), ("toy.callable", .Some(0), "title"),
+    ])
+    made.shapes[0].has_unwritten_members = true
+    made.shapes[0].supertypes = [toy_type(mut made, "Base", 0)]
+    let user = strict_file("User.x", "p", [])
+    let value = toy_term(mut user, .Typed, "", .None, 0)
+    user.terms[value].type_ref = .Some(toy_type(mut user, "Made", 0))
+    for name in ["id", "title"] { toy_call(mut user, name, .Some(value), 0) }
+    assert told_after(0, [base, made, user]) == ["Candidate 1", "Exact 1:2"]
+}

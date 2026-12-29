@@ -21,7 +21,89 @@ priv fn toy_plugin() -> aleph.core.Plugin {
     }
 }
 
-priv fn toy_plugins() -> Vec<aleph.core.Plugin> { [manifest(), toy_plugin()] }
+/// A second made-up language on the same packages, which keeps types, callables and values apart in
+/// what it writes, tries calls in phases and has static members.
+priv fn strict_plugin() -> aleph.core.Plugin {
+    let holders: Vec<str> = ["strict.file", "strict.type", "strict.callable", "strict.value"]
+    aleph.core.Plugin {
+        id: "strict", role: .Language, version: 1, builds_on: ["jvm"], file_extensions: [],
+        element_kinds: [
+            element("strict.file", .File, ["jvm.package"]), element("strict.type", .Type, holders.clone()),
+            element("strict.callable", .Callable, holders.clone()), element("strict.value", .Value, holders),
+        ],
+        dependency_kinds: [], syntax: .None,
+    }
+}
+
+/// `toy` and `strict` are written alike in the tests, so that one set of helpers does for both.
+priv fn toy_plugins() -> Vec<aleph.core.Plugin> { [manifest(), toy_plugin(), strict_plugin()] }
+
+priv fn strict_library() -> aleph.core.Library {
+    let library = aleph.core.Library.empty("strict.file")
+    let pairs = [
+        ("int", "int"), ("long", "long"), ("double", "double"), ("boolean", "boolean"), ("Integer", "base.Integer"),
+        ("Long", "base.Long"), ("Number", "base.Number"), ("Object", "base.Object"), ("String", "base.String"),
+        ("Text", "base.Text"), ("Task", "base.Task"), ("List", "base.List"), ("Trouble", "base.Trouble"),
+    ]
+    for pair in pairs { library.types.push(aleph.core.Named { name: pair.0.clone(), full: pair.1.clone() }) }
+    library.own = "base"
+    library.root = "base.Object"
+    library.bottom = "null"
+    library.on_any = [
+        aleph.core.Named { name: "same", full: "base.Object.same" },
+        aleph.core.Named { name: "show", full: "base.Object.show" },
+    ]
+    library.wider = [
+        aleph.core.Wider { name: "int", also: ["long", "double"] }, aleph.core.Wider { name: "long", also: ["double"] },
+        aleph.core.Wider { name: "base.Integer", also: ["base.Number"] },
+        aleph.core.Wider { name: "base.Long", also: ["base.Number"] },
+        aleph.core.Wider { name: "base.String", also: ["base.Text"] },
+        aleph.core.Wider { name: "base.Choice", also: ["base.Ordered"] },
+    ]
+    library.closed = [
+        "int", "long", "double", "boolean", "base.Integer", "base.Long", "base.Number", "base.String", "base.Text",
+        "base.List", "base.Trouble",
+    ]
+    library.final_types = ["base.Integer", "base.Long", "base.String"]
+    library.texts = ["base.String"]
+    library.phased = true
+    library.subtypes_in_package = true
+    library.boxes = [
+        aleph.core.Named { name: "int", full: "base.Integer" }, aleph.core.Named { name: "long", full: "base.Long" },
+    ]
+    library
+}
+
+priv fn strict_file(path: str, package: str, declared: Vec<(str, Option<u64>, str)>) -> aleph.core.FileFacts {
+    let facts = toy_file(path, package, declared)
+    facts.file_kind = "strict.file"
+    for d in mut facts.declarations { d.kind = d.kind.replace("toy.", "strict.") }
+    facts
+}
+
+/// Says who sees a declaration and whether it is static.
+priv fn marked(mut facts: aleph.core.FileFacts, at: u64, visibility: aleph.core.Visibility, is_static: bool) {
+    facts.declarations[at].properties = aleph.core.Properties {
+        visibility: .Some(visibility), is_static: .Some(is_static),
+    }
+}
+
+priv fn static_import(mut facts: aleph.core.FileFacts, move path: Vec<str>, is_wildcard: bool) {
+    toy_import(mut facts, path, is_wildcard)
+    facts.imports[facts.imports.len() - 1].is_static = true
+}
+
+/// A name that is read, from the scope.
+priv fn toy_read(mut facts: aleph.core.FileFacts, name: str, of: Option<u64>, scope: u64) {
+    let term = toy_term(mut facts, if of is .Some(_) { aleph.core.TermSort.Member } else { .Name }, name, of, scope)
+    toy_reference(mut facts, .Value, "toy.reads", name, .Some(term), .None, .None)
+    let last = facts.references.len() - 1
+    facts.references[last].type_kind = "toy.uses"
+}
+
+priv fn strict_resolve(files: Vec<aleph.core.FileFacts>) -> Vec<Vec<str>> {
+    resolve_with([strict_library(), aleph.core.Library.empty("toy.file")], files)
+}
 
 /// A file whose declarations each have a scope of their own: scope 0 is the file, scope `d + 1`
 /// that of declaration `d`.
@@ -95,6 +177,10 @@ priv fn toy_import(mut facts: aleph.core.FileFacts, move path: Vec<str>, is_wild
 /// Indexes the files and resolves them all, checking every one; returns for each file one row for
 /// each reference: its bucket, the reason, and each target with its certainty.
 priv fn toy_resolve(files: Vec<aleph.core.FileFacts>) -> Vec<Vec<str>> {
+    resolve_with([aleph.core.Library.empty("toy.file")], files)
+}
+
+priv fn resolve_with(libraries: Vec<aleph.core.Library>, files: Vec<aleph.core.FileFacts>) -> Vec<Vec<str>> {
     let plugins = toy_plugins()
     let no_settings: Vec<SettingsFile> = []
     let no_paths: Vec<str> = []
@@ -103,7 +189,7 @@ priv fn toy_resolve(files: Vec<aleph.core.FileFacts>) -> Vec<Vec<str>> {
     let done = assemble(plugins, no_settings, no_paths, outlines)
     let elements = done.elements.clone()
     let resolver = Resolver.build(
-        [aleph.core.Library.empty("toy.file")], plugins, elements, done.files, outlines,
+        libraries.clone(), plugins, elements, done.files, outlines,
     )
     let checker = aleph.core.Checker.new(plugins)
     checker.add(elements)

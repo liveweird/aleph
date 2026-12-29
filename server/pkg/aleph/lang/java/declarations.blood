@@ -1,7 +1,6 @@
 /// What one Java file declares, read from its syntax tree alone: types, callables and values with
 /// their neutral properties, the package and the imports. The walk keeps its own stack, because the
-/// tree can be thousands of levels deep. What the names mean is not read yet: a file has no shapes
-/// and no references.
+/// tree can be thousands of levels deep. What the file names is read by `references`.
 namespace aleph.lang.java
 
 const FILE_KIND: str = "java.file"
@@ -55,6 +54,7 @@ pub fn extract(
     let unit = Unit.new(symbols, aleph.core.SourceTree.new(move source, move tree)?)
     let walk = declarations_in(unit, path, status)
     let facts = walk.facts
+    read_references(unit, walk.nodes, mut facts)
     read_flow(unit, walk.nodes, mut facts)
     facts
 }
@@ -182,7 +182,7 @@ priv fn read_package(unit: Unit, node: u64, mut walk: Walk) {
 }
 
 /// An import with text that could not be taken may name something else than what is written, so it
-/// is left out. That one is `static` cannot be said yet.
+/// is left out.
 priv fn read_import(unit: Unit, node: u64, mut walk: Walk) {
     if unit.is_broken(node) { return }
     let path: Vec<str> = []
@@ -191,7 +191,8 @@ priv fn read_import(unit: Unit, node: u64, mut walk: Walk) {
     }
     if path.len() == 0 { return }
     let is_wildcard = unit.child(node, .Asterisk) is .Some(_)
-    walk.facts.imports.push(aleph.core.Import { path, alias: "", is_wildcard, line: unit.first_line(node) })
+    let is_static = unit.child(node, .StaticWord) is .Some(_)
+    walk.facts.imports.push(aleph.core.Import { path, alias: "", is_wildcard, line: unit.first_line(node), is_static })
 }
 
 /// The last part of an annotation's name.
@@ -389,10 +390,16 @@ priv fn component_name(unit: Unit, node: u64) -> str {
     unit.own_name(declarator)
 }
 
+/// Whether a node of a parameter list writes the receiver, as `Outer this`. The grammar reads that
+/// as a parameter of the name `this`, and it takes no argument.
+priv fn is_receiver(unit: Unit, node: u64) -> bool {
+    unit.node(node) == .ReceiverParameter || unit.own_name(node) == "this"
+}
+
 /// The value a node of a parameter list takes; none for what is no parameter, as a receiver.
 priv fn parameter_of(unit: Unit, node: u64) -> Option<aleph.core.Parameter> {
     let sort = unit.node(node)
-    if !(sort is .FormalParameter | .SpreadParameter) { return .None }
+    if !(sort is .FormalParameter | .SpreadParameter) || is_receiver(unit, node) { return .None }
     let is_variadic = sort == .SpreadParameter
     let holder = node
     if is_variadic {

@@ -1,0 +1,1258 @@
+namespace aleph.lang.java
+
+/// The facts of one corpus file with what it names, which `extract` does not give yet. With `step`,
+/// every node is given the symbol so many places further: a tree the grammar never makes.
+priv fn named_as(name: str, step: u64) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
+} {
+    let source = std.sys.Fs.read("$CORPUS/corpus/${name}.java")?
+    let stream = std.sys.Fs.read("$CORPUS/golden/header.syntax")?
+    for b in std.sys.Fs.read("$CORPUS/golden/${name}.syntax")? { stream.push(b) }
+    let text = shuffled(stream, step)
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, source.len())
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    let done: Vec<aleph.core.SyntaxTree> = []
+    let bytes: [u8] = text
+    reader.push(bytes, mut done)?
+    reader.finish()?
+    let symbols = Symbols.new(reader.grammar)?
+    let tree = done.pop()?
+    named_in(symbols, "${name}.java", move source, move tree)?
+}
+
+priv fn named_in(
+    symbols: Symbols, path: str, move source: Vec<u8>, move tree: aleph.core.SyntaxTree,
+) -> aleph.core.FileFacts fails { aleph.core.SourceMismatch } {
+    let status = tree.status
+    let unit = Unit.new(symbols, aleph.core.SourceTree.new(move source, move tree)?)
+    let walk = declarations_in(unit, path, status)
+    let facts = walk.facts
+    read_references(unit, walk.nodes, mut facts)
+    facts
+}
+
+priv fn term_text(facts: aleph.core.FileFacts, at: u64, depth: u64) -> str {
+    if depth > 6 { return ".." }
+    let sort = "${facts.terms[at].sort}".replace("TermSort.", "")
+    let out = "$sort:${facts.terms[at].name}"
+    if facts.terms[at].or_plain { out.push("?") }
+    if facts.terms[at].of is .Some(of) { out.push("(${term_text(facts, of, depth + 1)})") }
+    if facts.terms[at].other is .Some(o) { out.push("|(${term_text(facts, o, depth + 1)})") }
+    if facts.terms[at].type_ref is .Some(t) { out.push("[${type_text(facts, t, 0)}]") }
+    if facts.terms[at].declaration is .Some(d) { out.push("{${facts.declarations[d].kind.replace("java.", "")}}") }
+    if facts.terms[at].call is .Some(call) {
+        let passed: Vec<str> = []
+        if call.first is .Some(first) { passed.push(term_text(facts, first, depth + 1)) }
+        for one in call.rest {
+            passed.push(if one is .Some(term) { term_text(facts, term, depth + 1) } else { "-" })
+        }
+        out.push("#${call.count}")
+        if passed.len() > 0 { out.push("{${std.text.join(passed, ", ")}}") }
+    }
+    out
+}
+
+/// A written type as `Name<Argument>`, with `[]` for an array and `T:` before a type parameter.
+priv fn type_text(facts: aleph.core.FileFacts, at: u64, depth: u64) -> str {
+    if depth > 6 { return ".." }
+    let t = facts.types[at].sort
+    let inner: Vec<str> = []
+    for a in facts.types[at].arguments { inner.push(type_text(facts, a, depth + 1)) }
+    let name = std.text.join(facts.types[at].name, ".")
+    if t == .Parameter { return "T:$name" }
+    if t == .Unknown {
+        return if inner.len() == 1 && name == "" { "${inner[0]}[]" } else { "?$name" }
+    }
+    if inner.len() == 0 { name } else { "$name<${std.text.join(inner, ",")}>" }
+}
+
+/// `line use kind name <declaration it is written in> what is known of it`, one row for each.
+priv fn reference_rows(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in facts.references {
+        let from = if r.source is .Some(i) { facts.declarations[i].name.clone() } else { "-" }
+        let about = if r.term is .Some(t) { " ${term_text(facts, t, 0)}" } else { "" }
+        let written = if r.type_ref is .Some(t) { " [${type_text(facts, t, 0)}]" } else { "" }
+        let kind = r.kind.replace("java.", "")
+        let use_as = "${r.use_as}".replace("Use.", "")
+        out.push("${r.line} $use_as $kind ${r.name} <$from>$about$written")
+    }
+    out
+}
+
+/// `kind name [marks] (parameters) : result > supertypes`, one row for each declaration's head.
+priv fn shape_rows(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..facts.shapes.len() {
+        let marks: Vec<str> = []
+        if facts.shapes[i].is_contract { marks.push("contract") }
+        if facts.shapes[i].is_functional { marks.push("functional") }
+        if facts.shapes[i].is_inner { marks.push("inner") }
+        if facts.shapes[i].is_instance { marks.push("instance") }
+        if facts.shapes[i].read_by_call { marks.push("read_by_call") }
+        if facts.shapes[i].has_unwritten_members { marks.push("unwritten") }
+        if facts.shapes[i].scope is .Some(_) { marks.push("scope") }
+        let parameters: Vec<str> = []
+        for p in facts.shapes[i].parameters {
+            let many = if p.is_variadic { "..." } else { "" }
+            let of = if p.type_ref is .Some(t) { type_text(facts, t, 0) } else { "-" }
+            parameters.push("$many$of ${p.name}")
+        }
+        let taken: Vec<str> = []
+        for t in facts.shapes[i].supertypes { taken.push(type_text(facts, t, 0)) }
+        let head = "${facts.declarations[i].kind.replace("java.", "")} ${facts.declarations[i].name}"
+        let out_row = "$head [${std.text.join(marks, " ")}]"
+        if parameters.len() > 0 { out_row.push(" (${std.text.join(parameters, ", ")})") }
+        if facts.shapes[i].result is .Some(t) { out_row.push(" : ${type_text(facts, t, 0)}") }
+        if taken.len() > 0 { out_row.push(" > ${std.text.join(taken, ", ")}") }
+        out.push(out_row)
+    }
+    out
+}
+
+test "a type is read wherever it is written, with its use and kind" {
+    provide { std.sys.SystemFs } {
+        assert reference_rows(named_as("names_types", 0)?) == [
+            "4 Import imports java.util.ArrayList <->", "5 Import imports java.util.List <->",
+            "6 Import imports java.util.Map <->", "7 Import imports java.util.* <->",
+            "10 Type uses_type Number <Ledger> [Number]", "10 Type uses_type Comparable <Ledger> [Comparable<T:T>]",
+            "10 Supertype extends Account <Ledger> [Account]", "10 Supertype implements Audited <Ledger> [Audited]",
+            "10 Type uses_type Ledger <Ledger> [Ledger<T:T>]",
+            "10 Supertype implements Comparable <Ledger> [Comparable<Ledger<T:T>>]",
+            "11 Type permits OpenLedger <Ledger> [OpenLedger]",
+            "9 Type annotated_with Deprecated <Ledger> [Deprecated]", "12 Type uses_type Entry <entries> [Entry]",
+            "12 Type field_type List <entries> [List<Entry>]", "13 Type uses_type String <index> [String]",
+            "13 Type uses_type List <index> [List<int[]>]",
+            "13 Type field_type Map <index> [Map<String,List<int[]>>]",
+            "14 Type uses_type Ledger.Line <queue> [Ledger.Line]",
+            "14 Type field_type java.util.Deque <queue> [java.util.Deque<Ledger.Line>]",
+            "15 Type field_type Entry <grid> [Entry]", "16 Type field_type Ledger.Line <lines> [Ledger.Line]",
+            "18 Type uses_type Entry <pick> [Entry]", "18 Type return_type List <pick> [List<T:E>]",
+            "18 Type parameter_type Entry <pick> [Entry]", "18 Type throws Missing <pick> [Missing]",
+            "18 Type throws java.io.IOException <pick> [java.io.IOException]",
+            "19 Type uses_type Object <pick> [Object]", "19 Type uses_type Entry <pick> [Entry]",
+            "20 Type uses_type Line <pick> [Line]", "21 Type uses_type Line <pick> [Line]",
+            "23 Call instantiates ArrayList <pick> Call:ArrayList#0", "24 Type uses_type Entry <pick> [Entry]",
+            "24 Type instantiates java.util.LinkedList <pick> [java.util.LinkedList<Entry>]",
+            "25 Type uses_type Entry <pick> [Entry]", "26 Value reads Collections <pick> Name:Collections",
+            "26 Type uses_type Entry <pick> [Entry]",
+            "26 Call calls emptyList <pick> Call:emptyList(Name:Collections)#0",
+            "28 Call calls add <pick> Call:add(Call:ArrayList#0)#1{Typed:[T:E]}",
+            "29 Type uses_type Missing <pick> [Missing]",
+            "29 Type uses_type IllegalStateException <pick> [IllegalStateException]",
+            "37 Type field_type Ledger.Line <next> [Ledger.Line]",
+            "41 Type parameter_type Ledger <compareTo> [Ledger<T:T>]",
+            "40 Type annotated_with Override <compareTo> [Override]",
+            "42 Value reads Integer <compareTo> Name:Integer",
+            "42 Value reads TYPE <compareTo> Member:TYPE(Name:Integer)",
+            "46 Type uses_type Integer <OpenLedger> [Integer]",
+            "46 Supertype extends Ledger <OpenLedger> [Ledger<Integer>]",
+            "49 Type uses_type Audited <Audited> [Audited]",
+            "49 Supertype extends_interface Comparable <Audited> [Comparable<Audited>]",
+            "49 Supertype extends_interface Runnable <Audited> [Runnable]",
+            "50 Type annotated_with SafeVarargs <seen> [SafeVarargs]", "51 Type annotated_with Tag <seen> [Tag]",
+            "51 Value reads Kind <seen> Name:Kind", "51 Value reads SEEN <seen> Member:SEEN(Name:Kind)",
+            "51 Type uses_type Entry <seen> [Entry]",
+        ]
+    }
+}
+
+test "a file that declares what is imported as static names only its types" {
+    provide { std.sys.SystemFs } {
+        assert reference_rows(named_as("names_static", 0)?) == [
+            "4 Supertype extends Inherited <Constants> [Inherited]", "6 Type field_type String <label> [String]",
+            "12 Type return_type String <twice> [String]", "12 Type parameter_type String <twice> [String]",
+        ]
+    }
+}
+
+test "what is imported as static is read by its name, and the imports say so" {
+    provide { std.sys.SystemFs } {
+        assert reference_rows(named_as("names_static_use", 0)?) == [
+            "4 Import imports shop.fixed.Constants.twice <->", "5 Import imports shop.fixed.Constants.shadowed <->",
+            "6 Import imports shop.fixed.Constants.Nested <->", "7 Import imports shop.fixed.Constants.* <->",
+            "8 Import imports shop.fixed.Other.* <->", "9 Import imports java.util.Collections.emptyList <->",
+            "12 Type field_type Nested <nested> [Nested]", "13 Type field_type Colour <colour> [Colour]",
+            "13 Value reads Colour <colour> Name:Colour", "13 Value reads RED <colour> Member:RED(Name:Colour)",
+            "16 Value reads LIMIT <run> Name:LIMIT", "16 Call calls twice <run> Call:twice#1{Name:LIMIT}",
+            "17 Value reads label <run> Name:label", "17 Call calls twice <run> Call:twice#1{Name:label}",
+            "18 Value reads FROM_ABOVE <run> Name:FROM_ABOVE",
+            "18 Call calls toString <run> Call:toString(Name:FROM_ABOVE)#0",
+            "19 Call calls helper <run> Call:helper#0", "20 Call calls shadowed <run> Call:shadowed#0",
+            "21 Call calls emptyList <run> Call:emptyList#0", "22 Write writes label <run> Name:label",
+            "26 Call calls shadowed <shadowed> Call:shadowed#0",
+            "26 Call calls twice <shadowed> Call:twice#1{Call:shadowed#0}",
+        ]
+    }
+}
+
+test "a file that others take over from names little" {
+    provide { std.sys.SystemFs } {
+        assert reference_rows(named_as("names_base", 0)?) == [
+            "13 Type parameter_type String <report> [String]", "24 Type return_type String <greet> [String]",
+        ]
+    }
+}
+
+test "fields, `this`, `super` and the types around a type are told apart" {
+    provide { std.sys.SystemFs } {
+        assert reference_rows(named_as("names_members", 0)?) == [
+            "4 Supertype extends Base <Members> [Base]", "4 Supertype implements Greeting <Members> [Greeting]",
+            "5 Type field_type String <name> [String]", "10 Type parameter_type String <Members> [String]",
+            "11 Call calls Base <Members> Call:Base#0", "12 Write writes name <Members> Member:name(This:)",
+            "16 Call calls Members <Members> Call:Members#1{Literal:java.lang.String}",
+            "23 Write writes count <locals> Member:count(This:)", "24 Value reads Members <locals> Name:Members",
+            "24 Update writes shared <locals> Member:shared(Name:Members)",
+            "25 Write writes total <locals> Name:total", "25 Value reads total <locals> Name:total",
+            "26 Update writes hidden <locals> Name:hidden", "27 Value reads values <locals> Name:values",
+            "28 Value reads name <locals> Name:name", "28 Call calls length <locals> Call:length(Name:name)#0",
+            "31 Type annotated_with Override <run> [Override]", "33 Call calls run <run> Call:run(Super:)#0",
+            "34 Write writes count <run> Member:count(Super:)", "35 Call calls reset <run> Call:reset#0",
+            "36 Call calls make <run> Call:make#0", "37 Value reads name <run> Name:name",
+            "37 Call calls report <run> Call:report#1{Name:name}", "38 Type uses_type Greeting <run> [Greeting]",
+            "38 Call calls greet <run> Call:greet(Super:[Greeting])#0",
+            "41 Type parameter_type String <report> [String]", "42 Type uses_type Runnable <report> [Runnable]",
+            "42 CallableRef references_callable run <report> Member:run(This:)",
+            "49 Write writes count <touch> Name:count", "50 Type uses_type Members <touch> [Members]",
+            "50 Write writes count <touch> Member:count(This:Members)", "51 Type uses_type Members <touch> [Members]",
+            "51 Call calls run <touch> Call:run(This:Members)#0", "52 Write writes name <touch> Name:name",
+            "53 Write writes shared <touch> Name:shared", "58 Type parameter_type Members <touch> [Members]",
+            "59 Write writes shared <touch> Name:shared", "60 Write writes name <touch> Member:name(Typed:[Members])",
+            "61 Update writes count <touch> Member:count(Typed:[Members])", "62 Call calls make <touch> Call:make#0",
+        ]
+    }
+}
+
+test "the overloads of another package name their types" {
+    provide { std.sys.SystemFs } {
+        assert reference_rows(named_as("names_overloads_far", 0)?) == [
+            "5 Type parameter_type Object <print> [Object]", "8 Type parameter_type String <print> [String]",
+            "14 Type parameter_type Object <emit> [Object]",
+        ]
+    }
+}
+
+test "each call says how many it passes and what is known of each" {
+    provide { std.sys.SystemFs } {
+        assert reference_rows(named_as("names_overloads", 0)?) == [
+            "4 Import imports shop.far.Printer <->", "6 Supertype extends Printer <Overloads> [Printer]",
+            "13 Type parameter_type Integer <f> [Integer]", "16 Type parameter_type Object <f> [Object]",
+            "25 Type parameter_type String <many> [String]", "28 Type parameter_type String <many> [String]",
+            "31 Type parameter_type Runnable <act> [Runnable]", "37 Type parameter_type String <text> [String]",
+            "43 Type parameter_type Object <run> [Object]", "44 Call calls f <run> Call:f#1{Literal:int}",
+            "45 Call calls f <run> Call:f#1{Literal:long}", "46 Call calls f <run> Call:f#1{Literal:int}",
+            "47 Call calls f <run> Call:f#1{Literal:byte}", "48 Call calls f <run> Call:f#1{Literal:char}",
+            "49 Value reads Integer <run> Name:Integer",
+            "49 Call calls valueOf <run> Call:valueOf(Name:Integer)#1{Literal:int}",
+            "49 Call calls f <run> Call:f#1{Call:valueOf(Name:Integer)#1{Literal:int}}",
+            "50 Call calls f <run> Call:f#1{Literal:java.lang.String}", "51 Call calls f <run> Call:f#1",
+            "52 Call calls f <run> Call:f#1", "53 Call calls f <run> Call:f#1{Either:(Literal:int)|(Literal:int)}",
+            "54 Call calls f <run> Call:f#1{Literal:long}", "55 Call calls f <run> Call:f#1{This:}",
+            "56 Call calls arity <run> Call:arity#0",
+            "57 Call calls arity <run> Call:arity#2{Literal:int, Literal:int}",
+            "58 Call calls many <run> Call:many#1{Literal:java.lang.String}",
+            "59 Call calls many <run> Call:many#2{Literal:java.lang.String, Literal:java.lang.String}",
+            "60 Call calls many <run> Call:many#0", "61 Call calls act <run> Call:act#1",
+            "63 CallableRef references_callable arity <run> Member:arity(This:)",
+            "63 Call calls act <run> Call:act#1", "64 Call calls act <run> Call:act#1{Literal:int}",
+            "65 Call calls text <run> Call:text#1{Literal:char}",
+            "66 Call calls text <run> Call:text#1{Literal:java.lang.String}",
+            "67 Call calls text <run> Call:text#1{Literal:java.lang.String}",
+            "69 Call calls f <run> Call:f#1{Literal:boolean}", "70 Call calls f <run> Call:f#1{Literal:float}",
+            "71 Call calls f <run> Call:f#1{Literal:double}", "72 Type uses_type Object <run> [Object]",
+            "72 Call calls f <run> Call:f#1{Literal:java.lang.Class}",
+            "73 Call instantiates Overloads <run> Call:Overloads#0",
+            "73 Call calls f <run> Call:f#1{Call:Overloads#0}",
+            "74 Call calls print <run> Call:print#1{Literal:java.lang.String}",
+            "75 Call calls emit <run> Call:emit#1{Literal:int}", "76 Call calls f <run> Call:f#1{Typed:[Object]}",
+            "77 Call calls missing <run> Call:missing#1{Typed:[Object]}",
+        ]
+    }
+}
+
+test "a name a body binds is no reference, and a doubted one says nothing" {
+    provide { std.sys.SystemFs } {
+        assert reference_rows(named_as("names_scope", 0)?) == [
+            "4 Import imports java.util.List <->", "5 Import imports java.util.function.Function <->",
+            "8 Type field_type Object <field> [Object]", "9 Type field_type String <x> [String]",
+            "13 Call calls clone <parameters> Call:clone(Typed:[int[]])#0",
+            "14 Call calls hashCode <parameters> Call:hashCode(Typed:[T:P])#0",
+            "15 Call calls hashCode <parameters> Call:hashCode(Typed:[T:Q])#0",
+            "18 Type parameter_type Object <declared> [Object]", "18 Type uses_type String <declared> [String]",
+            "18 Type parameter_type List <declared> [List<String>]",
+            "18 Type throws Exception <declared> [Exception]", "19 Value reads a0 <declared> Name:a0",
+            "21 Call calls length <declared> Call:length(Literal:java.lang.String)#0",
+            "26 Write writes i <declared> Name:i", "26 Value reads n <declared> Name:n",
+            "27 Type uses_type String <declared> [String]",
+            "28 Call calls length <declared> Call:length(Typed:[String])#0",
+            "31 Call calls f <declared> Call:f#1{Literal:int}", "33 Call calls open <declared> Call:open#0",
+            "33 Type uses_type AutoCloseable <declared> [AutoCloseable]",
+            "34 Call calls close <declared> Call:close(Call:open#0)#0",
+            "35 Type uses_type IllegalStateException <declared> [IllegalStateException]",
+            "35 Type uses_type IllegalArgumentException <declared> [IllegalArgumentException]",
+            "36 Call calls getMessage <declared> Call:getMessage(Either:(Typed:[IllegalStateException])|(Typed:[IllegalArgumentException]))#0",
+            "38 Write writes v <declared> Name:v", "38 Value reads t <declared> Name:t",
+            "39 Call calls length <declared> Call:length(Parameter:(Call:forEach(Typed:[List<String>])#1))#0",
+            "39 Call calls forEach <declared> Call:forEach(Typed:[List<String>])#1",
+            "40 Write writes w <declared> Name:w", "41 Type uses_type String <declared> [String]",
+            "41 Type uses_type Integer <declared> [Integer]",
+            "41 Type uses_type Function <declared> [Function<String,Integer>]",
+            "41 Type uses_type String <declared> [String]",
+            "41 Call calls length <declared> Call:length(Typed:[String])#0",
+            "42 Call calls stream <declared> Call:stream(Typed:[List<String>])#0",
+            "42 Call calls trim <declared> Call:trim(Parameter:(Call:map(Call:stream(Typed:[List<String>])#0)#1))#0",
+            "42 Call calls map <declared> Call:map(Call:stream(Typed:[List<String>])#0)#1",
+            "42 Call calls length <declared> Call:length(Parameter:(Call:map(Call:map(Call:stream(Typed:[List<String>])#0)#1)#1))#0",
+            "42 Call calls map <declared> Call:map(Call:map(Call:stream(Typed:[List<String>])#0)#1)#1",
+            "45 Type parameter_type Object <matched> [Object]", "46 Type uses_type String <matched> [String]",
+            "46 Call calls length <matched> Call:length(Typed:[String])#0",
+            "47 Call calls trim <matched> Call:trim(Typed:[String])#0", "49 Value reads x <matched> Name:x",
+            "49 Call calls trim <matched> Call:trim(Name:x)#0", "50 Type uses_type String <matched> [String]",
+            "53 Call calls trim <matched> Call:trim(Typed:[String])#0", "54 Type uses_type String <matched> [String]",
+            "54 Call calls isEmpty <matched> Call:isEmpty(Typed:[String])#0", "54 Value reads t <matched> Name:t",
+            "54 Call calls isEmpty <matched> Call:isEmpty(Name:t)#0", "55 Type uses_type String <matched> [String]",
+            "56 Call calls trim <matched> Call:trim(Typed:[String])#0", "58 Value reads u <matched> Name:u",
+            "58 Call calls trim <matched> Call:trim(Name:u)#0", "61 Type parameter_type Object <doubted> [Object]",
+            "62 Type uses_type String <doubted> [String]", "65 Call calls trim <doubted> Call:trim(Unknown:)#0",
+            "66 Type uses_type String <doubted> [String]", "67 Call calls trim <doubted> Call:trim(Unknown:)#0",
+            "69 Call calls trim <doubted> Call:trim(Unknown:)#0", "72 Type uses_type String <doubted> [String]",
+            "73 Call calls trim <doubted> Call:trim(Unknown:)#0", "76 Type parameter_type Object <switched> [Object]",
+            "76 Type parameter_type Colour <switched> [Colour]", "76 Type parameter_type String <switched> [String]",
+            "78 Value reads RED <switched> Member:RED?(Typed:[Colour])",
+            "80 Value reads GREEN <switched> Member:GREEN?(Typed:[Colour])",
+            "80 Value reads Colour <switched> Name:Colour", "80 Value reads BLUE <switched> Member:BLUE(Name:Colour)",
+            "86 Value reads FIXED <switched> Member:FIXED?(Typed:[String])",
+            "86 Call calls f <switched> Call:f#1{Literal:int}", "91 Type uses_type String <switched> [String]",
+            "91 Call calls length <switched> Call:length(Typed:[String])#0",
+            "91 Call calls length <switched> Call:length(Typed:[String])#0",
+            "92 Type uses_type Pair <switched> [Pair]", "92 Type uses_type String <switched> [String]",
+            "92 Call calls length <switched> Call:length(Typed:[String])#0",
+            "92 Call calls hashCode <switched> Call:hashCode(Typed:[?])#0",
+            "93 Type uses_type Pair <switched> [Pair]", "93 Type uses_type Pair <switched> [Pair]",
+            "93 Type uses_type Object <switched> [Object]", "93 Type uses_type String <switched> [String]",
+            "93 Call calls length <switched> Call:length(Unknown:)#0",
+            "94 Type uses_type Integer <switched> [Integer]", "95 Value reads x <switched> Name:x",
+            "95 Call calls length <switched> Call:length(Name:x)#0", "100 Type uses_type Held <local>",
+            "100 Call calls make <local> Call:make(Unknown:)#0", "102 Type field_type String <x> [String]",
+            "108 Write writes x <use> Name:x", "111 Value reads Held <local> Name:Held",
+            "111 Call calls make <local> Call:make(Name:Held)#0", "112 Call instantiates Held <local> Call:Held#0",
+            "112 Call calls use <local> Call:use(Call:Held#0)#0", "113 Type uses_type String <local> [String]",
+            "114 Type uses_type Runnable <local> [Runnable]", "114 Type instantiates Runnable <local> [Runnable]",
+            "114 Supertype implements Runnable <> [Runnable]", "115 Type field_type String <field> [String]",
+            "118 Value reads field <run> Name:field", "118 Call calls trim <run> Call:trim(Name:field)#0",
+            "119 Call calls trim <run> Call:trim(Typed:[String])#0", "120 Write writes y <run> Name:y",
+            "120 Value reads field <run> Name:field", "123 Call calls run <local> Call:run(Typed:[Runnable])#0",
+            "126 Type field_type String <FIXED> [String]", "132 Type field_type Object <left> [Object]",
+            "132 Type field_type Object <right> [Object]",
+        ]
+    }
+}
+
+test "each form of a method reference is read" {
+    provide { std.sys.SystemFs } {
+        assert reference_rows(named_as("names_refs", 0)?) == [
+            "4 Import imports java.util.ArrayList <->", "5 Import imports java.util.function.Function <->",
+            "6 Import imports java.util.function.IntFunction <->", "7 Import imports java.util.function.Supplier <->",
+            "9 Supertype extends Base <Refs> [Base]", "10 Type field_type Base <other> [Base]",
+            "10 Call instantiates Base <other> Call:Base#0", "12 Type parameter_type Members <run> [Members]",
+            "13 Type uses_type Runnable <run> [Runnable]", "13 Value reads Base <run> Name:Base",
+            "13 CallableRef references_callable make <run> Member:make(Name:Base)",
+            "14 Type uses_type Runnable <run> [Runnable]",
+            "14 CallableRef references_callable run <run> Member:run(Typed:[Members])",
+            "15 Type uses_type Runnable <run> [Runnable]",
+            "15 CallableRef references_callable run <run> Member:run(This:)",
+            "16 Type uses_type Runnable <run> [Runnable]",
+            "16 CallableRef references_callable reset <run> Member:reset(Super:)",
+            "17 Type uses_type Refs <run> [Refs]", "17 Type uses_type Supplier <run> [Supplier<Refs>]",
+            "17 CallableRef references_callable Refs <run> Name:Refs", "18 Type uses_type Object <run> [Object]",
+            "18 Type uses_type Supplier <run> [Supplier<Object>]", "18 Type uses_type String <run> [String]",
+            "18 Type references_callable ArrayList <run> [ArrayList<String>]",
+            "19 Type uses_type IntFunction <run> [IntFunction<int[]>]", "20 Type uses_type Refs <run> [Refs]",
+            "20 Type uses_type IntFunction <run> [IntFunction<Refs[]>]", "20 Type uses_type Refs <run> [Refs]",
+            "21 Type uses_type String <run> [String]", "21 Type uses_type Integer <run> [Integer]",
+            "21 Type uses_type Function <run> [Function<String,Integer>]", "21 Value reads String <run> Name:String",
+            "21 CallableRef references_callable length <run> Member:length(Name:String)",
+            "22 Type uses_type Runnable <run> [Runnable]", "22 Value reads other <run> Name:other",
+            "22 CallableRef references_callable run <run> Member:run(Name:other)",
+            "23 Type uses_type Object <run> [Object]", "23 Type uses_type Supplier <run> [Supplier<Object>]",
+            "23 Type references_callable java.util.LinkedList <run> [java.util.LinkedList]",
+            "24 Type uses_type Runnable <run> [Runnable]", "24 Type uses_type Refs <run> [Refs]",
+            "24 CallableRef references_callable run <run> Member:run(Super:Refs)",
+            "25 Type uses_type Object <run> [Object]", "25 Type uses_type Supplier <run> [Supplier<Object>]",
+            "25 Type uses_type Refs <run> [Refs]", "25 CallableRef references_callable Held <run> Member:Held(Name:Refs)",
+        ]
+    }
+}
+
+test "records, enums and what is called on them are read" {
+    provide { std.sys.SystemFs } {
+        assert reference_rows(named_as("names_records_enums", 0)?) == [
+            "4 Type field_type String <right> [String]", "7 Type field_type String <currency> [String]",
+            "10 Call instantiates IllegalArgumentException <Compact> Call:IllegalArgumentException#1{Typed:[String]}",
+            "12 Call calls trim <Compact> Call:trim(Typed:[String])#0",
+            "16 Call calls Compact <Compact> Call:Compact#2{Literal:long, Literal:java.lang.String}",
+            "20 Type return_type String <currency> [String]", "19 Type annotated_with Override <currency> [Override]",
+            "21 Value reads currency <currency> Name:currency", "25 Type field_type String <names> [String]",
+            "26 Type parameter_type String <Explicit> [String]",
+            "27 Write writes counts <Explicit> Member:counts(This:)",
+            "28 Write writes names <Explicit> Member:names(This:)", "32 Supertype implements Named <Step> [Named]",
+            "35 Type return_type String <named> [String]", "34 Type annotated_with Override <named> [Override]",
+            "36 Call calls name <named> Call:name#0", "36 Call calls ordinal <named> Call:ordinal#0",
+            "44 Write writes at <Step> Member:at(This:)", "49 Type return_type String <named> [String]",
+            "50 Call calls fallback <named> Call:fallback#0", "53 Type return_type String <fallback> [String]",
+            "60 Type uses_type Plain <run> [Plain]",
+            "60 Call instantiates Plain <run> Call:Plain#2{Literal:int, Literal:java.lang.String}",
+            "61 Call calls left <run> Call:left(Typed:[Plain])#0",
+            "62 Call calls right <run> Call:right(Typed:[Plain])#0",
+            "62 Call calls length <run> Call:length(Call:right(Typed:[Plain])#0)#0",
+            "63 Type uses_type Compact <run> [Compact]",
+            "63 Call instantiates Compact <run> Call:Compact#1{Literal:long}",
+            "64 Call calls cents <run> Call:cents(Typed:[Compact])#0",
+            "65 Call instantiates Explicit <run> Call:Explicit#2{Typed:[int[]], Literal:java.lang.String}",
+            "65 Call calls counts <run> Call:counts(Call:Explicit#2{Typed:[int[]], Literal:java.lang.String})#0",
+            "66 Value reads Step <run> Name:Step", "66 Call calls values <run> Call:values(Name:Step)#0",
+            "67 Value reads Step <run> Name:Step",
+            "67 Call calls valueOf <run> Call:valueOf(Name:Step)#1{Literal:java.lang.String}",
+            "67 Call calls ordinal <run> Call:ordinal(Call:valueOf(Name:Step)#1{Literal:java.lang.String})#0",
+            "68 Value reads Step <run> Name:Step", "68 Value reads FIRST <run> Member:FIRST(Name:Step)",
+            "68 Call calls named <run> Call:named(Member:FIRST(Name:Step))#0",
+            "69 Value reads Named <run> Name:Named", "69 Call calls fallback <run> Call:fallback(Name:Named)#0",
+            "70 Value reads Step <run> Name:Step", "70 Value reads LAST <run> Member:LAST(Name:Step)",
+            "71 Value reads FIRST <run> Member:FIRST?(Member:LAST(Name:Step))", "71 Call calls run <run> Call:run#0",
+            "72 Value reads LAST <run> Member:LAST?(Member:LAST(Name:Step))", "72 Call calls run <run> Call:run#0",
+        ]
+    }
+}
+
+test "a value of a generic type keeps what its type is written with" {
+    provide { std.sys.SystemFs } {
+        assert reference_rows(named_as("names_generics", 0)?) == [
+            "4 Import imports java.util.List <->", "5 Import imports java.util.Optional <->",
+            "11 Value reads item <get> Name:item", "14 Type uses_type Base <as> [Base]",
+            "14 Type parameter_type Class <as> [Class<T:R>]", "19 Type uses_type Base <Full> [Base]",
+            "19 Supertype extends Box <Full> [Box<Base>]", "23 Type uses_type Base <run> [Base]",
+            "23 Type uses_type Base <run> [Base]", "23 Type parameter_type Box <run> [Box<Base>]",
+            "23 Type parameter_type Full <run> [Full]", "23 Type uses_type Base <run> [Base]",
+            "23 Type uses_type Box <run> [Box<Base>]", "23 Type parameter_type List <run> [List<Box<Base>>]",
+            "23 Type uses_type Base <run> [Base]", "23 Type parameter_type Optional <run> [Optional<Base>]",
+            "24 Call calls get <run> Call:get(Typed:[Box<Base>])#0",
+            "24 Call calls run <run> Call:run(Call:get(Typed:[Box<Base>])#0)#0",
+            "25 Value reads item <run> Member:item(Typed:[Box<Base>])",
+            "25 Call calls reset <run> Call:reset(Member:item(Typed:[Box<Base>]))#0",
+            "26 Call calls get <run> Call:get(Typed:[Full])#0",
+            "26 Call calls run <run> Call:run(Call:get(Typed:[Full])#0)#0",
+            "27 Call calls run <run> Call:run(Typed:[T:B])#0", "28 Type uses_type Base <run> [Base]",
+            "28 Call calls as <run> Call:as(Typed:[Box<Base>])#1{Literal:java.lang.Class}",
+            "28 Call calls run <run> Call:run(Call:as(Typed:[Box<Base>])#1{Literal:java.lang.Class})#0",
+            "29 Call calls get <run> Call:get(Typed:[List<Box<Base>>])#1{Literal:int}",
+            "29 Call calls get <run> Call:get(Call:get(Typed:[List<Box<Base>>])#1{Literal:int})#0",
+            "29 Call calls run <run> Call:run(Call:get(Call:get(Typed:[List<Box<Base>>])#1{Literal:int})#0)#0",
+            "30 Value reads Base <run> Name:Base",
+            "30 CallableRef references_callable toString <run> Member:toString(Name:Base)",
+            "30 Call calls map <run> Call:map(Typed:[Optional<Base>])#1",
+            "30 Call calls get <run> Call:get(Call:map(Typed:[Optional<Base>])#1)#0",
+            "31 Call calls stream <run> Call:stream(Typed:[List<Box<Base>>])#0",
+            "31 Call calls get <run> Call:get(Parameter:(Call:map(Call:stream(Typed:[List<Box<Base>>])#0)#1))#0",
+            "31 Call calls map <run> Call:map(Call:stream(Typed:[List<Box<Base>>])#0)#1",
+            "31 Value reads Base <run> Name:Base",
+            "31 CallableRef references_callable run <run> Member:run(Name:Base)",
+            "31 Call calls forEach <run> Call:forEach(Call:map(Call:stream(Typed:[List<Box<Base>>])#0)#1)#1",
+            "32 Type uses_type Base <run> [Base]", "32 Type uses_type Box <run> [Box<Base>]",
+            "33 Call calls get <run> Call:get(Typed:[Box<Base>])#0",
+            "33 Call calls run <run> Call:run(Call:get(Typed:[Box<Base>])#0)#0",
+            "36 Call calls get <run> Call:get(Element:(Typed:[List<Box<Base>>]))#0",
+            "38 Type uses_type String <run> [String]",
+            "38 Call calls chosen <run> Call:chosen(This:)#1{Literal:java.lang.String}",
+        ]
+    }
+}
+
+test "calls of what is not written are read as any other" {
+    provide { std.sys.SystemFs } {
+        assert reference_rows(named_as("names_unwritten", 0)?) == [
+            "4 Import imports lombok.Builder <->", "5 Import imports lombok.Data <->",
+            "6 Import imports lombok.NonNull <->", "7 Import imports lombok.extern.slf4j.Slf4j <->",
+            "8 Import imports shop.other.Getter <->", "10 Type annotated_with Data <Order> [Data]",
+            "11 Type annotated_with Builder <Order> [Builder]", "13 Type field_type String <id> [String]",
+            "15 Type return_type String <describe> [String]", "16 Call calls getId <describe> Call:getId#0",
+            "20 Type annotated_with Slf4j <Logged> [Slf4j]", "23 Value reads log <run> Name:log",
+            "23 Call calls info <run> Call:info(Name:log)#1{Literal:java.lang.String}",
+            "24 Value reads Order <run> Name:Order", "24 Call calls builder <run> Call:builder(Name:Order)#0",
+            "24 Call calls id <run> Call:id(Call:builder(Name:Order)#0)#1{Literal:java.lang.String}",
+            "24 Call calls build <run> Call:build(Call:id(Call:builder(Name:Order)#0)#1{Literal:java.lang.String})#0",
+            "24 Call calls getId <run> Call:getId(Call:build(Call:id(Call:builder(Name:Order)#0)#1{Literal:java.lang.String})#0)#0",
+            "28 Type annotated_with lombok.RequiredArgsConstructor <Built> [lombok.RequiredArgsConstructor]",
+            "30 Type field_type Order <order> [Order]",
+            "34 Type annotated_with lombok.Getter <count> [lombok.Getter]",
+            "38 Type annotated_with Getter <NotLombok> [Getter]", "41 Type field_type String <kept> [String]",
+            "40 Type annotated_with NonNull <kept> [NonNull]", "44 Supertype extends Order <Below> [Order]",
+            "46 Call calls getId <use> Call:getId#0", "47 Call calls describe <use> Call:describe#0",
+        ]
+    }
+}
+
+test "a name that cannot be followed is still there" {
+    provide { std.sys.SystemFs } {
+        assert reference_rows(named_as("names_gaps", 0)?) == [
+            "4 Import imports java.util.* <->", "5 Import imports java.awt.* <->",
+            "6 Import imports org.junit.TestCase <->", "8 Supertype extends TestCase <Gaps> [TestCase]",
+            "9 Type uses_type String <items> [String]", "9 Type field_type List <items> [List<String>]",
+            "10 Type field_type Missing <missing> [Missing]",
+            "11 Type field_type java.nio.file.Path <path> [java.nio.file.Path]",
+            "13 Type parameter_type Object <run> [Object]",
+            "14 Call calls assertTrue <run> Call:assertTrue#1{Literal:boolean}",
+            "15 Value reads missing <run> Name:missing", "15 Value reads name <run> Member:name(Name:missing)",
+            "15 Value reads unknown <run> Name:unknown", "15 Value reads field <run> Member:field(Name:unknown)",
+            "15 Value reads deeper <run> Member:deeper(Member:field(Name:unknown))",
+            "15 Call calls helper <run> Call:helper#2{Member:name(Name:missing), Member:deeper(Member:field(Name:unknown))}",
+            "16 Call calls toString <run> Call:toString(Typed:[Object])#0",
+            "17 Call instantiates Generated <run> Call:Generated#0",
+            "17 Call calls build <run> Call:build(Call:Generated#0)#0",
+            "18 Value reads Generated <run> Name:Generated",
+            "18 Call calls of <run> Call:of(Name:Generated)#1{Typed:[Object]}",
+            "18 Call calls size <run> Call:size(Call:of(Name:Generated)#1{Typed:[Object]})#0",
+            "19 Value reads Outer <run> Name:Outer", "19 Value reads Inner <run> Member:Inner(Name:Outer)",
+            "19 Call calls call <run> Call:call(Member:Inner(Name:Outer))#0",
+            "24 Call calls call <broken> Call:call#1{Literal:int}",
+        ]
+    }
+}
+
+test "the other forms of the syntax are read" {
+    provide { std.sys.SystemFs } {
+        assert reference_rows(named_as("names_forms", 0)?) == [
+            "4 Import imports java.util.List <->", "6 Supertype extends Base <Forms> [Base]",
+            "13 Value reads Base <ONE> Name:Base", "13 Value reads total <ONE> Member:total(Name:Base)",
+            "15 Value reads ONE <run> Name:ONE", "15 Call calls run <run> Call:run(Name:ONE)#0",
+            "24 Write writes total <static> Name:total", "28 Write writes count <init> Name:count",
+            "31 Type parameter_type Object <forms> [Object]", "31 Type parameter_type Forms <forms> [Forms]",
+            "31 Type parameter_type Object <forms> [Object]", "31 Type parameter_type List <forms> [List<?>]",
+            "32 Call instantiates Part <forms> Call:Part(Typed:[Forms])#1{Literal:int}",
+            "33 Type uses_type Base <forms> [Base]", "33 Supertype extends Base <> [Base]",
+            "33 Value reads total <forms> Name:total", "33 Call instantiates Base <forms> Call:Base#1{Name:total}",
+            "35 Call calls run <run> Call:run(Super:)#0", "36 Update writes count <run> Name:count",
+            "39 Type uses_type String <forms> [String]", "39 Type uses_type String <forms> [String]",
+            "40 Call calls trim <forms> Call:trim(Typed:[String])#0", "41 Type uses_type Forms <forms> [Forms]",
+            "41 Call calls forms <forms> Call:forms(Typed:[Forms])#4{Typed:[Object], Typed:[Forms], Typed:[Object[]], Typed:[List<?>]}",
+            "43 Value reads length <forms> Member:length(Typed:[int[][]])",
+            "44 Type uses_type Object <forms> [Object]", "45 Type uses_type String <forms> [String]",
+            "48 Call calls trim <forms> Call:trim(Typed:[String])#0", "50 Type uses_type String <forms> [String]",
+            "50 Call calls length <forms> Call:length(Typed:[String])#0",
+            "51 Call calls trim <forms> Call:trim(Unknown:)#0", "58 Type uses_type String <forms> [String]",
+            "59 Call calls trim <forms> Call:trim(Typed:[String])#0", "61 Type uses_type Integer <forms> [Integer]",
+            "62 Call calls intValue <forms> Call:intValue(Typed:[Integer])#0", "63 Value reads s <forms> Name:s",
+            "63 Call calls trim <forms> Call:trim(Name:s)#0", "66 Value reads s <forms> Name:s",
+            "66 Call calls trim <forms> Call:trim(Name:s)#0", "68 Type uses_type Range <forms> [Range]",
+            "68 Type uses_type Object <forms> [Object]", "69 Call calls toString <forms> Call:toString(Typed:[?])#0",
+            "71 Type field_type Object <value> [Object]",
+            "73 Call instantiates Held <forms> Call:Held#1{Typed:[Object]}",
+            "73 Call calls value <forms> Call:value(Call:Held#1{Typed:[Object]})#0",
+            "75 Type uses_type Forms <forms> [Forms]", "75 Write writes count <forms> Member:count(Super:Forms)",
+            "75 Value reads shared <forms> Name:shared", "75 Value reads deeper <forms> Member:deeper(Name:shared)",
+            "75 Value reads count <forms> Member:count(Member:deeper(Name:shared))",
+            "77 Call calls message <forms> Call:message#0",
+            "78 Call calls equals <forms> Call:equals(Parameter:(Call:forEach(Typed:[List<?>])#1))#1{Parameter:(Call:forEach(Typed:[List<?>])#1)}",
+            "78 Call calls forEach <forms> Call:forEach(Typed:[List<?>])#1",
+            "78 Call calls forEach <forms> Call:forEach(Typed:[List<?>])#1",
+            "79 Type uses_type Integer <forms> [Integer]",
+            "79 Type uses_type BinaryOperator <forms> [BinaryOperator<Integer>]",
+            "80 Type uses_type Object <forms> [Object]",
+            "80 Call calls same <forms> Call:same(This:)#1{Typed:[Object]}",
+            "81 Value reads total <forms> Name:total", "81 Value reads count <forms> Name:count",
+            "85 Value reads total <mirror> Name:total", "85 Value reads mirror <other> Name:mirror",
+            "87 Type parameter_type Forms <same> [Forms]", "87 Type annotated_with Deprecated <same> [Deprecated]",
+            "91 Type field_type Object <from> [Object]", "91 Type field_type Object <to> [Object]",
+        ]
+    }
+}
+
+test "what Java writes of Kotlin is read as Java writes it" {
+    provide { std.sys.SystemFs } {
+        assert reference_rows(named_as("across_java", 0)?) == [
+            "4 Import imports shop.across.FacadeKt.topLevel <->", "7 Type parameter_type Order <run> [Order]",
+            "7 Type parameter_type Status <run> [Status]", "8 Value reads FacadeKt <run> Name:FacadeKt",
+            "8 Call calls topLevel <run> Call:topLevel(Name:FacadeKt)#1{Literal:int}",
+            "9 Call calls topLevel <run> Call:topLevel#1{Literal:int}", "10 Value reads FacadeKt <run> Name:FacadeKt",
+            "10 Call calls extended <run> Call:extended(Name:FacadeKt)#2{Typed:[Order], Literal:java.lang.String}",
+            "11 Call calls getName <run> Call:getName(Typed:[Order])#0",
+            "12 Call calls setName <run> Call:setName(Typed:[Order])#1{Literal:java.lang.String}",
+            "13 Call calls isOpen <run> Call:isOpen(Typed:[Order])#0",
+            "14 Call calls setOpen <run> Call:setOpen(Typed:[Order])#1{Literal:boolean}",
+            "15 Value reads FacadeKt <run> Name:FacadeKt",
+            "15 Call calls getLimit <run> Call:getLimit(Name:FacadeKt)#0", "16 Type uses_type String <run> [String]",
+            "16 Value reads Order <run> Name:Order", "16 Value reads LIMIT <run> Member:LIMIT(Name:Order)",
+            "17 Value reads Registry <run> Name:Registry",
+            "17 Value reads INSTANCE <run> Member:INSTANCE(Name:Registry)",
+            "17 Call calls add <run> Call:add(Member:INSTANCE(Name:Registry))#1{Typed:[Order]}",
+            "18 Value reads Registry <run> Name:Registry",
+            "18 Call calls add <run> Call:add(Name:Registry)#1{Typed:[Order]}",
+            "19 Value reads Order <run> Name:Order", "19 Value reads Companion <run> Member:Companion(Name:Order)",
+            "19 Call calls create <run> Call:create(Member:Companion(Name:Order))#0",
+            "20 Value reads Order <run> Name:Order", "20 Call calls create <run> Call:create(Name:Order)#0",
+            "21 Type uses_type Order <run> [Order]",
+            "21 Call instantiates Order <run> Call:Order#1{Literal:java.lang.String}",
+            "22 Call calls copy <run> Call:copy(Typed:[Order])#1{Literal:java.lang.String}",
+            "23 Call calls component1 <run> Call:component1(Typed:[Order])#0",
+            "24 Call calls send <run> Call:send(Typed:[Order])#1",
+            "26 CallableRef references_callable handle <run> Member:handle(Typed:[Order])",
+            "26 Call calls listen <run> Call:listen(Typed:[Order])#1", "27 Type uses_type Status <run> [Status]",
+            "27 Value reads Status <run> Name:Status", "27 Value reads OPEN <run> Member:OPEN(Name:Status)",
+            "28 Value reads Status <run> Name:Status",
+            "28 Call calls valueOf <run> Call:valueOf(Name:Status)#1{Literal:java.lang.String}",
+            "28 Call calls ordinal <run> Call:ordinal(Call:valueOf(Name:Status)#1{Literal:java.lang.String})#0",
+            "29 Call calls hidden <run> Call:hidden(Typed:[Order])#0",
+        ]
+    }
+}
+
+test "what Kotlin calls of Java names its types" {
+    provide { std.sys.SystemFs } {
+        assert reference_rows(named_as("across_calls_j2k", 0)?) == [
+            "4 Import imports java.util.List <->", "9 Type field_type String <local> [String]",
+            "10 Type field_type String <inherited> [String]", "15 Type parameter_type String <Service> [String]",
+            "18 Type return_type Service <of> [Service]", "18 Type parameter_type String <of> [String]",
+            "19 Call instantiates Service <of> Call:Service#2{Typed:[String], Literal:int}",
+            "22 Type parameter_type String <accept> [String]", "22 Type parameter_type Integer <accept> [Integer]",
+            "22 Type parameter_type Object <accept> [Object]", "25 Type uses_type String <names> [String]",
+            "25 Type return_type List <names> [List<String>]", "25 Type parameter_type String <names> [String]",
+            "29 Type return_type String <getName> [String]", "37 Type parameter_type String <setName> [String]",
+            "40 Type parameter_type Visitor <each> [Visitor]",
+            "53 Type annotated_with FunctionalInterface <Visitor> [FunctionalInterface]",
+            "55 Type parameter_type String <visit> [String]",
+        ]
+    }
+}
+
+test "the head of a type and of a member says what it takes and gives" {
+    provide { std.sys.SystemFs } {
+        assert shape_rows(named_as("names_types", 0)?) == [
+            "class Ledger [scope] > Account, Audited, Comparable<Ledger<T:T>>", "field entries [scope] : List<Entry>",
+            "field index [scope] : Map<String,List<int[]>>", "field queue [scope] : java.util.Deque<Ledger.Line>",
+            "field grid [scope] : Entry[][]", "field lines [scope] : Ledger.Line[]",
+            "method pick [scope] (T:E first, T:T second, ...Entry rest) : List<T:E>", "class Line [scope]",
+            "field unreachable [scope] : T:T", "field next [scope] : Ledger.Line",
+            "method compareTo [scope] (Ledger<T:T> other) : int", "class OpenLedger [scope] > Ledger<Integer>",
+            "interface Audited [contract functional scope] > Comparable<Audited>, Runnable",
+            "method seen [scope] (...T:S values)",
+        ]
+    }
+}
+
+test "a record takes its components, which are read by a call of their names" {
+    provide { std.sys.SystemFs } {
+        assert shape_rows(named_as("names_records_enums", 0)?) == [
+            "record Plain [scope] (int left, String right)", "record_component left [read_by_call scope] : int",
+            "record_component right [read_by_call scope] : String",
+            "record Compact [scope] (long cents, String currency)",
+            "record_component cents [read_by_call scope] : long",
+            "record_component currency [read_by_call scope] : String",
+            "constructor Compact [scope] (long cents, String currency)", "constructor Compact [scope] (long cents)",
+            "method currency [scope] : String", "record Explicit [scope] (int[] counts, ...String names)",
+            "record_component counts [read_by_call scope] : int[]",
+            "record_component names [read_by_call scope] : String[]",
+            "constructor Explicit [scope] (int[] counts, ...String names)", "enum Step [scope] > Named",
+            "enum_constant FIRST [instance scope]", "method named [scope] : String",
+            "enum_constant LAST [instance scope]", "field at [scope] : int", "constructor Step [scope] (int at)",
+            "interface Named [contract scope]", "method named [scope] : String", "method fallback [scope] : String",
+            "class Made [scope]", "method run [scope]",
+        ]
+    }
+}
+
+test "only the annotations of Lombok say that a type has members nobody wrote" {
+    provide { std.sys.SystemFs } {
+        assert shape_rows(named_as("names_unwritten", 0)?) == [
+            "class Order [unwritten scope]", "field id [scope] : String", "method describe [scope] : String",
+            "class Logged [unwritten scope]", "method run [scope]", "class Built [unwritten scope]",
+            "field order [scope] : Order", "class Accessed [unwritten scope]", "field count [scope] : int",
+            "class NotLombok [scope]", "field kept [scope] : String", "class Below [scope] > Order",
+            "method use [scope]",
+        ]
+    }
+}
+
+test "only a class can have the type around it for each of its values" {
+    provide { std.sys.SystemFs } {
+        assert shape_rows(named_as("names_forms", 0)?) == [
+            "class Forms [scope] > Base", "class Part [inner scope]", "constructor Part [scope] (int size)",
+            "enum Kind [scope]", "enum_constant ONE [instance scope]", "method run [scope]",
+            "constructor Kind [scope] (int size)", "initializer static [scope]", "initializer init [scope]",
+            "method forms [scope] (Object o, Forms other, Object[] all, List<?> any)",
+            "anonymous_class  [inner scope] > Base", "method run [scope]", "record Held [scope] (Object value)",
+            "record_component value [read_by_call scope] : Object", "field mirror [scope] : int",
+            "field other [scope] : int", "method same [scope] (T:T value) : T:T",
+            "record Range [scope] (Object from, Object to)", "record_component from [read_by_call scope] : Object",
+            "record_component to [read_by_call scope] : Object",
+        ]
+    }
+}
+
+test "an interface of one method can be what a function is passed for" {
+    provide { std.sys.SystemFs } {
+        assert shape_rows(named_as("across_calls_j2k", 0)?) == [
+            "class Service [scope]", "field LIMIT [scope] : int", "field count [scope] : int",
+            "field local [scope] : String", "field inherited [scope] : String", "constructor Service [scope]",
+            "constructor Service [scope] (String name, int size)", "method of [scope] (String name) : Service",
+            "method accept [scope] (String text, int number, Integer boxed, Object any)",
+            "method names [scope] (int[] counts, String[] texts) : List<String>", "method getName [scope] : String",
+            "method isReady [scope] : boolean", "method setName [scope] (String name)",
+            "method each [scope] (Visitor visitor)", "enum Mode [scope]", "enum_constant FAST [instance scope]",
+            "enum_constant SLOW [instance scope]", "class Nested [scope]", "record Point [scope] (int x, int y)",
+            "record_component x [read_by_call scope] : int", "record_component y [read_by_call scope] : int",
+            "interface Visitor [contract functional scope]", "method visit [scope] (String name)",
+        ]
+    }
+}
+
+test "every file of the corpus gives names that pass the checks, and a shape for each declaration" {
+    provide { std.sys.SystemFs } {
+        for name in FILES {
+            let facts = named_as(name, 0)?
+            assert "$name ${aleph.core.check_file([manifest()], facts)}" == "$name []"
+            assert facts.shapes.len() == facts.declarations.len()
+        }
+    }
+}
+
+test "super(..) and this(..) look the name of their class up around the class" {
+    provide { std.sys.SystemFs } {
+        // Inside it, a member type that the class takes over could stand for the name.
+        let facts = named_as("names_members", 0)?
+        let found: u64 = 0
+        for r in facts.references {
+            if r.use_as != .Call || (r.line != 11 && r.line != 16) { continue }
+            let at = r.term ?? 0
+            assert facts.scopes[facts.terms[at].scope].declaration is .None
+            found += 1
+        }
+        assert found == 2
+    }
+}
+
+/// Every file of one half of the corpus, with its symbols moved in every way tried.
+priv fn expect_named_however_moved(half: u64) needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
+} {
+    for i in 0..FILES.len() {
+        if i % 2 != half { continue }
+        let name = FILES[i]
+        for step in 1..24 {
+            let facts = named_as(name, step * 13)?
+            assert "$name ${aleph.core.check_file([manifest()], facts)}" == "$name []"
+        }
+    }
+}
+
+// Two tests and not one: together they take longer than a test may.
+test "a tree the grammar would never give has its names read without a trap" {
+    provide { std.sys.SystemFs } { expect_named_however_moved(0)? }
+}
+
+test "a tree the grammar would never give has its names read without a trap, the other half too" {
+    provide { std.sys.SystemFs } { expect_named_however_moved(1)? }
+}
+
+/// One kind of node to nest, with the children beside the nested one: before it and after it.
+priv struct Level {
+    kind: str,
+    before: Vec<str>,
+    after: Vec<str>,
+}
+
+priv fn level(kind: str, before: str, after: str) -> Level {
+    let ahead: Vec<str> = []
+    for one in before.split(" ") {
+        if one != "" { ahead.push(one.clone()) }
+    }
+    let behind: Vec<str> = []
+    for one in after.split(" ") {
+        if one != "" { behind.push(one.clone()) }
+    }
+    Level { kind: kind.clone(), before: ahead, after: behind }
+}
+
+priv fn symbol_of(grammar: aleph.core.Grammar, name: str) -> u64 {
+    let named = grammar.symbols(name, true)
+    if named.len() > 0 { named[0] } else { grammar.symbols(name, false).get(0) ?? 0 }
+}
+
+/// A method whose body holds `levels` nodes in one another, taken in turn from `around`, with a
+/// leaf of the kind `inner` at the bottom. Every leaf is one byte of the text: `f`, and `z` at the
+/// bottom.
+priv fn stacked(levels: u64, around: Vec<Level>, inner: str) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
+} {
+    let ahead: u64 = 0
+    let behind: u64 = 0
+    for i in 0..levels {
+        ahead += around[i % around.len()].before.len()
+        behind += around[i % around.len()].after.len()
+    }
+    let base: u64 = 9
+    let end = base + ahead + 1 + behind
+    let source: Vec<u8> = []
+    let written: [u8] = "class C f"
+    for byte in written { source.push(byte) }
+    let small: [u8] = "fz"
+    for i in base..end { source.push(if i == base + ahead { small[1] } else { small[0] }) }
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, source.len())
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    reader.max_depth = levels + 16
+    let done: Vec<aleph.core.SyntaxTree> = []
+    reader.push(std.sys.Fs.read("$CORPUS/golden/header.syntax")?.view_of(), mut done)?
+    let grammar = reader.grammar.clone()
+    let program = symbol_of(grammar, "program")
+    let class = symbol_of(grammar, "class_declaration")
+    let identifier = symbol_of(grammar, "identifier")
+    let members = symbol_of(grammar, "class_body")
+    let method = symbol_of(grammar, "method_declaration")
+    let block = symbol_of(grammar, "block")
+    let body = "F\t1\t$end\nN\t0\t$program\t0\t0\t$end\t0\nN\t1\t$class\t0\t0\t$end\t0\nN\t2\t$identifier\t0\t6\t7\t0\n"
+    body.push("N\t2\t$members\t0\t8\t$end\t0\nN\t3\t$method\t0\t8\t$end\t0\nN\t4\t$identifier\t0\t8\t9\t0\nN\t4\t$block\t0\t9\t$end\t0\n")
+    let count: u64 = 7
+    let at = base
+    let closing = end
+    for i in 0..levels {
+        let k = i % around.len()
+        body.push("N\t${5 + i}\t${symbol_of(grammar, around[k].kind)}\t0\t$at\t$closing\t0\n")
+        count += 1
+        for one in around[k].before {
+            body.push("N\t${6 + i}\t${symbol_of(grammar, one)}\t0\t$at\t${at + 1}\t0\n")
+            at += 1
+            count += 1
+        }
+        closing -= around[k].after.len()
+    }
+    body.push("N\t${5 + levels}\t${symbol_of(grammar, inner)}\t0\t$at\t${at + 1}\t0\n")
+    at += 1
+    let i = levels
+    while i > 0 {
+        i -= 1
+        let k = i % around.len()
+        for one in around[k].after {
+            body.push("N\t${6 + i}\t${symbol_of(grammar, one)}\t0\t$at\t${at + 1}\t0\n")
+            at += 1
+            count += 1
+        }
+    }
+    body.push("E\t1\tok\t${count + 1}\t0\nZ\t1\n")
+    let bytes: [u8] = body
+    reader.push(bytes, mut done)?
+    reader.finish()?
+    let symbols = Symbols.new(reader.grammar)?
+    let tree = done.pop()?
+    named_in(symbols, "Deep.java", move source, move tree)?
+}
+
+/// Whether the leaf at the bottom was reached: it is named by a reference.
+priv fn reached(facts: aleph.core.FileFacts) -> bool {
+    for r in facts.references {
+        if r.name.starts_with("z") { return true }
+    }
+    false
+}
+
+priv fn expect_bottom(around: Vec<Level>, inner: str) needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
+} {
+    let kind = around[0].kind.clone()
+    let facts = stacked(2_000, around, inner)?
+    assert "$kind ${aleph.core.check_file([manifest()], facts)} ${reached(facts)}" == "$kind [] true"
+}
+
+test "expressions nested two thousand levels deep are read to the bottom, without a trap" {
+    provide { std.sys.SystemFs } {
+        // Calls on what calls give, fields of fields and what each of the other forms may hold.
+        expect_bottom([level("method_invocation", "", "identifier")], "identifier")?
+        expect_bottom([level("field_access", "", "identifier")], "identifier")?
+        expect_bottom([level("parenthesized_expression", "", "")], "identifier")?
+        expect_bottom([level("ternary_expression", "", "identifier identifier")], "identifier")?
+        expect_bottom([level("lambda_expression", "identifier", "")], "identifier")?
+        expect_bottom([level("binary_expression", "", "&& identifier")], "identifier")?
+        expect_bottom([level("instanceof_expression", "", "instanceof type_identifier identifier")], "identifier")?
+        expect_bottom([level("unary_expression", "!", "")], "identifier")?
+        expect_bottom([level("object_creation_expression", "new type_identifier", ""), level("argument_list", "", "")], "identifier")?
+        expect_bottom([level("array_access", "", "identifier")], "identifier")?
+        expect_bottom([level("method_reference", "", ":: identifier")], "identifier")?
+        expect_bottom([level("assignment_expression", "identifier =", "")], "identifier")?
+        expect_bottom([level("cast_expression", "type_identifier", "")], "identifier")?
+    }
+}
+
+test "statements, types and annotations nested two thousand levels deep are read to the bottom" {
+    provide { std.sys.SystemFs } {
+        expect_bottom([level("if_statement", "identifier", "")], "identifier")?
+        expect_bottom([level("switch_expression", "identifier", "")], "identifier")?
+        expect_bottom([level("while_statement", "identifier", "")], "identifier")?
+        expect_bottom([level("for_statement", "", "")], "identifier")?
+        expect_bottom([level("generic_type", "type_identifier", ""), level("type_arguments", "", "")], "type_identifier")?
+        expect_bottom([level("array_type", "", "dimensions")], "type_identifier")?
+        expect_bottom([level("scoped_type_identifier", "", "type_identifier")], "type_identifier")?
+        expect_bottom([level("annotation", "identifier", ""), level("annotation_argument_list", "", "")], "identifier")?
+    }
+}
+
+test "patterns and mixed nodes nested two thousand levels deep are read, without a trap" {
+    provide { std.sys.SystemFs } {
+        let patterns = stacked(
+            2_000,
+            [level("record_pattern", "identifier", ""), level("record_pattern_body", "", ""), level("record_pattern_component", "", "")],
+            "identifier",
+        )?
+        assert aleph.core.check_file([manifest()], patterns) == []
+        let mixed = stacked(
+            2_000,
+            [
+                level("block", "", ""), level("if_statement", "identifier", ""), level("method_invocation", "", "identifier"),
+                level("cast_expression", "type_identifier", ""), level("lambda_expression", "identifier", ""),
+            ],
+            "identifier",
+        )?
+        assert aleph.core.check_file([manifest()], mixed) == []
+        assert reached(mixed) && mixed.references.len() > 700
+    }
+}
+
+/// A file built node by node from rows of `depth kind`, and `depth kind text` for a node that is a
+/// piece of the text: a tree of a size that no file of the corpus has.
+priv fn built(rows: Vec<str>) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
+} {
+    let depths: Vec<u64> = []
+    let kinds: Vec<str> = []
+    let starts: Vec<u64> = []
+    let ends: Vec<u64> = []
+    let source: Vec<u8> = []
+    for row in rows {
+        let cells = row.split(" ")
+        depths.push(std.text.parse_u64(cells[0]) ?? 0)
+        kinds.push(cells[1].clone())
+        starts.push(source.len())
+        if cells.len() > 2 {
+            let text: [u8] = cells[2]
+            for byte in text { source.push(byte) }
+            ends.push(source.len())
+            let space: [u8] = " "
+            source.push(space[0])
+        } else {
+            ends.push(0)
+        }
+    }
+    // A node without a text reaches as far as the last one in it.
+    for i in 0..rows.len() {
+        if ends[i] > 0 { continue }
+        let j = i + 1
+        while j < rows.len() && depths[j] > depths[i] {
+            if ends[j] > ends[i] { ends[i] = ends[j] }
+            j += 1
+        }
+    }
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, source.len())
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    reader.max_depth = 4_000
+    let done: Vec<aleph.core.SyntaxTree> = []
+    reader.push(std.sys.Fs.read("$CORPUS/golden/header.syntax")?.view_of(), mut done)?
+    let grammar = reader.grammar.clone()
+    let body = "F\t1\t${source.len()}\n"
+    for i in 0..rows.len() {
+        body.push("N\t${depths[i]}\t${symbol_of(grammar, kinds[i])}\t0\t${starts[i]}\t${ends[i]}\t0\n")
+    }
+    body.push("E\t1\tok\t${rows.len()}\t0\nZ\t1\n")
+    let bytes: [u8] = body
+    reader.push(bytes, mut done)?
+    reader.finish()?
+    let symbols = Symbols.new(reader.grammar)?
+    let tree = done.pop()?
+    named_in(symbols, "Built.java", move source, move tree)?
+}
+
+priv fn parameters_in(facts: aleph.core.FileFacts) -> u64 {
+    let out: u64 = 0
+    for i in 0..facts.shapes.len() { out += facts.shapes[i].parameters.len() }
+    out
+}
+
+test "only the first short constructor of a record takes its components, and no more than a method can" {
+    provide { std.sys.SystemFs } {
+        let rows: Vec<str> = [
+            "0 program", "1 record_declaration", "2 identifier R", "2 formal_parameters",
+        ]
+        for i in 0..600 {
+            rows.push("3 formal_parameter")
+            rows.push("4 type_identifier T")
+            rows.push("4 identifier c$i")
+        }
+        rows.push("2 class_body")
+        for _ in 0..200 {
+            rows.push("3 compact_constructor_declaration")
+            rows.push("4 identifier R")
+            rows.push("4 block")
+            rows.push("5 identifier c0")
+        }
+        let facts = built(rows)?
+        // 255 of the record, and as many of the one constructor that takes them.
+        assert parameters_in(facts) == 510
+        assert facts.terms.len() < 1_000
+    }
+}
+
+test "the names declared with one written type share the terms of its dimensions, of which there are 255" {
+    provide { std.sys.SystemFs } {
+        let rows: Vec<str> = [
+            "0 program", "1 class_declaration", "2 identifier C", "2 class_body", "3 method_declaration",
+            "4 identifier f", "4 block", "5 local_variable_declaration", "6 array_type", "7 integral_type int",
+            "7 dimensions",
+        ]
+        for _ in 0..400 {
+            rows.push("8 [ [")
+            rows.push("8 ] ]")
+        }
+        for i in 0..400 {
+            rows.push("6 variable_declarator")
+            rows.push("7 identifier a$i")
+        }
+        // A name with brackets of its own is no deeper than the language lets an array be.
+        rows.push("6 variable_declarator")
+        rows.push("7 identifier b")
+        rows.push("7 dimensions")
+        rows.push("8 [ [")
+        rows.push("8 ] ]")
+        let facts = built(rows)?
+        assert facts.types.len() >= 255 && facts.types.len() <= 260
+        assert facts.terms.len() >= 255 && facts.terms.len() <= 260
+    }
+}
+
+/// A `for` whose first part is a lambda with the next `for` in its block, `levels` deep, each with
+/// some patterns in its condition.
+priv fn loops_in_headers(levels: u64, patterns: u64) -> Vec<str> {
+    let rows: Vec<str> = [
+        "0 program", "1 class_declaration", "2 identifier C", "2 class_body", "3 method_declaration",
+        "4 identifier f", "4 block",
+    ]
+    let depth: u64 = 5
+    for _ in 0..levels {
+        rows.push("$depth for_statement")
+        rows.push("${depth + 1} lambda_expression")
+        rows.push("${depth + 2} identifier x")
+        rows.push("${depth + 2} block")
+        depth += 3
+    }
+    rows.push("$depth identifier z")
+    let i = levels
+    while i > 0 {
+        i -= 1
+        depth -= 3
+        for k in 0..patterns {
+            rows.push("${depth + 1} instanceof_expression")
+            rows.push("${depth + 2} identifier o")
+            rows.push("${depth + 2} instanceof instanceof")
+            rows.push("${depth + 2} type_identifier T")
+            rows.push("${depth + 2} identifier p$k")
+        }
+        rows.push("${depth + 1} block")
+        rows.push("${depth + 2} identifier s")
+    }
+    rows
+}
+
+test "the patterns of a nested for in a header are read once, and do not reach the one around" {
+    provide { std.sys.SystemFs } {
+        // Read once for each `for` around them, these would be some millions of names.
+        let facts = built(loops_in_headers(500, 8))?
+        let found: u64 = 0
+        for r in facts.references {
+            if r.name == "s" { found += 1 }
+        }
+        assert found == 500
+        let one = built(
+            [
+                "0 program", "1 class_declaration", "2 identifier C", "2 class_body", "3 method_declaration",
+                "4 identifier f", "4 block", "5 for_statement", "6 lambda_expression", "7 identifier x",
+                "7 block", "8 instanceof_expression", "9 identifier o", "9 instanceof instanceof",
+                "9 type_identifier T", "9 identifier p", "6 identifier o", "6 block", "7 identifier p",
+            ],
+        )?
+        let outside = false
+        for r in one.references {
+            if r.name == "p" { outside = true }
+        }
+        assert outside
+    }
+}
+
+/// The identifiers of one file, with what stands around each.
+priv struct Names {
+    unit: Unit,
+    /// By node: the node it stands in.
+    up: Vec<u64>,
+}
+
+priv fn is_name(node: Node) -> bool { node == .Identifier || node == .TypeIdentifier }
+
+priv fn declares_by_its_first_name(node: Node) -> bool {
+    node is .ClassDeclaration | .InterfaceDeclaration | .EnumDeclaration | .RecordDeclaration
+        | .AnnotationTypeDeclaration | .MethodDeclaration | .ConstructorDeclaration | .CompactConstructorDeclaration
+        | .ElementDeclaration | .VariableDeclarator | .FormalParameter | .EnumConstant | .TypeParameter
+        | .CatchParameter | .ForEach | .TypePattern | .RecordPatternComponent | .ElementValuePair
+}
+
+/// Whether the identifier is the name its place declares, or a label.
+priv fn declares(w: Names, at: u64) -> bool {
+    let holder = w.up[at]
+    let sort = w.unit.node(holder)
+    if sort is .Labeled | .Break | .Continue { return true }
+    let first: Option<u64> = .None
+    let after_instanceof = false
+    let seen_word = false
+    for c in w.unit.children(holder) {
+        if w.unit.node(c) == .InstanceOfWord { seen_word = true }
+        if c == at { after_instanceof = seen_word }
+        if first is .None && w.unit.node(c) == (if sort == .TypeParameter { Node.TypeIdentifier } else { Node.Identifier }) { first = .Some(c) }
+    }
+    if sort == .InstanceOf { return after_instanceof && w.unit.node(at) == .Identifier }
+    if declares_by_its_first_name(sort) { return first == .Some(at) }
+    // `try (x)` names a local; a resource with a written type declares one.
+    if sort == .Resource { return first == .Some(at) && w.unit.written_type(holder) is .Some(_) }
+    // The parameter of `x -> x`, and those of `(a, b) -> a`.
+    if sort == .Lambda { return starts(w, holder, at) }
+    w.unit.node(w.up[holder]) == .Lambda && starts(w, w.up[holder], holder)
+}
+
+priv fn starts(w: Names, holder: u64, child: u64) -> bool {
+    let children = w.unit.children(holder)
+    children.len() > 0 && children[0] == child
+}
+
+/// Whether the identifier stands in the header of the file or in a tree the parser gave up on.
+priv fn says_nothing(w: Names, at: u64) -> bool {
+    let i = at
+    while i != 0 {
+        i = w.up[i]
+        if w.unit.node(i) is .ImportDeclaration | .PackageDeclaration | .ModuleDeclaration | .Error { return true }
+    }
+    false
+}
+
+/// Whether the node is one that locals are declared in.
+priv fn holds_locals(w: Names, at: u64) -> bool {
+    let sort = w.unit.node(at)
+    if sort == .Block { return w.unit.node(w.up[at]) is .ClassBody | .EnumBodyDeclarations }
+    sort is .MethodDeclaration | .ConstructorDeclaration | .CompactConstructorDeclaration | .StaticInitializer
+        | .FieldDeclaration | .EnumConstant
+}
+
+/// Whether a local of the name is declared under the node.
+priv fn declares_local(w: Names, member: u64, name: str) -> bool {
+    for i in (member + 1)..w.unit.after(member) {
+        if !is_name(w.unit.node(i)) || w.unit.name(i) != name || !declares(w, i) { continue }
+        if w.unit.node(w.up[i]) is .FormalParameter | .TypePattern | .RecordPatternComponent | .CatchParameter
+            | .ForEach | .Resource | .InstanceOf | .Lambda | .Other
+        { return true }
+        if w.unit.node(w.up[i]) == .VariableDeclarator && w.unit.node(w.up[w.up[i]]) != .FieldDeclaration {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether the name is that of a local declared in a method or the like around, or of a type
+/// parameter anywhere around.
+priv fn is_local(w: Names, at: u64) -> bool {
+    let name = w.unit.name(at)
+    let up = at
+    while up != 0 {
+        up = w.up[up]
+        if holds_locals(w, up) {
+            if declares_local(w, up, name) { return true }
+            // The short constructor of a record takes its components.
+            if w.unit.node(up) == .CompactConstructorDeclaration {
+                let record = w.up[w.up[up]]
+                if w.unit.child(record, .FormalParameters) is .Some(list) && declares_local(w, list, name) {
+                    return true
+                }
+            }
+        }
+        let .Some(list) = w.unit.child(up, .TypeParameters) else { continue }
+        for p in w.unit.children(list) {
+            for c in w.unit.children(p) {
+                if is_name(w.unit.node(c)) && w.unit.name(c) == name { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn is_referred(facts: aleph.core.FileFacts, name: str, line: u64) -> bool {
+    for r in facts.references {
+        if r.line != line { continue }
+        for part in r.name.split(".") {
+            if part == name { return true }
+        }
+    }
+    false
+}
+
+/// `file:line name` for every identifier of a corpus file that is written where a value or a type
+/// stands and is no reference on its line, no local and no declaration.
+priv fn unread_names(name: str, mut out: Vec<str>) needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
+} {
+    let source = std.sys.Fs.read("$CORPUS/corpus/${name}.java")?
+    let stream = std.sys.Fs.read("$CORPUS/golden/header.syntax")?
+    for b in std.sys.Fs.read("$CORPUS/golden/${name}.syntax")? { stream.push(b) }
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, source.len())
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    let done: Vec<aleph.core.SyntaxTree> = []
+    reader.push(stream.view_of(), mut done)?
+    reader.finish()?
+    let symbols = Symbols.new(reader.grammar)?
+    let tree = done.pop()?
+    let status = tree.status
+    let unit = Unit.new(symbols, aleph.core.SourceTree.new(move source, move tree)?)
+    let walk = declarations_in(unit, "${name}.java", status)
+    let facts = walk.facts
+    read_references(unit, walk.nodes, mut facts)
+    let up: Vec<u64> = []
+    for _ in 0..unit.len() { up.push(0) }
+    for i in 0..unit.len() {
+        for c in unit.children(i) { up[c] = i }
+    }
+    let w = Names { unit, up }
+    for i in 0..w.unit.len() {
+        if !is_name(w.unit.node(i)) || says_nothing(w, i) || declares(w, i) { continue }
+        let text = w.unit.name(i)
+        let line = w.unit.first_line(i)
+        // `var` is where a type would be written and is none.
+        if w.unit.node(i) == .TypeIdentifier && text == "var" { continue }
+        if is_referred(facts, text, line) || is_local(w, i) { continue }
+        out.push("$name:$line $text")
+    }
+}
+
+/// The names of the corpus that say nothing, and why.
+priv const SILENT: [str; 1] = [
+    // `Refs.super::run`: the word before `super` names the type around, which the reference is made on.
+    "names_refs:24 super",
+]
+
+test "every name of the corpus that stands for a value or a type is read" {
+    provide { std.sys.SystemFs } {
+        let out: Vec<str> = []
+        for name in FILES { unread_names(name, mut out)? }
+        let unexplained: Vec<str> = []
+        for row in out {
+            let known = false
+            for one in SILENT {
+                if one == row { known = true }
+            }
+            if !known { unexplained.push(row.clone()) }
+        }
+        let listed = std.text.join(unexplained, ", ")
+        std.test.assert_eq("names that are dropped: $listed", unexplained.len() == 0, true)
+    }
+}

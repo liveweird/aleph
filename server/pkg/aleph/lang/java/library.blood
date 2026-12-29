@@ -1,0 +1,86 @@
+/// What Java tells the platform beside its names: how its lookups go, its primitive types and what
+/// wraps and widens them, what the compiler writes by itself, and what is read from a JDK. Data for
+/// the platform's lookup.
+namespace aleph.lang.java
+
+priv struct Primitive {
+    name: str,
+    /// The class of `java.lang` that holds one of its values.
+    wrapper: str,
+    /// The primitives a value of it becomes where one of them is asked for, separated by spaces.
+    wider: str,
+}
+
+priv fn primitive(name: str, wrapper: str, wider: str) -> Primitive {
+    Primitive { name: name.clone(), wrapper: wrapper.clone(), wider: wider.clone() }
+}
+
+priv fn primitives() -> Vec<Primitive> {
+    [
+        primitive("boolean", "Boolean", ""), primitive("byte", "Byte", "short int long float double"),
+        primitive("short", "Short", "int long float double"), primitive("char", "Character", "int long float double"),
+        primitive("int", "Integer", "long float double"), primitive("long", "Long", "float double"),
+        primitive("float", "Float", "double"), primitive("double", "Double", ""),
+    ]
+}
+
+priv fn library_named(name: str, full: str) -> aleph.core.Named {
+    aleph.core.Named { name: name.clone(), full: full.clone() }
+}
+
+priv fn wider_than(name: str, types: str) -> aleph.core.Wider {
+    let also: Vec<str> = []
+    for one in types.split(" ") { also.push(one.clone()) }
+    aleph.core.Wider { name: name.clone(), also }
+}
+
+priv fn written_by_the_compiler(kind: str, names: str, supertypes: str) -> aleph.core.Generated {
+    let members: Vec<str> = []
+    for one in names.split(" ") {
+        if one != "" { members.push(one.clone()) }
+    }
+    let taken: Vec<str> = []
+    for one in supertypes.split(" ") { taken.push(one.clone()) }
+    aleph.core.Generated { kind: kind.clone(), modifier: "", names: members, supertypes: taken }
+}
+
+priv fn generated() -> Vec<aleph.core.Generated> {
+    [
+        written_by_the_compiler(
+            "java.enum", "values valueOf ordinal name compareTo",
+            "java.lang.Enum java.lang.Comparable java.io.Serializable",
+        ),
+        // The accessors of a record are elements of their own.
+        written_by_the_compiler("java.record", "", "java.lang.Record"),
+        written_by_the_compiler("java.annotation_type", "", "java.lang.annotation.Annotation"),
+    ]
+}
+
+/// What is read from a JDK, in `jdk.blood`, with what no JDK lists: the primitives, their wrappers,
+/// what the compiler writes and how a lookup goes.
+pub fn library() -> aleph.core.Library {
+    let types = jdk_lang_types()
+    let closed = jdk_closed()
+    let final_types = jdk_final_types()
+    let wider = jdk_wider()
+    let declares = jdk_member_types()
+    for held in jdk_package_types() { declares.push(held.clone()) }
+    let boxes: Vec<aleph.core.Named> = []
+    let literals: Vec<aleph.core.Wider> = []
+    for one in primitives() {
+        types.push(library_named(one.name, one.name))
+        boxes.push(library_named(one.name, "java.lang.${one.wrapper}"))
+        closed.push(one.name.clone())
+        final_types.push(one.name.clone())
+        if one.wider == "" { continue }
+        wider.push(wider_than(one.name, one.wider))
+        // A literal is converted as any other value of its type is, and no further.
+        literals.push(wider_than(one.name, one.wider))
+    }
+    aleph.core.Library {
+        file_kind: FILE_KIND, types, callables: [], on_any: jdk_on_any(), sequences: [], maps: [], pairs: [],
+        texts: ["java.lang.String"], wider, closed, final_types, root: "java.lang.Object", bottom: "", literals,
+        rules: [], generated: generated(), own: "java.lang", answers: jdk_answers(), declares, phased: true, boxes,
+        subtypes_in_package: true, types_are_no_values: true,
+    }
+}

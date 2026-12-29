@@ -113,8 +113,8 @@ cp -R "$mixed/." mixed/
 git -C mixed add --all
 git -C mixed commit --quiet -m 'feat: orders'
 
-# `maven` holds the modules of a Maven build, one of them only in a profile, with Java and Kotlin in one package. Its
-# root names a module that is not there. Read only.
+# `maven` holds the modules of a Maven build, one of them only in a profile, with Java and Kotlin in one package, each
+# using the other. Its root names a module that is not there. Read only.
 git init --quiet --initial-branch=main maven
 cp -R "$maven/." maven/
 git -C maven add --all

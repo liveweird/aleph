@@ -1,0 +1,92 @@
+/// Where a link of a Java name is certain, and where it must not be: the same types in the package of
+/// what they use and in another one. Every target was held against what javac makes of the line.
+namespace aleph.plugins
+
+/// The rows of one file, bound with the others: `line name bucket` and each link.
+priv fn exact_rows(name: str) -> Vec<str> needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let tools = Shipped.new()
+    let names: Vec<str> = ["exact_far", "exact_near", "exact_apart"]
+    let files: Vec<aleph.core.FileFacts> = []
+    for one in names { files.push(java_read(mut tools, one)?) }
+    let out: Vec<str> = []
+    for row in bound_rows_of(names, files, shipped_libraries()) {
+        if row.starts_with("$name | ") { out.push(row.replace("$name | ", "")) }
+    }
+    out
+}
+
+/// What the rows that start with these words are, where that is not what is expected.
+priv fn unlike(rows: Vec<str>, expected: Vec<(str, str)>) -> str {
+    let out: Vec<str> = []
+    for one in expected {
+        let found: Vec<str> = []
+        for row in rows {
+            if row.starts_with("${one.0} ") { found.push(row.replace("${one.0} ", "")) }
+        }
+        let told = std.text.join(found, " + ")
+        if told != one.1 { out.push("${one.0}: $told") }
+    }
+    std.text.join(out, "; ")
+}
+
+test "from its own package a constructor and a member marked for subtypes are the ones that fit best" {
+    provide { std.sys.SystemFs } {
+        let base = "shop.far.exact_far.Base"
+        assert unlike(exact_rows("exact_near")?, [
+            ("10 Base", "Exact calls $base.Base:9 Exact"), ("14 Base", "Exact instantiates $base.Base:9 Exact"),
+            ("15 Base", "Exact extends $base Exact + Exact instantiates $base.Base:9 Exact"), ("16 add", "Exact calls $base.add:17 Exact"), ("17 only", "Exact calls $base.only:23 Exact"),
+            ("18 add", "Exact calls $base.add:17 Exact"), ("19 make", "Exact calls $base.make:21 Exact"),
+            ("20 make", "Exact calls $base.make:21 Exact"), ("24 add", "Exact calls $base.add:17 Exact"),
+            ("25 add", "Exact calls $base.add:17 Exact"), ("26 add", "Exact calls $base.add:17 Exact"),
+            ("27 count", "Exact writes $base.count Exact"), ("28 count", "Exact writes $base.count Exact"),
+            ("29 size", "Exact writes $base.size Exact"), ("34 add", "Exact calls $base.add:17 Exact"),
+            ("35 add", "Exact calls $base.add:17 Exact"), ("44 Base", "Exact instantiates $base.Base:9 Exact"),
+            ("45 Base", "Exact extends $base Exact + Exact instantiates $base.Base:9 Exact"), ("49 add", "Exact calls $base.add:17 Exact"),
+        ]) == ""
+    }
+}
+
+test "from another package only a type below sees them, and only through itself" {
+    provide { std.sys.SystemFs } {
+        let base = "shop.far.exact_far.Base"
+        assert unlike(exact_rows("exact_apart")?, [
+            // The call of a type below for itself, and a plain creation.
+            ("10 Base", "Exact calls $base.Base:9 Exact"), ("14 Base", "Exact instantiates $base.Base:11 Exact"),
+            ("15 Base", "Exact extends $base Exact + Exact instantiates $base.Base:9 Exact"), ("44 Base", "Exact instantiates $base.Base:11 Exact"), ("45 Base", "Exact extends $base Exact + Exact instantiates $base.Base:9 Exact"),
+            ("16 add", "Exact calls $base.add:17 Exact"), ("17 only", "Exact calls $base.only:23 Exact"),
+            ("18 add", "Exact calls $base.add:17 Exact"), ("19 make", "Exact calls $base.make:21 Exact"),
+            ("20 make", "Exact calls $base.make:21 Exact"),
+            // `Base` is no type below the class of the place, so `add(String)` is not reached.
+            ("24 add", "Candidate calls $base.add:19 Candidate"), ("25 add", "Exact calls $base.add:17 Exact"),
+            ("26 add", "Exact calls $base.add:17 Exact"), ("27 count", "Exact writes $base.count Exact"),
+            ("28 count", "Exact writes $base.count Exact"), ("29 size", "Exact writes $base.size Exact"),
+            ("34 add", "Exact calls $base.add:17 Exact"), ("35 add", "Candidate calls $base.add:19 Candidate"),
+            ("49 add", "Exact calls $base.add:19 Exact"),
+        ]) == ""
+    }
+}
+
+test "what may be made in a type below, what a head stands for and what is above it, in both packages" {
+    provide { std.sys.SystemFs } {
+        for place in [("exact_near", "shop.far"), ("exact_apart", "shop.use")] {
+            let own = place.1.clone()
+            let up = "shop.far.exact_far.Base.getId:13"
+            assert unlike(exact_rows(place.0)?, [
+                ("62 getId", "Candidate calls $up Candidate"), ("81 getId", "Candidate calls $up Candidate"),
+                ("82 getId", "Exact calls $own.Written.getId:74 Exact"),
+                ("90 toString", "External calls java.lang.Enum.toString Exact"),
+                ("98 ordinal", "External calls java.lang.Enum.ordinal Exact"),
+                ("108 getClass", "External calls java.lang.Record.getClass Exact"),
+                ("124 Money", "Exact instantiates $own.Money Exact"),
+                ("125 Money", "Exact instantiates $own.Money.Money:103 Exact"),
+                ("126 Kept", "Exact instantiates $own.Kept.Kept:113 Exact"),
+                ("127 Kept", "Exact instantiates $own.Kept.Kept:117 Exact"),
+                // Of an argument whose type is not known either constructor may be meant.
+                ("128 Money", "Container instantiates $own.Money Container"),
+                ("129 Kept", "Container instantiates $own.Kept Container"),
+            ]) == ""
+        }
+    }
+}
