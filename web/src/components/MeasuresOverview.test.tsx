@@ -203,6 +203,25 @@ describe("Measures on the overview", () => {
     expect(api).not.toHaveBeenCalled();
   });
 
+  test("names no element that lacks the measure, and says that others were left out where none is found", async () => {
+    const files = { indexed: 114, syntaxErrors: 0, skipped: 0, noLanguage: 0, withoutReferences: 90 };
+    const changes = { total: 2, recent: 1, fixes: 0, unknownKind: 0 };
+    // What was not read comes last in a list, so it is first only where nothing in the list was.
+    stubApi({ elements: () => list([found("Stock", elementMeasures({ fan: undefined, changes }))]) });
+    const { unmount } = render({ files });
+    for (const question of ["Most depended on", "Reaches furthest", "Shared code that keeps changing"]) {
+      await waitFor(() => expect(value(question)).toHaveTextContent(/^not measured/));
+      expect(value(question)).not.toHaveTextContent("Stock");
+    }
+    unmount();
+
+    stubApi({ elements: () => list([found("calm.js", elementMeasures({ changes: { ...changes, reaching: 0, recentReaching: 0, reached: 0 } }))]) });
+    render({ files });
+    await waitFor(() =>
+      expect(value("Shared code that keeps changing")).toHaveTextContent(/^No element\. Dependencies are missing from .*: 90\./),
+    );
+  });
+
   test("names no leader of what changes reached where the references of no file were read", async () => {
     const api = stubApi();
     render({
