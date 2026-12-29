@@ -9,6 +9,8 @@ const MAX_NAMED: u64 = 32
 /// The arguments after the first whose terms are told.
 const MAX_ARGUMENTS: u64 = 7
 
+/// How many functions of one name, declared in the bodies around, a name after a value keeps.
+const MAX_LOCAL_EXTENSIONS: u64 = 16
 /// A longer path is not looked at as a subject of a test.
 const MAX_PATH: u64 = 200
 
@@ -211,6 +213,21 @@ priv fn local_named(b: Build, name: str, ctx: Ctx) -> Option<u64> {
         if b.locals[i].ctor_of is .None || b.locals[i].ctor_of == ctx.initializing { return .Some(i) }
         at = b.locals[i].previous
     }
+}
+
+/// The functions with a receiver that the bodies around declare under the name before this place,
+/// from the nearest. A value of the name does not hide them from `a.name()`.
+priv fn local_extensions(b: Build, name: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = b.bound.get_cloned(name)
+    while out.len() < MAX_LOCAL_EXTENSIONS {
+        let .Some(i) = at else { break }
+        if b.locals[i].function is .Some(f) {
+            if b.shapes[f].receiver is .Some(_) { out.push(f) }
+        }
+        at = b.locals[i].previous
+    }
+    out
 }
 
 priv fn declare_type_name(mut b: Build, name: str) {
@@ -1555,6 +1572,7 @@ priv fn leave_call(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
             let name = unit.name(found.name)
             b.terms[term].name = name.clone()
             b.terms[term].of = .Some(receiver)
+            b.terms[term].in_bodies = local_extensions(b, name)
             refer_call(unit, mut b, found.name, ctx, name, term)
             return
         }
@@ -1572,6 +1590,7 @@ priv fn leave_navigation(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
     let value = if b.casts.len() > 0 { cast_value(mut b, cast_path(unit, node), term, node, ctx) } else { term }
     hold(mut b, node, value)
     if found.is_reference {
+        b.terms[term].in_bodies = local_extensions(b, name)
         refer_callable(unit, mut b, found.name, ctx, name, term)
     } else {
         refer_value(unit, mut b, found.name, ctx, name, term)
@@ -1631,6 +1650,7 @@ priv fn leave_callable_reference(unit: Unit, node: u64, ctx: Ctx, mut b: Build) 
     } else {
         named_term(mut b, .Name, name, .None, ctx)
     }
+    if receiver is .Some(_) { b.terms[term].in_bodies = local_extensions(b, name) }
     hold(mut b, node, term)
     refer_callable(unit, mut b, named, ctx, name, term)
 }
@@ -1987,6 +2007,7 @@ priv fn leave(unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mu
             let receiver = value_of(mut b, .Some(children[0]), ctx)
             let name = unit.name(children[1])
             let term = named_term(mut b, .Call, name, .Some(receiver), ctx)
+            b.terms[term].in_bodies = local_extensions(b, name)
             b.terms[term].call = .Some(aleph.core.CallShape {
                 count: 1, named: [], has_lambda: false, type_arguments: [], first: term_at(b, children[2]), result: .None,
             })

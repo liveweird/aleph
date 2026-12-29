@@ -29,9 +29,9 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Languages and frameworks
 
-- [new] **Add Java as a language.** Enterprise code mixes Java and Kotlin in one repository, so names must
+- [next] **Add Java as a language.** Enterprise code mixes Java and Kotlin in one repository, so names must
   resolve in both directions.
-- [new] **Add Spring and Quarkus as framework plugins.** Injection, endpoints, configuration and persistence create
+- [next] **Add Spring and Quarkus as framework plugins.** Injection, endpoints, configuration and persistence create
   dependencies that the code does not spell out. Each fact shows the annotation it came from.
 - [new] **Add Ktor as a framework plugin.** The types behind `attributes[Key]` and the handlers are known from the library
   data, but a route is still not an element, so nothing says which code serves which method and path.
@@ -56,9 +56,6 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   call. kotlinc refuses the line too, so only code that does not compile is affected.
 - [new] **Follow what `this[0]` gives on a `List<T>` receiver.** A member of it stays unresolved, although the bound of
   `T` shows what it is.
-- [next] **Find an extension function that is declared inside a function.** Toadie's `call.setAttemptCookie(..)` in
-  `SsoRoutes.kt` calls the `fun ApplicationCall.setAttemptCookie` a few lines above it. Aleph names a member of Ktor's
-  `RoutingCall` that does not exist, as exact, which is a wrong answer and not a missing one.
 
 ### TypeScript and JavaScript
 
