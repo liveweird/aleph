@@ -96,11 +96,20 @@ priv struct Call {
     rest: Vec<Option<u64>> = [],
     /// Written as `::name`, which reaches what a value has also from the name of its type.
     is_reference: bool = false,
+    /// The functions of the name that bodies around declare and that may be meant.
+    in_bodies: Vec<u64> = [],
 }
 
 priv fn any_call() -> Call { Call { count: 0, named: [], has_lambda: false, any: true } }
 
 priv fn reference_call() -> Call { Call { count: 0, named: [], has_lambda: false, any: true, is_reference: true } }
+
+/// `value::name`, for the term it is.
+priv fn reference_to(t: Table, at: u64) -> Call {
+    let call = reference_call()
+    call.in_bodies = t.terms[at].in_bodies.clone()
+    call
+}
 
 // --- what a declaration is
 
@@ -1644,7 +1653,8 @@ priv fn plain_value_at(t: Table, mut w: Work, name: str, frame: u64) -> Hit {
 
 // --- names after a receiver
 
-/// Extensions of a name that are in scope: those of the types around, then those the levels give.
+/// Extensions of a name that are in scope: those of the bodies and types around, from the nearest,
+/// then those the levels give.
 priv fn extensions_in_scope(
     t: Table, mut w: Work, name: str, call: Call, want: Want, frame: u64, mut each: Vec<Hit>,
 ) {
@@ -1656,6 +1666,13 @@ priv fn extensions_in_scope(
         if t.frames[f].symbol is .Some(s) {
             if is_type(t, s) {
                 let hit = member_hit(t, mut w, s, name, file, want, call)
+                if !is_empty(hit) { each.push(hit) }
+            } else if call.in_bodies.len() > 0 {
+                let hit = nothing()
+                for id in call.in_bodies {
+                    if !w.spend(1) { break }
+                    if t.symbols[id].owner == .Some(s) && wanted(t, mut w, id, want, call) { take_in(mut hit, id) }
+                }
                 if !is_empty(hit) { each.push(hit) }
             }
         }

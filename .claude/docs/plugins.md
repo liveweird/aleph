@@ -555,13 +555,16 @@ wrong.
 module, and a declaration of test code only by test code.
 
 For `a.name`, the type of `a` decides: a member of it or of a supertype; else an extension that takes it, or that takes
-its companion where `a` names the type; else a function every value has. A name found by none of these is `Container` on
-the type only where the language writes it there, or where the type takes something over from outside and, for a value of
-a type that can be taken over, no type below it and no contract of the repository declares the name. Else a call takes it
-from a wildcard import from outside as a candidate, and everything else stays unresolved. Where `a` is from outside, an
-extension in scope, else the member of that type, outside. A read names a property, never an extension function without parentheses. Where nothing shows the
-type, a **call** takes the extensions of the nearest level as candidates, and a **read** stays `ReceiverUnknown`, because
-a property of the unknown type is far likelier than one added to another. A member is never guessed by its name.
+its companion where `a` names the type; else a function every value has. Extensions are tried from the nearest: those of
+the bodies and types around the place, then the three places of a file. One that a body declares counts only where it is
+in scope, so not in another block nor above its declaration; two of one body that take the value are candidates. A name
+found by none of these is `Container` on the type only where the language writes it there, or where the type takes
+something over from outside and, for a value of a type that can be taken over, no type below it and no contract of the
+repository declares the name. Else a call takes it from a wildcard import from outside as a candidate, and everything
+else stays unresolved. Where `a` is from outside, an extension in scope, else the member of that type, outside. A read
+names a property, never an extension function without parentheses. Where nothing shows the type, a **call** takes the
+extensions of the nearest level as candidates, and a **read** stays `ReceiverUnknown`, because a property of the unknown
+type is far likelier than one added to another. A member is never guessed by its name.
 
 Where several declarations have the name of an outer type, as two modules may give, the names inside it are looked for
 in all of them, and more than one finding is a candidate. A wildcard import of a package that several modules have means
