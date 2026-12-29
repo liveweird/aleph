@@ -658,7 +658,7 @@ describe("Elements page", () => {
         measures: { rules: 1, fanCounted: false, changesCounted: true, reachCounted: true },
         files: { indexed: 110, syntaxErrors: 4, skipped: 6, noLanguage: 40, withoutReferences: 114 },
       },
-      elements: () => [elementSummary({ dependsOn: NONE, usedBy: NONE, unresolved: 0 })],
+      elements: () => [elementSummary({ dependsOn: NONE, usedBy: NONE, unresolved: 0, referencesRead: false })],
     });
     const user = userEvent.setup();
     renderPage();

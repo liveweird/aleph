@@ -315,6 +315,22 @@ describe("Graph page with a query", () => {
     expect(said).not.toHaveTextContent("No line stands for them.");
   });
 
+  test("says once of how many files the dependencies are missing, and does not say that there are none", async () => {
+    const files = { indexed: 12, syntaxErrors: 0, skipped: 0, noLanguage: 0, withoutReferences: 5 };
+    stubApi({
+      check: { ...clean, absence: true },
+      graph: () => answer({ edges: [], references: 10, unresolved: 1 }),
+      revision: { files },
+    });
+    renderPage();
+    const said = await notes();
+    await waitFor(() => expect(said).toHaveTextContent("no such dependency was found"));
+    expect(said.textContent?.match(/Dependencies are missing/g)).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button", { name: /^Filters/ }));
+    await userEvent.click(screen.getByRole("checkbox", { name: "candidate" }));
+    await waitFor(async () => expect(await notes()).toHaveTextContent("No dependency between these elements was found."));
+  });
+
   test("says that dependencies were not computed, and that the check failed", async () => {
     stubApi({
       check: jsonResponse(500, { title: "Server error", status: 500 }),

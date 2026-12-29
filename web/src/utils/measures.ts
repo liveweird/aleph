@@ -18,20 +18,10 @@ export function noReferencesRead(revision: Revision): boolean {
 }
 
 /**
- * Whether what the element uses, and what uses it, was looked for: nothing found is none only then. An element of a
- * file says it itself on its own page; elsewhere it shows in the fan numbers, which it lacks when it was not. A module or
- * package has them for the files inside it that were read, so one that holds others only has none.
+ * Whether what the element uses, and what uses it, was looked for: nothing found is none only then. The server says it of
+ * every element, and leaves it out where there was nothing to read.
  */
-export function referencesKnown(
-  element: Pick<ElementSummary, "category" | "external" | "size" | "measures"> & Pick<Partial<ElementDetail>, "referencesRead">,
-  revision: Revision | undefined,
-): boolean {
-  if (element.referencesRead !== undefined) return element.referencesRead;
-  if (element.external || !revision) return true;
-  if (noReferencesRead(revision)) return false;
-  const empty = (element.category === "MODULE" || element.category === "NAMESPACE") && element.size === 0;
-  return empty || revision.measures?.fanCounted !== true || element.measures?.fan !== undefined;
-}
+export const referencesKnown = (element: Pick<ElementSummary, "referencesRead">): boolean => element.referencesRead !== false;
 
 const withoutGroup = (revision: Revision): Unmeasured =>
   noReferencesRead(revision) ? "NO_REFERENCES" : "NOT_MEASURED";

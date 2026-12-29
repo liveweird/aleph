@@ -502,6 +502,7 @@ describe("the graph page", () => {
 
     expect(await screen.findByText(/^Dependencies are missing from indexed files.*: 12\.$/)).toBeInTheDocument();
     expect(completeness()).not.toHaveTextContent("No references are written here");
+    expect(completeness()).toHaveTextContent("No dependency between these elements was found.");
   });
 
   test("says that dependencies were not looked for, rather than that there are none", async () => {

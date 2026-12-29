@@ -47,7 +47,7 @@ function TopElement({
 }: {
   revisionId: number;
   query: ElementListQuery;
-  /** Whether an element has the measure. Those without it come last, so when the first has none, nothing has. */
+  /** Whether an element has the measure. Those that were not read come last, so the first lacks it where nothing has it. */
   known?: (element: ElementSummary) => boolean;
   /** Whether the first of the list answers the question at all: the first of nothing but zeros does not. */
   leads?: (element: ElementSummary) => boolean;
@@ -65,9 +65,9 @@ function TopElement({
   if (isError) return <Text size="sm">{loadErrorMessage(error, t)}</Text>;
   if (!data) return "…";
   const element = data.items.at(0);
-  if (element && !known(element)) return <NotComputed>{t("measures.notMeasured")}</NotComputed>;
+  const missing = unread > 0 ? ` ${t("indexing.overview.dependenciesMissing", { value: formatCount(unread, i18n.resolvedLanguage) })}` : "";
+  if (element && !known(element)) return <NotComputed>{`${t("measures.answer.unmeasured")}${missing}`}</NotComputed>;
   if (!element || !leads(element)) {
-    const missing = unread > 0 ? ` ${t("indexing.overview.dependenciesMissing", { value: formatCount(unread, i18n.resolvedLanguage) })}` : "";
     return <NotComputed>{`${t("measures.answer.none")}${missing}`}</NotComputed>;
   }
   return (

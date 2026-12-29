@@ -68,7 +68,7 @@ export default function QueryGraphNotes({
     if (!graph.edgesCounted) return [t("query.graph.notCounted")];
     if (unbound) return [t("graph.completeness.notBound")];
     if (nodes.length > 1 && edges.length === 0) {
-      return [t(NO_LINES[hides])];
+      return [t(hides === "nothing" && unread > 0 ? "graph.completeness.noneFound" : NO_LINES[hides])];
     }
     return [];
   };
@@ -83,7 +83,8 @@ export default function QueryGraphNotes({
     ...(none && dashed ? [t("query.graph.candidates")] : []),
     ...(nested && edges.length > 0 ? [t("query.graph.nested")] : []),
     ...(!graph.truncated && edges.length > DENSE_EDGES ? [t("query.graph.dense")] : []),
-    ...(unread > 0 ? [t("indexing.overview.dependenciesMissing", { value: number(unread) })] : []),
+    // Said once: the sentence about what was not found holds it too.
+    ...(!none && unread > 0 ? [t("indexing.overview.dependenciesMissing", { value: number(unread) })] : []),
     ...(checkFailed ? [t("query.checkFailed")] : []),
     // Said once: the sentence about what was not found holds the same two numbers.
     ...(!none && !unbound && graph.references > 0 && nodes.length > 0

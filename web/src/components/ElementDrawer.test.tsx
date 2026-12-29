@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { QueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { currentRevision, elementDetail, elementSummary, kindList, revisionMeasures, revisionResponse } from "../test/fixtures";
+import { currentRevision, elementDetail, elementSummary, kindList, revisionResponse } from "../test/fixtures";
 import { jsonResponse, mockFetch } from "../test/http";
 import { renderWithProviders, screen, waitFor, within } from "../test/render";
 import { signInAsUser } from "../test/session";
@@ -85,8 +85,7 @@ describe("Element drawer", () => {
     const element = elementDetail({ referencesRead: false, dependsOn: none, usedBy: none, unresolved: 0, references: 0 });
     stubApi({
       element: () => jsonResponse(200, element),
-      children: page([elementSummary({ id: 8, name: "Order", dependsOn: none, usedBy: none })]),
-      revision: { measures: revisionMeasures() },
+      children: page([elementSummary({ id: 8, name: "Order", dependsOn: none, usedBy: none, referencesRead: false })]),
     });
     const user = userEvent.setup();
     renderWithProviders(<Page />);
@@ -117,11 +116,11 @@ describe("Element drawer", () => {
   test("says it of a package that holds only such files, and of each row of one that holds others too", async () => {
     const none = { exact: 0, container: 0, candidate: 0 };
     const pack = { kind: "jvm.package", category: "NAMESPACE" as const, dependsOn: none, usedBy: none, unresolved: 0 };
-    const java = elementSummary({ id: 9, name: "Stock.java", dependsOn: none, usedBy: none });
-    const kotlin = elementSummary({ id: 8, name: "Labels.kt", dependsOn: none, usedBy: none, measures: { fan: { fanIn: 0, fanOut: 0, possibleFanIn: 0, possibleFanOut: 0 } } });
+    const java = elementSummary({ id: 9, name: "Stock.java", dependsOn: none, usedBy: none, referencesRead: false });
+    const kotlin = elementSummary({ id: 8, name: "Labels.kt", dependsOn: none, usedBy: none, referencesRead: true });
     const answer = { ...elementDetail(), ...pack, size: 4 };
-    let element: unknown = answer;
-    stubApi({ element: () => jsonResponse(200, element), children: page([java, kotlin]), revision: { measures: revisionMeasures() } });
+    let element: unknown = { ...answer, referencesRead: false };
+    stubApi({ element: () => jsonResponse(200, element), children: page([java, kotlin]) });
     const user = userEvent.setup();
     const { unmount } = renderWithProviders(<Page />);
     let drawer = await open();
@@ -130,7 +129,7 @@ describe("Element drawer", () => {
     expect(within(drawer).getByText(/Its dependencies are missing/)).toBeInTheDocument();
     unmount();
 
-    element = { ...answer, measures: { fan: { fanIn: 0, fanOut: 0, possibleFanIn: 0, possibleFanOut: 0, level: "NAMESPACE" as const } } };
+    element = { ...answer, referencesRead: true };
     renderWithProviders(<Page />);
     drawer = await open();
     expect(await within(drawer).findByText(/No dependency on anything outside/)).toBeInTheDocument();

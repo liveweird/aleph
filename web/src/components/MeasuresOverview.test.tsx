@@ -210,7 +210,7 @@ describe("Measures on the overview", () => {
     stubApi({ elements: () => list([found("Stock", elementMeasures({ fan: undefined, changes }))]) });
     const { unmount } = render({ files });
     for (const question of ["Most depended on", "Reaches furthest", "Shared code that keeps changing"]) {
-      await waitFor(() => expect(value(question)).toHaveTextContent(/^not measured/));
+      await waitFor(() => expect(value(question)).toHaveTextContent(/^Not measured\. Dependencies are missing from .*: 90\./));
       expect(value(question)).not.toHaveTextContent("Stock");
     }
     unmount();
@@ -263,8 +263,8 @@ describe("Measures on the overview", () => {
 
     stubApi({ elements: () => list([elementSummary()]) });
     const second = render();
-    // A first element without the number, such as one a fan count does not reach.
-    expect(await within(value("Most depended on")).findByText("not measured")).toBeInTheDocument();
+    // A first element without the number, which does not lead anything and is not named.
+    expect(await within(value("Most depended on")).findByText("Not measured.")).toBeInTheDocument();
     await waitFor(() => expect(value("Hardest to read")).toHaveTextContent("not measured"));
     second.unmount();
 

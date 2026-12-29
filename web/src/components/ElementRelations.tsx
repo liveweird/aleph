@@ -8,7 +8,6 @@ import {
   type ElementSummary,
   type UnresolvedReference,
 } from "../api/elements";
-import type { Revision } from "../api/revisions";
 import { useKinds } from "../hooks/useKinds";
 import { formatCount } from "../utils/format";
 import { UNRESOLVED_LABELS } from "../utils/indexLabels";
@@ -31,8 +30,6 @@ export interface ListProps {
   bound: boolean;
   /** False where the references written in the element were not read: a list with nothing in it is then not none. */
   read: boolean;
-  /** Where the elements are from, to say the same of each that is listed. */
-  revision: Revision;
 }
 
 export function Dependencies({ revisionId, elementId, onOpenElement, bound, read, direction }: ListProps & { direction: "OUTGOING" | "INCOMING" }) {
@@ -131,7 +128,7 @@ export function Unresolved({ revisionId, elementId, onOpenElement, bound, read }
 }
 
 /** The direct children of an element. A file among them has its way into the source control beside it. */
-export function Contains({ revisionId, elementId, onOpenElement, bound, revision }: ListProps) {
+export function Contains({ revisionId, elementId, onOpenElement, bound }: ListProps) {
   const { t } = useTranslation();
   const { elementKindLabel } = useKinds();
   return (
@@ -153,10 +150,10 @@ export function Contains({ revisionId, elementId, onOpenElement, bound, revision
           </Group>
           <Group gap="md">
             <Text size="xs">
-              {t("elements.usedBy")}: <CertainCount totals={row.usedBy} computed={bound} read={referencesKnown(row, revision)} />
+              {t("elements.usedBy")}: <CertainCount totals={row.usedBy} computed={bound} read={referencesKnown(row)} />
             </Text>
             <Text size="xs">
-              {t("elements.dependsOn")}: <CertainCount totals={row.dependsOn} computed={bound} read={referencesKnown(row, revision)} />
+              {t("elements.dependsOn")}: <CertainCount totals={row.dependsOn} computed={bound} read={referencesKnown(row)} />
             </Text>
           </Group>
         </Stack>

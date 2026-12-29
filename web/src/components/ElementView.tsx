@@ -69,7 +69,7 @@ function Summary({ element, revision, onOpenElement }: ViewProps) {
   const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
   // What the element is written in, where that is not the element itself.
   const file = element.ancestors.find((one) => one.category === "FILE");
-  const read = referencesKnown(element, revision);
+  const read = referencesKnown(element);
   // As `CertainCount`: a number the element has is shown; only nothing needs to know whether it was looked for.
   const own = (value: number) => {
     if (value === 0 && bound === false) return t("indexing.notComputed");
@@ -221,8 +221,7 @@ export default function ElementView(props: ViewProps) {
     elementId: element.id,
     onOpenElement,
     bound: revision.dependencies !== undefined,
-    read: referencesKnown(element, revision),
-    revision,
+    read: referencesKnown(element),
   };
   if (onOpenElement) {
     return (

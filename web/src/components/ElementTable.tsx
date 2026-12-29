@@ -181,7 +181,7 @@ export default function ElementTable({
           places={places}
           reach={reach}
           bound={bound}
-          read={referencesKnown(element, revision)}
+          read={referencesKnown(element)}
           resolved={resolved}
           onOpen={onOpen}
         />

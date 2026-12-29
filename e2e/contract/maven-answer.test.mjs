@@ -57,6 +57,18 @@ test("a package holds what both languages declare in it", async () => {
   assert.deepEqual(types, ["java.class Stock", "java.class StockTest", "java.record Item", "kotlin.class Label"]);
 });
 
+test("a module or package was read for its references when a file inside it was", async () => {
+  const { token, params } = await theRevision();
+  const { body } = await call("listElements", { token, params, query: { external: "false", pageSize: 100 }, expect: 200 });
+  assert.equal(body.total, body.items.length);
+  const holders = body.items.filter((/** @type {any} */ element) => element.category === "MODULE" || element.category === "NAMESPACE");
+  const said = holders.map((/** @type {any} */ element) => `${element.kind} ${element.qualifiedName} ${element.referencesRead}`).sort();
+  const of = (/** @type {string} */ end) => said.filter((/** @type {string} */ one) => one.endsWith(end)).map((/** @type {string} */ one) => one.split(" ")[0]);
+  // Core has a Kotlin file in its main source set. A source set has no fan numbers and says it all the same.
+  assert.deepEqual(of(" true"), ["jvm.maven_module", "jvm.maven_module", "jvm.package", "jvm.source_set"], said.join("\n"));
+  assert.deepEqual(of(" undefined"), []);
+});
+
 test("a Java type has a complexity, and what it uses and what uses it are not known", async () => {
   const { listed, element } = await theElement("depot.core.Stock", "TYPE");
   assert.equal(element.referencesRead, false);
