@@ -414,7 +414,10 @@ with no functions (`without_functions`) are fields of that data.
 
 | Field | Says | Without it |
 |---|---|---|
-| `rules` with `needs`, `free`, `of` | What a function or property of a library gives, and what receives the function passed to it. `needs`: only where the file imports it, by name or with its package. `free`: only written without a receiver. `of`: only on that type | The receiver is unknown and nothing is typed |
+| `rules` with `needs`, `free`, `of` | What a function or property of a library gives, and what receives the function passed to it. `needs`: only where the file imports it, by name or with its package. `free`: only written without a receiver. `of`: only on that type, and with `on` as `Type` only a function of the type itself. `first_only`: of several functions passed only the first argument | The receiver is unknown and nothing is typed |
+| `function_types` | The types from outside that a function written in place can stand for, with the type argument each of its parameters takes | The parameters of such a function are unknown |
+| `restated` | The methods every value has, by name and number of parameters. A contract that writes one again still asks for one function | It asks for two, and no function stands for it |
+| `map_entry` | The full name of the type of one entry of a map | The name of the map with `.Entry` |
 | `rules` on `Descendant`, with `extended` | The same for a type that takes over one from outside, as a table does. `body` names the parameter the receiver belongs to, `beside` what the other functions of the call receive | As above |
 | `answers` | Every name a type from outside answers to: its members, those it takes over, and the extensions for it. As an implicit receiver, it then hides no other name | It may have any name, so names further out are candidates |
 | `keyed` | A key whose type says what is kept under it, as Ktor's `AttributeKey<T>` | What an index gives is unknown |
@@ -498,7 +501,8 @@ another by them is under "Between Java and Kotlin".
 | `Library` | `passed_as_content` | Types from outside that are like one that `passes_content` |
 
 The Java reader sets the first five, the kinds of a `Reference`, and `read_as_value` on the elements of an annotation. Java's
-library gives `phased`, `boxes`, `subtypes_in_package` and `types_are_no_values`. The Kotlin reader sets the rest of `across`
+library gives `phased`, `boxes`, `subtypes_in_package` and `types_are_no_values`, and `restated`, `map_entry` and
+`function_types` of the section before. The Kotlin reader sets the rest of `across`
 and `holder_name`, and Kotlin's library gives `same_as`, `through_holder`, the accessors, `instance_name` and
 `passed_as_content`, which are used only where a repository holds both languages.
 
@@ -648,6 +652,24 @@ the file imports it to use it; and a type in `java.lang` and the class's own nam
 unboxed), unknown or impossible for its parameter. Callables that fit strictly come first, then those that fit loosely, then
 those with a variable number of arguments. One left is exact; of several that are fully known the most specific is; else
 the link goes to the type that holds them, or to each as a candidate. An array never refuses and never makes certain.
+
+An overload whose parameters have the very types of the arguments is exact beside others of unknown types: whatever those
+take, none is narrower. That needs types without type arguments, since `List<? extends Item>` is kept as `List<Item>`,
+and no overload of an unknown type in a class further down, which may be the same method written again. Where the overload stays open but all that are left give the same type, what follows the call
+is still known, as in `query.add(a).add(b).run()`.
+
+**What a value of the JDK holds** (`lang/java/rules.blood`). `list.get(0)`, `for (var x : list)`, `map.entrySet()`,
+`stream.map(..)`, `optional.orElse(..)`, a `CompletableFuture` and what they hand to a function have the types that the
+type arguments name. A rule is chosen by the name of the method and the type before it, never by the arguments, so a name
+is only listed where every overload gives the same. `remove`, `reduce` and `collect` are therefore left out, and so are
+the types of the repository that extend a collection. `?` and `? super T` give nothing to read.
+
+**A function where a type stands for one** (`lang/jvm/functions.blood`). The parameters of `x -> ..` have the types of the
+one method that the asked contract promises, with its type arguments put in: a contract of the repository all of whose
+supertypes are known, or one of the JDK in `function_types`. Of the contracts written in Kotlin only a `fun
+interface` is taken so, and in Kotlin such a function has no implicit receiver. `Foo::bar` gives what `bar` does where there is one `bar`. Not
+followed are a type parameter of the called method itself (`run(order, x -> ..)`), a contract that takes its method over
+with other type arguments, what a function written as a block gives, and a function that is assigned or returned.
 
 **A member the build writes.** A type with a Lombok annotation that adds members is marked by the reader
 (`has_unwritten_members`). A name such a type does not declare is a `Container` link to it, and what it gives is unknown.

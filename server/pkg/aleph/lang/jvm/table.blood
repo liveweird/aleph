@@ -86,6 +86,8 @@ struct Symbol {
     read_by_call: bool,
     /// Another type may take it over, so that a check can show one of its values to be that.
     is_open: bool,
+    /// It only promises: what takes its owner over has to write it.
+    is_abstract: bool,
     /// The row of its library that says what the language adds to it.
     generated: Option<u64>,
     /// Its values are passed as what they hold (`Across.passes_content`).
@@ -359,7 +361,7 @@ priv fn blank_symbol(file: u64) -> Symbol {
         is_private: false, is_internal: false, is_package: false, is_protected: false, is_static: false,
         is_override: false, is_inner: false, is_mutable: false,
         is_contract: false, is_functional: false, is_singleton: false, is_companion: false, is_alias: false,
-        is_entry: false, has_unwritten: false, read_by_call: false, is_suspending: false, is_open: false, generated: .None,
+        is_entry: false, has_unwritten: false, read_by_call: false, is_suspending: false, is_open: false, is_abstract: false, generated: .None,
         passes_content: false, is_restated: false, view: .None,
     }
 }
@@ -443,6 +445,7 @@ priv fn copy_type(mut t: Table, facts: aleph.core.FileFacts, at: u64, depth: u64
         }
         if facts.types[at].receiver is .Some(r) { copy.receiver = .Some(copy_type(mut t, facts, r, depth + 1, mut c)) }
         if facts.types[at].result is .Some(r) { copy.result = .Some(copy_type(mut t, facts, r, depth + 1, mut c)) }
+        if facts.types[at].lower is .Some(l) { copy.lower = .Some(copy_type(mut t, facts, l, depth + 1, mut c)) }
     }
     let id = t.types.len()
     t.types.push(copy)
@@ -655,6 +658,7 @@ pub fn Table.add(
         symbol.is_mutable = facts.declarations[d].properties.is_mutable == .Some(true)
         symbol.generated = generated_row(t, library, facts, d)
         symbol.is_open = facts.declarations[d].properties.abstractness != .Some(.Final)
+        symbol.is_abstract = facts.declarations[d].properties.abstractness == .Some(.Abstract)
         let around = file_frame
         if facts.declarations[d].parent is .Some(p) {
             if p < d {
@@ -728,6 +732,7 @@ fn Table.load(mut t: Table, facts: aleph.core.FileFacts, file: u64) -> Loaded {
         }
         if facts.types[i].receiver is .Some(r) { copy.receiver = .Some(loaded.types + r) }
         if facts.types[i].result is .Some(r) { copy.result = .Some(loaded.types + r) }
+        if facts.types[i].lower is .Some(l) { copy.lower = .Some(loaded.types + l) }
         t.types.push(copy)
     }
     for i in 0..facts.terms.len() {

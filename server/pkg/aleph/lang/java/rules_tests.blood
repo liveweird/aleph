@@ -1,0 +1,55 @@
+namespace aleph.lang.java
+
+/// What the rules of a name say the call gives, on each kind of receiver that has one.
+priv fn told(name: str) -> str {
+    let out: Vec<str> = []
+    for rule in jdk_rules() {
+        if rule.name != name { continue }
+        let on = "${rule.on}".replace("Holder.", "")
+        let gives = "${rule.gives}".replace("Yield.", "")
+        out.push("$on $gives")
+    }
+    std.text.join(out, ", ")
+}
+
+test "a name that overloads of the JDK differ on is claimed only for what all of them give" {
+    // `List.remove(int)` gives the item and `Collection.remove(Object)` whether it was there.
+    for name in ["remove", "replace", "toArray", "reduce", "collect", "set", "of_"] {
+        assert "$name: ${told(name)}" == "$name: "
+    }
+    // Both `Map.get(key)` and `List.get(int)` give what is kept, each in its own type argument.
+    assert told("get").contains("Sequence Item") && told("get").contains("Map Value")
+}
+
+test "what a Java map hands over as an entry is a pair, which has its key and value" {
+    assert pairs().contains(library().map_entry)
+    for kept in pairs() { assert library().pairs.contains(kept) }
+    assert told("getKey") == "Pair Key" && told("getValue") == "Pair Value"
+}
+
+test "a map is not a sequence, and a stream and an optional are told apart" {
+    for name in maps() { assert "$name: ${sequences().contains(name)}" == "$name: false" }
+    assert sequences().contains("java.util.stream.Stream") && !sequences().contains("java.util.Optional")
+    for rule in jdk_rules() {
+        // A rule of the functions of a type, or of an optional, holds only where the type is named.
+        if rule.on == .Type { assert "${rule.name}: ${rule.of.len() > 0}" == "${rule.name}: true" }
+        if rule.of.contains("java.util.Optional") { assert rule.on == .Sequence || rule.on == .Any || rule.on == .Type }
+    }
+}
+
+test "a function is handed the type arguments at the places the interface takes them" {
+    let places: Vec<str> = []
+    for name in ["java.util.function.Consumer", "java.util.function.BiFunction", "java.util.Comparator"] {
+        for row in jdk_function_types() {
+            if row.name != name { continue }
+            let takes: Vec<str> = []
+            for place in row.takes { takes.push(if place is .Some(p) { "$p" } else { "-" }) }
+            places.push(std.text.join(takes, " "))
+        }
+    }
+    assert places == ["0", "0 1", "0 0"]
+    assert library().function_types.len() == jdk_function_types().len()
+    let restated: Vec<str> = []
+    for one in library().restated { restated.push("${one.name} ${one.parameters}") }
+    assert restated == ["equals 1", "hashCode 0", "toString 0"]
+}

@@ -1,0 +1,101 @@
+namespace aleph.lang.jvm
+
+/// The toy library with the two types from outside that a function stands for, and `equals` as what
+/// every value has.
+priv fn standing_library() -> aleph.core.Library {
+    let library = aleph.core.Library.empty("toy.file")
+    library.root = "lib.Object"
+    library.function_types = [
+        aleph.core.FunctionType { name: "lib.Taker", takes: [.Some(0)] },
+        aleph.core.FunctionType { name: "lib.Number", takes: [.None] },
+    ]
+    library.restated = [aleph.core.Restated { name: "equals", parameters: 1 }]
+    library
+}
+
+priv fn parameter(name: str, type_ref: u64) -> aleph.core.ParameterShape {
+    aleph.core.ParameterShape { name: name.clone(), type_ref: .Some(type_ref), has_default: false, is_variadic: false }
+}
+
+/// `Item.ship`, a contract `Visit` whose methods take what is named, and `use`, whose parameter has
+/// the type written by `asked`. A function is passed to `use`, and `ship` is called on its parameter.
+priv fn passed_to_use(
+    functional: bool, methods: Vec<(str, str, bool)>, asked: str, argument: str, at_least: bool,
+) -> Vec<str> {
+    let declared: Vec<(str, Option<u64>, str)> = [
+        ("toy.type", .None, "Item"), ("toy.callable", .Some(0), "ship"), ("toy.callable", .None, "use"),
+        ("toy.callable", .None, "run"), ("toy.type", .None, "Visit"),
+    ]
+    for m in methods { declared.push(("toy.callable", .Some(4), m.0.clone())) }
+    let a = toy_file("a.toy", "shop", declared)
+    a.shapes[4].is_contract = true
+    a.shapes[4].is_functional = functional
+    for i in 0..methods.len() {
+        let type_ref = toy_type(mut a, methods[i].1, 5)
+        a.shapes[5 + i].parameters.push(parameter("p", type_ref))
+        a.declarations[5 + i].properties.abstractness = .Some(if methods[i].2 { .Abstract } else { .Open })
+    }
+    let type_ref = toy_type(mut a, asked, 0)
+    if argument != "" {
+        let item = toy_type(mut a, argument, 0)
+        if at_least {
+            let unknown = toy_type(mut a, "?", 0)
+            a.types[unknown].sort = .Unknown
+            a.types[unknown].name = []
+            a.types[unknown].lower = .Some(item)
+            a.types[type_ref].arguments.push(unknown)
+        } else {
+            a.types[type_ref].arguments.push(item)
+        }
+    }
+    a.shapes[2].parameters.push(parameter("f", type_ref))
+    if asked == "Taker" || asked == "Number" || asked == "Other" { toy_import(mut a, ["lib", asked.clone()], false) }
+    toy_call(mut a, "use", .None, 4)
+    let call = a.terms.len() - 1
+    a.terms[call].call = .Some(aleph.core.CallShape {
+        count: 1, named: [], has_lambda: true, type_arguments: [], first: .None, result: .None,
+    })
+    let given = toy_term(mut a, .Parameter, "", .Some(call), 4)
+    a.terms[given].argument = .Some(0)
+    a.terms[given].arity = 1
+    toy_call(mut a, "ship", .Some(given), 4)
+    let rows = resolve_with([standing_library()], [a])[0].clone()
+    rows
+}
+
+priv fn shipped(rows: Vec<str>) -> str { rows[rows.len() - 1].clone() }
+
+priv const REACHED: str = "Exact toy.calls shop.Item.ship Exact"
+priv const UNTOLD: str = "Unresolved ReceiverUnknown"
+
+test "a function passed where a contract of one method stands is handed what the method takes" {
+    assert shipped(passed_to_use(true, [("visit", "Item", true)], "Visit", "", false)) == REACHED
+    // The language has the contract say that functions stand for it.
+    assert shipped(passed_to_use(false, [("visit", "Item", true)], "Visit", "", false)) == UNTOLD
+}
+
+test "two promises are no place for a function, and one with a body counts for none" {
+    assert shipped(passed_to_use(true, [("visit", "Item", true), ("leave", "Item", true)], "Visit", "", false))
+        == UNTOLD
+    assert shipped(passed_to_use(true, [("visit", "Item", true), ("leave", "Item", false)], "Visit", "", false))
+        == REACHED
+    assert shipped(passed_to_use(true, [("visit", "Item", false)], "Visit", "", false)) == UNTOLD
+}
+
+test "what every value has, written again, is no promise; the same name with another type is one" {
+    let root = "Object"
+    let written = passed_to_use(true, [("visit", "Item", true), ("equals", root, true)], "Visit", "", false)
+    // `Object` here is no type of the library, so this `equals` is a second promise.
+    assert shipped(written) == UNTOLD
+    assert shipped(passed_to_use(true, [("equals", "Item", true)], "Visit", "", false)) == REACHED
+}
+
+test "a type from outside hands over what the library says, also where it is only what is at least taken" {
+    assert shipped(passed_to_use(true, [], "Taker", "Item", false)) == REACHED
+    assert shipped(passed_to_use(true, [], "Taker", "Item", true)) == REACHED
+    // Without its type argument, and where the library tells that no type of the repository is handed.
+    assert shipped(passed_to_use(true, [], "Taker", "", false)) == UNTOLD
+    assert shipped(passed_to_use(true, [], "Number", "Item", false)) == UNTOLD
+    // A type from outside that the library tells nothing of.
+    assert shipped(passed_to_use(true, [], "Other", "Item", false)) == UNTOLD
+}

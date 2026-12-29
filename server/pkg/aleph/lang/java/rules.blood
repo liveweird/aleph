@@ -1,0 +1,293 @@
+/// What the collections, streams, optionals and functional interfaces of the JDK give and hand to a
+/// function: data for the platform's lookup. A rule is chosen by the name of the method and the sort
+/// of its receiver, not by the arguments, so each holds for every method of that name on every type
+/// it can be asked about, or is tied to one type, or is not written. A result is the very type the
+/// JDK declares, since it decides which overload takes it.
+namespace aleph.lang.java
+
+const ITERABLE: str = "java.lang.Iterable"
+const COLLECTION: str = "java.util.Collection"
+const LIST: str = "java.util.List"
+const SET: str = "java.util.Set"
+const ITERATOR: str = "java.util.Iterator"
+const ENTRY: str = "java.util.Map.Entry"
+const STREAM: str = "java.util.stream.Stream"
+const OPTIONAL: str = "java.util.Optional"
+const COMPARATOR: str = "java.util.Comparator"
+
+priv fn words(package: str, names: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in names.split(" ") {
+        if name != "" { out.push("$package.$name") }
+    }
+    out
+}
+
+/// The types whose values give the items their first type argument names, one after the other.
+priv fn sequences() -> Vec<str> {
+    let out: Vec<str> = [ITERABLE.clone()]
+    for one in words(
+        "java.util",
+        "Collection List ArrayList LinkedList Vector Stack Set HashSet LinkedHashSet SortedSet NavigableSet TreeSet EnumSet Queue Deque ArrayDeque PriorityQueue SequencedCollection SequencedSet Iterator ListIterator",
+    ) {
+        out.push(one.clone())
+    }
+    for one in words(
+        "java.util.concurrent",
+        "CopyOnWriteArrayList CopyOnWriteArraySet ConcurrentLinkedQueue ConcurrentLinkedDeque ConcurrentSkipListSet BlockingQueue BlockingDeque ArrayBlockingQueue LinkedBlockingQueue LinkedBlockingDeque PriorityBlockingQueue",
+    ) {
+        out.push(one.clone())
+    }
+    out.push(STREAM.clone())
+    out
+}
+
+/// The types of keys and values, which their first two type arguments name.
+priv fn maps() -> Vec<str> {
+    let out = words(
+        "java.util",
+        "Map HashMap LinkedHashMap TreeMap SortedMap NavigableMap EnumMap WeakHashMap IdentityHashMap Hashtable SequencedMap",
+    )
+    for one in words(
+        "java.util.concurrent", "ConcurrentMap ConcurrentHashMap ConcurrentNavigableMap ConcurrentSkipListMap",
+    ) {
+        out.push(one.clone())
+    }
+    out
+}
+
+priv fn pairs() -> Vec<str> {
+    let out: Vec<str> = [ENTRY.clone()]
+    for one in words("java.util.AbstractMap", "SimpleEntry SimpleImmutableEntry") { out.push(one.clone()) }
+    out
+}
+
+/// What the rules of a group share.
+priv struct How {
+    on: aleph.core.Holder,
+    gives: aleph.core.Yield,
+    container: str,
+    takes: Vec<aleph.core.Yield>,
+    takes_apart: Vec<aleph.core.Yield>,
+    /// The one type the rules hold for; empty for every type `on` allows.
+    of: str,
+    first_only: bool,
+}
+
+priv fn gives(on: aleph.core.Holder, what: aleph.core.Yield, container: str) -> How {
+    How { on, gives: what, container: container.clone(), takes: [], takes_apart: [], of: "", first_only: false }
+}
+
+priv fn passing(
+    on: aleph.core.Holder, what: aleph.core.Yield, container: str, move takes: Vec<aleph.core.Yield>,
+) -> How {
+    How { on, gives: what, container: container.clone(), takes, takes_apart: [], of: "", first_only: false }
+}
+
+/// The same for one type only.
+priv fn only(of: str, move how: How) -> How {
+    how.of = of.clone()
+    how
+}
+
+/// The same where what runs the function may be passed after it, which can be a function as well.
+priv fn run_by(move how: How) -> How {
+    how.first_only = true
+    how
+}
+
+/// One rule for each of the names. A function written in place never has a receiver.
+priv fn rules_for(mut out: Vec<aleph.core.LibraryRule>, names: str, how: How) {
+    for name in names.split(" ") {
+        if name == "" { continue }
+        out.push(aleph.core.LibraryRule {
+            name: name.clone(), on: how.on, gives: how.gives, container: how.container.clone(), takes: how.takes.clone(),
+            lambda_on: .Absent, takes_apart: how.takes_apart.clone(), of: how.of.clone(),
+            first_only: how.first_only,
+        })
+    }
+}
+
+priv fn stream_rules(mut out: Vec<aleph.core.LibraryRule>) {
+    let flag: str = "boolean"
+    rules_for(mut out, "filter takeWhile dropWhile", only(STREAM, passing(.Any, .OfItem, STREAM, [.Item])))
+    rules_for(mut out, "peek", only(STREAM, passing(.Any, .OfItem, STREAM, [.Item])))
+    rules_for(mut out, "sorted", only(STREAM, passing(.Any, .OfItem, STREAM, [.Item, .Item])))
+    rules_for(mut out, "distinct limit skip parallel sequential unordered onClose", only(STREAM, gives(.Any, .OfItem, STREAM)))
+    rules_for(mut out, "map", only(STREAM, passing(.Any, .OfResult, STREAM, [.Item])))
+    rules_for(mut out, "flatMap", only(STREAM, passing(.Any, .ResultWithin, STREAM, [.Item])))
+    rules_for(mut out, "anyMatch allMatch noneMatch", only(STREAM, passing(.Any, .Fixed, flag, [.Item])))
+    rules_for(mut out, "mapToInt", only(STREAM, passing(.Any, .Fixed, "java.util.stream.IntStream", [.Item])))
+    rules_for(mut out, "mapToLong", only(STREAM, passing(.Any, .Fixed, "java.util.stream.LongStream", [.Item])))
+    rules_for(mut out, "mapToDouble", only(STREAM, passing(.Any, .Fixed, "java.util.stream.DoubleStream", [.Item])))
+    rules_for(mut out, "findFirst findAny", only(STREAM, gives(.Any, .OfItem, OPTIONAL)))
+    rules_for(mut out, "min max", only(STREAM, passing(.Any, .OfItem, OPTIONAL, [.Item, .Item])))
+    rules_for(mut out, "toList", only(STREAM, gives(.Any, .OfItem, LIST)))
+}
+
+/// A `CompletableFuture`; what one step gives is what the next is handed.
+priv fn future_rules(mut out: Vec<aleph.core.LibraryRule>) {
+    let future: str = "java.util.concurrent.CompletableFuture"
+    rules_for(mut out, "join getNow resultNow", only(future, gives(.Any, .Key, "")))
+    rules_for(mut out, "thenApply thenApplyAsync", run_by(only(future, passing(.Any, .OfResult, future, [.Key]))))
+    rules_for(mut out, "thenCompose thenComposeAsync", run_by(only(future, passing(.Any, .ResultWithin, future, [.Key]))))
+    rules_for(mut out, "thenAccept thenAcceptAsync", run_by(only(future, passing(.Any, .Fixed, future, [.Key]))))
+    rules_for(mut out, "handle handleAsync", run_by(only(future, passing(.Any, .OfResult, future, [.Key]))))
+    rules_for(mut out, "whenComplete whenCompleteAsync", run_by(only(future, passing(.Any, .Receiver, "", [.Key]))))
+    rules_for(mut out, "exceptionally exceptionallyAsync orTimeout", only(future, gives(.Any, .Receiver, "")))
+    rules_for(mut out, "supplyAsync", run_by(only(future, gives(.Type, .OfResult, future))))
+}
+
+/// An `Optional` and what else holds one value: the value is the first type argument.
+priv fn holder_rules(mut out: Vec<aleph.core.LibraryRule>) {
+    rules_for(mut out, "get orElse orElseThrow orElseGet", only(OPTIONAL, gives(.Any, .Key, "")))
+    rules_for(mut out, "ifPresent ifPresentOrElse", only(OPTIONAL, passing(.Any, .Unknown, "", [.Key])))
+    // What `Optional.filter` and `or` give is the same kind of thing again.
+    rules_for(mut out, "filter", only(OPTIONAL, passing(.Any, .Receiver, "", [.Key])))
+    rules_for(mut out, "or", only(OPTIONAL, gives(.Any, .Receiver, "")))
+    rules_for(mut out, "map", only(OPTIONAL, passing(.Any, .OfResult, OPTIONAL, [.Key])))
+    rules_for(mut out, "flatMap", only(OPTIONAL, passing(.Any, .ResultWithin, OPTIONAL, [.Key])))
+    rules_for(mut out, "stream", only(OPTIONAL, gives(.Any, .OfKey, STREAM)))
+    for of in words("java.util.concurrent.atomic", "AtomicReference") {
+        rules_for(mut out, "get", only(of, gives(.Any, .Key, "")))
+    }
+    for of in words("java.util.concurrent", "Future CompletableFuture") {
+        rules_for(mut out, "get", only(of, gives(.Any, .Key, "")))
+    }
+    future_rules(mut out)
+    rules_for(mut out, "apply", only("java.util.function.Function", gives(.Any, .Value, "")))
+    for of in words("java.util.function", "UnaryOperator BinaryOperator") {
+        rules_for(mut out, "apply", only(of, gives(.Any, .Key, "")))
+    }
+    rules_for(mut out, "nextElement", only("java.util.Enumeration", gives(.Any, .Key, "")))
+    rules_for(mut out, "call", only("java.util.concurrent.Callable", gives(.Any, .Key, "")))
+    rules_for(mut out, "get", only("java.util.function.Supplier", gives(.Any, .Key, "")))
+    rules_for(mut out, "get", only("java.lang.ThreadLocal", gives(.Any, .Key, "")))
+    rules_for(mut out, "get", only("java.lang.ref.WeakReference", gives(.Any, .Key, "")))
+    rules_for(mut out, "get", only("java.lang.ref.SoftReference", gives(.Any, .Key, "")))
+}
+
+priv fn sequence_rules(mut out: Vec<aleph.core.LibraryRule>) {
+    // One item of it. `get(int)` of a list is the only `get` of these; `remove` is left out, since
+    // of a collection it says whether something was taken out.
+    rules_for(
+        mut out,
+        "get getFirst getLast removeFirst removeLast next previous first last floor ceiling higher lower poll pollFirst pollLast peek peekFirst peekLast element pop take takeFirst takeLast firstElement lastElement elementAt",
+        gives(.Sequence, .Item, ""),
+    )
+    rules_for(mut out, "iterator descendingIterator", gives(.Sequence, .OfItem, ITERATOR))
+    rules_for(mut out, "listIterator", gives(.Sequence, .OfItem, "java.util.ListIterator"))
+    rules_for(mut out, "stream parallelStream", gives(.Sequence, .OfItem, STREAM))
+    rules_for(mut out, "subList", gives(.Sequence, .OfItem, LIST))
+    for of in words("java.util", "List ArrayList") {
+        rules_for(mut out, "reversed", only(of, gives(.Any, .OfItem, LIST)))
+    }
+    rules_for(mut out, "forEach forEachOrdered forEachRemaining removeIf", passing(.Sequence, .Unknown, "", [.Item]))
+    rules_for(mut out, "sort", passing(.Sequence, .Unknown, "", [.Item, .Item]))
+    rules_for(mut out, "replaceAll", passing(.Sequence, .Unknown, "", [.Item]))
+}
+
+/// A function of a map that gets a key and a value takes two parameters.
+priv fn of_key_and_value(move how: How) -> How {
+    how.takes_apart = [.Key, .Value]
+    how
+}
+
+priv fn map_rules(mut out: Vec<aleph.core.LibraryRule>) {
+    // Their sets of keys are declared as something narrower than `Set`.
+    let concurrent = "java.util.concurrent"
+    rules_for(mut out, "keySet", only("$concurrent.ConcurrentHashMap", gives(.Any, .Unknown, "")))
+    for of in words(concurrent, "ConcurrentSkipListMap ConcurrentNavigableMap") {
+        rules_for(mut out, "keySet", only(of, gives(.Any, .OfKey, "java.util.NavigableSet")))
+    }
+    rules_for(mut out, "keySet", gives(.Map, .OfKey, SET))
+    rules_for(mut out, "values", gives(.Map, .OfValue, COLLECTION))
+    rules_for(mut out, "entrySet", gives(.Map, .OfItem, SET))
+    // `remove` and `replace` are left out: with one argument more they say whether they did.
+    rules_for(mut out, "get getOrDefault put putIfAbsent putFirst putLast", gives(.Map, .Value, ""))
+    rules_for(mut out, "firstKey lastKey floorKey ceilingKey higherKey lowerKey", gives(.Map, .Key, ""))
+    rules_for(
+        mut out, "firstEntry lastEntry floorEntry ceilingEntry higherEntry lowerEntry pollFirstEntry pollLastEntry",
+        gives(.Map, .Item, ""),
+    )
+    rules_for(mut out, "computeIfAbsent", passing(.Map, .Value, "", [.Key]))
+    // `ConcurrentHashMap.forEach` also takes a function of what the first one gives, of one parameter.
+    rules_for(mut out, "forEach replaceAll", of_key_and_value(passing(.Map, .Unknown, "", [])))
+    rules_for(mut out, "compute computeIfPresent", of_key_and_value(passing(.Map, .Value, "", [])))
+    let merging = passing(.Map, .Value, "", [])
+    merging.takes_apart = [.Value, .Value]
+    rules_for(mut out, "merge", merging)
+    rules_for(mut out, "getKey", gives(.Pair, .Key, ""))
+    rules_for(mut out, "getValue setValue", gives(.Pair, .Value, ""))
+}
+
+/// The static functions that make something of what they are given.
+priv fn static_rules(mut out: Vec<aleph.core.LibraryRule>) {
+    for of in [LIST, SET] {
+        rules_for(mut out, "of", only(of, gives(.Type, .OfArguments, of)))
+    }
+    rules_for(mut out, "of", only(STREAM, gives(.Type, .OfArguments, STREAM)))
+    rules_for(mut out, "of ofNullable", only(OPTIONAL, gives(.Type, .OfArguments, OPTIONAL)))
+    // An array passed alone is what the list is made of, and its type is told of no item here.
+    rules_for(mut out, "asList", only("java.util.Arrays", gives(.Type, .OfArguments, LIST)))
+    rules_for(mut out, "requireNonNull", only("java.util.Objects", gives(.Type, .FirstArgument, "")))
+    // Without a type argument, what its function gets is inferred from where the comparator goes,
+    // which is not followed. A function of two parameters is a comparator of the keys, not of those.
+    let comparing = passing(.Type, .Fixed, COMPARATOR, [.TypeArgument])
+    comparing.takes_apart = [.Unknown]
+    rules_for(mut out, "comparing comparingInt comparingLong comparingDouble", only(COMPARATOR, comparing))
+    // The same written without the type, where the file imports the function.
+    for (name, full, what, container) in [
+        ("asList", "java.util.Arrays.asList", aleph.core.Yield.OfArguments, LIST),
+        ("requireNonNull", "java.util.Objects.requireNonNull", .FirstArgument, ""),
+    ] {
+        out.push(aleph.core.LibraryRule {
+            name: name.clone(), on: .None, gives: what, container: container.clone(), takes: [], lambda_on: .Absent,
+            needs: [full.clone()], free: true,
+        })
+    }
+}
+
+fn jdk_rules() -> Vec<aleph.core.LibraryRule> {
+    let out: Vec<aleph.core.LibraryRule> = []
+    // What holds for one type only comes before what holds for every sequence or map.
+    stream_rules(mut out)
+    holder_rules(mut out)
+    map_rules(mut out)
+    sequence_rules(mut out)
+    static_rules(mut out)
+    out
+}
+
+priv fn stands(mut out: Vec<aleph.core.FunctionType>, package: str, names: str, move takes: Vec<Option<u64>>) {
+    for name in words(package, names) {
+        out.push(aleph.core.FunctionType { name: name.clone(), takes: takes.clone() })
+    }
+}
+
+/// The interfaces of the JDK that a function written in place commonly stands for.
+fn jdk_function_types() -> Vec<aleph.core.FunctionType> {
+    let out: Vec<aleph.core.FunctionType> = []
+    let functions = "java.util.function"
+    stands(mut out, functions, "Consumer Predicate Function UnaryOperator", [.Some(0)])
+    stands(mut out, functions, "ToIntFunction ToLongFunction ToDoubleFunction", [.Some(0)])
+    stands(mut out, functions, "BiConsumer BiPredicate BiFunction ToIntBiFunction ToLongBiFunction ToDoubleBiFunction", [.Some(0), .Some(1)])
+    stands(mut out, functions, "BinaryOperator", [.Some(0), .Some(0)])
+    stands(mut out, functions, "ObjIntConsumer ObjLongConsumer ObjDoubleConsumer", [.Some(0), .None])
+    stands(mut out, functions, "IntConsumer IntFunction IntPredicate IntUnaryOperator IntToLongFunction IntToDoubleFunction LongConsumer LongFunction DoubleConsumer DoubleFunction", [.None])
+    stands(mut out, functions, "IntBinaryOperator LongBinaryOperator", [.None, .None])
+    stands(mut out, functions, "Supplier BooleanSupplier IntSupplier LongSupplier DoubleSupplier", [])
+    stands(mut out, "java.util", "Comparator", [.Some(0), .Some(0)])
+    stands(mut out, "java.lang", "Runnable", [])
+    stands(mut out, "java.util.concurrent", "Callable", [])
+    out
+}
+
+/// The methods of `Object` that an interface can write again and still be one of a single method.
+fn jdk_restated() -> Vec<aleph.core.Restated> {
+    [
+        aleph.core.Restated { name: "equals", parameters: 1 },
+        aleph.core.Restated { name: "hashCode", parameters: 0 },
+        aleph.core.Restated { name: "toString", parameters: 0 },
+    ]
+}

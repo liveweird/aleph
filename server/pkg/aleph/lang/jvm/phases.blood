@@ -299,7 +299,11 @@ priv fn chosen(t: Table, mut w: Work, symbols: Vec<u64>, call: Call, file: u64) 
         if perhaps_by(one, phase) { left.push(one) }
     }
     if left.len() > 1 {
-        if most_specific_of(t, mut w, left, call, phase, file) is .Some(best) { left = [best] }
+        if of_the_very_types(t, mut w, left, call, file) is .Some(best) {
+            left = [best]
+        } else if most_specific_of(t, mut w, left, call, phase, file) is .Some(best) {
+            left = [best]
+        }
     }
     let out = Choice { symbols: [], same: false, near: false, short: false }
     for one in left { out.symbols.push(one.symbol) }
@@ -309,6 +313,29 @@ priv fn chosen(t: Table, mut w: Work, symbols: Vec<u64>, call: Call, file: u64) 
         out.near = left[0].fixed.near && rank(left[0].fixed.worst) <= rank(.Strict)
     }
     out
+}
+
+/// The only one whose parameters have the very types of the arguments, where none has type arguments:
+/// `List<? extends Item>` is kept as `List<Item>`, which it is not. Any other that takes them has
+/// parameters as wide or wider, whatever their types are, so this one is the most specific; but one
+/// of a type below may be the same callable, written again with a type that is not told.
+priv fn of_the_very_types(t: Table, mut w: Work, left: Vec<Taking>, call: Call, file: u64) -> Option<Taking> {
+    if call.count == 0 { return .None }
+    let best: Option<Taking> = .None
+    for one in left {
+        if one.fixed.worst != .Same { continue }
+        if best is .Some(_) { return .None }
+        best = .Some(one)
+    }
+    let .Some(found) = best else { return .None }
+    for i in 0..call.count {
+        let .Some(ty) = parameter_at(t, mut w, found.symbol, i, true, file) else { return .None }
+        if w.tys[ty].arguments.len() > 0 { return .None }
+    }
+    for one in left {
+        if one.symbol != found.symbol && (!w.spend(1) || is_below(t, mut w, one.symbol, found.symbol)) { return .None }
+    }
+    .Some(found)
 }
 
 /// The one whose parameters are narrower than those of every other, where all certainly take the call.
