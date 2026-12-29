@@ -615,7 +615,14 @@ priv fn build_type(unit: Unit, mut b: Build, root: u64, role: Role, ctx: Ctx) ->
             } else {
                 .None
             }
-            hold_type(mut b, node, found ?? add_type(mut b, .Unknown, [], ctx))
+            if found is .Some(at) {
+                hold_type(mut b, node, at)
+                continue
+            }
+            let unknown = add_type(mut b, .Unknown, [], ctx)
+            // What a type is at least says what may be handed to one that takes its values.
+            if inner.len() > 0 && unit.child(node, .Super) is .Some(_) { b.types[unknown].lower = type_at(b, inner[0]) }
+            hold_type(mut b, node, unknown)
         } else if sort == .PlainType {
             let name = unit.name(node)
             let made = if name == "void" { add_type(mut b, .Unknown, [], ctx) } else { add_type(mut b, .Named, [name], ctx) }
@@ -1898,6 +1905,12 @@ priv fn lambda_in(unit: Unit, node: u64) -> Option<u64> {
     if unit.node(at) == .Lambda { .Some(at) } else { .None }
 }
 
+/// The lambda or the method named without a call that an argument is, past parentheses.
+priv fn function_in(unit: Unit, node: u64) -> Option<u64> {
+    let at = unwrapped(unit, node)
+    if unit.node(at) is .Lambda | .MethodReference { .Some(at) } else { .None }
+}
+
 priv fn arguments_in(unit: Unit, node: u64) -> Vec<u64> {
     let .Some(list) = unit.child(node, .ArgumentList) else { return [] }
     parts_of(unit, list)
@@ -1920,7 +1933,7 @@ priv fn shape_of_call(
     for i in 0..arguments.len() {
         if i == 0 { shape.first = term_at(b, arguments[i]) }
         if i > 0 && i <= MAX_ARGUMENTS_AFTER_FIRST { shape.rest.push(term_at(b, arguments[i])) }
-        if lambda_in(unit, arguments[i]) is .Some(lambda) { shape.result = b.results.get_cloned(lambda) }
+        if function_in(unit, arguments[i]) is .Some(function) { shape.result = b.results.get_cloned(function) }
     }
     shape.count = arguments.len()
     shape
@@ -2267,7 +2280,12 @@ priv fn leave_creation(
             refer_qualifier(unit, mut b, written, ctx, parts.view_of(), count - 1)
             name_chain(mut b, parts.view_of(), count - 1, ctx)
         }
-        let type_arguments = call_type_arguments(unit, mut b, unit.child(node, .TypeArguments), ctx)
+        // Those of the type, which were read with it, and not those of the constructor before it.
+        let type_arguments: Vec<u64> = []
+        for a in name.arguments {
+            let read = build_type(unit, mut b, a, type_role("java.uses_type"), ctx)
+            type_arguments.push(read ?? add_type(mut b, .Unknown, [], ctx))
+        }
         let shape = shape_of_call(unit, b, node, type_arguments, .Type)
         // A class written there is below the type.
         shape.from_below = found.body is .Some(_)
@@ -2424,12 +2442,14 @@ priv fn leave_method_reference(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
     let _ = call_type_arguments(unit, mut b, unit.child(node, .TypeArguments), ctx)
     if unit.child(node, .NewWord) is .Some(_) {
         constructor_reference(unit, object, ctx, mut b)
+        if made_by_reference(unit, object, ctx, mut b) is .Some(made) { b.results.insert(node, made) }
         return
     }
     if parts.len() < 2 { return }
     let named = parts[parts.len() - 1]
     let qualifier = super_qualifier(unit, parts.view_of())
-    let of = if qualifier.len() > 0 {
+    let is_super = qualifier.len() > 0
+    let of = if is_super {
         qualified_super(unit, mut b, object, qualifier, ctx)
     } else if is_written_type(unit.node(object)) {
         term_of_type(mut b, type_at(b, object), ctx)
@@ -2439,6 +2459,22 @@ priv fn leave_method_reference(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
     let name = unit.name(named)
     let term = add_named_term(mut b, .Member, name, .Some(of), ctx)
     refer_method_name(unit, mut b, named, ctx, name, term)
+    // What the method gives when it is run, for a call that the reference is passed to.
+    if !is_super { b.results.insert(node, add_named_term(mut b, .Referred, name, .Some(of), ctx)) }
+}
+
+/// What `Type::new` makes when it is run: a value of the type. Nothing for an array, nor for a name
+/// that may be a class of a body.
+priv fn made_by_reference(unit: Unit, object: u64, ctx: Ctx, mut b: Build) -> Option<u64> {
+    if is_written_type(unit.node(object)) {
+        let .Some(written) = type_at(b, object) else { return .None }
+        if b.types[written].sort != .Named { return .None }
+        return .Some(term_of_type(mut b, .Some(written), ctx))
+    }
+    let names = expression_name(unit, object)
+    if names.len() == 0 || hidden_class(b, names[0], ctx) { return .None }
+    let written = add_type(mut b, .Named, names, ctx)
+    .Some(term_of_type(mut b, .Some(written), ctx))
 }
 
 // --- lambdas

@@ -1,0 +1,275 @@
+/// A function written in place, or a method named without being called, where a type stands for a
+/// function: a contract of the repository that promises exactly one method, or a type from outside
+/// that the library tells what it hands over (`Library.function_types`). The platform names neither.
+namespace aleph.lang.jvm
+
+/// The one method that a function written in place is where a value of the contract is asked for:
+/// none unless the contract and all above it are known and promise exactly one.
+priv fn only_method(t: Table, mut w: Work, contract: u64) -> Option<u64> {
+    if !(t.symbols[contract].category is .Type) || !t.symbols[contract].is_contract { return .None }
+    let file = t.symbols[contract].file
+    // Where a language has a contract say that functions stand for it, only such a one takes one.
+    if !is_phased(t, file) && !t.symbols[contract].is_functional { return .None }
+    let above = ancestry(t, mut w, contract)
+    if above.unclear || above.outside || above.nameless { return .None }
+    let types: Vec<u64> = [contract]
+    for up in above.ids { types.push(up) }
+    let promised: Option<u64> = .None
+    // The methods with a body, which take the place of a promise of their name and number.
+    let written: std.BTreeSet<str> = std.BTreeSet.new()
+    for holder in types {
+        if t.symbols[holder].has_unwritten { return .None }
+        let .Some(methods) = methods_of(t, mut w, holder) else { return .None }
+        for m in methods {
+            let count = t.symbols[m].parameters.len()
+            let shape = "${t.symbols[m].name} $count"
+            if !t.symbols[m].is_abstract {
+                written.insert(shape)
+                continue
+            }
+            if restates(t, mut w, m) { continue }
+            let .Some(first) = promised else {
+                promised = .Some(m)
+                continue
+            }
+            if !same_promise(t, mut w, first, m) { return .None }
+        }
+    }
+    let .Some(one) = promised else { return .None }
+    if written.contains("${t.symbols[one].name} ${t.symbols[one].parameters.len()}") { return .None }
+    .Some(one)
+}
+
+/// The methods a type declares for its values; none where not all of them can be looked at.
+priv fn methods_of(t: Table, mut w: Work, holder: u64) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    let .Some(names) = t.members.get_view(holder) else { return .Some(out) }
+    if !w.spend(names.len()) { return .None }
+    for name in names.keys_cloned() {
+        let .Some(group) = names.get_view(name) else { continue }
+        // A name with more declarations than are kept says nothing of the others.
+        if !w.spend(group.ids.len()) || group.count > group.ids.len() { return .None }
+        for m in group.ids {
+            if !(t.symbols[m].category is .Callable) || t.symbols[m].form != .Ordinary { continue }
+            if t.symbols[m].is_static || t.symbols[m].is_private { continue }
+            out.push(m)
+        }
+    }
+    .Some(out)
+}
+
+/// Whether a method is one that every value already has, written again.
+priv fn restates(t: Table, mut w: Work, m: u64) -> bool {
+    let library = t.files[t.symbols[m].file].library
+    if library >= t.libraries.len() { return false }
+    let count = t.symbols[m].parameters.len()
+    for i in 0..t.libraries[library].restated.len() {
+        if t.libraries[library].restated[i].name != t.symbols[m].name { continue }
+        if t.libraries[library].restated[i].parameters != count { continue }
+        if count == 0 { return true }
+        let .Some(written) = parameter_type(t, mut w, m, 0) else { return false }
+        return w.tys[written].sort == .External && w.tys[written].name == t.libraries[library].root
+    }
+    false
+}
+
+/// Whether the name of a method is that of one that every value has.
+priv fn every_value_has(t: Table, m: u64) -> bool {
+    let library = t.files[t.symbols[m].file].library
+    if library >= t.libraries.len() { return false }
+    for i in 0..t.libraries[library].restated.len() {
+        if t.libraries[library].restated[i].name == t.symbols[m].name { return true }
+    }
+    false
+}
+
+/// Whether two promises of a contract and one above it are one method: the same name and parameters
+/// of the very same types.
+priv fn same_promise(t: Table, mut w: Work, a: u64, b: u64) -> bool {
+    if t.symbols[a].name != t.symbols[b].name { return false }
+    if t.symbols[a].parameters.len() != t.symbols[b].parameters.len() { return false }
+    for i in 0..t.symbols[a].parameters.len() {
+        let .Some(one) = parameter_type(t, mut w, a, i) else { return false }
+        let .Some(other) = parameter_type(t, mut w, b, i) else { return false }
+        if one != other { return false }
+    }
+    true
+}
+
+/// The type from outside as the library of the file tells it, where a function can stand for it.
+priv fn function_row(t: Table, mut w: Work, ty: u64, file: u64) -> Option<u64> {
+    let library = t.files[file].library
+    if library >= t.libraries.len() || w.tys[ty].sort != .External { return .None }
+    for i in 0..t.libraries[library].function_types.len() {
+        if t.libraries[library].function_types[i].name == w.tys[ty].name { return .Some(i) }
+    }
+    .None
+}
+
+/// Whether a function written in the file where the parameter of the declaration is asked for has no
+/// receiver of its own: the parameter's type is a function's place without one.
+priv fn stands_alone(t: Table, mut w: Work, ty: u64, called: u64, file: u64) -> bool {
+    if w.tys[ty].sort == .Instance {
+        let .Some(method) = only_method(t, mut w, w.tys[ty].symbol) else { return false }
+        return t.symbols[method].receiver is .None
+    }
+    let .Some(seen) = across(t, mut w, ty, t.symbols[called].file, file, .None) else { return false }
+    function_row(t, mut w, seen, file) is .Some(_)
+}
+
+/// The type of a parameter of a function written in place where the declaration that is called asks
+/// for a type that a function stands for.
+priv fn stood_for(t: Table, mut w: Work, at: u64, into: PassedTo) -> Option<u64> {
+    let found = if w.tys[into.ty].sort == .Instance {
+        by_contract(t, mut w, at, into)
+    } else {
+        by_function_type(t, mut w, at, into)
+    }
+    let sure = if into.sure { into.ty } else { unsure(mut w, into.ty) }
+    as_sure_as(mut w, found, .Some(sure))
+}
+
+/// By the one method of a contract of the repository, with the contract's type arguments put in.
+priv fn by_contract(t: Table, mut w: Work, at: u64, into: PassedTo) -> Option<u64> {
+    let contract = w.tys[into.ty].symbol
+    // Written without its type arguments, its methods are read without theirs too.
+    if w.tys[into.ty].arguments.len() != t.symbols[contract].type_parameters.len() { return .None }
+    let .Some(method) = only_method(t, mut w, contract) else { return .None }
+    if t.symbols[method].receiver is .Some(_) { return .None }
+    let position = t.terms[at].position
+    let count = t.symbols[method].parameters.len()
+    if position >= count || (t.terms[at].arity > 0 && t.terms[at].arity != count) { return .None }
+    if t.symbols[method].parameters[position].is_variadic { return .None }
+    let .Some(written) = parameter_type(t, mut w, method, position) else { return .None }
+    let file = t.frames[t.terms[at].scope].file
+    if w.tys[written].sort == .Parameter { return put_in(t, mut w, written, method, into, file) }
+    let .Some(seen) = across(t, mut w, written, t.symbols[method].file, file, .None) else { return .None }
+    .Some(filled(t, mut w, seen, method, into, file))
+}
+
+/// What the contract's type argument says where a method of the contract names that type parameter.
+/// A method's own type parameter is not the contract's, and one of a contract above is not told.
+priv fn put_in(t: Table, mut w: Work, named: u64, method: u64, into: PassedTo, file: u64) -> Option<u64> {
+    let contract = w.tys[into.ty].symbol
+    let name = w.tys[named].name.clone()
+    if t.symbols[method].type_parameters.contains(name) || t.symbols[method].owner != .Some(contract) { return .None }
+    for i in 0..t.symbols[contract].type_parameters.len() {
+        if t.symbols[contract].type_parameters[i] != name { continue }
+        let .Some(argument) = w.tys[into.ty].arguments.get_cloned(i) else { return .None }
+        let .Some(found) = handed_over(t, mut w, argument, into, file) else { return .None }
+        return if within_bounds(t, mut w, contract, method, name, found, file) { .Some(found) } else { .None }
+    }
+    .None
+}
+
+/// Whether the type is certainly one of all that the contract's type parameter is bound to. One that
+/// is not comes from an argument that only says what it is at most: then the bound holds beside it.
+priv fn within_bounds(t: Table, mut w: Work, contract: u64, method: u64, name: str, ty: u64, file: u64) -> bool {
+    let start = "$name:"
+    for bound in t.symbols[contract].bounds {
+        if !w.spend(1) { return false }
+        if !bound.starts_with(start) { continue }
+        let parts: Vec<str> = []
+        for part in before(before(bound.replace(start, ""), "<"), "?").split(".") { parts.push(part.clone()) }
+        let .Some(first) = t.symbols[method].parameters.get_view(0) else { return false }
+        let .Some(written) = first.type_ref else { return false }
+        let hit = type_name(t, mut w, parts, t.types[written].scope)
+        if !hit.sure || hit.crowded || hit.symbols.len() + hit.outside.len() != 1 { return false }
+        let wanted_type = if hit.symbols.len() == 1 {
+            intern(mut w, ty_of(.Instance, hit.symbols[0]))
+        } else {
+            outside_value(mut w, hit.outside[0], [])
+        }
+        let named = hit.outside.len() == 1 && w.tys[ty].sort == .Instance
+            && ancestry(t, mut w, w.tys[ty].symbol).names.contains(hit.outside[0])
+        if !named && is_a(t, mut w, ty, wanted_type, file) != .Some(true) { return false }
+    }
+    true
+}
+
+/// The type a method takes with the contract's type arguments put in among its own, one level down,
+/// as in a list of the contract's items. An argument that is only what a type is at least says
+/// nothing of what a list of it holds.
+priv fn filled(t: Table, mut w: Work, ty: u64, method: u64, into: PassedTo, file: u64) -> u64 {
+    let count = w.tys[ty].arguments.len()
+    if count == 0 || !w.spend(count) { return ty }
+    let arguments = w.tys[ty].arguments.clone()
+    let changed = false
+    for i in 0..count {
+        let argument = arguments[i]
+        if w.tys[argument].sort != .Parameter || w.tys[argument].name == "" { continue }
+        let .Some(found) = put_in(t, mut w, argument, method, into, file) else { continue }
+        arguments[i] = found
+        changed = true
+    }
+    if !changed || at_least(w, into.ty) { return ty }
+    let out = w.tys[ty].clone()
+    out.arguments = arguments
+    intern(mut w, out)
+}
+
+/// Whether some type argument of the type only says what it is at least.
+priv fn at_least(w: Work, ty: u64) -> bool {
+    for i in 0..w.tys[ty].arguments.len() {
+        let argument = w.tys[ty].arguments[i]
+        if w.tys[argument].sort == .Parameter && w.tys[argument].receiver is .Some(_) { return true }
+    }
+    false
+}
+
+/// By what the library tells of a type from outside.
+priv fn by_function_type(t: Table, mut w: Work, at: u64, into: PassedTo) -> Option<u64> {
+    let file = t.frames[t.terms[at].scope].file
+    let .Some(seen) = across(t, mut w, into.ty, t.symbols[into.called].file, file, .None) else { return .None }
+    let .Some(row) = function_row(t, mut w, seen, file) else { return .None }
+    let library = t.files[file].library
+    let position = t.terms[at].position
+    let count = t.libraries[library].function_types[row].takes.len()
+    if position >= count || (t.terms[at].arity > 0 && t.terms[at].arity != count) { return .None }
+    let .Some(place) = t.libraries[library].function_types[row].takes[position] else { return .None }
+    let .Some(argument) = w.tys[into.ty].arguments.get_cloned(place) else { return .None }
+    handed_over(t, mut w, argument, into, file)
+}
+
+/// What a type argument, written by the declaration that is called, says a function is handed. One
+/// that only says what it is at least says that. A type parameter is what the receiver of the call
+/// shows for it, and unknown where it is the called declaration's own.
+priv fn handed_over(t: Table, mut w: Work, argument: u64, into: PassedTo, file: u64) -> Option<u64> {
+    let given = if w.tys[argument].sort == .Parameter { w.tys[argument].receiver ?? argument } else { argument }
+    // A type argument is never a plain value, so another language sees the wrapper of one.
+    let .Some(seen) = across(t, mut w, given, t.symbols[into.called].file, file, .Some(true)) else { return .None }
+    if w.tys[seen].sort != .Parameter { return .Some(seen) }
+    let name = w.tys[seen].name.clone()
+    if name == "" || t.symbols[into.called].type_parameters.contains(name) { return .None }
+    let found = substituted(t, mut w, seen, into.called, into.base)
+    let .Some(out) = found else { return .None }
+    if w.tys[out].sort == .Parameter { .None } else { found }
+}
+
+/// What a method named without being called gives: the result of the only method of the name that
+/// the type before it has, where all that the type takes over is known.
+priv fn referred_type(t: Table, mut w: Work, at: u64) -> Option<u64> {
+    let .Some(base) = of_type(t, mut w, t.terms[at].of) else { return .None }
+    let sort = w.tys[base].sort
+    if sort != .Instance && sort != .Static { return .None }
+    let holder = w.tys[base].symbol
+    let above = ancestry(t, mut w, holder)
+    if above.unclear || above.outside || above.nameless || t.symbols[holder].has_unwritten { return .None }
+    for up in above.ids {
+        if t.symbols[up].has_unwritten { return .None }
+    }
+    let name = t.terms[at].name.clone()
+    let scope = t.terms[at].scope
+    let hit = member_name(t, mut w, name, reference_call(), true, .Some(base), scope)
+    if hit.symbols.len() != 1 || hit.crowded || !hit.sure || hit.outside.len() > 0 { return .None }
+    let s = hit.symbols[0]
+    // Beside a method of the name that every value has, the one meant may be that one.
+    if every_value_has(t, s) && !restates(t, mut w, s) { return .None }
+    // A method, or a value that is read by calling its name, as a part of a record.
+    if !(t.symbols[s].category is .Callable) && !t.symbols[s].read_by_call { return .None }
+    let .Some(written) = declared_type(t, mut w, s) else { return .None }
+    if w.tys[written].sort != .Instance && w.tys[written].sort != .External { return .None }
+    let file = t.frames[scope].file
+    let .Some(result) = across(t, mut w, written, t.symbols[s].file, file, may_give_none(t, s)) else { return .None }
+    as_sure_as(mut w, .Some(result), .Some(base))
+}

@@ -335,6 +335,12 @@ priv fn written_type(t: Table, mut w: Work, at: u64) -> Option<u64> {
 
 priv fn written_type_at(t: Table, mut w: Work, at: u64) -> Option<u64> {
     let sort = t.types[at].sort
+    // Still of no known type, but with what is told of the values it takes.
+    if sort == .Unknown && t.types[at].lower is .Some(l) {
+        let ty = ty_of(.Parameter, 0)
+        ty.receiver = written_type(t, mut w, l)
+        return .Some(intern(mut w, ty))
+    }
     let arguments: Vec<u64> = []
     for i in 0..t.types[at].arguments.len() {
         let argument = t.types[at].arguments[i]
@@ -480,6 +486,7 @@ priv fn holder_of(t: Table, mut w: Work, library: u64, base: Option<u64>) -> Vec
         return out
     }
     out.push(.Any)
+    if w.tys[b].sort == .ExternalStatic { out.push(.Type) }
     if extends_library(t, mut w, library, b) { out.push(.Descendant) }
     if w.tys[b].sort != .External { return out }
     let name = w.tys[b].name.clone()
@@ -554,11 +561,18 @@ priv fn rule_for(
     } else {
         ""
     }
+    // The type whose own name is written before the call, for a rule on such a type.
+    let named = if base is .Some(b) {
+        if w.tys[b].sort == .ExternalStatic { w.tys[b].name.clone() } else { "" }
+    } else {
+        ""
+    }
     for i in 0..t.libraries[library].rules.len() {
         if t.libraries[library].rules[i].name != name { continue }
         if !holders.contains(t.libraries[library].rules[i].on) { continue }
         let of = t.libraries[library].rules[i].of.clone()
-        if of != "" && of != outside { continue }
+        let on_type = t.libraries[library].rules[i].on == .Type
+        if of != "" && of != (if on_type { named } else { outside }) { continue }
         if on_value && t.libraries[library].rules[i].free { continue }
         let needs = t.libraries[library].rules[i].needs.clone()
         if needs.len() > 0 && !imports_one(t, file, needs) { continue }
@@ -598,7 +612,8 @@ priv fn item_of(t: Table, mut w: Work, file: u64, base: Option<u64>) -> Option<u
     if t.libraries[library].sequences.contains(name) { return w.tys[b].arguments.get_cloned(0) }
     if t.libraries[library].maps.contains(name) && w.tys[b].arguments.len() == 2 {
         let entry = w.tys[b].arguments.clone()
-        return .Some(outside_value(mut w, "$name.Entry", entry))
+        let told = t.libraries[library].map_entry.clone()
+        return .Some(outside_value(mut w, if told == "" { "$name.Entry" } else { told }, entry))
     }
     // An entry of a map is itself one of its pairs.
     .None
@@ -629,17 +644,25 @@ priv fn yielded_from(
         if t.terms[c].call is .Some(shape) {
             let result_term = shape.result
             let first_term = shape.first
-            let types = shape.type_arguments.clone()
-            if gives is .Result | .OfResult | .ByResult | .FromItem {
-                if result_term is .Some(r) { result = type_of(t, mut w, r) }
+            if gives is .Result | .OfResult | .ByResult | .FromItem | .ResultWithin {
+                if result_term is .Some(r) {
+                    let given = type_of(t, mut w, r)
+                    result = boxed_value(t, mut w, file, given)
+                }
+            }
+            // Written type arguments say what the function gives, and not the value it ends with.
+            if gives is .OfResult | .ResultWithin && shape.type_arguments.len() > 0 {
+                let told = written_arguments(t, mut w, c)
+                result = if gives is .OfResult && told.len() == 1 { .Some(told[0]) } else { .None }
             }
             if gives is .FirstArgument | .OfArguments {
-                if first_term is .Some(f) { first = type_of(t, mut w, f) }
+                if first_term is .Some(f) {
+                    let given = type_of(t, mut w, f)
+                    first = boxed_value(t, mut w, file, given)
+                }
             }
             if gives is .OfArguments | .TypeArgument {
-                for a in types {
-                    if written_type(t, mut w, a) is .Some(found) { written.push(found) }
-                }
+                written = written_arguments(t, mut w, c)
             }
         }
     }
@@ -650,6 +673,12 @@ priv fn yielded_from(
         .Key => argument_of(t, mut w, base, 0),
         .Value => argument_of(t, mut w, base, 1),
         .Result => result,
+        .ResultWithin => {
+            if result is .Some(r) {
+                if w.tys[r].sort == .External && w.tys[r].name == container { return result }
+            }
+            .Some(outside_value(mut w, container, []))
+        },
         .FirstArgument => first,
         .TypeArgument => written.get_cloned(0),
         .Fixed => .Some(outside_value(mut w, container, [])),
@@ -687,10 +716,32 @@ priv fn yielded_from(
     }
 }
 
+/// A value as what holds it has it: where the language wraps a plain type to hold it, the type that
+/// wraps it. What a call or a function gives into a type argument is never a plain one.
+priv fn boxed_value(t: Table, mut w: Work, file: u64, found: Option<u64>) -> Option<u64> {
+    let .Some(ty) = found else { return .None }
+    let library = t.files[file].library
+    if library >= t.libraries.len() { return found }
+    .Some(wrapped(t, mut w, library, ty))
+}
+
 priv fn of_one(mut w: Work, container: str, argument: Option<u64>) -> Option<u64> {
     let arguments: Vec<u64> = []
     if argument is .Some(a) { arguments.push(a) }
     .Some(outside_value(mut w, container, arguments))
+}
+
+/// Whether a function may be passed after the first argument. What the call keeps as the result of
+/// its function is then not that of the first.
+priv fn after_first(t: Table, call: Option<u64>) -> bool {
+    let .Some(c) = call else { return false }
+    let .Some(shape) = t.terms[c].call else { return false }
+    if shape.count > shape.rest.len() + 1 { return true }
+    for one in shape.rest {
+        let .Some(term) = one else { return true }
+        if t.terms[term].sort == .Referred { return true }
+    }
+    false
 }
 
 /// What a call of the rule's function gives.
@@ -699,6 +750,9 @@ priv fn rule_gives(
 ) -> Option<u64> {
     let gives = t.libraries[rule.0].rules[rule.1].gives
     let container = t.libraries[rule.0].rules[rule.1].container.clone()
+    if t.libraries[rule.0].rules[rule.1].first_only && gives is .OfResult | .ResultWithin && after_first(t, call) {
+        return .Some(outside_value(mut w, container, []))
+    }
     if gives != .Groups { return yielded(t, mut w, file, gives, container, base, call) }
     let inner = t.libraries[rule.0].rules[rule.1].inner.clone()
     let key = yielded(t, mut w, file, .Result, "", base, call)
@@ -819,6 +873,7 @@ priv fn type_of_at(t: Table, mut w: Work, at: u64) -> Option<u64> {
         },
         .Parameter => lambda_parameter(t, mut w, at),
         .Receiver => lambda_receiver(t, mut w, at),
+        .Referred => referred_type(t, mut w, at),
     }
 }
 
@@ -1126,18 +1181,13 @@ priv fn call_type(t: Table, mut w: Work, at: u64) -> Option<u64> {
         let .Some(r) = result else { return .None }
         return .Some(if found.0.sure { r } else { unsure(mut w, r) })
     }
-    if found.0.symbols.len() > 1 { return .None }
+    if found.0.symbols.len() > 1 { return shared_result(t, mut w, found.0, at, base) }
     if found.0.outside.len() == 1 && starts_uppercase(found.0.outside[0]) {
         // A constructor of a type from outside.
-        let arguments: Vec<u64> = []
-        let written: Vec<u64> = []
-        if t.terms[at].call is .Some(shape) { written = shape.type_arguments.clone() }
-        for a in written {
-            if written_type(t, mut w, a) is .Some(ty) { arguments.push(ty) }
-        }
         let full = found.0.outside[0].clone()
         if rule_for(t, mut w, file, name, base, on_value) is .None {
-            let made = outside_value(mut w, full, arguments)
+            let given = written_arguments(t, mut w, at)
+            let made = outside_value(mut w, full, given)
             return .Some(if found.0.sure { made } else { unsure(mut w, made) })
         }
     }
@@ -1164,18 +1214,42 @@ priv fn kept_by_call(t: Table, mut w: Work, at: u64, base: Option<u64>) -> Optio
     .None
 }
 
+/// What the call gives where which of several it means is not told, but all of them give the same.
+/// Only where a language looks at the members of a type apart from all else are these all there are.
+priv fn shared_result(t: Table, mut w: Work, hit: Hit, at: u64, base: Option<u64>) -> Option<u64> {
+    if !is_phased(t, t.frames[t.terms[at].scope].file) || hit.crowded || hit.outside.len() > 0 { return .None }
+    let shared: Option<u64> = .None
+    for s in hit.symbols {
+        if !w.spend(1) || !(t.symbols[s].category is .Callable) { return .None }
+        let .Some(given) = result_of_call(t, mut w, s, at, base) else { return .None }
+        if w.tys[given].sort != .Instance && w.tys[given].sort != .External { return .None }
+        if shared is .Some(other) {
+            if other != given { return .None }
+        }
+        shared = .Some(given)
+    }
+    let .Some(found) = shared else { return .None }
+    .Some(if hit.sure { found } else { unsure(mut w, found) })
+}
+
+/// The type arguments written at a call, each in its place: one whose type is not told is unknown.
+priv fn written_arguments(t: Table, mut w: Work, at: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if t.terms[at].call is .Some(shape) {
+        for i in 0..shape.type_arguments.len() {
+            let found = written_type(t, mut w, shape.type_arguments[i])
+            out.push(found ?? intern(mut w, ty_of(.Parameter, 0)))
+        }
+    }
+    out
+}
+
 /// What calling the declaration gives.
 priv fn result_of_call(t: Table, mut w: Work, s: u64, at: u64, base: Option<u64>) -> Option<u64> {
     if t.symbols[s].category is .Type {
         let target = if t.symbols[s].is_alias { aliased(t, mut w, s) ?? s } else { s }
-        let arguments: Vec<u64> = []
-        let written: Vec<u64> = []
-        if t.terms[at].call is .Some(shape) { written = shape.type_arguments.clone() }
-        for a in written {
-            if written_type(t, mut w, a) is .Some(ty) { arguments.push(ty) }
-        }
         let ty = ty_of(.Instance, target)
-        ty.arguments = arguments
+        ty.arguments = written_arguments(t, mut w, at)
         return .Some(intern(mut w, ty))
     }
     if t.symbols[s].category is .Value {
@@ -1262,22 +1336,63 @@ priv fn this_type(t: Table, mut w: Work, label: str, frame: u64) -> Option<u64> 
     .None
 }
 
+/// What a call passes its function to: the parameter it is for, with its type as written there.
+@derive(Copy)
+priv struct PassedTo {
+    ty: u64,
+    /// The declaration that is called.
+    called: u64,
+    /// The type of what stands before the call's name.
+    base: Option<u64>,
+    /// Whether it is certain that this is what is called.
+    sure: bool,
+}
+
+priv fn passed_into(t: Table, mut w: Work, call: u64, argument: Option<u64>, named: str) -> Option<PassedTo> {
+    let found = callee(t, mut w, call)
+    if found.0.symbols.len() != 1 || found.0.crowded { return .None }
+    let s = found.0.symbols[0]
+    // Which constructor is called need not be told where all that may be ask for the same.
+    let asked: Option<u64> = .None
+    for target in what_may_run(t, mut w, s, call) {
+        let .Some(place) = parameter_of(t, target, argument, named) else { return .None }
+        let .Some(ty) = parameter_type(t, mut w, target, place) else { return .None }
+        if asked is .Some(other) {
+            if other != ty { return .None }
+        }
+        asked = .Some(ty)
+    }
+    let .Some(ty) = asked else { return .None }
+    .Some(PassedTo { ty, called: s, base: found.1, sure: found.0.sure })
+}
+
+/// The declarations whose parameters a call of the symbol may fill. Of a type those are the
+/// constructors that take so many arguments, or the one that was found; none where not all are known.
+priv fn what_may_run(t: Table, mut w: Work, s: u64, call: u64) -> Vec<u64> {
+    if !(t.symbols[s].category is .Type) { return [s] }
+    // Where constructors are looked up themselves, the type stands for the one that its head is.
+    if creates(t, call) { return [s] }
+    let written = t.symbols[s].constructors.clone()
+    if written.len() == 0 { return [s] }
+    let out: Vec<u64> = []
+    if t.symbols[s].has_unwritten || written.len() >= MAX_GROUP { return out }
+    let shape = call_of(t, call)
+    if t.symbols[s].parameters.len() > 0 && !writes_head(t, mut w, s) { written.push(s) }
+    for c in written {
+        if !w.spend(1) { return [] }
+        if c != s && shut_across(t, w, c, shape) { continue }
+        if accepts(t, mut w, c, shape) { out.push(c) }
+    }
+    out
+}
+
 /// The function type a call passes its function to, and the declaration that is called.
 priv fn passed_to(
     t: Table, mut w: Work, call: u64, argument: Option<u64>, named: str,
 ) -> Option<(u64, u64, Option<u64>)> {
-    let found = callee(t, mut w, call)
-    if found.0.symbols.len() != 1 || found.0.crowded { return .None }
-    let s = found.0.symbols[0]
-    let target = if t.symbols[s].category is .Type {
-        t.symbols[s].constructors.get_cloned(0) ?? s
-    } else {
-        s
-    }
-    let .Some(place) = parameter_of(t, target, argument, named) else { return .None }
-    let .Some(ty) = parameter_type(t, mut w, target, place) else { return .None }
-    if w.tys[ty].sort != .Function { return .None }
-    .Some((if found.0.sure { ty } else { unsure(mut w, ty) }, s, found.1))
+    let .Some(into) = passed_into(t, mut w, call, argument, named) else { return .None }
+    if w.tys[into.ty].sort != .Function { return .None }
+    .Some((if into.sure { into.ty } else { unsure(mut w, into.ty) }, into.called, into.base))
 }
 
 /// The parameter an argument is for: the one of its name, else the one at its place; a function
@@ -1312,13 +1427,16 @@ priv fn lambda_parameter(t: Table, mut w: Work, at: u64) -> Option<u64> {
     let .Some(call) = t.terms[at].of else { return .None }
     let position = t.terms[at].position
     let argument = t.terms[at].argument
-    if passed_to(t, mut w, call, argument, t.terms[at].name) is .Some(found) {
-        let .Some(written) = w.tys[found.0].arguments.get_cloned(position) else { return .None }
-        let taken = substituted(t, mut w, written, found.1, found.2)
-        return as_sure_as(mut w, taken, .Some(found.0))
+    if passed_into(t, mut w, call, argument, t.terms[at].name) is .Some(into) {
+        if w.tys[into.ty].sort != .Function { return stood_for(t, mut w, at, into) }
+        let function = if into.sure { into.ty } else { unsure(mut w, into.ty) }
+        let .Some(written) = w.tys[function].arguments.get_cloned(position) else { return .None }
+        let taken = substituted(t, mut w, written, into.called, into.base)
+        return as_sure_as(mut w, taken, .Some(function))
     }
     let file = t.frames[t.terms[call].scope].file
     let .Some(rule) = passed_to_library(t, mut w, call) else { return .None }
+    if t.libraries[rule.0].rules[rule.1].first_only && argument != .Some(0) { return .None }
     let apart = t.terms[at].arity > 1 && t.libraries[rule.0].rules[rule.1].takes_apart.len() > 0
     let given = if apart {
         t.libraries[rule.0].rules[rule.1].takes_apart.get_cloned(position)
@@ -1327,7 +1445,10 @@ priv fn lambda_parameter(t: Table, mut w: Work, at: u64) -> Option<u64> {
     }
     let .Some(taken) = given else { return .None }
     let container = t.libraries[rule.0].rules[rule.1].container.clone()
-    yielded(t, mut w, file, taken, container, rule.2, .Some(call))
+    let out = yielded(t, mut w, file, taken, container, rule.2, .Some(call))
+    // What a type's function hands over is only as sure as that it is that type's.
+    if t.libraries[rule.0].rules[rule.1].on != .Type { return out }
+    as_sure_as(mut w, out, rule.2)
 }
 
 /// What the rule says the function written at a receiver term has as its receiver.
@@ -1412,10 +1533,17 @@ priv fn has_no_receiver(t: Table, mut w: Work, at: u64) -> bool {
     if found.0.symbols.len() > 0 {
         // All that may be called take a function without a receiver.
         for s in found.0.symbols {
-            let target = if t.symbols[s].category is .Type { t.symbols[s].constructors.get_cloned(0) ?? s } else { s }
-            let .Some(place) = parameter_of(t, target, t.terms[at].argument, t.terms[at].name) else { return false }
-            let .Some(ty) = parameter_type(t, mut w, target, place) else { return false }
-            if w.tys[ty].sort != .Function || w.tys[ty].receiver is .Some(_) { return false }
+            let targets = what_may_run(t, mut w, s, call)
+            if targets.len() == 0 { return false }
+            for target in targets {
+                let .Some(place) = parameter_of(t, target, t.terms[at].argument, t.terms[at].name) else { return false }
+                let .Some(ty) = parameter_type(t, mut w, target, place) else { return false }
+                if w.tys[ty].sort != .Function {
+                    if !stands_alone(t, mut w, ty, s, t.frames[t.terms[call].scope].file) { return false }
+                } else if w.tys[ty].receiver is .Some(_) {
+                    return false
+                }
+            }
         }
         return true
     }

@@ -529,6 +529,22 @@ priv fn make_type(mut b: Build, sort: aleph.core.TypeSort, ctx: Ctx) -> u64 {
     b.types.len() - 1
 }
 
+/// The type arguments of a type, each in its place: `*` is one of no known type.
+priv fn argument_types(unit: Unit, mut b: Build, node: u64, ctx: Ctx) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let list: Option<u64> = .None
+    for c in unit.children(node) {
+        if unit.node(c) == .TypeArguments { list = .Some(c) }
+    }
+    let .Some(arguments) = list else { return out }
+    for projection in unit.children(arguments) {
+        if unit.node(projection) != .TypeProjection { continue }
+        let found: Option<u64> = if unit.written_type(projection) is .Some(written) { type_at(b, written) } else { .None }
+        out.push(found ?? make_type(mut b, .Unknown, ctx))
+    }
+    out
+}
+
 /// The function type at the node, from the types built inside it.
 priv fn function_type(unit: Unit, mut b: Build, node: u64, ctx: Ctx) -> u64 {
     let at = make_type(mut b, .Function, ctx)
@@ -591,9 +607,7 @@ priv fn build_type(unit: Unit, mut b: Build, root: u64, role: Role, ctx: Ctx) ->
             if parts.len() == 0 { continue }
             let parameter = parts.len() == 1 && b.type_bound.contains(parts[0])
             let at = make_type(mut b, if parameter { aleph.core.TypeSort.Parameter } else { .Named }, ctx)
-            for t in inner_types(unit, node) {
-                if type_at(b, t) is .Some(found) { b.types[at].arguments.push(found) }
-            }
+            for given in argument_types(unit, mut b, node, ctx) { b.types[at].arguments.push(given) }
             b.types[at].name = parts
             b.type_of[node] = at + 1
             if parameter { continue }
@@ -1519,7 +1533,9 @@ priv fn call_shape(unit: Unit, mut b: Build, node: u64, ctx: Ctx) -> aleph.core.
         if unit.child(suffix, .TypeArguments) is .Some(list) {
             for projection in unit.children(list) {
                 if unit.node(projection) != .TypeProjection { continue }
-                if type_at_child(unit, b, projection) is .Some(t) { shape.type_arguments.push(t) }
+                // `_` leaves it to the compiler, and keeps its place.
+                let told = type_at_child(unit, b, projection)
+                shape.type_arguments.push(told ?? make_type(mut b, .Unknown, ctx))
             }
         }
     }

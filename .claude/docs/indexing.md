@@ -389,7 +389,7 @@ had not shown, such as a protected constructor of another package beside a publi
 `javac` does. The comparison was added after a test had found that `this.x = x` on a final field counted as a read: 665
 places in Apollo and 1,193 in Conductor.
 
-What is not exact is mostly a value taken from a list or a stream (`tasks.get(0).getId()`, `t -> t.getId()`), which is an
+At that time, what was not exact was mostly a value taken from a list or a stream (`tasks.get(0).getId()`, `t -> t.getId()`), which is an
 unknown receiver. Then come classes that exist in two modules (candidates), types of the own package inside a class that
 extends a framework type (candidates), and what Lombok writes (on the type). Of the constructors most that are missing are
 called by enum constants, which is not read.
@@ -411,14 +411,48 @@ languages was compared with Aleph's links, line by line.
 |---|---|---|---|---|
 | Names of the other language's types and members alone | 194 | 13 | 2 | 176 |
 | With what the two write differently | 365 | 10 | 0 | 10 |
+| With values out of collections | 366 | 10 | 0 | 9 |
 
-No link goes to a wrong declaration. Not found are eight calls of a Java constructor by a Kotlin class that extends it, a call of a
-`suspend` function and a getter on what a list gives. The project shows only what we thought of: a review found a Java overload
+No link goes to a wrong declaration. Not found are eight calls of a Java constructor by a Kotlin class that extends it and a call of a
+`suspend` function. The project shows only what we thought of: a review found a Java overload
 taken for the setter of a Kotlin property, which it did not hold. It is mended and pinned by a test.
 
 **On real code.** In the DGS framework the 168 calls, reads and objects created between the languages were read, and all are right.
 Of its Kotlin's unresolved rows 1,072 went and 4 came. Nothing changed in Komga, Toadie, Flow and Lettuce, nor against `javac` in
 the Java projects, but for three constructors of DGS that are now exact.
+
+## Values out of the JDK's collections, and functions (2026-12-29)
+
+**Against javac, as before.** Calls, fields and method references of the project's own declarations that `javac` tells and
+Aleph does not find at all, and the calls that Aleph names exactly:
+
+| | Missing before | Missing after | Calls exact before | after |
+|---|---|---|---|---|
+| Spring PetClinic | 8 | 2 | 83.2% | 85.0% |
+| Quarkus super heroes | 36 | 1 | 97.3% | 97.5% |
+| Apollo | 208 | 22 | 94.1% | 95.3% |
+| Conductor | 3,676 | 285 | 93.0% | 97.7% |
+
+Over 1,000 of Conductor's stood in functions passed to its own functional interfaces, and about 500 after a call whose
+overload could not be told (`query.add(a).add(b)`).
+
+**Where javac names another declaration.** That is so in 82 places of Conductor, 5 of the DGS framework and 2 of Apollo. They
+were read by the pair of declarations (24 pairs in Conductor), with the source of a place where the types alone did not settle
+it, and Aleph is right in each. `javac` has no libraries here, and falls for the overload with a type it does not know. In 11 of
+Conductor's it names a class without a name, and Aleph the constructor of the class above it.
+
+**The rules for the JDK, checked by themselves.** For the public methods of 62 types of the JDK a program wrote 2,978 calls that
+use what the method gives and what it hands to a function. Of the 3,478 names in these and in some written by hand Aleph
+names 1,776 exactly, and none otherwise than `javac`. The rest is not told: rare methods, and calls with many overloads.
+
+**What the comparisons did not show.** Two reviews of the code found seven ways to a wrong exact link, such as the first of several
+constructors taken for the one that is called, a second function passed to a call taken for the first, and an overload chosen
+for `List<? extends Item>` as if it were `List<Item>`. They are mended. One that is older remains, with `Class<? extends Item>`
+beside an overload for `Object`; it is in the backlog.
+
+**Kotlin.** Komga and Lettuce have the same rows as before. Toadie has two links more, the key and the value of a `Map<*, *>`. In
+Flow a few candidates became exact, in functions passed to a contract of the repository. In the project of both languages 366
+of the 385 edges are exact.
 
 ## The history of real projects (2026-12-27)
 

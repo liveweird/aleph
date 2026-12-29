@@ -29,8 +29,11 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Languages and frameworks
 
-- [next] **Follow values out of the JDK's collections.** `list.get(0).name()`, `forEach` and streams give an unknown
-  receiver, which is most of what stays unresolved in Java.
+- [new] **Keep `? extends` apart from the type it names.** `List<? extends Order>` is kept as `List<Order>`, so of
+  `f(Class<Order>)` and `f(Object)` a `Class<? extends Order>` is said to go to the first, and `javac` takes the second.
+- [new] **Follow Java's inference further.** What a method's own type parameter becomes (`run(order, x -> ..)`),
+  `collect(..)`, a function written as a block, a contract that takes its one method over, and a value of a bounded type
+  parameter (`<T extends Order> one.ship()`) are unknown receivers.
 - [next] **Add Spring and Quarkus as framework plugins.** Injection, endpoints, configuration and persistence create
   dependencies that the code does not spell out. Each fact shows the annotation it came from.
 - [new] **Add Ktor as a framework plugin.** The types behind `attributes[Key]` and the handlers are known from the library
