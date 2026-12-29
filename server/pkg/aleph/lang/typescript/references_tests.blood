@@ -1,14 +1,26 @@
 namespace aleph.lang.typescript
 
-/// The whole name of a term: `~` is a declaration of a body, `?` what is not known.
+/// The whole name of a term: `~` is a declaration of a body, `?` what is not known, `{T}` a value of a written
+/// type, `()` what a call gives and `!` a value that the file tests.
 priv fn term_text(facts: aleph.core.FileFacts, term: u64) -> str {
     match facts.terms[term].sort {
         .Name => facts.terms[term].name.clone(),
         .Local => "~${facts.terms[term].name}",
         .This | .Super => "${facts.terms[term].name}(${facts.declarations[facts.terms[term].declaration ?? 0].name})",
         .Member => "${term_text(facts, facts.terms[term].of ?? 0)}.${facts.terms[term].name}",
+        .Typed => "{${written_text(facts, facts.terms[term].type_ref ?? 0)}}",
+        .Call => "${term_text(facts, facts.terms[term].of ?? 0)}()",
+        .Either => "${term_text(facts, facts.terms[term].of ?? 0)}!",
         _ => "?",
     }
+}
+
+/// A written type as it is kept: its name, `<>` for one with arguments and `?` for one that may be none.
+priv fn written_text(facts: aleph.core.FileFacts, written: u64) -> str {
+    let name = std.text.join(facts.types[written].name, ".")
+    if facts.types[written].arguments.len() > 0 { name.push("<>") }
+    if facts.types[written].nullable { name.push("?") }
+    name
 }
 
 /// `line source kind name` of every use of a name.
@@ -51,10 +63,92 @@ test "every name that is no local is a reference, with what is done with it" {
             "35 use calls store", "36 use writes count", "37 use calls ~helper", "37 use calls store",
             "38 use writes count", "38 use writes api.state", "38 use object api", "39 use writes count",
             "40 use reads count", "40 use reads LIMIT", "40 use reads LIMIT", "41 helper reads ~helper",
-            "44 use calls ?.area", "44 use calls api.shapes.circle", "44 use object api.shapes", "44 use object api",
+            "44 use calls api.shapes.circle().area", "44 use calls api.shapes.circle", "44 use object api.shapes", "44 use object api",
             "44 use uses_type Both", "47 (file) calls console.log", "47 (file) object console",
             "47 (file) calls Math.max", "47 (file) object Math", "47 (file) reads use.name", "47 (file) object use",
             "47 (file) reads missing", "48 twice reads ~inner",
+        ]
+    }
+}
+
+test "a local is told with what the file shows it to hold, and only with that" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("typescript/typed.ts")?
+        assert findings(facts) == []
+        // Checked by hand against the file: `later` can be given another value, what `loaded` holds is not shown,
+        // the `Order` of `shadowed` is a type parameter and `ready` is declared below the function that uses it.
+        assert use_rows(facts) == [
+            "8 customer property_type Customer", "22 read parameter_type Order", "23 read reads {Order}.total",
+            "24 read calls {Order}.cancel", "25 read reads {Order}.missing", "26 read writes {Order}.customer.name",
+            "26 read object {Order}.customer", "29 optional parameter_type Order", "29 optional parameter_type Order",
+            "29 optional parameter_type Order", "30 optional reads {Order?}.total", "31 optional reads {Order}.note",
+            "32 optional calls {Order?}.cancel", "35 outside parameter_type Date",
+            "35 outside parameter_type Dispatch", "35 outside parameter_type Order",
+            "35 outside parameter_type Circle", "36 outside calls {Date}.getTime",
+            "37 outside calls {Dispatch<>}.call", "38 outside calls ?.area", "41 casts parameter_type Order",
+            "42 casts reads {Order}.id", "42 casts uses_type Order", "43 casts reads {Order?}.id",
+            "44 casts reads {Order?}.total", "44 casts uses_type Order", "45 casts writes {Order}.total",
+            "45 casts uses_type Order", "51 constructed instantiates Circle", "54 constructed calls Circle().area",
+            "56 constructed instantiates Circle", "57 constructed calls ?.area", "59 constructed calls Circle().area",
+            "60 constructed calls Circle.unit", "60 constructed object Circle", "61 constructed variable_type Circle",
+            "62 constructed calls {Circle}.area", "67 narrowed parameter_type Round",
+            "67 narrowed parameter_type Round", "68 narrowed reads Round", "68 narrowed calls {Round}!.area",
+            "70 narrowed calls {Round}!.area", "71 narrowed calls {Round}.area", "75 uses calls ?.area",
+            "76 early instantiates Circle", "77 early reads ~uses", "80 Same aliases Order",
+            "83 items property_type Order", "84 first property_type Order", "87 circle return_type Circle",
+            "87 circle instantiates Circle", "88 (file) return_type Circle", "89 (file) return_type Round",
+            "90 pick return_type Circle", "93 loadOrder return_type Order", "96 state property_type State",
+            "97 current property_type Same", "98 shared property_type Store", "99 latest property_type Order",
+            "99 latest object this(Store).state", "100 load return_type Round", "100 load instantiates Round",
+            "102 run object this(Store).state", "103 run object this(Store).state",
+            "104 run calls this(Store).load().area", "104 run calls this(Store).load",
+            "105 run calls this(Store).latest.cancel", "105 run object this(Store).latest",
+            "106 run object this(Store).current", "107 run calls Store.shared.load", "107 run object Store.shared",
+            "107 run object Store", "108 run reads {Same}.id", "108 run uses_type Same", "109 run calls circle",
+            "110 run calls circle().area", "111 run calls circle().area", "111 run calls circle",
+            "115 kept variable_type Order", "115 kept calls loadOrder", "116 held instantiates Store",
+            "118 across parameter_type State", "119 across reads kept.total", "119 across object kept",
+            "120 across calls held.load", "120 across object held", "121 across calls pick().area",
+            "121 across calls pick", "122 across calls itself", "122 across reads kept",
+            "123 across calls sized().area", "123 across calls sized", "123 across instantiates Circle",
+            "124 across calls loadOrder", "125 across reads {State}.first.note", "125 across object {State}.first",
+            "129 Line aliases Order", "131 Line aliases Order", "134 byAlias parameter_type Line",
+            "135 byAlias reads {Line}.order", "136 byAlias writes {Line}.order.total",
+            "136 byAlias object {Line}.order", "137 byAlias reads {Line}.total().id", "137 byAlias calls {Line}.total",
+            "138 byAlias reads {Line}.missing", "141 row parameter_type Line", "141 row parameter_type Order",
+            "142 row reads {Line}.order.total", "143 row calls {Order}.cancel", "144 row calls {Line}.count.toFixed",
+            "147 apart parameter_type Order", "147 apart parameter_type Line", "147 apart parameter_type Line",
+            "149 apart reads {Order}.customer.name", "151 apart reads {Line}.order!.id",
+            "157 apart reads {Line}.order", "157 apart reads Object", "159 apart reads {Line}.order!.total",
+            "163 defaults parameter_type Line", "163 defaults reads {Line}.order", "163 defaults parameter_type Order",
+            "164 defaults instantiates Circle", "165 defaults reads {Line}.order!.id", "166 defaults reads {Order}.id",
+            "169 told parameter_type State", "170 told object kept.customer", "170 told object kept",
+            "171 told reads {State}.first.customer.name", "171 told object {State}.first.customer",
+            "171 told object {State}.first", "172 told reads Store().current.id", "172 told object Store().current",
+            "172 told instantiates Store", "173 told reads {State}.first.total", "173 told object {State}.first",
+            "173 told uses_type State", "175 told reads kept.customer", "175 told object kept",
+            "176 told reads kept.customer.name.length", "176 told object kept.customer.name",
+            "180 told reads kept.customer", "180 told reads kept", "183 graph property_type State",
+            "184 Graph aliases Schemas", "185 Loaded aliases NonNullable", "185 Loaded aliases Store",
+            "186 Joined aliases State", "186 Joined aliases Circle", "187 Draft aliases Readonly",
+            "187 Draft aliases Partial", "187 Draft aliases Order", "188 Copy aliases Graph",
+            "190 Rows aliases Readonly", "190 Rows aliases Order", "191 Made aliases ReturnType",
+            "191 Made uses_type circle", "192 Sizes aliases State", "193 Same2 aliases NonNullable",
+            "193 Same2 aliases Order", "195 composed parameter_type Copy", "195 composed parameter_type Loaded",
+            "195 composed parameter_type Joined", "195 composed parameter_type Draft",
+            "195 composed parameter_type Made", "196 composed reads {Copy}.items.length",
+            "196 composed object {Copy}.items", "197 composed reads {Loaded}.id",
+            "198 composed calls {Joined}.extra.area", "198 composed object {Joined}.extra",
+            "199 composed writes {Draft}.total", "200 composed calls {Made}.area", "203 plain parameter_type Rows",
+            "203 plain parameter_type Sizes", "203 plain parameter_type Schemas", "203 plain parameter_type Partial",
+            "203 plain parameter_type Order", "204 plain reads {Rows}.length", "205 plain reads {Sizes}.first",
+            "213 given parameter_type Order", "214 given calls useQuery", "214 given reads {Order}.id",
+            "216 given calls useQuery().refetch", "217 given reads window.location", "217 given object window",
+            "219 given calls loadOrder", "220 given reads loadOrder().customer.name",
+            "220 given object loadOrder().customer", "221 given reads loadOrder().customer",
+            "222 given reads loadOrder().customer.name", "223 given calls near", "224 given reads near().first",
+            "225 given instantiates Circle", "226 given reads Circle().name", "227 given uses_type State",
+            "228 given reads {State}.first", "232 given reads {Order}.customer.name",
         ]
     }
 }
@@ -76,6 +170,8 @@ test "names in a tree the grammar would never give are read without a trap, into
         for step in 1..45 {
             assert findings(read_as("typescript/names.ts", step * 7)?) == []
             assert findings(read_as("tsx/rendering.tsx", step * 7)?) == []
+            assert findings(read_as("typescript/typed.ts", step * 7)?) == []
+            assert findings(read_as("typescript/edges.ts", step * 7)?) == []
         }
     }
 }
@@ -101,5 +197,18 @@ test "what `this` is follows the member, and an enum knows its quoted names" {
 test "broken text gives no name that is empty, and no trap" {
     provide { std.sys.SystemFs } {
         for r in sample("typescript/odd.ts")?.references { assert r.name != "" }
+    }
+}
+
+test "an alias that takes its members from other types says so, and no other" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("typescript/typed.ts")?
+        let said: Vec<str> = []
+        for i in 0..facts.declarations.len() {
+            if facts.shapes[i].has_unwritten_members { said.push(facts.declarations[i].name.clone()) }
+        }
+        // An alias of a name, of a union, a list, what `ReturnType` computes, a mapped type and `NonNullable` of a
+        // name are not among them.
+        assert said == ["Graph", "Loaded", "Joined", "Draft"]
     }
 }

@@ -40,9 +40,10 @@ alone cannot resolve stays visible as unresolved, with the reason. Aleph never g
 
 **Container** is claimed only where the text shows why the member is inside the target: overloads of one holder that
 syntax cannot tell apart, a member the language writes into a declaration (`copy` of a data class, `name` of an enum),
-or a name a type does not declare while it takes something over from outside the repository. A name that may as well come
-from somewhere else, such as a member of a type below after a check or an extension from a library, is a candidate or
-stays unresolved. When in doubt Aleph says so: it is better to find less than to claim a wrong exact or container.
+a field that an object type writes, a member of a type that an alias takes from other types, or a name a type does not
+declare while it takes something over from outside the repository. A name that may as well come from somewhere else,
+such as a member of a type below after a check or an extension from a library, is a candidate or stays unresolved. When
+in doubt Aleph says so: it is better to find less than to claim a wrong exact or container.
 
 **Levels and roll-up (built: the sums; planned: storing them).** A dependency between two containers is the sum of the
 dependencies between what they contain, so one graph serves every level. A level groups by the nearest ancestor:

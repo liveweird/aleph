@@ -28,6 +28,8 @@ struct Names {
     slots: std.BTreeMap<str, u64>,
     /// What each slot stands for where the reading is.
     current: Vec<Option<u64>>,
+    /// The binding that a name node made of a value.
+    made: std.BTreeMap<u64, u64>,
 }
 
 @derive(Copy)
@@ -54,6 +56,7 @@ priv fn opens_scope(node: Node) -> bool {
 priv fn names_of(unit: Unit, nodes: std.BTreeMap<u64, u64>) -> Names {
     let n = Names {
         parents: [], silent: [], opens: std.BTreeMap.new(), scopes: [], bindings: [], slots: std.BTreeMap.new(), current: [],
+        made: std.BTreeMap.new(),
     }
     for _ in 0..unit.len() {
         n.parents.push(0)
@@ -94,6 +97,7 @@ priv fn Names.bind(mut n: Names, unit: Unit, name: u64, is_type: bool, scope: Op
     let slot = n.slots.get_cloned(key) ?? n.slots.len()
     if slot == n.slots.len() { n.slots.insert(key, slot) }
     n.scopes[inside].push(n.bindings.len())
+    if !is_type { let _ = n.made.insert(name, n.bindings.len()) }
     n.bindings.push(Binding { slot, declaration, outer: .None })
 }
 
@@ -253,6 +257,12 @@ enum Found {
     Declared(u64)
     /// Of the file, of an import, or of nobody here.
     Free
+}
+
+/// The binding that a value's name stands for where the reading is.
+fn Names.binding(n: Names, name: str) -> Option<u64> {
+    let .Some(slot) = n.slots.get_cloned(slot_key(name, false)) else { return .None }
+    n.current.get_cloned(slot) ?? .None
 }
 
 fn Names.look_up(n: Names, name: str, is_type: bool) -> Found {

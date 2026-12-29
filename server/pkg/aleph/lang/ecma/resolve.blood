@@ -42,6 +42,9 @@ priv struct SourceFile {
     stars: Vec<u64>,
     /// There are more of those than are followed.
     more_stars: bool,
+    /// The declarations the whole file knows, and the import that brings each name, for a type it writes.
+    own: std.BTreeMap<str, Vec<u64>>,
+    bound: std.BTreeMap<str, u64>,
 }
 
 pub struct Resolver {
@@ -60,6 +63,8 @@ pub struct Resolver {
     outside: Externals,
     /// What following the names of the file being resolved has cost.
     steps: u64,
+    /// The written types looked up for the file being resolved, by the element.
+    types_of: std.BTreeMap<u64, Meant>,
 }
 
 priv fn imported(
@@ -116,6 +121,14 @@ priv fn add_offers(mut file: SourceFile, exports: [aleph.core.Export], declarati
     }
 }
 
+/// A written type of the outline of the file that is to stand at `file` in the table.
+priv fn written_in(outline: aleph.core.FileFacts, type_ref: Option<u64>, file: u64) -> Option<Written> {
+    let .Some(at) = type_ref else { return .None }
+    if at >= outline.types.len() || outline.types[at].sort != .Named { return .None }
+    let has_arguments = outline.types[at].arguments.len() > 0
+    .Some(Written { file, name: outline.types[at].name.clone(), has_arguments })
+}
+
 /// Builds the table of what every file imports and offers, letting go of each file's outline as it
 /// is entered. `files` and `outlines` are those `assemble` took and returned, in the same order;
 /// `elements` are those it made.
@@ -126,6 +139,7 @@ pub fn Resolver.build(
     let r = Resolver {
         files: [], numbers: [], paths: std.BTreeMap.new(), dependencies: std.BTreeMap.new(), own: std.BTreeSet.new(),
         globals: std.BTreeSet.new(), known: elements_of(plugins, elements), outside: new_externals(elements.len()), steps: 0,
+        types_of: std.BTreeMap.new(),
     }
     for i in 0..globals.len() { let _ = r.globals.insert(globals[i].clone()) }
     let names: std.BTreeMap<str, str> = std.BTreeMap.new()
@@ -163,11 +177,22 @@ pub fn Resolver.build(
         r.known.add_file(element, r.files.len())
         for i in 0..one.shapes.len() {
             if i >= places[place].declarations.len() { break }
-            if one.shapes[i].is_contract || one.shapes[i].is_alias { r.known.only_a_type(places[place].declarations[i]) }
+            let declared = places[place].declarations[i]
+            if one.shapes[i].is_contract || one.shapes[i].is_alias { r.known.only_a_type(declared) }
+            if one.shapes[i].is_alias { r.known.add_alias(declared) }
+            if one.shapes[i].has_unwritten_members { r.known.add_unlisted(declared) }
+            for field in 0..one.shapes[i].fields.len() {
+                let written = written_in(one, one.shapes[i].fields[field].type_ref, r.files.len())
+                r.known.add_field(declared, one.shapes[i].fields[field].name, written)
+            }
+            if written_in(one, one.shapes[i].result, r.files.len()) is .Some(written) {
+                r.known.add_written(declared, written)
+            }
         }
         let file = SourceFile {
             path: one.path.clone(), element, whole: one.status is .Parsed, declarations: places[place].declarations.clone(),
             imports: [], offers: std.BTreeMap.new(), stars: [], more_stars: false,
+            own: own_names(one, places[place].declarations), bound: bound_names(one),
         }
         for i in 0..one.imports.len() {
             file.imports.push(imported(one.imports[i], one.path, r.paths, r.dependencies, r.own))
@@ -190,10 +215,13 @@ pub fn Resolver.take_external_elements(mut r: Resolver) -> Vec<aleph.core.Elemen
 enum Target {
     /// A declaration, or a file as a whole.
     Whole(u64)
-    /// Something this file holds without a declaration.
+    /// Something a file or a type holds without a declaration.
     Within(u64)
     /// In a package from outside: the package and the name in it, or none for the package.
     Package(str, Option<str>)
+    /// Something asked of a value of a type from outside, by its package and name. The repository cannot show
+    /// what that type holds.
+    OfOutside(str, str)
 }
 
 /// A name still to be looked up in a file.
@@ -238,6 +266,7 @@ priv fn Search.take(mut s: Search, move target: Target) {
         } else {
             "package $package"
         },
+        .OfOutside(package, holder) => "in ${aleph.core.key_escaped(package)}|$holder",
     }
     if s.held.insert(told) { s.found.push(target) }
 }
@@ -369,6 +398,11 @@ fn Resolver.settle(
                 outside += 1
                 if name is .Some(n) { r.outside.member(package, n, as_type) } else { r.outside.package(package) }
             },
+            // The dependency ends at the type: a member of it is not claimed.
+            .OfOutside(package, holder) => {
+                outside += 1
+                r.outside.member(package, holder, true)
+            },
         }
         link(mut links, at, target, kind, certainty)
     }
@@ -385,6 +419,16 @@ priv fn value_kind_of(reference: aleph.core.Reference) -> str {
 /// What an import of the file brings.
 fn Resolver.brought(mut r: Resolver, import: aleph.core.Import, file: u64) -> Meant {
     let asked = imported(import, r.files[file].path, r.paths, r.dependencies, r.own)
+    r.brought_by(asked)
+}
+
+/// What the import of this number of a file of the table brings.
+fn Resolver.brought_at(mut r: Resolver, file: u64, import: u64) -> Meant {
+    let asked = r.files[file].imports[import].clone()
+    r.brought_by(asked)
+}
+
+priv fn Resolver.brought_by(mut r: Resolver, asked: Imported) -> Meant {
     match asked.to {
         .Files(to) => {
             if asked.name is .Some(name) { return r.offered(to, name) }
@@ -425,6 +469,8 @@ pub fn Resolver.resolve(mut r: Resolver, facts: aleph.core.FileFacts, at: u64) -
         return out
     }
     r.steps = 0
+    // What one file has looked up costs the next one the same again.
+    r.types_of = std.BTreeMap.new()
     let names = r.names_in(facts, file)
     for i in 0..facts.references.len() {
         let outcome = if facts.references[i].use_as == .Import {

@@ -303,9 +303,26 @@ No run had a fault, and no file was skipped.
 | Receiver's type not known | 12.8% | 13.6% | 11.9% |
 | Not found | 0.0% | 0.0% | 0.3% |
 
-In tests 30 to 33% have an unknown receiver, because a test is mostly `expect(..).toBe(..)` and `screen.getByRole(..)`. Reads
-of a member of a value are not among the references at all (`plugins.md` "What fits badly"), so these shares cannot be held
-against those of Kotlin.
+In tests 30 to 33% have an unknown receiver, because a test is mostly `expect(..).toBe(..)` and `screen.getByRole(..)`.
+These figures are from before the written types of values were followed.
+
+**With the written types of values (2026-12-29),** at the same commits, more references are told: the reads after a value
+of which the file shows a type (`plugins.md` "The lookup of the `ecma` platform"). So the shares are of a larger whole.
+
+| References outside tests | Toadie | Flow | Lettuce |
+|---|---|---|---|
+| Told before, now | 26,315, 29,739 | 27,134, 30,768 | 27,694, 29,490 |
+| Inside the repository, before | 12,816 | 15,370 | 14,626 |
+| Inside the repository, now: exact, on the alias or file | 13,070, 1,715 | 16,328, 979 | 14,795, 982 |
+| Receiver's type not known, before and now | 3,360, 4,754 | 3,701, 5,278 | 3,300, 3,826 |
+
+No link of before was lost. Of what is still unknown most is asked of lists, texts and results of libraries.
+
+**Are the new links right?** The TypeScript compiler was asked about every new link into the repository, tests included.
+It names the same member for 1,301 of the 1,302 links that name one, and none was wrong; the last could not be found by
+its line. Of 1,177 links that end at a type alias it has the same type for 1,173. Of the other four one is wrong, a
+field of a schema that is a text (`plugins.md` "What fits badly"), two are right when read, and one could not be told
+without the libraries.
 
 **Is what is called exact right?** 12,000 exact links, 4,000 of each project picked by a hash, were checked against the
 sources by another program: is the name on the line, and is it declared in that file, or its file imported there? Seven did

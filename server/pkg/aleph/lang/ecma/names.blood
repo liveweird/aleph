@@ -1,6 +1,6 @@
 /// What the names in the code of a file mean: a declaration of the file, what an import brings, a member of
-/// either, or a name that every file has. The language has told the locals apart already. The type of a value
-/// is not followed, so what is asked of one stays unknown.
+/// either, or a name that every file has. The language has told the locals apart already. A member of a value
+/// is found where the type of the value is followed (`values.blood`), and stays unknown elsewhere.
 namespace aleph.lang.ecma
 
 /// What stands for the names no file imports, as `Promise` and `document`: what JavaScript itself calls the
@@ -19,6 +19,13 @@ priv enum Side {
     Other
 }
 
+/// A type as the file that declares something writes it.
+struct Written {
+    file: u64,
+    name: Vec<str>,
+    has_arguments: bool,
+}
+
 /// The elements of the repository, as far as naming them asks.
 struct Elements {
     priv sides: Vec<Side>,
@@ -28,11 +35,28 @@ struct Elements {
     priv members: std.BTreeMap<str, Vec<u64>>,
     /// The place of a file in the resolver's list, by its element.
     priv files: std.BTreeMap<u64, u64>,
+    /// The written type of a value or of a callable's result, or what an alias stands for, by the element.
+    priv written: std.BTreeMap<u64, Written>,
+    priv aliases: std.BTreeSet<u64>,
+    /// The names an alias of an object type writes, by its element and the name, each with its written type.
+    priv fields: std.BTreeMap<str, Option<Written>>,
+    /// The types that take members from other types, so that no text lists them.
+    priv unlisted: std.BTreeSet<u64>,
 }
 
 fn elements_of(plugins: [aleph.core.Plugin], elements: [aleph.core.Element]) -> Elements {
     let categories = aleph.core.categories_of(plugins)
-    let out = Elements { sides: [], of_instances: [], members: std.BTreeMap.new(), files: std.BTreeMap.new() }
+    let out = Elements {
+        sides: [], of_instances: [], members: std.BTreeMap.new(), files: std.BTreeMap.new(), written: std.BTreeMap.new(),
+        aliases: std.BTreeSet.new(), fields: std.BTreeMap.new(), unlisted: std.BTreeSet.new(),
+    }
+    // What sets a type up, as a constructor, is nothing that the type or a value of it has under a name.
+    let setting_up: std.BTreeSet<str> = std.BTreeSet.new()
+    for plugin in plugins {
+        for kind in plugin.element_kinds {
+            if kind.sets_up { let _ = setting_up.insert(kind.id.clone()) }
+        }
+    }
     for i in 0..elements.len() {
         out.sides.push(match categories.get_cloned(elements[i].kind) {
             .Some(.Type) => .Both,
@@ -42,7 +66,7 @@ fn elements_of(plugins: [aleph.core.Plugin], elements: [aleph.core.Element]) -> 
         })
         out.of_instances.push(elements[i].properties.is_static == .Some(false))
         let .Some(p) = elements[i].parent else { continue }
-        if p >= i || out.sides[p] != .Both { continue }
+        if p >= i || out.sides[p] != .Both || setting_up.contains(elements[i].kind) { continue }
         let key = "$p ${elements[i].name}"
         if out.members.get_cloned(key) is .Some(known) {
             // One more than is told apart is enough to know that there are too many.
@@ -58,6 +82,58 @@ fn elements_of(plugins: [aleph.core.Plugin], elements: [aleph.core.Element]) -> 
 }
 
 fn Elements.add_file(mut e: Elements, element: u64, file: u64) { e.files.insert(element, file) }
+
+fn Elements.add_written(mut e: Elements, element: u64, move written: Written) { e.written.insert(element, written) }
+
+fn Elements.add_alias(mut e: Elements, element: u64) { let _ = e.aliases.insert(element) }
+
+fn Elements.is_alias(e: Elements, element: u64) -> bool { e.aliases.contains(element) }
+
+/// The written type of the element, if it has one.
+fn Elements.written_at(e: Elements, element: u64) -> Option<Written> {
+    let .Some(written) = e.written.get_view(element) else { return .None }
+    .Some(written.clone_written())
+}
+
+fn Written.clone_written(w: Written) -> Written {
+    Written { file: w.file, name: w.name.clone(), has_arguments: w.has_arguments }
+}
+
+fn Elements.add_unlisted(mut e: Elements, element: u64) { let _ = e.unlisted.insert(element) }
+
+fn Elements.has_unlisted(e: Elements, element: u64) -> bool { e.unlisted.contains(element) }
+
+fn Elements.add_field(mut e: Elements, element: u64, name: str, move written: Option<Written>) {
+    let _ = e.fields.insert("$element $name", written)
+}
+
+fn Elements.has_field(e: Elements, element: u64, name: str) -> bool { e.fields.contains("$element $name") }
+
+/// The written type of a field of an alias, if it has one.
+fn Elements.field_written_at(e: Elements, element: u64, name: str) -> Option<Written> {
+    let .Some(field) = e.fields.get_view("$element $name") else { return .None }
+    let .Some(written) = field else { return .None }
+    .Some(written.clone_written())
+}
+
+fn Elements.is_value(e: Elements, element: u64) -> bool { e.side(element) is .Value }
+
+fn Elements.is_callable(e: Elements, element: u64) -> bool { e.side(element) is .Callable }
+
+/// Whether the element is a type, one that is a value too among them.
+fn Elements.is_type(e: Elements, element: u64) -> bool { e.side(element) is .Both | .TypeOnly }
+
+/// Whether the element is a type that is a value too, as a class, which a call of it makes one of.
+fn Elements.is_class(e: Elements, element: u64) -> bool { e.side(element) is .Both }
+
+/// What a value of the type has under the name, of what is of each instance.
+fn Elements.instance_members(e: Elements, holder: u64, name: str) -> Vec<Target> {
+    let found: Vec<Target> = []
+    for one in e.members.get_cloned("$holder $name") ?? [] {
+        if e.of_instances[one] { found.push(.Whole(one)) }
+    }
+    found
+}
 
 fn Elements.only_a_type(mut e: Elements, element: u64) {
     if element < e.sides.len() { e.sides[element] = .TypeOnly }
@@ -127,6 +203,8 @@ struct FileNames {
     priv own: std.BTreeMap<str, Vec<u64>>,
     /// What each term means.
     priv terms: Vec<Meant>,
+    /// The type of the value of each term, as what names it.
+    priv types: Vec<Meant>,
 }
 
 priv fn local_name(import: aleph.core.Import) -> str {
@@ -135,22 +213,39 @@ priv fn local_name(import: aleph.core.Import) -> str {
     import.path[import.path.len() - 1].clone()
 }
 
-fn Resolver.names_in(mut r: Resolver, facts: aleph.core.FileFacts, file: u64) -> FileNames {
-    let names = FileNames { brought: [], only_types: [], imports: std.BTreeMap.new(), own: std.BTreeMap.new(), terms: [] }
+/// The import of a file that brings each name it can use.
+fn bound_names(facts: aleph.core.FileFacts) -> std.BTreeMap<str, u64> {
+    let out: std.BTreeMap<str, u64> = std.BTreeMap.new()
     for i in 0..facts.imports.len() {
-        names.brought.push(r.brought(facts.imports[i], file))
-        names.only_types.push(false)
         let local = local_name(facts.imports[i])
-        if facts.imports[i].binds && local != "" && !names.imports.contains(local) { names.imports.insert(local, i) }
+        if facts.imports[i].binds && local != "" && !out.contains(local) { out.insert(local, i) }
     }
+    out
+}
+
+/// The declarations that the whole file knows, by name. `elements` are those of its declarations.
+fn own_names(facts: aleph.core.FileFacts, elements: Vec<u64>) -> std.BTreeMap<str, Vec<u64>> {
+    let out: std.BTreeMap<str, Vec<u64>> = std.BTreeMap.new()
     for i in 0..facts.declarations.len() {
         // The language finds what is known in a block alone.
         if facts.declarations[i].parent is .Some(_) || facts.shapes[i].is_enclosed { continue }
         let name = facts.declarations[i].name.clone()
-        let known = names.own.get_cloned(name) ?? []
+        let known = out.get_cloned(name) ?? []
         if known.len() > aleph.core.MAX_CANDIDATES { continue }
-        known.push(r.files[file].declarations[i])
-        if known.len() == 1 { names.own.insert(name, known) } else { let _ = names.own.replace(name, known) ?? [] }
+        known.push(elements[i])
+        if known.len() == 1 { out.insert(name, known) } else { let _ = out.replace(name, known) ?? [] }
+    }
+    out
+}
+
+fn Resolver.names_in(mut r: Resolver, facts: aleph.core.FileFacts, file: u64) -> FileNames {
+    let names = FileNames {
+        brought: [], only_types: [], imports: bound_names(facts), own: own_names(facts, r.files[file].declarations),
+        terms: [], types: [],
+    }
+    for i in 0..facts.imports.len() {
+        names.brought.push(r.brought(facts.imports[i], file))
+        names.only_types.push(false)
     }
     // Where a type is written, a name means another thing than where a value is.
     let as_type: Vec<bool> = []
@@ -164,6 +259,8 @@ fn Resolver.names_in(mut r: Resolver, facts: aleph.core.FileFacts, file: u64) ->
     for i in 0..facts.terms.len() {
         let meant = r.meaning(facts, i, as_type[i], file, names)
         names.terms.push(meant)
+        let typed = r.type_of_term(facts, i, names)
+        names.types.push(typed)
     }
     names
 }
@@ -199,7 +296,11 @@ priv fn Resolver.meaning(
             let of = facts.terms[at].of ?? at
             if of >= names.terms.len() { return nothing_meant(.ReceiverUnknown) }
             let by_instance = facts.terms[of].sort == .This
-            r.meaning_of_member(names.terms[of], facts.terms[at].name, as_type, by_instance)
+            let name = facts.terms[at].name.clone()
+            let meant = r.meaning_of_member(names.terms[of], name, as_type, by_instance)
+            // No type is written through a value.
+            if as_type || meant.missed != .Some(.ReceiverUnknown) || of >= names.types.len() { return meant }
+            r.member_of_value(names.types[of], name)
         },
         _ => nothing_meant(.ReceiverUnknown),
     }
@@ -217,21 +318,46 @@ priv fn Resolver.fitting(r: Resolver, move meant: Meant, as_type: bool) -> Meant
     meant
 }
 
-priv fn Resolver.meaning_of_name(r: Resolver, name: str, as_type: bool, names: FileNames) -> Meant {
-    if names.own.get_view(name) is .Some(declared) {
-        let found: Vec<Target> = []
-        for i in 0..declared.len() {
-            if r.known.fits(declared[i], as_type) { found.push(.Whole(declared[i])) }
-        }
-        if found.len() > 0 { return only(found) }
-    }
+fn Resolver.meaning_of_name(r: Resolver, name: str, as_type: bool, names: FileNames) -> Meant {
+    let own = r.declared_as(names.own.get_cloned(name) ?? [], as_type)
+    if own.found.len() > 0 { return own }
     if names.imports.get_cloned(name) is .Some(import) { return r.fitting(names.brought[import].clone_meant(), as_type) }
+    r.declared_nowhere(name)
+}
+
+/// What a name means in another file of the repository, which is where a type that file writes is looked up.
+fn Resolver.name_in(mut r: Resolver, file: u64, name: str, as_type: bool) -> Meant {
+    let own = r.declared_as(r.files[file].own.get_cloned(name) ?? [], as_type)
+    if own.found.len() > 0 { return own }
+    if r.files[file].bound.get_cloned(name) is .Some(import) {
+        let brought = r.brought_at(file, import)
+        return r.fitting(brought, as_type)
+    }
+    r.declared_nowhere(name)
+}
+
+/// Of the declarations of a file under one name, those that can be named at the place.
+priv fn Resolver.declared_as(r: Resolver, declared: Vec<u64>, as_type: bool) -> Meant {
+    let found: Vec<Target> = []
+    for element in declared {
+        if r.known.fits(element, as_type) { found.push(.Whole(element)) }
+    }
+    only(found)
+}
+
+/// A name that neither a file nor its imports have.
+priv fn Resolver.declared_nowhere(r: Resolver, name: str) -> Meant {
     if r.globals.contains(name) { return only([.Package(GLOBAL, .Some(name.clone()))]) }
     nothing_meant(.NotFound)
 }
 
-priv fn Meant.clone_meant(m: Meant) -> Meant {
+fn Meant.clone_meant(m: Meant) -> Meant {
     Meant { start: m.start.clone(), found: m.found.clone(), cut: m.cut, open: m.open, ambiguous: m.ambiguous, missed: m.missed }
+}
+
+/// What a part of a longer name of a type is, after `of`.
+fn Resolver.part_of(mut r: Resolver, of: Meant, name: str, as_type: bool) -> Meant {
+    r.meaning_of_member(of, name, as_type, false)
 }
 
 /// A member of a file, of a class or an enum by its name, or of something outside. Nothing else says what its
@@ -252,7 +378,7 @@ priv fn Resolver.meaning_of_member(mut r: Resolver, of: Meant, name: str, as_typ
             // It can come from a type that is taken over.
             if found.len() == 0 { nothing_meant(.ReceiverUnknown) } else { only(found) }
         },
-        .Within(_) => nothing_meant(.ReceiverUnknown),
+        .Within(_) | .OfOutside(_, _) => nothing_meant(.ReceiverUnknown),
         .Package(package, held) => {
             let .Some(holder) = held else { return only([.Package(package.clone(), .Some(name.clone()))]) }
             // The default of a package is the package to most who import it, and `window` holds the globals.
@@ -270,7 +396,7 @@ priv fn Resolver.is_prefix(r: Resolver, meant: Meant) -> bool {
     if !meant.is_sure() { return false }
     match meant.found[0] {
         .Whole(element) => r.known.files.contains(element),
-        .Within(_) => false,
+        .Within(_) | .OfOutside(_, _) => false,
         .Package(package, name) => package == GLOBAL || name is .None || name == .Some("default"),
     }
 }

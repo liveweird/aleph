@@ -62,8 +62,22 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ### TypeScript and JavaScript
 
-- [new] **Follow the written types of values.** `order.total` and `api.load()` are not followed, although the parameter often
-  says `: Order`. About one in eight references outside tests has an unknown receiver.
+- [new] **Look names up through a namespace.** Blocks of one namespace share what they export, so a name in one may be
+  what another declares, and Aleph looks it up as of the file. Such a dependency can name the wrong type as exact.
+- [new] **Tell fewer reads that cannot be answered.** `typed.text.length` is told and stays unknown, since `text` has a
+  written type that is not followed, a primitive or a list. The language does not see the type of a member that another
+  file writes, so this needs the core to know it.
+- [new] **Follow lists and promises.** `T[]`, `Array<T>`, `for..of`, an index, the functions passed to `map` and
+  `filter`, `await` and `Promise<T>` give no type. `await` needs a term of its own in the core, the passed functions
+  need rules for the library.
+- [new] **Follow the types TypeScript computes.** A member of an alias of an indexed access, an intersection or a
+  utility type such as `Pick` ends at the alias: which member it is, and what it gives, could be followed. Unions of two
+  types, `Record`, `ReturnType`, `typeof`, tuples and function types say nothing.
+- [new] **Follow primitives and bounds.** `string` is not looked up as `String`, and a member of a value of a type
+  parameter is not looked up in its bound.
+- [new] **Follow the types that are still left out.** A type declared in a body, a result that is not written, a `const`
+  of a file without a written type, `let x = new X()`, the generics of libraries (`useState<Order>()`), a method that an
+  object type writes and a pattern inside a pattern.
 - [new] **Make the functions of an object elements.** `const api = { load() {} }` is one value today, with all the code of
   its functions. So is an object type: its fields are no elements.
 - [new] **See through `memo`, `forwardRef` and `lazy`.** The component they wrap is a value, so its code is not among the

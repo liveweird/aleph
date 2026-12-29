@@ -604,10 +604,58 @@ to 8 files and 64 `export *` in one. A name that a file takes over from a packag
 
 **Members.** A member of a namespace import is an export of that file. One of something outside is outside, one level deep:
 `vi.fn()` is `vitest::vi.fn`. One of a class or an enum named by its name is its static member. One of `this` is a member of
-the class around it, a static one in a static member and one of its instances elsewhere. Anything else is
-`ReceiverUnknown`: types of values are not followed.
+the class around it, a static one in a static member and one of its instances elsewhere. One of a value is found where the
+type of the value is followed, as below, and is `ReceiverUnknown` elsewhere.
 
-Following names may take 10,000 steps for one reference and 2 million for one file.
+**The types of values.** Nothing is inferred: a type is taken from what a file writes.
+
+| Written | The value has the type |
+|---|---|
+| A parameter, or a `const`, `let` or `var` of a body, with `: T`; also optional, and `T \| null \| undefined` | `T` |
+| `x as T` | `T` |
+| `x!`, `(x)`, `x satisfies T` | That of `x` |
+| `new X()` | `X`, where it is a class of the repository |
+| A `const` of a body given a value of these, with no type of its own | That of the value |
+| A variable of the file, a property, a parameter that is a property, a getter, with a written type | That type |
+| A call of a function or a method with a written result | That type |
+| A value of an alias of a name, `type A = B` | That of `B`, through at most 8 aliases |
+| A name that an alias writes as an object type, `type A = { b: B }` | `b` is something inside `A`, so `Container`; its value has the type `B` |
+| A value of an alias that takes its members from other types: `X["a"]`, `A & B` with no part that is a primitive, a literal, a list, a tuple or a function, `Partial`, `Pick`, `Omit`, `Required`, `Readonly`, `NonNullable<X["a"]>` | Any name asked of it is something inside the alias, so `Container`; what that gives is unknown |
+| A name taken apart, `({ a }: T)` or `const { a } = x`, also as `a: b` | That of the member `a` of `T` or of `x`. Where the parameter writes an object type, the type written there |
+
+- The language keeps what each local holds as a term, made where the declaration stands. A use above it in the text is
+  unknown, and so is a name that another block binds again.
+- `T` is looked up in the file that writes it, never in the one that uses the value, as the dependency on the type is,
+  through files that hand it on. Two declarations of one name, two files that fit one specifier and a cut search say
+  nothing. A type parameter, a type declared in a body and the types TypeScript computes, such as `Partial` or `Record`,
+  are not followed. A name such as `Partial` or `Record` is TypeScript's only where the file neither declares nor imports
+  it. A computed type that keeps members says where a member is only through an alias that names it; written on a field,
+  a parameter or a variable it says nothing, and neither does an alias of a union, a list, a tuple, a function, a
+  condition, a mapped type or `ReturnType`.
+- The target is the member that the class or interface declares, of its instances only, as `Exact`. A constructor is no
+  member. A name it does not declare stays `ReceiverUnknown`, because it may be inherited. The type arguments of `X<A>`
+  are not applied.
+- What is asked of a value of a type from outside is a dependency on the type, as `External`: `when.getTime()` of a `Date`
+  ends at `globalThis::Date`. No member is named, since the code may have narrowed the value, and what it gives is
+  unknown. Where the type is written with arguments nothing is said, since the type may be computed from them, and so for
+  a type that is the default or the whole of a package. It is not `Container`, which the core keeps for the repository.
+- A name or a path that the file tests with `instanceof` anywhere can hold a type below the written one, so what is asked
+  of it is a `Candidate`. So are `this`, what an assignment in such a test assigns to, and `a.b` where the test is of
+  `a["b"]`.
+- A result that is not written is not followed, and neither is that of a function or method that writes further forms of
+  its head: one of them may give a type below the one the body writes. A method that an object type writes has no
+  result that is followed.
+- A name taken apart with a default, where no type is written for the whole, can hold what the default gives, so what is
+  asked of it is a `Candidate`. A pattern inside a pattern, what is left over and the items of a list give nothing.
+
+A read or a write of a member is a reference directly after a name of the file or an import, `this` or `super`.
+Otherwise it is one only where its chain starts at a cast, at `new` or at a parameter or variable of a body of which the
+file shows something: a written type that can be followed, or for a `const` a value that starts at a cast, at `new`, at a
+name the file declares, at an import by a relative path, at `this` or at another such local. So `query.data` of
+`const query = useQuery(..)` from a package is none. Every other member is a reference only where it is called.
+
+Following names may take 10,000 steps for one reference and 2 million for one file. Each type and member looked up for a
+value counts a step of the file, and past the bound such a reference is `TooMany`.
 
 ### What is bounded
 
@@ -861,12 +909,17 @@ derived from.
 | Kotlin receiver of a function type that a library of the repository declares | the written type | Members of the receiver | A DSL from outside gives no receiver |
 | Kotlin function passed to a function from outside | none | Members of the types around are candidates in it | Whether it has a receiver, and what that has |
 | Kotlin overloads that only the second argument or a later one tells apart | `kotlin.function` | Candidates, or the holder | The types of further arguments are not compared |
-| TypeScript member of a value (`order.total`) | none for a read | A call is an unresolved receiver; a read says nothing | Types of values are not followed. It is most of what a file calls: tests and `map` |
+| TypeScript value whose type no file writes, a list, a promise or a computed type | none | A call is an unresolved receiver; a read is told only directly after a name, `this` or `super`, or after a local of which something is shown | Nothing is inferred. It is much of what a file calls: tests and `map` |
+| TypeScript field of an object type (`type A = { b: B }`) | none | Something inside the alias, as `Container` | The field; an object type writes no elements |
+| TypeScript alias that takes its members from other types (`type G = Schemas["graph"]`) | none | Something inside the alias, as `Container` | Which member, whether there is one, and what it gives. An indexed access may give a list or a primitive, whose members are then said to be inside the alias too |
+| TypeScript member of a value of a type from outside | none | A dependency on the type | Which member, and whether the type has it |
+| TypeScript type guard (`isCircle(shape)`) | none | The member of the written type, as certain | A call does not show that it narrows |
+| TypeScript global interface that the repository adds to (`declare global`) | none | A member outside | The declaration in the repository |
 | TypeScript inherited member (`this.run()` of a base class) | none | An unresolved receiver | `extends` is not followed |
 | TypeScript interface and constant of one name, imported once | both | Two candidates | It means both, one as a type and one as a value |
 | TypeScript component behind `memo`, `forwardRef` or `lazy` | `typescript.variable` | A value that is rendered | That it is a function; its code belongs to the value |
 | TypeScript object with functions (`const api = { load() {} }`) | `typescript.variable` | One value with all the code | Its functions as elements |
-| TypeScript namespace, `declare module` | what they hold, in the file | The names without the namespace | The namespace, and that they add to another module |
+| TypeScript namespace, `declare module` | what they hold, in the file | The names without the namespace | The namespace, and that they add to another module. A name in a namespace that the file opens twice is looked up as of the file, so the dependency on a type may name the wrong one; such a type is not followed from a value |
 | TypeScript declaration merging (an interface written twice) | one element each | Two types of one name | That they are one type |
 | TypeScript imports through `tsconfig.json` paths or by the name of a workspace package | none | `NotFound` | Neither file is read for it |
 | CommonJS (`require`, `module.exports`) | a call of a global | An external call | The dependency between the files |
