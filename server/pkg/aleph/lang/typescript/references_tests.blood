@@ -1,14 +1,26 @@
 namespace aleph.lang.typescript
 
-/// The whole name of a term: `~` is a declaration of a body, `?` what is not known.
+/// The whole name of a term: `~` is a declaration of a body, `?` what is not known, `{T}` a value of a written
+/// type, `()` what a call gives and `!` a value that the file tests.
 priv fn term_text(facts: aleph.core.FileFacts, term: u64) -> str {
     match facts.terms[term].sort {
         .Name => facts.terms[term].name.clone(),
         .Local => "~${facts.terms[term].name}",
         .This | .Super => "${facts.terms[term].name}(${facts.declarations[facts.terms[term].declaration ?? 0].name})",
         .Member => "${term_text(facts, facts.terms[term].of ?? 0)}.${facts.terms[term].name}",
+        .Typed => "{${written_text(facts, facts.terms[term].type_ref ?? 0)}}",
+        .Call => "${term_text(facts, facts.terms[term].of ?? 0)}()",
+        .Either => "${term_text(facts, facts.terms[term].of ?? 0)}!",
         _ => "?",
     }
+}
+
+/// A written type as it is kept: its name, `<>` for one with arguments and `?` for one that may be none.
+priv fn written_text(facts: aleph.core.FileFacts, written: u64) -> str {
+    let name = std.text.join(facts.types[written].name, ".")
+    if facts.types[written].arguments.len() > 0 { name.push("<>") }
+    if facts.types[written].nullable { name.push("?") }
+    name
 }
 
 /// `line source kind name` of every use of a name.
@@ -51,10 +63,38 @@ test "every name that is no local is a reference, with what is done with it" {
             "35 use calls store", "36 use writes count", "37 use calls ~helper", "37 use calls store",
             "38 use writes count", "38 use writes api.state", "38 use object api", "39 use writes count",
             "40 use reads count", "40 use reads LIMIT", "40 use reads LIMIT", "41 helper reads ~helper",
-            "44 use calls ?.area", "44 use calls api.shapes.circle", "44 use object api.shapes", "44 use object api",
+            "44 use calls api.shapes.circle().area", "44 use calls api.shapes.circle", "44 use object api.shapes", "44 use object api",
             "44 use uses_type Both", "47 (file) calls console.log", "47 (file) object console",
             "47 (file) calls Math.max", "47 (file) object Math", "47 (file) reads use.name", "47 (file) object use",
             "47 (file) reads missing", "48 twice reads ~inner",
+        ]
+    }
+}
+
+test "a local is told with what the file shows it to hold, and only with that" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("typescript/typed.ts")?
+        assert findings(facts) == []
+        // Checked by hand against the file: `later` can be given another value, what `loaded` holds is not shown,
+        // the `Order` of `shadowed` is a type parameter and `ready` is declared below the function that uses it.
+        assert use_rows(facts) == [
+            "8 customer property_type Customer", "22 read parameter_type Order", "23 read reads {Order}.total",
+            "24 read calls {Order}.cancel", "25 read reads {Order}.missing", "26 read writes {Order}.customer.name",
+            "26 read object {Order}.customer", "29 optional parameter_type Order", "29 optional parameter_type Order",
+            "29 optional parameter_type Order", "30 optional reads {Order?}.total", "31 optional reads {Order}.note",
+            "32 optional calls {Order?}.cancel", "35 outside parameter_type Date",
+            "35 outside parameter_type Dispatch", "35 outside parameter_type Order",
+            "35 outside parameter_type Circle", "36 outside calls {Date}.getTime",
+            "37 outside calls {Dispatch<>}.call", "38 outside calls ?.area", "41 casts parameter_type Order",
+            "42 casts reads {Order}.id", "42 casts uses_type Order", "43 casts reads {Order?}.id",
+            "44 casts reads {Order?}.total", "44 casts uses_type Order", "45 casts writes {Order}.total",
+            "45 casts uses_type Order", "51 constructed instantiates Circle", "54 constructed calls Circle().area",
+            "56 constructed instantiates Circle", "57 constructed calls ?.area", "59 constructed calls Circle().area",
+            "60 constructed calls Circle.unit", "60 constructed object Circle", "61 constructed variable_type Circle",
+            "62 constructed calls {Circle}.area", "67 narrowed parameter_type Round",
+            "67 narrowed parameter_type Round", "68 narrowed reads Round", "68 narrowed calls {Round}!.area",
+            "70 narrowed calls {Round}!.area", "71 narrowed calls {Round}.area", "75 uses calls ?.area",
+            "76 early instantiates Circle", "77 early reads ~uses",
         ]
     }
 }
@@ -76,6 +116,7 @@ test "names in a tree the grammar would never give are read without a trap, into
         for step in 1..45 {
             assert findings(read_as("typescript/names.ts", step * 7)?) == []
             assert findings(read_as("tsx/rendering.tsx", step * 7)?) == []
+            assert findings(read_as("typescript/typed.ts", step * 7)?) == []
         }
     }
 }

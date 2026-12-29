@@ -1,7 +1,8 @@
 /// The names a file uses in its code and its types, each with what is done with it. What a name means is
-/// for the platform to find, but for the locals, which are no references. A member is told with what stands
-/// before it; that of a value is not followed, and only a call of one is told (`.claude/docs/plugins.md`,
-/// "What fits badly").
+/// for the platform to find, but for the locals, which are no references: what the file shows a local to hold
+/// is kept as a term, with the type where one is written. A member is told with what stands before it. A read
+/// of one is told where its chain starts at something a name can be found for, or at a local whose type the
+/// file shows (`.claude/docs/plugins.md`, "The lookup of the `ecma` platform").
 namespace aleph.lang.typescript
 
 /// What a name is used for.
@@ -41,13 +42,32 @@ priv struct Finder {
     assets: std.BTreeSet<str>,
     /// The terms made, by their node.
     terms: std.BTreeMap<u64, u64>,
+    /// The term of what the file shows a local to hold, by its binding.
+    locals: std.BTreeMap<u64, u64>,
+    /// For each term, whether its chain starts at something that can be found.
+    rooted: Vec<bool>,
+    /// What the file tests with `instanceof`, as `path_of` writes it.
+    tested: std.BTreeSet<str>,
+    /// Whether one of those is too long to be compared.
+    tests_long: bool,
+    /// The names of the types that are computed.
+    computed: std.BTreeSet<str>,
 }
+
+/// The most parts of the name of a written type, and of a union that is looked through.
+const MAX_PARTS: u64 = 8
+const MAX_UNION: u64 = 64
 
 /// Adds the references of the code and the types of a file to its facts. `nodes` gives the declaration that
 /// each node wrote.
 fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: aleph.core.FileFacts) {
     if unit.len() == 0 { return }
-    let finder = Finder { names: names_of(unit, nodes), assets: std.BTreeSet.new(), terms: std.BTreeMap.new() }
+    let finder = Finder {
+        names: names_of(unit, nodes), assets: std.BTreeSet.new(), terms: std.BTreeMap.new(), locals: std.BTreeMap.new(),
+        rooted: [], tested: std.BTreeSet.new(), tests_long: false, computed: std.BTreeSet.new(),
+    }
+    for name in computed_types() { let _ = finder.computed.insert(name.clone()) }
+    finder.note_tests(unit)
     for i in 0..facts.imports.len() {
         let path = facts.imports[i].path.clone()
         if !facts.imports[i].binds || !is_asset(path[0]) { continue }
@@ -152,8 +172,8 @@ priv fn Finder.read_node(mut f: Finder, unit: Unit, node: u64, frame: Frame, mut
             if name == "" { return }
             let term = match f.names.look_up(name, true) {
                 .Local => return,
-                .Declared(d) => add_term(mut facts, .Local, name, .None, .Some(d)),
-                .Free => add_term(mut facts, .Name, name, .None, .None),
+                .Declared(d) => f.add_term(mut facts, .Local, name, .None, .Some(d)),
+                .Free => f.add_term(mut facts, .Name, name, .None, .None),
             }
             f.add_type(unit, node, name, term, frame, mut facts)
         },
@@ -163,27 +183,76 @@ priv fn Finder.read_node(mut f: Finder, unit: Unit, node: u64, frame: Frame, mut
             let last = parts[parts.len() - 1]
             let name = unit.name(last)
             if name == "" { return }
-            let before = f.term_of(unit, parts[0], frame, mut facts)
-            let term = add_term(mut facts, .Member, name, .Some(before), .None)
+            // A local is no namespace.
+            let before = if unit.node(parts[0]) == .Name && f.found(unit.name(parts[0])) is .Local {
+                f.add_term(mut facts, .Unknown, "", .None, .None)
+            } else {
+                f.term_of(unit, parts[0], frame, mut facts)
+            }
+            let term = f.add_term(mut facts, .Member, name, .Some(before), .None)
             f.add_type(unit, node, name, term, frame, mut facts)
         },
+        .Parameter | .Declarator => f.note_local(unit, node, frame, mut facts),
         _ => {},
     }
 }
 
-priv fn add_term(
-    mut facts: aleph.core.FileFacts, sort: aleph.core.TermSort, name: str, of: Option<u64>, declaration: Option<u64>,
-) -> u64 {
-    // A language that settles its locals itself has one scope: that of the file.
+/// A language that settles its locals itself has one scope: that of the file.
+priv fn need_scope(mut facts: aleph.core.FileFacts) {
     if facts.scopes.len() == 0 {
         facts.scopes.push(aleph.core.Scope { parent: .None, declaration: .None, receiver: .None })
     }
+}
+
+priv fn Finder.add_term(
+    mut f: Finder, mut facts: aleph.core.FileFacts, sort: aleph.core.TermSort, name: str, of: Option<u64>,
+    declaration: Option<u64>,
+) -> u64 {
+    need_scope(mut facts)
+    f.rooted.push(match sort {
+        .Name | .Local | .This | .Super | .Typed => true,
+        .Member | .Call | .Either => f.is_rooted(of),
+        _ => false,
+    })
     let term = aleph.core.Term.empty(sort, 0)
     term.name = name.clone()
     term.of = of
     term.declaration = declaration
     facts.terms.push(term)
     facts.terms.len() - 1
+}
+
+priv fn Finder.is_rooted(f: Finder, term: Option<u64>) -> bool {
+    let .Some(at) = term else { return false }
+    f.rooted.get_cloned(at) ?? false
+}
+
+/// A value of a written type.
+priv fn Finder.typed(mut f: Finder, mut facts: aleph.core.FileFacts, written: u64) -> u64 {
+    let term = f.add_term(mut facts, .Typed, "", .None, .None)
+    facts.terms[term].type_ref = .Some(written)
+    term
+}
+
+/// The first child from `from` on that is no comment.
+priv fn part(unit: Unit, node: u64, from: u64) -> Option<u64> {
+    let parts = unit.children(node)
+    let at = from
+    while at < parts.len() {
+        if unit.node(parts[at]) != .Comment { return .Some(parts[at]) }
+        at += 1
+    }
+    .None
+}
+
+/// What a value is built on: what stands before the dot, what is called, what parentheses and the like hold.
+priv fn built_on(unit: Unit, node: u64) -> Option<u64> {
+    match unit.node(node) {
+        .Access | .Call | .Satisfies | .NonNull => part(unit, node, 0),
+        // Past the `(` or the `new`.
+        .Parenthesized | .New => part(unit, node, 1),
+        _ => .None,
+    }
 }
 
 /// The term of a value: made once for each node, however long a chain is.
@@ -194,20 +263,28 @@ priv fn Finder.term_of(mut f: Finder, unit: Unit, node: u64, frame: Frame, mut f
     let known: Option<u64> = .None
     loop {
         known = f.terms.get_cloned(at)
-        if known is .Some(_) || unit.node(at) != .Access { break }
+        if known is .Some(_) { break }
+        let .Some(inner) = built_on(unit, at) else { break }
         chain.push(at)
-        let parts = unit.children(at)
-        if parts.len() == 0 { break }
-        at = parts[0]
+        at = inner
     }
     let last = known ?? f.first_term(unit, at, frame, mut facts)
-    if known is .None && !f.terms.contains(at) { f.terms.insert(at, last) }
+    if known is .None { f.terms.insert(at, last) }
+    let below = at
     let i = chain.len()
     while i > 0 {
         i -= 1
-        last = add_term(mut facts, .Member, member_name(unit, chain[i]), .Some(last), .None)
-        let _ = f.terms.replace(chain[i], last) ?? 0
-        if !f.terms.contains(chain[i]) { f.terms.insert(chain[i], last) }
+        match unit.node(chain[i]) {
+            .Access => {
+                let before = f.doubted(unit, below, last, mut facts)
+                last = f.add_term(mut facts, .Member, member_name(unit, chain[i]), .Some(before), .None)
+            },
+            // With no name, what the value called gives.
+            .Call | .New => { last = f.add_term(mut facts, .Call, "", .Some(last), .None) },
+            _ => { last = f.doubted(unit, below, last, mut facts) },
+        }
+        f.terms.insert(chain[i], last)
+        below = chain[i]
     }
     last
 }
@@ -218,27 +295,221 @@ priv fn Finder.found(f: Finder, name: str) -> Found {
     if found is .Free && f.assets.contains(name) { .Local } else { found }
 }
 
+/// What the file shows the local of this name to hold.
+priv fn Finder.held(f: Finder, name: str) -> Option<u64> {
+    let .Some(binding) = f.names.binding(name) else { return .None }
+    f.locals.get_cloned(binding)
+}
+
 /// The term of what a chain starts with.
-priv fn Finder.first_term(f: Finder, unit: Unit, node: u64, frame: Frame, mut facts: aleph.core.FileFacts) -> u64 {
+priv fn Finder.first_term(mut f: Finder, unit: Unit, node: u64, frame: Frame, mut facts: aleph.core.FileFacts) -> u64 {
     match unit.node(node) {
         .Name => {
             let name = unit.name(node)
             match f.found(name) {
-                .Local => add_term(mut facts, .Unknown, "", .None, .None),
-                .Declared(d) => add_term(mut facts, .Local, name, .None, .Some(d)),
-                .Free => add_term(mut facts, .Name, name, .None, .None),
+                .Local => {
+                    if f.held(name) is .Some(term) { return term }
+                    f.add_term(mut facts, .Unknown, "", .None, .None)
+                },
+                .Declared(d) => f.add_term(mut facts, .Local, name, .None, .Some(d)),
+                .Free => f.add_term(mut facts, .Name, name, .None, .None),
             }
         },
         .This => {
-            if frame.this is .None { return add_term(mut facts, .Unknown, "", .None, .None) }
-            add_term(mut facts, if frame.of_class { .Local } else { .This }, "this", .None, frame.this)
+            if frame.this is .None { return f.add_term(mut facts, .Unknown, "", .None, .None) }
+            f.add_term(mut facts, if frame.of_class { .Local } else { .This }, "this", .None, frame.this)
         },
         .Super => {
-            if frame.this is .None { return add_term(mut facts, .Unknown, "", .None, .None) }
-            add_term(mut facts, .Super, "super", .None, frame.this)
+            if frame.this is .None { return f.add_term(mut facts, .Unknown, "", .None, .None) }
+            f.add_term(mut facts, .Super, "super", .None, frame.this)
         },
-        _ => add_term(mut facts, .Unknown, "", .None, .None),
+        // `a as B` says the type, whatever `a` is.
+        .AsExpression => {
+            let parts = unit.children(node)
+            if parts.len() > 2 && f.written_type(unit, parts[parts.len() - 1], mut facts) is .Some(written) {
+                return f.typed(mut facts, written)
+            }
+            f.add_term(mut facts, .Unknown, "", .None, .None)
+        },
+        _ => f.add_term(mut facts, .Unknown, "", .None, .None),
     }
+}
+
+/// Keeps what the file shows a parameter or a variable to hold: the written type, else for a constant the value
+/// it is given. A use above in the text does not know it.
+priv fn Finder.note_local(mut f: Finder, unit: Unit, node: u64, frame: Frame, mut facts: aleph.core.FileFacts) {
+    let .Some(name) = named_of(unit, node) else { return }
+    if unit.node(name) != .Name { return }
+    let .Some(binding) = f.names.made.get_cloned(name) else { return }
+    if unit.child(node, .TypeAnnotation) is .Some(annotation) {
+        let .Some(written) = f.written_type(unit, annotation, mut facts) else { return }
+        let term = f.typed(mut facts, written)
+        let _ = f.locals.insert(binding, term)
+        return
+    }
+    if unit.node(node) != .Declarator || !unit.has(f.names.parents[node], .ConstWord) { return }
+    let .Some(value) = initial_value(unit, node) else { return }
+    let given = f.term_of(unit, value, frame, mut facts)
+    let term = f.doubted(unit, value, given, mut facts)
+    let _ = f.locals.insert(binding, term)
+}
+
+/// What a parameter or a variable writes where its name stands.
+priv fn named_of(unit: Unit, node: u64) -> Option<u64> {
+    for c in unit.children(node) {
+        if unit.node(c) is .Name | .ObjectPattern | .ArrayPattern | .RestPattern { return .Some(c) }
+    }
+    .None
+}
+
+/// What follows the `=`.
+priv fn initial_value(unit: Unit, node: u64) -> Option<u64> {
+    let after = false
+    for c in unit.children(node) {
+        if after && unit.node(c) != .Comment { return .Some(c) }
+        if unit.node(c) == .Equals { after = true }
+    }
+    .None
+}
+
+/// The written type of a value, where it is one that is followed: the name of a type, also with arguments, and
+/// with `null` or `undefined` beside it. Gives its place in the types. What it names is for the platform.
+priv fn Finder.written_type(f: Finder, unit: Unit, node: u64, mut facts: aleph.core.FileFacts) -> Option<u64> {
+    let at = node
+    if unit.node(at) == .TypeAnnotation { at = part(unit, node, 1)? }
+    let nullable = unit.node(at) == .Union
+    if nullable { at = sole_part(unit, at)? }
+    let generic = unit.node(at) == .Generic
+    if generic { at = part(unit, at, 0)? }
+    let name = match unit.node(at) {
+        .TypeName => {
+            let own = unit.name(at)
+            // A type parameter and a type of a body are not found by the platform.
+            if own == "" || !(f.names.look_up(own, true) is .Free) || f.computed.contains(own) { return .None }
+            let name: Vec<str> = [own]
+            name
+        },
+        .NestedType => f.nested_name(unit, at)?,
+        _ => return .None,
+    }
+    need_scope(mut facts)
+    let arguments: Vec<u64> = []
+    // Only that there are some is told: they are not applied.
+    if generic {
+        arguments.push(facts.types.len())
+        facts.types.push(aleph.core.TypeRef {
+            sort: .Unknown, name: [], arguments: [], receiver: .None, result: .None, scope: 0,
+        })
+    }
+    facts.types.push(aleph.core.TypeRef {
+        sort: .Named, name, arguments, receiver: .None, result: .None, scope: 0, nullable,
+    })
+    .Some(facts.types.len() - 1)
+}
+
+/// The one part of a union that is neither `null` nor `undefined`.
+priv fn sole_part(unit: Unit, union: u64) -> Option<u64> {
+    let found: Option<u64> = .None
+    let seen: u64 = 0
+    let stack: Vec<u64> = [union]
+    loop {
+        let at = try { stack.pop()? } catch { std.NotFound { .. } => break }
+        if unit.node(at) == .Union {
+            for c in unit.children(at) {
+                if unit.node(c) == .Comment || (unit.length(c) == 1 && unit.text(c) == "|") { continue }
+                seen += 1
+                if seen > MAX_UNION { return .None }
+                stack.push(c)
+            }
+            continue
+        }
+        if unit.node(at) == .LiteralType && unit.length(at) <= 9 && (unit.text(at) == "null" || unit.text(at) == "undefined") {
+            continue
+        }
+        if found is .Some(_) { return .None }
+        found = .Some(at)
+    }
+    found
+}
+
+/// The parts of `a.B` as a type, where `a` is a name of the file or of an import.
+priv fn Finder.nested_name(f: Finder, unit: Unit, node: u64) -> Option<Vec<str>> {
+    let parts = unit.children(node)
+    if parts.len() < 2 { return .None }
+    // From the last to the first.
+    let backwards: Vec<str> = [unit.name(parts[parts.len() - 1])]
+    let at = parts[0]
+    while unit.node(at) == .Access {
+        if backwards.len() >= MAX_PARTS - 1 { return .None }
+        backwards.push(member_name(unit, at))
+        at = part(unit, at, 0)?
+    }
+    if unit.node(at) != .Name || !(f.names.look_up(unit.name(at), false) is .Free) { return .None }
+    backwards.push(unit.name(at))
+    let out: Vec<str> = []
+    let i = backwards.len()
+    while i > 0 {
+        i -= 1
+        if backwards[i] == "" { return .None }
+        out.push(backwards[i].clone())
+    }
+    .Some(out)
+}
+
+/// A path as two places of it are compared: its tokens without what asks, asserts or groups.
+priv fn path_of(unit: Unit, node: u64) -> str {
+    let out = ""
+    let after = unit.after(node)
+    let at = node
+    while at < after && at < unit.len() {
+        if unit.node(at) == .Comment {
+            at = unit.after(at)
+            continue
+        }
+        if unit.after(at) == at + 1 {
+            let token = unit.text(at)
+            if token == "?." {
+                out.push(".")
+            } else if token != "?" && token != "!" && token != "(" && token != ")" {
+                out.push(token)
+            }
+        }
+        at += 1
+    }
+    out
+}
+
+/// Finds what stands before an `instanceof`, anywhere in the file.
+priv fn Finder.note_tests(mut f: Finder, unit: Unit) {
+    for i in 0..unit.len() {
+        if unit.node(i) != .Binary { continue }
+        let .Some(word) = part(unit, i, 1) else { continue }
+        if unit.length(word) != 10 || unit.text(word) != "instanceof" { continue }
+        let .Some(left) = part(unit, i, 0) else { continue }
+        if unit.length(left) > MAX_NAME {
+            f.tests_long = true
+        } else {
+            let _ = f.tested.insert(path_of(unit, left))
+        }
+    }
+}
+
+/// Whether the file may test the value written at the node, which can then be of a type below the written one.
+priv fn Finder.is_tested(f: Finder, unit: Unit, node: u64) -> bool {
+    // `this` is what its class says, also where the file tests it.
+    if unit.node(node) is .This | .Super { return false }
+    if f.tested.len() == 0 && !f.tests_long { return false }
+    if unit.length(node) > MAX_NAME { return f.tests_long }
+    f.tested.contains(path_of(unit, node))
+}
+
+/// The term of a value taken from the node: in doubt where the file tests it.
+priv fn Finder.doubted(mut f: Finder, unit: Unit, node: u64, term: u64, mut facts: aleph.core.FileFacts) -> u64 {
+    if facts.terms[term].sort == .Either || !f.is_tested(unit, node) { return term }
+    let other = f.add_term(mut facts, .Unknown, "", .None, .None)
+    let out = f.add_term(mut facts, .Either, "", .Some(term), .None)
+    facts.terms[out].other = .Some(other)
+    out
 }
 
 /// What follows the last dot.
@@ -284,16 +555,15 @@ priv fn Finder.read_name(mut f: Finder, unit: Unit, node: u64, frame: Frame, mut
     // Every function has this one.
     if name == "arguments" && frame.source is .Some(_) { return }
     if role == .Render && !starts_component(name) { return }
+    // A local is no reference, whatever is known of what it holds.
+    let found = f.found(name)
+    if found is .Local { return }
     let term = if unit.node(node) == .Name {
-        let made = f.term_of(unit, node, frame, mut facts)
-        if facts.terms[made].sort == .Unknown { return }
-        made
+        f.term_of(unit, node, frame, mut facts)
+    } else if found is .Declared(d) {
+        f.add_term(mut facts, .Local, name, .None, .Some(d))
     } else {
-        match f.found(name) {
-            .Local => return,
-            .Declared(d) => add_term(mut facts, .Local, name, .None, .Some(d)),
-            .Free => add_term(mut facts, .Name, name, .None, .None),
-        }
+        f.add_term(mut facts, .Name, name, .None, .None)
     }
     add_use(unit, node, role, name, term, frame, mut facts)
 }
@@ -304,8 +574,8 @@ priv fn starts_component(name: str) -> bool {
     bytes.len() > 0 && !(bytes[0] >= 'a' && bytes[0] <= 'z')
 }
 
-/// A member. What is asked of a value says nothing until the value's type is followed: a call of it is told,
-/// so that it counts among what is not known, and reading one is not.
+/// A member. Where nothing is known of what it is asked of, a call of it is told, so that it counts among what
+/// is not known, and reading one is not.
 priv fn Finder.read_access(mut f: Finder, unit: Unit, node: u64, frame: Frame, mut facts: aleph.core.FileFacts) {
     let role = f.role_of(unit, node)
     if role == .Silent { return }
@@ -315,8 +585,7 @@ priv fn Finder.read_access(mut f: Finder, unit: Unit, node: u64, frame: Frame, m
     if name == "" { return }
     let term = f.term_of(unit, node, frame, mut facts)
     let before = facts.terms[term].of ?? term
-    let on_name = facts.terms[before].sort is .Name | .Local | .This | .Super
-    if !on_name && !(role is .Call | .Create | .Render | .Annotate | .Extend) { return }
+    if !f.is_rooted(.Some(before)) && !(role is .Call | .Create | .Render | .Annotate | .Extend) { return }
     add_use(unit, parts[parts.len() - 1], role, name, term, frame, mut facts)
 }
 

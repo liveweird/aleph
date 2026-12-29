@@ -604,10 +604,38 @@ to 8 files and 64 `export *` in one. A name that a file takes over from a packag
 
 **Members.** A member of a namespace import is an export of that file. One of something outside is outside, one level deep:
 `vi.fn()` is `vitest::vi.fn`. One of a class or an enum named by its name is its static member. One of `this` is a member of
-the class around it, a static one in a static member and one of its instances elsewhere. Anything else is
-`ReceiverUnknown`: types of values are not followed.
+the class around it, a static one in a static member and one of its instances elsewhere. One of a value is found where the
+type of the value is followed, as below, and is `ReceiverUnknown` elsewhere.
 
-Following names may take 10,000 steps for one reference and 2 million for one file.
+**The types of values.** Nothing is inferred: a type is taken from what a file writes.
+
+| Written | The value has the type |
+|---|---|
+| A parameter, or a `const`, `let` or `var` of a body, with `: T`; also optional, and `T \| null \| undefined` | `T` |
+| `x as T` | `T` |
+| `x!`, `(x)`, `x satisfies T` | That of `x` |
+| `new X()` | `X`, where it is a class of the repository |
+| A `const` of a body given a value of these, with no type of its own | That of the value |
+
+- The language keeps what each local holds as a term, made where the declaration stands. A use above it in the text is
+  unknown, and so is a name that another block binds again.
+- `T` is looked up in the file that writes it, as the dependency on the type is, through files that hand it on. Two
+  declarations of one name, two files that fit one specifier and a cut search say nothing. A type parameter, a type
+  declared in a body and the types TypeScript computes, such as `Partial` or `Record`, are not followed.
+- The target is the member that the class or interface declares, of its instances only, as `Exact`. A name it does not
+  declare stays `ReceiverUnknown`, because it may be inherited. The type arguments of `X<A>` are not applied.
+- A member of a type from outside is outside, one level deep: `when.getTime()` of a `Date` is `globalThis::Date.getTime`.
+  Where the type is written with arguments nothing is said, since the type may be computed from them, and so for a type
+  that is the default or the whole of a package.
+- A name or a path that the file tests with `instanceof` anywhere can hold a type below the written one, so what is asked
+  of it is a `Candidate`.
+
+A read or a write of a member is a reference where its chain starts at a name of the file or an import, at `this`, or at a
+local whose type the file shows, however long the chain. A member of a local of which nothing is shown is a reference
+only where it is called.
+
+Following names may take 10,000 steps for one reference and 2 million for one file. Each type and member looked up for a
+value counts a step of the file, and past the bound such a reference is `TooMany`.
 
 ### What is bounded
 
@@ -861,7 +889,9 @@ derived from.
 | Kotlin receiver of a function type that a library of the repository declares | the written type | Members of the receiver | A DSL from outside gives no receiver |
 | Kotlin function passed to a function from outside | none | Members of the types around are candidates in it | Whether it has a receiver, and what that has |
 | Kotlin overloads that only the second argument or a later one tells apart | `kotlin.function` | Candidates, or the holder | The types of further arguments are not compared |
-| TypeScript member of a value (`order.total`) | none for a read | A call is an unresolved receiver; a read says nothing | Types of values are not followed. It is most of what a file calls: tests and `map` |
+| TypeScript value whose type no file writes, a list, a promise or a computed type | none | A call is an unresolved receiver; a read is told only where its chain starts at a name | Nothing is inferred. It is much of what a file calls: tests and `map` |
+| TypeScript type guard (`isCircle(shape)`) | none | The member of the written type, as certain | A call does not show that it narrows |
+| TypeScript global interface that the repository adds to (`declare global`) | none | A member outside | The declaration in the repository |
 | TypeScript inherited member (`this.run()` of a base class) | none | An unresolved receiver | `extends` is not followed |
 | TypeScript interface and constant of one name, imported once | both | Two candidates | It means both, one as a type and one as a value |
 | TypeScript component behind `memo`, `forwardRef` or `lazy` | `typescript.variable` | A value that is rendered | That it is a function; its code belongs to the value |

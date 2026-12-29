@@ -1,0 +1,147 @@
+namespace aleph.lang.ecma
+
+/// A value of the written type of this name, with arguments where `generic`.
+priv fn toy_typed(mut facts: aleph.core.FileFacts, name: str, generic: bool) -> u64 {
+    let term = toy_term(mut facts, .Typed, "", .None, .None)
+    let arguments: Vec<u64> = []
+    if generic {
+        arguments.push(facts.types.len())
+        facts.types.push(aleph.core.TypeRef {
+            sort: .Unknown, name: [], arguments: [], receiver: .None, result: .None, scope: 0,
+        })
+    }
+    facts.types.push(aleph.core.TypeRef {
+        sort: .Named, name: name.split("."), arguments, receiver: .None, result: .None, scope: 0,
+    })
+    facts.terms[term].type_ref = .Some(facts.types.len() - 1)
+    term
+}
+
+/// A call of `of.member`.
+priv fn toy_member(mut facts: aleph.core.FileFacts, of: u64, member: str) {
+    let term = toy_term(mut facts, .Member, member, .Some(of), .None)
+    toy_use(mut facts, .Call, term)
+}
+
+/// The term of a value the file tests.
+priv fn toy_doubted(mut facts: aleph.core.FileFacts, of: u64) -> u64 {
+    let other = toy_term(mut facts, .Unknown, "", .None, .None)
+    let term = toy_term(mut facts, .Either, "", .Some(of), .None)
+    facts.terms[term].other = .Some(other)
+    term
+}
+
+/// A type with an instance member `run` and a static one `make`.
+priv fn toy_class(mut facts: aleph.core.FileFacts, name: str) -> u64 {
+    let class = toy_declare(mut facts, "toy.type", .None, name)
+    let run = toy_declare(mut facts, "toy.function", .Some(class), "run")
+    toy_static(mut facts, run, false)
+    let made = toy_declare(mut facts, "toy.function", .Some(class), "make")
+    toy_static(mut facts, made, true)
+    class
+}
+
+test "a value of a written type has what each instance of the type has, and what it declares" {
+    let user = toy_facts("user.ts")
+    let _ = toy_class(mut user, "Store")
+    for member in ["run", "make", "gone", ""] {
+        let value = toy_typed(mut user, "Store", false)
+        toy_member(mut user, value, member)
+    }
+    assert toy_resolve_with([user], []).rows[0] == [
+        "Exact user.ts::Store.run Exact", "Unresolved ReceiverUnknown", "Unresolved ReceiverUnknown",
+        "Unresolved ReceiverUnknown",
+    ]
+}
+
+test "a type that is not surely one says nothing of what a value of it has" {
+    let one = toy_facts("x.ts")
+    let at = toy_class(mut one, "Store")
+    toy_offer(mut one, "Store", .Some(at), .None)
+    let other = toy_facts("x.js")
+    let same = toy_class(mut other, "Store")
+    toy_offer(mut other, "Store", .Some(same), .None)
+    let user = toy_facts("user.ts")
+    toy_named(mut user, "./x", "Store")
+    // Declared twice, an alias, a value and nobody's.
+    let _ = toy_class(mut user, "Twice")
+    let _ = toy_class(mut user, "Twice")
+    let alias = toy_declare(mut user, "toy.type", .None, "Alias")
+    user.shapes[alias].is_alias = true
+    let _ = toy_declare(mut user, "toy.value", .None, "Value")
+    for name in ["Store", "Twice", "Alias", "Value", "Nobody"] {
+        let value = toy_typed(mut user, name, false)
+        toy_member(mut user, value, "run")
+    }
+    assert toy_resolve_with([one, other, user], []).rows[2] == [
+        "Candidate x.ts::Store Candidate x.js::Store Candidate", "Unresolved ReceiverUnknown",
+        "Unresolved ReceiverUnknown", "Unresolved ReceiverUnknown", "Unresolved ReceiverUnknown",
+        "Unresolved ReceiverUnknown",
+    ]
+}
+
+test "a call of a class gives one of it, and a value the file tests has its members as candidates" {
+    let user = toy_facts("user.ts")
+    let _ = toy_class(mut user, "Store")
+    let _ = toy_declare(mut user, "toy.function", .None, "build")
+    for name in ["Store", "build"] {
+        let called = toy_term(mut user, .Name, name, .None, .None)
+        let made = toy_term(mut user, .Call, "", .Some(called), .None)
+        toy_member(mut user, made, "run")
+    }
+    let value = toy_typed(mut user, "Store", false)
+    let tested = toy_doubted(mut user, value)
+    for member in ["run", "gone"] { toy_member(mut user, tested, member) }
+    // The class by its name is not one of it.
+    let class = toy_term(mut user, .Name, "Store", .None, .None)
+    let doubted = toy_doubted(mut user, class)
+    toy_member(mut user, doubted, "make")
+    assert toy_resolve_with([user], []).rows[0] == [
+        "Exact user.ts::Store.run Exact", "Unresolved ReceiverUnknown", "Candidate user.ts::Store.run Candidate",
+        "Unresolved ReceiverUnknown", "Unresolved ReceiverUnknown",
+    ]
+}
+
+test "a value of a type from outside has a member there, unless the type may be computed" {
+    let user = toy_facts("user.ts")
+    toy_named(mut user, "react", "Router")
+    toy_named(mut user, "react", "default")
+    let _ = toy_import_of(mut user, "toy.imports", ["react"], "all", true, true)
+    let plain = toy_typed(mut user, "Router", false)
+    toy_member(mut user, plain, "push")
+    for (name, generic) in [("Router", true), ("default", false), ("all", false), ("all.Deep.Type", false)] {
+        let value = toy_typed(mut user, name, generic)
+        toy_member(mut user, value, "push")
+    }
+    let nested = toy_typed(mut user, "all.State", false)
+    toy_member(mut user, nested, "push")
+    let global = toy_typed(mut user, "Promise", false)
+    toy_member(mut user, global, "then")
+    let doubted = toy_doubted(mut user, plain)
+    toy_member(mut user, doubted, "back")
+    let rows = toy_resolve_with([user], toy_dependencies()).rows[0].clone()
+    assert rows[3..rows.len()] == [
+        "External react::Router.push Exact", "Unresolved ReceiverUnknown", "Unresolved ReceiverUnknown",
+        "Unresolved ReceiverUnknown", "Unresolved ReceiverUnknown", "External react::State.push Exact",
+        "External globalThis::Promise.then Exact", "External react::Router.back Candidate",
+    ]
+}
+
+test "a file that has cost too much follows no more types" {
+    let user = toy_facts("user.ts")
+    let _ = toy_class(mut user, "Store")
+    let value = toy_typed(mut user, "Store", false)
+    let outlines: Vec<aleph.core.FileFacts> = [aleph.core.outline(user.clone())]
+    let texts: Vec<PackageFile> = []
+    let paths: Vec<str> = []
+    let done = assemble(toy_plugins(), texts, paths, outlines)
+    let resolver = Resolver.build(toy_plugins(), texts, done.elements, done.files, outlines, [])
+    let names = resolver.names_in(user, 0)
+    let typed = resolver.type_of_term(user, value, names)
+    assert typed.is_sure()
+    assert resolver.member_of_value(typed.clone_meant(), "run").is_sure()
+    resolver.steps = MAX_FILE_STEPS
+    assert resolver.type_of_term(user, value, names).missed == .Some(.TooMany)
+    assert resolver.member_of_value(typed, "run").missed == .Some(.TooMany)
+    assert resolver.member_of_value(nothing_meant(.TooMany), "run").missed == .Some(.TooMany)
+}

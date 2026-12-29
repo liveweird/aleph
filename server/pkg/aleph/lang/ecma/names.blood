@@ -1,6 +1,6 @@
 /// What the names in the code of a file mean: a declaration of the file, what an import brings, a member of
-/// either, or a name that every file has. The language has told the locals apart already. The type of a value
-/// is not followed, so what is asked of one stays unknown.
+/// either, or a name that every file has. The language has told the locals apart already. A member of a value
+/// is found where the type of the value is followed (`values.blood`), and stays unknown elsewhere.
 namespace aleph.lang.ecma
 
 /// What stands for the names no file imports, as `Promise` and `document`: what JavaScript itself calls the
@@ -59,6 +59,21 @@ fn elements_of(plugins: [aleph.core.Plugin], elements: [aleph.core.Element]) -> 
 
 fn Elements.add_file(mut e: Elements, element: u64, file: u64) { e.files.insert(element, file) }
 
+/// Whether the element is a type, one that is a value too among them.
+fn Elements.is_type(e: Elements, element: u64) -> bool { e.side(element) is .Both | .TypeOnly }
+
+/// Whether the element is a type that is a value too, as a class, which a call of it makes one of.
+fn Elements.is_class(e: Elements, element: u64) -> bool { e.side(element) is .Both }
+
+/// What a value of the type has under the name, of what is of each instance.
+fn Elements.instance_members(e: Elements, holder: u64, name: str) -> Vec<Target> {
+    let found: Vec<Target> = []
+    for one in e.members.get_cloned("$holder $name") ?? [] {
+        if e.of_instances[one] { found.push(.Whole(one)) }
+    }
+    found
+}
+
 fn Elements.only_a_type(mut e: Elements, element: u64) {
     if element < e.sides.len() { e.sides[element] = .TypeOnly }
 }
@@ -108,7 +123,7 @@ fn meant_by(start: Vec<u64>, s: Search) -> Meant {
 }
 
 /// Exactly these, each in full.
-priv fn only(move found: Vec<Target>) -> Meant {
+fn only(move found: Vec<Target>) -> Meant {
     Meant { start: [], found, cut: false, open: false, ambiguous: false, missed: .None }
 }
 
@@ -127,6 +142,8 @@ struct FileNames {
     priv own: std.BTreeMap<str, Vec<u64>>,
     /// What each term means.
     priv terms: Vec<Meant>,
+    /// The type of the value of each term, as what names it.
+    priv types: Vec<Meant>,
 }
 
 priv fn local_name(import: aleph.core.Import) -> str {
@@ -136,7 +153,9 @@ priv fn local_name(import: aleph.core.Import) -> str {
 }
 
 fn Resolver.names_in(mut r: Resolver, facts: aleph.core.FileFacts, file: u64) -> FileNames {
-    let names = FileNames { brought: [], only_types: [], imports: std.BTreeMap.new(), own: std.BTreeMap.new(), terms: [] }
+    let names = FileNames {
+        brought: [], only_types: [], imports: std.BTreeMap.new(), own: std.BTreeMap.new(), terms: [], types: [],
+    }
     for i in 0..facts.imports.len() {
         names.brought.push(r.brought(facts.imports[i], file))
         names.only_types.push(false)
@@ -164,6 +183,8 @@ fn Resolver.names_in(mut r: Resolver, facts: aleph.core.FileFacts, file: u64) ->
     for i in 0..facts.terms.len() {
         let meant = r.meaning(facts, i, as_type[i], file, names)
         names.terms.push(meant)
+        let typed = r.type_of_term(facts, i, names)
+        names.types.push(typed)
     }
     names
 }
@@ -199,7 +220,11 @@ priv fn Resolver.meaning(
             let of = facts.terms[at].of ?? at
             if of >= names.terms.len() { return nothing_meant(.ReceiverUnknown) }
             let by_instance = facts.terms[of].sort == .This
-            r.meaning_of_member(names.terms[of], facts.terms[at].name, as_type, by_instance)
+            let name = facts.terms[at].name.clone()
+            let meant = r.meaning_of_member(names.terms[of], name, as_type, by_instance)
+            // No type is written through a value.
+            if as_type || meant.missed != .Some(.ReceiverUnknown) || of >= names.types.len() { return meant }
+            r.member_of_value(names.types[of], name)
         },
         _ => nothing_meant(.ReceiverUnknown),
     }
@@ -217,7 +242,7 @@ priv fn Resolver.fitting(r: Resolver, move meant: Meant, as_type: bool) -> Meant
     meant
 }
 
-priv fn Resolver.meaning_of_name(r: Resolver, name: str, as_type: bool, names: FileNames) -> Meant {
+fn Resolver.meaning_of_name(r: Resolver, name: str, as_type: bool, names: FileNames) -> Meant {
     if names.own.get_view(name) is .Some(declared) {
         let found: Vec<Target> = []
         for i in 0..declared.len() {
@@ -230,8 +255,13 @@ priv fn Resolver.meaning_of_name(r: Resolver, name: str, as_type: bool, names: F
     nothing_meant(.NotFound)
 }
 
-priv fn Meant.clone_meant(m: Meant) -> Meant {
+fn Meant.clone_meant(m: Meant) -> Meant {
     Meant { start: m.start.clone(), found: m.found.clone(), cut: m.cut, open: m.open, ambiguous: m.ambiguous, missed: m.missed }
+}
+
+/// What a part of a longer name of a type is, after `of`.
+fn Resolver.part_of(mut r: Resolver, of: Meant, name: str, as_type: bool) -> Meant {
+    r.meaning_of_member(of, name, as_type, false)
 }
 
 /// A member of a file, of a class or an enum by its name, or of something outside. Nothing else says what its

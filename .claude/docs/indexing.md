@@ -303,9 +303,10 @@ No run had a fault, and no file was skipped.
 | Receiver's type not known | 12.8% | 13.6% | 11.9% |
 | Not found | 0.0% | 0.0% | 0.3% |
 
-In tests 30 to 33% have an unknown receiver, because a test is mostly `expect(..).toBe(..)` and `screen.getByRole(..)`. Reads
-of a member of a value are not among the references at all (`plugins.md` "What fits badly"), so these shares cannot be held
-against those of Kotlin.
+In tests 30 to 33% have an unknown receiver, because a test is mostly `expect(..).toBe(..)` and `screen.getByRole(..)`.
+These figures are from before the written types of values were followed, when no read of a member of a value was among the
+references. Since then such reads are where the chain starts at something that can be followed (`plugins.md` "The lookup of
+the `ecma` platform"), so the shares of a later run cannot be held against these.
 
 **Is what is called exact right?** 12,000 exact links, 4,000 of each project picked by a hash, were checked against the
 sources by another program: is the name on the line, and is it declared in that file, or its file imported there? Seven did

@@ -1,0 +1,89 @@
+/// The type of a value, as far as its file writes it, and what a value of a type has. Nothing is inferred:
+/// where the text does not say the type, or does not say it surely, nothing is told.
+namespace aleph.lang.ecma
+
+/// Counts a step of following a type; false once the file has cost too much.
+priv fn Resolver.spend(mut r: Resolver) -> bool {
+    r.steps += 1
+    r.steps <= MAX_FILE_STEPS
+}
+
+/// The type of the value of a term, as what names it. Terms are taken in order, so what a term is built on is
+/// known already.
+fn Resolver.type_of_term(mut r: Resolver, facts: aleph.core.FileFacts, at: u64, names: FileNames) -> Meant {
+    match facts.terms[at].sort {
+        .Typed => {
+            let written = facts.terms[at].type_ref ?? facts.types.len()
+            if written >= facts.types.len() { return nothing_meant(.ReceiverUnknown) }
+            r.type_named(facts.types[written].name, facts.types[written].arguments.len() > 0, names)
+        },
+        // What is called gives a value: a class gives one of itself.
+        .Call => {
+            let of = facts.terms[at].of ?? at
+            if of >= at || !names.terms[of].is_sure() { return nothing_meant(.ReceiverUnknown) }
+            match names.terms[of].found[0] {
+                .Whole(element) => if r.known.is_class(element) {
+                    only([.Whole(element)])
+                } else {
+                    nothing_meant(.ReceiverUnknown)
+                },
+                _ => nothing_meant(.ReceiverUnknown),
+            }
+        },
+        // The file tests it, so it can be of a type below.
+        .Either => {
+            let of = facts.terms[at].of ?? at
+            if of >= at { return nothing_meant(.ReceiverUnknown) }
+            let doubted = names.types[of].clone_meant()
+            doubted.ambiguous = true
+            doubted
+        },
+        _ => nothing_meant(.ReceiverUnknown),
+    }
+}
+
+/// What a written type names in this file, when it surely names one type. One from outside with type arguments
+/// may be computed from them, as `Partial<A>` is, and says nothing.
+priv fn Resolver.type_named(mut r: Resolver, parts: Vec<str>, has_arguments: bool, names: FileNames) -> Meant {
+    if parts.len() == 0 { return nothing_meant(.ReceiverUnknown) }
+    if !r.spend() { return nothing_meant(.TooMany) }
+    let meant = r.meaning_of_name(parts[0], parts.len() == 1, names)
+    for i in 1..parts.len() {
+        if !r.spend() { return nothing_meant(.TooMany) }
+        meant = r.part_of(meant, parts[i], i + 1 == parts.len())
+    }
+    if meant.missed == .Some(.TooMany) { return nothing_meant(.TooMany) }
+    if !meant.is_sure() { return nothing_meant(.ReceiverUnknown) }
+    let followed = match meant.found[0] {
+        .Whole(element) => r.known.is_type(element),
+        .Within(_) => false,
+        .Package(_, held) => if held is .Some(holder) {
+            !has_arguments && holder != "default" && !holder.contains(".")
+        } else {
+            false
+        },
+    }
+    if followed { meant } else { nothing_meant(.ReceiverUnknown) }
+}
+
+/// A member of a value of a type: the member the type declares, or for a type from outside one level into it. A
+/// type that does not declare the name may have it from another, so nothing is said.
+fn Resolver.member_of_value(mut r: Resolver, of: Meant, name: str) -> Meant {
+    if of.missed == .Some(.TooMany) { return nothing_meant(.TooMany) }
+    if name == "" || of.missed is .Some(_) || of.found.len() != 1 || of.cut { return nothing_meant(.ReceiverUnknown) }
+    if !r.spend() { return nothing_meant(.TooMany) }
+    let found: Vec<Target> = match of.found[0] {
+        .Whole(element) => r.known.instance_members(element, name),
+        .Within(_) => [],
+        .Package(package, held) => if held is .Some(holder) {
+            [.Package(package.clone(), .Some("$holder.$name"))]
+        } else {
+            []
+        },
+    }
+    if found.len() == 0 { return nothing_meant(.ReceiverUnknown) }
+    let meant = only(found)
+    // A doubted type gives doubted members.
+    meant.ambiguous = of.ambiguous
+    meant
+}
