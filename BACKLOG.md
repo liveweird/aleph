@@ -182,9 +182,6 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Operation
 
-- [new] **Climb from an element to its module once in a query.** A query with modules at one end of an edge walks up from
-  every row it found, often from the same element: 55,000 walks for 7,500 elements, most of the 0.8 s of
-  `MATCH (f:callable)-[:calls]->(m:module), (m)-[:calls]->(f) RETURN f` on 23,000 elements. Walk from the distinct ones.
 - [new] **Let the test of reads without statistics give queries and pictures more time on a slow machine.** They run
   under the API's fixed limits (600 ms for a picture's edges), so a machine several times slower may still fail there.
 - [new] **Keep the tests that hash passwords or read many rows from failing on a busy machine.** Two tests tagged `db` (the

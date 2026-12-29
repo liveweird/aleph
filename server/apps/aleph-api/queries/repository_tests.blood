@@ -1369,7 +1369,7 @@ test "the largest and the deepest queries that are taken end in an answer or a r
 /// The answers to queries over the large revision of the statistics test, one line each.
 priv fn large_answers(revision: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
     let out: Vec<str> = []
-    // The slowest takes 0.8 s where the limit was set.
+    // The slowest took 0.8 s where the limit was set, and takes half of it since it climbs from each element once.
     let millis = patient_millis(1_500)?
     // Its ids are the same from revision to revision, and its names `e<id>`.
     for text in [
@@ -1397,6 +1397,26 @@ priv fn large_answers(revision: i64) -> Vec<str> needs { sql.Db } fails { sql.Er
         }
     }
     out
+}
+
+/// The most walks up that a stage of a query makes, by what PostgreSQL says of its recursions; none
+/// where the query was not explained.
+priv fn most_walks(revision: i64, text: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    let .Some(plan) = planned(text) else { return .None }
+    let millis = patient_millis(1_500)?
+    let .Explained(lines) = explain_query(revision, plan, QueryCaps { rows: MAX_QUERY_ROWS, millis })? else { return .None }
+    let most: Option<i64> = .None
+    for line in lines {
+        if !line.contains("Recursive Union") { continue }
+        let at: u64 = try { std.text.find(line, "loops=")? } catch { std.NotFound { .. } => continue }
+        // The line ends in it: `loops=2500)`.
+        let loops: u64 = try { std.text.parse_u64(line[at + 6..line.len() - 1])? } catch {
+            std.Malformed { .. } => return .None,
+            std.Overflow => return .None,
+        }
+        most = .Some(std.num.max(loops.to_i64(), most ?? 0))
+    }
+    most
 }
 
 /// The start of each answer, for a message that stays readable.
@@ -1444,6 +1464,9 @@ test "queries stay quick and whole without statistics of the revision and with l
         let known = large_answers(first)?
         std.test.assert_eq(beginnings(known), every_one_found(known), true)
         std.test.assert_eq("never:\n${beginnings(never)}", never == known, true)
+        // 55,000 rows find the same 14,000 targets over and over: each is climbed from once.
+        let walks = most_walks(first, "MATCH (f:callable)-[:calls]->(m:module) RETURN *")?
+        std.test.assert_eq("walks: $walks", (walks ?? 0) > 0 && (walks ?? 0) < 20_000, true)
     }
     provide { std.sys.Host, sql.pg.Open(cramped) } {
         let little = large_answers(second)?

@@ -452,12 +452,11 @@ priv fn hop_stage(
 
     let labels = labels_of(s, node)
     let wheres = conditions(mut s, tests)
-    let outside: sql.Query = if keeps_sources(link.relation, found) { sources_outside(node, sql.frag("g.lo"), sql.frag("g.hi")) } else { sql.frag("") }
-    let resolved = resolve(s, node, sql.frag("g.x"), link.relation, found, sql"${labels} ${wheres} ${outside}")
     let columns = node_columns(sql.frag("g"), carry)
     columns.push(sql"w.id AS n${numeral(node)}")
     columns.push(sql"w.last_id AS l${numeral(node)}")
-    let body = sql"SELECT ${column_list(columns)} FROM ${named(sql.frag("g"), number, 0)} AS g CROSS JOIN LATERAL (${resolved}) AS w LIMIT ${s.limit}"
+    let resolved = resolved_once(s, number, 0, node, link.relation, found, carry, sql"${labels} ${wheres}")
+    let body = sql"SELECT ${column_list(columns)} FROM ${resolved} LIMIT ${s.limit}"
     s.add(named(sql.frag("r"), number, 0), body)
     hand_on(mut s, number, needed)
 }
@@ -486,12 +485,11 @@ priv fn walk_levels(
         let source = sql"${named(sql.frag("c"), number, level - 1)} AS c"
         step_ctes(mut s, number, level, source, sql.frag("c"), .Frontier, link, found, carry)
 
-        let outside: sql.Query = if keeps_sources(link.relation, found) { sources_outside(node, sql.frag("g.lo"), sql.frag("g.hi")) } else { sql.frag("") }
-        let resolved = resolve(s, node, sql.frag("g.x"), link.relation, found, sql"${labels_of(s, node)} ${outside}")
         let columns = node_columns(sql.frag("g"), carry)
         columns.push(sql.frag("w.id AS x"))
         columns.push(sql.frag("w.last_id AS xl"))
-        let body = sql"SELECT ${column_list(columns)} FROM ${named(sql.frag("g"), number, level)} AS g CROSS JOIN LATERAL (${resolved}) AS w LIMIT ${s.limit}"
+        let resolved = resolved_once(s, number, level, node, link.relation, found, carry, labels_of(s, node))
+        let body = sql"SELECT ${column_list(columns)} FROM ${resolved} LIMIT ${s.limit}"
         s.add(named(sql.frag("r"), number, level), body)
         s.count(RESOLVED, number, named(sql.frag("r"), number, level))
 
@@ -715,9 +713,44 @@ priv fn resolve(
     if walks { walk_up(s, node, x, wheres) } else { lookup(s, node, x, wheres) }
 }
 
-/// Leaves out what holds every source from `lowest` to `highest`: the source has to lie outside.
-priv fn sources_outside(node: u64, lowest: sql.Query, highest: sql.Query) -> sql.Query {
-    sql"AND NOT (${lowest} >= ${element_row(node)}.id AND ${highest} <= coalesce(${element_row(node)}.last_id, ${element_row(node)}.id))"
+/// The rows `g` of a step, each beside every element `w` that its `x` stands for. An element that many
+/// rows found is looked up or walked up from once: the rows are packed into one for each `x`, and
+/// unpacked beside what was found. A join of the two by `x` would say the same, but which way it is
+/// done would rest on how many rows PostgreSQL expects.
+priv fn resolved_once(
+    s: Statement, number: u64, level: u64, node: u64, relation: aleph.query.Relation, found: aleph.query.End,
+    carry: Vec<u64>, wheres: sql.Query,
+) -> sql.Query {
+    let rows = named(sql.frag("g"), number, level)
+    let outside: sql.Query = if keeps_sources(relation, found) { sources_outside(sql.frag("w"), sql.frag("g.lo"), sql.frag("g.hi")) } else { sql.frag("") }
+    if carry.len() == 0 {
+        // There is one row for each `x` already.
+        return sql"${rows} AS g CROSS JOIN LATERAL (${resolve(s, node, sql.frag("g.x"), relation, found, wheres)}) AS w WHERE TRUE ${outside}"
+    }
+    let columns: Vec<sql.Query> = []
+    for other in carry {
+        columns.push(sql"n${numeral(other)}")
+        columns.push(sql"l${numeral(other)}")
+    }
+    if keeps_sources(relation, found) {
+        columns.push(sql.frag("lo"))
+        columns.push(sql.frag("hi"))
+    }
+    let packed: Vec<sql.Query> = []
+    let arrays: Vec<sql.Query> = []
+    for column in columns {
+        packed.push(sql"array_agg(g.${column}) AS ${column}")
+        arrays.push(sql"t.${column}")
+    }
+    let once = sql"SELECT g.x, ${sql.join_queries(packed.view_of(), ", ")} FROM ${rows} AS g GROUP BY g.x"
+    let unpacked = sql"unnest(${sql.join_queries(arrays.view_of(), ", ")}) AS g(${sql.join_queries(columns.view_of(), ", ")})"
+    sql"(${once}) AS t CROSS JOIN LATERAL (${resolve(s, node, sql.frag("t.x"), relation, found, wheres)}) AS w CROSS JOIN LATERAL ${unpacked} WHERE TRUE ${outside}"
+}
+
+/// Leaves out the element `row` where it holds every source from `lowest` to `highest`: the source has
+/// to lie outside.
+priv fn sources_outside(row: sql.Query, lowest: sql.Query, highest: sql.Query) -> sql.Query {
+    sql"AND NOT (${lowest} >= ${row}.id AND ${highest} <= coalesce(${row}.last_id, ${row}.id))"
 }
 
 /// Whether there is an edge from the element at all, to or from something that asks nothing.
@@ -964,7 +997,7 @@ priv fn exists_condition(mut s: Statement, block: aleph.query.Subplan) -> sql.Qu
                 }
                 let labels = labels_of(s, node)
                 let tested = conditions(mut s, tests)
-                let outside: sql.Query = if keeps_sources(link.relation, found) { sources_outside(node, sql.frag("d.source"), sql.frag("d.source")) } else { sql.frag("") }
+                let outside: sql.Query = if keeps_sources(link.relation, found) { sources_outside(element_row(node), sql.frag("d.source"), sql.frag("d.source")) } else { sql.frag("") }
                 let probe = step_probe(s, .Element(from), link, found)
                 let resolved = resolve(s, node, sql.frag("d.x"), link.relation, found, sql"${labels} ${tested} ${outside}")
                 joins.push(sql"CROSS JOIN LATERAL (SELECT w.* FROM (${probe}) AS d CROSS JOIN LATERAL (${resolved}) AS w OFFSET 0) AS ${element_row(node)}")
