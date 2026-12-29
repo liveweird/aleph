@@ -42,12 +42,15 @@ function TopElement({
   query,
   number,
   leads = () => true,
+  counted = false,
   onOpen,
 }: {
   revisionId: number;
   query: ElementListQuery;
   /** Whether the first of the list answers the question at all: the first of nothing but zeros does not. */
   leads?: (element: ElementSummary) => boolean;
+  /** Whether the question is about the history, which a period with no commit cannot answer. */
+  counted?: boolean;
   number: (element: ElementSummary) => ReactNode;
   onOpen: (elementId: number) => void;
 }) {
@@ -60,6 +63,7 @@ function TopElement({
   useRevisionGone(error);
   if (isError) return <Text size="sm">{loadErrorMessage(error, t)}</Text>;
   if (!data) return "…";
+  if (counted && data.period?.commits === 0) return <NotComputed>{t("period.none")}</NotComputed>;
   if (data.items.length === 0 || !leads(data.items[0])) return <NotComputed>{t("measures.answer.none")}</NotComputed>;
   const element = data.items[0];
   return (
@@ -119,6 +123,9 @@ function Questions({ revision, onOpen }: { revision: Revision; onOpen: (elementI
       <TopElement
         revisionId={revision.id}
         query={firstOf("hotspots", fan)}
+        counted
+        // In a period what did not change comes last, so the first of nothing that changed is nobody's hotspot.
+        leads={period ? ({ measures }) => measures?.changes?.total !== 0 : undefined}
         onOpen={onOpen}
         number={({ measures }) =>
           measures?.complexity && measures.changes ? (
@@ -142,6 +149,7 @@ function Questions({ revision, onOpen }: { revision: Revision; onOpen: (elementI
       <TopElement
         revisionId={revision.id}
         query={firstOf("shared", fan)}
+        counted
         leads={({ measures }) => measures?.changes?.reaching !== 0}
         onOpen={onOpen}
         number={({ measures }) =>

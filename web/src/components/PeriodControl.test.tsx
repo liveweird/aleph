@@ -39,6 +39,7 @@ const choose = async (option: string) => {
 const day = (label: "From" | "To") => screen.getByLabelText(label);
 const write = (label: "From" | "To", value: string) => fireEvent.change(day(label), { target: { value } });
 const apply = () => userEvent.click(screen.getByRole("button", { name: "Apply" }));
+const HINT = "UTC days, both included. One side may stay empty.";
 
 describe("the control of the period", () => {
   afterEach(async () => {
@@ -123,15 +124,21 @@ describe("the control of the period", () => {
 
     write("From", "2024-02-01");
     write("To", "2024-01-31");
+    expect(day("From")).toHaveAccessibleDescription(HINT);
+    expect(day("To")).toHaveAccessibleDescription(HINT);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     await apply();
-    expect(day("To")).toHaveAccessibleDescription("The first day must not be after the last.");
+    expect(day("To")).toHaveAccessibleDescription(`The first day must not be after the last. ${HINT}`);
+    expect(day("To")).toBeInvalid();
+    // Said by a screen reader as it appears, wherever the focus is.
+    expect(screen.getByRole("alert")).toHaveTextContent("The first day must not be after the last.");
 
     write("To", "2024-03-01");
     expect(screen.queryByText("The first day must not be after the last.")).not.toBeInTheDocument();
 
     write("From", "1969-01-01");
     await apply();
-    expect(day("From")).toHaveAccessibleDescription("Write a whole day, from 1970 on.");
+    expect(day("From")).toHaveAccessibleDescription(`Write a whole day, from 1970 on. ${HINT}`);
     expect(address()).toBe("");
   });
 
@@ -143,7 +150,7 @@ describe("the control of the period", () => {
 
     await apply();
 
-    expect(day("To")).toHaveAccessibleDescription("Write a whole day, from 1970 on.");
+    expect(day("To")).toHaveAccessibleDescription(`Write a whole day, from 1970 on. ${HINT}`);
     expect(address()).toBe("");
   });
 

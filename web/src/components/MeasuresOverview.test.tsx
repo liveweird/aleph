@@ -267,3 +267,38 @@ describe("Measures on the overview in a period", () => {
     expect(screen.getByRole("link", { name: "Show the list: Hotspots" })).toBeInTheDocument();
   });
 });
+
+describe("Measures on the overview in a period that holds no change", () => {
+  beforeEach(() => signInAsUser());
+  afterEach(() => vi.unstubAllGlobals());
+
+  const changes = { total: 0, recent: 0, fixes: 0, unknownKind: 0, reaching: 0, recentReaching: 0 };
+  const answered = (commits: number) => () =>
+    jsonResponse(200, {
+      items: [found("Cart", elementMeasures({ changes }))],
+      page: 1,
+      pageSize: 1,
+      total: 1,
+      period: { last: "30d", commits },
+    });
+
+  test("names no hotspot where nothing changed", async () => {
+    stubApi({ elements: answered(2) });
+    render({}, "/?last=30d");
+
+    await waitFor(() => expect(value("Hotspots")).toHaveTextContent("No element."));
+    expect(value("Hotspots")).not.toHaveTextContent("Cart");
+    expect(value("Most depended on")).toHaveTextContent("Cart");
+  });
+
+  test("says that the period has no commit under the questions about the history alone", async () => {
+    stubApi({ elements: answered(0) });
+    render({}, "/?last=30d");
+
+    await waitFor(() => expect(value("Hotspots")).toHaveTextContent("No commit was written in this period."));
+    await waitFor(() =>
+      expect(value("Shared code that keeps changing")).toHaveTextContent("No commit was written in this period."),
+    );
+    expect(value("Most depended on")).toHaveTextContent("Cart");
+  });
+});

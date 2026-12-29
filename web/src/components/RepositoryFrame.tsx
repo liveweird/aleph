@@ -11,6 +11,7 @@ import { ElementPages } from "../hooks/useElementPage";
 import { useIndexNow } from "../hooks/useIndexNow";
 import { usePeriod, usePeriodAddress } from "../hooks/usePeriod";
 import { useRepository } from "../hooks/useRepository";
+import { useRevision } from "../hooks/useRevision";
 import { SourceScope } from "../hooks/useSourceScope";
 import { elementPagePath } from "../utils/elementAddress";
 import { loadErrorMessage } from "../utils/saveError";
@@ -50,6 +51,7 @@ export default function RepositoryFrame({
   const indexNow = useIndexNow();
   usePeriodAddress();
   const { keep } = usePeriod();
+  const facts = useRevision(data?.currentRevision?.id);
 
   if (!idIsValid) return <Navigate to="/repositories" replace />;
 
@@ -76,7 +78,8 @@ export default function RepositoryFrame({
     revisionId === undefined
       ? undefined
       : (elementId: number) => keep(elementPagePath(data.id, revisionId, elementId));
-  const commitTime = data.currentRevision?.commit.time;
+  // Without a complete history the server takes no notice of a period, so none is offered or said.
+  const commitTime = facts.data?.history?.state === "COMPLETE" ? data.currentRevision?.commit.time : undefined;
   const pages = (
     <Stack gap="xs">
       <Group justify="space-between" wrap="wrap" gap="xs">

@@ -62,6 +62,9 @@ between two dates.
   says which days are counted. "Last N" counts back from the indexed commit, so the line and the control say which days.
 - The choice is one per repository, held in memory and written into the address as the contract names it (`last`, `since`,
   `until`). `hooks/usePeriod.tsx` owns both: the address wins, and `keep(to)` carries the period into a link.
+- The lasting address of an element, which "Copy link" on its page gives, has no period: whoever opens it sees the whole
+  history.
+- Without a complete history the server ignores a period, so neither the control nor the line is shown.
 - A request for numbers of the history takes `query` of `usePeriod()`, and its query key takes `key`, both empty for the
   whole history.
 - In a period nothing fades, so `Recent changes`, the second number of reach and the column `Lift` are not shown, and the
@@ -69,3 +72,5 @@ between two dates.
 - Where an answer has `period.commits` 0, the view says that no commit was written, which is not that nothing changed.
 - What does not follow the period says so where it stands (`components/WholeHistoryNote.tsx`): the picture of what a
   change reached, the history section of the overview, the marks of the graph and a query.
+- So the file that the address of the reach page names keeps its picture when nothing of it reached that far in the
+  period, and a line says so.

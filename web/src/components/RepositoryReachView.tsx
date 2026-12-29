@@ -1,6 +1,7 @@
 import { Alert, Anchor, Paper, Select, Stack, Text, Title } from "@mantine/core";
 import { IconTopologyStar3 } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
+import type { ParseKeys } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Link as RouterLink, useSearchParams } from "react-router-dom";
 import { getElementReach, type ElementReach } from "../api/codeMap";
@@ -23,6 +24,7 @@ import Facts from "./Facts";
 import LoadingBlock from "./LoadingBlock";
 import ReachPicture from "./ReachPicture";
 import SourcePlace from "./SourcePlace";
+import WholeHistoryButton from "./WholeHistoryButton";
 import WholeHistoryNote from "./WholeHistoryNote";
 
 /** How many files are offered: the most that one page of the list holds. */
@@ -84,6 +86,8 @@ interface FileReachProps {
   /** Absent while it is read, and where it could not be. */
   reach: ElementReach | undefined;
   error: Error | null;
+  /** The period that is counted has no commit. */
+  emptyPeriod: boolean;
 }
 
 /** What is known of one file's reach: the picture and what goes with it, once it was read. */
@@ -92,10 +96,11 @@ function Reached({
   reach,
   error,
   revisionId,
+  emptyPeriod,
   onOpen,
 }: FileReachProps & { onOpen: (elementId: number) => void }) {
   const { t, i18n } = useTranslation();
-  const { query, key } = usePeriod();
+  const { period, query, key } = usePeriod();
   if (error) {
     return (
       <Alert color="red" variant="light">
@@ -104,8 +109,18 @@ function Reached({
     );
   }
   if (!reach) return <LoadingBlock mih={200} />;
+  // Only a file that the address names is here without having reached: its picture counts the whole history.
+  const quiet = period !== undefined && !reaches(file);
+  const nothing = emptyPeriod ? "period.none" : "period.noneReached";
+  // Nothing in the whole history either, so there is no picture to keep.
+  if (quiet && reach.totalFiles === 0) return <NoneFound label={nothing} back={emptyPeriod} />;
   return (
     <>
+      {quiet && (
+        <Text size="sm">
+          {t(nothing)} {emptyPeriod && <WholeHistoryButton />}
+        </Text>
+      )}
       <Summary file={file} reach={reach} onOpen={onOpen} />
       {reach.truncated && (
         <Text size="sm">
@@ -119,16 +134,31 @@ function Reached({
       <Paper withBorder radius="md" p="sm">
         <ReachPicture name={file.name} path={file.qualifiedName} reach={reach} onOpen={onOpen} />
       </Paper>
-      <Title order={3} size="h5">
-        {t("reach.commits")}
-      </Title>
-      <CommitList
-        label={t("reach.commits")}
-        queryKey={["element-commits", revisionId, file.id, "reaching", ...key]}
-        load={(page, pageSize) => listElementCommits(revisionId, file.id, { page, pageSize, reaching: true, ...query })}
-        onOpenElement={onOpen}
-      />
+      {!quiet && (
+        <>
+          <Title order={3} size="h5">
+            {t("reach.commits")}
+          </Title>
+          <CommitList
+            label={t("reach.commits")}
+            queryKey={["element-commits", revisionId, file.id, "reaching", ...key]}
+            load={(page, pageSize) => listElementCommits(revisionId, file.id, { page, pageSize, reaching: true, ...query })}
+            onOpenElement={onOpen}
+          />
+        </>
+      )}
     </>
+  );
+}
+
+/** Why there is no picture, with the way back where the period itself holds nothing. */
+function NoneFound({ label, back }: { label: ParseKeys; back: boolean }) {
+  const { t } = useTranslation();
+  return (
+    <Stack align="center" gap={0} pb="md">
+      <EmptyState icon={IconTopologyStar3} label={t(label)} />
+      {back && <WholeHistoryButton />}
+    </Stack>
   );
 }
 
@@ -186,7 +216,10 @@ export default function RepositoryReachView({
     queryFn: () => getElement(revision.id, Number(asked), query),
     enabled: elsewhere,
   });
-  const files = single.data && elsewhere && reaches(single.data) ? [...listed, single.data] : listed;
+  // The picture counts the whole history, so a period that the named file reached nothing in does not take it away.
+  const kept = (one: ReachingFile) => (period ? one.measures?.changes?.reaching !== undefined : reaches(one));
+  const files = single.data && elsewhere && kept(single.data) ? [...listed, single.data] : listed;
+  const emptyPeriod = list.data?.period?.commits === 0;
   const file = asked === null ? files.at(0) : files.find((one) => String(one.id) === asked);
   const reach = useQuery({
     queryKey: ["revisions", revision.id, "reach", file?.id],
@@ -201,7 +234,10 @@ export default function RepositoryReachView({
   const whyNone = () => {
     const missing = facts.data && missingMeasureLabel("recentReaching", facts.data);
     if (missing) return missing;
-    if (asked === null) return "reach.noFile";
+    if (asked === null) {
+      if (!period) return "reach.noFile";
+      return emptyPeriod ? "period.none" : "period.noFile";
+    }
     return single.data?.measures?.changes?.reaching === undefined ? "measures.notMeasured" : "reach.none";
   };
   const body = () => {
@@ -216,9 +252,19 @@ export default function RepositoryReachView({
     if (!file) {
       // None is said only where it was counted.
       if (facts.isPending) return <LoadingBlock mih={200} />;
-      return <EmptyState icon={IconTopologyStar3} label={t(whyNone())} />;
+      const why = whyNone();
+      return <NoneFound label={why} back={why === "period.none"} />;
     }
-    return <FileReach key={file.id} file={file} revisionId={revision.id} reach={reach.data} error={reach.error} />;
+    return (
+      <FileReach
+        key={file.id}
+        file={file}
+        revisionId={revision.id}
+        reach={reach.data}
+        error={reach.error}
+        emptyPeriod={emptyPeriod}
+      />
+    );
   };
 
   const label = (one: ReachingFile) => {

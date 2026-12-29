@@ -296,3 +296,83 @@ describe("the reach of a file in a period", () => {
     expect(urls(api).some((url) => /\/elements\?.*last=30d/.test(url))).toBe(true);
   });
 });
+
+describe("the reach of a named file that reached nothing in the period", () => {
+  beforeEach(() => signInAsUser());
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  const NOTHING = "No change of this file in the period reached 5 others.";
+  const EMPTY_PERIOD = "No commit was written in this period.";
+
+  /** The list of the period offers nothing that reached; the named file is asked for by itself. */
+  function stubQuiet({ reach = REACH, commits = 3, rows = [row(9, "Calm.kt", 0)] } = {}) {
+    const api = mockFetch([
+      { match: "/api/v1/repositories/3", respond: () => jsonResponse(200, repositoryResponse({ currentRevision, latestJob: indexJob() })) },
+      { match: /\/api\/v1\/revisions\/\d+$/, respond: () => jsonResponse(200, revisionResponse({ measures: revisionMeasures() })) },
+      { match: "/api/v1/kinds", respond: () => jsonResponse(200, kindList) },
+      {
+        match: /\/elements\?/,
+        respond: () => jsonResponse(200, { items: rows, page: 1, pageSize: 100, total: rows.length, period: { last: "30d", commits } }),
+      },
+      { match: /\/elements\/7\?last=30d$/, respond: () => jsonResponse(200, row(7, "Rates.kt", 0)) },
+      { match: /\/elements\/7\/reach$/, respond: () => jsonResponse(200, reach) },
+    ]);
+    vi.stubGlobal("fetch", api);
+    return api;
+  }
+
+  test("keeps the picture of the whole history, says what the period holds, and lists no commits", async () => {
+    stubQuiet();
+    renderPage("?revision=5&file=7&last=30d");
+
+    await thePicture();
+
+    expect(screen.getByText(NOTHING)).toBeInTheDocument();
+    expect(screen.getByText(/the picture count the whole history/)).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "File" })).toHaveValue("Rates.kt (0)");
+    expect(screen.queryByRole("heading", { name: "The changes that reached 5 or more" })).not.toBeInTheDocument();
+    expect(screen.queryByText("No change of this file reached 5 others.")).not.toBeInTheDocument();
+  });
+
+  test("draws nothing where the whole history reached nothing either", async () => {
+    stubQuiet({ reach: { ...REACH, members: [], files: [], links: [], totalFiles: 0 } });
+    renderPage("?revision=5&file=7&last=30d");
+
+    expect(await screen.findByText(NOTHING)).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: /^What the changes of/ })).not.toBeInTheDocument();
+  });
+
+  test("says that the period has no commit, beside the picture or alone, and leads back", async () => {
+    stubQuiet({ commits: 0 });
+    const view = renderPage("?revision=5&file=7&last=30d");
+    await thePicture();
+    expect(screen.getByText(EMPTY_PERIOD, { exact: false })).toBeInTheDocument();
+    expect(screen.queryByText(NOTHING)).not.toBeInTheDocument();
+    // The line under the pages of the repository may have the same way back.
+    expect(screen.getAllByRole("button", { name: "Show the whole history" }).length).toBeGreaterThan(0);
+    view.unmount();
+
+    stubQuiet({ commits: 0, reach: { ...REACH, members: [], files: [], links: [], totalFiles: 0 } });
+    const bare = renderPage("?revision=5&file=7&last=30d");
+    expect(await screen.findByText(EMPTY_PERIOD)).toBeInTheDocument();
+    bare.unmount();
+
+    stubQuiet({ commits: 0, rows: [] });
+    renderPage("?last=30d");
+    expect(await screen.findByText(EMPTY_PERIOD)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Show the whole history" }));
+    expect(await screen.findByText("No file here has a change that reached 5 others.")).toBeInTheDocument();
+  });
+
+  test("says of the period that no file has a change that reached that far in it", async () => {
+    stubQuiet({ rows: [] });
+    renderPage("?last=30d");
+
+    expect(await screen.findByText("No file here has a change in the period that reached 5 others.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show the whole history" })).not.toBeInTheDocument();
+  });
+});

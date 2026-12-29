@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import { Box, Button, Group, Popover, Select, Stack, Text, TextInput } from "@mantine/core";
 import { IconCalendar } from "@tabler/icons-react";
 import type { ParseKeys, TFunction } from "i18next";
@@ -38,6 +38,7 @@ function Dates({ from, onApply }: { from: Period; onApply: (period: Period) => v
   const { t } = useTranslation();
   const [days, setDays] = useState<Record<Field, string>>({ since: from.since ?? "", until: from.until ?? "" });
   const [fault, setFault] = useState<{ field: Field; words: ParseKeys }>();
+  const hint = useId();
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -67,6 +68,10 @@ function Dates({ from, onApply }: { from: Period; onApply: (period: Period) => v
       value={days[field]}
       data-autofocus={field === "since" || undefined}
       error={fault?.field === field && t(fault.words)}
+      errorProps={{ role: "alert" }}
+      // The hint is written once under both, and this copy, which takes no room, makes it each field's description.
+      description={t("period.daysHint")}
+      descriptionProps={{ id: `${hint}-${field}`, display: "none" }}
       onChange={(event) => {
         setDays({ ...days, [field]: event.currentTarget.value });
         setFault(undefined);
@@ -79,7 +84,7 @@ function Dates({ from, onApply }: { from: Period; onApply: (period: Period) => v
       <Stack gap="xs">
         {input("since", "period.from")}
         {input("until", "period.to")}
-        <Text size="xs" c="dimmed">
+        <Text size="xs" c="dimmed" aria-hidden="true">
           {t("period.daysHint")}
         </Text>
         <Group justify="flex-end">

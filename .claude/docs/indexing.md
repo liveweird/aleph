@@ -557,7 +557,9 @@ So that they stay this fast:
   the API's session settings): 20,000 elements with 42,000 piece changes took 0.3 to 0.5 s, and 0.8 to 1.9 s with tables
   that were never analyzed; 200,000 elements with 315,000 piece changes took 3 to 6 s, so such a list is refused
   (`period-too-slow`). Above 300,000 file changes it is refused without trying, a number chosen and not measured. Pairs
-  of files took under 0.7 s for 10,000 of them. Not measured on a real project.
+  of files took under 0.7 s for 10,000 of them. On Toadie, Flow and Lettuce (1,218 to 1,435 commits), over HTTP, a list
+  of functions or the map took 0.23 to 0.36 s and the pairs under 0.08 s, whatever the period. Counted from 1970 on, the
+  changes, fixes and unknown kinds of 12,196 elements of the three, the most changed first, were those the index stored.
 - **No list of one end of a dependency to search.** PostgreSQL searches `IN (SELECT ...)` quickly only while it expects
   the list to fit `work_mem`, and past that reads the list for every row: with 270,000 elements as the target one read
   did not end in 5 s. So the places are read from the end whose range of ids is smaller, one probe for each element and
