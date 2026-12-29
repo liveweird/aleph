@@ -14,7 +14,9 @@ obj=$out/obj
 mkdir -p "$obj"
 # Each language: its name, which is also that of our binding and of the program, its pin, and where its
 # generated parser is. TypeScript has two grammars, because `<T>x` is a cast in one and JSX in the other.
-languages='kotlin tree-sitter-kotlin tree-sitter-kotlin/src
+# A grammar with no scanner of its own, as Java's, is its parser alone.
+languages='java tree-sitter-java tree-sitter-java/src
+kotlin tree-sitter-kotlin tree-sitter-kotlin/src
 typescript tree-sitter-typescript tree-sitter-typescript/typescript/src
 tsx tree-sitter-typescript tree-sitter-typescript/tsx/src'
 
@@ -48,8 +50,10 @@ case $step in
         while read -r name _pin src; do
             $CC $common $theirs -I"$sources/$src" -c "$sources/$src/parser.c" -o "$obj/$name-parser.o" < /dev/null &
             pids="$pids $!"
-            $CC $common $theirs -I"$sources/$src" -c "$sources/$src/scanner.c" -o "$obj/$name-scanner.o" < /dev/null &
-            pids="$pids $!"
+            if [ -f "$sources/$src/scanner.c" ]; then
+                $CC $common $theirs -I"$sources/$src" -c "$sources/$src/scanner.c" -o "$obj/$name-scanner.o" < /dev/null &
+                pids="$pids $!"
+            fi
         done <<LANGUAGES
 $languages
 LANGUAGES
@@ -67,13 +71,15 @@ LANGUAGES
                 -c "$here/$2.c" -o "$obj/$3.o" < /dev/null
         }
         for name in input parse stream sandbox; do compile "$emitter" $name $name; done
-        while read -r name pin _src; do
+        while read -r name pin src; do
             grammar=$(awk -v pin="$pin" '$1 == pin { print substr($3, 1, 12) }' "$here/sources.pins")
             compile "$emitter+tree-sitter.$library+$name.$grammar" main "$name-main"
             compile "$emitter" "$name" "$name"
+            scanner=
+            [ -f "$sources/$src/scanner.c" ] && scanner=$obj/$name-scanner.o
             $CC $common -pie -Wl,-z,relro,-z,now,-z,noexecstack "$obj/$name-main.o" "$obj/input.o" "$obj/parse.o" \
                 "$obj/stream.o" "$obj/$name.o" "$obj/sandbox.o" "$obj/lib.o" "$obj/$name-parser.o" \
-                "$obj/$name-scanner.o" -o "$out/parse-$name" < /dev/null
+                ${scanner:+"$scanner"} -o "$out/parse-$name" < /dev/null
         done <<LANGUAGES
 $languages
 LANGUAGES
@@ -81,7 +87,7 @@ LANGUAGES
         mkdir -p "$out/licenses"
         cp "$sources/tree-sitter/LICENSE" "$out/licenses/tree-sitter.txt"
         cp "$sources/tree-sitter/lib/src/unicode/LICENSE" "$out/licenses/tree-sitter-unicode.txt"
-        for pin in tree-sitter-kotlin tree-sitter-typescript; do cp "$sources/$pin/LICENSE" "$out/licenses/$pin.txt"; done
+        for pin in tree-sitter-java tree-sitter-kotlin tree-sitter-typescript; do cp "$sources/$pin/LICENSE" "$out/licenses/$pin.txt"; done
         ;;
     *) echo "unknown step: $step" >&2; exit 2 ;;
 esac

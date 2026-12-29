@@ -1380,9 +1380,9 @@ export interface components {
              *     With `REPOSITORY_CORRUPT` it may be `REF`: `HEAD` goes through too many symbolic refs.
              *     With `PARSER_UNAVAILABLE` it is one of `NO_TOOL`, `WRONG_TOOL`, `SANDBOX`, `SCRATCH`,
              *     `BROKEN` and `GRAMMAR`. With `BUILD_TOO_LARGE` it is `PROJECT_FILES` (over 1,000 settings
-             *     files), `PROJECT_TEXT` (over 8 MiB of them together), `MODULES` (over 10,000), `ELEMENTS`
-             *     (over 3,000,000, those from outside included) or `ROWS` (over 20,000,000 rows of
-             *     dependencies and unresolved names together).
+             *     files, poms and `package.json` together), `PROJECT_TEXT` (over 8 MiB of them together),
+             *     `MODULES` (over 10,000), `ELEMENTS` (over 3,000,000, those from outside included) or `ROWS`
+             *     (over 20,000,000 rows of dependencies and unresolved names together).
              */
             errorDetail?: string;
         };
@@ -2282,6 +2282,8 @@ export interface components {
              * @description References written in it, or anything inside it, that stayed unresolved.
              */
             unresolved: number;
+            /** @description Whether what is written in it was read for what it refers to, after what it declares: of an element written in a file, that file; of a module or a package, at least one file inside it. `false` means that its dependencies are missing, not that it has none. Absent on what is declared outside the repository, on a module or package that holds nothing, and where the revision does not tell. */
+            referencesRead?: boolean;
             /** @description Absent where nothing was measured on the element. */
             measures?: components["schemas"]["ElementMeasures"];
         };
@@ -2324,8 +2326,6 @@ export interface components {
             lineEnd?: number;
             /** @description Why a framework derived it; absent for what a language found. Text from the repository. */
             evidence?: string;
-            /** @description Only for an element written in a file: whether what that file refers to was read, after what it declares. `false` means that dependencies of the element are missing, not that it has none. */
-            referencesRead?: boolean;
             /**
              * Format: int64
              * @description The references written in it or anything inside it, resolved or not.

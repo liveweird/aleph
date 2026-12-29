@@ -5,20 +5,22 @@ namespace aleph.plugins
 
 pub fn all() -> Vec<aleph.core.Plugin> {
     [
-        aleph.lang.jvm.manifest(), aleph.lang.ecma.manifest(), aleph.lang.kotlin.manifest(), aleph.lang.typescript.manifest(),
+        aleph.lang.jvm.manifest(), aleph.lang.ecma.manifest(), aleph.lang.java.manifest(), aleph.lang.kotlin.manifest(),
+        aleph.lang.typescript.manifest(),
     ]
 }
 
 /// The languages there is code for. A new one is a variant here, and the compiler then asks for its
 /// arm wherever languages differ.
 @derive(Eq, Show, Copy)
-priv enum Language { Kotlin, TypeScript }
+priv enum Language { Java, Kotlin, TypeScript }
 
 /// The platforms there is code for, in the same way.
 @derive(Eq, Show, Copy)
 priv enum Platform { Jvm, Ecma }
 
 priv fn language_of(id: str) -> Option<Language> {
+    if id == "java" { return .Some(.Java) }
     if id == "kotlin" { return .Some(.Kotlin) }
     if id == "typescript" { return .Some(.TypeScript) }
     .None
@@ -40,6 +42,7 @@ priv fn not_opened(plugin: str) -> ToolboxError {
 
 /// The plugins Aleph ships. Each list holds what its reader or its platform keeps, once there is any.
 pub struct Shipped {
+    priv java: Vec<aleph.lang.java.Symbols>,
     priv kotlin: Vec<aleph.lang.kotlin.Symbols>,
     /// One for each grammar, by its name.
     priv typescript: std.BTreeMap<str, aleph.lang.typescript.Symbols>,
@@ -49,7 +52,9 @@ pub struct Shipped {
     priv package_files: Vec<aleph.lang.ecma.PackageFile>,
 }
 
-pub fn Shipped.new() -> Shipped { Shipped { kotlin: [], typescript: std.BTreeMap.new(), jvm: [], ecma: [], package_files: [] } }
+pub fn Shipped.new() -> Shipped {
+    Shipped { java: [], kotlin: [], typescript: std.BTreeMap.new(), jvm: [], ecma: [], package_files: [] }
+}
 
 /// What a version of a file of the past declares, by a language that was `open`ed for the grammar.
 pub fn Shipped.declared_in(
@@ -57,6 +62,12 @@ pub fn Shipped.declared_in(
 ) -> aleph.core.DeclaredNodes fails { ToolboxError } {
     let .Some(known) = language_of(language) else { fail no_code(language) }
     match known {
+        .Java => {
+            if t.java.len() == 0 { fail not_opened(language) }
+            try { aleph.lang.java.declared_in(t.java[0], move source, move tree)? } catch {
+                aleph.core.SourceMismatch { parsed_bytes, source_bytes } => fail mismatch(language, parsed_bytes, source_bytes),
+            }
+        },
         .Kotlin => {
             if t.kotlin.len() == 0 { fail not_opened(language) }
             try { aleph.lang.kotlin.declared_in(t.kotlin[0], move source, move tree)? } catch {
@@ -72,6 +83,28 @@ pub fn Shipped.declared_in(
     }
 }
 
+/// The places the resolver is given. A language reads names only where it brings the library that
+/// they are resolved with; the files of one that does not are left out of the table, so that no name
+/// in another language is said to mean what they declare.
+priv fn resolvable(
+    libraries: [aleph.core.Library], places: [aleph.core.FilePlace], outlines: [aleph.core.FileFacts],
+) -> Vec<aleph.core.FilePlace> {
+    let out: Vec<aleph.core.FilePlace> = []
+    for i in 0..places.len() {
+        let known = false
+        for j in 0..libraries.len() {
+            if i < outlines.len() && libraries[j].file_kind == outlines[i].file_kind { known = true }
+        }
+        let place = aleph.core.FilePlace { file: .None, declarations: [] }
+        if known {
+            place.file = places[i].file
+            place.declarations = places[i].declarations.clone()
+        }
+        out.push(place)
+    }
+    out
+}
+
 priv fn mismatch(language: str, parsed: u64, given: u64) -> ToolboxError {
     ToolboxError { plugin: language.clone(), problem: "a tree of $parsed bytes came with a text of $given" }
 }
@@ -83,7 +116,7 @@ impl Toolbox for Shipped {
         let .Some(known) = platform_of(platform) else { return .None }
         match known {
             .Jvm => {
-                if aleph.lang.jvm.is_settings_file(path) { return .Some(.Read) }
+                if aleph.lang.jvm.is_settings_file(path) || aleph.lang.jvm.is_pom_file(path) { return .Some(.Read) }
                 if aleph.lang.jvm.is_build_file(path) { return .Some(.Listed) }
                 .None
             },
@@ -94,6 +127,15 @@ impl Toolbox for Shipped {
     fn open(mut t: Self, language: str, grammar_name: str, grammar: aleph.core.Grammar) fails { ToolboxError } {
         let .Some(known) = language_of(language) else { fail no_code(language) }
         match known {
+            .Java => {
+                let symbols = try { aleph.lang.java.Symbols.new(grammar)? } catch {
+                    aleph.lang.java.MissingSymbol { name } => fail ToolboxError {
+                        plugin: language.clone(), problem: "the grammar has no symbol $name",
+                    },
+                }
+                t.java.clear()
+                t.java.push(symbols)
+            },
             .Kotlin => {
                 let symbols = try { aleph.lang.kotlin.Symbols.new(grammar)? } catch {
                     aleph.lang.kotlin.MissingSymbol { name } => fail ToolboxError {
@@ -120,6 +162,12 @@ impl Toolbox for Shipped {
     ) -> aleph.core.FileFacts fails { ToolboxError } {
         let .Some(known) = language_of(language) else { fail no_code(language) }
         match known {
+            .Java => {
+                if t.java.len() == 0 { fail not_opened(language) }
+                try { aleph.lang.java.extract(t.java[0], path, move source, move tree)? } catch {
+                    aleph.core.SourceMismatch { parsed_bytes, source_bytes } => fail mismatch(language, parsed_bytes, source_bytes),
+                }
+            },
             .Kotlin => {
                 if t.kotlin.len() == 0 { fail not_opened(language) }
                 try { aleph.lang.kotlin.extract(t.kotlin[0], path, move source, move tree)? } catch {
@@ -156,6 +204,7 @@ impl Toolbox for Shipped {
                 }
                 let made = aleph.lang.jvm.assemble(all(), settings.view_of(), paths, outlines)
                 made.unfollowed = build.unfollowed
+                made.unfollowed_notes = build.listed
                 made
             },
             .Ecma => {
@@ -177,8 +226,9 @@ impl Toolbox for Shipped {
         match known {
             .Jvm => {
                 let libraries: Vec<aleph.core.Library> = [aleph.lang.kotlin.library()]
+                let visible = resolvable(libraries.view_of(), places, outlines.view_of())
                 t.jvm.clear()
-                t.jvm.push(aleph.lang.jvm.Resolver.build(move libraries, all(), elements, places, move outlines))
+                t.jvm.push(aleph.lang.jvm.Resolver.build(move libraries, all(), elements, visible.view_of(), move outlines))
             },
             .Ecma => {
                 let texts = std.mem.take(mut t.package_files)

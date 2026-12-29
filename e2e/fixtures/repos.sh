@@ -6,6 +6,7 @@ out=${1:?usage: repos.sh <folder>}
 sources=$(cd "$(dirname "$0")/sources" && pwd)
 shop=$(cd "$(dirname "$0")/shared" && pwd)
 mixed=$(cd "$(dirname "$0")/mixed" && pwd)
+maven=$(cd "$(dirname "$0")/maven" && pwd)
 
 # It empties the folder, so it takes only one that is empty or that it filled itself.
 marker=.aleph-fixtures
@@ -111,6 +112,13 @@ git init --quiet --initial-branch=main mixed
 cp -R "$mixed/." mixed/
 git -C mixed add --all
 git -C mixed commit --quiet -m 'feat: orders'
+
+# `maven` holds the modules of a Maven build, one of them only in a profile, with Java and Kotlin in one package. Its
+# root names a module that is not there. Read only.
+git init --quiet --initial-branch=main maven
+cp -R "$maven/." maven/
+git -C maven add --all
+git -C maven commit --quiet -m 'feat: a depot'
 
 # Nothing is committed in it, so it can be added and never gets a revision: what a journey needs to
 # see a repository without results, however fast the worker is.

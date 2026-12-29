@@ -1,89 +1,42 @@
-/// Java as test data: it is not built. It shows that the vocabulary and the JVM platform hold a
-/// second language on the same packages.
+/// Java's dependencies as test data: they are not read yet. They show that the vocabulary and the JVM
+/// platform hold the names of a second language on the same packages.
 namespace aleph.plugins
-
-fn java_element(id: str, category: aleph.core.ElementCategory, move contained_in: Vec<str>) -> aleph.core.ElementKind {
-    aleph.core.ElementKind {
-        id: id.clone(), category, at_top: false, external: false, part_of_module: false, contained_in,
-    }
-}
 
 fn java_dependency(id: str, category: aleph.core.DependencyCategory) -> aleph.core.DependencyKind {
     aleph.core.DependencyKind { id: id.clone(), category }
 }
 
-fn java_types() -> Vec<str> {
-    ["java.class", "java.interface", "java.enum", "java.record", "java.annotation_type", "java.anonymous_class"]
-}
-
-fn java_callables() -> Vec<str> { ["java.method", "java.constructor", "java.initializer"] }
-
-fn java_join(move first: Vec<str>, move rest: Vec<str>) -> Vec<str> {
-    for id in rest { first.push(id.clone()) }
-    first
-}
-
-/// Where code can be written: a callable, a field's initialiser and an enum constant's arguments.
-fn java_code() -> Vec<str> { java_join(java_callables(), ["java.field", "java.enum_constant"]) }
-
-/// What a class body belongs to. An enum constant's body is one, of an anonymous subclass.
-fn java_bodies() -> Vec<str> { java_join(java_types(), ["java.enum_constant"]) }
-
-/// Where a named type can be declared: a file, a type's body or among code.
-fn java_type_holders() -> Vec<str> { java_join(java_join(["java.file"], java_types()), java_code()) }
-
+/// The shipped plugin, with the kinds of dependency its reader will report once it reads names.
 fn java_fixture() -> aleph.core.Plugin {
-    aleph.core.Plugin {
-        id: "java", role: .Language, version: 1, builds_on: ["jvm"], file_extensions: [".java"],
-        element_kinds: [
-            java_element("java.file", .File, ["jvm.package"]),
-            java_element("java.class", .Type, java_type_holders()),
-            java_element("java.interface", .Type, java_type_holders()),
-            java_element("java.enum", .Type, java_type_holders()),
-            java_element("java.record", .Type, java_type_holders()),
-            java_element("java.annotation_type", .Type, java_type_holders()),
-            java_element("java.anonymous_class", .Type, java_code()),
-            java_element("java.method", .Callable, java_bodies()),
-            java_element("java.constructor", .Callable, java_types()),
-            java_element("java.initializer", .Callable, java_bodies()),
-            java_element("java.field", .Value, java_bodies()),
-            java_element("java.enum_constant", .Value, ["java.enum"]),
-            java_element("java.record_component", .Value, ["java.record"]),
-        ],
-        dependency_kinds: [
-            java_dependency("java.imports", .Import),
-            java_dependency("java.extends", .Inheritance),
-            java_dependency("java.implements", .Realization),
-            java_dependency("java.extends_interface", .Realization),
-            java_dependency("java.field_type", .TypeUse),
-            java_dependency("java.parameter_type", .TypeUse),
-            java_dependency("java.return_type", .TypeUse),
-            java_dependency("java.throws", .TypeUse),
-            java_dependency("java.permits", .TypeUse),
-            java_dependency("java.uses_type", .TypeUse),
-            java_dependency("java.calls", .Call),
-            java_dependency("java.instantiates", .Call),
-            java_dependency("java.references_callable", .Call),
-            java_dependency("java.reads", .Access),
-            java_dependency("java.writes", .Access),
-            java_dependency("java.annotated_with", .Annotation),
-        ],
-        syntax: .Some(aleph.core.SyntaxContract { tool: "parse-java", format: "aleph-syntax", version: 1 }),
-    }
+    let plugin = aleph.lang.java.manifest()
+    plugin.dependency_kinds = [
+        java_dependency("java.imports", .Import),
+        java_dependency("java.extends", .Inheritance),
+        java_dependency("java.implements", .Realization),
+        java_dependency("java.extends_interface", .Realization),
+        java_dependency("java.field_type", .TypeUse),
+        java_dependency("java.parameter_type", .TypeUse),
+        java_dependency("java.return_type", .TypeUse),
+        java_dependency("java.throws", .TypeUse),
+        java_dependency("java.permits", .TypeUse),
+        java_dependency("java.uses_type", .TypeUse),
+        java_dependency("java.calls", .Call),
+        java_dependency("java.instantiates", .Call),
+        java_dependency("java.references_callable", .Call),
+        java_dependency("java.reads", .Access),
+        java_dependency("java.writes", .Access),
+        java_dependency("java.annotated_with", .Annotation),
+    ]
+    plugin
 }
 
-fn java_holds(holder: str, kind: str) -> bool {
-    for k in java_fixture().element_kinds {
-        if k.id == kind { return k.contained_in.contains(holder) }
+/// The shipped plugins, with Java as the fixtures need it.
+fn shipped_with_java_fixture() -> Vec<aleph.core.Plugin> {
+    let plugins = all()
+    for i in 0..plugins.len() {
+        if plugins[i].id == "java" { plugins[i] = java_fixture() }
     }
-    false
-}
-
-test "an enum constant's body and a field's initialiser hold what Java lets them" {
-    for kind in ["java.class", "java.interface", "java.enum", "java.record", "java.anonymous_class"] {
-        assert java_holds("java.field", kind) && java_holds("java.enum_constant", kind)
-    }
-    for kind in ["java.method", "java.field", "java.initializer"] { assert java_holds("java.enum_constant", kind) }
+    plugins
 }
 
 priv fn java_declaration(

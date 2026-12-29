@@ -11,6 +11,7 @@ import {
 import { useKinds } from "../hooks/useKinds";
 import { formatCount } from "../utils/format";
 import { UNRESOLVED_LABELS } from "../utils/indexLabels";
+import { referencesKnown } from "../utils/measures";
 import CertainCount from "./CertainCount";
 import CertaintyBadge from "./CertaintyBadge";
 import CodeText from "./CodeText";
@@ -27,7 +28,7 @@ export interface ListProps {
   onOpenElement?: (elementId: number) => void;
   /** Whether names were bound for this revision; without that there is nothing to count, which is not none. */
   bound: boolean;
-  /** False where the references of the element's file were not read: a list with nothing in it is then not none. */
+  /** False where the references written in the element were not read: a list with nothing in it is then not none. */
   read: boolean;
 }
 
@@ -36,8 +37,9 @@ export function Dependencies({ revisionId, elementId, onOpenElement, bound, read
   const { elementKindLabel, dependencyKindLabel } = useKinds();
   if (!bound) return <NotComputed>{t("elements.drawer.dependenciesNotComputed")}</NotComputed>;
   const outgoing = direction === "OUTGOING";
-  // What uses it is written in other places, so only its own side is unknown when its file's references were not read.
   const nothingOutgoing = read ? "elements.drawer.dependsOnNothing" : "elements.drawer.referencesNotRead";
+  // What uses it is mostly written in files of the same language, whose references were then often not read either.
+  const nothingIncoming = read ? "elements.drawer.usedByNothing" : "elements.drawer.usedByNotKnown";
   return (
     <PagedList<ElementDependency>
       label={t(outgoing ? "elements.drawer.dependsOn" : "elements.drawer.usedBy")}
@@ -45,7 +47,7 @@ export function Dependencies({ revisionId, elementId, onOpenElement, bound, read
       load={(page, pageSize) =>
         listElementDependencies(revisionId, elementId, { direction, page, pageSize, sort: "-count" })
       }
-      emptyLabel={t(outgoing ? nothingOutgoing : "elements.drawer.usedByNothing")}
+      emptyLabel={t(outgoing ? nothingOutgoing : nothingIncoming)}
       itemKey={(row) => row.element.id}
     >
       {(row) => (
@@ -126,7 +128,7 @@ export function Unresolved({ revisionId, elementId, onOpenElement, bound, read }
 }
 
 /** The direct children of an element. A file among them has its way into the source control beside it. */
-export function Contains({ revisionId, elementId, onOpenElement, bound, read }: ListProps) {
+export function Contains({ revisionId, elementId, onOpenElement, bound }: ListProps) {
   const { t } = useTranslation();
   const { elementKindLabel } = useKinds();
   return (
@@ -148,10 +150,10 @@ export function Contains({ revisionId, elementId, onOpenElement, bound, read }: 
           </Group>
           <Group gap="md">
             <Text size="xs">
-              {t("elements.usedBy")}: <CertainCount totals={row.usedBy} computed={bound} />
+              {t("elements.usedBy")}: <CertainCount totals={row.usedBy} computed={bound} read={referencesKnown(row)} />
             </Text>
             <Text size="xs">
-              {t("elements.dependsOn")}: <CertainCount totals={row.dependsOn} computed={bound} read={read} />
+              {t("elements.dependsOn")}: <CertainCount totals={row.dependsOn} computed={bound} read={referencesKnown(row)} />
             </Text>
           </Group>
         </Stack>

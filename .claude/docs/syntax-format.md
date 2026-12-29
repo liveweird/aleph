@@ -6,6 +6,7 @@ they are built from `tools/aleph-syntax/` around tree-sitter and the pinned gram
 
 | Tool | `H` language | Reads |
 |---|---|---|
+| `parse-java` | `java` | Java |
 | `parse-kotlin` | `kotlin` | Kotlin |
 | `parse-typescript` | `typescript` | TypeScript without JSX, where `<T>x` is a cast and `<T>(x) => x` a function |
 | `parse-tsx` | `tsx` | TypeScript with JSX, and JavaScript, whose syntax it covers |
@@ -14,7 +15,7 @@ A language plugin names the tool of each grammar it reads and may read through s
 ([plugins.md](plugins.md) "The declaration"). The worker refuses a tool whose `H` language is not that grammar's name.
 
 The golden streams in `tools/aleph-syntax/tests/golden/` are examples: `header.syntax` followed by any one other file
-there is a whole stream. Those of the other two tools are in `tests/typescript/` and `tests/tsx/`.
+there is a whole stream. Those of the other three tools are in `tests/java/`, `tests/typescript/` and `tests/tsx/`.
 
 ## Running the tool
 
@@ -225,7 +226,8 @@ the compile commands, which the build records in it.
 - **The limits on processor time are a backstop**, far looser than the caller's: for 200 files at the defaults the run
   has 3,031 s in all. The tight limit on a run is the caller's wall clock.
 - **A file that needs more memory than the run has is not a status.** The tool aborts, as above. A hostile file of 1 MiB
-  can ask for 1.5 GiB.
+  can ask for 1.5 GiB, and the Java grammar far more readily: 16 KiB of `a<a<a<` pass the 512 MiB of a run within
+  0.1 s, before any time limit (measured 2026-12-29).
 - All files of a list are held at once, so the caller bounds the size of a batch.
 
 ## Versions
@@ -252,12 +254,12 @@ uid 10001. The sandbox tests (`tests/sandbox.sh`) try each forbidden thing in a 
 sandbox code, look at the running parser from outside, and make each step fail. They run a second time against a build
 with no sandbox, where every check must fail. Looking for leaks needs `ptrace`, so it runs without the sandbox too.
 
-A new corpus file goes to `tools/aleph-syntax/tests/corpus/`, or to `tests/typescript/corpus/` and `tests/tsx/corpus/`,
+A new corpus file goes to `tools/aleph-syntax/tests/corpus/`, or to `tests/java/corpus/`, `tests/typescript/corpus/` and `tests/tsx/corpus/`,
 and is written for this repository; `make corpus` adds its golden stream. Two files of one corpus may not differ in
 their ending alone. `tests/suite.sh` puts every tool through the same checks with texts of its own language; the sandbox
 tests run with `parse-kotlin` only, because all tools link the same object. `make -j3 test-parser` runs the tools side by
-side. `make corpus` and `make check-corpus` also cover `server/pkg/aleph/lang/kotlin/testdata/`, the corpus the Blood plugin is
-tested on; its tests pin what is read from each file.
+side. `make corpus` and `make check-corpus` also cover the `testdata/` of each language under `server/pkg/aleph/lang/`,
+the corpora the Blood plugins are tested on; their tests pin what is read from each file.
 
 ## Reading in Blood
 
@@ -278,7 +280,8 @@ name maps to every symbol that has it, because a grammar can give one name to se
    matters to the Blood plugins.
 4. Parse real code again: every `.kt` file of Toadie, Flow and Lettuce had status `ok` at the current pins. Of their
    2,543 TypeScript and JavaScript files, 11 had `errors`. Ten write `typeof import("..")` as a type argument,
-   which the grammar lacks, and one has U+0000 in its strings.
+   which the grammar lacks, and one has U+0000 in its strings. A grammar with no `scanner.c`, as Java's, needs
+   no line: `build.sh` compiles a scanner only where there is one.
 
 Neither Dependabot nor `make image-check` sees these sources, so a fix upstream arrives only when the pins move.
 

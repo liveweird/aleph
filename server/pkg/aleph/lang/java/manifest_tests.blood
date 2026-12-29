@@ -1,0 +1,90 @@
+namespace aleph.lang.java
+
+test "the element kinds and their categories" {
+    let rows: Vec<str> = []
+    for k in manifest().element_kinds {
+        assert !k.at_top && !k.external && !k.part_of_module
+        rows.push("${k.id} ${k.category}".replace("ElementCategory.", ""))
+    }
+    assert rows == [
+        "java.file File", "java.class Type", "java.interface Type", "java.enum Type", "java.record Type",
+        "java.annotation_type Type", "java.anonymous_class Type", "java.method Callable",
+        "java.constructor Callable", "java.initializer Callable", "java.field Value", "java.enum_constant Value",
+        "java.record_component Value",
+    ]
+}
+
+test "constructors and initializers set a type up" {
+    for k in manifest().element_kinds {
+        assert k.sets_up == (k.id == "java.constructor" || k.id == "java.initializer")
+    }
+}
+
+priv fn holders_of(kind: str) -> str {
+    for k in manifest().element_kinds {
+        if k.id == kind { return std.text.join(k.contained_in, " ") }
+    }
+    ""
+}
+
+test "where the element kinds sit" {
+    assert holders_of("java.file") == "jvm.package"
+    // Every named type: at the top of a file, in a type, or local to any body.
+    assert holders_of("java.record") == "java.file java.class java.interface java.enum java.record java.annotation_type java.anonymous_class java.method java.constructor java.initializer java.field java.enum_constant"
+    assert holders_of("java.anonymous_class") == "java.method java.constructor java.initializer java.field java.enum_constant"
+    // No method is written directly in a file; the body of an enum constant holds members.
+    assert holders_of("java.method") == "java.class java.interface java.enum java.record java.annotation_type java.anonymous_class java.enum_constant"
+    assert holders_of("java.field") == holders_of("java.method") && holders_of("java.initializer") == holders_of("java.method")
+    assert holders_of("java.constructor") == "java.class java.interface java.enum java.record java.annotation_type java.anonymous_class"
+    assert holders_of("java.enum_constant") == "java.enum" && holders_of("java.record_component") == "java.record"
+}
+
+test "Java builds on the JVM platform and names no dependency, so its references are not read" {
+    let p = manifest()
+    assert p.builds_on == ["jvm"] && p.file_extensions == [".java"]
+    assert p.dependency_kinds.len() == 0
+}
+
+priv fn change_to(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, aleph.core.StreamError, std.NotFound } {
+    let prints: Vec<aleph.core.Fingerprint> = []
+    for file in ["change_base", name.clone()] {
+        let source = std.sys.Fs.read("$CORPUS/corpus/${file}.java")?
+        let stream = std.sys.Fs.read("$CORPUS/golden/header.syntax")?
+        for b in std.sys.Fs.read("$CORPUS/golden/${file}.syntax")? { stream.push(b) }
+        let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+        sizes.insert(1, source.len())
+        let reader = aleph.core.SyntaxReader.new(move sizes)
+        let done: Vec<aleph.core.SyntaxTree> = []
+        reader.push(stream.view_of(), mut done)?
+        reader.finish()?
+        let symbols = match aleph.core.ChangeSymbols.new(reader.grammar, change_words(), manifest()) { .Ok(s) => s, .Err(missing) => return missing.clone() }
+        let tree = done.pop()?
+        if aleph.core.fingerprint(symbols, source.view_of(), tree, aleph.core.DeclaredNodes { declarations: [], nodes: std.BTreeMap.new() }) is .Some(print) { prints.push(print) } else { return "no print" }
+    }
+    match aleph.core.difference(prints[0], prints[1]) {
+        .Layout => "layout",
+        .Comments => "comments",
+        .Imports => "imports",
+        .More => "more",
+        .Names { replaced } => {
+            let out: Vec<str> = []
+            for (old, new) in replaced { out.push("$old>$new ${prints[0].declared.contains(old)} ${prints[1].declared.contains(new)}") }
+            "names ${std.text.join(out, ", ")}"
+        },
+    }
+}
+
+test "a change of Java code is told from one of its layout, comments, imports or names" {
+    provide { std.sys.SystemFs } {
+        assert change_to("change_layout")? == "layout"
+        assert change_to("change_comments")? == "comments"
+        assert change_to("change_imports")? == "imports"
+        // A method with its type written before its name is renamed, and so is a local value.
+        assert change_to("change_names")? == "names total>sum true true, gross>net true true"
+        // Another method is called, and another type written: only names differ, and none was declared.
+        assert change_to("change_other")? == "names of>on false false"
+        assert change_to("change_type")? == "names String>CharSequence false false"
+        assert change_to("change_text")? == "more"
+        assert change_to("change_code")? == "more"
+    }
+}

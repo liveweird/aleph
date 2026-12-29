@@ -36,10 +36,10 @@ const REACH: ElementReach = {
   truncated: false,
 };
 
-function stubApi({ rows = [row(7, "Rates.kt", 3), row(8, "Other.kt", 1), row(9, "Calm.kt", 0)], reach = REACH as ElementReach | Response | Promise<Response>, measures = revisionMeasures() as ReturnType<typeof revisionMeasures> | Response, control = repositoryResponse().sourceControl } = {}) {
+function stubApi({ rows = [row(7, "Rates.kt", 3), row(8, "Other.kt", 1), row(9, "Calm.kt", 0)], reach = REACH as ElementReach | Response | Promise<Response>, measures = revisionMeasures() as ReturnType<typeof revisionMeasures> | Response, control = repositoryResponse().sourceControl, withoutReferences = 0 } = {}) {
   const api = mockFetch([
     { match: "/api/v1/repositories/3", respond: () => jsonResponse(200, repositoryResponse({ currentRevision, latestJob: indexJob(), sourceControl: control })) },
-    { match: /\/api\/v1\/revisions\/\d+$/, respond: () => (measures instanceof Response ? measures : jsonResponse(200, revisionResponse({ measures }))) },
+    { match: /\/api\/v1\/revisions\/\d+$/, respond: () => (measures instanceof Response ? measures : jsonResponse(200, revisionResponse({ measures, files: { ...revisionResponse().files, withoutReferences } }))) },
     { match: "/api/v1/kinds", respond: () => jsonResponse(200, kindList) },
     { match: /\/elements\?/, respond: () => jsonResponse(200, { items: rows, page: 1, pageSize: 100, total: rows.length }) },
     { match: /\/elements\/\d+\/reach$/, respond: () => (reach instanceof Response || reach instanceof Promise ? reach : jsonResponse(200, reach)) },
@@ -223,6 +223,12 @@ describe("the reach of a file", () => {
     stubApi({ rows: [] });
     view = renderPage();
     expect(await screen.findByText(/No file here has a change that reached 5 others/)).toBeInTheDocument();
+    expect(screen.queryByText(/Dependencies are missing/)).not.toBeInTheDocument();
+    view.unmount();
+    // None among the files that were read for it says nothing of the others.
+    stubApi({ rows: [], withoutReferences: 7 });
+    view = renderPage();
+    expect(await screen.findByText(/reached 5 others\. Dependencies are missing from .*: 7\.$/)).toBeInTheDocument();
     view.unmount();
     stubApi({ reach: jsonResponse(500, {}) });
     renderPage();

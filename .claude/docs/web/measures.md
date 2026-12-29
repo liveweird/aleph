@@ -8,6 +8,11 @@ section in view. What the numbers mean: [model](../model.md).
 
 - **Not measured is never 0.** `utils/measures.ts` says why a revision has nothing: no file was read, which never asks
   to index again, or it was not measured. A group absent from an element is "not measured".
+- **Nothing found is none only where it was looked for.** The server says it of every element (`referencesRead`): of one
+  written in a file, by that file; of a module or package, by whether any file inside it was read for its references. "Used
+  by", "Depends on" and "Unresolved" then say "not read" and never 0, in the list, on the page and in what an element
+  contains. It cannot be told from missing fan numbers: a source set never has any. A package that also holds Kotlin shows
+  the numbers of the Kotlin.
 - **A total where files were not read is a lower bound**, and the overview, the element list and the panel say so.
   Which package holds an unread file is not known, so the words speak of the revision.
 - **Candidates are never added** to the sure numbers. `components/CertainCount.tsx` shows both.

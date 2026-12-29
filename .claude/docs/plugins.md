@@ -6,7 +6,8 @@ two files that only put platforms together and say what one must answer (`plugin
 `plugins/toolbox.blood`): `server/scripts/check-core-neutral.sh`, part of `make lint`, fails when one of these does.
 Tests outside the core may.
 
-**Built**: the vocabulary and the rules that check it, the reader of the syntax stream, two platforms and two languages.
+**Built**: the vocabulary and the rules that check it, the reader of the syntax stream, two platforms and three languages,
+one of which, `java`, reads no names yet.
 Everything under "Planned" is a design, not code.
 
 ## Roles
@@ -19,8 +20,8 @@ Everything under "Planned" is a design, not code.
 
 A language or a platform ends in one root; a framework may span several. Only a language claims file extensions.
 
-Shipped: the platforms `jvm` and `ecma`, and the languages `kotlin` on the first and `typescript`, which is
-JavaScript too, on the second. Java, Rust and Spring exist only as test data in
+Shipped: the platforms `jvm` and `ecma`, the languages `java` and `kotlin` on the first, and `typescript`, which is
+JavaScript too, on the second. Rust, Spring and the dependency kinds of Java exist only as test data in
 `server/pkg/aleph/plugins`, so that the vocabulary is not fitted to Kotlin alone.
 
 ## The declaration
@@ -35,11 +36,11 @@ JavaScript too, on the second. Java, Rust and Spring exist only as test data in
 | `builds_on` | The plugins it needs |
 | `file_extensions` | The files it reads |
 | `element_kinds` | `id`, `category`, `at_top`, `external`, `part_of_module`, `contained_in` and `sets_up` |
-| `dependency_kinds` | `id` and `category` |
+| `dependency_kinds` | `id` and `category`. A language that declares none says that the names of its files are not read (below) |
 | `syntax` | The parser tool, the stream format and its version |
 | `syntax.dialects` | For a language that needs more than one grammar: for each its name, parser tool, file extensions and change words |
 | `flow_roles` | For a language, the roles its constructs of a flow take. With none, its code is not measured |
-| `syntax.changes` | Which nodes are comments, imports, names and declarations, and whose text counts as written. The core compares two versions of a file with it. With none, its changes are not compared |
+| `syntax.changes` | Which nodes are comments, imports, names and declarations, and whose text counts as written. The core compares two versions of a file with it. With none, its changes are not compared. `declaring` names the leaves that can be what a node declares, for a grammar that writes a type before a name with a leaf of its own; empty, every name can |
 | `lock_files` | The names of files that a package manager writes, or what their names end in when it starts with a dot |
 
 **Grammars.** A language reads each file through one grammar, and each grammar has a parser tool of its own. Without
@@ -140,8 +141,8 @@ plugins that share a root, so `java.module` and `rust.module` may differ. The re
   sits in nothing but external kinds. An external module may hold external declarations directly.
 - Following containers from any kind reaches one that can sit at the top.
 
-`server/pkg/aleph/plugins/conformance_tests.blood` runs the same rules over the shipped plugins and the Java, Rust and
-Spring fixtures together. It also requires that every category has some plugin's construct.
+`server/pkg/aleph/plugins/conformance_tests.blood` runs the same rules over the shipped plugins and, together with them,
+the dependency kinds of Java and the Rust and Spring fixtures. It also requires that every category has some plugin's construct.
 
 ## From files to elements
 
@@ -252,16 +253,32 @@ How Kotlin answers:
 
 ### Layout
 
-No Gradle is run. A module is every project that `settings.gradle(.kts)` includes and every directory with a build file.
+No Gradle and no Maven is run. A module is every project that `settings.gradle(.kts)` includes, every directory with a
+build file and every directory with a `pom.xml`; modules nest by directory. A directory is one module: where both tools
+build it, it is a `jvm.gradle_module` with its Gradle name, and a directory with a pom alone is a `jvm.maven_module`.
 What a settings file computes, and what it changes in ways that are not read (`includeFlat`, `settings.include`, lists,
 `apply from`), is listed as unread with its file and line. At most 4,000 projects of one file and 32 parts of one project
-path are taken.
+path are taken. Everything unread is counted; the list holds at most 100 lines of one pom and 1,000 entries in all, the
+last of which then says how many more there are.
 
-A source set is `src/<name>/kotlin` or `src/<name>/java` of a module. `test`, `*Test`, `*Tests`, `*-test` and `test`
-before a capital (`testFixtures`) are test sets, and everything under `src/<test set>/` is test code. Other files of a
-module are its loose sources, and a file outside every module is in loose sources at the top. Whether a loose file is
-test code is unknown: it counts as production code, and the assembly says how many there are. Build and settings files
-inside sources or resources are data.
+A Maven module is named by its own `project/artifactId`, never its parent's, and by its directory when there is none or
+the pom is too large to be read. An `artifactId` or `<module>` that needs a property, uses an entity other than the five
+predefined and the numbered ones, or holds a character that cannot be seen or that reorders text is unread, and so is an
+`artifactId` over 256 bytes. Nothing is inherited from a parent pom. `<modules>`, those of every profile included, only
+serve to report, since every pom makes its module by itself: unread is a module that is absolute, leaves the repository,
+names a directory without a pom, or names a project file other than `pom.xml` (the file is not read and makes no
+module). A `sourceDirectory` outside `src/<name>/java` or `src/<name>/kotlin` is unread too, and so is a
+`testSourceDirectory` outside the `java` or `kotlin` of a test set; `${basedir}` and `${project.basedir}` at the start of
+either are understood. A pom that declares a document type, nests more than 64 elements or is not a whole `<project>`
+document is not read at all. A value over 1,024 bytes is unread, and at most 4,000 modules of one pom are taken.
+
+A source set is `src/<name>/kotlin` or `src/<name>/java` of a module. `test`, `it`, `*Test`, `*Tests`, `*-test` and
+`test` before a capital (`testFixtures`) are test sets, and everything under `src/<test set>/` is test code. `src/it`
+counts as one only where `java`, `kotlin`, `groovy` or `resources` follows, since `it` also starts a package. Other files
+of a module are its loose sources, and a file outside every module is in loose sources at the top. Whether a loose file
+is test code is unknown: it counts as production code, and the assembly says how many there are. Build files, settings
+files and poms inside sources or resources are data, and so is every pom below `src/it/`, where Maven's invoker plugin
+keeps its projects.
 
 **The `ecma` platform** runs no package manager either. A package is a directory with a `package.json` that has a source
 file somewhere below it, outside `node_modules`; a package inside another is held by it. Every directory with a source file
@@ -678,9 +695,10 @@ It declares no dependency kinds.
 
 | Kind | Category | Sits in | Also |
 |---|---|---|---|
-| `jvm.gradle_module` | Module | top, `jvm.gradle_module` | |
-| `jvm.source_set` | Module | `jvm.gradle_module` | part of its module |
-| `jvm.loose_sources` | Module | top, `jvm.gradle_module` (files outside any source set) | part of its module |
+| `jvm.gradle_module` | Module | top, `jvm.gradle_module`, `jvm.maven_module` | |
+| `jvm.maven_module` | Module | top, `jvm.gradle_module`, `jvm.maven_module` | |
+| `jvm.source_set` | Module | `jvm.gradle_module`, `jvm.maven_module` | part of its module |
+| `jvm.loose_sources` | Module | top, `jvm.gradle_module`, `jvm.maven_module` (files outside any source set) | part of its module |
 | `jvm.package` | Namespace | `jvm.source_set`, `jvm.loose_sources` | |
 | `jvm.external_group` | Module | top (external packages that share their first two name parts) | external |
 | `jvm.external_package` | Namespace | `jvm.external_group` | external |
@@ -815,11 +833,14 @@ does. All ids start with `typescript.`. **Code** is a function, method, construc
 An import of a style sheet, a picture or a data file is no dependency, since no element stands for it, and what it brings
 counts as a local.
 
-**Constructs of a flow** (`lang/typescript/flow.blood`): `if`, an `else if` and `else` as in Kotlin; `? :` is a branch with
-an otherwise; `switch` and each `case`; every loop; `catch`; `break` and `continue` with a label; `&&` and `||`
+**Constructs of a flow** (`lang/typescript/flow.blood`): `if`, an `else if` and `else` as in Kotlin; `? :` is a
+branch; `switch` and each `case`; every loop; `catch`; `break` and `continue` with a label; `&&` and `||`
 operators; functions written in place are passed functions. `??`, `?.`, `try`, `finally` and `default` report nothing.
 
-### `java`: test data only, builds on `jvm`
+### `java`: language, shipped, builds on `jvm`
+
+It reads `.java` files with one grammar: **what a file declares and how hard its code is to follow, and not yet what its
+names mean.**
 
 | Element kinds | Category |
 |---|---|
@@ -827,6 +848,41 @@ operators; functions written in place are passed functions. `??`, `?.`, `try`, `
 | `java.class`, `.interface`, `.enum`, `.record`, `.annotation_type`, `.anonymous_class` | Type |
 | `java.method`, `.constructor`, `.initializer` | Callable |
 | `java.field`, `.enum_constant`, `.record_component` | Value |
+
+A named type can be declared in a file, a type's body, a callable, a field's initialiser and an enum constant's
+arguments or body. An enum constant's body holds fields, methods and initialisers too.
+
+**No dependency kinds yet,** which says that the names of its files are not read:
+
+- Its files count as not read for references (`DEPENDENCIES_NOT_READ`), and what its elements use and are used by is
+  unmeasured, never 0. A package or module that also holds Kotlin shows the numbers of the Kotlin alone.
+- The JVM platform gives Kotlin no sight of it: a name in Kotlin that means something declared in Java is treated as
+  before Java was read, as something from outside.
+
+**What is declared** (`lang/java/declarations.blood`):
+
+- The package, and every import; that one is `static` is not kept. An import with text the grammar could not take, as
+  `import module`, is left out.
+- A record's components are values of the record, and its compact constructor takes them, so that writing it out keeps
+  its key.
+- A field for each declarator. An interface's fields are static and constant.
+- A static and an instance initializer. A class without a name, told apart by the type it is made as.
+- A method of an annotation type, `default` among its words when it has one. `@Override` is a word too.
+- A comment before the first declaration, `@Generated` on the package or on a declaration mark generated code.
+- Nothing for a lambda, a method reference, a local, a parameter, a pattern or the directives of a `module-info.java`. A
+  method written directly in a file is not declared.
+
+**What the grammar does not take,** which leaves the file faulty: an escape as a letter of a name (the name is cut),
+statements before `super(..)` or `this(..)`, `import module`, and an annotation before the `...` of a variadic parameter
+(the method is told without parameters).
+
+**Constructs of a flow** (`lang/java/flow.blood`): `if`, an `else if` and `else` as in Kotlin, a label before the second
+`if` changing nothing; `? :` is a branch; `switch`, and each of its rules and `case` groups but `default` alone (a
+`case x:` that falls through to the next is a case of its own, `case a, b` is one); every loop; `catch`; `break` and
+`continue` with a label; `&&` and `||`; lambdas are passed functions. `try`, `finally`, `synchronized`, `assert`,
+`yield`, a guard and `instanceof` report nothing, and nothing an annotation is given does.
+
+**Planned, and test data until then** (`plugins/fixture_java_tests.blood`):
 
 | Dependency kinds | Category |
 |---|---|
@@ -837,9 +893,6 @@ operators; functions written in place are passed functions. `??`, `?.`, `try`, `
 | `java.calls`, `.instantiates`, `.references_callable` | Call |
 | `java.reads`, `.writes` | Access |
 | `java.annotated_with` | Annotation |
-
-A named type can be declared in a file, a type's body, a callable, a field's initialiser and an enum constant's
-arguments or body. An enum constant's body holds fields, methods and initialisers too.
 
 ### `rust`: test data only, its own root
 

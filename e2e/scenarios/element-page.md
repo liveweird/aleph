@@ -2,7 +2,8 @@
 
 - **Spec**: [tests/element-page.spec.ts](../tests/element-page.spec.ts)
 - **Actors**: the seed administrator, who only reads
-- **Given**: the `shared` repository of [fixtures/repos.sh](../fixtures/repos.sh), indexed, with an `origin` on GitHub
+- **Given**: the `shared` repository of [fixtures/repos.sh](../fixtures/repos.sh), indexed, with an `origin` on GitHub;
+  and `maven`, a Maven build with Java and Kotlin in one package
 
 ## Scenario: from the panel of an element to its own page, and on to what is around it
 
@@ -33,6 +34,14 @@
      and the way to the file's page.
 3. They follow the search for the name.
    - *Expected*: the element list, asked for that name, which nothing matches.
+
+## Scenario: a Java class says what is not known of it
+
+1. They open the page of a Java class that a test and a Kotlin file stand beside.
+   - *Expected*: what it holds and how complex it is; that its dependencies are missing; "not read", not 0, for what it
+     depends on and what uses it.
+2. They open "Used by".
+   - *Expected*: that this is not known, not that nothing uses it.
 
 ## Scenario: skipping to the content keeps the address, and the page is worked by keyboard
 

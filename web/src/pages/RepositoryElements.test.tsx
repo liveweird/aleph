@@ -84,6 +84,8 @@ function renderPage(queryClient?: QueryClient, search = "") {
 
 const table = () => screen.findByRole("table", { name: "Elements" });
 
+const NONE = { exact: 0, container: 0, candidate: 0 };
+
 describe("Elements page", () => {
   beforeEach(() => signInAsUser());
 
@@ -656,15 +658,16 @@ describe("Elements page", () => {
         measures: { rules: 1, fanCounted: false, changesCounted: true, reachCounted: true },
         files: { indexed: 110, syntaxErrors: 4, skipped: 6, noLanguage: 40, withoutReferences: 114 },
       },
-      elements: () => [elementSummary()],
+      elements: () => [elementSummary({ dependsOn: NONE, usedBy: NONE, unresolved: 0, referencesRead: false })],
     });
     const user = userEvent.setup();
     renderPage();
-    await row();
 
     expect(
-      await screen.findByText("Not measured: the references of no file were read. The list counts places instead of elements."),
+      await screen.findByText("Not measured: the references of no file were read, so what uses what is not known."),
     ).toBeInTheDocument();
+    // Used by, Depends on and Unresolved: none of them is 0.
+    await waitFor(async () => expect(within(await row()).getAllByText("not read")).toHaveLength(3));
     expect(screen.queryByText(/Index again/)).not.toBeInTheDocument();
     await user.click(view("Reaches furthest"));
     await waitFor(() => expect(screen.queryByText(/Index again/)).not.toBeInTheDocument());

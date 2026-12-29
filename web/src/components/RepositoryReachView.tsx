@@ -188,6 +188,13 @@ export default function RepositoryReachView({
     if (asked === null) return "reach.noFile";
     return single.data?.measures?.changes?.reaching === undefined ? "measures.notMeasured" : "reach.none";
   };
+  // Among the files that were read for it; what is in the others is not known.
+  const unread = facts.data?.files.withoutReferences ?? 0;
+  const noneSaid = () => {
+    const why = whyNone();
+    if (why !== "reach.noFile" || unread === 0) return t(why);
+    return `${t(why)} ${t("indexing.overview.dependenciesMissing", { value: formatCount(unread, i18n.resolvedLanguage) })}`;
+  };
   const body = () => {
     if (unknown) {
       return (
@@ -200,7 +207,7 @@ export default function RepositoryReachView({
     if (!file) {
       // None is said only where it was counted.
       if (facts.isPending) return <LoadingBlock mih={200} />;
-      return <EmptyState icon={IconTopologyStar3} label={t(whyNone())} />;
+      return <EmptyState icon={IconTopologyStar3} label={noneSaid()} />;
     }
     return <FileReach key={file.id} file={file} revisionId={revision.id} reach={reach.data} error={reach.error} />;
   };

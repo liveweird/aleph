@@ -1,0 +1,555 @@
+/// What one Java file declares, read from its syntax tree alone: types, callables and values with
+/// their neutral properties, the package and the imports. The walk keeps its own stack, because the
+/// tree can be thousands of levels deep. What the names mean is not read yet: a file has no shapes
+/// and no references.
+namespace aleph.lang.java
+
+const FILE_KIND: str = "java.file"
+/// The most values a JVM method can take.
+const MAX_PARAMETERS: u64 = 255
+/// How many of a declaration's words are kept.
+const MAX_WORDS: u64 = 16
+/// How far into a comment the mark of generated code is looked for.
+const HEADER_BYTES: u64 = 2_048
+/// How much of the type an anonymous class is made as tells it from another.
+const MAX_DISCRIMINATOR: u64 = 200
+
+@derive(Copy)
+priv struct Context {
+    /// The declaration around what is read; none for the file.
+    owner: Option<u64>,
+    /// Whether a type written here is local to a body.
+    local: bool,
+}
+
+@derive(Copy)
+priv struct Task {
+    node: u64,
+    context: Context,
+    /// A block written directly in a type's body, which is an instance initializer.
+    initializer: bool,
+}
+
+priv struct Walk {
+    facts: aleph.core.FileFacts,
+    /// For each element kind, the kinds that can hold it.
+    holders: std.BTreeMap<str, Vec<str>>,
+    /// The declaration each node wrote. A field declaration is its first field's, and each further
+    /// declarator its own field's. An anonymous class is written by its body.
+    nodes: std.BTreeMap<u64, u64>,
+    /// What the components of each record make its canonical constructor take.
+    components: std.BTreeMap<u64, Vec<aleph.core.Parameter>>,
+}
+
+priv struct Modified {
+    words: Vec<str>,
+    generated: bool,
+}
+
+/// Reads the declarations of a file. A file the tool did not parse has none, and its status says
+/// so. `source` is the text the tree was made from.
+pub fn extract(
+    symbols: Symbols, path: str, move source: Vec<u8>, move tree: aleph.core.SyntaxTree,
+) -> aleph.core.FileFacts fails { aleph.core.SourceMismatch } {
+    let status = tree.status
+    let unit = Unit.new(symbols, aleph.core.SourceTree.new(move source, move tree)?)
+    let walk = declarations_in(unit, path, status)
+    let facts = walk.facts
+    read_flow(unit, walk.nodes, mut facts)
+    facts
+}
+
+/// Only what a file declares and in which nodes, for a version of the past.
+pub fn declared_in(
+    symbols: Symbols, move source: Vec<u8>, move tree: aleph.core.SyntaxTree,
+) -> aleph.core.DeclaredNodes fails { aleph.core.SourceMismatch } {
+    let status = tree.status
+    let unit = Unit.new(symbols, aleph.core.SourceTree.new(move source, move tree)?)
+    let walk = declarations_in(unit, "", status)
+    aleph.core.DeclaredNodes { declarations: walk.facts.declarations, nodes: walk.nodes }
+}
+
+priv fn declarations_in(unit: Unit, path: str, status: aleph.core.FileStatus) -> Walk {
+    let holders: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new()
+    for k in manifest().element_kinds { holders.insert(k.id.clone(), k.contained_in.clone()) }
+    let walk = Walk {
+        facts: aleph.core.FileFacts {
+            path: path.clone(), file_kind: FILE_KIND, declared_namespace: "", imports: [], declarations: [],
+            lines: unit.lines(), origin: .Written, status,
+        },
+        holders,
+        nodes: std.BTreeMap.new(),
+        components: std.BTreeMap.new(),
+    }
+    let stack: Vec<Task> = []
+    if unit.len() > 0 {
+        stack.push(Task { node: 0, context: Context { owner: .None, local: false }, initializer: false })
+    }
+    while stack.len() > 0 {
+        let task = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        if visit(unit, mut walk, task) is .Some(context) { push_children(unit, task.node, context, mut stack) }
+    }
+    walk
+}
+
+/// Stacks the children so that they are read in document order.
+priv fn push_children(unit: Unit, node: u64, context: Context, mut stack: Vec<Task>) {
+    let body = unit.node(node) is .ClassBody | .EnumBodyDeclarations
+    let children = unit.children(node)
+    let at = children.len()
+    while at > 0 {
+        at -= 1
+        let child = children[at]
+        stack.push(Task { node: child, context, initializer: body && unit.node(child) == .Block })
+    }
+}
+
+/// The declaration that a node writes, or the one around it.
+priv fn written_by(walk: Walk, node: u64, context: Context) -> Option<u64> {
+    if walk.nodes.get_cloned(node) is .Some(i) { .Some(i) } else { context.owner }
+}
+
+/// Reads one node. Returns what holds for its children, or none when they say nothing.
+priv fn visit(unit: Unit, mut walk: Walk, task: Task) -> Option<Context> {
+    let node = task.node
+    let context = task.context
+    if task.initializer { return read_initializer(unit, node, context, "init", mut walk) }
+    match unit.node(node) {
+        .Program => {
+            read_header(unit, node, mut walk)
+            .Some(context)
+        },
+        .PackageDeclaration => {
+            read_package(unit, node, mut walk)
+            .None
+        },
+        .ImportDeclaration => {
+            read_import(unit, node, mut walk)
+            .None
+        },
+        // A module's directives are not read. The rest holds no declaration: what an annotation is
+        // given is a constant, and a type declares nothing.
+        .ModuleDeclaration | .Modifiers | .LineComment | .BlockComment | .TypeParameters | .Superclass
+            | .Interfaces | .Permits | .Throws | .FormalParameters | .TypeIdentifier | .ScopedType
+            | .GenericType | .ArrayType | .AnnotatedType | .PlainType => .None,
+        .ClassDeclaration | .InterfaceDeclaration | .EnumDeclaration | .RecordDeclaration
+            | .AnnotationTypeDeclaration => read_type(unit, node, context, mut walk),
+        .ObjectCreation => {
+            read_anonymous(unit, node, context, mut walk)
+            .Some(context)
+        },
+        // What a class body declares is a member, and no local of the body around it. An anonymous
+        // class is written by its body.
+        .ClassBody => .Some(Context { owner: written_by(walk, node, context), local: false }),
+        .EnumConstant => read_constant(unit, node, context, mut walk),
+        .MethodDeclaration => read_method(unit, node, context, mut walk),
+        .ConstructorDeclaration => read_constructor(unit, node, context, mut walk),
+        .CompactConstructorDeclaration => read_constructor(unit, node, context, mut walk),
+        .ElementDeclaration => {
+            read_element(unit, node, context, mut walk)
+            .None
+        },
+        .FieldDeclaration => read_fields(unit, node, context, mut walk),
+        .VariableDeclarator => .Some(Context { owner: written_by(walk, node, context), local: context.local }),
+        .StaticInitializer => read_initializer(unit, node, context, "static", mut walk),
+        .Lambda => .Some(Context { owner: context.owner, local: true }),
+        _ => .Some(context),
+    }
+}
+
+/// A comment before the first declaration can say that a program wrote the file.
+priv fn read_header(unit: Unit, node: u64, mut walk: Walk) {
+    for child in unit.children(node) {
+        let sort = unit.node(child)
+        if sort is .PackageDeclaration | .ImportDeclaration { continue }
+        if !(sort is .LineComment | .BlockComment) { return }
+        for mark in ["@generated", "DO NOT EDIT", "Do not edit", "Code generated"] {
+            if unit.mentions(child, mark, HEADER_BYTES) { walk.facts.origin = .Generated }
+        }
+    }
+}
+
+/// The package, and what an annotation on it says of the file.
+priv fn read_package(unit: Unit, node: u64, mut walk: Walk) {
+    for child in unit.children(node) {
+        let sort = unit.node(child)
+        if sort == .Annotation && annotation_name(unit, child) == "Generated" { walk.facts.origin = .Generated }
+        if sort is .Identifier | .ScopedIdentifier {
+            walk.facts.declared_namespace = aleph.core.bounded(std.text.join(unit.parts(child), "."), 512)
+        }
+    }
+}
+
+/// An import with text that could not be taken may name something else than what is written, so it
+/// is left out. That one is `static` cannot be said yet.
+priv fn read_import(unit: Unit, node: u64, mut walk: Walk) {
+    if unit.is_broken(node) { return }
+    let path: Vec<str> = []
+    for child in unit.children(node) {
+        if unit.node(child) is .Identifier | .ScopedIdentifier { path = unit.parts(child) }
+    }
+    if path.len() == 0 { return }
+    let is_wildcard = unit.child(node, .Asterisk) is .Some(_)
+    walk.facts.imports.push(aleph.core.Import { path, alias: "", is_wildcard, line: unit.first_line(node) })
+}
+
+/// The last part of an annotation's name.
+priv fn annotation_name(unit: Unit, node: u64) -> str {
+    for child in unit.children(node) {
+        if !(unit.node(child) is .Identifier | .ScopedIdentifier) { continue }
+        let parts = unit.parts(child)
+        if parts.len() > 0 { return parts[parts.len() - 1].clone() }
+    }
+    ""
+}
+
+/// The words of the declaration's `modifiers`, and whether an annotation says a program wrote it.
+/// `@Override` is a word too, as the keyword is in another language of the platform.
+priv fn modifiers_of(unit: Unit, node: u64) -> Modified {
+    let out = Modified { words: [], generated: false }
+    let .Some(list) = unit.child(node, .Modifiers) else { return out }
+    for child in unit.children(list) {
+        let sort = unit.node(child)
+        if sort is .LineComment | .BlockComment { continue }
+        if sort == .Annotation {
+            let name = annotation_name(unit, child)
+            if name == "Generated" { out.generated = true }
+            if name == "Override" && out.words.len() < MAX_WORDS { out.words.push("override") }
+            continue
+        }
+        // A keyword is a leaf. Anything else is text that could not be taken.
+        if unit.after(child) == child + 1 && sort != .Error && out.words.len() < MAX_WORDS {
+            out.words.push(unit.name(child))
+        }
+    }
+    out
+}
+
+priv fn visibility_of(words: Vec<str>, unwritten: aleph.core.Visibility) -> Option<aleph.core.Visibility> {
+    let out = unwritten
+    if words.contains("private") { out = .Private }
+    if words.contains("protected") { out = .Subtypes }
+    if words.contains("public") { out = .Public }
+    .Some(out)
+}
+
+/// The kind of the declaration around, or the file's.
+priv fn kind_of(walk: Walk, owner: Option<u64>) -> str {
+    if owner is .Some(i) { walk.facts.declarations[i].kind.clone() } else { FILE_KIND }
+}
+
+/// Whether a member of the holder is one of an interface or of an annotation type.
+priv fn in_interface(walk: Walk, owner: Option<u64>) -> bool {
+    let kind = kind_of(walk, owner)
+    kind == "java.interface" || kind == "java.annotation_type"
+}
+
+/// What a member without a written visibility has.
+priv fn unwritten_member(walk: Walk, owner: Option<u64>) -> aleph.core.Visibility {
+    if in_interface(walk, owner) { .Public } else { .Namespace }
+}
+
+/// The nearest declaration around that can hold the kind; none when not even the file can. Broken
+/// text can put one declaration where the language allows none of its sort, and a method written
+/// directly in a file has no type to be in.
+priv fn place(walk: Walk, kind: str, owner: Option<u64>) -> Option<Option<u64>> {
+    let .Some(allowed) = walk.holders.get_view(kind) else { return .None }
+    let at = owner
+    loop {
+        if allowed.contains(kind_of(walk, at)) { return .Some(at) }
+        let .Some(i) = at else { return .None }
+        at = walk.facts.declarations[i].parent
+    }
+}
+
+/// Adds a declaration that covers the lines of `node` and is written by `writes`, and returns its
+/// place in the list.
+priv fn declare(
+    unit: Unit, node: u64, writes: u64, context: Context, kind: str, name: str,
+    move signature: aleph.core.Signature, move modified: Modified, properties: aleph.core.Properties,
+    mut walk: Walk,
+) -> Option<u64> {
+    let .Some(parent) = place(walk, kind, context.owner) else { return .None }
+    let origin: aleph.core.Origin = if modified.generated { .Generated } else { walk.facts.origin }
+    let form: aleph.core.Form = if kind == "java.constructor" {
+        .Constructor
+    } else if kind == "java.initializer" {
+        .Initializer
+    } else {
+        .Ordinary
+    }
+    walk.facts.declarations.push(aleph.core.Declaration {
+        kind: kind.clone(), parent, name: name.clone(), signature, modifiers: modified.words, properties, origin,
+        line_start: unit.first_line(node), line_end: unit.last_line(node), form,
+    })
+    let index = walk.facts.declarations.len() - 1
+    if !walk.nodes.contains(writes) { walk.nodes.insert(writes, index) }
+    .Some(index)
+}
+
+/// What holds inside a declaration. A body that nothing can declare, as a method written directly
+/// in a file, is a body all the same: what is in it stays with what is around, and a type in it is local.
+priv fn holding(declared: Option<u64>, context: Context, local: bool) -> Option<Context> {
+    if declared is .Some(i) { return .Some(Context { owner: .Some(i), local }) }
+    .Some(Context { owner: context.owner, local: local || context.local })
+}
+
+priv fn type_parameters_of(unit: Unit, node: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(list) = unit.child(node, .TypeParameters) else { return out }
+    for child in unit.children(list) {
+        if unit.node(child) != .TypeParameter || out.len() >= MAX_PARAMETERS { continue }
+        if unit.child(child, .TypeIdentifier) is .Some(name) { out.push(unit.name(name)) }
+    }
+    out
+}
+
+/// What the type parameters must be, one for each type of a bound.
+priv fn bounds_of(unit: Unit, node: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(list) = unit.child(node, .TypeParameters) else { return out }
+    for child in unit.children(list) {
+        if unit.node(child) != .TypeParameter { continue }
+        let .Some(name) = unit.child(child, .TypeIdentifier) else { continue }
+        let .Some(bound) = unit.child(child, .TypeBound) else { continue }
+        for written in unit.children(bound) {
+            if !is_written_type(unit.node(written)) || out.len() >= MAX_PARAMETERS { continue }
+            out.push("${unit.name(name)}:${unit.type_text(.Some(written), .None)}")
+        }
+    }
+    out
+}
+
+priv fn kind_of_type(node: Node) -> str {
+    match node {
+        .InterfaceDeclaration => "java.interface",
+        .EnumDeclaration => "java.enum",
+        .RecordDeclaration => "java.record",
+        .AnnotationTypeDeclaration => "java.annotation_type",
+        _ => "java.class",
+    }
+}
+
+priv fn read_type(unit: Unit, node: u64, context: Context, mut walk: Walk) -> Option<Context> {
+    let name = unit.own_name(node)
+    if name == "" || !is_type_declaration(unit.node(node)) { return .Some(context) }
+    let kind = kind_of_type(unit.node(node))
+    let modified = modifiers_of(unit, node)
+    let abstractness: aleph.core.Abstractness = if kind == "java.interface" || kind == "java.annotation_type"
+        || modified.words.contains("abstract") {
+        .Abstract
+    } else if kind == "java.enum" || kind == "java.record" || modified.words.contains("final") {
+        .Final
+    } else {
+        .Open
+    }
+    let owner = place(walk, kind, context.owner) ?? .None
+    let unwritten: aleph.core.Visibility = if context.local { .Private } else { unwritten_member(walk, owner) }
+    let properties = aleph.core.Properties {
+        visibility: visibility_of(modified.words, unwritten), abstractness: .Some(abstractness),
+    }
+    let signature = aleph.core.Signature {
+        type_parameters: type_parameters_of(unit, node), receiver: "", parameters: [], result: "",
+        bounds: bounds_of(unit, node),
+    }
+    let declared = declare(unit, node, node, context, kind, name, signature, modified, properties, mut walk)
+    if kind == "java.record" && declared is .Some(i) { read_components(unit, node, i, mut walk) }
+    holding(declared, context, false)
+}
+
+/// The values of a record's header, each a value of the record.
+priv fn read_components(unit: Unit, node: u64, record: u64, mut walk: Walk) {
+    let .Some(list) = unit.child(node, .FormalParameters) else { return }
+    let taken: Vec<aleph.core.Parameter> = []
+    let context = Context { owner: .Some(record), local: false }
+    for child in unit.children(list) {
+        let .Some(value) = parameter_of(unit, child) else { continue }
+        if taken.len() >= MAX_PARAMETERS { break }
+        let written = if value.is_variadic { "${value.type_text}..." } else { value.type_text.clone() }
+        taken.push(value)
+        let name = component_name(unit, child)
+        if name == "" { continue }
+        let properties = aleph.core.Properties {
+            visibility: .Some(.Public), is_mutable: .Some(false), is_static: .Some(false),
+        }
+        let signature = aleph.core.Signature { type_parameters: [], receiver: "", parameters: [], result: written }
+        let _ = declare(
+            unit, child, child, context, "java.record_component", name, signature, modifiers_of(unit, child),
+            properties, mut walk,
+        )
+    }
+    walk.components.insert(record, taken)
+}
+
+/// The name of a parameter, which a variadic one writes in a declarator.
+priv fn component_name(unit: Unit, node: u64) -> str {
+    if unit.node(node) == .FormalParameter { return unit.own_name(node) }
+    let .Some(declarator) = unit.child(node, .VariableDeclarator) else { return "" }
+    unit.own_name(declarator)
+}
+
+/// The value a node of a parameter list takes; none for what is no parameter, as a receiver.
+priv fn parameter_of(unit: Unit, node: u64) -> Option<aleph.core.Parameter> {
+    let sort = unit.node(node)
+    if !(sort is .FormalParameter | .SpreadParameter) { return .None }
+    let is_variadic = sort == .SpreadParameter
+    let holder = node
+    if is_variadic {
+        if unit.child(node, .VariableDeclarator) is .Some(declarator) { holder = declarator }
+    }
+    let type_text = unit.type_text(unit.written_type(node), unit.child(holder, .Dimensions))
+    .Some(aleph.core.Parameter { type_text, has_default: false, is_variadic })
+}
+
+priv fn parameters_of(unit: Unit, node: u64) -> Vec<aleph.core.Parameter> {
+    let out: Vec<aleph.core.Parameter> = []
+    let .Some(list) = unit.child(node, .FormalParameters) else { return out }
+    for child in unit.children(list) {
+        let .Some(value) = parameter_of(unit, child) else { continue }
+        if out.len() < MAX_PARAMETERS { out.push(value) }
+    }
+    out
+}
+
+priv fn read_constant(unit: Unit, node: u64, context: Context, mut walk: Walk) -> Option<Context> {
+    let name = unit.own_name(node)
+    if name == "" { return .Some(context) }
+    let modified = modifiers_of(unit, node)
+    let properties = aleph.core.Properties {
+        visibility: .Some(.Public), is_mutable: .Some(false), is_static: .Some(true),
+    }
+    let declared = declare(
+        unit, node, node, context, "java.enum_constant", name, aleph.core.Signature.none(), modified, properties,
+        mut walk,
+    )
+    holding(declared, context, true)
+}
+
+/// Whether a method can be taken over, from its words and the type that declares it.
+priv fn method_abstractness(walk: Walk, owner: Option<u64>, words: Vec<str>, has_body: bool) -> aleph.core.Abstractness {
+    if words.contains("abstract") || (in_interface(walk, owner) && !has_body) { return .Abstract }
+    if words.contains("final") || words.contains("private") || words.contains("static") { return .Final }
+    let .Some(i) = owner else { return .Open }
+    // The body of an enum constant is that of a class nothing can extend.
+    if walk.facts.declarations[i].kind == "java.enum_constant" { return .Final }
+    if walk.facts.declarations[i].properties.abstractness == .Some(.Final) { .Final } else { .Open }
+}
+
+priv fn read_method(unit: Unit, node: u64, context: Context, mut walk: Walk) -> Option<Context> {
+    let name = unit.own_name(node)
+    if name == "" { return .Some(context) }
+    let modified = modifiers_of(unit, node)
+    let signature = aleph.core.Signature {
+        type_parameters: type_parameters_of(unit, node), receiver: "", parameters: parameters_of(unit, node),
+        result: unit.type_text(unit.written_type(node), unit.child(node, .Dimensions)), bounds: bounds_of(unit, node),
+    }
+    let owner = place(walk, "java.method", context.owner) ?? .None
+    let has_body = unit.child(node, .Block) is .Some(_)
+    let properties = aleph.core.Properties {
+        visibility: visibility_of(modified.words, unwritten_member(walk, owner)),
+        abstractness: .Some(method_abstractness(walk, owner, modified.words, has_body)),
+        is_static: .Some(modified.words.contains("static")),
+    }
+    let declared = declare(unit, node, node, context, "java.method", name, signature, modified, properties, mut walk)
+    holding(declared, context, true)
+}
+
+/// A constructor. The compact one of a record takes the record's components, so that writing it out
+/// keeps its key.
+priv fn read_constructor(unit: Unit, node: u64, context: Context, mut walk: Walk) -> Option<Context> {
+    let name = unit.own_name(node)
+    if name == "" { return .Some(context) }
+    let modified = modifiers_of(unit, node)
+    let owner = place(walk, "java.constructor", context.owner) ?? .None
+    let parameters: Vec<aleph.core.Parameter> = []
+    if unit.node(node) == .CompactConstructorDeclaration {
+        if modified.words.len() < MAX_WORDS { modified.words.push("compact") }
+        // Java allows one. A file can hold many, and each would take a copy of them all.
+        if owner is .Some(i) { parameters = walk.components.remove(i) ?? [] }
+    } else {
+        parameters = parameters_of(unit, node)
+    }
+    let unwritten: aleph.core.Visibility = if kind_of(walk, owner) == "java.enum" { .Private } else { .Namespace }
+    let properties = aleph.core.Properties { visibility: visibility_of(modified.words, unwritten) }
+    let signature = aleph.core.Signature {
+        type_parameters: type_parameters_of(unit, node), receiver: "", parameters, result: "",
+        bounds: bounds_of(unit, node),
+    }
+    let declared = declare(
+        unit, node, node, context, "java.constructor", name, signature, modified, properties, mut walk,
+    )
+    holding(declared, context, true)
+}
+
+/// An element of an annotation type: a method that only an annotation gives a value to.
+priv fn read_element(unit: Unit, node: u64, context: Context, mut walk: Walk) {
+    let name = unit.own_name(node)
+    if name == "" { return }
+    let modified = modifiers_of(unit, node)
+    if unit.child(node, .DefaultWord) is .Some(_) && modified.words.len() < MAX_WORDS { modified.words.push("default") }
+    let properties = aleph.core.Properties {
+        visibility: .Some(.Public), abstractness: .Some(.Abstract), is_static: .Some(false),
+    }
+    let signature = aleph.core.Signature {
+        type_parameters: [], receiver: "", parameters: [],
+        result: unit.type_text(unit.written_type(node), unit.child(node, .Dimensions)),
+    }
+    let _ = declare(unit, node, node, context, "java.method", name, signature, modified, properties, mut walk)
+}
+
+/// A field for each declarator. The declaration is the first one's, so that its annotations and its
+/// type are part of it, and each further declarator is its own field's, with the code it writes.
+priv fn read_fields(unit: Unit, node: u64, context: Context, mut walk: Walk) -> Option<Context> {
+    let modified = modifiers_of(unit, node)
+    let owner = place(walk, "java.field", context.owner) ?? .None
+    // A field of an interface is a constant, whatever is written.
+    let constant = in_interface(walk, owner)
+    let properties = aleph.core.Properties {
+        visibility: visibility_of(modified.words, unwritten_member(walk, owner)),
+        abstractness: .Some(.Final),
+        is_mutable: .Some(!constant && !modified.words.contains("final")),
+        is_static: .Some(constant || modified.words.contains("static")),
+    }
+    let type_text = unit.type_text(unit.written_type(node), .None)
+    let first: Option<u64> = .None
+    for child in unit.children(node) {
+        if unit.node(child) != .VariableDeclarator { continue }
+        let name = unit.own_name(child)
+        if name == "" { continue }
+        let signature = aleph.core.Signature {
+            type_parameters: [], receiver: "", parameters: [],
+            result: unit.with_dimensions(type_text, unit.child(child, .Dimensions)),
+        }
+        let words = Modified { words: modified.words.clone(), generated: modified.generated }
+        let writes = if first is .None { node } else { child }
+        let declared = declare(unit, node, writes, context, "java.field", name, signature, words, properties, mut walk)
+        if first is .None { first = declared }
+    }
+    holding(first, context, true)
+}
+
+priv fn read_initializer(unit: Unit, node: u64, context: Context, name: str, mut walk: Walk) -> Option<Context> {
+    let declared = declare(
+        unit, node, node, context, "java.initializer", name, aleph.core.Signature.none(),
+        Modified { words: [], generated: false }, aleph.core.Properties {}, mut walk,
+    )
+    // Two instance initializers are numbered; the class's own is told from them.
+    if name == "static" && declared is .Some(i) { walk.facts.declarations[i].discriminator = "static" }
+    holding(declared, context, true)
+}
+
+/// The class written after `new` with a body. What is passed to its constructor is evaluated where it
+/// is made and stays with the declaration there, so it is the body that writes the class.
+priv fn read_anonymous(unit: Unit, node: u64, context: Context, mut walk: Walk) {
+    let .Some(body) = unit.child(node, .ClassBody) else { return }
+    let properties = aleph.core.Properties { visibility: .Some(.Private), abstractness: .Some(.Final) }
+    let declared = declare(
+        unit, node, body, context, "java.anonymous_class", "", aleph.core.Signature.none(),
+        Modified { words: [], generated: false }, properties, mut walk,
+    )
+    if declared is .Some(i) {
+        let written = unit.type_text(unit.written_type(node), .None)
+        walk.facts.declarations[i].discriminator = aleph.core.bounded(written, MAX_DISCRIMINATOR)
+    }
+}

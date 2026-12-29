@@ -100,14 +100,16 @@ priv const IMPORT: u8 = 2u8
 priv const NAME: u8 = 4u8
 priv const DECLARES: u8 = 8u8
 priv const VERBATIM: u8 = 16u8
+priv const DECLARING: u8 = 32u8
 
 /// Fails with a name the grammar does not have: another grammar would give wrong answers in silence.
 pub fn ChangeSymbols.new(grammar: Grammar, words: ChangeWords, plugin: Plugin) -> Result<ChangeSymbols, str> {
     let roles: Vec<u8> = []
     for _ in 0..grammar.size() { roles.push(0u8) }
+    let declaring = if words.declaring.len() == 0 { words.names.clone() } else { words.declaring.clone() }
     let lists: Vec<(Vec<str>, u8)> = [
         (words.comments.clone(), COMMENT), (words.imports.clone(), IMPORT), (words.names.clone(), NAME),
-        (words.declares.clone(), DECLARES), (words.verbatim.clone(), VERBATIM),
+        (words.declares.clone(), DECLARES), (words.verbatim.clone(), VERBATIM), (move declaring, DECLARING),
     ]
     for (names, role) in lists {
         for name in names {
@@ -322,24 +324,24 @@ priv fn name_leaf(symbols: ChangeSymbols, tree: SyntaxTree, i: u64) -> Option<u6
     let inner: Option<u64> = .None
     let child = i + 1
     while child < tree.after(i) {
-        if symbols.has(tree.symbol(child), NAME) { return .Some(child) }
+        if symbols.has(tree.symbol(child), DECLARING) { return .Some(child) }
         if inner is .None && symbols.has(tree.symbol(child), DECLARES) { inner = .Some(child) }
         child = tree.after(child)
     }
     let .Some(node) = inner else { return .None }
     child = node + 1
     while child < tree.after(node) {
-        if symbols.has(tree.symbol(child), NAME) { return .Some(child) }
+        if symbols.has(tree.symbol(child), DECLARING) { return .Some(child) }
         child = tree.after(child)
     }
     .None
 }
 
-/// The first name directly in node `i`.
+/// The first name directly in node `i` that can be what it declares.
 priv fn declared_name(symbols: ChangeSymbols, source: [u8], tree: SyntaxTree, i: u64) -> Option<str> {
     let child = i + 1
     while child < tree.after(i) {
-        if symbols.has(tree.symbol(child), NAME) {
+        if symbols.has(tree.symbol(child), DECLARING) {
             let start = tree.start(child)
             let end = tree.end(child)
             if end > source.len() || start > end { return .None }

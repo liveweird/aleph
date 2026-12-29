@@ -1,0 +1,509 @@
+namespace aleph.lang.java
+
+/// The corpus is beside this package; a test starts in the workspace root.
+priv const CORPUS: str = "pkg/aleph/lang/java/testdata"
+
+priv const FILES: [str; 26] = [
+    "annotations", "anonymous", "broken", "change_base", "change_code", "change_comments", "change_imports",
+    "change_layout", "change_names", "change_other", "change_text", "change_type", "enums", "flow", "generated",
+    "generated_annotation", "initializers", "kinds", "members", "modern", "module-info", "package-info", "records",
+    "reformatted", "repeated", "signatures",
+]
+
+/// The facts of one corpus file, from the stream the parser wrote for it.
+priv fn sample(name: str) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
+} { read_as(name, 0)? }
+
+/// As `sample`, with every node given the symbol so many places further: a tree the grammar never makes.
+priv fn read_as(name: str, step: u64) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
+} {
+    let source = std.sys.Fs.read("$CORPUS/corpus/${name}.java")?
+    let stream = std.sys.Fs.read("$CORPUS/golden/header.syntax")?
+    for b in std.sys.Fs.read("$CORPUS/golden/${name}.syntax")? { stream.push(b) }
+    let text = shuffled(stream, step)
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, source.len())
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    let done: Vec<aleph.core.SyntaxTree> = []
+    let bytes: [u8] = text
+    reader.push(bytes, mut done)?
+    reader.finish()?
+    let symbols = Symbols.new(reader.grammar)?
+    let tree = done.pop()?
+    extract(symbols, "${name}.java", move source, move tree)?
+}
+
+priv fn shuffled(stream: Vec<u8>, step: u64) -> str {
+    let whole = std.text.from_utf8_lossy(stream.view_of())
+    if step == 0 { return whole }
+    let out: Vec<str> = []
+    for line in whole.split("\n") {
+        let cells = line.split("\t")
+        if cells.len() < 3 || cells[0] != "N" {
+            out.push(line.clone())
+            continue
+        }
+        let symbol = std.text.parse_u64(cells[2]) ?? 0
+        if symbol != 65535 { let _ = cells.replace(2, "${(symbol + step) % 321}") ?? "" }
+        out.push(std.text.join(cells, "\t"))
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn written(signature: aleph.core.Signature) -> str {
+    let out = ""
+    if signature.type_parameters.len() > 0 { out.push("<${std.text.join(signature.type_parameters, ",")}>") }
+    if signature.parameters.len() > 0 {
+        let values: Vec<str> = []
+        for p in signature.parameters {
+            let many = if p.is_variadic { "..." } else { "" }
+            values.push("$many${p.type_text}")
+        }
+        out.push(" (${std.text.join(values, "; ")})")
+    }
+    if signature.result != "" { out.push(" : ${signature.result}") }
+    if signature.bounds.len() > 0 { out.push(" where ${std.text.join(signature.bounds, ",")}") }
+    out
+}
+
+/// `lines kind name(detail) < holder [properties] {modifiers}`, one row for each declaration.
+priv fn rows(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in facts.declarations {
+        let holder = if d.parent is .Some(p) { facts.declarations[p].name.clone() } else { "" }
+        let cells: Vec<str> = []
+        if d.properties.visibility is .Some(v) { cells.push("$v".replace("Visibility.", "")) }
+        if d.properties.abstractness is .Some(a) { cells.push("$a".replace("Abstractness.", "")) }
+        if d.properties.is_mutable is .Some(m) { cells.push(if m { "Var" } else { "Val" }) }
+        if d.properties.is_static == .Some(true) { cells.push("Static") }
+        if d.origin is .Generated { cells.push("Generated") }
+        let words = if d.modifiers.len() > 0 { " {${std.text.join(d.modifiers, " ")}}" } else { "" }
+        let apart = if d.discriminator != "" { " ^${d.discriminator}" } else { "" }
+        let kind = d.kind.replace("java.", "")
+        out.push("${d.line_start}-${d.line_end} $kind ${d.name}${written(d.signature)} < $holder [${std.text.join(cells, " ")}]$words$apart")
+    }
+    out
+}
+
+priv fn import_rows(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in facts.imports {
+        let star = if i.is_wildcard { ".*" } else { "" }
+        out.push("${i.line} ${std.text.join(i.path, ".")}$star")
+    }
+    out
+}
+
+priv fn findings(facts: aleph.core.FileFacts) -> Vec<str> { aleph.core.check_file([manifest()], facts) }
+
+test "types, callables and values of every kind are read with what they say of themselves" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("kinds")?
+        assert findings(facts) == []
+        assert facts.file_kind == "java.file" && facts.declared_namespace == "shop.orders"
+        assert rows(facts) == [
+            "9-28 class Order <  [Public Open] {public}",
+            "10-12 initializer static < Order [] ^static",
+            "14-14 field lines : List<String> < Order [Private Final Val] {private final}",
+            "16-18 constructor Order (List<String>) < Order [Public] {public}",
+            "20-27 method total : String < Order [Namespace Open]",
+            "21-25 anonymous_class  < total [Private Final] ^Runnable",
+            "22-24 method run : void <  [Public Final] {override public}",
+            "30-32 interface Port <  [Namespace Abstract]",
+            "31-31 method send (Order) : void < Port [Public Abstract]",
+            "34-36 enum Status <  [Namespace Final]",
+            "35-35 enum_constant OPEN < Status [Public Val Static]",
+            "38-39 record Line <  [Namespace Final]",
+            "38-38 record_component item : String < Line [Public Val]",
+            "41-42 annotation_type Audited <  [Namespace Abstract]",
+        ]
+        assert import_rows(facts) == [
+            "4 java.util.List", "5 java.util.*", "6 java.util.Objects.requireNonNull", "7 shop.money.Money.*",
+        ]
+    }
+}
+
+test "visibility, abstractness and what can change follow what is written and the holder" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("members")?
+        assert findings(facts) == []
+        assert rows(facts) == [
+            "4-68 class Account <  [Public Abstract] {public abstract}",
+            "5-5 field LIMIT : int < Account [Public Final Val Static] {public static final}",
+            "6-6 field counter : long < Account [Subtypes Final Var] {protected}",
+            "7-7 field a : int[] < Account [Private Final Var] {private}",
+            "7-7 field b : int[][] < Account [Private Final Var] {private}",
+            "8-8 field name : String < Account [Namespace Final Var]",
+            "8-8 field label : String < Account [Namespace Final Var]",
+            "9-9 field shared : Object < Account [Namespace Final Var Static] {volatile static}",
+            "11-11 method close : void < Account [Public Abstract] {public abstract}",
+            "13-14 method open : void < Account [Subtypes Open] {protected}",
+            "16-17 method seal : void < Account [Namespace Final] {final}",
+            "19-20 method hide : void < Account [Private Final] {private}",
+            "22-23 method make : void < Account [Namespace Final Static] {static}",
+            "25-25 method touch : void < Account [Namespace Open] {native}",
+            "27-30 method toString : String < Account [Public Open] {override public}",
+            "32-51 interface Port < Account [Namespace Abstract]",
+            "33-33 field MAX : int < Port [Public Final Val Static]",
+            "33-33 field MIN : int < Port [Public Final Val Static]",
+            "35-35 method send : void < Port [Public Abstract]",
+            "37-38 method retry : void < Port [Public Open] {default}",
+            "40-42 method none : Port < Port [Public Final Static] {static}",
+            "44-45 method log : void < Port [Private Final] {private}",
+            "47-50 class Helper < Port [Public Open]",
+            "48-49 method help : void < Helper [Namespace Open]",
+            "53-56 class Sealed < Account [Public Final] {public static final}",
+            "54-55 method stay : void < Sealed [Namespace Final]",
+            "58-64 record Pair < Account [Namespace Final]",
+            "58-58 record_component left : int < Pair [Public Val]",
+            "58-58 record_component right : int < Pair [Public Val]",
+            "59-59 field count : int < Pair [Namespace Final Var Static] {static}",
+            "61-63 method sum : int < Pair [Namespace Final]",
+            "66-67 class Inner < Account [Private Open] {private}",
+            "70-73 class Plain <  [Namespace Open]",
+            "71-72 method run : void < Plain [Namespace Open]",
+        ]
+    }
+}
+
+test "signatures keep type parameters, bounds, variadics and the dimensions written after a name" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("signatures")?
+        assert findings(facts) == []
+        let found: Vec<str> = []
+        for d in facts.declarations { found.push("${d.name}${written(d.signature)}") }
+        assert found == [
+            "Signatures<K,V> where V:Number,V:Comparable<V>", "ids : int[]", "rows : int[][]", "Signatures",
+            "Signatures<T> (T; K)", "send (String) : void", "send (String; int) : void", "send (...String) : void",
+            "sum (int[]) : int", "sum (int; int[]) : int", "ends : int[][]",
+            "largest<T> (List<? extends T>) : T where T:Comparable<T>",
+            // The receiver is no parameter.
+            "take (String; java.util.List<String>; Map<K, ? super V>) : void", "receive (int) : void",
+            "entries (...Class<?>) : Map.Entry<K, V>[]",
+        ]
+    }
+}
+
+test "a record has its components, and its compact constructor takes them" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("records")?
+        assert findings(facts) == []
+        assert rows(facts) == [
+            "5-30 record Money <  [Public Final] {public}",
+            "5-5 record_component cents : long < Money [Public Val]",
+            "5-5 record_component currency : String < Money [Public Val]",
+            "6-6 field ZERO : Money < Money [Public Final Val Static] {public static final}",
+            "8-12 constructor Money (long; String) < Money [Public] {public compact}",
+            "14-16 constructor Money (long) < Money [Public] {public}",
+            "18-20 method cents : long < Money [Public Final] {public}",
+            "22-24 method compareTo (Money) : int < Money [Public Final] {public}",
+            "26-29 record Rate<T> < Money [Public Final] {public}",
+            "26-26 record_component unit : T < Rate [Public Val]",
+            "26-26 record_component steps : int... < Rate [Public Val]",
+            "27-28 constructor Rate (T; ...int) < Rate [Namespace] {compact}",
+            "32-37 record Explicit <  [Namespace Final]",
+            "32-32 record_component names : List<String> < Explicit [Public Val]",
+            "32-32 record_component count : int[] < Explicit [Public Val]",
+            "33-36 constructor Explicit (List<String>; int[]) < Explicit [Namespace]",
+        ]
+    }
+}
+
+test "what a file repeats is kept short: one compact constructor takes the components, and names share a type" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("repeated")?
+        assert findings(facts) == []
+        let found: Vec<str> = []
+        for d in facts.declarations { found.push("${d.name}${written(d.signature)}") }
+        assert found == [
+            "Pair", "left : int", "right : String", "Pair (int; String)", "Pair", "Many",
+            "first : java.util.Map<String, int[]>", "second : java.util.Map<String, int[]>[]",
+            "third : java.util.Map<String, int[]>[][]",
+        ]
+    }
+}
+
+test "an enum has its constants, and the body of one holds members" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("enums")?
+        assert findings(facts) == []
+        assert rows(facts) == [
+            "3-30 enum Color <  [Namespace Final]",
+            "4-4 enum_constant RED < Color [Public Val Static]",
+            "5-16 enum_constant GREEN < Color [Public Val Static]",
+            "6-6 field extra : int < GREEN [Private Final Var] {private}",
+            "8-10 initializer init < GREEN []",
+            "12-15 method code : int < GREEN [Namespace Final] {override}",
+            "17-19 enum_constant BLUE < Color [Public Val Static]",
+            "21-21 field code : int < Color [Private Final Val] {private final}",
+            "23-25 constructor Color (int) < Color [Private]",
+            "27-29 method code : int < Color [Namespace Final]",
+        ]
+    }
+}
+
+test "classes without a name and local types are told apart by what holds them" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("anonymous")?
+        assert findings(facts) == []
+        assert rows(facts) == [
+            "5-56 class Makers <  [Namespace Open]",
+            "6-10 field kept : Runnable < Makers [Private Final Val] {private final}",
+            "6-10 anonymous_class  < kept [Private Final] ^Runnable",
+            "7-9 method run : void <  [Public Final] {override public}",
+            "12-39 method build (Outer) : void < Makers [Namespace Open]",
+            "13-16 anonymous_class  < build [Private Final] ^Runnable",
+            "14-15 method run : void <  [Public Final] {public}",
+            "17-20 anonymous_class  < build [Private Final] ^Runnable",
+            "18-19 method run : void <  [Public Final] {public}",
+            "21-23 anonymous_class  < build [Private Final] ^Inner<String>",
+            "22-22 field count : int <  [Namespace Final Var]",
+            "24-27 anonymous_class  < build [Private Final] ^Object",
+            "25-26 class Held <  [Namespace Open]",
+            "28-31 class Local < build [Private Open]",
+            "29-30 method go : void < Local [Namespace Open]",
+            "32-33 record Pair < build [Private Final]",
+            "32-32 record_component a : int < Pair [Public Val]",
+            "34-36 enum Mode < build [Private Final]",
+            "35-35 enum_constant ON < Mode [Public Val Static]",
+            "37-38 interface Step < build [Private Abstract]",
+            "41-44 field chosen : Runnable < Makers [Namespace Final Var]",
+            "42-43 class InField < chosen [Private Open]",
+            "46-55 enum Kind < Makers [Namespace Final]",
+            "47-51 enum_constant ONE < Kind [Public Val Static]",
+            "47-51 anonymous_class  < ONE [Private Final] ^Object",
+            "48-50 method toString : String <  [Public Final] {public}",
+            "53-54 constructor Kind (Object) < Kind [Private]",
+        ]
+        // What a lambda declares is marked, and what is inside that is not again.
+        let marked: Vec<str> = []
+        for d in facts.declarations { if d.in_passed_function { marked.push(d.name.clone()) } }
+        assert marked == ["", "InField"]
+    }
+}
+
+test "static and instance initializers are declarations, in document order" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("initializers")?
+        assert findings(facts) == []
+        assert rows(facts) == [
+            "3-34 class Loaded <  [Namespace Open]",
+            "4-4 field first : int < Loaded [Namespace Final Var Static] {static}",
+            "5-5 field second : int < Loaded [Namespace Final Var Static] {static}",
+            "7-9 initializer static < Loaded [] ^static",
+            "11-13 initializer static < Loaded [] ^static",
+            "15-15 field third : int < Loaded [Namespace Final Var]",
+            "17-19 initializer init < Loaded []",
+            "21-25 initializer init < Loaded []",
+            "27-29 constructor Loaded < Loaded [Namespace]",
+            "31-33 constructor Loaded (int) < Loaded [Namespace]",
+        ]
+    }
+}
+
+test "an annotation type has methods, and what an annotation is given declares nothing" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("annotations")?
+        assert findings(facts) == []
+        assert rows(facts) == [
+            "6-21 annotation_type Route <  [Public Abstract] {public}",
+            "8-8 field SEPARATOR : String < Route [Public Final Val Static]",
+            "10-10 method value : String < Route [Public Abstract]",
+            "12-12 method methods : String[] < Route [Public Abstract] {default}",
+            "14-14 method limit : int < Route [Public Abstract] {default}",
+            "16-16 method handlers : Class<?>[][] < Route [Public Abstract] {default}",
+            "18-20 annotation_type Check < Route [Public Abstract]",
+            "19-19 method strict : boolean < Check [Public Abstract] {default}",
+            "23-28 class Handler <  [Namespace Open]",
+            "25-27 method handle (String) : void < Handler [Namespace Open]",
+        ]
+        // Not one of the ternaries and operators that annotations are given is a construct.
+        assert facts.flow.len() == 0
+    }
+}
+
+test "sealed types, records and patterns of modern Java are read" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("modern")?
+        assert facts.status == .Parsed && findings(facts) == []
+        let found = rows(facts)
+        for expected in [
+            "3-4 interface Shape <  [Namespace Abstract] {sealed}",
+            "12-13 class Square <  [Namespace Final] {final}",
+            "15-16 class Freeform <  [Namespace Open] {non-sealed}",
+            "24-28 field FRAME : String < Drawer [Namespace Final Val Static] {static final}",
+            "30-39 method weigh (Shape) : int < Drawer [Namespace Open]",
+        ] {
+            assert "$expected: ${found.contains(expected)}" == "$expected: true"
+        }
+        // Nothing that a pattern binds is an element.
+        assert found.len() == 15
+    }
+}
+
+test "a header comment marks a whole file as generated, and an annotation one declaration" {
+    provide { std.sys.SystemFs } {
+        let whole = sample("generated")?
+        assert whole.origin == .Generated
+        for d in whole.declarations { assert d.origin == .Generated }
+        let marked: Vec<str> = []
+        let mixed = sample("generated_annotation")?
+        assert mixed.origin == .Written
+        for d in mixed.declarations { if d.origin == .Generated { marked.push(d.name.clone()) } }
+        assert marked == ["Made", "count", "build"]
+        // The annotation of a package marks the file, which declares nothing.
+        let package = sample("package-info")?
+        assert package.origin == .Generated && package.declared_namespace == "shop.goods" && package.declarations.len() == 0
+    }
+}
+
+test "the directives of a module are not read" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("module-info")?
+        assert facts.status == .Parsed && findings(facts) == []
+        assert facts.declarations.len() == 0 && facts.imports.len() == 0 && facts.declared_namespace == ""
+    }
+}
+
+test "text the grammar cannot take keeps what can be read, and the file says so" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("broken")?
+        assert facts.status == .Faulty && findings(facts) == []
+        assert rows(facts) == [
+            // A method written directly in a file has no type to be in; a type in it is local.
+            "7-8 class Held <  [Private Open]",
+            "12-30 class Broken <  [Namespace Open]",
+            // The grammar does not take an escape in a name, a statement before `super`, or an
+            // annotation before `...`: the name and the parameters are cut, in a file that is faulty.
+            "13-13 field ob : int < Broken [Namespace Final Var]",
+            "15-18 constructor Broken (int) < Broken [Namespace]",
+            "20-21 method send : void < Broken [Namespace Open]",
+            "23-26 method missing : int < Broken [Namespace Open]",
+            "28-29 method after : void < Broken [Namespace Open]",
+            "32-33 class Unclosed <  [Namespace Open]",
+            "33-33 method last : void < Unclosed [Namespace Open]",
+        ]
+        // `import module` is not the import of a package of that name.
+        assert import_rows(facts) == ["3 java.util.List"]
+    }
+}
+
+priv fn keys_of(name: str) -> Vec<str> needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
+} {
+    aleph.core.declaration_keys(aleph.core.categories_of([manifest()]), sample(name)?.declarations)
+}
+
+// History follows elements by these: a change here renames rows in every stored revision.
+test "the keys of the corpus are pinned" {
+    provide { std.sys.SystemFs } {
+        assert keys_of("kinds")? == [
+            "type:Order", "type:Order|initializer:^static", "type:Order|value:lines",
+            "type:Order|constructor:(List<String>)", "type:Order|callable:total()",
+            "type:Order|callable:total()|type:^Runnable", "type:Order|callable:total()|type:^Runnable|callable:run()",
+            "type:Port", "type:Port|callable:send(Order)", "type:Status", "type:Status|value:OPEN", "type:Line",
+            "type:Line|value:item", "type:Audited",
+        ]
+        assert keys_of("initializers")? == [
+            "type:Loaded", "type:Loaded|value:first", "type:Loaded|value:second", "type:Loaded|initializer:^static",
+            "type:Loaded|initializer:^static#2", "type:Loaded|value:third", "type:Loaded|initializer:",
+            "type:Loaded|initializer:#2", "type:Loaded|constructor:()", "type:Loaded|constructor:(int)",
+        ]
+        assert keys_of("records")? == [
+            "type:Money", "type:Money|value:cents", "type:Money|value:currency", "type:Money|value:ZERO",
+            "type:Money|constructor:(long,String)", "type:Money|constructor:(long)", "type:Money|callable:cents()",
+            "type:Money|callable:compareTo(Money)", "type:Money|type:Rate", "type:Money|type:Rate|value:unit",
+            "type:Money|type:Rate|value:steps", "type:Money|type:Rate|constructor:(T,int...)", "type:Explicit",
+            "type:Explicit|value:names", "type:Explicit|value:count",
+            "type:Explicit|constructor:(List<String>,int[])",
+        ]
+        let anonymous = keys_of("anonymous")?
+        for expected in [
+            "type:Makers|value:kept|type:^Runnable", "type:Makers|callable:build(Outer)|type:^Runnable",
+            "type:Makers|callable:build(Outer)|type:^Runnable#2|callable:run()",
+            "type:Makers|callable:build(Outer)|type:^Inner<String>|value:count",
+            "type:Makers|type:Kind|value:ONE|type:^Object|callable:toString()",
+        ] {
+            assert "$expected: ${anonymous.contains(expected)}" == "$expected: true"
+        }
+    }
+}
+
+test "laying a file out anew and writing comments changes no key and no signature" {
+    provide { std.sys.SystemFs } {
+        let before = sample("signatures")?
+        let after = sample("reformatted")?
+        assert keys_of("signatures")? == keys_of("reformatted")?
+        assert before.declarations.len() == 15
+        for i in 0..before.declarations.len() {
+            assert written(before.declarations[i].signature) == written(after.declarations[i].signature)
+        }
+    }
+}
+
+test "every element kind of the table but the file is read from the corpus" {
+    provide { std.sys.SystemFs } {
+        let found: std.BTreeSet<str> = std.BTreeSet.new()
+        let facts = sample("kinds")?
+        let _ = found.insert(facts.file_kind.clone())
+        for d in facts.declarations { let _ = found.insert(d.kind.clone()) }
+        for kind in manifest().element_kinds { assert "${kind.id} ${found.contains(kind.id)}" == "${kind.id} true" }
+    }
+}
+
+test "every file of the corpus gives sound facts, and none has a name it refers to" {
+    provide { std.sys.SystemFs } {
+        for name in FILES {
+            let facts = sample(name)?
+            assert "$name ${findings(facts)}" == "$name []"
+            assert facts.references.len() == 0 && facts.shapes.len() == 0 && facts.types.len() == 0
+        }
+    }
+}
+
+test "only the declarations and their nodes are read for a version of the past" {
+    provide { std.sys.SystemFs } {
+        let source = std.sys.Fs.read("$CORPUS/corpus/members.java")?
+        let stream = std.sys.Fs.read("$CORPUS/golden/header.syntax")?
+        for b in std.sys.Fs.read("$CORPUS/golden/members.syntax")? { stream.push(b) }
+        let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+        sizes.insert(1, source.len())
+        let reader = aleph.core.SyntaxReader.new(move sizes)
+        let done: Vec<aleph.core.SyntaxTree> = []
+        reader.push(stream.view_of(), mut done)?
+        let symbols = Symbols.new(reader.grammar)?
+        let tree = done.pop()?
+        let found = declared_in(symbols, move source, move tree)?
+        let whole = sample("members")?
+        assert found.declarations.len() == whole.declarations.len()
+        // Each declaration has a node of its own, the second of two declarators too.
+        assert found.nodes.len() == found.declarations.len()
+    }
+}
+
+test "a file that was not read says so" {
+    provide { std.sys.SystemFs } {
+        let stream = std.sys.Fs.read("$CORPUS/golden/header.syntax")?
+        for b in std.bytes.of_str("F\t1\t10\nE\t1\ttoo_deep\t0\t0\nZ\t1\n") { stream.push(b) }
+        let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+        sizes.insert(1, 10)
+        let reader = aleph.core.SyntaxReader.new(move sizes)
+        let done: Vec<aleph.core.SyntaxTree> = []
+        reader.push(stream.view_of(), mut done)?
+        let symbols = Symbols.new(reader.grammar)?
+        let tree = done.pop()?
+        let source: Vec<u8> = std.bytes.of_str("class A {}")
+        let facts = extract(symbols, "A.java", move source, move tree)?
+        assert facts.status == .TooDeep && facts.declarations.len() == 0 && facts.flow.len() == 0
+    }
+}
+
+test "a tree the grammar would never give is read without a trap, into sound facts" {
+    provide { std.sys.SystemFs } {
+        for name in FILES {
+            for step in 1..24 { assert "$name ${findings(read_as(name, step * 13)?)}" == "$name []" }
+        }
+    }
+}

@@ -40,17 +40,23 @@ function TopElement({
   revisionId,
   query,
   number,
+  known = () => true,
   leads = () => true,
+  unread = 0,
   onOpen,
 }: {
   revisionId: number;
   query: ElementListQuery;
+  /** Whether an element has the measure. Those that were not read come last, so the first lacks it where nothing has it. */
+  known?: (element: ElementSummary) => boolean;
   /** Whether the first of the list answers the question at all: the first of nothing but zeros does not. */
   leads?: (element: ElementSummary) => boolean;
+  /** How many files were left out of the measure, so that none among the others is not none at all. */
+  unread?: number;
   number: (element: ElementSummary) => ReactNode;
   onOpen: (elementId: number) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { data, isError, error } = useQuery({
     queryKey: ["elements", revisionId, "first", query],
     queryFn: () => listElements(revisionId, query),
@@ -58,8 +64,12 @@ function TopElement({
   useRevisionGone(error);
   if (isError) return <Text size="sm">{loadErrorMessage(error, t)}</Text>;
   if (!data) return "…";
-  if (data.items.length === 0 || !leads(data.items[0])) return <NotComputed>{t("measures.answer.none")}</NotComputed>;
-  const element = data.items[0];
+  const element = data.items.at(0);
+  const missing = unread > 0 ? ` ${t("indexing.overview.dependenciesMissing", { value: formatCount(unread, i18n.resolvedLanguage) })}` : "";
+  if (element && !known(element)) return <NotComputed>{`${t("measures.answer.unmeasured")}${missing}`}</NotComputed>;
+  if (!element || !leads(element)) {
+    return <NotComputed>{`${t("measures.answer.none")}${missing}`}</NotComputed>;
+  }
   return (
     <Stack gap={2} align="flex-start">
       <ElementLink element={element} onOpen={onOpen} />
@@ -75,6 +85,7 @@ function TopElement({
 function Questions({ revision, onOpen }: { revision: Revision; onOpen: (elementId: number) => void }) {
   const { t, i18n } = useTranslation();
   const fan = revision.measures?.fanCounted === true;
+  const unread = revision.files.withoutReferences;
 
   const fanNumber = (label: string, way: "fanIn" | "fanOut", possible: "possibleFanIn" | "possibleFanOut") =>
     function number(element: ElementSummary) {
@@ -88,7 +99,16 @@ function Questions({ revision, onOpen }: { revision: Revision; onOpen: (elementI
     };
   const fanAnswer = (name: ElementViewName, number: (element: ElementSummary) => ReactNode) => {
     if (!fan) return <NotComputed>{t(missingGroupLabel(revision))}</NotComputed>;
-    return <TopElement revisionId={revision.id} query={firstOf(name, fan)} number={number} onOpen={onOpen} />;
+    return (
+      <TopElement
+        revisionId={revision.id}
+        query={firstOf(name, fan)}
+        known={({ measures }) => measures?.fan !== undefined}
+        unread={unread}
+        number={number}
+        onOpen={onOpen}
+      />
+    );
   };
 
   const answers: Record<ElementViewName, ReactNode> = {
@@ -135,11 +155,13 @@ function Questions({ revision, onOpen }: { revision: Revision; onOpen: (elementI
     ) : (
       <NotComputed>{t(missingChangesLabel(revision))}</NotComputed>
     ),
-    shared: revision.measures?.reachCounted ? (
+    shared: revision.measures?.reachCounted && fan ? (
       <TopElement
         revisionId={revision.id}
         query={firstOf("shared", fan)}
+        known={({ measures }) => measures?.changes?.reaching !== undefined}
         leads={({ measures }) => measures?.changes?.reaching !== 0}
+        unread={unread}
         onOpen={onOpen}
         number={({ measures }) =>
           measures?.changes?.reaching === undefined
@@ -151,7 +173,7 @@ function Questions({ revision, onOpen }: { revision: Revision; onOpen: (elementI
         }
       />
     ) : (
-      <NotComputed>{t(missingChangesLabel(revision))}</NotComputed>
+      <NotComputed>{t(revision.measures?.reachCounted ? missingGroupLabel(revision) : missingChangesLabel(revision))}</NotComputed>
     ),
   };
 

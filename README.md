@@ -28,7 +28,8 @@ ALEPH_REPOS_DIR=~/Sources make up
 ```
 
 Aleph then lists the repositories it finds there, and you choose which ones to add. Kotlin, TypeScript and
-JavaScript are read today.
+JavaScript are read today. Of Java it reads what each file declares and how hard its code is to follow, and not yet
+what uses what.
 
 | Read | For |
 |---|---|

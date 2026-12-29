@@ -85,7 +85,7 @@ describe("Element drawer", () => {
     const element = elementDetail({ referencesRead: false, dependsOn: none, usedBy: none, unresolved: 0, references: 0 });
     stubApi({
       element: () => jsonResponse(200, element),
-      children: page([elementSummary({ id: 8, name: "Order", dependsOn: none, usedBy: none })]),
+      children: page([elementSummary({ id: 8, name: "Order", dependsOn: none, usedBy: none, referencesRead: false })]),
     });
     const user = userEvent.setup();
     renderWithProviders(<Page />);
@@ -93,13 +93,15 @@ describe("Element drawer", () => {
     const fact = (term: string) => within(drawer).getByText(term, { selector: "dt" }).nextElementSibling;
 
     expect(within(drawer).getByText(/Its dependencies are missing/)).toBeInTheDocument();
-    for (const term of ["Depends on", "Unresolved", "References written inside"]) {
+    for (const term of ["Depends on", "Used by", "Unresolved", "References written inside"]) {
       expect(fact(term)).toHaveTextContent(/^not read$/);
     }
-    // What uses it is written elsewhere.
-    expect(fact("Used by")).toHaveTextContent(/^0$/);
     expect(await within(drawer).findByText(/Not known: the references/)).toBeInTheDocument();
     expect(within(drawer).queryByText(/No dependency on anything outside/)).not.toBeInTheDocument();
+
+    await user.click(within(drawer).getByRole("tab", { name: "Used by" }));
+    expect(await within(drawer).findByText(/Not known: nothing was found to use it/)).toBeInTheDocument();
+    expect(within(drawer).queryByText(/Nothing outside it was found/)).not.toBeInTheDocument();
 
     await user.click(within(drawer).getByRole("tab", { name: "Unresolved" }));
     expect(await within(drawer).findByText(/Not known: the references/)).toBeInTheDocument();
@@ -108,7 +110,35 @@ describe("Element drawer", () => {
     await user.click(within(drawer).getByRole("tab", { name: "Contains" }));
     const contains = await within(drawer).findByRole("list", { name: "Contains" });
     expect(contains).toHaveTextContent("Depends on: not read");
-    expect(contains).toHaveTextContent("Used by: 0");
+    expect(contains).toHaveTextContent("Used by: not read");
+  });
+
+  test("says it of a package that holds only such files, and of each row of one that holds others too", async () => {
+    const none = { exact: 0, container: 0, candidate: 0 };
+    const pack = { kind: "jvm.package", category: "NAMESPACE" as const, dependsOn: none, usedBy: none, unresolved: 0 };
+    const java = elementSummary({ id: 9, name: "Stock.java", dependsOn: none, usedBy: none, referencesRead: false });
+    const kotlin = elementSummary({ id: 8, name: "Labels.kt", dependsOn: none, usedBy: none, referencesRead: true });
+    const answer = { ...elementDetail(), ...pack, size: 4 };
+    let element: unknown = { ...answer, referencesRead: false };
+    stubApi({ element: () => jsonResponse(200, element), children: page([java, kotlin]) });
+    const user = userEvent.setup();
+    const { unmount } = renderWithProviders(<Page />);
+    let drawer = await open();
+    const fact = (term: string) => within(drawer).getByText(term, { selector: "dt" }).nextElementSibling;
+    await waitFor(() => expect(fact("Used by")).toHaveTextContent(/^not read$/));
+    expect(within(drawer).getByText(/Its dependencies are missing/)).toBeInTheDocument();
+    unmount();
+
+    element = { ...answer, referencesRead: true };
+    renderWithProviders(<Page />);
+    drawer = await open();
+    expect(await within(drawer).findByText(/No dependency on anything outside/)).toBeInTheDocument();
+    expect(fact("Used by")).toHaveTextContent(/^0$/);
+    await user.click(within(drawer).getByRole("tab", { name: "Contains" }));
+    const contains = await within(drawer).findByRole("list", { name: "Contains" });
+    const rows = within(contains).getAllByRole("listitem");
+    expect(rows[0]).toHaveTextContent("Used by: not read");
+    expect(rows[1]).toHaveTextContent("Used by: 0");
   });
 
   test("still shows the numbers an element has when its file's references were not read", async () => {

@@ -29,8 +29,9 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Languages and frameworks
 
-- [next] **Add Java as a language.** Enterprise code mixes Java and Kotlin in one repository, so names must
-  resolve in both directions.
+- [next] **Follow what Java names.** Aleph reads what a Java file declares, not what it uses. Names have to resolve in
+  both directions between Java and Kotlin, static imports, inheritance and overloads included. Until then Kotlin takes a
+  Java type of its own repository for one from outside.
 - [next] **Add Spring and Quarkus as framework plugins.** Injection, endpoints, configuration and persistence create
   dependencies that the code does not spell out. Each fact shows the annotation it came from.
 - [new] **Add Ktor as a framework plugin.** The types behind `attributes[Key]` and the handlers are known from the library
@@ -42,6 +43,20 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   must read as generated, not as an error.
 - [new] **Test with a large open-source Spring and Quarkus project.** Limits that look fine on a few hundred files can
   fail on tens of thousands.
+- [new] **Keep what a Java type permits and a method throws.** Neither is stored, and `permits` says who may take a
+  sealed type over.
+- [new] **Read methods that stand directly in a Java file.** A class that is not written has no element, so neither do
+  they; their code counts for the file.
+- [new] **Know more marks of generated Java code.** `Generated from .. by ANTLR` and the like are not known, and
+  Hibernate's `@Generated`, which marks a column, is taken for one.
+- [new] **Read more of a Maven build.** Properties, what a parent pom hands down, other source folders and those
+  `build-helper` adds are not followed. What is seen and not followed is counted.
+- [new] **Take a build of more than 1,000 poms.** They count among the 1,000 build files that are read, and one more
+  fails the job.
+- [new] **Say on the overview what is read of each language.** Of Java it is what a file declares, of Kotlin its names
+  too. Today the page only counts the files without references.
+- [new] **Suggest a kind the repository has.** For the label `class` the query language now names `java.class`, the first
+  in the alphabet, in a Kotlin repository too.
 - [new] **Count the steps of the look for an import from a library that is not read.** It runs once for each implicit
   receiver around a name, and going through the file's wildcard imports spends no steps.
 - [new] **Offer a candidate only from the modules a module depends on.** A name found by its name alone can be in a module
