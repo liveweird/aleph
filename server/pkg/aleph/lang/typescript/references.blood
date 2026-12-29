@@ -56,6 +56,12 @@ priv struct Finder {
     overloaded: std.BTreeSet<str>,
     /// The bindings of which the file shows a type, or a value that comes from the repository.
     shown: std.BTreeSet<u64>,
+    /// The names that the file declares for all of it or imports.
+    of_file: std.BTreeSet<str>,
+    /// By node, whether it stands in a namespace that the file opens more than once; empty where there is none.
+    reopened: Vec<bool>,
+    /// Where the chain that ends at a node starts, for those asked so far.
+    starts: std.BTreeMap<u64, u64>,
     /// The names that are of the repository wherever they are not of a body: the declarations of the file and what
     /// imports by a relative path bring.
     of_repository: std.BTreeSet<str>,
@@ -72,9 +78,11 @@ fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: aleph.c
     let finder = Finder {
         names: names_of(unit, nodes), assets: std.BTreeSet.new(), terms: std.BTreeMap.new(), locals: std.BTreeMap.new(),
         rooted: [], tested: std.BTreeSet.new(), tests_long: false, computed: std.BTreeSet.new(),
-        overloaded: std.BTreeSet.new(), shown: std.BTreeSet.new(), of_repository: std.BTreeSet.new(),
+        overloaded: std.BTreeSet.new(), shown: std.BTreeSet.new(), of_file: std.BTreeSet.new(), reopened: [], starts: std.BTreeMap.new(),
+        of_repository: std.BTreeSet.new(),
     }
-    finder.note_of_repository(facts)
+    finder.note_names(facts)
+    finder.note_reopened(unit)
     for name in computed_types() { let _ = finder.computed.insert(name.clone()) }
     finder.note_tests(unit)
     finder.note_overloads(unit, nodes)
@@ -493,6 +501,8 @@ priv fn initial_value(unit: Unit, node: u64) -> Option<u64> {
 /// The written type of a value, where it is one that is followed: the name of a type, also with arguments, and
 /// with `null` or `undefined` beside it. Gives its place in the types. What it names is for the platform.
 priv fn Finder.written_type(f: Finder, unit: Unit, node: u64, mut facts: aleph.core.FileFacts) -> Option<u64> {
+    // Such a namespace shares what each of its blocks exports, so a name may mean what another block declares.
+    if f.reopened.get_cloned(node) ?? false { return .None }
     let at = node
     if unit.node(at) == .TypeAnnotation { at = part(unit, node, 1)? }
     let nullable = unit.node(at) == .Union
@@ -503,7 +513,9 @@ priv fn Finder.written_type(f: Finder, unit: Unit, node: u64, mut facts: aleph.c
         .TypeName => {
             let own = unit.name(at)
             // A type parameter and a type of a body are not found by the platform.
-            if own == "" || !(f.names.look_up(own, true) is .Free) || f.computed.contains(own) { return .None }
+            if own == "" || !(f.names.look_up(own, true) is .Free) { return .None }
+            // A file that declares or imports the name means its own type, not the computed one of TypeScript.
+            if f.computed.contains(own) && !f.of_file.contains(own) { return .None }
             let name: Vec<str> = [own]
             name
         },
@@ -574,9 +586,9 @@ priv fn Finder.nested_name(f: Finder, unit: Unit, node: u64) -> Option<Vec<str>>
     .Some(out)
 }
 
-/// A path as two places of it are compared: its tokens without what asks, asserts or groups.
+/// A path as two places of it are compared: its tokens without what asks, asserts or groups, and `a["b"]` as `a.b`.
 priv fn path_of(unit: Unit, node: u64) -> str {
-    let out = ""
+    let tokens: Vec<str> = []
     let after = unit.after(node)
     let at = node
     while at < after && at < unit.len() {
@@ -587,14 +599,34 @@ priv fn path_of(unit: Unit, node: u64) -> str {
         if unit.after(at) == at + 1 {
             let token = unit.text(at)
             if token == "?." {
-                out.push(".")
+                tokens.push(".")
             } else if token != "?" && token != "!" && token != "(" && token != ")" {
-                out.push(token)
+                tokens.push(token.clone())
             }
         }
         at += 1
     }
+    let out = ""
+    let i: u64 = 0
+    while i < tokens.len() {
+        if i > 0 && names_in_brackets(tokens, i) {
+            // `?.[` has written the dot already.
+            if !out.ends_with(".") { out.push(".") }
+            out.push(tokens[i + 2])
+            i += 5
+            continue
+        }
+        out.push(tokens[i])
+        i += 1
+    }
     out
+}
+
+/// Whether `["b"]` starts at the token.
+priv fn names_in_brackets(tokens: Vec<str>, at: u64) -> bool {
+    if at + 4 >= tokens.len() || tokens[at] != "[" || tokens[at + 4] != "]" { return false }
+    let quote = tokens[at + 1].clone()
+    (quote == "\"" || quote == "'" || quote == "`") && tokens[at + 3] == quote
 }
 
 /// Finds what stands before an `instanceof`, anywhere in the file.
@@ -604,18 +636,35 @@ priv fn Finder.note_tests(mut f: Finder, unit: Unit) {
         let .Some(word) = part(unit, i, 1) else { continue }
         if unit.length(word) != 10 || unit.text(word) != "instanceof" { continue }
         let .Some(left) = part(unit, i, 0) else { continue }
-        if unit.length(left) > MAX_NAME {
-            f.tests_long = true
-        } else {
-            let _ = f.tested.insert(path_of(unit, left))
+        f.note_tested(unit, left)
+        // What `(a = next()) instanceof B` tests is held by `a` from there on.
+        let at = left
+        loop {
+            while unit.node(at) == .Parenthesized {
+                let .Some(inner) = part(unit, at, 1) else { break }
+                at = inner
+            }
+            if !(unit.node(at) is .Assign | .AssignMore) { break }
+            let .Some(target) = part(unit, at, 0) else { break }
+            f.note_tested(unit, target)
+            let .Some(value) = part(unit, at, 2) else { break }
+            at = value
         }
+    }
+}
+
+priv fn Finder.note_tested(mut f: Finder, unit: Unit, node: u64) {
+    if unit.length(node) > MAX_NAME {
+        f.tests_long = true
+    } else {
+        let _ = f.tested.insert(path_of(unit, node))
     }
 }
 
 /// Whether the file may test the value written at the node, which can then be of a type below the written one.
 priv fn Finder.is_tested(f: Finder, unit: Unit, node: u64) -> bool {
-    // `this` is what its class says, also where the file tests it.
-    if unit.node(node) is .This | .Super { return false }
+    // `super` is the class above, whatever is tested.
+    if unit.node(node) == .Super { return false }
     if f.tested.len() == 0 && !f.tests_long { return false }
     if unit.length(node) > MAX_NAME { return f.tests_long }
     f.tested.contains(path_of(unit, node))
@@ -678,6 +727,28 @@ priv fn Finder.note_written(mut f: Finder, unit: Unit, node: u64, declared: u64,
     facts.shapes[declared].result = written
 }
 
+/// Whether a part of an intersection is a primitive, a literal, a list, a tuple or a function type, also within
+/// parentheses or a union. One with more parts than are looked at counts as having one.
+priv fn has_plain_part(unit: Unit, intersection: u64) -> bool {
+    let seen: u64 = 0
+    let stack: Vec<u64> = [intersection]
+    loop {
+        let at = try { stack.pop()? } catch { std.NotFound { .. } => break }
+        if unit.node(at) is .PredefinedType | .LiteralType | .Template | .ListType | .FunctionType { return true }
+        if !(unit.node(at) is .Intersection | .Union | .ParenthesizedType) { continue }
+        for c in unit.children(at) {
+            // The `&`, `|` and parentheses between the parts.
+            if unit.node(c) == .Comment || (unit.length(c) == 1 && unit.after(c) == c + 1 && is_mark(unit.text(c))) { continue }
+            seen += 1
+            if seen > MAX_UNION { return true }
+            stack.push(c)
+        }
+    }
+    false
+}
+
+priv fn is_mark(token: str) -> bool { token == "&" || token == "|" || token == "(" || token == ")" }
+
 /// Whether what an alias stands for takes members from other types, which no text of it lists: an indexed access,
 /// an intersection, and the utility types that keep members of their argument. Lists, unions, functions and what
 /// is computed anew, as by `ReturnType` or a condition, are none of these.
@@ -687,7 +758,9 @@ priv fn Finder.takes_members(f: Finder, unit: Unit, aliased: u64) -> bool {
     let is_kept = false
     loop {
         match unit.node(at) {
-            .IndexedAccess | .Intersection => return true,
+            .IndexedAccess => return true,
+            // `string & { __brand: "x" }` is a string with a mark, whose members are not the alias's.
+            .Intersection => return !has_plain_part(unit, at),
             .TypeName | .NestedType | .ObjectType => return is_kept,
             .ParenthesizedType => {
                 let .Some(inner) = part(unit, at, 1) else { return false }
@@ -701,7 +774,8 @@ priv fn Finder.takes_members(f: Finder, unit: Unit, aliased: u64) -> bool {
                 let .Some(head) = part(unit, at, 0) else { return false }
                 let name = if unit.node(head) == .TypeName { unit.name(head) } else { "" }
                 let is_utility = (name == "NonNullable" || name == "Omit" || name == "Partial" || name == "Pick"
-                    || name == "Readonly" || name == "Required") && f.names.look_up(name, true) is .Free
+                    || name == "Readonly" || name == "Required")
+                    && f.names.look_up(name, true) is .Free && !f.of_file.contains(name)
                 if !is_utility { return is_kept && name != "Array" && name != "ReadonlyArray" }
                 // `NonNullable` of a name is that name, which says nothing of members by itself.
                 if name != "NonNullable" { is_kept = true }
@@ -830,20 +904,28 @@ priv fn Finder.asks_a_local(f: Finder, unit: Unit, access: u64) -> bool {
     unit.node(at) == .Name && f.found(unit.name(at)) is .Local
 }
 
-/// Where the chain of a value starts: at its first cast or `new`, else at what it is built on from the start.
-priv fn chain_start(unit: Unit, node: u64) -> u64 {
+/// Where the chain of a value starts: at its first cast or `new`, else at what it is built on from the start. It is
+/// kept for every node passed, so that a long chain is walked once.
+priv fn Finder.chain_start(mut f: Finder, unit: Unit, node: u64) -> u64 {
+    let passed: Vec<u64> = []
     let at = node
     while !(unit.node(at) is .New | .AsExpression) {
+        if f.starts.get_cloned(at) is .Some(known) {
+            at = known
+            break
+        }
         let .Some(inner) = built_on(unit, at) else { break }
+        passed.push(at)
         at = inner
     }
+    for one in passed { f.starts.insert(one, at) }
     at
 }
 
 /// Whether the chain of the value starts where the file shows something: at a cast, at `new`, or at a local of a
 /// body that is shown and whose value can be followed.
-priv fn Finder.starts_shown(f: Finder, unit: Unit, node: u64) -> bool {
-    let at = chain_start(unit, node)
+priv fn Finder.starts_shown(mut f: Finder, unit: Unit, node: u64) -> bool {
+    let at = f.chain_start(unit, node)
     // The term of both is rooted only where the type they name can be followed.
     if unit.node(at) is .New | .AsExpression { return f.is_rooted(f.terms.get_cloned(at)) }
     if unit.node(at) != .Name { return false }
@@ -858,8 +940,8 @@ priv fn Finder.is_shown(f: Finder, name: str) -> bool {
 
 /// Whether a value says something of the repository: it is a cast or `new`, or starts at a name the file declares,
 /// at an import by a relative path, at `this` or at a local that is shown.
-priv fn Finder.is_of_repository(f: Finder, unit: Unit, value: u64) -> bool {
-    let at = chain_start(unit, value)
+priv fn Finder.is_of_repository(mut f: Finder, unit: Unit, value: u64) -> bool {
+    let at = f.chain_start(unit, value)
     match unit.node(at) {
         .New | .AsExpression | .This | .Super => true,
         .Name => {
@@ -874,10 +956,13 @@ priv fn Finder.is_of_repository(f: Finder, unit: Unit, value: u64) -> bool {
     }
 }
 
-/// Keeps the names that the file declares for all of it, and those that imports by a relative path bring.
-priv fn Finder.note_of_repository(mut f: Finder, facts: aleph.core.FileFacts) {
+/// Keeps the names that the file declares for all of it or imports, and those of them that are surely of the
+/// repository: the declared ones and what imports by a relative path bring.
+priv fn Finder.note_names(mut f: Finder, facts: aleph.core.FileFacts) {
     for i in 0..facts.declarations.len() {
-        if facts.declarations[i].parent is .None { let _ = f.of_repository.insert(facts.declarations[i].name.clone()) }
+        if facts.declarations[i].parent is .Some(_) { continue }
+        let _ = f.of_file.insert(facts.declarations[i].name.clone())
+        let _ = f.of_repository.insert(facts.declarations[i].name.clone())
     }
     for i in 0..facts.imports.len() {
         let path = facts.imports[i].path.clone()
@@ -890,7 +975,45 @@ priv fn Finder.note_of_repository(mut f: Finder, facts: aleph.core.FileFacts) {
         } else {
             ""
         }
-        if is_relative && facts.imports[i].binds && local != "" { let _ = f.of_repository.insert(local) }
+        if !facts.imports[i].binds || local == "" { continue }
+        let _ = f.of_file.insert(local.clone())
+        if is_relative { let _ = f.of_repository.insert(local) }
+    }
+}
+
+/// Marks what stands in a namespace that the file opens more than once. `namespace A.B` opens `A` too.
+priv fn Finder.note_reopened(mut f: Finder, unit: Unit) {
+    let opened: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    // Each block with each namespace it opens, and the blocks around the place with their paths.
+    let blocks: Vec<(u64, str)> = []
+    let around: Vec<(u64, str)> = []
+    for i in 0..unit.len() {
+        if unit.node(i) != .ModuleBlock { continue }
+        while around.len() > 0 && around[around.len() - 1].0 <= i { around.truncate(around.len() - 1) }
+        let .Some(name) = part(unit, i, 1) else { continue }
+        if unit.node(name) == .Block { continue }
+        let path = if around.len() > 0 { around[around.len() - 1].1.clone() } else { "" }
+        // A name too long to be compared is taken to be opened again.
+        if unit.length(name) > MAX_NAME || path.len() > MAX_NAME {
+            blocks.push((i, ""))
+        } else {
+            for one in path_of(unit, name).split(".") {
+                if path != "" { path.push(".") }
+                path.push(one)
+                opened.insert(path.clone(), (opened.get_cloned(path) ?? 0) + 1)
+                blocks.push((i, path.clone()))
+            }
+        }
+        around.push((unit.after(i), path))
+    }
+    for (block, path) in blocks {
+        if path != "" && (opened.get_cloned(path) ?? 0) < 2 { continue }
+        if f.reopened.len() == 0 {
+            for _ in 0..unit.len() { f.reopened.push(false) }
+        }
+        // A marked block has all that is in it marked.
+        if f.reopened[block] { continue }
+        for at in block..unit.after(block) { f.reopened[at] = true }
     }
 }
 

@@ -62,6 +62,8 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ### TypeScript and JavaScript
 
+- [new] **Look names up through a namespace.** Blocks of one namespace share what they export, so a name in one may be
+  what another declares, and Aleph looks it up as of the file. Such a dependency can name the wrong type as exact.
 - [new] **Tell fewer reads that cannot be answered.** `typed.text.length` is told and stays unknown, since `text` has a
   written type that is not followed, a primitive or a list. The language does not see the type of a member that another
   file writes, so this needs the core to know it.

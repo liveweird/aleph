@@ -620,7 +620,7 @@ type of the value is followed, as below, and is `ReceiverUnknown` elsewhere.
 | A call of a function or a method with a written result | That type |
 | A value of an alias of a name, `type A = B` | That of `B`, through at most 8 aliases |
 | A name that an alias writes as an object type, `type A = { b: B }` | `b` is something inside `A`, so `Container`; its value has the type `B` |
-| A value of an alias that takes its members from other types: `X["a"]`, `A & B`, `Partial`, `Pick`, `Omit`, `Required`, `Readonly`, `NonNullable<X["a"]>` | Any name asked of it is something inside the alias, so `Container`; what that gives is unknown |
+| A value of an alias that takes its members from other types: `X["a"]`, `A & B` with no part that is a primitive, a literal, a list, a tuple or a function, `Partial`, `Pick`, `Omit`, `Required`, `Readonly`, `NonNullable<X["a"]>` | Any name asked of it is something inside the alias, so `Container`; what that gives is unknown |
 | A name taken apart, `({ a }: T)` or `const { a } = x`, also as `a: b` | That of the member `a` of `T` or of `x`. Where the parameter writes an object type, the type written there |
 
 - The language keeps what each local holds as a term, made where the declaration stands. A use above it in the text is
@@ -628,17 +628,20 @@ type of the value is followed, as below, and is `ReceiverUnknown` elsewhere.
 - `T` is looked up in the file that writes it, never in the one that uses the value, as the dependency on the type is,
   through files that hand it on. Two declarations of one name, two files that fit one specifier and a cut search say
   nothing. A type parameter, a type declared in a body and the types TypeScript computes, such as `Partial` or `Record`,
-  are not followed. A computed type that keeps members says where a member is only through an alias that names it;
-  written on a field, a parameter or a variable it says nothing, and neither does an alias of a union, a list, a tuple,
-  a function, a condition, a mapped type or `ReturnType`.
-- The target is the member that the class or interface declares, of its instances only, as `Exact`. A name it does not
-  declare stays `ReceiverUnknown`, because it may be inherited. The type arguments of `X<A>` are not applied.
+  are not followed. A name such as `Partial` or `Record` is TypeScript's only where the file neither declares nor imports
+  it. A computed type that keeps members says where a member is only through an alias that names it; written on a field,
+  a parameter or a variable it says nothing, and neither does an alias of a union, a list, a tuple, a function, a
+  condition, a mapped type or `ReturnType`.
+- The target is the member that the class or interface declares, of its instances only, as `Exact`. A constructor is no
+  member. A name it does not declare stays `ReceiverUnknown`, because it may be inherited. The type arguments of `X<A>`
+  are not applied.
 - What is asked of a value of a type from outside is a dependency on the type, as `External`: `when.getTime()` of a `Date`
   ends at `globalThis::Date`. No member is named, since the code may have narrowed the value, and what it gives is
   unknown. Where the type is written with arguments nothing is said, since the type may be computed from them, and so for
   a type that is the default or the whole of a package. It is not `Container`, which the core keeps for the repository.
 - A name or a path that the file tests with `instanceof` anywhere can hold a type below the written one, so what is asked
-  of it is a `Candidate`.
+  of it is a `Candidate`. So are `this`, what an assignment in such a test assigns to, and `a.b` where the test is of
+  `a["b"]`.
 - A result that is not written is not followed, and neither is that of a function or method that writes further forms of
   its head: one of them may give a type below the one the body writes. A method that an object type writes has no
   result that is followed.
@@ -916,7 +919,7 @@ derived from.
 | TypeScript interface and constant of one name, imported once | both | Two candidates | It means both, one as a type and one as a value |
 | TypeScript component behind `memo`, `forwardRef` or `lazy` | `typescript.variable` | A value that is rendered | That it is a function; its code belongs to the value |
 | TypeScript object with functions (`const api = { load() {} }`) | `typescript.variable` | One value with all the code | Its functions as elements |
-| TypeScript namespace, `declare module` | what they hold, in the file | The names without the namespace | The namespace, and that they add to another module |
+| TypeScript namespace, `declare module` | what they hold, in the file | The names without the namespace | The namespace, and that they add to another module. A name in a namespace that the file opens twice is looked up as of the file, so the dependency on a type may name the wrong one; such a type is not followed from a value |
 | TypeScript declaration merging (an interface written twice) | one element each | Two types of one name | That they are one type |
 | TypeScript imports through `tsconfig.json` paths or by the name of a workspace package | none | `NotFound` | Neither file is read for it |
 | CommonJS (`require`, `module.exports`) | a call of a global | An external call | The dependency between the files |
