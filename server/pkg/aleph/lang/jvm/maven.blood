@@ -1,0 +1,373 @@
+/// What a `pom.xml` says about a module, read without running Maven: the project's `artifactId`,
+/// the modules it lists, and whether its sources are where Aleph looks for them. Nothing is
+/// inherited from a parent and no property is filled in, so what needs either is reported as
+/// unread. The text is the repository's: it is read byte by byte without recursion, what is taken
+/// from it is bounded, only the five predefined entities and the numbered ones are decoded, and a
+/// file that declares a document type is not read at all.
+namespace aleph.lang.jvm
+
+/// More open elements, listed modules and value bytes than any real pom has.
+const MAX_NESTING: u64 = 64
+const MAX_LISTED: u64 = 4_000
+const MAX_VALUE_BYTES: u64 = 1_024
+/// The longest `artifactId` that names a module.
+const MAX_ARTIFACT_BYTES: u64 = 256
+/// How far after `&` the `;` of an entity is looked for.
+const MAX_ENTITY_BYTES: u64 = 32
+
+/// One `<module>` of a pom, as written.
+pub struct PomModule {
+    pub written: str,
+    pub line: u64,
+}
+
+/// What one pom says.
+pub struct Pom {
+    /// The project's own `artifactId`, never its parent's; empty when there is none to take.
+    pub artifact: str,
+    /// The modules it lists, those of every profile included: which profile is active is unknown.
+    pub modules: Vec<PomModule>,
+    /// The lines of what could not be read. A file that is not read has one, and nothing else.
+    pub unread: Vec<u64>,
+    /// Whether the project's `artifactId` has been met.
+    priv named: bool,
+}
+
+/// The values that are taken.
+@derive(Eq, Show, Copy)
+priv enum Wanted {
+    Nothing
+    Artifact
+    Module
+    /// Where the sources or the test sources are.
+    Sources
+}
+
+/// The value being collected.
+priv struct Value {
+    wanted: Wanted,
+    /// How many elements are open inside its own.
+    depth: u64,
+    line: u64,
+    text: Vec<u8>,
+    /// Whether it is more than text that can be taken as it stands.
+    broken: bool,
+}
+
+/// An open element: where its name is, and where the name starts without its prefix.
+@derive(Copy)
+priv struct Tag {
+    from: u64,
+    local: u64,
+    to: u64,
+}
+
+@derive(Copy)
+priv struct StartTag {
+    tag: Tag,
+    /// The position after the `>`.
+    end: u64,
+    /// `<a/>`.
+    is_empty: bool,
+}
+
+/// The line of a position. Lines are asked for in order, so the text is counted once.
+@derive(Copy)
+priv struct Lines {
+    counted: u64,
+    line: u64,
+}
+
+priv fn line_at(bytes: [u8], at: u64, mut lines: Lines) -> u64 {
+    while lines.counted < at && lines.counted < bytes.len() {
+        if bytes[lines.counted] == '\n' { lines.line += 1 }
+        lines.counted += 1
+    }
+    lines.line
+}
+
+priv fn not_read(line: u64) -> Pom { Pom { artifact: "", modules: [], unread: [line], named: false } }
+
+priv fn is_blank(b: u8) -> bool { b == ' ' || b == '\t' || b == '\r' || b == '\n' }
+
+/// The position after the next `mark` at or after `from`.
+priv fn past(bytes: [u8], from: u64, mark: str) -> Option<u64> {
+    let at = from
+    while at < bytes.len() {
+        if starts(bytes, at, mark) { return .Some(at + mark.len()) }
+        at += 1
+    }
+    .None
+}
+
+/// Where the name that starts at `from` ends.
+priv fn name_end(bytes: [u8], from: u64) -> u64 {
+    let at = from
+    while at < bytes.len() && !is_blank(bytes[at]) && bytes[at] != '/' && bytes[at] != '>' && bytes[at] != '<' {
+        at += 1
+    }
+    at
+}
+
+/// The start tag at `at`, its attributes passed over. None when it is not one or does not end.
+priv fn start_tag(bytes: [u8], at: u64) -> Option<StartTag> {
+    let from = at + 1
+    if from >= bytes.len() { return .None }
+    let first = bytes[from]
+    let is_name = (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || first == '_' || first == ':' || first >= 128
+    if !is_name { return .None }
+    let to = name_end(bytes, from)
+    let local = from
+    for i in from..to {
+        if bytes[i] == ':' { local = i + 1 }
+    }
+    let next = to
+    while next < bytes.len() {
+        let b = bytes[next]
+        if b == '>' {
+            return .Some(StartTag { tag: Tag { from, local, to }, end: next + 1, is_empty: bytes[next - 1] == '/' })
+        }
+        if b == '<' { return .None }
+        if b == '"' || b == '\'' {
+            let close = std.bytes.find_byte(bytes, next + 1, bytes.len(), b)
+            if close >= bytes.len() { return .None }
+            next = close + 1
+        } else {
+            next += 1
+        }
+    }
+    .None
+}
+
+/// Past the end tag at `at`, when it is the one of `open`.
+priv fn end_tag(bytes: [u8], at: u64, open: Tag) -> Option<u64> {
+    let from = at + 2
+    let to = name_end(bytes, from)
+    if to - from != open.to - open.from || !std.bytes.starts_with(bytes[from..to], bytes[open.from..open.to]) {
+        return .None
+    }
+    let next = to
+    while next < bytes.len() && is_blank(bytes[next]) { next += 1 }
+    if next < bytes.len() && bytes[next] == '>' { .Some(next + 1) } else { .None }
+}
+
+/// Whether the open elements are these, by their names without prefixes, from the root down.
+priv fn is_path(bytes: [u8], open: Vec<Tag>, names: [str]) -> bool {
+    if open.len() != names.len() { return false }
+    for i in 0..names.len() {
+        if open[i].to - open[i].local != names[i].len() || !starts(bytes, open[i].local, names[i]) { return false }
+    }
+    true
+}
+
+priv fn wanted_at(bytes: [u8], open: Vec<Tag>) -> Wanted {
+    if is_path(bytes, open, ["project", "artifactId"]) {
+        .Artifact
+    } else if is_path(bytes, open, ["project", "modules", "module"])
+        || is_path(bytes, open, ["project", "profiles", "profile", "modules", "module"]) {
+        .Module
+    } else if is_path(bytes, open, ["project", "build", "sourceDirectory"])
+        || is_path(bytes, open, ["project", "build", "testSourceDirectory"]) {
+        .Sources
+    } else {
+        .Nothing
+    }
+}
+
+/// Adds a byte of text to the value, without the space before it. Space after a value that fills the
+/// limit is not more of it.
+priv fn keep(b: u8, mut value: Value) {
+    if value.text.len() == 0 && is_blank(b) { return }
+    if value.text.len() < MAX_VALUE_BYTES {
+        value.text.push(b)
+    } else if !is_blank(b) {
+        value.broken = true
+    }
+}
+
+/// The number of a `&#..;` reference, when it is a character that XML allows.
+priv fn numbered(bytes: [u8], from: u64, to: u64) -> Option<u64> {
+    let hex = from < to && bytes[from] == 'x'
+    let base: u64 = if hex { 16 } else { 10 }
+    let first = if hex { from + 1 } else { from }
+    if first >= to { return .None }
+    let code: u64 = 0
+    for i in first..to {
+        let b = bytes[i]
+        let digit: u64 = if b >= '0' && b <= '9' {
+            (b - '0').to_u64()
+        } else if hex && b >= 'a' && b <= 'f' {
+            (b - 'a').to_u64() + 10
+        } else if hex && b >= 'A' && b <= 'F' {
+            (b - 'A').to_u64() + 10
+        } else {
+            return .None
+        }
+        code = code * base + digit
+        if code > 0x10FFFF { return .None }
+    }
+    let allowed = code == 9 || code == 10 || code == 13 || (code >= 0x20 && code <= 0xD7FF)
+        || (code >= 0xE000 && code <= 0xFFFD) || code >= 0x10000
+    if allowed { .Some(code) } else { .None }
+}
+
+priv fn keep_character(code: u64, mut value: Value) {
+    if code < 0x80 {
+        keep(code.to_u8(), mut value)
+    } else if code < 0x800 {
+        keep((0xC0 + code / 0x40).to_u8(), mut value)
+        keep((0x80 + code % 0x40).to_u8(), mut value)
+    } else if code < 0x10000 {
+        keep((0xE0 + code / 0x1000).to_u8(), mut value)
+        keep((0x80 + code / 0x40 % 0x40).to_u8(), mut value)
+        keep((0x80 + code % 0x40).to_u8(), mut value)
+    } else {
+        keep((0xF0 + code / 0x40000).to_u8(), mut value)
+        keep((0x80 + code / 0x1000 % 0x40).to_u8(), mut value)
+        keep((0x80 + code / 0x40 % 0x40).to_u8(), mut value)
+        keep((0x80 + code % 0x40).to_u8(), mut value)
+    }
+}
+
+/// The predefined or numbered entity between `from`, after its `&`, and its `;` at `to`.
+priv fn keep_entity(bytes: [u8], from: u64, to: u64, mut value: Value) {
+    if from < to && bytes[from] == '#' {
+        if numbered(bytes, from + 1, to) is .Some(code) { keep_character(code, mut value) } else { value.broken = true }
+        return
+    }
+    for known in [("lt", 60u64), ("gt", 62u64), ("amp", 38u64), ("apos", 39u64), ("quot", 34u64)] {
+        if to - from == known.0.len() && starts(bytes, from, known.0) {
+            keep_character(known.1, mut value)
+            return
+        }
+    }
+    value.broken = true
+}
+
+/// Reads the text byte at `at` of a value, or the entity that starts there. Returns where to read on.
+priv fn read_text(bytes: [u8], at: u64, mut value: Value) -> u64 {
+    if bytes[at] != '&' {
+        keep(bytes[at], mut value)
+        return at + 1
+    }
+    let end = at + 1
+    while end < bytes.len() && end - at < MAX_ENTITY_BYTES && bytes[end] != ';' && bytes[end] != '&' && bytes[end] != '<' {
+        end += 1
+    }
+    if end >= bytes.len() || bytes[end] != ';' {
+        value.broken = true
+        return at + 1
+    }
+    keep_entity(bytes, at + 1, end, mut value)
+    end + 1
+}
+
+/// Whether a source directory, as written, is one `set_at` knows: `src/<name>/java` or `kotlin`, in
+/// the module or below it. `basedir` is the module's own directory, so naming it changes nothing.
+priv fn is_usual_sources(written: str) -> bool {
+    let rest = written.clone()
+    for prefix in ["$${project.basedir}/", "$${basedir}/"] {
+        if rest.starts_with(prefix) { rest = slice_of(rest, prefix.len(), rest.len()) }
+    }
+    if rest.contains("$${") { return false }
+    let .Some(directory) = resolved("", rest) else { return false }
+    let parts = directory.split("/")
+    parts.len() >= 3 && parts[0] == "src" && (parts[2] == "java" || parts[2] == "kotlin")
+}
+
+/// Takes the value that has been collected, and ends it.
+priv fn take(mut value: Value, mut out: Pom) {
+    let bytes: [u8] = value.text.view_of()
+    let to = bytes.len()
+    while to > 0 && is_blank(bytes[to - 1]) { to -= 1 }
+    let text = std.text.from_utf8_lossy(bytes[0..to])
+    let taken = !value.broken && !has_nul(text) && !text.contains("$${")
+    match value.wanted {
+        .Artifact => {
+            if !out.named {
+                out.named = true
+                if taken && text.len() <= MAX_ARTIFACT_BYTES { out.artifact = text.clone() } else { out.unread.push(value.line) }
+            }
+        },
+        .Module => {
+            if taken && text != "" && out.modules.len() < MAX_LISTED {
+                out.modules.push(PomModule { written: text.clone(), line: value.line })
+            } else {
+                out.unread.push(value.line)
+            }
+        },
+        .Sources => {
+            if value.broken || has_nul(text) || !is_usual_sources(text) { out.unread.push(value.line) }
+        },
+        .Nothing => {},
+    }
+    value.wanted = .Nothing
+}
+
+/// Reads a pom. One that is too large, declares a document type, nests too deeply or is not a
+/// whole `<project>` document gives nothing but the line where reading stopped.
+pub fn read_pom(text: str) -> Pom {
+    if text.len() > MAX_SETTINGS_BYTES { return not_read(1) }
+    let bytes: [u8] = text
+    let out = Pom { artifact: "", modules: [], unread: [], named: false }
+    let open: Vec<Tag> = []
+    let value = Value { wanted: .Nothing, depth: 0, line: 0, text: [], broken: false }
+    let lines = Lines { counted: 0, line: 1 }
+    let rooted = false
+    let at: u64 = 0
+    while at < bytes.len() {
+        let collecting = value.wanted != .Nothing && open.len() == value.depth
+        if bytes[at] != '<' {
+            if collecting { at = read_text(bytes, at, mut value) } else { at += 1 }
+        } else if starts(bytes, at, "<!--") {
+            let .Some(end) = past(bytes, at + 4, "-->") else { return not_read(line_at(bytes, at, mut lines)) }
+            at = end
+        } else if starts(bytes, at, "<![CDATA[") && open.len() > 0 {
+            let .Some(end) = past(bytes, at + 9, "]]>") else { return not_read(line_at(bytes, at, mut lines)) }
+            if collecting {
+                for i in (at + 9)..(end - 3) { keep(bytes[i], mut value) }
+            }
+            at = end
+        } else if starts(bytes, at, "<?") {
+            let .Some(end) = past(bytes, at + 2, "?>") else { return not_read(line_at(bytes, at, mut lines)) }
+            at = end
+        } else if starts(bytes, at, "</") {
+            if open.len() == 0 { return not_read(line_at(bytes, at, mut lines)) }
+            let .Some(end) = end_tag(bytes, at, open[open.len() - 1]) else { return not_read(line_at(bytes, at, mut lines)) }
+            if collecting { take(mut value, mut out) }
+            open.truncate(open.len() - 1)
+            at = end
+        } else {
+            // Whatever starts with `<!` here is a declaration, and none is followed.
+            let .Some(start) = start_tag(bytes, at) else { return not_read(line_at(bytes, at, mut lines)) }
+            if open.len() >= MAX_NESTING || (open.len() == 0 && rooted) { return not_read(line_at(bytes, at, mut lines)) }
+            open.push(start.tag)
+            if !rooted {
+                rooted = true
+                // Another document that happens to be called `pom.xml`.
+                if start.tag.to - start.tag.local != 7 || !starts(bytes, start.tag.local, "project") {
+                    return not_read(line_at(bytes, at, mut lines))
+                }
+            }
+            if value.wanted != .Nothing {
+                value.broken = true
+            } else {
+                let wanted = wanted_at(bytes, open)
+                if wanted != .Nothing {
+                    value.wanted = wanted
+                    value.depth = open.len()
+                    value.line = line_at(bytes, at, mut lines)
+                    value.text.truncate(0)
+                    value.broken = false
+                }
+            }
+            if start.is_empty {
+                if value.wanted != .Nothing && open.len() == value.depth { take(mut value, mut out) }
+                open.truncate(open.len() - 1)
+            }
+            at = start.end
+        }
+    }
+    if !rooted || open.len() > 0 { return not_read(line_at(bytes, at, mut lines)) }
+    out
+}

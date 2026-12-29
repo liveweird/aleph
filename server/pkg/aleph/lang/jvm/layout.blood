@@ -1,22 +1,32 @@
-/// The modules and source sets of a repository, from its Gradle files and the usual directories.
-/// The settings files say which projects there are; every directory with a build file is one too,
-/// which covers what a settings file computes. All paths are relative to the repository root, with
-/// `/` between the parts, and the root itself is the empty path.
+/// The modules and source sets of a repository, from its Gradle and Maven files and the usual
+/// directories. The Gradle settings files say which projects there are; every directory with a
+/// build file is one too, which covers what a settings file computes, and so is every directory
+/// with a pom. A directory is one module, and Gradle's where it has both. All paths are relative to
+/// the repository root, with `/` between the parts, and the root itself is the empty path.
 namespace aleph.lang.jvm
 
 /// The most modules a repository may have. Each becomes elements, and a few small settings files can
 /// name millions.
 priv const MAX_MODULES: u64 = 10_000
 
+/// A build file whose text is read: a Gradle settings file or a pom.
 pub struct SettingsFile {
     pub path: str,
     pub text: str,
 }
 
+/// What builds a module.
+@derive(Eq, Show, Copy)
+pub enum BuildTool {
+    Gradle
+    Maven
+}
+
 pub struct Module {
     pub directory: str,
     pub name: str,
-    /// Gradle's project path, such as `:a:b`; `:` for the root of a build.
+    pub tool: BuildTool,
+    /// Gradle's project path, such as `:a:b`; `:` for the root of a build. Empty for Maven.
     pub project: str,
     /// The index of the nearest module whose directory holds this one.
     pub parent: Option<u64>,
@@ -47,7 +57,7 @@ pub struct Layout {
     pub source_sets: Vec<SourceSet>,
     /// One for each source, in the order they were given.
     pub placements: Vec<Placement>,
-    /// What in the settings files could not be read, as `path:line`.
+    /// What in the settings files and poms could not be read, as `path:line`.
     pub unread: Vec<str>,
 }
 
@@ -63,10 +73,14 @@ pub fn is_build_file(path: str) -> bool {
     name == "build.gradle" || name == "build.gradle.kts"
 }
 
-/// A source set is for tests when its name says so, as `test`, `jvmTest`, `integrationTests`,
+/// Whether the file is a Maven project, which its directory and its text both say something about.
+/// One among the sources or resources of a set is test data or a template.
+pub fn is_pom_file(path: str) -> bool { last_part(path) == "pom.xml" && !inside_a_source_set(path) }
+
+/// A source set is for tests when its name says so, as `test`, `it`, `jvmTest`, `integrationTests`,
 /// `smoke-test` or `testFixtures` do. `testing` is just a word.
 priv fn is_test_name(name: str) -> bool {
-    if name == "test" || name.ends_with("Test") || name.ends_with("Tests") || name.ends_with("-test") { return true }
+    if name == "test" || name == "it" || name.ends_with("Test") || name.ends_with("Tests") || name.ends_with("-test") { return true }
     let bytes: [u8] = name
     name.starts_with("test") && bytes.len() > 4 && bytes[4] >= 'A' && bytes[4] <= 'Z'
 }
@@ -150,7 +164,15 @@ priv fn inside_a_source_set(path: str) -> bool {
 
 priv struct Draft {
     name: str,
+    tool: BuildTool,
     project: str,
+}
+
+/// A pom whose text there is.
+priv struct PomFile {
+    path: str,
+    directory: str,
+    pom: Pom,
 }
 
 priv struct Build {
@@ -184,9 +206,9 @@ priv fn builds_of(settings: [SettingsFile], mut unread: Vec<str>) -> Vec<Build> 
     out
 }
 
-priv fn add_module(mut modules: std.BTreeMap<str, Draft>, directory: str, name: str, project: str) {
+priv fn add_module(mut modules: std.BTreeMap<str, Draft>, directory: str, name: str, tool: BuildTool, project: str) {
     if modules.len() <= MAX_MODULES && !modules.contains(directory) {
-        modules.insert(directory.clone(), Draft { name: name.clone(), project: project.clone() })
+        modules.insert(directory.clone(), Draft { name: name.clone(), tool, project: project.clone() })
     }
 }
 
@@ -219,7 +241,7 @@ priv fn add_included(build: Build, mut modules: std.BTreeMap<str, Draft>, mut un
             let directory = resolved(build.directory, slice_of(written, 1, written.len()))
             if moved.get_cloned(project) is .Some(written) { directory = resolved(build.directory, written) }
             if directory is .Some(at) {
-                add_module(mut modules, at, part, project)
+                add_module(mut modules, at, part, .Gradle, project)
             } else {
                 unread.push("${build.file}: $project is outside the repository")
             }
@@ -241,9 +263,63 @@ priv fn project_of(builds: std.BTreeSet<str>, directory: str) -> str {
     }
 }
 
-priv fn modules_of(builds: Vec<Build>, paths: [str], mut unread: Vec<str>) -> std.BTreeMap<str, Draft> {
+/// What a `<module>` of a pom names. Every pom makes its module by itself, so this only reports what
+/// is not followed: a directory with no pom to read, and a project file of another name, whose
+/// directory still is a module.
+priv fn follow(
+    from: PomFile, listed: PomModule, projects: std.BTreeMap<str, Option<u64>>, mut modules: std.BTreeMap<str, Draft>,
+    mut unread: Vec<str>,
+) {
+    if resolved(from.directory, listed.written) is .Some(at) {
+        if projects.contains(at) || (last_part(at) == "pom.xml" && projects.contains(directory_of(at))) { return }
+        let directory = directory_of(at)
+        // A `pom.xml` that is named and not there makes nothing.
+        let is_other_file = at.ends_with(".xml") && last_part(at) != "pom.xml"
+        if is_other_file && !inside_a_source_set(under(directory, "pom.xml")) {
+            add_module(mut modules, directory, directory_name(directory), .Maven, "")
+        }
+    }
+    unread.push("${from.path}:${listed.line}")
+}
+
+/// The Maven projects: one for each directory with a pom, named by the `artifactId` of its text.
+/// A pom with no text, being too large to be given, is named by its directory.
+priv fn add_projects(settings: [SettingsFile], paths: [str], mut modules: std.BTreeMap<str, Draft>, mut unread: Vec<str>) {
+    // Each directory with a pom, and which of those read is its.
+    let projects: std.BTreeMap<str, Option<u64>> = std.BTreeMap.new()
+    let poms: Vec<PomFile> = []
+    for i in 0..settings.len() {
+        let path = settings[i].path.clone()
+        if !is_pom_file(path) { continue }
+        let directory = directory_of(path)
+        if projects.contains(directory) { continue }
+        projects.insert(directory.clone(), .Some(poms.len()))
+        poms.push(PomFile { path, directory, pom: read_pom(settings[i].text) })
+    }
+    for path in paths {
+        if !is_pom_file(path) { continue }
+        let directory = directory_of(path)
+        if !projects.contains(directory) { projects.insert(directory, .None) }
+    }
+    for entry in projects.entries_cloned() {
+        if modules.len() > MAX_MODULES { break }
+        let directory = entry.0.clone()
+        let artifact = if entry.1 is .Some(i) { poms[i].pom.artifact.clone() } else { "" }
+        let name = if artifact != "" { artifact } else { directory_name(directory) }
+        add_module(mut modules, directory, name, .Maven, "")
+    }
+    for i in 0..poms.len() {
+        for line in poms[i].pom.unread { unread.push("${poms[i].path}:$line") }
+        for listed in poms[i].pom.modules { follow(poms[i], listed, projects, mut modules, mut unread) }
+    }
+}
+
+/// Gradle's modules first: a directory that both tools build keeps its Gradle name.
+priv fn modules_of(
+    builds: Vec<Build>, settings: [SettingsFile], paths: [str], mut unread: Vec<str>,
+) -> std.BTreeMap<str, Draft> {
     let modules: std.BTreeMap<str, Draft> = std.BTreeMap.new()
-    for build in builds { add_module(mut modules, build.directory, root_name(build), ":") }
+    for build in builds { add_module(mut modules, build.directory, root_name(build), .Gradle, ":") }
     for build in builds { add_included(build, mut modules, mut unread) }
     let roots: std.BTreeSet<str> = std.BTreeSet.new()
     for build in builds { let _ = roots.insert(build.directory.clone()) }
@@ -251,8 +327,9 @@ priv fn modules_of(builds: Vec<Build>, paths: [str], mut unread: Vec<str>) -> st
         if modules.len() > MAX_MODULES { break }
         if !is_build_file(path) || inside_a_source_set(path) { continue }
         let directory = directory_of(path)
-        add_module(mut modules, directory, directory_name(directory), project_of(roots, directory))
+        add_module(mut modules, directory, directory_name(directory), .Gradle, project_of(roots, directory))
     }
+    add_projects(settings, paths, mut modules, mut unread)
     modules
 }
 
@@ -279,31 +356,32 @@ pub struct BuildCheck {
     /// The repository has more modules than Aleph takes: `layout` stops collecting them at one over
     /// the limit.
     pub too_many_modules: bool,
-    /// The lines of settings files that are not followed, those naming a project outside the
-    /// repository included: as many as `layout` says in `unread`.
+    /// The lines of settings files and poms that are not followed, those naming a project outside
+    /// the repository included: as many as `layout` says in `unread`.
     pub unfollowed: u64,
 }
 
 pub fn check_build(settings: [SettingsFile], paths: [str]) -> BuildCheck {
     let unread: Vec<str> = []
     let builds = builds_of(settings, mut unread)
-    let modules = modules_of(builds, paths, mut unread)
+    let modules = modules_of(builds, settings, paths, mut unread)
     BuildCheck { too_many_modules: modules.len() > MAX_MODULES, unfollowed: unread.len() }
 }
 
-/// Lays out a repository. `settings` are the files `is_settings_file` names, with their text;
-/// `paths` may be every path of the repository, and only build files matter among them; `sources`
-/// are the files of the languages on this platform.
+/// Lays out a repository. `settings` are the files `is_settings_file` and `is_pom_file` name, with
+/// their text; `paths` may be every path of the repository, and only build files and poms matter
+/// among them; `sources` are the files of the languages on this platform.
 pub fn layout(settings: [SettingsFile], paths: [str], sources: [str]) -> Layout {
     let out = Layout { modules: [], source_sets: [], placements: [], unread: [] }
     let builds = builds_of(settings, mut out.unread)
-    let drafts = modules_of(builds, paths, mut out.unread)
+    let drafts = modules_of(builds, settings, paths, mut out.unread)
     let index: std.BTreeMap<str, u64> = std.BTreeMap.new()
     for entry in drafts.entries_cloned() {
         let directory = entry.0.clone()
         let parent: Option<u64> = if directory == "" { .None } else { nearest(index, directory_of(directory)) }
         index.insert(directory.clone(), out.modules.len())
-        out.modules.push(Module { directory, name: entry.1.name.clone(), project: entry.1.project.clone(), parent })
+        let tool = entry.1.tool
+        out.modules.push(Module { directory, name: entry.1.name.clone(), tool, project: entry.1.project.clone(), parent })
     }
     let sets: std.BTreeMap<str, u64> = std.BTreeMap.new()
     for path in sources {

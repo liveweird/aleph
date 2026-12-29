@@ -1,0 +1,239 @@
+namespace aleph.lang.jvm
+
+/// Shaped like the root of a large application: a licence comment, attributes on the root, a parent
+/// with its own `artifactId`, a version that is a property, many modules.
+const APPLICATION_POM: str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  ~ Licensed under an example licence.
+  ~ <artifactId>not-this</artifactId>
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/maven-v4_0_0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>org.example</groupId>
+    <artifactId>example-parent</artifactId>
+    <version>3</version>
+  </parent>
+  <groupId>com.example.shop</groupId>
+  <artifactId>shop</artifactId>
+  <version>${revision}</version>
+  <packaging>pom</packaging>
+  <developers>
+    <developer><id>shop</id><name>The Shop Project &amp; friends</name></developer>
+  </developers>
+  <modules>
+    <module>shop-common</module>
+    <module>shop-biz</module>
+    <module>shop-audit</module>
+  </modules>
+  <dependencyManagement>
+    <dependencies>
+      <dependency><groupId>org.example</groupId><artifactId>lib</artifactId></dependency>
+    </dependencies>
+  </dependencyManagement>
+</project>
+"#
+
+/// Shaped like a small two-part one with nothing but what Maven needs, without the declaration.
+const SMALL_POM: str = r#"<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0
+                             http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <groupId>com.example</groupId>
+    <artifactId>GeoThing</artifactId>
+    <packaging>pom</packaging>
+    <modules>
+        <module>backend</module>
+        <module>frontend</module>
+    </modules>
+</project>"#
+
+/// Shaped like a Kotlin service of a Quarkus sample: it names its source directories, fills plugin
+/// coordinates from properties and has profiles.
+const KOTLIN_POM: str = r#"<?xml version="1.0"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <artifactId>grpc-things</artifactId>
+  <properties>
+    <quarkus.platform.group-id>io.quarkus.platform</quarkus.platform.group-id>
+  </properties>
+  <build>
+    <sourceDirectory>src/main/kotlin</sourceDirectory>
+    <testSourceDirectory>src/test/kotlin</testSourceDirectory>
+    <plugins>
+      <plugin>
+        <groupId>${quarkus.platform.group-id}</groupId>
+        <artifactId>quarkus-maven-plugin</artifactId>
+        <configuration>
+          <sourceDirectory>${project.basedir}/proto</sourceDirectory>
+          <modules><module>not-a-module</module></modules>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+  <profiles>
+    <profile>
+      <id>native</id>
+      <activation><property><name>native</name></property></activation>
+    </profile>
+  </profiles>
+</project>
+"#
+
+priv fn pom_of(body: str) -> str { "<project>\n$body\n</project>\n" }
+
+priv fn written_modules(pom: Pom) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in pom.modules { out.push(m.written.clone()) }
+    out
+}
+
+/// Whether nothing of the file was taken, and `line` is said.
+priv fn is_refused(pom: Pom, line: u64) -> bool {
+    pom.artifact == "" && pom.modules.len() == 0 && pom.unread == [line]
+}
+
+test "poms of three real shapes are read in full" {
+    let application = read_pom(APPLICATION_POM)
+    assert application.artifact == "shop" && application.unread.len() == 0
+    assert written_modules(application) == ["shop-common", "shop-biz", "shop-audit"]
+    assert application.modules[0].line == 22
+    let small = read_pom(SMALL_POM)
+    assert small.artifact == "GeoThing" && written_modules(small) == ["backend", "frontend"]
+    assert small.unread.len() == 0
+    let kotlin = read_pom(KOTLIN_POM)
+    assert kotlin.artifact == "grpc-things" && kotlin.modules.len() == 0 && kotlin.unread.len() == 0
+}
+
+test "the modules of every profile are listed with those outside profiles" {
+    let pom = read_pom(pom_of(
+        "<modules><module>a</module></modules>\n<profiles><profile><modules><module>b</module></modules></profile>\n<profile><modules><module>a</module><module>c</module></modules></profile></profiles>",
+    ))
+    assert written_modules(pom) == ["a", "b", "a", "c"]
+    assert pom.unread.len() == 0 && pom.artifact == ""
+}
+
+test "prefixes, comments, instructions, CDATA and the space around a value are not part of it" {
+    let body = "<m:artifactId x=\"a>b\" y='</m:artifactId>'>\n   sh<!-- -->o<?pi x?>p\n  </m:artifactId><empty/>\n<m:modules><m:module><![CDATA[ a&lt;<b> ]]></m:module></m:modules>"
+    let pom = read_pom("\u{FEFF}<?xml version=\"1.0\"?><m:project>$body</m:project>")
+    assert pom.artifact == "shop" && written_modules(pom) == ["a&lt;<b>"]
+    assert pom.unread.len() == 0
+}
+
+test "the five predefined entities and numbered characters are decoded" {
+    let pom = read_pom(pom_of("<artifactId>&lt;&gt;&amp;&apos;&quot;&#65;&#x17C;&#243;&#x142;&#x1F600;</artifactId>"))
+    assert pom.artifact == "<>&'\"Ażół\u{1F600}" && pom.unread.len() == 0
+}
+
+test "another entity, or one that is cut or no character, leaves its value unread" {
+    for value in [
+        "&nbsp;", "&x;", "a&", "a&amp", "&;", "&#;", "&#x;", "&#0;", "&#1;", "&#xD800;", "&#xFFFE;", "&#x110000;",
+        "&#99999999999999999999;", "&#X41;", "&#12a;", "&amp&amp;", "&${"a".repeat(100)};",
+    ] {
+        let pom = read_pom(pom_of("<artifactId>$value</artifactId>\n<modules><module>$value</module></modules>"))
+        assert pom.artifact == "" && pom.modules.len() == 0 && pom.unread == [2, 3]
+    }
+    // Outside the values that are taken, nothing is looked at.
+    assert read_pom(pom_of("<description>&nbsp; &x; &</description>")).unread.len() == 0
+}
+
+test "a name or a module that needs a property, or is more than text, is unread with its line" {
+    let pom = read_pom(pom_of(
+        "<artifactId>shop-$${suffix}</artifactId>\n<modules>\n<module>$${module}</module>\n<module>a<b/></module>\n<module/>\n<module>  </module>\n<module>fine</module>\n</modules>",
+    ))
+    assert pom.artifact == "" && written_modules(pom) == ["fine"]
+    assert pom.unread == [2, 4, 5, 6, 7]
+    // Only the first `artifactId` is the project's, and an empty one is none.
+    let twice = read_pom(pom_of("<artifactId><x>a</x></artifactId>\n<artifactId>b</artifactId>"))
+    assert twice.artifact == "" && twice.unread == [2]
+    let empty = read_pom(pom_of("<artifactId/>"))
+    assert empty.artifact == "" && empty.unread.len() == 0
+}
+
+test "names and values are bounded" {
+    let fits = "a".repeat(256)
+    assert read_pom(pom_of("<artifactId>$fits</artifactId>")).artifact == fits
+    let long = read_pom(pom_of("<artifactId>${fits}a</artifactId>"))
+    assert long.artifact == "" && long.unread == [2]
+    let path = "p".repeat(MAX_VALUE_BYTES)
+    let listed = read_pom(pom_of("<modules><module>\n\n  $path\n</module></modules>"))
+    assert written_modules(listed) == [path.clone()] && listed.unread.len() == 0
+    let longer = read_pom(pom_of("<modules><module>${path}p</module></modules>"))
+    assert longer.modules.len() == 0 && longer.unread == [2]
+}
+
+test "a NUL in a name or a module leaves it unread" {
+    let nul = "\u{0}"
+    let pom = read_pom(pom_of(
+        "<artifactId>a$nul</artifactId>\n<modules><module>b$nul</module>\n<module><![CDATA[$nul]]></module></modules>",
+    ))
+    assert pom.artifact == "" && pom.modules.len() == 0 && pom.unread == [2, 3, 4]
+}
+
+test "sources that are somewhere else than `src/<name>/java` or `kotlin` are reported" {
+    for usual in [
+        "src/main/java", "src/main/kotlin/", "./src/test/java", "src/it/kotlin", "src/main/java/more",
+        "$${project.basedir}/src/main/kotlin", "$${basedir}/src/test/java",
+    ] {
+        let pom = read_pom(pom_of("<build><sourceDirectory>$usual</sourceDirectory></build>"))
+        assert pom.unread.len() == 0
+    }
+    for other in [
+        "src", "src/main", "java", "src/main/scala", "../shared/src/main/java", "/opt/src/main/java", "",
+        "$${project.basedir}", "$${project.build.directory}/src/main/java", "src/$${flavour}/java",
+    ] {
+        let pom = read_pom(pom_of("<build>\n<testSourceDirectory>$other</testSourceDirectory>\n</build>"))
+        assert pom.unread == [3]
+    }
+}
+
+test "a document type refuses the whole file, and none of its entities is expanded" {
+    let hostile = r#"<?xml version="1.0"?>
+<!DOCTYPE project [
+  <!ENTITY a "aaaaaaaaaa">
+  <!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">
+  <!ENTITY x SYSTEM "file:///etc/passwd">
+]>
+<project><artifactId>&b;&x;</artifactId><modules><module>a</module></modules></project>
+"#
+    assert is_refused(read_pom(hostile), 2)
+    assert is_refused(read_pom(pom_of("<artifactId>a</artifactId>\n<!DOCTYPE x>")), 3)
+    assert is_refused(read_pom(pom_of("<!ENTITY a \"b\">")), 2)
+    // In a comment or in character data it is only text.
+    assert read_pom(pom_of("<!-- <!DOCTYPE x> --><description><![CDATA[<!DOCTYPE x>]]></description>")).unread.len() == 0
+}
+
+test "what is not a whole `<project>` document gives nothing but a line" {
+    for case in [
+        ("", 1u64), ("not xml", 1), ("<settings><artifactId>a</artifactId></settings>", 1), ("<projects/>", 1),
+        ("<project>\n<a>\n</b>\n</project>", 3), ("</project>", 1), ("<project></project>\n<project/>", 2),
+        ("<project><!-- open", 1), ("<project>\n<![CDATA[ open </project>", 2), ("<![CDATA[x]]><project/>", 1),
+        ("<?xml open <project/>", 1), ("<project a=\"open></project>", 1), ("<project><a b=<></a></project>", 1),
+        ("<project> a < b </project>", 1), ("<project>\n<artifactId>a</artifactId\n</project>", 2),
+    ] {
+        assert is_refused(read_pom(case.0), case.1)
+    }
+    assert read_pom("<project/>").unread.len() == 0
+}
+
+test "a pom cut at any byte gives nothing, and no cut ends the run" {
+    let text = "\u{FEFF}<?xml version=\"1.0\"?>\n<!-- żółw --><project a=\"ż>\">\n<artifactId>żó&amp;&#x142;w</artifactId><x/>\n<modules><module><![CDATA[żółw]]></module></modules>\n<build><sourceDirectory>src/main/java</sourceDirectory></build>\n</project>"
+    let whole = read_pom(text)
+    assert whole.artifact == "żó&łw" && written_modules(whole) == ["żółw"] && whole.unread.len() == 0
+    let bytes: [u8] = text
+    for cut in 0..bytes.len() {
+        let read = read_pom(std.text.from_utf8_lossy(bytes[0..cut]))
+        assert read.artifact == "" && read.modules.len() == 0 && read.unread.len() == 1
+    }
+}
+
+test "deep nesting, floods of modules and oversized poms are refused or cut short" {
+    assert is_refused(read_pom("<project>${"<a>".repeat(10_000)}${"</a>".repeat(10_000)}</project>"), 1)
+    let within = MAX_NESTING - 1
+    assert read_pom("<project>${"<a>".repeat(within)}${"</a>".repeat(within)}</project>").unread.len() == 0
+    let many = read_pom("<project><modules>${"<module>m</module>".repeat(58_000)}</modules></project>")
+    assert many.modules.len() == MAX_LISTED && many.unread.len() == 58_000 - MAX_LISTED
+    assert is_refused(read_pom("<project><modules>${"<module>".repeat(120_000)}"), 1)
+    assert is_refused(read_pom("<project>${"<!--".repeat(200_000)}"), 1)
+    assert is_refused(read_pom("<project><artifactId>${"&".repeat(1_000_000)}"), 1)
+    assert is_refused(read_pom(pom_of("<!--${"x".repeat(MAX_SETTINGS_BYTES)}-->")), 1)
+}
