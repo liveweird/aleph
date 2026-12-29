@@ -61,6 +61,10 @@ struct Symbol {
     is_private: bool,
     /// Only its build module sees it.
     is_internal: bool,
+    /// Only its package sees it.
+    is_package: bool,
+    /// It is marked for the types that take its owner over.
+    is_protected: bool,
     /// It belongs to the type, not to a value of it.
     is_static: bool,
     /// It replaces what a type above declares.
@@ -74,6 +78,12 @@ struct Symbol {
     is_companion: bool,
     is_alias: bool,
     is_entry: bool,
+    /// It takes members from elsewhere that no text of it lists.
+    has_unwritten: bool,
+    /// Another language calls it with one more argument, which no parameter of it shows.
+    is_suspending: bool,
+    /// Calling its name without arguments reads it.
+    read_by_call: bool,
     /// Another type may take it over, so that a check can show one of its values to be that.
     is_open: bool,
     /// The row of its library that says what the language adds to it.
@@ -88,6 +98,13 @@ struct Frame {
     /// The term of the implicit receiver.
     receiver: Option<u64>,
     file: u64,
+}
+
+/// A full name a file imports, or what its wildcard import brings the inside of.
+struct Imported {
+    full: str,
+    /// It brings members of a type, not the type.
+    is_static: bool,
 }
 
 struct FileInfo {
@@ -106,8 +123,8 @@ struct FileInfo {
     is_test: bool,
     top: std.BTreeMap<str, Group>,
     /// By the name the file uses, the full names imported under it.
-    imports: std.BTreeMap<str, Vec<str>>,
-    wildcards: Vec<str>,
+    imports: std.BTreeMap<str, Vec<Imported>>,
+    wildcards: Vec<Imported>,
 }
 
 struct PackageNames {
@@ -127,6 +144,8 @@ struct Held {
 
 pub struct Table {
     libraries: Vec<aleph.core.Library>,
+    /// The libraries whose rows are in the sets below: those of the languages that some file has.
+    indexed: std.BTreeSet<u64>,
     /// By a library and a package, the given names the package declares.
     quiet: std.BTreeMap<str, Vec<str>>,
     /// By a library and a type, that all the names it answers to are known; with a name, that it
@@ -136,6 +155,18 @@ pub struct Table {
     outside_properties: std.BTreeSet<str>,
     /// By a library, a package and a name, that the package declares the type.
     declared: std.BTreeSet<str>,
+    /// By a library and a package or a type, that the library tells which types it declares.
+    declarers: std.BTreeSet<str>,
+    /// By a library and a type, its rows of the types that others also are, that nothing takes over and
+    /// that are final. A library may have hundreds of each, and every argument compared asks them.
+    wider: std.BTreeSet<str>,
+    closed: std.BTreeSet<str>,
+    final_types: std.BTreeSet<str>,
+    /// By a library and a name of its language, what the platform calls the type; and the other way.
+    outward_names: std.BTreeMap<str, OnPlatform>,
+    inward_names: std.BTreeMap<str, Vec<str>>,
+    /// Files of more than one language are in the table.
+    mixed: bool,
     symbols: Vec<Symbol>,
     files: Vec<FileInfo>,
     packages: std.BTreeMap<str, PackageNames>,
@@ -151,29 +182,40 @@ pub struct Table {
 }
 
 pub fn Table.new(move libraries: Vec<aleph.core.Library>) -> Table {
-    let quiet: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new()
-    for i in 0..libraries.len() {
-        for held in libraries[i].quiet { quiet.insert("$i ${held.package}", held.but.clone()) }
-    }
-    let answers: std.BTreeSet<str> = std.BTreeSet.new()
-    let outside_properties: std.BTreeSet<str> = std.BTreeSet.new()
-    let declared: std.BTreeSet<str> = std.BTreeSet.new()
-    for i in 0..libraries.len() {
-        for held in libraries[i].declares {
-            for name in held.types { let _ = declared.insert("$i ${held.package}.$name") }
-        }
-        for held in libraries[i].answers {
-            let _ = answers.insert("$i ${held.name}")
-            for name in held.to { let _ = answers.insert("$i ${held.name} $name") }
-            for named in libraries[i].on_any { let _ = answers.insert("$i ${held.name} ${named.name}") }
-        }
-        for rule in libraries[i].rules {
-            if rule.of != "" { let _ = outside_properties.insert("$i ${rule.name}") }
-        }
-    }
     Table {
-        libraries, quiet, answers, outside_properties, declared, symbols: [], files: [], packages: std.BTreeMap.new(), heads: std.BTreeSet.new(), members: std.BTreeMap.new(),
+        libraries, indexed: std.BTreeSet.new(), quiet: std.BTreeMap.new(), answers: std.BTreeSet.new(),
+        outside_properties: std.BTreeSet.new(), declared: std.BTreeSet.new(), declarers: std.BTreeSet.new(),
+        wider: std.BTreeSet.new(), closed: std.BTreeSet.new(), final_types: std.BTreeSet.new(),
+        outward_names: std.BTreeMap.new(), inward_names: std.BTreeMap.new(), mixed: false, symbols: [], files: [],
+        packages: std.BTreeMap.new(), heads: std.BTreeSet.new(), members: std.BTreeMap.new(),
         extends_invoke: false, types: [], terms: [], frames: [],
+    }
+}
+
+/// Makes the rows of a library ready to be asked, at the first file of its language: a library may
+/// have thousands of them, for which a repository without the language does not pay.
+priv fn index_library(mut t: Table, i: u64) {
+    if i >= t.libraries.len() || !t.indexed.insert(i) { return }
+    if t.indexed.len() > 1 { t.mixed = true }
+    let library = t.libraries[i].clone()
+    index_same(mut t, i, library.same_as)
+    for held in library.quiet { t.quiet.insert("$i ${held.package}", held.but.clone()) }
+    for row in library.wider {
+        for name in row.also { let _ = t.wider.insert("$i ${row.name} $name") }
+    }
+    for name in library.closed { let _ = t.closed.insert("$i $name") }
+    for name in library.final_types { let _ = t.final_types.insert("$i $name") }
+    for held in library.declares {
+        let _ = t.declarers.insert("$i ${held.package}")
+        for name in held.types { let _ = t.declared.insert("$i ${held.package}.$name") }
+    }
+    for held in library.answers {
+        let _ = t.answers.insert("$i ${held.name}")
+        for name in held.to { let _ = t.answers.insert("$i ${held.name} $name") }
+        for named in library.on_any { let _ = t.answers.insert("$i ${held.name} ${named.name}") }
+    }
+    for rule in library.rules {
+        if rule.of != "" { let _ = t.outside_properties.insert("$i ${rule.name}") }
     }
 }
 
@@ -272,12 +314,14 @@ priv fn add_imports(mut info: FileInfo, imports: [aleph.core.Import]) {
         if parts == 0 { continue }
         let full = std.text.join(imports[i].path, ".")
         if imports[i].is_wildcard {
-            if info.wildcards.len() < MAX_WILDCARDS { info.wildcards.push(full) }
+            if info.wildcards.len() < MAX_WILDCARDS {
+                info.wildcards.push(Imported { full, is_static: imports[i].is_static })
+            }
             continue
         }
         let name = if imports[i].alias != "" { imports[i].alias.clone() } else { imports[i].path[parts - 1].clone() }
         let held = info.imports.remove(name) ?? []
-        if held.len() < 8 { held.push(full) }
+        if held.len() < 8 { held.push(Imported { full, is_static: imports[i].is_static }) }
         info.imports.insert(name, held)
     }
 }
@@ -293,9 +337,10 @@ priv fn blank_symbol(file: u64) -> Symbol {
     Symbol {
         name: "", element: 0, category: .Value, form: .Ordinary, file, owner: .None, frame: 0, receiver: .None,
         result: .None, body: .None, supertypes: [], parameters: [], type_parameters: [], bounds: [], companions: [], constructors: [],
-        is_private: false, is_internal: false, is_static: false, is_override: false, is_inner: false, is_mutable: false,
+        is_private: false, is_internal: false, is_package: false, is_protected: false, is_static: false,
+        is_override: false, is_inner: false, is_mutable: false,
         is_contract: false, is_functional: false, is_singleton: false, is_companion: false, is_alias: false,
-        is_entry: false, is_open: false, generated: .None,
+        is_entry: false, has_unwritten: false, read_by_call: false, is_suspending: false, is_open: false, generated: .None,
     }
 }
 
@@ -404,6 +449,7 @@ priv fn copy_term(mut t: Table, facts: aleph.core.FileFacts, at: u64, depth: u64
     term.position = facts.terms[at].position
     term.argument = facts.terms[at].argument
     term.arity = facts.terms[at].arity
+    term.or_plain = facts.terms[at].or_plain
     if facts.terms[at].of is .Some(of) { term.of = .Some(copy_term(mut t, facts, of, depth + 1, mut c)) }
     if facts.terms[at].other is .Some(o) { term.other = .Some(copy_term(mut t, facts, o, depth + 1, mut c)) }
     if facts.terms[at].type_ref is .Some(r) { term.type_ref = .Some(copy_type(mut t, facts, r, 0, mut c)) }
@@ -425,6 +471,8 @@ priv fn copy_term(mut t: Table, facts: aleph.core.FileFacts, at: u64, depth: u64
             shape.count = call.count
             shape.named = call.named.clone()
             shape.has_lambda = call.has_lambda
+            shape.meant = call.meant
+            shape.from_below = call.from_below
             first = call.first
             for i in 0..call.rest.len() {
                 if i < MAX_ARGUMENTS { rest.push(call.rest[i]) }
@@ -495,6 +543,8 @@ priv fn describe(
     t.symbols[id].is_inner = facts.shapes[at].is_inner
     t.symbols[id].is_alias = facts.shapes[at].is_alias
     t.symbols[id].is_entry = is_constant(facts, at)
+    t.symbols[id].has_unwritten = facts.shapes[at].has_unwritten_members
+    t.symbols[id].read_by_call = facts.shapes[at].read_by_call
 }
 
 /// The names of one file's declarations, each with what holds it.
@@ -547,6 +597,7 @@ pub fn Table.add(
     let is_test = places.0 < elements.len() && elements[places.0].is_test
     add_package(mut t, package, Held { set: places.0, module: places.1, element: holder, is_test })
     let library = library_for(t, facts.file_kind)
+    index_library(mut t, library)
     let file_frame = t.frames.len()
     t.frames.push(Frame { parent: .None, symbol: .None, receiver: .None, file })
     let info = FileInfo {
@@ -571,8 +622,11 @@ pub fn Table.add(
         }
         symbol.is_private = facts.declarations[d].properties.visibility == .Some(.Private)
         symbol.is_internal = facts.declarations[d].properties.visibility == .Some(.Module)
+        symbol.is_package = facts.declarations[d].properties.visibility == .Some(.Namespace)
+        symbol.is_protected = facts.declarations[d].properties.visibility == .Some(.Subtypes)
         symbol.is_static = facts.declarations[d].properties.is_static == .Some(true)
         symbol.is_override = facts.declarations[d].modifiers.contains("override")
+        symbol.is_suspending = facts.declarations[d].modifiers.contains("suspend")
         symbol.is_mutable = facts.declarations[d].properties.is_mutable == .Some(true)
         symbol.generated = generated_row(t, library, facts, d)
         symbol.is_open = facts.declarations[d].properties.abstractness != .Some(.Final)
@@ -659,6 +713,7 @@ fn Table.load(mut t: Table, facts: aleph.core.FileFacts, file: u64) -> Loaded {
         term.position = facts.terms[i].position
         term.argument = facts.terms[i].argument
         term.arity = facts.terms[i].arity
+        term.or_plain = facts.terms[i].or_plain
         if facts.terms[i].of is .Some(of) { term.of = .Some(loaded.terms + of) }
         if facts.terms[i].other is .Some(o) { term.other = .Some(loaded.terms + o) }
         if facts.terms[i].type_ref is .Some(r) { term.type_ref = .Some(loaded.types + r) }
@@ -671,7 +726,7 @@ fn Table.load(mut t: Table, facts: aleph.core.FileFacts, file: u64) -> Loaded {
         if facts.terms[i].call is .Some(call) {
             let shape = aleph.core.CallShape {
                 count: call.count, named: call.named.clone(), has_lambda: call.has_lambda, type_arguments: [],
-                first: .None, result: .None,
+                first: .None, result: .None, meant: call.meant, from_below: call.from_below,
             }
             if call.first is .Some(f) { shape.first = .Some(loaded.terms + f) }
             for one in call.rest {

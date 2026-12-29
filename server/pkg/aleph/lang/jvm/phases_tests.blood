@@ -1,0 +1,212 @@
+namespace aleph.lang.jvm
+
+/// A written type in the scope: `int`, `List<String>`, `int[]`, `'T` for a type parameter, `fun` for
+/// a function, `Int?` for one that may have no value.
+priv fn spelled(mut facts: aleph.core.FileFacts, text: str, scope: u64) -> u64 {
+    let ref = aleph.core.TypeRef {
+        sort: .Named, name: [text.clone()], arguments: [], receiver: .None, result: .None, scope,
+    }
+    if text.ends_with("?") {
+        let written = spelled(mut facts, text.replace("?", ""), scope)
+        facts.types[written].nullable = true
+        return written
+    }
+    if text.ends_with("[]") {
+        let item = spelled(mut facts, text.replace("[]", ""), scope)
+        ref.sort = .Unknown
+        ref.name = []
+        ref.arguments = [item]
+    } else if text.contains("<") {
+        let parts = text.replace(">", "").split("<")
+        let argument = spelled(mut facts, parts[1], scope)
+        ref.name = [parts[0].clone()]
+        ref.arguments = [argument]
+    } else if text.starts_with("'") {
+        ref.sort = .Parameter
+        ref.name = [text.replace("'", "")]
+    } else if text == "fun" {
+        ref.sort = .Function
+        ref.name = []
+    }
+    facts.types.push(ref)
+    facts.types.len() - 1
+}
+
+/// The parameters of a declaration, in the order they are written; the last may end with `...`.
+priv fn takes_these(mut facts: aleph.core.FileFacts, at: u64, texts: Vec<str>) {
+    let scope = at + 1
+    let out: Vec<aleph.core.ParameterShape> = []
+    for i in 0..texts.len() {
+        let is_variadic = texts[i].ends_with("...")
+        let written = spelled(mut facts, texts[i].replace("...", ""), scope)
+        out.push(aleph.core.ParameterShape { name: "p$i", type_ref: .Some(written), has_default: false, is_variadic })
+    }
+    facts.shapes[at].parameters = out
+}
+
+/// The words of a text; none for an empty one.
+priv fn words_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.split(" ") {
+        if part != "" { out.push(part.clone()) }
+    }
+    out
+}
+
+/// Gives the last call arguments of these types, `null` for no value and `?` for one not known.
+priv fn passes(mut facts: aleph.core.FileFacts, texts: Vec<str>, scope: u64, meant: aleph.core.Meant) {
+    let call = facts.terms.len() - 1
+    let given: Vec<Option<u64>> = []
+    for text in texts {
+        if text == "?" {
+            given.push(.None)
+            continue
+        }
+        let term = toy_term(mut facts, if text == "null" { aleph.core.TermSort.Literal } else { .Typed }, text, .None, scope)
+        if text != "null" {
+            let written = spelled(mut facts, text, scope)
+            facts.terms[term].type_ref = .Some(written)
+        }
+        given.push(.Some(term))
+    }
+    let shape = aleph.core.CallShape {
+        count: texts.len(), named: [], has_lambda: false, type_arguments: [], first: .None, result: .None, meant,
+    }
+    for i in 0..given.len() {
+        if i == 0 { shape.first = given[0] } else if i <= MAX_ARGUMENTS { shape.rest.push(given[i]) }
+    }
+    facts.terms[call].call = .Some(shape)
+}
+
+/// Resolves the files and says of each reference of the last what it was found to be, each target by
+/// its place among the declarations of the first file that has it.
+priv fn told_by(library: aleph.core.Library, files: Vec<aleph.core.FileFacts>) -> Vec<str> {
+    told_with([library.clone(), aleph.core.Library.empty("toy.file")], files)
+}
+
+priv fn told_with(libraries: Vec<aleph.core.Library>, files: Vec<aleph.core.FileFacts>) -> Vec<str> {
+    let outlines: Vec<aleph.core.FileFacts> = []
+    for f in files { outlines.push(aleph.core.outline(f.clone())) }
+    let done = assemble(toy_plugins(), [], [], outlines)
+    let resolver = Resolver.build(libraries.clone(), toy_plugins(), done.elements, done.files, outlines)
+    let last = files.len() - 1
+    let resolved = resolver.resolve(files[last], last)
+    let elements = done.elements.clone()
+    for e in resolver.take_external_elements() { elements.push(e.clone()) }
+    let out: Vec<str> = []
+    for r in 0..resolved.outcomes.len() {
+        let row = "${resolved.outcomes[r].bucket}".replace("Bucket.", "")
+        if resolved.outcomes[r].reason is .Some(reason) { row = "$reason".replace("Unbound.", "") }
+        for l in resolved.links {
+            if l.reference != r { continue }
+            let named = elements[l.target].qualified_name.clone()
+            for i in 0..done.files.len() {
+                for d in 0..done.files[i].declarations.len() {
+                    if done.files[i].declarations[d] == l.target {
+                        named = if i == 0 { "$d" } else { "$i:$d" }
+                    }
+                }
+            }
+            row.push(" $named")
+        }
+        out.push(row)
+    }
+    out
+}
+
+/// What a call of `go` means with these arguments, where the type declares one for each of these
+/// lists of parameters: they are numbered from 1.
+priv fn picked(declared: Vec<str>, given: str) -> str {
+    let listed: Vec<(str, Option<u64>, str)> = [("toy.type", .None, "Tool")]
+    for _ in declared { listed.push(("toy.callable", .Some(0), "go")) }
+    listed.push(("toy.type", .None, "Animal"))
+    listed.push(("toy.type", .None, "Dog"))
+    listed.push(("toy.type", .None, "Maker"))
+    let a = strict_file("Tool.x", "p", listed)
+    let n = declared.len()
+    let animal = toy_type(mut a, "Animal", 0)
+    a.shapes[n + 2].supertypes = [animal]
+    a.shapes[n + 3].is_contract = true
+    for i in 0..n { takes_these(mut a, i + 1, words_of(declared[i])) }
+    toy_call(mut a, "go", .None, 1)
+    passes(mut a, words_of(given), 1, .Callable)
+    told_by(strict_library(), [a])[0].clone()
+}
+
+test "one callable that may take the arguments is the one, whatever is not known of them" {
+    assert picked(["int"], "?") == "Exact 1" && picked(["'T"], "String") == "Exact 1"
+    assert picked(["Animal"], "Dog") == "Exact 1" && picked(["List<String>"], "List<Animal>") == "Exact 1"
+    assert picked(["int", "int int"], "? ?") == "Exact 2"
+    // None takes this: the code would not compile, or a type was told wrong.
+    assert picked(["Animal"], "String") == "Candidate 1" && picked(["int"], "null") == "Candidate 1"
+}
+
+test "without a conversion comes first, then with one, then a variable number" {
+    assert picked(["long", "Integer", "int..."], "int") == "Exact 1"
+    assert picked(["Integer", "int..."], "int") == "Exact 1"
+    assert picked(["Object", "int"], "Integer") == "Exact 1"
+    assert picked(["String", "int"], "Integer") == "Exact 2"
+    assert picked(["String", "int..."], "int int") == "Exact 2"
+    assert picked(["Object", "int..."], "int") == "Exact 1"
+    assert picked(["Long", "Number"], "int") == "Exact 2"
+    assert picked(["int", "Integer"], "long") == "Candidate 1 2"
+}
+
+test "of several that take the arguments the most specific is meant" {
+    assert picked(["Object", "String", "Text"], "String") == "Exact 2"
+    assert picked(["double", "long"], "int") == "Exact 2"
+    assert picked(["Animal", "Dog", "Object"], "Dog") == "Exact 2"
+    assert picked(["Object", "String"], "null") == "Exact 2"
+    // Neither is: the first is narrower at one place, the second at the other.
+    assert picked(["String Object", "Object String"], "String String") == "Container 0"
+    assert picked(["int...", "Object..."], "int int") == "Container 0"
+    assert picked(["Dog...", "Animal..."], "Dog Dog") == "Exact 1"
+    assert picked(["Dog...", "Animal..."], "") == "Exact 1"
+}
+
+test "an argument whose type is not known leaves open what it may lead to" {
+    assert picked(["int", "String"], "?") == "Container 0"
+    assert picked(["int String", "int int"], "? int") == "Exact 2"
+    assert picked(["List<String>", "Object"], "List<Animal>") == "Container 0"
+    assert picked(["'T", "String"], "String") == "Container 0"
+    assert picked(["Task", "Object"], "fun") == "Exact 1"
+    assert picked(["Maker", "Animal", "int", "List<Dog>"], "fun") == "Exact 1"
+    assert picked(["Maker", "Task"], "fun") == "Container 0"
+    // Neither takes it, as far as the types tell.
+    assert picked(["Task", "Integer"], "Dog") == "Candidate 1 2"
+}
+
+test "a type of many values is never told, so that it neither takes an argument nor refuses it" {
+    assert picked(["int[]", "String[]"], "int[]") == "Container 0"
+    assert picked(["int[]", "int"], "int") == "Container 0"
+    assert picked(["String...", "Integer"], "String[]") == "Container 0"
+    // One value whose type is told is no array of them.
+    assert picked(["String...", "Integer"], "String") == "Exact 1"
+    assert picked(["int...", "Integer"], "int") == "Exact 2"
+    assert picked(["String...", "Integer"], "null") == "Container 0"
+}
+
+test "sixty-four overloads of seven parameters are told apart within the steps of one reference" {
+    let listed: Vec<(str, Option<u64>, str)> = [("toy.type", .None, "Tool")]
+    for _ in 0..63 { listed.push(("toy.callable", .Some(0), "go")) }
+    let a = strict_file("Tool.x", "p", listed)
+    // By the bits of its number, each takes a text or a whole number at every place.
+    for d in 1..64 {
+        let texts: Vec<str> = ["Object"]
+        let left: u64 = d
+        for _ in 0..6 {
+            texts.push(if left % 2 == 1 { "String" } else { "int" })
+            left = left / 2
+        }
+        takes_these(mut a, d, texts)
+    }
+    toy_call(mut a, "go", .None, 1)
+    passes(mut a, words_of("String String int String int int String"), 1, .Callable)
+    let done = assemble(toy_plugins(), [], [], [aleph.core.outline(a.clone())])
+    let resolver = Resolver.build([strict_library()], toy_plugins(), done.elements, done.files, [aleph.core.outline(a.clone())])
+    let resolved = resolver.resolve(a, 0)
+    assert resolved.links.len() == 1 && resolved.links[0].target == done.files[0].declarations[37]
+    assert "${resolved.outcomes[0].bucket}" == "Bucket.Exact"
+    let spent = FILE_STEPS + FILE_STEPS_EACH - resolver.work.left
+    assert spent < REFERENCE_STEPS / 2
+}

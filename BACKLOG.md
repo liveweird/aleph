@@ -29,9 +29,11 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Languages and frameworks
 
-- [next] **Follow what Java names.** Aleph reads what a Java file declares, not what it uses. Names have to resolve in
-  both directions between Java and Kotlin, static imports, inheritance and overloads included. Until then Kotlin takes a
-  Java type of its own repository for one from outside.
+- [next] **Follow what Java and Kotlin write differently.** A Kotlin property read through its getter in Java, a Java getter
+  read as a property in Kotlin, `FooKt.bar()`, `INSTANCE`, `@JvmStatic`, `@JvmName`, `@JvmOverloads`, and the elements of an
+  annotation. Today such a name is not found.
+- [next] **Follow values out of the JDK's collections.** `list.get(0).name()`, `forEach` and streams give an unknown
+  receiver, which is most of what stays unresolved in Java.
 - [next] **Add Spring and Quarkus as framework plugins.** Injection, endpoints, configuration and persistence create
   dependencies that the code does not spell out. Each fact shows the annotation it came from.
 - [new] **Add Ktor as a framework plugin.** The types behind `attributes[Key]` and the handlers are known from the library
@@ -43,8 +45,6 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   must read as generated, not as an error.
 - [new] **Test with a large open-source Spring and Quarkus project.** Limits that look fine on a few hundred files can
   fail on tens of thousands.
-- [new] **Keep what a Java type permits and a method throws.** Neither is stored, and `permits` says who may take a
-  sealed type over.
 - [new] **Read methods that stand directly in a Java file.** A class that is not written has no element, so neither do
   they; their code counts for the file.
 - [new] **Know more marks of generated Java code.** `Generated from .. by ANTLR` and the like are not known, and
@@ -53,8 +53,29 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   `build-helper` adds are not followed. What is seen and not followed is counted.
 - [new] **Take a build of more than 1,000 poms.** They count among the 1,000 build files that are read, and one more
   fails the job.
-- [new] **Say on the overview what is read of each language.** Of Java it is what a file declares, of Kotlin its names
-  too. Today the page only counts the files without references.
+- [new] **Know what the types of Spring and Quarkus have.** As for the JDK, their member names and member types: inside a class
+  that extends one, a type of the own package is a candidate today.
+- [new] **Call it a write when Kotlin gives a `val` its first value.** `val a: Int; init { a = 1 }` is stored as a read of `a`. In
+  Java it is a write.
+- [new] **Read a value written with its whole package in Java.** `java.time.Month.MAY` without an import gives `java` as not found
+  and an unknown receiver after it.
+- [new] **Know that a Kotlin data class writes `toString`, `equals` and `hashCode`.** They are not among its generated members, so
+  a call may be named exactly as that of a class above. Read from the code, not tried.
+- [new] **Link an enum constant to the constructor it calls.** `RED(1)` in Java and in Kotlin gives no dependency on it.
+- [new] **Follow a pattern variable wherever the language lets it live.** After `if (!(o instanceof T t) || ..) return;`, common
+  in `equals`, its name is doubted.
+- [new] **Doubt a local that a class in a method may hide.** Where that class inherits a field of the same name, Java means
+  the field and Aleph names the local. No case in the projects tried.
+- [new] **Give a generic method the type its arguments fix.** `<T> T pick(Class<T>)` gives an unknown.
+- [new] **Apply the type arguments of an inherited member.** Only the receiver's own are applied.
+- [new] **Choose between two declarations of one full name by the build.** Main and test, or two modules: the module graph
+  could tell which one a file sees. Today both are candidates.
+- [new] **Find the classes a build generates.** Protobuf, MapStruct and annotation processors write classes into a package; a
+  name of theirs is not found.
+- [new] **Let Java call a `suspend` function.** It takes one more argument there.
+- [new] **Know the names Kotlin gives to what takes a value class, and files that share a holder.** The first are mangled, the
+  second is `@JvmMultifileClass`; Java finds neither.
+- [new] **Read the references of Javadoc.** `{@link Type#member}` is a dependency a reader follows.
 - [new] **Suggest a kind the repository has.** For the label `class` the query language now names `java.class`, the first
   in the alphabet, in a Kotlin repository too.
 - [new] **Count the steps of the look for an import from a library that is not read.** It runs once for each implicit

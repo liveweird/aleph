@@ -1,8 +1,15 @@
 # library-data
 
-Reads the jars of the libraries a Kotlin repository commonly uses and writes what the plugin is told of them, between
-the marker lines of `server/pkg/aleph/lang/kotlin/libraries.blood`. The rest of that file is written by hand. What the
-data is for and where it stops: [plugins.md](../../.claude/docs/plugins.md#what-a-language-tells-of-common-libraries).
+Writes what two plugins are told of code outside a repository, between the marker lines of a file of each. The rest of
+each file is written by hand.
+
+| Written | Read from |
+|---|---|
+| `server/pkg/aleph/lang/kotlin/libraries.blood` | The jars of the libraries a Kotlin repository commonly uses |
+| `server/pkg/aleph/lang/java/jdk.blood` | The JDK of the container image |
+
+What the data is for and where it stops:
+[plugins.md](../../.claude/docs/plugins.md#what-a-language-tells-of-common-libraries).
 
 ```sh
 make library-data
@@ -13,11 +20,11 @@ It needs Docker and make, as everything here does. No gate runs it: the committe
 | File | What it holds |
 |---|---|
 | `pins.txt` | The container image, and every jar with its version and checksum |
-| `Generate.java` | Which receivers and packages are listed, and how the Blood text is written |
+| `Generate.java` | Which receivers and packages are listed, of the jars and of the JDK, and how the Blood text is written |
 
 Two containers run, one after the other. The first downloads the jars that `build/library-data/` does not have yet from
 Maven Central and refuses one whose checksum is not the pinned one; it is the only one with a network. The second has
-none and checks the checksums again before it reads a jar. Neither creates a Docker network.
+none, checks the checksums again before it reads a jar, and reads the JDK it runs on. Neither creates a Docker network.
 
 A line that begins with `older` is an earlier major version whose packages have the same names. It adds to the quiet
 packages' exceptions and to the answers, so that nothing is said that holds for the newer version only. The types of
@@ -30,8 +37,38 @@ What it reads:
 - **Answers.** For each receiver, the members of its class and supertypes and the extension functions for them.
 - **Declared types.** The classes of the packages that a file commonly imports whole.
 
-## A newer version of a library
+## What it reads of the JDK
 
-Change the jar's line in `pins.txt` to the new version and its SHA-256 (of the file Maven Central serves), run the
-target and read the difference. A new name under a receiver only makes the resolver less sure. A name that left, or a
-package that stopped being quiet, makes it surer or less sure than before: that is the part to read.
+The public types, member types with them, of `java.lang`, `java.util`, `java.util.function`, `java.util.concurrent`,
+`java.util.stream`, `java.io`, `java.nio.file`, `java.time`, `java.math` and `java.net`: the packages whose types
+signatures commonly name. The packages under them (`java.util.concurrent.atomic`, `java.time.format`, ...) are not
+read, and nothing is then claimed of their types.
+
+| Function of `jdk.blood` | What it holds |
+|---|---|
+| `jdk_lang_types` | The top-level types of `java.lang`, which need no import |
+| `jdk_wider` | For each type all that it also is, through every step, `java.lang.Object` apart |
+| `jdk_closed` | The types that a function written in place never is: all but `java.lang.Object` and the interfaces that have, or may have, one abstract method. Two of them never match beyond what `jdk_wider` says |
+| `jdk_final_types` | Final classes, records and enums |
+| `jdk_package_types` | The top-level types of each package, in the form of `declares`. Apart from the rest, as they also make such a name certain under an import of the package on demand |
+| `jdk_member_types` | For each type the member types that code below it sees, declared there or taken over (`java.util.HashMap`: `Entry`, `SimpleEntry`), in the form of `declares`. A type that may be taken over and sees none has a row without names, which says so |
+| `jdk_answers` | For each type that code may take over, every method and field name found below it without saying where it is, those of `Object` apart |
+| `jdk_on_any` | The methods of `Object`, which the rows of `jdk_answers` rely on |
+
+`jdk_member_types` and `jdk_answers` also cover the types of other packages that `JDK_TAKEN_OVER` in
+`Generate.java` lists: what code commonly extends or implements, as `java.util.logging.Handler` or
+`javax.net.ssl.X509TrustManager`. A final or sealed class, or one without a public or protected constructor, is not taken over and
+has no row of `jdk_answers`. A type without a row is not known by its names, so a row must be complete and may be
+missing.
+
+An interface that is in none of `jdk_closed` is one a function may be written as. Which types are interfaces is not
+told otherwise, as the library has no place for it. Annotation types have no row and are in neither list of types.
+
+## A newer version of a library or the JDK
+
+For the JDK, change the `image` line in `pins.txt`, run the target and read the difference in `jdk.blood`, whose first
+generated line names the version.
+
+For a library, change the jar's line in `pins.txt` to the new version and its SHA-256 (of the file Maven Central
+serves), run the target and read the difference. A new name under a receiver only makes the resolver less sure. A name
+that left, or a package that stopped being quiet, makes it surer or less sure than before: that is the part to read.

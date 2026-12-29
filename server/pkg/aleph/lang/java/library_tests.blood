@@ -1,0 +1,69 @@
+namespace aleph.lang.java
+
+priv fn also_of(rows: Vec<aleph.core.Wider>, name: str) -> str {
+    let out: Vec<str> = []
+    for row in rows {
+        if row.name == name {
+            for one in row.also { out.push(one.clone()) }
+        }
+    }
+    std.text.join(out, " ")
+}
+
+priv fn full_names(rows: Vec<aleph.core.Named>, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in rows {
+        if row.name == name { out.push(row.full.clone()) }
+    }
+    out
+}
+
+test "Java tries a call in phases and sees protected members in their package" {
+    let java = library()
+    assert java.file_kind == "java.file" && java.own == "java.lang" && java.root == "java.lang.Object"
+    assert java.phased && java.subtypes_in_package && java.bottom == "" && java.callables.len() == 0
+    assert !java.through_holder && java.instance_name == ""
+    assert java.texts == ["java.lang.String"]
+}
+
+test "the primitives are named by themselves, closed, and each has its wrapper" {
+    let java = library()
+    let rows: Vec<str> = []
+    for one in ["boolean", "byte", "short", "char", "int", "long", "float", "double"] {
+        assert "$one ${full_names(java.types, one)}" == "$one [$one]"
+        assert "$one ${java.closed.contains(one)} ${java.final_types.contains(one)}" == "$one true true"
+        rows.push("${std.text.join(full_names(java.boxes, one), " ")}: ${also_of(java.wider, one)}")
+    }
+    assert rows == [
+        "java.lang.Boolean: ", "java.lang.Byte: short int long float double", "java.lang.Short: int long float double",
+        "java.lang.Character: int long float double", "java.lang.Integer: long float double",
+        "java.lang.Long: float double", "java.lang.Float: double", "java.lang.Double: ",
+    ]
+    assert java.boxes.len() == 8
+    assert also_of(java.literals, "int") == "long float double"
+    assert also_of(java.literals, "char") == "int long float double"
+}
+
+test "what is read from a JDK is part of what the platform is told" {
+    let java = library()
+    assert full_names(java.types, "String") == ["java.lang.String"]
+    assert full_names(java.on_any, "toString") == ["java.lang.Object.toString"]
+    assert full_names(java.on_any, "wait") == ["java.lang.Object.wait"]
+    assert also_of(java.wider, "java.util.ArrayList").contains("java.util.List")
+    assert java.closed.contains("java.lang.String") && java.final_types.contains("java.lang.String")
+    assert java.answers.len() == jdk_answers().len() && java.answers.len() > 0
+    assert java.declares.len() == jdk_member_types().len() + jdk_package_types().len()
+}
+
+test "what the compiler writes for an enum, a record and an annotation type" {
+    let rows: Vec<str> = []
+    for row in library().generated {
+        assert row.modifier == ""
+        rows.push("${row.kind}: ${std.text.join(row.names, " ")} < ${std.text.join(row.supertypes, " ")}")
+    }
+    assert rows == [
+        "java.enum: values valueOf ordinal name compareTo < java.lang.Enum java.lang.Comparable java.io.Serializable",
+        "java.record:  < java.lang.Record",
+        "java.annotation_type:  < java.lang.annotation.Annotation",
+    ]
+}

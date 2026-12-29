@@ -1,0 +1,148 @@
+namespace aleph.lang.java
+
+/// What the rows of `jdk_wider` say a type also is.
+priv fn jdk_also(name: str) -> Vec<str> {
+    for row in jdk_wider() {
+        if row.name == name { return row.also.clone() }
+    }
+    []
+}
+
+/// The member names told to be found below a type, or `no row`.
+priv fn jdk_names(name: str) -> Vec<str> {
+    for row in jdk_answers() {
+        if row.name == name { return row.to.clone() }
+    }
+    ["no row"]
+}
+
+/// The types a package is told to declare.
+priv fn jdk_of_package(name: str) -> Vec<str> {
+    for held in jdk_package_types() {
+        if held.package == name { return held.types.clone() }
+    }
+    []
+}
+
+/// The member types told to be seen below a type.
+priv fn jdk_under(name: str) -> Vec<str> {
+    for held in jdk_member_types() {
+        if held.package == name { return held.types.clone() }
+    }
+    []
+}
+
+test "the names that need no import are the top-level types of java.lang" {
+    let found: std.BTreeSet<str> = std.BTreeSet.new()
+    for named in jdk_lang_types() {
+        assert named.full == "java.lang.${named.name}"
+        let _ = found.insert(named.name.clone())
+    }
+    assert found.contains("String") && found.contains("Object") && found.contains("Override")
+    assert found.contains("Runnable") && found.contains("IllegalStateException")
+    assert !found.contains("List") && !found.contains("Thread.State") && !found.contains("State")
+}
+
+test "a row names all that a type also is, but for java.lang.Object" {
+    let list = jdk_also("java.util.ArrayList")
+    assert list.contains("java.util.List") && list.contains("java.util.Collection")
+    assert list.contains("java.lang.Iterable") && list.contains("java.util.AbstractList")
+    assert jdk_also("java.lang.Integer").contains("java.lang.Number")
+    assert jdk_also("java.lang.String").contains("java.lang.CharSequence")
+    assert !jdk_also("java.lang.String").contains("java.lang.Number")
+    assert jdk_also("java.util.AbstractMap.SimpleEntry").contains("java.util.Map.Entry")
+    let seen: std.BTreeSet<str> = std.BTreeSet.new()
+    for row in jdk_wider() {
+        assert seen.insert(row.name.clone())
+        assert !row.also.contains("java.lang.Object")
+    }
+}
+
+test "a type is closed unless a function written in place may be one" {
+    let closed = jdk_closed()
+    for name in ["java.lang.String", "java.lang.Number", "java.util.List", "java.util.Map.Entry", "java.lang.CharSequence"] {
+        assert "$name ${closed.contains(name)}" == "$name true"
+    }
+    for name in [
+        "java.lang.Object", "java.lang.Runnable", "java.lang.Comparable", "java.lang.Iterable",
+        "java.util.Comparator", "java.util.function.Function", "java.io.Closeable",
+    ] {
+        assert "$name ${closed.contains(name)}" == "$name false"
+    }
+}
+
+test "final types, records and enums are among the closed ones" {
+    let ended = jdk_final_types()
+    assert ended.contains("java.lang.String") && ended.contains("java.lang.Integer")
+    assert ended.contains("java.time.LocalDate") && ended.contains("java.time.DayOfWeek")
+    assert !ended.contains("java.lang.Number") && !ended.contains("java.util.ArrayList")
+    assert !ended.contains("java.util.List")
+    let closed: std.BTreeSet<str> = std.BTreeSet.new()
+    for name in jdk_closed() { let _ = closed.insert(name.clone()) }
+    for name in ended { assert "$name ${closed.contains(name)}" == "$name true" }
+}
+
+test "a final type also has the other names of a member type it takes over" {
+    assert jdk_also("java.util.SplittableRandom").contains("java.util.Random.SplittableGenerator")
+}
+
+test "a type has the member types that code below it sees, declared there or taken over" {
+    assert jdk_under("java.lang.Thread").contains("State")
+    assert jdk_under("java.util.Map") == ["Entry"]
+    assert jdk_under("java.util.HashMap").contains("Entry")
+    assert jdk_under("java.util.HashMap").contains("SimpleEntry")
+    assert jdk_under("java.util").len() == 0
+    let seen: std.BTreeSet<str> = std.BTreeSet.new()
+    for held in jdk_member_types() { assert seen.insert(held.package.clone()) }
+}
+
+test "every type taken over is told which member types it has, also where it has none" {
+    let told: std.BTreeSet<str> = std.BTreeSet.new()
+    for held in jdk_member_types() { let _ = told.insert(held.package.clone()) }
+    for row in jdk_answers() { assert "${row.name} ${told.contains(row.name)}" == "${row.name} true" }
+    assert told.contains("java.lang.Runnable") && jdk_under("java.lang.Runnable") == []
+}
+
+test "a package declares its top-level types, one entry for each package" {
+    assert jdk_of_package("java.util").contains("List") && jdk_of_package("java.util").contains("HashMap")
+    assert jdk_of_package("java.lang").contains("Runnable") && !jdk_of_package("java.util").contains("Map.Entry")
+    assert jdk_package_types().len() == 10
+}
+
+test "a type taken over answers to what it declares and to what it takes over" {
+    let thread = jdk_names("java.lang.Thread")
+    assert thread.contains("start") && thread.contains("run") && thread.contains("sleep")
+    assert thread.contains("MAX_PRIORITY")
+    let map = jdk_names("java.util.LinkedHashMap")
+    assert map.contains("put") && map.contains("getOrDefault") && map.contains("removeEldestEntry")
+    assert jdk_names("java.util.AbstractList").contains("modCount")
+    assert jdk_names("java.io.FilterInputStream").contains("in")
+    assert jdk_names("java.lang.RuntimeException").contains("getMessage")
+    assert jdk_names("java.lang.Enum").contains("ordinal")
+    assert jdk_names("java.util.logging.Handler").contains("publish")
+}
+
+test "neither a static method of an interface nor what is private to a package is taken over" {
+    assert jdk_names("java.util.Comparator").contains("thenComparing")
+    assert !jdk_names("java.util.Comparator").contains("naturalOrder")
+    assert !jdk_names("java.util.HashMap").contains("loadFactor")
+}
+
+test "a type with nothing to take over has an empty row, and one nothing takes over has none" {
+    assert jdk_names("java.io.Serializable") == []
+    assert jdk_names("java.lang.String") == ["no row"]
+    assert jdk_names("java.util.Objects") == ["no row"]
+    let seen: std.BTreeSet<str> = std.BTreeSet.new()
+    for row in jdk_answers() { assert seen.insert(row.name.clone()) }
+}
+
+test "what every value has is told apart from the rows" {
+    let found: std.BTreeSet<str> = std.BTreeSet.new()
+    for named in jdk_on_any() {
+        assert named.full == "java.lang.Object.${named.name}"
+        let _ = found.insert(named.name.clone())
+    }
+    assert found.contains("toString") && found.contains("getClass") && found.contains("wait")
+    assert found.contains("clone")
+    assert !jdk_names("java.lang.Thread").contains("getClass")
+}

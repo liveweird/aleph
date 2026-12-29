@@ -23,8 +23,9 @@ GOLDEN = docker run --rm --network none --user $(DEV_UID) -v "$(CURDIR)/tools/al
 		typescript:/typescript/typescript tsx:/tests/tsx tsx:/typescript/tsx; do \
 		sh /tests/golden.sh $(2) /opt/aleph-syntax/out/parse-$${one%%:*} $${one\#*:} || exit 1; done'
 # The data about common libraries that the Kotlin plugin is told, read from the jars pinned in one
-# file. The first container downloads what is missing into build/ and has a network; the second
-# writes and has none. No gate runs either.
+# file, and about the JDK that the Java plugin is told, read from the image pinned there. The first
+# container downloads what is missing into build/ and has a network; the second writes and has none.
+# No gate runs either.
 LIBRARY_IMAGE = $(shell awk '$$1 == "image" { print $$2 }' tools/library-data/pins.txt)
 LIBRARY_RUN = docker run --rm --user $(DEV_UID) --cap-drop ALL --security-opt no-new-privileges:true \
 	--read-only --tmpfs /tmp -v "$(CURDIR)/tools/library-data:/tool:ro" -w /tool
@@ -118,14 +119,15 @@ e2e-down: ## Remove the test stack and its volumes
 image-check: ## Build the runtime image and scan its OS packages
 	sh scripts/image-check.sh
 
-library-data: ## Rewrite what the Kotlin plugin is told of common libraries, from their pinned jars
+library-data: ## Rewrite what the plugins are told of common libraries and the JDK, from the pins
 	@mkdir -p build/library-data
 	$(LIBRARY_RUN) --network bridge -v "$(CURDIR)/build/library-data:/jars" $(LIBRARY_IMAGE) \
 		java Generate.java fetch pins.txt /jars
 	$(LIBRARY_RUN) --network none -v "$(CURDIR)/build/library-data:/jars:ro" \
 		-v "$(CURDIR)/server/pkg/aleph/lang/kotlin/defaults.blood:/in/defaults.blood:ro" \
-		-v "$(CURDIR)/server/pkg/aleph/lang/kotlin/libraries.blood:/out/libraries.blood" $(LIBRARY_IMAGE) \
-		java Generate.java write pins.txt /jars /in/defaults.blood /out/libraries.blood
+		-v "$(CURDIR)/server/pkg/aleph/lang/kotlin/libraries.blood:/out/libraries.blood" \
+		-v "$(CURDIR)/server/pkg/aleph/lang/java/jdk.blood:/out/jdk.blood" $(LIBRARY_IMAGE) \
+		java Generate.java write pins.txt /jars /in/defaults.blood /out/libraries.blood /out/jdk.blood
 
 # One container for each parser: `make -j3 test-parser` runs them side by side.
 test-parser: $(PARSER_LANGUAGES:%=test-parser-%) ## Test the parsers, as built and under AddressSanitizer and UBSan

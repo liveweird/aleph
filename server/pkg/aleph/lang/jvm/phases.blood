@@ -1,0 +1,370 @@
+/// Which of several callables of one name a call means, in a language that tries a call in phases
+/// (`Library.phased`): first without converting a value, then with values put into their wrapping
+/// types and taken out, then with a variable number of arguments. The first phase in which a
+/// callable takes the arguments decides, and of those that do the most specific is meant. Where a
+/// type is not known, everything it may lead to stays.
+namespace aleph.lang.jvm
+
+/// Callables that are compared with one another for the most specific; more stay undecided.
+const MAX_COMPARED: u64 = 8
+
+/// How an argument goes with a parameter.
+@derive(Eq, Show, Copy)
+priv enum Step {
+    /// It has the very type of the parameter.
+    Same
+    /// It is one of the parameter's type.
+    Strict
+    /// It is after being put into its wrapping type or taken out of it.
+    Loose
+    Unknown
+    No
+}
+
+/// How all arguments go with the parameters.
+@derive(Eq, Copy)
+priv struct Reach {
+    /// The worst of them; `No` where one is not taken or their number is wrong.
+    worst: Step,
+    /// The first phase in which they could be taken, whatever the unknown ones are.
+    from: u64,
+    /// Each has the very type of the parameter, or is a value of a type that is not plain.
+    near: bool,
+}
+
+/// How a callable goes with a call.
+@derive(Copy)
+priv struct Taking {
+    symbol: u64,
+    /// With one argument for each parameter.
+    fixed: Reach,
+    /// With any number of arguments for the last.
+    spread: Reach,
+}
+
+/// Those a call may mean.
+priv struct Choice {
+    symbols: Vec<u64>,
+    /// Whatever is not seen, no other one takes the arguments better: every argument has the very type
+    /// of its parameter.
+    same: bool,
+    /// No callable that every type has does.
+    near: bool,
+    /// The one that is left has parameters the call leaves out. Whether another language can leave
+    /// them out too is not told.
+    short: bool,
+}
+
+priv fn rank(step: Step) -> u64 {
+    match step {
+        .Same => 0,
+        .Strict => 1,
+        .Loose => 2,
+        .Unknown => 3,
+        .No => 4,
+    }
+}
+
+priv fn never_reached() -> Reach { Reach { worst: .No, from: 1, near: false } }
+
+/// The type that wraps the values of a plain one, and the plain one a type wraps.
+priv fn box_of(t: Table, library: u64, plain: str) -> Option<str> {
+    if library >= t.libraries.len() { return .None }
+    for row in t.libraries[library].boxes {
+        if row.name == plain { return .Some(row.full.clone()) }
+    }
+    .None
+}
+
+priv fn unboxed(t: Table, library: u64, full: str) -> Option<str> {
+    if library >= t.libraries.len() { return .None }
+    for row in t.libraries[library].boxes {
+        if row.full == full { return .Some(row.name.clone()) }
+    }
+    .None
+}
+
+/// Whether the type is that of values that are no objects.
+priv fn is_plain(t: Table, w: Work, library: u64, ty: u64) -> bool {
+    w.tys[ty].sort == .External && box_of(t, library, w.tys[ty].name) is .Some(_)
+}
+
+priv fn is_root(t: Table, w: Work, library: u64, ty: u64) -> bool {
+    library < t.libraries.len() && w.tys[ty].sort == .External && w.tys[ty].name == t.libraries[library].root
+}
+
+/// Whether nothing of the type is a type parameter or not told.
+priv fn is_concrete(w: Work, ty: u64, depth: u64) -> bool {
+    if depth >= MAX_SIGNATURE_DEPTH || w.tys[ty].sort == .Parameter { return false }
+    for a in w.tys[ty].arguments {
+        if !is_concrete(w, a, depth + 1) { return false }
+    }
+    true
+}
+
+/// How a value of the one type is taken where the other is wanted. `file` is where the call is.
+priv fn step_to(t: Table, mut w: Work, given: u64, wanted_type: u64, file: u64) -> Step {
+    if !w.spend(1) || !w.tys[given].sure || !w.tys[wanted_type].sure { return .Unknown }
+    let library = t.files[file].library
+    if library >= t.libraries.len() { return .Unknown }
+    let from = w.tys[given].sort
+    let into = w.tys[wanted_type].sort
+    if into != .Instance && into != .External { return .Unknown }
+    if from == .Parameter { return if is_root(t, w, library, wanted_type) { .Strict } else { .Unknown } }
+    if from == .Function { return function_step(t, w, wanted_type, library, file) }
+    if from != .Instance && from != .External { return .Unknown }
+    let plain_value = is_plain(t, w, library, given)
+    let plain_wanted = is_plain(t, w, library, wanted_type)
+    if from == .External && w.tys[given].name == t.libraries[library].bottom {
+        return if plain_wanted { .No } else { .Strict }
+    }
+    if plain_value && plain_wanted { return plain_step(t, w.tys[given].name, w.tys[wanted_type].name, library) }
+    if plain_value {
+        let .Some(wrapped) = box_of(t, library, w.tys[given].name) else { return .Unknown }
+        let boxed = outside_value(mut w, wrapped, [])
+        return match is_a(t, mut w, boxed, wanted_type, file) {
+            .Some(taken) => if !taken { .No } else if w.tys[wanted_type].arguments.len() > 0 { .Unknown } else { .Loose },
+            .None => .Unknown,
+        }
+    }
+    if plain_wanted {
+        if from == .Instance { return .No }
+        let .Some(inside) = unboxed(t, library, w.tys[given].name) else { return .No }
+        return if plain_step(t, inside, w.tys[wanted_type].name, library) == .No { .No } else { .Loose }
+    }
+    // What is only known to be an object is nothing narrower.
+    if is_root(t, w, library, given) && !is_root(t, w, library, wanted_type) { return .No }
+    object_step(t, mut w, given, wanted_type, file)
+}
+
+priv fn plain_step(t: Table, given: str, wanted_type: str, library: u64) -> Step {
+    if given == wanted_type { return .Same }
+    if t.wider.contains("$library $given $wanted_type") { .Strict } else { .No }
+}
+
+/// A function written where the argument is: only a contract of one function takes it.
+priv fn function_step(t: Table, w: Work, wanted_type: u64, library: u64, file: u64) -> Step {
+    if w.tys[wanted_type].sort == .Instance {
+        return if t.symbols[w.tys[wanted_type].symbol].is_contract { .Unknown } else { .No }
+    }
+    if is_plain(t, w, library, wanted_type) || is_root(t, w, library, wanted_type) { return .No }
+    if never_function(t, file, w.tys[wanted_type].name) { .No } else { .Unknown }
+}
+
+/// Two types that are no plain ones.
+priv fn object_step(t: Table, mut w: Work, given: u64, wanted_type: u64, file: u64) -> Step {
+    let asks = w.tys[wanted_type].arguments.len() > 0
+    let one = w.tys[given].sort == w.tys[wanted_type].sort && w.tys[given].symbol == w.tys[wanted_type].symbol
+        && w.tys[given].name == w.tys[wanted_type].name
+    if one {
+        // What a type is written with is compared only where both say all of it.
+        let told = !asks || (given == wanted_type && is_concrete(w, given, 0))
+        return if told { .Same } else { .Unknown }
+    }
+    match is_a(t, mut w, given, wanted_type, file) {
+        .Some(taken) => if !taken { .No } else if asks { .Unknown } else { .Strict },
+        .None => .Unknown,
+    }
+}
+
+// --- one callable
+
+/// The type of what is passed for a parameter, as the file of the call names it: for the last of a
+/// variable number, of one of them, and with `whole` nothing, since a type of many values is not told.
+priv fn parameter_at(t: Table, mut w: Work, s: u64, place: u64, whole: bool, file: u64) -> Option<u64> {
+    let .Some(written) = parameter_type(t, mut w, s, place) else { return .None }
+    if whole && t.symbols[s].parameters[place].is_variadic { return .None }
+    let nullable = if t.symbols[s].parameters[place].type_ref is .Some(r) { t.types[r].nullable } else { false }
+    across(t, mut w, written, t.symbols[s].file, file, .Some(nullable))
+}
+
+priv fn argument_term(call: Call, at: u64) -> Option<u64> {
+    if at == 0 { call.first } else { call.rest.get_cloned(at - 1) ?? .None }
+}
+
+/// How the arguments of the call go with the parameters: `whole` for one each.
+priv fn reach_of(t: Table, mut w: Work, s: u64, call: Call, whole: bool, file: u64) -> Reach {
+    let out = Reach { worst: .Same, from: 1, near: true }
+    let count = t.symbols[s].parameters.len()
+    // Of more parameters than are kept, nothing is known.
+    if count >= MAX_PARAMETERS { return Reach { worst: .Unknown, from: 1, near: false } }
+    if whole && call.count != count {
+        if leaves_out(t, s, call.count) { return Reach { worst: .Unknown, from: 1, near: false } }
+        return never_reached()
+    }
+    if !whole {
+        if count == 0 || !t.symbols[s].parameters[count - 1].is_variadic || call.count + 1 < count { return never_reached() }
+    }
+    for i in 0..call.count {
+        // Arguments past those that are followed are not known, nor is any after them.
+        if i > MAX_ARGUMENTS {
+            if rank(out.worst) < rank(.Unknown) { out.worst = .Unknown }
+            out.near = false
+            break
+        }
+        let place = if i < count { i } else { count - 1 }
+        let step = argument_step(t, mut w, s, place, argument_term(call, i), whole, file)
+        if rank(step) > rank(out.worst) { out.worst = step }
+        if step == .No { return never_reached() }
+        if step == .Loose { out.from = 2 }
+        if step != .Same && step != .Strict { out.near = false }
+        if step == .Strict {
+            if parameter_at(t, mut w, s, place, whole, file) is .Some(ty) {
+                if is_plain(t, w, t.files[file].library, ty) { out.near = false }
+            }
+        }
+    }
+    out
+}
+
+/// Whether so many arguments are enough where parameters that say what they are without one are left out.
+priv fn leaves_out(t: Table, s: u64, count: u64) -> bool {
+    let needed: u64 = 0
+    for one in t.symbols[s].parameters {
+        if !one.has_default && !one.is_variadic { needed += 1 }
+    }
+    count >= needed && count < t.symbols[s].parameters.len() && some_default(t, s)
+}
+
+priv fn some_default(t: Table, s: u64) -> bool {
+    for one in t.symbols[s].parameters {
+        if one.has_default { return true }
+    }
+    false
+}
+
+priv fn argument_step(
+    t: Table, mut w: Work, s: u64, place: u64, term: Option<u64>, whole: bool, file: u64,
+) -> Step {
+    let .Some(argument) = term else { return .Unknown }
+    if whole && t.symbols[s].parameters[place].is_variadic { return as_many(t, mut w, argument, file) }
+    let .Some(wanted_type) = parameter_at(t, mut w, s, place, whole, file) else { return .Unknown }
+    let .Some(given) = type_of(t, mut w, argument) else { return .Unknown }
+    step_to(t, mut w, given, wanted_type, file)
+}
+
+/// Whether one argument can stand for all of a variable number: what has a type that is told cannot,
+/// since that of many values never is.
+priv fn as_many(t: Table, mut w: Work, argument: u64, file: u64) -> Step {
+    let .Some(given) = type_of(t, mut w, argument) else { return .Unknown }
+    let library = t.files[file].library
+    if !w.tys[given].sure || w.tys[given].sort == .Parameter || library >= t.libraries.len() { return .Unknown }
+    if w.tys[given].sort == .External && w.tys[given].name == t.libraries[library].bottom { return .Strict }
+    .No
+}
+
+priv fn taking(t: Table, mut w: Work, s: u64, call: Call, file: u64) -> Taking {
+    Taking {
+        symbol: s, fixed: reach_of(t, mut w, s, call, true, file), spread: reach_of(t, mut w, s, call, false, file),
+    }
+}
+
+/// Whether the phase, or one before it, certainly takes the call to the callable.
+priv fn certainly_by(one: Taking, phase: u64) -> bool {
+    if rank(one.fixed.worst) <= rank(.Loose) && one.fixed.from <= phase { return true }
+    phase >= 3 && rank(one.spread.worst) <= rank(.Loose)
+}
+
+/// Whether it may.
+priv fn perhaps_by(one: Taking, phase: u64) -> bool {
+    if one.fixed.worst != .No && one.fixed.from <= phase { return true }
+    phase >= 3 && one.spread.worst != .No
+}
+
+// --- several
+
+/// What the arguments leave of the callables of one name; empty where none takes them.
+priv fn chosen(t: Table, mut w: Work, symbols: Vec<u64>, call: Call, file: u64) -> Choice {
+    if call.any { return Choice { symbols: symbols.clone(), same: false, near: false, short: false } }
+    let all: Vec<Taking> = []
+    for s in symbols {
+        if !w.spend(1) { break }
+        all.push(taking(t, mut w, s, call, file))
+    }
+    let phase: u64 = 3
+    for p in [1u64, 2, 3] {
+        let decided = false
+        for one in all {
+            if certainly_by(one, p) { decided = true }
+        }
+        if decided {
+            phase = p
+            break
+        }
+    }
+    let left: Vec<Taking> = []
+    for one in all {
+        if perhaps_by(one, phase) { left.push(one) }
+    }
+    if left.len() > 1 {
+        if most_specific_of(t, mut w, left, call, phase, file) is .Some(best) { left = [best] }
+    }
+    let out = Choice { symbols: [], same: false, near: false, short: false }
+    for one in left { out.symbols.push(one.symbol) }
+    if left.len() == 1 {
+        out.short = leaves_out(t, left[0].symbol, call.count)
+        out.same = left[0].fixed.worst == .Same
+        out.near = left[0].fixed.near && rank(left[0].fixed.worst) <= rank(.Strict)
+    }
+    out
+}
+
+/// The one whose parameters are narrower than those of every other, where all certainly take the call.
+priv fn most_specific_of(
+    t: Table, mut w: Work, left: Vec<Taking>, call: Call, phase: u64, file: u64,
+) -> Option<Taking> {
+    if left.len() > MAX_COMPARED { return .None }
+    for one in left {
+        if !certainly_by(one, phase) { return .None }
+    }
+    for i in 0..left.len() {
+        let best = for k in 0..left.len() {
+            if k == i { continue }
+            let own = left[i].symbol
+            let theirs = left[k].symbol
+            if !as_narrow(t, mut w, own, theirs, call.count, phase == 3, file) { break false }
+            if !surely_not_as_narrow(t, mut w, theirs, own, call.count, phase == 3, file) { break false }
+        } else {
+            true
+        }
+        if best { return .Some(left[i]) }
+    }
+    .None
+}
+
+/// The places to compare two callables at: one more than there are arguments where the other has a
+/// parameter there that got none.
+priv fn compared_places(t: Table, other: u64, count: u64, spread: bool) -> u64 {
+    if spread && t.symbols[other].parameters.len() == count + 1 { count + 1 } else { count }
+}
+
+priv fn narrower_at(t: Table, mut w: Work, s: u64, other: u64, at: u64, spread: bool, file: u64) -> Step {
+    let own = t.symbols[s].parameters.len()
+    let theirs = t.symbols[other].parameters.len()
+    if own == 0 || theirs == 0 { return .Unknown }
+    let .Some(a) = parameter_at(t, mut w, s, if at < own { at } else { own - 1 }, !spread, file) else { return .Unknown }
+    let .Some(b) = parameter_at(t, mut w, other, if at < theirs { at } else { theirs - 1 }, !spread, file) else {
+        return .Unknown
+    }
+    step_to(t, mut w, a, b, file)
+}
+
+/// Whether every parameter of the one is certainly at least as narrow as the other's.
+priv fn as_narrow(t: Table, mut w: Work, s: u64, other: u64, count: u64, spread: bool, file: u64) -> bool {
+    for at in 0..compared_places(t, other, count, spread) {
+        let step = narrower_at(t, mut w, s, other, at, spread, file)
+        if step != .Same && step != .Strict { return false }
+    }
+    true
+}
+
+/// Whether some parameter of the one is certainly not as narrow as the other's.
+priv fn surely_not_as_narrow(
+    t: Table, mut w: Work, s: u64, other: u64, count: u64, spread: bool, file: u64,
+) -> bool {
+    for at in 0..compared_places(t, other, count, spread) {
+        let step = narrower_at(t, mut w, s, other, at, spread, file)
+        if step == .No || step == .Loose { return true }
+    }
+    false
+}

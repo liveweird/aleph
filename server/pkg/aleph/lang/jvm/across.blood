@@ -1,0 +1,374 @@
+/// One type under two names, and what one language of a repository sees of another. A language that
+/// calls the platform's types by names of its own lists them (`Library.same_as`); a type that passes
+/// from a declaration of one language to code of another is called there as that code calls it. A
+/// repository of one language never comes here.
+namespace aleph.lang.jvm
+
+/// Names of one language that a type of the platform can stand for.
+const MAX_SHADES: u64 = 4
+
+/// First letters of a value's name that may be large in that of the callable it is read by.
+const MAX_LARGE: u64 = 16
+
+/// What the platform calls a type of a language.
+priv struct OnPlatform {
+    plain: str,
+    /// Where it is written as one that may have no value, or as a type argument.
+    boxed: str,
+}
+
+/// Takes in what a library says its types are called on the platform.
+priv fn index_same(mut t: Table, i: u64, rows: Vec<aleph.core.Same>) {
+    for row in rows {
+        t.outward_names.insert("$i ${row.name}", OnPlatform { plain: row.plain.clone(), boxed: row.boxed.clone() })
+        for name in [row.plain.clone(), row.boxed.clone()] {
+            if name == "" { continue }
+            let held = t.inward_names.remove("$i $name") ?? []
+            if held.len() < MAX_SHADES && !held.contains(row.name) { held.push(row.name.clone()) }
+            t.inward_names.insert("$i $name", held)
+        }
+    }
+}
+
+/// Whether something passes from one language to another between the files.
+priv fn crosses(t: Table, from: u64, to: u64) -> bool { t.mixed && t.files[from].library != t.files[to].library }
+
+/// The platform's name for a type of any language of the repository, as a type that has a value.
+priv fn platform_name(t: Table, full: str) -> str {
+    if !t.mixed { return full.clone() }
+    for i in 0..t.libraries.len() {
+        if t.outward_names.get_view("$i $full") is .Some(row) {
+            return if row.boxed == "" { row.plain.clone() } else { row.boxed.clone() }
+        }
+    }
+    full.clone()
+}
+
+/// A type of a language as the platform has it. `may_be_none` is whether it is written as one that may
+/// have no value, where that is told; `inside` is for a type argument, which always is an object.
+priv fn on_platform(
+    t: Table, mut w: Work, ty: u64, library: u64, may_be_none: Option<bool>, inside: bool, depth: u64,
+) -> Option<u64> {
+    if library >= t.libraries.len() || t.libraries[library].same_as.len() == 0 { return .Some(ty) }
+    if depth >= MAX_SIGNATURE_DEPTH || !w.spend(1) { return .None }
+    let sort = w.tys[ty].sort
+    // A function is a type of the language, which the platform has no one name for.
+    if sort == .Function { return .None }
+    if sort != .External && sort != .Instance { return .Some(ty) }
+    let out = w.tys[ty].clone()
+    if sort == .External {
+        if t.outward_names.get_view("$library ${out.name}") is .Some(row) {
+            if row.boxed != "" && !inside && may_be_none is .None { out.sure = false }
+            out.name = if row.boxed != "" && (inside || may_be_none == .Some(true)) { row.boxed.clone() } else { row.plain.clone() }
+        } else if t.closed.contains("$library ${out.name}") || t.libraries[library].never_function.contains(out.name) {
+            // Of a basic type that the list leaves out, what it is there is not known.
+            if out.name.starts_with("${t.libraries[library].own}.") { return .None }
+        }
+    }
+    let arguments: Vec<u64> = []
+    for a in out.arguments {
+        let found = on_platform(t, mut w, a, library, .None, true, depth + 1)
+        arguments.push(found ?? intern(mut w, ty_of(.Parameter, 0)))
+    }
+    out.arguments = arguments
+    .Some(intern(mut w, out))
+}
+
+/// The names a language has for a type of the platform; none where its library does not tell.
+priv fn shades_of(t: Table, name: str, library: u64) -> Vec<str> { t.inward_names.get_cloned("$library $name") ?? [] }
+
+/// A type of the platform as a language calls it: the narrowest of its names.
+priv fn off_platform(t: Table, mut w: Work, ty: u64, library: u64, depth: u64) -> Option<u64> {
+    if library >= t.libraries.len() || t.libraries[library].same_as.len() == 0 { return .Some(ty) }
+    if depth >= MAX_SIGNATURE_DEPTH || !w.spend(1) { return .None }
+    let sort = w.tys[ty].sort
+    if sort != .External && sort != .Instance { return .Some(ty) }
+    let out = w.tys[ty].clone()
+    if sort == .External {
+        let names = shades_of(t, out.name, library)
+        for name in names {
+            let narrowest = for other in names {
+                if other != name && !t.wider.contains("$library $name $other") { break false }
+            } else {
+                true
+            }
+            if narrowest { out.name = name.clone() }
+        }
+        if names.len() > 0 && !names.contains(out.name) { return .None }
+    }
+    let arguments: Vec<u64> = []
+    for a in out.arguments {
+        let found = off_platform(t, mut w, a, library, depth + 1)
+        arguments.push(found ?? intern(mut w, ty_of(.Parameter, 0)))
+    }
+    out.arguments = arguments
+    .Some(intern(mut w, out))
+}
+
+/// The type written in the one file as code of the other calls it.
+priv fn across(t: Table, mut w: Work, ty: u64, from: u64, to: u64, may_be_none: Option<bool>) -> Option<u64> {
+    if !crosses(t, from, to) { return .Some(ty) }
+    let library = t.files[from].library
+    let .Some(middle) = on_platform(t, mut w, ty, library, may_be_none, false, 0) else { return .None }
+    off_platform(t, mut w, middle, t.files[to].library, 0)
+}
+
+/// Whether the type written for what a declaration gives says that there may be no value.
+priv fn may_give_none(t: Table, s: u64) -> Option<bool> {
+    let .Some(written) = t.symbols[s].result else { return .None }
+    .Some(t.types[written].nullable)
+}
+
+/// Whether an argument is taken by a parameter that another language writes.
+priv fn fit_across(t: Table, mut w: Work, s: u64, at: u64, term: u64, site: u64) -> Fit {
+    let from = t.symbols[s].file
+    let .Some(written) = t.symbols[s].parameters[at].type_ref else { return .Possible }
+    let .Some(wanted_type) = written_type(t, mut w, written) else { return .Possible }
+    let library = t.files[from].library
+    let may_be_none: Option<bool> = .Some(t.types[written].nullable)
+    let .Some(middle) = on_platform(t, mut w, wanted_type, library, may_be_none, false, 0) else { return .Possible }
+    let .Some(found) = type_of(t, mut w, term) else { return .Possible }
+    let given = if w.tys[found].sort == .Static && is_value_of_type(t, w, found) {
+        intern(mut w, ty_of(.Instance, w.tys[found].symbol))
+    } else {
+        found
+    }
+    if w.tys[middle].sort != .External {
+        return match is_a(t, mut w, given, middle, site) {
+            .Some(taken) => fit_from(taken, w.tys[found].sure && w.tys[middle].sure),
+            .None => .Possible,
+        }
+    }
+    let sure = w.tys[found].sure && w.tys[middle].sure
+    // A plain type takes no value that may be missing. One that is checked for before, as in `if`, is
+    // taken, which is not followed, so that such an argument is never refused either.
+    let has_value = !is_plain(t, w, library, middle) || may_be_missing(t, mut w, term, 0) == .Some(false)
+    // A type the site's library has no name for of its own is called as on the platform.
+    let platform = w.tys[middle].name.clone()
+    let names = shades_of(t, platform, t.files[site].library)
+    if w.tys[given].sort == .External && w.tys[given].name == platform { return fit_from(true, sure && has_value) }
+    if names.len() == 0 {
+        // No row, no answer, but that a value is one of a type; a class that shows all it is, is not.
+        let answer = is_a(t, mut w, given, middle, site)
+        if w.tys[given].sort == .External && answer == .Some(false) { return .Possible }
+        return if answer is .Some(taken) { fit_from(taken, sure && (has_value || !taken)) } else { .Possible }
+    }
+    let refused = true
+    for name in names {
+        let one = outside_value(mut w, name, [])
+        match is_a(t, mut w, given, one, site) {
+            .Some(taken) => {
+                if taken { return fit_from(true, sure && has_value) }
+                if widens(t, w, term, given, one, site) { refused = false }
+            },
+            .None => refused = false,
+        }
+    }
+    if refused { fit_from(false, sure) } else { .Possible }
+}
+
+/// Whether what an argument is written as may have no value; none where the text does not show it.
+priv fn may_be_missing(t: Table, mut w: Work, at: u64, depth: u64) -> Option<bool> {
+    if at >= t.terms.len() || depth >= MAX_SIGNATURE_DEPTH || !w.spend(1) { return .None }
+    let scope = t.terms[at].scope
+    let name = t.terms[at].name.clone()
+    match t.terms[at].sort {
+        .Literal => .Some(false),
+        .Typed => if t.terms[at].type_ref is .Some(written) { written_missing(t, mut w, written) } else { .None },
+        .Either => {
+            let .Some(one) = t.terms[at].of else { return .None }
+            let .Some(other) = t.terms[at].other else { return .None }
+            let .Some(a) = may_be_missing(t, mut w, one, depth + 1) else { return .None }
+            let .Some(b) = may_be_missing(t, mut w, other, depth + 1) else { return .None }
+            .Some(a || b)
+        },
+        .Name => {
+            let hit = plain_value(t, mut w, name, scope)
+            given_missing(t, mut w, hit, scope)
+        },
+        .Member => {
+            let base = of_type(t, mut w, t.terms[at].of)
+            let hit = member_name(t, mut w, name, any_call(), false, base, scope)
+            given_missing(t, mut w, hit, scope)
+        },
+        .Call => {
+            let hit = callee(t, mut w, at).0
+            given_missing(t, mut w, hit, scope)
+        },
+        _ => .None,
+    }
+}
+
+/// The same for a declaration that is read or called, by the type written for what it gives.
+priv fn given_missing(t: Table, mut w: Work, hit: Hit, scope: u64) -> Option<bool> {
+    if hit.symbols.len() != 1 || !hit.sure || hit.crowded { return .None }
+    let s = hit.symbols[0]
+    let .Some(written) = t.symbols[s].result else { return .None }
+    let from = t.symbols[s].file
+    if crosses(t, from, t.frames[scope].file) {
+        let .Some(ty) = written_type(t, mut w, written) else { return .None }
+        return if is_plain(t, w, t.files[from].library, ty) { .Some(false) } else { .None }
+    }
+    written_missing(t, mut w, written)
+}
+
+/// The same for a written type. Under another name, as an alias, it may say what is not seen here.
+priv fn written_missing(t: Table, mut w: Work, written: u64) -> Option<bool> {
+    if t.types[written].nullable { return .Some(true) }
+    let .Some(ty) = written_type(t, mut w, written) else { return .None }
+    if named_as_written(t, w, written, ty) { .Some(false) } else { .None }
+}
+
+priv fn fit_from(taken: bool, sure: bool) -> Fit {
+    if !sure { .Possible } else if taken { .Certain } else { .Rejected }
+}
+
+/// Whether a type is one from outside because its language says so without its being written, asked
+/// in a file of another language or in one whose language keeps a list of all that a type is.
+priv fn unwritten_is(t: Table, s: u64, wanted_type: str, file: u64) -> Option<bool> {
+    let library = t.files[file].library
+    let names: Vec<str> = []
+    unwritten_supertypes(t, s, mut names)
+    let wanted_name = platform_name(t, wanted_type)
+    let out: Option<bool> = .Some(false)
+    for own in names {
+        let name = platform_name(t, own)
+        if name == wanted_name || t.wider.contains("$library $name $wanted_name") { return .Some(true) }
+        // Only of two that nothing else is can it be said that the one is not the other.
+        if !t.closed.contains("$library $name") || !t.closed.contains("$library $wanted_name") { out = .None }
+    }
+    out
+}
+
+// --- what one language shows another
+
+/// Whether a declaration of another language is not to be named from the file as it is written: an
+/// alias, what adds to a type, what is at the top of a file that a holder stands for, a value that is
+/// reached through callables, what only its build module sees, whose name is changed for others, and
+/// a callable that takes more there than is written.
+priv fn hidden_across(t: Table, s: u64, file: u64) -> bool {
+    let from = t.symbols[s].file
+    if !crosses(t, from, file) { return false }
+    if t.symbols[s].is_alias || has_receiver(t, s) { return true }
+    if is_type(t, s) || t.symbols[s].is_entry || t.symbols[s].form == .Constructor { return false }
+    if t.symbols[s].is_internal || t.symbols[s].is_suspending { return true }
+    // Read from elsewhere it is the callable that is written for it.
+    if t.symbols[s].read_by_call && !reads_by_call(t, s) { return true }
+    let library = t.files[from].library
+    if library >= t.libraries.len() { return false }
+    if t.symbols[s].owner is .None && t.libraries[library].through_holder { return true }
+    t.symbols[s].category is .Value && t.libraries[library].outward_accessors.len() > 0
+}
+
+/// Whether a type of another language has something under the name for the file that this step does
+/// not follow: a member under a changed way of naming it, one that a companion lifts, or a callable
+/// that stands for a value. Nothing further out is certain then.
+priv fn has_hidden(t: Table, mut w: Work, s: u64, name: str, is_call: bool, file: u64) -> bool {
+    if !crosses(t, t.symbols[s].file, file) { return false }
+    let places = t.symbols[s].companions.clone()
+    if names_shown(t, mut w, s, name, true, file) { return true }
+    for companion in places {
+        if names_shown(t, mut w, companion, name, false, file) { return true }
+    }
+    if !is_call { return false }
+    let library = t.files[t.symbols[s].file].library
+    if library >= t.libraries.len() { return false }
+    places.push(s)
+    for value in behind_accessor(t.libraries[library].outward_accessors, name) {
+        for place in places {
+            if !w.spend(1) { return true }
+            let .Some(names) = t.members.get_view(place) else { continue }
+            let .Some(group) = names.get_view(value) else { continue }
+            for id in group.ids {
+                if t.symbols[id].category is .Value && !t.symbols[id].is_private { return true }
+            }
+        }
+    }
+    false
+}
+
+/// Whether the place declares something of the name that is no type and not private; with `only_hidden`
+/// something that the file does not see as it is.
+priv fn names_shown(t: Table, mut w: Work, place: u64, name: str, only_hidden: bool, file: u64) -> bool {
+    let .Some(names) = t.members.get_view(place) else { return false }
+    let .Some(group) = names.get_view(name) else { return false }
+    for id in group.ids {
+        if !w.spend(1) { return true }
+        if is_type(t, id) || t.symbols[id].is_private { continue }
+        if !only_hidden || hidden_across(t, id, file) { return true }
+    }
+    false
+}
+
+/// Whether a type, or one it takes over, may have a member of the name that a declaration of another
+/// language stands for and that this step does not follow: a callable that is read as a value, or
+/// one that is made and not written. It comes before what is added to the type or is further out.
+priv fn may_be_unseen(t: Table, mut w: Work, holder: u64, name: str, file: u64) -> bool {
+    if !t.mixed { return false }
+    let library = t.files[file].library
+    if library >= t.libraries.len() { return false }
+    let places: Vec<u64> = [holder]
+    for up in supertypes_of(t, mut w, holder) { places.push(up) }
+    let callables: Vec<str> = []
+    for place in places {
+        if !w.spend(1) { return true }
+        if !crosses(t, t.symbols[place].file, file) { continue }
+        if makes_callable(t, place, name) { return true }
+        if callables.len() == 0 { callables = read_through(t.libraries[library].inward_accessors, name) }
+        for one in callables {
+            if !w.spend(1) || names_shown(t, mut w, place, one, false, file) { return true }
+        }
+    }
+    false
+}
+
+/// The names of the callables that reading or assigning a value of this name may stand for: any
+/// number of its first small letters may be large there, as `getURL` is read as `url`.
+priv fn read_through(accessors: Vec<aleph.core.Accessor>, name: str) -> Vec<str> {
+    let bytes: [u8] = name
+    let out: Vec<str> = []
+    for one in accessors {
+        if one.prefix == "" || one.writes { continue }
+        if one.keeps {
+            if name.starts_with(one.prefix) { out.push(name.clone()) }
+            continue
+        }
+        let start: Vec<u8> = []
+        for i in 0..bytes.len() {
+            if i >= MAX_LARGE || bytes[i] < 'a' || bytes[i] > 'z' { break }
+            start.push(bytes[i] - 32)
+            out.push("${one.prefix}${std.text.from_utf8_lossy(start)}${after_prefix(name, i + 1, false)}")
+        }
+    }
+    out
+}
+
+/// The names a value may have that a callable of this name reads or assigns.
+priv fn behind_accessor(accessors: Vec<aleph.core.Accessor>, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for one in accessors {
+        if one.prefix == "" || !name.starts_with(one.prefix) || name == one.prefix { continue }
+        if one.keeps && !one.writes {
+            out.push(name.clone())
+            continue
+        }
+        let rest = after_prefix(name, one.prefix.len(), false)
+        for other in accessors {
+            if other.keeps { out.push("${other.prefix}$rest") }
+        }
+        out.push(after_prefix(name, one.prefix.len(), true))
+        out.push(rest)
+    }
+    out
+}
+
+/// What of the name follows so many bytes, with `small` its first letter made small.
+priv fn after_prefix(name: str, count: u64, small: bool) -> str {
+    let bytes: [u8] = name
+    let out: Vec<u8> = []
+    for i in count..bytes.len() {
+        let c = bytes[i]
+        out.push(if small && i == count && c >= 'A' && c <= 'Z' { c + 32 } else { c })
+    }
+    std.text.from_utf8_lossy(out)
+}
