@@ -34,6 +34,7 @@ pub fn Resolver.build(
         if at >= files.len() { break }
         numbers.push(table.add(one, categories, elements, files[at]))
     }
+    add_views(mut table)
     let out = Resolver.new(table, elements.len())
     out.numbers = numbers
     out
@@ -76,6 +77,8 @@ pub fn Resolver.resolve(mut r: Resolver, facts: aleph.core.FileFacts, at: u64) -
         for i in level {
             r.work.start_reference()
             let hit = look_up(r.table, mut r.work, facts, i, loaded)
+            let use_as = facts.references[i].use_as
+            if use_as == .Write || use_as == .Update { hit = assigned_to(hit, use_as == .Update) }
             let from = found.len()
             // What was found before the steps ran out may be only a part of what fits.
             let outcome = if r.work.exhausted() {
@@ -188,7 +191,11 @@ priv fn look_up(
             let hit = member_name(t, mut w, name, reference_to(t, id), true, base, scope)
             if is_phased(t, loaded.file) { return callable_or_type(t, mut w, id, base, hit) }
             if !is_empty(hit) && hit.inside is .None && hit.reason is .None { return hit }
-            return member_name(t, mut w, name, reference_call(), false, base, scope)
+            let value = member_name(t, mut w, name, reference_call(), false, base, scope)
+            // A callable that is read as a value is not named so without being read, unless it replaces a
+            // value of the language's own.
+            let .Some(how) = value.assigned.clone() else { return value }
+            return if !how.is_own && is_function(t, value.symbols[0]) { unbound(.NotFound) } else { value }
         }
         let hit = plain_call(t, mut w, name, reference_call(), scope)
         if hit.symbols.len() > 0 { return hit }
@@ -243,6 +250,14 @@ priv fn link_symbol(
     let kind = facts.references[at].kind.clone()
     let type_kind = facts.references[at].type_kind.clone()
     let value_kind = facts.references[at].value_kind.clone()
+    // One that is reached through a callable, or as a value that a callable stands for.
+    let way: Way = way_of(t, s)
+    let is_value_use = use_as == .Value || use_as == .Write || use_as == .Update
+    if use_as != .Import && (way == .Reads || way == .Writes || (is_value_use && is_function(t, s))) {
+        let other = if way == .Writes { facts.references[at].across_write_kind.clone() } else { facts.references[at].across_kind.clone() }
+        link(mut links, at, target, if other == "" { kind } else { other }, certainty)
+        return
+    }
     match use_as {
         .Import | .Type => link(mut links, at, target, kind, certainty),
         .Supertype => link(mut links, at, target, if t.symbols[s].is_contract { kind } else { type_kind }, certainty),
@@ -257,9 +272,13 @@ priv fn link_symbol(
             },
             certainty,
         ),
-        .Value => link(
-            mut links, at, target, if is_type(t, s) && !t.symbols[s].is_singleton { type_kind } else { kind }, certainty,
-        ),
+        .Value => {
+            // The name of a type with one instance is that instance only where such names are values.
+            let library = library_for(t, facts.file_kind)
+            let is_value = library >= t.libraries.len() || !t.libraries[library].types_are_no_values
+            let names_type = is_type(t, s) && !(t.symbols[s].is_singleton && is_value)
+            link(mut links, at, target, if names_type { type_kind } else { kind }, certainty)
+        },
         .Write => link(mut links, at, target, if t.symbols[s].is_mutable { kind } else { value_kind }, certainty),
         .Update => {
             link(mut links, at, target, value_kind, certainty)
@@ -277,6 +296,27 @@ priv fn link_symbol(
             certainty,
         ),
     }
+}
+
+/// The dependencies of a name that is read and assigned through different declarations.
+priv fn link_both(
+    t: Table, facts: aleph.core.FileFacts, at: u64, read: Vec<u64>, how: Assigned, sure: bool,
+    mut links: Vec<aleph.core.Link>,
+) -> aleph.core.Outcome {
+    let certain = sure && (how.sure || how.symbols.len() == 0)
+    if read.len() + how.symbols.len() > aleph.core.MAX_CANDIDATES { return missed(.TooMany) }
+    let certainty: aleph.core.Certainty = if certain { .Exact } else { .Candidate }
+    let assigns = facts.references[at].kind.clone()
+    let reads = facts.references[at].value_kind.clone()
+    let calls = if facts.references[at].across_kind == "" { assigns.clone() } else { facts.references[at].across_kind.clone() }
+    for s in read {
+        link(mut links, at, t.symbols[s].element, if is_function(t, s) { calls } else { reads }, certainty)
+    }
+    for s in how.symbols {
+        if read.contains(s) && is_function(t, s) { continue }
+        link(mut links, at, t.symbols[s].element, if is_function(t, s) { calls } else { assigns }, certainty)
+    }
+    done(if certain { aleph.core.Bucket.Exact } else { .Candidate })
 }
 
 /// A dependency on the type or file that holds whatever is meant.
@@ -338,7 +378,7 @@ priv fn reads_value(t: Table, x: Externals, facts: aleph.core.FileFacts, at: u64
 /// The bucket of a reference, from what its name was found to mean. Nothing is claimed that the
 /// finding does not show.
 priv fn settle(
-    t: Table, mut x: Externals, facts: aleph.core.FileFacts, at: u64, hit: Hit, mut links: Vec<aleph.core.Link>,
+    t: Table, mut x: Externals, facts: aleph.core.FileFacts, at: u64, move hit: Hit, mut links: Vec<aleph.core.Link>,
 ) -> aleph.core.Outcome {
     if hit.prefix { return done(.Prefix) }
     if hit.crowded {
@@ -355,6 +395,12 @@ priv fn settle(
         }
         return missed(.TooMany)
     }
+    if hit.assigned is .Some(how) {
+        if facts.references[at].use_as == .Update && hit.symbols.len() > 0 {
+            return link_both(t, facts, at, hit.symbols, how, hit.sure && hit.symbols.len() == 1, mut links)
+        }
+    }
+    hit.symbols = one_each(t, hit.symbols)
     let count = hit.symbols.len()
     if count > 0 {
         // What the repository has may not be it, and something from outside may be.

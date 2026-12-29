@@ -474,8 +474,8 @@ Locals and parameters are not references. What a local was given is kept as a te
 ### What a language tells of its lookups
 
 Where languages differ in what a written name or call means, or in how one reaches what another declares, the difference
-is data, so that the platform names no language. Each default is what happens without the field. The JVM platform acts on
-all of these but `instance_name`; what one language does not see of another yet is under "Between Java and Kotlin".
+is data, so that the platform names no language. Each default is what happens without the field. What one language sees of
+another by them is under "Between Java and Kotlin".
 
 | Where | Field | Says |
 |---|---|---|
@@ -484,6 +484,9 @@ all of these but `instance_name`; what one language does not see of another yet 
 | `CallShape` | `from_below` | The call is made by what takes the type over, which may use a constructor marked for subtypes from another package |
 | `Term` | `or_plain` | For a member: the one of the type of `of` where that type has such an entry, else the plain name |
 | `Shape` | `read_by_call` | The value is also read by calling its name without arguments, which gives its own type |
+| `Shape` | `across` | How another language reaches the declaration (`Across`): the `name` of a callable, or what `reads` and `writes` a value, each as usual, as given or hidden; whether a value `is_bare` (reached without a callable); whether it `is_lifted` out of an only instance; which arguments a call `leaves_out`; whether a callable is `read_as_value`; whether a type `passes_content`, which hides what takes or gives it |
+| `FileFacts` | `holder_name` | The name that holds what the file declares at its top |
+| `Reference` | `across_kind`, `across_write_kind` | The kind where the target is of another language and is used as something else than it is there: a value that is called, a callable that is read |
 | `Library` | `phased` | A call is tried without converting values, then with, then with a variable number of arguments |
 | `Library` | `boxes` | A plain type and the type that wraps its values |
 | `Library` | `types_are_no_values` | The name of a type is never a value, so one from outside is used and not read, and an import that is not static names a type |
@@ -492,10 +495,12 @@ all of these but `instance_name`; what one language does not see of another yet 
 | `Library` | `through_holder` | What a file declares at its top that is no type is reached from another language through a holder |
 | `Library` | `outward_accessors`, `inward_accessors` | How a value is reached through callables from another language, and which callables of another language are read and assigned as values. Each is a `prefix`, whether it `writes`, and whether it `keeps` the prefix in the value's name |
 | `Library` | `instance_name` | The static value through which another language reaches the only instance of a type |
+| `Library` | `passed_as_content` | Types from outside that are like one that `passes_content` |
 
-The Java reader sets the first five, and Java's library `phased`, `boxes`,
-`subtypes_in_package` and `types_are_no_values`. Kotlin's library gives
-`same_as`, `through_holder` and the accessors, which are used only where a repository holds both languages.
+The Java reader sets the first five, the kinds of a `Reference`, and `read_as_value` on the elements of an annotation. Java's
+library gives `phased`, `boxes`, `subtypes_in_package` and `types_are_no_values`. The Kotlin reader sets the rest of `across`
+and `holder_name`, and Kotlin's library gives `same_as`, `through_holder`, the accessors, `instance_name` and
+`passed_as_content`, which are used only where a repository holds both languages.
 
 ### What `resolve` answers
 
@@ -653,14 +658,36 @@ Where a type it takes over declares the name, that one is a candidate, since the
 
 ### Between Java and Kotlin
 
-| From | Seen | Not seen yet |
-|---|---|---|
-| Java, of Kotlin | Types, constructors, member functions and enum entries, by their names | Aliases (Java has no such name), extensions, what stands at the top of a file, properties and their accessors, `INSTANCE`, `internal` and `suspend` declarations |
-| Kotlin, of Java | Types, constructors, methods, visible fields, statics, enum constants and the components of a record | A getter or setter read or assigned as a property |
+Each language reaches the other's declarations by the names the compilers give them, and the link leads to the declaration
+as it is written. Its kind follows what is reached: a Kotlin property read through `getName()` is `java.reads`, a Java
+`getName()` read as `obj.name` is `kotlin.calls`.
 
-What is not seen is `NotFound` and never a guess, and it leaves nothing further out certain: a bare Kotlin `title` in a
-class that extends a Java class with `getTitle()` is a candidate. A Java call that leaves out arguments with Kotlin
-defaults is possible, never certain.
+| Java writes | It reaches |
+|---|---|
+| `x.getName()`, `x.setName(v)`, `x.isOpen()` | The property, read or assigned. `@get:JvmName` and `@set:JvmName` rename them |
+| `ToolsKt.run()`, also imported | What `Tools.kt` declares at its top, or under the name of `@file:JvmName`. An extension takes its receiver first |
+| `Registry.INSTANCE`, `Shop.Companion` | The object, which is read. The name alone, before a member, is a type use |
+| `Shop.create()`, `Shop.LIMIT`, `x.field` | What `@JvmStatic`, `const`, `@JvmField` and `lateinit` hand out without the instance or without a getter |
+| A call that leaves arguments out | Where `@JvmOverloads` says so, and a constructor whose parameters all have defaults |
+
+| Kotlin writes | It reaches |
+|---|---|
+| `x.name`, `x.isOpen` | `getName()`, `isOpen()`, where no field that is seen has the name. `getURL()` is `url` |
+| `x.name = v`, `x.name += v` | `setName(..)` that takes the very type the getter gives; `+=` depends on both |
+| `annotation.value` | The element of a Java annotation, or the component of a record |
+
+A Java method replaces what reads or assigns a Kotlin property above it only where it takes the same type. Where a type is
+not written (`open var count = 0`) both stay candidates.
+
+**Not seen from Java,** as `NotFound` and never as a guess: aliases, `internal` members, `suspend` functions, what
+`@JvmSynthetic` hides, and what takes or gives a value class, whose names the compiler changes. So is a setter marked
+`protected`, `@JvmStatic` on one accessor alone, a file whose name does not begin with an ASCII letter, digit or `_`,
+and what several files share by `@JvmMultifileClass`. A Lombok getter read as a property is a link to its type.
+
+**Views** (`lang/jvm/views.blood`). What another language sees of a declaration is a symbol of its own in the table that
+leads to the same element, so that choosing among overloads needs no second set of rules. They are made only for a
+repository that holds two languages. A callable with more than 16 parameters that may be left out one after the other
+gets no view for each, and calls that leave some out are then possible, never certain.
 
 **One type under two names.** A type that passes between the languages is compared by its name on the platform
 (`same_as`): `kotlin.Int` is `int`, and `java.lang.Integer` where it may be null. A type without a row makes the
@@ -834,6 +861,11 @@ to the declaration that makes the object.
 
 Lambdas, anonymous functions, parameters, locals and accessors are not elements; what they contain belongs to the
 enclosing element. Annotation arguments are constants, so nothing is declared in them.
+
+**For other languages** (`lang/kotlin/across.blood`): the reader takes from the text how the compiler names a declaration for
+Java. It knows `@JvmName`, `@JvmStatic`, `@JvmField`, `@JvmOverloads`, `@JvmSynthetic`, `@JvmMultifileClass`, `@JvmRecord` and
+`@PublishedApi`, under an alias or the full name too, unless the file declares or imports another one of that name. A name
+that is not a plain string hides the declaration.
 
 ### `ecma`: platform, shipped
 
@@ -1029,7 +1061,7 @@ derived from.
 
 | Construct | Exact kind kept | Neutral view shows | Lost or approximate |
 |---|---|---|---|
-| Kotlin top-level function | `kotlin.function` in a file | A callable | Its JVM facade class; matters only when Java calls it |
+| Kotlin top-level function | `kotlin.function` in a file | A callable | Its JVM facade class is no element; a Java call through it leads to the function |
 | Kotlin type alias | `kotlin.type_alias` | A type with an `aliases` type use | Member lookup follows up to eight aliases |
 | Kotlin extension function | `kotlin.function` and `extension_of` | A callable that extends a type, not folded into it | Whether a member shadows it |
 | Kotlin `expect` and `actual` | Modifier words | Two unrelated elements | The link between them |

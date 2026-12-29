@@ -110,18 +110,25 @@ test("what Kotlin uses of Java is found", async () => {
       `${LABELS}:7 depot.core.label kotlin.reads depot.core.Item.name`,
       `${LABELS}:9 depot.core.held kotlin.parameter_type depot.core.Stock`,
       `${LABELS}:9 depot.core.held kotlin.calls depot.core.Stock.count`,
+      `${LABELS}:11 depot.core.marked kotlin.parameter_type depot.core.Crate`,
+      // A getter of Java, read as a property.
+      `${LABELS}:11 depot.core.marked kotlin.calls depot.core.Crate.getMark`,
     ),
   );
 });
 
 test("what Java uses of Kotlin is found", async () => {
-  const fromJava = (await thePlaces()).filter((one) => one.path.endsWith(".java") && one.target.startsWith("depot.core.Label"));
+  const fromJava = (await thePlaces()).filter((one) => one.path.endsWith(".java") && /^depot\.core\.label/i.test(one.target));
   assert.deepEqual(
     fromJava.map(told).sort(),
     exact(
       `${CRATE}:7 depot.core.Crate.fill java.uses_type depot.core.Label`,
       `${CRATE}:7 depot.core.Crate.fill java.instantiates depot.core.Label.constructor`,
       `${CRATE}:8 depot.core.Crate.fill java.calls depot.core.Label.width`,
+      // A function at the top of Labels.kt, through the class the compiler makes for the file.
+      `${CRATE}:12 depot.core.Crate.getMark java.calls depot.core.label`,
+      // A property, read through its getter.
+      `${CRATE}:12 depot.core.Crate.getMark java.reads depot.core.Label.text`,
     ),
   );
 });

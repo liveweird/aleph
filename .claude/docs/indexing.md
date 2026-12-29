@@ -396,10 +396,29 @@ called by enum constants, which is not read.
 
 **Kotlin beside it.** Komga, Toadie, Flow and Lettuce were indexed before and after: every row of elements, dependencies
 and unresolved names is the same. In the DGS framework 1,069 unresolved rows of Kotlin went, and the links to Java
-that were read are right. 21 came: getters and elements of annotations that Kotlin reads as properties.
+that were read are right. The next section has what remains.
 
 **Time.** With the history already read, the job took 8 and 14 s for Apollo and 20 and 36 s for Conductor in two runs, by how
 busy the machine was. Memory was not measured.
+
+## Links between Java and Kotlin (2026-12-29)
+
+**Against both compilers.** A small project was written for this, with every way the two languages reach each other that we know
+of. `kotlinc` 2.4.20 and `javac` 21 compiled it in a container without a network, and what the classes call and read across the
+languages was compared with Aleph's links, line by line.
+
+| 385 compiled edges | Exact | On the type around it | Candidate | Not found |
+|---|---|---|---|---|
+| Names of the other language's types and members alone | 194 | 13 | 2 | 176 |
+| With what the two write differently | 365 | 10 | 0 | 10 |
+
+No link goes to a wrong declaration. Not found are eight calls of a Java constructor by a Kotlin class that extends it, a call of a
+`suspend` function and a getter on what a list gives. The project shows only what we thought of: a review found a Java overload
+taken for the setter of a Kotlin property, which it did not hold. It is mended and pinned by a test.
+
+**On real code.** In the DGS framework the 168 calls, reads and objects created between the languages were read, and all are right.
+Of its Kotlin's unresolved rows 1,072 went and 4 came. Nothing changed in Komga, Toadie, Flow and Lettuce, nor against `javac` in
+the Java projects, but for three constructors of DGS that are now exact.
 
 ## The history of real projects (2026-12-27)
 

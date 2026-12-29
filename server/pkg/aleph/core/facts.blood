@@ -280,6 +280,57 @@ pub struct ParameterShape {
     pub is_variadic: bool,
 }
 
+/// What code of another language on the same platform calls something.
+@derive(Eq, Show)
+pub enum Outward {
+    /// By its own name, or as the rules of the language's library say (`Library.outward_accessors`).
+    /// A member that only its module sees has a changed name there, and so none that can be written; its
+    /// type, a constructor and what is at the top of a file keep theirs and are seen by every module.
+    Usual
+    /// By this name and by no other, whatever the rules say, and also where only its module sees it.
+    Named(str)
+    /// By no name that can be written there.
+    Hidden
+}
+
+/// Which arguments code of another language may leave out of a call.
+@derive(Eq, Show, Copy)
+pub enum LeavesOut {
+    /// None: it passes every one, whatever defaults are written.
+    Nothing
+    /// All of them at once or none, as where every parameter has a default.
+    All
+    /// Those of the parameters with a default, from the last one on.
+    FromLast
+}
+
+/// How code of another language on the same platform reaches a declaration, where the declaration
+/// itself decides it. A language that writes one says all of it: every field means what it holds.
+@derive(Eq, Show)
+pub struct Across {
+    /// For a callable, a constructor too, of which only `Hidden` says something.
+    pub name: Outward = .Usual,
+    /// For a value: the callable that reads it.
+    pub reads: Outward = .Usual,
+    /// For a value that can change: the callable that assigns it.
+    pub writes: Outward = .Usual,
+    /// A value that is also read, and assigned where it can change, by its own name, without a callable,
+    /// also where only its module sees it. In a type with one instance (`Shape.is_singleton`) it is
+    /// static: of that type, or for a companion of the type around it and not of the companion.
+    pub is_bare: bool = false,
+    /// A callable, or the callables of a value, in a type with one instance, that is also reached
+    /// without the instance: by the name of the type, or for a companion by that of the type around it.
+    pub is_lifted: bool = false,
+    /// For a callable.
+    pub leaves_out: LeavesOut = .Nothing,
+    /// A callable that another language reads as a value of its name, and cannot call.
+    pub read_as_value: bool = false,
+    /// A type whose values are passed as what they hold. A callable with a parameter or receiver
+    /// written as this type, a member callable that gives it, and the callables of a value of it, are
+    /// `Hidden` where they are `Usual`.
+    pub passes_content: bool = false,
+}
+
 /// What a declaration's head says that resolving names needs; one for each declaration.
 @derive(Eq, Show)
 pub struct Shape {
@@ -314,6 +365,9 @@ pub struct Shape {
     pub is_enclosed: bool = false,
     /// A value that is also read by calling its name without arguments, which gives the value's own type.
     pub read_by_call: bool = false,
+    /// None where the language says nothing of it: everything is `Usual`, and whether arguments with a
+    /// default may be left out is open.
+    pub across: Option<Across> = .None,
 }
 
 pub fn Shape.none() -> Shape {
@@ -354,6 +408,13 @@ pub struct Reference {
     pub kind: str,
     pub type_kind: str,
     pub value_kind: str,
+    /// For a target of another language that is not used as it is written there; empty for `kind`.
+    /// Invoked or named: the kind for a value that the callable of this name reads. Read, assigned or
+    /// both: the kind for a callable that does so.
+    pub across_kind: str = "",
+    /// Invoked or named: the kind for a value that the callable of this name assigns; empty for
+    /// `kind`. Nothing for the other uses.
+    pub across_write_kind: str = "",
     /// The name as written.
     pub name: str,
     /// What is named, for an expression.
@@ -374,6 +435,10 @@ pub struct FileFacts {
     pub file_kind: str,
     /// The namespace the file declares; empty for none.
     pub declared_namespace: str,
+    /// The name, in that namespace, by which another language reaches what the file declares at its top
+    /// and is no type (`Library.through_holder`); empty where it declares no such thing or cannot be
+    /// reached. Several files may share one.
+    pub holder_name: str = "",
     pub imports: Vec<Import>,
     /// What the file offers by name, in a language where each file says so.
     pub exports: Vec<Export> = [],

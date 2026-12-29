@@ -67,3 +67,29 @@ test "a resolution that leaves a reference out, or claims a target it has not, i
     let short = FileResolution { outcomes: [], links: [] }
     assert Checker.new(none).resolution(bound_facts(), 0, [], short).len() == 1
 }
+
+test "only a name that is read and assigned at once may certainly mean two declarations" {
+    let facts = bound_facts()
+    let told: Vec<str> = []
+    for one in [(Use.Update, 2u64), (.Write, 2), (.Update, 3)] {
+        facts.references[0].use_as = one.0
+        let resolved = FileResolution {
+            outcomes: [
+                Outcome { bucket: .Exact, reason: .None }, Outcome { bucket: .Unresolved, reason: .Some(.NotFound) },
+                Outcome { bucket: .Unresolved, reason: .Some(.NotFound) },
+            ],
+            links: [],
+        }
+        for i in 0..one.1 {
+            resolved.links.push(Link { reference: 0, target: 4 + i, kind: "toy.calls", certainty: .Exact })
+        }
+        let checker = Checker.new(toy_plugins())
+        checker.add(toy_elements())
+        let refused = false
+        for problem in checker.resolution(facts, 0, [], resolved) {
+            if problem.ends_with("with ${one.1} targets") { refused = true }
+        }
+        told.push("$refused")
+    }
+    assert told == ["false", "true", "true"]
+}

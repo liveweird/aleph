@@ -88,6 +88,12 @@ struct Symbol {
     is_open: bool,
     /// The row of its library that says what the language adds to it.
     generated: Option<u64>,
+    /// Its values are passed as what they hold (`Across.passes_content`).
+    passes_content: bool,
+    /// Another language sees it only by its views.
+    is_restated: bool,
+    /// What another language sees in place of a declaration.
+    view: Option<View>,
 }
 
 /// Where a name is written: a declaration or a function passed to a call, inside another frame.
@@ -121,6 +127,8 @@ struct FileInfo {
     frame: u64,
     /// It is test code, which other code does not see.
     is_test: bool,
+    /// The name that stands for the file in other languages; empty for none.
+    holder_name: str,
     top: std.BTreeMap<str, Group>,
     /// By the name the file uses, the full names imported under it.
     imports: std.BTreeMap<str, Vec<Imported>>,
@@ -167,6 +175,15 @@ pub struct Table {
     inward_names: std.BTreeMap<str, Vec<str>>,
     /// Files of more than one language are in the table.
     mixed: bool,
+    /// What declarations say of how another language reaches them.
+    across: std.BTreeMap<u64, aleph.core.Across>,
+    /// The views, kept apart from what a file writes: by the type or holder and the name, those of
+    /// constructors by the type, and the holders by the package and the name.
+    view_members: std.BTreeMap<u64, std.BTreeMap<str, Group>>,
+    view_constructors: std.BTreeMap<u64, Vec<u64>>,
+    holders: std.BTreeMap<str, Group>,
+    /// Some type passes its values as what they hold.
+    has_content: bool,
     symbols: Vec<Symbol>,
     files: Vec<FileInfo>,
     packages: std.BTreeMap<str, PackageNames>,
@@ -186,7 +203,9 @@ pub fn Table.new(move libraries: Vec<aleph.core.Library>) -> Table {
         libraries, indexed: std.BTreeSet.new(), quiet: std.BTreeMap.new(), answers: std.BTreeSet.new(),
         outside_properties: std.BTreeSet.new(), declared: std.BTreeSet.new(), declarers: std.BTreeSet.new(),
         wider: std.BTreeSet.new(), closed: std.BTreeSet.new(), final_types: std.BTreeSet.new(),
-        outward_names: std.BTreeMap.new(), inward_names: std.BTreeMap.new(), mixed: false, symbols: [], files: [],
+        outward_names: std.BTreeMap.new(), inward_names: std.BTreeMap.new(), mixed: false,
+        across: std.BTreeMap.new(), view_members: std.BTreeMap.new(), view_constructors: std.BTreeMap.new(),
+        holders: std.BTreeMap.new(), has_content: false, symbols: [], files: [],
         packages: std.BTreeMap.new(), heads: std.BTreeSet.new(), members: std.BTreeMap.new(),
         extends_invoke: false, types: [], terms: [], frames: [],
     }
@@ -341,6 +360,7 @@ priv fn blank_symbol(file: u64) -> Symbol {
         is_override: false, is_inner: false, is_mutable: false,
         is_contract: false, is_functional: false, is_singleton: false, is_companion: false, is_alias: false,
         is_entry: false, has_unwritten: false, read_by_call: false, is_suspending: false, is_open: false, generated: .None,
+        passes_content: false, is_restated: false, view: .None,
     }
 }
 
@@ -545,6 +565,11 @@ priv fn describe(
     t.symbols[id].is_entry = is_constant(facts, at)
     t.symbols[id].has_unwritten = facts.shapes[at].has_unwritten_members
     t.symbols[id].read_by_call = facts.shapes[at].read_by_call
+    if facts.shapes[at].across is .Some(marks) {
+        t.symbols[id].passes_content = marks.passes_content
+        if marks.passes_content { t.has_content = true }
+        t.across.insert(id, marks.clone())
+    }
 }
 
 /// The names of one file's declarations, each with what holds it.
@@ -601,7 +626,7 @@ pub fn Table.add(
     let file_frame = t.frames.len()
     t.frames.push(Frame { parent: .None, symbol: .None, receiver: .None, file })
     let info = FileInfo {
-        element, set: places.0, module: places.1, package, library, first, is_test,
+        element, set: places.0, module: places.1, package, library, first, is_test, holder_name: facts.holder_name.clone(),
         declarations: facts.declarations.len(), frame: file_frame, top: std.BTreeMap.new(), imports: std.BTreeMap.new(),
         wildcards: [],
     }

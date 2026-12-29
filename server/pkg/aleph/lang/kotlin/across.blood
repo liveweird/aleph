@@ -1,0 +1,417 @@
+/// How code of another language of the platform reaches what a Kotlin file declares: what the
+/// compiler makes of annotations, modifiers and the name of the file, found from the file alone.
+/// Only a declaration that a mark or a default touches says anything, and there it says all of it.
+namespace aleph.lang.kotlin
+
+/// The annotations of the standard library that change a name or the way something is reached: those
+/// of `kotlin.jvm`, and `kotlin.PublishedApi`.
+@derive(Eq, Show, Copy)
+priv enum Mark {
+    Name
+    Synthetic
+    Field
+    Static
+    Overloads
+    Multifile
+    Record
+    Published
+}
+
+/// One of them as written.
+priv struct Annotated {
+    mark: Mark,
+    /// The use-site target; empty for none.
+    target: str,
+    /// For `Name`: the name it gives; none where the file does not show it.
+    given: Option<str>,
+}
+
+priv fn mark_named(name: str) -> Option<Mark> {
+    match name {
+        "JvmName" => .Some(.Name),
+        "JvmSynthetic" => .Some(.Synthetic),
+        "JvmField" => .Some(.Field),
+        "JvmStatic" => .Some(.Static),
+        "JvmOverloads" => .Some(.Overloads),
+        "JvmMultifileClass" => .Some(.Multifile),
+        "JvmRecord" => .Some(.Record),
+        "PublishedApi" => .Some(.Published),
+        _ => .None,
+    }
+}
+
+/// The mark a full name stands for: `kotlin.jvm.X`, or `jvm.X` since `kotlin` is imported by itself,
+/// and `kotlin.PublishedApi`.
+priv fn mark_of_path(parts: Vec<str>) -> Option<Mark> {
+    if parts.len() < 2 || parts.len() > 3 { return .None }
+    let mark = mark_named(parts[parts.len() - 1])
+    let fits = if mark == .Some(.Published) {
+        parts.len() == 2 && parts[0] == "kotlin"
+    } else if parts.len() == 3 {
+        parts[0] == "kotlin" && parts[1] == "jvm"
+    } else {
+        parts[0] == "jvm"
+    }
+    if fits { mark } else { .None }
+}
+
+/// Whether the simple name of a mark means something else in the file: a type it declares, or what
+/// an import brings under it.
+priv fn is_taken_over(facts: aleph.core.FileFacts, name: str, mark: Mark) -> bool {
+    for d in facts.declarations {
+        if d.name == name && (is_type_kind(d.kind) || d.kind == "kotlin.type_alias") { return true }
+    }
+    for import in facts.imports {
+        if import.is_wildcard || import.path.len() == 0 { continue }
+        let brought = if import.alias == "" { import.path[import.path.len() - 1].clone() } else { import.alias.clone() }
+        if brought == name && mark_of_path(import.path) != .Some(mark) { return true }
+    }
+    false
+}
+
+/// The simple names under which the file writes each mark.
+priv fn mark_names(facts: aleph.core.FileFacts) -> std.BTreeMap<str, Mark> {
+    let out: std.BTreeMap<str, Mark> = std.BTreeMap.new()
+    for name in [
+        "JvmName", "JvmSynthetic", "JvmField", "JvmStatic", "JvmOverloads", "JvmMultifileClass", "JvmRecord",
+        "PublishedApi",
+    ] {
+        let .Some(mark) = mark_named(name) else { continue }
+        if !is_taken_over(facts, name, mark) { out.insert(name.clone(), mark) }
+    }
+    for import in facts.imports {
+        if import.alias == "" { continue }
+        let .Some(mark) = mark_of_path(import.path) else { continue }
+        if !out.contains(import.alias) { out.insert(import.alias.clone(), mark) }
+    }
+    out
+}
+
+/// The name an annotation is given, where it is written as a plain text. A constant, a template or a
+/// text with escapes is not followed.
+priv fn given_name(unit: Unit, invocation: u64) -> Option<str> {
+    let .Some(list) = unit.child(invocation, .ValueArguments) else { return .None }
+    let .Some(argument) = unit.child(list, .ValueArgument) else { return .None }
+    let value: Option<u64> = .None
+    // A name of the parameter stands before the value.
+    for c in unit.children(argument) {
+        if !(unit.node(c) is .LineComment | .BlockComment) { value = .Some(c) }
+    }
+    let .Some(written) = value else { return .None }
+    if unit.node(written) != .Text { return .None }
+    let out = ""
+    for c in unit.children(written) {
+        if unit.node(c) != .TextContent { return .None }
+        out.push(unit.text(c))
+    }
+    // An escape stays as written in the tree.
+    if out == "" || out.contains("\\") { return .None }
+    .Some(aleph.core.bounded(aleph.core.readable(out), MAX_NAME))
+}
+
+/// The marks of an annotation, which can write several under one use-site target.
+priv fn add_marks(unit: Unit, names: std.BTreeMap<str, Mark>, node: u64, mut out: Vec<Annotated>) {
+    let target = ""
+    for c in unit.children(node) {
+        if unit.node(c) == .UseSite {
+            if unit.children(c).get_cloned(0) is .Some(word) { target = unit.text(word) }
+            continue
+        }
+        let invoked = unit.node(c) == .ConstructorInvocation
+        let written: Option<u64> = if invoked { unit.child(c, .UserType) } else { .Some(c) }
+        let .Some(t) = written else { continue }
+        if unit.node(t) != .UserType { continue }
+        let parts = unit.parts(t)
+        let found = if parts.len() == 1 { names.get_cloned(parts[0]) } else { mark_of_path(parts) }
+        let .Some(mark) = found else { continue }
+        let given: Option<str> = if mark == .Name && invoked { given_name(unit, c) } else { .None }
+        out.push(Annotated { mark, target: target.clone(), given })
+    }
+}
+
+/// The marks among the modifiers of a declaration or an accessor.
+priv fn marks_of(unit: Unit, names: std.BTreeMap<str, Mark>, node: u64) -> Vec<Annotated> {
+    let out: Vec<Annotated> = []
+    let .Some(list) = unit.child(node, .Modifiers) else { return out }
+    for c in unit.children(list) {
+        if unit.node(c) == .Annotation { add_marks(unit, names, c, mut out) }
+    }
+    out
+}
+
+/// A slot after `JvmName`: what `JvmSynthetic` hid stays hidden, and a name the file does not show
+/// cannot be written by anyone who reads only the file.
+priv fn renamed(slot: aleph.core.Outward, given: Option<str>) -> aleph.core.Outward {
+    if slot == .Hidden { return .Hidden }
+    if given is .Some(name) { .Named(name.clone()) } else { .Hidden }
+}
+
+/// Whether it holds what a declaration without any mark would.
+priv fn says_nothing(across: aleph.core.Across) -> bool {
+    let nothing = aleph.core.Across {}
+    across == nothing
+}
+
+/// A function or a constructor. One with a default says what may be left out of a call, marked or not.
+priv fn callable_across(
+    facts: aleph.core.FileFacts, at: u64, marks: Vec<Annotated>, primary: bool,
+) -> Option<aleph.core.Across> {
+    let declaration = facts.declarations[at].clone()
+    let across = aleph.core.Across {}
+    let overloads = false
+    let published = false
+    for one in marks {
+        if one.target != "" { continue }
+        match one.mark {
+            .Name => across.name = renamed(across.name, one.given),
+            .Synthetic => across.name = .Hidden,
+            .Static => across.is_lifted = true,
+            .Overloads => overloads = true,
+            .Published => published = true,
+            _ => {},
+        }
+    }
+    // What is published keeps its name, which an `internal` member otherwise does not.
+    if published && declaration.kind == "kotlin.function" && declaration.modifiers.contains("internal")
+        && across.name == .Usual {
+        across.name = .Named(declaration.name.clone())
+    }
+    let count: u64 = 0
+    for p in declaration.signature.parameters {
+        if p.has_default { count += 1 }
+    }
+    if overloads {
+        across.leaves_out = .FromLast
+    } else if primary && count > 0 && count == declaration.signature.parameters.len() && adds_empty(facts, at) {
+        across.leaves_out = .All
+    }
+    if says_nothing(across) && count == 0 { .None } else { .Some(across) }
+}
+
+/// Whether the compiler adds a constructor that takes nothing to the class of this one, all of whose
+/// parameters have defaults: not where nobody could call it, and not where one is written.
+priv fn adds_empty(facts: aleph.core.FileFacts, at: u64) -> bool {
+    if facts.declarations[at].modifiers.contains("private") { return false }
+    let .Some(class) = facts.declarations[at].parent else { return false }
+    if facts.declarations[class].modifiers.contains("inner") || facts.declarations[class].kind == "kotlin.enum_class" {
+        return false
+    }
+    for i in class + 1..facts.declarations.len() {
+        let d = facts.declarations[i]
+        // What is declared in the class comes right after it.
+        let is_inside = if d.parent is .Some(holder) { holder >= class } else { false }
+        if !is_inside { break }
+        if i != at && d.parent == .Some(class) && d.form == .Constructor && d.signature.parameters.len() == 0 { return false }
+    }
+    true
+}
+
+/// Whether the declaration is in the companion object of an interface.
+priv fn in_interface_companion(facts: aleph.core.FileFacts, at: u64) -> bool {
+    let .Some(holder) = facts.declarations[at].parent else { return false }
+    if facts.declarations[holder].kind != "kotlin.companion_object" { return false }
+    let .Some(around) = facts.declarations[holder].parent else { return false }
+    facts.declarations[around].kind == "kotlin.interface"
+}
+
+/// The name of a callable that reads or assigns a property: the prefix, and the property's name with a
+/// capital first.
+priv fn accessor_name(prefix: str, name: str) -> str {
+    let bytes: [u8] = name
+    let out: Vec<u8> = std.bytes.of_str(prefix)
+    for i in 0..bytes.len() {
+        let c = bytes[i]
+        out.push(if i == 0 && c >= 'a' && c <= 'z' { c - 32 } else { c })
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// What reads and what assigns a property under the usual names. One named as `isOpen`, though not as
+/// `issued`, is read by its own name and assigned by `setOpen`.
+priv fn usual_accessors(name: str) -> (str, str) {
+    let bytes: [u8] = name
+    if bytes.len() > 2 && name.starts_with("is") && !(bytes[2] >= 'a' && bytes[2] <= 'z') {
+        return (name.clone(), accessor_name("set", std.text.from_utf8_lossy(bytes[2..bytes.len()])))
+    }
+    (accessor_name("get", name), accessor_name("set", name))
+}
+
+/// A property, from its own words and annotations; its accessors add to it. A `component` of an
+/// annotation or a record is read by a callable of its own name.
+priv fn property_across(
+    facts: aleph.core.FileFacts, at: u64, marks: Vec<Annotated>, component: bool,
+) -> Option<aleph.core.Across> {
+    let across = aleph.core.Across {}
+    if component { across.reads = .Named(facts.declarations[at].name.clone()) }
+    let published = false
+    // A field that the compiler hands out in place of accessors.
+    let exposed = facts.declarations[at].modifiers.contains("const")
+    let hidden_field = false
+    for one in marks {
+        let whole = one.target == "" || one.target == "property"
+        let of_field = one.target == "" || one.target == "field"
+        match one.mark {
+            .Name => {
+                if one.target == "get" { across.reads = renamed(across.reads, one.given) }
+                if one.target == "set" { across.writes = renamed(across.writes, one.given) }
+            },
+            .Synthetic => {
+                if one.target == "get" { across.reads = .Hidden }
+                if one.target == "set" { across.writes = .Hidden }
+                if of_field { hidden_field = true }
+            },
+            .Field => if of_field { exposed = true },
+            .Static => if whole { across.is_lifted = true },
+            .Published => if whole { published = true },
+            _ => {},
+        }
+    }
+    if exposed {
+        across.reads = .Hidden
+        across.writes = .Hidden
+        across.is_bare = !hidden_field
+    } else if facts.declarations[at].modifiers.contains("lateinit") && !hidden_field
+        && !in_interface_companion(facts, at) {
+        across.is_bare = true
+    }
+    if published && facts.declarations[at].modifiers.contains("internal") {
+        let names = usual_accessors(facts.declarations[at].name)
+        if across.reads == .Usual { across.reads = .Named(names.0.clone()) }
+        if facts.declarations[at].properties.is_mutable == .Some(true) && across.writes == .Usual {
+            across.writes = .Named(names.1.clone())
+        }
+    }
+    if says_nothing(across) { .None } else { .Some(across) }
+}
+
+/// Whether a setter is written to be seen by fewer than its property is.
+priv fn is_narrower(setter: Vec<str>, property: Vec<str>) -> bool {
+    for word in ["private", "protected", "internal"] {
+        if setter.contains(word) && !property.contains(word) { return true }
+    }
+    false
+}
+
+/// A getter or setter, which changes what its property says.
+priv fn read_accessor_marks(
+    unit: Unit, names: std.BTreeMap<str, Mark>, node: u64, property: u64, mut facts: aleph.core.FileFacts,
+) {
+    let writes = unit.node(node) == .Setter
+    let across = facts.shapes[property].across.clone() ?? aleph.core.Across {}
+    let slot = if writes { across.writes.clone() } else { across.reads.clone() }
+    for one in marks_of(unit, names, node) {
+        if one.target != "" { continue }
+        if one.mark == .Name { slot = renamed(slot, one.given) }
+        if one.mark == .Synthetic { slot = .Hidden }
+    }
+    if writes {
+        let words = modifiers_of(unit, node).words
+        if is_narrower(words, facts.declarations[property].modifiers) {
+            // A private setter has no callable under any name; one that is given a name keeps it.
+            if words.contains("private") || slot == .Usual { slot = .Hidden }
+            across.is_bare = false
+        }
+        across.writes = slot.clone()
+    } else {
+        across.reads = slot.clone()
+    }
+    if !says_nothing(across) || facts.shapes[property].across is .Some(_) {
+        facts.shapes[property].across = .Some(across)
+    }
+}
+
+/// The name of a file as the compiler makes a class name of it: what is no letter or digit becomes
+/// `_`, the first letter a capital, and a digit cannot come first.
+priv fn class_of_file(path: str) -> str {
+    let parts = path.split("/")
+    let file = if parts.len() > 0 { parts[parts.len() - 1].clone() } else { "" }
+    let bytes: [u8] = file
+    let end = if file.ends_with(".kt") { bytes.len() - 3 } else { bytes.len() }
+    let out: Vec<u8> = []
+    for i in 0..end {
+        let c = bytes[i]
+        let lower = c >= 'a' && c <= 'z'
+        let digit = c >= '0' && c <= '9'
+        // Beyond ASCII a letter is kept, and every byte is taken for one. The compiler also makes a
+        // first letter large there and other signs `_`: such a file is not found by its name.
+        let kept = lower || digit || (c >= 'A' && c <= 'Z') || c >= 128
+        if i == 0 && digit { out.push('_') }
+        if i == 0 && lower {
+            out.push(c - 32)
+        } else {
+            out.push(if kept { c } else { '_' })
+        }
+    }
+    out.push('K')
+    out.push('t')
+    aleph.core.bounded(std.text.from_utf8_lossy(out.view_of()), MAX_NAME)
+}
+
+/// The class by which another language reaches the top-level functions and properties of the file.
+/// Empty where it has none, and where no name reaches it from the file alone: a class that several
+/// files make together (`JvmMultifileClass`), a synthetic one, a script.
+priv fn holder_of(unit: Unit, names: std.BTreeMap<str, Mark>, facts: aleph.core.FileFacts) -> str {
+    let holds = false
+    for d in facts.declarations {
+        // What is only expected here is in the class of the file that has the actual one.
+        if d.parent is .Some(_) || d.modifiers.contains("expect") { continue }
+        if d.kind == "kotlin.function" || d.kind == "kotlin.property" { holds = true }
+    }
+    if !holds || facts.path.ends_with(".kts") { return "" }
+    let marks: Vec<Annotated> = []
+    for c in unit.children(0) {
+        if unit.node(c) == .FileAnnotation { add_marks(unit, names, c, mut marks) }
+    }
+    let name = class_of_file(facts.path)
+    for one in marks {
+        if one.mark == .Multifile || one.mark == .Synthetic { return "" }
+        if one.mark != .Name { continue }
+        let .Some(given) = one.given.clone() else { return "" }
+        // A class name with a dot would not be the simple name it has to be.
+        if given.contains(".") { return "" }
+        name = given.clone()
+    }
+    name
+}
+
+/// Puts on the shapes how another language reaches the declarations, and on the file the name that
+/// holds what it declares at its top. `read_references` made the shapes.
+fn read_across(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: aleph.core.FileFacts) {
+    if unit.len() == 0 { return }
+    let names = mark_names(facts)
+    let records: std.BTreeSet<u64> = std.BTreeSet.new()
+    // In document order, so that a class is read before its properties and those before their
+    // accessors.
+    for (node, at) in nodes.entries_cloned() {
+        match unit.node(node) {
+            .FunctionDeclaration => facts.shapes[at].across =
+                callable_across(facts, at, marks_of(unit, names, node), false),
+            .PrimaryConstructor => facts.shapes[at].across =
+                callable_across(facts, at, marks_of(unit, names, node), true),
+            .SecondaryConstructor => facts.shapes[at].across =
+                callable_across(facts, at, marks_of(unit, names, node), false),
+            .PropertyDeclaration => facts.shapes[at].across =
+                property_across(facts, at, marks_of(unit, names, node), false),
+            .ClassParameter => {
+                let component = if facts.declarations[at].parent is .Some(class) {
+                    records.contains(class) || facts.declarations[class].kind == "kotlin.annotation_class"
+                } else {
+                    false
+                }
+                facts.shapes[at].across = property_across(facts, at, marks_of(unit, names, node), component)
+            },
+            .Getter | .Setter => read_accessor_marks(unit, names, node, at, mut facts),
+            .ClassDeclaration => {
+                for one in marks_of(unit, names, node) {
+                    if one.mark == .Record { let _ = records.insert(at) }
+                }
+                let words = facts.declarations[at].modifiers.clone()
+                if facts.declarations[at].kind == "kotlin.class" && (words.contains("value") || words.contains("inline")) {
+                    facts.shapes[at].across = .Some(aleph.core.Across { passes_content: true })
+                }
+            },
+            _ => {},
+        }
+    }
+    facts.holder_name = holder_of(unit, names, facts)
+}

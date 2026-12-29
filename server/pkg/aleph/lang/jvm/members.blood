@@ -357,7 +357,7 @@ priv fn landed(
     for s in choice.symbols {
         if made_nearer(t, mut w, line, s) { found.sure = false }
     }
-    found.symbols = choice.symbols
+    found.symbols = one_each(t, choice.symbols)
     found
 }
 
@@ -814,11 +814,16 @@ priv fn constructor_of(t: Table, mut w: Work, at: u64, call: Call) -> Hit {
 
 priv fn constructor_in(t: Table, mut w: Work, s: u64, call: Call, file: u64) -> Hit {
     let written = t.symbols[s].constructors.clone()
+    let is_across = crosses(t, t.symbols[s].file, file)
+    if is_across {
+        for view in t.view_constructors.get_cloned(s) ?? [] { written.push(view) }
+    }
     if written.len() >= MAX_GROUP { return found_inside(s) }
     let offered: Vec<u64> = []
     for c in written {
         if !w.spend(1) { return found_inside(s) }
-        if constructor_seen(t, c, call, file) == .Seen { offered.push(c) }
+        if constructor_seen(t, c, call, file) != .Seen || (is_across && passes_content(t, mut w, c)) { continue }
+        offered.push(c)
     }
     let count = t.symbols[s].parameters.len()
     if written.len() == 0 && count == 0 {
@@ -827,6 +832,7 @@ priv fn constructor_in(t: Table, mut w: Work, s: u64, call: Call, file: u64) -> 
     }
     if count > 0 && !writes_head(t, mut w, s) { offered.push(s) }
     let choice = chosen(t, mut w, offered, call, file)
+    choice.symbols = one_each(t, choice.symbols)
     if choice.symbols.len() != 1 || choice.short { return found_inside(s) }
     // One that no text shows may take the arguments better.
     if t.symbols[s].has_unwritten && !choice.same { return found_inside(s) }

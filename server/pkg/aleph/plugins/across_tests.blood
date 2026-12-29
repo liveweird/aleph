@@ -1,0 +1,190 @@
+/// Java and Kotlin that name each other as their compilers let them: the shipped reader of Java and
+/// its corpus, and Kotlin written here by hand with what its reader says of its declarations.
+namespace aleph.plugins
+
+/// Adds a declaration `kind name(takes) gives` to a file of Kotlin, on a line of its own.
+priv fn part_of(
+    mut facts: aleph.core.FileFacts, parent: Option<u64>, kind: str, name: str, takes: str, gives: str,
+) -> u64 {
+    let id = facts.declarations.len()
+    let shown = aleph.core.Properties {
+        visibility: .Some(.Public), is_mutable: if kind == "property" { .Some(true) } else { .None },
+    }
+    let one = java_declaration("kotlin.$kind", parent, name, id + 1, id + 1, shown)
+    if kind == "constructor" { one.form = .Constructor }
+    let shape = aleph.core.Shape.none()
+    let around: u64 = if parent is .Some(p) { p + 1 } else { 0 }
+    facts.scopes.push(aleph.core.Scope { parent: .Some(around), declaration: .Some(id), receiver: .None })
+    for word in takes.split(" ") {
+        if word == "" { continue }
+        one.signature.parameters.push(aleph.core.Parameter { type_text: word.clone(), has_default: false, is_variadic: false })
+        let written = small_type(word, around)
+        if word == "()" {
+            written.sort = .Function
+            written.name = []
+        }
+        shape.parameters.push(aleph.core.ParameterShape {
+            name: "", type_ref: .Some(facts.types.len()), has_default: false, is_variadic: false,
+        })
+        facts.types.push(written)
+    }
+    if gives != "" {
+        shape.result = .Some(facts.types.len())
+        facts.types.push(small_type(gives, around))
+    }
+    if kind.contains("object") { shape.is_singleton = true }
+    if kind == "companion_object" { shape.is_companion = true }
+    facts.declarations.push(one)
+    facts.shapes.push(shape)
+    let above = parent
+    for _ in 0..8 {
+        let .Some(p) = above else { break }
+        facts.declarations[p].line_end = id + 1
+        above = facts.declarations[p].parent
+    }
+    id
+}
+
+priv fn kotlin_by_hand(name: str) -> aleph.core.FileFacts {
+    aleph.core.FileFacts {
+        path: "app/src/main/kotlin/shop/$name.kt", file_kind: "kotlin.file", declared_namespace: "shop.across", imports: [],
+        declarations: [], lines: 100, origin: .Written, status: .Parsed, holder_name: "${name}Kt",
+        scopes: [aleph.core.Scope { parent: .None, declaration: .None, receiver: .None }],
+    }
+}
+
+/// The Kotlin that `across_java.java` names.
+priv fn facade() -> aleph.core.FileFacts {
+    let f = kotlin_by_hand("Facade")
+    let order = part_of(mut f, .None, "class", "Order", "", "")
+    f.shapes[order].has_unwritten_members = true
+    let made = part_of(mut f, .Some(order), "constructor", "Order", "String Int", "")
+    f.shapes[made].parameters[1].has_default = true
+    f.shapes[made].across = .Some(aleph.core.Across { leaves_out: .FromLast })
+    let _ = part_of(mut f, .Some(order), "property", "name", "", "String")
+    let _ = part_of(mut f, .Some(order), "property", "isOpen", "", "Boolean")
+    let companion = part_of(mut f, .Some(order), "companion_object", "Companion", "", "")
+    let limit = part_of(mut f, .Some(companion), "property", "LIMIT", "", "String")
+    f.shapes[limit].across = .Some(aleph.core.Across { reads: .Hidden, writes: .Hidden, is_bare: true })
+    let create = part_of(mut f, .Some(companion), "function", "create", "", "Order")
+    f.shapes[create].across = .Some(aleph.core.Across { is_lifted: true })
+    let _ = part_of(mut f, .Some(order), "function", "send", "()", "Unit")
+    let _ = part_of(mut f, .Some(order), "function", "listen", "()", "Unit")
+    let _ = part_of(mut f, .Some(order), "function", "handle", "String", "Unit")
+    let hidden = part_of(mut f, .Some(order), "function", "hidden", "", "Unit")
+    f.declarations[hidden].properties.visibility = .Some(.Module)
+    let registry = part_of(mut f, .None, "object", "Registry", "", "")
+    let add = part_of(mut f, .Some(registry), "function", "add", "Order", "Unit")
+    f.shapes[add].across = .Some(aleph.core.Across { is_lifted: true })
+    let status = part_of(mut f, .None, "enum_class", "Status", "", "")
+    f.shapes[status].has_unwritten_members = true
+    let open = part_of(mut f, .Some(status), "enum_entry", "OPEN", "", "")
+    f.shapes[open].is_instance = true
+    let _ = part_of(mut f, .None, "function", "topLevel", "Int", "Unit")
+    let extended = part_of(mut f, .None, "function", "extended", "String", "Unit")
+    f.shapes[extended].receiver = .Some(f.types.len())
+    f.types.push(small_type("Order", 0))
+    let _ = part_of(mut f, .None, "property", "limit", "", "Int")
+    f
+}
+
+/// The shipped libraries, with the name that Kotlin's gives the only instance of a type.
+priv fn both_shipped() -> Vec<aleph.core.Library> {
+    let kotlin = aleph.lang.kotlin.library()
+    kotlin.instance_name = "INSTANCE"
+    [kotlin, aleph.lang.java.library()]
+}
+
+/// The rows of a file as `line name: bucket links`, without the types it names.
+priv fn rows_across(names: Vec<str>, files: Vec<aleph.core.FileFacts>, of: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in bound_rows_of(names, files, both_shipped()) {
+        if row.starts_with("$of | ") { out.push(row.replace("$of | ", "").replace("shop.across.", "")) }
+    }
+    out
+}
+
+test "Java names what Kotlin declares as its compiler sees it, whatever the order of the files" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let java = java_read(mut tools, "across_java")?
+        let rows = rows_across(["facade", "java"], [facade(), java.clone()], "java")
+        assert unlike(rows, [
+            // What a file declares at its top is in the holder of the file.
+            ("4 FacadeKt.topLevel", "Exact imports topLevel Exact"),
+            ("8 topLevel", "Exact calls topLevel Exact"), ("9 topLevel", "Exact calls topLevel Exact"),
+            ("10 extended", "Exact calls extended Exact"), ("15 getLimit", "Exact reads limit Exact"),
+            // A property is read and written through its accessors.
+            ("11 getName", "Exact reads Order.name Exact"), ("12 setName", "Exact writes Order.name Exact"),
+            ("13 isOpen", "Exact reads Order.isOpen Exact"), ("14 setOpen", "Exact writes Order.isOpen Exact"),
+            // What is lifted out of the companion and the object, and the values that hold them.
+            ("16 LIMIT", "Exact reads Order.Companion.LIMIT Exact"), ("17 INSTANCE", "Exact reads Registry Exact"),
+            ("17 add", "Exact calls Registry.add Exact"), ("18 Registry", "Exact uses_type Registry Exact"),
+            ("18 add", "Exact calls Registry.add Exact"), ("19 Companion", "Exact reads Order.Companion Exact"),
+            ("19 create", "Exact calls Order.Companion.create Exact"), ("20 create", "Exact calls Order.Companion.create Exact"),
+            // An argument that may be left out, and what no text shows.
+            ("21 Order", "Exact uses_type Order Exact + Exact instantiates Order.Order Exact"),
+            ("22 copy", "Container calls Order Container"), ("23 component1", "Container calls Order Container"),
+            ("24 send", "Exact calls Order.send Exact"), ("26 listen", "Exact calls Order.listen Exact"),
+            ("26 handle", "Exact references_callable Order.handle Exact"), ("27 OPEN", "Exact reads Status.OPEN Exact"),
+            ("28 valueOf", "Container calls Status Container"), ("29 hidden", "Unresolved NotFound"),
+        ]) == ""
+        assert rows == rows_across(["java", "facade"], [java, facade()], "java")
+    }
+}
+
+/// Names a member of a value of the type, or of the type itself where `of` starts with `.`.
+priv fn names_member(mut facts: aleph.core.FileFacts, of: str, name: str, use_as: aleph.core.Use) {
+    let value = aleph.core.Term.empty(.Typed, 0)
+    if of.starts_with(".") {
+        value.sort = .Name
+        value.name = of.replace(".", "")
+    } else {
+        value.type_ref = .Some(facts.types.len())
+        facts.types.push(small_type(of, 0))
+    }
+    facts.terms.push(value)
+    let member = aleph.core.Term.empty(.Member, 0)
+    member.name = name.clone()
+    member.of = .Some(facts.terms.len() - 1)
+    facts.terms.push(member)
+    facts.references.push(aleph.core.Reference {
+        source: .None, scope: .Some(0), use_as, kind: if use_as == .Value { "kotlin.reads" } else { "kotlin.writes" },
+        type_kind: "kotlin.uses_type", value_kind: "kotlin.reads", across_kind: "kotlin.calls", name: name.clone(),
+        term: .Some(facts.terms.len() - 1), type_ref: .None, import: .None, line: facts.references.len() + 1,
+    })
+}
+
+test "Kotlin reads and assigns what Java declares through its getters and setters" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let java = java_read(mut tools, "across_calls_j2k")?
+        let user = kotlin_by_hand("User")
+        user.holder_name = ""
+        for one in ["name", "isReady", "count", "ready", "getName"] { names_member(mut user, "Service", one, .Value) }
+        for one in ["name", "count"] { names_member(mut user, "Service", one, .Write) }
+        names_member(mut user, "Service", "name", .Update)
+        names_member(mut user, ".Service", "LIMIT", .Value)
+        user.types.push(small_type("Service", 0))
+        user.types[user.types.len() - 1].name = ["Service", "Point"]
+        names_member(mut user, "Service", "x", .Value)
+        let last = user.terms.len() - 2
+        user.terms[last].type_ref = .Some(user.types.len() - 2)
+        let service = "Service"
+        for order in [["java", "user"], ["user", "java"]] {
+            let names: Vec<str> = []
+            let files: Vec<aleph.core.FileFacts> = []
+            for one in order {
+                names.push(one.clone())
+                files.push(if one == "java" { java.clone() } else { user.clone() })
+            }
+            assert std.text.join(rows_across(names, files, "user"), "; ") == std.text.join([
+                "1 name Exact kotlin.calls $service.getName:29 Exact", "2 isReady Exact kotlin.calls $service.isReady:33 Exact",
+                "3 count Exact kotlin.reads $service.count Exact", "4 ready Unresolved NotFound", "5 getName Unresolved NotFound",
+                "6 name Exact kotlin.calls $service.setName:37 Exact", "7 count Exact kotlin.writes $service.count Exact",
+                "8 name Exact kotlin.calls $service.getName:29 Exact kotlin.calls $service.setName:37 Exact",
+                "9 LIMIT Exact kotlin.reads $service.LIMIT Exact", "10 x Exact kotlin.reads $service.Point.x Exact",
+            ], "; ")
+        }
+    }
+}

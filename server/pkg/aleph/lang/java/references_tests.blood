@@ -1256,3 +1256,27 @@ test "every name of the corpus that stands for a value or a type is read" {
         std.test.assert_eq("names that are dropped: $listed", unexplained.len() == 0, true)
     }
 }
+
+test "a method that is named may read or assign a property of another language, and an element is one" {
+    provide { std.sys.SystemFs } {
+        let others: Vec<str> = []
+        for f in [named_as("across_java", 0)?, named_as("names_refs", 0)?] {
+            for r in f.references {
+                let is_method = r.kind == "java.calls" && r.type_kind == "java.calls" && r.value_kind == "java.calls"
+                    || r.kind == "java.references_callable" && r.use_as == .CallableRef
+                let marked = r.across_kind == "java.reads" && r.across_write_kind == "java.writes"
+                // The constructors that `this(..)` and `super(..)` name are written the same, and are no method.
+                let constructs = r.name == "this" || r.name == "super"
+                if !constructs && is_method != marked { others.push("${r.kind} ${r.name} ${r.type_kind} ${r.value_kind}") }
+            }
+        }
+        assert std.text.join(others, ", ") == ""
+        let annotations = named_as("annotations", 0)?
+        let elements: Vec<str> = []
+        for i in 0..annotations.shapes.len() {
+            let .Some(across) = annotations.shapes[i].across else { continue }
+            if across.read_as_value { elements.push(annotations.declarations[i].name.clone()) }
+        }
+        assert elements == ["value", "methods", "limit", "handlers", "strict"]
+    }
+}

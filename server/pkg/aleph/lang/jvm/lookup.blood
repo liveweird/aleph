@@ -25,12 +25,14 @@ struct Hit {
     sure: bool,
     /// Part of a package's name.
     prefix: bool,
+    /// What assigning the name means, where that is not what reading it does.
+    assigned: Option<Assigned>,
 }
 
 priv fn nothing() -> Hit {
     Hit {
         symbols: [], crowd_owner: .None, crowd_file: .None, crowded: false, outside: [], inside: .None, reason: .None,
-        sure: true, prefix: false,
+        sure: true, prefix: false, assigned: .None,
     }
 }
 
@@ -266,7 +268,10 @@ priv fn seen_by_file(t: Table, s: u64, file: u64) -> Option<Sight> {
     let other = t.symbols[s].file
     if other == file { return .Some(.Seen) }
     if t.symbols[s].is_private || hidden_across(t, s, file) { return .Some(.Hidden) }
-    if t.symbols[s].is_internal && t.files[other].module != t.files[file].module { return .Some(.Hidden) }
+    // On the platform every module sees it; what has a changed name there is hidden already.
+    if t.symbols[s].is_internal && t.files[other].module != t.files[file].module && !crosses(t, other, file) {
+        return .Some(.Hidden)
+    }
     if t.files[other].is_test && !t.files[file].is_test { return .Some(.Hidden) }
     if t.files[other].package == t.files[file].package { return .Some(.Seen) }
     if t.symbols[s].is_package { return .Some(.Hidden) }
@@ -580,9 +585,10 @@ priv struct Gather {
     refused: Vec<u64>,
     crowd: Option<Hit>,
     sure: bool,
+    assigned: Option<Assigned>,
 }
 
-priv fn gather() -> Gather { Gather { taken: [], outside: [], refused: [], crowd: .None, sure: true } }
+priv fn gather() -> Gather { Gather { taken: [], outside: [], refused: [], crowd: .None, sure: true, assigned: .None } }
 
 priv fn has_found(g: Gather) -> bool { g.taken.len() > 0 || g.outside.len() > 0 || g.crowd is .Some(_) }
 
@@ -625,6 +631,7 @@ priv fn offer(t: Table, mut w: Work, mut g: Gather, place: Hit, call: Call, type
     }
     if place.symbols.len() == 0 && place.outside.len() == 0 { return false }
     if !place.sure { g.sure = false }
+    if g.assigned is .None { g.assigned = place.assigned.clone() }
     let alone = g.taken.len() == 0 && g.outside.len() == 0 && place.outside.len() == 0
     let certain: Vec<u64> = []
     let refused: Vec<u64> = []
@@ -654,6 +661,7 @@ priv fn settled(move g: Gather) -> Hit {
     if g.taken.len() > 0 {
         hit.symbols = g.taken
         hit.sure = g.sure && g.outside.len() == 0
+        hit.assigned = g.assigned
     } else if g.outside.len() > 0 {
         hit.outside = g.outside
         hit.sure = g.sure
@@ -699,6 +707,18 @@ priv fn joined(parts: Vec<str>, count: u64) -> str {
     out
 }
 
+/// Adds what a package declares under the name, and for a file of another language what holds the
+/// declarations at the top of a file.
+priv fn named_in(
+    t: Table, mut w: Work, package: str, name: str, file: u64, want: Want, call: Call, mut hit: Hit,
+) {
+    if t.packages.get_view(package) is .Some(held) {
+        if held.names.get_view(name) is .Some(group) { choose(t, mut w, group, file, want, call, mut hit) }
+    }
+    if !t.mixed { return }
+    if t.holders.get_view("$package $name") is .Some(group) { choose(t, mut w, group, file, want, call, mut hit) }
+}
+
 /// `parts[at]` in the package, and the parts after it as members.
 priv fn in_package(
     t: Table, mut w: Work, package: str, parts: Vec<str>, at: u64, file: u64, want: Want, call: Call,
@@ -707,9 +727,7 @@ priv fn in_package(
     let last = at + 1 == parts.len()
     let name = parts[at].clone()
     let sought: Want = if last { want } else { .Types }
-    if t.packages.get_view(package) is .Some(held) {
-        if held.names.get_view(name) is .Some(group) { choose(t, mut w, group, file, sought, call, mut hit) }
-    }
+    named_in(t, mut w, package, name, file, sought, call, mut hit)
     nearest_files(t, file, mut hit)
     let next = at + 1
     while next < parts.len() {
@@ -751,6 +769,7 @@ priv fn own(t: Table, mut w: Work, owner: u64, name: str, file: u64, want: Want,
     if t.members.get_view(owner) is .Some(names) {
         if names.get_view(name) is .Some(group) { choose(t, mut w, group, file, want, call, mut hit) }
     }
+    if t.mixed { own_views(t, mut w, owner, name, file, want, call, mut hit) }
     hit
 }
 
@@ -967,7 +986,7 @@ priv fn instance_hit(t: Table, mut w: Work, owner: u64, name: str, file: u64, wa
         more.symbols = kept
         add_to(mut hit, more)
     }
-    hit
+    if t.mixed && want is .Values { read_inward(t, mut w, owner, name, file, hit) } else { hit }
 }
 
 /// What the name of the type reaches besides a value of it: nested types, entries, what is static,
@@ -1079,12 +1098,8 @@ priv fn level(t: Table, mut w: Work, name: str, file: u64, at: u64, want: Want, 
     }
     if at == 2 {
         let package = t.files[file].package.clone()
-        if t.packages.get_view(package) is .Some(held) {
-            if held.names.get_view(name) is .Some(group) {
-                choose(t, mut w, group, file, want, call, mut hit)
-                nearest_files(t, file, mut hit)
-            }
-        }
+        named_in(t, mut w, package, name, file, want, call, mut hit)
+        nearest_files(t, file, mut hit)
         return hit
     }
     for i in 0..t.files[file].wildcards.len() {
@@ -1095,10 +1110,8 @@ priv fn level(t: Table, mut w: Work, name: str, file: u64, at: u64, want: Want, 
             if !found.repository { continue }
             if !found.hit.sure { hit.sure = false }
             add_to(mut hit, found.hit)
-        } else if t.packages.get_view(wildcard) is .Some(held) {
-            if held.names.get_view(name) is .Some(group) {
-                choose(t, mut w, group, file, by_import(t, file, want), call, mut hit)
-            }
+        } else if t.packages.contains(wildcard) {
+            named_in(t, mut w, wildcard, name, file, by_import(t, file, want), call, mut hit)
         } else {
             imported_members(t, mut w, wildcard, name, file, by_import(t, file, want), call, mut hit)
         }
@@ -1284,9 +1297,7 @@ priv fn written_path(t: Table, mut w: Work, parts: Vec<str>, file: u64) -> Optio
         if !t.packages.contains(package) { continue }
         let hit = nothing()
         let name = parts[at].clone()
-        if t.packages.get_view(package) is .Some(held) {
-            if held.names.get_view(name) is .Some(group) { choose(t, mut w, group, file, .Types, any_call(), mut hit) }
-        }
+        named_in(t, mut w, package, name, file, .Types, any_call(), mut hit)
         if is_empty(hit) { return .None }
         return .Some((hit, at + 1))
     }
@@ -1603,7 +1614,7 @@ priv fn offer_receiver(
         if offer(t, mut w, mut g, hit, call, around.types) { return true }
     }
     if around.receivers[at].ty is .Some(ty) {
-        if offers == .Members && may_be_unseen(t, mut w, holder, name, file) { g.sure = false }
+        if offers == .Members && may_be_unseen(t, mut w, holder, name, true, file) { g.sure = false }
         if offer_extensions(t, mut w, mut g, places, ty, call) { return true }
     }
     false
@@ -1625,7 +1636,7 @@ priv fn plain_call_at(t: Table, mut w: Work, name: str, call: Call, frame: u64) 
         for i in 0..around.receivers.len() {
             if around.receivers[i].frame != f || !w.spend(1) { continue }
             if offer_receiver(t, mut w, mut g, around, i, name, file, call, places, shadowed) { return settled(g) }
-            if hides(t, mut w, file, around, i, name) { shadowed = true }
+            if hides(t, mut w, file, around, i, name, true) { shadowed = true }
         }
         // A type declared inside a body.
         if t.frames[f].symbol is .Some(s) {
@@ -1642,7 +1653,7 @@ priv fn plain_call_at(t: Table, mut w: Work, name: str, call: Call, frame: u64) 
         if n == 1 { add_to(mut hit, level_of(t, mut w, name, file, 2, .Callables, call)) }
         if n == 1 { nearest_files(t, file, mut hit) }
         fitting_extensions(t, mut w, around, mut hit)
-        behind_members(t, mut w, file, around, name, mut hit)
+        behind_members(t, mut w, file, around, name, true, mut hit)
         if n == 0 && hit.reason is .Some(_) && is_empty(hit) && !has_found(g) { return hit }
         if offer(t, mut w, mut g, hit, call, around.types) { return settled(g) }
     }
@@ -1765,10 +1776,10 @@ priv fn properties_of(t: Table, mut w: Work, places: Vec<Hit>, ty: u64) -> Hit {
 }
 
 /// Whether a receiver may have a member of the name that nothing here shows.
-priv fn hides(t: Table, mut w: Work, file: u64, around: Implicit, at: u64, name: str) -> bool {
+priv fn hides(t: Table, mut w: Work, file: u64, around: Implicit, at: u64, name: str, is_call: bool) -> bool {
     let offers = around.receivers[at].offers
     if offers == .Hidden { return true }
-    if offers == .Members { return takes_over_member(t, mut w, file, around.receivers[at].holder, name) }
+    if offers == .Members { return takes_over_member(t, mut w, file, around.receivers[at].holder, name, is_call) }
     if offers != .Outside { return false }
     let .Some(ty) = around.receivers[at].ty else { return true }
     !silent(t, mut w, file, ty, name)
@@ -1777,12 +1788,12 @@ priv fn hides(t: Table, mut w: Work, file: u64, around: Implicit, at: u64, name:
 /// Whether some receiver around is listed to answer to the name, or may through an extension the
 /// file imports from where nothing is told. That wins over a declaration that takes no receiver,
 /// however far out the receiver is.
-priv fn answered(t: Table, mut w: Work, file: u64, around: Implicit, name: str) -> bool {
+priv fn answered(t: Table, mut w: Work, file: u64, around: Implicit, name: str, is_call: bool) -> bool {
     let library = t.files[file].library
     for i in 0..around.receivers.len() {
         if !w.spend(1) { return true }
         if around.receivers[i].offers == .Members {
-            if takes_over_member(t, mut w, file, around.receivers[i].holder, name) { return true }
+            if takes_over_member(t, mut w, file, around.receivers[i].holder, name, is_call) { return true }
         } else if around.receivers[i].offers == .Outside {
             if imported_from_elsewhere(t, mut w, file, name) { return true }
             let .Some(ty) = around.receivers[i].ty else { continue }
@@ -1805,13 +1816,15 @@ priv fn listed_above(t: Table, mut w: Work, file: u64, holder: u64, name: str) -
 
 /// Takes away the certainty of declarations that take no receiver where a receiver around is listed
 /// to answer to their name.
-priv fn behind_members(t: Table, mut w: Work, file: u64, around: Implicit, name: str, mut hit: Hit) {
-    if hit.sure && can_be_shadowed(t, hit) && answered(t, mut w, file, around, name) { hit.sure = false }
+priv fn behind_members(
+    t: Table, mut w: Work, file: u64, around: Implicit, name: str, is_call: bool, mut hit: Hit,
+) {
+    if hit.sure && can_be_shadowed(t, hit) && answered(t, mut w, file, around, name, is_call) { hit.sure = false }
 }
 
 /// Whether a type takes over from a library a type that is known to answer to the name.
-priv fn takes_over_member(t: Table, mut w: Work, file: u64, holder: u64, name: str) -> bool {
-    if listed_above(t, mut w, file, holder, name) || may_be_unseen(t, mut w, holder, name, file) { return true }
+priv fn takes_over_member(t: Table, mut w: Work, file: u64, holder: u64, name: str, is_call: bool) -> bool {
+    if listed_above(t, mut w, file, holder, name) || may_be_unseen(t, mut w, holder, name, is_call, file) { return true }
     ancestry(t, mut w, holder).names.len() > 0 && imported_from_elsewhere(t, mut w, file, name)
 }
 
@@ -1845,11 +1858,11 @@ priv fn plain_value_at(t: Table, mut w: Work, name: str, frame: u64) -> Hit {
             if around.receivers[i].ty is .Some(ty) {
                 let property = properties_of(t, mut w, places, ty)
                 if !is_empty(property) {
-                    if offers == .Members && may_be_unseen(t, mut w, holder, name, file) { property.sure = false }
+                    if offers == .Members && may_be_unseen(t, mut w, holder, name, false, file) { property.sure = false }
                     return property
                 }
             }
-            if hides(t, mut w, file, around, i, name) { shadowed = true }
+            if hides(t, mut w, file, around, i, name, false) { shadowed = true }
         }
         if t.frames[f].symbol is .Some(s) {
             if is_type(t, s) && t.symbols[s].name == name && !t.symbols[s].is_companion { return found_one(s) }
@@ -1868,7 +1881,7 @@ priv fn plain_value_at(t: Table, mut w: Work, name: str, frame: u64) -> Hit {
         if !is_empty(hit) {
             // A property for a receiver that is not written is a guess.
             if extension { hit.sure = false }
-            behind_members(t, mut w, file, around, name, mut hit)
+            behind_members(t, mut w, file, around, name, false, mut hit)
             return prefer_values(t, hit)
         }
     }
@@ -2001,7 +2014,7 @@ priv fn on_declared(
     if has_value {
         let value = if sort == .Static { intern(mut w, ty_of(.Instance, owner)) } else { base }
         // A member comes before what is added to the type, also one that is not seen.
-        let alone = !may_be_unseen(t, mut w, owner, name, file)
+        let alone = !may_be_unseen(t, mut w, owner, name, is_call, file)
         if offer_for(t, mut w, mut g, name, call, added, frame, value) {
             return after_receiver(t, g, sure && alone, is_call)
         }
@@ -2091,7 +2104,19 @@ priv fn lands_inside(t: Table, mut w: Work, owner: u64, sort: Sort, name: str) -
     let above = ancestry(t, mut w, owner)
     if !above.outside || above.unclear { return false }
     // Only a value of a type that can be taken over can be shown to be more than it is written as.
-    sort != .Instance || !t.symbols[owner].is_open || !declared_below(t, mut w, owner, name)
+    if sort != .Instance || !t.symbols[owner].is_open { return true }
+    !declared_below(t, mut w, owner, name) && !read_below(t, mut w, owner, name)
+}
+
+/// The same for a callable of another language that is read as a value of the name.
+priv fn read_below(t: Table, mut w: Work, owner: u64, name: str) -> bool {
+    if !t.mixed { return false }
+    for library in t.libraries {
+        for getter in read_through(library.inward_accessors, name) {
+            if declared_below(t, mut w, owner, getter) { return true }
+        }
+    }
+    false
 }
 
 /// Whether the repository declares the name where a value of the type could turn out to have it
@@ -2101,7 +2126,7 @@ priv fn declared_below(t: Table, mut w: Work, owner: u64, name: str) -> bool {
         w.has_declarers = true
         for s in 0..t.symbols.len() {
             let is_member = if t.symbols[s].owner is .Some(o) { is_type(t, o) } else { false }
-            if !is_member && !has_receiver(t, s) { continue }
+            if (!is_member && !has_receiver(t, s)) || t.symbols[s].view is .Some(_) { continue }
             let named = t.symbols[s].name.clone()
             if named == "" { continue }
             let held = w.declarers.remove(named) ?? []
@@ -2162,9 +2187,7 @@ priv fn in_named_package(
     t: Table, mut w: Work, package: str, name: str, file: u64, want: Want, call: Call,
 ) -> Hit {
     let hit = nothing()
-    if t.packages.get_view(package) is .Some(held) {
-        if held.names.get_view(name) is .Some(group) { choose(t, mut w, group, file, want, call, mut hit) }
-    }
+    named_in(t, mut w, package, name, file, want, call, mut hit)
     if !is_empty(hit) { return hit }
     if t.heads.contains("$package.$name") {
         hit.prefix = true
