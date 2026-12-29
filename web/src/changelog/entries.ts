@@ -10,6 +10,34 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    version: "0.12.0",
+    date: "2026-12-29",
+    en: `**See who uses the fields and methods of your TypeScript types**
+
+- **Written types are followed.** Where the code says \`order: Order\`, \`order.total\` now leads to the field \`total\` of
+  \`Order\`, also when the type comes from another file or the value is taken apart, as the props of a component are.
+- **What cannot be named for sure is not guessed.** For a type without fields of its own in Aleph, such as one taken from
+  a generated API schema, the link leads to the type. For a type of a library it names the library's type.
+- **More is counted as unresolved in TypeScript.** Aleph now also tells of fields it sees being read and cannot follow,
+  where it used to leave them out without a word.
+- **Queries that follow calls or uses between modules, types and functions are faster**, at best almost
+  three times.
+
+Projects with TypeScript need to be indexed again to get the new links.`,
+    pl: `**Zobacz, kto używa pól i metod twoich typów w TypeScripcie**
+
+- **Aleph podąża za zapisanymi typami.** Gdy w kodzie jest \`order: Order\`, \`order.total\` prowadzi teraz do pola
+  \`total\` typu \`Order\`, także gdy typ pochodzi z innego pliku albo wartość jest rozłożona na części, jak propsy
+  komponentu.
+- **To, czego nie da się nazwać na pewno, nie jest zgadywane.** Gdy Aleph nie zna pól typu, na przykład wziętego
+  z wygenerowanego schematu API, link prowadzi do samego typu. Przy typie z biblioteki wskazuje typ tej biblioteki.
+- **W TypeScripcie więcej odwołań jest nierozwiązanych.** Aleph mówi teraz także o polach, których odczyt widzi, a za
+  którymi nie potrafi podążyć. Wcześniej pomijał je bez słowa.
+- **Zapytania o wywołania i użycia między modułami, typami i funkcjami są szybsze**, w najlepszym razie prawie trzy razy.
+
+Projekty z TypeScriptem trzeba zindeksować ponownie, żeby pojawiły się nowe linki.`,
+  },
+  {
     version: "0.11.0",
     date: "2026-12-29",
     en: `**Go from any name to its page, and from there to the source**
