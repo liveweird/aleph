@@ -1399,6 +1399,9 @@ priv fn large_answers(revision: i64) -> Vec<str> needs { sql.Db } fails { sql.Er
     out
 }
 
+/// A step that finds the same elements from many rows.
+priv const MANY_CLIMBS: str = "MATCH (f:callable)-[:calls]->(m:module) RETURN *"
+
 /// The most walks up that a stage of a query makes, by what PostgreSQL says of its recursions; none
 /// where the query was not explained.
 priv fn most_walks(revision: i64, text: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
@@ -1456,6 +1459,7 @@ test "queries stay quick and whole without statistics of the revision and with l
         second = seeded_revision(job_target("two", admin)?, admin, "READY", true)?
         seed_large(first)?
         never = large_answers(first)?
+        let unknown_walks = most_walks(first, MANY_CLIMBS)?
         // They were taken before the second revision was loaded.
         sql.exec_script(analyze)?
         seed_large(second)?
@@ -1465,8 +1469,9 @@ test "queries stay quick and whole without statistics of the revision and with l
         std.test.assert_eq(beginnings(known), every_one_found(known), true)
         std.test.assert_eq("never:\n${beginnings(never)}", never == known, true)
         // 55,000 rows find the same 14,000 targets over and over: each is climbed from once.
-        let walks = most_walks(first, "MATCH (f:callable)-[:calls]->(m:module) RETURN *")?
-        std.test.assert_eq("walks: $walks", (walks ?? 0) > 0 && (walks ?? 0) < 20_000, true)
+        for walks in [unknown_walks, most_walks(first, MANY_CLIMBS)?] {
+            std.test.assert_eq("walks: $walks", (walks ?? 0) > 0 && (walks ?? 0) < 20_000, true)
+        }
     }
     provide { std.sys.Host, sql.pg.Open(cramped) } {
         let little = large_answers(second)?

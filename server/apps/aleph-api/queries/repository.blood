@@ -716,7 +716,7 @@ priv fn resolve(
 /// The rows `g` of a step, each beside every element `w` that its `x` stands for. An element that many
 /// rows found is looked up or walked up from once: the rows are packed into one for each `x`, and
 /// unpacked beside what was found. A join of the two by `x` would say the same, but which way it is
-/// done would rest on how many rows PostgreSQL expects.
+/// done would rest on how many rows PostgreSQL expects. `OFFSET 0` keeps the unpacking after the walk.
 priv fn resolved_once(
     s: Statement, number: u64, level: u64, node: u64, relation: aleph.query.Relation, found: aleph.query.End,
     carry: Vec<u64>, wheres: sql.Query,
@@ -737,14 +737,17 @@ priv fn resolved_once(
         columns.push(sql.frag("hi"))
     }
     let packed: Vec<sql.Query> = []
+    let kept: Vec<sql.Query> = []
     let arrays: Vec<sql.Query> = []
     for column in columns {
         packed.push(sql"array_agg(g.${column}) AS ${column}")
-        arrays.push(sql"t.${column}")
+        arrays.push(sql"w.${column}")
+        kept.push(sql"t.${column}")
     }
     let once = sql"SELECT g.x, ${sql.join_queries(packed.view_of(), ", ")} FROM ${rows} AS g GROUP BY g.x"
     let unpacked = sql"unnest(${sql.join_queries(arrays.view_of(), ", ")}) AS g(${sql.join_queries(columns.view_of(), ", ")})"
-    sql"(${once}) AS t CROSS JOIN LATERAL (${resolve(s, node, sql.frag("t.x"), relation, found, wheres)}) AS w CROSS JOIN LATERAL ${unpacked} WHERE TRUE ${outside}"
+    let walked = sql"SELECT ${sql.join_queries(kept.view_of(), ", ")}, u.id, u.last_id FROM (${once}) AS t CROSS JOIN LATERAL (${resolve(s, node, sql.frag("t.x"), relation, found, wheres)}) AS u OFFSET 0"
+    sql"(${walked}) AS w CROSS JOIN LATERAL ${unpacked} WHERE TRUE ${outside}"
 }
 
 /// Leaves out the element `row` where it holds every source from `lowest` to `highest`: the source has
