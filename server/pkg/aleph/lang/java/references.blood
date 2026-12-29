@@ -379,6 +379,9 @@ priv struct Marks {
     /// Where the target is a type and `kind` is not the one for it.
     type_kind: str,
     value_kind: str,
+    /// Where the method that is named reads or assigns a property of another language.
+    across_kind: str = "",
+    across_write_kind: str = "",
 }
 
 /// A use that gives one kind of dependency, whatever it finds.
@@ -391,7 +394,8 @@ priv fn add_reference(
     if name == "" { return }
     b.references.push(aleph.core.Reference {
         source: ctx.owner, scope: .Some(ctx.scope), use_as: how.use_as, kind: how.kind.clone(),
-        type_kind: how.type_kind.clone(), value_kind: how.value_kind.clone(), name: name.clone(), term, type_ref,
+        type_kind: how.type_kind.clone(), value_kind: how.value_kind.clone(), across_kind: how.across_kind.clone(),
+        across_write_kind: how.across_write_kind.clone(), name: name.clone(), term, type_ref,
         import: .None, line: unit.first_line(node),
     })
 }
@@ -403,7 +407,10 @@ priv fn refer_read(unit: Unit, mut b: Build, node: u64, ctx: Ctx, name: str, ter
 
 /// A call of a method: a type or a value of the name is never what it means.
 priv fn refer_method(unit: Unit, mut b: Build, node: u64, ctx: Ctx, name: str, term: u64) {
-    let how = Marks { use_as: .Call, kind: "java.calls", type_kind: "java.calls", value_kind: "java.calls" }
+    let how = Marks {
+        use_as: .Call, kind: "java.calls", type_kind: "java.calls", value_kind: "java.calls",
+        across_kind: "java.reads", across_write_kind: "java.writes",
+    }
     add_reference(unit, mut b, node, ctx, move how, name, .Some(term), .None)
 }
 
@@ -416,7 +423,7 @@ priv fn refer_construction(unit: Unit, mut b: Build, node: u64, ctx: Ctx, kind: 
 priv fn refer_method_name(unit: Unit, mut b: Build, node: u64, ctx: Ctx, name: str, term: u64) {
     let how = Marks {
         use_as: .CallableRef, kind: "java.references_callable", type_kind: "java.references_callable",
-        value_kind: "java.reads",
+        value_kind: "java.reads", across_kind: "java.reads", across_write_kind: "java.writes",
     }
     add_reference(unit, mut b, node, ctx, move how, name, .Some(term), .None)
 }
@@ -1245,6 +1252,8 @@ priv fn enter_method(
     let inside = Ctx { scope, owner: .Some(declared), within: ctx.within }
     declare_parameters(unit, mut b, node, header)
     b.shapes[declared].scope = .Some(scope)
+    // An element of an annotation is a property for other languages.
+    if unit.node(node) == .ElementDeclaration { b.shapes[declared].across = .Some(aleph.core.Across { read_as_value: true }) }
     note_unwritten(unit, mut b, node, ctx.within)
     let jobs: Vec<Job> = []
     let written: Option<u64> = .None

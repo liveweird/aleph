@@ -1,0 +1,183 @@
+namespace aleph.lang.jvm
+
+test "the callables a value of the name may be read by, each of which gives that very name" {
+    let accessors = showing_libraries()[0].inward_accessors.clone()
+    assert read_through(accessors, "url") == ["getUrl", "getURL"]
+    assert read_through(accessors, "urlName") == ["getUrlName", "getURLName"]
+    assert read_through(accessors, "_x") == ["get_x"] && read_through(accessors, "ab") == ["getAb", "getAB"]
+    assert read_through(accessors, "isOpen") == ["isOpen", "getIsOpen", "getISOpen"]
+    for refused in ["uRL", "URL", "aB"] { assert read_through(accessors, refused).len() == 0 }
+    // `getaway` and `issue` only begin like one.
+    assert read_through(accessors, "away") == ["getAway", "getAWAY"] && read_through(accessors, "issue")[0] == "getIssue"
+}
+
+/// A strict type `Bean` and what it has: `name(takes) result`, `!` for one that is static and `-` for
+/// a field, private where the name starts with `_`.
+priv fn strict_bean(members: Vec<str>) -> aleph.core.FileFacts {
+    let listed: Vec<(str, Option<u64>, str)> = [("toy.type", .None, "Bean")]
+    let parts: Vec<Vec<str>> = []
+    for one in members {
+        let read: Vec<str> = []
+        for part in one.replace("(", "|").replace(") ", "|").split("|") { read.push(part.clone()) }
+        let is_field = read[0].starts_with("-")
+        listed.push((if is_field { "toy.value" } else { "toy.callable" }, .Some(0), read[0].replace("-", "").replace("!", "").replace("~", "")))
+        parts.push(read)
+    }
+    let a = strict_file("Bean.x", "p", listed)
+    for i in 0..parts.len() {
+        marked(mut a, i + 1, if parts[i][0].contains("~") { .Private } else { .Public }, parts[i][0].contains("!"))
+        takes_these(mut a, i + 1, words_of(parts[i][1]))
+        if parts[i][2] != "void" { a.shapes[i + 1].result = .Some(spelled(mut a, parts[i][2], i + 2)) }
+    }
+    a
+}
+
+/// What the soft language finds for a name after a value of each type: read with `Value`.
+priv fn soft_finds(files: Vec<aleph.core.FileFacts>, asked: Vec<(str, str, aleph.core.Use)>) -> str {
+    let user = toy_file("User.x", "p", [])
+    for one in asked {
+        let term = toy_term(mut user, .Member, one.1, .Some(stands_before(mut user, one.0, 0)), 0)
+        toy_reference(mut user, one.2, "toy.writes", one.1, .Some(term), .None, .None)
+    }
+    let all = files.clone()
+    all.push(user)
+    std.text.join(told_with(viewed_libraries(), all), ", ")
+}
+
+test "a callable that takes nothing and gives something is read as a value, unless a field has the name" {
+    let bean = strict_bean([
+        "getTitle() String", "-~title() String", "getCount() int", "-count() int", "isOpen() boolean", "isNum() int",
+        "getNone() void", "getWith(int) String", "!getShared() String", "getURL() String", "get_x() String",
+        "getaway() String", "~getHidden() String", "getAB() int",
+    ])
+    let asked: Vec<(str, str, aleph.core.Use)> = []
+    for name in ["title", "count", "isOpen", "isNum", "none", "with", "shared", "url", "_x", "away", "hidden", "ab", "uRL", "aB", "open"] {
+        asked.push((":Bean", name.clone(), .Value))
+    }
+    assert soft_finds([bean], asked) == std.text.join([
+        "Exact 1", "Exact 4", "Exact 5", "Exact 6", "NotFound", "NotFound", "NotFound", "Exact 10", "Exact 11", "NotFound",
+        "NotFound", "Exact 14", "NotFound", "NotFound", "NotFound",
+    ], ", ")
+}
+
+test "a value is assigned by the callable that takes the very type it is read as" {
+    let bean = strict_bean([
+        "getTitle() String", "setTitle(String) void", "getOver() String", "setOver(String) void", "setOver(int) void",
+        "getMix() String", "setMix(int) void", "isOpen() boolean", "setOpen(boolean) Bean", "setOnly(int) void",
+        "getSeen() int", "getMany() int", "setMany(int...) void", "getOdd() Rare", "setOdd(Rare) void",
+    ])
+    let asked: Vec<(str, str, aleph.core.Use)> = []
+    for name in ["title", "over", "mix", "isOpen", "only", "seen", "many", "odd"] { asked.push((":Bean", name.clone(), .Write)) }
+    assert soft_finds([bean], asked) == "Exact 2, Exact 4, NotFound, Exact 9, NotFound, NotFound, NotFound, Exact 15"
+}
+
+test "a name that is read and assigned at once depends on both callables" {
+    let bean = strict_bean(["getCount() int", "setCount(int) void", "getSeen() int"])
+    let user = toy_file("User.x", "p", [])
+    for name in ["count", "seen"] {
+        let term = toy_term(mut user, .Member, name, .Some(stands_before(mut user, ":Bean", 0)), 0)
+        toy_reference(mut user, .Update, "toy.writes", name, .Some(term), .None, .None)
+        let last = user.references.len() - 1
+        user.references[last].across_kind = "toy.calls"
+    }
+    assert std.text.join(resolve_with(viewed_libraries(), [bean, user])[1], ", ")
+        == "Exact toy.calls p.Bean.getCount Exact toy.calls p.Bean.setCount Exact, Exact toy.calls p.Bean.getSeen Exact"
+}
+
+test "what a soft type replaces is read by its callable, and one of its own never is" {
+    let bean = strict_bean(["getTitle() String", "setTitle(String) void"])
+    let below = toy_file("Below.x", "p", [
+        ("toy.type", .None, "Below"), ("toy.callable", .Some(0), "getTitle"), ("toy.callable", .Some(0), "getOwn"),
+        ("toy.type", .None, "Plain"), ("toy.callable", .Some(3), "run"), ("toy.value", .None, "title"),
+        ("toy.value", .None, "added"),
+    ])
+    for at in [0u64, 3] { below.shapes[at].supertypes = [toy_type(mut below, "Bean", 0)] }
+    for at in [1u64, 2] { below.shapes[at].result = .Some(spelled(mut below, "Word", 0)) }
+    // Inside `Plain` the name means the callable, not the value further out.
+    toy_read(mut below, "title", .None, 5)
+    toy_read(mut below, "title", .None, 0)
+    assert std.text.join(told_with(viewed_libraries(), [bean.clone(), below.clone()]), ", ") == "Exact 1, Exact 1:5"
+    below.references = []
+    assert soft_finds([bean, below], [
+        (":Below", "title", .Value), (":Below", "title", .Write), (":Below", "own", .Value), (":Plain", "title", .Value),
+    ]) == "Exact 1:1, Exact 2, NotFound, Exact 1"
+}
+
+test "a callable replaces a value only where it takes the very type of it" {
+    let base = toy_file("Base.x", "p", [
+        ("toy.type", .None, "Base"), ("toy.value", .Some(0), "count"), ("toy.value", .Some(0), "loose"),
+        ("toy.value", .Some(0), "id"), ("toy.type", .None, "Wrap"), ("toy.value", .Some(0), "any"),
+        ("toy.value", .Some(0), "made"),
+    ])
+    for at in [1u64, 2, 3, 5] { base.declarations[at].properties = aleph.core.Properties { is_mutable: .Some(true) } }
+    base.shapes[1].result = .Some(spelled(mut base, "Int", 0))
+    base.shapes[3].result = .Some(toy_type(mut base, "Wrap", 0))
+    base.shapes[4].across = .Some(aleph.core.Across { passes_content: true })
+    base.shapes[5].result = .Some(spelled(mut base, "'T", 0))
+    base.shapes[6].body = .Some(toy_term(mut base, .Call, "Wrap", .None, 7))
+    // `Beside` has callables of the names that take something else, `Below` those that replace them.
+    let beside = strict_file("Beside.x", "p", [
+        ("toy.type", .None, "Beside"), ("toy.callable", .Some(0), "setCount"), ("toy.callable", .Some(0), "getId"),
+        ("toy.type", .None, "Below"), ("toy.callable", .Some(3), "setCount"), ("toy.callable", .Some(3), "getCount"),
+        ("toy.callable", .Some(3), "setLoose"), ("toy.callable", .Some(3), "getLoose"), ("toy.callable", .Some(3), "setAny"),
+        ("toy.callable", .Some(0), "getMade"), ("toy.callable", .Some(0), "getCount"),
+    ])
+    marked(mut beside, 10, .Public, true)
+    takes_these(mut beside, 8, ["String"])
+    for at in [0u64, 3] { beside.shapes[at].supertypes = [toy_type(mut beside, "Base", 0)] }
+    takes_these(mut beside, 1, ["String"])
+    for at in [4u64, 6] { takes_these(mut beside, at, ["int"]) }
+    for at in [2u64, 5, 7, 9, 10] { beside.shapes[at].result = .Some(spelled(mut beside, "int", 0)) }
+    assert soft_finds([base, beside], [
+        (":Beside", "count", .Write), (":Beside", "count", .Update), (":Beside", "count", .Value), (":Beside", "id", .Value),
+        (":Below", "count", .Write), (":Below", "count", .Value), (":Below", "count", .CallableRef),
+        // The type of `loose` is not known, that of `any` a type parameter, that of `made` seen from its body.
+        (":Below", "loose", .Write), (":Below", "loose", .Value), (":Below", "any", .Write), (":Beside", "made", .Value),
+    ]) == "Exact 1, Exact 1 1, Exact 1, Exact 3, Exact 1:4, Exact 1:5, Exact 1:5, Candidate 1:6 2, Candidate 1:7, Candidate 1:8 5, Exact 6"
+}
+
+test "what is made and not written is inside the type, and what is outside leaves nothing certain" {
+    let bean = strict_bean(["-~name() String", "getTitle() String"])
+    bean.shapes[0].has_unwritten_members = true
+    let far = strict_file("Far.x", "p", [
+        ("toy.type", .None, "Far"), ("toy.callable", .Some(0), "getTitle"), ("toy.type", .None, "Near"),
+        ("toy.callable", .Some(2), "getTitle"),
+    ])
+    for at in [1u64, 3] { far.shapes[at].result = .Some(spelled(mut far, "String", 0)) }
+    takes_over(mut far, 0, "Other")
+    takes_over(mut far, 2, "Quiet")
+    assert soft_finds([bean, far], [
+        (":Bean", "name", .Value), (":Bean", "name", .Write), (":Bean", "title", .Value), (":Bean", "title", .Write),
+        (":Far", "title", .Value), (":Near", "title", .Value),
+    ]) == "Container 0, Container 0, Exact 2, Container 0, Candidate 1:1, Exact 1:3"
+}
+
+test "what the compiler writes, and what a type from outside has by another name, comes before a callable" {
+    let libraries = viewed_libraries()
+    libraries[1].generated = [aleph.core.Generated { kind: "strict.type", modifier: "made", names: ["name"], supertypes: [] }]
+    libraries[1].wider.push(aleph.core.Wider { name: "lib.Quiet", also: ["lib.Pairs"] })
+    libraries[0].same_as.push(aleph.core.Same { name: "soft.Pairs", plain: "lib.Pairs", boxed: "" })
+    libraries[0].maps = ["soft.Pairs"]
+    libraries[0].rules = [aleph.core.LibraryRule {
+        name: "keys", on: .Map, gives: .Unknown, container: "", takes: [], lambda_on: .Absent,
+    }]
+    let bean = strict_bean(["getName() String", "getKeys() String", "getTitle() String"])
+    bean.shapes[0].has_unwritten_members = true
+    let made = bean.clone()
+    made.declarations[0].modifiers = ["made"]
+    let above = bean.clone()
+    takes_over(mut above, 0, "Quiet")
+    let user = toy_file("User.x", "p", [])
+    for name in ["name", "keys", "title"] { toy_read(mut user, name, .Some(stands_before(mut user, ":Bean", 0)), 0) }
+    let told: Vec<str> = []
+    for one in [bean, made, above] { told.push(std.text.join(told_with(libraries, [one.clone(), user.clone()]), ", ")) }
+    assert std.text.join(told, "; ") == "Exact 1, Exact 2, Exact 3; Container 0, Exact 2, Exact 3; Exact 1, Candidate 2, Exact 3"
+}
+
+test "a callable that says so is read by its own name, and one that is read is not named after a value" {
+    let bean = strict_bean(["value() String", "size() int", "getTitle() String"])
+    bean.shapes[1].across = .Some(aleph.core.Across { read_as_value: true })
+    assert soft_finds([bean], [
+        (":Bean", "value", .Value), (":Bean", "size", .Value), (":Bean", "title", .CallableRef), (":Bean", "getTitle", .CallableRef),
+    ]) == "Exact 1, NotFound, NotFound, Exact 3"
+}

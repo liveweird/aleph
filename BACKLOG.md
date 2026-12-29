@@ -29,9 +29,6 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Languages and frameworks
 
-- [next] **Follow what Java and Kotlin write differently.** A Kotlin property read through its getter in Java, a Java getter
-  read as a property in Kotlin, `FooKt.bar()`, `INSTANCE`, `@JvmStatic`, `@JvmName`, `@JvmOverloads`, and the elements of an
-  annotation. Today such a name is not found.
 - [next] **Follow values out of the JDK's collections.** `list.get(0).name()`, `forEach` and streams give an unknown
   receiver, which is most of what stays unresolved in Java.
 - [next] **Add Spring and Quarkus as framework plugins.** Injection, endpoints, configuration and persistence create
@@ -73,8 +70,10 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Find the classes a build generates.** Protobuf, MapStruct and annotation processors write classes into a package; a
   name of theirs is not found.
 - [new] **Let Java call a `suspend` function.** It takes one more argument there.
-- [new] **Know the names Kotlin gives to what takes a value class, and files that share a holder.** The first are mangled, the
-  second is `@JvmMultifileClass`; Java finds neither.
+- [new] **Find the rest of what Java can reach of Kotlin.** Files that share a holder by `@JvmMultifileClass`, a setter marked
+  `protected`, `@JvmStatic` on one accessor alone, and a file whose name begins with a letter beyond ASCII.
+- [new] **Link a Kotlin class to the constructor of the class it extends.** `class K : Bean()` is only `kotlin.extends`, while Java's
+  `super()`, when written, is a call.
 - [new] **Read the references of Javadoc.** `{@link Type#member}` is a dependency a reader follows.
 - [new] **Suggest a kind the repository has.** For the label `class` the query language now names `java.class`, the first
   in the alphabet, in a Kotlin repository too.

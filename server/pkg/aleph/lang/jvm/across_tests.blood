@@ -156,6 +156,7 @@ priv fn showing_libraries() -> Vec<aleph.core.Library> {
     soft.inward_accessors = [
         aleph.core.Accessor { prefix: "is", writes: false, keeps: true },
         aleph.core.Accessor { prefix: "get", writes: false, keeps: false },
+        aleph.core.Accessor { prefix: "set", writes: true, keeps: false },
     ]
     soft.outward_accessors = [
         aleph.core.Accessor { prefix: "is", writes: false, keeps: true },
@@ -186,7 +187,7 @@ priv fn soft_shop() -> aleph.core.FileFacts {
     a
 }
 
-test "another language sees what a declaration is called there, and nothing else is claimed" {
+test "another language sees what a declaration is called there, and nothing else" {
     let user = strict_file("User.x", "p", [("toy.type", .None, "User"), ("toy.callable", .Some(0), "run")])
     let shop = toy_term(mut user, .Typed, "", .None, 2)
     user.terms[shop].type_ref = .Some(toy_type(mut user, "Shop", 2))
@@ -200,15 +201,13 @@ test "another language sees what a declaration is called there, and nothing else
     for name in ["Shop", "Other"] { toy_named_type(mut user, name, 2) }
     toy_call(mut user, "loose", .None, 2)
     passes(mut user, [], 2, .Callable)
-    assert told_with(showing_libraries(), [soft_shop(), user.clone()]) == [
-        "Exact 1", "NotFound", "NotFound", "Container 0", "NotFound", "NotFound", "NotFound", "NotFound", "Exact 5",
-        "Exact 0", "NotFound", "NotFound",
-    ]
+    assert std.text.join(told_with(showing_libraries(), [soft_shop(), user.clone()]), ", ")
+        == "Exact 1, Candidate 3, NotFound, Container 0, Exact 2, NotFound, NotFound, NotFound, Exact 5, Exact 0, NotFound, NotFound"
     // In its own language, or where a library says nothing of it, a value is read as it is.
     assert told_with(both_libraries(), [soft_shop(), user])[7] == "Exact 2"
 }
 
-test "a name further out is not certain beside a type of another language that may have it" {
+test "a name is that of a type of another language nearer than one further out, by what it is called there" {
     // `Below` takes `Shop` over inside `Around`, which has every one of the names.
     let names = ["getSize", "setSize", "getHeight", "lifted", "open"]
     let listed: Vec<(str, Option<u64>, str)> = [("toy.type", .None, "Around"), ("toy.type", .Some(0), "Below")]
@@ -219,15 +218,9 @@ test "a name further out is not certain beside a type of another language that m
     user.shapes[1].supertypes = [toy_type(mut user, "Shop", 0)]
     for name in names { toy_call(mut user, name, .None, 2) }
     toy_read(mut user, "LIMIT", .None, 2)
-    assert told_with(showing_libraries(), [soft_shop(), user])
-        == ["NotFound", "NotFound", "Exact 1:4", "NotFound", "Exact 1", "NotFound"]
-}
-
-test "the names a value may have behind a callable" {
-    let accessors = showing_libraries()[0].outward_accessors.clone()
-    assert behind_accessor(accessors, "getSize") == ["isSize", "size", "Size"]
-    assert behind_accessor(accessors, "isOpen") == ["isOpen"] && behind_accessor(accessors, "get").len() == 0
-    assert behind_accessor(accessors, "setURL") == ["isURL", "uRL", "URL"]
+    // Only `getSize` stands for a value there; nothing assigns it, and nothing is lifted to `Shop`.
+    assert std.text.join(told_with(showing_libraries(), [soft_shop(), user]), ", ")
+        == "Exact 2, Exact 1:3, Exact 1:4, Exact 1:5, Exact 1, Exact 1:7"
 }
 
 test "a parameter that another language may leave out makes a shorter call possible, never certain" {
@@ -344,19 +337,13 @@ test "a name alone beside what it is compared with is the constant of that type,
     assert told_with(both_libraries(), [a, user]) == expected
 }
 
-test "the callables a value of the name may be read by" {
-    let accessors = showing_libraries()[0].inward_accessors.clone()
-    assert read_through(accessors, "url") == ["getUrl", "getURl", "getURL"]
-    assert read_through(accessors, "aB") == ["getAB"] && read_through(accessors, "isOpen")[0] == "isOpen"
-    assert read_through(accessors, "URL").len() == 0
-}
-
 test "what is further out or added to a type gives way to a member that another language is read by" {
     // `Low` is taken over from the strict language; `Made` gets members that no text shows.
     let low = strict_file("Low.x", "p", [
         ("toy.type", .None, "Low"), ("toy.callable", .Some(0), "getTitle"), ("toy.type", .None, "Made"),
         ("toy.callable", .Some(0), "plain"),
     ])
+    low.shapes[1].result = .Some(spelled(mut low, "String", 0))
     low.shapes[2].has_unwritten_members = true
     let user = toy_file("User.x", "p", [
         ("toy.value", .None, "title"), ("toy.value", .None, "width"), ("toy.type", .None, "User"),
@@ -372,15 +359,15 @@ test "what is further out or added to a type gives way to a member that another 
         user.terms[value].type_ref = .Some(toy_type(mut user, of, 0))
         toy_call(mut user, "added", .Some(value), 0)
     }
-    assert told_with(showing_libraries(), [low, user]) == ["Candidate 1:0", "Exact 1:1", "Exact 1:4", "Candidate 1:5"]
+    assert std.text.join(told_with(showing_libraries(), [low, user]), ", ") == "Exact 1, Exact 1:1, Exact 1:4, Candidate 1:5"
 }
 
-test "a part that a written callable reads is not named from another language" {
+test "a part that a written callable reads is that callable from another language" {
     let user = toy_file("User.x", "p", [])
     let pair = toy_term(mut user, .Typed, "", .None, 0)
     user.terms[pair].type_ref = .Some(toy_type(mut user, "Pair", 0))
     for name in ["left", "right"] { toy_read(mut user, name, .Some(pair), 0) }
-    assert told_with(both_libraries(), [strict_pair(), user]) == ["Exact 1", "NotFound"]
+    assert std.text.join(told_with(both_libraries(), [strict_pair(), user]), ", ") == "Exact 1, Exact 3"
 }
 
 test "a name asked of sixty-four types of another language costs a few steps for each" {

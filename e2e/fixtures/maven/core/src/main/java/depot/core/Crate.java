@@ -7,4 +7,8 @@ public class Crate extends Stock {
         Label label = new Label(name);
         return label.width();
     }
+
+    public String getMark() {
+        return LabelsKt.label(new Item("crate", 1)).getText();
+    }
 }

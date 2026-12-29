@@ -66,7 +66,7 @@ check-tests: build/bin ## Require a sibling test file for every Blood source fil
 	$(BLOOD) sh scripts/check-test-siblings.sh
 
 test: build/bin ## Run the unit tests
-	$(BLOOD) blood test --skip-tag db
+	$(BLOOD) blood test --skip-tag db --timeout 120
 
 build: build/bin ## Build the server binaries into build/bin
 	$(BLOOD) sh -c 'blood build aleph_api.main -o /work/build/bin/aleph-api && blood build aleph_worker.main -o /work/build/bin/aleph-worker'
