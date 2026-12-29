@@ -2,6 +2,7 @@ import { Button, Group } from "@mantine/core";
 import type { ParseKeys } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Link as RouterLink, useLocation } from "react-router-dom";
+import { usePeriod } from "../hooks/usePeriod";
 
 const PAGES: { path: string; label: ParseKeys }[] = [
   { path: "", label: "indexing.nav.overview" },
@@ -16,6 +17,7 @@ const PAGES: { path: string; label: ParseKeys }[] = [
 export default function RepositoryNav({ repositoryId }: { repositoryId: number }) {
   const { t } = useTranslation();
   const { pathname } = useLocation();
+  const { keep } = usePeriod();
   return (
     <Group component="nav" aria-label={t("indexing.nav.label")} gap={4}>
       {PAGES.map((page) => {
@@ -26,7 +28,7 @@ export default function RepositoryNav({ repositoryId }: { repositoryId: number }
           <Button
             key={to}
             component={RouterLink}
-            to={to}
+            to={keep(to)}
             size="compact-sm"
             variant={active ? "light" : "subtle"}
             color={active ? undefined : "gray"}

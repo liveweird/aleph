@@ -42,3 +42,37 @@ test "files that change together are served with what the code has between them 
         sql.exec_script("DROP SCHEMA t_pair_operations CASCADE")?
     }
 }
+
+@tag("db")
+test "in a period the pairs and their commits say what was counted, and a period that is none is refused" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_pair_period_operations") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_pair_period_operations")?
+        let admin = add_admin("admin@example.test")?
+        let token = session_of(admin)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_sample(revision)?
+        seed_changes(revision, repository)?
+        seed_co_changes(revision, repository)?
+        seed_days(revision)?
+        // The two files of the first pair share five commits, the fewest that list a pair in a period.
+        let _ = sql"INSERT INTO co_change_commits SELECT $revision, p, n FROM unnest(ARRAY[1, 2]) p, unnest(ARRAY[1, 2, 3, 4, 6]) n ON CONFLICT DO NOTHING".exec()?
+        let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, 'co_changes', '1')".exec()?
+        let pairs = "/api/v1/revisions/${revision}/co-changes"
+
+        let first = "{\"id\":0,\"first\":{\"path\":\"Order.kt\",\"elementId\":9,\"changes\":5},\"second\":{\"path\":\"src/Order.kt\",\"elementId\":3,\"changes\":5},\"shared\":5,\"dependency\":\"NONE\",\"setAside\":\"NONE\"}"
+        assert (send(.Get, "${pairs}?last=30d", token, "").body_text() ?? "") == "{\"items\":[${first}],\"page\":1,\"pageSize\":20,\"total\":1,\"period\":{\"since\":\"1969-12-10\",\"until\":\"1970-01-08\",\"last\":\"30d\",\"commits\":5}}"
+        // Four shared commits list no pair.
+        assert (send(.Get, "${pairs}?until=1970-01-05", token, "").body_text() ?? "") == "{\"items\":[],\"page\":1,\"pageSize\":20,\"total\":0,\"period\":{\"until\":\"1970-01-05\",\"commits\":4}}"
+        let commits = send(.Get, "${pairs}/1/commits?since=1970-01-04&until=1970-01-04", token, "").body_text() ?? ""
+        assert commits == "{\"items\":[{\"commit\":\"c3\",\"authoredAt\":259200000,\"kind\":\"FIX\",\"summary\":\"does 3\"}],\"page\":1,\"pageSize\":20,\"total\":1,\"period\":{\"since\":\"1970-01-04\",\"until\":\"1970-01-04\",\"commits\":1}}"
+        for bad in ["${pairs}?last=30y", "${pairs}?since=2026-02-30", "${pairs}?last=1d&until=1970-01-01", "${pairs}/1/commits?since=1970-01-02&until=1970-01-01"] {
+            assert send(.Get, bad, token, "").status == 400
+        }
+        assert send(.Get, "/api/v1/revisions/999/co-changes?last=1d", token, "").status == 404
+        assert send(.Get, "${pairs}/3/commits?last=1d", token, "").status == 404
+        sql.exec_script("DROP SCHEMA t_pair_period_operations CASCADE")?
+    }
+}

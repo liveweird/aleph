@@ -27,6 +27,7 @@ import { useBudgetWait } from "../hooks/useBudgetWait";
 import { useElementOrder } from "../hooks/useElementOrder";
 import { useElementSelection, type ElementSelection } from "../hooks/useElementSelection";
 import { useKinds } from "../hooks/useKinds";
+import { usePeriod } from "../hooks/usePeriod";
 import { useQuerySection } from "../hooks/useQuerySection";
 import { useRevisionGone } from "../hooks/useRevisionGone";
 import { isString, isStringArray, useStoredState } from "../hooks/useStoredState";
@@ -205,6 +206,7 @@ function FilteredElements({
   const filters = useElementFilters();
   const { elementKinds, elementKindLabel } = useKinds();
   const [debouncedName] = useDebouncedValue(filters.name, 300);
+  const { query: periodQuery, key: periodKey } = usePeriod();
   const { categories, declared, test, origin } = filters;
   // A kind stored on this device that no plugin declares any more would be refused.
   const kinds = elementKinds
@@ -215,10 +217,10 @@ function FilteredElements({
   const filterKey = [debouncedName, asked.join(), kinds.join(), declared, test, origin];
 
   const { revision, measured, order, sortParam, awaits, page, setPage, pageSize, setPageSize, sortField, setSort } =
-    useElementOrder(revisionId, [...filterKey, revisionId, repositoryId]);
+    useElementOrder(revisionId, [...filterKey, revisionId, repositoryId, periodKey.join()]);
 
   const { data, isError, error } = useQuery({
-    queryKey: ["elements", revisionId, page, pageSize, sortParam, ...filterKey],
+    queryKey: ["elements", revisionId, page, pageSize, sortParam, ...filterKey, ...periodKey],
     queryFn: () =>
       listElements(revisionId, {
         page,
@@ -230,6 +232,7 @@ function FilteredElements({
         external: EXTERNAL[declared],
         test: test === "" ? undefined : test === "true",
         origin: origin || undefined,
+        ...periodQuery,
       }),
     enabled: !awaits,
     // Never across revisions: another one numbers its elements anew, so an old row would open the wrong element.
@@ -237,6 +240,8 @@ function FilteredElements({
   });
   useRevisionGone(error);
   const withoutReferences = revision.data?.files.withoutReferences ?? 0;
+  // What the rows on screen counted, which is not the period asked for while that is on its way.
+  const period = data?.period;
   // Only files and types have it, so a list without them has no such column, unless it is ordered by it.
   const reach = asked.length === 0 || asked.includes("FILE") || asked.includes("TYPE") || order.field === "recentReaching";
 
@@ -282,7 +287,12 @@ function FilteredElements({
 
   return (
     <>
-      <ElementViews active={activeView} explained={activeView !== undefined && explained[activeView]} onChoose={chooseView} />
+      <ElementViews
+        active={activeView}
+        explained={activeView !== undefined && explained[activeView]}
+        inPeriod={period !== undefined}
+        onChoose={chooseView}
+      />
       {revision.data && revision.data.elements === undefined && (
         <Alert color="gray" variant="light">
           {t("indexing.overview.elementsNotComputed")}
@@ -313,6 +323,11 @@ function FilteredElements({
         />
       )}
       <Filters filters={filters} />
+      {period?.commits === 0 && (
+        <Alert color="gray" variant="light">
+          {t("period.none")}
+        </Alert>
+      )}
       {selection.stale && (
         <Alert color="gray" variant="light">
           {t("elements.reindexed")}
@@ -332,6 +347,7 @@ function FilteredElements({
         order={order}
         onSort={setSort}
         reach={reach}
+        inPeriod={period !== undefined}
         revision={revision.data}
         onOpen={selection.open}
       />

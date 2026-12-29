@@ -34,6 +34,14 @@ describe("saveErrorMessage", () => {
     );
   });
 
+  test("a history too large for a period is told from another refusal by its type", () => {
+    const tooSlow = new ApiError(400, { type: "urn:aleph:problem:period-too-slow", detail: "server text" });
+    expect(loadErrorMessage(tooSlow, t)).toBe(
+      "This history is too large to count a period when asked. Choose the whole history.",
+    );
+    expect(loadErrorMessage(new ApiError(400, {}), t)).toContain("400");
+  });
+
   test("a request that never answered is told apart from a timeout", () => {
     expect(saveErrorMessage(offline, t, KEYS)).toBe("Action failed. Check your connection and try again.");
     expect(saveErrorMessage(timeout, t, KEYS)).toBe("The request timed out. Try again.");

@@ -1,0 +1,205 @@
+/// The period of history that `last`, `since` and `until` ask for: how they are read, which UTC days they come to
+/// for a revision, and how a period is refused. A commit belongs to the day it was authored.
+namespace aleph_api
+
+priv const MAX_LAST: u64 = 3_650
+priv const FIRST_YEAR: u64 = 1_970
+
+/// The time each statement of a request with a period has: what is counted then is counted when asked.
+priv const PERIOD_STATEMENT_MILLIS: i64 = 2_000
+
+/// What the lists of all elements count in a period, at most. Chosen, not measured (`indexing.md`).
+priv const PERIOD_MOST_CHANGES: i64 = 300_000
+
+priv const BAD_LAST: str = "last must be a number from 1 to 3650 followed by d, w or m"
+
+/// A day of the calendar.
+@derive(Copy)
+pub struct Day {
+    pub year: i64,
+    pub month: i64,
+    pub day: i64,
+}
+
+/// What `last` counts.
+@derive(Copy)
+pub enum PeriodUnit {
+    Days,
+    Weeks,
+    Months,
+}
+
+/// A period as a request asks for it. A side of `Between` that is not given is open.
+pub enum AskedPeriod {
+    Last { count: i64, unit: PeriodUnit, text: str },
+    Between { since: Option<Day>, until: Option<Day> },
+}
+
+/// The bounds of a period as the statements take them, in ms: what was authored from `lo` and before `hi`.
+@derive(Copy)
+pub struct PeriodSpan {
+    pub lo: i64,
+    pub hi: i64,
+}
+
+/// What an answer says of its period.
+@derive(std.Json)
+pub struct PeriodResponse {
+    @std.Json(omit_empty) pub since: Option<str>,
+    @std.Json(omit_empty) pub until: Option<str>,
+    @std.Json(omit_empty) pub last: Option<str>,
+    /// Authored in the period, merges included.
+    pub commits: i64,
+}
+
+/// A period of one revision.
+pub struct ResolvedPeriod {
+    pub span: PeriodSpan,
+    pub answer: PeriodResponse,
+}
+
+/// Digits only: the parser also takes `+5`.
+priv fn digits_of(text: str) -> Option<u64> {
+    if text.len() == 0 { return .None }
+    for c in text.chars() {
+        if c < '0' || c > '9' { return .None }
+    }
+    let n: u64 = try { std.text.parse_u64(text)? } catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow => return .None,
+    }
+    .Some(n)
+}
+
+priv fn days_in(year: u64, month: u64) -> u64 {
+    if month == 2 { return if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 29 } else { 28 } }
+    if month == 4 || month == 6 || month == 9 || month == 11 { 30 } else { 31 }
+}
+
+/// `YYYY-MM-DD` of a year from 1970, a day that the calendar has.
+priv fn day_of(text: str) -> Option<Day> {
+    let parts = std.text.split(text, "-")
+    if parts.len() != 3 || parts[0].len() != 4 || parts[1].len() != 2 || parts[2].len() != 2 { return .None }
+    let .Some(year) = digits_of(parts[0]) else { return .None }
+    let .Some(month) = digits_of(parts[1]) else { return .None }
+    let .Some(day) = digits_of(parts[2]) else { return .None }
+    if year < FIRST_YEAR || month < 1 || month > 12 || day < 1 || day > days_in(year, month) { return .None }
+    .Some(Day { year: year.to_i64(), month: month.to_i64(), day: day.to_i64() })
+}
+
+priv fn day_param(query: str, name: str) -> Result<Option<Day>, str> {
+    let given: Option<str> = text_param(query, name)?
+    let .Some(text) = given else { return .Ok(.None) }
+    match day_of(text) {
+        .Some(day) => .Ok(.Some(day)),
+        .None => .Err("${name} must be a day written as YYYY-MM-DD"),
+    }
+}
+
+priv fn last_of(text: str) -> Option<AskedPeriod> {
+    let unit: PeriodUnit = if std.text.ends_with(text, "d") {
+        .Days
+    } else if std.text.ends_with(text, "w") {
+        .Weeks
+    } else if std.text.ends_with(text, "m") {
+        .Months
+    } else {
+        return .None
+    }
+    // The letter is one byte, so the cut falls between characters.
+    let digits: str = text[0..text.len() - 1].clone()
+    if std.text.starts_with(digits, "0") { return .None }
+    let .Some(count) = digits_of(digits) else { return .None }
+    if count < 1 || count > MAX_LAST { return .None }
+    .Some(AskedPeriod.Last { count: count.to_i64(), unit, text: text.clone() })
+}
+
+/// The order of days.
+priv fn ordinal(day: Day) -> i64 { day.year * 10_000 + day.month * 100 + day.day }
+
+/// The period the query asks for, none for the whole history, or why it is refused.
+pub fn period_param(query: str) -> Result<Option<AskedPeriod>, str> {
+    let last: Option<str> = text_param(query, "last")?
+    let since: Option<Day> = day_param(query, "since")?
+    let until: Option<Day> = day_param(query, "until")?
+    if last is .Some(text) {
+        let .Some(asked) = last_of(text) else { return .Err(BAD_LAST) }
+        if since is .Some(_) || until is .Some(_) { return .Err("last cannot be given together with since or until") }
+        return .Ok(.Some(move asked))
+    }
+    if since is .None && until is .None { return .Ok(.None) }
+    if since is .Some(first) && until is .Some(final_day) && ordinal(first) > ordinal(final_day) { return .Err("since must not be after until") }
+    .Ok(.Some(AskedPeriod.Between { since, until }))
+}
+
+priv fn date_of(day: Option<Day>) -> sql.Query {
+    match day {
+        .Some(found) => sql"make_date(CAST(${found.year} AS INTEGER), CAST(${found.month} AS INTEGER), CAST(${found.day} AS INTEGER))",
+        .None => sql.frag("CAST(NULL AS DATE)"),
+    }
+}
+
+/// How far `last` reaches back.
+priv fn interval_of(count: i64, unit: PeriodUnit) -> sql.Query {
+    match unit {
+        .Days => sql"make_interval(days => CAST(${count} AS INTEGER))",
+        .Weeks => sql"make_interval(weeks => CAST(${count} AS INTEGER))",
+        .Months => sql"make_interval(months => CAST(${count} AS INTEGER))",
+    }
+}
+
+@derive(sql.Row)
+priv struct PeriodRecord {
+    lo: i64,
+    hi: i64,
+    since: Option<str>,
+    until: Option<str>,
+    commits: i64,
+}
+
+/// The days of the asked period in this revision, and the commits in it. `last` counts back from the day of the
+/// indexed commit, that day included, so that a revision always says the same. None without a period, and for a
+/// revision without a complete history, which is answered as without one. With one, every statement that follows in
+/// the transaction has [[PERIOD_STATEMENT_MILLIS]].
+pub fn resolve_period(revision: i64, asked: Option<AskedPeriod>) -> Option<ResolvedPeriod> needs { sql.Db } fails { sql.Error } {
+    let .Some(period) = asked else { return .None }
+    let (first_day, last_day, text): (sql.Query, sql.Query, Option<str>) = match period {
+        .Last { count, unit, text } => (sql"CAST(a.day + 1 - ${interval_of(count, unit)} AS DATE)", sql.frag("a.day"), .Some(text.clone())),
+        .Between { since, until } => (date_of(since), date_of(until), .None),
+    }
+    // An open side is beyond every commit.
+    let found: Option<PeriodRecord> = sql"SELECT b.lo, b.hi, to_char(d.first, 'YYYY-MM-DD') AS since, to_char(d.last, 'YYYY-MM-DD') AS until, (SELECT count(*) FROM commits AS c WHERE c.repository_id = v.repository_id AND c.id <= v.history_upto AND c.unreachable_since IS NULL AND c.authored_at >= b.lo AND c.authored_at < b.hi) AS commits FROM revisions AS v CROSS JOIN LATERAL (SELECT CAST(to_timestamp(v.commit_time / 1000.0) AT TIME ZONE 'UTC' AS DATE) AS day) AS a CROSS JOIN LATERAL (SELECT ${first_day} AS first, ${last_day} AS last) AS d CROSS JOIN LATERAL (SELECT coalesce(CAST(extract(epoch FROM CAST(d.first AS TIMESTAMP)) * 1000 AS BIGINT), -4611686018427387904) AS lo, coalesce(CAST(extract(epoch FROM CAST(d.last + 1 AS TIMESTAMP)) * 1000 AS BIGINT), 4611686018427387904) AS hi) AS b WHERE v.id = ${hidden_revision(revision)} AND v.history = 'COMPLETE'".query_opt<PeriodRecord>()?
+    let .Some(record) = found else { return .None }
+    statement_time(PERIOD_STATEMENT_MILLIS)?
+    let answer = PeriodResponse { since: record.since.clone(), until: record.until.clone(), last: text, commits: record.commits }
+    .Some(ResolvedPeriod { span: PeriodSpan { lo: record.lo, hi: record.hi }, answer })
+}
+
+/// The condition that leaves what was authored in the period; nothing without one.
+pub fn authored_within(column: str, period: Option<PeriodSpan>) -> sql.Query {
+    match period {
+        .Some(span) => {
+            let authored = sql.frag(column)
+            sql"AND ${authored} >= ${span.lo} AND ${authored} < ${span.hi}"
+        }
+        .None => sql.frag(""),
+    }
+}
+
+pub fn period_too_slow() -> http.Response {
+    typed_problem(400, "Bad Request", "period-too-slow", "This history is too large to count a period when asked")
+}
+
+/// Whether a history of this many changes is refused a count of all its elements before it is tried.
+pub fn too_large_for_a_period(history_changes: Option<i64>) -> bool {
+    (history_changes ?? 0) > PERIOD_MOST_CHANGES
+}
+
+/// The answer of a transaction that may have counted a period. A statement of one that ran past its time is the
+/// refusal; without a period it is the fault it always was.
+pub fn period_answer(asked: bool, move answered: Result<http.Response, sql.Error>) -> http.Response fails { sql.Error } {
+    match answered {
+        .Ok(answer) => move answer,
+        .Err(problem) => if asked && problem is .Timeout { period_too_slow() } else { fail problem },
+    }
+}

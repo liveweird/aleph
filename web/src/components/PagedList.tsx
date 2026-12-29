@@ -20,13 +20,17 @@ export default function PagedList<T>({
 }: {
   label: string;
   queryKey: QueryKey;
-  load: (page: number, pageSize: number) => Promise<{ items: T[]; total: number }>;
+  load: (page: number, pageSize: number) => Promise<{ items: T[]; total: number; period?: { commits: number } }>;
   emptyLabel: string;
   itemKey: (item: T) => string | number;
   children: (item: T) => ReactNode;
 }) {
   const { t } = useTranslation();
-  const [page, setPage] = useState(1);
+  // Another list, as of another period, starts at its first page.
+  const list = JSON.stringify(queryKey);
+  const [asked, setAsked] = useState({ list, page: 1 });
+  const page = asked.list === list ? asked.page : 1;
+  const setPage = (next: number) => setAsked({ list, page: next });
   const { data, isError, error } = useQuery({
     queryKey: [...queryKey, page],
     queryFn: () => load(page, PAGE_SIZE),
@@ -45,7 +49,7 @@ export default function PagedList<T>({
   if (data.total === 0) {
     return (
       <Text size="sm" c="dimmed">
-        {emptyLabel}
+        {data.period?.commits === 0 ? t("period.none") : emptyLabel}
       </Text>
     );
   }

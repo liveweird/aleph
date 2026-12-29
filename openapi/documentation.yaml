@@ -693,6 +693,7 @@ paths:
         Any signed-in user. The commit a revision was made from, what produced it, what it holds, how
         much of it stayed unresolved and, where it was measured, how hard its code is to read
         (`measures`). A revision that is not there, or not readable, is `404`.
+        It counts the whole history and takes no period.
       responses:
         '200':
           description: OK
@@ -764,6 +765,9 @@ paths:
         - Filters: `parentId` (the children of one element), `category` and `kind` (lists: any of
           them), `external`, `test`, `origin`. An id the revision does not have, or a kind no plugin
           declares, is `400`.
+        - With a period (`last`, `since`, `until`) the changes of the elements count only the commits authored in it,
+          and so do the sorts by them (`measures.changes`). `period` says what was counted. A history too large to
+          count when asked is `400` (`PeriodRefused`).
       parameters:
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/PageSize'
@@ -791,13 +795,16 @@ paths:
           required: false
           schema: { $ref: '#/components/schemas/ElementOrigin' }
           description: Only elements of this origin.
+        - $ref: '#/components/parameters/PeriodLast'
+        - $ref: '#/components/parameters/PeriodSince'
+        - $ref: '#/components/parameters/PeriodUntil'
       responses:
         '200':
           description: A page of elements
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ElementPage' }
-        '400': { $ref: '#/components/responses/BadRequest' }
+        '400': { $ref: '#/components/responses/PeriodRefused' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/InternalServerError' }
@@ -859,13 +866,20 @@ paths:
         Any signed-in user. An element with what its declaration says, the elements around it and,
         where it was measured, what its own code adds and what it is made of (`measures`).
         A revision that is not there, or not readable, is `404`. So is an element the revision does not have.
+
+        With a period (`last`, `since`, `until`) `measures.changes` counts only the commits authored in it, and
+        `period` says which they are. `hotspot` and `reached` are absent then.
+      parameters:
+        - $ref: '#/components/parameters/PeriodLast'
+        - $ref: '#/components/parameters/PeriodSince'
+        - $ref: '#/components/parameters/PeriodUntil'
       responses:
         '200':
           description: OK
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ElementDetail' }
-        '400': { $ref: '#/components/responses/BadRequest' }
+        '400': { $ref: '#/components/responses/PeriodRefused' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/InternalServerError' }
@@ -935,6 +949,9 @@ paths:
 
         On a file or a type, a commit that reached at least 5 others has `reached`; `measures.changes.reaching`
         counts them.
+
+        With a period (`last`, `since`, `until`), only the commits authored in it, and `period` says which they are.
+        The commit that created the element stays the one it was, also where it is outside the period.
       parameters:
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/PageSize'
@@ -943,13 +960,16 @@ paths:
           required: false
           schema: { type: boolean }
           description: Only the commits with `reached`, or only those without.
+        - $ref: '#/components/parameters/PeriodLast'
+        - $ref: '#/components/parameters/PeriodSince'
+        - $ref: '#/components/parameters/PeriodUntil'
       responses:
         '200':
           description: A page of commits
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ElementCommitPage' }
-        '400': { $ref: '#/components/responses/BadRequest' }
+        '400': { $ref: '#/components/responses/PeriodRefused' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/InternalServerError' }
@@ -966,6 +986,8 @@ paths:
         Any signed-in user. Which files the changes of a file reached, and through which of its functions and values.
         A change reaches who surely uses what it modified, directly or through other functions and values of the
         file. All its changes count here, also those that reached fewer than 5 files.
+
+        It counts the whole history and takes no period.
 
         Only a file with `measures.changes.reaching` above 0 has anything here; for any other element the lists are
         empty. The users are those of this revision, not those of the day of the change. A revision that is not
@@ -997,6 +1019,10 @@ paths:
         The answer is bounded and says what it left out: `files` are the `limit` largest of `totalFiles`. The
         `containers` are those around these files, and each counts all files in it that the filters let through, drawn
         or not. An unknown `scopeId` is `400`. A revision that is not there, or not readable, is `404`.
+
+        With a period (`last`, `since`, `until`) the changes in the measures of the files count only the commits
+        authored in it, and `period` says what was counted. A history too large to count when asked is `400`
+        (`PeriodRefused`).
       parameters:
         - name: scopeId
           in: query
@@ -1009,13 +1035,16 @@ paths:
           required: false
           schema: { type: integer, minimum: 1, maximum: 5000, default: 2000 }
           description: The most `files` to answer with.
+        - $ref: '#/components/parameters/PeriodLast'
+        - $ref: '#/components/parameters/PeriodSince'
+        - $ref: '#/components/parameters/PeriodUntil'
       responses:
         '200':
           description: OK
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CodeMap' }
-        '400': { $ref: '#/components/responses/BadRequest' }
+        '400': { $ref: '#/components/responses/PeriodRefused' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/InternalServerError' }
@@ -1089,6 +1118,11 @@ paths:
 
         Empty where they were not counted: `history.coChanges` tells that from none. A revision that is not
         there, or not readable, is `404`.
+
+        With a period (`last`, `since`, `until`), `shared` and the `changes` of both files count only the commits
+        authored in it, the pairs are those of this list with at least 5 shared commits there, and they are ordered by
+        the same rule over those counts. The `id` of a pair stays. `period` says what was counted; `history.coChanges`
+        of the revision describes the whole history only.
       parameters:
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/PageSize'
@@ -1110,13 +1144,16 @@ paths:
           schema:
             type: array
             items: { $ref: '#/components/schemas/SetAside' }
+        - $ref: '#/components/parameters/PeriodLast'
+        - $ref: '#/components/parameters/PeriodSince'
+        - $ref: '#/components/parameters/PeriodUntil'
       responses:
         '200':
           description: A page of pairs
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CoChangePage' }
-        '400': { $ref: '#/components/responses/BadRequest' }
+        '400': { $ref: '#/components/responses/PeriodRefused' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/InternalServerError' }
@@ -1138,16 +1175,21 @@ paths:
         the current one, commits are missing that the repository has given up since. A revision that is not there,
         or not readable, is `404`. So is a pair the revision does not have. The names and addresses of authors are
         not served.
+
+        With a period (`last`, `since`, `until`), only the commits authored in it, and `period` says which they are.
       parameters:
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PeriodLast'
+        - $ref: '#/components/parameters/PeriodSince'
+        - $ref: '#/components/parameters/PeriodUntil'
       responses:
         '200':
           description: A page of commits
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ElementCommitPage' }
-        '400': { $ref: '#/components/responses/BadRequest' }
+        '400': { $ref: '#/components/responses/PeriodRefused' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/InternalServerError' }
@@ -1269,6 +1311,7 @@ paths:
         Any signed-in user. The elements of a `level`, inside `scopeId` or in the whole revision,
         and the dependencies between them. A page opens on `NAMESPACE` with no scope and drills in.
         `DECLARATION` and `MEMBER` need a `scopeId`: without one they are `400`. A revision that is not there, or not readable, is `404`.
+        What it says of the history counts the whole history and takes no period.
 
         A level groups each element under its nearest ancestor of that sort, the element itself
         included: `MODULE` the nearest module that is not only a part of another, `NAMESPACE` and
@@ -1330,6 +1373,7 @@ paths:
       description: |
         Any signed-in user. Runs a query of the query language over a revision and answers one page of the elements it
         returns, each once. A revision that is not there, or not readable, is `404`.
+        The query and the answer count the whole history and take no period.
 
         It is a `POST` because a query does not fit the request line, and so that a query stays out of logs of
         addresses. It changes nothing in the revision; it uses some of the caller's query time.
@@ -1378,6 +1422,8 @@ paths:
       operationId: queryGraph
       summary: The dependencies between the elements a query returns
       description: |
+        The query and the answer count the whole history and take no period.
+
         Any signed-in user. Runs a query as `queryElements` does, with the same body, refusals and query time, and
         answers the picture of the elements it returns. A revision that is not there, or not readable, is `404`.
 
@@ -1534,10 +1580,45 @@ components:
       required: false
       schema: { type: boolean }
       description: '`true` for only test code, `false` for only the rest; absent for both.'
+    PeriodLast:
+      name: last
+      in: query
+      required: false
+      schema: { type: string, pattern: '^[1-9][0-9]{0,3}[dwm]$' }
+      description: |
+        A period of history: the last N days (`30d`), weeks (`12w`) or calendar months (`6m`), N from 1 to 3650. It
+        counts back from the UTC day of the indexed commit, that day included, not from today, so a revision always
+        answers the same. Not together with `since` or `until`. Without `last`, `since` and `until` the whole history
+        is counted.
+    PeriodSince:
+      name: since
+      in: query
+      required: false
+      schema: { type: string, format: date }
+      description: >-
+        The first UTC day of a period of history, included, `YYYY-MM-DD` with a year from 1970. A commit belongs to the
+        day it was authored. Without it the period starts at the first commit. Not after `until`.
+    PeriodUntil:
+      name: until
+      in: query
+      required: false
+      schema: { type: string, format: date }
+      description: >-
+        The last UTC day of a period of history, included, `YYYY-MM-DD` with a year from 1970. Without it the period
+        ends at the last commit.
 
   responses:
     BadRequest:
       description: Malformed request
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ProblemDetail' }
+    PeriodRefused:
+      description: >-
+        The request was refused. A problem with the `type` `urn:aleph:problem:period-too-slow` says that this history is
+        too large to count a period when asked; without `last`, `since` and `until` the request is answered. One without
+        a `type` of its own is a malformed request: an id or a query parameter that is not one. Clients decide by `type`,
+        never by `detail`.
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/ProblemDetail' }
@@ -2648,20 +2729,20 @@ components:
         history does not say where they begin, such as those written in a merge, or passes a version of the
         file that could not be read.
       properties:
-        total: { type: integer, format: int64, minimum: 0, description: The commits that changed it. }
+        total: { type: integer, format: int64, minimum: 0, description: 'The commits that changed it. In a period, those authored in it.' }
         recent:
           type: number
           format: double
           minimum: 0
           description: >-
             The same commits, each counted by its age: one of the indexed commit's day is 1, one 90 days
-            older a half, one 180 days older a quarter.
-        fixes: { type: integer, format: int64, minimum: 0, description: 'Those of kind `FIX` or `REVERT`, part of `total`.' }
+            older a half, one 180 days older a quarter. In a period every commit counts once, so it equals `total`.
+        fixes: { type: integer, format: int64, minimum: 0, description: 'Those of kind `FIX` or `REVERT`, part of `total`. In a period, of it.' }
         unknownKind:
           type: integer
           format: int64
           minimum: 0
-          description: 'Those whose message does not tell what they are for, part of `total`. Any of them may be a fix.'
+          description: 'Those whose message does not tell what they are for, part of `total`. Any of them may be a fix. In a period, of it.'
         hotspot:
           type: integer
           format: int32
@@ -2670,7 +2751,9 @@ components:
           description: >-
             How high the element stands both in complexity and in recent changes: how many in a thousand of the
             callables written by hand outside tests are lower, in the one of the two where it stands lower.
-            A place among the others and no size. Only those callables have it.
+            A place among the others and no size. Only those callables have it. In a period, the same callables are
+            placed by complexity and by their changes in the period. `getElement` leaves it out there, since it takes
+            all of them to place one.
         reaching:
           type: integer
           format: int64
@@ -2679,16 +2762,37 @@ components:
             Of `total`, those that reached at least 5 others: other files for a file, other declarations for a type.
             A change reaches who surely uses what it modified, see `getElementReach`. Only files and types have it, and
             only where their fan-in was counted; it is absent too where `reachCounted` of the revision is false.
+            In a period, of the `total` of the period.
         recentReaching:
           type: number
           format: double
           minimum: 0
-          description: The same commits, each counted by its age, as in `recent`. There whenever `reaching` is.
+          description: >-
+            The same commits, each counted by its age, as in `recent`. There whenever `reaching` is. In a period it
+            equals `reaching`.
         reached:
           type: integer
           format: int64
           minimum: 1
-          description: How many others all its changes reached together. Only where `reaching` is above 0.
+          description: >-
+            How many others all its changes reached together. Only where `reaching` is above 0. Absent in a period,
+            since it is counted over the whole history only.
+
+    HistoryPeriod:
+      type: object
+      required: [commits]
+      description: >-
+        The period of history the numbers of this answer count, as `last`, `since` and `until` asked for it. Absent
+        without a period, and where the revision has no complete history, so that there is nothing to narrow.
+      properties:
+        since: { type: string, format: date, description: 'The first UTC day counted. Absent where the period is open at the start.' }
+        until: { type: string, format: date, description: 'The last UTC day counted. Absent where the period is open at the end.' }
+        last: { type: string, description: '`last` as it was asked for. Absent where it was not.' }
+        commits:
+          type: integer
+          format: int64
+          minimum: 0
+          description: 'The commits of the history authored in the period, merges included. `0` is a period with no commit.'
 
     ElementCommit:
       type: object
@@ -2789,6 +2893,7 @@ components:
         totalFiles: { type: integer, format: int64, minimum: 0 }
         totalLines: { type: integer, format: int64, minimum: 0 }
         truncated: { type: boolean, description: '`files` holds fewer than `totalFiles`.' }
+        period: { $ref: '#/components/schemas/HistoryPeriod' }
 
     MapContainer:
       type: object
@@ -2956,7 +3061,7 @@ components:
           format: int32
           minimum: 0
           description: Absent for a file in a language Aleph does not read.
-        changes: { type: integer, format: int64, minimum: 1, description: The counted commits that changed the file. }
+        changes: { type: integer, format: int64, minimum: 1, description: 'The counted commits that changed the file. In a period, those authored in it.' }
 
     CoChange:
       type: object
@@ -2965,7 +3070,7 @@ components:
         id: { type: integer, format: int32, minimum: 0, description: Of the pair in this revision. }
         first: { $ref: '#/components/schemas/CoChangedFile' }
         second: { $ref: '#/components/schemas/CoChangedFile' }
-        shared: { type: integer, format: int64, minimum: 1, description: The counted commits that changed both. }
+        shared: { type: integer, format: int64, minimum: 1, description: 'The counted commits that changed both. In a period, those authored in it.' }
         dependency: { $ref: '#/components/schemas/FileDependency' }
         setAside: { $ref: '#/components/schemas/SetAside' }
 
@@ -2979,6 +3084,7 @@ components:
         page: { $ref: '#/components/schemas/PageNumber' }
         pageSize: { $ref: '#/components/schemas/PageSizeValue' }
         total: { type: integer, format: int64, minimum: 0, description: Pairs before pagination. }
+        period: { $ref: '#/components/schemas/HistoryPeriod' }
 
     ElementCommitPage:
       type: object
@@ -2990,6 +3096,7 @@ components:
         page: { $ref: '#/components/schemas/PageNumber' }
         pageSize: { $ref: '#/components/schemas/PageSizeValue' }
         total: { type: integer, format: int64, minimum: 0, description: Commits before pagination. }
+        period: { $ref: '#/components/schemas/HistoryPeriod' }
 
     ElementComplexity:
       type: object
@@ -3215,6 +3322,7 @@ components:
               items: { $ref: '#/components/schemas/ElementRef' }
               description: The elements around it, the outermost first. For display.
             measures: { $ref: '#/components/schemas/ElementDetailMeasures' }
+            period: { $ref: '#/components/schemas/HistoryPeriod' }
 
     ElementLocateRequest:
       type: object
@@ -3253,6 +3361,7 @@ components:
         page: { $ref: '#/components/schemas/PageNumber' }
         pageSize: { $ref: '#/components/schemas/PageSizeValue' }
         total: { type: integer, format: int64, minimum: 0, description: 'Row count after filters, before pagination.' }
+        period: { $ref: '#/components/schemas/HistoryPeriod' }
 
     DependencyCount:
       type: object

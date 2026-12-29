@@ -1,0 +1,159 @@
+namespace aleph_api
+
+/// What a query asks for, in words: `last 30 Days (30d)`, `1970-01-02 to -`, or why it is refused.
+priv fn asked_words(query: str) -> str {
+    match period_param(query) {
+        .Err(why) => why.clone(),
+        .Ok(found) => match found {
+            .None => "the whole history",
+            .Some(asked) => match asked {
+                .Last { count, unit, text } => {
+                    let word: str = match unit { .Days => "days", .Weeks => "weeks", .Months => "months" }
+                    "last ${count} ${word} (${text})"
+                }
+                .Between { since, until } => {
+                    let first = day_words(since)
+                    let final_day = day_words(until)
+                    "${first} to ${final_day}"
+                }
+            },
+        },
+    }
+}
+
+priv fn day_words(day: Option<Day>) -> str {
+    match day {
+        .Some(found) => "${found.year}/${found.month}/${found.day}",
+        .None => "-",
+    }
+}
+
+test "a period is read as the last days, weeks or months, or as days with either side open" {
+    assert asked_words("") == "the whole history"
+    assert asked_words("page=2") == "the whole history"
+    assert asked_words("last=30d") == "last 30 days (30d)"
+    assert asked_words("last=12w") == "last 12 weeks (12w)"
+    assert asked_words("last=3650m") == "last 3650 months (3650m)"
+    assert asked_words("since=2026-01-05") == "2026/1/5 to -"
+    assert asked_words("until=9999-12-31") == "- to 9999/12/31"
+    assert asked_words("since=1970-01-01&until=1970-01-01") == "1970/1/1 to 1970/1/1"
+    // Leap years have their day.
+    assert asked_words("since=2024-02-29&until=2000-02-29") == "since must not be after until"
+    assert asked_words("since=2000-02-29&until=2024-02-29") == "2000/2/29 to 2024/2/29"
+}
+
+test "a period that cannot be read is refused, each with its reason" {
+    let last = "last must be a number from 1 to 3650 followed by d, w or m"
+    for bad in ["last=", "last=d", "last=30", "last=30y", "last=0d", "last=030d", "last=%2B5d", "last=-5d", "last=3651d", "last=10000d", "last=99999999999999999999d", "last=3%C5%BC", "last=1.5m"] {
+        assert asked_words(bad) == last
+    }
+    let since = "since must be a day written as YYYY-MM-DD"
+    for bad in ["since=", "since=2026", "since=2026-1-05", "since=2026-01-5", "since=26-01-05", "since=2026-02-30", "since=2026-02-29", "since=1900-01-01", "since=1969-12-31", "since=2026-00-01", "since=2026-13-01", "since=2026-04-31", "since=2026-01-00", "since=%2B970-01-01", "since=2026-%2B1-05", "since=2026-01-05T00", "since=2026%2F01%2F05", "since=%C5%BC026-01-05"] {
+        assert asked_words(bad) == since
+    }
+    assert asked_words("until=2100-02-29") == "until must be a day written as YYYY-MM-DD"
+    assert asked_words("last=30d&since=2026-01-01") == "last cannot be given together with since or until"
+    assert asked_words("until=2026-01-01&last=1w") == "last cannot be given together with since or until"
+    assert asked_words("since=2026-01-02&until=2026-01-01") == "since must not be after until"
+    assert asked_words("last=1d&last=1d") == "last cannot be read or is given twice"
+    assert asked_words("since=2026-01-01&since=2026-01-01") == "since cannot be read or is given twice"
+}
+
+/// The status of a transaction's answer as [[period_answer]] gives it, or what fault it left as it was.
+priv fn answered_as(asked: bool, move answered: Result<http.Response, sql.Error>) -> str {
+    let answer: Result<http.Response, sql.Error> = try period_answer(asked, answered)
+    match answer {
+        .Ok(response) => "${response.status}",
+        .Err(problem) => if problem is .Timeout { "timeout" } else if problem is .Constraint { "constraint" } else { "another fault" },
+    }
+}
+
+test "a statement of a period that runs past its time is a refusal, and any other fault stays one" {
+    assert answered_as(true, .Ok(http.problem(404, "No such revision"))) == "404"
+    assert answered_as(true, .Err(sql.Error.Timeout)) == "400"
+    assert answered_as(false, .Err(sql.Error.Timeout)) == "timeout"
+    assert answered_as(true, .Err(sql.Error.Constraint)) == "constraint"
+}
+
+/// Answers every request with the refusal of a period that takes too long.
+priv layer Slow: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 0u32)?
+    }
+    fn handle(mut req: http.Request) -> http.Response { period_too_slow() }
+}
+
+test "the refusal of a period that takes too long names its problem type" {
+    provide { Slow } {
+        let res = http.call_req(http.TestReq.new(.Get, "/"))
+        assert res.status == 400 && (res.content_type() ?? "") == "application/problem+json"
+        assert std.text.contains(res.body_text()?, "\"type\":\"urn:aleph:problem:period-too-slow\"")
+    }
+}
+
+test "only a history over the limit is refused before it is counted" {
+    assert !too_large_for_a_period(.None)
+    assert !too_large_for_a_period(.Some(300_000))
+    assert too_large_for_a_period(.Some(300_001))
+}
+
+/// The commits of the history authored a day apart, the first on 1970-01-02, and the indexed one on 1970-01-08.
+priv fn seed_days(revision: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE commits SET authored_at = id * 86400000".exec()?
+    let _ = sql"UPDATE revisions SET commit_time = 7 * 86400000 WHERE id = $revision".exec()?
+}
+
+/// The period that `query` comes to: `1970-01-02..- 30d, 5 commits`, or `none`.
+priv fn resolved_words(revision: i64, query: str) -> str needs { sql.Db } fails { sql.Error } {
+    let asked: Option<AskedPeriod> = match period_param(query) {
+        .Ok(found) => move found,
+        .Err(why) => return why.clone(),
+    }
+    let .Some(found) = resolve_period(revision, asked)? else { return "none" }
+    let since = found.answer.since ?? "-"
+    let until = found.answer.until ?? "-"
+    let last = found.answer.last ?? "-"
+    "${since}..${until} ${last}, ${found.answer.commits} commits"
+}
+
+@tag("db")
+test "a period counts back from the day of the indexed commit, and holds the commits authored in it" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_period_reads") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_period_reads")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_sample(revision)?
+        seed_changes(revision, repository)?
+        seed_days(revision)?
+        assert resolved_words(revision, "")? == "none"
+        // Neither the commit that is no longer reached, the fifth, nor the one after the revision.
+        assert resolved_words(revision, "last=3d")? == "1970-01-06..1970-01-08 3d, 1 commits"
+        assert resolved_words(revision, "last=1w")? == "1970-01-02..1970-01-08 1w, 5 commits"
+        assert resolved_words(revision, "last=1m")? == "1969-12-09..1970-01-08 1m, 5 commits"
+        assert resolved_words(revision, "last=1d")? == "1970-01-08..1970-01-08 1d, 0 commits"
+        assert resolved_words(revision, "since=1970-01-04&until=1970-01-05")? == "1970-01-04..1970-01-05 -, 2 commits"
+        assert resolved_words(revision, "since=1970-01-07")? == "1970-01-07..- -, 1 commits"
+        assert resolved_words(revision, "until=1970-01-02")? == "-..1970-01-02 -, 1 commits"
+        assert resolved_words(revision, "since=9999-12-31&until=9999-12-31")? == "9999-12-31..9999-12-31 -, 0 commits"
+        // The first ms of the first day is in, the first of the day after the last is not.
+        let _ = sql"UPDATE commits SET authored_at = 4 * 86400000 - 1 WHERE id = 3".exec()?
+        assert resolved_words(revision, "since=1970-01-05&until=1970-01-05")? == "1970-01-05..1970-01-05 -, 1 commits"
+        assert resolved_words(revision, "since=1970-01-04&until=1970-01-04")? == "1970-01-04..1970-01-04 -, 1 commits"
+        // With a period, what follows in the transaction has less time.
+        let own = sql"SHOW statement_timeout".scalar<str>()?
+        sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> () {
+            provide { sql.InTx(tx.id()) } {
+                assert resolve_period(revision, .None)? is .None && sql"SHOW statement_timeout".scalar<str>()? == own
+                assert resolve_period(revision, .Some(AskedPeriod.Between { since: .None, until: .None }))? is .Some(_)
+                assert sql"SHOW statement_timeout".scalar<str>()? == "2s"
+            }
+        })?
+        // Without a complete history there is nothing to narrow.
+        let _ = sql"UPDATE revisions SET history = 'SHALLOW', history_upto = NULL, history_commits = NULL, history_changes = NULL WHERE id = $revision".exec()?
+        assert resolved_words(revision, "last=3d")? == "none"
+        sql.exec_script("DROP SCHEMA t_period_reads CASCADE")?
+    }
+}

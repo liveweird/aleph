@@ -230,6 +230,7 @@ identifier is put together from the constants of its digits.
 **Values.** Texts are compared by code points (`COLLATE "C"`). `recentChanges` and `recentReaching` are stored in
 thousandths and `hotspot` from 0 to 1000, and both are compared as shown: counts, and per cent. What the history counts
 (`changes` to `hotspot`) is NULL in a revision without the component `changes`. Path is the path of the element's file.
+A query reads the whole history: the period that the pages of a repository can be set to does not narrow it.
 
 **Limits.** `MAX_QUERY_ROWS` (300,000) and `MAX_QUERY_MILLIS` (2,000), handed to `run_query` so that they can be
 measured with others: `aleph-api query --rows <n>` takes up to 2,000,000.

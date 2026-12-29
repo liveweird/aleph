@@ -6,6 +6,7 @@ import { Link as RouterLink } from "react-router-dom";
 import { listElements, type ElementListQuery, type ElementSummary } from "../api/elements";
 import type { Revision } from "../api/revisions";
 import { useElementSelection } from "../hooks/useElementSelection";
+import { usePeriod } from "../hooks/usePeriod";
 import { useRevisionGone } from "../hooks/useRevisionGone";
 import { ELEMENT_VIEW_NAMES, ELEMENT_VIEWS, shownSort, type ElementViewName } from "../utils/elementViews";
 import { formatCount, formatDecimal } from "../utils/format";
@@ -51,9 +52,10 @@ function TopElement({
   onOpen: (elementId: number) => void;
 }) {
   const { t } = useTranslation();
+  const period = usePeriod();
   const { data, isError, error } = useQuery({
-    queryKey: ["elements", revisionId, "first", query],
-    queryFn: () => listElements(revisionId, query),
+    queryKey: ["elements", revisionId, "first", query, ...period.key],
+    queryFn: () => listElements(revisionId, { ...query, ...period.query }),
   });
   useRevisionGone(error);
   if (isError) return <Text size="sm">{loadErrorMessage(error, t)}</Text>;
@@ -74,6 +76,7 @@ function TopElement({
 /** One line per question: the element that leads, and the way to the whole list. */
 function Questions({ revision, onOpen }: { revision: Revision; onOpen: (elementId: number) => void }) {
   const { t, i18n } = useTranslation();
+  const { period } = usePeriod();
   const fan = revision.measures?.fanCounted === true;
 
   const fanNumber = (label: string, way: "fanIn" | "fanOut", possible: "possibleFanIn" | "possibleFanOut") =>
@@ -122,7 +125,7 @@ function Questions({ revision, onOpen }: { revision: Revision; onOpen: (elementI
             <>
               {t("measures.answer.score")}: <Score score={measures.complexity} />
               <br />
-              {t("measures.answer.changes", {
+              {t(period ? "period.answerChanges" : "measures.answer.changes", {
                 total: formatCount(measures.changes.total, i18n.resolvedLanguage),
                 recent: formatDecimal(measures.changes.recent, i18n.resolvedLanguage),
               })}
@@ -144,7 +147,7 @@ function Questions({ revision, onOpen }: { revision: Revision; onOpen: (elementI
         number={({ measures }) =>
           measures?.changes?.reaching === undefined
             ? t("measures.notMeasured")
-            : t("measures.answer.reached", {
+            : t(period ? "period.answerReached" : "measures.answer.reached", {
                 total: formatCount(measures.changes.reaching, i18n.resolvedLanguage),
                 recent: formatDecimal(measures.changes.recentReaching ?? 0, i18n.resolvedLanguage),
               })

@@ -4,7 +4,7 @@ import type { ElementDetail } from "../api/elements";
 import type { Revision } from "../api/revisions";
 import { currentRevision, detailMeasures, elementDetail, revisionMeasures, revisionResponse } from "../test/fixtures";
 import { jsonResponse, mockFetch } from "../test/http";
-import { renderWithProviders, screen, within } from "../test/render";
+import { renderWithProviders, screen, waitFor, within } from "../test/render";
 import { InSourceScope } from "../test/sourceScope";
 import ElementMeasuresTab from "./ElementMeasuresTab";
 
@@ -12,6 +12,7 @@ function render(
   element: Partial<ElementDetail> = {},
   revision: Partial<Revision> = {},
   onOpenElement: (elementId: number) => void = () => {},
+  route = "/",
 ) {
   return renderWithProviders(
     <ElementMeasuresTab
@@ -19,6 +20,7 @@ function render(
       revision={revisionResponse({ measures: revisionMeasures(), ...revision })}
       onOpenElement={onOpenElement}
     />,
+    { route },
   );
 }
 
@@ -285,5 +287,45 @@ describe("Measures of an element, with the repository's address known", () => {
       "href",
       `https://github.com/acme/shop/blob/${currentRevision.commit.id}/${path}#L14`,
     );
+  });
+});
+
+describe("Changes of an element in a period", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  // As the server answers for one element: no place among the others, and nothing halved.
+  const changes = { total: 3, recent: 3, fixes: 1, unknownKind: 0, reaching: 2, recentReaching: 2 };
+  const inPeriod = (commits: number): Partial<ElementDetail> => ({
+    measures: detailMeasures({ changes }),
+    period: { since: "2024-01-02", until: "2024-01-31", commits },
+  });
+
+  test("says which days are counted, and gives one number of each", async () => {
+    const api = mockFetch([
+      {
+        match: /\/elements\/7\/commits\?/,
+        respond: () => jsonResponse(200, { items: [], page: 1, pageSize: 20, total: 0 }),
+      },
+    ]);
+    vi.stubGlobal("fetch", api);
+    render(inPeriod(8), {}, () => {}, "/?since=2024-01-02&until=2024-01-31");
+
+    expect(screen.getByText("History numbers count Jan 2, 2024 to Jan 31, 2024.")).toBeInTheDocument();
+    expect(value("Changes")).toHaveTextContent("3");
+    expect(screen.queryByText("Recent changes")).not.toBeInTheDocument();
+    expect(value("Changes that reached 5 or more others")).toHaveTextContent("2");
+    expect(screen.getByText("A change reaches who surely uses what it changed.")).toBeInTheDocument();
+    expect(screen.queryByText(/Of them recent|are higher than those/)).not.toBeInTheDocument();
+
+    await userEvent.click(within(part("Changes")).getByRole("button", { name: "Commits" }));
+    await waitFor(() =>
+      expect(api.mock.calls[0]?.[0]).toMatch(/commits\?page=1&pageSize=20&since=2024-01-02&until=2024-01-31$/),
+    );
+  });
+
+  test("says that no commit was written in the period", () => {
+    render(inPeriod(0));
+
+    expect(within(part("Changes")).getByText("No commit was written in this period.")).toBeInTheDocument();
   });
 });

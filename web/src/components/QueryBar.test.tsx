@@ -61,6 +61,18 @@ describe("QueryBar", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => vi.unstubAllGlobals());
 
+  test("says that a query reads the whole history, only while a period is chosen", async () => {
+    stub(() => jsonResponse(200, clean));
+    const { unmount } = renderWithProviders(<Bar />);
+    await editor();
+    expect(screen.queryByText(/A query reads the whole history/)).not.toBeInTheDocument();
+    unmount();
+
+    renderWithProviders(<Bar />, { route: "/?last=30d" });
+    await editor();
+    expect(screen.getByText(/A query reads the whole history/)).toBeInTheDocument();
+  });
+
   test("says what is wrong, in its own words, where it is announced and in the editor", async () => {
     stub(() => jsonResponse(200, faulty("a\u200Bb")));
     renderWithProviders(<Bar start="MATCH (a:ab) RETURN a" />);

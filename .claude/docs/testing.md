@@ -138,6 +138,7 @@ test title and a `## Scenario:` heading differ, or when a spec has no line here.
 - [How hard the code is to read: overview, views of the elements, an element's measures](../../e2e/scenarios/measures.md)
 - [The code map, what the changes of a file reached, the mark on the graph](../../e2e/scenarios/code-map.md)
 - [Files that change together: their page, the commits of a pair, the element panel](../../e2e/scenarios/co-changes.md)
+- [The period of history: chosen, kept from page to page, a period with no commit](../../e2e/scenarios/period.md)
 - [Dependency graph](../../e2e/scenarios/graph.md)
 - [Asking with a query: the mark of a fault, the list, the picture, the examples](../../e2e/scenarios/query.md)
 - [English and Polish](../../e2e/scenarios/i18n.md)

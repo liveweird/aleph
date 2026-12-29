@@ -461,6 +461,7 @@ export interface paths {
          * @description Any signed-in user. The commit a revision was made from, what produced it, what it holds, how
          *     much of it stayed unresolved and, where it was measured, how hard its code is to read
          *     (`measures`). A revision that is not there, or not readable, is `404`.
+         *     It counts the whole history and takes no period.
          */
         get: operations["getRevision"];
         put?: never;
@@ -526,6 +527,9 @@ export interface paths {
          *     - Filters: `parentId` (the children of one element), `category` and `kind` (lists: any of
          *       them), `external`, `test`, `origin`. An id the revision does not have, or a kind no plugin
          *       declares, is `400`.
+         *     - With a period (`last`, `since`, `until`) the changes of the elements count only the commits authored in it,
+         *       and so do the sorts by them (`measures.changes`). `period` says what was counted. A history too large to
+         *       count when asked is `400` (`PeriodRefused`).
          */
         get: operations["listElements"];
         put?: never;
@@ -587,6 +591,9 @@ export interface paths {
          * @description Any signed-in user. An element with what its declaration says, the elements around it and,
          *     where it was measured, what its own code adds and what it is made of (`measures`).
          *     A revision that is not there, or not readable, is `404`. So is an element the revision does not have.
+         *
+         *     With a period (`last`, `since`, `until`) `measures.changes` counts only the commits authored in it, and
+         *     `period` says which they are. `hotspot` and `reached` are absent then.
          */
         get: operations["getElement"];
         put?: never;
@@ -658,6 +665,9 @@ export interface paths {
          *
          *     On a file or a type, a commit that reached at least 5 others has `reached`; `measures.changes.reaching`
          *     counts them.
+         *
+         *     With a period (`last`, `since`, `until`), only the commits authored in it, and `period` says which they are.
+         *     The commit that created the element stays the one it was, also where it is outside the period.
          */
         get: operations["listElementCommits"];
         put?: never;
@@ -683,6 +693,8 @@ export interface paths {
          * @description Any signed-in user. Which files the changes of a file reached, and through which of its functions and values.
          *     A change reaches who surely uses what it modified, directly or through other functions and values of the
          *     file. All its changes count here, also those that reached fewer than 5 files.
+         *
+         *     It counts the whole history and takes no period.
          *
          *     Only a file with `measures.changes.reaching` above 0 has anything here; for any other element the lists are
          *     empty. The users are those of this revision, not those of the day of the change. A revision that is not
@@ -716,6 +728,10 @@ export interface paths {
          *     The answer is bounded and says what it left out: `files` are the `limit` largest of `totalFiles`. The
          *     `containers` are those around these files, and each counts all files in it that the filters let through, drawn
          *     or not. An unknown `scopeId` is `400`. A revision that is not there, or not readable, is `404`.
+         *
+         *     With a period (`last`, `since`, `until`) the changes in the measures of the files count only the commits
+         *     authored in it, and `period` says what was counted. A history too large to count when asked is `400`
+         *     (`PeriodRefused`).
          */
         get: operations["getCodeMap"];
         put?: never;
@@ -784,6 +800,11 @@ export interface paths {
          *
          *     Empty where they were not counted: `history.coChanges` tells that from none. A revision that is not
          *     there, or not readable, is `404`.
+         *
+         *     With a period (`last`, `since`, `until`), `shared` and the `changes` of both files count only the commits
+         *     authored in it, the pairs are those of this list with at least 5 shared commits there, and they are ordered by
+         *     the same rule over those counts. The `id` of a pair stays. `period` says what was counted; `history.coChanges`
+         *     of the revision describes the whole history only.
          */
         get: operations["listCoChanges"];
         put?: never;
@@ -810,6 +831,8 @@ export interface paths {
          *     the current one, commits are missing that the repository has given up since. A revision that is not there,
          *     or not readable, is `404`. So is a pair the revision does not have. The names and addresses of authors are
          *     not served.
+         *
+         *     With a period (`last`, `since`, `until`), only the commits authored in it, and `period` says which they are.
          */
         get: operations["listCoChangeCommits"];
         put?: never;
@@ -901,6 +924,7 @@ export interface paths {
          * @description Any signed-in user. The elements of a `level`, inside `scopeId` or in the whole revision,
          *     and the dependencies between them. A page opens on `NAMESPACE` with no scope and drills in.
          *     `DECLARATION` and `MEMBER` need a `scopeId`: without one they are `400`. A revision that is not there, or not readable, is `404`.
+         *     What it says of the history counts the whole history and takes no period.
          *
          *     A level groups each element under its nearest ancestor of that sort, the element itself
          *     included: `MODULE` the nearest module that is not only a part of another, `NAMESPACE` and
@@ -949,6 +973,7 @@ export interface paths {
          * List the elements a query returns
          * @description Any signed-in user. Runs a query of the query language over a revision and answers one page of the elements it
          *     returns, each once. A revision that is not there, or not readable, is `404`.
+         *     The query and the answer count the whole history and take no period.
          *
          *     It is a `POST` because a query does not fit the request line, and so that a query stays out of logs of
          *     addresses. It changes nothing in the revision; it uses some of the caller's query time.
@@ -987,7 +1012,9 @@ export interface paths {
         put?: never;
         /**
          * The dependencies between the elements a query returns
-         * @description Any signed-in user. Runs a query as `queryElements` does, with the same body, refusals and query time, and
+         * @description The query and the answer count the whole history and take no period.
+         *
+         *     Any signed-in user. Runs a query as `queryElements` does, with the same body, refusals and query time, and
          *     answers the picture of the elements it returns. A revision that is not there, or not readable, is `404`.
          *
          *     - `external` and `test` choose which elements of the answer are shown, as for `queryElements`: `totalNodes`
@@ -1763,44 +1790,64 @@ export interface components {
         ElementChanges: {
             /**
              * Format: int64
-             * @description The commits that changed it.
+             * @description The commits that changed it. In a period, those authored in it.
              */
             total: number;
             /**
              * Format: double
-             * @description The same commits, each counted by its age: one of the indexed commit's day is 1, one 90 days older a half, one 180 days older a quarter.
+             * @description The same commits, each counted by its age: one of the indexed commit's day is 1, one 90 days older a half, one 180 days older a quarter. In a period every commit counts once, so it equals `total`.
              */
             recent: number;
             /**
              * Format: int64
-             * @description Those of kind `FIX` or `REVERT`, part of `total`.
+             * @description Those of kind `FIX` or `REVERT`, part of `total`. In a period, of it.
              */
             fixes: number;
             /**
              * Format: int64
-             * @description Those whose message does not tell what they are for, part of `total`. Any of them may be a fix.
+             * @description Those whose message does not tell what they are for, part of `total`. Any of them may be a fix. In a period, of it.
              */
             unknownKind: number;
             /**
              * Format: int32
-             * @description How high the element stands both in complexity and in recent changes: how many in a thousand of the callables written by hand outside tests are lower, in the one of the two where it stands lower. A place among the others and no size. Only those callables have it.
+             * @description How high the element stands both in complexity and in recent changes: how many in a thousand of the callables written by hand outside tests are lower, in the one of the two where it stands lower. A place among the others and no size. Only those callables have it. In a period, the same callables are placed by complexity and by their changes in the period. `getElement` leaves it out there, since it takes all of them to place one.
              */
             hotspot?: number;
             /**
              * Format: int64
-             * @description Of `total`, those that reached at least 5 others: other files for a file, other declarations for a type. A change reaches who surely uses what it modified, see `getElementReach`. Only files and types have it, and only where their fan-in was counted; it is absent too where `reachCounted` of the revision is false.
+             * @description Of `total`, those that reached at least 5 others: other files for a file, other declarations for a type. A change reaches who surely uses what it modified, see `getElementReach`. Only files and types have it, and only where their fan-in was counted; it is absent too where `reachCounted` of the revision is false. In a period, of the `total` of the period.
              */
             reaching?: number;
             /**
              * Format: double
-             * @description The same commits, each counted by its age, as in `recent`. There whenever `reaching` is.
+             * @description The same commits, each counted by its age, as in `recent`. There whenever `reaching` is. In a period it equals `reaching`.
              */
             recentReaching?: number;
             /**
              * Format: int64
-             * @description How many others all its changes reached together. Only where `reaching` is above 0.
+             * @description How many others all its changes reached together. Only where `reaching` is above 0. Absent in a period, since it is counted over the whole history only.
              */
             reached?: number;
+        };
+        /** @description The period of history the numbers of this answer count, as `last`, `since` and `until` asked for it. Absent without a period, and where the revision has no complete history, so that there is nothing to narrow. */
+        HistoryPeriod: {
+            /**
+             * Format: date
+             * @description The first UTC day counted. Absent where the period is open at the start.
+             */
+            since?: string;
+            /**
+             * Format: date
+             * @description The last UTC day counted. Absent where the period is open at the end.
+             */
+            until?: string;
+            /** @description `last` as it was asked for. Absent where it was not. */
+            last?: string;
+            /**
+             * Format: int64
+             * @description The commits of the history authored in the period, merges included. `0` is a period with no commit.
+             */
+            commits: number;
         };
         ElementCommit: {
             /** @description The id Git gives the commit. */
@@ -1913,6 +1960,7 @@ export interface components {
             totalLines: number;
             /** @description `files` holds fewer than `totalFiles`. */
             truncated: boolean;
+            period?: components["schemas"]["HistoryPeriod"];
         };
         MapContainer: {
             /** Format: int32 */
@@ -2097,7 +2145,7 @@ export interface components {
             elementId?: number;
             /**
              * Format: int64
-             * @description The counted commits that changed the file.
+             * @description The counted commits that changed the file. In a period, those authored in it.
              */
             changes: number;
         };
@@ -2111,7 +2159,7 @@ export interface components {
             second: components["schemas"]["CoChangedFile"];
             /**
              * Format: int64
-             * @description The counted commits that changed both.
+             * @description The counted commits that changed both. In a period, those authored in it.
              */
             shared: number;
             dependency: components["schemas"]["FileDependency"];
@@ -2126,6 +2174,7 @@ export interface components {
              * @description Pairs before pagination.
              */
             total: number;
+            period?: components["schemas"]["HistoryPeriod"];
         };
         ElementCommitPage: {
             items: components["schemas"]["ElementCommit"][];
@@ -2136,6 +2185,7 @@ export interface components {
              * @description Commits before pagination.
              */
             total: number;
+            period?: components["schemas"]["HistoryPeriod"];
         };
         /** @description How hard the element is to read: its own code and everything inside it. Absent where nothing of it was measured. Where only some was, as in a package with a file that was not read, the sum of that. */
         ElementComplexity: {
@@ -2334,6 +2384,7 @@ export interface components {
             /** @description The elements around it, the outermost first. For display. */
             ancestors: components["schemas"]["ElementRef"][];
             measures?: components["schemas"]["ElementDetailMeasures"];
+            period?: components["schemas"]["HistoryPeriod"];
         };
         ElementLocateRequest: {
             /** @description `ElementDetail.key`. No NUL, and no half of a surrogate pair alone. */
@@ -2356,6 +2407,7 @@ export interface components {
              * @description Row count after filters, before pagination.
              */
             total: number;
+            period?: components["schemas"]["HistoryPeriod"];
         };
         DependencyCount: {
             category: components["schemas"]["DependencyCategory"];
@@ -2649,6 +2701,15 @@ export interface components {
                 "application/problem+json": components["schemas"]["ProblemDetail"];
             };
         };
+        /** @description The request was refused. A problem with the `type` `urn:aleph:problem:period-too-slow` says that this history is too large to count a period when asked; without `last`, `since` and `until` the request is answered. One without a `type` of its own is a malformed request: an id or a query parameter that is not one. Clients decide by `type`, never by `detail`. */
+        PeriodRefused: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["ProblemDetail"];
+            };
+        };
         /** @description Missing, invalid or expired token */
         Unauthorized: {
             headers: {
@@ -2791,6 +2852,17 @@ export interface components {
         ExternalFilter: boolean;
         /** @description `true` for only test code, `false` for only the rest; absent for both. */
         TestFilter: boolean;
+        /**
+         * @description A period of history: the last N days (`30d`), weeks (`12w`) or calendar months (`6m`), N from 1 to 3650. It
+         *     counts back from the UTC day of the indexed commit, that day included, not from today, so a revision always
+         *     answers the same. Not together with `since` or `until`. Without `last`, `since` and `until` the whole history
+         *     is counted.
+         */
+        PeriodLast: string;
+        /** @description The first UTC day of a period of history, included, `YYYY-MM-DD` with a year from 1970. A commit belongs to the day it was authored. Without it the period starts at the first commit. Not after `until`. */
+        PeriodSince: string;
+        /** @description The last UTC day of a period of history, included, `YYYY-MM-DD` with a year from 1970. Without it the period ends at the last commit. */
+        PeriodUntil: string;
     };
     requestBodies: never;
     headers: never;
@@ -3587,6 +3659,17 @@ export interface operations {
                 test?: components["parameters"]["TestFilter"];
                 /** @description Only elements of this origin. */
                 origin?: components["schemas"]["ElementOrigin"];
+                /**
+                 * @description A period of history: the last N days (`30d`), weeks (`12w`) or calendar months (`6m`), N from 1 to 3650. It
+                 *     counts back from the UTC day of the indexed commit, that day included, not from today, so a revision always
+                 *     answers the same. Not together with `since` or `until`. Without `last`, `since` and `until` the whole history
+                 *     is counted.
+                 */
+                last?: components["parameters"]["PeriodLast"];
+                /** @description The first UTC day of a period of history, included, `YYYY-MM-DD` with a year from 1970. A commit belongs to the day it was authored. Without it the period starts at the first commit. Not after `until`. */
+                since?: components["parameters"]["PeriodSince"];
+                /** @description The last UTC day of a period of history, included, `YYYY-MM-DD` with a year from 1970. Without it the period ends at the last commit. */
+                until?: components["parameters"]["PeriodUntil"];
             };
             header?: never;
             path: {
@@ -3605,7 +3688,7 @@ export interface operations {
                     "application/json": components["schemas"]["ElementPage"];
                 };
             };
-            400: components["responses"]["BadRequest"];
+            400: components["responses"]["PeriodRefused"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             500: components["responses"]["InternalServerError"];
@@ -3651,7 +3734,19 @@ export interface operations {
     };
     getElement: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description A period of history: the last N days (`30d`), weeks (`12w`) or calendar months (`6m`), N from 1 to 3650. It
+                 *     counts back from the UTC day of the indexed commit, that day included, not from today, so a revision always
+                 *     answers the same. Not together with `since` or `until`. Without `last`, `since` and `until` the whole history
+                 *     is counted.
+                 */
+                last?: components["parameters"]["PeriodLast"];
+                /** @description The first UTC day of a period of history, included, `YYYY-MM-DD` with a year from 1970. A commit belongs to the day it was authored. Without it the period starts at the first commit. Not after `until`. */
+                since?: components["parameters"]["PeriodSince"];
+                /** @description The last UTC day of a period of history, included, `YYYY-MM-DD` with a year from 1970. Without it the period ends at the last commit. */
+                until?: components["parameters"]["PeriodUntil"];
+            };
             header?: never;
             path: {
                 id: components["parameters"]["ResourceId"];
@@ -3670,7 +3765,7 @@ export interface operations {
                     "application/json": components["schemas"]["ElementDetail"];
                 };
             };
-            400: components["responses"]["BadRequest"];
+            400: components["responses"]["PeriodRefused"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             500: components["responses"]["InternalServerError"];
@@ -3727,6 +3822,17 @@ export interface operations {
                 pageSize?: components["parameters"]["PageSize"];
                 /** @description Only the commits with `reached`, or only those without. */
                 reaching?: boolean;
+                /**
+                 * @description A period of history: the last N days (`30d`), weeks (`12w`) or calendar months (`6m`), N from 1 to 3650. It
+                 *     counts back from the UTC day of the indexed commit, that day included, not from today, so a revision always
+                 *     answers the same. Not together with `since` or `until`. Without `last`, `since` and `until` the whole history
+                 *     is counted.
+                 */
+                last?: components["parameters"]["PeriodLast"];
+                /** @description The first UTC day of a period of history, included, `YYYY-MM-DD` with a year from 1970. A commit belongs to the day it was authored. Without it the period starts at the first commit. Not after `until`. */
+                since?: components["parameters"]["PeriodSince"];
+                /** @description The last UTC day of a period of history, included, `YYYY-MM-DD` with a year from 1970. Without it the period ends at the last commit. */
+                until?: components["parameters"]["PeriodUntil"];
             };
             header?: never;
             path: {
@@ -3746,7 +3852,7 @@ export interface operations {
                     "application/json": components["schemas"]["ElementCommitPage"];
                 };
             };
-            400: components["responses"]["BadRequest"];
+            400: components["responses"]["PeriodRefused"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             500: components["responses"]["InternalServerError"];
@@ -3788,6 +3894,17 @@ export interface operations {
                 test?: components["parameters"]["TestFilter"];
                 /** @description The most `files` to answer with. */
                 limit?: number;
+                /**
+                 * @description A period of history: the last N days (`30d`), weeks (`12w`) or calendar months (`6m`), N from 1 to 3650. It
+                 *     counts back from the UTC day of the indexed commit, that day included, not from today, so a revision always
+                 *     answers the same. Not together with `since` or `until`. Without `last`, `since` and `until` the whole history
+                 *     is counted.
+                 */
+                last?: components["parameters"]["PeriodLast"];
+                /** @description The first UTC day of a period of history, included, `YYYY-MM-DD` with a year from 1970. A commit belongs to the day it was authored. Without it the period starts at the first commit. Not after `until`. */
+                since?: components["parameters"]["PeriodSince"];
+                /** @description The last UTC day of a period of history, included, `YYYY-MM-DD` with a year from 1970. Without it the period ends at the last commit. */
+                until?: components["parameters"]["PeriodUntil"];
             };
             header?: never;
             path: {
@@ -3806,7 +3923,7 @@ export interface operations {
                     "application/json": components["schemas"]["CodeMap"];
                 };
             };
-            400: components["responses"]["BadRequest"];
+            400: components["responses"]["PeriodRefused"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             500: components["responses"]["InternalServerError"];
@@ -3858,6 +3975,17 @@ export interface operations {
                 elementId?: number;
                 dependency?: components["schemas"]["FileDependency"][];
                 setAside?: components["schemas"]["SetAside"][];
+                /**
+                 * @description A period of history: the last N days (`30d`), weeks (`12w`) or calendar months (`6m`), N from 1 to 3650. It
+                 *     counts back from the UTC day of the indexed commit, that day included, not from today, so a revision always
+                 *     answers the same. Not together with `since` or `until`. Without `last`, `since` and `until` the whole history
+                 *     is counted.
+                 */
+                last?: components["parameters"]["PeriodLast"];
+                /** @description The first UTC day of a period of history, included, `YYYY-MM-DD` with a year from 1970. A commit belongs to the day it was authored. Without it the period starts at the first commit. Not after `until`. */
+                since?: components["parameters"]["PeriodSince"];
+                /** @description The last UTC day of a period of history, included, `YYYY-MM-DD` with a year from 1970. Without it the period ends at the last commit. */
+                until?: components["parameters"]["PeriodUntil"];
             };
             header?: never;
             path: {
@@ -3876,7 +4004,7 @@ export interface operations {
                     "application/json": components["schemas"]["CoChangePage"];
                 };
             };
-            400: components["responses"]["BadRequest"];
+            400: components["responses"]["PeriodRefused"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             500: components["responses"]["InternalServerError"];
@@ -3889,6 +4017,17 @@ export interface operations {
                 page?: components["parameters"]["Page"];
                 /** @description Rows per page. Defaults to 20, maximum 100. */
                 pageSize?: components["parameters"]["PageSize"];
+                /**
+                 * @description A period of history: the last N days (`30d`), weeks (`12w`) or calendar months (`6m`), N from 1 to 3650. It
+                 *     counts back from the UTC day of the indexed commit, that day included, not from today, so a revision always
+                 *     answers the same. Not together with `since` or `until`. Without `last`, `since` and `until` the whole history
+                 *     is counted.
+                 */
+                last?: components["parameters"]["PeriodLast"];
+                /** @description The first UTC day of a period of history, included, `YYYY-MM-DD` with a year from 1970. A commit belongs to the day it was authored. Without it the period starts at the first commit. Not after `until`. */
+                since?: components["parameters"]["PeriodSince"];
+                /** @description The last UTC day of a period of history, included, `YYYY-MM-DD` with a year from 1970. Without it the period ends at the last commit. */
+                until?: components["parameters"]["PeriodUntil"];
             };
             header?: never;
             path: {
@@ -3908,7 +4047,7 @@ export interface operations {
                     "application/json": components["schemas"]["ElementCommitPage"];
                 };
             };
-            400: components["responses"]["BadRequest"];
+            400: components["responses"]["PeriodRefused"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             500: components["responses"]["InternalServerError"];

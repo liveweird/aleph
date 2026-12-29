@@ -7,6 +7,7 @@ import { getElement } from "../api/graph";
 import { ApiError } from "../api/http";
 import { useRevisionGone } from "../hooks/useRevisionGone";
 import { useRevision } from "../hooks/useRevision";
+import { usePeriod } from "../hooks/usePeriod";
 import { elementPagePath } from "../utils/elementAddress";
 import { loadErrorMessage } from "../utils/saveError";
 import ElementName from "./ElementName";
@@ -29,10 +30,11 @@ export default function ElementDrawer({
   onOpenElement: (elementId: number) => void;
 }) {
   const { t } = useTranslation();
+  const { query, key, keep } = usePeriod();
   const { data, isError, error } = useQuery({
-    // The graph page reads an element under the same key.
-    queryKey: ["revisions", revisionId, "elements", elementId],
-    queryFn: () => getElement(revisionId, elementId),
+    // The graph page reads an element under the same key, while the whole history is counted.
+    queryKey: ["revisions", revisionId, "elements", elementId, ...key],
+    queryFn: () => getElement(revisionId, elementId, query),
   });
   const revision = useRevision(revisionId);
   useRevisionGone(error);
@@ -61,7 +63,7 @@ export default function ElementDrawer({
             {data && revision.data && (
               <Anchor
                 component={RouterLink}
-                to={elementPagePath(revision.data.repositoryId, revisionId, elementId)}
+                to={keep(elementPagePath(revision.data.repositoryId, revisionId, elementId))}
                 size="sm"
                 underline="always"
               >

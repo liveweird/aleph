@@ -5,6 +5,7 @@ import type { ParseKeys } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { useKinds } from "../hooks/useKinds";
+import { usePeriod } from "../hooks/usePeriod";
 import { useQueryCheck } from "../hooks/useQueryCheck";
 import { revealHidden } from "../utils/hiddenText";
 import { MAX_QUERY_LENGTH } from "../utils/queryCaps";
@@ -52,6 +53,7 @@ export default function QueryBar({
   const { t, i18n } = useTranslation();
   const hintId = useId();
   const { elementKinds, dependencyKinds } = useKinds();
+  const { period } = usePeriod();
   const { findings, failed } = useQueryCheck(draft);
   // What the editor is asked to do with the focus: each request is a new object.
   const [focus, setFocus] = useState<{ part?: string } | undefined>(focusRequest && {});
@@ -149,6 +151,11 @@ export default function QueryBar({
           {t("query.keys", { key: modKey() })}
         </Text>
       </Group>
+      {period && (
+        <Text size="xs" c="dimmed">
+          {t("period.query")}
+        </Text>
+      )}
       {/* There before anything is in it, so that what comes is announced. */}
       <div role="status">
         {worded.length > 0 && (

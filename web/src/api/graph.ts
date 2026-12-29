@@ -24,6 +24,12 @@ export function listKinds(): Promise<KindList> {
   return jsonRequest<KindList>("/api/v1/kinds");
 }
 
-export function getElement(revisionId: number, elementId: number): Promise<ElementDetail> {
-  return jsonRequest<ElementDetail>(`/api/v1/revisions/${revisionId}/elements/${elementId}`);
+export function getElement(
+  revisionId: number,
+  elementId: number,
+  query: NonNullable<paths["/api/v1/revisions/{id}/elements/{elementId}"]["get"]["parameters"]["query"]> = {},
+): Promise<ElementDetail> {
+  const params = buildQuery({ ...query });
+  const search = params && `?${params}`;
+  return jsonRequest<ElementDetail>(`/api/v1/revisions/${revisionId}/elements/${elementId}${search}`);
 }

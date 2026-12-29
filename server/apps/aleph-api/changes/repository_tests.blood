@@ -17,7 +17,7 @@ priv fn seed_changes(revision: i64, repository: i64) needs { sql.Db } fails { sq
 priv fn listed_commits(revision: i64, id: i64, page: PageRequest) -> str needs { sql.Db } fails { sql.Error } {
     let oids: Vec<str> = []
     let total: i64 = 0
-    for row in commits_of_element(revision, id, .None, page)? {
+    for row in commits_of_element(revision, id, .None, .None, page)? {
         total = row.total
         if row.oid is .Some(oid) { oids.push(oid.clone()) }
     }
@@ -53,5 +53,49 @@ test "the commits of an element are those that changed it or what is in it, unde
         assert listed_commits(revision, 5, PageRequest { page: 2, page_size: 2, sort: [] })? == "c3 of 3"
         assert listed_commits(revision, 5, PageRequest { page: 3, page_size: 2, sort: [] })? == " of 3"
         sql.exec_script("DROP SCHEMA t_change_reads CASCADE")?
+    }
+}
+
+/// The commits of an element in a period, and what they come to: `c4 c3 of 2, 1 fixes, 1 unknown, 0 reaching`.
+priv fn commits_in(revision: i64, id: i64, period: PeriodSpan) -> str needs { sql.Db } fails { sql.Error } {
+    let oids: Vec<str> = []
+    let total: i64 = 0
+    for row in commits_of_element(revision, id, .None, .Some(period), PageRequest { page: 1, page_size: 10, sort: [] })? {
+        total = row.total
+        if row.oid is .Some(oid) { oids.push(oid.clone()) }
+    }
+    let joined = std.text.join(oids, " ")
+    let counts = changes_of_element_in(revision, id, period)?
+    assert counts.total == total
+    "${joined} of ${total}, ${counts.fixes} fixes, ${counts.unknown} unknown, ${counts.reaching} reaching"
+}
+
+/// The days from `first` to `last` after 1970-01-01, both included.
+priv fn days(first: i64, last: i64) -> PeriodSpan { PeriodSpan { lo: first * 86_400_000, hi: (last + 1) * 86_400_000 } }
+
+@tag("db")
+test "a period leaves the commits authored in it, and the one that created an element stays the one it was" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_change_periods") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_change_periods")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_sample(revision)?
+        seed_changes(revision, repository)?
+        seed_days(revision)?
+        let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, 'changes', '1')".exec()?
+        let _ = sql"INSERT INTO element_changes (revision_id, element_id, changes, recent, fixes, unknown) SELECT $revision, n, 3, 3, 0, 0 FROM unnest(ARRAY[0, 3, 4, 5]) n".exec()?
+        let _ = sql"INSERT INTO element_reach_commits (revision_id, element_id, commit_id, reached, member_id) VALUES ($revision, 3, 4, 6, 5)".exec()?
+        assert commits_in(revision, 5, days(3, 4))? == "c4 c3 of 2, 1 fixes, 1 unknown, 0 reaching"
+        assert commits_in(revision, 3, days(3, 4))? == "c4 c3 of 2, 1 fixes, 1 unknown, 1 reaching"
+        assert commits_in(revision, 3, days(6, 7))? == "c6 of 1, 0 fixes, 0 unknown, 0 reaching"
+        // Module 0 was created by the first commit, outside the period: the first inside it counts.
+        assert commits_in(revision, 0, days(2, 4))? == "c4 c3 c2 of 3, 1 fixes, 1 unknown, 0 reaching"
+        // Inside the period, it is left out as ever.
+        assert commits_in(revision, 0, days(1, 2))? == "c2 of 1, 0 fixes, 0 unknown, 0 reaching"
+        assert commits_in(revision, 5, days(8, 9))? == " of 0, 0 fixes, 0 unknown, 0 reaching"
+        sql.exec_script("DROP SCHEMA t_change_periods CASCADE")?
     }
 }

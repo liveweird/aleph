@@ -12,11 +12,12 @@ import { useElementSelection } from "../hooks/useElementSelection";
 import { useFocusAfterMove } from "../hooks/useFocusAfterMove";
 import { useMapAddress } from "../hooks/useMapAddress";
 import { useMapNumber } from "../hooks/useMapNumber";
+import { usePeriod } from "../hooks/usePeriod";
 import { useRevision } from "../hooks/useRevision";
 import { useRevisionGone } from "../hooks/useRevisionGone";
 import { isBoolean, useStoredState } from "../hooks/useStoredState";
 import { formatCount } from "../utils/format";
-import { MAP_MEASURE_STYLES, MAP_MEASURES, type MapMeasure } from "../utils/mapMeasures";
+import { MAP_MEASURE_STYLES, MAP_MEASURES, mapMeasureWords, type MapMeasure } from "../utils/mapMeasures";
 import { missingMeasureLabel } from "../utils/measures";
 import { loadErrorMessage } from "../utils/saveError";
 import CodeMap from "./CodeMap";
@@ -37,6 +38,7 @@ function Strongest({
   files,
   measure,
   measured,
+  inPeriod,
   listTo,
   onPoint,
   onOpen,
@@ -45,12 +47,13 @@ function Strongest({
   measure: MapMeasure;
   /** False where no file drawn has the measure, which is not that it is 0 for all of them. */
   measured: boolean;
+  inPeriod: boolean;
   listTo: string;
   onPoint: (id: number | undefined) => void;
   onOpen: (id: number) => void;
 }) {
   const { t } = useTranslation();
-  const number = useMapNumber(measure);
+  const number = useMapNumber(measure, inPeriod);
   const { of } = MAP_MEASURE_STYLES[measure];
   const most = files.length > 0 ? of(files[0])! : 1;
   return (
@@ -112,6 +115,7 @@ export default function RepositoryMapView({
   const [pointed, setPointed] = useState<number>();
   const selection = useElementSelection(revision.id);
   const facts = useRevision(revision.id);
+  const { period, query, key, keep } = usePeriod();
   // On a phone the four names do not fit beside each other.
   const lying = useMatches({ base: false, sm: true });
   const goTo = (to: number | undefined) => {
@@ -130,11 +134,14 @@ export default function RepositoryMapView({
   }, [unknownScope, lose]);
 
   const { data, error } = useQuery({
-    queryKey: ["revisions", revision.id, "code-map", scopeId, tests],
-    queryFn: () => getCodeMap(revision.id, { scopeId, ...(tests ? {} : { test: false }) }),
+    queryKey: ["revisions", revision.id, "code-map", scopeId, tests, ...key],
+    queryFn: () => getCodeMap(revision.id, { scopeId, ...(tests ? {} : { test: false }), ...query }),
     enabled: !unknownScope,
   });
   useRevisionGone(error);
+
+  // As the files on screen were counted, else as they are asked for.
+  const inPeriod = data ? data.period !== undefined : period !== undefined;
 
   const strongest = useMemo(() => {
     const { of } = MAP_MEASURE_STYLES[measure];
@@ -172,16 +179,17 @@ export default function RepositoryMapView({
             onOpen={selection.open}
             onEnter={goTo}
           />
-          <CodeMapLegend files={data.files} measure={measure} />
+          <CodeMapLegend files={data.files} measure={measure} inPeriod={inPeriod} />
           <Text size="xs" c="dimmed">
-            {t(MAP_MEASURE_STYLES[measure].meaning)} {t("codeMap.area", { count: NUMBERED })}
+            {t(mapMeasureWords(measure, inPeriod).meaning)} {t("codeMap.area", { count: NUMBERED })}
           </Text>
         </Stack>
         <Strongest
           files={strongest}
           measure={measure}
           measured={data.files.some((file) => MAP_MEASURE_STYLES[measure].of(file) !== undefined)}
-          listTo={`/repositories/${repositoryId}/elements?files=${MAP_MEASURE_STYLES[measure].field}`}
+          inPeriod={inPeriod}
+          listTo={keep(`/repositories/${repositoryId}/elements?files=${MAP_MEASURE_STYLES[measure].field}`)}
           onPoint={setPointed}
           onOpen={selection.open}
         />
@@ -206,7 +214,7 @@ export default function RepositoryMapView({
           aria-labelledby="map-colour"
           value={measure}
           onChange={(next) => colour(next as MapMeasure)}
-          data={MAP_MEASURES.map((value) => ({ value, label: t(MAP_MEASURE_STYLES[value].label) }))}
+          data={MAP_MEASURES.map((value) => ({ value, label: t(mapMeasureWords(value, inPeriod).label) }))}
         />
         <Switch size="xs" label={t("codeMap.test")} checked={tests} onChange={(event) => setTests(event.currentTarget.checked)} />
       </Group>
@@ -225,6 +233,11 @@ export default function RepositoryMapView({
       {missing && (
         <Alert color="gray" variant="light">
           {missing}
+        </Alert>
+      )}
+      {data?.period?.commits === 0 && (
+        <Alert color="gray" variant="light">
+          {t("period.none")}
         </Alert>
       )}
       {data?.truncated && (

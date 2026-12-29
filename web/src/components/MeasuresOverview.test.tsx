@@ -44,11 +44,12 @@ function stubApi({ fanCounted = true, elements }: { fanCounted?: boolean; elemen
   return api;
 }
 
-const render = (overrides: Partial<Revision> = {}) =>
+const render = (overrides: Partial<Revision> = {}, route = "/") =>
   renderWithProviders(
     <InElementPages>
       <MeasuresOverview revision={revisionResponse({ measures: revisionMeasures(), ...overrides })} />
     </InElementPages>,
+    { route },
   );
 
 /** The value of one question or number, as the section lists them. */
@@ -244,5 +245,25 @@ describe("Measures on the overview", () => {
     // No element is named: the one link is the way to the list.
     expect(within(value("Hardest to read")).getByRole("link")).toHaveAccessibleName("Show the list: Hardest to read");
     expect(within(value("Hardest to read")).queryByRole("button")).not.toBeInTheDocument();
+  });
+});
+
+describe("Measures on the overview in a period", () => {
+  beforeEach(() => signInAsUser());
+  afterEach(() => vi.unstubAllGlobals());
+
+  test("asks each question in the period, and gives one number of the changes", async () => {
+    const changes = { total: 4, recent: 4, fixes: 1, unknownKind: 0, reaching: 3, recentReaching: 3 };
+    const api = stubApi({ elements: () => list([found("Cart", elementMeasures({ changes }))]) });
+    render({}, "/?last=12m");
+
+    await waitFor(() => expect(value("Hotspots")).toHaveTextContent("Changes: 4"));
+    expect(value("Hotspots")).not.toHaveTextContent("recent");
+    await waitFor(() =>
+      expect(value("Shared code that keeps changing")).toHaveTextContent("Changes that reached 5 or more files: 3"),
+    );
+    expect(value("Shared code that keeps changing")).not.toHaveTextContent("recent");
+    expect(asked(api).filter((query) => query.includes("sort=")).every((query) => query.endsWith("last=12m"))).toBe(true);
+    expect(screen.getByRole("link", { name: "Show the list: Hotspots" })).toBeInTheDocument();
   });
 });

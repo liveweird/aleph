@@ -95,6 +95,55 @@ test("a function tells how often it changed, and by which commits", async () => 
   assert.deepEqual([none.items, none.total], [[], 0]);
 });
 
+test("in a period an element counts the changes of the commits written in it", async () => {
+  const { token } = await newSession();
+  const id = await revision();
+  const query = { q: "discount", category: "CALLABLE", test: "false", external: "false" };
+  const [found] = (await call("listElements", { token, params: { id }, query, expect: 200 })).body.items;
+  const params = { id, elementId: found.id };
+  const fetch = async (/** @type {Record<string, string>} */ period) => (await call("getElement", { token, params, query: period, expect: 200 })).body;
+  const whole = await fetch({});
+  assert.equal(whole.period, undefined);
+  assert.equal(whole.measures.changes.total, 1);
+
+  // Both commits of `shared` are of 2024-01-01, the day of its indexed commit.
+  const lately = await fetch({ last: "30d" });
+  assert.deepEqual(lately.period, { since: "2023-12-03", until: "2024-01-01", last: "30d", commits: 2 });
+  assert.deepEqual(lately.measures.changes, { total: 1, recent: 1, fixes: 0, unknownKind: 1 });
+  const before = await fetch({ until: "2023-12-31" });
+  assert.deepEqual(before.measures.changes, { total: 0, recent: 0, fixes: 0, unknownKind: 0 });
+  assert.deepEqual(before.period, { until: "2023-12-31", commits: 0 });
+
+  const listed = (await call("listElementCommits", { token, params, query: { last: "1w" }, expect: 200 })).body;
+  assert.deepEqual([listed.total, listed.items[0].summary, listed.period.since], [1, SUMMARY, "2023-12-26"]);
+  const none = (await call("listElementCommits", { token, params, query: { since: "2024-01-02" }, expect: 200 })).body;
+  assert.deepEqual([none.items, none.total], [[], 0]);
+
+  await call("getElement", { token, params, query: { since: "2024-02-30" }, expect: 400 });
+  await call("listElementCommits", { token, params, query: { since: "2024-01-02", until: "2024-01-01" }, expect: 400 });
+});
+
+test("in a period the list of elements counts, sorts and ranks by the changes written in it", async () => {
+  const { token } = await newSession();
+  const id = await revision();
+  const callables = { sort: "-hotspot", category: "CALLABLE", test: "false", external: "false" };
+  const list = async (/** @type {Record<string, string>} */ period) =>
+    (await call("listElements", { token, params: { id }, query: { ...callables, ...period }, expect: 200 })).body;
+  const whole = await list({});
+  assert.equal(whole.period, undefined);
+
+  const lately = await list({ last: "30d" });
+  assert.deepEqual(lately.period, { since: "2023-12-03", until: "2024-01-01", last: "30d", commits: 2 });
+  assert.equal(lately.items[0].name, "discount");
+  assert.deepEqual(lately.items[0].measures.changes, whole.items[0].measures.changes, "one change, which halving has not touched yet");
+
+  const before = await list({ until: "2023-12-31" });
+  assert.equal(before.total, whole.total);
+  assert.ok(before.items.every((/** @type {any} */ one) => (one.measures?.changes?.total ?? 0) === 0 && (one.measures?.changes?.hotspot ?? 0) === 0));
+
+  await call("listElements", { token, params: { id }, query: { last: "0d" }, expect: 400 });
+});
+
 test("the graph of a revision joins the file that extends to the file that declares", async () => {
   const { token } = await newSession();
   const id = await revision();

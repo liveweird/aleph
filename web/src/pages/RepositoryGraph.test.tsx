@@ -301,6 +301,23 @@ describe("the graph page", () => {
     expect(await node("app.http")).not.toHaveAccessibleName(/2\.4$/);
   });
 
+  test("says beside a mark of the history that it counts all of it, whatever period is chosen", async () => {
+    renderPage("?last=30d");
+    await node("app.http");
+    const mark = screen.getByRole("combobox", { name: "Mark" });
+    expect(screen.queryByText("Counts the whole history.")).not.toBeInTheDocument();
+
+    await userEvent.selectOptions(mark, "Used by");
+    expect(screen.queryByText("Counts the whole history.")).not.toBeInTheDocument();
+
+    await userEvent.selectOptions(mark, "Recent changes");
+    expect(screen.getByText("Counts the whole history.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Legend" }));
+    expect(
+      await screen.findByText("This counts the whole history; it does not follow the period."),
+    ).toBeInTheDocument();
+  });
+
   test("says why nothing at the level has the chosen measure", async () => {
     server.revision = () => jsonResponse(200, revisionResponse({ id: 8, measures: revisionMeasures() }));
     renderPage();

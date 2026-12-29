@@ -272,3 +272,47 @@ describe("the code map", () => {
     expect(screen.queryByText("No file here has any.")).not.toBeInTheDocument();
   });
 });
+
+describe("the code map in a period", () => {
+  beforeEach(() => signInAsUser());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  const inPeriod = (commits: number): CodeMap => ({
+    ...MAP,
+    files: [mapFile(7, "Cart.kt", 400, 2, 3), mapFile(8, "Items.kt", 300, 2, 0)],
+    totalFiles: 2,
+    period: { last: "30d", commits },
+  });
+
+  test("asks for the period, and names and writes its numbers as counts", async () => {
+    const api = stubApi({ map: inPeriod(7) });
+    renderPage("?last=30d");
+
+    const map = await screen.findByRole("group", { name: /^Code map/ });
+
+    expect(new URLSearchParams(asked(api).at(-1)?.split("?")[1]).get("last")).toBe("30d");
+    expect(within(map).getByRole("button", { name: /Cart\.kt: Changes that reached many 3\./ })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Changes" })).toBeInTheDocument();
+    expect(screen.getByText(/^Colour: the file's changes in the period/)).toBeInTheDocument();
+    // Counts have no number between 0 and 1.
+    const legend = screen.getByRole("list", { name: "What the colours mean" });
+    expect(legend).not.toHaveTextContent(/under/);
+    expect(legend).toHaveTextContent("8 and more");
+    expect(screen.queryByText("No commit was written in this period.")).not.toBeInTheDocument();
+
+    // The map writes its own address first, and the period is put back into it.
+    await waitFor(() => expect(screen.getByTestId("address")).toHaveTextContent("measure=recentReaching&last=30d"));
+    await userEvent.click(screen.getByRole("radio", { name: "Changes" }));
+    expect(await screen.findByText(/^Colour: the commits of the period that changed the file\./)).toBeInTheDocument();
+  });
+
+  test("says that the period has no commit", async () => {
+    stubApi({ map: inPeriod(0) });
+    renderPage("?last=30d");
+
+    expect(await screen.findByText("No commit was written in this period.")).toBeInTheDocument();
+  });
+});

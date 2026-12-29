@@ -16,7 +16,7 @@ import {
 } from "../utils/codeMapLayout";
 import { formatCount } from "../utils/format";
 import { revealHidden } from "../utils/hiddenText";
-import { MAP_MEASURE_STYLES, shadeOf, type MapMeasure } from "../utils/mapMeasures";
+import { MAP_MEASURE_STYLES, mapMeasureWords, shadeOf, type MapMeasure } from "../utils/mapMeasures";
 import classes from "./CodeMap.module.css";
 
 /** How long a click on a package waits for a second one, which goes into it instead of opening its panel. */
@@ -43,6 +43,8 @@ type Hint = { text: string; x: number; y: number };
 interface PlacesProps {
   layout: MapLayout;
   measure: MapMeasure;
+  /** Whether the changes of a period are counted. */
+  inPeriod: boolean;
   strongest: ReadonlySet<number>;
   marked: number | undefined;
   /** The one place that Tab reaches; the arrow keys move it. */
@@ -57,7 +59,8 @@ interface PlacesProps {
 const Places = memo(function Places(props: PlacesProps) {
   const { layout, measure, strongest, marked, tabStop, onHint, onFocus, onOpen, onEnter } = props;
   const { t, i18n } = useTranslation();
-  const number = useMapNumber(measure);
+  const number = useMapNumber(measure, props.inPeriod);
+  const { label } = mapMeasureWords(measure, props.inPeriod);
   const waiting = useRef<ReturnType<typeof setTimeout>>(undefined);
   const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
   const lines = (value: number) => t("codeMap.lines", { count: value, value: count(value) });
@@ -125,7 +128,7 @@ const Places = memo(function Places(props: PlacesProps) {
         const value = number(file);
         const text = t("codeMap.file", {
           name: revealHidden(file.name),
-          value: value === "" ? t("measures.notMeasured") : `${t(MAP_MEASURE_STYLES[measure].label)} ${value}`,
+          value: value === "" ? t("measures.notMeasured") : `${t(label)} ${value}`,
           lines: lines(file.lines),
         });
         const written = writingOn(tile, value, strongest.has(file.id));
@@ -206,6 +209,7 @@ export default function CodeMap({
         <Places
           layout={layout}
           measure={measure}
+          inPeriod={map.period !== undefined}
           strongest={strongest}
           marked={marked}
           tabStop={tabStop?.id}

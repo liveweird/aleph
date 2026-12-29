@@ -512,3 +512,49 @@ describe("The page of one element", () => {
     expect(await heading("cart")).toHaveFocus();
   });
 });
+
+describe("the page of an element in a period", () => {
+  beforeEach(() => signInAsUser());
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  const inPeriod = `/repositories/3/element?last=30d#${new URLSearchParams({ key: "type:Cart", in: FILE_KEY })}`;
+
+  /** The stub above takes no query on the element itself, which a period adds. */
+  function stubInPeriod(element: () => Response) {
+    const api = mockFetch([
+      { match: "/api/v1/repositories/3", respond: () => jsonResponse(200, INDEXED) },
+      { match: /\/api\/v1\/revisions\/\d+$/, respond: () => jsonResponse(200, revisionResponse({})) },
+      { match: "/api/v1/kinds", respond: () => jsonResponse(200, kindList) },
+      { method: "POST", match: /\/locate$/, respond: () => jsonResponse(200, found(5, { key: "type:Cart" })) },
+      { match: /\/elements\/7\?last=30d$/, respond: element },
+      { match: /\/elements\?/, respond: () => jsonResponse(200, page([])) },
+      { match: /\/dependencies\?/, respond: () => jsonResponse(200, page([])) },
+    ]);
+    vi.stubGlobal("fetch", api);
+    return api;
+  }
+
+  test("reads the element in the period, and keeps the period in the links of the pages", async () => {
+    const api = stubInPeriod(() => jsonResponse(200, CART));
+    renderPage(inPeriod);
+
+    await screen.findByRole("heading", { level: 2, name: "Cart" });
+
+    expect(api.mock.calls.map(([url]) => url)).toContain("/api/v1/revisions/5/elements/7?last=30d");
+    expect(screen.getByRole("link", { name: "Elements" })).toHaveAttribute("href", "/repositories/3/elements?last=30d");
+  });
+
+  test("says that the history is too large for the period, not that the address is wrong", async () => {
+    stubInPeriod(() => jsonResponse(400, { type: "urn:aleph:problem:period-too-slow" }));
+    renderPage(inPeriod);
+
+    expect(
+      await screen.findByText("This history is too large to count a period when asked. Choose the whole history."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/address/i, { selector: "[role=alert] *" })).not.toBeInTheDocument();
+  });
+});

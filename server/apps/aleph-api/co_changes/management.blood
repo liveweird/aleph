@@ -4,6 +4,10 @@ namespace aleph_api
 priv const FILE_DEPENDENCIES: [str; 4] = ["SURE", "POSSIBLE", "NONE", "UNKNOWN"]
 priv const ASIDES: [str; 5] = ["NONE", "TEST", "DOCUMENT", "TRANSLATION", "GENERATED"]
 
+/// The commits two files share in a period before they are listed, as `FEWEST_SHARED` of the worker's counting
+/// (`aleph-worker`, `co_changes.blood`) for the whole history.
+priv const FEWEST_SHARED_IN_PERIOD: i64 = 5
+
 @derive(std.Json)
 priv struct CoChangedFileResponse {
     path: str,
@@ -27,6 +31,7 @@ priv struct CoChangePageResponse {
     page: u64,
     @std.Json(rename: "pageSize") page_size: u64,
     total: i64,
+    @std.Json(omit_empty) period: Option<PeriodResponse>,
 }
 
 /// What the pairs of a revision were counted from.
@@ -74,11 +79,21 @@ pub fn list_co_changes(req: http.Request) -> http.Response needs { sql.Db } fail
         .Ok(found) => move found,
         .Err(why) => return bad_request(why),
     }
-    sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
+    let asked: Option<AskedPeriod> = match period_param(query) {
+        .Ok(found) => move found,
+        .Err(why) => return bad_request(why),
+    }
+    let narrowed = asked is .Some(_)
+    let answered: Result<http.Response, sql.Error> = try sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
         provide { sql.InTx(tx.id()) } {
             one_snapshot()?
             if find_revision(id)? is .None { return no_such_revision() }
-            let rows = page_of_co_changes(id, filter, page)?
+            let period = resolve_period(id, asked)?
+            let rows = match period {
+                .Some(found) => page_of_co_changes_in(id, filter, found.span, FEWEST_SHARED_IN_PERIOD, page)?,
+                .None => page_of_co_changes(id, filter, page)?,
+            }
+            let answer: Option<PeriodResponse> = match period { .Some(found) => .Some(found.answer.clone()), .None => .None }
             let total: i64 = if rows.len() > 0 { rows[0].total } else { 0 }
             let items: Vec<CoChangeResponse> = []
             for row in rows.view_of() {
@@ -90,9 +105,10 @@ pub fn list_co_changes(req: http.Request) -> http.Response needs { sql.Db } fail
                     shared: row.shared ?? 0, dependency: text_or(row.dependency, "UNKNOWN"), set_aside: text_or(row.aside, "NONE"),
                 })
             }
-            http.Response.json(200, CoChangePageResponse { items, page: page.page, page_size: page.page_size, total })
+            http.Response.json(200, CoChangePageResponse { items, page: page.page, page_size: page.page_size, total, period: answer })
         }
-    })?
+    })
+    period_answer(narrowed, answered)?
 }
 
 pub fn list_co_change_commits(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
@@ -109,12 +125,21 @@ pub fn list_co_change_commits(req: http.Request) -> http.Response needs { sql.Db
         .Ok(found) => move found,
         .Err(why) => return bad_request(why),
     }
-    sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
+    let asked: Option<AskedPeriod> = match period_param(query) {
+        .Ok(found) => move found,
+        .Err(why) => return bad_request(why),
+    }
+    let narrowed = asked is .Some(_)
+    let answered: Result<http.Response, sql.Error> = try sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
         provide { sql.InTx(tx.id()) } {
             one_snapshot()?
             if find_revision(id)? is .None { return no_such_revision() }
             if !has_co_change(id, pair)? { return http.problem(404, "No such pair of files") }
-            commit_page(commits_of_co_change(id, pair, page)?, page)
+            let period = resolve_period(id, asked)?
+            let span: Option<PeriodSpan> = match period { .Some(found) => .Some(found.span), .None => .None }
+            let answer: Option<PeriodResponse> = match period { .Some(found) => .Some(found.answer.clone()), .None => .None }
+            commit_page(commits_of_co_change(id, pair, span, page)?, page, answer)
         }
-    })?
+    })
+    period_answer(narrowed, answered)?
 }

@@ -32,9 +32,15 @@ export function saveErrorMessage(err: unknown, t: TFunction, keys: SaveErrorKeys
   return t(keys.failed);
 }
 
+const PERIOD_TOO_SLOW = "urn:aleph:problem:period-too-slow";
+
 /** The load counterpart: status-tagged for ApiErrors, generic otherwise. */
 export function loadErrorMessage(err: unknown, t: TFunction): string {
-  if (err instanceof ApiError) return t("common.error.loadFailedStatus", { status: err.status });
+  if (err instanceof ApiError) {
+    // Refused for its size, which the whole history is not.
+    if (err.type === PERIOD_TOO_SLOW) return t("period.tooSlow");
+    return t("common.error.loadFailedStatus", { status: err.status });
+  }
   if (isTimeoutError(err)) return t("common.error.timeout");
   return t("common.error.network");
 }

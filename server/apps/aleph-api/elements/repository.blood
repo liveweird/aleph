@@ -7,8 +7,49 @@ priv const ELEMENT_COLUMNS: str = "e.id, e.parent_id, e.name, e.qualified_name, 
 /// An element with its kind `k` and the file `f` it is written in.
 priv const ELEMENT_JOINS: str = "JOIN kinds AS k ON k.id = e.kind_id LEFT JOIN elements AS f ON f.revision_id = e.revision_id AND f.id = e.file_id"
 
-/// What the history says of an element, `c`. The rows count only once all of the revision's are there.
-priv fn changes_join(revision: i64) -> sql.Query {
+/// `pc`, the table that stands for `element_changes` in a period: a row for each element that has one there, with what
+/// it would say if the commits authored in the period were all there were. Its commits are those of
+/// [[commits_of_element]], counted for every element at once: what a commit did to a declaration goes up to all that is
+/// around it. Every change counts once, so `recent` is `changes` in thousandths and `recent_reaching` `reaching`. Who
+/// has a `hotspot` keeps it, ranked by the same complexity and by the changes of the period. `reached` is a sum over the
+/// whole history, and none. No plan may rest on statistics: the large tables are probed row by row, and what is counted
+/// apart is put together by grouping, never by joining one of these tables with another.
+priv fn period_changes(revision: i64, period: PeriodSpan) -> sql.Query {
+    let hidden = hidden_revision(revision)
+    let authored = authored_within("c.authored_at", .Some(period))
+    let counted = authored_within("t.authored_at", .Some(period))
+    let span = sql"span AS (SELECT v.repository_id, v.history_upto FROM revisions AS v WHERE v.id = ${hidden} AND EXISTS (SELECT 1 FROM revision_components AS m WHERE m.revision_id = v.id AND m.component = 'changes'))"
+    let own = sql"own AS (SELECT s.element_id, x.commit_id, x.made, c.authored_at, c.kind FROM span AS b CROSS JOIN (SELECT element_id, piece_id, first_commit, last_commit FROM element_pieces WHERE revision_id = ${hidden} OFFSET 0) AS s CROSS JOIN LATERAL (SELECT y.commit_id, y.fate = 'ADDED' AS made FROM piece_changes AS y WHERE y.piece_id = s.piece_id AND y.commit_id BETWEEN s.first_commit AND s.last_commit AND (y.changed OR y.fate = 'ADDED') OFFSET 0) AS x CROSS JOIN LATERAL (SELECT c.authored_at, r.kind FROM commits AS c LEFT JOIN commit_readings AS r ON r.commit_id = c.id WHERE c.id = x.commit_id AND c.repository_id = b.repository_id AND c.id <= b.history_upto AND c.unreachable_since IS NULL OFFSET 0) AS c)"
+    // Only what an element's own pieces added created it.
+    let up = sql"up AS (SELECT element_id, commit_id, made, authored_at, kind FROM own UNION SELECT p.parent_id, u.commit_id, FALSE, u.authored_at, u.kind FROM up AS u CROSS JOIN LATERAL (SELECT e.parent_id FROM elements AS e WHERE e.revision_id = ${hidden} AND e.id = u.element_id AND e.parent_id IS NOT NULL OFFSET 0) AS p)"
+    // `first` is over the whole history, whatever the period.
+    let touched = sql"touched AS (SELECT element_id AS id, commit_id, bool_or(made) AS made, min(authored_at) AS authored_at, min(kind) AS kind, min(commit_id) OVER (PARTITION BY element_id) AS first FROM up GROUP BY element_id, commit_id)"
+    // The first commit that has something in an element stands apart: it created what is not written in a file.
+    let inside = sql"inside AS (SELECT t.id, count(*) AS changes, count(*) FILTER (WHERE t.kind IN ('FIX', 'REVERT')) AS fixes, count(*) FILTER (WHERE t.kind = 'UNKNOWN') AS unknown, count(*) FILTER (WHERE t.commit_id = t.first) AS firsts, count(*) FILTER (WHERE t.commit_id = t.first AND t.kind IN ('FIX', 'REVERT')) AS first_fixes, count(*) FILTER (WHERE t.commit_id = t.first AND t.kind = 'UNKNOWN') AS first_unknown FROM touched AS t WHERE NOT t.made ${counted} GROUP BY t.id)"
+    let changed = sql"changed AS (SELECT k.id, k.changes - CASE WHEN w.written THEN 0 ELSE k.firsts END AS changes, k.fixes - CASE WHEN w.written THEN 0 ELSE k.first_fixes END AS fixes, k.unknown - CASE WHEN w.written THEN 0 ELSE k.first_unknown END AS unknown FROM inside AS k CROSS JOIN span AS b CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM elements AS f JOIN history_paths AS h ON h.repository_id = b.repository_id AND h.path = f.path JOIN pieces AS p ON p.path_id = h.id AND p.key = CASE WHEN e.category = 'FILE' THEN '' ELSE e.key END WHERE f.revision_id = e.revision_id AND f.id = e.file_id) AS written FROM elements AS e WHERE e.revision_id = ${hidden} AND e.id = k.id OFFSET 0) AS w)"
+    let far = sql"far AS (SELECT z.element_id AS id, count(*) AS reaching FROM span AS b CROSS JOIN element_reach_commits AS z CROSS JOIN LATERAL (SELECT 1 FROM commits AS c WHERE c.id = z.commit_id AND c.repository_id = b.repository_id AND c.id <= b.history_upto AND c.unreachable_since IS NULL ${authored} OFFSET 0) AS c WHERE z.revision_id = ${hidden} GROUP BY z.element_id)"
+    // Only an element with a stored row has one here: what was not measured stays so.
+    let parts = sql"parts AS (SELECT n.element_id AS id, TRUE AS stored, n.hotspot IS NOT NULL AS ranked, n.reaching IS NOT NULL AS reaches, 0 AS changes, 0 AS fixes, 0 AS unknown, 0 AS reaching FROM element_changes AS n WHERE n.revision_id = ${hidden} AND EXISTS (SELECT 1 FROM span) UNION ALL SELECT id, FALSE, FALSE, FALSE, changes, fixes, unknown, 0 FROM changed UNION ALL SELECT id, FALSE, FALSE, FALSE, 0, 0, 0, reaching FROM far)"
+    let summed = sql"summed AS (SELECT id, bool_or(ranked) AS ranked, bool_or(reaches) AS reaches, CAST(sum(changes) AS BIGINT) AS changes, CAST(sum(fixes) AS BIGINT) AS fixes, CAST(sum(unknown) AS BIGINT) AS unknown, CAST(sum(reaching) AS BIGINT) AS reaching FROM parts GROUP BY id HAVING bool_or(stored))"
+    // The places are among those that have one: `rank() - 1` of them are lower, as the worker counts.
+    let among = sql.frag("PARTITION BY n.ranked")
+    let hotspot = sql"CASE WHEN n.ranked THEN least((rank() OVER (${among} ORDER BY e.cognitive) - 1) * 1000 / count(*) OVER (${among}), (rank() OVER (${among} ORDER BY n.changes) - 1) * 1000 / count(*) OVER (${among})) END"
+    let pc = sql"pc AS MATERIALIZED (SELECT n.id AS element_id, n.changes, n.changes * 1000 AS recent, n.fixes, n.unknown, ${hotspot} AS hotspot, CASE WHEN n.reaches THEN n.reaching END AS reaching, CASE WHEN n.reaches THEN n.reaching * 1000 END AS recent_reaching, CAST(NULL AS BIGINT) AS reached FROM summed AS n CROSS JOIN LATERAL (SELECT e.cognitive FROM elements AS e WHERE e.revision_id = ${hidden} AND e.id = n.id OFFSET 0) AS e)"
+    sql"${span}, ${own}, ${up}, ${touched}, ${inside}, ${changed}, ${far}, ${parts}, ${summed}, ${pc}"
+}
+
+/// What a statement that reads `changes_join` starts with.
+priv fn period_tables(revision: i64, period: Option<PeriodSpan>) -> sql.Query {
+    match period {
+        .Some(span) => sql"WITH RECURSIVE ${period_changes(revision, span)}",
+        .None => sql.frag(""),
+    }
+}
+
+/// What the history says of an element, `c`: in a period what [[period_changes]] counts, otherwise the stored rows,
+/// which count only once all of the revision's are there.
+priv fn changes_join(revision: i64, period: Option<PeriodSpan>) -> sql.Query {
+    if period is .Some(_) { return sql.frag("LEFT JOIN pc AS c ON c.element_id = e.id") }
     sql"LEFT JOIN element_changes AS c ON c.revision_id = e.revision_id AND c.element_id = e.id AND (SELECT EXISTS (SELECT 1 FROM revision_components WHERE revision_id = $revision AND component = 'changes'))"
 }
 
@@ -139,19 +180,22 @@ priv fn sorted_by_history(page: PageRequest) -> bool {
 }
 
 /// The rows of one page. `chosen` gives `revision_id` and `id` of every element of the list from
-/// `elements` as `e`, with `element_changes` as `c` where the sort reads it. The ids of the page are
+/// `elements` as `e`, with `changes_join` as `c` where the sort reads it. The ids of the page are
 /// chosen first, so that only its rows are read whole.
-priv fn page_rows(revision: i64, chosen: sql.Query, page: PageRequest) -> Vec<ElementRecord> needs { sql.Db } fails { sql.Error } {
+priv fn page_rows(revision: i64, chosen: sql.Query, period: Option<PeriodSpan>, page: PageRequest) -> Vec<ElementRecord> needs { sql.Db } fails { sql.Error } {
     let limit = page.page_size.to_i64()
     let offset = (page.page - 1).to_i64() * limit
-    sql"SELECT ${sql.frag(ELEMENT_COLUMNS)} FROM (${chosen} ORDER BY ${element_order(page.sort[0])} LIMIT ${limit} OFFSET ${offset}) AS chosen JOIN elements AS e ON e.revision_id = chosen.revision_id AND e.id = chosen.id ${sql.frag(ELEMENT_JOINS)} ${changes_join(revision)} ORDER BY ${element_order(page.sort[0])}".query_as<ElementRecord>()?
+    sql"${period_tables(revision, period)} SELECT ${sql.frag(ELEMENT_COLUMNS)} FROM (${chosen} ORDER BY ${element_order(page.sort[0])} LIMIT ${limit} OFFSET ${offset}) AS chosen JOIN elements AS e ON e.revision_id = chosen.revision_id AND e.id = chosen.id ${sql.frag(ELEMENT_JOINS)} ${changes_join(revision, period)} ORDER BY ${element_order(page.sort[0])}".query_as<ElementRecord>()?
 }
 
-pub fn page_of_elements(revision: i64, filter: ElementFilter, page: PageRequest) -> Vec<ElementRecord> needs { sql.Db } fails { sql.Error } {
+/// With a period, what the history says of each element is what [[period_changes]] counts.
+pub fn page_of_elements(revision: i64, filter: ElementFilter, period: Option<PeriodSpan>, page: PageRequest) -> Vec<ElementRecord> needs { sql.Db } fails { sql.Error } {
     let conditions = sql.join_queries(element_conditions(filter), " ")
     // Read only when they sort the list.
-    let counted = if sorted_by_history(page) { changes_join(revision) } else { sql.frag("") }
-    page_rows(revision, sql"SELECT e.revision_id, e.id FROM elements AS e ${counted} WHERE e.revision_id = $revision ${conditions}", page)?
+    let counted = if sorted_by_history(page) { changes_join(revision, period) } else { sql.frag("") }
+    // Expecting one element of a revision it has no statistics of, PostgreSQL would read all of `pc` for each.
+    let listed: sql.Query = if period is .Some(_) { hidden_revision(revision) } else { sql"${revision}" }
+    page_rows(revision, sql"SELECT e.revision_id, e.id FROM elements AS e ${counted} WHERE e.revision_id = ${listed} ${conditions}", period, page)?
 }
 
 // The elements of an answer that is known by its ids, such as that of a query, which can be hundreds
@@ -205,8 +249,8 @@ pub fn tally_of_ids(revision: i64, ids: str, shown: ShownElements) -> AnswerTall
 /// The page of those of `ids` that are shown.
 pub fn page_of_ids(revision: i64, ids: str, shown: ShownElements, page: PageRequest) -> Vec<ElementRecord> needs { sql.Db } fails { sql.Error } {
     // Read only when they sort the list.
-    let counted = if sorted_by_history(page) { changes_join(revision) } else { sql.frag("") }
-    page_rows(revision, sql"SELECT e.revision_id, e.id FROM ${elements_listed(revision, ids)} ${counted} WHERE ${external_kept(shown)} AND ${test_kept(shown)}", page)?
+    let counted = if sorted_by_history(page) { changes_join(revision, .None) } else { sql.frag("") }
+    page_rows(revision, sql"SELECT e.revision_id, e.id FROM ${elements_listed(revision, ids)} ${counted} WHERE ${external_kept(shown)} AND ${test_kept(shown)}", .None, page)?
 }
 
 /// An element of an answer that becomes a node of its picture.
@@ -229,12 +273,17 @@ pub fn most_connected_of_ids(revision: i64, ids: str, shown: ShownElements, limi
 /// These elements, by id, a picture's worth of them. Their files are probed one by one: joined,
 /// PostgreSQL without statistics of the revision reads all of it for each of them.
 pub fn elements_of(revision: i64, ids: [i64]) -> Vec<ElementRecord> needs { sql.Db } fails { sql.Error } {
+    elements_in(revision, ids, .None)?
+}
+
+/// [[elements_of]], with what the history says of them counted in the period, where there is one.
+pub fn elements_in(revision: i64, ids: [i64], period: Option<PeriodSpan>) -> Vec<ElementRecord> needs { sql.Db } fails { sql.Error } {
     let file = sql.frag("LEFT JOIN LATERAL (SELECT f.path FROM elements AS f WHERE f.revision_id = e.revision_id AND f.id = e.file_id ORDER BY f.id OFFSET 0) AS f ON TRUE")
-    sql"SELECT ${sql.frag(ELEMENT_COLUMNS)} FROM ${elements_listed(revision, id_array(ids))} JOIN kinds AS k ON k.id = e.kind_id ${file} ${changes_join(revision)} ORDER BY e.id".query_as<ElementRecord>()?
+    sql"${period_tables(revision, period)} SELECT ${sql.frag(ELEMENT_COLUMNS)} FROM ${elements_listed(revision, id_array(ids))} JOIN kinds AS k ON k.id = e.kind_id ${file} ${changes_join(revision, period)} ORDER BY e.id".query_as<ElementRecord>()?
 }
 
 pub fn find_element(revision: i64, id: i64) -> Option<ElementRecord> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT ${sql.frag(ELEMENT_COLUMNS)} FROM elements AS e ${sql.frag(ELEMENT_JOINS)} ${changes_join(revision)} WHERE e.revision_id = $revision AND e.id = $id".query_opt<ElementRecord>()?
+    sql"SELECT ${sql.frag(ELEMENT_COLUMNS)} FROM elements AS e ${sql.frag(ELEMENT_JOINS)} ${changes_join(revision, .None)} WHERE e.revision_id = $revision AND e.id = $id".query_opt<ElementRecord>()?
 }
 
 /// What only the page of one element shows.

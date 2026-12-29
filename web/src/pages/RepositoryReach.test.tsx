@@ -268,3 +268,31 @@ describe("the reach of a file, with the repository's address known", () => {
     );
   });
 });
+
+describe("the reach of a file in a period", () => {
+  beforeEach(() => signInAsUser());
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  test("narrows the files and the commits, and says that the picture counts the whole history", async () => {
+    // In a period nothing fades, so the server answers the same number twice.
+    const api = stubApi({
+      rows: [{ ...row(7, "Rates.kt", 3), measures: changed(3, 3) }, row(9, "Calm.kt", 0)],
+    });
+    renderPage("?last=30d");
+
+    await thePicture();
+
+    expect(
+      screen.getByText(/^The files reached, the element that reaches the most and the picture count the whole history/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Files with a change in the period that reached at least 5 others, the most first.")).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "File" })).toHaveValue("Rates.kt (3)");
+    expect(screen.queryByText(/^Recent:/)).not.toBeInTheDocument();
+    await waitFor(() => expect(urls(api).some((url) => /\/elements\/7\/commits\?.*last=30d/.test(url))).toBe(true));
+    expect(urls(api).some((url) => /\/elements\?.*last=30d/.test(url))).toBe(true);
+  });
+});

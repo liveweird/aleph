@@ -21,6 +21,7 @@ import MeasuresNotices from "./MeasuresNotices";
 import PaginationBar from "./PaginationBar";
 import QueryNotices from "./QueryNotices";
 import QueryRefusalAlert from "./QueryRefusalAlert";
+import WholeHistoryNote from "./WholeHistoryNote";
 
 /** A switch that shows a part of the answer, with how many of it stay out while it is off. */
 function ShownSwitch({
@@ -163,6 +164,7 @@ export default function QueryElements({
         />
       </Group>
       {refusal}
+      <WholeHistoryNote />
       {revision.data && revision.data.elements === undefined && (
         <Alert color="gray" variant="light">
           {t("indexing.overview.elementsNotComputed")}

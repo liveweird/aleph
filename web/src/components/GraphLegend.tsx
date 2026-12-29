@@ -9,6 +9,7 @@ import { MAP_MEASURE_STYLES } from "../utils/mapMeasures";
 import { CertaintyLine } from "./CertaintyBadge";
 import CodeMapLegend from "./CodeMapLegend";
 import GraphCategoryGlyph from "./GraphCategoryGlyph";
+import WholeHistoryNote from "./WholeHistoryNote";
 
 const CERTAINTY_HELP: Record<Certainty, "graph.legend.EXACT" | "graph.legend.CONTAINER" | "graph.legend.CANDIDATE"> = {
   EXACT: "graph.legend.EXACT",
@@ -64,6 +65,7 @@ export default function GraphLegend({ answer = false }: { answer?: boolean }) {
                 {t("graph.mark.legend", { measure: t(MAP_MEASURE_STYLES[mark].label) })}
               </Text>
               <CodeMapLegend measure={mark} />
+              {MAP_MEASURE_STYLES[mark].inPeriod && <WholeHistoryNote />}
             </>
           )}
           <Text size="xs" fw={600} mt={4}>

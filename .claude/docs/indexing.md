@@ -551,6 +551,13 @@ So that they stay this fast:
   (`(SELECT CAST(... AS BIGINT))`), and where that is not enough probe one index for each row, `LATERAL (... OFFSET 0)`.
   At 400,000 elements in a revision loaded after the statistics were taken, most of the graph, places and dependency
   reads ran past their 5 s before; in this form the slowest took under 0.5 s.
+- **A period is counted when asked, from the rows of each commit.** Its statements probe the large tables one row at a
+  time and put what they count together by grouping, so that no plan rests on statistics, and each has 2 s. The list of
+  elements and the code map count every element at once. Measured on generated data (2026-12-29, PostgreSQL in memory,
+  the API's session settings): 20,000 elements with 42,000 piece changes took 0.3 to 0.5 s, and 0.8 to 1.9 s with tables
+  that were never analyzed; 200,000 elements with 315,000 piece changes took 3 to 6 s, so such a list is refused
+  (`period-too-slow`). Above 300,000 file changes it is refused without trying, a number chosen and not measured. Pairs
+  of files took under 0.7 s for 10,000 of them. Not measured on a real project.
 - **No list of one end of a dependency to search.** PostgreSQL searches `IN (SELECT ...)` quickly only while it expects
   the list to fit `work_mem`, and past that reads the list for every row: with 270,000 elements as the target one read
   did not end in 5 s. So the places are read from the end whose range of ids is smaller, one probe for each element and

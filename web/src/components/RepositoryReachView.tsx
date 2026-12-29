@@ -8,6 +8,7 @@ import { listElementCommits, listElements, type ElementChanges } from "../api/el
 import { getElement } from "../api/graph";
 import type { RepositoryResponse } from "../api/repositories";
 import { useElementSelection } from "../hooks/useElementSelection";
+import { usePeriod } from "../hooks/usePeriod";
 import { useRevision } from "../hooks/useRevision";
 import { useRevisionGone } from "../hooks/useRevisionGone";
 import { formatCount, formatDecimal } from "../utils/format";
@@ -22,6 +23,7 @@ import Facts from "./Facts";
 import LoadingBlock from "./LoadingBlock";
 import ReachPicture from "./ReachPicture";
 import SourcePlace from "./SourcePlace";
+import WholeHistoryNote from "./WholeHistoryNote";
 
 /** How many files are offered: the most that one page of the list holds. */
 const OFFERED = 100;
@@ -47,6 +49,7 @@ function Summary({
   onOpen: (elementId: number) => void;
 }) {
   const { t, i18n } = useTranslation();
+  const { period } = usePeriod();
   const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
   const changes = file.measures!.changes!;
   const files = new Map<number, number>();
@@ -60,7 +63,9 @@ function Summary({
         {
           label: t("reach.facts.reaching"),
           value: count(changes.reaching ?? 0),
-          hint: t("reach.facts.reachingHint", { value: formatDecimal(changes.recentReaching ?? 0, i18n.resolvedLanguage) }),
+          hint: period
+            ? undefined
+            : t("reach.facts.reachingHint", { value: formatDecimal(changes.recentReaching ?? 0, i18n.resolvedLanguage) }),
         },
         { label: t("reach.facts.files"), value: count(reach.totalFiles) },
         {
@@ -90,6 +95,7 @@ function Reached({
   onOpen,
 }: FileReachProps & { onOpen: (elementId: number) => void }) {
   const { t, i18n } = useTranslation();
+  const { query, key } = usePeriod();
   if (error) {
     return (
       <Alert color="red" variant="light">
@@ -109,6 +115,7 @@ function Reached({
           })}
         </Text>
       )}
+      <WholeHistoryNote words="period.wholeReach" />
       <Paper withBorder radius="md" p="sm">
         <ReachPicture name={file.name} path={file.qualifiedName} reach={reach} onOpen={onOpen} />
       </Paper>
@@ -117,8 +124,8 @@ function Reached({
       </Title>
       <CommitList
         label={t("reach.commits")}
-        queryKey={["element-commits", revisionId, file.id, "reaching"]}
-        load={(page, pageSize) => listElementCommits(revisionId, file.id, { page, pageSize, reaching: true })}
+        queryKey={["element-commits", revisionId, file.id, "reaching", ...key]}
+        load={(page, pageSize) => listElementCommits(revisionId, file.id, { page, pageSize, reaching: true, ...query })}
         onOpenElement={onOpen}
       />
     </>
@@ -154,20 +161,29 @@ export default function RepositoryReachView({
   const { t, i18n } = useTranslation();
   const [params, setParams] = useSearchParams();
   const facts = useRevision(revision.id);
+  const { period, query, key } = usePeriod();
   // An id belongs to one revision: of another one's address only the page is kept.
   const outdated = params.has("file") && params.get("revision") !== String(revision.id);
   const asked = outdated ? null : params.get("file");
 
   const list = useQuery({
-    queryKey: ["elements", revision.id, "reaching"],
-    queryFn: () => listElements(revision.id, { page: 1, pageSize: OFFERED, sort: "-recentReaching", category: ["FILE"], test: false }),
+    queryKey: ["elements", revision.id, "reaching", ...key],
+    queryFn: () =>
+      listElements(revision.id, {
+        page: 1,
+        pageSize: OFFERED,
+        sort: "-recentReaching",
+        category: ["FILE"],
+        test: false,
+        ...query,
+      }),
   });
   const listed: ReachingFile[] = (list.data?.items ?? []).filter(reaches);
   // A test, or one past those that are offered, comes from a link and is asked for by itself.
   const elsewhere = asked !== null && list.data !== undefined && !listed.some((one) => String(one.id) === asked);
   const single = useQuery({
-    queryKey: ["revisions", revision.id, "elements", Number(asked)],
-    queryFn: () => getElement(revision.id, Number(asked)),
+    queryKey: ["revisions", revision.id, "elements", Number(asked), ...key],
+    queryFn: () => getElement(revision.id, Number(asked), query),
     enabled: elsewhere,
   });
   const files = single.data && elsewhere && reaches(single.data) ? [...listed, single.data] : listed;
@@ -207,7 +223,9 @@ export default function RepositoryReachView({
 
   const label = (one: ReachingFile) => {
     const twice = files.some((other) => other !== one && other.name === one.name);
-    const recent = formatDecimal(one.measures!.changes!.recentReaching ?? 0, i18n.resolvedLanguage);
+    // In a period nothing fades, so it is a count.
+    const written = period ? formatCount : formatDecimal;
+    const recent = written(one.measures!.changes!.recentReaching ?? 0, i18n.resolvedLanguage);
     return `${revealHidden(twice ? one.qualifiedName : one.name)} (${recent})`;
   };
   return (
@@ -226,7 +244,7 @@ export default function RepositoryReachView({
       {files.length > 0 && (
         <Select
           label={t("reach.file")}
-          description={t("reach.fileHint")}
+          description={t(period ? "period.fileHint" : "reach.fileHint")}
           maw={520}
           searchable
           allowDeselect={false}

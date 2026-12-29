@@ -28,7 +28,9 @@ import IndexStateNotice from "../components/IndexStateNotice";
 import PaginationBar from "../components/PaginationBar";
 import RepositoryFrame from "../components/RepositoryFrame";
 import TableLoadingRow from "../components/TableLoadingRow";
+import WholeHistoryButton from "../components/WholeHistoryButton";
 import { useElementSelection } from "../hooks/useElementSelection";
+import { usePeriod } from "../hooks/usePeriod";
 import { usePagedSort } from "../hooks/usePagedSort";
 import { useRevision } from "../hooks/useRevision";
 import { useRevisionGone } from "../hooks/useRevisionGone";
@@ -121,12 +123,15 @@ function PairRows({
   commits,
   columns,
   asides,
+  inPeriod,
   onOpen,
 }: {
   revisionId: number;
   pair: CoChange;
   /** All the commits that were counted; unknown while the revision is not here. */
   commits: number | undefined;
+  /** Whether the pairs are counted in a period, which has no number of commits to set a lift against. */
+  inPeriod: boolean;
   columns: number;
   /** Whether the list may hold pairs that are set aside. */
   asides: boolean;
@@ -135,6 +140,7 @@ function PairRows({
   const { t, i18n } = useTranslation();
   const [opened, setOpened] = useState(false);
   const commitsId = useId();
+  const { query, key } = usePeriod();
   const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
   const files = { first: revealHidden(pair.first.path), second: revealHidden(pair.second.path) };
   const ofChanges = (file: CoChangedFile) =>
@@ -169,11 +175,13 @@ function PairRows({
         </Table.Td>
         <Table.Td>{ofChanges(pair.first)}</Table.Td>
         <Table.Td>{ofChanges(pair.second)}</Table.Td>
-        <Table.Td style={{ whiteSpace: "nowrap" }}>
-          {commits === undefined
-            ? "—"
-            : t("coChanges.lift", { value: formatDecimal(lift(pair, commits), i18n.resolvedLanguage) })}
-        </Table.Td>
+        {!inPeriod && (
+          <Table.Td style={{ whiteSpace: "nowrap" }}>
+            {commits === undefined
+              ? "—"
+              : t("coChanges.lift", { value: formatDecimal(lift(pair, commits), i18n.resolvedLanguage) })}
+          </Table.Td>
+        )}
         <Table.Td>{t(DEPENDENCY_LABELS[pair.dependency])}</Table.Td>
         {asides && <Table.Td>{pair.setAside === "NONE" ? "—" : t(SET_ASIDE_LABELS[pair.setAside])}</Table.Td>}
       </Table.Tr>
@@ -182,9 +190,9 @@ function PairRows({
           <Table.Td colSpan={columns}>
             <CommitList
               label={t("coChanges.commits.list", files)}
-              queryKey={["co-change-commits", revisionId, pair.id]}
+              queryKey={["co-change-commits", revisionId, pair.id, ...key]}
               onOpenElement={onOpen}
-              load={(page, pageSize) => listCoChangeCommits(revisionId, pair.id, { page, pageSize })}
+              load={(page, pageSize) => listCoChangeCommits(revisionId, pair.id, { page, pageSize, ...query })}
             />
           </Table.Td>
         </Table.Tr>
@@ -199,6 +207,7 @@ function CoChanges({ repositoryId, revisionId }: { repositoryId: number; revisio
   const { dependency, setAside } = filters;
   const [debouncedPath] = useDebouncedValue(filters.path, 300);
   const selection = useElementSelection(revisionId);
+  const { query, key } = usePeriod();
   const revision = useRevision(revisionId);
   const counted = revision.data?.history?.coChanges;
   // Not counted is not none: the list is then not there at all.
@@ -207,14 +216,14 @@ function CoChanges({ repositoryId, revisionId }: { repositoryId: number; revisio
   // There is one order, so the hook only pages.
   const { page, setPage, pageSize, setPageSize } = usePagedSort<"strength">(
     "strength",
-    [...filterKey, revisionId, repositoryId],
+    [...filterKey, revisionId, repositoryId, key.join()],
     { key: SETTINGS_KEY, sortFields: ["strength"] },
   );
 
   const { data, isError, error } = useQuery({
-    queryKey: ["co-changes", revisionId, page, pageSize, ...filterKey],
+    queryKey: ["co-changes", revisionId, page, pageSize, ...filterKey, ...key],
     queryFn: () =>
-      listCoChanges(revisionId, { page, pageSize, q: debouncedPath || undefined, dependency, setAside }),
+      listCoChanges(revisionId, { page, pageSize, q: debouncedPath || undefined, dependency, setAside, ...query }),
     enabled: !notCounted,
     // Never across revisions: another one numbers its elements and pairs anew.
     placeholderData: (previous, query) => (query?.queryKey[1] === revisionId ? previous : undefined),
@@ -232,7 +241,9 @@ function CoChanges({ repositoryId, revisionId }: { repositoryId: number; revisio
 
   const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
   const asides = !sameChoice(setAside, ["NONE"]);
-  const columns = asides ? COLUMNS + 1 : COLUMNS;
+  // What the answer on screen counted, which is not the one asked for while that is on its way.
+  const period = data?.period;
+  const columns = COLUMNS + (asides ? 1 : 0) - (period ? 1 : 0);
   const chooseView = (name: CoChangeViewName) => {
     filters.setDependency(CO_CHANGE_VIEWS[name].dependency);
     filters.setSetAside(CO_CHANGE_VIEWS[name].setAside);
@@ -267,6 +278,7 @@ function CoChanges({ repositoryId, revisionId }: { repositoryId: number; revisio
           commits={counted?.commits}
           columns={columns}
           asides={asides}
+          inPeriod={period !== undefined}
           onOpen={selection.open}
         />
       ));
@@ -277,7 +289,14 @@ function CoChanges({ repositoryId, revisionId }: { repositoryId: number; revisio
     return (
       <Table.Tr>
         <Table.Td colSpan={columns}>
-          <EmptyState icon={IconArrowsExchange} label={t("coChanges.noPair")} />
+          {period?.commits === 0 ? (
+            <Stack align="center" gap={0} pb="md">
+              <EmptyState icon={IconArrowsExchange} label={t("period.none")} />
+              <WholeHistoryButton />
+            </Stack>
+          ) : (
+            <EmptyState icon={IconArrowsExchange} label={t("coChanges.noPair")} />
+          )}
         </Table.Td>
       </Table.Tr>
     );
@@ -288,7 +307,9 @@ function CoChanges({ repositoryId, revisionId }: { repositoryId: number; revisio
       <CoChangeViews active={activeView} onChoose={chooseView} />
       <CoChangesLeftOut dependency={dependency} setAside={setAside} q={debouncedPath} onShow={show} />
       <Text size="sm" c="dimmed">
-        {counted &&
+        {period && `${t("period.commits", { count: period.commits, value: count(period.commits) })} `}
+        {!period &&
+          counted &&
           `${t("coChanges.counted", { commits: count(counted.commits), tooLarge: count(counted.tooLarge) })} `}
         {counted && counted.leftOut > 0 && `${t("coChanges.weakest", { value: count(counted.leftOut) })} `}
         {t("coChanges.threshold")}
@@ -313,7 +334,7 @@ function CoChanges({ repositoryId, revisionId }: { repositoryId: number; revisio
               {header("coChanges.column.shared", "coChanges.help.shared")}
               {header("coChanges.column.ofFirst", "coChanges.help.ofFirst")}
               {header("coChanges.column.ofSecond", "coChanges.help.ofSecond")}
-              {header("coChanges.column.lift", "coChanges.help.lift")}
+              {!period && header("coChanges.column.lift", "coChanges.help.lift")}
               {header("coChanges.column.between", "coChanges.help.between")}
               {asides && header("coChanges.column.setAside", "coChanges.help.setAside")}
             </Table.Tr>

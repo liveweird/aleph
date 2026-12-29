@@ -12,6 +12,7 @@ import { useGraphKinds } from "../hooks/useGraphKinds";
 import { useGraphMark } from "../hooks/useGraphMark";
 import { GraphMarkContext } from "../hooks/useGraphNodeEvents";
 import { useGraphPanel } from "../hooks/useGraphPanel";
+import { usePeriod } from "../hooks/usePeriod";
 import { useQueryAnswer } from "../hooks/useQueryAnswer";
 import { queryCheckOptions } from "../hooks/useQueryCheck";
 import { useRevision } from "../hooks/useRevision";
@@ -69,6 +70,7 @@ export default function QueryGraphView({
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const { keep } = usePeriod();
   const { pathname } = useLocation();
   const facts = useRevision(revision.id);
   const { data: check, isError: checkFailed } = useQuery(queryCheckOptions(query));
@@ -98,7 +100,7 @@ export default function QueryGraphView({
     const level = drillLevel(drawn!.nodes.find((node) => node.id === id)!.category);
     if (level === null) return;
     const scope = new URLSearchParams({ revision: String(revision.id), level, scope: id });
-    void navigate({ pathname, search: `?${scope.toString()}`, hash: "" }, { state: { moved: true } });
+    void navigate({ pathname, search: keep(`?${scope.toString()}`), hash: "" }, { state: { moved: true } });
   };
 
   const refusal = error && (

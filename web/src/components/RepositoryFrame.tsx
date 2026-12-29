@@ -9,6 +9,7 @@ import type { RepositoryResponse } from "../api/repositories";
 import { isAdmin } from "../api/session";
 import { ElementPages } from "../hooks/useElementPage";
 import { useIndexNow } from "../hooks/useIndexNow";
+import { usePeriod, usePeriodAddress } from "../hooks/usePeriod";
 import { useRepository } from "../hooks/useRepository";
 import { SourceScope } from "../hooks/useSourceScope";
 import { elementPagePath } from "../utils/elementAddress";
@@ -16,6 +17,8 @@ import { loadErrorMessage } from "../utils/saveError";
 import { sourceOf } from "../utils/sourceLinks";
 import EditPageLoadState from "./EditPageLoadState";
 import PageHeader from "./PageHeader";
+import PeriodControl from "./PeriodControl";
+import PeriodLine from "./PeriodLine";
 import RepositoryNav from "./RepositoryNav";
 
 /** The window below the app's header, inside the main area's padding: what a `fill` page reaches down to. */
@@ -23,7 +26,8 @@ const WINDOW_HEIGHT = "calc(100dvh - var(--app-shell-header-height, 0px) - 2 * v
 
 /**
  * What every page of one repository starts with: the id in the address, the repository, its name, its pages and an
- * administrator's "Index now", and where the source of its current revision is shown. With `fill` the page is at least as tall as the window, for a child that takes the rest.
+ * administrator's "Index now", the period of history that is counted, and where the source of its current revision is
+ * shown. With `fill` the page is at least as tall as the window, for a child that takes the rest.
  */
 export default function RepositoryFrame({
   actions,
@@ -44,6 +48,8 @@ export default function RepositoryFrame({
   const idIsValid = Number.isInteger(id) && id >= 0;
   const { data, isLoading, error } = useRepository(id, idIsValid);
   const indexNow = useIndexNow();
+  usePeriodAddress();
+  const { keep } = usePeriod();
 
   if (!idIsValid) return <Navigate to="/repositories" replace />;
 
@@ -67,7 +73,19 @@ export default function RepositoryFrame({
   const own = actions?.(data);
   const revisionId = data.currentRevision?.id;
   const pageOf =
-    revisionId === undefined ? undefined : (elementId: number) => elementPagePath(data.id, revisionId, elementId);
+    revisionId === undefined
+      ? undefined
+      : (elementId: number) => keep(elementPagePath(data.id, revisionId, elementId));
+  const commitTime = data.currentRevision?.commit.time;
+  const pages = (
+    <Stack gap="xs">
+      <Group justify="space-between" wrap="wrap" gap="xs">
+        <RepositoryNav repositoryId={data.id} />
+        {commitTime !== undefined && <PeriodControl commitTime={commitTime} />}
+      </Group>
+      {commitTime !== undefined && <PeriodLine commitTime={commitTime} />}
+    </Stack>
+  );
   const buttons = (isAdmin() || own) && (
     <>
       {isAdmin() && (
@@ -89,7 +107,7 @@ export default function RepositoryFrame({
   return (
     <Stack gap="md" mih={fill ? WINDOW_HEIGHT : undefined}>
       {titled ? (
-        <PageHeader title={data.name} backTo={back} actions={buttons} toolbar={<RepositoryNav repositoryId={data.id} />} />
+        <PageHeader title={data.name} backTo={back} actions={buttons} toolbar={pages} />
       ) : (
         <Stack gap="sm">
           <Group justify="space-between" wrap="wrap" gap="sm">
@@ -98,7 +116,7 @@ export default function RepositoryFrame({
             </Anchor>
             {buttons}
           </Group>
-          <RepositoryNav repositoryId={data.id} />
+          {pages}
         </Stack>
       )}
       {indexNow.error && (

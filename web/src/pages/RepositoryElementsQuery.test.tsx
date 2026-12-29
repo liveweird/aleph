@@ -183,6 +183,14 @@ describe("Elements page with a query", () => {
     expect(await editor()).toHaveValue(QUERY);
   });
 
+  test("says beside an answer that it counts the whole history, while a period is chosen", async () => {
+    stubApi();
+    renderPage(`?last=30d${fragment(QUERY)}`);
+    await found();
+
+    expect(screen.getByText("This counts the whole history; it does not follow the period.")).toBeInTheDocument();
+  });
+
   test("opens with the query of the address, in an open section and in the editor", async () => {
     const api = stubApi();
     renderPage(fragment(QUERY));

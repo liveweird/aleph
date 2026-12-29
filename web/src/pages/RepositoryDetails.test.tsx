@@ -205,6 +205,22 @@ describe("Repository overview", () => {
     expect(within(section("How far the reading got")).getByRole("alert")).toHaveTextContent("Paths that are too long: 2");
   });
 
+  test("says that the counts of the history are of all of it, while a period is chosen", async () => {
+    const history = {
+      state: "COMPLETE" as const,
+      commits: 1218,
+      changes: 10_766,
+      readings: { kinds: [], changes: [], notCompared: 0, renames: { found: 0, current: 0, partialCommits: 0 } },
+    };
+    stubApi({ revision: () => jsonResponse(200, revisionResponse({ history })) });
+    renderPage("/repositories/3?last=30d");
+
+    await screen.findByRole("heading", { level: 3, name: "History" });
+
+    expect(section("History")).toHaveTextContent("This counts the whole history; it does not follow the period.");
+    expect(value(section("History"), "Commits")).toHaveTextContent("1,218");
+  });
+
   test("says what the commits and their changes were read as", async () => {
     const readings = {
       kinds: [
