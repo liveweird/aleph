@@ -76,3 +76,51 @@ export function early() {
     const ready = new Circle();
     return uses;
 }
+
+export type Same = Order;
+
+export interface State {
+    items: Order[];
+    first: Order;
+}
+
+export function circle(size: number): Circle { return new Circle(); }
+export function pick(x: number): Circle;
+export function pick(x: string): Round;
+export function pick(x: any): Circle { return x; }
+export function itself<T>(x: T): T { return x; }
+export const sized = <Circle,>(x: Circle): Circle => x;
+declare function loadOrder(): Order;
+
+export class Store {
+    private state: State;
+    current: Same | null = null;
+    static shared: Store;
+    get latest(): Order { return this.state.first; }
+    load(): Round { return new Round(); }
+    run(x: unknown) {
+        this.state.items.length;
+        this.state.first.total;
+        this.load().area();
+        this.latest.cancel("no");
+        this.current?.id;
+        Store.shared.load();
+        (x as Same).id;
+        const taken = circle(1);
+        taken.area();
+        circle(2).area();
+    }
+}
+
+export const kept: Order = loadOrder();
+export const held = new Store();
+
+export function across(many: State) {
+    kept.total;
+    held.load();
+    pick(1).area();
+    itself(kept).total;
+    sized(new Circle()).area();
+    loadOrder().customer.name;
+    many.first.note;
+}

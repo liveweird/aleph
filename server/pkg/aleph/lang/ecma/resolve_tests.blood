@@ -372,3 +372,99 @@ test "a reference that is no import is not bound, and facts other than those tak
     assert resolver.resolve(again, 1).links.len() == 0
     assert resolver.resolve(user, 7).links.len() == 0
 }
+
+/// Says that the head of a declaration writes the type of this name.
+priv fn toy_writes(mut facts: aleph.core.FileFacts, declaration: u64, name: str) {
+    if facts.scopes.len() == 0 { facts.scopes.push(aleph.core.Scope { parent: .None, declaration: .None, receiver: .None }) }
+    facts.types.push(aleph.core.TypeRef {
+        sort: .Named, name: name.split("."), arguments: [], receiver: .None, result: .None, scope: 0,
+    })
+    facts.shapes[declaration].result = .Some(facts.types.len() - 1)
+}
+
+/// A call of `of.member`, where `of` is a name, or with `called` what calling it gives.
+priv fn toy_through(mut facts: aleph.core.FileFacts, name: str, called: bool, member: str) {
+    let of = toy_term(mut facts, .Name, name, .None, .None)
+    if called { of = toy_term(mut facts, .Call, "", .Some(of), .None) }
+    let term = toy_term(mut facts, .Member, member, .Some(of), .None)
+    toy_use(mut facts, .Call, term)
+}
+
+/// A file that offers a value and a function that write the type `Shape`, and the type it means by that.
+priv fn toy_shapes(path: str) -> aleph.core.FileFacts {
+    let facts = toy_facts(path)
+    let shape = toy_declare(mut facts, "toy.type", .None, "Shape")
+    let _ = toy_declare(mut facts, "toy.function", .Some(shape), "area")
+    toy_static(mut facts, 1, false)
+    toy_offer(mut facts, "Shape", .Some(shape), .None)
+    let value = toy_declare(mut facts, "toy.value", .None, "unit")
+    toy_writes(mut facts, value, "Shape")
+    toy_offer(mut facts, "unit", .Some(value), .None)
+    let made = toy_declare(mut facts, "toy.function", .None, "make")
+    toy_writes(mut facts, made, "Shape")
+    toy_offer(mut facts, "make", .Some(made), .None)
+    facts
+}
+
+test "a written type is what the file that writes it means, also through files that hand it on" {
+    let shapes = toy_shapes("shapes.ts")
+    let barrel = toy_facts("barrel.ts")
+    for name in ["unit", "make"] { toy_handed_on(mut barrel, "./shapes", name, name) }
+    let user = toy_facts("user.ts")
+    toy_named(mut user, "./barrel", "unit")
+    toy_named(mut user, "./barrel", "make")
+    // Another type of the name, which is not the one meant.
+    let other = toy_declare(mut user, "toy.type", .None, "Shape")
+    let _ = toy_declare(mut user, "toy.function", .Some(other), "area")
+    toy_static(mut user, 1, false)
+    toy_through(mut user, "unit", false, "area")
+    toy_through(mut user, "make", true, "area")
+    // A function is no value of what it gives, and a value is not called.
+    toy_through(mut user, "make", false, "area")
+    toy_through(mut user, "unit", true, "area")
+    assert rows_of_user([shapes, barrel, user]) == [
+        "Exact shapes.ts::unit Exact", "Exact shapes.ts::make Exact", "Exact shapes.ts::Shape.area Exact",
+        "Exact shapes.ts::Shape.area Exact", "Unresolved ReceiverUnknown", "Unresolved ReceiverUnknown",
+    ]
+}
+
+test "a type that two files hand on under one name says nothing of a value" {
+    let one = toy_shapes("one.ts")
+    let two = toy_shapes("two.ts")
+    let barrel = toy_facts("barrel.ts")
+    for from in ["./one", "./two"] { toy_star(mut barrel, from, "") }
+    let holder = toy_facts("holder.ts")
+    toy_named(mut holder, "./barrel", "Shape")
+    let value = toy_declare(mut holder, "toy.value", .None, "held")
+    toy_writes(mut holder, value, "Shape")
+    toy_offer(mut holder, "held", .Some(value), .None)
+    let user = toy_facts("user.ts")
+    toy_named(mut user, "./holder", "held")
+    toy_through(mut user, "held", false, "area")
+    assert rows_of_user([one, two, barrel, holder, user]) == ["Exact holder.ts::held Exact", "Unresolved ReceiverUnknown"]
+}
+
+test "an alias of a name is followed through eight of them, and no further" {
+    let user = toy_facts("user.ts")
+    let shape = toy_declare(mut user, "toy.type", .None, "Shape")
+    let _ = toy_declare(mut user, "toy.function", .Some(shape), "area")
+    toy_static(mut user, 1, false)
+    let before = "Shape"
+    for i in 1..10 {
+        let alias = toy_declare(mut user, "toy.type", .None, "A$i")
+        user.shapes[alias].is_alias = true
+        toy_writes(mut user, alias, before)
+        before = "A$i"
+    }
+    let itself = toy_declare(mut user, "toy.type", .None, "Loop")
+    user.shapes[itself].is_alias = true
+    toy_writes(mut user, itself, "Loop")
+    for name in ["A8", "A9", "Loop"] {
+        let value = toy_declare(mut user, "toy.value", .None, "of$name")
+        toy_writes(mut user, value, name)
+        toy_through(mut user, "of$name", false, "area")
+    }
+    assert toy_resolve_with([user], []).rows[0] == [
+        "Exact user.ts::Shape.area Exact", "Unresolved ReceiverUnknown", "Unresolved ReceiverUnknown",
+    ]
+}

@@ -62,9 +62,9 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ### TypeScript and JavaScript
 
-- [new] **Follow more of the written types of values.** A parameter or a local with a written type, a cast and `new X()`
-  are followed. Not followed: the written types of declarations, such as a field or what a function gives, an alias, and
-  a value taken apart, as `({ order }: Props)`.
+- [new] **Follow more of the written types of values.** Written types of parameters, locals and declarations, written
+  results, casts, `new X()` and aliases of a name are followed. Not followed: a value taken apart, as
+  `({ order }: Props)`, and a field of an object type.
 - [new] **Make the functions of an object elements.** `const api = { load() {} }` is one value today, with all the code of
   its functions. So is an object type: its fields are no elements.
 - [new] **See through `memo`, `forwardRef` and `lazy`.** The component they wrap is a value, so its code is not among the

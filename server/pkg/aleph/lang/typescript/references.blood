@@ -52,6 +52,8 @@ priv struct Finder {
     tests_long: bool,
     /// The names of the types that are computed.
     computed: std.BTreeSet<str>,
+    /// The functions and methods that write further forms of their head, by the node around them and their name.
+    overloaded: std.BTreeSet<str>,
 }
 
 /// The most parts of the name of a written type, and of a union that is looked through.
@@ -65,9 +67,11 @@ fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: aleph.c
     let finder = Finder {
         names: names_of(unit, nodes), assets: std.BTreeSet.new(), terms: std.BTreeMap.new(), locals: std.BTreeMap.new(),
         rooted: [], tested: std.BTreeSet.new(), tests_long: false, computed: std.BTreeSet.new(),
+        overloaded: std.BTreeSet.new(),
     }
     for name in computed_types() { let _ = finder.computed.insert(name.clone()) }
     finder.note_tests(unit)
+    finder.note_overloads(unit, nodes)
     for i in 0..facts.imports.len() {
         let path = facts.imports[i].path.clone()
         if !facts.imports[i].binds || !is_asset(path[0]) { continue }
@@ -91,6 +95,8 @@ fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: aleph.c
             frames.push(frame)
         }
         finder.read_node(unit, at, frames[frames.len() - 1].clone_frame(), mut facts)
+        // Its own scope is entered by now, so that a type parameter shadows.
+        if nodes.get_cloned(at) is .Some(declared) { finder.note_written(unit, at, declared, mut facts) }
         at += 1
     }
 }
@@ -510,6 +516,64 @@ priv fn Finder.doubted(mut f: Finder, unit: Unit, node: u64, term: u64, mut fact
     let out = f.add_term(mut facts, .Either, "", .Some(term), .None)
     facts.terms[out].other = .Some(other)
     out
+}
+
+/// The node around a declaration or a signature, past `export` and `declare`.
+priv fn Finder.holder_of(f: Finder, unit: Unit, node: u64) -> u64 {
+    let at = f.names.parents[node]
+    while unit.node(at) is .ExportStatement | .Ambient { at = f.names.parents[at] }
+    at
+}
+
+/// Finds the signatures that are no declarations: further forms of a function or a method.
+priv fn Finder.note_overloads(mut f: Finder, unit: Unit, nodes: std.BTreeMap<u64, u64>) {
+    for i in 0..unit.len() {
+        if !(unit.node(i) is .FunctionSignature | .MethodSignature) || nodes.contains(i) { continue }
+        let _ = f.overloaded.insert("${f.holder_of(unit, i)} ${unit.own_name(i)}")
+    }
+}
+
+/// Keeps the type a declaration writes in its shape, for who reads another file: that of a value, what a
+/// function or a method gives, or what an alias stands for.
+priv fn Finder.note_written(mut f: Finder, unit: Unit, node: u64, declared: u64, mut facts: aleph.core.FileFacts) {
+    if declared >= facts.shapes.len() || facts.shapes[declared].result is .Some(_) { return }
+    let kind = facts.declarations[declared].kind.clone()
+    let written: Option<u64> = if kind == "typescript.variable" {
+        // The type of a pattern is that of the whole, not of one name in it.
+        if unit.node(node) == .Declarator && named_of(unit, node) is .Some(name) && unit.node(name) == .Name {
+            f.annotation_of(unit, node, mut facts)
+        } else {
+            .None
+        }
+    } else if kind == PROPERTY {
+        f.annotation_of(unit, node, mut facts)
+    } else if kind == FUNCTION || kind == METHOD {
+        f.result_of(unit, node, mut facts)
+    } else if kind == TYPE_ALIAS {
+        if initial_value(unit, node) is .Some(aliased) { f.written_type(unit, aliased, mut facts) } else { .None }
+    } else {
+        .None
+    }
+    facts.shapes[declared].result = written
+}
+
+priv fn Finder.annotation_of(f: Finder, unit: Unit, node: u64, mut facts: aleph.core.FileFacts) -> Option<u64> {
+    let annotation = unit.child(node, .TypeAnnotation)?
+    f.written_type(unit, annotation, mut facts)
+}
+
+/// The written result of the function that the node declares. Where further forms of its head are written, one of
+/// them may give a type below the one the body writes, so nothing is kept.
+priv fn Finder.result_of(mut f: Finder, unit: Unit, node: u64, mut facts: aleph.core.FileFacts) -> Option<u64> {
+    if f.overloaded.contains("${f.holder_of(unit, node)} ${unit.own_name(node)}") { return .None }
+    // `const f = (): A => ..` writes it on the arrow, whose type parameters are not entered yet.
+    if unit.node(node) != .Declarator { return f.annotation_of(unit, node, mut facts) }
+    let function = initial_value(unit, node)?
+    let scope = f.names.opens.get_cloned(function)
+    if scope is .Some(inside) { f.names.enter(inside) }
+    let written = f.annotation_of(unit, function, mut facts)
+    if scope is .Some(inside) { f.names.leave(inside) }
+    written
 }
 
 /// What follows the last dot.

@@ -616,11 +616,15 @@ type of the value is followed, as below, and is `ReceiverUnknown` elsewhere.
 | `x!`, `(x)`, `x satisfies T` | That of `x` |
 | `new X()` | `X`, where it is a class of the repository |
 | A `const` of a body given a value of these, with no type of its own | That of the value |
+| A variable of the file, a property, a parameter that is a property, a getter, with a written type | That type |
+| A call of a function or a method with a written result | That type |
+| A value of an alias of a name, `type A = B` | That of `B`, through at most 8 aliases |
 
 - The language keeps what each local holds as a term, made where the declaration stands. A use above it in the text is
   unknown, and so is a name that another block binds again.
-- `T` is looked up in the file that writes it, as the dependency on the type is, through files that hand it on. Two
-  declarations of one name, two files that fit one specifier and a cut search say nothing. A type parameter, a type
+- `T` is looked up in the file that writes it, never in the one that uses the value, as the dependency on the type is,
+  through files that hand it on. Two declarations of one name, two files that fit one specifier and a cut search say
+  nothing. A type parameter, a type
   declared in a body and the types TypeScript computes, such as `Partial` or `Record`, are not followed.
 - The target is the member that the class or interface declares, of its instances only, as `Exact`. A name it does not
   declare stays `ReceiverUnknown`, because it may be inherited. The type arguments of `X<A>` are not applied.
@@ -629,6 +633,8 @@ type of the value is followed, as below, and is `ReceiverUnknown` elsewhere.
   that is the default or the whole of a package.
 - A name or a path that the file tests with `instanceof` anywhere can hold a type below the written one, so what is asked
   of it is a `Candidate`.
+- A result that is not written is not followed, and neither is that of a function or method that writes further forms of
+  its head: one of them may give a type below the one the body writes.
 
 A read or a write of a member is a reference where its chain starts at a name of the file or an import, at `this`, or at a
 local whose type the file shows, however long the chain. A member of a local of which nothing is shown is a reference

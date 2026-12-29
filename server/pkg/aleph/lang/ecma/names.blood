@@ -19,6 +19,13 @@ priv enum Side {
     Other
 }
 
+/// A type as the file that declares something writes it.
+struct Written {
+    file: u64,
+    name: Vec<str>,
+    has_arguments: bool,
+}
+
 /// The elements of the repository, as far as naming them asks.
 struct Elements {
     priv sides: Vec<Side>,
@@ -28,11 +35,17 @@ struct Elements {
     priv members: std.BTreeMap<str, Vec<u64>>,
     /// The place of a file in the resolver's list, by its element.
     priv files: std.BTreeMap<u64, u64>,
+    /// The written type of a value or of a callable's result, or what an alias stands for, by the element.
+    priv written: std.BTreeMap<u64, Written>,
+    priv aliases: std.BTreeSet<u64>,
 }
 
 fn elements_of(plugins: [aleph.core.Plugin], elements: [aleph.core.Element]) -> Elements {
     let categories = aleph.core.categories_of(plugins)
-    let out = Elements { sides: [], of_instances: [], members: std.BTreeMap.new(), files: std.BTreeMap.new() }
+    let out = Elements {
+        sides: [], of_instances: [], members: std.BTreeMap.new(), files: std.BTreeMap.new(), written: std.BTreeMap.new(),
+        aliases: std.BTreeSet.new(),
+    }
     for i in 0..elements.len() {
         out.sides.push(match categories.get_cloned(elements[i].kind) {
             .Some(.Type) => .Both,
@@ -58,6 +71,22 @@ fn elements_of(plugins: [aleph.core.Plugin], elements: [aleph.core.Element]) -> 
 }
 
 fn Elements.add_file(mut e: Elements, element: u64, file: u64) { e.files.insert(element, file) }
+
+fn Elements.add_written(mut e: Elements, element: u64, move written: Written) { e.written.insert(element, written) }
+
+fn Elements.add_alias(mut e: Elements, element: u64) { let _ = e.aliases.insert(element) }
+
+fn Elements.is_alias(e: Elements, element: u64) -> bool { e.aliases.contains(element) }
+
+/// The written type of the element, if it has one.
+fn Elements.written_at(e: Elements, element: u64) -> Option<Written> {
+    let .Some(written) = e.written.get_view(element) else { return .None }
+    .Some(Written { file: written.file, name: written.name.clone(), has_arguments: written.has_arguments })
+}
+
+fn Elements.is_value(e: Elements, element: u64) -> bool { e.side(element) is .Value }
+
+fn Elements.is_callable(e: Elements, element: u64) -> bool { e.side(element) is .Callable }
 
 /// Whether the element is a type, one that is a value too among them.
 fn Elements.is_type(e: Elements, element: u64) -> bool { e.side(element) is .Both | .TypeOnly }
@@ -123,7 +152,7 @@ fn meant_by(start: Vec<u64>, s: Search) -> Meant {
 }
 
 /// Exactly these, each in full.
-fn only(move found: Vec<Target>) -> Meant {
+priv fn only(move found: Vec<Target>) -> Meant {
     Meant { start: [], found, cut: false, open: false, ambiguous: false, missed: .None }
 }
 
@@ -152,24 +181,39 @@ priv fn local_name(import: aleph.core.Import) -> str {
     import.path[import.path.len() - 1].clone()
 }
 
-fn Resolver.names_in(mut r: Resolver, facts: aleph.core.FileFacts, file: u64) -> FileNames {
-    let names = FileNames {
-        brought: [], only_types: [], imports: std.BTreeMap.new(), own: std.BTreeMap.new(), terms: [], types: [],
-    }
+/// The import of a file that brings each name it can use.
+fn bound_names(facts: aleph.core.FileFacts) -> std.BTreeMap<str, u64> {
+    let out: std.BTreeMap<str, u64> = std.BTreeMap.new()
     for i in 0..facts.imports.len() {
-        names.brought.push(r.brought(facts.imports[i], file))
-        names.only_types.push(false)
         let local = local_name(facts.imports[i])
-        if facts.imports[i].binds && local != "" && !names.imports.contains(local) { names.imports.insert(local, i) }
+        if facts.imports[i].binds && local != "" && !out.contains(local) { out.insert(local, i) }
     }
+    out
+}
+
+/// The declarations that the whole file knows, by name. `elements` are those of its declarations.
+fn own_names(facts: aleph.core.FileFacts, elements: Vec<u64>) -> std.BTreeMap<str, Vec<u64>> {
+    let out: std.BTreeMap<str, Vec<u64>> = std.BTreeMap.new()
     for i in 0..facts.declarations.len() {
         // The language finds what is known in a block alone.
         if facts.declarations[i].parent is .Some(_) || facts.shapes[i].is_enclosed { continue }
         let name = facts.declarations[i].name.clone()
-        let known = names.own.get_cloned(name) ?? []
+        let known = out.get_cloned(name) ?? []
         if known.len() > aleph.core.MAX_CANDIDATES { continue }
-        known.push(r.files[file].declarations[i])
-        if known.len() == 1 { names.own.insert(name, known) } else { let _ = names.own.replace(name, known) ?? [] }
+        known.push(elements[i])
+        if known.len() == 1 { out.insert(name, known) } else { let _ = out.replace(name, known) ?? [] }
+    }
+    out
+}
+
+fn Resolver.names_in(mut r: Resolver, facts: aleph.core.FileFacts, file: u64) -> FileNames {
+    let names = FileNames {
+        brought: [], only_types: [], imports: bound_names(facts), own: own_names(facts, r.files[file].declarations),
+        terms: [], types: [],
+    }
+    for i in 0..facts.imports.len() {
+        names.brought.push(r.brought(facts.imports[i], file))
+        names.only_types.push(false)
     }
     // Where a type is written, a name means another thing than where a value is.
     let as_type: Vec<bool> = []
@@ -243,14 +287,34 @@ priv fn Resolver.fitting(r: Resolver, move meant: Meant, as_type: bool) -> Meant
 }
 
 fn Resolver.meaning_of_name(r: Resolver, name: str, as_type: bool, names: FileNames) -> Meant {
-    if names.own.get_view(name) is .Some(declared) {
-        let found: Vec<Target> = []
-        for i in 0..declared.len() {
-            if r.known.fits(declared[i], as_type) { found.push(.Whole(declared[i])) }
-        }
-        if found.len() > 0 { return only(found) }
-    }
+    let own = r.declared_as(names.own.get_cloned(name) ?? [], as_type)
+    if own.found.len() > 0 { return own }
     if names.imports.get_cloned(name) is .Some(import) { return r.fitting(names.brought[import].clone_meant(), as_type) }
+    r.declared_nowhere(name)
+}
+
+/// What a name means in another file of the repository, which is where a type that file writes is looked up.
+fn Resolver.name_in(mut r: Resolver, file: u64, name: str, as_type: bool) -> Meant {
+    let own = r.declared_as(r.files[file].own.get_cloned(name) ?? [], as_type)
+    if own.found.len() > 0 { return own }
+    if r.files[file].bound.get_cloned(name) is .Some(import) {
+        let brought = r.brought_at(file, import)
+        return r.fitting(brought, as_type)
+    }
+    r.declared_nowhere(name)
+}
+
+/// Of the declarations of a file under one name, those that can be named at the place.
+priv fn Resolver.declared_as(r: Resolver, declared: Vec<u64>, as_type: bool) -> Meant {
+    let found: Vec<Target> = []
+    for element in declared {
+        if r.known.fits(element, as_type) { found.push(.Whole(element)) }
+    }
+    only(found)
+}
+
+/// A name that neither a file nor its imports have.
+priv fn Resolver.declared_nowhere(r: Resolver, name: str) -> Meant {
     if r.globals.contains(name) { return only([.Package(GLOBAL, .Some(name.clone()))]) }
     nothing_meant(.NotFound)
 }
