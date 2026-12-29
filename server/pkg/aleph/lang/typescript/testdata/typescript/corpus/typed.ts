@@ -179,3 +179,55 @@ export function told(state: State, loose: unknown) {
     this.state.items;
     kept!.customer;
 }
+
+export interface Schemas { graph: State }
+export type Graph = Schemas["graph"];
+export type Loaded = NonNullable<Store["current"]> | null;
+export type Joined = State & { extra: Circle };
+export type Draft = Readonly<Partial<Order>>;
+export type Copy = Graph;
+export type Kinds = "a" | "b";
+export type Rows = Readonly<Order[]>;
+export type Made = ReturnType<typeof circle>;
+export type Sizes = { [K in keyof State]: number };
+export type Same2 = NonNullable<Order>;
+
+export function composed(graph: Copy, loaded: Loaded, joined: Joined, draft: Draft, made: Made) {
+    graph.items.length;
+    loaded.id;
+    joined.extra.area();
+    draft.total = 1;
+    made.area();
+}
+
+export function plain(rows: Rows, sizes: Sizes, direct: Schemas["graph"], partial: Partial<Order>) {
+    rows.length;
+    sizes.first;
+    direct.first;
+    partial.total;
+}
+
+import { near } from "./near";
+import { useQuery } from "remote";
+
+export function given(order: Order) {
+    const query = useQuery(order.id);
+    query.data;
+    query.refetch();
+    const away = window.location;
+    away.href;
+    const loaded = loadOrder();
+    loaded.customer.name;
+    const passed = loaded.customer;
+    passed.name;
+    const close = near();
+    close.first;
+    const fresh = new Circle();
+    fresh.name;
+    const cast = query as State;
+    cast.first;
+    const { data } = query;
+    data.more;
+    const { customer } = order;
+    customer.name;
+}

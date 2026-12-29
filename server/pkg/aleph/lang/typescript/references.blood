@@ -54,6 +54,11 @@ priv struct Finder {
     computed: std.BTreeSet<str>,
     /// The functions and methods that write further forms of their head, by the node around them and their name.
     overloaded: std.BTreeSet<str>,
+    /// The bindings of which the file shows a type, or a value that comes from the repository.
+    shown: std.BTreeSet<u64>,
+    /// The names that are of the repository wherever they are not of a body: the declarations of the file and what
+    /// imports by a relative path bring.
+    of_repository: std.BTreeSet<str>,
 }
 
 /// The most parts of the name of a written type, and of a union that is looked through.
@@ -67,8 +72,9 @@ fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: aleph.c
     let finder = Finder {
         names: names_of(unit, nodes), assets: std.BTreeSet.new(), terms: std.BTreeMap.new(), locals: std.BTreeMap.new(),
         rooted: [], tested: std.BTreeSet.new(), tests_long: false, computed: std.BTreeSet.new(),
-        overloaded: std.BTreeSet.new(),
+        overloaded: std.BTreeSet.new(), shown: std.BTreeSet.new(), of_repository: std.BTreeSet.new(),
     }
+    finder.note_of_repository(facts)
     for name in computed_types() { let _ = finder.computed.insert(name.clone()) }
     finder.note_tests(unit)
     finder.note_overloads(unit, nodes)
@@ -352,13 +358,17 @@ priv fn Finder.note_local(mut f: Finder, unit: Unit, node: u64, frame: Frame, mu
         let .Some(written) = f.written_type(unit, annotation, mut facts) else { return }
         let term = f.typed(mut facts, written)
         let _ = f.locals.insert(binding, term)
+        let _ = f.shown.insert(binding)
         return
     }
     if unit.node(node) != .Declarator || !unit.has(f.names.parents[node], .ConstWord) { return }
     let .Some(value) = initial_value(unit, node) else { return }
+    // Asked before the name is taken to stand for the value.
+    let is_shown = f.is_of_repository(unit, value)
     let given = f.term_of(unit, value, frame, mut facts)
     let term = f.doubted(unit, value, given, mut facts)
     let _ = f.locals.insert(binding, term)
+    if is_shown { let _ = f.shown.insert(binding) }
 }
 
 /// The values an object type writes, each with its written type. A method has none that is followed.
@@ -431,6 +441,7 @@ priv fn Finder.note_parts(
     let path = ""
     // Where no type is written for the whole, a default can be of another type than the value it stands for.
     let takes_defaults_type = annotation is .None
+    let is_shown = true
     if inline is .None {
         if annotation is .Some(written) {
             let .Some(named) = f.written_type(unit, written, mut facts) else { return }
@@ -438,6 +449,7 @@ priv fn Finder.note_parts(
         } else {
             if unit.node(node) != .Declarator || !unit.has(f.names.parents[node], .ConstWord) { return }
             let .Some(value) = initial_value(unit, node) else { return }
+            is_shown = f.is_of_repository(unit, value)
             let given = f.term_of(unit, value, frame, mut facts)
             whole = .Some(f.doubted(unit, value, given, mut facts))
             if f.tested.len() > 0 && unit.length(value) <= MAX_NAME { path = path_of(unit, value) }
@@ -456,6 +468,7 @@ priv fn Finder.note_parts(
             if is_doubted { f.either(member, mut facts) } else { member }
         }
         let _ = f.locals.insert(binding, term)
+        if is_shown { let _ = f.shown.insert(binding) }
     }
 }
 
@@ -656,12 +669,49 @@ priv fn Finder.note_written(mut f: Finder, unit: Unit, node: u64, declared: u64,
         f.annotation_of(unit, node, mut facts)
     } else if kind == FUNCTION || kind == METHOD {
         f.result_of(unit, node, mut facts)
-    } else if kind == TYPE_ALIAS {
-        if initial_value(unit, node) is .Some(aliased) { f.written_type(unit, aliased, mut facts) } else { .None }
+    } else if kind == TYPE_ALIAS && initial_value(unit, node) is .Some(aliased) {
+        facts.shapes[declared].has_unwritten_members = f.takes_members(unit, aliased)
+        f.written_type(unit, aliased, mut facts)
     } else {
         .None
     }
     facts.shapes[declared].result = written
+}
+
+/// Whether what an alias stands for takes members from other types, which no text of it lists: an indexed access,
+/// an intersection, and the utility types that keep members of their argument. Lists, unions, functions and what
+/// is computed anew, as by `ReturnType` or a condition, are none of these.
+priv fn Finder.takes_members(f: Finder, unit: Unit, aliased: u64) -> bool {
+    let at = aliased
+    // In the argument of a utility type a name, too, stands for members.
+    let is_kept = false
+    loop {
+        match unit.node(at) {
+            .IndexedAccess | .Intersection => return true,
+            .TypeName | .NestedType | .ObjectType => return is_kept,
+            .ParenthesizedType => {
+                let .Some(inner) = part(unit, at, 1) else { return false }
+                at = inner
+            },
+            .Union => {
+                let .Some(inner) = sole_part(unit, at) else { return false }
+                at = inner
+            },
+            .Generic => {
+                let .Some(head) = part(unit, at, 0) else { return false }
+                let name = if unit.node(head) == .TypeName { unit.name(head) } else { "" }
+                let is_utility = (name == "NonNullable" || name == "Omit" || name == "Partial" || name == "Pick"
+                    || name == "Readonly" || name == "Required") && f.names.look_up(name, true) is .Free
+                if !is_utility { return is_kept && name != "Array" && name != "ReadonlyArray" }
+                // `NonNullable` of a name is that name, which says nothing of members by itself.
+                if name != "NonNullable" { is_kept = true }
+                let .Some(arguments) = part(unit, at, 1) else { return false }
+                let .Some(first) = part(unit, arguments, 1) else { return false }
+                at = first
+            },
+            _ => return false,
+        }
+    }
 }
 
 priv fn Finder.annotation_of(f: Finder, unit: Unit, node: u64, mut facts: aleph.core.FileFacts) -> Option<u64> {
@@ -757,7 +807,9 @@ priv fn Finder.read_access(mut f: Finder, unit: Unit, node: u64, frame: Frame, m
     let term = f.term_of(unit, node, frame, mut facts)
     let before = facts.terms[term].of ?? term
     let is_call = role is .Call | .Create | .Render | .Annotate | .Extend
-    if !is_call && !follows_a_name(facts, before) && !f.starts_shown(unit, node) { return }
+    // A name of the file or an import, `this` and `super` say what they are; of a local of a body more is asked.
+    let is_direct = follows_a_name(facts, before) && !f.asks_a_local(unit, node)
+    if !is_call && !is_direct && !f.starts_shown(unit, node) { return }
     add_use(unit, parts[parts.len() - 1], role, name, term, frame, mut facts)
 }
 
@@ -768,19 +820,78 @@ priv fn follows_a_name(facts: aleph.core.FileFacts, term: u64) -> bool {
     facts.terms[at].sort is .Name | .Local | .This | .Super
 }
 
-/// Whether the chain of the value starts where the file shows a type: at a cast, at `new`, or at a parameter or
-/// variable of a body whose value can be followed.
-priv fn Finder.starts_shown(f: Finder, unit: Unit, node: u64) -> bool {
-    let at = node
-    loop {
-        // The term of both is rooted only where the type they name can be followed.
-        if unit.node(at) is .New | .AsExpression { return f.is_rooted(f.terms.get_cloned(at)) }
+/// Whether what stands before the dot is a local of a body.
+priv fn Finder.asks_a_local(f: Finder, unit: Unit, access: u64) -> bool {
+    let at = built_on(unit, access) ?? access
+    while unit.node(at) is .Parenthesized | .Satisfies | .NonNull {
         let .Some(inner) = built_on(unit, at) else { break }
         at = inner
     }
+    unit.node(at) == .Name && f.found(unit.name(at)) is .Local
+}
+
+/// Where the chain of a value starts: at its first cast or `new`, else at what it is built on from the start.
+priv fn chain_start(unit: Unit, node: u64) -> u64 {
+    let at = node
+    while !(unit.node(at) is .New | .AsExpression) {
+        let .Some(inner) = built_on(unit, at) else { break }
+        at = inner
+    }
+    at
+}
+
+/// Whether the chain of the value starts where the file shows something: at a cast, at `new`, or at a local of a
+/// body that is shown and whose value can be followed.
+priv fn Finder.starts_shown(f: Finder, unit: Unit, node: u64) -> bool {
+    let at = chain_start(unit, node)
+    // The term of both is rooted only where the type they name can be followed.
+    if unit.node(at) is .New | .AsExpression { return f.is_rooted(f.terms.get_cloned(at)) }
     if unit.node(at) != .Name { return false }
     let name = unit.name(at)
-    f.found(name) is .Local && f.is_rooted(f.held(name))
+    f.found(name) is .Local && f.is_shown(name) && f.is_rooted(f.held(name))
+}
+
+priv fn Finder.is_shown(f: Finder, name: str) -> bool {
+    let .Some(binding) = f.names.binding(name) else { return false }
+    f.shown.contains(binding)
+}
+
+/// Whether a value says something of the repository: it is a cast or `new`, or starts at a name the file declares,
+/// at an import by a relative path, at `this` or at a local that is shown.
+priv fn Finder.is_of_repository(f: Finder, unit: Unit, value: u64) -> bool {
+    let at = chain_start(unit, value)
+    match unit.node(at) {
+        .New | .AsExpression | .This | .Super => true,
+        .Name => {
+            let name = unit.name(at)
+            match f.found(name) {
+                .Declared(_) => true,
+                .Local => f.is_shown(name),
+                .Free => f.of_repository.contains(name),
+            }
+        },
+        _ => false,
+    }
+}
+
+/// Keeps the names that the file declares for all of it, and those that imports by a relative path bring.
+priv fn Finder.note_of_repository(mut f: Finder, facts: aleph.core.FileFacts) {
+    for i in 0..facts.declarations.len() {
+        if facts.declarations[i].parent is .None { let _ = f.of_repository.insert(facts.declarations[i].name.clone()) }
+    }
+    for i in 0..facts.imports.len() {
+        let path = facts.imports[i].path.clone()
+        let from = path[0].clone()
+        let is_relative = from == "." || from == ".." || from.starts_with("./") || from.starts_with("../")
+        let local = if facts.imports[i].alias != "" {
+            facts.imports[i].alias.clone()
+        } else if path.len() > 1 {
+            path[path.len() - 1].clone()
+        } else {
+            ""
+        }
+        if is_relative && facts.imports[i].binds && local != "" { let _ = f.of_repository.insert(local) }
+    }
 }
 
 /// The kinds a use has when it names a callable, a type and a value.

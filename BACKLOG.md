@@ -68,8 +68,9 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Follow lists and promises.** `T[]`, `Array<T>`, `for..of`, an index, the functions passed to `map` and
   `filter`, `await` and `Promise<T>` give no type. `await` needs a term of its own in the core, the passed functions
   need rules for the library.
-- [new] **Follow the types TypeScript computes.** Unions of two types, intersections, `Partial`, `Pick`, `Omit`,
-  `Record`, `ReturnType`, `typeof`, tuples and function types say nothing.
+- [new] **Follow the types TypeScript computes.** A member of an alias of an indexed access, an intersection or a
+  utility type such as `Pick` ends at the alias: which member it is, and what it gives, could be followed. Unions of two
+  types, `Record`, `ReturnType`, `typeof`, tuples and function types say nothing.
 - [new] **Follow primitives and bounds.** `string` is not looked up as `String`, and a member of a value of a type
   parameter is not looked up in its bound.
 - [new] **Follow the types that are still left out.** A type declared in a body, a result that is not written, a `const`

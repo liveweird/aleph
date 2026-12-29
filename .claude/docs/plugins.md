@@ -620,6 +620,7 @@ type of the value is followed, as below, and is `ReceiverUnknown` elsewhere.
 | A call of a function or a method with a written result | That type |
 | A value of an alias of a name, `type A = B` | That of `B`, through at most 8 aliases |
 | A name that an alias writes as an object type, `type A = { b: B }` | `b` is something inside `A`, so `Container`; its value has the type `B` |
+| A value of an alias that takes its members from other types: `X["a"]`, `A & B`, `Partial`, `Pick`, `Omit`, `Required`, `Readonly`, `NonNullable<X["a"]>` | Any name asked of it is something inside the alias, so `Container`; what that gives is unknown |
 | A name taken apart, `({ a }: T)` or `const { a } = x`, also as `a: b` | That of the member `a` of `T` or of `x`. Where the parameter writes an object type, the type written there |
 
 - The language keeps what each local holds as a term, made where the declaration stands. A use above it in the text is
@@ -627,7 +628,9 @@ type of the value is followed, as below, and is `ReceiverUnknown` elsewhere.
 - `T` is looked up in the file that writes it, never in the one that uses the value, as the dependency on the type is,
   through files that hand it on. Two declarations of one name, two files that fit one specifier and a cut search say
   nothing. A type parameter, a type declared in a body and the types TypeScript computes, such as `Partial` or `Record`,
-  are not followed.
+  are not followed. A computed type that keeps members says where a member is only through an alias that names it;
+  written on a field, a parameter or a variable it says nothing, and neither does an alias of a union, a list, a tuple,
+  a function, a condition, a mapped type or `ReturnType`.
 - The target is the member that the class or interface declares, of its instances only, as `Exact`. A name it does not
   declare stays `ReceiverUnknown`, because it may be inherited. The type arguments of `X<A>` are not applied.
 - What is asked of a value of a type from outside is a dependency on the type, as `External`: `when.getTime()` of a `Date`
@@ -642,10 +645,11 @@ type of the value is followed, as below, and is `ReceiverUnknown` elsewhere.
 - A name taken apart with a default, where no type is written for the whole, can hold what the default gives, so what is
   asked of it is a `Candidate`. A pattern inside a pattern, what is left over and the items of a list give nothing.
 
-A read or a write of a member is a reference directly after a name of the file or an import, `this` or `super`. A longer
-chain is one only where it starts at a cast, at `new` or at a parameter or variable of a body whose type the file shows:
-a written type, or for a `const` a value that can be followed. Every other member is a reference only where it is
-called.
+A read or a write of a member is a reference directly after a name of the file or an import, `this` or `super`.
+Otherwise it is one only where its chain starts at a cast, at `new` or at a parameter or variable of a body of which the
+file shows something: a written type that can be followed, or for a `const` a value that starts at a cast, at `new`, at a
+name the file declares, at an import by a relative path, at `this` or at another such local. So `query.data` of
+`const query = useQuery(..)` from a package is none. Every other member is a reference only where it is called.
 
 Following names may take 10,000 steps for one reference and 2 million for one file. Each type and member looked up for a
 value counts a step of the file, and past the bound such a reference is `TooMany`.
@@ -904,6 +908,7 @@ derived from.
 | Kotlin overloads that only the second argument or a later one tells apart | `kotlin.function` | Candidates, or the holder | The types of further arguments are not compared |
 | TypeScript value whose type no file writes, a list, a promise or a computed type | none | A call is an unresolved receiver; a read is told only directly after a name, `this` or `super`, or after a local of which something is shown | Nothing is inferred. It is much of what a file calls: tests and `map` |
 | TypeScript field of an object type (`type A = { b: B }`) | none | Something inside the alias, as `Container` | The field; an object type writes no elements |
+| TypeScript alias that takes its members from other types (`type G = Schemas["graph"]`) | none | Something inside the alias, as `Container` | Which member, whether there is one, and what it gives. An indexed access may give a list or a primitive, whose members are then said to be inside the alias too |
 | TypeScript member of a value of a type from outside | none | A dependency on the type | Which member, and whether the type has it |
 | TypeScript type guard (`isCircle(shape)`) | none | The member of the written type, as certain | A call does not show that it narrows |
 | TypeScript global interface that the repository adds to (`declare global`) | none | A member outside | The declaration in the repository |
