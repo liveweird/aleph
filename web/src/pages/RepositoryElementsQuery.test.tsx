@@ -325,6 +325,14 @@ describe("Elements page with a query", () => {
     await waitFor(() => expect(notice).toHaveTextContent("(f:kotlin.function) leaves them out."));
   });
 
+  test("says of how many files nothing could be found, where their references were not read", async () => {
+    const files = { indexed: 12, syntaxErrors: 0, skipped: 0, noLanguage: 0, withoutReferences: 5 };
+    stubApi({ check: () => ({ ...clean, absence: true }), revision: { files } });
+    renderPage(fragment(QUERY));
+    const notice = await screen.findByText(/no such dependency was found/);
+    expect(notice).toHaveTextContent("Dependencies are missing from indexed files whose references were not read: 5.");
+  });
+
   test("says it without the numbers where the references were not bound", async () => {
     stubApi({ check: () => ({ ...clean, absence: true }), revision: { resolution: undefined } });
     renderPage(fragment(QUERY));

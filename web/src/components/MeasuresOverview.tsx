@@ -135,11 +135,11 @@ function Questions({ revision, onOpen }: { revision: Revision; onOpen: (elementI
     ) : (
       <NotComputed>{t(missingChangesLabel(revision))}</NotComputed>
     ),
-    shared: revision.measures?.reachCounted ? (
+    shared: revision.measures?.reachCounted && fan ? (
       <TopElement
         revisionId={revision.id}
         query={firstOf("shared", fan)}
-        leads={({ measures }) => measures?.changes?.reaching !== 0}
+        leads={({ measures }) => (measures?.changes?.reaching ?? 0) !== 0}
         onOpen={onOpen}
         number={({ measures }) =>
           measures?.changes?.reaching === undefined
@@ -151,7 +151,7 @@ function Questions({ revision, onOpen }: { revision: Revision; onOpen: (elementI
         }
       />
     ) : (
-      <NotComputed>{t(missingChangesLabel(revision))}</NotComputed>
+      <NotComputed>{t(revision.measures?.reachCounted ? missingGroupLabel(revision) : missingChangesLabel(revision))}</NotComputed>
     ),
   };
 

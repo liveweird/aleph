@@ -55,6 +55,8 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   fails the job.
 - [new] **Say on the overview what is read of each language.** Of Java it is what a file declares, of Kotlin its names
   too. Today the page only counts the files without references.
+- [new] **Suggest a kind the repository has.** For the label `class` the query language now names `java.class`, the first
+  in the alphabet, in a Kotlin repository too.
 - [new] **Count the steps of the look for an import from a library that is not read.** It runs once for each implicit
   receiver around a name, and going through the file's wildcard imports spends no steps.
 - [new] **Offer a candidate only from the modules a module depends on.** A name found by its name alone can be in a module

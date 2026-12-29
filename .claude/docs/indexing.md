@@ -337,6 +337,33 @@ swapped. No trap and no fault, 10 files skipped as too deep, 233 MiB at the end.
 What is not found is really not there: globals of k6, a constant that Vite writes in, packages that no `package.json` names.
 Of the pairs of files that change together, those whose dependency cannot be told went from 1,118 to 748.
 
+## Java on real code (2026-12-29)
+
+**What is declared, against javac.** 4,939 files of six projects, among them Apollo, Conductor, the DGS framework, Spring
+PetClinic and the Quarkus super heroes. The parser of the JDK 21 (`com.sun.source`, syntax only) listed the types, methods,
+constructors, fields, constants, components and initialisers of each file, and so did Aleph's index: 69,456 declarations,
+and no file differs. The comparison is of kinds and names, file by file, and not of signatures or lines.
+
+**Modules, against Python's XML parser.** The poms of Apollo give 15 modules and those of the super heroes 10, as Aleph
+says; one of Apollo's is in no `<modules>`. PetClinic has a pom and a Gradle build and stays one Gradle module.
+
+**Kotlin beside it.** Two projects were indexed by the version before and by this one. Komga: 98,000 rows of elements,
+dependencies and unresolved names, all the same. DGS: all dependencies and unresolved names the same; of the elements only
+packages, source sets and modules differ, which now hold the complexity and the changes of their Java.
+
+| | Files | Lines | Elements | Commits | Job |
+|---|---|---|---|---|---|
+| Conductor | 3,225 | 583,000 | 44,549 | 6,379 | 129 s |
+| Apollo | 927 | 138,000 | 14,323 | 3,117 | 39 s |
+| Komga (Kotlin) | 1,087 | 120,000 | 14,667 | 4,117 | 44 s |
+| DGS framework | 404 | 41,000 | 5,255 | 2,124 | 17 s |
+
+The machine was busy with other work, so the times are upper bounds.
+
+**Files made to be slow.** 30,000 names after one type of 40,000 parts took over a minute to read, and 30,000 compact
+constructors in a record of 255 components 20 s for the job. The type is now worked out once for all names, and only the
+first compact constructor takes the components: 0.4 s and 0.3 s to read.
+
 ## The history of real projects (2026-12-27)
 
 A copy of a database with the three projects in it, upgraded and indexed twice in a Compose stack of its own (release

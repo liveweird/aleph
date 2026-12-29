@@ -494,6 +494,16 @@ describe("the graph page", () => {
     expect(completeness()).toHaveTextContent("Unresolved: 12 of 340");
   });
 
+  test("does not say that no reference is written where none was read", async () => {
+    const files = { indexed: 12, syntaxErrors: 0, skipped: 0, noLanguage: 0, withoutReferences: 12 };
+    server.revision = () => jsonResponse(200, revisionResponse({ id: 8, files }));
+    server.graph = () => jsonResponse(200, { ...PACKAGES, edges: [], references: 0, unresolved: 0 });
+    renderPage();
+
+    expect(await screen.findByText(/^Dependencies are missing from indexed files.*: 12\.$/)).toBeInTheDocument();
+    expect(completeness()).not.toHaveTextContent("No references are written here");
+  });
+
   test("says that dependencies were not looked for, rather than that there are none", async () => {
     server.revision = () =>
       jsonResponse(200, revisionResponse({ id: 8, dependencies: undefined, resolution: undefined }));

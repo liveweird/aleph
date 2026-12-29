@@ -203,6 +203,17 @@ describe("Measures on the overview", () => {
     expect(api).not.toHaveBeenCalled();
   });
 
+  test("names no leader of what changes reached where the references of no file were read", async () => {
+    const api = stubApi();
+    render({
+      measures: { rules: 1, fanCounted: false, changesCounted: true, reachCounted: true },
+      files: { indexed: 114, syntaxErrors: 0, skipped: 0, noLanguage: 0, withoutReferences: 114 },
+    });
+
+    expect(await screen.findAllByText("Not measured: the references of no file were read.")).toHaveLength(3);
+    expect(api.mock.calls.filter(([url]) => String(url).includes("recentReaching"))).toEqual([]);
+  });
+
   test("says where no function outside tests was measured", async () => {
     stubApi();
     render({ measures: revisionMeasures({ complexity: {} }) });

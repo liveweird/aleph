@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { QueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { currentRevision, elementDetail, elementSummary, kindList, revisionResponse } from "../test/fixtures";
+import { currentRevision, elementDetail, elementSummary, kindList, revisionMeasures, revisionResponse } from "../test/fixtures";
 import { jsonResponse, mockFetch } from "../test/http";
 import { renderWithProviders, screen, waitFor, within } from "../test/render";
 import { signInAsUser } from "../test/session";
@@ -86,6 +86,7 @@ describe("Element drawer", () => {
     stubApi({
       element: () => jsonResponse(200, element),
       children: page([elementSummary({ id: 8, name: "Order", dependsOn: none, usedBy: none })]),
+      revision: { measures: revisionMeasures() },
     });
     const user = userEvent.setup();
     renderWithProviders(<Page />);
@@ -111,6 +112,34 @@ describe("Element drawer", () => {
     const contains = await within(drawer).findByRole("list", { name: "Contains" });
     expect(contains).toHaveTextContent("Depends on: not read");
     expect(contains).toHaveTextContent("Used by: not read");
+  });
+
+  test("says it of a package that holds only such files, and of each row of one that holds others too", async () => {
+    const none = { exact: 0, container: 0, candidate: 0 };
+    const pack = { kind: "jvm.package", category: "NAMESPACE" as const, dependsOn: none, usedBy: none, unresolved: 0 };
+    const java = elementSummary({ id: 9, name: "Stock.java", dependsOn: none, usedBy: none });
+    const kotlin = elementSummary({ id: 8, name: "Labels.kt", dependsOn: none, usedBy: none, measures: { fan: { fanIn: 0, fanOut: 0, possibleFanIn: 0, possibleFanOut: 0 } } });
+    const answer = { ...elementDetail(), ...pack, size: 4 };
+    let element: unknown = answer;
+    stubApi({ element: () => jsonResponse(200, element), children: page([java, kotlin]), revision: { measures: revisionMeasures() } });
+    const user = userEvent.setup();
+    const { unmount } = renderWithProviders(<Page />);
+    let drawer = await open();
+    const fact = (term: string) => within(drawer).getByText(term, { selector: "dt" }).nextElementSibling;
+    await waitFor(() => expect(fact("Used by")).toHaveTextContent(/^not read$/));
+    expect(within(drawer).getByText(/Its dependencies are missing/)).toBeInTheDocument();
+    unmount();
+
+    element = { ...answer, measures: { fan: { fanIn: 0, fanOut: 0, possibleFanIn: 0, possibleFanOut: 0, level: "NAMESPACE" as const } } };
+    renderWithProviders(<Page />);
+    drawer = await open();
+    expect(await within(drawer).findByText(/No dependency on anything outside/)).toBeInTheDocument();
+    expect(fact("Used by")).toHaveTextContent(/^0$/);
+    await user.click(within(drawer).getByRole("tab", { name: "Contains" }));
+    const contains = await within(drawer).findByRole("list", { name: "Contains" });
+    const rows = within(contains).getAllByRole("listitem");
+    expect(rows[0]).toHaveTextContent("Used by: not read");
+    expect(rows[1]).toHaveTextContent("Used by: 0");
   });
 
   test("still shows the numbers an element has when its file's references were not read", async () => {

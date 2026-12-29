@@ -8,9 +8,11 @@ import {
   type ElementSummary,
   type UnresolvedReference,
 } from "../api/elements";
+import type { Revision } from "../api/revisions";
 import { useKinds } from "../hooks/useKinds";
 import { formatCount } from "../utils/format";
 import { UNRESOLVED_LABELS } from "../utils/indexLabels";
+import { referencesKnown } from "../utils/measures";
 import CertainCount from "./CertainCount";
 import CertaintyBadge from "./CertaintyBadge";
 import CodeText from "./CodeText";
@@ -27,8 +29,10 @@ export interface ListProps {
   onOpenElement?: (elementId: number) => void;
   /** Whether names were bound for this revision; without that there is nothing to count, which is not none. */
   bound: boolean;
-  /** False where the references of the element's file were not read: a list with nothing in it is then not none. */
+  /** False where the references written in the element were not read: a list with nothing in it is then not none. */
   read: boolean;
+  /** Where the elements are from, to say the same of each that is listed. */
+  revision: Revision;
 }
 
 export function Dependencies({ revisionId, elementId, onOpenElement, bound, read, direction }: ListProps & { direction: "OUTGOING" | "INCOMING" }) {
@@ -127,7 +131,7 @@ export function Unresolved({ revisionId, elementId, onOpenElement, bound, read }
 }
 
 /** The direct children of an element. A file among them has its way into the source control beside it. */
-export function Contains({ revisionId, elementId, onOpenElement, bound, read }: ListProps) {
+export function Contains({ revisionId, elementId, onOpenElement, bound, revision }: ListProps) {
   const { t } = useTranslation();
   const { elementKindLabel } = useKinds();
   return (
@@ -149,10 +153,10 @@ export function Contains({ revisionId, elementId, onOpenElement, bound, read }: 
           </Group>
           <Group gap="md">
             <Text size="xs">
-              {t("elements.usedBy")}: <CertainCount totals={row.usedBy} computed={bound} read={read} />
+              {t("elements.usedBy")}: <CertainCount totals={row.usedBy} computed={bound} read={referencesKnown(row, revision)} />
             </Text>
             <Text size="xs">
-              {t("elements.dependsOn")}: <CertainCount totals={row.dependsOn} computed={bound} read={read} />
+              {t("elements.dependsOn")}: <CertainCount totals={row.dependsOn} computed={bound} read={referencesKnown(row, revision)} />
             </Text>
           </Group>
         </Stack>

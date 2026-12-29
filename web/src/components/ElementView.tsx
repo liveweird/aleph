@@ -12,6 +12,7 @@ import {
   ORIGIN_LABELS,
   VISIBILITY_LABELS,
 } from "../utils/indexLabels";
+import { referencesKnown } from "../utils/measures";
 import CertainCount from "./CertainCount";
 import CodeText, { CodeLines } from "./CodeText";
 import ElementMeasuresTab from "./ElementMeasuresTab";
@@ -68,8 +69,7 @@ function Summary({ element, revision, onOpenElement }: ViewProps) {
   const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
   // What the element is written in, where that is not the element itself.
   const file = element.ancestors.find((one) => one.category === "FILE");
-  // Absent for an element that is not written in a file.
-  const read = element.referencesRead !== false;
+  const read = referencesKnown(element, revision);
   // As `CertainCount`: a number the element has is shown; only nothing needs to know whether it was looked for.
   const own = (value: number) => {
     if (value === 0 && bound === false) return t("indexing.notComputed");
@@ -221,7 +221,8 @@ export default function ElementView(props: ViewProps) {
     elementId: element.id,
     onOpenElement,
     bound: revision.dependencies !== undefined,
-    read: element.referencesRead !== false,
+    read: referencesKnown(element, revision),
+    revision,
   };
   if (onOpenElement) {
     return (
