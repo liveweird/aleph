@@ -9,6 +9,7 @@ and copies the licence texts to `/usr/share/licenses/aleph-syntax/`.
 | [tree-sitter](https://github.com/tree-sitter/tree-sitter) | compiled into every `parse-*` program | MIT | Max Brunsfeld | `tree-sitter.txt` |
 | ICU headers that tree-sitter carries in `lib/src/unicode/` | compiled into every `parse-*` program | Unicode (ICU) | Unicode, Inc. and others | `tree-sitter-unicode.txt` |
 | `endian.h` that tree-sitter carries in `lib/src/portable/` | compiled into every `parse-*` program | public domain | Mathias Panzenböck | stated in the file itself |
+| [tree-sitter-java](https://github.com/tree-sitter/tree-sitter-java) | the Java grammar in `parse-java` | MIT | Ayman Nadeem | `tree-sitter-java.txt` |
 | [tree-sitter-kotlin](https://github.com/fwcd/tree-sitter-kotlin) | the Kotlin grammar in `parse-kotlin` | MIT | fwcd | `tree-sitter-kotlin.txt` |
 | [tree-sitter-typescript](https://github.com/tree-sitter/tree-sitter-typescript) | the grammars in `parse-typescript` and `parse-tsx` | MIT | Max Brunsfeld | `tree-sitter-typescript.txt` |
 

@@ -206,6 +206,8 @@ How hard a function is to read.
   JSX. `??` and `?.` are read as `?:` and `?.` are. A React component holds its JSX and its handlers, so long ones score
   high: outside tests the median of a function is 3 against 2 in Kotlin, and the 99th percentile 46 against 22 (Toadie,
   Flow and Lettuce together, 2026-12-28). A list across both languages therefore starts with components.
+- **Java** follows the same rules. `? :` is a branch, as in TypeScript. A rule or a group of a `switch` is a case, so
+  `case a, b` is one and two `case` labels that fall through one to the other are two.
 - **Recursion** is not counted, so that no resolved name enters a score.
 - A label or an annotation before the second `if` of an `else if` changes nothing; braces and parentheses do.
 - A **declaration** has its own score: a local function and the members of an anonymous object are elements, whose
@@ -493,6 +495,9 @@ depends on. This counts elements, not places: a helper called forty times from o
   were all unread, but that holds a module that was read, says 0 and not NULL. This way a root that only holds other
   modules has a value, by which a reader tells that the revision was measured. **0** says that something of the element
   was read and nothing was found.
+- **A language whose names are not read** (it declares no kind of dependency: Java, so far) has neither number for any
+  of its elements: nothing could have been found to use them. A package or module that holds only such has none; one
+  that also holds another language shows that one's numbers, a lower bound.
 - **A lower bound.** A name that stayed unresolved joins nothing, so both numbers can be short: the element's
   `unresolved` says by how much at most for fan-out, and the revision's share of resolved names is all there is for
   fan-in. A file whose references were not read lowers the fan-in of what it uses.

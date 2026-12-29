@@ -19,9 +19,11 @@ for build in out asan; do
     [ $build = asan ] && sanitize='-fsanitize=address,undefined'
     $CC $flags $sanitize -fPIE -c "$tests/sandbox_stub.c" -o "$root/$build/obj/sandbox_stub.o"
     obj=$root/$build/obj
-    for language in kotlin typescript tsx; do
+    for language in java kotlin typescript tsx; do
+        scanner=
+        [ -f "$obj/$language-scanner.o" ] && scanner=$obj/$language-scanner.o
         $CC $sanitize $link "$obj/$language-main.o" "$obj/input.o" "$obj/parse.o" "$obj/stream.o" "$obj/$language.o" \
-            "$obj/lib.o" "$obj/$language-parser.o" "$obj/$language-scanner.o" "$obj/sandbox_stub.o" \
+            "$obj/lib.o" "$obj/$language-parser.o" ${scanner:+"$scanner"} "$obj/sandbox_stub.o" \
             -o "$root/$build/parse-$language-unsandboxed"
     done
 done

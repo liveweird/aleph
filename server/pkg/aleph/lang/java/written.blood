@@ -1,0 +1,152 @@
+/// One file with its tree, and the text of its nodes: names, types as written and line numbers.
+/// Offsets come from the tree and bytes from the repository, so every cut is bounded and no byte has
+/// to be good text.
+namespace aleph.lang.java
+
+/// The longest name and written type kept as they are.
+const MAX_NAME: u64 = 256
+const MAX_TYPE: u64 = 200
+/// More parts than any real name has.
+const MAX_PARTS: u64 = 64
+
+pub struct Unit {
+    priv file: aleph.core.SourceTree,
+    priv nodes: Vec<Node>,
+}
+
+pub fn Unit.new(symbols: Symbols, move file: aleph.core.SourceTree) -> Unit {
+    let nodes: Vec<Node> = []
+    for i in 0..file.len() { nodes.push(symbols.node(file.symbol(i))) }
+    Unit { file, nodes }
+}
+
+pub fn Unit.len(u: Unit) -> u64 { u.nodes.len() }
+
+pub fn Unit.node(u: Unit, i: u64) -> Node { u.nodes.get_cloned(i) ?? .Other }
+
+pub fn Unit.after(u: Unit, i: u64) -> u64 { u.file.after(i) }
+
+pub fn Unit.children(u: Unit, i: u64) -> Vec<u64> { u.file.children(i) }
+
+/// The first child of the sort.
+pub fn Unit.child(u: Unit, i: u64, node: Node) -> Option<u64> {
+    for c in u.children(i) {
+        if u.node(c) == node { return .Some(c) }
+    }
+    .None
+}
+
+/// The first child that is a written type.
+pub fn Unit.written_type(u: Unit, i: u64) -> Option<u64> {
+    for c in u.children(i) {
+        if is_written_type(u.node(c)) { return .Some(c) }
+    }
+    .None
+}
+
+pub fn Unit.text(u: Unit, i: u64) -> str { u.file.text(i) }
+
+/// Whether the text of the node holds `part`, looking at its first `limit` bytes.
+pub fn Unit.mentions(u: Unit, i: u64, part: str, limit: u64) -> bool { u.file.mentions(i, part, limit) }
+
+pub fn Unit.name(u: Unit, i: u64) -> str {
+    aleph.core.bounded(aleph.core.readable(u.text(i)), MAX_NAME)
+}
+
+/// The name written directly in the node; empty when there is none. A type written before it is
+/// none: its name is another sort of node.
+pub fn Unit.own_name(u: Unit, i: u64) -> str {
+    let .Some(c) = u.child(i, .Identifier) else { return "" }
+    u.name(c)
+}
+
+/// The parts of a written name: one identifier, or a chain of them, which the tree nests from the
+/// right.
+pub fn Unit.parts(u: Unit, i: u64) -> Vec<str> {
+    let backwards: Vec<str> = []
+    let at = i
+    loop {
+        if u.node(at) == .Identifier {
+            backwards.push(u.name(at))
+            break
+        }
+        if u.node(at) != .ScopedIdentifier { break }
+        let scope: Option<u64> = .None
+        let last: Option<u64> = .None
+        for c in u.children(at) {
+            if !(u.node(c) is .Identifier | .ScopedIdentifier) { continue }
+            if scope is .None { scope = .Some(c) } else { last = .Some(c) }
+        }
+        if last is .Some(name) { backwards.push(u.name(name)) }
+        let .Some(around) = scope else { break }
+        at = around
+    }
+    let out: Vec<str> = []
+    let left = backwards.len()
+    while left > 0 && out.len() < MAX_PARTS {
+        left -= 1
+        out.push(backwards[left].clone())
+    }
+    out
+}
+
+/// Whether the text of anything in the node could not be taken.
+pub fn Unit.is_broken(u: Unit, i: u64) -> bool {
+    let after = u.after(i)
+    let at = i
+    while at < after && at < u.len() {
+        if u.node(at) == .Error { return true }
+        at += 1
+    }
+    false
+}
+
+pub fn Unit.lines(u: Unit) -> u64 { u.file.lines() }
+
+pub fn Unit.first_line(u: Unit, i: u64) -> u64 { u.file.first_line(i) }
+
+pub fn Unit.last_line(u: Unit, i: u64) -> u64 { u.file.last_line(i) }
+
+priv fn is_word(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$' || b >= 128
+}
+
+/// Adds the tokens of a subtree to `out` with one spacing, leaving out comments and annotations.
+priv fn Unit.add_tokens(u: Unit, i: u64, mut out: str, mut comma: bool) {
+    let after = u.after(i)
+    let at = i
+    while at < after && at < u.len() {
+        if u.node(at) is .LineComment | .BlockComment | .Annotation {
+            at = u.after(at)
+            continue
+        }
+        let leaf = u.after(at) == at + 1
+        at += 1
+        if !leaf { continue }
+        let token = u.text(at - 1)
+        if token == "" { continue }
+        if token == "," {
+            comma = true
+            continue
+        }
+        if comma {
+            if token != ">" { out.push(", ") }
+            comma = false
+        } else if out.len() > 0 {
+            let bytes: [u8] = out
+            // `? extends T` is the one place where a word follows a sign with a blank.
+            if is_word(token.byte(0)) && (is_word(bytes[bytes.len() - 1]) || out.ends_with("?")) { out.push(" ") }
+        }
+        out.push(token)
+    }
+}
+
+/// The types as written, one after another, as a type and the dimensions written after a name; empty
+/// when there is none.
+pub fn Unit.type_text(u: Unit, type_node: Option<u64>, dimensions: Option<u64>) -> str {
+    let out = ""
+    let comma = false
+    if type_node is .Some(n) { u.add_tokens(n, mut out, mut comma) }
+    if dimensions is .Some(d) { u.add_tokens(d, mut out, mut comma) }
+    aleph.core.bounded(aleph.core.readable(out), MAX_TYPE)
+}

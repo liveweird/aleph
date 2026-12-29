@@ -12,14 +12,15 @@ PARSER_TEST_IMAGE ?= aleph-parser-test
 # Its tests run under what docker-compose.yaml gives the worker that will run it.
 AS_WORKER := --network none --cap-drop ALL --security-opt no-new-privileges:true --read-only --pids-limit 256 \
 	--user 10001 --tmpfs /tmp:exec,mode=1777
-PARSER_LANGUAGES := kotlin typescript tsx
+PARSER_LANGUAGES := java kotlin typescript tsx
 # Their golden streams, written or compared by a container that sees only the parser's tests and the
 # corpora the plugins are tested on.
 GOLDEN = docker run --rm --network none --user $(DEV_UID) -v "$(CURDIR)/tools/aleph-syntax/tests:/tests$(1)" \
+	-v "$(CURDIR)/server/pkg/aleph/lang/java/testdata:/java$(1)" \
 	-v "$(CURDIR)/server/pkg/aleph/lang/kotlin/testdata:/kotlin$(1)" \
 	-v "$(CURDIR)/server/pkg/aleph/lang/typescript/testdata:/typescript$(1)" $(PARSER_IMAGE) sh -c \
-	'for one in kotlin:/tests kotlin:/kotlin typescript:/tests/typescript typescript:/typescript/typescript \
-		tsx:/tests/tsx tsx:/typescript/tsx; do \
+	'for one in java:/tests/java java:/java kotlin:/tests kotlin:/kotlin typescript:/tests/typescript \
+		typescript:/typescript/typescript tsx:/tests/tsx tsx:/typescript/tsx; do \
 		sh /tests/golden.sh $(2) /opt/aleph-syntax/out/parse-$${one%%:*} $${one\#*:} || exit 1; done'
 # The data about common libraries that the Kotlin plugin is told, read from the jars pinned in one
 # file. The first container downloads what is missing into build/ and has a network; the second

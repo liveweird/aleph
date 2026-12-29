@@ -16,6 +16,10 @@ priv fn print_of(source: str, rows: [(u64, str, str)]) -> Fingerprint { print_wi
 
 /// The same, with the rows that write a declaration: the row, counted from 1, and the declaration.
 priv fn print_with(source: str, rows: [(u64, str, str)], writes: [(u64, u64)]) -> Fingerprint {
+    print_in(toy_words(), source, rows, writes)
+}
+
+priv fn print_in(move words: ChangeWords, source: str, rows: [(u64, str, str)], writes: [(u64, u64)]) -> Fingerprint {
     let starts: Vec<u64> = []
     let ends: Vec<u64> = []
     let at: u64 = 0
@@ -53,7 +57,7 @@ priv fn print_with(source: str, rows: [(u64, str, str)], writes: [(u64, u64)]) -
     stream.push("E\t1\tok\t${rows.len() + 1}\t0\nZ\t1\n")
     let outcome = read_in(stream, std.u64.MAX)
     assert outcome.problem == .None
-    let symbols = match ChangeSymbols.new(outcome.reader.grammar, toy_words(), empty_plugin()) { .Ok(s) => s, .Err(_) => ChangeSymbols { roles: [], categories: std.BTreeMap.new() } }
+    let symbols = match ChangeSymbols.new(outcome.reader.grammar, words, empty_plugin()) { .Ok(s) => s, .Err(_) => ChangeSymbols { roles: [], categories: std.BTreeMap.new() } }
     let written = DeclaredNodes { declarations: [], nodes: std.BTreeMap.new() }
     for (row, declaration) in writes {
         written.nodes.insert(row, declaration)
@@ -121,6 +125,27 @@ test "what no node covers counts, and blanks only where they say something" {
     assert differ(print_of("a b ", plain), print_of("a b ;", plain)) == "more"
 }
 
+/// `def type name`, where the type is a name too.
+priv fn typed(move words: ChangeWords, type_name: str, name: str) -> Fingerprint {
+    print_in(words, "def $type_name $name", [
+        (1, "declaration", "*"), (2, "word", "def"), (2, "call", type_name.clone()), (2, "name", name.clone()),
+    ], [(1, 0)])
+}
+
+priv fn typed_words(move declaring: Vec<str>) -> ChangeWords {
+    ChangeWords { comments: ["comment"], imports: ["import"], names: ["name", "call"], declares: ["declaration"], verbatim: ["text"], declaring }
+}
+
+test "a type written before a name is not what is declared, where the grammar says which leaf can be" {
+    let first = typed(typed_words(["name"]), "Text", "total")
+    assert first.declared.contains("total") && first.declared.len() == 1
+    // Its own code leaves out the name and not the type.
+    assert typed(typed_words(["name"]), "Text", "sum").pieces == [first.pieces[0].clone()]
+    assert typed(typed_words(["name"]), "Count", "total").pieces[0].code != first.pieces[0].code
+    // Without the list, the first name of the node is taken.
+    assert typed(typed_words([]), "Text", "total").declared.contains("Text")
+}
+
 test "the same text in another structure is another program" {
     let flat: [(u64, str, str); 3] = [(1, "block", "*"), (2, "word", "a"), (1, "word", "b")]
     let deep: [(u64, str, str); 3] = [(1, "block", "*"), (2, "word", "a"), (2, "word", "b")]
@@ -132,6 +157,9 @@ test "a grammar without a name that is needed is refused, and a tree of another 
     words.names = ["name", "nowhere"]
     let outcome = read("F\t1\t0\nN\t0\t1\t0\t0\t0\t0\nE\t1\tok\t1\t0\nZ\t1\n")
     assert ChangeSymbols.new(outcome.reader.grammar, words, empty_plugin()) is .Err(_)
+    let declaring = toy_words()
+    declaring.declaring = ["nowhere"]
+    assert ChangeSymbols.new(outcome.reader.grammar, declaring, empty_plugin()) is .Err(_)
     assert fingerprint(ChangeSymbols { roles: [], categories: std.BTreeMap.new() }, "text", empty_tree(1, 3), DeclaredNodes { declarations: [], nodes: std.BTreeMap.new() }) is .None
     assert fingerprint(ChangeSymbols { roles: [], categories: std.BTreeMap.new() }, "", empty_tree(1, 0), DeclaredNodes { declarations: [], nodes: std.BTreeMap.new() }) is .Some(_)
 }
