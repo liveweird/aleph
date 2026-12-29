@@ -10,6 +10,40 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    version: "0.13.0",
+    date: "2026-12-29",
+    en: `**Aleph reads Java, also side by side with Kotlin**
+
+- **Java projects can be indexed.** Aleph reads classes, interfaces, records, enums, annotations, methods and fields,
+  and takes modules from Maven as well as from Gradle.
+- **Names in Java become dependencies**: calls, created objects, fields read and written, types, annotations and more.
+  Values are followed through lists, maps, streams and lambdas, as in \`orders.forEach(o -> o.ship())\`.
+- **Java and Kotlin are linked both ways.** A getter called from Java leads to the Kotlin property, and
+  \`order.total\` in Kotlin leads to \`getTotal()\` in Java.
+- **Certain means certain.** Where several declarations could be meant, Aleph lists them as possible instead of picking one.
+  Code that Lombok and similar tools generate is not read yet, so such a call leads to the type at most.
+- **Kotlin is read more precisely**: extension functions declared inside a function are found, and so are the key and value
+  of a \`Map<*, *>\`.
+
+Projects need to be indexed again to get the new links. The first new index reads the whole history once more, so it takes
+longer than usual.`,
+    pl: `**Aleph czyta Javę, także obok Kotlina**
+
+- **Można indeksować projekty w Javie.** Aleph czyta klasy, interfejsy, rekordy, enumy, adnotacje, metody i pola,
+  a moduły bierze z Mavena tak samo jak z Gradle'a.
+- **Nazwy w Javie stają się zależnościami**: wywołania, tworzone obiekty, odczyty i zapisy pól, typy, adnotacje i inne.
+  Aleph podąża za wartościami przez listy, mapy, strumienie i lambdy, jak w \`orders.forEach(o -> o.ship())\`.
+- **Java i Kotlin są połączone w obie strony.** Getter wywołany w Javie prowadzi do właściwości w Kotlinie,
+  a \`order.total\` w Kotlinie prowadzi do \`getTotal()\` w Javie.
+- **Pewne znaczy pewne.** Gdy może chodzić o kilka deklaracji, Aleph pokazuje je jako możliwe, zamiast wybierać jedną.
+  Kodu generowanego przez Lomboka i podobne narzędzia jeszcze nie czyta, więc takie wywołanie prowadzi najwyżej do typu.
+- **Kotlin jest czytany dokładniej**: Aleph znajduje funkcje rozszerzające zadeklarowane wewnątrz innej funkcji oraz klucz
+  i wartość \`Map<*, *>\`.
+
+Projekty trzeba zindeksować ponownie, żeby pojawiły się nowe linki. Pierwsze nowe indeksowanie czyta jeszcze raz całą
+historię, więc trwa dłużej niż zwykle.`,
+  },
+  {
     version: "0.12.0",
     date: "2026-12-29",
     en: `**See who uses the fields and methods of your TypeScript types**
