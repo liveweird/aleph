@@ -106,7 +106,7 @@ priv fn Resolver.type_from(mut r: Resolver, move first: Meant, parts: Vec<str>, 
     if !meant.is_sure() { return nothing_meant(.ReceiverUnknown) }
     let followed = match meant.found[0] {
         .Whole(element) => r.known.is_type(element),
-        .Within(_) => false,
+        .Within(_) | .OfOutside(_, _) => false,
         .Package(_, held) => if held is .Some(holder) {
             !has_arguments && holder != "default" && !holder.contains(".")
         } else {
@@ -116,8 +116,9 @@ priv fn Resolver.type_from(mut r: Resolver, move first: Meant, parts: Vec<str>, 
     if followed { meant } else { nothing_meant(.ReceiverUnknown) }
 }
 
-/// A member of a value of a type: the member the type declares, or for a type from outside one level into it. A
-/// type that does not declare the name may have it from another, so nothing is said. An alias of a name is
+/// A member of a value of a type: the member the type declares, or for a type from outside something the type
+/// holds, without a claim of what. A type of the repository that does not declare the name may have it from
+/// another, so nothing is said. An alias of a name is
 /// followed to what it names. A name that an object type writes is something within its alias.
 fn Resolver.member_of_value(mut r: Resolver, of: Meant, name: str) -> Meant {
     let at = of.clone_meant()
@@ -139,12 +140,9 @@ fn Resolver.member_of_value(mut r: Resolver, of: Meant, name: str) -> Meant {
                     r.known.instance_members(element, name)
                 }
             },
-            .Within(_) => [],
-            .Package(package, held) => if held is .Some(holder) {
-                [.Package(package.clone(), .Some("$holder.$name"))]
-            } else {
-                []
-            },
+            .Within(_) | .OfOutside(_, _) => [],
+            // The code may have narrowed the value, so the type need not hold the name.
+            .Package(package, held) => if held is .Some(holder) { [.OfOutside(package.clone(), holder.clone())] } else { [] },
         }
         if found.len() == 0 { break }
         return doubted_where(only(found), doubt)

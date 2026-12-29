@@ -756,8 +756,31 @@ priv fn Finder.read_access(mut f: Finder, unit: Unit, node: u64, frame: Frame, m
     if name == "" { return }
     let term = f.term_of(unit, node, frame, mut facts)
     let before = facts.terms[term].of ?? term
-    if !f.is_rooted(.Some(before)) && !(role is .Call | .Create | .Render | .Annotate | .Extend) { return }
+    let is_call = role is .Call | .Create | .Render | .Annotate | .Extend
+    if !is_call && !follows_a_name(facts, before) && !f.starts_shown(unit, node) { return }
     add_use(unit, parts[parts.len() - 1], role, name, term, frame, mut facts)
+}
+
+/// Whether the term is a name of the file or an import, `this` or `super`, also one that is tested.
+priv fn follows_a_name(facts: aleph.core.FileFacts, term: u64) -> bool {
+    let at = term
+    if facts.terms[at].sort == .Either { at = facts.terms[at].of ?? at }
+    facts.terms[at].sort is .Name | .Local | .This | .Super
+}
+
+/// Whether the chain of the value starts where the file shows a type: at a cast, at `new`, or at a parameter or
+/// variable of a body whose value can be followed.
+priv fn Finder.starts_shown(f: Finder, unit: Unit, node: u64) -> bool {
+    let at = node
+    loop {
+        // The term of both is rooted only where the type they name can be followed.
+        if unit.node(at) is .New | .AsExpression { return f.is_rooted(f.terms.get_cloned(at)) }
+        let .Some(inner) = built_on(unit, at) else { break }
+        at = inner
+    }
+    if unit.node(at) != .Name { return false }
+    let name = unit.name(at)
+    f.found(name) is .Local && f.is_rooted(f.held(name))
 }
 
 /// The kinds a use has when it names a callable, a type and a value.

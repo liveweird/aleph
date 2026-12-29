@@ -165,3 +165,17 @@ export function defaults(line: Line, { open = line.order }: { open?: Order }) {
     order.id;
     open.id;
 }
+
+export function told(state: State, loose: unknown) {
+    kept.customer.name;
+    state.first.customer.name;
+    new Store().current.id;
+    (loose as State).first.total;
+    (loose as any).first.total;
+    const latest = kept.customer;
+    latest.name.length;
+    const other = loose;
+    other.first.total;
+    this.state.items;
+    kept!.customer;
+}

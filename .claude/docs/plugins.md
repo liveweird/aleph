@@ -626,13 +626,14 @@ type of the value is followed, as below, and is `ReceiverUnknown` elsewhere.
   unknown, and so is a name that another block binds again.
 - `T` is looked up in the file that writes it, never in the one that uses the value, as the dependency on the type is,
   through files that hand it on. Two declarations of one name, two files that fit one specifier and a cut search say
-  nothing. A type parameter, a type
-  declared in a body and the types TypeScript computes, such as `Partial` or `Record`, are not followed.
+  nothing. A type parameter, a type declared in a body and the types TypeScript computes, such as `Partial` or `Record`,
+  are not followed.
 - The target is the member that the class or interface declares, of its instances only, as `Exact`. A name it does not
   declare stays `ReceiverUnknown`, because it may be inherited. The type arguments of `X<A>` are not applied.
-- A member of a type from outside is outside, one level deep: `when.getTime()` of a `Date` is `globalThis::Date.getTime`.
-  Where the type is written with arguments nothing is said, since the type may be computed from them, and so for a type
-  that is the default or the whole of a package.
+- What is asked of a value of a type from outside is a dependency on the type, as `External`: `when.getTime()` of a `Date`
+  ends at `globalThis::Date`. No member is named, since the code may have narrowed the value, and what it gives is
+  unknown. Where the type is written with arguments nothing is said, since the type may be computed from them, and so for
+  a type that is the default or the whole of a package. It is not `Container`, which the core keeps for the repository.
 - A name or a path that the file tests with `instanceof` anywhere can hold a type below the written one, so what is asked
   of it is a `Candidate`.
 - A result that is not written is not followed, and neither is that of a function or method that writes further forms of
@@ -641,9 +642,10 @@ type of the value is followed, as below, and is `ReceiverUnknown` elsewhere.
 - A name taken apart with a default, where no type is written for the whole, can hold what the default gives, so what is
   asked of it is a `Candidate`. A pattern inside a pattern, what is left over and the items of a list give nothing.
 
-A read or a write of a member is a reference where its chain starts at a name of the file or an import, at `this`, or at a
-local whose type the file shows, however long the chain. A member of a local of which nothing is shown is a reference
-only where it is called.
+A read or a write of a member is a reference directly after a name of the file or an import, `this` or `super`. A longer
+chain is one only where it starts at a cast, at `new` or at a parameter or variable of a body whose type the file shows:
+a written type, or for a `const` a value that can be followed. Every other member is a reference only where it is
+called.
 
 Following names may take 10,000 steps for one reference and 2 million for one file. Each type and member looked up for a
 value counts a step of the file, and past the bound such a reference is `TooMany`.
@@ -900,8 +902,9 @@ derived from.
 | Kotlin receiver of a function type that a library of the repository declares | the written type | Members of the receiver | A DSL from outside gives no receiver |
 | Kotlin function passed to a function from outside | none | Members of the types around are candidates in it | Whether it has a receiver, and what that has |
 | Kotlin overloads that only the second argument or a later one tells apart | `kotlin.function` | Candidates, or the holder | The types of further arguments are not compared |
-| TypeScript value whose type no file writes, a list, a promise or a computed type | none | A call is an unresolved receiver; a read is told only where its chain starts at a name | Nothing is inferred. It is much of what a file calls: tests and `map` |
+| TypeScript value whose type no file writes, a list, a promise or a computed type | none | A call is an unresolved receiver; a read is told only directly after a name, `this` or `super`, or after a local of which something is shown | Nothing is inferred. It is much of what a file calls: tests and `map` |
 | TypeScript field of an object type (`type A = { b: B }`) | none | Something inside the alias, as `Container` | The field; an object type writes no elements |
+| TypeScript member of a value of a type from outside | none | A dependency on the type | Which member, and whether the type has it |
 | TypeScript type guard (`isCircle(shape)`) | none | The member of the written type, as certain | A call does not show that it narrows |
 | TypeScript global interface that the repository adds to (`declare global`) | none | A member outside | The declaration in the repository |
 | TypeScript inherited member (`this.run()` of a base class) | none | An unresolved receiver | `extends` is not followed |

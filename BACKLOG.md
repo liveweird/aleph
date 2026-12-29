@@ -62,6 +62,9 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ### TypeScript and JavaScript
 
+- [new] **Tell fewer reads that cannot be answered.** `typed.text.length` is told and stays unknown, since `text` has a
+  written type that is not followed, a primitive or a list. The language does not see the type of a member that another
+  file writes, so this needs the core to know it.
 - [new] **Follow lists and promises.** `T[]`, `Array<T>`, `for..of`, an index, the functions passed to `map` and
   `filter`, `await` and `Promise<T>` give no type. `await` needs a term of its own in the core, the passed functions
   need rules for the library.
