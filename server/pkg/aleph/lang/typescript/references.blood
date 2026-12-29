@@ -345,6 +345,7 @@ priv fn Finder.first_term(mut f: Finder, unit: Unit, node: u64, frame: Frame, mu
 /// it is given. A use above in the text does not know it.
 priv fn Finder.note_local(mut f: Finder, unit: Unit, node: u64, frame: Frame, mut facts: aleph.core.FileFacts) {
     let .Some(name) = named_of(unit, node) else { return }
+    if unit.node(name) == .ObjectPattern { return f.note_parts(unit, node, name, frame, mut facts) }
     if unit.node(name) != .Name { return }
     let .Some(binding) = f.names.made.get_cloned(name) else { return }
     if unit.child(node, .TypeAnnotation) is .Some(annotation) {
@@ -358,6 +359,104 @@ priv fn Finder.note_local(mut f: Finder, unit: Unit, node: u64, frame: Frame, mu
     let given = f.term_of(unit, value, frame, mut facts)
     let term = f.doubted(unit, value, given, mut facts)
     let _ = f.locals.insert(binding, term)
+}
+
+/// The values an object type writes, each with its written type. A method has none that is followed.
+priv fn Finder.fields_of(f: Finder, unit: Unit, object: u64, mut facts: aleph.core.FileFacts) -> Vec<aleph.core.ParameterShape> {
+    let out: Vec<aleph.core.ParameterShape> = []
+    for c in unit.children(object) {
+        if out.len() >= MAX_LISTED { break }
+        if !(unit.node(c) is .PropertySignature | .MethodSignature) { continue }
+        let name = unit.own_name(c)
+        if name == "" { continue }
+        let type_ref: Option<u64> = if unit.node(c) == .PropertySignature { f.annotation_of(unit, c, mut facts) } else { .None }
+        out.push(aleph.core.ParameterShape { name, type_ref, has_default: false, is_variadic: false })
+    }
+    out
+}
+
+/// A name that a pattern takes from a value: under which name of the whole, and the node that binds it.
+priv struct PatternName {
+    key: str,
+    name: u64,
+    has_default: bool,
+}
+
+/// The names that stand directly in `{ a, b: c, d = e }`. A nested pattern and what is left over give none.
+priv fn pattern_names(unit: Unit, pattern: u64) -> Vec<PatternName> {
+    let out: Vec<PatternName> = []
+    for c in unit.children(pattern) {
+        match unit.node(c) {
+            .ShorthandPattern => out.push(PatternName { key: unit.name(c), name: c, has_default: false }),
+            // `d = e`.
+            .DefaultPattern => {
+                if part(unit, c, 0) is .Some(first) && unit.node(first) == .ShorthandPattern {
+                    out.push(PatternName { key: unit.name(first), name: first, has_default: true })
+                }
+            },
+            // `b: c` and `b: c = e`.
+            .PairPattern => {
+                let parts = unit.children(c)
+                if parts.len() < 3 || !(unit.node(parts[0]) is .PropertyName | .Text) { continue }
+                let value = parts[parts.len() - 1]
+                let has_default = unit.node(value) == .DefaultPattern
+                if has_default { value = part(unit, value, 0) ?? value }
+                if unit.node(value) == .Name { out.push(PatternName { key: unit.name(parts[0]), name: value, has_default }) }
+            },
+            _ => {},
+        }
+    }
+    out
+}
+
+/// Keeps what each name of `{ a, b }` holds: the member of the whole, whose type the parameter or the constant
+/// shows. Where the parameter writes an object type, the name has the type written for it there.
+priv fn Finder.note_parts(
+    mut f: Finder, unit: Unit, node: u64, pattern: u64, frame: Frame, mut facts: aleph.core.FileFacts,
+) {
+    let annotation = unit.child(node, .TypeAnnotation)
+    let inline: Option<u64> = .None
+    if annotation is .Some(written) && part(unit, written, 1) is .Some(given) && unit.node(given) == .ObjectType {
+        inline = .Some(given)
+    }
+    // The properties of the object type, by name.
+    let fields: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    if inline is .Some(object) {
+        for c in unit.children(object) {
+            if unit.node(c) == .PropertySignature { fields.insert(unit.own_name(c), c) }
+        }
+    }
+    let whole: Option<u64> = .None
+    // The path of the constant taken apart, where the file may test a part of it.
+    let path = ""
+    // Where no type is written for the whole, a default can be of another type than the value it stands for.
+    let takes_defaults_type = annotation is .None
+    if inline is .None {
+        if annotation is .Some(written) {
+            let .Some(named) = f.written_type(unit, written, mut facts) else { return }
+            whole = .Some(f.typed(mut facts, named))
+        } else {
+            if unit.node(node) != .Declarator || !unit.has(f.names.parents[node], .ConstWord) { return }
+            let .Some(value) = initial_value(unit, node) else { return }
+            let given = f.term_of(unit, value, frame, mut facts)
+            whole = .Some(f.doubted(unit, value, given, mut facts))
+            if f.tested.len() > 0 && unit.length(value) <= MAX_NAME { path = path_of(unit, value) }
+        }
+    }
+    for one in pattern_names(unit, pattern) {
+        let .Some(binding) = f.names.made.get_cloned(one.name) else { continue }
+        let term: u64 = if inline is .Some(_) {
+            let .Some(field) = fields.get_cloned(one.key) else { continue }
+            let .Some(written) = f.annotation_of(unit, field, mut facts) else { continue }
+            f.typed(mut facts, written)
+        } else {
+            let member = f.add_term(mut facts, .Member, one.key, whole, .None)
+            // `a.b` that is tested is as much in doubt when it is taken from `a`.
+            let is_doubted = (one.has_default && takes_defaults_type) || (path != "" && f.tested.contains("$path.${one.key}"))
+            if is_doubted { f.either(member, mut facts) } else { member }
+        }
+        let _ = f.locals.insert(binding, term)
+    }
 }
 
 /// What a parameter or a variable writes where its name stands.
@@ -512,6 +611,11 @@ priv fn Finder.is_tested(f: Finder, unit: Unit, node: u64) -> bool {
 /// The term of a value taken from the node: in doubt where the file tests it.
 priv fn Finder.doubted(mut f: Finder, unit: Unit, node: u64, term: u64, mut facts: aleph.core.FileFacts) -> u64 {
     if facts.terms[term].sort == .Either || !f.is_tested(unit, node) { return term }
+    f.either(term, mut facts)
+}
+
+/// The value of the term, or one of a type that is not shown.
+priv fn Finder.either(mut f: Finder, term: u64, mut facts: aleph.core.FileFacts) -> u64 {
     let other = f.add_term(mut facts, .Unknown, "", .None, .None)
     let out = f.add_term(mut facts, .Either, "", .Some(term), .None)
     facts.terms[out].other = .Some(other)
@@ -538,7 +642,10 @@ priv fn Finder.note_overloads(mut f: Finder, unit: Unit, nodes: std.BTreeMap<u64
 priv fn Finder.note_written(mut f: Finder, unit: Unit, node: u64, declared: u64, mut facts: aleph.core.FileFacts) {
     if declared >= facts.shapes.len() || facts.shapes[declared].result is .Some(_) { return }
     let kind = facts.declarations[declared].kind.clone()
-    let written: Option<u64> = if kind == "typescript.variable" {
+    let written: Option<u64> = if kind == TYPE_ALIAS && initial_value(unit, node) is .Some(aliased) && unit.node(aliased) == .ObjectType {
+        facts.shapes[declared].fields = f.fields_of(unit, aliased, mut facts)
+        .None
+    } else if kind == "typescript.variable" {
         // The type of a pattern is that of the whole, not of one name in it.
         if unit.node(node) == .Declarator && named_of(unit, node) is .Some(name) && unit.node(name) == .Name {
             f.annotation_of(unit, node, mut facts)

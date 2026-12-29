@@ -38,13 +38,15 @@ struct Elements {
     /// The written type of a value or of a callable's result, or what an alias stands for, by the element.
     priv written: std.BTreeMap<u64, Written>,
     priv aliases: std.BTreeSet<u64>,
+    /// The names an alias of an object type writes, by its element and the name, each with its written type.
+    priv fields: std.BTreeMap<str, Option<Written>>,
 }
 
 fn elements_of(plugins: [aleph.core.Plugin], elements: [aleph.core.Element]) -> Elements {
     let categories = aleph.core.categories_of(plugins)
     let out = Elements {
         sides: [], of_instances: [], members: std.BTreeMap.new(), files: std.BTreeMap.new(), written: std.BTreeMap.new(),
-        aliases: std.BTreeSet.new(),
+        aliases: std.BTreeSet.new(), fields: std.BTreeMap.new(),
     }
     for i in 0..elements.len() {
         out.sides.push(match categories.get_cloned(elements[i].kind) {
@@ -81,7 +83,24 @@ fn Elements.is_alias(e: Elements, element: u64) -> bool { e.aliases.contains(ele
 /// The written type of the element, if it has one.
 fn Elements.written_at(e: Elements, element: u64) -> Option<Written> {
     let .Some(written) = e.written.get_view(element) else { return .None }
-    .Some(Written { file: written.file, name: written.name.clone(), has_arguments: written.has_arguments })
+    .Some(written.clone_written())
+}
+
+fn Written.clone_written(w: Written) -> Written {
+    Written { file: w.file, name: w.name.clone(), has_arguments: w.has_arguments }
+}
+
+fn Elements.add_field(mut e: Elements, element: u64, name: str, move written: Option<Written>) {
+    let _ = e.fields.insert("$element $name", written)
+}
+
+fn Elements.has_field(e: Elements, element: u64, name: str) -> bool { e.fields.contains("$element $name") }
+
+/// The written type of a field of an alias, if it has one.
+fn Elements.field_written_at(e: Elements, element: u64, name: str) -> Option<Written> {
+    let .Some(field) = e.fields.get_view("$element $name") else { return .None }
+    let .Some(written) = field else { return .None }
+    .Some(written.clone_written())
 }
 
 fn Elements.is_value(e: Elements, element: u64) -> bool { e.side(element) is .Value }

@@ -121,6 +121,14 @@ priv fn add_offers(mut file: SourceFile, exports: [aleph.core.Export], declarati
     }
 }
 
+/// A written type of the outline of the file that is to stand at `file` in the table.
+priv fn written_in(outline: aleph.core.FileFacts, type_ref: Option<u64>, file: u64) -> Option<Written> {
+    let .Some(at) = type_ref else { return .None }
+    if at >= outline.types.len() || outline.types[at].sort != .Named { return .None }
+    let has_arguments = outline.types[at].arguments.len() > 0
+    .Some(Written { file, name: outline.types[at].name.clone(), has_arguments })
+}
+
 /// Builds the table of what every file imports and offers, letting go of each file's outline as it
 /// is entered. `files` and `outlines` are those `assemble` took and returned, in the same order;
 /// `elements` are those it made.
@@ -172,10 +180,13 @@ pub fn Resolver.build(
             let declared = places[place].declarations[i]
             if one.shapes[i].is_contract || one.shapes[i].is_alias { r.known.only_a_type(declared) }
             if one.shapes[i].is_alias { r.known.add_alias(declared) }
-            let .Some(written) = one.shapes[i].result else { continue }
-            if written >= one.types.len() || one.types[written].sort != .Named { continue }
-            let has_arguments = one.types[written].arguments.len() > 0
-            r.known.add_written(declared, Written { file: r.files.len(), name: one.types[written].name.clone(), has_arguments })
+            for field in 0..one.shapes[i].fields.len() {
+                let written = written_in(one, one.shapes[i].fields[field].type_ref, r.files.len())
+                r.known.add_field(declared, one.shapes[i].fields[field].name, written)
+            }
+            if written_in(one, one.shapes[i].result, r.files.len()) is .Some(written) {
+                r.known.add_written(declared, written)
+            }
         }
         let file = SourceFile {
             path: one.path.clone(), element, whole: one.status is .Parsed, declarations: places[place].declarations.clone(),
@@ -203,7 +214,7 @@ pub fn Resolver.take_external_elements(mut r: Resolver) -> Vec<aleph.core.Elemen
 enum Target {
     /// A declaration, or a file as a whole.
     Whole(u64)
-    /// Something this file holds without a declaration.
+    /// Something a file or a type holds without a declaration.
     Within(u64)
     /// In a package from outside: the package and the name in it, or none for the package.
     Package(str, Option<str>)

@@ -619,6 +619,8 @@ type of the value is followed, as below, and is `ReceiverUnknown` elsewhere.
 | A variable of the file, a property, a parameter that is a property, a getter, with a written type | That type |
 | A call of a function or a method with a written result | That type |
 | A value of an alias of a name, `type A = B` | That of `B`, through at most 8 aliases |
+| A name that an alias writes as an object type, `type A = { b: B }` | `b` is something inside `A`, so `Container`; its value has the type `B` |
+| A name taken apart, `({ a }: T)` or `const { a } = x`, also as `a: b` | That of the member `a` of `T` or of `x`. Where the parameter writes an object type, the type written there |
 
 - The language keeps what each local holds as a term, made where the declaration stands. A use above it in the text is
   unknown, and so is a name that another block binds again.
@@ -634,7 +636,10 @@ type of the value is followed, as below, and is `ReceiverUnknown` elsewhere.
 - A name or a path that the file tests with `instanceof` anywhere can hold a type below the written one, so what is asked
   of it is a `Candidate`.
 - A result that is not written is not followed, and neither is that of a function or method that writes further forms of
-  its head: one of them may give a type below the one the body writes.
+  its head: one of them may give a type below the one the body writes. A method that an object type writes has no
+  result that is followed.
+- A name taken apart with a default, where no type is written for the whole, can hold what the default gives, so what is
+  asked of it is a `Candidate`. A pattern inside a pattern, what is left over and the items of a list give nothing.
 
 A read or a write of a member is a reference where its chain starts at a name of the file or an import, at `this`, or at a
 local whose type the file shows, however long the chain. A member of a local of which nothing is shown is a reference
@@ -896,6 +901,7 @@ derived from.
 | Kotlin function passed to a function from outside | none | Members of the types around are candidates in it | Whether it has a receiver, and what that has |
 | Kotlin overloads that only the second argument or a later one tells apart | `kotlin.function` | Candidates, or the holder | The types of further arguments are not compared |
 | TypeScript value whose type no file writes, a list, a promise or a computed type | none | A call is an unresolved receiver; a read is told only where its chain starts at a name | Nothing is inferred. It is much of what a file calls: tests and `map` |
+| TypeScript field of an object type (`type A = { b: B }`) | none | Something inside the alias, as `Container` | The field; an object type writes no elements |
 | TypeScript type guard (`isCircle(shape)`) | none | The member of the written type, as certain | A call does not show that it narrows |
 | TypeScript global interface that the repository adds to (`declare global`) | none | A member outside | The declaration in the repository |
 | TypeScript inherited member (`this.run()` of a base class) | none | An unresolved receiver | `extends` is not followed |

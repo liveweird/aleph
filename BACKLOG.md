@@ -62,9 +62,16 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ### TypeScript and JavaScript
 
-- [new] **Follow more of the written types of values.** Written types of parameters, locals and declarations, written
-  results, casts, `new X()` and aliases of a name are followed. Not followed: a value taken apart, as
-  `({ order }: Props)`, and a field of an object type.
+- [new] **Follow lists and promises.** `T[]`, `Array<T>`, `for..of`, an index, the functions passed to `map` and
+  `filter`, `await` and `Promise<T>` give no type. `await` needs a term of its own in the core, the passed functions
+  need rules for the library.
+- [new] **Follow the types TypeScript computes.** Unions of two types, intersections, `Partial`, `Pick`, `Omit`,
+  `Record`, `ReturnType`, `typeof`, tuples and function types say nothing.
+- [new] **Follow primitives and bounds.** `string` is not looked up as `String`, and a member of a value of a type
+  parameter is not looked up in its bound.
+- [new] **Follow the types that are still left out.** A type declared in a body, a result that is not written, a `const`
+  of a file without a written type, `let x = new X()`, the generics of libraries (`useState<Order>()`), a method that an
+  object type writes and a pattern inside a pattern.
 - [new] **Make the functions of an object elements.** `const api = { load() {} }` is one value today, with all the code of
   its functions. So is an object type: its fields are no elements.
 - [new] **See through `memo`, `forwardRef` and `lazy`.** The component they wrap is a value, so its code is not among the

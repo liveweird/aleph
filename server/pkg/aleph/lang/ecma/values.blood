@@ -23,6 +23,11 @@ fn Resolver.type_of_term(mut r: Resolver, facts: aleph.core.FileFacts, at: u64, 
         },
         // A value that is declared has the type its declaration writes.
         .Name | .Local | .Member => {
+            // Only an object type holds something under a name without a declaration that has a type.
+            if facts.terms[at].sort == .Member && names.terms[at].held_by() is .Some(holder) {
+                let written = r.type_of_written(r.known.field_written_at(holder, facts.terms[at].name))
+                return doubted_where(written, names.terms[at].ambiguous)
+            }
             let .Some(element) = names.terms[at].element() else { return nothing_meant(.ReceiverUnknown) }
             if !r.known.is_value(element) { return nothing_meant(.ReceiverUnknown) }
             let written = r.written_of(element)
@@ -57,6 +62,15 @@ priv fn Meant.element(m: Meant) -> Option<u64> {
     }
 }
 
+/// The one element that holds what was found without a declaration, if that is what was found.
+priv fn Meant.held_by(m: Meant) -> Option<u64> {
+    if m.missed is .Some(_) || m.found.len() != 1 || m.cut { return .None }
+    match m.found[0] {
+        .Within(element) => .Some(element),
+        _ => .None,
+    }
+}
+
 priv fn doubted_where(move of: Meant, doubt: bool) -> Meant {
     if doubt { of.ambiguous = true }
     of
@@ -66,12 +80,17 @@ priv fn doubted_where(move of: Meant, doubt: bool) -> Meant {
 priv fn Resolver.written_of(mut r: Resolver, element: u64) -> Meant {
     if !r.spend() { return nothing_meant(.TooMany) }
     if r.types_of.get_view(element) is .Some(known) { return known.clone_meant() }
-    let .Some(written) = r.known.written_at(element) else { return nothing_meant(.ReceiverUnknown) }
-    if written.name.len() == 0 { return nothing_meant(.ReceiverUnknown) }
-    let first = r.name_in(written.file, written.name[0], written.name.len() == 1)
-    let meant = r.type_from(first, written.name, written.has_arguments)
+    let meant = r.type_of_written(r.known.written_at(element))
     r.types_of.insert(element, meant.clone_meant())
     meant
+}
+
+/// A written type as the file that writes it means it.
+priv fn Resolver.type_of_written(mut r: Resolver, move of: Option<Written>) -> Meant {
+    let .Some(written) = of else { return nothing_meant(.ReceiverUnknown) }
+    if written.name.len() == 0 { return nothing_meant(.ReceiverUnknown) }
+    let first = r.name_in(written.file, written.name[0], written.name.len() == 1)
+    r.type_from(first, written.name, written.has_arguments)
 }
 
 /// What a written type names, when it surely names one type; `first` is what its first part means. One from
@@ -99,7 +118,7 @@ priv fn Resolver.type_from(mut r: Resolver, move first: Meant, parts: Vec<str>, 
 
 /// A member of a value of a type: the member the type declares, or for a type from outside one level into it. A
 /// type that does not declare the name may have it from another, so nothing is said. An alias of a name is
-/// followed to what it names.
+/// followed to what it names. A name that an object type writes is something within its alias.
 fn Resolver.member_of_value(mut r: Resolver, of: Meant, name: str) -> Meant {
     let at = of.clone_meant()
     let doubt = false
@@ -111,11 +130,14 @@ fn Resolver.member_of_value(mut r: Resolver, of: Meant, name: str) -> Meant {
         doubt = doubt || at.ambiguous
         let found: Vec<Target> = match at.found[0] {
             .Whole(element) => {
-                if r.known.is_alias(element) {
+                if r.known.has_field(element, name) {
+                    [.Within(element)]
+                } else if r.known.is_alias(element) {
                     at = r.written_of(element)
                     continue
+                } else {
+                    r.known.instance_members(element, name)
                 }
-                r.known.instance_members(element, name)
             },
             .Within(_) => [],
             .Package(package, held) => if held is .Some(holder) {

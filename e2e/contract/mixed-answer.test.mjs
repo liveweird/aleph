@@ -50,7 +50,8 @@ test("a dependency through a file that only hands on ends at the declaration", a
     "web/src/api/index.ts > web/src/api/orders.ts: IMPORT EXACT 2",
     // The component is rendered.
     "web/src/pages/Orders.test.tsx > web/src/pages/Orders.tsx: CALL EXACT 1, IMPORT EXACT 1",
-    // Both names come through `api/index.ts`. The type is written twice, and the function called once.
-    "web/src/pages/Orders.tsx > web/src/api/orders.ts: CALL EXACT 1, IMPORT EXACT 2, TYPE_USE EXACT 2",
+    // Both names come through `api/index.ts`. The type is written twice, the function called once, and a property
+    // of the type is read.
+    "web/src/pages/Orders.tsx > web/src/api/orders.ts: ACCESS EXACT 1, CALL EXACT 1, IMPORT EXACT 2, TYPE_USE EXACT 2",
   ]);
 });

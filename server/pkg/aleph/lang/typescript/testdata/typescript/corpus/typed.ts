@@ -124,3 +124,44 @@ export function across(many: State) {
     loadOrder().customer.name;
     many.first.note;
 }
+
+export type Line = {
+    order: Order;
+    count: number;
+    total(): Order;
+};
+
+export function byAlias(line: Line) {
+    line.order;
+    line.order.total = 2;
+    line.total().id;
+    line.missing;
+}
+
+export function row({ order, count: n }: Line, { open }: { open: Order }) {
+    order.total;
+    open.cancel("x");
+    n.toFixed();
+}
+
+export function apart(order: Order, line: Line, other: Line) {
+    const { customer, note = "" } = order;
+    customer.name;
+    const { "order": inner = order } = line;
+    inner.id;
+    const { customer: { name }, ...rest } = order;
+    rest.id;
+    name.length;
+    const [first] = other;
+    first.id;
+    if (other.order instanceof Object) {
+        const { order: narrowed } = other;
+        narrowed.total;
+    }
+}
+
+export function defaults(line: Line, { open = line.order }: { open?: Order }) {
+    const { order = new Circle() } = line;
+    order.id;
+    open.id;
+}

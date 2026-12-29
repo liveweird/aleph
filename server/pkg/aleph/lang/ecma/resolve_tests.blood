@@ -468,3 +468,45 @@ test "an alias of a name is followed through eight of them, and no further" {
         "Exact user.ts::Shape.area Exact", "Unresolved ReceiverUnknown", "Unresolved ReceiverUnknown",
     ]
 }
+
+/// Says that the head of an alias writes an object type with one name, of this type where one is given.
+priv fn toy_field(mut facts: aleph.core.FileFacts, declaration: u64, name: str, written: str) {
+    toy_writes(mut facts, declaration, written)
+    let type_ref: Option<u64> = if written == "" { .None } else { facts.shapes[declaration].result }
+    facts.shapes[declaration].result = .None
+    facts.shapes[declaration].is_alias = true
+    facts.shapes[declaration].fields = [
+        aleph.core.ParameterShape { name: name.clone(), type_ref, has_default: false, is_variadic: false },
+    ]
+}
+
+test "a name that an object type writes is held by its alias, and has the type the file of the alias means" {
+    let shapes = toy_shapes("shapes.ts")
+    let line = toy_declare(mut shapes, "toy.type", .None, "Line")
+    toy_field(mut shapes, line, "of", "Shape")
+    toy_offer(mut shapes, "Line", .Some(line), .None)
+    let bare = toy_declare(mut shapes, "toy.type", .None, "Bare")
+    toy_field(mut shapes, bare, "of", "")
+    let held = toy_declare(mut shapes, "toy.value", .None, "held")
+    toy_writes(mut shapes, held, "Line")
+    toy_offer(mut shapes, "held", .Some(held), .None)
+    let other = toy_declare(mut shapes, "toy.value", .None, "bare")
+    toy_writes(mut shapes, other, "Bare")
+    toy_offer(mut shapes, "bare", .Some(other), .None)
+    let user = toy_facts("user.ts")
+    toy_named(mut user, "./shapes", "held")
+    toy_named(mut user, "./shapes", "bare")
+    for name in ["held", "bare"] {
+        let value = toy_term(mut user, .Name, name, .None, .None)
+        let field = toy_term(mut user, .Member, "of", .Some(value), .None)
+        toy_use(mut user, .Value, field)
+        toy_member(mut user, field, "area")
+    }
+    let unwritten = toy_term(mut user, .Name, "held", .None, .None)
+    toy_member(mut user, unwritten, "missing")
+    assert rows_of_user([shapes, user]) == [
+        "Exact shapes.ts::held Exact", "Exact shapes.ts::bare Exact", "Container shapes.ts::Line Container",
+        "Exact shapes.ts::Shape.area Exact", "Container shapes.ts::Bare Container", "Unresolved ReceiverUnknown",
+        "Unresolved ReceiverUnknown",
+    ]
+}
