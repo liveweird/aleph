@@ -93,13 +93,15 @@ describe("Element drawer", () => {
     const fact = (term: string) => within(drawer).getByText(term, { selector: "dt" }).nextElementSibling;
 
     expect(within(drawer).getByText(/Its dependencies are missing/)).toBeInTheDocument();
-    for (const term of ["Depends on", "Unresolved", "References written inside"]) {
+    for (const term of ["Depends on", "Used by", "Unresolved", "References written inside"]) {
       expect(fact(term)).toHaveTextContent(/^not read$/);
     }
-    // What uses it is written elsewhere.
-    expect(fact("Used by")).toHaveTextContent(/^0$/);
     expect(await within(drawer).findByText(/Not known: the references/)).toBeInTheDocument();
     expect(within(drawer).queryByText(/No dependency on anything outside/)).not.toBeInTheDocument();
+
+    await user.click(within(drawer).getByRole("tab", { name: "Used by" }));
+    expect(await within(drawer).findByText(/Not known: nothing was found to use it/)).toBeInTheDocument();
+    expect(within(drawer).queryByText(/Nothing outside it was found/)).not.toBeInTheDocument();
 
     await user.click(within(drawer).getByRole("tab", { name: "Unresolved" }));
     expect(await within(drawer).findByText(/Not known: the references/)).toBeInTheDocument();
@@ -108,7 +110,7 @@ describe("Element drawer", () => {
     await user.click(within(drawer).getByRole("tab", { name: "Contains" }));
     const contains = await within(drawer).findByRole("list", { name: "Contains" });
     expect(contains).toHaveTextContent("Depends on: not read");
-    expect(contains).toHaveTextContent("Used by: 0");
+    expect(contains).toHaveTextContent("Used by: not read");
   });
 
   test("still shows the numbers an element has when its file's references were not read", async () => {

@@ -143,7 +143,7 @@ function Summary({ element, revision, onOpenElement }: ViewProps) {
         cols={page ? { base: 2, sm: 3, lg: 5 } : { base: 2, sm: 3 }}
         items={[
           { label: t("elements.dependsOn"), value: <CertainCount totals={element.dependsOn} computed={bound} read={read} /> },
-          { label: t("elements.usedBy"), value: <CertainCount totals={element.usedBy} computed={bound} /> },
+          { label: t("elements.usedBy"), value: <CertainCount totals={element.usedBy} computed={bound} read={read} /> },
           {
             label: t("elements.unresolved"),
             value: own(element.unresolved),
