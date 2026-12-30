@@ -1,11 +1,12 @@
 # library-data
 
-Writes what two plugins are told of code outside a repository, between the marker lines of a file of each. The rest of
+Writes what three plugins are told of code outside a repository, between the marker lines of a file of each. The rest of
 each file is written by hand.
 
 | Written | Read from |
 |---|---|
 | `server/pkg/aleph/lang/kotlin/libraries.blood` | The jars of the libraries a Kotlin repository commonly uses |
+| `server/pkg/aleph/lang/jvm/frameworks.blood` | The jars of the frameworks a Java or Kotlin repository commonly uses |
 | `server/pkg/aleph/lang/java/jdk.blood` | The JDK of the container image |
 
 What the data is for and where it stops:
@@ -20,11 +21,13 @@ It needs Docker and make, as everything here does. No gate runs it: the committe
 | File | What it holds |
 |---|---|
 | `pins.txt` | The container image, and every jar with its version and checksum |
-| `Generate.java` | Which receivers and packages are listed, of the jars and of the JDK, and how the Blood text is written |
+| `Generate.java` | Which receivers and packages are listed, of the libraries, the frameworks and the JDK, and how the Blood text is written |
 
 Two containers run, one after the other. The first downloads the jars that `build/library-data/` does not have yet from
-Maven Central and refuses one whose checksum is not the pinned one; it is the only one with a network. The second has
-none, checks the checksums again before it reads a jar, and reads the JDK it runs on. Neither creates a Docker network.
+Maven Central and refuses one whose checksum is not the pinned one; it is the only one with a network. It goes through
+all the pins before it fails, and says of each refused jar what Maven Central answered or which checksum it served, so a
+new pin is written with any checksum and corrected from the run. The second has none, checks the checksums again before
+it reads a jar, and reads the JDK it runs on. Neither creates a Docker network.
 
 A line that begins with `older` is an earlier major version whose packages have the same names. It adds to the quiet
 packages' exceptions and to the answers, so that nothing is said that holds for the newer version only. The types of
@@ -36,6 +39,30 @@ What it reads:
   import each declares anyway. Those names are read from `defaults.blood`, so run it again after changing them.
 - **Answers.** For each receiver, the members of its class and supertypes and the extension functions for them.
 - **Declared types.** The classes of the packages that a file commonly imports whole.
+
+## What it reads of the frameworks
+
+The `types` lines of `pins.txt` are jars of Jakarta, Spring, MicroProfile, Quarkus, Lombok, JUnit, Mockito and AssertJ.
+Of the packages that `FRAMEWORK_PACKAGES` in `Generate.java` lists, not of those under them, it writes the types that
+can be named from outside: public ones, and public static member types of those, under the name of their type. The class
+files are read by the generator itself, so no library that a jar builds on is needed. A member type that is of a value
+of its type, not static, is left out, as a static import does not bring it.
+
+The jars of one version are one version of their packages. A name that every version with the package (or the type) has
+is told as `types`; one that only some have, as `perhaps`. So a new version is added as further lines, never by changing
+an older one:
+
+- Beside the current release an old one, so that nothing is told as sure that only a later one has: mostly the first of
+  the oldest major that keeps the package names (Spring 5.0, Spring Boot 2.0), and of Spring also a late one of the major
+  before the current (6.2, Boot 3.5). The first releases of the majors between are not read (Spring 6.0, Spring Boot 3.0
+  and 4.0, Mockito 3 and 4, AssertJ 3.0, Quarkus 3.0, MicroProfile Config 3.0): what only those lacked is told as sure.
+- Of Lombok, the first release of the 1.18 line, which added annotations within it.
+- Of a package that the first release lacks, the first release that has it, as `junit-jupiter-api` 5.1.0 and 5.4.0 for
+  `org.junit.jupiter.api.condition` and `.io`: else only the current version would speak for it.
+- Where a later major removed types, also the last release that had them, so that they are told as `perhaps`.
+- Every version of an artifact is pinned with the same versions of the artifacts that share its packages, such as
+  `spring-boot-webmvc-test` or `io.quarkus.arc:arc` beside `quarkus-arc`. A package that two artifacts hold under two
+  version numbers has no sure name.
 
 ## What it reads of the JDK
 

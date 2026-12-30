@@ -1,0 +1,202 @@
+/// Names under imports on demand of the frameworks' packages, from the parser's stream to their
+/// meaning, with the libraries the shipped plugins tell. Every Java row was held against what javac
+/// with the pinned jars makes of the line; what it refuses is in `wild_refused.java`.
+namespace aleph.plugins
+
+priv const WILD: [str; 12] = [
+    "wild_storage", "wild_api", "wild_nested", "wild_static", "wild_tests", "wild_web", "wild_below",
+    "wild_refused", "wild_own", "wild_own_use", "wild_member", "wild_member_status",
+]
+
+/// The rows of the Java files, bound as one repository, and of the Kotlin files beside them.
+priv fn wild_rows() -> Vec<str> needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let tools = Shipped.new()
+    let names: Vec<str> = []
+    let files: Vec<aleph.core.FileFacts> = []
+    for name in WILD {
+        files.push(java_read(mut tools, name)?)
+        names.push(name.clone())
+    }
+    files.push(jvm_file(mut tools, "kotlin", "wild.kt", "app/src/main/kotlin/shop/wildkt/Wild.kt")?.facts.clone())
+    names.push("wild_kotlin")
+    files.push(jvm_file(mut tools, "kotlin", "wild_below.kt", "app/src/main/kotlin/shop/wildkt/below/Below.kt")?.facts.clone())
+    names.push("wild_kotlin_below")
+    bound_rows_of(names, files, shipped_libraries())
+}
+
+/// No link of the written name in the file is certain, and it has one.
+priv fn never_exact(rows: Vec<str>, file: str, line: str, written: str) {
+    let start = "$file | $line $written "
+    let found: u64 = 0
+    for row in rows {
+        if !row.starts_with(start) { continue }
+        assert "$row: ${row.contains(" Candidate")}" == "$row: true"
+        assert "$row: ${row.contains(" Exact")}" == "$row: false"
+        found += 1
+    }
+    assert "$start$found" == "${start}1"
+}
+
+test "a type under two imported packages is the one that one of them is listed to declare" {
+    provide { std.sys.SystemFs } {
+        let rows = wild_rows()?
+        expect_java(
+            rows, "wild_storage",
+            [
+                "9 Entity External annotated_with jakarta.persistence.Entity Exact",
+                "10 Table External annotated_with jakarta.persistence.Table Exact",
+                "11 Getter External annotated_with lombok.Getter Exact",
+                "20 Column External annotated_with jakarta.persistence.Column Exact",
+                "21 Instant External field_type java.time.Instant Exact",
+                "23 STRING External reads jakarta.persistence.EnumType.STRING Exact",
+                "26 Builder.Default External annotated_with lombok.Builder.Default Exact",
+                "28 List External field_type java.util.List Exact",
+            ],
+        )
+        expect_java(
+            rows, "wild_api",
+            [
+                "12 Path External annotated_with jakarta.ws.rs.Path Exact",
+                "14 Produces External annotated_with jakarta.ws.rs.Produces Exact",
+                "16 Inject External annotated_with jakarta.inject.Inject Exact",
+                "21 Response External return_type jakarta.ws.rs.core.Response Exact",
+                "23 status External calls jakarta.ws.rs.core.Response.status Exact",
+            ],
+        )
+        expect_java(
+            rows, "wild_tests",
+            [
+                "13 ExtendWith External annotated_with org.junit.jupiter.api.extension.ExtendWith Exact",
+                "15 Mock External annotated_with org.mockito.Mock Exact",
+                "29 ParameterizedTest External annotated_with org.junit.jupiter.params.ParameterizedTest Exact",
+                "30 ValueSource External annotated_with org.junit.jupiter.params.provider.ValueSource Exact",
+                "38 Test External annotated_with org.junit.jupiter.api.Test Exact",
+            ],
+        )
+        expect_java(
+            rows, "wild_web",
+            [
+                "10 RestController External annotated_with org.springframework.web.bind.annotation.RestController Exact",
+                "16 Value External annotated_with org.springframework.beans.factory.annotation.Value Exact",
+                "19 GetMapping External annotated_with org.springframework.web.bind.annotation.GetMapping Exact",
+                "36 Bean External annotated_with org.springframework.context.annotation.Bean Exact",
+                "44 Service External annotated_with org.springframework.stereotype.Service Exact",
+            ],
+        )
+    }
+}
+
+test "Kotlin is told the same types of the frameworks as Java" {
+    provide { std.sys.SystemFs } {
+        expect_java(
+            wild_rows()?, "wild_kotlin",
+            [
+                "8 Entity External kotlin.annotated_with jakarta.persistence.Entity Exact",
+                "13 Column External kotlin.annotated_with jakarta.persistence.Column Exact",
+                "14 NotNull External kotlin.annotated_with jakarta.validation.constraints.NotNull Exact",
+            ],
+        )
+    }
+}
+
+test "the member types of a type are what an import of all of them brings" {
+    provide { std.sys.SystemFs } {
+        let rows = wild_rows()?
+        // The package that is imported twice brings `GET` once.
+        expect_java(
+            rows, "wild_nested",
+            [
+                "9 GET External annotated_with jakarta.ws.rs.GET Exact",
+                "10 Status External return_type jakarta.ws.rs.core.Response.Status Exact",
+                "10 ResponseBuilder External parameter_type jakarta.ws.rs.core.Response.ResponseBuilder Exact",
+                "11 Status External uses_type jakarta.ws.rs.core.Response.Status Exact",
+            ],
+        )
+        expect_java(
+            rows, "wild_static",
+            [
+                "9 Status External return_type jakarta.ws.rs.core.Response.Status Exact",
+                "10 ACCEPTED External reads jakarta.ws.rs.core.Response.Status.ACCEPTED Exact",
+            ],
+        )
+    }
+}
+
+test "a name that two imported packages declare is never certain" {
+    provide { std.sys.SystemFs } {
+        let rows = wild_rows()?
+        never_exact(rows, "wild_refused", "16", "Produces")
+        never_exact(rows, "wild_refused", "17", "Value")
+        // Both have it in their later versions only.
+        never_exact(rows, "wild_refused", "18", "Timeout")
+        never_exact(rows, "wild_refused", "20", "Transactional")
+        never_exact(rows, "wild_refused", "22", "Order")
+        never_exact(rows, "wild_refused", "23", "Predicate")
+        never_exact(rows, "wild_kotlin", "17", "Timeout")
+    }
+}
+
+test "a name that only some versions of a package declare is not certain under it" {
+    provide { std.sys.SystemFs } {
+        let rows = wild_rows()?
+        never_exact(rows, "wild_storage", "31", "EnumeratedValue")
+        never_exact(rows, "wild_web", "29", "ProblemDetail")
+        never_exact(rows, "wild_kotlin", "20", "EnumeratedValue")
+    }
+}
+
+test "a type of a framework is not said to lack a member type" {
+    provide { std.sys.SystemFs } {
+        let rows = wild_rows()?
+        // `Status` is a member type of what the class takes over, and nothing says `Column` is none.
+        expect_java(rows, "wild_below", ["9 Status External field_type jakarta.ws.rs.core.Response.Status Exact"])
+        never_exact(rows, "wild_below", "8", "Column")
+        never_exact(rows, "wild_below", "10", "EntityManager")
+    }
+}
+
+test "in Java a type from outside whose member types are all listed leaves a name of a framework certain" {
+    provide { std.sys.SystemFs } {
+        expect_java(wild_rows()?, "wild_below", ["14 Column External annotated_with jakarta.persistence.Column Exact"])
+    }
+}
+
+test "a member type that only some versions of a type have is certain for neither name" {
+    provide { std.sys.SystemFs } {
+        // Not `Condition.Status`, which an old version lacks, nor the type of the package it hides.
+        never_exact(wild_rows()?, "wild_member", "8", "Status")
+    }
+}
+
+test "in Kotlin a name of a framework is not certain inside a class that takes over a type from outside" {
+    provide { std.sys.SystemFs } {
+        let rows = wild_rows()?
+        never_exact(rows, "wild_kotlin_below", "12", "Column")
+        never_exact(rows, "wild_kotlin_below", "14", "EntityManager")
+        // A type of the repository stays certain. The class around line 19 takes nothing over, and neither does what is written on the class.
+        expect_java(
+            rows, "wild_kotlin_below",
+            [
+                "13 Marker Exact kotlin.property_type shop.wildkt.below.Marker Exact",
+                "10 Entity External kotlin.annotated_with jakarta.persistence.Entity Exact",
+                "19 Column External kotlin.annotated_with jakarta.persistence.Column Exact",
+                "20 Marker Exact kotlin.property_type shop.wildkt.below.Marker Exact",
+            ],
+        )
+    }
+}
+
+test "what the package of a file declares is taken before an import of a framework's package" {
+    provide { std.sys.SystemFs } {
+        expect_java(
+            wild_rows()?, "wild_own_use",
+            [
+                "9 Id External annotated_with jakarta.persistence.Id Exact",
+                "10 Column Exact annotated_with shop.own.Column Exact",
+                "12 Table Exact field_type shop.own.Table Exact",
+            ],
+        )
+    }
+}

@@ -63,8 +63,18 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   `build-helper` adds are not followed. What is seen and not followed is counted.
 - [new] **Take a build of more than 1,000 poms.** They count among the 1,000 build files that are read, and one more
   fails the job.
-- [new] **Know what the types of Spring and Quarkus have.** As for the JDK, their member names and member types: inside a class
-  that extends one, a type of the own package is a candidate today.
+- [new] **Know what the types of Spring and Quarkus have.** As for the JDK, their member names, and that they have no other
+  member types than those listed: inside a class that extends one, a type of the own package or of a framework's import is
+  a candidate today.
+- [new] **Tell the types of more packages.** The `javax` packages of the Java EE before Jakarta, Hibernate's annotations,
+  Jackson, OpenAPI, Spring Security and the packages under the listed ones, such as `org.mockito.stubbing`, are not read,
+  so a name under two of their wildcard imports stays possible.
+- [new] **Keep a language's own names certain under an import of a framework's package.** In Kotlin, `List` in a file
+  with `import jakarta.persistence.*` is a candidate. The jars could say which of those names each package declares, as
+  they do for Ktor (`quiet`).
+- [new] **Know the classes nested in a type from outside, for Kotlin too.** Inside a Kotlin class that takes one over, such
+  a class comes before a type of the package. Nothing lists them, so the type of the package is taken as certain, and a
+  name of a framework is a candidate.
 - [new] **Call it a write when Kotlin gives a `val` its first value.** `val a: Int; init { a = 1 }` is stored as a read of `a`. In
   Java it is a write.
 - [new] **Read a value written with its whole package in Java.** `java.time.Month.MAY` without an import gives `java` as not found

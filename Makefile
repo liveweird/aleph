@@ -126,8 +126,9 @@ library-data: ## Rewrite what the plugins are told of common libraries and the J
 	$(LIBRARY_RUN) --network none -v "$(CURDIR)/build/library-data:/jars:ro" \
 		-v "$(CURDIR)/server/pkg/aleph/lang/kotlin/defaults.blood:/in/defaults.blood:ro" \
 		-v "$(CURDIR)/server/pkg/aleph/lang/kotlin/libraries.blood:/out/libraries.blood" \
+		-v "$(CURDIR)/server/pkg/aleph/lang/jvm/frameworks.blood:/out/frameworks.blood" \
 		-v "$(CURDIR)/server/pkg/aleph/lang/java/jdk.blood:/out/jdk.blood" $(LIBRARY_IMAGE) \
-		java Generate.java write pins.txt /jars /in/defaults.blood /out/libraries.blood /out/jdk.blood
+		java Generate.java write pins.txt /jars /in/defaults.blood /out/libraries.blood /out/frameworks.blood /out/jdk.blood
 
 # One container for each parser: `make -j3 test-parser` runs them side by side.
 test-parser: $(PARSER_LANGUAGES:%=test-parser-%) ## Test the parsers, as built and under AddressSanitizer and UBSan

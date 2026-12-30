@@ -156,6 +156,12 @@ the source shows still comes before a top-level name of the same spelling, which
 corrections, the care about wildcard imports from outside costs most: where a file has one of a package nothing is
 known of, `List` or `Pair` is a candidate, and so is what is called on it.
 
+**Two packages imported whole (measured).** A file that imports `lombok.*` beside `jakarta.persistence.*` does not say in
+its text which of the two `@Column` is, so both were possible: 3,801 of the 18,190 rows of annotations in one Quarkus
+project, 590 in Conductor and 102 in Apollo, before the reader was told what the packages of the common frameworks declare.
+What stays possible after that is what no listed version agrees on, and every name below a class that extends a framework's
+type, since nothing lists all that such a type has.
+
 **Asking with a query (built).** The query language ([query-language.md](query-language.md)) asks for elements by what
 they are, what is measured of them and how they depend on each other, and its result is a list or a picture. A step of a
 query and an edge of its picture read a dependency in the same way: a container stands for all inside it, and what lies
