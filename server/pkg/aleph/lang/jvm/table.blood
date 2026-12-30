@@ -80,6 +80,10 @@ struct Symbol {
     is_entry: bool,
     /// It takes members from elsewhere that no text of it lists.
     has_unwritten: bool,
+    /// Every member that is made for it and not written is known, or its name is (`Table.made_perhaps`).
+    lists_unwritten: bool,
+    /// A callable that no text declares and that gives a value of this type.
+    gives: Option<u64>,
     /// Another language calls it with one more argument, which no parameter of it shows.
     is_suspending: bool,
     /// Calling its name without arguments reads it.
@@ -186,6 +190,11 @@ pub struct Table {
     holders: std.BTreeMap<str, Group>,
     /// Some type passes its values as what they hold.
     has_content: bool,
+    /// The members that are made and not written, until their symbols are added (`add_made`); after
+    /// that by the type and the name, apart from what a file writes. And the names that may be made.
+    making: Vec<Making>,
+    made_members: std.BTreeMap<u64, std.BTreeMap<str, Group>>,
+    made_perhaps: std.BTreeMap<u64, std.BTreeSet<str>>,
     symbols: Vec<Symbol>,
     files: Vec<FileInfo>,
     packages: std.BTreeMap<str, PackageNames>,
@@ -207,7 +216,8 @@ pub fn Table.new(move libraries: Vec<aleph.core.Library>) -> Table {
         wider: std.BTreeSet.new(), closed: std.BTreeSet.new(), final_types: std.BTreeSet.new(),
         outward_names: std.BTreeMap.new(), inward_names: std.BTreeMap.new(), mixed: false,
         across: std.BTreeMap.new(), view_members: std.BTreeMap.new(), view_constructors: std.BTreeMap.new(),
-        holders: std.BTreeMap.new(), has_content: false, symbols: [], files: [],
+        holders: std.BTreeMap.new(), has_content: false, making: [], made_members: std.BTreeMap.new(),
+        made_perhaps: std.BTreeMap.new(), symbols: [], files: [],
         packages: std.BTreeMap.new(), heads: std.BTreeSet.new(), members: std.BTreeMap.new(),
         extends_invoke: false, types: [], terms: [], frames: [],
     }
@@ -361,7 +371,7 @@ priv fn blank_symbol(file: u64) -> Symbol {
         is_private: false, is_internal: false, is_package: false, is_protected: false, is_static: false,
         is_override: false, is_inner: false, is_mutable: false,
         is_contract: false, is_functional: false, is_singleton: false, is_companion: false, is_alias: false,
-        is_entry: false, has_unwritten: false, read_by_call: false, is_suspending: false, is_open: false, is_abstract: false, generated: .None,
+        is_entry: false, has_unwritten: false, lists_unwritten: false, gives: .None, read_by_call: false, is_suspending: false, is_open: false, is_abstract: false, generated: .None,
         passes_content: false, is_restated: false, view: .None,
     }
 }
@@ -567,6 +577,8 @@ priv fn describe(
     t.symbols[id].is_alias = facts.shapes[at].is_alias
     t.symbols[id].is_entry = is_constant(facts, at)
     t.symbols[id].has_unwritten = facts.shapes[at].has_unwritten_members
+    t.symbols[id].lists_unwritten = facts.shapes[at].lists_unwritten
+    keep_made(mut t, facts, at, id, mut c)
     t.symbols[id].read_by_call = facts.shapes[at].read_by_call
     if facts.shapes[at].across is .Some(marks) {
         t.symbols[id].passes_content = marks.passes_content
