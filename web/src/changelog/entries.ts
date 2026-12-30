@@ -10,6 +10,30 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    version: "0.14.0",
+    date: "2026-12-30",
+    en: `**Lombok, a period of history, and one switch for libraries**
+
+- **Java code that uses Lombok is followed.** Getters, setters, builders and constructors that Lombok writes lead to their
+  field or class, so \`Order.builder().total(5).build().getTotal()\` is followed to its end.
+- **Choose the period of history.** The numbers of changes, hotspots, files that change together and the lists of commits
+  can count the last 30 or 90 days, 6 or 12 months, or the days between two dates.
+- **One switch for libraries** on the graph, in queries, in the element list and on an element's page. "Depends on" starts
+  with your own code and says how many libraries it leaves out.
+
+Java and Kotlin projects need to be indexed again to get the new links.`,
+    pl: `**Lombok, okres historii i jeden przełącznik bibliotek**
+
+- **Aleph rozumie kod w Javie, który korzysta z Lomboka.** Gettery, settery, buildery i konstruktory tworzone przez Lomboka
+  prowadzą do swojego pola lub klasy, więc Aleph przechodzi całe \`Order.builder().total(5).build().getTotal()\`.
+- **Można wybrać okres historii.** Liczby zmian, punkty zapalne, pliki zmieniane razem i listy commitów mogą obejmować
+  ostatnie 30 lub 90 dni, 6 lub 12 miesięcy albo dni między dwiema datami.
+- **Jeden przełącznik bibliotek** na grafie, w zapytaniach, na liście elementów i na stronie elementu. „Zależy od” zaczyna
+  od własnego kodu i podaje, ile bibliotek pominięto.
+
+Projekty w Javie i Kotlinie trzeba zindeksować ponownie, żeby pojawiły się nowe linki.`,
+  },
+  {
     version: "0.13.0",
     date: "2026-12-29",
     en: `**Aleph reads Java, also side by side with Kotlin**
