@@ -62,6 +62,24 @@ test("the reach of a file says who is disturbed when it changes, and through wha
   assert.deepEqual(none, { members: [], files: [], links: [], totalFiles: 0, truncated: false });
 });
 
+test("in a period the code map counts the changes of the commits written in it", async () => {
+  const { token } = await newSession();
+  const id = await revision();
+  const map = async (/** @type {Record<string, string>} */ period) =>
+    (await call("getCodeMap", { token, params: { id }, query: { test: "false", ...period }, expect: 200 })).body;
+  const rates = (/** @type {any} */ found) => found.files.find((/** @type {any} */ file) => file.name === "Rates.kt").measures.changes;
+
+  // All four commits of `hub` are of 2024-01-01, the day of its indexed commit.
+  const lately = await map({ last: "12m" });
+  assert.deepEqual(lately.period, { since: "2023-01-02", until: "2024-01-01", last: "12m", commits: 4 });
+  const { total, recent, reaching, recentReaching, reached } = rates(lately);
+  assert.deepEqual([total, recent, reaching, recentReaching, reached], [3, 3, 2, 2, undefined]);
+  const later = await map({ since: "2024-01-02" });
+  assert.deepEqual([rates(later).total, rates(later).reaching, later.period], [0, 0, { since: "2024-01-02", commits: 0 }]);
+
+  await call("getCodeMap", { token, params: { id }, query: { until: "never" }, expect: 400 });
+});
+
 test("what is not there is 404, a bad id or query 400, and no session 401", async () => {
   const { token } = await admin();
   const id = await revision();

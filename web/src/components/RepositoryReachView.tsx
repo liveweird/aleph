@@ -8,6 +8,7 @@ import { listElementCommits, listElements, type ElementChanges } from "../api/el
 import { getElement } from "../api/graph";
 import type { RepositoryResponse } from "../api/repositories";
 import { useElementSelection } from "../hooks/useElementSelection";
+import { usePeriod } from "../hooks/usePeriod";
 import { useRevision } from "../hooks/useRevision";
 import { useRevisionGone } from "../hooks/useRevisionGone";
 import { formatCount, formatDecimal } from "../utils/format";
@@ -22,6 +23,8 @@ import Facts from "./Facts";
 import LoadingBlock from "./LoadingBlock";
 import ReachPicture from "./ReachPicture";
 import SourcePlace from "./SourcePlace";
+import WholeHistoryButton from "./WholeHistoryButton";
+import WholeHistoryNote from "./WholeHistoryNote";
 
 /** How many files are offered: the most that one page of the list holds. */
 const OFFERED = 100;
@@ -47,6 +50,7 @@ function Summary({
   onOpen: (elementId: number) => void;
 }) {
   const { t, i18n } = useTranslation();
+  const { period } = usePeriod();
   const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
   const changes = file.measures!.changes!;
   const files = new Map<number, number>();
@@ -60,7 +64,9 @@ function Summary({
         {
           label: t("reach.facts.reaching"),
           value: count(changes.reaching ?? 0),
-          hint: t("reach.facts.reachingHint", { value: formatDecimal(changes.recentReaching ?? 0, i18n.resolvedLanguage) }),
+          hint: period
+            ? undefined
+            : t("reach.facts.reachingHint", { value: formatDecimal(changes.recentReaching ?? 0, i18n.resolvedLanguage) }),
         },
         { label: t("reach.facts.files"), value: count(reach.totalFiles) },
         {
@@ -79,6 +85,8 @@ interface FileReachProps {
   /** Absent while it is read, and where it could not be. */
   reach: ElementReach | undefined;
   error: Error | null;
+  /** The period that is counted has no commit. */
+  emptyPeriod: boolean;
 }
 
 /** What is known of one file's reach: the picture and what goes with it, once it was read. */
@@ -87,9 +95,11 @@ function Reached({
   reach,
   error,
   revisionId,
+  emptyPeriod,
   onOpen,
 }: FileReachProps & { onOpen: (elementId: number) => void }) {
   const { t, i18n } = useTranslation();
+  const { period, query, key } = usePeriod();
   if (error) {
     return (
       <Alert color="red" variant="light">
@@ -98,8 +108,18 @@ function Reached({
     );
   }
   if (!reach) return <LoadingBlock mih={200} />;
+  // Only a file that the address names is here without having reached: its picture counts the whole history.
+  const quiet = period !== undefined && !reaches(file);
+  const nothing = emptyPeriod ? "period.none" : "period.noneReached";
+  // Nothing in the whole history either, so there is no picture to keep.
+  if (quiet && reach.totalFiles === 0) return <NoneFound words={t(nothing)} back={emptyPeriod} />;
   return (
     <>
+      {quiet && (
+        <Text size="sm">
+          {t(nothing)} {emptyPeriod && <WholeHistoryButton />}
+        </Text>
+      )}
       <Summary file={file} reach={reach} onOpen={onOpen} />
       {reach.truncated && (
         <Text size="sm">
@@ -109,19 +129,34 @@ function Reached({
           })}
         </Text>
       )}
+      <WholeHistoryNote words="period.wholeReach" />
       <Paper withBorder radius="md" p="sm">
         <ReachPicture name={file.name} path={file.qualifiedName} reach={reach} onOpen={onOpen} />
       </Paper>
-      <Title order={3} size="h5">
-        {t("reach.commits")}
-      </Title>
-      <CommitList
-        label={t("reach.commits")}
-        queryKey={["element-commits", revisionId, file.id, "reaching"]}
-        load={(page, pageSize) => listElementCommits(revisionId, file.id, { page, pageSize, reaching: true })}
-        onOpenElement={onOpen}
-      />
+      {!quiet && (
+        <>
+          <Title order={3} size="h5">
+            {t("reach.commits")}
+          </Title>
+          <CommitList
+            label={t("reach.commits")}
+            queryKey={["element-commits", revisionId, file.id, "reaching", ...key]}
+            load={(page, pageSize) => listElementCommits(revisionId, file.id, { page, pageSize, reaching: true, ...query })}
+            onOpenElement={onOpen}
+          />
+        </>
+      )}
     </>
+  );
+}
+
+/** Why there is no picture, with the way back where the period itself holds nothing. */
+function NoneFound({ words, back }: { words: string; back: boolean }) {
+  return (
+    <Stack align="center" gap={0} pb="md">
+      <EmptyState icon={IconTopologyStar3} label={words} />
+      {back && <WholeHistoryButton />}
+    </Stack>
   );
 }
 
@@ -154,23 +189,35 @@ export default function RepositoryReachView({
   const { t, i18n } = useTranslation();
   const [params, setParams] = useSearchParams();
   const facts = useRevision(revision.id);
+  const { period, query, key, keep } = usePeriod();
   // An id belongs to one revision: of another one's address only the page is kept.
   const outdated = params.has("file") && params.get("revision") !== String(revision.id);
   const asked = outdated ? null : params.get("file");
 
   const list = useQuery({
-    queryKey: ["elements", revision.id, "reaching"],
-    queryFn: () => listElements(revision.id, { page: 1, pageSize: OFFERED, sort: "-recentReaching", category: ["FILE"], test: false }),
+    queryKey: ["elements", revision.id, "reaching", ...key],
+    queryFn: () =>
+      listElements(revision.id, {
+        page: 1,
+        pageSize: OFFERED,
+        sort: "-recentReaching",
+        category: ["FILE"],
+        test: false,
+        ...query,
+      }),
   });
   const listed: ReachingFile[] = (list.data?.items ?? []).filter(reaches);
   // A test, or one past those that are offered, comes from a link and is asked for by itself.
   const elsewhere = asked !== null && list.data !== undefined && !listed.some((one) => String(one.id) === asked);
   const single = useQuery({
-    queryKey: ["revisions", revision.id, "elements", Number(asked)],
-    queryFn: () => getElement(revision.id, Number(asked)),
+    queryKey: ["revisions", revision.id, "elements", Number(asked), ...key],
+    queryFn: () => getElement(revision.id, Number(asked), query),
     enabled: elsewhere,
   });
-  const files = single.data && elsewhere && reaches(single.data) ? [...listed, single.data] : listed;
+  // The picture counts the whole history, so a period that the named file reached nothing in does not take it away.
+  const kept = (one: ReachingFile) => (period ? one.measures?.changes?.reaching !== undefined : reaches(one));
+  const files = single.data && elsewhere && kept(single.data) ? [...listed, single.data] : listed;
+  const emptyPeriod = list.data?.period?.commits === 0;
   const file = asked === null ? files.at(0) : files.find((one) => String(one.id) === asked);
   const reach = useQuery({
     queryKey: ["revisions", revision.id, "reach", file?.id],
@@ -185,14 +232,17 @@ export default function RepositoryReachView({
   const whyNone = () => {
     const missing = facts.data && missingMeasureLabel("recentReaching", facts.data);
     if (missing) return missing;
-    if (asked === null) return "reach.noFile";
+    if (asked === null) {
+      if (!period) return "reach.noFile";
+      return emptyPeriod ? "period.none" : "period.noFile";
+    }
     return single.data?.measures?.changes?.reaching === undefined ? "measures.notMeasured" : "reach.none";
   };
   // Among the files that were read for it; what is in the others is not known.
   const unread = facts.data?.files.withoutReferences ?? 0;
-  const noneSaid = () => {
-    const why = whyNone();
-    if (why !== "reach.noFile" || unread === 0) return t(why);
+  const noneSaid = (why: ReturnType<typeof whyNone>) => {
+    // Only "no file" is among those that were read: a period without a commit has none, whatever was read.
+    if ((why !== "reach.noFile" && why !== "period.noFile") || unread === 0) return t(why);
     return `${t(why)} ${t("indexing.overview.dependenciesMissing", { value: formatCount(unread, i18n.resolvedLanguage) })}`;
   };
   const body = () => {
@@ -207,19 +257,31 @@ export default function RepositoryReachView({
     if (!file) {
       // None is said only where it was counted.
       if (facts.isPending) return <LoadingBlock mih={200} />;
-      return <EmptyState icon={IconTopologyStar3} label={noneSaid()} />;
+      const why = whyNone();
+      return <NoneFound words={noneSaid(why)} back={why === "period.none"} />;
     }
-    return <FileReach key={file.id} file={file} revisionId={revision.id} reach={reach.data} error={reach.error} />;
+    return (
+      <FileReach
+        key={file.id}
+        file={file}
+        revisionId={revision.id}
+        reach={reach.data}
+        error={reach.error}
+        emptyPeriod={emptyPeriod}
+      />
+    );
   };
 
   const label = (one: ReachingFile) => {
     const twice = files.some((other) => other !== one && other.name === one.name);
-    const recent = formatDecimal(one.measures!.changes!.recentReaching ?? 0, i18n.resolvedLanguage);
+    // In a period nothing fades, so it is a count.
+    const written = period ? formatCount : formatDecimal;
+    const recent = written(one.measures!.changes!.recentReaching ?? 0, i18n.resolvedLanguage);
     return `${revealHidden(twice ? one.qualifiedName : one.name)} (${recent})`;
   };
   return (
     <Stack gap="md">
-      <Anchor component={RouterLink} to={`/repositories/${repositoryId}/map`} size="sm" underline="always">
+      <Anchor component={RouterLink} to={keep(`/repositories/${repositoryId}/map`)} size="sm" underline="always">
         {t("reach.back")}
       </Anchor>
       <Title order={2} size="h4">
@@ -233,7 +295,7 @@ export default function RepositoryReachView({
       {files.length > 0 && (
         <Select
           label={t("reach.file")}
-          description={t("reach.fileHint")}
+          description={t(period ? "period.fileHint" : "reach.fileHint")}
           maw={520}
           searchable
           allowDeselect={false}

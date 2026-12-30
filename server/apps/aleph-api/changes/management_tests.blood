@@ -62,3 +62,83 @@ test "how often an element changed is served, sorted by and listed commit by com
         sql.exec_script("DROP SCHEMA t_change_operations CASCADE")?
     }
 }
+
+/// What an answer says of its period, or `-`.
+priv fn period_in(path: str, token: str) -> str needs { http.App } {
+    let body: str = try { send(.Get, path, token, "").body_text()? } catch {
+        std.Malformed { .. } => return "unreadable",
+    }
+    let pieces = std.text.split(body, "\"period\":")
+    if pieces.len() < 2 { return "-" }
+    let end = std.text.split(pieces[1], "}")
+    "${end[0]}}"
+}
+
+@tag("db")
+test "in a period one element and its commits count what was authored in it" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_change_period_operations") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(5), .None, route_table(), AuthPolicy {}, []) } {
+        fresh_schema("t_change_period_operations")?
+        let admin = add_admin("admin@example.test")?
+        let token = session_of(admin)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_sample(revision)?
+        seed_changes(revision, repository)?
+        seed_days(revision)?
+        let elements = "/api/v1/revisions/${revision}/elements"
+        let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, 'changes', '2')".exec()?
+        let _ = sql"INSERT INTO element_changes (revision_id, element_id, changes, recent, fixes, unknown, hotspot) VALUES ($revision, 3, 4, 3250, 1, 1, NULL), ($revision, 5, 3, 2500, 1, 1, 930)".exec()?
+        let _ = sql"UPDATE element_changes SET reaching = 2, recent_reaching = 1500, reached = 6 WHERE revision_id = $revision AND element_id = 3".exec()?
+        let _ = sql"INSERT INTO element_reach_commits (revision_id, element_id, commit_id, reached, member_id) VALUES ($revision, 3, 4, 6, 5)".exec()?
+
+        let days = "since=1970-01-04&until=1970-01-05"
+        let period = "{\"since\":\"1970-01-04\",\"until\":\"1970-01-05\",\"commits\":2}"
+        // Neither a place among the callables nor what all changes reached together.
+        assert measures_in("${elements}/5?${days}", token) == "{\"changes\":{\"total\":2,\"recent\":2.0,\"fixes\":1,\"unknownKind\":1}}"
+        assert measures_in("${elements}/3?${days}", token) == "{\"changes\":{\"total\":2,\"recent\":2.0,\"fixes\":1,\"unknownKind\":1,\"reaching\":1,\"recentReaching\":1.0}}"
+        assert period_in("${elements}/5?${days}", token) == period
+        // What was not counted stays so, and the period is still said.
+        assert measures_in("${elements}/10?${days}", token) == "-"
+        assert period_in("${elements}/10?${days}", token) == period
+        assert period_in("${elements}/5", token) == "-"
+        assert measures_in("${elements}/5", token) == "{\"changes\":{\"total\":3,\"recent\":2.5,\"fixes\":1,\"unknownKind\":1,\"hotspot\":930}}"
+
+        let commits = send(.Get, "${elements}/5/commits?${days}&pageSize=1", token, "").body_text()?
+        assert commits == "{\"items\":[{\"commit\":\"c4\",\"authoredAt\":345600000,\"kind\":\"UNKNOWN\",\"summary\":\"does 4\"}],\"page\":1,\"pageSize\":1,\"total\":2,\"period\":${period}}"
+        assert period_in("${elements}/5/commits?last=30d", token) == "{\"since\":\"1969-12-10\",\"until\":\"1970-01-08\",\"last\":\"30d\",\"commits\":5}"
+        assert period_in("${elements}/5/commits", token) == "-"
+        for refused in ["${elements}/5?last=x", "${elements}/5?since=1970-01-02&until=1970-01-01", "${elements}/5/commits?until=x"] {
+            assert send(.Get, refused, token, "").status == 400
+        }
+        assert send(.Get, "${elements}/99?last=1d", token, "").status == 404
+
+        // The list counts, sorts and ranks by the period, and so does the map.
+        let listed = send(.Get, "${elements}?${days}&sort=-changes&pageSize=1", token, "").body_text()?
+        assert std.text.contains(listed, "\"changes\":{\"total\":2,\"recent\":2.0,\"fixes\":1,\"unknownKind\":1,\"reaching\":1,\"recentReaching\":1.0}")
+        assert period_in("${elements}?${days}&pageSize=1", token) == period
+        assert element_list("${elements}?${days}&sort=-hotspot&pageSize=1", token) == "5 of 28"
+        assert period_in("${elements}?pageSize=1", token) == "-"
+        let map = "/api/v1/revisions/${revision}/code-map"
+        assert period_in("${map}?${days}", token) == period
+        assert std.text.contains(send(.Get, "${map}?${days}", token, "").body_text()?, "\"reaching\":1,\"recentReaching\":1.0}")
+        assert period_in(map, token) == "-"
+        for refused in ["${elements}?last=x", "${map}?since=x"] {
+            assert send(.Get, refused, token, "").status == 400
+        }
+        // A history too large to count all elements of is refused at once, one element of it is counted.
+        let _ = sql"UPDATE revisions SET history_changes = 300001 WHERE id = $revision".exec()?
+        for refused in ["${elements}?last=1d", "${map}?last=1d"] {
+            let answer = send(.Get, refused, token, "")
+            assert answer.status == 400 && std.text.contains(answer.body_text()?, "urn:aleph:problem:period-too-slow")
+        }
+        assert send(.Get, elements, token, "").status == 200 && send(.Get, map, token, "").status == 200
+        assert send(.Get, "${elements}/5?last=1d", token, "").status == 200
+        // Without a complete history a period has nothing to narrow.
+        let _ = sql"UPDATE revisions SET history = 'SHALLOW', history_upto = NULL, history_commits = NULL, history_changes = NULL WHERE id = $revision".exec()?
+        assert period_in("${elements}/5?last=1d", token) == "-"
+        assert period_in("${elements}/5/commits?last=1d", token) == "-"
+        sql.exec_script("DROP SCHEMA t_change_period_operations CASCADE")?
+    }
+}

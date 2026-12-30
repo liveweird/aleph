@@ -9,7 +9,9 @@ import type { ElementSelection } from "../hooks/useElementSelection";
 import { useQueryAnswer } from "../hooks/useQueryAnswer";
 import { queryCheckOptions } from "../hooks/useQueryCheck";
 import { useQueryNotes } from "../hooks/useQueryNotes";
-import { useFirstPageOnShown, useShownExternal } from "../hooks/useShownExternal";
+import { useFirstPageOn } from "../hooks/useFirstPageOn";
+import { usePeriod } from "../hooks/usePeriod";
+import { useShownExternal } from "../hooks/useShownExternal";
 import { isBoolean, useStoredState } from "../hooks/useStoredState";
 import { formatCount } from "../utils/format";
 import AnswerStatus from "./AnswerStatus";
@@ -22,6 +24,7 @@ import PaginationBar from "./PaginationBar";
 import QueryNotices from "./QueryNotices";
 import QueryRefusalAlert from "./QueryRefusalAlert";
 import ShownSwitch from "./ShownSwitch";
+import WholeHistoryNote from "./WholeHistoryNote";
 
 /**
  * The element list while a query chooses its elements: the two switches that decide what of the answer is shown, what
@@ -45,8 +48,10 @@ export default function QueryElements({
   const [external, setExternal] = useShownExternal();
   const { revision, measured, order, sortParam, awaits, sortField, setSort, page, setPage, pageSize, setPageSize } =
     useElementOrder(revisionId, []);
-  // The panel over the list can switch libraries too.
-  useFirstPageOnShown(external, setPage);
+  // The panel over the list can switch libraries too. A query reads the whole history, so a period changes nothing of
+  // the answer; the list starts again all the same, as the filtered one does.
+  const { key: periodKey } = usePeriod();
+  useFirstPageOn(`${external} ${periodKey.join()}`, setPage);
   const { data: check, isError: checkFailed } = useQuery(queryCheckOptions(query));
   const { data, error, deadline, stale, previous, answered, invalid } = useQueryAnswer({
     queryKey: [...queryAnswerKey(revisionId, query), "elements", page, pageSize, sortParam, external, test],
@@ -134,6 +139,7 @@ export default function QueryElements({
         />
       </Group>
       {refusal}
+      <WholeHistoryNote />
       {revision.data && revision.data.elements === undefined && (
         <Alert color="gray" variant="light">
           {t("indexing.overview.elementsNotComputed")}

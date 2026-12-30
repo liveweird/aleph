@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { Paper } from "@mantine/core";
+import { usePeriod } from "../hooks/usePeriod";
 import type { QuerySectionState } from "../hooks/useQuerySection";
 import { queryFragment } from "../utils/queryFragment";
 import QueryBar from "./QueryBar";
@@ -22,6 +23,7 @@ function OpenPanel({
   waiting: boolean;
 }) {
   const { focusRequest, focused, applied } = section;
+  const { keep } = usePeriod();
   // The bar has taken it in as it rendered.
   useEffect(() => {
     if (focusRequest) focused();
@@ -39,7 +41,7 @@ function OpenPanel({
         other={
           applied === undefined
             ? undefined
-            : { to: `/repositories/${repositoryId}/${OTHER[page].page}${queryFragment(applied)}`, words: OTHER[page].words }
+            : { to: keep(`/repositories/${repositoryId}/${OTHER[page].page}${queryFragment(applied)}`), words: OTHER[page].words }
         }
       />
     </Paper>

@@ -3,6 +3,7 @@ import { Anchor, Group, Stack, Text } from "@mantine/core";
 import { useTranslation } from "react-i18next";
 import { listCoChangeCommits, listCoChanges, type CoChange } from "../api/coChanges";
 import type { Revision } from "../api/revisions";
+import { usePeriod } from "../hooks/usePeriod";
 import { DEPENDENCY_LABELS, SET_ASIDE_LABELS } from "../utils/coChanges";
 import { formatCount } from "../utils/format";
 import { revealHidden } from "../utils/hiddenText";
@@ -25,6 +26,7 @@ export default function CoChangedWith({
 }) {
   const { t, i18n } = useTranslation();
   const [all, setAll] = useState(false);
+  const { query, key } = usePeriod();
   const counted = revision.history?.coChanges;
   if (!counted) return <NotComputed>{t(missingChangesLabel(revision))}</NotComputed>;
 
@@ -50,9 +52,9 @@ export default function CoChangedWith({
         <CommitsToggle
           buttonName={t("coChanges.commits.button", files)}
           label={t("coChanges.commits.list", files)}
-          queryKey={["co-change-commits", revision.id, pair.id]}
+          queryKey={["co-change-commits", revision.id, pair.id, ...key]}
           onOpenElement={onOpenElement}
-          load={(page, pageSize) => listCoChangeCommits(revision.id, pair.id, { page, pageSize })}
+          load={(page, pageSize) => listCoChangeCommits(revision.id, pair.id, { page, pageSize, ...query })}
         />
       </Stack>
     );
@@ -78,9 +80,9 @@ export default function CoChangedWith({
         // Another choice is another list, which starts at its first page.
         key={String(all)}
         label={t("coChanges.panel.title")}
-        queryKey={["co-changes", revision.id, "element", elementId, all]}
+        queryKey={["co-changes", revision.id, "element", elementId, all, ...key]}
         load={(page, pageSize) =>
-          listCoChanges(revision.id, { elementId, setAside: all ? undefined : ["NONE"], page, pageSize })
+          listCoChanges(revision.id, { elementId, setAside: all ? undefined : ["NONE"], page, pageSize, ...query })
         }
         emptyLabel={t("coChanges.panel.none")}
         itemKey={(pair) => pair.id}

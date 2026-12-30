@@ -84,12 +84,12 @@ type Api = ReturnType<typeof stubApi>;
 const listed = (api: Api) => api.mock.calls.map(([url]) => url).filter((url) => url.includes("/co-changes?"));
 const lastQuery = (api: Api) => new URLSearchParams(listed(api).at(-1)?.split("?")[1]);
 
-function renderPage(queryClient?: QueryClient) {
+function renderPage(queryClient?: QueryClient, search = "") {
   return renderWithProviders(
     <Routes>
       <Route path="/repositories/:id/co-changes" element={<RepositoryCoChanges />} />
     </Routes>,
-    { route: "/repositories/3/co-changes", queryClient },
+    { route: `/repositories/3/co-changes${search}`, queryClient },
   );
 }
 
@@ -418,5 +418,99 @@ describe("Change together page, with the repository's address known", () => {
       "href",
       `${repository}/commit/89abcdef0123456789abcdef0123456789abcdef`,
     );
+  });
+});
+
+describe("Change together page in a period", () => {
+  beforeEach(() => signInAsUser());
+
+  afterEach(() => {
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  });
+
+  const counted = (commits: number, items: CoChange[]) => () =>
+    jsonResponse(200, {
+      items,
+      page: 1,
+      pageSize: 20,
+      total: items.length,
+      period: { last: "30d", since: "2023-12-03", until: "2024-01-01", commits },
+    });
+
+  test("asks for the period, says how many commits it has, and leaves out what only the whole history has", async () => {
+    const api = stubApi({ pairs: counted(6, [coChange()]) });
+    renderPage(undefined, "?last=30d");
+
+    const row = await rowOf(CART);
+
+    expect(lastQuery(api).get("last")).toBe("30d");
+    expect(screen.getByText(/A pair is listed from 5 shared commits on/)).toHaveTextContent(
+      "6 commits in this period. A pair is listed",
+    );
+    expect(screen.queryByText(/Commits counted/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "Lift" })).not.toBeInTheDocument();
+    expect(within(row).getAllByRole("cell")).toHaveLength(6);
+    expect(screen.getByRole("combobox", { name: "Period of history" })).toHaveValue("Last 30 days");
+
+    await userEvent.click(within(row).getByRole("button", { name: /^Commits that changed/ }));
+    await waitFor(() =>
+      expect(api.mock.calls.map(([url]) => url)).toContainEqual(expect.stringMatching(/commits\?.*last=30d/)),
+    );
+  });
+
+  test("says that a period has no commit, and leads back to the whole history", async () => {
+    const api = stubApi({
+      pairs: (url) => (url.includes("last=30d") ? counted(0, [])() : [coChange()]),
+    });
+    renderPage(undefined, "?last=30d");
+
+    const shown = await table();
+    expect(await within(shown).findByText("No commit was written in this period.")).toBeInTheDocument();
+    await userEvent.click(within(shown).getByRole("button", { name: "Show the whole history" }));
+
+    await rowOf(CART);
+    expect(lastQuery(api).get("last")).toBeNull();
+    expect(screen.getByRole("columnheader", { name: "Lift" })).toBeInTheDocument();
+  });
+
+  test("says that a history is too large for a period", async () => {
+    stubApi({ pairs: () => jsonResponse(400, { type: "urn:aleph:problem:period-too-slow" }) });
+    renderPage(undefined, "?last=30d");
+
+    expect(
+      await screen.findByText("This history is too large to count a period when asked. Choose the whole history."),
+    ).toBeInTheDocument();
+  });
+
+  test("shows nothing of the whole history beside a refusal of the period", async () => {
+    stubApi({ pairs: () => jsonResponse(400, { type: "urn:aleph:problem:period-too-slow" }) });
+    renderPage(undefined, "?last=30d");
+
+    await screen.findByText("This history is too large to count a period when asked. Choose the whole history.");
+
+    expect(screen.queryByText(/Commits counted/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "Lift" })).not.toBeInTheDocument();
+  });
+
+  test("goes back to the first page where the period is changed, asking once", async () => {
+    const api = stubApi({ total: 40 });
+    const user = userEvent.setup();
+    renderPage(undefined, "?last=30d");
+    await rowOf(CART);
+    await user.click(screen.getByRole("button", { name: "2" }));
+    await waitFor(() => expect(lastQuery(api).get("page")).toBe("2"));
+    const before = listed(api).length;
+
+    await user.click(screen.getByRole("combobox", { name: "Period of history" }));
+    await user.click(await screen.findByRole("option", { name: "Last 90 days" }));
+
+    await waitFor(() => expect(lastQuery(api).get("last")).toBe("90d"));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(
+      listed(api)
+        .slice(before)
+        .map((url) => new URLSearchParams(url.split("?")[1]).get("page")),
+    ).toEqual(["1"]);
   });
 });

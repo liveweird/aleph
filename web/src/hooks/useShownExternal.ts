@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { readStoredJson, storedKey, writeStoredJson } from "./useStoredState";
 
@@ -60,16 +60,13 @@ export function rememberShownFrom(search: string): void {
   if (new URLSearchParams(search).get(PARAMETER) === ON) setShownExternal(true);
 }
 
-/**
- * Sends a paged list back to its start where libraries were switched, by it or from elsewhere. While rendering, so that
- * the page that was shown is not asked for first, which the new list may not have.
- */
-export function useFirstPageOnShown(shown: boolean, setPage: (page: number) => void): void {
-  const [seen, setSeen] = useState(shown);
-  if (seen !== shown) {
-    setSeen(shown);
-    setPage(1);
-  }
+/** [search] without what it says of libraries being shown; anything else of it stays. */
+export function withoutShown(search: string): string {
+  const parameters = new URLSearchParams(search);
+  if (parameters.get(PARAMETER) !== ON) return search;
+  parameters.delete(PARAMETER);
+  const rest = parameters.toString();
+  return rest && `?${rest}`;
 }
 
 /**

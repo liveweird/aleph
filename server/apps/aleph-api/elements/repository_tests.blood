@@ -216,3 +216,81 @@ test "an element is found by its keys with one probe of the identity index, with
         sql.exec_script("DROP SCHEMA t_element_probe CASCADE")?
     }
 }
+
+/// What the history says of an element in a period: `5: 2 2000 1 1 h333 -`, its changes, the recent ones in
+/// thousandths, fixes, unknown, hotspot and the changes that reached many; `5: -` where it was not measured.
+priv fn period_words(element: ElementRecord) -> str {
+    let .Some(changes) = element.changes else { return "${element.id}: -" }
+    let recent = element.recent ?? -1
+    let fixes = element.fixes ?? -1
+    let unknown = element.unknown ?? -1
+    let hotspot: str = match element.hotspot { .Some(place) => "h${place}", .None => "h-" }
+    let reaching: str = match element.reaching { .Some(count) => "r${count}", .None => "r-" }
+    assert element.reached is .None && (element.recent_reaching is .Some(_)) == (element.reaching is .Some(_))
+    "${element.id}: ${changes} ${recent} ${fixes} ${unknown} ${hotspot} ${reaching}"
+}
+
+priv fn elements_in_period(revision: i64, ids: [i64], period: PeriodSpan) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<str> = []
+    for element in elements_in(revision, ids, .Some(period))?.view_of() { out.push(period_words(element)) }
+    out
+}
+
+/// The ids of the callables sorted by `field`, the highest first, with the history of the period.
+priv fn callables_by(revision: i64, field: str, period: PeriodSpan) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    let filter = ElementFilter { search: .None, parent: .None, categories: ["CALLABLE"], kinds: [], external: .Some(false), test_code: .Some(false), origin: .None }
+    let page = PageRequest { page: 1, page_size: 3, sort: [SortKey { field: field.clone(), descending: true }] }
+    let ids: Vec<i64> = []
+    for element in page_of_elements(revision, filter, .Some(period), page)?.view_of() { ids.push(element.id) }
+    ids
+}
+
+@tag("db")
+test "in a period every element counts the commits that its own list gives, and the callables are ranked by them" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_element_periods") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_element_periods")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_sample(revision)?
+        seed_changes(revision, repository)?
+        seed_days(revision)?
+        // The function 9, written in its file since the first commit and changed by the second and third.
+        let _ = sql"INSERT INTO history_paths (id, repository_id, path) VALUES (5, $repository, 'src/OrderService.kt')".exec()?
+        let _ = sql"INSERT INTO pieces (id, repository_id, path_id, key) VALUES (5, $repository, 5, 'shop.OrderService.place')".exec()?
+        let _ = sql"INSERT INTO piece_changes (commit_id, piece_id, fate, changed, unread) VALUES (1, 5, 'ADDED', FALSE, FALSE), (2, 5, 'MODIFIED', TRUE, FALSE), (3, 5, 'MODIFIED', TRUE, FALSE)".exec()?
+        let _ = sql"INSERT INTO element_pieces (revision_id, element_id, piece_id, first_commit, last_commit) VALUES ($revision, 9, 5, 1, 9)".exec()?
+        let _ = sql"INSERT INTO element_changes (revision_id, element_id, changes, recent, fixes, unknown, hotspot) SELECT $revision, n, 9, 9000, 0, 0, CASE WHEN n IN (5, 9, 11) THEN 500 END FROM unnest(ARRAY[0, 3, 4, 5, 7, 9, 11]) n".exec()?
+        let _ = sql"UPDATE element_changes SET reaching = 2, recent_reaching = 1500, reached = 6 WHERE revision_id = $revision AND element_id = 3".exec()?
+        let _ = sql"INSERT INTO element_reach_commits (revision_id, element_id, commit_id, reached, member_id) VALUES ($revision, 3, 4, 6, 5)".exec()?
+        let _ = sql"UPDATE elements SET cognitive = CASE id WHEN 5 THEN 20 WHEN 9 THEN 30 ELSE 10 END, cognitive_in_passed = 0 WHERE revision_id = $revision AND id IN (5, 9, 11)".exec()?
+        let whole = PeriodSpan { lo: -4_611_686_018_427_387_904, hi: 4_611_686_018_427_387_904 }
+        // Nothing counts before all of it is there.
+        assert elements_in_period(revision, [5], whole)? == ["5: -"]
+        let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, 'changes', '1')".exec()?
+
+        // The same counts as one element's own list and sums give, a creation outside the period too.
+        for period in [whole, days(2, 4), days(6, 7)] {
+            let compared: [i64; 6] = [0, 3, 4, 5, 7, 9]
+            for id in compared {
+                let found = elements_in(revision, [id], .Some(period))?
+                let listed = commits_of_element(revision, id, .None, .Some(period), PageRequest { page: 1, page_size: 10, sort: [] })?
+                let counts = changes_of_element_in(revision, id, period)?
+                assert found[0].changes == .Some(listed[0].total) && found[0].changes == .Some(counts.total)
+                assert found[0].fixes == .Some(counts.fixes) && found[0].unknown == .Some(counts.unknown)
+                assert found[0].reaching is .None || found[0].reaching == .Some(counts.reaching)
+            }
+        }
+        assert elements_in_period(revision, [0, 3, 4, 5], days(2, 4))? == ["0: 3 3000 1 1 h- r-", "3: 3 3000 1 1 h- r1", "4: 3 3000 1 1 h- r-", "5: 2 2000 1 1 h333 r-"]
+        // By complexity 9 stands above 5, by the changes of the period 5 above 9: each takes the lower. 11 never changed.
+        assert elements_in_period(revision, [5, 9, 10, 11], days(3, 4))? == ["5: 2 2000 1 1 h333 r-", "9: 1 1000 1 0 h333 r-", "10: -", "11: 0 0 0 0 h0 r-"]
+        assert elements_in_period(revision, [5, 9, 11], days(6, 7))? == ["5: 1 1000 0 0 h333 r-", "9: 0 0 0 0 h0 r-", "11: 0 0 0 0 h0 r-"]
+        // The list sorts by what the period says, what is not measured last.
+        assert callables_by(revision, "hotspot", days(3, 4))? == [5, 9, 11]
+        assert callables_by(revision, "changes", days(2, 2))? == [9, 5, 11]
+        assert callables_by(revision, "recentChanges", days(6, 7))? == [5, 9, 11]
+        sql.exec_script("DROP SCHEMA t_element_periods CASCADE")?
+    }
+}

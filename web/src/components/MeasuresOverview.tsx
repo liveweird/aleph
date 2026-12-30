@@ -6,6 +6,7 @@ import { Link as RouterLink } from "react-router-dom";
 import { listElements, type ElementListQuery, type ElementSummary } from "../api/elements";
 import type { Revision } from "../api/revisions";
 import { useElementSelection } from "../hooks/useElementSelection";
+import { usePeriod } from "../hooks/usePeriod";
 import { useRevisionGone } from "../hooks/useRevisionGone";
 import { ELEMENT_VIEW_NAMES, ELEMENT_VIEWS, shownSort, type ElementViewName } from "../utils/elementViews";
 import { formatCount, formatDecimal } from "../utils/format";
@@ -42,6 +43,7 @@ function TopElement({
   number,
   known = () => true,
   leads = () => true,
+  counted = false,
   unread = 0,
   onOpen,
 }: {
@@ -51,19 +53,27 @@ function TopElement({
   known?: (element: ElementSummary) => boolean;
   /** Whether the first of the list answers the question at all: the first of nothing but zeros does not. */
   leads?: (element: ElementSummary) => boolean;
+  /**
+   * Whether the question is about the history, and so asked in the period. The others are not: a history too large to
+   * count a period would refuse them an answer that it has.
+   */
+  counted?: boolean;
   /** How many files were left out of the measure, so that none among the others is not none at all. */
   unread?: number;
   number: (element: ElementSummary) => ReactNode;
   onOpen: (elementId: number) => void;
 }) {
   const { t, i18n } = useTranslation();
+  const period = usePeriod();
   const { data, isError, error } = useQuery({
-    queryKey: ["elements", revisionId, "first", query],
-    queryFn: () => listElements(revisionId, query),
+    queryKey: ["elements", revisionId, "first", query, ...(counted ? period.key : [])],
+    queryFn: () => listElements(revisionId, { ...query, ...(counted && period.query) }),
   });
   useRevisionGone(error);
   if (isError) return <Text size="sm">{loadErrorMessage(error, t)}</Text>;
   if (!data) return "…";
+  // A period without a commit comes first: nothing changed in it, whatever was or was not read.
+  if (counted && data.period?.commits === 0) return <NotComputed>{t("period.none")}</NotComputed>;
   const element = data.items.at(0);
   const missing = unread > 0 ? ` ${t("indexing.overview.dependenciesMissing", { value: formatCount(unread, i18n.resolvedLanguage) })}` : "";
   if (element && !known(element)) return <NotComputed>{`${t("measures.answer.unmeasured")}${missing}`}</NotComputed>;
@@ -84,6 +94,7 @@ function TopElement({
 /** One line per question: the element that leads, and the way to the whole list. */
 function Questions({ revision, onOpen }: { revision: Revision; onOpen: (elementId: number) => void }) {
   const { t, i18n } = useTranslation();
+  const { period, keep } = usePeriod();
   const fan = revision.measures?.fanCounted === true;
   const unread = revision.files.withoutReferences;
 
@@ -136,13 +147,16 @@ function Questions({ revision, onOpen }: { revision: Revision; onOpen: (elementI
       <TopElement
         revisionId={revision.id}
         query={firstOf("hotspots", fan)}
+        counted
+        // In a period what did not change comes last, so the first of nothing that changed is nobody's hotspot.
+        leads={period ? ({ measures }) => measures?.changes?.total !== 0 : undefined}
         onOpen={onOpen}
         number={({ measures }) =>
           measures?.complexity && measures.changes ? (
             <>
               {t("measures.answer.score")}: <Score score={measures.complexity} />
               <br />
-              {t("measures.answer.changes", {
+              {t(period ? "period.answerChanges" : "measures.answer.changes", {
                 total: formatCount(measures.changes.total, i18n.resolvedLanguage),
                 recent: formatDecimal(measures.changes.recent, i18n.resolvedLanguage),
               })}
@@ -159,6 +173,7 @@ function Questions({ revision, onOpen }: { revision: Revision; onOpen: (elementI
       <TopElement
         revisionId={revision.id}
         query={firstOf("shared", fan)}
+        counted
         known={({ measures }) => measures?.changes?.reaching !== undefined}
         leads={({ measures }) => measures?.changes?.reaching !== 0}
         unread={unread}
@@ -166,7 +181,7 @@ function Questions({ revision, onOpen }: { revision: Revision; onOpen: (elementI
         number={({ measures }) =>
           measures?.changes?.reaching === undefined
             ? t("measures.notMeasured")
-            : t("measures.answer.reached", {
+            : t(period ? "period.answerReached" : "measures.answer.reached", {
                 total: formatCount(measures.changes.reaching, i18n.resolvedLanguage),
                 recent: formatDecimal(measures.changes.recentReaching ?? 0, i18n.resolvedLanguage),
               })
@@ -189,7 +204,7 @@ function Questions({ revision, onOpen }: { revision: Revision; onOpen: (elementI
               {answers[name]}
               <Anchor
                 component={RouterLink}
-                to={`/repositories/${revision.repositoryId}/elements?view=${name}`}
+                to={keep(`/repositories/${revision.repositoryId}/elements?view=${name}`)}
                 size="xs"
                 underline="always"
                 aria-label={t("measures.answer.showListAria", { question })}

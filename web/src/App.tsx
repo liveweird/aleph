@@ -10,6 +10,7 @@ import { RouteErrorBoundary } from "./components/ErrorBoundary";
 import LoadingBlock from "./components/LoadingBlock";
 import UserMenu from "./components/UserMenu";
 import VersionStamp from "./components/VersionStamp";
+import { PeriodProvider } from "./hooks/usePeriod";
 import { activeNavPath, sectionsFor, type NavLeaf } from "./utils/navigation";
 import { isAdmin } from "./api/session";
 import classes from "./theme.module.css";
@@ -140,37 +141,39 @@ function Shell() {
 export default function App() {
   return (
     <Suspense fallback={<RouteFallback />}>
-      <Routes>
-        <Route
-          path="/login"
-          element={
-            <RedirectIfAuthed>
-              <Login />
-            </RedirectIfAuthed>
-          }
-        />
-        <Route element={<RequireAuth />}>
-          <Route element={<Shell />}>
-            <Route index element={<Home />} />
-            <Route path="repositories" element={<Repositories />} />
-            <Route path="repositories/:id" element={<RepositoryDetails />} />
-            <Route path="repositories/:id/element" element={<RepositoryElement />} />
-            <Route path="repositories/:id/elements" element={<RepositoryElements />} />
-            <Route path="repositories/:id/co-changes" element={<RepositoryCoChanges />} />
-            <Route path="repositories/:id/files" element={<RepositoryFiles />} />
-            <Route path="repositories/:id/map" element={<RepositoryMap />} />
-            <Route path="repositories/:id/map/reach" element={<RepositoryReach />} />
-            <Route path="repositories/:id/graph" element={<RepositoryGraph />} />
-            <Route path="users" element={<Users />} />
-            <Route path="users/new" element={<CreateUser />} />
-            <Route path="users/:id/edit" element={<EditUser />} />
-            <Route path="change-password" element={<ChangePassword />} />
-            <Route path="changelog" element={<Changelog />} />
-            {/* The authenticated catch-all — LAST child, never feature-gated. */}
-            <Route path="*" element={<NotFound />} />
+      <PeriodProvider>
+        <Routes>
+          <Route
+            path="/login"
+            element={
+              <RedirectIfAuthed>
+                <Login />
+              </RedirectIfAuthed>
+            }
+          />
+          <Route element={<RequireAuth />}>
+            <Route element={<Shell />}>
+              <Route index element={<Home />} />
+              <Route path="repositories" element={<Repositories />} />
+              <Route path="repositories/:id" element={<RepositoryDetails />} />
+              <Route path="repositories/:id/element" element={<RepositoryElement />} />
+              <Route path="repositories/:id/elements" element={<RepositoryElements />} />
+              <Route path="repositories/:id/co-changes" element={<RepositoryCoChanges />} />
+              <Route path="repositories/:id/files" element={<RepositoryFiles />} />
+              <Route path="repositories/:id/map" element={<RepositoryMap />} />
+              <Route path="repositories/:id/map/reach" element={<RepositoryReach />} />
+              <Route path="repositories/:id/graph" element={<RepositoryGraph />} />
+              <Route path="users" element={<Users />} />
+              <Route path="users/new" element={<CreateUser />} />
+              <Route path="users/:id/edit" element={<EditUser />} />
+              <Route path="change-password" element={<ChangePassword />} />
+              <Route path="changelog" element={<Changelog />} />
+              {/* The authenticated catch-all — LAST child, never feature-gated. */}
+              <Route path="*" element={<NotFound />} />
+            </Route>
           </Route>
-        </Route>
-      </Routes>
+        </Routes>
+      </PeriodProvider>
     </Suspense>
   );
 }

@@ -34,6 +34,7 @@ priv struct CodeMapResponse {
     @std.Json(rename: "totalFiles") total_files: i64,
     @std.Json(rename: "totalLines") total_lines: i64,
     truncated: bool,
+    @std.Json(omit_empty) period: Option<PeriodResponse>,
 }
 
 @derive(Copy)
@@ -62,17 +63,26 @@ pub fn get_code_map(req: http.Request) -> http.Response needs { sql.Db } fails {
         .Ok(found) => move found,
         .Err(why) => return bad_request(why),
     }
-    sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
+    let asked_period: Option<AskedPeriod> = match period_param(query) {
+        .Ok(found) => move found,
+        .Err(why) => return bad_request(why),
+    }
+    let narrowed = asked_period is .Some(_)
+    let answered: Result<http.Response, sql.Error> = try sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
         provide { sql.InTx(tx.id()) } {
             one_snapshot()?
-            if find_revision(id)? is .None { return no_such_revision() }
+            let .Some(revision) = find_revision(id)? else { return no_such_revision() }
             if asked.filter.scope is .Some(scope) && find_element(id, scope)? is .None { return unknown_element("scopeId") }
-            read_code_map(id, asked)?
+            if narrowed && too_large_for_a_period(revision.history_changes) { return period_too_slow() }
+            read_code_map(id, asked, resolve_period(id, asked_period)?)?
         }
-    })?
+    })
+    period_answer(narrowed, answered)?
 }
 
-priv fn read_code_map(id: i64, asked: MapRequest) -> http.Response needs { sql.Db } fails { sql.Error } {
+priv fn read_code_map(id: i64, asked: MapRequest, period: Option<ResolvedPeriod>) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let span: Option<PeriodSpan> = match period { .Some(found) => .Some(found.span), .None => .None }
+    let answer: Option<PeriodResponse> = match period { .Some(found) => .Some(found.answer.clone()), .None => .None }
     let largest = largest_files(id, asked.filter, asked.limit)?
     let ids: Vec<i64> = []
     let lines: std.BTreeMap<i64, i64> = std.BTreeMap.new()
@@ -83,7 +93,7 @@ priv fn read_code_map(id: i64, asked: MapRequest) -> http.Response needs { sql.D
     let files: Vec<MapFileResponse> = []
     let containers: Vec<MapContainerResponse> = []
     if ids.len() > 0 {
-        for e in elements_of(id, ids)? {
+        for e in elements_in(id, ids, span)? {
             files.push(MapFileResponse {
                 id: e.id, parent_id: e.parent_id, name: e.name.clone(), path: text_or(e.path, ""), is_test: e.is_test,
                 lines: lines.get_cloned(e.id) ?? 0, measures: element_measures_of(e),
@@ -99,5 +109,5 @@ priv fn read_code_map(id: i64, asked: MapRequest) -> http.Response needs { sql.D
     let total_files: i64 = if largest.len() > 0 { largest[0].total_files } else { 0 }
     let total_lines: i64 = if largest.len() > 0 { largest[0].total_lines } else { 0 }
     let truncated = total_files > largest.len().to_i64()
-    http.Response.json(200, CodeMapResponse { scope_id: asked.filter.scope, containers, files, total_files, total_lines, truncated })
+    http.Response.json(200, CodeMapResponse { scope_id: asked.filter.scope, containers, files, total_files, total_lines, truncated, period: answer })
 }

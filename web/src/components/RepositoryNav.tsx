@@ -2,7 +2,9 @@ import { Button, Group } from "@mantine/core";
 import type { ParseKeys } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Link as RouterLink, useLocation } from "react-router-dom";
-import { SHOWN_SEARCH } from "../hooks/useShownExternal";
+import { usePeriod } from "../hooks/usePeriod";
+import { withoutShown } from "../hooks/useShownExternal";
+import { periodSearch } from "../utils/period";
 
 const PAGES: { path: string; label: ParseKeys }[] = [
   { path: "", label: "indexing.nav.overview" },
@@ -17,9 +19,10 @@ const PAGES: { path: string; label: ParseKeys }[] = [
 export default function RepositoryNav({ repositoryId }: { repositoryId: number }) {
   const { t } = useTranslation();
   const { pathname, search, hash } = useLocation();
+  const { period, keep } = usePeriod();
   // The address of the page one is on may say that libraries are shown, which its link does not: followed as any other,
   // it would add an entry that is then rewritten into a copy of the one before, and Back would seem to do nothing.
-  const onlySaysShown = search === SHOWN_SEARCH && hash === "";
+  const onlyShownApart = hash === "" && periodSearch(withoutShown(search), period) === periodSearch("", period);
   return (
     <Group component="nav" aria-label={t("indexing.nav.label")} gap={4}>
       {PAGES.map((page) => {
@@ -30,9 +33,9 @@ export default function RepositoryNav({ repositoryId }: { repositoryId: number }
           <Button
             key={to}
             component={RouterLink}
-            to={to}
+            to={keep(to)}
             // Otherwise the router decides: it replaces where the addresses are the same.
-            replace={onlySaysShown && pathname === to ? true : undefined}
+            replace={onlyShownApart && pathname === to ? true : undefined}
             size="compact-sm"
             variant={active ? "light" : "subtle"}
             color={active ? undefined : "gray"}

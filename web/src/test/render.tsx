@@ -6,6 +6,7 @@ import { expect } from "vitest";
 import { MantineProvider } from "@mantine/core";
 import { MemoryRouter, type MemoryRouterProps } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { PeriodProvider } from "../hooks/usePeriod";
 import { theme } from "../theme";
 
 /** The app theme with reduced motion respected — paired with setup.ts's `matchMedia` wrapper (which answers the reduced-motion query Mantine's real `useReducedMotion` reads), every Transition completes synchronously. */
@@ -23,7 +24,9 @@ export function renderWithProviders(ui: ReactElement, options: Options = {}) {
     wrapper: ({ children }) => (
       <MantineProvider env="test" theme={TEST_THEME}>
         <QueryClientProvider client={queryClient}>
-          <MemoryRouter initialEntries={[route]}>{children}</MemoryRouter>
+          <MemoryRouter initialEntries={[route]}>
+            <PeriodProvider>{children}</PeriodProvider>
+          </MemoryRouter>
         </QueryClientProvider>
       </MantineProvider>
     ),

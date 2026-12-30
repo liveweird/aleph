@@ -48,7 +48,7 @@ const asked = (api: ReturnType<typeof stubApi>) =>
       ?.split("?")[1],
   );
 
-function render(element: Partial<ElementDetail> = {}, revision: Partial<Revision> = {}) {
+function render(element: Partial<ElementDetail> = {}, revision: Partial<Revision> = {}, route = "/") {
   const onOpenElement = vi.fn();
   renderWithProviders(
     <InElementPages>
@@ -58,6 +58,7 @@ function render(element: Partial<ElementDetail> = {}, revision: Partial<Revision
         onOpenElement={onOpenElement}
       />
     </InElementPages>,
+    { route },
   );
   return onOpenElement;
 }
@@ -168,5 +169,38 @@ describe("What changes together with a file", () => {
 
     expect(screen.queryByRole("heading", { name: TITLE })).not.toBeInTheDocument();
     expect(api).not.toHaveBeenCalled();
+  });
+});
+
+describe("What changes together with a file in a period", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  test("asks for the pairs and their commits in the period", async () => {
+    const api = stubApi();
+    render({}, {}, "/?last=90d");
+
+    const items = within(await list()).getAllByRole("listitem");
+    expect(asked(api).get("last")).toBe("90d");
+
+    await userEvent.click(within(items[0]).getByRole("button", { name: /^Commits that changed/ }));
+    await waitFor(() =>
+      expect(api.mock.calls.map(([url]) => url)).toContainEqual(expect.stringMatching(/commits\?.*last=90d/)),
+    );
+  });
+
+  test("says that the period has no commit, which is not that nothing changes together", async () => {
+    vi.stubGlobal(
+      "fetch",
+      mockFetch([
+        {
+          match: /\/co-changes\?/,
+          respond: () => jsonResponse(200, { items: [], page: 1, pageSize: 20, total: 0, period: { commits: 0 } }),
+        },
+      ]),
+    );
+    render({}, {}, "/?since=2030-01-01");
+
+    expect(await screen.findByText("No commit was written in this period.")).toBeInTheDocument();
+    expect(screen.queryByText("No pair with 5 shared commits.")).not.toBeInTheDocument();
   });
 });

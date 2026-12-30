@@ -133,6 +133,7 @@ priv struct ElementPageResponse {
     page: u64,
     @std.Json(rename: "pageSize") page_size: u64,
     total: i64,
+    @std.Json(omit_empty) period: Option<PeriodResponse>,
 }
 
 @derive(std.Json)
@@ -151,6 +152,7 @@ priv struct ElementDetailResponse {
     ancestors: Vec<ElementRef>,
     key: str,
     @std.Json(rename: "fileKey", omit_empty) file_key: Option<str>,
+    @std.Json(omit_empty) period: Option<PeriodResponse>,
 }
 
 @derive(std.Json)
@@ -234,17 +236,47 @@ pub fn list_elements(req: http.Request) -> http.Response needs { sql.Db } fails 
         .Ok(found) => move found,
         .Err(why) => return bad_request(why),
     }
-    sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
+    let asked: Option<AskedPeriod> = match period_param(query) {
+        .Ok(found) => move found,
+        .Err(why) => return bad_request(why),
+    }
+    let narrowed = asked is .Some(_)
+    let answered: Result<http.Response, sql.Error> = try sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
         provide { sql.InTx(tx.id()) } {
             one_snapshot()?
-            if find_revision(id)? is .None { return no_such_revision() }
+            let .Some(revision) = find_revision(id)? else { return no_such_revision() }
             if filter.parent is .Some(parent) && find_element(id, parent)? is .None { return unknown_element("parentId") }
+            if narrowed && too_large_for_a_period(revision.history_changes) { return period_too_slow() }
+            let period = resolve_period(id, asked)?
+            let span: Option<PeriodSpan> = match period { .Some(found) => .Some(found.span), .None => .None }
+            let answer: Option<PeriodResponse> = match period { .Some(found) => .Some(found.answer.clone()), .None => .None }
             let total = count_elements(id, filter)?
-            let found = page_of_elements(id, filter, page)?
+            let found = page_of_elements(id, filter, span, page)?
             let items = element_summaries(found)
-            http.Response.json(200, ElementPageResponse { items, page: page.page, page_size: page.page_size, total })
+            http.Response.json(200, ElementPageResponse { items, page: page.page, page_size: page.page_size, total, period: answer })
         }
-    })?
+    })
+    period_answer(narrowed, answered)?
+}
+
+/// The element with its changes counted in the period alone. What was not measured stays so. Where a change falls
+/// among the callables takes all of them, and how many others the changes reached together is a sum over the whole
+/// history: both are left out.
+priv fn element_in_period(revision: i64, move element: ElementRecord, period: PeriodSpan) -> ElementRecord needs { sql.Db } fails { sql.Error } {
+    if element.changes is .None { return element }
+    let counts = changes_of_element_in(revision, element.id, period)?
+    element.changes = .Some(counts.total)
+    // In thousandths: in a period every change counts once.
+    element.recent = .Some(counts.total * 1_000)
+    element.fixes = .Some(counts.fixes)
+    element.unknown = .Some(counts.unknown)
+    element.hotspot = .None
+    element.reached = .None
+    if element.reaching is .Some(_) {
+        element.reaching = .Some(counts.reaching)
+        element.recent_reaching = .Some(counts.reaching * 1_000)
+    }
+    element
 }
 
 pub fn get_element(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
@@ -256,11 +288,26 @@ pub fn get_element(req: http.Request) -> http.Response needs { sql.Db } fails { 
         .Ok(found) => found,
         .Err(refusal) => return move refusal,
     }
-    sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
+    let query: str = match query_of(req) {
+        .Ok(found) => found.clone(),
+        .Err(refusal) => return move refusal,
+    }
+    let asked: Option<AskedPeriod> = match period_param(query) {
+        .Ok(found) => move found,
+        .Err(why) => return bad_request(why),
+    }
+    let narrowed = asked is .Some(_)
+    let answered: Result<http.Response, sql.Error> = try sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
         provide { sql.InTx(tx.id()) } {
             one_snapshot()?
             if find_revision(id)? is .None { return no_such_revision() }
-            let .Some(element) = find_element(id, element_id)? else { return no_such_element() }
+            let .Some(stored) = find_element(id, element_id)? else { return no_such_element() }
+            let period = resolve_period(id, asked)?
+            let element: ElementRecord = match period {
+                .Some(found) => element_in_period(id, stored, found.span)?,
+                .None => stored,
+            }
+            let answer: Option<PeriodResponse> = match period { .Some(found) => .Some(found.answer.clone()), .None => .None }
             let detail = element_detail(id, element_id)?
             let modifiers = element_modifiers(id, element_id)?
             let ancestors = element_ancestors(id, element_id)?
@@ -270,9 +317,11 @@ pub fn get_element(req: http.Request) -> http.Response needs { sql.Db } fails { 
                 abstractness: detail.abstractness.clone(), is_mutable: detail.is_mutable, is_static: detail.is_static,
                 line_start: detail.line_start, line_end: detail.line_end, evidence: detail.evidence.clone(), references: detail.refs,
                 ancestors, key: detail.key.clone(), file_key: detail.file_key.clone(),
+                period: answer,
             })
         }
-    })?
+    })
+    period_answer(narrowed, answered)?
 }
 
 /// Whether `text` can be a stored key: the column holds [[aleph.core.MAX_KEY]] characters and no

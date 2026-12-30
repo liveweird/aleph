@@ -19,6 +19,7 @@ import enGraph from "./locales/en/graph.json";
 import enHome from "./locales/en/home.json";
 import enIndexing from "./locales/en/indexing.json";
 import enMeasures from "./locales/en/measures.json";
+import enPeriod from "./locales/en/period.json";
 import enQuery from "./locales/en/query.json";
 import enReach from "./locales/en/reach.json";
 import enRepositories from "./locales/en/repositories.json";
@@ -71,6 +72,7 @@ export const en = {
   home: enHome,
   indexing: enIndexing,
   measures: enMeasures,
+  period: enPeriod,
   query: enQuery,
   reach: enReach,
   repositories: enRepositories,

@@ -446,6 +446,26 @@ half-life of 90 days (`recent_reaching`).
 - **It costs nothing that can be measured:** both versions need the same time for a job, and the worker peaks at 118 MB
   in both (three projects, alternating runs).
 
+**A period (built).** The history can be narrowed to the last N days, weeks or months, or to a span of days. Every sum
+is made when asked, from the rows of each commit, with no new index.
+
+- **A day is a UTC day, and a commit belongs to the day it was authored,** the date the lists show and the weight uses.
+- **"The last N" counts back from the day of the indexed commit,** that day included, as the halving does. A revision
+  always answers the same, and a repository indexed a month ago still shows its last 90 days.
+- **Nothing is halved inside a period.** Every change counts once, so the recent changes are the changes: the period
+  says what recent means. The top 20 hotspots are nearly the same without any halving.
+- **What follows the period:** changes, fixes, the unknown ones, the changes that reached many, the lists of commits,
+  hotspot, and for files that change together what they share and what each changed. What created an element stays the
+  commit it was, also where that is outside the period.
+- **Hotspot in a period** ranks the same callables by the same complexity and by their changes in the period, and takes
+  the lower. In a short period most have none, so the list reads as what changed, the most complex first. One element
+  alone does not say its hotspot: it takes all of them to place one.
+- **Files that change together** keep the rule of 5 shared commits, among the pairs of the whole history. A pair with 5
+  in a period has 5 in all, so it is among them, unless it was one of the weakest ones left out.
+- **What does not follow,** because only sums over the whole history are stored: how many others all changes reached
+  together and what a file's changes reached, how many commits co-change counted and left out, and the sums of the
+  revision. The graph and queries read the whole history too.
+
 **Unstable foundations, tried (2026-12-27)** on Toadie, Flow and Lettuce, without test code. This is what the measure
 above rests on:
 

@@ -918,3 +918,75 @@ describe("Elements page, with the repository's address known", () => {
     expect(link.parentElement?.closest("a")).toBeNull();
   });
 });
+
+describe("Elements page in a period", () => {
+  beforeEach(() => signInAsUser());
+
+  afterEach(() => {
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  });
+
+  const listedIn = (commits: number) => () =>
+    jsonResponse(200, {
+      items: [
+        elementSummary({
+          measures: elementMeasures({
+            changes: { total: 4, recent: 4, fixes: 1, unknownKind: 0, reaching: 3, recentReaching: 3 },
+          }),
+        }),
+      ],
+      page: 1,
+      pageSize: 20,
+      total: 1,
+      period: { last: "30d", since: "2023-12-03", until: "2024-01-01", commits },
+    });
+
+  test("asks for the period and shows one number of the changes", async () => {
+    const api = stubApi({ elements: listedIn(5) });
+    renderPage(undefined, "?last=30d");
+
+    const elements = await table();
+    const row = (await within(elements).findByRole("link", { name: /Cart/ })).closest("tr") as HTMLElement;
+
+    expect(lastQuery(api).get("last")).toBe("30d");
+    expect(within(elements).queryByRole("columnheader", { name: /Recent changes/ })).not.toBeInTheDocument();
+    const cells = within(row).getAllByRole("cell");
+    expect(cells).toHaveLength(9);
+    // The changes that reached many, and the changes: counts, neither halved.
+    expect(cells[6]).toHaveTextContent(/^3$/);
+    expect(cells[7]).toHaveTextContent(/^4$/);
+    expect(screen.queryByText("No commit was written in this period.")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "About Reached many" }));
+    expect(await screen.findByText(/^The changes in the period that reached at least 5 others/)).toBeInTheDocument();
+  });
+
+  test("says what a view of the history means in a period, and shows its order where the column is gone", async () => {
+    const api = stubApi({ elements: listedIn(0) });
+    renderPage(undefined, "?last=30d");
+    await table();
+
+    await userEvent.click(screen.getByRole("button", { name: "Hotspots" }));
+
+    expect(await screen.findByText(/those that did not change in it come last/)).toBeInTheDocument();
+    expect(screen.getByText("No commit was written in this period.")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Shared code that keeps changing" }));
+    expect(await screen.findByText(/ordered by their changes in the period/)).toBeInTheDocument();
+    await waitFor(() => expect(lastQuery(api).get("sort")).toBe("-recentReaching"));
+  });
+
+  test("shows an order by the recent changes on the column of the changes", async () => {
+    localStorage.setItem("aleph.viewSettings.elements.paging", JSON.stringify({ sortField: "recentChanges", sortDir: "desc" }));
+    const api = stubApi({ elements: listedIn(5) });
+    renderPage(undefined, "?last=30d");
+
+    const elements = await table();
+    await within(elements).findByRole("link", { name: /Cart/ });
+    await waitFor(() =>
+      expect(within(elements).getByRole("columnheader", { name: /^Changes/ })).toHaveAttribute("aria-sort", "descending"),
+    );
+    await userEvent.click(within(elements).getByRole("button", { name: "Changes" }));
+    await waitFor(() => expect(lastQuery(api).get("sort")).toBe("changes"));
+  });
+});

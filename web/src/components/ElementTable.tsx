@@ -23,6 +23,7 @@ function ElementRow({
   element,
   places,
   reach,
+  inPeriod,
   bound,
   read,
   resolved,
@@ -32,6 +33,8 @@ function ElementRow({
   places: boolean;
   /** Whether the list has the column of the changes that reached many others. */
   reach: boolean;
+  /** Whether the changes are those of a period, where nothing fades and so there is one number of each. */
+  inPeriod: boolean;
   bound: boolean | undefined;
   /** False where nothing found is not none: the references of what the element is written in were not read. */
   read: boolean;
@@ -86,6 +89,8 @@ function ElementRow({
           {changes?.reaching === undefined ? (
             // Nothing else can have it, which is not that it was not measured.
             (element.category === "FILE" || element.category === "TYPE") && notMeasured
+          ) : inPeriod ? (
+            formatCount(changes.reaching, i18n.resolvedLanguage)
           ) : (
             <>
               {formatDecimal(changes.recentReaching ?? 0, i18n.resolvedLanguage)}{" "}
@@ -97,7 +102,9 @@ function ElementRow({
         </Table.Td>
       )}
       <Table.Td>{changes ? formatCount(changes.total, i18n.resolvedLanguage) : notMeasured}</Table.Td>
-      <Table.Td>{changes ? formatDecimal(changes.recent, i18n.resolvedLanguage) : notMeasured}</Table.Td>
+      {!inPeriod && (
+        <Table.Td>{changes ? formatDecimal(changes.recent, i18n.resolvedLanguage) : notMeasured}</Table.Td>
+      )}
       <Table.Td>
         {element.unresolved === 0 && (resolved === false || !read) ? (
           <Text size="sm" c="dimmed">
@@ -121,6 +128,7 @@ export default function ElementTable({
   order,
   onSort,
   reach,
+  inPeriod = false,
   revision,
   onOpen,
 }: {
@@ -138,12 +146,16 @@ export default function ElementTable({
   onSort: (field: ElementSortField, dir: SortDir) => void;
   /** Whether the list has the column of the changes that reached many others. */
   reach: boolean;
+  /** Whether the changes are those of a period. */
+  inPeriod?: boolean;
   revision: Revision | undefined;
   onOpen: (elementId: number) => void;
 }) {
   const { t } = useTranslation();
   const places = measured.fan === false;
-  const columns = reach ? 10 : 9;
+  const columns = (reach ? 10 : 9) - (inPeriod ? 1 : 0);
+  // In a period the recent changes are all of them, so an order by the one column that is gone shows on the other.
+  const ordered = inPeriod && order.field === "recentChanges" ? "changes" : order.field;
   const bound = revision && revision.dependencies !== undefined;
   const resolved = revision && revision.resolution !== undefined;
   const about = (label: string, words: ParseKeys) => <ColumnHelp column={label}>{t(words)}</ColumnHelp>;
@@ -152,10 +164,10 @@ export default function ElementTable({
       help={help && about(label, help)}
       field={field}
       label={label}
-      activeField={order.field}
+      activeField={ordered}
       activeDir={order.dir}
       // Against the order that is shown, which is not the stored one where a measure is missing.
-      onToggle={(chosen) => onSort(chosen, chosen === order.field && order.dir === "asc" ? "desc" : "asc")}
+      onToggle={(chosen) => onSort(chosen, chosen === ordered && order.dir === "asc" ? "desc" : "asc")}
     />
   );
 
@@ -180,6 +192,7 @@ export default function ElementTable({
           element={element}
           places={places}
           reach={reach}
+          inPeriod={inPeriod}
           bound={bound}
           read={referencesKnown(element)}
           resolved={resolved}
@@ -213,9 +226,15 @@ export default function ElementTable({
               ? sortHeader("depOut", t("measures.column.dependsOnPlaces"), "measures.explain.dependsOnPlaces")
               : sortHeader("fanOut", t("measures.column.uses"), "measures.explain.uses")}
             {reach &&
-              measureHeader("recentReaching", t("measures.column.reached"), "measures.explain.reached", measured.reach)}
+              measureHeader(
+                "recentReaching",
+                t("measures.column.reached"),
+                inPeriod ? "period.reachedHelp" : "measures.explain.reached",
+                measured.reach,
+              )}
             {measureHeader("changes", t("measures.column.changes"), "measures.explain.changes", measured.changes)}
-            {measureHeader("recentChanges", t("measures.column.recent"), "measures.explain.recent", measured.changes)}
+            {!inPeriod &&
+              measureHeader("recentChanges", t("measures.column.recent"), "measures.explain.recent", measured.changes)}
             <Table.Th>{t("elements.unresolved")}</Table.Th>
           </Table.Tr>
         </Table.Thead>

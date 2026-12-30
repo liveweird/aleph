@@ -32,8 +32,8 @@ priv fn whole_co_changes(revision: i64) -> sql.Query {
     sql"EXISTS (SELECT 1 FROM revision_components AS m WHERE m.revision_id = ${hidden_revision(revision)} AND m.component = 'co_changes')"
 }
 
-/// The strongest first: that is the order of their ids.
-pub fn page_of_co_changes(revision: i64, filter: CoChangeFilter, page: PageRequest) -> Vec<CoChangeRecord> needs { sql.Db } fails { sql.Error } {
+/// What of the pairs `p` the filter leaves.
+priv fn pair_conditions(filter: CoChangeFilter) -> sql.Query {
     let element: sql.Query = match filter.element {
         .Some(id) => sql"AND (p.first_element_id = $id OR p.second_element_id = $id)",
         .None => sql.frag(""),
@@ -45,18 +45,48 @@ pub fn page_of_co_changes(revision: i64, filter: CoChangeFilter, page: PageReque
     }
     let dependencies: sql.Query = if filter.dependencies.len() == 0 { sql.frag("") } else { sql"AND coalesce(p.dependency, 'UNKNOWN') = ANY(CAST(${word_array(filter.dependencies)} AS TEXT[]))" }
     let asides: sql.Query = if filter.asides.len() == 0 { sql.frag("") } else { sql"AND coalesce(p.aside, 'NONE') = ANY(CAST(${word_array(filter.asides)} AS TEXT[]))" }
+    sql"${element} ${search} ${dependencies} ${asides}"
+}
+
+/// A page of the pairs `found` with the total, in the order of `by`, which names columns of `found` alone.
+priv fn co_change_page(found: sql.Query, by: str, page: PageRequest) -> Vec<CoChangeRecord> needs { sql.Db } fails { sql.Error } {
     let size = page.page_size
     let offset = (page.page - 1) * size
-    sql"WITH found AS MATERIALIZED (SELECT p.* FROM co_changes AS p WHERE p.revision_id = ${hidden_revision(revision)} AND ${whole_co_changes(revision)} ${element} ${search} ${dependencies} ${asides}), page AS (SELECT * FROM found ORDER BY id LIMIT ${size} OFFSET ${offset}) SELECT n.total, p.id, a.path AS first_path, p.first_element_id AS first_element, b.path AS second_path, p.second_element_id AS second_element, p.shared, p.first_changes, p.second_changes, p.dependency, p.aside FROM (SELECT count(*) AS total FROM found) AS n LEFT JOIN page AS p ON TRUE LEFT JOIN history_paths AS a ON a.id = p.first_path_id LEFT JOIN history_paths AS b ON b.id = p.second_path_id ORDER BY p.id".query_as<CoChangeRecord>()?
+    let order = sql.frag(by)
+    sql"WITH ${found}, page AS (SELECT * FROM found AS p ORDER BY ${order} LIMIT ${size} OFFSET ${offset}) SELECT n.total, p.id, a.path AS first_path, p.first_element_id AS first_element, b.path AS second_path, p.second_element_id AS second_element, p.shared, p.first_changes, p.second_changes, p.dependency, p.aside FROM (SELECT count(*) AS total FROM found) AS n LEFT JOIN page AS p ON TRUE LEFT JOIN history_paths AS a ON a.id = p.first_path_id LEFT JOIN history_paths AS b ON b.id = p.second_path_id ORDER BY ${order}".query_as<CoChangeRecord>()?
+}
+
+/// The strongest first: that is the order of their ids.
+pub fn page_of_co_changes(revision: i64, filter: CoChangeFilter, page: PageRequest) -> Vec<CoChangeRecord> needs { sql.Db } fails { sql.Error } {
+    let conditions = pair_conditions(filter)
+    let found = sql"found AS MATERIALIZED (SELECT p.* FROM co_changes AS p WHERE p.revision_id = ${hidden_revision(revision)} AND ${whole_co_changes(revision)} ${conditions})"
+    co_change_page(found, "p.id", page)?
+}
+
+/// The stored pairs whose files share at least `fewest` counted commits in the period, with all three counts of that
+/// period, the strongest first by the rule of the worker (`aleph-worker`, `co_changes.blood`, `stronger`). The id of
+/// a pair stays the stored one. The counted commits of a file are read by the primary key, pair by pair, and each is
+/// probed for its day, so that the plan does not rest on statistics.
+pub fn page_of_co_changes_in(revision: i64, filter: CoChangeFilter, period: PeriodSpan, fewest: i64, page: PageRequest) -> Vec<CoChangeRecord> needs { sql.Db } fails { sql.Error } {
+    let hidden = hidden_revision(revision)
+    let conditions = pair_conditions(filter)
+    let within = authored_within("c.authored_at", .Some(period))
+    // Leaves those rows of `x` whose commit is in the period and still reached.
+    let dated = sql"CROSS JOIN LATERAL (SELECT 1 FROM commits AS c WHERE c.id = x.commit_id AND c.unreachable_since IS NULL ${within} OFFSET 0) AS c"
+    let found = sql"files AS MATERIALIZED (SELECT x.path_id, count(*) AS changes FROM co_change_commits AS x ${dated} WHERE x.revision_id = ${hidden} GROUP BY x.path_id), found AS MATERIALIZED (SELECT p.id, p.first_path_id, p.second_path_id, p.first_element_id, p.second_element_id, p.dependency, p.aside, s.shared, a.changes AS first_changes, b.changes AS second_changes FROM co_changes AS p JOIN files AS a ON a.path_id = p.first_path_id JOIN files AS b ON b.path_id = p.second_path_id CROSS JOIN LATERAL (SELECT count(*) AS shared FROM co_change_commits AS x JOIN co_change_commits AS y ON y.revision_id = x.revision_id AND y.path_id = p.second_path_id AND y.commit_id = x.commit_id ${dated} WHERE x.revision_id = p.revision_id AND x.path_id = p.first_path_id OFFSET 0) AS s WHERE p.revision_id = ${hidden} AND ${whole_co_changes(revision)} AND s.shared >= ${fewest} ${conditions})"
+    // By the smaller of the two shares, then by what they share, then by the larger of the two.
+    co_change_page(found, "CAST(p.shared AS FLOAT8) / greatest(p.first_changes, p.second_changes) DESC, p.shared DESC, least(p.first_changes, p.second_changes), p.id", page)?
 }
 
 pub fn has_co_change(revision: i64, id: i64) -> bool needs { sql.Db } fails { sql.Error } {
     sql"SELECT EXISTS (SELECT 1 FROM co_changes WHERE revision_id = $revision AND id = $id) AND ${whole_co_changes(revision)}".scalar<bool>()?
 }
 
-/// The commits that changed both files of a pair, the latest first, without those the repository has given up since.
-pub fn commits_of_co_change(revision: i64, id: i64, page: PageRequest) -> Vec<ElementCommitRecord> needs { sql.Db } fails { sql.Error } {
+/// The commits that changed both files of a pair, those of the period, the latest first, without those the
+/// repository has given up since.
+pub fn commits_of_co_change(revision: i64, id: i64, period: Option<PeriodSpan>, page: PageRequest) -> Vec<ElementCommitRecord> needs { sql.Db } fails { sql.Error } {
     let size = page.page_size
     let offset = (page.page - 1) * size
-    sql"WITH behind AS MATERIALIZED (SELECT x.commit_id FROM co_changes AS p JOIN co_change_commits AS x ON x.revision_id = p.revision_id AND x.path_id = p.first_path_id JOIN co_change_commits AS y ON y.revision_id = p.revision_id AND y.path_id = p.second_path_id AND y.commit_id = x.commit_id JOIN commits AS c ON c.id = x.commit_id AND c.unreachable_since IS NULL WHERE p.revision_id = ${hidden_revision(revision)} AND p.id = $id), page AS (SELECT commit_id FROM behind ORDER BY commit_id DESC LIMIT ${size} OFFSET ${offset}) SELECT n.total, c.oid, c.authored_at, r.kind, c.summary, NULL::BIGINT AS reached, NULL::BIGINT AS member_id, NULL::TEXT AS member_name FROM (SELECT count(*) AS total FROM behind) AS n LEFT JOIN page AS p ON TRUE LEFT JOIN commits AS c ON c.id = p.commit_id LEFT JOIN commit_readings AS r ON r.commit_id = c.id ORDER BY c.id DESC".query_as<ElementCommitRecord>()?
+    let within = authored_within("c.authored_at", period)
+    sql"WITH behind AS MATERIALIZED (SELECT x.commit_id FROM co_changes AS p JOIN co_change_commits AS x ON x.revision_id = p.revision_id AND x.path_id = p.first_path_id JOIN co_change_commits AS y ON y.revision_id = p.revision_id AND y.path_id = p.second_path_id AND y.commit_id = x.commit_id JOIN commits AS c ON c.id = x.commit_id AND c.unreachable_since IS NULL WHERE p.revision_id = ${hidden_revision(revision)} AND p.id = $id ${within}), page AS (SELECT commit_id FROM behind ORDER BY commit_id DESC LIMIT ${size} OFFSET ${offset}) SELECT n.total, c.oid, c.authored_at, r.kind, c.summary, NULL::BIGINT AS reached, NULL::BIGINT AS member_id, NULL::TEXT AS member_name FROM (SELECT count(*) AS total FROM behind) AS n LEFT JOIN page AS p ON TRUE LEFT JOIN commits AS c ON c.id = p.commit_id LEFT JOIN commit_readings AS r ON r.commit_id = c.id ORDER BY c.id DESC".query_as<ElementCommitRecord>()?
 }

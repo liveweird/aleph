@@ -100,6 +100,8 @@ export function revisionResponse(overrides: Partial<Schemas["Revision"]> = {}): 
     elements: [{ category: "TYPE", count: 42 }],
     dependencies: [{ category: "CALL", totals: { exact: 300, container: 20, candidate: 9 } }],
     resolution: { total: tally, byKind: [{ kind: "kotlin.calls", tally }] },
+    // Every revision indexed now says how much of the history it has; a period is offered only where it is all of it.
+    history: { state: "COMPLETE" },
     ...overrides,
   };
 }

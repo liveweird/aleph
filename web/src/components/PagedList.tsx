@@ -9,11 +9,14 @@ import LoadingBlock from "./LoadingBlock";
 
 const PAGE_SIZE = 20;
 
+/** What a list reads. `period` comes with a list that counts a period of history. */
+type Page<T> = { items: T[]; total: number; period?: { commits: number } };
+
 /**
  * A list inside a panel, 20 a page, read when it is shown. Another [queryKey] starts again at its first page. [header]
  * stands over the list in every state, so that a control in it stays where it is while the list changes.
  */
-export default function PagedList<T, P extends { items: T[]; total: number } = { items: T[]; total: number }>({
+export default function PagedList<T, P extends Page<T> = Page<T>>({
   label,
   queryKey,
   load,
@@ -56,9 +59,11 @@ export default function PagedList<T, P extends { items: T[]; total: number } = {
     }
     if (!data) return <LoadingBlock />;
     if (data.total === 0) {
+      const nothing = typeof emptyLabel === "string" ? emptyLabel : emptyLabel(data);
       return (
         <Text size="sm" c="dimmed">
-          {typeof emptyLabel === "string" ? emptyLabel : emptyLabel(data)}
+          {/* A period with no commit says more than what the list otherwise says of nothing. */}
+          {data.period?.commits === 0 ? t("period.none") : nothing}
         </Text>
       );
     }

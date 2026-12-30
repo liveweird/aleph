@@ -20,6 +20,7 @@ import LoadingBlock from "../components/LoadingBlock";
 import RepositoryFrame from "../components/RepositoryFrame";
 import { PlaceLink } from "../components/SourcePlace";
 import { useCopyText } from "../hooks/useCopyText";
+import { usePeriod } from "../hooks/usePeriod";
 import { useRevision } from "../hooks/useRevision";
 import { useRevisionAsked } from "../hooks/useRevisionGone";
 import { SHOWN_SEARCH, useShownExternal, useShownInAddress } from "../hooks/useShownExternal";
@@ -115,13 +116,14 @@ function NoElement({
   message: string;
 }) {
   const { t } = useTranslation();
+  const { keep } = usePeriod();
   return (
     <>
       <HintHeading identity={message} focusedRef={focusedRef} name={name} otherwise={t("elements.page.title")} />
       <Alert color="gray" variant="light">
         {message}
       </Alert>
-      <Anchor component={RouterLink} to={`/repositories/${repositoryId}/elements`} size="sm" underline="always">
+      <Anchor component={RouterLink} to={keep(`/repositories/${repositoryId}/elements`)} size="sm" underline="always">
         {t("elements.page.openList")}
       </Anchor>
     </>
@@ -153,9 +155,11 @@ function Gone({
   const { t, i18n } = useTranslation();
   const term = searchedName(address);
   const list = `/repositories/${repositoryId}/elements`;
+  const { keep } = usePeriod();
   // What was not read of the file may hold the element still, so no cause is named before that is known.
   const read = useQuery({
-    // The page of the file reads it under the same key.
+    // Without the period, which changes nothing of what was read and may be refused. The page of the file reads it
+    // under the same key while the whole history is chosen.
     queryKey: ["revisions", revision.id, "elements", file?.id],
     queryFn: () => getElement(revision.id, file!.id),
     enabled: file !== undefined,
@@ -188,7 +192,7 @@ function Gone({
       )}
       <Anchor
         component={RouterLink}
-        to={term ? `${list}?${new URLSearchParams({ q: term })}` : list}
+        to={keep(term ? `${list}?${new URLSearchParams({ q: term })}` : list)}
         size="sm"
         underline="always"
       >
@@ -247,11 +251,15 @@ function Found({
   const stale = address.form === "id" && address.revisionId !== revision.id;
   const askedId = address.form === "id" && !stale ? address.elementId : undefined;
   const elementId = asked ? located.data?.element?.id : askedId;
+  const { query, key } = usePeriod();
   const detail = useQuery({
     // The panel reads an element under the same key.
-    queryKey: ["revisions", revision.id, "elements", elementId],
-    queryFn: () => getElement(revision.id, elementId!),
+    queryKey: ["revisions", revision.id, "elements", elementId, ...key],
+    queryFn: () => getElement(revision.id, elementId!, query),
     enabled: elementId !== undefined,
+    // The page stays while another period of the same element is read.
+    placeholderData: (previous, before) =>
+      before?.queryKey[1] === revision.id && before.queryKey[3] === elementId ? previous : undefined,
   });
   const computed = useRevision(revision.id);
   const error = located.error ?? detail.error;
@@ -292,7 +300,8 @@ function Found({
   if (!element) {
     if (!error || (status === 404 && !confirmed)) return <LoadingBlock />;
     // The server holds the keys to their limits.
-    if (status === 400 && asked) return told(t("elements.page.badAddress"));
+    // Of the element itself a 400 is about the period.
+    if (status === 400 && asked && located.error) return told(t("elements.page.badAddress"));
     if (status === 404 && !asked) return told(t("elements.page.noSuchId"));
     return (
       <Alert color="red" variant="light">

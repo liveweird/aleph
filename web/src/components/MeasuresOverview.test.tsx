@@ -44,11 +44,12 @@ function stubApi({ fanCounted = true, elements }: { fanCounted?: boolean; elemen
   return api;
 }
 
-const render = (overrides: Partial<Revision> = {}) =>
+const render = (overrides: Partial<Revision> = {}, route = "/") =>
   renderWithProviders(
     <InElementPages>
       <MeasuresOverview revision={revisionResponse({ measures: revisionMeasures(), ...overrides })} />
     </InElementPages>,
+    { route },
   );
 
 /** The value of one question or number, as the section lists them. */
@@ -274,5 +275,78 @@ describe("Measures on the overview", () => {
     // No element is named: the one link is the way to the list.
     expect(within(value("Hardest to read")).getByRole("link")).toHaveAccessibleName("Show the list: Hardest to read");
     expect(within(value("Hardest to read")).queryByRole("button")).not.toBeInTheDocument();
+  });
+});
+
+describe("Measures on the overview in a period", () => {
+  beforeEach(() => signInAsUser());
+  afterEach(() => vi.unstubAllGlobals());
+
+  test("asks each question in the period, and gives one number of the changes", async () => {
+    const changes = { total: 4, recent: 4, fixes: 1, unknownKind: 0, reaching: 3, recentReaching: 3 };
+    const api = stubApi({ elements: () => list([found("Cart", elementMeasures({ changes }))]) });
+    render({}, "/?last=12m");
+
+    await waitFor(() => expect(value("Hotspots")).toHaveTextContent("Changes: 4"));
+    expect(value("Hotspots")).not.toHaveTextContent("recent");
+    await waitFor(() =>
+      expect(value("Shared code that keeps changing")).toHaveTextContent("Changes that reached 5 or more files: 3"),
+    );
+    expect(value("Shared code that keeps changing")).not.toHaveTextContent("recent");
+    // Only the two questions about the history are asked in the period: the others have an answer where a history is too
+    // large to count.
+    await waitFor(() => expect(asked(api).filter((query) => query.includes("sort="))).toHaveLength(5));
+    const inPeriod = asked(api).filter((query) => query.includes("last=12m"));
+    expect(inPeriod.map((query) => new URLSearchParams(query).get("sort")).sort()).toEqual(["-hotspot", "-recentReaching"]);
+    expect(screen.getByRole("link", { name: "Show the list: Hotspots" })).toHaveAttribute(
+      "href",
+      "/repositories/3/elements?view=hotspots&last=12m",
+    );
+  });
+});
+
+describe("Measures on the overview in a period that holds no change", () => {
+  beforeEach(() => signInAsUser());
+  afterEach(() => vi.unstubAllGlobals());
+
+  const changes = { total: 0, recent: 0, fixes: 0, unknownKind: 0, reaching: 0, recentReaching: 0 };
+  const answered = (commits: number) => () =>
+    jsonResponse(200, {
+      items: [found("Cart", elementMeasures({ changes }))],
+      page: 1,
+      pageSize: 1,
+      total: 1,
+      period: { last: "30d", commits },
+    });
+
+  // Nothing changed in the period, whatever else is not known.
+  test("says that the period has no commit before saying that dependencies are not read", async () => {
+    stubApi({ elements: answered(0) });
+    render({ files: { indexed: 114, syntaxErrors: 0, skipped: 0, noLanguage: 0, withoutReferences: 90 } }, "/?last=30d");
+
+    for (const question of ["Hotspots", "Shared code that keeps changing"]) {
+      await waitFor(() => expect(value(question)).toHaveTextContent("No commit was written in this period."));
+      expect(value(question)).not.toHaveTextContent(/Dependencies are missing/);
+    }
+  });
+
+  test("names no hotspot where nothing changed", async () => {
+    stubApi({ elements: answered(2) });
+    render({}, "/?last=30d");
+
+    await waitFor(() => expect(value("Hotspots")).toHaveTextContent("No element."));
+    expect(value("Hotspots")).not.toHaveTextContent("Cart");
+    expect(value("Most depended on")).toHaveTextContent("Cart");
+  });
+
+  test("says that the period has no commit under the questions about the history alone", async () => {
+    stubApi({ elements: answered(0) });
+    render({}, "/?last=30d");
+
+    await waitFor(() => expect(value("Hotspots")).toHaveTextContent("No commit was written in this period."));
+    await waitFor(() =>
+      expect(value("Shared code that keeps changing")).toHaveTextContent("No commit was written in this period."),
+    );
+    expect(value("Most depended on")).toHaveTextContent("Cart");
   });
 });

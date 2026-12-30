@@ -1,3 +1,4 @@
+import type { ComponentProps } from "react";
 import { Group, Stack, Text } from "@mantine/core";
 import type { QueryKey } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -19,7 +20,7 @@ export default function CommitList({
 }: {
   label: string;
   queryKey: QueryKey;
-  load: (page: number, pageSize: number) => Promise<{ items: ElementCommit[]; total: number }>;
+  load: ComponentProps<typeof PagedList<ElementCommit>>["load"];
   /** What a plain click on the name of what a change reached most does, where the view opens elements. */
   onOpenElement?: (elementId: number) => void;
 }) {

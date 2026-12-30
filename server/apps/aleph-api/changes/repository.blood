@@ -16,10 +16,19 @@ pub struct ElementCommitRecord {
     pub member_name: Option<str>,
 }
 
-/// Those that changed the element or anything in it, the latest first. They are chosen as the worker counts
-/// them (`aleph-worker`, `frequency.blood`): not the ones that created the element, and for what is not
-/// written in a file not the first that has something in it. `reaching` leaves those that reached many, or the others.
-pub fn commits_of_element(revision: i64, id: i64, reaching: Option<bool>, page: PageRequest) -> Vec<ElementCommitRecord> needs { sql.Db } fails { sql.Error } {
+/// The tables `at`, `touched` and `counted`, the last with the commits that count for the element: those that changed
+/// it or anything in it. They are chosen as the worker counts them (`aleph-worker`, `frequency.blood`): not the ones
+/// that created the element, and for what is not written in a file not the first that has something in it. That first
+/// one is of the whole history, so a period narrows `counted` alone. `kept` narrows it further.
+priv fn counted_commits(revision: i64, id: i64, period: Option<PeriodSpan>, kept: sql.Query) -> sql.Query {
+    let hidden = hidden_revision(revision)
+    let within = authored_within("t.authored_at", period)
+    sql"at AS MATERIALIZED (SELECT e.id, coalesce(e.last_id, e.id) AS last_id, v.repository_id, v.history_upto, EXISTS (SELECT 1 FROM elements AS f JOIN history_paths AS h ON h.repository_id = v.repository_id AND h.path = f.path JOIN pieces AS p ON p.path_id = h.id AND p.key = CASE WHEN e.category = 'FILE' THEN '' ELSE e.key END WHERE f.revision_id = e.revision_id AND f.id = e.file_id) AS written FROM elements AS e JOIN revisions AS v ON v.id = e.revision_id WHERE e.revision_id = ${hidden} AND e.id = $id AND EXISTS (SELECT 1 FROM revision_components AS m WHERE m.revision_id = v.id AND m.component = 'changes') AND EXISTS (SELECT 1 FROM element_changes AS n WHERE n.revision_id = e.revision_id AND n.element_id = e.id)), touched AS MATERIALIZED (SELECT x.commit_id, bool_or(s.element_id = at.id AND x.fate = 'ADDED') AS made, min(c.authored_at) AS authored_at FROM at JOIN element_pieces AS s ON s.revision_id = ${hidden} AND s.element_id BETWEEN at.id AND at.last_id JOIN piece_changes AS x ON x.piece_id = s.piece_id AND x.commit_id BETWEEN s.first_commit AND s.last_commit JOIN commits AS c ON c.id = x.commit_id AND c.repository_id = at.repository_id AND c.id <= at.history_upto AND c.unreachable_since IS NULL WHERE x.changed OR x.fate = 'ADDED' GROUP BY x.commit_id), counted AS MATERIALIZED (SELECT t.commit_id FROM touched AS t CROSS JOIN at WHERE NOT t.made AND (at.written OR t.commit_id > (SELECT min(commit_id) FROM touched)) ${within} ${kept})"
+}
+
+/// Those that changed the element or anything in it in the period, the latest first. `reaching` leaves those that
+/// reached many, or the others.
+pub fn commits_of_element(revision: i64, id: i64, reaching: Option<bool>, period: Option<PeriodSpan>, page: PageRequest) -> Vec<ElementCommitRecord> needs { sql.Db } fails { sql.Error } {
     let size = page.page_size
     let offset = (page.page - 1) * size
     let hidden = hidden_revision(revision)
@@ -28,5 +37,21 @@ pub fn commits_of_element(revision: i64, id: i64, reaching: Option<bool>, page: 
         .Some(wanted) => if wanted { sql"AND ${far}" } else { sql"AND NOT ${far}" },
         .None => sql.frag(""),
     }
-    sql"WITH at AS MATERIALIZED (SELECT e.id, coalesce(e.last_id, e.id) AS last_id, v.repository_id, v.history_upto, EXISTS (SELECT 1 FROM elements AS f JOIN history_paths AS h ON h.repository_id = v.repository_id AND h.path = f.path JOIN pieces AS p ON p.path_id = h.id AND p.key = CASE WHEN e.category = 'FILE' THEN '' ELSE e.key END WHERE f.revision_id = e.revision_id AND f.id = e.file_id) AS written FROM elements AS e JOIN revisions AS v ON v.id = e.revision_id WHERE e.revision_id = ${hidden} AND e.id = $id AND EXISTS (SELECT 1 FROM revision_components AS m WHERE m.revision_id = v.id AND m.component = 'changes') AND EXISTS (SELECT 1 FROM element_changes AS n WHERE n.revision_id = e.revision_id AND n.element_id = e.id)), touched AS MATERIALIZED (SELECT x.commit_id, bool_or(s.element_id = at.id AND x.fate = 'ADDED') AS made FROM at JOIN element_pieces AS s ON s.revision_id = ${hidden} AND s.element_id BETWEEN at.id AND at.last_id JOIN piece_changes AS x ON x.piece_id = s.piece_id AND x.commit_id BETWEEN s.first_commit AND s.last_commit JOIN commits AS c ON c.id = x.commit_id AND c.repository_id = at.repository_id AND c.id <= at.history_upto AND c.unreachable_since IS NULL WHERE x.changed OR x.fate = 'ADDED' GROUP BY x.commit_id), counted AS MATERIALIZED (SELECT t.commit_id FROM touched AS t CROSS JOIN at WHERE NOT t.made AND (at.written OR t.commit_id > (SELECT min(commit_id) FROM touched)) ${kept}), page AS (SELECT commit_id FROM counted ORDER BY commit_id DESC LIMIT ${size} OFFSET ${offset}) SELECT n.total, c.oid, c.authored_at, r.kind, c.summary, z.reached, z.member_id, m.name AS member_name FROM (SELECT count(*) AS total FROM counted) AS n LEFT JOIN page AS p ON TRUE LEFT JOIN commits AS c ON c.id = p.commit_id LEFT JOIN commit_readings AS r ON r.commit_id = c.id LEFT JOIN element_reach_commits AS z ON z.revision_id = ${hidden} AND z.element_id = $id AND z.commit_id = p.commit_id LEFT JOIN elements AS m ON m.revision_id = z.revision_id AND m.id = z.member_id ORDER BY c.id DESC".query_as<ElementCommitRecord>()?
+    sql"WITH ${counted_commits(revision, id, period, kept)}, page AS (SELECT commit_id FROM counted ORDER BY commit_id DESC LIMIT ${size} OFFSET ${offset}) SELECT n.total, c.oid, c.authored_at, r.kind, c.summary, z.reached, z.member_id, m.name AS member_name FROM (SELECT count(*) AS total FROM counted) AS n LEFT JOIN page AS p ON TRUE LEFT JOIN commits AS c ON c.id = p.commit_id LEFT JOIN commit_readings AS r ON r.commit_id = c.id LEFT JOIN element_reach_commits AS z ON z.revision_id = ${hidden} AND z.element_id = $id AND z.commit_id = p.commit_id LEFT JOIN elements AS m ON m.revision_id = z.revision_id AND m.id = z.member_id ORDER BY c.id DESC".query_as<ElementCommitRecord>()?
+}
+
+/// What the changes of an element come to in a period.
+@derive(sql.Row, Copy)
+pub struct PeriodCounts {
+    pub total: i64,
+    pub fixes: i64,
+    pub unknown: i64,
+    /// Those of `total` that reached many.
+    pub reaching: i64,
+}
+
+/// The commits of [[commits_of_element]] in the period, counted.
+pub fn changes_of_element_in(revision: i64, id: i64, period: PeriodSpan) -> PeriodCounts needs { sql.Db } fails { sql.Error } {
+    let counted = counted_commits(revision, id, .Some(period), sql.frag(""))
+    sql"WITH ${counted} SELECT count(*) AS total, count(*) FILTER (WHERE r.kind IN ('FIX', 'REVERT')) AS fixes, count(*) FILTER (WHERE r.kind = 'UNKNOWN') AS unknown, count(z.commit_id) AS reaching FROM counted AS t LEFT JOIN commit_readings AS r ON r.commit_id = t.commit_id LEFT JOIN element_reach_commits AS z ON z.revision_id = ${hidden_revision(revision)} AND z.element_id = $id AND z.commit_id = t.commit_id".query_one<PeriodCounts>()?
 }

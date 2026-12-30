@@ -15,6 +15,8 @@ interface MeasureStyle {
   label: ParseKeys;
   /** What the number counts, in a sentence. */
   meaning: ParseKeys;
+  /** Both, where the changes of a period are counted: there nothing fades, so the number is a count. */
+  inPeriod?: { label: ParseKeys; meaning: ParseKeys };
   /** Where each shade above that of 0 begins. The first is for everything above 0. */
   steps: readonly [number, number, number, number, number];
   /** What the element list calls the same number, to order by it. */
@@ -29,6 +31,7 @@ export const MAP_MEASURE_STYLES: Record<MapMeasure, MeasureStyle> = {
   recentReaching: {
     label: "codeMap.measure.recentReaching",
     meaning: "codeMap.meaning.recentReaching",
+    inPeriod: { label: "period.map.recentReaching", meaning: "period.map.meaningRecentReaching" },
     field: "recentReaching",
     steps: [0, 1, 2, 4, 8],
     weighted: true,
@@ -37,6 +40,7 @@ export const MAP_MEASURE_STYLES: Record<MapMeasure, MeasureStyle> = {
   recent: {
     label: "codeMap.measure.recent",
     meaning: "codeMap.meaning.recent",
+    inPeriod: { label: "period.map.recent", meaning: "period.map.meaningRecent" },
     field: "recentChanges",
     steps: [0, 2, 5, 10, 20],
     weighted: true,
@@ -60,6 +64,12 @@ export const MAP_MEASURE_STYLES: Record<MapMeasure, MeasureStyle> = {
   },
 };
 
+/** What a measure is called and what it counts, in the whole history or in a period. */
+export function mapMeasureWords(measure: MapMeasure, inPeriod: boolean) {
+  const style = MAP_MEASURE_STYLES[measure];
+  return (inPeriod && style.inPeriod) || style;
+}
+
 export const isMapMeasure = (value: unknown): value is MapMeasure =>
   (MAP_MEASURES as readonly unknown[]).includes(value);
 
@@ -75,8 +85,12 @@ export function shadeOf(measure: MapMeasure, value: number | undefined): Shade {
 }
 
 /** The numbers one shade stands for: from, and up to; without an end for the strongest. */
-export function shadeRange(measure: MapMeasure, shade: 1 | 2 | 3 | 4 | 5): { from: number; to?: number } {
-  const { steps, weighted } = MAP_MEASURE_STYLES[measure];
+export function shadeRange(
+  measure: MapMeasure,
+  shade: 1 | 2 | 3 | 4 | 5,
+  weighted: boolean = MAP_MEASURE_STYLES[measure].weighted,
+): { from: number; to?: number } {
+  const { steps } = MAP_MEASURE_STYLES[measure];
   const from = steps[shade - 1];
   const next = steps.at(shade);
   // Counts have no numbers between them, so that a range ends before the next begins.

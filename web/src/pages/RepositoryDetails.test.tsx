@@ -219,6 +219,44 @@ describe("Repository overview", () => {
     expect(within(section("How far the reading got")).getByRole("alert")).toHaveTextContent("Paths that are too long: 2");
   });
 
+  test("says that the counts of the history are of all of it, while a period is chosen", async () => {
+    const history = {
+      state: "COMPLETE" as const,
+      commits: 1218,
+      changes: 10_766,
+      readings: { kinds: [], changes: [], notCompared: 0, renames: { found: 0, current: 0, partialCommits: 0 } },
+    };
+    stubApi({ revision: () => jsonResponse(200, revisionResponse({ history })) });
+    renderPage("/repositories/3?last=30d");
+
+    await screen.findByRole("heading", { level: 3, name: "History" });
+
+    expect(screen.getByRole("combobox", { name: "Period of history" })).toHaveValue("Last 30 days");
+    expect(screen.getByRole("link", { name: "Open the graph" })).toHaveAttribute("href", "/repositories/3/graph?last=30d");
+    expect(screen.getByText(/^History numbers count/)).toBeInTheDocument();
+    expect(section("History")).toHaveTextContent("This counts the whole history; it does not follow the period.");
+    expect(value(section("History"), "Commits")).toHaveTextContent("1,218");
+  });
+
+  test.each([
+    ["is not complete", { state: "INCOMPLETE" as const, commits: 0, changes: 0 }],
+    ["was never read", undefined],
+  ])("offers no period and names none where the history %s", async (_, history) => {
+    const api = stubApi({ revision: () => jsonResponse(200, revisionResponse({ history })) });
+    renderPage("/repositories/3?last=30d");
+
+    await screen.findByRole("heading", { level: 3, name: "History" });
+
+    expect(api.mock.calls.map(([url]) => url)).toContain("/api/v1/revisions/5");
+    expect(screen.queryByRole("combobox", { name: "Period of history" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/History numbers count/)).not.toBeInTheDocument();
+    // The server ignores it, so nothing is left to say of it, or to carry on.
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "Open the graph" })).toHaveAttribute("href", "/repositories/3/graph"),
+    );
+    expect(screen.queryByText(/does not follow the period/)).not.toBeInTheDocument();
+  });
+
   test("says what the commits and their changes were read as", async () => {
     const readings = {
       kinds: [

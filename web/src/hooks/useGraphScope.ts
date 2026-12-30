@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { usePeriod } from "./usePeriod";
 import type { GroupGrain } from "../api/fileGroups";
 import type { Level } from "../api/graph";
 import { defaultGrouping, parseGrouping, type Grouping } from "../utils/fileGroups";
@@ -48,11 +49,13 @@ export function useGraphScope(currentRevision: number) {
   const [params] = useSearchParams();
   const { hash } = useLocation();
   const navigate = useNavigate();
+  const { keep } = usePeriod();
   // Not `setSearchParams`, which would drop the fragment that holds a query.
   const setParams = useCallback(
     (next: Record<string, string>, options?: { replace?: boolean; state?: unknown }) =>
-      void navigate({ search: `?${new URLSearchParams(next).toString()}`, hash }, options),
-    [hash, navigate],
+      // With the period: put back afterwards it would be a second move, which takes the focus this one gives.
+      void navigate({ search: keep(`?${new URLSearchParams(next).toString()}`), hash }, options),
+    [hash, navigate, keep],
   );
   const [notice, setNotice] = useState<ScopeNotice | null>(null);
   const revision = params.get("revision");

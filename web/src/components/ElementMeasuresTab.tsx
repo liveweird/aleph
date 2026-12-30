@@ -10,6 +10,7 @@ import {
   type ElementDetailFan,
 } from "../api/elements";
 import type { Revision } from "../api/revisions";
+import { usePeriod } from "../hooks/usePeriod";
 import { formatCount, formatDecimal, formatShare } from "../utils/format";
 import {
   FAN_LEVEL_LABELS,
@@ -21,6 +22,7 @@ import {
   unmeasured,
   unreadFiles,
 } from "../utils/measures";
+import { periodSentence } from "../utils/period";
 import { reachPath } from "../utils/reachLayout";
 import CertainCount from "./CertainCount";
 import CoChangedWith from "./CoChangedWith";
@@ -200,22 +202,29 @@ function Changes({
 }: MeasuresProps & { changes: ElementChanges; onOpenElement?: (elementId: number) => void }) {
   const { t, i18n } = useTranslation();
   const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
+  const { keep, query, key } = usePeriod();
+  // The period the numbers count, as the answer says it: in one nothing fades, so there is no second number.
+  const { period } = element;
   const known = changes.total - changes.unknownKind;
   const share = known >= FEWEST_FOR_SHARE ? formatShare(changes.fixes, known, i18n.resolvedLanguage) : undefined;
   const facts: Fact[] = [
     { label: t("measures.changes.total"), value: count(changes.total), hint: t("measures.changes.totalHint") },
-    {
+  ];
+  if (!period) {
+    facts.push({
       label: t("measures.changes.recent"),
       value: formatDecimal(changes.recent, i18n.resolvedLanguage),
       hint: t("measures.changes.recentHint"),
-    },
-  ];
+    });
+  }
   if (changes.reaching !== undefined) {
     const file = element.category === "FILE";
     facts.push({
       label: t(file ? "reach.panel.files" : "reach.panel.declarations"),
       value: count(changes.reaching),
-      hint: t("reach.panel.hint", { value: formatDecimal(changes.recentReaching ?? 0, i18n.resolvedLanguage) }),
+      hint: period
+        ? t("period.reachHint")
+        : t("reach.panel.hint", { value: formatDecimal(changes.recentReaching ?? 0, i18n.resolvedLanguage) }),
     });
   }
   if (changes.total > 0) {
@@ -234,13 +243,19 @@ function Changes({
   }
   return (
     <>
+      {/* Here too, since a panel covers the line under the pages of the repository. */}
+      {period && (
+        <Text size="sm">
+          {period.commits === 0 ? t("period.none") : periodSentence(t, period, i18n.resolvedLanguage)}
+        </Text>
+      )}
       <Facts items={facts} cols={{ base: 1, xs: 2 }} />
       {element.category === "FILE" && (changes.reaching ?? 0) > 0 && (
-        <Anchor component={RouterLink} to={reachPath(revision.repositoryId, revision.id, element.id)} size="sm" underline="always">
+        <Anchor component={RouterLink} to={keep(reachPath(revision.repositoryId, revision.id, element.id))} size="sm" underline="always">
           {t("reach.show")}
         </Anchor>
       )}
-      {changes.hotspot !== undefined && changes.hotspot > 0 && (
+      {!period && changes.hotspot !== undefined && changes.hotspot > 0 && (
         <Text size="sm">
           {t("measures.changes.place", { percent: formatShare(changes.hotspot, 1000, i18n.resolvedLanguage) })}
         </Text>
@@ -253,9 +268,9 @@ function Changes({
           // Another element's commits start closed.
           key={element.id}
           label={t("measures.changes.commits")}
-          queryKey={["element-commits", revision.id, element.id]}
+          queryKey={["element-commits", revision.id, element.id, ...key]}
           onOpenElement={onOpenElement}
-          load={(page, pageSize) => listElementCommits(revision.id, element.id, { page, pageSize })}
+          load={(page, pageSize) => listElementCommits(revision.id, element.id, { page, pageSize, ...query })}
         />
       )}
     </>

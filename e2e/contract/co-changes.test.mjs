@@ -55,6 +55,30 @@ test("a pair opens into the commits that changed both files", async () => {
   assert.equal(listed.items[0].kind, "FEATURE");
 });
 
+test("in a period the pairs and their commits are those written in it, counted back from the indexed commit", async () => {
+  const { token } = await newSession();
+  const id = await revision();
+  const whole = (await call("listCoChanges", { token, params: { id }, query: { pageSize: 100 }, expect: 200 })).body;
+  assert.equal(whole.period, undefined);
+
+  // Every commit of `habits` is of 2024-01-01, so the last 30 days of its indexed commit hold them all, however late it is today.
+  const lately = (await call("listCoChanges", { token, params: { id }, query: { last: "30d", pageSize: 100 }, expect: 200 })).body;
+  assert.deepEqual(lately.period, { since: "2023-12-03", until: "2024-01-01", last: "30d", commits: 6 });
+  assert.deepEqual([lately.total, lately.items], [whole.total, whole.items]);
+
+  const later = (await call("listCoChanges", { token, params: { id }, query: { since: "2024-01-02" }, expect: 200 })).body;
+  assert.deepEqual([later.items, later.total, later.period], [[], 0, { since: "2024-01-02", commits: 0 }]);
+
+  const params = { id, coChangeId: whole.items[0].id };
+  const behind = (await call("listCoChangeCommits", { token, params, query: { until: "2024-01-01" }, expect: 200 })).body;
+  assert.deepEqual([behind.total, behind.period], [5, { until: "2024-01-01", commits: 6 }]);
+  const before = (await call("listCoChangeCommits", { token, params, query: { until: "2023-12-31" }, expect: 200 })).body;
+  assert.deepEqual([before.total, before.period.commits], [0, 0]);
+
+  await call("listCoChanges", { token, params: { id }, query: { last: "30y" }, expect: 400 });
+  await call("listCoChangeCommits", { token, params, query: { last: "1d", since: "2024-01-01" }, expect: 400 });
+});
+
 test("pairs that are not there are 404, a bad id or query 400, no session 401, and too few commits make none", async () => {
   const { token } = await admin();
   const id = await revision();

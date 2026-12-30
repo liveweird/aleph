@@ -16,6 +16,7 @@ import GraphCategoryGlyph from "./GraphCategoryGlyph";
 import MeasuresOverview from "./MeasuresOverview";
 import NotComputed from "./NotComputed";
 import ScrollRegion from "./ScrollRegion";
+import WholeHistoryNote from "./WholeHistoryNote";
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -327,6 +328,7 @@ function History({ revision }: { revision: Revision }) {
   if (!readings) {
     return (
       <Section title={title}>
+        <WholeHistoryNote />
         <Facts items={facts} />
         <NotComputed>{t("indexing.overview.readingsNotComputed")}</NotComputed>
       </Section>
@@ -350,6 +352,7 @@ function History({ revision }: { revision: Revision }) {
   );
   return (
     <Section title={title}>
+      <WholeHistoryNote />
       <Facts items={facts} />
       <SimpleGrid cols={{ base: 1, lg: 2 }}>
         <Stack gap="xs">

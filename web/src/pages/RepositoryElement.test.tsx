@@ -554,3 +554,101 @@ describe("The page of one element", () => {
     expect(await heading("cart")).toHaveFocus();
   });
 });
+
+describe("the page of an element in a period", () => {
+  beforeEach(() => signInAsUser());
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  const inPeriod = `/repositories/3/element?last=30d#${new URLSearchParams({ key: "type:Cart", in: FILE_KEY })}`;
+
+  /** The stub above takes no query on the element itself, which a period adds. */
+  function stubInPeriod(element: () => Response) {
+    const api = mockFetch([
+      { match: "/api/v1/repositories/3", respond: () => jsonResponse(200, INDEXED) },
+      { match: /\/api\/v1\/revisions\/\d+$/, respond: () => jsonResponse(200, revisionResponse({})) },
+      { match: "/api/v1/kinds", respond: () => jsonResponse(200, kindList) },
+      { method: "POST", match: /\/locate$/, respond: () => jsonResponse(200, found(5, { key: "type:Cart" })) },
+      { match: /\/elements\/7\?last=30d$/, respond: element },
+      { match: /\/elements\?/, respond: () => jsonResponse(200, page([])) },
+      { match: /\/dependencies\?/, respond: () => jsonResponse(200, dependencyPage([])) },
+    ]);
+    vi.stubGlobal("fetch", api);
+    return api;
+  }
+
+  test("reads the element in the period, and keeps the period in the links of the pages", async () => {
+    const api = stubInPeriod(() => jsonResponse(200, CART));
+    renderPage(inPeriod);
+
+    await screen.findByRole("heading", { level: 2, name: "Cart" });
+
+    expect(api.mock.calls.map(([url]) => url)).toContain("/api/v1/revisions/5/elements/7?last=30d");
+    expect(screen.getByRole("link", { name: "Elements" })).toHaveAttribute("href", "/repositories/3/elements?last=30d");
+  });
+
+  test("keeps the period and libraries through the rewrite to the lasting address, and copies it without the period", async () => {
+    localStorage.setItem("aleph.viewSettings.shown.external", "true");
+    stubInPeriod(() => jsonResponse(200, CART));
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText");
+    renderPage("/repositories/3/element?revision=5&id=7&last=30d&external=on");
+    const written = () => new URL(address()!, "http://x");
+
+    await waitFor(() => expect(written().hash).toBe(new URL(CART_ADDRESS, "http://x").hash));
+    await waitFor(() => expect(Object.fromEntries(written().searchParams)).toEqual({ last: "30d", external: "on" }));
+    await user.click(await screen.findByRole("button", { name: "Copy link" }));
+
+    expect(write).toHaveBeenCalledWith(`${window.location.origin}${CART_ADDRESS.replace("element#", "element?external=on#")}`);
+  });
+
+  test("says that the history is too large for the period, not that the address is wrong", async () => {
+    stubInPeriod(() => jsonResponse(400, { type: "urn:aleph:problem:period-too-slow" }));
+    renderPage(inPeriod);
+
+    expect(
+      await screen.findByText("This history is too large to count a period when asked. Choose the whole history."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/address/i, { selector: "[role=alert] *" })).not.toBeInTheDocument();
+  });
+});
+
+describe("what the page of an element says without one, in a period", () => {
+  beforeEach(() => signInAsUser());
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  test("keeps the period in the way to the list and to the repository", async () => {
+    stubApi();
+    renderPage("/repositories/3/element?last=30d");
+
+    expect(await screen.findByRole("link", { name: "Open the element list" })).toHaveAttribute(
+      "href",
+      "/repositories/3/elements?last=30d",
+    );
+    expect(screen.getByRole("link", { name: INDEXED.name })).toHaveAttribute("href", "/repositories/3?last=30d");
+  });
+
+  test("keeps it in the search of the list, and reads the file of a gone element without it", async () => {
+    // Whether the file was read is no number of the history, and a history too large to count refuses one with a period.
+    const api = stubApi({
+      locate: () => ({ file: ref(FILE_CHILD) }),
+      element: () => elementDetail({ id: 9, name: "Cart.kt", category: "FILE", kind: "kotlin.file", fileStatus: "SKIPPED" }),
+    });
+    renderPage(`/repositories/3/element?last=30d#${new URLSearchParams({ key: "type:Cart", in: FILE_KEY, name: "shop.cart.Cart" })}`);
+
+    const said = await screen.findByText(/has no element at this address/);
+    await waitFor(() => expect(said).toHaveTextContent("Its file was not read in that index"));
+    expect(asked(api)).toContain("/api/v1/revisions/5/elements/9");
+    expect(screen.getByRole("link", { name: /^Search the element list/ })).toHaveAttribute(
+      "href",
+      "/repositories/3/elements?q=Cart&last=30d",
+    );
+  });
+});

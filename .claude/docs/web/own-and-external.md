@@ -11,7 +11,7 @@ Whether libraries are shown is one choice for every page and every repository, w
 
 - **A view that can show external elements reads `useShownExternal`**, says what it leaves out, and keeps no choice of
   its own. All who read it follow a change at once, one made in another tab included (the `storage` event).
-- **A paged list starts again at its first page** (`useFirstPageOnShown`). Where the row that opened a panel is gone
+- **A paged list starts again at its first page** (`useFirstPageOn`). Where the row that opened a panel is gone
   when the panel closes, the focus goes to the main content.
 - **A view that cannot show libraries has no control**, not a disabled one, which would suggest that it could. "Depends
   on" of an element of the repository always has its switch: whether it changes anything is known only from the answer.
@@ -30,7 +30,11 @@ Whether libraries are shown is one choice for every page and every repository, w
   remembers it. A reload, and Back or Forward from another document, open no link: there the device's choice counts.
 - From then on the switch leads and the address follows (`useShownInAddress`), by `replace`: never a step in the
   history. Back and Forward never change the choice; an entry that disagrees is corrected. So the link to the page one
-  is on replaces the entry where the address differs from it by this parameter only (`RepositoryNav`).
+  is on replaces the entry where the address differs from it by this parameter only, the period it carries aside
+  (`RepositoryNav`).
+- **The period of history lives in the same search** (`hooks/usePeriod.tsx`, `measures.md`). Each writer keeps the
+  other's parameters, in either order. The lasting address that "Copy link" gives says `external=on` where libraries are
+  shown and never a period. A list starts at its first page when either of the two changes (`useFirstPageOn`).
 - **A known gap:** a link from somebody without libraries says nothing, so a reader whose device has them on sees them
   on. That is more than the sender saw, with the switch visibly on.
 - An address without the parameter shows the device's choice. Any other value of `external` says nothing. A panel over a

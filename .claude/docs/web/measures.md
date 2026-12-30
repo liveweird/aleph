@@ -59,3 +59,33 @@ when it is opened. No author is shown, because this is about the code.
 - One series in `--aleph-chart-bar`, the accent, and no legend. A range with a few functions still shows a sliver.
 - To a screen reader it is one image. Every number in it is also in the text or in a table on request.
 - happy-dom lays nothing out, so a test replaces the chart with `test/chartStub.tsx`.
+
+## The period of history
+
+The numbers of the history on a repository's pages can count a part of it: the last N days, weeks or months, or the days
+between two dates.
+
+- `components/PeriodControl.tsx` stands beside the pages of the repository, and `components/PeriodLine.tsx` under them
+  says which days are counted. "Last N" counts back from the indexed commit, so the line and the control say which days.
+- The choice is one per repository, held in memory until the sign-in ends and written into the address as the contract
+  names it (`last`, `since`, `until`). `hooks/usePeriod.tsx` owns both: the address wins, and `keep(to)` carries the
+  period into a link. Every link within a repository takes it, so that another tab counts the same.
+- An address that left it out gets it back from `PeriodAddress`, which stands first in `RepositoryFrame`: of two moves
+  made in one pass the later one holds, so this one comes before any a view makes of its own address.
+- The lasting address of an element, which "Copy link" on its page gives, has no period: whoever opens it sees the whole
+  history.
+- Without a complete history the server ignores a period, so neither the control nor the line is shown, and an address
+  that names one loses it.
+- A request for numbers of the history takes `query` of `usePeriod()`, and its query key takes `key`, both empty for the
+  whole history. A request whose answer does not follow the period is made without it, so that a history too large to
+  count one does not refuse it: three questions of the overview, and the file of an element that is gone.
+- In a period nothing fades, so `Recent changes`, the second number of reach and the column `Lift` are not shown, and the
+  map and its legend show counts.
+- Where an answer has `period.commits` 0, the view says that no commit was written, which is not that nothing changed.
+  That sentence goes before "not known" for files whose dependencies are not read, and before what a list otherwise says
+  of nothing. "No file has a change in the period that reached that far" still says how many files were not read.
+- The switch of libraries shares the address with the period: see `own-and-external.md`.
+- What does not follow the period says so where it stands (`components/WholeHistoryNote.tsx`): the picture of what a
+  change reached, the history section of the overview, the marks of the graph and a query.
+- So the file that the address of the reach page names keeps its picture when nothing of it reached that far in the
+  period, and a line says so.

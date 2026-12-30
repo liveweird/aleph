@@ -73,4 +73,13 @@ describe("PagedList", () => {
     expect(await screen.findByText("row 1")).toBeInTheDocument();
     expect(load.mock.calls.map(([page]) => page)).toEqual([1]);
   });
+
+  test("says that the period has no commit rather than what it otherwise says of nothing", async () => {
+    render(
+      list(client(), "a", () => Promise.resolve({ items: [], total: 0, note: "empty", period: { commits: 0 } })),
+    );
+
+    expect(await screen.findByText("No commit was written in this period.")).toBeInTheDocument();
+    expect(screen.queryByText("nothing, empty")).not.toBeInTheDocument();
+  });
 });
