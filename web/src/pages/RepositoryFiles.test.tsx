@@ -301,7 +301,29 @@ describe("Files page, with the repository's address known", () => {
     const files = await table();
     const row = await within(files).findByRole("row", { name: /application\.properties/ });
     expect(within(row).getAllByRole("cell")[1]?.textContent).toBe(
-      "Read in partEntries not taken: 4. Aleph leaves out an empty setting with no dot in its name, and takes nothing after a line it does not understand.",
+      "Read in partEntries not taken: 4. Aleph leaves out a name that is none of a setting, in a YAML file a value it does not follow, and in a .properties file an empty setting with no dot in its name and all that follows a line it does not understand.",
+    );
+  });
+
+  test("says of a settings file where the reading stopped that what is left cannot be counted", async () => {
+    stubApi({
+      files: () => [
+        {
+          path: "app/application.yml",
+          status: "SYNTAX_ERRORS",
+          bytes: 9,
+          lines: 2,
+          syntaxErrors: 0,
+          plugin: "appsettings",
+          referencesRead: true,
+        },
+      ],
+    });
+    renderPage();
+    const files = await table();
+    const row = await within(files).findByRole("row", { name: /application\.yml/ });
+    expect(within(row).getAllByRole("cell")[1]?.textContent).toBe(
+      "Read in partAleph stopped at a line it does not understand. How many entries are after it cannot be counted.",
     );
   });
 });

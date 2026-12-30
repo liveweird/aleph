@@ -58,7 +58,8 @@ pub struct Shipped {
     priv kotlin: Vec<aleph.lang.kotlin.Symbols>,
     /// One for each grammar, by its name.
     priv typescript: std.BTreeMap<str, aleph.lang.typescript.Symbols>,
-    priv appsettings: Vec<aleph.lang.appsettings.Symbols>,
+    /// One for each grammar, by its name.
+    priv appsettings: std.BTreeMap<str, aleph.lang.appsettings.Symbols>,
     priv jvm: Vec<aleph.lang.jvm.Resolver>,
     priv ecma: Vec<aleph.lang.ecma.Resolver>,
     /// The package files, from putting the files together until their names are resolved.
@@ -69,7 +70,7 @@ pub struct Shipped {
 
 pub fn Shipped.new() -> Shipped {
     Shipped {
-        java: [], kotlin: [], typescript: std.BTreeMap.new(), appsettings: [], jvm: [], ecma: [], package_files: [],
+        java: [], kotlin: [], typescript: std.BTreeMap.new(), appsettings: std.BTreeMap.new(), jvm: [], ecma: [], package_files: [],
         unsettled: [],
     }
 }
@@ -178,11 +179,11 @@ impl Toolbox for Shipped {
             .AppSettings => {
                 let symbols = try { aleph.lang.appsettings.Symbols.new(grammar)? } catch {
                     aleph.lang.appsettings.MissingSymbol { name } => fail ToolboxError {
-                        plugin: language.clone(), problem: "the grammar has no symbol $name",
+                        plugin: language.clone(), problem: "the grammar $grammar_name has no symbol $name",
                     },
                 }
-                t.appsettings.clear()
-                t.appsettings.push(symbols)
+                let _ = t.appsettings.remove(grammar_name)
+                t.appsettings.insert(grammar_name.clone(), symbols)
             },
         }
     }
@@ -211,8 +212,8 @@ impl Toolbox for Shipped {
                 }
             },
             .AppSettings => {
-                if t.appsettings.len() == 0 { fail not_opened(language) }
-                try { aleph.lang.appsettings.extract(t.appsettings[0], path, move source, move tree)? } catch {
+                let .Some(symbols) = t.appsettings.get_view(grammar_name) else { fail not_opened(language) }
+                try { aleph.lang.appsettings.extract(symbols, path, move source, move tree)? } catch {
                     aleph.core.SourceMismatch { parsed_bytes, source_bytes } => fail mismatch(language, parsed_bytes, source_bytes),
                 }
             },

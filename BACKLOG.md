@@ -36,8 +36,9 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   parameter (`<T extends Order> one.ship()`) are unknown receivers.
 - [next] **Add Spring and Quarkus as framework plugins.** Injection, endpoints, configuration and persistence create
   dependencies that the code does not spell out. Each fact shows the annotation it came from.
-- [new] **Read the settings files written in YAML** (`application.yaml`, `.yml`), as a second grammar of `appsettings`.
-  Only `.properties` is read today.
+- [new] **Read a YAML settings file past the `\$` of Gradle's `expand`.** It is an escape YAML does not have, so the
+  reading stops there; Komga's two settings files give 35 of their 67 keys.
+- [new] **Follow anchors, aliases and merge keys in YAML settings.** An anchor over a block stops the reading.
 - [new] **Follow which code reads a settings key.** A key's "used by" is shown as not followed until then.
 - [new] **Follow the history of single settings keys.** Only the file's changes are kept.
 - [new] **Keep no content id of a settings file.** `files.blob_oid` and `commit_changes` store Git's id of the whole

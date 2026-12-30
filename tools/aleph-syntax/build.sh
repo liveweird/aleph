@@ -18,7 +18,8 @@ mkdir -p "$obj"
 languages='java tree-sitter-java tree-sitter-java/src
 kotlin tree-sitter-kotlin tree-sitter-kotlin/src
 typescript tree-sitter-typescript tree-sitter-typescript/typescript/src
-tsx tree-sitter-typescript tree-sitter-typescript/tsx/src'
+tsx tree-sitter-typescript tree-sitter-typescript/tsx/src
+yaml tree-sitter-yaml tree-sitter-yaml/src'
 
 case $(uname -m) in
     x86_64) branch=-fcf-protection=full ;;
@@ -92,7 +93,7 @@ LANGUAGES
         mkdir -p "$out/licenses"
         cp "$sources/tree-sitter/LICENSE" "$out/licenses/tree-sitter.txt"
         cp "$sources/tree-sitter/lib/src/unicode/LICENSE" "$out/licenses/tree-sitter-unicode.txt"
-        for pin in tree-sitter-java tree-sitter-kotlin tree-sitter-typescript; do cp "$sources/$pin/LICENSE" "$out/licenses/$pin.txt"; done
+        for pin in tree-sitter-java tree-sitter-kotlin tree-sitter-typescript tree-sitter-yaml; do cp "$sources/$pin/LICENSE" "$out/licenses/$pin.txt"; done
         ;;
     *) echo "unknown step: $step" >&2; exit 2 ;;
 esac

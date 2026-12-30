@@ -45,6 +45,45 @@ pub fn key_name(raw: [u8]) -> Option<str> {
     if letters { .Some(name) } else { .None }
 }
 
+/// The part of a name that a key of a YAML file gives, from the bytes of the key, with its quotes where it
+/// has them. A whole number is written in brackets, as Spring writes a key that is no text. None where no
+/// setting is named so: it is empty, or has a character that property names do not have.
+pub fn yaml_segment(raw: [u8]) -> Option<str> {
+    let size = raw.len()
+    let quote: Option<u32> = if size >= 2 && (raw[0] == '"' || raw[0] == '\'') && raw[size - 1] == raw[0] {
+        .Some(raw[0].to_u32())
+    } else {
+        .None
+    }
+    let chars = characters(if quote is .Some(_) { raw[1..(size - 1)] } else { raw })
+    let single = quote == .Some(39)
+    let name = ""
+    let number = quote is .None && chars.len() > 0
+    let at: u64 = 0
+    while at < chars.len() {
+        let c = chars[at]
+        if !is_of_a_name(c) { return .None }
+        number = number && c >= '0' && c <= '9' && (at > 0 || c != '0' || chars.len() == 1)
+        std.text.push_scalar(mut name, c)
+        // In single quotes, two of them stand for one.
+        at += if single && c == '\'' { 2 } else { 1 }
+    }
+    if name.len() == 0 { return .None }
+    .Some(if number { "[$name]" } else { name })
+}
+
+/// Whether a name may be part of a setting's: it holds no token and is not very long.
+pub fn is_a_yaml_part(name: str) -> bool { is_a_word(name) }
+
+/// Whether the name is one a setting can have, which has a letter somewhere.
+pub fn is_a_yaml_setting(name: str) -> bool {
+    for found in name.chars() {
+        let c: u32 = found
+        if is_letter(c) { return true }
+    }
+    false
+}
+
 /// What a line that writes `=` after a name is taken for.
 @derive(Eq, Show, Copy)
 pub enum Verdict {

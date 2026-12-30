@@ -1,0 +1,468 @@
+/// Where the keys of a YAML file can stand, read from its own bytes. The tool's tree gives the shape of a
+/// file and is believed for nothing else, so this says which of its keys are keys: not one inside a value
+/// written as a block of text, inside quotes or over several lines.
+///
+/// It reads only YAML written in blocks, one entry on a line, and stops at what it does not know.
+namespace aleph.lang.appsettings
+
+/// The most maps and lists of a document one inside another.
+const MOST_BLOCKS: u64 = 64
+
+/// A key where it stands: its bytes, with its quotes where it has them, and the lines it takes with what
+/// it holds.
+@derive(Eq, Show, Copy)
+pub struct Place {
+    pub start: u64,
+    pub end: u64,
+    /// False where what it holds is not followed, which is then no element, and neither is it.
+    pub followed: bool,
+    pub line: u64,
+    pub line_end: u64,
+}
+
+/// What a YAML file says of where its keys are.
+pub struct Places {
+    pub keys: Vec<Place>,
+    /// From here on nothing is known of the file.
+    pub stopped: Option<u64>,
+    /// The entries passed over because what they hold is not followed.
+    pub not_followed: u64,
+}
+
+/// A map or a list that is open.
+@derive(Copy)
+priv struct Block {
+    column: u64,
+    list: bool,
+    /// The last key of a map so far.
+    key: Option<u64>,
+}
+
+/// A key, or a dash where `key` is none, after which its line writes nothing: what follows deeper is
+/// what it holds.
+@derive(Copy)
+priv struct Waiting {
+    column: u64,
+    key: Option<u64>,
+}
+
+/// A value that has not ended with its line.
+@derive(Eq, Copy)
+priv enum Open {
+    Nothing
+    /// The text of `|` or `>`, held at this column: the blank lines and those indented as its first.
+    Text(u64, Option<u64>)
+    /// A value in quotes, its quote and where the line that opened it starts.
+    Quoted(u8, u64)
+    /// A value without quotes, held at this column, which goes on in deeper lines.
+    Plain(u64)
+}
+
+/// What a key or a value without quotes runs to.
+@derive(Eq, Copy)
+priv enum Ending {
+    /// The `:` that ends a key.
+    Colon(u64)
+    Comment
+    Line
+}
+
+@derive(Copy)
+priv struct Line {
+    start: u64,
+    end: u64,
+    number: u64,
+}
+
+priv struct Scan {
+    keys: Vec<Place>,
+    blocks: Vec<Block>,
+    waiting: Option<Waiting>,
+    open: Open,
+    not_followed: u64,
+    stopped: Option<u64>,
+}
+
+/// Where the keys of `source` are, as far as it is YAML this reads. A text that is not UTF-8 is read by
+/// no program that takes its settings from it, and gives nothing.
+pub fn key_places(source: [u8]) -> Places {
+    if !std.bytes.is_valid_utf8(source) { return Places { keys: [], stopped: .Some(0), not_followed: 0 } }
+    let s = Scan { keys: [], blocks: [], waiting: .None, open: .Nothing, not_followed: 0, stopped: .None }
+    let at: u64 = if source.len() >= 3 && source[0] == 0xEF && source[1] == 0xBB && source[2] == 0xBF { 3 } else { 0 }
+    let number: u64 = 1
+    while at < source.len() && s.stopped is .None {
+        let end = at
+        while end < source.len() && source[end] != '\n' && source[end] != '\r' { end += 1 }
+        s.line(source, Line { start: at, end, number })
+        if end + 1 < source.len() && source[end] == '\r' && source[end + 1] == '\n' { end += 1 }
+        // A line is counted as the rest of Aleph counts it, by its `\n`.
+        if end < source.len() && source[end] == '\n' { number += 1 }
+        at = end + 1
+    }
+    // Quotes that never close.
+    if s.stopped is .None && s.open is .Quoted(_, from) { s.stop(from) }
+    Places { keys: s.keys.clone(), stopped: s.stopped, not_followed: s.not_followed }
+}
+
+/// Takes nothing from `at` on.
+priv fn Scan.stop(mut s: Scan, at: u64) {
+    s.stopped = .Some(at)
+    while s.keys.len() > 0 && s.keys[s.keys.len() - 1].start >= at { s.keys.truncate(s.keys.len() - 1) }
+}
+
+priv fn Scan.line(mut s: Scan, source: [u8], line: Line) {
+    let at = line.start
+    while at < line.end && source[at] == ' ' { at += 1 }
+    let column = at - line.start
+    let blank = past_spaces(source, at, line.end) >= line.end
+    match s.open {
+        .Text(parent, indent) => {
+            if blank { return }
+            match indent {
+                .Some(first) => {
+                    if column >= first {
+                        s.extend(line.number)
+                        return
+                    }
+                    // Indented less than the text and more than what holds it: no YAML, or a comment.
+                    if column > parent && source[at] != '#' {
+                        s.stop(line.start)
+                        return
+                    }
+                },
+                .None => {
+                    if column > parent {
+                        s.open = .Text(parent, .Some(column))
+                        s.extend(line.number)
+                        return
+                    }
+                },
+            }
+            s.open = .Nothing
+        },
+        .Quoted(quote, from) => {
+            if is_marker(source, line) {
+                s.stop(from)
+                return
+            }
+            if closing(source, quote, line.start, line.end) is .Some(close) {
+                if !only_comment(source, close + 1, line.end) {
+                    s.stop(from)
+                    return
+                }
+                s.open = .Nothing
+            }
+            s.extend(line.number)
+            return
+        },
+        .Plain(parent) => {
+            if blank { return }
+            if column > parent && source[at] != '#' {
+                match plain_end(source, at, line.end) {
+                    .Colon(_) => s.stop(line.start),
+                    .Comment => {
+                        s.open = .Nothing
+                        s.extend(line.number)
+                    },
+                    .Line => s.extend(line.number),
+                }
+                return
+            }
+            s.open = .Nothing
+        },
+        .Nothing => {},
+    }
+    if blank { return }
+    // A tab is no indentation. Before a comment it is nothing.
+    if source[at] == '\t' {
+        if source[past_spaces(source, at, line.end)] != '#' { s.stop(line.start) }
+        return
+    }
+    if source[at] == '#' { return }
+    if is_marker(source, line) {
+        // The next document. Nothing is written beside its mark but a comment.
+        if !only_comment(source, line.start + 3, line.end) { s.stop(line.start) }
+        s.blocks.truncate(0)
+        s.waiting = .None
+        return
+    }
+    // A directive.
+    if column == 0 && source[at] == '%' {
+        s.stop(line.start)
+        return
+    }
+    s.entry(source, line, at)
+}
+
+/// A line that starts an entry or what a key holds, from its first character: the dashes of lists, then
+/// what stands after them.
+priv fn Scan.entry(mut s: Scan, source: [u8], line: Line, first: u64) {
+    let at = first
+    while source[at] == '-' && ends_word(source, at + 1, line.end) {
+        if !s.enter(at - line.start, true) {
+            s.stop(line.start)
+            return
+        }
+        s.extend(line.number)
+        s.waiting = .Some(Waiting { column: at - line.start, key: .None })
+        at += 1
+        while at < line.end && source[at] == ' ' { at += 1 }
+        if at >= line.end || source[at] == '#' { return }
+        if source[at] == '\t' {
+            if !only_comment(source, at, line.end) { s.stop(line.start) }
+            return
+        }
+    }
+    s.node(source, line, at)
+}
+
+/// Moves to the map or list that a dash or a key at `column` is an entry of, or starts it. False where
+/// YAML has no such place.
+priv fn Scan.enter(mut s: Scan, column: u64, dash: bool) -> bool {
+    let waiting = s.waiting
+    s.waiting = .None
+    if waiting is .Some(w) {
+        // A list may stand at the column of the key that holds it.
+        if column > w.column || (column == w.column && dash && w.key is .Some(_)) {
+            if s.blocks.len() >= MOST_BLOCKS { return false }
+            s.blocks.push(Block { column, list: dash, key: .None })
+            return true
+        }
+    }
+    let ended = false
+    while s.blocks.len() > 0 && s.blocks[s.blocks.len() - 1].column > column {
+        s.blocks.truncate(s.blocks.len() - 1)
+        ended = true
+    }
+    if s.blocks.len() == 0 {
+        // The first entry of a document. A list at the top of one is not followed.
+        if ended || dash { return false }
+        s.blocks.push(Block { column, list: false, key: .None })
+        return true
+    }
+    let top = s.blocks[s.blocks.len() - 1]
+    if top.column != column { return false }
+    if dash { return top.list }
+    if !top.list { return true }
+    // A key at the column of a list ends it, where a key at that column holds it.
+    s.blocks.truncate(s.blocks.len() - 1)
+    s.blocks.len() > 0 && !s.blocks[s.blocks.len() - 1].list && s.blocks[s.blocks.len() - 1].column == column
+}
+
+/// A key, or the value of the key or dash before, on a line of its own.
+priv fn Scan.node(mut s: Scan, source: [u8], line: Line, at: u64) {
+    let c = source[at]
+    let held: Option<Waiting> = .None
+    if s.waiting is .Some(w) {
+        if at - line.start > w.column { held = .Some(w) }
+    }
+    // A key written with `?`, what may start no value and no key, and a key with no name.
+    if is_reserved(c) || ((c == '?' || c == ':') && ends_word(source, at + 1, line.end)) {
+        s.stop(line.start)
+        return
+    }
+    if c == '"' || c == '\'' {
+        if closing(source, c, at + 1, line.end) is .Some(close) {
+            let after = past_spaces(source, close + 1, line.end)
+            if after < line.end && source[after] == ':' && ends_word(source, after + 1, line.end) {
+                s.key(source, line, at, close + 1, after + 1)
+                return
+            }
+        }
+    } else if c != '&' && c != '*' && c != '!' && c != '{' && c != '[' && c != '|' && c != '>' {
+        if plain_end(source, at, line.end) is .Colon(colon) {
+            let end = colon
+            while end > at && (source[end - 1] == ' ' || source[end - 1] == '\t') { end -= 1 }
+            s.key(source, line, at, end, colon + 1)
+            return
+        }
+    }
+    match held {
+        .Some(w) => {
+            s.extend(line.number)
+            s.value(source, line, at, w.column, w.key)
+        },
+        .None => s.stop(line.start),
+    }
+}
+
+/// The key from `at` to `end`, and what its line writes after its `:`, from `after`.
+priv fn Scan.key(mut s: Scan, source: [u8], line: Line, at: u64, end: u64, after: u64) {
+    let column = at - line.start
+    if !s.enter(column, false) {
+        s.stop(line.start)
+        return
+    }
+    let index = s.keys.len()
+    s.keys.push(Place { start: at, end, followed: true, line: line.number, line_end: line.number })
+    s.blocks[s.blocks.len() - 1].key = .Some(index)
+    s.extend(line.number)
+    let value = past_spaces(source, after, line.end)
+    if value >= line.end || (source[value] == '#' && value > after) {
+        s.waiting = .Some(Waiting { column, key: .Some(index) })
+        return
+    }
+    s.value(source, line, value, column, .Some(index))
+}
+
+/// The value that starts at `at`, of the key `key`, or of a dash where there is none, at `column`.
+priv fn Scan.value(mut s: Scan, source: [u8], line: Line, at: u64, column: u64, key: Option<u64>) {
+    s.waiting = .None
+    let c = source[at]
+    if c == '&' || c == '*' || c == '!' {
+        s.marked(source, line, at, column, key)
+    } else if c == '|' || c == '>' {
+        match text_indent(source, at + 1, line.end) {
+            .Some(written) => s.open = .Text(column, if written == 0 { .None } else { .Some(column + written) }),
+            .None => s.stop(line.start),
+        }
+    } else if c == '"' || c == '\'' {
+        match closing(source, c, at + 1, line.end) {
+            .Some(close) => if !only_comment(source, close + 1, line.end) { s.stop(line.start) },
+            .None => s.open = .Quoted(c, line.start),
+        }
+    } else if c == '{' || c == '[' {
+        if ends_on_line(source, at, line.end) { s.pass(key) } else { s.stop(line.start) }
+    } else if is_reserved(c) || ((c == '-' || c == '?' || c == ':') && ends_word(source, at + 1, line.end)) {
+        s.stop(line.start)
+    } else {
+        match plain_end(source, at, line.end) {
+            .Colon(_) => s.stop(line.start),
+            .Comment => {},
+            .Line => s.open = .Plain(column),
+        }
+    }
+}
+
+/// A value with an anchor or a tag, or an alias: not followed. It has to end as a value on its line, since
+/// a map or a list under it would be one that is not followed either.
+priv fn Scan.marked(mut s: Scan, source: [u8], line: Line, at: u64, column: u64, key: Option<u64>) {
+    s.pass(key)
+    let next = at
+    let alias = false
+    while next < line.end && (source[next] == '&' || source[next] == '!' || source[next] == '*') && !alias {
+        alias = source[next] == '*'
+        while next < line.end && source[next] != ' ' && source[next] != '\t' { next += 1 }
+        next = past_spaces(source, next, line.end)
+    }
+    if alias {
+        if next < line.end && source[next] != '#' { s.stop(line.start) }
+        return
+    }
+    if next >= line.end || source[next] == '#' || source[next] == '|' || source[next] == '>' {
+        s.stop(line.start)
+    } else if source[next] == '"' || source[next] == '\'' || source[next] == '{' || source[next] == '[' {
+        if !ends_on_line(source, next, line.end) { s.stop(line.start) }
+    } else {
+        match plain_end(source, next, line.end) {
+            .Colon(_) => s.stop(line.start),
+            .Comment => {},
+            .Line => s.open = .Plain(column),
+        }
+    }
+}
+
+/// An entry whose value is not followed, counted once.
+priv fn Scan.pass(mut s: Scan, key: Option<u64>) {
+    if key is .Some(i) {
+        if !s.keys[i].followed { return }
+        s.keys[i].followed = false
+    }
+    s.not_followed += 1
+}
+
+/// The line belongs to the last key of each open map.
+priv fn Scan.extend(mut s: Scan, number: u64) {
+    for i in 0..s.blocks.len() {
+        if s.blocks[i].key is .Some(key) { s.keys[key].line_end = number }
+    }
+}
+
+priv fn past_spaces(source: [u8], from: u64, end: u64) -> u64 {
+    let at = from
+    while at < end && (source[at] == ' ' || source[at] == '\t') { at += 1 }
+    at
+}
+
+priv fn ends_word(source: [u8], at: u64, end: u64) -> bool { at >= end || source[at] == ' ' || source[at] == '\t' }
+
+/// Whether the line writes nothing from `after` on but a comment, which a space is before.
+priv fn only_comment(source: [u8], after: u64, end: u64) -> bool {
+    let at = past_spaces(source, after, end)
+    at >= end || (source[at] == '#' && at > after)
+}
+
+/// `---` or `...`, which end a document.
+priv fn is_marker(source: [u8], line: Line) -> bool {
+    let at = line.start
+    if line.end - at < 3 || (source[at] != '-' && source[at] != '.') { return false }
+    source[at + 1] == source[at] && source[at + 2] == source[at] && ends_word(source, at + 3, line.end)
+}
+
+/// What YAML lets no value and no key start with.
+priv fn is_reserved(c: u8) -> bool { c == '%' || c == '@' || c == '`' || c == ',' || c == ']' || c == '}' }
+
+/// Where the quote that `quote` opened closes, looking from `from`.
+priv fn closing(source: [u8], quote: u8, from: u64, end: u64) -> Option<u64> {
+    let at = from
+    while at < end {
+        if quote == '"' && source[at] == '\\' {
+            at += 2
+        } else if source[at] != quote {
+            at += 1
+        } else if quote == '\'' && at + 1 < end && source[at + 1] == quote {
+            at += 2
+        } else {
+            return .Some(at)
+        }
+    }
+    .None
+}
+
+/// Whether the quotes or brackets that start at `at` close on this line with nothing after them but a
+/// comment.
+priv fn ends_on_line(source: [u8], at: u64, end: u64) -> bool {
+    let open: u64 = 0
+    let next = at
+    while next < end {
+        let c = source[next]
+        if c == '"' || c == '\'' {
+            let .Some(close) = closing(source, c, next + 1, end) else { return false }
+            next = close
+        } else if c == '[' || c == '{' {
+            open += 1
+        } else if (c == ']' || c == '}') && open > 0 {
+            open -= 1
+        } else if c == '#' && (source[next - 1] == ' ' || source[next - 1] == '\t') {
+            return false
+        }
+        if open == 0 { return only_comment(source, next + 1, end) }
+        next += 1
+    }
+    false
+}
+
+priv fn plain_end(source: [u8], from: u64, end: u64) -> Ending {
+    for at in from..end {
+        if source[at] == ':' && ends_word(source, at + 1, end) { return .Colon(at) }
+        if source[at] == '#' && at > from && (source[at - 1] == ' ' || source[at - 1] == '\t') { return .Comment }
+    }
+    .Line
+}
+
+/// What follows `|` or `>`: how many columns deeper the text is where the line says so, else 0. None where
+/// the line writes something else.
+priv fn text_indent(source: [u8], from: u64, end: u64) -> Option<u64> {
+    let at = from
+    let indent: u64 = 0
+    while at < end {
+        let c = source[at]
+        if c >= '1' && c <= '9' && indent == 0 {
+            indent = (c - '0').to_u64()
+        } else if c != '+' && c != '-' {
+            break
+        }
+        at += 1
+    }
+    if only_comment(source, at, end) { .Some(indent) } else { .None }
+}

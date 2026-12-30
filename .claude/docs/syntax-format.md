@@ -12,13 +12,14 @@ has a reader of our own.
 | `parse-typescript` | `typescript` | TypeScript without JSX, where `<T>x` is a cast and `<T>(x) => x` a function |
 | `parse-tsx` | `tsx` | TypeScript with JSX, and JavaScript, whose syntax it covers |
 | `parse-properties` | `properties` | The format of `java.util.Properties` |
+| `parse-yaml` | `yaml` | YAML 1.2, for the settings files |
 
 A language plugin names the tool of each grammar it reads and may read through several
 ([plugins.md](plugins.md) "The declaration"). The worker refuses a tool whose `H` language is not that grammar's name.
 
 The golden streams in `tools/aleph-syntax/tests/golden/` are examples: `header.syntax` followed by any one other file
-there is a whole stream. Those of the other tools are in `tests/java/`, `tests/typescript/`, `tests/tsx/` and
-`tests/properties/`.
+there is a whole stream. Those of the other tools are in `tests/java/`, `tests/typescript/`, `tests/tsx/`,
+`tests/properties/` and `tests/yaml/`.
 
 ### `parse-properties`
 
@@ -32,6 +33,17 @@ around the separator, and its recovery from an error, and its reading of `${..}`
 key. What a value is must not depend on that.
 
 Since a node has no text, the stream says where a value stands and never what it says.
+
+### `parse-yaml`
+
+The tree of the grammar [`tree-sitter-yaml`](https://github.com/tree-sitter-grammars/tree-sitter-yaml), written as
+every grammar's: kinds and ranges, no text. A block of dashes or of indentation costs about three levels of depth, so
+a file nested some 660 blocks deep is `too_deep`. The grammar recovers from errors and can then make a key of a piece
+of a broken value, and it takes some YAML that it cannot read for an error around far more than the broken line. The
+reader of the settings takes nothing from the first fault on and reads where the keys are from the file itself
+([plugins.md](plugins.md) "appsettings"). Measured on hostile files of 1 MiB (2026-12-30): at most 0.64 s and 380 MiB,
+but for one line of 500,000 dashes or `? `, which runs out of the 512 MiB after about a second, so the file is recorded
+as failed.
 
 ## Running the tool
 
@@ -305,7 +317,7 @@ Neither Dependabot nor `make image-check` sees these sources, so a fix upstream 
 
 ## Another language
 
-A language with a tree-sitter grammar (YAML would be one) shares `tree.c`, which walks the tree. One without has a file
+A language with a tree-sitter grammar (YAML is one) shares `tree.c`, which walks the tree. One without has a file
 that says the two things `language.h` asks for: the symbols of its header, and the reading of one file. `properties.c`
 is that. Both get the same frame: the list, the limits, the sandbox.
 

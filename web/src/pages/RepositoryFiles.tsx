@@ -47,6 +47,12 @@ function Status({ file }: { file: RevisionFile }) {
           })}
         </Text>
       )}
+      {/* Where the reading of a settings file stopped, what is left cannot be counted. */}
+      {settings && file.status === "SYNTAX_ERRORS" && !file.syntaxErrors && (
+        <Text size="xs" c="dimmed">
+          {t("indexing.files.settingsNotCounted")}
+        </Text>
+      )}
       {/* A skipped file was not read at all, and its reason says that already. */}
       {file.status !== "SKIPPED" && !file.referencesRead && (
         <Text size="xs" c="dimmed">

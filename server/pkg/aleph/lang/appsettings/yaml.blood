@@ -1,0 +1,210 @@
+/// The settings of a YAML file: the names of its keys as Spring flattens them, `spring.datasource.url`.
+/// The tree of the tool says what holds what. Where the keys are is read from the file (`places.blood`),
+/// and each key of the tree has to be the next of those, or nothing from there on is taken.
+namespace aleph.lang.appsettings
+
+/// A key, a list or an entry of a list whose nodes are being read.
+priv struct Frame {
+    after: u64,
+    name: str,
+    line: u64,
+    line_end: u64,
+    /// The entries of a list so far.
+    entries: u64,
+    /// Its name is none that a setting has, so nothing under it is taken either.
+    refused: bool,
+}
+
+/// What a file gave: its settings, how many entries were passed over, and whether it was read in part.
+/// Where it stopped, the entries left are not counted.
+priv struct Taken {
+    declarations: Vec<aleph.core.Declaration>,
+    not_understood: u64,
+    partly: bool,
+}
+
+priv fn yaml_settings(symbols: Symbols, unit: aleph.core.SourceTree, faulty: bool) -> Taken {
+    let places = key_places(unit.source())
+    let stop = places.stopped
+    for i in 0..unit.len() {
+        if !unit.is_fault(i) { continue }
+        let at = unit.start(i)
+        if stop is .None || at < (stop ?? 0) { stop = .Some(at) }
+        break
+    }
+    // The tool saw a fault and does not say where.
+    if faulty && stop is .None { stop = .Some(0) }
+    let limit = stop ?? unit.source().len()
+    // Where the line starts that the reading stops in.
+    let before = if stop is .Some(_) { line_of_start(unit.source(), limit) } else { limit }
+    let declarations: Vec<aleph.core.Declaration> = []
+    let frames: Vec<Frame> = []
+    let next: u64 = 0
+    let lost = false
+    // The entries left out for their names.
+    let unnamed: u64 = 0
+    for i in 0..unit.len() {
+        while frames.len() > 0 && frames[frames.len() - 1].after <= i { frames.truncate(frames.len() - 1) }
+        if unit.start(i) >= limit && limit < unit.source().len() { continue }
+        let node = symbols.node(unit.symbol(i))
+        let top = frames.len()
+        let above = if top > 0 { frames[top - 1].name.clone() } else { "" }
+        let refused = top > 0 && frames[top - 1].refused
+        if node is .Pair {
+            // The next key that the file itself has, where it has it.
+            let .Some(place) = places.keys.get_cloned(next) else {
+                lost = true
+                break
+            }
+            if place.start != unit.start(i) || place.end > unit.source().len() {
+                lost = true
+                break
+            }
+            next += 1
+            let name = ""
+            if place.followed {
+                // Under a refused name none is put together, so no name grows without bound.
+                if !refused {
+                    match yaml_segment(unit.source()[place.start..place.end]) {
+                        .Some(segment) => name = joined(above, segment),
+                        .None => refused = true,
+                    }
+                    if !is_a_yaml_part(name) {
+                        refused = true
+                        name = ""
+                    }
+                }
+                if (closed(unit, i, limit) || has_a_value_here(unit.source(), place.end)) && !holds_more(symbols, unit, i) {
+                    if refused || !is_a_yaml_setting(name) {
+                        unnamed += 1
+                    } else {
+                        declarations.push(setting(name.clone(), place.line, place.line_end))
+                    }
+                }
+            }
+            frames.push(Frame { after: unit.after(i), name, line: place.line, line_end: place.line_end, entries: 0, refused })
+        } else if node is .Sequence && top > 0 && (above.len() > 0 || refused) {
+            // A list of plain values is one setting, however many they are.
+            let line = frames[top - 1].line
+            let line_end = frames[top - 1].line_end
+            if has_plain_entry(symbols, unit, i, before) {
+                if refused || !is_a_yaml_setting(above) {
+                    unnamed += 1
+                } else {
+                    declarations.push(setting(above.clone(), line, line_end))
+                }
+            }
+            frames.push(Frame { after: unit.after(i), name: above, line, line_end, entries: 0, refused })
+        } else if node is .Item && top > 0 {
+            let name = "$above[${frames[top - 1].entries}]"
+            frames[top - 1].entries += 1
+            frames.push(Frame {
+                after: unit.after(i), name: if refused { "" } else { name.clone() }, line: unit.first_line(i),
+                line_end: written_to(symbols, unit, i, before), entries: 0, refused: refused || !is_a_yaml_part(name),
+            })
+        }
+    }
+    // A key that the tree left out.
+    let partly = lost || stop is .Some(_) || next < places.keys.len()
+    Taken {
+        declarations,
+        not_understood: if partly { 0 } else { places.not_followed + unnamed },
+        partly: partly || places.not_followed + unnamed > 0,
+    }
+}
+
+/// A key that starts with `[` follows the name before it without a dot, as Spring joins them.
+priv fn joined(above: str, segment: str) -> str {
+    if above.len() == 0 {
+        segment.clone()
+    } else if std.text.starts_with(segment, "[") {
+        "$above$segment"
+    } else {
+        "$above.$segment"
+    }
+}
+
+/// Whether the node ends before `limit`, where the reading stops. One that runs on encloses some of the
+/// damage, and whether it is a setting or holds some is not known from the tree.
+priv fn closed(unit: aleph.core.SourceTree, i: u64, limit: u64) -> bool { unit.start(i) + unit.bytes(i).len() <= limit }
+
+/// Whether something is written after the key and its `:` on the same line, so the key holds no block.
+priv fn has_a_value_here(source: [u8], end: u64) -> bool {
+    let at = end
+    while at < source.len() && is_white_on_a_line(source[at]) { at += 1 }
+    if at >= source.len() || source[at] != ':' { return false }
+    at += 1
+    while at < source.len() && is_white_on_a_line(source[at]) { at += 1 }
+    at < source.len() && !is_white(source[at]) && source[at] != '#'
+}
+
+priv fn is_white_on_a_line(c: u8) -> bool { c == ' ' || c == '\t' }
+
+priv fn line_of_start(source: [u8], at: u64) -> u64 {
+    let start = at
+    while start > 0 && source[start - 1] != '\n' { start -= 1 }
+    start
+}
+
+/// The last line that an entry of a list writes something on, of what ends before `bound`. A node that holds
+/// others may run on over the blank lines and comments after it.
+priv fn written_to(symbols: Symbols, unit: aleph.core.SourceTree, i: u64, bound: u64) -> u64 {
+    let source = unit.source()
+    let start = unit.start(i)
+    let end = start
+    for at in (i + 1)..unit.after(i) {
+        match symbols.node(unit.symbol(at)) {
+            .Pair => {},
+            .Mapping => {},
+            .Sequence => {},
+            .Item => {},
+            .BlockNode => {},
+            .Comment => {},
+            _ => {
+                let found = unit.start(at) + unit.bytes(at).len()
+                if found <= bound && found > end { end = found }
+            },
+        }
+    }
+    while end > start && is_white(source[end - 1]) { end -= 1 }
+    let line = unit.line_of(if end > start { end - 1 } else { start })
+    if line < unit.lines() { line } else { unit.lines() }
+}
+
+priv fn is_white(c: u8) -> bool { c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+
+/// Whether the key or entry holds a map or a list.
+priv fn holds_more(symbols: Symbols, unit: aleph.core.SourceTree, i: u64) -> bool {
+    for child in unit.children(i) {
+        if !(symbols.node(unit.symbol(child)) is .BlockNode) { continue }
+        for inner in unit.children(child) {
+            let node = symbols.node(unit.symbol(inner))
+            if node is .Mapping || node is .Sequence { return true }
+        }
+    }
+    false
+}
+
+/// Whether some entry of the list is a value: neither a map, a list, nor what is not followed. Only an entry
+/// that ends before `bound` shows it.
+priv fn has_plain_entry(symbols: Symbols, unit: aleph.core.SourceTree, i: u64, bound: u64) -> bool {
+    for entry in unit.children(i) {
+        if !closed(unit, entry, bound) { continue }
+        if symbols.node(unit.symbol(entry)) is .Item && is_plain(symbols, unit, entry) { return true }
+    }
+    false
+}
+
+priv fn is_plain(symbols: Symbols, unit: aleph.core.SourceTree, entry: u64) -> bool {
+    for child in unit.children(entry) {
+        for inner in unit.children(child) {
+            match symbols.node(unit.symbol(inner)) {
+                .Mapping => return false,
+                .Sequence => return false,
+                .Marked => return false,
+                _ => {},
+            }
+        }
+    }
+    true
+}

@@ -1,0 +1,88 @@
+namespace aleph.lang.appsettings
+
+/// The keys found in a text, each with its lines, `!` where what it holds is not followed; then the line
+/// from which on nothing is known, and how many entries were passed over.
+priv fn scanned(source: str) -> str {
+    let raw: [u8] = source
+    let places = key_places(raw)
+    let out: Vec<str> = []
+    for key in places.keys {
+        let text = std.text.from_utf8_lossy(raw[key.start..key.end])
+        let mark = if key.followed { "" } else { "!" }
+        out.push("$text$mark ${key.line}-${key.line_end}")
+    }
+    if places.stopped is .Some(at) {
+        let line: u64 = 1
+        for i in 0..at {
+            if raw[i] == '\n' { line += 1 }
+        }
+        out.push("stop $line")
+    }
+    if places.not_followed > 0 { out.push("passed ${places.not_followed}") }
+    std.text.join(out, ", ")
+}
+
+test "where keys stand, with the lines each takes" {
+    assert scanned("a:\n  b: 1\n  c : 2\n\n  # d: 3\ne:\n") == "a 1-3, b 2-2, c 3-3, e 6-6"
+    assert scanned("- a\n") == "stop 1"
+    assert scanned("a:\n- b: 1\n  c: 2\n- - d: 3\ne: 4") == "a 1-4, b 2-2, c 3-3, d 4-4, e 5-5"
+    assert scanned("a:\n  - x\n  -\n    b: 1\nc: 2") == "a 1-4, b 4-4, c 5-5"
+    assert scanned("\"a: b\": 1\n'c''d': 2\ne:f: 3\ng#h: 4 # i: 5") == "\"a: b\" 1-1, 'c''d' 2-2, e:f 3-3, g#h 4-4"
+    assert scanned("  a: 1\n  b: 2\n") == "a 1-1, b 2-2"
+    assert scanned("a: 1\r\nb: 2\rc: 3") == "a 1-1, b 2-2, c 2-2"
+    let marked: Vec<u8> = [0xEF, 0xBB, 0xBF, 'a', ':']
+    assert key_places(marked.view_of()).keys.get_cloned(0) == .Some(Place { start: 3, end: 4, followed: true, line: 1, line_end: 1 })
+}
+
+test "no key stands inside a value" {
+    assert scanned("a: |\n  b: 1\n\n  # c: 2\nd: >-\n  e: 3\nf: |2+\n    g: 4\n  h: 5") == "a 1-4, d 5-6, f 7-9"
+    assert scanned("a:\n  |\n  b: 1\n  c: 2\nd: 3") == "a 1-4, d 5-5"
+    assert scanned("a: \"b\n  c: 1\n  \\\" d: 2\"\ne: '\n f'': 3\n '\n") == "a 1-3, e 4-6"
+    assert scanned("a: b\n  c\n    - d\ne: 1") == "a 1-3, e 4-4"
+    assert scanned("a:\n  b\n  c\nd:\n  \"e: f\"\ng:\n  h:i") == "a 1-3, d 4-5, g 6-7"
+    assert scanned("- a: b\n") == "stop 1"
+    assert scanned("k:\n  - a\n    b\n  - \"c\n    d: 1\"\n  - |\n    e: 2\n") == "k 1-7"
+}
+
+test "what is not followed and ends on its line is passed over" {
+    assert scanned("a: [b, c]\nd: {e: f} # g\nh: *i\nj: &k l\nm: !n 'o'\np: !!str q\n  r\ns: 1") == "a! 1-1, d! 2-2, h! 3-3, j! 4-4, m! 5-5, p! 6-7, s 8-8, passed 6"
+    assert scanned("a:\n  - *b\n  - [c]\n  - {d: e}\n  - f\ng:\n  [h]\n<<: *i") == "a 1-5, g! 6-7, <<! 8-8, passed 5"
+}
+
+/// From the line it does not know on, nothing is taken: not that line either, and of quotes that go
+/// wrong not the line that opened them.
+test "what stops the reading" {
+    for (source, told) in [
+        ("a: 1\n\tb: 2", "a 1-1, stop 2"), ("a: 1\nb: c: d", "a 1-1, stop 2"), ("a: b:\n", "stop 1"),
+        ("a: b\n  c: d", "a 1-1, stop 2"), ("a: b\n  c:", "a 1-1, stop 2"), ("a: b # x\n  c", "a 1-1, stop 2"),
+        ("? a\n: b", "stop 1"), ("a: ? b", "stop 1"), ("a: - b", "stop 1"), ("%YAML 1.2\n---\na: 1", "stop 1"),
+        ("%dev: 1", "stop 1"), ("a: 1\n@b: 2", "a 1-1, stop 2"), ("a: @b", "stop 1"), (": a", "stop 1"),
+        ("a: [b,\n  c]", "stop 1"), ("a: {b: 1\n}", "stop 1"), ("[a]: 1", "stop 1"), ("a: [\"]\"", "stop 1"),
+        ("a: &b\n  c: 1", "stop 1, passed 1"), ("a: !b |\n  c: 1", "stop 1, passed 1"), ("a: &b \"c\n d\"", "stop 1, passed 1"),
+        ("a: *b c", "stop 1, passed 1"), ("&a b: 1", "stop 1"), ("a: 1\n  b: 2", "a 1-1, stop 2"),
+        ("a:\n    b: 1\n  c: 2", "a 1-2, b 2-2, stop 3"), ("  a: 1\nb: 2", "a 1-1, stop 2"),
+        ("a:\n  - b\n  c: 1", "a 1-2, stop 3"), ("a: 1\n- b", "a 1-1, stop 2"), ("a: 1\nb\n", "a 1-1, stop 2"),
+        ("a: 1\n\"b\"\n", "a 1-1, stop 2"), ("a: |\n    b\n  c\n", "a 1-2, stop 3"), ("a: |x\n", "stop 1"),
+        ("a: 1\nb: \"c\nd: 2\n", "a 1-1, stop 2"), ("a: 1\nb: \"c\nd\" e\n", "a 1-1, stop 2"),
+        ("a: \"b\n---\nc: 1\n\"", "stop 1"), ("a: \"b\" c", "stop 1"), ("a: \"b\"#c", "stop 1"),
+        ("--- a: 1", "stop 1"), ("---\n- a", "stop 2"), ("just text", "stop 1"), ("{a: 1}", "stop 1"),
+    ] { assert "$source = ${scanned(source)}" == "$source = $told" }
+}
+
+test "a document ends what was open" {
+    assert scanned("a:\n  b: 1\n---\n  c: 2\n...\nd: 3\n--- # e\nf: 4") == "a 1-2, b 2-2, c 4-4, d 6-6, f 8-8"
+}
+
+test "what is nested too deeply is not read, and no byte that is no UTF-8" {
+    let deep = ""
+    for i in 0..65 {
+        for _ in 0..i { deep.push(" ") }
+        deep.push("a:\n")
+    }
+    let raw: [u8] = deep
+    let places = key_places(raw)
+    assert places.keys.len() == 64 && places.stopped is .Some(_)
+    let bytes: Vec<u8> = ['a', ':', ' ', 0xFF]
+    let none = key_places(bytes.view_of())
+    assert none.keys.len() == 0 && none.stopped == .Some(0)
+}
