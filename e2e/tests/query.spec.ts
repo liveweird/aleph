@@ -26,7 +26,7 @@ const found = (page: Page, count: number) => page.getByText(`The query found ${c
 /** The queries the editor offers, read from the web app's own list of them. */
 function examples(): string[] {
   const source = readFileSync(new URL("../../web/src/utils/queryExamples.ts", import.meta.url), "utf8");
-  const queries = [...source.matchAll(/\bquery: "([^"\\]+)"/g)].map((match) => match[1]);
+  const queries = [...source.matchAll(/\bquery:\s+"([^"\\]+)"/g)].map((match) => match[1]);
   expect(queries.length, "a query was read for every example").toBe([...source.matchAll(/\blabel: "/g)].length);
   return queries;
 }
