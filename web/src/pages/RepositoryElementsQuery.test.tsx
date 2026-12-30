@@ -388,6 +388,14 @@ describe("Elements page with a query", () => {
     expect(await screen.findByText(/a settings key can be in this answer although something uses it/)).toBeInTheDocument();
   });
 
+  test("says of endpoints in an answer about what nothing calls that they are called from outside", async () => {
+    const endpoint = elementSummary({ kind: "spring.endpoint", category: "CALLABLE" });
+    stubApi({ check: () => ({ ...clean, absence: true }), query: () => ({ items: [endpoint] }) });
+    renderPage(fragment(QUERY));
+
+    expect(await screen.findByText(/An endpoint is called from outside the program/)).toBeInTheDocument();
+  });
+
   test("says that none found is not proof that there is none, and how to leave constructors out", async () => {
     const constructor = elementSummary({ kind: "kotlin.constructor", category: "CALLABLE" });
     const tally = { references: 1500, exact: 0, container: 0, candidate: 0, external: 0, prefix: 0, unresolved: 120, notFound: 0 };

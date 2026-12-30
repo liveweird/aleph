@@ -1,0 +1,83 @@
+namespace aleph.core
+
+priv fn placed(name: str, parent: Option<u64>, file: Option<u64>, from: u64, to: u64) -> Element {
+    let out = empty_element()
+    out.kind = "toy.thing"
+    out.name = name.clone()
+    out.key = "callable:$name()"
+    out.parent = parent
+    out.file = file
+    out.line_start = from
+    out.line_end = to
+    out
+}
+
+priv fn a_lead(name: str, line: u64) -> Lead {
+    Lead { declaration: 0, kind: "toy.door", name: name.clone(), line, evidence: "@Door", needs: [] }
+}
+
+/// A module with two files: the first holds a type with two members, the second a member.
+priv fn toy_assembly() -> Assembly {
+    Assembly {
+        elements: [
+            placed("m", .None, .None, 0, 0), placed("a", .Some(0), .Some(1), 1, 9), placed("T", .Some(1), .Some(1), 2, 8),
+            placed("f", .Some(2), .Some(1), 3, 4), placed("g", .Some(2), .Some(1), 5, 8), placed("b", .Some(0), .Some(5), 1, 3),
+            placed("h", .Some(5), .Some(5), 2, 2),
+        ],
+        files: [
+            FilePlace { file: .Some(1), declarations: [2, 3, 4] }, FilePlace { file: .None, declarations: [] },
+            FilePlace { file: .Some(5), declarations: [6] },
+        ],
+        notes: [],
+    }
+}
+
+test "what is added goes after all that its holder has, and everything else moves up" {
+    let a = toy_assembly()
+    let last = a.number_in_preorder()
+    let added: Vec<Element> = []
+    // Given in no order, two of them to one holder, and one to what holds another holder.
+    let wanted: Vec<(str, u64)> = [("on h", 6), ("on T", 2), ("on g", 4), ("on f", 3), ("too on g", 4)]
+    for one in wanted {
+        added.push(element_of_lead(a_lead(one.0, 1), a.elements[one.1], one.1))
+    }
+    let moved = a.add_inside(mut last, added)
+    let names: Vec<str> = []
+    for e in a.elements { names.push(e.name.clone()) }
+    assert names == ["m", "a", "T", "f", "on f", "g", "on g", "too on g", "on T", "b", "h", "on h"]
+    assert last == [11, 8, 8, 4, 4, 7, 6, 7, 8, 11, 11, 11]
+    for i in 0..a.elements.len() {
+        if a.elements[i].name.starts_with("on ") {
+            assert "on ${a.elements[a.elements[i].parent ?? 0].name}" == a.elements[i].name
+            assert a.elements[i].file == a.elements[a.elements[i].parent ?? 0].file
+        }
+    }
+    assert a.files[0].declarations == [2, 3, 5] && a.files[2].declarations == [10]
+    assert a.files[0].file == .Some(1) && a.files[1].file is .None && a.files[2].file == .Some(9)
+    let old: Vec<u64> = []
+    for i in 0..8 { old.push(moved.to(i)) }
+    // The number after the last is where elements from outside go on.
+    assert old == [0, 1, 2, 3, 5, 9, 10, 12]
+}
+
+test "with nothing to add nothing moves" {
+    let a = toy_assembly()
+    let last = a.number_in_preorder()
+    let before = last.clone()
+    let moved = a.add_inside(mut last, [])
+    assert moved.to(6) == 6 && Moved.nothing().to(6) == 6 && last == before && a.elements.len() == 7
+}
+
+test "the element of a lead belongs to the code of its holder" {
+    let holder = placed("f", .Some(2), .Some(1), 3, 4)
+    holder.is_test = true
+    holder.origin = .Generated
+    let made = element_of_lead(a_lead("GET /a|b", 4), holder, 7)
+    assert made.key == "callable:f()|@toy.door:GET /a%7Cb" && made.name == "GET /a|b" && made.evidence == "@Door"
+    assert made.is_test && made.origin == .Generated && made.parent == .Some(7) && made.file == .Some(1)
+    assert made.line_start == 4 && made.line_end == 4
+    // An annotation that is not on a line of the declaration does not take the element out of it.
+    assert element_of_lead(a_lead("x", 2), holder, 7).line_start == 3
+    let long = element_of_lead(a_lead("x".repeat(900), 3), holder, 7)
+    assert long.name.len() <= MAX_ELEMENT_NAME && long.key.len() <= MAX_KEY
+}

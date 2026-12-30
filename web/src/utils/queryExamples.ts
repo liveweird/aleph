@@ -29,6 +29,13 @@ export const QUERY_EXAMPLES: readonly QueryExample[] = [
     part: "TypeName",
   },
   {
+    label: "query.example.endpoints",
+    query:
+      "MATCH (e:spring.endpoint)<-[:contains]-(h:callable)-[:calls*1..3]->(f:callable {name: 'functionName'}) RETURN e, h, f",
+    kind: "spring.endpoint",
+    part: "functionName",
+  },
+  {
     label: "query.example.mutual",
     query: "MATCH (a:type)-[:depends]->(b:type), (b)-[:depends]->(a) RETURN a, b",
   },

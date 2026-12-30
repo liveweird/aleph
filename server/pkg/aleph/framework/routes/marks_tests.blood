@@ -1,0 +1,38 @@
+namespace aleph.framework.routes
+
+priv fn with_paths(move values: Vec<aleph.core.AnnotationValue>, cut: bool) -> aleph.core.Annotation {
+    aleph.core.Annotation { reference: 0, values, cut }
+}
+
+priv fn a_value(name: str, move items: Vec<aleph.core.Given>) -> aleph.core.AnnotationValue {
+    aleph.core.AnnotationValue { name: name.clone(), items }
+}
+
+test "the paths of an annotation are those of the names asked for, each once" {
+    let given = with_paths([
+        a_value("value", [.Text("/a"), .Text("/a"), .Text("/{b:x}")]), a_value("produces", [.Text("CANARY")]),
+    ], false)
+    assert paths(given, ["value", "path"]) == ["/a", "/{b}"]
+    assert paths(given, ["path"]) == [""]
+}
+
+test "what is not read says so, and is not taken for no path" {
+    assert paths(with_paths([a_value("value", [.Name("CANARY")])], false), ["value"]) == [UNREAD]
+    assert paths(with_paths([a_value("value", [.Unread, .Text("#{CANARY}")])], false), ["value"]) == [UNREAD]
+    assert paths(with_paths([], true), ["value"]) == [UNREAD]
+    assert paths(with_paths([a_value("value", [])], false), ["value"]) == [""]
+}
+
+test "every method goes with every path, each name once and at most a bounded number" {
+    let out: Vec<aleph.core.Lead> = []
+    leads_of(3, "toy.door", 7, ["GET", "PUT"], ["/a", "/b"], ["", "c"], "@Door", [], mut out)
+    let names: Vec<str> = []
+    for lead in out { names.push(lead.name.clone()) }
+    assert names == ["GET /a", "GET /a/c", "GET /b", "GET /b/c", "PUT /a", "PUT /a/c", "PUT /b", "PUT /b/c"]
+    assert out[0].declaration == 3 && out[0].line == 7 && out[0].evidence == "@Door"
+    let many: Vec<str> = []
+    for i in 0..200 { many.push("/$i") }
+    let bounded: Vec<aleph.core.Lead> = []
+    leads_of(0, "toy.door", 1, ["GET"], many, ["", "/x"], "@Door", [], mut bounded)
+    assert bounded.len() == MOST_ROUTES
+}

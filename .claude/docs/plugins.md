@@ -7,7 +7,7 @@ two files that only put platforms together and say what one must answer (`plugin
 Tests outside the core may.
 
 **Built**: the vocabulary and the rules that check it, the reader of the syntax stream, two platforms, four languages and
-two frameworks. Everything under "Planned" is a design, not code.
+three frameworks. Everything under "Planned" is a design, not code.
 
 ## Roles
 
@@ -22,7 +22,8 @@ A language or a platform ends in one root; a framework may span several. Only a 
 Shipped: the platforms `jvm` and `ecma`, the languages `java` and `kotlin` on the first, and `typescript`, which is
 JavaScript too, on the second. `appsettings`, on `jvm`, reads the settings files of Spring and Quarkus: data, not code.
 The frameworks `spring` and `microprofile` (which Quarkus reads its settings with), on `java`, `kotlin` and
-`appsettings`, tell which code reads which setting.
+`appsettings`, tell which code reads which setting. `spring` and `jakarta`, on `java` and `kotlin`, tell which endpoints
+the code serves.
 Rust, and Spring as it is planned to be, exist as test data in `server/pkg/aleph/plugins`, so that the
 vocabulary is not fitted to the languages shipped.
 
@@ -378,21 +379,21 @@ what a framework puts in one. `size` counts no element of a framework, so it is 
 
 ### A framework and the numbering
 
-The frameworks that are built derive dependencies and no element, so of the table below they use steps 4 to 7:
-`Toolbox.prepare` takes the elements once they are numbered, and `Toolbox.derive` is called for each file in pass 2,
-after its names are resolved. It is given the file's `FileFacts` and its resolution. The rows of the elements are the
-contract for the first framework that derives one, with Spring as the example. It rests on one rule that
-already holds: **a platform's ids are its own**. Its resolver links by the numbers it was built over, and `join`
-translates every link into the revision's numbers. So the numbering may move without any platform noticing.
+Frameworks derive elements (endpoints) in steps 1 and 3 of the table below, and dependencies (reads of settings) in step
+7: `Toolbox.prepare` takes the elements once they are numbered, and `Toolbox.derive` is called for each file in pass 2,
+after its names are resolved. It is given the file's `FileFacts` and its resolution. What the table says of beans,
+entities and calls is planned. All of it rests on one rule: **a platform's ids are its own**. Its resolver links by the
+numbers it was built over, and `join` translates every link into the revision's numbers. So the numbering may move
+without any platform noticing.
 
 **Every element of a framework exists before the numbering; its dependencies come after it.**
 
 | Step | What happens | Spring |
 |---|---|---|
-| 1. Pass 1, per file | The framework reads the `FileFacts`, references still there, and keeps a note of what may matter to it | Declarations annotated `@Service`, `@Bean`, `@GetMapping`, `@Entity`; calls of `bean`, `registerBean` |
+| 1. Pass 1, per file | `Toolbox.leads`: the framework reads the `FileFacts`, annotations still there, and gives a `Lead` for each element it would make: the declaration, kind, name, line, evidence, and the annotations it needs, each as written with the full names that will do | `GET /orders` on a method with `@GetMapping`, if that and the class's `@RestController` are Spring's; planned: `@Service`, `@Bean`, `@Entity` |
 | 2. Per platform | `assemble`, then `link` | |
-| 3. Elements | `derive_elements` from the notes and the project files it asked for. It may ask the platform what a written name means, and have the files resolved that only resolution can decide: a language reads them once more | A bean under each `@Service` class; an endpoint under each handler; `application.properties` by its path; is this `@Repo` meta-annotated with `@Component`; which type does `bean<Foo>()` name |
-| 4. Numbering | The elements are added to the platform's assembly, each under its holder, and everything is numbered in pre-order. `join` keeps the permutation, and translates a platform's links by it | |
+| 3. Elements | `join` asks the platform for the `meaning` of each name a lead needs, and makes the element only where every one is certainly the annotation meant. No file is read again | An endpoint under each handler; planned: a bean under each `@Service` class |
+| 4. Numbering | `Assembly.add_inside` puts each element after all that its holder contains, and `Moved` says where every other one went. `join` translates a platform's links by it | |
 | 5. `check_revision`, elements stored | | |
 | 6. Pass 2, per file | References resolved and translated; elements from outside follow all others | |
 | 7. Dependencies | `derive_dependencies` from the resolved dependencies and the notes, in the revision's numbers | `spring.injects` from each constructor parameter's type to the beans that provide it; `spring.reads_property` |
@@ -402,15 +403,15 @@ Fan-in and fan-out ([model.md](model.md)) count a counterpart of a declaration o
 file, or a pair that both the code and the framework join is counted twice.
 
 - **Nothing is renumbered after a row is written**, and no room is left in the numbering: ids stay dense.
-- What only pass 2 would reveal is missed, not inserted later. A framework therefore names in step 1 every file that
-  step 3 has to resolve.
+- What only pass 2 would reveal is missed, not inserted later. So a constant given as a path, or an annotation of the
+  repository that carries one of the framework's, makes no element today.
 - One exception: an element inside an element from outside (a bean that a library declares) has no range to be in. It
   may be added with the outside ones, at any time.
 - A resolver never links to a framework's element, because no name in the code means one. So a platform's numbers need
   no place for them.
-- **What it costs today: no element.** No framework adds one yet, so `join` moves a platform's numbers by an offset.
-  With the first one that does, step 4 goes between `assemble` and the numbering, the numbering hands out its
-  permutation, and the offset becomes a lookup in it.
+- **What it costs:** a lead is some short texts kept from pass 1 to the join, and a translated link is a binary search
+  among the places where elements were put.
+- A lead whose annotation may mean something else is left out, and one note of the revision says how many were.
 - **What an annotation is given** is in `FileFacts.annotations` for Java and Kotlin: for each value its name and, per
   item, a literal text, a written name such as a constant's or an enum's, or nothing. At most 32 annotations on one
   declaration (those of a function's parameters count to the function): the ones past 32 are not told, and nothing
@@ -1318,11 +1319,43 @@ Rust has no `Inheritance` kind. It declares no external kinds yet.
 - A `derive` gives `rust.derives`, the annotation, and also `rust.implements` from the type to the trait, with origin
   Synthesized (planned).
 
-### `spring` and `microprofile`: frameworks, shipped, on `java`, `kotlin` and `appsettings`
+### `spring` and `jakarta`: endpoints, shipped, on `java` and `kotlin`
+
+| Element kind | Category | Sits in |
+|---|---|---|
+| `spring.endpoint`, `jakarta.endpoint` | Callable | the handler: `java.method`, `kotlin.function` |
+
+An endpoint is one request method and one path that a handler serves, named `GET /orders/{id}`. It has a page, a key
+and a history inside its handler, and no code: complexity and fan are the handler's, and its changes are the
+handler's said again (`frequency.blood`; the API lists the handler's commits), ranked among no hotspots. The shared part is `framework/routes`.
+
+| | `spring` | `jakarta` |
+|---|---|---|
+| The class | `@RestController` or `@Controller` | `@Path` |
+| The method | the first of `@GetMapping`, `@PostMapping`, `@PutMapping`, `@DeleteMapping`, `@PatchMapping`, `@RequestMapping` | `@GET`, `@POST`, `@PUT`, `@DELETE`, `@PATCH`, `@HEAD` or `@OPTIONS`, the first |
+| Path | each path of the class's `@RequestMapping` with each of the method's; a `/*` or `/**` that ends the first is left out | the class's `@Path` with the method's |
+| Request method | those of the class and of the method together; none written is `ANY` | the annotation |
+| Packages | `org.springframework.web.bind.annotation`, `.stereotype` | `jakarta.ws.rs`, `javax.ws.rs` |
+
+- **Only a class that is not abstract** has endpoints. An interface with the same annotations may as well describe the
+  requests that a program sends, as every such interface with Jakarta's does in the projects measured.
+- **What is kept of a path** is in `path.blood` ([security.md](security.md)): names of variables without their patterns,
+  names of placeholders without their defaults. `…` stands for a part that is not read: a constant, an expression, or a
+  text that is no path.
+- **A class with no mapping of its own that takes something over** has paths that start with `/…`: Spring takes the mapping
+  of a type above it, which may be in any file. Of the 703 endpoints of Spring measured one is so.
+- **Bounds:** at most 32 endpoints on one declaration. Equal names on one handler are one.
+- **Not followed:** handlers in interfaces and abstract classes, and those a class takes over; annotations of the program
+  that carry one of these; constants; what goes before every path (`server.servlet.context-path`, `@ApplicationPath`,
+  `quarkus.rest.path`); a Jakarta method with `@Path` alone, which hands on to another resource; `params`, `headers` and
+  media types, so two handlers may have endpoints of one name; routes that code puts together (`RouterFunction`,
+  Ktor's `routing`), Quarkus' `@Route`, `@MessageMapping` and GraphQL.
+
+### `spring` and `microprofile`: reads of settings, shipped, on `java`, `kotlin` and `appsettings`
 
 One dependency kind each, `spring.reads_setting` and `microprofile.reads_setting`, both Access. The source is the field,
 parameter, method or class that carries the annotation, or the member that a value is bound to; the target is an
-`appsettings.key`. Neither declares an element. The shared part is `framework/settings`.
+`appsettings.key`. The shared part is `framework/settings`.
 
 An annotation is known by what its name resolves to, never by how it is written: `@Value` of Lombok is not Spring's.
 Where the name may mean something else too, the read is no surer than possible.
@@ -1428,7 +1461,7 @@ derived from.
 | Element kind | Category | Sits in |
 |---|---|---|
 | `spring.bean` | Value | a class or an interface, or a `@Bean` method |
-| `spring.endpoint`, `.event_listener` | Callable | the handler |
+| `spring.endpoint` (built, above), `.event_listener` | Callable | the handler |
 | `spring.entity` | Type | the class |
 | `spring.config_file` | File | a source set |
 | `spring.config_property` | Value | a configuration file |
@@ -1532,7 +1565,6 @@ None of this exists in code. Each part lands with its first production caller.
 
 | Part | Form | Owner |
 |---|---|---|
-| `derive_elements`, `derive_dependencies` | Pure functions over facts and what was resolved, never trees ("A framework and the numbering") | Framework |
 | Binding a plugin id to its functions | An `if` chain in `plugins/registry.blood` | Registry |
 
 A platform's symbol table is a concrete type wrapped in an enum in the registry, so no `dyn` is needed and a second

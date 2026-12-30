@@ -185,7 +185,8 @@ comes to for the elements of a revision. Its comment lists what a writer has to 
   repository. They come and go with the commit's row in `commit_readings`, whose `piece_changes` is their number: `NULL`
   means that the commit was not read for them.
 - `element_changes` (the counts) and `element_pieces` (what an element was called before, and from which commit to
-  which) belong to a revision and are swept with it. They count only with the component `changes`.
+  which) belong to a revision and are swept with it. They count only with the component `changes`. An element of a
+  framework has a copy of the counts of what it sits in and no piece: who lists its commits asks for those of its parent.
 - **An element without a row in `element_changes` was not measured**, which is not 0.
 - Migration 9's `HISTORY_RULES` covers these rows too. `CHANGE_RULES` (`frequency.blood`) is the version of the counting:
   raise it when the same rows would give other counts.

@@ -245,7 +245,9 @@ text over 256 bytes is not copied, and what shows the facts shows no text. One f
 gives key names only (`framework/spring/placeholder.blood`): what follows the colon of a placeholder is passed over to
 find where it closes, and nothing is read from it or kept of it. A name that no file defines is stored only where it is
 written as a key is (letters of the usual scripts, digits, `.`, `-`, `_`, and no long run like a token), without what
-stands in brackets, which may be a key of a map and so a value. A framework's note has the form `@Name, @Name`, and
+stands in brackets, which may be a key of a map and so a value. One function gives the path of an endpoint
+(`framework/routes/path.blood`): of `{id:[0-9]+}` and `${key:default}` it keeps what stands before the colon, and a text
+that is no path, or looks like an address or a query, it does not keep. A framework's note has the form `@Name, @Name`, and
 the worker drops a row whose note is anything else; an element of a framework whose evidence is anything else is not
 made. A written type leaves out texts and what the parser could not read, so that a broken annotation puts none into a
 signature. No text of an annotation reaches a table, a line of the log, an error or an answer; a test indexes a
@@ -259,6 +261,7 @@ What is left:
 - A default after anything but a colon is part of the name: a program that sets another separator writes
   `${pwd-hunter2}`, and `pwd-hunter2` is written as a key is. So is the shell's form `${PWD-hunter2}`. It is stored as
   a name that no file defines.
+- A secret written as a part of an endpoint's path (`/hook/hunter2`) is a path, and is stored as one.
 - A name that only code mentions is stored, where no settings file defines it: the owner's line names "a settings key"
   among what may be stored (a default of Claude's in `decisions.md`, which the owner may change).
 - A part of a secret that is written as a setting is written is taken for a name and stored: the line after any setting

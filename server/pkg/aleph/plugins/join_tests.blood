@@ -159,6 +159,12 @@ impl Toolbox for WithLingo {
         lingo_facts(path, std.text.from_utf8_lossy(source.view_of()))
     }
 
+    fn leads(t: Self, facts: aleph.core.FileFacts) -> Vec<aleph.core.Lead> { t.shipped.leads(facts) }
+
+    fn meaning(mut t: Self, platform: str, at: u64, written: [str], within: Option<u64>) -> Option<str> {
+        t.shipped.meaning(platform, at, written, within)
+    }
+
     fn assemble(
         mut t: Self, platform: str, move texts: Vec<ProjectText>, paths: [str], outlines: [aleph.core.FileFacts],
     ) -> aleph.core.Assembly {
@@ -253,79 +259,101 @@ priv fn mixed_files() -> Vec<aleph.core.FileFacts> needs { std.sys.Fs } fails {
     ]
 }
 
-priv fn mixed_outlines(files: Vec<aleph.core.FileFacts>) -> Vec<Outlined> {
+/// `served` with an element of a framework in every function of Kotlin.
+priv fn mixed_outlines(files: Vec<aleph.core.FileFacts>, served: bool) -> Vec<Outlined> {
     let languages = ["lingo", "kotlin", "lingo", "kotlin"]
     let out: Vec<Outlined> = []
     for i in 0..files.len() {
-        out.push(Outlined { language: languages[i].clone(), facts: aleph.core.outline(files[i].clone()) })
+        let leads: Vec<aleph.core.Lead> = []
+        for d in 0..files[i].declarations.len() {
+            if !served || files[i].declarations[d].kind != "kotlin.function" { continue }
+            leads.push(aleph.core.Lead {
+                declaration: d, kind: "spring.endpoint", name: "GET /$i/$d", line: files[i].declarations[d].line_start,
+                evidence: "@Door", needs: [],
+            })
+        }
+        out.push(Outlined { language: languages[i].clone(), facts: aleph.core.outline(files[i].clone()), leads })
     }
     out
 }
 
 test "two platforms become one revision, each in pre-order, with what is outside after both" {
     provide { std.sys.SystemFs } {
-        let tools = with_lingo()
-        let plugins = tools.plugins()
-        assert aleph.core.validate(plugins) == []
-        let files = mixed_files()?
-        let texts: Vec<ProjectText> = [
-            ProjectText { path: "settings.gradle.kts", text: "include(\":app\")" },
-            ProjectText { path: "lingo.build", text: "lingo" },
-        ]
-        let paths: Vec<str> = ["app/build.gradle.kts", "lingo.build"]
-        let (joined, assembly) = join(mut tools, move texts, paths.view_of(), mixed_outlines(files))
-        assert aleph.core.check_revision(plugins, assembly.elements) == []
-        assert in_preorder(assembly.elements, joined.last_inside)
-        assert assembly.notes == ["lingo read lingo.build", "lingo heard of lingo.build"]
-        let declared: u64 = 0
-        for i in 0..files.len() {
-            let place = assembly.files[i].file ?? 0
-            assert assembly.elements[place].qualified_name == files[i].path
-            for d in 0..files[i].declarations.len() {
-                let element = assembly.files[i].declarations[d]
-                assert assembly.elements[element].kind == files[i].declarations[d].kind
-                assert assembly.elements[element].file == .Some(place)
+        // Every dependency by the keys of its ends, first without the elements of a framework.
+        let without: Vec<str> = []
+        for served in [false, true] {
+            let tools = with_lingo()
+            let plugins = tools.plugins()
+            assert aleph.core.validate(plugins) == []
+            let files = mixed_files()?
+            let texts: Vec<ProjectText> = [
+                ProjectText { path: "settings.gradle.kts", text: "include(\":app\")" },
+                ProjectText { path: "lingo.build", text: "lingo" },
+            ]
+            let paths: Vec<str> = ["app/build.gradle.kts", "lingo.build"]
+            let (joined, assembly) = join(mut tools, move texts, paths.view_of(), mixed_outlines(files, served))
+            assert aleph.core.check_revision(plugins, assembly.elements) == []
+            assert in_preorder(assembly.elements, joined.last_inside)
+            assert assembly.notes == ["lingo read lingo.build", "lingo heard of lingo.build"]
+            let declared: u64 = 0
+            for i in 0..files.len() {
+                let place = assembly.files[i].file ?? 0
+                assert assembly.elements[place].qualified_name == files[i].path
+                for d in 0..files[i].declarations.len() {
+                    let element = assembly.files[i].declarations[d]
+                    assert assembly.elements[element].kind == files[i].declarations[d].kind
+                    assert assembly.elements[element].file == .Some(place)
+                }
+                declared += files[i].declarations.len()
             }
-            declared += files[i].declarations.len()
-        }
-        assert declared > 0 && assembly.elements.len() > declared
+            assert declared > 0 && assembly.elements.len() > declared
 
-        let repository = assembly.elements.len()
-        let elements = assembly.elements.clone()
-        let checker = aleph.core.Checker.new(plugins)
-        checker.add(elements)
-        let called: Vec<str> = []
-        for i in 0..files.len() {
-            let linked = joined.resolve(mut tools, i, files[i])
-            checker.add(linked.added)
-            for e in linked.added { elements.push(e.clone()) }
-            let place = assembly.files[i].file ?? 0
-            let declarations = assembly.files[i].declarations.clone()
-            assert checker.resolution(files[i], place, declarations, linked.resolution) == []
-            let rows = aleph.core.dependencies(files[i], place, declarations, linked.resolution)
-            assert checker.dependencies(rows) == []
-            for row in rows {
-                if row.kind != "lingo.calls" { continue }
-                let outside = if row.target >= repository { "!" } else { "" }
-                called.push("${elements[row.source].name}>${elements[row.target].name}$outside")
+            // Those of a framework are inside the first platform's, so all of the second's moved.
+            let made: u64 = 0
+            for element in assembly.elements {
+                if element.kind == "spring.endpoint" { made += 1 }
             }
+            assert (made > 0) == served
+            let repository = assembly.elements.len()
+            let elements = assembly.elements.clone()
+            let checker = aleph.core.Checker.new(plugins)
+            checker.add(elements)
+            let called: Vec<str> = []
+            let joins: Vec<str> = []
+            for i in 0..files.len() {
+                let linked = joined.resolve(mut tools, i, files[i])
+                checker.add(linked.added)
+                for e in linked.added { elements.push(e.clone()) }
+                let place = assembly.files[i].file ?? 0
+                let declarations = assembly.files[i].declarations.clone()
+                assert checker.resolution(files[i], place, declarations, linked.resolution) == []
+                let rows = aleph.core.dependencies(files[i], place, declarations, linked.resolution)
+                assert checker.dependencies(rows) == []
+                for row in rows {
+                    joins.push("${elements[row.source].key} ${row.kind} ${elements[row.target].key}")
+                    if row.kind != "lingo.calls" { continue }
+                    let outside = if row.target >= repository { "!" } else { "" }
+                    called.push("${elements[row.source].name}>${elements[row.target].name}$outside")
+                }
+            }
+            if served { assert joins == without && joins.len() > called.len() } else { without = joins }
+            // The second lingo file calls what the first one brought in, and one thing more.
+            assert called == ["alpha>beta", "alpha>print!", "alpha>alpha", "beta>alpha", "beta>print!", "beta>shout!"]
+            assert aleph.core.check_revision(plugins, elements) == []
+            // Kotlin's file came between the lingo's two, and its elements from outside with it: the last
+            // lingo function still hangs under the lingo's space.
+            let last = elements.len() - 1
+            let shout: u64 = 0
+            for i in repository..elements.len() {
+                if elements[i].name == "shout" { shout = i }
+            }
+            assert elements[elements[shout].parent ?? 0].name == "out.there"
+            let kotlin_between = false
+            for i in repository..shout {
+                if elements[i].kind.starts_with("jvm.external") { kotlin_between = true }
+            }
+            assert kotlin_between && last > shout
         }
-        // The second lingo file calls what the first one brought in, and one thing more.
-        assert called == ["alpha>beta", "alpha>print!", "alpha>alpha", "beta>alpha", "beta>print!", "beta>shout!"]
-        assert aleph.core.check_revision(plugins, elements) == []
-        // Kotlin's file came between the lingo's two, and its elements from outside with it: the last
-        // lingo function still hangs under the lingo's space.
-        let last = elements.len() - 1
-        let shout: u64 = 0
-        for i in repository..elements.len() {
-            if elements[i].name == "shout" { shout = i }
-        }
-        assert elements[elements[shout].parent ?? 0].name == "out.there"
-        let kotlin_between = false
-        for i in repository..shout {
-            if elements[i].kind.starts_with("jvm.external") { kotlin_between = true }
-        }
-        assert kotlin_between && last > shout
     }
 }
 

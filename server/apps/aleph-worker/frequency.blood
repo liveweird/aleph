@@ -22,8 +22,9 @@ priv struct ReachedCommit { id: i64, authored_at: i64, fix: bool, unclear: bool,
 @derive(sql.Row, Copy)
 priv struct PieceEvent { commit_id: i64, piece_id: i64, moved_from: Option<i64>, added: bool, removed: bool, changed: bool, unread: bool }
 
+/// `derived` for what a framework made of the declaration it sits in.
 @derive(sql.Row, Copy)
-priv struct CountedElement { id: i64, parent_id: Option<i64>, piece: Option<i64>, ranked: bool, reaches: bool, cognitive: Option<i64> }
+priv struct CountedElement { id: i64, parent_id: Option<i64>, piece: Option<i64>, derived: bool, ranked: bool, reaches: bool, cognitive: Option<i64> }
 
 /// Which history each piece belongs to while the commits are gone through, oldest first.
 ///
@@ -234,6 +235,7 @@ pub fn Duty.count_changes(mut duty: Duty, signals: std.sys.SignalWatcher, mut ru
     duty.replay(signals, mut running, commits, beside, mut lines, owners, mut tallies, mut spans, mut hits, now, until)?
     let reach = duty.count_reach(signals, mut running, revision, commits, hits, tallies, torn, now, until)?
     let rows = count_rows(elements, tallies, torn, reach)
+    give_to_derived(elements, mut rows)
     duty.write_counts(signals, mut running, revision, rows, spans)?
     true
 }
@@ -268,7 +270,7 @@ priv fn Duty.counted_elements(mut duty: Duty, signals: std.sys.SignalWatcher, mu
         in_time(until)?
         let after = out.len().to_i64()
         let upto = after + ELEMENT_PAGE
-        let page = sql"SELECT e.id::BIGINT AS id, e.parent_id::BIGINT AS parent_id, p.id AS piece, (e.category = 'CALLABLE' AND NOT e.is_test AND e.origin = 'WRITTEN') AS ranked, (e.category IN ('FILE', 'TYPE') AND e.fan_in IS NOT NULL) AS reaches, e.cognitive::BIGINT AS cognitive FROM elements e LEFT JOIN elements f ON f.revision_id = e.revision_id AND f.id = e.file_id LEFT JOIN history_paths h ON h.repository_id = $repository AND h.path = f.path LEFT JOIN pieces p ON p.path_id = h.id AND p.key = CASE WHEN e.category = 'FILE' THEN '' ELSE e.key END WHERE e.revision_id = $revision AND e.id >= $after AND e.id < $upto AND NOT e.is_external ORDER BY e.id".query_as<CountedElement>()?
+        let page = sql"SELECT e.id::BIGINT AS id, e.parent_id::BIGINT AS parent_id, p.id AS piece, e.evidence IS NOT NULL AS derived, (e.category = 'CALLABLE' AND NOT e.is_test AND e.origin = 'WRITTEN') AS ranked, (e.category IN ('FILE', 'TYPE') AND e.fan_in IS NOT NULL) AS reaches, e.cognitive::BIGINT AS cognitive FROM elements e LEFT JOIN elements f ON f.revision_id = e.revision_id AND f.id = e.file_id LEFT JOIN history_paths h ON h.repository_id = $repository AND h.path = f.path LEFT JOIN pieces p ON p.path_id = h.id AND p.key = CASE WHEN e.category = 'FILE' THEN '' ELSE e.key END WHERE e.revision_id = $revision AND e.id >= $after AND e.id < $upto AND NOT e.is_external ORDER BY e.id".query_as<CountedElement>()?
         if page.len() == 0 { return out }
         for row in page {
             // Dense from 0, as the tables ask of who writes them.
@@ -414,6 +416,31 @@ priv fn count_rows(elements: Vec<CountedElement>, tallies: Tallies, torn: std.BT
         rows[ranked[i]].hotspot = .Some(if by_score[i] < by_recent[i] { by_score[i] } else { by_recent[i] })
     }
     rows
+}
+
+/// What a framework made of a declaration is written there and nowhere else, so its counts are those of the
+/// declaration. They are counted there alone, and ranked there: here they are only said again. It gets no span:
+/// who lists its commits asks for those of the declaration.
+priv fn give_to_derived(elements: Vec<CountedElement>, mut rows: Vec<CountRow>) {
+    // By declaration, what was made of it.
+    let made: std.BTreeMap<i64, Vec<i64>> = std.BTreeMap.new()
+    for i in 0..elements.len() {
+        if !elements[i].derived { continue }
+        let .Some(holder) = elements[i].parent_id else { continue }
+        let held = made.remove(holder) ?? []
+        held.push(elements[i].id)
+        made.insert(holder, held)
+    }
+    if made.len() == 0 { return }
+    for at in 0..rows.len() {
+        for element in made.get_cloned(rows[at].element) ?? [] {
+            let row = rows[at]
+            rows.push(CountRow {
+                element, changes: row.changes, recent: row.recent, fixes: row.fixes, unclear: row.unclear, hotspot: .None,
+                reaching: .None, recent_reaching: .None, reached: .None,
+            })
+        }
+    }
 }
 
 /// Stores the counts, each batch fenced on the claim, and at last the component that makes them count.

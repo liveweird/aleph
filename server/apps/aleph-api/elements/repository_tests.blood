@@ -262,7 +262,10 @@ test "in a period every element counts the commits that its own list gives, and 
         let _ = sql"INSERT INTO pieces (id, repository_id, path_id, key) VALUES (5, $repository, 5, 'shop.OrderService.place')".exec()?
         let _ = sql"INSERT INTO piece_changes (commit_id, piece_id, fate, changed, unread) VALUES (1, 5, 'ADDED', FALSE, FALSE), (2, 5, 'MODIFIED', TRUE, FALSE), (3, 5, 'MODIFIED', TRUE, FALSE)".exec()?
         let _ = sql"INSERT INTO element_pieces (revision_id, element_id, piece_id, first_commit, last_commit) VALUES ($revision, 9, 5, 1, 9)".exec()?
-        let _ = sql"INSERT INTO element_changes (revision_id, element_id, changes, recent, fixes, unknown, hotspot) SELECT $revision, n, 9, 9000, 0, 0, CASE WHEN n IN (5, 9, 11) THEN 500 END FROM unnest(ARRAY[0, 3, 4, 5, 7, 9, 11]) n".exec()?
+        // A framework made the endpoint 10 of it, and 6 of the type 4, whose function changes: each has the counts of what
+        // it was made of, with those of what is nested there, and no piece of its own.
+        let _ = sql"UPDATE elements SET evidence = '@Made' WHERE revision_id = $revision AND id = 6".exec()?
+        let _ = sql"INSERT INTO element_changes (revision_id, element_id, changes, recent, fixes, unknown, hotspot) SELECT $revision, n, 9, 9000, 0, 0, CASE WHEN n IN (5, 9, 11) THEN 500 END FROM unnest(ARRAY[0, 3, 4, 5, 6, 7, 9, 10, 11]) n".exec()?
         let _ = sql"UPDATE element_changes SET reaching = 2, recent_reaching = 1500, reached = 6 WHERE revision_id = $revision AND element_id = 3".exec()?
         let _ = sql"INSERT INTO element_reach_commits (revision_id, element_id, commit_id, reached, member_id) VALUES ($revision, 3, 4, 6, 5)".exec()?
         let _ = sql"UPDATE elements SET cognitive = CASE id WHEN 5 THEN 20 WHEN 9 THEN 30 ELSE 10 END, cognitive_in_passed = 0 WHERE revision_id = $revision AND id IN (5, 9, 11)".exec()?
@@ -273,7 +276,7 @@ test "in a period every element counts the commits that its own list gives, and 
 
         // The same counts as one element's own list and sums give, a creation outside the period too.
         for period in [whole, days(2, 4), days(6, 7)] {
-            let compared: [i64; 6] = [0, 3, 4, 5, 7, 9]
+            let compared: [i64; 8] = [0, 3, 4, 5, 6, 7, 9, 10]
             for id in compared {
                 let found = elements_in(revision, [id], .Some(period))?
                 let listed = commits_of_element(revision, id, .None, .Some(period), PageRequest { page: 1, page_size: 10, sort: [] })?
@@ -283,9 +286,9 @@ test "in a period every element counts the commits that its own list gives, and 
                 assert found[0].reaching is .None || found[0].reaching == .Some(counts.reaching)
             }
         }
-        assert elements_in_period(revision, [0, 3, 4, 5], days(2, 4))? == ["0: 3 3000 1 1 h- r-", "3: 3 3000 1 1 h- r1", "4: 3 3000 1 1 h- r-", "5: 2 2000 1 1 h333 r-"]
+        assert elements_in_period(revision, [0, 3, 4, 5, 6], days(2, 4))? == ["0: 3 3000 1 1 h- r-", "3: 3 3000 1 1 h- r1", "4: 3 3000 1 1 h- r-", "5: 2 2000 1 1 h333 r-", "6: 3 3000 1 1 h- r-"]
         // By complexity 9 stands above 5, by the changes of the period 5 above 9: each takes the lower. 11 never changed.
-        assert elements_in_period(revision, [5, 9, 10, 11], days(3, 4))? == ["5: 2 2000 1 1 h333 r-", "9: 1 1000 1 0 h333 r-", "10: -", "11: 0 0 0 0 h0 r-"]
+        assert elements_in_period(revision, [5, 8, 9, 10, 11], days(3, 4))? == ["5: 2 2000 1 1 h333 r-", "8: -", "9: 1 1000 1 0 h333 r-", "10: 1 1000 1 0 h- r-", "11: 0 0 0 0 h0 r-"]
         assert elements_in_period(revision, [5, 9, 11], days(6, 7))? == ["5: 1 1000 0 0 h333 r-", "9: 0 0 0 0 h0 r-", "11: 0 0 0 0 h0 r-"]
         // The list sorts by what the period says, what is not measured last.
         assert callables_by(revision, "hotspot", days(3, 4))? == [5, 9, 11]

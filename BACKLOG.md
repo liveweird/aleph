@@ -36,7 +36,18 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   parameter (`<T extends Order> one.ship()`) are unknown receivers.
 - [next] **Add Spring and Quarkus as framework plugins.** Injection, endpoints, configuration and persistence create
   dependencies that the code does not spell out. Each fact shows the annotation it came from. Built: which code reads
-  which setting, by annotations. Not built: injection, endpoints, persistence.
+  which setting, and which endpoints it serves, by annotations. Not built: injection, persistence.
+- [new] **Follow endpoints that are not written on a class of their own:** handlers of interfaces and abstract classes
+  that a class takes over, and annotations of the program that carry a mapping.
+- [new] **Follow a constant to an endpoint's path** (`@RequestMapping(TASKS)`, `@Path(ApiPaths.GPS + "/x")`). 190 of 1,072
+  endpoints have a part that is not read, 111 of Conductor's 198, nearly all for this.
+- [new] **Put in front of an endpoint what goes before every path:** `server.servlet.context-path`, `@ApplicationPath`,
+  `quarkus.rest.path`. The first is a setting's value, which is never stored, so it needs the owner's word.
+- [new] **Read routes that code puts together:** Ktor's `routing { get("/x") }`, which needs constant arguments of calls,
+  Spring's `RouterFunction` and Quarkus' `@Route`. Also `@MessageMapping` and GraphQL.
+- [new] **Read the requests a program sends** (`@FeignClient`, `@RegisterRestClient`, Spring's `@HttpExchange`), and join
+  them to the endpoints of another module that serve them.
+- [new] **Show the endpoints of a repository on a page of their own**, as a tree of paths with what each leads to.
 - [new] **Read a YAML settings file past the `\$` of Gradle's `expand`.** It is an escape YAML does not have, so the
   reading stops there; Komga's two settings files give 35 of their 67 keys.
 - [new] **Read `@project.version@` without quotes** in a YAML settings file, which Maven fills in. No value may start

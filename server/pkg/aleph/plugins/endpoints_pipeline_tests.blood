@@ -1,0 +1,168 @@
+/// The endpoints of samples of Java and Kotlin, from the parsers' streams to the numbered elements: the
+/// shipped readers, the JVM platform and the frameworks.
+namespace aleph.plugins
+
+priv struct Served {
+    elements: Vec<aleph.core.Element>,
+    /// `holder name evidence line` of each endpoint, in the order of the revision.
+    rows: Vec<str>,
+    notes: Vec<str>,
+}
+
+/// The endpoints of files put together, with everything checked as the worker checks it.
+priv fn endpoints_of(move files: Vec<Outlined>) -> Served {
+    let tools = Shipped.new()
+    let outlined: Vec<Outlined> = []
+    for one in files {
+        assert aleph.core.check_file(all(), one.facts) == []
+        outlined.push(Outlined {
+            language: one.language.clone(), facts: aleph.core.outline(one.facts.clone()), leads: tools.leads(one.facts),
+        })
+    }
+    let texts: Vec<ProjectText> = [ProjectText { path: "settings.gradle.kts", text: "include(\":app\")" }]
+    let (joined, assembly) = join(mut tools, move texts, ["app/build.gradle.kts"], move outlined)
+    let elements = assembly.elements.clone()
+    let checker = aleph.core.Checker.new(all())
+    checker.add(elements.view_of())
+    // Names still lead to the declarations they mean, now that elements stand between those.
+    for i in 0..files.len() {
+        let place = assembly.files[i].file ?? 0
+        for d in 0..files[i].facts.declarations.len() {
+            let element = assembly.files[i].declarations[d]
+            assert elements[element].name == files[i].facts.declarations[d].name
+        }
+        let linked = joined.resolve(mut tools, i, files[i].facts)
+        checker.add(linked.added.view_of())
+        assert checker.resolution(files[i].facts, place, assembly.files[i].declarations, linked.resolution) == []
+        for e in linked.added { elements.push(e.clone()) }
+    }
+    assert aleph.core.check_revision(all(), elements) == []
+    assert in_preorder(assembly.elements, joined.last_inside)
+    let rows: Vec<str> = []
+    for e in elements {
+        assert !e.name.contains("CANARY") && !e.key.contains("CANARY") && !e.evidence.contains("CANARY")
+        if !e.kind.ends_with(".endpoint") { continue }
+        rows.push("${elements[e.parent ?? 0].name}: ${e.name} ${e.evidence} ${e.line_start}")
+    }
+    Served { elements, rows, notes: assembly.notes.clone() }
+}
+
+/// `source file: key of the target` of every link of the files, and the numbers of the targets.
+priv fn links_of(files: Vec<Outlined>, with_leads: bool) -> (Vec<str>, Vec<u64>) {
+    let tools = Shipped.new()
+    let outlined: Vec<Outlined> = []
+    for one in files {
+        let leads: Vec<aleph.core.Lead> = if with_leads { tools.leads(one.facts) } else { [] }
+        outlined.push(Outlined { language: one.language.clone(), facts: aleph.core.outline(one.facts.clone()), leads })
+    }
+    let (joined, assembly) = join(mut tools, [], ["app/build.gradle.kts"], move outlined)
+    let elements = assembly.elements.clone()
+    let keys: Vec<str> = []
+    let numbers: Vec<u64> = []
+    for i in 0..files.len() {
+        let linked = joined.resolve(mut tools, i, files[i].facts)
+        for e in linked.added { elements.push(e.clone()) }
+        for link in linked.resolution.links {
+            keys.push("$i ${link.reference}: ${elements[elements[link.target].file ?? 0].name} ${elements[link.target].key}")
+            numbers.push(link.target)
+        }
+    }
+    (keys, numbers)
+}
+
+test "a name leads to the same declaration with endpoints put before it and without" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let files: Vec<Outlined> = [
+            jvm_file(mut tools, "java", "endpoints_spring.java", "app/src/main/java/shop/AOrders.java")?,
+            jvm_file(mut tools, "kotlin", "endpoints.kt", "app/src/main/kotlin/shop/endpoints.kt")?,
+            jvm_file(mut tools, "java", "names_static.java", "app/src/main/java/shop/Static.java")?,
+            jvm_file(mut tools, "java", "names_static_use.java", "app/src/main/java/shop/StaticUse.java")?,
+        ]
+        let (plain, before) = links_of(files, false)
+        let (served, after) = links_of(files, true)
+        assert plain == served && plain.len() > 20
+        // Some stand behind an endpoint, and so have another number.
+        let shifted: u64 = 0
+        for i in 0..before.len() { if before[i] != after[i] { shifted += 1 } }
+        assert shifted > 0 && shifted < before.len()
+    }
+}
+
+test "the mappings of Spring's controllers are endpoints of their methods" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let served = endpoints_of([jvm_file(mut tools, "java", "endpoints_spring.java", "app/src/main/java/shop/Orders.java")?])
+        assert served.rows == [
+            "all: GET /orders @RestController, @RequestMapping, @GetMapping 11",
+            // The pattern of the variable is left out, and what else the annotation says.
+            "one: GET /orders/{id} @RestController, @RequestMapping, @GetMapping 17",
+            "add: POST /orders @RestController, @RequestMapping, @PostMapping 22",
+            "add: POST /orders/bulk @RestController, @RequestMapping, @PostMapping 22",
+            "any: ANY /orders/any @RestController, @RequestMapping 26",
+            "two: PUT /orders/two @RestController, @RequestMapping 30",
+            "two: PATCH /orders/two @RestController, @RequestMapping 30",
+            // A constant, and a text that is no path.
+            "constant: DELETE /orders/… @RestController, @RequestMapping, @DeleteMapping 34",
+            "configured: GET /orders/${"$"}{orders.path}/x @RestController, @RequestMapping, @GetMapping 38",
+            "address: GET /orders/… @RestController, @RequestMapping, @GetMapping 42",
+            "home: GET /a/home @Controller, @RequestMapping 53",
+            "home: GET /b/home @Controller, @RequestMapping 53",
+            // The first of two mappings counts, and the method of the class with it.
+            "first: GET /a/first @Controller, @RequestMapping, @GetMapping 58",
+            "first: GET /b/first @Controller, @RequestMapping, @GetMapping 58",
+        ]
+        assert served.notes == []
+    }
+}
+
+test "an annotation that may be another, or is one of the file's own, makes no endpoint" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let served = endpoints_of([jvm_file(mut tools, "java", "endpoints_unsure.java", "app/src/main/java/shop/Unsure.java")?])
+        assert served.rows == []
+        assert served.notes.len() == 1 && served.notes[0].starts_with("2 elements of frameworks were left out")
+    }
+}
+
+test "a class below another may take a path over, and says that it is not read" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let served = endpoints_of([jvm_file(mut tools, "java", "endpoints_above.java", "app/src/main/java/shop/Above.java")?])
+        assert served.rows == [
+            "orders: GET /…/orders @RestController, @GetMapping 11",
+            "run: GET /…/beside @RestController, @GetMapping 18",
+            "orders: GET /own/orders @RestController, @RequestMapping, @GetMapping 26",
+            "all: GET /own/* @RestController, @RequestMapping, @GetMapping 30",
+        ]
+    }
+}
+
+test "the methods of a resource of Jakarta REST are endpoints, and those of a client are not" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let served = endpoints_of([jvm_file(mut tools, "java", "endpoints_jakarta.java", "app/src/test/java/shop/Stock.java")?])
+        assert served.rows == ["all: GET /stock/ @Path, @GET 9", "count: POST /stock/{item}/count @Path, @POST 14"]
+        for e in served.elements {
+            if e.kind != "jakarta.endpoint" { continue }
+            assert e.is_test && e.qualified_name == e.name
+        }
+    }
+}
+
+test "Kotlin's annotations give endpoints as Java's do, by another name too" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let served = endpoints_of([
+            jvm_file(mut tools, "kotlin", "endpoints.kt", "app/src/main/kotlin/shop/endpoints.kt")?,
+            jvm_file(mut tools, "java", "endpoints_jakarta.java", "app/src/main/java/shop/Stock.java")?,
+        ])
+        assert served.rows.contains("all: GET /api/books @RestController, @RequestMapping, @GetMapping 12")
+        assert served.rows.contains("all: GET /api/novels @RestController, @RequestMapping, @GetMapping 12")
+        assert served.rows.contains("add: POST /api/books/{id} @RestController, @RequestMapping, @PostMapping 15")
+        assert served.rows.contains("any: HEAD /api/any @RestController, @RequestMapping 18")
+        assert served.rows.contains("any: GET /api/any @RestController, @RequestMapping 18")
+        assert served.rows.contains("shelf: GET /…/shelf @RestController, @GetMapping 31")
+        assert served.rows.len() == 8
+    }
+}

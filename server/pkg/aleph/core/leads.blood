@@ -1,0 +1,113 @@
+/// The elements that frameworks add to those of the languages. What a file alone shows is a lead: the
+/// element that a declaration has if its annotations are the ones their names suggest. The platform
+/// says whether they are once every file is read, and only then is the element there.
+namespace aleph.core
+
+/// An annotation that a lead rests on.
+@derive(Eq, Show)
+pub struct Need {
+    /// The parts of its name, as written.
+    pub written: Vec<str>,
+    /// The declaration whose body it is written in, by its place in the list; none for the file.
+    pub within: Option<u64>,
+    /// The full names of the annotation types that will do.
+    pub one_of: Vec<str>,
+}
+
+/// An element that a framework makes of a declaration, if every need is met.
+@derive(Eq, Show)
+pub struct Lead {
+    /// The declaration it sits in, by its place in the list.
+    pub declaration: u64,
+    pub kind: str,
+    pub name: str,
+    pub line: u64,
+    /// The annotations it comes from, as [[names_only]] takes them.
+    pub evidence: str,
+    pub needs: Vec<Need>,
+}
+
+/// The element of a lead that holds, in the element numbered `at`. It is written where its annotation
+/// is, and belongs to the same code as what it sits in.
+pub fn element_of_lead(lead: Lead, holder: Element, at: u64) -> Element {
+    let inside = lead.line >= holder.line_start && lead.line <= holder.line_end
+    let line = if inside { lead.line } else { holder.line_start }
+    let name = element_text(lead.name, MAX_ELEMENT_NAME)
+    Element {
+        kind: lead.kind.clone(), name: name.clone(), qualified_name: name, key: element_text(framework_key(holder.key, lead.kind, lead.name), MAX_KEY),
+        detail: "", modifiers: [], parent: .Some(at), file: holder.file, line_start: line, line_end: line,
+        properties: Properties {}, origin: if holder.origin == .Generated { .Generated } else { .Written },
+        is_test: holder.is_test, evidence: lead.evidence.clone(),
+    }
+}
+
+/// Where elements were put between others that were numbered before.
+pub struct Moved {
+    /// For each one added, the last number before it, in their order.
+    priv after: Vec<u64>,
+}
+
+pub fn Moved.nothing() -> Moved { Moved { after: [] } }
+
+/// The new number of the element that was numbered `old`.
+pub fn Moved.to(m: Moved, old: u64) -> u64 {
+    // How many were added before it.
+    let low: u64 = 0
+    let high = m.after.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if m.after[middle] < old { low = middle + 1 } else { high = middle }
+    }
+    old + low
+}
+
+/// Puts each element of `added` after all that its parent holds, those of one parent in their order.
+/// The elements are in pre-order before and after it. `last_inside` is what is said of them
+/// (`Assembly.number_in_preorder`), and is made to fit.
+pub fn Assembly.add_inside(mut a: Assembly, mut last_inside: Vec<u64>, move added: Vec<Element>) -> Moved {
+    let out = Moved { after: [] }
+    if added.len() == 0 { return out }
+    // By the place, then the innermost holder first, then their own order.
+    let order: Vec<(u64, u64, u64)> = []
+    for i in 0..added.len() {
+        let holder = added[i].parent ?? 0
+        order.push((last_inside.get_cloned(holder) ?? holder, 0xFFFF_FFFF_FFFF_FFFF - holder, i))
+    }
+    order.sort()
+    for one in order { out.after.push(one.0) }
+    let slots: Vec<Option<Element>> = []
+    for one in move added { slots.push(.Some(one)) }
+    let old: Vec<Element> = []
+    std.mem.swap(mut old, mut a.elements)
+    a.elements.reserve(old.len() + slots.len())
+    let next: u64 = 0
+    let at: u64 = 0
+    for element in move old {
+        element.parent = out.moved(element.parent)
+        element.file = out.moved(element.file)
+        a.elements.push(element)
+        while next < order.len() && order[next].0 == at {
+            let slot: Option<Element> = .None
+            std.mem.swap(mut slot, mut slots[order[next].2])
+            if move slot is .Some(one) {
+                one.parent = out.moved(one.parent)
+                one.file = out.moved(one.file)
+                a.elements.push(one)
+            }
+            next += 1
+        }
+        at += 1
+    }
+    for place in mut a.files {
+        place.file = out.moved(place.file)
+        for declaration in mut place.declarations { declaration = out.to(declaration) }
+    }
+    last_inside.clear()
+    for one in last_inside_of(a.elements) { last_inside.push(one) }
+    out
+}
+
+priv fn Moved.moved(m: Moved, old: Option<u64>) -> Option<u64> {
+    let .Some(i) = old else { return .None }
+    .Some(m.to(i))
+}

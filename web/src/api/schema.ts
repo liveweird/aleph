@@ -1796,7 +1796,7 @@ export interface components {
             fan?: components["schemas"]["ElementFan"];
             changes?: components["schemas"]["ElementChanges"];
         };
-        /** @description How often the element or anything in it changed: each commit once, as `listElementCommits` lists them. Absent where it was not counted: without a complete history, and for the few elements whose history does not say where they begin, such as those written in a merge, or passes a version of the file that could not be read. */
+        /** @description How often the element or anything in it changed: each commit once, as `listElementCommits` lists them. Absent where it was not counted: without a complete history, and for the few elements whose history does not say where they begin, such as those written in a merge, or passes a version of the file that could not be read. What a framework made of a declaration, such as an endpoint, has the counts of that declaration, and no `hotspot`. */
         ElementChanges: {
             /**
              * Format: int64
