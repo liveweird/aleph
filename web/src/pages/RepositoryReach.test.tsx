@@ -36,10 +36,10 @@ const REACH: ElementReach = {
   truncated: false,
 };
 
-function stubApi({ rows = [row(7, "Rates.kt", 3), row(8, "Other.kt", 1), row(9, "Calm.kt", 0)], reach = REACH as ElementReach | Response | Promise<Response>, measures = revisionMeasures() as ReturnType<typeof revisionMeasures> | Response, control = repositoryResponse().sourceControl } = {}) {
+function stubApi({ rows = [row(7, "Rates.kt", 3), row(8, "Other.kt", 1), row(9, "Calm.kt", 0)], reach = REACH as ElementReach | Response | Promise<Response>, measures = revisionMeasures() as ReturnType<typeof revisionMeasures> | Response, control = repositoryResponse().sourceControl, withoutReferences = 0 } = {}) {
   const api = mockFetch([
     { match: "/api/v1/repositories/3", respond: () => jsonResponse(200, repositoryResponse({ currentRevision, latestJob: indexJob(), sourceControl: control })) },
-    { match: /\/api\/v1\/revisions\/\d+$/, respond: () => (measures instanceof Response ? measures : jsonResponse(200, revisionResponse({ measures }))) },
+    { match: /\/api\/v1\/revisions\/\d+$/, respond: () => (measures instanceof Response ? measures : jsonResponse(200, revisionResponse({ measures, files: { ...revisionResponse().files, withoutReferences } }))) },
     { match: "/api/v1/kinds", respond: () => jsonResponse(200, kindList) },
     { match: /\/elements\?/, respond: () => jsonResponse(200, { items: rows, page: 1, pageSize: 100, total: rows.length }) },
     { match: /\/elements\/\d+\/reach$/, respond: () => (reach instanceof Response || reach instanceof Promise ? reach : jsonResponse(200, reach)) },
@@ -54,7 +54,7 @@ function stubApi({ rows = [row(7, "Rates.kt", 3), row(8, "Other.kt", 1), row(9, 
     { match: "/api/v1/revisions/5/elements/77", respond: () => jsonResponse(200, row(77, "TestSupport.kt", 2)) },
     { match: "/api/v1/revisions/5/elements/9", respond: () => jsonResponse(200, row(9, "Calm.kt", 0)) },
     { match: /\/api\/v1\/revisions\/5\/elements\/\d+$/, respond: () => jsonResponse(200, elementDetail()) },
-    { match: /\/dependencies\?/, respond: () => jsonResponse(200, { items: [], page: 1, pageSize: 20, total: 0 }) },
+    { match: /\/dependencies\?/, respond: () => jsonResponse(200, { items: [], page: 1, pageSize: 20, total: 0, leftOut: { external: 0 } }) },
   ]);
   vi.stubGlobal("fetch", api);
   return api;
@@ -223,6 +223,12 @@ describe("the reach of a file", () => {
     stubApi({ rows: [] });
     view = renderPage();
     expect(await screen.findByText(/No file here has a change that reached 5 others/)).toBeInTheDocument();
+    expect(screen.queryByText(/Dependencies are missing/)).not.toBeInTheDocument();
+    view.unmount();
+    // None among the files that were read for it says nothing of the others.
+    stubApi({ rows: [], withoutReferences: 7 });
+    view = renderPage();
+    expect(await screen.findByText(/reached 5 others\. Dependencies are missing from .*: 7\.$/)).toBeInTheDocument();
     view.unmount();
     stubApi({ reach: jsonResponse(500, {}) });
     renderPage();
@@ -309,10 +315,10 @@ describe("the reach of a named file that reached nothing in the period", () => {
   const EMPTY_PERIOD = "No commit was written in this period.";
 
   /** The list of the period offers nothing that reached; the named file is asked for by itself. */
-  function stubQuiet({ reach = REACH, commits = 3, rows = [row(9, "Calm.kt", 0)] } = {}) {
+  function stubQuiet({ reach = REACH, commits = 3, rows = [row(9, "Calm.kt", 0)], withoutReferences = 0 } = {}) {
     const api = mockFetch([
       { match: "/api/v1/repositories/3", respond: () => jsonResponse(200, repositoryResponse({ currentRevision, latestJob: indexJob() })) },
-      { match: /\/api\/v1\/revisions\/\d+$/, respond: () => jsonResponse(200, revisionResponse({ measures: revisionMeasures() })) },
+      { match: /\/api\/v1\/revisions\/\d+$/, respond: () => jsonResponse(200, revisionResponse({ measures: revisionMeasures(), files: { ...revisionResponse().files, withoutReferences } })) },
       { match: "/api/v1/kinds", respond: () => jsonResponse(200, kindList) },
       {
         match: /\/elements\?/,
@@ -374,5 +380,20 @@ describe("the reach of a named file that reached nothing in the period", () => {
 
     expect(await screen.findByText("No file here has a change in the period that reached 5 others.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Show the whole history" })).not.toBeInTheDocument();
+  });
+
+  // "No file" is among those that were read. A period with no commit has none, whatever was read.
+  test("says that dependencies are not read beside no file in the period, not beside no commit in it", async () => {
+    stubQuiet({ rows: [], withoutReferences: 7 });
+    const view = renderPage("?last=30d");
+    expect(
+      await screen.findByText(/^No file here has a change in the period that reached 5 others\. Dependencies are missing from .*: 7\.$/),
+    ).toBeInTheDocument();
+    view.unmount();
+
+    stubQuiet({ commits: 0, rows: [], withoutReferences: 7 });
+    renderPage("?last=30d");
+    expect(await screen.findByText(EMPTY_PERIOD)).toBeInTheDocument();
+    expect(screen.queryByText(/Dependencies are missing/)).not.toBeInTheDocument();
   });
 });

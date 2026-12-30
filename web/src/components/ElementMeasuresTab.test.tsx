@@ -116,7 +116,7 @@ describe("Measures of an element", () => {
     render();
 
     expect(part("Fan-in and fan-out")).toHaveTextContent(
-      "Elements outside the repository and uses written only in test code are not counted here; the tabs “Depends on” and “Used by” show them.",
+      "Elements outside the repository and uses written only in test code are not counted here. The tab “Used by” lists the uses in test code, and “Depends on” lists libraries while they are switched on.",
     );
   });
 
@@ -124,7 +124,7 @@ describe("Measures of an element", () => {
     render({ test: true });
 
     expect(part("Fan-in and fan-out")).toHaveTextContent(
-      "Elements outside the repository are not counted here; the tab “Depends on” shows them.",
+      "Elements outside the repository are not counted here; the tab “Depends on” lists them while libraries are switched on.",
     );
     expect(part("Fan-in and fan-out")).not.toHaveTextContent("test code");
   });

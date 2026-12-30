@@ -23,6 +23,7 @@ import { useCopyText } from "../hooks/useCopyText";
 import { usePeriod } from "../hooks/usePeriod";
 import { useRevision } from "../hooks/useRevision";
 import { useRevisionAsked } from "../hooks/useRevisionGone";
+import { SHOWN_SEARCH, useShownExternal, useShownInAddress } from "../hooks/useShownExternal";
 import { formatDateTime } from "../utils/dateTime";
 import {
   lastingFragment,
@@ -203,7 +204,8 @@ function Gone({
 function CopyLink({ element }: { element: ElementDetail }) {
   const { t } = useTranslation();
   const copy = useCopyText(t("elements.page.linkCopied"));
-  const href = useHref({ search: "", hash: lastingFragment(element) });
+  const [shown] = useShownExternal();
+  const href = useHref({ search: shown ? SHOWN_SEARCH : "", hash: lastingFragment(element) });
   if (!copy) return null;
   return (
     <Button
@@ -234,6 +236,9 @@ function Found({
   const { t } = useTranslation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  // Here and first, not in the page around: an element that is read already is rewritten to its lasting address at once,
+  // and that move has to hold over this one.
+  useShownInAddress();
   const asked = address.form === "lasting" ? address : undefined;
   const located = useQuery({
     queryKey: locationKey(revision.id, asked),

@@ -239,6 +239,36 @@ test "what a language read from one file is checked too" {
     assert check_file(toys(), dangling).len() == 6
 }
 
+test "how another language reaches a declaration fits what it is, and a holder holds something" {
+    let good = toy_facts()
+    good.declarations[1].parent = .None
+    good.holder_name = "Held"
+    good.shapes[0].across = .Some(Across { passes_content: true })
+    good.shapes[1].across = .Some(Across { name: .Named("called"), is_lifted: true, leaves_out: .FromLast })
+    good.references[0].across_kind = "toy.calls"
+    good.references[0].across_write_kind = "toy.calls"
+    let settled = check_file(toys(), good)
+    assert !std.text.join(settled, " ").contains("reached") && !std.text.join(settled, " ").contains("holder")
+    let wrong = toy_facts()
+    wrong.holder_name = "Held"
+    wrong.shapes[0].across = .Some(Across { is_bare: true })
+    wrong.shapes[1].across = .Some(Across { reads: .Named("") })
+    wrong.references[0].across_kind = "toy.imagines"
+    wrong.references[0].across_write_kind = "toy.dreams"
+    assert check_file(toys(), wrong) == [
+        "reference 0 has an unknown kind toy.imagines", "reference 0 has an unknown kind toy.dreams",
+        "declaration 0 (toy.type) is reached in a way that a type cannot be",
+        "declaration 1 (toy.function) is reached in a way that a callable cannot be",
+        "declaration 1 (toy.function) is given no name", "the file has a holder and nothing for it to hold",
+    ]
+    let value = toy_facts()
+    value.declarations[1].kind = "toy.field"
+    value.shapes[1].across = .Some(Across { reads: .Hidden, writes: .Named("put"), is_bare: true, is_lifted: true })
+    assert check_file(toys(), value) == []
+    value.shapes[1].across = .Some(Across { read_as_value: true })
+    assert check_file(toys(), value).len() == 1
+}
+
 test "an export is a declaration, an import or a value without a name" {
     let facts = bound_facts()
     facts.file_kind = "toy.file"
@@ -334,4 +364,56 @@ test "the elements of the repository are numbered so that each holds those right
     second.push(toy_element("base.module", "other", .None))
     second.push(toy_element("base.part", "other main", .Some(7)))
     assert check_revision(toys(), second) == []
+}
+
+priv fn toy_made(name: str, of: Option<u64>, way: MadeWay) -> Made {
+    Made {
+        name: name.clone(), of, way, is_value: false, is_static: false, visibility: .Public, parameters: [],
+        result: .Nothing, by: "",
+    }
+}
+
+test "a made member has a name and says what it stands for exactly where it reads or assigns it" {
+    let facts = toy_facts()
+    facts.shapes[0].made = [toy_made("get", .Some(1), .Reads), toy_made("log", .None, .Inside)]
+    facts.shapes[0].made_perhaps = ["build"]
+    assert check_file(toys(), facts) == []
+    let wrong = toy_facts()
+    let typed = toy_made("typed", .None, .Inside)
+    typed.parameters = [0]
+    typed.result = .Written(3)
+    let given = toy_made("given", .None, .Inside)
+    given.result = .OfDeclaration
+    wrong.shapes[0].made = [
+        toy_made("", .Some(9), .Writes), toy_made("both", .Some(1), .Inside), toy_made("neither", .None, .Reads),
+        typed, given,
+    ]
+    wrong.shapes[0].made_perhaps = [""]
+    // A member may be within a made type, and give one, and a constructor is told by its number.
+    let builder = toy_facts()
+    builder.shapes[0].made_types = [MadeType { name: "Builder", visibility: .Public, has_more: false, by: "" }]
+    builder.shapes[0].made_constructors = [MadeConstructor { count: 1, visibility: .Public, by: "" }]
+    let set = toy_made("set", .Some(1), .Writes)
+    set.within = .Some(0)
+    set.result = .Made(0)
+    builder.shapes[0].made = [set]
+    assert check_file(toys(), builder) == []
+    builder.shapes[0].made[0].within = .Some(1)
+    builder.shapes[0].made[0].result = .Made(2)
+    builder.shapes[0].made_types[0].name = ""
+    assert check_file(toys(), builder) == [
+        "declaration 0 makes a type without a name", "declaration 0 makes a member of no made type",
+        "declaration 0 makes a member that gives no made type",
+    ]
+    assert check_file(toys(), wrong) == [
+        "declaration 0 may make a member without a name", "declaration 0 makes a member without a name",
+        "declaration 0 makes a member of no declaration",
+        "declaration 0 makes a member that leads inside and to a declaration",
+        "declaration 0 makes a member that reads or assigns nothing",
+        "declaration 0 makes a member with no such type", "declaration 0 makes a member with no such type",
+        "declaration 0 makes a member that gives what no declaration does",
+    ]
+    let many = toy_facts()
+    for i in 0..MAX_MADE + 1 { many.shapes[0].made_perhaps.push("m$i") }
+    assert check_file(toys(), many) == ["declaration 0 lists more made members than a type can"]
 }

@@ -48,3 +48,177 @@ test "a wildcard import of the repository binds the package and its types" {
         "Exact toy.imports shop.parts Exact", "Exact toy.uses shop.parts.Wheel Exact",
     ]
 }
+
+/// `p.Base` with static and other members, and `p.Tool` below it with a static one of its own.
+priv fn strict_tool() -> aleph.core.FileFacts {
+    let a = strict_file("Tool.x", "p", [
+        ("toy.type", .None, "Base"), ("toy.callable", .Some(0), "help"), ("toy.value", .Some(0), "SIZE"),
+        ("toy.callable", .Some(0), "plain"), ("toy.type", .Some(0), "Part"), ("toy.type", .None, "Tool"),
+        ("toy.callable", .Some(5), "make"),
+    ])
+    for i in [1u64, 2, 6] { marked(mut a, i, .Public, true) }
+    marked(mut a, 3, .Public, false)
+    a.shapes[5].supertypes = [toy_type(mut a, "Base", 0)]
+    a
+}
+
+test "a static import brings a member of a type, also one it takes over, and never one of its values" {
+    let user = strict_file("User.x", "q", [])
+    for name in ["make", "help", "SIZE", "Part", "plain", "gone"] { static_import(mut user, ["p", "Tool", name.clone()], false) }
+    toy_call(mut user, "make", .None, 0)
+    toy_call(mut user, "help", .None, 0)
+    toy_read(mut user, "SIZE", .None, 0)
+    toy_named_type(mut user, "Part", 0)
+    toy_call(mut user, "plain", .None, 0)
+    assert strict_resolve([strict_tool(), user])[1] == [
+        "Exact toy.imports p.Tool.make Exact", "Exact toy.imports p.Base.help Exact",
+        "Exact toy.imports p.Base.SIZE Exact", "Exact toy.imports p.Base.Part Exact", "Unresolved NotFound",
+        "Unresolved NotFound", "Exact toy.calls p.Tool.make Exact", "Exact toy.calls p.Base.help Exact",
+        "Exact toy.reads p.Base.SIZE Exact", "Exact toy.uses p.Base.Part Exact", "Unresolved NotFound",
+    ]
+}
+
+test "a static wildcard import brings static members, and one that is not static only types" {
+    for is_static in [true, false] {
+        let user = strict_file("User.x", "q", [])
+        if is_static {
+            static_import(mut user, ["p", "Tool"], true)
+        } else {
+            toy_import(mut user, ["p", "Tool"], true)
+        }
+        toy_read(mut user, "SIZE", .None, 0)
+        toy_named_type(mut user, "Part", 0)
+        toy_read(mut user, "Part", .None, 0)
+        assert strict_resolve([strict_tool(), user])[1] == [
+            "Exact toy.imports p.Tool Exact",
+            if is_static { "Exact toy.reads p.Base.SIZE Exact" } else { "Unresolved NotFound" },
+            "Exact toy.uses p.Base.Part Exact", "Exact toy.uses p.Base.Part Exact",
+        ]
+    }
+}
+
+test "of two static wildcard imports that both have a name neither is certain" {
+    let other = strict_file("Other.x", "p", [("toy.type", .None, "Other"), ("toy.value", .Some(0), "SIZE")])
+    marked(mut other, 1, .Public, true)
+    let user = strict_file("User.x", "q", [])
+    static_import(mut user, ["p", "Tool"], true)
+    static_import(mut user, ["p", "Other"], true)
+    toy_read(mut user, "SIZE", .None, 0)
+    assert strict_resolve([strict_tool(), other, user])[2][2]
+        == "Candidate toy.reads p.Base.SIZE Candidate toy.reads p.Other.SIZE Candidate"
+}
+
+test "a static import from outside names a member of a type, and with a wildcard the type" {
+    let user = strict_file("User.x", "q", [])
+    static_import(mut user, ["lib", "Tool", "help"], false)
+    static_import(mut user, ["lib", "tool", "holder"], true)
+    toy_call(mut user, "help", .None, 0)
+    let rows = strict_resolve([user])[0]
+    assert rows == [
+        "External toy.imports lib.Tool.help Exact", "External toy.imports lib.tool.holder Exact",
+        "External toy.calls lib.Tool.help Exact",
+    ]
+}
+
+test "what a static import names that the type can only have from outside is inside the type" {
+    let a = strict_file("Tool.x", "p", [("toy.type", .None, "Tool")])
+    toy_import(mut a, ["lib", "Checks"], false)
+    a.shapes[0].supertypes = [toy_type(mut a, "Checks", 0)]
+    let user = strict_file("User.x", "q", [])
+    static_import(mut user, ["p", "Tool", "LIMIT"], false)
+    toy_read(mut user, "LIMIT", .None, 0)
+    assert strict_resolve([a, user])[1] == [
+        "Container toy.imports p.Tool Container", "Container toy.reads p.Tool Container",
+    ]
+}
+
+test "a name that needs no import stays certain beside a wildcard import where both would not compile" {
+    for strict in [true, false] {
+        let user = strict_file("User.x", "q", [])
+        toy_import(mut user, ["lib", "more"], true)
+        toy_named_type(mut user, "Task", 0)
+        let library = strict_library()
+        library.phased = strict
+        let certainty = if strict { "Exact" } else { "Candidate" }
+        assert resolve_with([library], [user])[0][1] == "External toy.uses base.Task $certainty"
+    }
+}
+
+/// `p.Base` with a value of each visibility, `p.Near` below it, and `Below` below it in another
+/// package, where the test reads.
+priv fn strict_shades() -> aleph.core.FileFacts {
+    let a = strict_file("Base.x", "p", [
+        ("toy.type", .None, "Base"), ("toy.value", .Some(0), "all"), ("toy.value", .Some(0), "kin"),
+        ("toy.value", .Some(0), "near"), ("toy.value", .Some(0), "own"),
+    ])
+    marked(mut a, 1, .Public, false)
+    marked(mut a, 2, .Subtypes, false)
+    marked(mut a, 3, .Namespace, false)
+    marked(mut a, 4, .Private, false)
+    a
+}
+
+test "what only a package sees or a type below takes over is offered to these" {
+    // From the package of the type, from a type below it elsewhere, and from anywhere else.
+    for place in [("p", false), ("q", true), ("q", false)] {
+        let user = strict_file("User.x", place.0, [("toy.type", .None, "User"), ("toy.callable", .Some(0), "run")])
+        toy_import(mut user, ["p", "Base"], false)
+        if place.1 { user.shapes[0].supertypes = [toy_type(mut user, "Base", 0)] }
+        let written = toy_type(mut user, "Base", 2)
+        let base = toy_term(mut user, .Typed, "", .None, 2)
+        user.terms[base].type_ref = .Some(written)
+        for name in ["all", "kin", "near", "own"] { toy_read(mut user, name, .Some(base), 2) }
+        let rows = strict_resolve([strict_shades(), user])[1]
+        assert rows[1] == "Exact toy.reads p.Base.all Exact" && rows[4] == "Unresolved NotFound"
+        // A type below sees it, and reaches it through a value of its own only, which this is not.
+        assert rows[2] == (if place.0 == "p" {
+            "Exact toy.reads p.Base.kin Exact"
+        } else if place.1 {
+            "Candidate toy.reads p.Base.kin Candidate"
+        } else {
+            "Unresolved NotFound"
+        })
+        assert rows[3] == (if place.0 == "p" { "Exact toy.reads p.Base.near Exact" } else { "Unresolved NotFound" })
+    }
+}
+
+test "a type of another package does not take over what only the package sees, for whoever asks" {
+    let below = strict_file("Below.x", "q", [("toy.type", .None, "Below")])
+    toy_import(mut below, ["p", "Base"], false)
+    below.shapes[0].supertypes = [toy_type(mut below, "Base", 0)]
+    // Asked from the package of the declaration, which sees it on its own type only.
+    let user = strict_file("User.x", "p", [])
+    toy_import(mut user, ["q", "Below"], false)
+    let written = toy_type(mut user, "Below", 0)
+    let value = toy_term(mut user, .Typed, "", .None, 0)
+    user.terms[value].type_ref = .Some(written)
+    toy_read(mut user, "near", .Some(value), 0)
+    toy_read(mut user, "all", .Some(value), 0)
+    assert strict_resolve([strict_shades(), below, user])[2]
+        == ["Exact toy.imports q.Below Exact", "Unresolved NotFound", "Exact toy.reads p.Base.all Exact"]
+}
+
+test "a type inside a type that has no value of it around sees what is static there, and nothing else" {
+    let a = strict_file("Outer.x", "p", [
+        ("toy.type", .None, "Outer"), ("toy.callable", .Some(0), "fixed"), ("toy.callable", .Some(0), "loose"),
+        ("toy.value", .Some(0), "LIMIT"), ("toy.value", .Some(0), "count"), ("toy.type", .Some(0), "Nested"),
+        ("toy.callable", .Some(5), "run"),
+    ])
+    marked(mut a, 1, .Private, true)
+    marked(mut a, 2, .Private, false)
+    marked(mut a, 3, .Private, true)
+    marked(mut a, 4, .Private, false)
+    toy_call(mut a, "fixed", .None, 7)
+    toy_call(mut a, "loose", .None, 7)
+    toy_read(mut a, "LIMIT", .None, 7)
+    toy_read(mut a, "count", .None, 7)
+    for is_inner in [false, true] {
+        a.shapes[5].is_inner = is_inner
+        assert strict_resolve([a.clone()])[0] == [
+            "Exact toy.calls p.Outer.fixed Exact",
+            if is_inner { "Exact toy.calls p.Outer.loose Exact" } else { "Unresolved NotFound" },
+            "Exact toy.reads p.Outer.LIMIT Exact",
+            if is_inner { "Exact toy.reads p.Outer.count Exact" } else { "Unresolved NotFound" },
+        ]
+    }
+}

@@ -1,7 +1,7 @@
 // The page of one element: how it is reached, what its address holds and what it says of an element that is not there.
-// It only reads the repository `shared` of ../fixtures/repos.sh.
+// It only reads the repositories `shared` and `maven` of ../fixtures/repos.sh.
 import type { Locator, Page } from "@playwright/test";
-import { sharedRepository } from "../contract/support.mjs";
+import { mavenRepository, sharedRepository } from "../contract/support.mjs";
 import { dialog, expect, expectScheme, scan, test } from "./helpers";
 
 test.describe.configure({ mode: "default" });
@@ -120,6 +120,41 @@ async function tabTo(page: Page, target: Locator) {
   }
   await expect(target, "reached by Tab").toBeFocused();
 }
+
+/** What is counted of the element under one of the terms of its page. */
+const counted = (page: Page, term: string) =>
+  page.getByRole("term").filter({ hasText: new RegExp(`^${term}$`) }).first().locator("+ dd");
+
+/** A link in one of the lists of the page. */
+const listed = (page: Page, list: string, name: string) =>
+  page.getByRole("list", { name: list, exact: true }).getByRole("link", { name, exact: true });
+
+test("a Java class says what it uses and what uses it", async ({ adminPage: page }) => {
+  test.setTimeout(90_000);
+  const maven = await mavenRepository();
+  const stock = { key: "type:Stock", in: "file:core/src/main/java/depot/core/Stock.java", name: "depot.core.Stock" };
+  await page.goto(`/repositories/${maven.id}/element#${new URLSearchParams(stock)}`);
+  await expect(title(page)).toHaveText("Stock");
+  await expect(contains(page).getByRole("link", { name: "count", exact: true })).toBeVisible();
+  for (const term of ["Depends on", "Used by"]) await expect(counted(page, term)).toHaveText(/^[1-9]/);
+  await expect(page.getByText(/Its dependencies are missing/)).toHaveCount(0);
+
+  await expect(listed(page, "Depends on", "Item")).toBeVisible();
+  await page.getByRole("tab", { name: "Used by" }).click();
+  // Java beside it, Java of another module and a Kotlin function.
+  for (const name of ["Crate", "Desk", "held"]) await expect(listed(page, "Used by", name)).toBeVisible();
+});
+
+test("a file that was not read says what is not known of it", async ({ adminPage: page }) => {
+  // Over the size a file may have, so that nothing of it was read.
+  const file = `${CORE}/Catalogue.kt`;
+  await page.goto(lasting({ key: `file:${file}`, name: file }));
+  await expect(title(page)).toHaveText("Catalogue.kt");
+  await expect(page.getByText(/Its dependencies are missing/)).toBeVisible();
+  for (const term of ["Depends on", "Used by"]) await expect(counted(page, term)).toHaveText("not read");
+  await page.getByRole("tab", { name: "Used by" }).click();
+  await expect(page.getByText(/^Not known: nothing was found to use it/)).toBeVisible();
+});
 
 test("skipping to the content keeps the address, and the page is worked by keyboard", async ({ adminPage: page }) => {
   await page.goto(bookClass());

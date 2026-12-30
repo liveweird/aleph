@@ -1,0 +1,1477 @@
+/// Java from the parser's stream to what its names mean: the shipped reader, the JVM platform and the
+/// libraries of both its languages, on the corpus of the Java plugin. Every expected row was held
+/// against what javac makes of the line.
+namespace aleph.plugins
+
+/// The files written for the names they hold, which are bound as one repository.
+priv const NAMED: [str; 20] = [
+    "names_types", "names_static", "names_static_use", "names_base", "names_members", "names_overloads_far",
+    "names_overloads", "names_scope", "names_refs", "names_records_enums", "names_generics", "names_unwritten",
+    "names_gaps", "names_forms", "names_jdk", "names_shadow", "across_java", "across_calls_j2k", "names_values",
+    "names_lambdas",
+]
+
+/// The corpus file as the shipped reader reads it.
+priv fn java_read(mut tools: Shipped, name: str) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    jvm_file(mut tools, "java", "$name.java", "app/src/main/java/shop/$name.java")?.facts
+}
+
+priv fn shipped_libraries() -> Vec<aleph.core.Library> {
+    [aleph.lang.kotlin.library(), aleph.lang.java.library()]
+}
+
+/// Every name of the files, which are bound as one repository: `file | line name bucket`, then each
+/// link as `kind target certainty`. A callable of the repository is told by its line too, as
+/// overloads share a name. Everything is checked on the way, and each name ends in one bucket.
+priv fn bound_rows_of(
+    names: Vec<str>, files: Vec<aleph.core.FileFacts>, libraries: Vec<aleph.core.Library>,
+) -> Vec<str> {
+    let outlines: Vec<aleph.core.FileFacts> = []
+    for f in files {
+        assert aleph.core.check_file(all(), f) == []
+        outlines.push(aleph.core.outline(f.clone()))
+    }
+    let settings = [aleph.lang.jvm.SettingsFile { path: "settings.gradle.kts", text: "include(\":app\")" }]
+    let done = aleph.lang.jvm.assemble(all(), settings, ["app/build.gradle.kts"], outlines)
+    let elements = done.elements.clone()
+    let repository = elements.len()
+    let resolver = aleph.lang.jvm.Resolver.build(libraries.clone(), all(), elements, done.files, outlines)
+    let checker = aleph.core.Checker.new(all())
+    checker.add(elements)
+    let rows: Vec<str> = []
+    for i in 0..files.len() {
+        let resolved = resolver.resolve(files[i], i)
+        let added = resolver.take_external_elements()
+        checker.add(added.view_of())
+        for e in added { elements.push(e.clone()) }
+        let placed = done.files[i].file ?? 0
+        assert resolved.outcomes.len() == files[i].references.len()
+        assert checker.resolution(files[i], placed, done.files[i].declarations, resolved) == []
+        let stated = aleph.core.dependencies(files[i], placed, done.files[i].declarations, resolved)
+        assert checker.dependencies(stated) == []
+        let links: Vec<str> = []
+        for _ in 0..files[i].references.len() { links.push("") }
+        for l in resolved.links {
+            let target = elements[l.target].qualified_name.clone()
+            let kind = elements[l.target].kind.clone()
+            if l.target < repository && (kind == "java.method" || kind == "java.constructor") {
+                target.push(":${elements[l.target].line_start}")
+            }
+            let certainty = "${l.certainty}".replace("Certainty.", "")
+            links[l.reference].push(" ${l.kind.replace("java.", "")} $target $certainty")
+        }
+        for r in 0..files[i].references.len() {
+            let bucket = "${resolved.outcomes[r].bucket}".replace("Bucket.", "")
+            if resolved.outcomes[r].reason is .Some(why) { bucket.push(" $why".replace("Unbound.", "")) }
+            assert !bucket.contains("TooMany")
+            let written = files[i].references[r].name.clone()
+            rows.push("${names[i]} | ${files[i].references[r].line} $written $bucket${links[r]}")
+        }
+    }
+    rows
+}
+
+/// The rows of the whole corpus of names, read in the order of `NAMED` or in the other one.
+priv fn corpus_rows(backwards: bool) -> Vec<str> needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let tools = Shipped.new()
+    let names: Vec<str> = []
+    let files: Vec<aleph.core.FileFacts> = []
+    for i in 0..NAMED.len() {
+        let name = NAMED[if backwards { NAMED.len() - 1 - i } else { i }]
+        files.push(java_read(mut tools, name)?)
+        names.push(name.clone())
+    }
+    bound_rows_of(names, files, shipped_libraries())
+}
+
+priv fn java_rows() -> Vec<str> needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} { corpus_rows(false)? }
+
+priv fn expect_java(rows: Vec<str>, name: str, expected: Vec<str>) {
+    for row in expected {
+        let wanted = "$name | $row"
+        assert "$wanted: ${rows.contains(wanted)}" == "$wanted: true"
+    }
+}
+
+test "a type, a supertype and a static import are bound to what javac would take" {
+    provide { std.sys.SystemFs } {
+        let rows = java_rows()?
+        expect_java(
+            rows, "names_types",
+            [
+                "5 java.util.List External imports java.util.List Exact",
+                "10 Number External uses_type java.lang.Number Exact",
+                "10 Audited Exact implements shop.names.Audited Exact",
+                "10 Ledger Exact uses_type shop.names.Ledger Exact",
+                "11 OpenLedger Candidate permits shop.names.OpenLedger Candidate",
+                "9 Deprecated External annotated_with java.lang.Deprecated Exact",
+                "12 List External field_type java.util.List Exact",
+                "13 Map External field_type java.util.Map Exact",
+                "14 Ledger.Line Exact uses_type shop.names.Ledger.Line Exact",
+                "14 java.util.Deque External field_type java.util.Deque Exact",
+                "16 Ledger.Line Exact field_type shop.names.Ledger.Line Exact",
+                "18 java.io.IOException External throws java.io.IOException Exact",
+                "20 Line Exact uses_type shop.names.Ledger.Line Exact",
+                "21 Line Exact uses_type shop.names.Ledger.Line Exact",
+                "23 ArrayList External instantiates java.util.ArrayList Exact",
+                "24 java.util.LinkedList External instantiates java.util.LinkedList Exact",
+                "28 add External calls java.util.ArrayList.add Exact",
+                "37 Ledger.Line Exact field_type shop.names.Ledger.Line Exact",
+                "41 Ledger Exact parameter_type shop.names.Ledger Exact",
+                "46 Ledger Exact extends shop.names.Ledger Exact",
+                "49 Audited Exact uses_type shop.names.Audited Exact",
+            ],
+        )
+        expect_java(
+            rows, "names_static",
+            [
+                "4 Inherited Exact extends shop.fixed.Inherited Exact",
+            ],
+        )
+        expect_java(
+            rows, "names_static_use",
+            [
+                "4 shop.fixed.Constants.twice Container imports shop.fixed.Constants Container",
+                "5 shop.fixed.Constants.shadowed Exact imports shop.fixed.Constants.shadowed:16 Exact",
+                "6 shop.fixed.Constants.Nested Exact imports shop.fixed.Constants.Nested Exact",
+                "7 shop.fixed.Constants.* Exact imports shop.fixed.Constants Exact",
+                "8 shop.fixed.Other.* Unresolved NotFound",
+                "9 java.util.Collections.emptyList External imports java.util.Collections.emptyList Exact",
+                "12 Nested Exact field_type shop.fixed.Constants.Nested Exact",
+                "13 Colour Exact field_type shop.fixed.Constants.Colour Exact",
+                "13 Colour Exact uses_type shop.fixed.Constants.Colour Exact",
+                "13 RED Exact reads shop.fixed.Constants.Colour.RED Exact",
+                "16 LIMIT Exact reads shop.fixed.Constants.LIMIT Exact",
+                "16 twice Exact calls shop.fixed.Constants.twice:8 Exact",
+                "17 label Exact reads shop.fixed.Constants.label Exact",
+                "17 twice Exact calls shop.fixed.Constants.twice:12 Exact",
+                "18 FROM_ABOVE Exact reads shop.fixed.Inherited.FROM_ABOVE Exact",
+                "19 helper Candidate calls shop.fixed.Inherited.helper:31 Candidate",
+                "20 shadowed Exact calls shop.names.Uses.shadowed:25 Exact",
+                "21 emptyList External calls java.util.Collections.emptyList Exact",
+                "22 label Exact writes shop.fixed.Constants.label Exact",
+                "26 shadowed Exact calls shop.names.Uses.shadowed:25 Exact",
+                "26 twice Exact calls shop.fixed.Constants.twice:8 Exact",
+            ],
+        )
+        expect_java(
+            rows, "names_base",
+            [
+                "13 String External parameter_type java.lang.String Exact",
+                "24 String External return_type java.lang.String Exact",
+            ],
+        )
+    }
+}
+
+test "fields, locals, patterns and the types around a type are told apart" {
+    provide { std.sys.SystemFs } {
+        let rows = java_rows()?
+        expect_java(
+            rows, "names_members",
+            [
+                "4 Base Exact extends shop.names.Base Exact",
+                "4 Greeting Exact implements shop.names.Greeting Exact",
+                "11 Base Exact calls shop.names.Base Exact",
+                "12 name Exact writes shop.names.Members.name Exact",
+                "16 Members Exact calls shop.names.Members.Members:10 Exact",
+                "23 count Exact writes shop.names.Members.count Exact",
+                "24 Members Exact uses_type shop.names.Members Exact",
+                "24 shared Exact reads shop.names.Members.shared Exact writes shop.names.Members.shared Exact",
+                "25 total Exact writes shop.names.Base.total Exact",
+                "25 total Exact reads shop.names.Base.total Exact",
+                "26 hidden Exact reads shop.names.Base.hidden Exact writes shop.names.Base.hidden Exact",
+                "27 values Exact reads shop.names.Members.values Exact",
+                "28 name Exact reads shop.names.Members.name Exact",
+                "33 run Exact calls shop.names.Base.run:10 Exact",
+                "34 count Exact writes shop.names.Base.count Exact",
+                "35 reset Exact calls shop.names.Base.reset:16 Exact",
+                "36 make Exact calls shop.names.Base.make:19 Exact",
+                "37 name Exact reads shop.names.Members.name Exact",
+                "37 report Exact calls shop.names.Members.report:41 Exact",
+                "38 Greeting Exact uses_type shop.names.Greeting Exact",
+                "38 greet Exact calls shop.names.Greeting.greet:24 Exact",
+                "42 run Exact references_callable shop.names.Members.run:31 Exact",
+                "49 count Exact writes shop.names.Members.Inner.count Exact",
+                "50 Members Exact uses_type shop.names.Members Exact",
+                "50 count Exact writes shop.names.Members.count Exact",
+                "51 Members Exact uses_type shop.names.Members Exact",
+                "51 run Exact calls shop.names.Members.run:31 Exact",
+                "52 name Exact writes shop.names.Members.name Exact",
+                "53 shared Exact writes shop.names.Members.shared Exact",
+                "58 Members Exact parameter_type shop.names.Members Exact",
+                "59 shared Exact writes shop.names.Members.shared Exact",
+                "60 name Exact writes shop.names.Members.name Exact",
+                "61 count Exact reads shop.names.Members.count Exact writes shop.names.Members.count Exact",
+                "62 make Exact calls shop.names.Base.make:19 Exact",
+            ],
+        )
+        expect_java(
+            rows, "names_scope",
+            [
+                "13 clone Unresolved ReceiverUnknown",
+                "19 a0 Unresolved NotFound",
+                "26 i Exact writes shop.names.Scopes.i Exact",
+                "26 n Exact reads shop.names.Scopes.n Exact",
+                "36 getMessage External calls java.lang.IllegalStateException.getMessage Candidate",
+                "38 v Exact writes shop.names.Scopes.v Exact",
+                "38 t Exact reads shop.names.Scopes.t Exact",
+                "40 w Exact writes shop.names.Scopes.w Exact",
+                "46 length External calls java.lang.String.length Exact",
+                "47 trim External calls java.lang.String.trim Exact",
+                "49 x Exact reads shop.names.Scopes.x Exact",
+                "53 trim External calls java.lang.String.trim Exact",
+                "54 t Exact reads shop.names.Scopes.t Exact",
+                "56 trim External calls java.lang.String.trim Exact",
+                "58 u Exact reads shop.names.Scopes.u Exact",
+                "65 trim Unresolved ReceiverUnknown",
+                "76 Colour Exact parameter_type shop.names.Scopes.Colour Exact",
+                "78 RED Exact reads shop.names.Scopes.Colour.RED Exact",
+                "80 GREEN Exact reads shop.names.Scopes.Colour.GREEN Exact",
+                "80 Colour Exact uses_type shop.names.Scopes.Colour Exact",
+                "80 BLUE Exact reads shop.names.Scopes.Colour.BLUE Exact",
+                "86 FIXED Exact reads shop.names.Scopes.FIXED Exact",
+                "91 length External calls java.lang.String.length Exact",
+                "92 Pair Exact uses_type shop.names.Scopes.Pair Exact",
+                "93 Pair Exact uses_type shop.names.Scopes.Pair Exact",
+                "95 x Exact reads shop.names.Scopes.x Exact",
+                "100 Held Unresolved NotFound",
+                "100 make Unresolved ReceiverUnknown",
+                "108 x Exact writes shop.names.Scopes.local.Held.x Exact",
+                "111 Held Exact uses_type shop.names.Scopes.local.Held Exact",
+                "111 make Exact calls shop.names.Scopes.local.Held.make:104 Exact",
+                "112 Held Exact instantiates shop.names.Scopes.local.Held Exact",
+                "112 use Exact calls shop.names.Scopes.local.Held.use:107 Exact",
+                "114 Runnable External uses_type java.lang.Runnable Exact",
+                "114 Runnable External instantiates java.lang.Runnable Exact",
+                "114 Runnable External implements java.lang.Runnable Exact",
+                "118 field Exact reads shop.names.Scopes.local.<anonymous>.field Exact",
+                "118 trim External calls java.lang.String.trim Exact",
+                "120 y Exact writes shop.names.Scopes.y Exact",
+                "120 field Exact reads shop.names.Scopes.local.<anonymous>.field Exact",
+                "123 run External calls java.lang.Runnable.run Exact",
+            ],
+        )
+        // A name a pattern of an `if` binds is no field where it is in scope.
+        for row in ["names_scope | 53 y ", "names_scope | 65 v ", "names_forms | 48 s "] {
+            for found in rows { assert !found.starts_with(row) }
+        }
+    }
+}
+
+test "a constructor writes a final field, and the name of a type from outside is no value" {
+    provide { std.sys.SystemFs } {
+        let rows = java_rows()?
+        expect_java(
+            rows, "names_records_enums",
+            [
+                "27 counts Exact writes shop.names.Explicit.counts Exact", "28 names Exact writes shop.names.Explicit.names Exact",
+                "44 at Exact writes shop.names.Step.at Exact",
+            ],
+        )
+        expect_java(
+            rows, "names_types",
+            ["42 Integer External uses_type java.lang.Integer Exact", "42 TYPE External reads java.lang.Integer.TYPE Exact"],
+        )
+        for row in rows { assert !(row.contains(" reads java.lang.Integer ") || row.contains(" reads java.lang.String ")) }
+    }
+}
+
+test "of overloads, the one javac would take is taken, or none is said to be" {
+    provide { std.sys.SystemFs } {
+        let rows = java_rows()?
+        expect_java(
+            rows, "names_overloads_far",
+            [
+                "5 Object External parameter_type java.lang.Object Exact",
+                "8 String External parameter_type java.lang.String Exact",
+                "14 Object External parameter_type java.lang.Object Exact",
+            ],
+        )
+        expect_java(
+            rows, "names_overloads",
+            [
+                "4 shop.far.Printer Exact imports shop.far.Printer Exact",
+                "6 Printer Exact extends shop.far.Printer Exact",
+                "44 f Exact calls shop.names.Overloads.f:7 Exact",
+                "45 f Exact calls shop.names.Overloads.f:10 Exact",
+                "46 f Exact calls shop.names.Overloads.f:7 Exact",
+                "47 f Exact calls shop.names.Overloads.f:7 Exact",
+                "48 f Exact calls shop.names.Overloads.f:7 Exact",
+                "49 f Container calls shop.names.Overloads Container",
+                "50 f Exact calls shop.names.Overloads.f:16 Exact",
+                "51 f Container calls shop.names.Overloads Container",
+                "52 f Container calls shop.names.Overloads Container",
+                "53 f Exact calls shop.names.Overloads.f:7 Exact",
+                "54 f Exact calls shop.names.Overloads.f:10 Exact",
+                "55 f Exact calls shop.names.Overloads.f:16 Exact",
+                "56 arity Exact calls shop.names.Overloads.arity:19 Exact",
+                "57 arity Exact calls shop.names.Overloads.arity:22 Exact",
+                "58 many Exact calls shop.names.Overloads.many:28 Exact",
+                "59 many Exact calls shop.names.Overloads.many:25 Exact",
+                "60 many Exact calls shop.names.Overloads.many:25 Exact",
+                "61 act Container calls shop.names.Overloads Container",
+                "63 arity Container references_callable shop.names.Overloads Container",
+                "63 act Container calls shop.names.Overloads Container",
+                "64 act Exact calls shop.names.Overloads.act:34 Exact",
+                "65 text Exact calls shop.names.Overloads.text:40 Exact",
+                "66 text Exact calls shop.names.Overloads.text:37 Exact",
+                "67 text Exact calls shop.names.Overloads.text:37 Exact",
+                "69 f Exact calls shop.names.Overloads.f:16 Exact",
+                "70 f Exact calls shop.names.Overloads.f:16 Exact",
+                "71 f Exact calls shop.names.Overloads.f:16 Exact",
+                "72 f Exact calls shop.names.Overloads.f:16 Exact",
+                "73 Overloads Exact instantiates shop.names.Overloads Exact",
+                "73 f Exact calls shop.names.Overloads.f:16 Exact",
+                "74 print Exact calls shop.far.Printer.print:5 Exact",
+                "75 emit Exact calls shop.far.Printer.emit:11 Exact",
+                "76 f Exact calls shop.names.Overloads.f:16 Exact",
+                "77 missing Unresolved NotFound",
+            ],
+        )
+    }
+}
+
+test "method references, records, enums and generic types" {
+    provide { std.sys.SystemFs } {
+        let rows = java_rows()?
+        expect_java(
+            rows, "names_refs",
+            [
+                "9 Base Exact extends shop.names.Base Exact",
+                "10 Base Exact field_type shop.names.Base Exact",
+                "10 Base Exact instantiates shop.names.Base Exact",
+                "12 Members Exact parameter_type shop.names.Members Exact",
+                "13 Base Exact uses_type shop.names.Base Exact",
+                "13 make Exact references_callable shop.names.Base.make:19 Exact",
+                "14 run Exact references_callable shop.names.Members.run:31 Exact",
+                "15 run Candidate references_callable shop.names.Refs.run:12 Candidate references_callable shop.names.Base.run:10 Candidate",
+                "16 reset Exact references_callable shop.names.Base.reset:16 Exact",
+                "17 Refs Exact uses_type shop.names.Refs Exact",
+                "17 Refs Exact references_callable shop.names.Refs Exact",
+                "20 Refs Exact uses_type shop.names.Refs Exact",
+                "22 other Exact reads shop.names.Refs.other Exact",
+                "22 run Exact references_callable shop.names.Base.run:10 Exact",
+                "24 Refs Exact uses_type shop.names.Refs Exact",
+                "24 run Exact references_callable shop.names.Base.run:10 Exact",
+                "25 Refs Exact uses_type shop.names.Refs Exact",
+                "25 Held Exact references_callable shop.names.Refs.Held Exact",
+            ],
+        )
+        expect_java(
+            rows, "names_records_enums",
+            [
+                "10 IllegalArgumentException External instantiates java.lang.IllegalArgumentException Exact",
+                "12 trim External calls java.lang.String.trim Exact",
+                "16 Compact Exact calls shop.names.Compact.Compact:8 Exact",
+                "21 currency Exact reads shop.names.Compact.currency Exact",
+                "32 Named Exact implements shop.names.Named Exact",
+                "36 name Container calls shop.names.Step Container",
+                "36 ordinal Container calls shop.names.Step Container",
+                "50 fallback Exact calls shop.names.Named.fallback:53 Exact",
+                "60 Plain Exact uses_type shop.names.Plain Exact",
+                "60 Plain Exact instantiates shop.names.Plain Exact",
+                "61 left Exact calls shop.names.Plain.left Exact",
+                "62 right Exact calls shop.names.Plain.right Exact",
+                "62 length External calls java.lang.String.length Exact",
+                "63 Compact Exact uses_type shop.names.Compact Exact",
+                "63 Compact Exact instantiates shop.names.Compact.Compact:15 Exact",
+                "64 cents Exact calls shop.names.Compact.cents Exact",
+                "65 Explicit Exact instantiates shop.names.Explicit.Explicit:26 Exact",
+                "65 counts Exact calls shop.names.Explicit.counts Exact",
+                "66 Step Exact uses_type shop.names.Step Exact",
+                "66 values Container calls shop.names.Step Container",
+                "67 Step Exact uses_type shop.names.Step Exact",
+                "67 valueOf Container calls shop.names.Step Container",
+                "67 ordinal Unresolved ReceiverUnknown",
+                "68 Step Exact uses_type shop.names.Step Exact",
+                "68 FIRST Exact reads shop.names.Step.FIRST Exact",
+                "68 named Exact calls shop.names.Named.named:49 Exact",
+                "69 Named Exact uses_type shop.names.Named Exact",
+                "69 fallback Exact calls shop.names.Named.fallback:53 Exact",
+                "70 Step Exact uses_type shop.names.Step Exact",
+                "70 LAST Exact reads shop.names.Step.LAST Exact",
+                "71 FIRST Exact reads shop.names.Step.FIRST Exact",
+                "71 run Exact calls shop.names.Made.run:59 Exact",
+                "72 LAST Exact reads shop.names.Step.LAST Exact",
+                "72 run Exact calls shop.names.Made.run:59 Exact",
+            ],
+        )
+        expect_java(
+            rows, "names_generics",
+            [
+                "11 item Exact reads shop.names.Box.item Exact",
+                "14 Base Exact uses_type shop.names.Base Exact",
+                "19 Base Exact uses_type shop.names.Base Exact",
+                "19 Box Exact extends shop.names.Box Exact",
+                "23 Base Exact uses_type shop.names.Base Exact",
+                "23 Box Exact parameter_type shop.names.Box Exact",
+                "23 Full Exact parameter_type shop.names.Full Exact",
+                "23 Box Exact uses_type shop.names.Box Exact",
+                "24 get Exact calls shop.names.Box.get:10 Exact",
+                "24 run Exact calls shop.names.Base.run:10 Exact",
+                "25 item Exact reads shop.names.Box.item Exact",
+                "25 reset Exact calls shop.names.Base.reset:16 Exact",
+                "26 get Exact calls shop.names.Box.get:10 Exact",
+                "26 run Unresolved ReceiverUnknown",
+                "27 run Unresolved ReceiverUnknown",
+                "28 Base Exact uses_type shop.names.Base Exact",
+                "28 as Exact calls shop.names.Box.as:14 Exact",
+                "29 get External calls java.util.List.get Exact",
+                "29 get Exact calls shop.names.Box.get:10 Exact",
+                "29 run Exact calls shop.names.Base.run:10 Exact",
+                "30 get External calls java.util.Optional.get Exact",
+                "31 get Exact calls shop.names.Box.get:10 Exact",
+                "30 Base Exact uses_type shop.names.Base Exact",
+                "30 toString External references_callable java.lang.Object.toString Exact",
+                "30 map External calls java.util.Optional.map Exact",
+                "31 stream External calls java.util.List.stream Exact",
+                "31 Base Exact uses_type shop.names.Base Exact",
+                "31 run Exact references_callable shop.names.Base.run:10 Exact",
+                "32 Base Exact uses_type shop.names.Base Exact",
+                "32 Box Exact uses_type shop.names.Box Exact",
+                "33 get Exact calls shop.names.Box.get:10 Exact",
+                "33 run Exact calls shop.names.Base.run:10 Exact",
+                "38 chosen Exact calls shop.names.Generics.chosen:41 Exact",
+            ],
+        )
+    }
+}
+
+test "what cannot be followed is still there, and is not claimed" {
+    provide { std.sys.SystemFs } {
+        let rows = java_rows()?
+        expect_java(
+            rows, "names_unwritten",
+            [
+                "8 shop.other.Getter External imports shop.other.Getter Exact",
+                "16 getId Exact reads shop.names.Order.id Exact",
+                "23 log Container reads shop.names.Logged Container",
+                "24 Order Exact uses_type shop.names.Order Exact",
+                "24 builder Container calls shop.names.Order Container",
+                "30 Order Exact field_type shop.names.Order Exact",
+                "38 Getter External annotated_with shop.other.Getter Exact",
+                "44 Order Exact extends shop.names.Order Exact",
+                "47 describe Exact calls shop.names.Order.describe:15 Exact",
+            ],
+        )
+        expect_java(
+            rows, "names_gaps",
+            [
+                "8 TestCase External extends org.junit.TestCase Exact",
+                "9 List External field_type java.util.List Candidate",
+                "10 Missing External field_type java.util.Missing Candidate field_type java.awt.Missing Candidate",
+                "11 java.nio.file.Path External field_type java.nio.file.Path Exact",
+                "14 assertTrue Container calls shop.names.Gaps Container",
+                "15 missing Exact reads shop.names.Gaps.missing Exact",
+                "15 unknown Container reads shop.names.Gaps Container",
+                "15 helper Container calls shop.names.Gaps Container",
+                "16 toString External calls java.lang.Object.toString Exact",
+                "17 Generated External instantiates java.util.Generated Candidate instantiates java.awt.Generated Candidate",
+                "24 call Container calls shop.names.Gaps Container",
+            ],
+        )
+        expect_java(
+            rows, "names_forms",
+            [
+                "6 Base Exact extends shop.names.Base Exact",
+                "13 Base Exact uses_type shop.names.Base Exact",
+                "13 total Exact reads shop.names.Base.total Exact",
+                "15 ONE Exact reads shop.names.Forms.Kind.ONE Exact",
+                "15 run Unresolved NotFound",
+                "24 total Exact writes shop.names.Base.total Exact",
+                "28 count Exact writes shop.names.Base.count Exact",
+                "31 Forms Exact parameter_type shop.names.Forms Exact",
+                "32 Part Exact instantiates shop.names.Forms.Part.Part:8 Exact",
+                "33 Base Exact uses_type shop.names.Base Exact",
+                "33 Base Exact extends shop.names.Base Exact",
+                "33 total Exact reads shop.names.Base.total Exact",
+                "33 Base Container instantiates shop.names.Base Container",
+                "35 run Exact calls shop.names.Base.run:10 Exact",
+                "36 count Exact reads shop.names.Base.count Exact writes shop.names.Base.count Exact",
+                "40 trim External calls java.lang.String.trim Exact",
+                "41 Forms Exact uses_type shop.names.Forms Exact",
+                "41 forms Exact calls shop.names.Forms.forms:31 Exact",
+                "43 length Unresolved ReceiverUnknown",
+                "48 trim External calls java.lang.String.trim Exact",
+                "59 trim External calls java.lang.String.trim Exact",
+                "63 s Unresolved NotFound",
+                "63 trim Unresolved ReceiverUnknown",
+                "68 Range Exact uses_type shop.names.Forms.Range Exact",
+                "73 Held Exact instantiates shop.names.Forms.forms.Held Exact",
+                "73 value Exact calls shop.names.Forms.forms.Held.value Exact",
+                "75 Forms Exact uses_type shop.names.Forms Exact",
+                "75 count Exact writes shop.names.Base.count Exact",
+                "75 shared Unresolved NotFound",
+                "77 message Unresolved NotFound",
+                "79 BinaryOperator Unresolved NotFound",
+                "80 same Exact calls shop.names.Forms.same:87 Exact",
+                "81 total Exact reads shop.names.Base.total Exact",
+                "81 count Exact reads shop.names.Base.count Exact",
+                "85 total Exact reads shop.names.Base.total Exact",
+                "85 mirror Exact reads shop.names.Forms.mirror Exact",
+                "87 Forms Exact parameter_type shop.names.Forms Exact",
+            ],
+        )
+    }
+}
+
+test "a name further out is certain where what the JDK declares below shows it" {
+    provide { std.sys.SystemFs } {
+        let rows = java_rows()?
+        // An enum, a record and an annotation type take over a type of the JDK. What that type has is
+        // nearer than what the class around has, and what it has not is found around.
+        expect_java(
+            rows, "names_jdk",
+            [
+                "19 log Exact calls shop.names.Around.log:6 Exact",
+                "20 ordinal Container calls shop.names.Around.Mode Container",
+                "21 toString Container calls shop.names.Around.Mode Container",
+                "22 label Exact reads shop.names.Around.label Exact",
+                "29 log Exact calls shop.names.Around.log:6 Exact",
+                "30 values Container calls shop.names.Around.Mode Container",
+                "31 ON Exact reads shop.names.Around.Mode.ON Exact",
+                "31 compareTo Container calls shop.names.Around.Mode Container",
+                "32 name Container calls shop.names.Around.Mode Container",
+                "38 log Exact calls shop.names.Around.log:6 Exact",
+                "39 hashCode Container calls shop.names.Around.Pair Container",
+                "40 ordinal Exact calls shop.names.Around.ordinal:9 Exact",
+                "41 left Exact calls shop.names.Around.Pair.left Exact",
+                "48 ordinal Exact calls shop.names.Around.ordinal:9 Exact",
+                "51 Mode Exact parameter_type shop.names.Around.Mode Exact",
+                "51 Pair Exact parameter_type shop.names.Around.Pair Exact",
+                "51 Note Exact parameter_type shop.names.Around.Note Exact",
+                "52 ordinal Container calls shop.names.Around.Mode Container",
+                "53 Mode Exact uses_type shop.names.Around.Mode Exact",
+                "53 ON Exact reads shop.names.Around.Mode.ON Exact",
+                "53 compareTo Container calls shop.names.Around.Mode Container",
+                "54 Mode Exact uses_type shop.names.Around.Mode Exact",
+                "54 valueOf Container calls shop.names.Around.Mode Container",
+                "55 hashCode Container calls shop.names.Around.Pair Container",
+                "56 left Exact calls shop.names.Around.Pair.left Exact",
+                "57 value Exact calls shop.names.Around.Note.value:46 Exact",
+                "58 annotationType Container calls shop.names.Around.Note Container",
+            ],
+        )
+    }
+}
+
+test "Java that names Kotlin no file declares claims nothing of it, and Java beside it is bound" {
+    provide { std.sys.SystemFs } {
+        let rows = java_rows()?
+        let unbound: u64 = 0
+        for row in rows {
+            if !row.starts_with("across_java | ") || row.contains(" String External ") { continue }
+            assert "$row: ${row.contains(" Unresolved ")}" == "$row: true"
+            unbound += 1
+        }
+        assert unbound == 40
+        let found: Vec<str> = []
+        for row in rows {
+            if row.starts_with("across_calls_j2k | ") { found.push(row.replace("across_calls_j2k | ", "")) }
+        }
+        assert found == [
+            "4 java.util.List External imports java.util.List Exact",
+            "9 String External field_type java.lang.String Exact", "10 String External field_type java.lang.String Exact",
+            "15 String External parameter_type java.lang.String Exact",
+            "18 Service Exact return_type shop.across.Service Exact",
+            "18 String External parameter_type java.lang.String Exact",
+            "19 Service Exact instantiates shop.across.Service.Service:15 Exact",
+            "22 String External parameter_type java.lang.String Exact",
+            "22 Integer External parameter_type java.lang.Integer Exact",
+            "22 Object External parameter_type java.lang.Object Exact",
+            "25 String External uses_type java.lang.String Exact", "25 List External return_type java.util.List Exact",
+            "25 String External parameter_type java.lang.String Exact",
+            "29 String External return_type java.lang.String Exact",
+            "37 String External parameter_type java.lang.String Exact",
+            "40 Visitor Exact parameter_type shop.across.Service.Visitor Exact",
+            "53 FunctionalInterface External annotated_with java.lang.FunctionalInterface Exact",
+            "55 String External parameter_type java.lang.String Exact",
+        ]
+    }
+}
+
+test "an anonymous class takes over what it is written for, by a name of its own" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let anonymous: Vec<(str, u64, str)> = [("names_scope", 114, "Runnable"), ("names_forms", 33, "Base")]
+        for (name, line, written) in anonymous {
+            let facts = java_read(mut tools, name)?
+            let found: u64 = 0
+            for r in facts.references {
+                if !(r.use_as is .Supertype) || r.line != line { continue }
+                assert r.name == written
+                let source = r.source ?? 0
+                assert facts.declarations[source].kind == "java.anonymous_class"
+                found += 1
+            }
+            assert found == 1
+        }
+    }
+}
+
+test "a name that a type declared in a method or taken over through a value holds is not the one around" {
+    provide { std.sys.SystemFs } {
+        let rows = java_rows()?
+        expect_java(
+            rows, "names_shadow",
+            [
+                // `id` is the component or the field of the type declared there, so `run` is Key's.
+                "44 run Exact calls shop.shadow.Key.run:5 Exact",
+                "56 run Exact calls shop.shadow.Key.run:5 Exact",
+                "57 first Exact reads shop.shadow.Shadow.enums.Held.first Exact",
+                "67 run Exact calls shop.shadow.Key.run:5 Exact",
+                // `whole.new Part()` takes over the Part of Whole, which the name does not say: the
+                // Part of the package is another.
+                "73 Part Unresolved NotFound",
+                "75 run Unresolved ReceiverUnknown",
+                // Names written where nothing else is looked for.
+                "84 Item Exact uses_type shop.shadow.Item Exact",
+                "85 Checked Exact annotated_with shop.shadow.Checked Exact",
+                // A label of an `enum` is its constant, whatever local has the name.
+                "94 RED Exact reads shop.shadow.Colour.RED Exact",
+                // Without a body it is the class of the value's own type that is made.
+                "112 Part Exact instantiates shop.shadow.Whole.Part Exact",
+            ],
+        )
+        // A label that names a constant variable is the local.
+        for row in rows { assert !row.starts_with("names_shadow | 104 ") }
+    }
+}
+
+test "what comes out of a value of the JDK has the type its type arguments name" {
+    provide { std.sys.SystemFs } {
+        let rows = java_rows()?
+        expect_java(
+            rows, "names_values",
+            [
+                "101 polish Exact calls shop.values.Special.polish:53 Exact",
+                "102 polish Exact calls shop.values.Special.polish:53 Exact",
+                "133 ship Exact calls shop.values.Item.ship:28 Exact",
+                "134 ship Exact calls shop.values.Item.ship:28 Exact",
+                "135 ship Exact calls shop.values.Item.ship:28 Exact",
+                "136 ship Exact calls shop.values.Item.ship:28 Exact",
+                "137 ship Exact calls shop.values.Item.ship:28 Exact",
+                "138 ship Exact calls shop.values.Item.ship:28 Exact",
+                "139 ship Exact calls shop.values.Item.ship:28 Exact",
+                "140 ship Exact calls shop.values.Item.ship:28 Exact",
+                "141 next External calls java.util.Iterator.next Exact",
+                "141 ship Exact calls shop.values.Item.ship:28 Exact",
+                "142 ship Exact calls shop.values.Item.ship:28 Exact",
+                "143 ship Exact calls shop.values.Item.ship:28 Exact",
+                "145 ship Exact calls shop.values.Item.ship:28 Exact",
+                "148 ship Exact calls shop.values.Item.ship:28 Exact",
+                "153 ship Exact calls shop.values.Item.ship:28 Exact",
+                "154 weight Exact calls shop.values.Item.weight:35 Exact",
+                "155 code Exact calls shop.values.Item.code:31 Exact",
+                "155 compareTo External calls java.lang.String.compareTo Exact",
+                "156 next Exact calls shop.values.Item.next:39 Exact",
+                "157 weight Exact calls shop.values.Item.weight:35 Exact",
+                "157 ship Exact calls shop.values.Item.ship:28 Exact",
+                "158 next Exact calls shop.values.Item.next:39 Exact",
+                "158 ship Exact calls shop.values.Item.ship:28 Exact",
+                "159 weight Exact calls shop.values.Item.weight:35 Exact",
+                "160 weight Exact calls shop.values.Item.weight:35 Exact",
+                "161 weight Exact calls shop.values.Item.weight:35 Exact",
+                "162 ship Exact calls shop.values.Item.ship:28 Exact",
+                "163 ship Exact calls shop.values.Item.ship:28 Exact",
+                "164 weight Exact calls shop.values.Item.weight:35 Exact",
+                "165 weight Exact calls shop.values.Item.weight:35 Exact",
+                "165 ship Exact calls shop.values.Item.ship:28 Exact",
+                "166 weight Exact calls shop.values.Item.weight:35 Exact",
+                "166 ship Exact calls shop.values.Item.ship:28 Exact",
+                "167 weight Exact calls shop.values.Item.weight:35 Exact",
+                "167 ship Exact calls shop.values.Item.ship:28 Exact",
+                "168 ship Exact calls shop.values.Item.ship:28 Exact",
+                "169 polish Exact calls shop.values.Special.polish:53 Exact",
+                "170 polish Exact calls shop.values.Special.polish:53 Exact",
+                "174 ship Exact calls shop.values.Item.ship:28 Exact",
+                "175 ship Exact calls shop.values.Item.ship:28 Exact",
+                "176 ship Exact calls shop.values.Item.ship:28 Exact",
+                "177 ship Exact calls shop.values.Item.ship:28 Exact",
+                "178 ship Exact calls shop.values.Item.ship:28 Exact",
+                "179 weight Exact calls shop.values.Item.weight:35 Exact",
+                "179 ship Exact calls shop.values.Item.ship:28 Exact",
+                "180 next Exact calls shop.values.Item.next:39 Exact",
+                "180 ship Exact calls shop.values.Item.ship:28 Exact",
+                "181 ship Exact calls shop.values.Item.ship:28 Exact",
+                "182 ship Exact calls shop.values.Item.ship:28 Exact",
+                "183 polish Exact calls shop.values.Special.polish:53 Exact",
+                "184 next Exact calls shop.values.Item.next:39 Exact",
+                "184 ship Exact calls shop.values.Item.ship:28 Exact",
+                "185 polish Exact calls shop.values.Special.polish:53 Exact",
+                "189 ship Exact calls shop.values.Item.ship:28 Exact",
+                "190 ship Exact calls shop.values.Item.ship:28 Exact",
+                "191 ship Exact calls shop.values.Item.ship:28 Exact",
+                "192 ship Exact calls shop.values.Item.ship:28 Exact",
+                "193 ship Exact calls shop.values.Item.ship:28 Exact",
+                "194 next External calls java.util.Iterator.next Exact",
+                "194 polish Exact calls shop.values.Special.polish:53 Exact",
+                "196 ship Exact calls shop.values.Item.ship:28 Exact",
+                "199 ship Exact calls shop.values.Item.ship:28 Exact",
+                "200 polish Exact calls shop.values.Special.polish:53 Exact",
+                "202 weight Exact calls shop.values.Item.weight:35 Exact",
+                "203 ship Exact calls shop.values.Item.ship:28 Exact",
+                "204 polish Exact calls shop.values.Special.polish:53 Exact",
+                "205 ship Exact calls shop.values.Item.ship:28 Exact",
+                "206 next Exact calls shop.values.Item.next:39 Exact",
+                "206 ship Exact calls shop.values.Item.ship:28 Exact",
+                "207 next Exact calls shop.values.Item.next:39 Exact",
+                "207 ship Exact calls shop.values.Item.ship:28 Exact",
+                "208 next Exact calls shop.values.Item.next:39 Exact",
+                "208 ship Exact calls shop.values.Item.ship:28 Exact",
+                "209 next Exact calls shop.values.Item.next:39 Exact",
+                "210 ship Exact calls shop.values.Item.ship:28 Exact",
+                "214 ship Exact calls shop.values.Item.ship:28 Exact",
+                "215 polish Exact calls shop.values.Special.polish:53 Exact",
+                "219 polish Exact calls shop.values.Special.polish:53 Exact",
+                "220 ship Candidate calls shop.values.Item.ship:28 Candidate",
+                "221 next External calls java.util.Iterator.next Exact",
+                "221 polish Exact calls shop.values.Special.polish:53 Exact",
+                "222 polish Exact calls shop.values.Special.polish:53 Exact",
+                "223 polish Candidate calls shop.values.Special.polish:53 Candidate",
+                "224 ship Unresolved ReceiverUnknown",
+                "225 ship Unresolved ReceiverUnknown",
+                "226 ship Unresolved ReceiverUnknown",
+                "227 polish Exact calls shop.values.Special.polish:53 Exact",
+                "228 polish Exact calls shop.values.Special.polish:53 Exact",
+                "232 ship Exact calls shop.values.Item.ship:28 Exact",
+                "233 toString Unresolved ReceiverUnknown",
+                "234 toString Unresolved ReceiverUnknown",
+                "235 hashCode Unresolved ReceiverUnknown",
+                "236 hashCode Unresolved ReceiverUnknown",
+                "237 hashCode Unresolved ReceiverUnknown",
+                "239 toString Unresolved ReceiverUnknown",
+                "241 toString Unresolved ReceiverUnknown",
+                "246 toString Unresolved ReceiverUnknown",
+                "247 ship Unresolved ReceiverUnknown",
+                "248 ship Unresolved ReceiverUnknown",
+                "249 ship Unresolved ReceiverUnknown",
+                "250 ship Unresolved ReceiverUnknown",
+                "251 ship Exact calls shop.values.Item.ship:28 Exact",
+                "252 ship Unresolved ReceiverUnknown",
+                "253 ship Unresolved ReceiverUnknown",
+                "254 polish Exact calls shop.values.Special.polish:53 Exact",
+                "256 toString Unresolved ReceiverUnknown",
+                "260 take Exact calls shop.values.Scale.take:110 Exact",
+                "261 take Exact calls shop.values.Scale.take:110 Exact",
+                "262 take Exact calls shop.values.Scale.take:110 Exact",
+                "263 take Exact calls shop.values.Scale.take:110 Exact",
+                "264 take Exact calls shop.values.Scale.take:110 Exact",
+                "265 weight Exact calls shop.values.Item.weight:35 Exact",
+                "265 take Exact calls shop.values.Scale.take:110 Exact",
+                "266 weight Exact calls shop.values.Item.weight:35 Exact",
+                "266 take Exact calls shop.values.Scale.take:110 Exact",
+                "267 weight Exact calls shop.values.Item.weight:35 Exact",
+                "267 take Exact calls shop.values.Scale.take:107 Exact",
+                "271 next Exact references_callable shop.values.Item.next:39 Exact",
+                "271 ship Exact calls shop.values.Item.ship:28 Exact",
+                "272 pick Container references_callable shop.values.Over Container",
+                "272 ship Unresolved ReceiverUnknown",
+                "273 ship Exact calls shop.values.Item.ship:28 Exact",
+                "274 ship Exact calls shop.values.Item.ship:28 Exact",
+                "275 polish Exact calls shop.values.Special.polish:53 Exact",
+                "276 next Exact references_callable shop.values.Item.next:39 Exact",
+                "276 ship Exact calls shop.values.Item.ship:28 Exact",
+                "277 copied Exact calls shop.values.Copy.copied:71 Exact",
+                "281 item Exact reads shop.values.Packed.item Exact",
+                "281 ship Exact calls shop.values.Item.ship:28 Exact",
+                "282 item Exact calls shop.values.Packed.item Exact",
+                "282 ship Exact calls shop.values.Item.ship:28 Exact",
+                "283 item Exact calls shop.values.Packed.item Exact",
+                "283 ship Exact calls shop.values.Item.ship:28 Exact",
+                "287 toString Candidate references_callable shop.values.Label.toString:80 Candidate",
+                "287 length Unresolved ReceiverUnknown",
+                "295 code Exact calls shop.values.Item.code:31 Exact",
+                "296 code Exact calls shop.values.Item.code:31 Exact",
+                "296 compareTo Unresolved ReceiverUnknown",
+                "297 weight Exact calls shop.values.Item.weight:35 Exact",
+                "301 length Unresolved ReceiverUnknown",
+                "302 ship Exact calls shop.values.Item.ship:28 Exact",
+                "303 ship Exact calls shop.values.Item.ship:28 Exact",
+                "304 next Exact calls shop.values.Item.next:39 Exact",
+                "304 ship Unresolved ReceiverUnknown",
+            ],
+        )
+    }
+}
+
+test "a function written where a type stands for a function is handed what that type says" {
+    provide { std.sys.SystemFs } {
+        let rows = java_rows()?
+        expect_java(
+            rows, "names_lambdas",
+            [
+                "189 toString Unresolved ReceiverUnknown",
+                "253 polish Exact calls shop.lambdas.Special.polish:29 Exact",
+                "259 addParameter Exact calls shop.lambdas.Query.addParameter:34 Exact",
+                "261 execute Exact calls shop.lambdas.Query.execute:38 Exact",
+                "264 addParameter Exact calls shop.lambdas.Query.addParameter:34 Exact",
+                "265 toString Unresolved ReceiverUnknown",
+                "266 toString Unresolved ReceiverUnknown",
+                "267 ship Exact calls shop.lambdas.Item.ship:20 Exact",
+                "268 ship Exact calls shop.lambdas.Item.ship:20 Exact",
+                "269 ship Exact calls shop.lambdas.Item.ship:20 Exact",
+                "270 ship Exact calls shop.lambdas.Item.ship:20 Exact",
+                "271 toString Unresolved ReceiverUnknown",
+                "272 polish Exact calls shop.lambdas.Special.polish:29 Exact",
+                "273 ship Exact calls shop.lambdas.Item.ship:20 Exact",
+                "274 ship Exact calls shop.lambdas.Item.ship:20 Exact",
+                "275 weight Unresolved ReceiverUnknown",
+                "276 ship Exact calls shop.lambdas.Item.ship:20 Exact",
+                "277 weight Exact calls shop.lambdas.Item.weight:23 Exact",
+                "278 toString Unresolved ReceiverUnknown",
+                "279 clone Unresolved ReceiverUnknown",
+                "280 ship Exact calls shop.lambdas.Item.ship:20 Exact",
+                "281 ship Exact calls shop.lambdas.Item.ship:20 Exact",
+                "282 toString Unresolved ReceiverUnknown",
+                "283 ship Exact calls shop.lambdas.Item.ship:20 Exact",
+                "284 ship Unresolved ReceiverUnknown",
+                "285 ship Exact calls shop.lambdas.Item.ship:20 Exact",
+                "286 polish Exact calls shop.lambdas.Special.polish:29 Exact",
+                "290 polish Exact calls shop.lambdas.Special.polish:29 Exact",
+                "291 toString Unresolved ReceiverUnknown",
+                "292 toString Unresolved ReceiverUnknown",
+                "293 toString Unresolved ReceiverUnknown",
+                "297 ship Exact calls shop.lambdas.Item.ship:20 Exact",
+                "298 ship Exact calls shop.lambdas.Item.ship:20 Exact",
+                "299 ship Exact calls shop.lambdas.Item.ship:20 Exact",
+                "301 ship Exact calls shop.lambdas.Item.ship:20 Exact",
+                "304 polish Exact calls shop.lambdas.Special.polish:29 Exact",
+                "305 weight Exact calls shop.lambdas.Item.weight:23 Exact",
+                "306 weight Exact calls shop.lambdas.Item.weight:23 Exact",
+                "307 weight Exact calls shop.lambdas.Item.weight:23 Exact",
+                "309 polish Exact calls shop.lambdas.Special.polish:29 Exact",
+                "312 weight Exact calls shop.lambdas.Item.weight:23 Exact",
+                "313 weight Exact calls shop.lambdas.Item.weight:23 Exact",
+                "314 ship Exact calls shop.lambdas.Item.ship:20 Exact",
+                "317 toString Unresolved ReceiverUnknown",
+                "318 toString Unresolved ReceiverUnknown",
+                "322 ship Unresolved ReceiverUnknown",
+            ],
+        )
+    }
+}
+
+test "a Kotlin function written in place takes a fun interface and Java takes one of Kotlin's, but no other" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let names: Vec<str> = ["names_lambdas", "passed_types", "across_lambdas"]
+        let files: Vec<aleph.core.FileFacts> = [
+            java_read(mut tools, "names_lambdas")?, pipeline_facts("passed_types")?, java_read(mut tools, "across_lambdas")?,
+        ]
+        let rows = bound_rows_of(names, files, shipped_libraries())
+        expect_java(
+            rows, "passed_types",
+            [
+                "44 ship Exact kotlin.calls shop.lambdas.Item.ship:20 Exact",
+                "45 ship Exact kotlin.calls shop.lambdas.Item.ship:20 Exact",
+                "46 helper Exact kotlin.calls shop.lambdas.Walker.helper Exact",
+                "47 ship Candidate kotlin.calls shop.lambdas.Walker.ship Candidate",
+                "48 ship Exact kotlin.calls shop.lambdas.Item.ship:20 Exact",
+                "49 ship Exact kotlin.calls shop.lambdas.Item.ship:20 Exact",
+                "50 weight Exact kotlin.calls shop.lambdas.Item.weight:23 Exact",
+                "51 hashCode Unresolved ReceiverUnknown",
+                "52 weight Exact kotlin.calls shop.lambdas.Item.weight:23 Exact",
+                "53 ship Exact kotlin.calls shop.lambdas.Item.ship:20 Exact",
+                "54 ship Exact kotlin.calls shop.lambdas.Item.ship:20 Exact",
+                "55 execute Exact kotlin.calls shop.lambdas.Query.execute:38 Exact",
+                "56 ship Exact kotlin.calls shop.lambdas.Item.ship:20 Exact",
+                "57 weight Exact kotlin.calls shop.lambdas.Item.weight:23 Exact",
+                "58 ship Unresolved ReceiverUnknown",
+            ],
+        )
+        expect_java(
+            rows, "across_lambdas",
+            [
+                "16 ship Exact calls shop.lambdas.Item.ship:20 Exact",
+                "17 ship Exact calls shop.lambdas.Item.ship:20 Exact",
+                "18 ship Exact calls shop.lambdas.Item.ship:20 Exact",
+                "19 ship Unresolved ReceiverUnknown",
+                "20 take Exact calls shop.lambdas.Weighed.take:10 Exact",
+                "21 take Container calls shop.lambdas.Weighed Container",
+            ],
+        )
+    }
+}
+
+test "the constructor a function is passed to, a chain of undecided calls and type arguments in their places" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let names: Vec<str> = ["names_chains", "passed_heads"]
+        let files: Vec<aleph.core.FileFacts> = [java_read(mut tools, "names_chains")?, pipeline_facts("passed_heads")?]
+        let rows = bound_rows_of(names, files, shipped_libraries())
+        let missing: Vec<str> = []
+        let expected: Vec<str> = [
+            "names_chains | 95 run Exact calls shop.chains.Query.run:65 Exact",
+            "names_chains | 95 add Exact calls shop.chains.Query.add:45 Exact",
+            "names_chains | 96 run Exact calls shop.chains.Query.run:65 Exact",
+            "names_chains | 97 add Exact calls shop.chains.Query.add:45 Exact",
+            "names_chains | 97 run Exact calls shop.chains.Query.run:65 Exact",
+            "names_chains | 98 ship Unresolved ReceiverUnknown",
+            "names_chains | 102 ship Exact calls shop.chains.Order.ship:21 Exact",
+            "names_chains | 103 ship Exact calls shop.chains.Refund.ship:37 Exact",
+            "names_chains | 104 ship Exact calls shop.chains.Order.ship:21 Exact",
+            "names_chains | 105 ship Exact calls shop.chains.Refund.ship:37 Exact",
+            "names_chains | 111 length Exact calls shop.chains.Chains.places.Row.length Exact",
+            "names_chains | 113 ship External calls other.lib.Outside.Gone.ship Exact",
+            "names_chains | 114 ship Exact calls shop.chains.Order.ship:21 Exact",
+            "names_chains | 119 ship Exact calls shop.chains.Order.ship:21 Exact",
+            "names_chains | 121 ship Exact calls shop.chains.Refund.ship:37 Exact",
+            "names_chains | 123 ship Unresolved ReceiverUnknown",
+            "names_chains | 127 ship Exact calls shop.chains.Order.ship:21 Exact",
+            "names_chains | 128 ship Unresolved ReceiverUnknown",
+            "names_chains | 138 ship Exact calls shop.chains.Refund.ship:37 Exact",
+            "names_chains | 139 ship Exact calls shop.chains.Order.ship:21 Exact",
+            "names_chains | 140 ship Exact calls shop.chains.Refund.ship:37 Exact",
+            "names_chains | 144 refund Exact calls shop.chains.Order.refund:31 Exact",
+            "names_chains | 144 ship Exact calls shop.chains.Refund.ship:37 Exact",
+            "names_chains | 145 ship Exact calls shop.chains.Order.ship:21 Exact",
+            "names_chains | 146 ship Exact calls shop.chains.Refund.ship:37 Exact",
+            "names_chains | 147 ship Exact calls shop.chains.Order.ship:21 Exact",
+            "names_chains | 148 ship Exact calls shop.chains.Refund.ship:37 Exact",
+            "names_chains | 149 ship Exact calls shop.chains.Order.ship:21 Exact",
+            "names_chains | 150 ship Exact calls shop.chains.Refund.ship:37 Exact",
+            "passed_heads | 30 ship Exact kotlin.calls shop.chains.Refund.ship:37 Exact",
+            "passed_heads | 31 ship Exact kotlin.calls shop.chains.Order.ship:21 Exact",
+            "passed_heads | 32 ship Exact kotlin.calls shop.chains.Order.ship:21 Exact",
+            "passed_heads | 34 ship Exact kotlin.calls shop.chains.Order.ship:21 Exact",
+            "passed_heads | 36 ship Exact kotlin.calls shop.chains.Order.ship:21 Exact",
+            "passed_heads | 33 hashCode Unresolved ReceiverUnknown",
+            "passed_heads | 35 ship Unresolved ReceiverUnknown",
+            "passed_heads | 46 order Exact kotlin.calls shop.chains.Clock.order Exact",
+            "names_chains | 183 run Unresolved ReceiverUnknown",
+            "names_chains | 184 ship Unresolved ReceiverUnknown",
+            "names_chains | 185 ship Unresolved ReceiverUnknown",
+            "names_chains | 186 ship Exact calls shop.chains.Refund.ship:37 Exact",
+            "names_chains | 196 add Container calls shop.chains.Late Container",
+            "names_chains | 200 ship Exact calls shop.chains.Refund.ship:37 Exact",
+            "names_chains | 201 ship Exact calls shop.chains.Stored.ship:177 Exact",
+            "passed_heads | 65 ship Exact kotlin.calls shop.chains.Order.ship:21 Exact",
+        ]
+        for row in expected {
+            if !rows.contains(row) { missing.push(row.clone()) }
+        }
+        assert std.text.join(missing, "; ") == ""
+        // One of the constructors takes a function with a receiver, and it is preferred: no certain
+        // link to the method around.
+        assert !rows.contains("passed_heads | 29 ship Exact kotlin.calls shop.chains.Outer.ship Exact")
+        assert !rows.contains("passed_heads | 58 ship Exact kotlin.calls shop.chains.Around.ship Exact")
+    }
+}
+
+test "fifty calls in a row and fifty functions inside one another stay within the steps" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let names: Vec<str> = ["deep_functions"]
+        let files: Vec<aleph.core.FileFacts> = [java_read(mut tools, "deep_functions")?]
+        // `bound_rows_of` refuses a name that is left for want of steps.
+        let rows = bound_rows_of(names, files, shipped_libraries())
+        // The chain of calls, the nest passed to the JDK and the short nest reach the method; the long
+        // nest of the repository's own method ends unknown, not guessed.
+        let reached: Vec<str> = []
+        for row in rows {
+            if row.contains(" ship ") { reached.push(row.replace("deep_functions | ", "")) }
+        }
+        assert reached == [
+            "81 ship Exact calls shop.deep.Leaf.ship:13 Exact",
+            "135 ship Exact calls shop.deep.Leaf.ship:13 Exact",
+            "189 ship Unresolved ReceiverUnknown",
+            "203 ship Exact calls shop.deep.Leaf.ship:13 Exact",
+        ]
+    }
+}
+
+test "the order of the Java files changes no row" {
+    provide { std.sys.SystemFs } {
+        let forwards = corpus_rows(false)?
+        let backwards = corpus_rows(true)?
+        forwards.sort()
+        backwards.sort()
+        assert forwards.len() > 500
+        assert std.text.join(forwards, "\n") == std.text.join(backwards, "\n")
+    }
+}
+
+test "a repository of Kotlin is read the same, row for row, with Java's library beside Kotlin's" {
+    provide { std.sys.SystemFs } {
+        let names: Vec<str> = [
+            "kinds", "properties", "generated", "dependencies", "lookup", "lookup_library", "receivers", "overloads",
+            "overload_choice", "casts", "flow", "typing", "local_extensions", "accessors", "gaps", "guesses", "nested",
+            "passed_types",
+        ]
+        let files: Vec<aleph.core.FileFacts> = []
+        for name in names { files.push(pipeline_facts(name)?) }
+        let alone = bound_rows_of(names, files, [aleph.lang.kotlin.library()])
+        assert alone.len() > 500
+        assert std.text.join(alone, "\n") == std.text.join(bound_rows_of(names, files, shipped_libraries()), "\n")
+    }
+}
+
+/// What the names of the last file are told among the others, with the shipped libraries.
+priv fn last_rows(files: Vec<aleph.core.FileFacts>) -> Vec<str> {
+    let names: Vec<str> = []
+    for i in 0..files.len() { names.push("$i") }
+    let at = "${files.len() - 1} | "
+    let out: Vec<str> = []
+    for row in bound_rows_of(names, files, shipped_libraries()) {
+        if row.starts_with(at) { out.push(row.replace(at, "")) }
+    }
+    out
+}
+
+/// A call in the first callable of a Java file, of a name alone or on what a term gives.
+priv fn written_call(mut facts: aleph.core.FileFacts, name: str, of: Option<u64>, given: Vec<u64>, line: u64) -> u64 {
+    let call = aleph.core.Term.empty(.Call, 2)
+    call.name = name.clone()
+    call.of = of
+    let shape = aleph.core.CallShape {
+        count: given.len(), named: [], has_lambda: false, type_arguments: [], first: given.get_cloned(0), result: .None,
+    }
+    for i in 1..given.len() { shape.rest.push(.Some(given[i])) }
+    shape.meant = .Callable
+    call.call = .Some(shape)
+    facts.terms.push(call)
+    facts.references.push(aleph.core.Reference {
+        source: .Some(1), scope: .Some(2), use_as: .Call, kind: "java.calls", type_kind: "", value_kind: "",
+        name: name.clone(), term: .Some(facts.terms.len() - 1), type_ref: .None, import: .None, line,
+    })
+    facts.terms.len() - 1
+}
+
+// Sixty-four or more of one name are taken as a whole, without a choice, so this has one less.
+test "a choice among sixty-three overloads of seven parameters stays within the steps" {
+    let callables: Vec<(str, str, str)> = []
+    for i in 1..64 {
+        let types: Vec<str> = []
+        for k in 0..6 { types.push(if (i >> k) & 1 == 1 { "long" } else { "int" }) }
+        types.push("Object")
+        callables.push(("take", std.text.join(types, " "), "int"))
+    }
+    let many = small_file(true, "Many", callables)
+    let caller = small_file(true, "Caller", [("run", "", "int")])
+    for call in 0..50 {
+        let given: Vec<u64> = []
+        for _ in 0..7 { given.push(small_value(mut caller, if call % 2 == 0 { "int" } else { "long" })) }
+        let _ = small_call(mut caller, true, "Many", "take", given)
+    }
+    let rows = last_rows([many, caller])
+    assert rows.len() == 50
+    // Whole numbers fit all of them, which is more than are compared: the class is all that is said.
+    // Long ones fit only the one that takes six of them.
+    let left: u64 = 0
+    for row in rows {
+        if row.ends_with(" take Container calls shop.Many Container") { continue }
+        assert "$row: ${row.ends_with(" take Exact calls shop.Many.take:64 Exact")}" == "$row: true"
+        left += 1
+    }
+    assert left == 25
+}
+
+test "a name that none of sixty-four static imports on demand has stays within the steps" {
+    let files: Vec<aleph.core.FileFacts> = []
+    for i in 0..64 {
+        let held = small_file(true, "T$i", [(if i == 7 { "present" } else { "other" }, "", "int")])
+        held.declarations[1].properties.is_static = .Some(true)
+        files.push(held)
+    }
+    let caller = small_file(true, "Caller", [("run", "", "int")])
+    for i in 0..64 {
+        caller.imports.push(aleph.core.Import {
+            path: ["shop", "T$i"], alias: "", is_wildcard: true, line: i + 2, is_static: true,
+        })
+    }
+    caller.lines = 200
+    for line in 0..50 { let _ = written_call(mut caller, "absent", .None, [], 100 + line * 2) }
+    for line in 0..50 { let _ = written_call(mut caller, "present", .None, [], 101 + line * 2) }
+    files.push(caller)
+    let rows = last_rows(files)
+    assert rows.len() == 100
+    let found: u64 = 0
+    for row in rows {
+        if row.ends_with(" absent Unresolved NotFound") { continue }
+        assert row.ends_with(" present Exact calls shop.T7.present:2 Exact")
+        found += 1
+    }
+    assert found == 50
+}
+
+test "a chain of forty-eight calls stays within the steps" {
+    let link = small_file(true, "Link", [("next", "", "Link")])
+    let caller = small_file(true, "Caller", [("run", "", "int")])
+    let at = small_value(mut caller, "Link")
+    for i in 0..48 { at = written_call(mut caller, "next", .Some(at), [], 10 + i) }
+    let rows = last_rows([link, caller])
+    assert rows.len() == 48
+    for row in rows { assert row.ends_with(" next Exact calls shop.Link.next:2 Exact") }
+}
+
+/// A class of so many methods of ten lines, each calling eight times: half of the calls are of a
+/// method of the class, half of one of the JDK.
+priv fn long_file(methods: u64) -> aleph.core.FileFacts {
+    let shown = aleph.core.Properties { visibility: .Some(.Public), abstractness: .Some(.Final) }
+    let lines = methods * 10 + 2
+    let declarations: Vec<aleph.core.Declaration> = [java_declaration("java.class", .None, "Long", 1, lines, shown)]
+    let scopes: Vec<aleph.core.Scope> = [
+        aleph.core.Scope { parent: .None, declaration: .None, receiver: .None },
+        aleph.core.Scope { parent: .Some(0), declaration: .Some(0), receiver: .None },
+    ]
+    for i in 0..methods {
+        declarations.push(java_declaration("java.method", .Some(0), "step$i", i * 10 + 2, i * 10 + 11, shown))
+        scopes.push(aleph.core.Scope { parent: .Some(1), declaration: .Some(i + 1), receiver: .None })
+    }
+    let facts = aleph.core.FileFacts {
+        path: "core/src/main/java/shop/Long.java", file_kind: "java.file", declared_namespace: "shop",
+        imports: [], declarations, shapes: fixture_shapes(methods + 1), scopes, lines, origin: .Written,
+        status: .Parsed,
+    }
+    for i in 0..methods {
+        let scope = i + 2
+        for k in 0..4 {
+            let text = aleph.core.Term.empty(.Typed, scope)
+            text.type_ref = .Some(facts.types.len())
+            facts.types.push(small_type("String", scope))
+            facts.terms.push(text)
+            let calls: Vec<(str, Option<u64>)> = [
+                ("step${(i + k * 7 + 1) % methods}", .None), ("length", .Some(facts.terms.len() - 1)),
+            ]
+            for (name, of) in calls {
+                let call = aleph.core.Term.empty(.Call, scope)
+                call.name = name.clone()
+                call.of = of
+                call.call = .Some(aleph.core.CallShape {
+                    count: 0, named: [], has_lambda: false, type_arguments: [], first: .None, result: .None,
+                    meant: .Callable,
+                })
+                facts.terms.push(call)
+                facts.references.push(aleph.core.Reference {
+                    source: .Some(i + 1), scope: .Some(scope), use_as: .Call, kind: "java.calls", type_kind: "",
+                    value_kind: "", name: name.clone(), term: .Some(facts.terms.len() - 1), type_ref: .None,
+                    import: .None, line: i * 10 + 3 + k,
+                })
+            }
+        }
+    }
+    facts
+}
+
+test "a file of seven thousand lines is bound within the steps of a file" {
+    let rows = last_rows([long_file(700)])
+    assert rows.len() == 5_600
+    for row in rows { assert "$row: ${row.contains(" calls ") && row.ends_with(" Exact")}" == "$row: true" }
+}
+
+// --- members that Lombok writes
+
+/// A Kotlin file of the same module that names members that Lombok writes for the Java: read as
+/// properties, and one called.
+priv fn lombok_from_kotlin() -> aleph.core.FileFacts {
+    let f = kotlin_by_hand("User")
+    f.holder_name = ""
+    f.declared_namespace = "shop.made"
+    for one in ["id", "label", "getId", "noSuch"] { names_member(mut f, "Parcel", one, .Value) }
+    names_member(mut f, "Parcel", "label", .Write)
+    let value = aleph.core.Term.empty(.Typed, 0)
+    value.type_ref = .Some(f.types.len())
+    f.types.push(small_type("Parcel", 0))
+    f.terms.push(value)
+    let call = aleph.core.Term.empty(.Call, 0)
+    call.name = "getLabel"
+    call.of = .Some(f.terms.len() - 1)
+    call.call = .Some(aleph.core.CallShape {
+        count: 0, named: [], has_lambda: false, type_arguments: [], first: .None, result: .None,
+    })
+    f.terms.push(call)
+    f.references.push(aleph.core.Reference {
+        source: .None, scope: .Some(0), use_as: .Call, kind: "kotlin.calls", type_kind: "kotlin.instantiates",
+        value_kind: "kotlin.calls", name: "getLabel", term: .Some(f.terms.len() - 1), type_ref: .None, import: .None,
+        line: f.references.len() + 1,
+    })
+    f
+}
+
+/// Every name of the files of the corpus and of the Kotlin beside it, bound as the worker binds a
+/// repository that holds these configuration files, those of `texts` with a text: a row for each
+/// name as `file line name bucket links`.
+priv fn lombok_rows(move listed: Vec<str>, move texts: Vec<(str, str)>) -> Vec<str> needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let tools = Shipped.new()
+    let files: Vec<aleph.core.FileFacts> = [
+        java_read(mut tools, "names_made")?, java_read(mut tools, "names_made_use")?, lombok_from_kotlin(),
+    ]
+    named_rows(mut tools, ["made", "use", "kotlin"], move files, move listed, move texts)
+}
+
+/// As `lombok_rows`, for these files under these names.
+priv fn named_rows(
+    mut tools: Shipped, move names: Vec<str>, move files: Vec<aleph.core.FileFacts>, move listed: Vec<str>,
+    move texts: Vec<(str, str)>,
+) -> Vec<str> {
+    let outlines: Vec<aleph.core.FileFacts> = []
+    for f in files { outlines.push(aleph.core.outline(f.clone())) }
+    let given: Vec<ProjectText> = [ProjectText { path: "settings.gradle.kts", text: "include(\":app\")" }]
+    for one in texts { given.push(ProjectText { path: one.0.clone(), text: one.1.clone() }) }
+    let paths: Vec<str> = ["settings.gradle.kts", "app/build.gradle.kts"]
+    for path in listed { paths.push(path.clone()) }
+    let done = tools.assemble("jvm", move given, paths.view_of(), outlines.view_of())
+    tools.link("jvm", done.elements.view_of(), done.files.view_of(), move outlines)
+    let elements = done.elements.clone()
+    let repository = elements.len()
+    let checker = aleph.core.Checker.new(all())
+    checker.add(elements)
+    let rows: Vec<str> = []
+    for i in 0..files.len() {
+        let resolved = tools.resolve("jvm", i, files[i])
+        let added = tools.outside("jvm")
+        checker.add(added.view_of())
+        for e in added { elements.push(e.clone()) }
+        let placed = done.files[i].file ?? 0
+        assert checker.resolution(files[i], placed, done.files[i].declarations, resolved) == []
+        assert checker.dependencies(aleph.core.dependencies(files[i], placed, done.files[i].declarations, resolved)) == []
+        for r in 0..files[i].references.len() {
+            let bucket = "${resolved.outcomes[r].bucket}".replace("Bucket.", "")
+            if resolved.outcomes[r].reason is .Some(why) { bucket.push(" $why".replace("Unbound.", "")) }
+            let row = "${names[i]} ${files[i].references[r].line} ${files[i].references[r].name} $bucket"
+            for l in resolved.links {
+                if l.reference != r { continue }
+                let target = elements[l.target].qualified_name.replace("shop.made.", "").replace("corpus.built.", "")
+                let kind = elements[l.target].kind.clone()
+                if l.target < repository && (kind == "java.method" || kind == "java.constructor") {
+                    target.push(":${elements[l.target].line_start}")
+                }
+                let way = l.kind.replace("java.", "").replace("kotlin.", "")
+                row.push(" $way $target ${l.certainty}".replace("Certainty.", ""))
+            }
+            rows.push(row)
+        }
+    }
+    rows
+}
+
+priv fn expect_made(rows: Vec<str>, expected: Vec<str>) {
+    for row in expected {
+        assert "$row: ${rows.contains(row)}" == "$row: true"
+    }
+}
+
+test "a name that Lombok writes is followed to the field behind it, as javac binds the file" {
+    provide { std.sys.SystemFs } {
+        expect_made(lombok_rows([], [])?, [
+            "use 8 getId Exact reads Parcel.id Exact",
+            "use 9 setLabel Exact writes Parcel.label Exact",
+            "use 10 getLabel Exact calls Parcel.getLabel:50 Exact",
+            "use 11 getNote Exact reads Parcel.note Exact",
+            "use 12 getNote Exact calls Parcel.getNote:42 Exact",
+            "use 13 isSealed Exact reads Parcel.sealed Exact",
+            "use 14 setHeld Exact writes Parcel.isHeld Exact",
+            "use 15 getDepot Exact reads Parcel.depot Exact",
+            "use 16 getDepot Exact reads Parcel.depot Exact",
+            "use 17 getId Exact reads Parcel.id Exact",
+            "use 18 withOwner Exact writes Parcel.owner Exact",
+            "use 18 getSizes Exact reads Parcel.sizes Exact",
+            "use 19 getHistory Exact reads Parcel.history Exact",
+            "use 19 size External calls java.util.List.size Exact",
+            "use 20 toString Container calls Parcel Container",
+            "use 22 getCount Unresolved NotFound",
+            "use 23 getAmount Exact reads Price.amount Exact",
+            "use 24 withNet Exact writes Price.isNet Exact",
+            "use 24 getCurrency Exact reads Price.currency Exact",
+            "use 25 log Unresolved NotFound",
+            "use 26 getLevel Exact reads Speed.level Exact",
+            "use 27 getId Exact reads Parcel.id Exact",
+            "use 27 length External calls java.lang.String.length Exact",
+            "use 38 getId Exact calls Desk.getId:30 Exact",
+            "use 39 getLabel Exact calls Parcel.getLabel:50 Exact",
+            "use 40 getOwner Exact reads Parcel.owner Exact",
+            "use 41 getRow Exact reads Slot.row Exact",
+            "use 43 setRow Unresolved NotFound",
+            "use 44 getTaken Exact reads Slot.taken Exact",
+            "use 46 getCode Exact reads Order.code Exact",
+            "use 47 builder Container calls Order Container",
+            "use 48 of Container calls Pair Container",
+            "use 49 getCode Exact reads Order.code Exact",
+            "use 53 getId Exact reads Kept.id Exact",
+            "use 54 setId Exact calls Stored.setId:170 Exact",
+            "use 55 getName Exact calls Stored.getName:172 Exact",
+            "use 56 setLabel Exact writes Kept.label Exact",
+            "use 57 setLabel Exact calls Stored.setLabel:176 Exact",
+            "use 58 getTitle Exact calls Titled.getTitle:190 Exact",
+            "use 59 getTitle Exact reads Book.title Exact",
+            "use 60 getTitle Exact calls Rare.getTitle:65 Exact",
+            "use 67 getTitle Exact reads Book.title Exact",
+            "made 91 log Container reads Courier Container",
+            "made 91 info External calls java.util.logging.Logger.info Exact",
+            "made 160 getName Container calls Around.run.Within Container",
+            "kotlin 1 id Container reads Parcel Container",
+            "kotlin 2 label Exact calls Parcel.getLabel:50 Exact",
+            "kotlin 3 getId Container reads Parcel Container",
+            "kotlin 4 noSuch Container reads Parcel Container",
+            "kotlin 5 label Container writes Parcel Container",
+            "kotlin 6 getLabel Exact calls Parcel.getLabel:50 Exact",
+        ])
+    }
+}
+
+test "a configuration that may change what Lombok writes takes it all back, and Kotlin reads the same" {
+    provide { std.sys.SystemFs } {
+        let followed = lombok_rows([], [])?
+        // A configuration that changes no member, and one of another folder.
+        for one in [("lombok.config", "config.stopBubbling = true"), ("lib/lombok.config", "lombok.accessors.fluent = true")] {
+            assert lombok_rows([one.0.clone()], [(one.0.clone(), one.1.clone())])? == followed
+        }
+        let fluent = ("app/lombok.config", "lombok.accessors.fluent = true")
+        let taken = lombok_rows([fluent.0.clone()], [(fluent.0.clone(), fluent.1.clone())])?
+        expect_made(taken, [
+            "use 8 getId Container calls Parcel Container", "use 23 getAmount Container calls Price Container",
+            "made 91 log Container reads Courier Container", "use 55 getName Candidate calls Stored.getName:172 Candidate",
+        ])
+        // What has no text, as a link, and what brings another file in are no better.
+        assert lombok_rows(["lombok.config"], [])? == taken
+        assert lombok_rows(["app/src/lombok.config"], [("app/src/lombok.config", "import ../../lombok.config")])? == taken
+        // Kotlin is offered nothing that Lombok writes, told or not.
+        let kotlin: Vec<str> = []
+        for row in followed {
+            if row.starts_with("kotlin ") { kotlin.push(row.clone()) }
+        }
+        assert kotlin.len() == 6
+        expect_made(taken, kotlin)
+    }
+}
+
+test "a row of a dependency through what Lombok writes names the member and the annotation" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let files: Vec<aleph.core.FileFacts> = [
+            java_read(mut tools, "names_made")?, java_read(mut tools, "names_made_use")?,
+        ]
+        let outlines: Vec<aleph.core.FileFacts> = []
+        for f in files { outlines.push(aleph.core.outline(f.clone())) }
+        let settings = [aleph.lang.jvm.SettingsFile { path: "settings.gradle.kts", text: "include(\":app\")" }]
+        let done = aleph.lang.jvm.assemble(all(), settings, ["app/build.gradle.kts"], outlines)
+        let resolver = aleph.lang.jvm.Resolver.build(shipped_libraries(), all(), done.elements, done.files, outlines)
+        let _ = resolver.resolve(files[0], 0)
+        let _ = resolver.take_external_elements()
+        let resolved = resolver.resolve(files[1], 1)
+        let rows: Vec<str> = []
+        for row in aleph.core.dependencies(files[1], done.files[1].file ?? 0, done.files[1].declarations, resolved) {
+            if row.note == "" { continue }
+            let elements = done.elements.view_of()
+            if row.target >= elements.len() { continue }
+            rows.push("${elements[row.source].name} ${elements[row.target].name} ${row.note}")
+        }
+        // A row has the note of those of its places that went through a member, whatever the others did.
+        expect_made(rows, [
+            "run id @Data getId()", "run label @Data setLabel()", "run isHeld @Data setHeld()",
+            "run depot @Getter getDepot()", "run owner @With withOwner()", "run amount @Value getAmount()",
+            "above label @Data setLabel()", "getTitle title @Getter getTitle()",
+        ])
+    }
+}
+
+/// The rows of the corpus of builders and of what uses it, with these configuration files.
+priv fn built_rows(move listed: Vec<str>, move texts: Vec<(str, str)>) -> Vec<str> needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let tools = Shipped.new()
+    let files: Vec<aleph.core.FileFacts> = [
+        java_read(mut tools, "names_built")?, java_read(mut tools, "names_built_use")?,
+    ]
+    named_rows(mut tools, ["built", "use"], move files, move listed, move texts)
+}
+
+test "a builder and a made constructor are followed as javac binds the file" {
+    provide { std.sys.SystemFs } {
+        let followed = built_rows([], [])?
+        expect_made(followed, [
+            "use 3 corpus.built.Invoice.InvoiceBuilder Container imports Invoice Container",
+            "use 11 builder Container calls Invoice Container",
+            "use 11 number Exact writes Invoice.number Exact",
+            "use 11 currency Exact writes Invoice.currency Exact",
+            "use 11 build Container calls Invoice Container",
+            "use 12 getNumber Exact reads Invoice.number Exact",
+            "use 13 InvoiceBuilder Container uses_type Invoice Container",
+            "use 14 number Exact writes Invoice.number Exact",
+            "use 15 Invoice.InvoiceBuilder Container uses_type Invoice Container",
+            "use 16 getKind Exact reads Invoice.kind Exact",
+            "use 17 from Exact writes Range.from Exact",
+            "use 17 from Exact calls Range.from Exact",
+            "use 18 unit Exact writes Amount.unit Exact",
+            "use 18 getUnit Exact reads Amount.unit Exact",
+            // One that is written is the one, and keeps the made one from being written.
+            "use 19 builder Exact calls Parcel.builder:33 Exact",
+            "use 20 key Exact writes Entry.key Exact",
+            "use 21 at Exact writes Shelf.Fixed.at Exact",
+            // A field may have the name of what every builder has.
+            "use 22 Parcel Exact instantiates Parcel Exact",
+            "use 22 build Exact writes Parcel.build Exact",
+            "use 22 builder Exact writes Parcel.builder Exact",
+            "use 22 isHeld Exact writes Parcel.isHeld Exact",
+            "use 26 build Container references_callable Invoice Container",
+            "use 27 builder Container references_callable Invoice Container",
+            "use 28 Invoice Exact references_callable Invoice Exact",
+            "use 33 Invoice Exact instantiates Invoice Exact",
+            "use 34 Three Exact instantiates Three Exact",
+            "use 35 Three Exact instantiates Three Exact",
+            "use 36 Amount Exact instantiates Amount Exact",
+            "use 37 Required Exact instantiates Required Exact",
+            "use 38 Given Exact instantiates Given.Given:133 Exact",
+            "use 39 Invoice Exact instantiates Invoice Exact",
+            // Of a generic type, of one with a builder class of its own and of a builder of a
+            // constructor nothing is told, and a field of many items leaves its builder open.
+            "use 43 item Unresolved ReceiverUnknown",
+            "use 44 line Container calls Listed Container",
+            "use 45 name Unresolved ReceiverUnknown",
+            "use 46 name Unresolved ReceiverUnknown",
+            "use 52 Invoice Exact calls Invoice Exact",
+            // The builder is that of the type above, and its methods are fields there.
+            "use 56 number Exact writes Invoice.number Exact",
+            "use 56 getNumber Exact reads Invoice.number Exact",
+        ])
+        // A configuration that may change what is made takes the builders back with the rest.
+        let fluent = ("app/lombok.config", "lombok.accessors.fluent = true")
+        let taken = built_rows([fluent.0.clone()], [(fluent.0.clone(), fluent.1.clone())])?
+        for row in taken {
+            assert "$row: ${row.contains("writes Invoice.number") || row.contains("reads Invoice.kind")}" == "$row: false"
+        }
+        expect_made(taken, ["use 19 builder Exact calls Parcel.builder:33 Exact"])
+    }
+}
+
+test "a class of a builder of which nothing is told hides another type of its name, as javac binds the file" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let files: Vec<aleph.core.FileFacts> = [java_read(mut tools, "names_built_unseen")?]
+        let rows: Vec<str> = []
+        for row in named_rows(mut tools, ["unseen"], move files, [], []) { rows.push(row.replace("corpus.unseen.", "")) }
+        expect_made(rows, [
+            // In an interface a class takes none of it around, so its builder is told.
+            "unseen 24 id Exact writes Api.Req.id Exact",
+            "unseen 24 getId Exact reads Api.Req.id Exact",
+            // A builder of a method is named after what the method returns.
+            "unseen 25 StringBuilder Container uses_type Api Container",
+            "unseen 26 head Container calls Api Container",
+            "unseen 78 StringBuilder Container uses_type Words Container",
+            "unseen 79 head Container calls Words Container",
+            // Of a generic type and of a constructor, and where the whole type is not told.
+            "unseen 48 PageBuilder Container uses_type Page Container",
+            "unseen 49 size Container calls Page Container",
+            "unseen 66 SlipBuilder Container uses_type Slip Container",
+            "unseen 67 text Container calls Slip Container",
+            "unseen 125 Other Container uses_type Renamed Container",
+            "unseen 126 a Container calls Renamed Container",
+            "unseen 140 withA Container calls Prefixed Container",
+            "unseen 154 a Container calls Hidden Container",
+            "unseen 168 a Container calls Tree Container",
+            "unseen 194 head Container calls Open Container",
+            // In a builder class that is written, a method of the builder may be meant.
+            "unseen 183 to Candidate calls Letter.to:177 Candidate",
+        ])
+    }
+}

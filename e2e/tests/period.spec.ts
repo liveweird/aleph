@@ -71,6 +71,38 @@ test("two dates with no commit between them, and back to the whole history", asy
   await expect(page).toHaveURL(new RegExp(`/repositories/${habits.id}/co-changes$`));
 });
 
+test("a period and libraries share the address", async ({ adminPage: page }) => {
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  const libraries = page.getByRole("switch", { name: "Libraries" });
+  const views = page.getByRole("navigation", { name: "Repository pages" });
+  await page.goto(`/repositories/${habits.id}/elements?last=30d`);
+  await page.getByRole("button", { name: /Filters/ }).click();
+  await libraries.click();
+  await expect(page).toHaveURL(/\/elements\?last=30d&external=on$/);
+
+  await choose(page, "Last 90 days");
+  await expect(page).toHaveURL(/\/elements\?external=on&last=90d$/);
+  await page.reload();
+  await expect(control(page)).toHaveValue("Last 90 days");
+  await expect(page).toHaveURL(/\/elements\?external=on&last=90d$/);
+
+  await views.getByRole("link", { name: "Change together" }).click();
+  await expect(page).toHaveURL(/\/co-changes\?last=90d$/);
+  await views.getByRole("link", { name: "Elements" }).click();
+  await expect(page).toHaveURL(/\/elements\?last=90d&external=on$/);
+  await views.getByRole("link", { name: "Elements" }).click();
+  await page.goBack();
+  await expect(page).toHaveURL(/\/co-changes\?last=90d$/);
+
+  await page.goForward();
+  const till = page.getByRole("table", { name: "Elements" }).getByRole("link", { name: "Till", exact: true });
+  await page.goto((await till.getAttribute("href"))!);
+  await expect(page.getByRole("heading", { level: 2, name: "Till" })).toBeVisible();
+  await expect(page).toHaveURL(/\/element\?(?=.*external=on)(?=.*last=90d).*#key=/);
+  await page.getByRole("button", { name: "Copy link", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain("/element?external=on#key=");
+});
+
 for (const scheme of ["light", "dark"] as const) {
   test(`a period passes axe in the ${scheme} scheme`, async ({ newDevice, adminState }) => {
     const page = await newDevice({ colorScheme: scheme, storageState: adminState });

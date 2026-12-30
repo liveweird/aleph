@@ -5,6 +5,7 @@ import { Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { QueryClient, focusManager, onlineManager } from "@tanstack/react-query";
 import type { ElementSummary } from "../api/elements";
 import type { QueryCheck, QueryLeftOut } from "../api/queries";
+import { setShownExternal } from "../hooks/useShownExternal";
 import {
   currentRevision,
   elementDetail,
@@ -56,7 +57,7 @@ function stubApi(answers: Answers = {}) {
       respond: () => jsonResponse(200, { items: [], page: 1, pageSize: 20, total: 0 }),
     },
     { match: "/api/v1/revisions/5/elements/7", respond: () => jsonResponse(200, elementDetail()) },
-    { match: /\/elements\/\d+\/dependencies\?/, respond: () => jsonResponse(200, { items: [], page: 1, pageSize: 20, total: 0 }) },
+    { match: /\/elements\/\d+\/dependencies\?/, respond: () => jsonResponse(200, { items: [], page: 1, pageSize: 20, total: 0, leftOut: { external: 0 } }) },
     {
       method: "POST",
       match: "/api/v1/query/check",
@@ -260,6 +261,51 @@ describe("Elements page with a query", () => {
     expect(localStorage.getItem("aleph.viewSettings.query.test")).toBe("true");
   });
 
+  test("shows libraries in the filtered list too, once they are switched on over the query", async () => {
+    const api = stubApi();
+    renderPage(fragment(QUERY));
+    await found();
+    await userEvent.click(screen.getByRole("switch", { name: "Libraries" }));
+    await waitFor(() => expect(lastAsked(api).has("external")).toBe(false));
+    await waitFor(() => expect(address()).toBe(`?external=on${fragment(QUERY)}`));
+
+    await userEvent.click(screen.getByRole("button", { name: "Clear" }));
+
+    await screen.findByRole("group", { name: "Views" });
+    await waitFor(() => expect(address()).toBe("?external=on"));
+    await waitFor(() => expect(listed(api)).not.toHaveLength(0));
+    expect(listed(api).at(-1)![0]).not.toContain("external");
+    expect(screen.queryByText(/Only elements declared/)).not.toBeInTheDocument();
+  });
+
+  test("goes back to the first page when libraries are switched from elsewhere, asking once", async () => {
+    const api = stubApi({ query: () => ({ total: 45 }) });
+    renderPage(fragment(QUERY));
+    await found();
+    await userEvent.click(screen.getByRole("button", { name: "2" }));
+    await waitFor(() => expect(lastAsked(api).get("page")).toBe("2"));
+    const before = asked(api).length;
+
+    act(() => setShownExternal(true));
+
+    await waitFor(() => expect(asked(api).length).toBeGreaterThan(before));
+    await found();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByRole("switch", { name: "Libraries" })).toBeChecked();
+    const pages = asked(api).slice(before).map(([url]) => new URLSearchParams(url.split("?")[1]).get("page"));
+    expect(pages).toEqual(["1"]);
+  });
+
+  test("says in the address that libraries are shown, once what the address asked for is taken out of it", async () => {
+    setShownExternal(true);
+    stubApi();
+    renderPage("?q=Cart&view=hardest");
+
+    await waitFor(() => expect(address()).toBe("?external=on"));
+    await screen.findByRole("group", { name: "Views" });
+    expect(localStorage.getItem("aleph.viewSettings.elements.filter.name")).toBe(JSON.stringify("Cart"));
+  });
+
   test("says how many were found, and leads to the same query on the graph", async () => {
     stubApi({ query: () => ({ total: 1045 }) });
     renderPage(fragment(QUERY));
@@ -331,6 +377,14 @@ describe("Elements page with a query", () => {
     expect(notice).toHaveTextContent("120 of 1,500 references in this revision could not be resolved");
     expect(notice).toHaveTextContent("through a framework, or of an overloaded function");
     await waitFor(() => expect(notice).toHaveTextContent("(f:kotlin.function) leaves them out."));
+  });
+
+  test("says of how many files nothing could be found, where their references were not read", async () => {
+    const files = { indexed: 12, syntaxErrors: 0, skipped: 0, noLanguage: 0, withoutReferences: 5 };
+    stubApi({ check: () => ({ ...clean, absence: true }), revision: { files } });
+    renderPage(fragment(QUERY));
+    const notice = await screen.findByText(/no such dependency was found/);
+    expect(notice).toHaveTextContent("Dependencies are missing from indexed files whose references were not read: 5.");
   });
 
   test("says it without the numbers where the references were not bound", async () => {

@@ -208,7 +208,7 @@ only from the last 64 KiB of its message.
 | The same of all commits that the history reaches | 20,000,000 | The same |
 | Declarations of one file version | 20,000 | What is in the file is not measured |
 | Pairs of files that change together | 200,000 | The weakest are left out, and the revision says how many |
-| Settings files of a revision | 1,000 | `FAILED`, `BUILD_TOO_LARGE` `PROJECT_FILES` |
+| Settings files, poms and `package.json` of a revision | 1,000 | `FAILED`, `BUILD_TOO_LARGE` `PROJECT_FILES` |
 | Their text together | 8 MiB | `FAILED`, `BUILD_TOO_LARGE` `PROJECT_TEXT` |
 | Modules of a revision | 10,000 | `FAILED`, `BUILD_TOO_LARGE` `MODULES` |
 | Elements of a revision, those from outside included | 3,000,000 | `FAILED`, `BUILD_TOO_LARGE` `ELEMENTS` |
@@ -336,6 +336,158 @@ swapped. No trap and no fault, 10 files skipped as too deep, 233 MiB at the end.
 
 What is not found is really not there: globals of k6, a constant that Vite writes in, packages that no `package.json` names.
 Of the pairs of files that change together, those whose dependency cannot be told went from 1,118 to 748.
+
+## Java on real code (2026-12-29)
+
+**What is declared, against javac.** 4,939 files of six projects, among them Apollo, Conductor, the DGS framework, Spring
+PetClinic and the Quarkus super heroes. The parser of the JDK 21 (`com.sun.source`, syntax only) listed the types, methods,
+constructors, fields, constants, components and initialisers of each file, and so did Aleph's index: 69,456 declarations,
+and no file differs. The comparison is of kinds and names, file by file, and not of signatures or lines.
+
+**Modules, against Python's XML parser.** The poms of Apollo give 15 modules and those of the super heroes 10, as Aleph
+says; one of Apollo's is in no `<modules>`. PetClinic has a pom and a Gradle build and stays one Gradle module.
+
+**Kotlin beside it.** Two projects were indexed by the version before and by this one. Komga: 98,000 rows of elements,
+dependencies and unresolved names, all the same. DGS: all dependencies and unresolved names the same; of the elements only
+packages, source sets and modules differ, which now hold the complexity and the changes of their Java.
+
+| | Files | Lines | Elements | Commits | Job |
+|---|---|---|---|---|---|
+| Conductor | 3,225 | 583,000 | 44,549 | 6,379 | 129 s |
+| Apollo | 927 | 138,000 | 14,323 | 3,117 | 39 s |
+| Komga (Kotlin) | 1,087 | 120,000 | 14,667 | 4,117 | 44 s |
+| DGS framework | 404 | 41,000 | 5,255 | 2,124 | 17 s |
+
+The machine was busy with other work, so the times are upper bounds.
+
+**Files made to be slow.** 30,000 names after one type of 40,000 parts took over a minute to read, and 30,000 compact
+constructors in a record of 255 components 20 s for the job. The type is now worked out once for all names, and only the
+first compact constructor takes the components: 0.4 s and 0.3 s to read.
+
+## Java names on real code (2026-12-29)
+
+**Against javac.** `javac` of the JDK 21 read each project without its libraries and told what each name means that it could
+tell. What it says of the project's own declarations was compared with Aleph's links. Here are the names it told and
+the share of them that Aleph names exactly:
+
+| | Names | Types | Calls | Fields | Constructors | Imports |
+|---|---|---|---|---|---|---|
+| Spring PetClinic | 988 | 94.1% | 83.2% | 100% | 100% of 6 | 100% |
+| Quarkus super heroes | 6,131 | 99.5% | 97.3% | 98.8% | 9 of 10 | 100% |
+| DGS framework | 1,153 | 94.7% | 77.9% | 94.9% | 16 of 29 | 97.3% |
+| Apollo | 55,215 | 99.6% | 94.1% | 99.9% | 99.2% | 99.2% |
+| Conductor | 175,314 | 98.3% | 93.0% | 99.6% | 88.9% | 93.4% |
+
+**No exact link is known to be wrong.** In 34 places of the five `javac` names another declaration. The 2 of Apollo were read,
+and Aleph is right. The 32 of Conductor are of two sorts, of which some were read: overloads that take a type of a library
+that `javac` did not have, and classes without a name, where it names the class and Aleph the constructor. 24 links of Conductor that only Aleph has, picked by chance, are right when read. What this cannot show: names that
+`javac` itself cannot tell without the libraries, what Lombok writes (compared later, see below), and two files of Conductor on which it fails. Nor
+does it show what these projects do not write: a review of the code found a dozen ways to a wrong exact link that the comparison
+had not shown, such as a protected constructor of another package beside a public one. They are mended and pinned by tests.
+
+**Read or written.** At all 61,918 uses of a field that could be compared, line by line, Aleph says read, written or both as
+`javac` does. The comparison was added after a test had found that `this.x = x` on a final field counted as a read: 665
+places in Apollo and 1,193 in Conductor.
+
+At that time, what was not exact was mostly a value taken from a list or a stream (`tasks.get(0).getId()`, `t -> t.getId()`), which is an
+unknown receiver. Then come classes that exist in two modules (candidates), types of the own package inside a class that
+extends a framework type (candidates), and what Lombok writes (on the type; followed since, see below). Of the constructors most that are missing are
+called by enum constants, which is not read.
+
+**Kotlin beside it.** Komga, Toadie, Flow and Lettuce were indexed before and after: every row of elements, dependencies
+and unresolved names is the same. In the DGS framework 1,069 unresolved rows of Kotlin went, and the links to Java
+that were read are right. The next section has what remains.
+
+**Time.** With the history already read, the job took 8 and 14 s for Apollo and 20 and 36 s for Conductor in two runs, by how
+busy the machine was. Memory was not measured.
+
+## Links between Java and Kotlin (2026-12-29)
+
+**Against both compilers.** A small project was written for this, with every way the two languages reach each other that we know
+of. `kotlinc` 2.4.20 and `javac` 21 compiled it in a container without a network, and what the classes call and read across the
+languages was compared with Aleph's links, line by line.
+
+| 385 compiled edges | Exact | On the type around it | Candidate | Not found |
+|---|---|---|---|---|
+| Names of the other language's types and members alone | 194 | 13 | 2 | 176 |
+| With what the two write differently | 365 | 10 | 0 | 10 |
+| With values out of collections | 366 | 10 | 0 | 9 |
+
+No link goes to a wrong declaration. Not found are eight calls of a Java constructor by a Kotlin class that extends it and a call of a
+`suspend` function. The project shows only what we thought of: a review found a Java overload
+taken for the setter of a Kotlin property, which it did not hold. It is mended and pinned by a test.
+
+**On real code.** In the DGS framework the 168 calls, reads and objects created between the languages were read, and all are right.
+Of its Kotlin's unresolved rows 1,072 went and 4 came. Nothing changed in Komga, Toadie, Flow and Lettuce, nor against `javac` in
+the Java projects, but for three constructors of DGS that are now exact.
+
+## Values out of the JDK's collections, and functions (2026-12-29)
+
+**Against javac, as before.** Calls, fields and method references of the project's own declarations that `javac` tells and
+Aleph does not find at all, and the calls that Aleph names exactly:
+
+| | Missing before | Missing after | Calls exact before | after |
+|---|---|---|---|---|
+| Spring PetClinic | 8 | 2 | 83.2% | 85.0% |
+| Quarkus super heroes | 36 | 1 | 97.3% | 97.5% |
+| Apollo | 208 | 22 | 94.1% | 95.3% |
+| Conductor | 3,676 | 285 | 93.0% | 97.7% |
+
+Over 1,000 of Conductor's stood in functions passed to its own functional interfaces, and about 500 after a call whose
+overload could not be told (`query.add(a).add(b)`).
+
+**Where javac names another declaration.** That is so in 82 places of Conductor, 5 of the DGS framework and 2 of Apollo. They
+were read by the pair of declarations (24 pairs in Conductor), with the source of a place where the types alone did not settle
+it, and Aleph is right in each. `javac` has no libraries here, and falls for the overload with a type it does not know. In 11 of
+Conductor's it names a class without a name, and Aleph the constructor of the class above it.
+
+**The rules for the JDK, checked by themselves.** For the public methods of 62 types of the JDK a program wrote 2,978 calls that
+use what the method gives and what it hands to a function. Of the 3,478 names in these and in some written by hand Aleph
+names 1,776 exactly, and none otherwise than `javac`. The rest is not told: rare methods, and calls with many overloads.
+
+**What the comparisons did not show.** Two reviews of the code found seven ways to a wrong exact link, such as the first of several
+constructors taken for the one that is called, a second function passed to a call taken for the first, and an overload chosen
+for `List<? extends Item>` as if it were `List<Item>`. They are mended. One that is older remains, with `Class<? extends Item>`
+beside an overload for `Object`; it is in the backlog.
+
+**Kotlin.** Komga and Lettuce have the same rows as before. Toadie has two links more, the key and the value of a `Map<*, *>`. In
+Flow a few candidates became exact, in functions passed to a contract of the repository. In the project of both languages 366
+of the 385 edges are exact.
+
+## What Lombok writes (2026-12-30)
+
+**Against javac with Lombok on.** Conductor (261 files import Lombok) and GeoPulse (824) were compiled with Lombok 1.18.48 on
+the processor path, in a container without a network. For a member that Lombok made, the field that its body reads or assigns
+is what `javac` says is meant, so no rule of Aleph takes part in the answer.
+
+| Calls of a member that Lombok wrote | Conductor | Exact before | after | GeoPulse | Exact before | after |
+|---|---|---|---|---|---|---|
+| Getters | 4,561 | 0 | 98.8% | 13,440 | 0 | 98.9% |
+| Setters | 1,951 | 0 | 99.7% | 4,154 | 0 | 92.8% |
+| Builder, the method for a field | 3,322 | 0.8% | 100.0% | 7,156 | 3.6% | 99.8% |
+| Constructors, on the type | 659 | 91.4% | 99.7% | 1,029 | 77.3% | 99.7% |
+
+`builder()`, `build()` and `log` are links to the type (`Container`) on purpose, so they are not in the table. What stays
+possible are setters of classes that extend one from outside (`PanacheEntityBase`), which may have an overload of its own. Two
+files of Conductor on which `javac` fails were left out.
+
+**No exact link is known to be wrong.** In GeoPulse the comparison disputes 109 places more than before Lombok was followed. All
+were checked against the source, and Aleph is right. In 97 `javac` says nothing, since a library that it did not have ends the
+chain; each chain starts at the class that Aleph names. In 11 it names the argument, which has the name of the method
+(`.payload(payload(..))`), and in one the type of a value is from a library. In Conductor none is new.
+
+**What did not change.** The elements of both projects are the same. In the eight other projects, which do not use Lombok, every
+row of elements, dependencies and unresolved names is.
+
+**What it costs**, as means of three runs each with a new worker, before and after by turns:
+
+| Indexing again | Conductor before | after | GeoPulse before | after |
+|---|---|---|---|---|
+| Processor time | 10.4 s | 9.9 s | 8.0 s | 8.0 s |
+| Memory of the container at its peak | 188 MB | 197 MB | 136 MB | 148 MB |
+
+**The rules** were read off what Lombok made of more than 110 small classes. They show things its documentation does not say, such as
+that a written `getIsDone()` keeps `isDone()` from being made and `getName(int, int...)` keeps nothing.
 
 ## The history of real projects (2026-12-27)
 

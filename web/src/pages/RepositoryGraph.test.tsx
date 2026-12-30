@@ -416,6 +416,7 @@ describe("the graph page", () => {
     await userEvent.click(await screen.findByRole("button", { name: offer }));
 
     await waitFor(() => expect(asked.at(-1)!.has(parameter)).toBe(false));
+    expect(asked.at(-1)!.get(parameter === "test" ? "external" : "test")).toBe("false");
     expect(screen.queryByRole("button", { name: offer })).not.toBeInTheDocument();
   });
 
@@ -511,6 +512,17 @@ describe("the graph page", () => {
     expect(completeness()).toHaveTextContent("Unresolved: 12 of 340");
   });
 
+  test("does not say that no reference is written where none was read", async () => {
+    const files = { indexed: 12, syntaxErrors: 0, skipped: 0, noLanguage: 0, withoutReferences: 12 };
+    server.revision = () => jsonResponse(200, revisionResponse({ id: 8, files }));
+    server.graph = () => jsonResponse(200, { ...PACKAGES, edges: [], references: 0, unresolved: 0 });
+    renderPage();
+
+    expect(await screen.findByText(/^Dependencies are missing from indexed files.*: 12\.$/)).toBeInTheDocument();
+    expect(completeness()).not.toHaveTextContent("No references are written here");
+    expect(completeness()).toHaveTextContent("No dependency between these elements was found.");
+  });
+
   test("says that dependencies were not looked for, rather than that there are none", async () => {
     server.revision = () =>
       jsonResponse(200, revisionResponse({ id: 8, dependencies: undefined, resolution: undefined }));
@@ -594,6 +606,30 @@ describe("filters", () => {
     expect(chip("Import")).toBeChecked();
   });
 
+  test("says in the address that libraries are shown, without asking for the picture again", async () => {
+    localStorage.setItem("aleph.viewSettings.shown.external", "true");
+    renderPage();
+    await node("app.http");
+
+    await expectAddress("revision=8&level=NAMESPACE&external=on");
+    expect(asked).toHaveLength(1);
+
+    await openFilters();
+    await userEvent.click(screen.getByRole("switch", { name: "Libraries" }));
+    await expectAddress("revision=8&level=NAMESPACE");
+    await userEvent.click(screen.getByRole("switch", { name: "Libraries" }));
+    await expectAddress("revision=8&level=NAMESPACE&external=on");
+  });
+
+  test("takes external=on out of an address while libraries are off, and leaves them off", async () => {
+    renderPage("?revision=8&level=NAMESPACE&external=on");
+    await node("app.http");
+
+    await expectAddress("revision=8&level=NAMESPACE");
+    expect(asked.at(-1)!.get("external")).toBe("false");
+    expect(localStorage.getItem("aleph.viewSettings.shown.external")).toBeNull();
+  });
+
   test("narrows by exact kind, certainty, external and test code", async () => {
     renderPage();
     await node("app.http");
@@ -629,7 +665,7 @@ describe("filters", () => {
     ["false", "false", "Libraries and test code are left out.", "Show libraries and test code", "external"],
   ])("says what is left out (tests shown: %s, libraries shown: %s) and switches it on", async (test, external, words, action, param) => {
     localStorage.setItem("aleph.viewSettings.graph.filter.test", test);
-    localStorage.setItem("aleph.viewSettings.graph.filter.external", external);
+    localStorage.setItem("aleph.viewSettings.shown.external", external);
     renderPage();
     await node("app.http");
     expect(completeness()).toHaveTextContent(words);

@@ -33,6 +33,26 @@ test("what an element depends on is listed, with the places that say so", async 
   assert.equal(places.items[0].path, "core/src/main/kotlin/shop/core/Book.kt");
 });
 
+test("what is declared outside the repository can be left out of the list, and is counted", async () => {
+  const { id, source } = await fixture();
+  const { token } = await newSession();
+  const params = { id, elementId: source };
+  /** @param {Record<string, unknown>} [more] */
+  const listed = async (more = {}) =>
+    (await call("listElementDependencies", { token, params, query: { direction: "OUTGOING", pageSize: 100, ...more }, expect: 200 })).body;
+  const all = await listed();
+  const own = await listed({ external: false });
+  const outside = await listed({ external: true });
+  for (const [answer, wanted] of [[own, false], [outside, true]]) {
+    assert.ok(answer.items.every((/** @type {{ element: { external: boolean } }} */ one) => one.element.external === wanted));
+  }
+  assert.equal(own.total + outside.total, all.total);
+  assert.equal(own.leftOut.external, outside.total);
+  assert.equal(outside.leftOut.external, own.total);
+  assert.equal(all.leftOut.external, 0);
+  assert.ok(own.total > 0 && outside.total > 0, "the class depends on both");
+});
+
 test("the names that could not be bound are listed", async () => {
   const { id } = await fixture();
   const { token } = await newSession();
@@ -54,6 +74,7 @@ test("dependencies and names that are not there are 404, a bad id or query 400, 
   await call("listDependencySites", { token, params: { id: NO_SUCH_ID }, query: pair, expect: 404 });
   await call("listUnresolvedReferences", { token, params: { id: NO_SUCH_ID }, expect: 404 });
   await call("listElementDependencies", { token, params: { id, elementId: source }, expect: 400 });
+  await call("listElementDependencies", { token, params: { id, elementId: source }, query: { ...outgoing, external: "maybe" }, expect: 400 });
   await call("listDependencySites", { token, params: { id }, query: { level: "FILE" }, expect: 400 });
   await call("listUnresolvedReferences", { token, params: { id }, query: { reason: "OTHER" }, expect: 400 });
   await call("listElementDependencies", { params: { id, elementId: source }, query: outgoing, expect: 401 });

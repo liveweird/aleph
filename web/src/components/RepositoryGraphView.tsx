@@ -13,6 +13,7 @@ import { useGraphMark, type GraphMarkChoice } from "../hooks/useGraphMark";
 import { GraphMarkContext } from "../hooks/useGraphNodeEvents";
 import { useGraphPanel } from "../hooks/useGraphPanel";
 import { useGraphScope } from "../hooks/useGraphScope";
+import { useShownInAddress } from "../hooks/useShownExternal";
 import { useRevision } from "../hooks/useRevision";
 import { useRevisionGone } from "../hooks/useRevisionGone";
 import { useScopeElement } from "../hooks/useScopeElement";
@@ -104,6 +105,8 @@ function LoadFailure({ error }: { error: unknown }) {
 const edgeless = (graph: Graph | undefined) => graph !== undefined && graph.nodes.length > 0 && graph.edges.length === 0;
 const FILTERED_OUT = "graph.completeness.filteredOut";
 const NO_DEPENDENCIES = "graph.completeness.noDependencies";
+/** Where the references of some files were not read, none that was found is not none. */
+const NONE_FOUND = "graph.completeness.noneFound";
 
 /** Whether [graph] is a file picture too large to read that nobody asked to have drawn. */
 function unreadUnasked(graph: Graph | undefined, revisionId: number, drawnAnyway: string | null): boolean {
@@ -123,6 +126,8 @@ export default function RepositoryGraphView({
   queryPanel: ReactNode;
 }) {
   const { t } = useTranslation();
+  // Before the scope, whose own correction of the address has to hold where both move at once.
+  useShownInAddress();
   const scope = useGraphScope(revision.id);
   const { scopeId, lose, correct } = scope;
   // Said by the page that left a query to open an element: the keyboard's place goes with it.
@@ -200,7 +205,8 @@ export default function RepositoryGraphView({
     ...(values.external === false ? [t("graph.state.hiding.external")] : []),
     ...(values.test === false ? [t("graph.state.hiding.test")] : []),
   ];
-  const noEdges = edgeless(graph.data) ? t(narrowed ? FILTERED_OUT : NO_DEPENDENCIES) : undefined;
+  const nothing = (facts.data?.files.withoutReferences ?? 0) > 0 ? NONE_FOUND : NO_DEPENDENCIES;
+  const noEdges = edgeless(graph.data) ? t(narrowed ? FILTERED_OUT : nothing) : undefined;
 
   // A picture of what the address says stays when asking for it again fails; the one before it does not.
   const failure = graph.error ?? scopeError;
@@ -234,7 +240,11 @@ export default function RepositoryGraphView({
           <Stack gap={4} align="center">
             <EmptyState icon={IconTopologyStar3} label={t("graph.state.nothingHere")} />
             {(insideTests || insideLibrary) && (
-              <Button variant="default" size="xs" onClick={filters.showLeftOut}>
+              <Button
+                variant="default"
+                size="xs"
+                onClick={() => filters.showLeftOut({ test: insideTests, external: !insideTests })}
+              >
                 {t(insideTests ? "graph.completeness.showTests" : "graph.completeness.showLibraries")}
               </Button>
             )}
@@ -309,7 +319,9 @@ export default function RepositoryGraphView({
             note={noEdges}
             librariesOff={values.external === false}
             testsOff={values.test === false}
-            onShowLeftOut={filters.showLeftOut}
+            onShowLeftOut={() =>
+              filters.showLeftOut({ test: values.test === false, external: values.external === false })
+            }
             drawn={!tooManyFiles}
           />
         </Box>

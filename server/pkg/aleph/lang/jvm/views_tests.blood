@@ -1,0 +1,279 @@
+namespace aleph.lang.jvm
+
+test "the callables that read and assign a value of the name" {
+    let accessors = showing_libraries()[0].outward_accessors.clone()
+    for one in [
+        ("size", "getSize", "setSize"), ("isOpen", "isOpen", "setOpen"), ("issue", "getIssue", "setIssue"),
+        ("uRL", "getURL", "setURL"), ("URL", "getURL", "setURL"), ("is", "getIs", "setIs"), ("is1", "is1", "set1"),
+    ] {
+        assert accessor_name(accessors, one.0, false) == .Some(one.1.clone())
+        assert accessor_name(accessors, one.0, true) == .Some(one.2.clone())
+    }
+}
+
+/// The libraries of two languages that see each other as real ones do: values through callables, the
+/// only instance through `ONLY`, and `soft.Count` passed as what it holds.
+priv fn viewed_libraries() -> Vec<aleph.core.Library> {
+    let both = showing_libraries()
+    let soft = both[0].clone()
+    soft.instance_name = "ONLY"
+    soft.types.push(aleph.core.Named { name: "Count", full: "soft.Count" })
+    soft.passed_as_content = ["soft.Count"]
+    [soft, both[1].clone()]
+}
+
+/// A soft file with a type of one instance, one with a companion and the top of a file, which others
+/// reach through `Held`.
+priv fn soft_views() -> aleph.core.FileFacts {
+    let a = toy_file("Tools.x", "p", [
+        ("toy.type", .None, "Reg"), ("toy.callable", .Some(0), "find"), ("toy.callable", .Some(0), "lookup"),
+        ("toy.value", .Some(0), "hits"), ("toy.value", .Some(0), "misses"), ("toy.value", .Some(0), "NAME"),
+        ("toy.type", .None, "Acc"), ("toy.type", .Some(6), "Shared"), ("toy.callable", .Some(7), "plain"),
+        ("toy.callable", .Some(7), "raised"), ("toy.value", .Some(7), "KIND"), ("toy.value", .Some(7), "rate"),
+        ("toy.callable", .None, "greet"), ("toy.callable", .None, "decorate"), ("toy.value", .None, "counter"),
+        ("toy.value", .None, "LIMIT"), ("toy.callable", .None, "original"), ("toy.callable", .None, "secret"),
+        ("toy.value", .Some(6), "owner"), ("toy.callable", .Some(6), "inside"), ("toy.callable", .None, "below"),
+        ("toy.callable", .Some(6), "wrap"), ("toy.value", .Some(6), "code"), ("toy.callable", .Some(6), "counted"),
+        ("toy.callable", .Some(6), "load"), ("toy.value", .None, "tag"),
+    ])
+    a.holder_name = "Held"
+    for at in [0u64, 7] { a.shapes[at].is_singleton = true }
+    a.shapes[7].is_companion = true
+    for at in [3u64, 4, 11, 14, 18, 22] {
+        a.declarations[at].properties = aleph.core.Properties { visibility: .Some(.Public), is_mutable: .Some(true) }
+        a.shapes[at].result = .Some(spelled(mut a, "Int", 0))
+    }
+    for at in [1u64, 2, 12] { takes_these(mut a, at, ["Word"]) }
+    for at in [13u64, 21, 25] { a.shapes[at].receiver = .Some(spelled(mut a, if at == 21 { "Word" } else { "Acc" }, 0)) }
+    takes_these(mut a, 13, ["Word"])
+    takes_these(mut a, 21, ["Int"])
+    takes_these(mut a, 23, ["Count"])
+    for at in [19u64, 20] { a.declarations[at].properties = aleph.core.Properties { visibility: .Some(.Module) } }
+    a.declarations[24].modifiers = ["suspend"]
+    for at in [2u64, 4, 9, 11] { a.shapes[at].across = .Some(aleph.core.Across { is_lifted: true }) }
+    for at in [5u64, 10, 15] {
+        a.shapes[at].across = .Some(aleph.core.Across { reads: .Hidden, writes: .Hidden, is_bare: true })
+    }
+    a.shapes[16].across = .Some(aleph.core.Across { name: .Named("renamed") })
+    a.shapes[17].across = .Some(aleph.core.Across { name: .Hidden })
+    a.shapes[18].across = .Some(aleph.core.Across { is_bare: true })
+    a.shapes[22].across = .Some(aleph.core.Across { reads: .Named("fetchCode"), writes: .Named("storeCode") })
+    a
+}
+
+/// The term of what stands before a name: `Reg`, `Reg.ONLY`, or a value of a type as `:Acc`.
+priv fn stands_before(mut facts: aleph.core.FileFacts, text: str, scope: u64) -> u64 {
+    if text.starts_with(":") {
+        let value = toy_term(mut facts, .Typed, "", .None, scope)
+        facts.terms[value].type_ref = .Some(toy_type(mut facts, text.replace(":", ""), scope))
+        return value
+    }
+    let last: Option<u64> = .None
+    for part in text.split(".") {
+        let sort: aleph.core.TermSort = if last is .Some(_) { .Member } else { .Name }
+        last = .Some(toy_term(mut facts, sort, part, last, scope))
+    }
+    last ?? 0
+}
+
+/// What the strict language finds for each: a call where the third says what it is given, else a read.
+priv fn strict_finds(files: Vec<aleph.core.FileFacts>, asked: Vec<(str, str, Option<str>)>) -> str {
+    let user = strict_file("User.x", "p", [])
+    for one in asked {
+        let of: Option<u64> = if one.0 == "" { .None } else { .Some(stands_before(mut user, one.0, 0)) }
+        if one.2 is .Some(given) {
+            toy_call(mut user, one.1, of, 0)
+            passes(mut user, words_of(given), 0, .Callable)
+        } else {
+            toy_read(mut user, one.1, of, 0)
+        }
+    }
+    let all = files.clone()
+    all.push(user)
+    std.text.join(told_with(viewed_libraries(), all), ", ")
+}
+
+test "the only instance of a type is reached by its value, and what is lifted by the name of the type" {
+    assert strict_finds([soft_views()], [
+        ("Reg", "ONLY", .None), ("Reg.ONLY", "find", .Some("String")), ("Reg", "find", .Some("String")),
+        ("Reg", "lookup", .Some("String")), ("Reg.ONLY", "lookup", .Some("String")),
+        ("Reg.ONLY", "getHits", .Some("")), ("Reg.ONLY", "setHits", .Some("int")), ("Reg", "getHits", .Some("")),
+        ("Reg", "getMisses", .Some("")), ("Reg", "setMisses", .Some("int")), ("Reg", "NAME", .None),
+        ("Reg.ONLY", "getNAME", .Some("")), ("Reg", "hits", .None),
+    ]) == "Exact 0, Exact 1, NotFound, Exact 2, Exact 2, Exact 3, Exact 3, NotFound, Exact 4, Exact 4, Exact 5, NotFound, NotFound"
+}
+
+test "a companion is a value of the type around it, which also has what is lifted out of it" {
+    assert strict_finds([soft_views()], [
+        ("Acc", "Shared", .None), ("Acc.Shared", "plain", .Some("")), ("Acc", "plain", .Some("")),
+        ("Acc", "raised", .Some("")), ("Acc.Shared", "raised", .Some("")), ("Acc", "KIND", .None),
+        ("Acc.Shared", "KIND", .None), ("Acc", "getRate", .Some("")), ("Acc.Shared", "setRate", .Some("int")),
+        ("Acc", "ONLY", .None),
+    ]) == "Exact 7, Exact 8, NotFound, Exact 9, Exact 9, Exact 10, NotFound, Exact 11, Exact 11, NotFound"
+}
+
+test "what is at the top of a file is reached by the name that stands for the file" {
+    assert strict_finds([soft_views()], [
+        ("Held", "greet", .Some("String")), ("Held", "decorate", .Some("Acc String")), ("Held", "decorate", .Some("String")),
+        ("Held", "getCounter", .Some("")), ("Held", "setCounter", .Some("int")), ("Held", "LIMIT", .None),
+        ("Held", "renamed", .Some("")), ("Held", "original", .Some("")), ("Held", "secret", .Some("")),
+        ("Held", "below", .Some("")), ("Held", "getTag", .Some("Acc")), ("", "greet", .Some("String")),
+        ("p.Held", "greet", .Some("String")), ("Held", "counter", .None),
+    ]) == "Exact 12, Exact 13, Candidate 13, Exact 14, Exact 14, Exact 15, Exact 16, NotFound, NotFound, Exact 20, Exact 25, NotFound, Exact 12, NotFound"
+}
+
+test "a member is reached by the name it has for others, and by none where that is made" {
+    assert strict_finds([soft_views()], [
+        (":Acc", "owner", .None), (":Acc", "getOwner", .Some("")), (":Acc", "setOwner", .Some("int")),
+        (":Acc", "inside", .Some("")), (":Acc", "wrap", .Some("String int")), (":Acc", "fetchCode", .Some("")),
+        (":Acc", "storeCode", .Some("int")), (":Acc", "getCode", .Some("")), (":Acc", "counted", .Some("?")),
+        (":Acc", "load", .Some("?")),
+    ]) == "Exact 18, Exact 18, Exact 18, NotFound, Exact 21, Exact 22, Exact 22, NotFound, NotFound, NotFound"
+}
+
+test "what stands for a file is imported, and so is what it holds" {
+    let user = strict_file("User.x", "q", [])
+    toy_import(mut user, ["p", "Held"], false)
+    static_import(mut user, ["p", "Held", "greet"], false)
+    static_import(mut user, ["p", "Acc", "KIND"], false)
+    static_import(mut user, ["p", "Reg"], true)
+    toy_call(mut user, "greet", .None, 0)
+    passes(mut user, ["String"], 0, .Callable)
+    toy_read(mut user, "KIND", .None, 0)
+    toy_call(mut user, "lookup", .None, 0)
+    passes(mut user, ["String"], 0, .Callable)
+    toy_call(mut user, "find", .None, 0)
+    passes(mut user, ["String"], 0, .Callable)
+    toy_named_type(mut user, "Held", 0)
+    let rows = resolve_with(viewed_libraries(), [soft_views(), user])[1]
+    assert std.text.join(rows, ", ") == "Exact toy.imports Tools.x Exact, Exact toy.imports p.greet Exact, Exact toy.imports p.Acc.Shared.KIND Exact, Exact toy.imports p.Reg Exact, Exact toy.calls p.greet Exact, Exact toy.reads p.Acc.Shared.KIND Exact, Exact toy.calls p.Reg.lookup Exact, Unresolved NotFound, Exact toy.uses Tools.x Exact"
+}
+
+test "a value that is reached through callables is read and assigned, whatever is written" {
+    let user = strict_file("User.x", "p", [])
+    for one in [("getOwner", ""), ("setOwner", "int"), ("wrap", "String int")] {
+        toy_call(mut user, one.0, .Some(stands_before(mut user, ":Acc", 0)), 0)
+        passes(mut user, words_of(one.1), 0, .Callable)
+        let last = user.references.len() - 1
+        user.references[last].across_kind = "toy.reads"
+        user.references[last].across_write_kind = "toy.writes"
+    }
+    let named = toy_term(mut user, .Member, "getOwner", .Some(stands_before(mut user, "Acc", 0)), 0)
+    toy_reference(mut user, .CallableRef, "toy.calls", "getOwner", .Some(named), .None, .None)
+    let last = user.references.len() - 1
+    user.references[last].across_kind = "toy.reads"
+    assert std.text.join(resolve_with(viewed_libraries(), [soft_views(), user])[1], ", ")
+        == "Exact toy.reads p.Acc.owner Exact, Exact toy.writes p.Acc.owner Exact, Exact toy.calls p.Acc.wrap Exact, Exact toy.reads p.Acc.owner Exact"
+}
+
+test "arguments are left out only as the callable says" {
+    let rows: Vec<str> = []
+    for how in [aleph.core.LeavesOut.Nothing, .All, .FromLast] {
+        let a = toy_file("Shop.x", "p", [
+            ("toy.type", .None, "Shop"), ("toy.callable", .Some(0), "Shop"), ("toy.callable", .Some(0), "go"),
+            ("toy.callable", .Some(0), "mid"),
+        ])
+        a.declarations[1].form = .Constructor
+        takes_these(mut a, 3, ["Int", "Word", "Int"])
+        for at in [1u64, 2] { takes_these(mut a, at, ["Int", "Word"]) }
+        for at in [1u64, 2, 3] {
+            for i in 0..a.shapes[at].parameters.len() {
+                if at != 3 || i != 1 { a.shapes[at].parameters[i].has_default = true }
+            }
+            a.shapes[at].across = .Some(aleph.core.Across { leaves_out: how })
+        }
+        let user = strict_file("User.x", "p", [])
+        for given in ["int String", "int", "", "String"] {
+            toy_call(mut user, "go", .Some(stands_before(mut user, ":Shop", 0)), 0)
+            passes(mut user, words_of(given), 0, .Callable)
+            creates_one(mut user, "Shop", given, 0)
+            toy_call(mut user, "mid", .Some(stands_before(mut user, ":Shop", 0)), 0)
+            passes(mut user, words_of(given), 0, .Callable)
+        }
+        rows.push(std.text.join(told_with(viewed_libraries(), [a, user]), ", "))
+    }
+    // The one that takes no such arguments is what is left where nothing else can be meant.
+    assert rows[0] == "Exact 2, Exact 1, Candidate 3, Candidate 2, Container 0, Candidate 3, Candidate 2, Container 0, Candidate 3, Candidate 2, Container 0, Candidate 3"
+    assert rows[1] == "Exact 2, Exact 1, Candidate 3, Candidate 2, Container 0, Candidate 3, Exact 2, Exact 1, Candidate 3, Candidate 2, Container 0, Candidate 3"
+    assert rows[2] == "Exact 2, Exact 1, Exact 3, Exact 2, Exact 1, Candidate 3, Exact 2, Exact 1, Candidate 3, Candidate 2, Container 0, Exact 3"
+}
+
+test "a callable that leaves out very many has no view for each, and what is left out of it stays open" {
+    let rows: Vec<str> = []
+    for count in [16u64, 17] {
+        let a = toy_file("Shop.x", "p", [("toy.type", .None, "Shop"), ("toy.callable", .Some(0), "go"), ("toy.callable", .Some(0), "go")])
+        takes_these(mut a, 2, ["Any"])
+        let each: Vec<str> = []
+        for _ in 0..count { each.push("Int") }
+        takes_these(mut a, 1, each)
+        for i in 0..count { a.shapes[1].parameters[i].has_default = true }
+        a.shapes[1].across = .Some(aleph.core.Across { leaves_out: .FromLast })
+        let user = strict_file("User.x", "p", [])
+        toy_call(mut user, "go", .Some(stands_before(mut user, ":Shop", 0)), 0)
+        passes(mut user, ["int"], 0, .Callable)
+        rows.push(std.text.join(told_with(viewed_libraries(), [a.clone(), user.clone()]), ", "))
+        let done = assemble(toy_plugins(), [], [], [a.clone(), user.clone()])
+        let resolver = Resolver.build(viewed_libraries(), toy_plugins(), done.elements, done.files, [aleph.core.outline(a.clone()), aleph.core.outline(user.clone())])
+        rows.push("${resolver.table.symbols.len()}")
+    }
+    // The other one fits, and must not be taken for the only one that does.
+    assert std.text.join(rows, ", ") == "Exact 1, 19, Container 0, 3"
+}
+
+test "a type of the strict language below a soft one replaces what reads its value" {
+    let base = toy_file("Base.x", "p", [("toy.type", .None, "Base"), ("toy.value", .Some(0), "label")])
+    base.declarations[1].properties = aleph.core.Properties { is_mutable: .Some(true) }
+    base.shapes[1].result = .Some(spelled(mut base, "Word", 0))
+    let below = strict_file("Below.x", "p", [
+        ("toy.type", .None, "Below"), ("toy.callable", .Some(0), "getLabel"), ("toy.callable", .Some(0), "run"),
+        ("toy.type", .None, "Plain"),
+    ])
+    for at in [0u64, 3] { below.shapes[at].supertypes = [toy_type(mut below, "Base", 0)] }
+    for of in ["", ":Below", ":Plain", ":Base"] {
+        toy_call(mut below, "getLabel", if of == "" { .None } else { .Some(stands_before(mut below, of, 3)) }, 3)
+        toy_call(mut below, "setLabel", if of == "" { .None } else { .Some(stands_before(mut below, of, 3)) }, 3)
+        passes(mut below, ["String"], 3, .Callable)
+    }
+    assert std.text.join(told_with(viewed_libraries(), [base.clone(), below.clone()]), ", ")
+        == "Exact 1:1, Exact 1, Exact 1:1, Exact 1, Exact 1, Exact 1, Exact 1, Exact 1"
+    // The soft language reads and assigns the same as one name.
+    below.references = []
+    let user = toy_file("User.x", "p", [])
+    for of in [":Below", ":Plain", ":Base"] {
+        for use_as in [aleph.core.Use.Value, .Write] {
+            let term = toy_term(mut user, .Member, "label", .Some(stands_before(mut user, of, 0)), 0)
+            toy_reference(mut user, use_as, "toy.reads", "label", .Some(term), .None, .None)
+        }
+    }
+    assert std.text.join(told_with(viewed_libraries(), [base, below, user]), ", ")
+        == "Exact 1:1, Exact 1, Exact 1, Exact 1, Exact 1, Exact 1"
+}
+
+test "a repository of one language has no views, whatever its declarations say of others" {
+    let a = soft_views()
+    toy_call(mut a, "greet", .None, 0)
+    passes(mut a, ["Word"], 0, .Any)
+    for name in ["ONLY", "getHits"] { toy_call(mut a, name, .Some(stands_before(mut a, "Reg", 0)), 0) }
+    assert std.text.join(told_with(viewed_libraries(), [a.clone()]), ", ")
+        == "Exact 12, NotFound, NotFound"
+    let done = assemble(toy_plugins(), [], [], [a.clone()])
+    let resolver = Resolver.build(viewed_libraries(), toy_plugins(), done.elements, done.files, [aleph.core.outline(a.clone())])
+    assert resolver.table.symbols.len() == a.declarations.len() && resolver.table.view_members.len() == 0
+}
+
+test "a value that a type below replaces is read there, and a holder of two files is not guessed at" {
+    let a = toy_file("Base.x", "p", [
+        ("toy.type", .None, "Base"), ("toy.value", .Some(0), "label"), ("toy.type", .None, "Sub"),
+        ("toy.value", .Some(2), "label"), ("toy.type", .None, "Plain"), ("toy.callable", .None, "first"),
+    ])
+    for at in [1u64, 3] { a.shapes[at].result = .Some(spelled(mut a, "Word", 0)) }
+    a.declarations[3].modifiers = ["override"]
+    for at in [2u64, 4] { a.shapes[at].supertypes = [toy_type(mut a, "Base", 0)] }
+    let b = toy_file("More.x", "p", [("toy.callable", .None, "second")])
+    a.holder_name = "Held"
+    b.holder_name = "Held"
+    assert strict_finds([a, b], [
+        (":Base", "getLabel", .Some("")), (":Sub", "getLabel", .Some("")), (":Plain", "getLabel", .Some("")),
+        ("Held", "first", .Some("")), ("Held", "second", .Some("")),
+    ]) == "Exact 1, Exact 3, Exact 1, ReceiverUnknown, ReceiverUnknown"
+}

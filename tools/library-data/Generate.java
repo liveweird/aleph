@@ -1,32 +1,43 @@
 import java.io.IOException;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Member;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import java.util.zip.ZipFile;
 
 /**
  * Writes the parts of the Kotlin plugin's libraries.blood that are read from the jars of the
- * libraries, between their marker lines. The rules written by hand stay as they are.
+ * libraries, and the part of the Java plugin's jdk.blood that is read from the JDK it runs on,
+ * between their marker lines. What is written by hand stays as it is.
  *
  * <pre>
- *   java Generate.java fetch PINS JARS                          downloads what is missing
- *   java Generate.java write PINS JARS DEFAULTS LIBRARIES       needs no network
+ *   java Generate.java fetch PINS JARS                              downloads what is missing
+ *   java Generate.java write PINS JARS DEFAULTS LIBRARIES JDK       needs no network
  * </pre>
  */
 public class Generate {
@@ -80,6 +91,71 @@ public class Generate {
             "kotlinx.serialization",
             "kotlinx.serialization.json");
 
+    /** The packages of the JDK whose types are told to the Java plugin; not the packages under them. */
+    static final List<String> JDK_PACKAGES = List.of(
+            "java.lang",
+            "java.util",
+            "java.util.function",
+            "java.util.concurrent",
+            "java.util.stream",
+            "java.io",
+            "java.nio.file",
+            "java.time",
+            "java.math",
+            "java.net");
+
+    /**
+     * Types outside those packages that code commonly takes over, or that the code the list was
+     * measured on does. Their members are told with those of the packages' types.
+     */
+    static final List<String> JDK_TAKEN_OVER = List.of(
+            "com.sun.net.httpserver.HttpHandler",
+            "com.sun.source.util.TreePathScanner",
+            "java.awt.event.ActionListener",
+            "java.awt.event.KeyAdapter",
+            "java.awt.event.MouseAdapter",
+            "java.awt.event.WindowAdapter",
+            "java.beans.PropertyChangeListener",
+            "java.lang.annotation.Annotation",
+            "java.lang.ref.SoftReference",
+            "java.lang.ref.WeakReference",
+            "java.lang.reflect.InvocationHandler",
+            "java.nio.channels.CompletionHandler",
+            "java.nio.channels.ReadableByteChannel",
+            "java.nio.channels.SeekableByteChannel",
+            "java.nio.channels.WritableByteChannel",
+            "java.security.Principal",
+            "java.security.PrivilegedAction",
+            "java.security.PrivilegedExceptionAction",
+            "java.security.cert.CertificateException",
+            "java.sql.Connection",
+            "java.sql.Driver",
+            "java.sql.SQLException",
+            "java.text.Format",
+            "java.time.temporal.Temporal",
+            "java.time.temporal.TemporalAccessor",
+            "java.time.temporal.TemporalAdjuster",
+            "java.time.temporal.TemporalQuery",
+            "java.util.concurrent.locks.AbstractQueuedSynchronizer",
+            "java.util.concurrent.locks.Lock",
+            "java.util.concurrent.locks.ReadWriteLock",
+            "java.util.logging.Filter",
+            "java.util.logging.Formatter",
+            "java.util.logging.Handler",
+            "java.util.logging.StreamHandler",
+            "java.util.zip.GZIPInputStream",
+            "java.util.zip.GZIPOutputStream",
+            "java.util.zip.ZipInputStream",
+            "java.util.zip.ZipOutputStream",
+            "javax.annotation.processing.AbstractProcessor",
+            "javax.net.ssl.HostnameVerifier",
+            "javax.net.ssl.SSLSocketFactory",
+            "javax.net.ssl.X509ExtendedTrustManager",
+            "javax.net.ssl.X509TrustManager",
+            "javax.security.auth.callback.CallbackHandler",
+            "javax.sql.DataSource",
+            "org.xml.sax.helpers.DefaultHandler");
+
     record Jar(String group, String artifact, String version, String sha256, boolean older) {
         String file() {
             return artifact + "-" + version + ".jar";
@@ -94,10 +170,11 @@ public class Generate {
     public static void main(String[] args) throws Exception {
         if (args.length == 3 && args[0].equals("fetch")) {
             fetch(pins(Path.of(args[1])), Path.of(args[2]));
-        } else if (args.length == 5 && args[0].equals("write")) {
+        } else if (args.length == 6 && args[0].equals("write")) {
             write(pins(Path.of(args[1])), Path.of(args[2]), Path.of(args[3]), Path.of(args[4]));
+            writeJdk(Path.of(args[5]));
         } else {
-            throw new IllegalArgumentException("fetch PINS JARS | write PINS JARS DEFAULTS LIBRARIES");
+            throw new IllegalArgumentException("fetch PINS JARS | write PINS JARS DEFAULTS LIBRARIES JDK");
         }
     }
 
@@ -548,6 +625,328 @@ public class Generate {
             out.append("            ],\n        ),\n");
         }
         out.append("    ]\n}\n");
+        return out.toString();
+    }
+
+    // Reading the JDK this runs on, which is the pinned image's.
+
+    static void writeJdk(Path file) throws Exception {
+        Files.writeString(file, between(Files.readString(file), "the JDK", jdk()));
+    }
+
+    /** Whether code outside the JDK can name the type. */
+    static boolean nameable(Class<?> type) {
+        for (Class<?> at = type; at != null; at = at.getDeclaringClass()) {
+            if (!Modifier.isPublic(at.getModifiers())) return false;
+        }
+        return type.getCanonicalName() != null
+                && !type.isSynthetic()
+                && type.getModule().isExported(type.getPackageName());
+    }
+
+    /** The public types of a package of `java.base`, member types with them, by their name in source. */
+    static Map<String, Class<?>> jdkTypes(String name) throws Exception {
+        Path dir = FileSystems.getFileSystem(URI.create("jrt:/"))
+                .getPath("modules", "java.base", name.replace('.', '/'));
+        List<String> files;
+        try (Stream<Path> listed = Files.list(dir)) {
+            files = listed.map(path -> path.getFileName().toString())
+                    .filter(found -> found.endsWith(".class") && !found.contains("-"))
+                    .sorted()
+                    .toList();
+        }
+        Map<String, Class<?>> out = new TreeMap<>();
+        for (String found : files) {
+            Class<?> type = Class.forName(
+                    name + "." + found.substring(0, found.length() - ".class".length()),
+                    false,
+                    ClassLoader.getPlatformClassLoader());
+            if (nameable(type)) out.put(type.getCanonicalName(), type);
+        }
+        if (out.isEmpty()) throw new IOException("the JDK has no types in " + name);
+        return out;
+    }
+
+    /** All that a type also is, the nearest first, without `Object`. */
+    static List<Class<?>> supertypes(Class<?> type) {
+        LinkedHashSet<Class<?>> seen = new LinkedHashSet<>();
+        ArrayDeque<Class<?>> next = new ArrayDeque<>(List.of(type));
+        while (!next.isEmpty()) {
+            Class<?> at = next.remove();
+            List<Class<?>> ups = new ArrayList<>();
+            if (at.getSuperclass() != null) ups.add(at.getSuperclass());
+            ups.addAll(List.of(at.getInterfaces()));
+            for (Class<?> up : ups) {
+                if (up != Object.class && seen.add(up)) next.add(up);
+            }
+        }
+        return new ArrayList<>(seen);
+    }
+
+    /**
+     * The member types that code below the type sees, by their simple name: those it declares, and
+     * those it takes over that none nearer hides.
+     */
+    static Map<String, Class<?>> memberTypes(Class<?> type) {
+        List<Class<?>> line = new ArrayList<>(List.of(type));
+        line.addAll(supertypes(type));
+        Map<String, Class<?>> out = new TreeMap<>();
+        for (Class<?> at : line) {
+            for (Class<?> member : at.getDeclaredClasses()) {
+                int found = member.getModifiers();
+                if (!member.isSynthetic() && (Modifier.isPublic(found) || Modifier.isProtected(found))) {
+                    out.putIfAbsent(member.getSimpleName(), member);
+                }
+            }
+        }
+        return out;
+    }
+
+    /** The names a member type also goes by, through a type below the one that declares it. */
+    static Map<Class<?>, TreeSet<String>> otherNames(List<Class<?>> types) {
+        Map<Class<?>, TreeSet<String>> out = new LinkedHashMap<>();
+        for (Class<?> type : types) {
+            memberTypes(type).forEach((simple, member) -> {
+                String through = type.getCanonicalName() + "." + simple;
+                if (!through.equals(member.getCanonicalName())) {
+                    out.computeIfAbsent(member, key -> new TreeSet<>()).add(through);
+                }
+            });
+        }
+        return out;
+    }
+
+    static boolean ofObject(Method method) {
+        try {
+            Object.class.getMethod(method.getName(), method.getParameterTypes());
+            return true;
+        } catch (NoSuchMethodException none) {
+            return false;
+        }
+    }
+
+    /**
+     * Whether a function written in place may be one of the type: an interface with one abstract
+     * method. Methods are told apart by name and number of parameters only, which takes more
+     * interfaces for such a one rather than fewer.
+     */
+    static boolean mayBeFunction(Class<?> type) {
+        if (!type.isInterface() || type.isSealed()) return false;
+        TreeSet<String> wanted = new TreeSet<>();
+        for (Method method : type.getMethods()) {
+            if (!Modifier.isAbstract(method.getModifiers()) || method.isBridge() || ofObject(method)) continue;
+            wanted.add(method.getName() + " " + method.getParameterCount());
+        }
+        return wanted.size() == 1;
+    }
+
+    /** Whether nothing but the type itself is one. */
+    static boolean isFinal(Class<?> type) {
+        return Modifier.isFinal(type.getModifiers()) || type.isEnum() || type.isRecord();
+    }
+
+    /**
+     * Whether code outside the JDK can take the type over, by saying so or as every enum, record and
+     * annotation does.
+     */
+    static boolean takenOver(Class<?> type) {
+        if (type == Enum.class || type == Record.class) return true;
+        if (type.isAnnotation() || type.isSealed() || isFinal(type)) return false;
+        if (type.isInterface()) return true;
+        for (Constructor<?> made : type.getDeclaredConstructors()) {
+            if (seenBelow(made.getModifiers())) return true;
+        }
+        return false;
+    }
+
+    static boolean seenBelow(int modifiers) {
+        return Modifier.isPublic(modifiers) || Modifier.isProtected(modifiers);
+    }
+
+    /**
+     * The names of the methods and fields that code below the type reaches without saying where they
+     * are. Those of `Object` are left to the list of what every value has.
+     */
+    static TreeSet<String> memberNames(Class<?> type) {
+        List<Class<?>> line = new ArrayList<>(List.of(type));
+        line.addAll(supertypes(type));
+        TreeSet<String> out = new TreeSet<>();
+        for (Class<?> at : line) {
+            if (at == Object.class) continue;
+            List<Member> members = new ArrayList<>(List.of(at.getDeclaredFields()));
+            for (Method method : at.getDeclaredMethods()) {
+                // A static method of an interface is not taken over.
+                if (!at.isInterface() || !Modifier.isStatic(method.getModifiers())) members.add(method);
+            }
+            for (Member member : members) {
+                if (!member.isSynthetic() && seenBelow(member.getModifiers())) out.add(member.getName());
+            }
+        }
+        return out;
+    }
+
+    /** What every value has, as the calls a subtype of nothing else makes. */
+    static TreeSet<String> objectNames() {
+        TreeSet<String> out = new TreeSet<>();
+        for (Method method : Object.class.getDeclaredMethods()) {
+            if (seenBelow(method.getModifiers())) out.add(method.getName());
+        }
+        return out;
+    }
+
+    /** The lines of the words as a list in Blood, on one line where there is only one. */
+    static String list(Iterable<String> words, String indent) {
+        List<String> lines = wrap(words, 100);
+        if (lines.size() < 2) return "[" + (lines.isEmpty() ? "" : '"' + lines.get(0) + '"') + "]";
+        StringBuilder out = new StringBuilder("[\n");
+        for (String line : lines) out.append(indent).append("    \"").append(line).append("\",\n");
+        return out.append(indent).append(']').toString();
+    }
+
+    static void declaring(StringBuilder out, String under, Iterable<String> names) {
+        out.append("    jdk_declared(mut out, \"").append(under).append("\", ")
+                .append(list(names, "    ")).append(")\n");
+    }
+
+    /** The member types of one type, where it has any. */
+    static void members(StringBuilder out, Class<?> type) {
+        Set<String> inside = memberTypes(type).keySet();
+        if (!inside.isEmpty()) declaring(out, type.getCanonicalName(), inside);
+    }
+
+    /** One call of `helper` for each line of the words, which are under one name. */
+    static void words(StringBuilder out, String helper, String under, List<String> words) {
+        for (String line : wrap(words, 100)) {
+            out.append("    ").append(helper).append("(mut out, \"").append(under).append("\", \"")
+                    .append(line).append("\")\n");
+        }
+    }
+
+    static void function(StringBuilder out, String doc, String name, String of, CharSequence body) {
+        out.append(doc);
+        out.append("priv fn ").append(name).append("() -> Vec<").append(of).append("> {\n");
+        out.append("    let out: Vec<").append(of).append("> = []\n");
+        out.append(body);
+        out.append("    out\n}\n");
+    }
+
+    static String jdk() throws Exception {
+        StringBuilder lang = new StringBuilder();
+        StringBuilder closed = new StringBuilder();
+        StringBuilder last = new StringBuilder();
+        StringBuilder members = new StringBuilder();
+        StringBuilder wider = new StringBuilder();
+        StringBuilder declared = new StringBuilder();
+        // By the member names, the types that have just these.
+        Map<List<String>, List<String>> answering = new LinkedHashMap<>();
+        Map<String, Class<?>> open = new TreeMap<>();
+        List<String> parts = new ArrayList<>();
+        Map<String, Map<String, Class<?>>> packages = new LinkedHashMap<>();
+        for (String name : JDK_PACKAGES) packages.put(name, jdkTypes(name));
+        Map<Class<?>, TreeSet<String>> otherNames = otherNames(
+                packages.values().stream().flatMap(types -> types.values().stream()).toList());
+        for (Map.Entry<String, Map<String, Class<?>>> found : packages.entrySet()) {
+            String name = found.getKey();
+            Map<String, Class<?>> types = found.getValue();
+            List<String> top = new ArrayList<>();
+            List<String> alone = new ArrayList<>();
+            List<String> ended = new ArrayList<>();
+            StringBuilder rows = new StringBuilder();
+            for (Map.Entry<String, Class<?>> entry : types.entrySet()) {
+                String full = entry.getKey();
+                String within = full.substring(name.length() + 1);
+                Class<?> type = entry.getValue();
+                if (type.getDeclaringClass() == null) top.add(within);
+                members(members, type);
+                if (takenOver(type)) open.put(full, type);
+                // No value in a signature is an annotation.
+                if (type.isAnnotation()) continue;
+                // `Object` stays out, as a function written in place is one.
+                if (!mayBeFunction(type) && type != Object.class) alone.add(within);
+                if (isFinal(type)) ended.add(within);
+                List<Class<?>> ups = supertypes(type).stream().filter(Generate::nameable).toList();
+                List<String> also = new ArrayList<>(ups.stream().map(Class::getCanonicalName).toList());
+                // What is final is told apart from every declared type that its row does not name.
+                if (isFinal(type)) {
+                    for (Class<?> up : ups) also.addAll(otherNames.getOrDefault(up, new TreeSet<>()));
+                }
+                if (!also.isEmpty()) {
+                    rows.append("    jdk_row(mut out, \"").append(full).append(' ')
+                            .append(String.join(" ", also)).append("\")\n");
+                }
+            }
+            if (name.equals("java.lang")) words(lang, "jdk_named", name, top);
+            declaring(declared, name, top);
+            words(closed, "jdk_words", name, alone);
+            words(last, "jdk_words", name, ended);
+            String part = "jdk_wider_" + name.replace('.', '_');
+            parts.add(part);
+            wider.append("\npriv fn ").append(part).append("(mut out: Vec<aleph.core.Wider>) {\n")
+                    .append(rows).append("}\n");
+        }
+
+        for (String full : JDK_TAKEN_OVER) {
+            Class<?> type = Class.forName(full, false, ClassLoader.getPlatformClassLoader());
+            if (!takenOver(type) || JDK_PACKAGES.contains(type.getPackageName())) {
+                throw new IOException(full + " does not belong in the list of types taken over");
+            }
+            members(members, type);
+            open.put(full, type);
+        }
+        open.forEach((full, type) -> answering
+                .computeIfAbsent(List.copyOf(memberNames(type)), key -> new ArrayList<>())
+                .add(full));
+        // A type taken over that has no member type is told to have none. Without the row, a type
+        // named below it could be one it brought, and no name of an outer type would be certain.
+        open.forEach((full, type) -> {
+            if (memberTypes(type).isEmpty()) declaring(members, full, List.of());
+        });
+
+        StringBuilder out = new StringBuilder();
+        out.append("// Java ").append(Runtime.version()).append(", of the packages ")
+                .append(String.join(", ", JDK_PACKAGES)).append(".\n\n");
+        function(out, "/// The types that need no import: the public top-level types of `java.lang`.\n",
+                "jdk_lang_types", "aleph.core.Named", lang);
+        out.append('\n');
+        function(out, "/// The types of the listed packages whose supertypes `jdk_wider` holds in full and that a function\n"
+                        + "/// written in place never is: two different ones never match beyond what is listed there. Classes,\n"
+                        + "/// final or not, and interfaces that have no abstract method or several. `java.lang.Object` is\n"
+                        + "/// not among them: a function written in place is one.\n",
+                "jdk_closed", "str", closed);
+        out.append('\n');
+        function(out, "/// Those of them that nothing else is: final classes, records and enums.\n",
+                "jdk_final_types", "str", last);
+        out.append('\n');
+        function(out, "/// The public types that each listed package declares. Among `declares`, they also make such a name\n"
+                        + "/// certain under an import of the package on demand.\n",
+                "jdk_package_types", "aleph.core.DeclaredTypes", declared);
+        out.append('\n');
+        function(out, "/// The member types that code below a type sees, declared there or taken over, under that type's\n"
+                        + "/// name: for the types of the listed packages and for those that are commonly taken over. A type\n"
+                        + "/// that may be taken over and has none has a row without names.\n",
+                "jdk_member_types", "aleph.core.DeclaredTypes", members);
+        out.append('\n');
+        StringBuilder onAny = new StringBuilder();
+        words(onAny, "jdk_named", "java.lang.Object", new ArrayList<>(objectNames()));
+        function(out, "/// The methods of `java.lang.Object`, which every value has. The rows of `jdk_answers` leave\n"
+                        + "/// them out, so the library that takes those rows has these as what every value answers to.\n",
+                "jdk_on_any", "aleph.core.Named", onAny);
+        out.append('\n');
+        StringBuilder answers = new StringBuilder();
+        answering.forEach((names, types) -> answers.append("    jdk_answering(\n        mut out,\n        ")
+                .append(list(types, "        ")).append(",\n        ")
+                .append(list(names, "        ")).append(",\n    )\n"));
+        function(out, "/// For each type that code outside the JDK may take over, every method and field name that code\n"
+                        + "/// below it reaches without saying where it is, but for those of `Object`. Types with the same\n"
+                        + "/// names are written together. A type that has no row is not known by its names.\n",
+                "jdk_answers", "aleph.core.Answers", answers);
+        out.append('\n');
+        StringBuilder calls = new StringBuilder();
+        for (String part : parts) calls.append("    ").append(part).append("(mut out)\n");
+        function(out, "/// All that each type of the listed packages also is, `java.lang.Object` apart. A type with no row\n"
+                        + "/// is nothing else.\n",
+                "jdk_wider", "aleph.core.Wider", calls);
+        out.append(wider);
         return out.toString();
     }
 }

@@ -25,3 +25,41 @@ test "what one declaration may have of parameters and companions is bounded" {
     assert table.symbols[0].companions.len() == MAX_COMPANIONS
     assert table.symbols[0].type_parameters.len() == MAX_PARAMETERS
 }
+
+test "what a term says of a call and of a plain name is kept for a head and for a body" {
+    let a = toy_file("a.toy", "shop", [("toy.value", .None, "size")])
+    let label = toy_term(mut a, .Member, "SMALL", .None, 0)
+    a.terms[label].or_plain = true
+    let made = toy_term(mut a, .Call, "Order", .Some(label), 0)
+    if a.terms[made].call is .Some(call) {
+        let shape = call.clone()
+        shape.meant = .Type
+        a.terms[made].call = .Some(shape)
+    }
+    a.shapes[0].body = .Some(made)
+    let done = assemble(toy_plugins(), [], [], [a.clone()])
+    let table = Table.new([])
+    let _ = table.add(a, aleph.core.categories_of(toy_plugins()), done.elements, done.files[0])
+    let _ = table.load(a, 0)
+    // Once from the head, once from the file as it is resolved.
+    let labels: u64 = 0
+    let calls: u64 = 0
+    for term in table.terms {
+        if term.or_plain { labels += 1 }
+        if term.call is .Some(call) {
+            if call.meant == .Type { calls += 1 }
+        }
+    }
+    assert labels == 2 && calls == 2
+}
+
+test "the rows of a library are ready once a file of its language is there, and no sooner" {
+    let files = [strict_file("a.strict", "shop", [])]
+    let done = assemble(toy_plugins(), [], [], files.clone())
+    let table = Table.new([aleph.core.Library.empty("toy.file"), strict_library()])
+    assert table.wider.len() == 0 && table.closed.len() == 0
+    let _ = table.add(files[0], aleph.core.categories_of(toy_plugins()), done.elements, done.files[0])
+    assert table.wider.contains("1 base.Integer base.Number") && !table.wider.contains("0 base.Integer base.Number")
+    assert table.closed.contains("1 int") && table.final_types.contains("1 base.String")
+    assert !table.final_types.contains("1 int")
+}

@@ -1,0 +1,172 @@
+/// Java beside Kotlin in one repository: one layout on the JVM platform, and a name of Kotlin means
+/// what a Java file declares.
+namespace aleph.plugins
+
+priv const JVM_CORPUS: str = "pkg/aleph/lang"
+
+/// A file of a language's corpus, read as if it were written at the path.
+priv fn jvm_file(mut tools: Shipped, language: str, file: str, path: str) -> Outlined needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let corpus = "$JVM_CORPUS/$language/testdata"
+    let source = std.sys.Fs.read("$corpus/corpus/$file")?
+    let stream = std.sys.Fs.read("$corpus/golden/header.syntax")?
+    for b in std.sys.Fs.read("$corpus/golden/${file.split(".")[0]}.syntax")? { stream.push(b) }
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, source.len())
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    let done: Vec<aleph.core.SyntaxTree> = []
+    reader.push(stream.view_of(), mut done)?
+    reader.finish()?
+    tools.open(language, language, reader.grammar)?
+    Outlined { language: language.clone(), facts: tools.read(language, language, path, move source, move done.pop()?)? }
+}
+
+/// A Java file in the package that the Kotlin file imports from, with a type of a name it imports.
+priv fn namesake(mut tools: Shipped) -> Outlined needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let out = jvm_file(mut tools, "java", "kinds.java", "app/src/main/java/lib/things/Base.java")?
+    out.facts.declared_namespace = "lib.things"
+    out.facts.declarations[0].name = "Base"
+    out
+}
+
+/// A Java file in the package of the Kotlin file.
+priv fn neighbour(mut tools: Shipped) -> Outlined needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let out = jvm_file(mut tools, "java", "members.java", "app/src/main/java/shop/lookup/Account.java")?
+    out.facts.declared_namespace = "shop.lookup"
+    out
+}
+
+priv struct Together {
+    elements: Vec<aleph.core.Element>,
+    places: Vec<aleph.core.FilePlace>,
+    /// The files, as their languages read them.
+    files: Vec<aleph.core.FileFacts>,
+    /// What the first file's names were told to mean.
+    rows: Vec<str>,
+    /// The dependencies those names state.
+    stated: Vec<aleph.core.Dependency>,
+}
+
+/// The files put together and the first one's names resolved, with everything checked.
+priv fn put_together(files: Vec<Outlined>, move tools: Shipped) -> Together {
+    let texts: Vec<ProjectText> = [ProjectText { path: "settings.gradle.kts", text: "include(\":app\")" }]
+    let outlines: Vec<Outlined> = []
+    let facts: Vec<aleph.core.FileFacts> = []
+    for f in files {
+        assert aleph.core.check_file(all(), f.facts) == []
+        facts.push(f.facts.clone())
+        outlines.push(Outlined { language: f.language.clone(), facts: aleph.core.outline(f.facts.clone()) })
+    }
+    let (joined, assembly) = join(mut tools, move texts, ["app/build.gradle.kts"], move outlines)
+    let elements = assembly.elements.clone()
+    let linked = joined.resolve(mut tools, 0, files[0].facts)
+    for e in linked.added { elements.push(e.clone()) }
+    assert aleph.core.check_revision(all(), elements) == []
+    let rows = resolution_rows(facts[0], elements, linked.resolution)
+    let places: Vec<aleph.core.FilePlace> = []
+    for p in assembly.files {
+        places.push(aleph.core.FilePlace { file: p.file, declarations: p.declarations.clone() })
+    }
+    let stated = aleph.core.dependencies(
+        facts[0], places[0].file ?? 0, places[0].declarations, linked.resolution,
+    )
+    Together { elements, places, files: facts, rows, stated }
+}
+
+priv fn kotlin_alone() -> Together needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let tools = Shipped.new()
+    let files: Vec<Outlined> = [jvm_file(mut tools, "kotlin", "lookup.kt", "app/src/main/kotlin/shop/lookup.kt")?]
+    put_together(files, move tools)
+}
+
+priv fn both() -> Together needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let tools = Shipped.new()
+    let files: Vec<Outlined> = [
+        jvm_file(mut tools, "kotlin", "lookup.kt", "app/src/main/kotlin/shop/lookup.kt")?, namesake(mut tools)?,
+        neighbour(mut tools)?,
+    ]
+    put_together(files, move tools)
+}
+
+test "a Kotlin file's names mean what a Java file declares" {
+    provide { std.sys.SystemFs } {
+        let alone = kotlin_alone()?
+        let beside = both()?
+        assert alone.rows.len() == beside.rows.len()
+        let found: Vec<str> = []
+        let gone: u64 = 0
+        for i in 0..alone.rows.len() {
+            if beside.rows[i] == alone.rows[i] { continue }
+            if beside.rows[i].contains(" Unresolved ") {
+                assert beside.rows[i].contains(" NotFound") || beside.rows[i].contains(" ReceiverUnknown")
+                gone += 1
+            } else {
+                found.push(beside.rows[i].clone())
+            }
+        }
+        assert found == [
+            "3 lib.things.Base Exact imports lib.things.Base Exact", "16 Base Exact extends lib.things.Base Exact",
+        ]
+        // The package is the repository's now: what else is imported from it is declared by no file,
+        // and is no longer taken to be from outside. Nor is what is read through such a name.
+        assert gone == 39
+        assert beside.rows.contains("4 lib.things.Box Unresolved NotFound")
+        assert alone.rows.contains("4 lib.things.Box External imports lib.things.Box Exact")
+    }
+}
+
+test "Java and Kotlin of one package are one package of the JVM" {
+    provide { std.sys.SystemFs } {
+        let done = both()?
+        let found: u64 = 0
+        for e in done.elements {
+            if e.kind == "jvm.package" && e.qualified_name == "shop.lookup" { found += 1 }
+        }
+        assert found == 1
+        // The Kotlin file and the Java one sit in it.
+        let kotlin = done.places[0].file ?? 0
+        let java = done.places[2].file ?? 0
+        assert done.elements[kotlin].parent == done.elements[java].parent
+    }
+}
+
+test "what a Java file declares has fan numbers, and a use from Kotlin counts for it" {
+    provide { std.sys.SystemFs } {
+        let done = both()?
+        let rollup = aleph.core.Rollup.new(all(), done.elements)
+        for i in 0..done.files.len() {
+            rollup.add_references(done.files[i], done.places[i].file ?? 0, done.places[i].declarations)
+        }
+        assert rollup.add_dependencies(done.stated) == []
+        let rolled = rollup.finish()
+        let java: std.BTreeSet<u64> = std.BTreeSet.new()
+        for i in 1..done.places.len() {
+            let _ = java.insert(done.places[i].file ?? 0)
+            for d in done.places[i].declarations { let _ = java.insert(d) }
+        }
+        assert java.len() > 30
+        let used: u64 = 0
+        for i in 0..done.elements.len() {
+            if done.elements[i].kind == "jvm.package" && done.elements[i].qualified_name == "shop.lookup" {
+                assert rolled.weights[i].fan_in is .Some(_) && rolled.weights[i].fan_out is .Some(_)
+            }
+            if !java.contains(i) { continue }
+            assert rolled.weights[i].fan_in is .Some(_) && rolled.weights[i].fan_out is .Some(_)
+            if done.elements[i].qualified_name == "lib.things.Base" && done.elements[i].kind == "java.class" {
+                let fan = rolled.weights[i].fan_in ?? aleph.core.Fan {}
+                assert fan.sure == 1 && fan.possible == 0
+                used += 1
+            }
+        }
+        assert used == 1
+    }
+}

@@ -20,6 +20,17 @@
 2. They press "Show the whole history" from the keyboard.
    - *Expected*: the pairs are back, the address has no period, and the control of the period has the focus.
 
+## Scenario: a period and libraries share the address
+
+1. An administrator opens "Elements" of the last 30 days and switches libraries on, under "Filters".
+   - *Expected*: the address holds both.
+2. They choose "Last 90 days" and reload.
+   - *Expected*: the address still holds both, and both are still chosen.
+3. They go to "Change together", back to "Elements", press "Elements" once more and use the browser's Back.
+   - *Expected*: Back leads to "Change together": pressing the link of the page one is on added no step.
+4. They open the page of a class from the list and press "Copy link".
+   - *Expected*: the address of the page holds both; the copied one says that libraries are shown and has no period.
+
 ## Scenario: a period passes axe in the <scheme> scheme
 
 1. An administrator opens the pairs of the last 30 days, then the two dates, in each colour scheme.

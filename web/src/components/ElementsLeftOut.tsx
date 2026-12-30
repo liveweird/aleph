@@ -29,7 +29,8 @@ export interface Narrowing {
   /** The kinds asked for, by their names. */
   kinds: string[];
   name: string;
-  declared: "own" | "external" | "any";
+  /** Whether libraries are shown. */
+  external: boolean;
   test: "" | "true" | "false";
   origin: ElementOrigin | "";
 }
@@ -47,10 +48,10 @@ const SHOW_LABELS: Record<Show, ParseKeys> = {
  * Where the list leaves out no more than holders of code or test code, the button shows those; where it leaves out
  * anything else, it shows everything. Only what the repository declares being listed needs no button.
  */
-function wayOn({ categories, kinds, name, declared, test, origin }: Narrowing): Show | undefined {
+function wayOn({ categories, kinds, name, test, origin }: Narrowing): Show | undefined {
   const declarations = sameCategories(categories, DECLARATIONS);
   const everyCategory = categories.length === 0 || categories.length === ELEMENT_CATEGORIES.length;
-  const more = [!declarations && !everyCategory, kinds.length, name, declared === "external", test === "true", origin];
+  const more = [!declarations && !everyCategory, kinds.length, name, test === "true", origin];
   if (more.some(Boolean)) return "all";
   if (declarations) return "containers";
   return test === "false" ? "tests" : undefined;
@@ -62,10 +63,9 @@ function wayOn({ categories, kinds, name, declared, test, origin }: Narrowing): 
  */
 export default function ElementsLeftOut({ narrowing, onShow }: { narrowing: Narrowing; onShow: (show: Show) => void }) {
   const { t } = useTranslation();
-  const { categories, kinds, name, declared, test, origin } = narrowing;
+  const { categories, kinds, name, external, test, origin } = narrowing;
   const sentences: string[] = [];
-  if (declared === "own") sentences.push(t("elements.ownOnly"));
-  if (declared === "external") sentences.push(t("elements.leftOut.external"));
+  if (!external) sentences.push(t("elements.ownOnly"));
 
   const narrowed = NARROWED.find((one) => sameCategories(categories, one.categories));
   if (narrowed) {

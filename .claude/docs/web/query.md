@@ -8,6 +8,7 @@ the graph ask with the same query; the list is support, the picture is the answe
 - It stands in the fragment of the address, `#query=<percent-encoded>`, never in `?query=`: a fragment is not sent to the
   server, whose request line a query would not fit. `hooks/useAppliedQuery.ts` reads and writes it; applying and clearing
   are steps Back returns from. A fragment that does not decode, or is over 2,000 UTF-16 units, is no query.
+- Beside it, the address says `external=on` while libraries are shown ([own-and-external](own-and-external.md)).
 - `setSearchParams` drops the fragment. An effect that rebuilds the parameters has to navigate with the hash it read, as
   `useViewFromAddress` of the element list and `useGraphScope` of the graph do.
 - The text being written is stored on the device for each repository (`useQueryDraft`); a query that comes with the
@@ -42,8 +43,10 @@ request that the editor present once the address has followed takes; none is lef
   where it was refused or failed. The request carries no abort signal of the query cache's, since one that is cut off is
   charged in full.
 - An answer that nothing shows is kept for an hour (`ANSWER_KEPT_MS`), so Back costs nothing; a sign-in change clears it.
-- Test code and libraries are off at first and send `test=false` and `external=false`. The two pages store the switches
-  under the same keys, so both show the same elements. How many of the answer they leave out is said.
+- Test code and libraries are off at first and send `test=false` and `external=false`. The two pages store the switch of
+  test code under the same key, and that of libraries is the one of every page
+  ([own-and-external](own-and-external.md)), so both show the same elements. How many of the answer they leave out is
+  said.
 - "The query found N elements." comes from the answer's total. It stands in a region that is there before the answer, so
   it is announced; an empty answer is announced by the same region (`components/AnswerStatus.tsx`).
 - **A query that is wrong in itself shows its explanation and nothing else.** Any other refusal or failure (too broad, too

@@ -15,7 +15,7 @@ export type ElementDependency = components["schemas"]["ElementDependency"];
 export type UnresolvedReference = components["schemas"]["UnresolvedReference"];
 export type UnresolvedReason = components["schemas"]["UnresolvedReason"];
 type ElementPage = components["schemas"]["ElementPage"];
-type ElementDependencyPage = components["schemas"]["ElementDependencyPage"];
+export type ElementDependencyPage = components["schemas"]["ElementDependencyPage"];
 type ElementCommitPage = components["schemas"]["ElementCommitPage"];
 type UnresolvedReferencePage = components["schemas"]["UnresolvedReferencePage"];
 

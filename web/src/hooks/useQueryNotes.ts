@@ -54,8 +54,13 @@ export function useQueryNotes(
     elements.some(
       (element) => element.category === "CALLABLE" && element.kind.startsWith("kotlin.") && element.kind !== "kotlin.function",
     );
-  const none = total
-    ? t("query.none", { unresolved: number(total.unresolved), references: number(total.references) })
-    : t("query.noneUnbound");
-  return { missing, none: constructors ? `${none} ${t("query.constructors")}` : none };
+  const unread = revision.files.withoutReferences;
+  const none = [
+    total && total.references > 0
+      ? t("query.none", { unresolved: number(total.unresolved), references: number(total.references) })
+      : t("query.noneUnbound"),
+    ...(unread > 0 ? [t("indexing.overview.dependenciesMissing", { value: number(unread) })] : []),
+    ...(constructors ? [t("query.constructors")] : []),
+  ];
+  return { missing, none: none.join(" ") };
 }

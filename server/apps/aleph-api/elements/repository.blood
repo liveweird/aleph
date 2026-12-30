@@ -2,7 +2,10 @@
 /// its total and the check that the revision is readable agree.
 namespace aleph_api
 
-priv const ELEMENT_COLUMNS: str = "e.id, e.parent_id, e.name, e.qualified_name, k.name AS kind, e.category, e.is_external AS external, e.is_test, e.origin, e.file_status, f.path, e.size, e.out_exact, e.out_container, e.out_candidate, e.in_exact, e.in_container, e.in_candidate, e.unresolved, e.cognitive, e.cognitive_in_passed, e.fan_in, e.fan_out, e.fan_in_possible, e.fan_out_possible, c.changes, c.recent, c.fixes, c.unknown, c.hotspot, c.reaching, c.recent_reaching, c.reached"
+/// `references_read` of a module or a package is told by its fan-out, which it has when a file inside
+/// it was read for its references. A part of a module has no fan numbers of its own, so there the
+/// packages in it say it. Where every file was read there is nothing to look for.
+priv const ELEMENT_COLUMNS: str = "e.id, e.parent_id, e.name, e.qualified_name, k.name AS kind, e.category, e.is_external AS external, e.is_test, e.origin, e.file_status, f.path, e.size, e.out_exact, e.out_container, e.out_candidate, e.in_exact, e.in_container, e.in_candidate, e.unresolved, e.cognitive, e.cognitive_in_passed, e.fan_in, e.fan_out, e.fan_in_possible, e.fan_out_possible, c.changes, c.recent, c.fixes, c.unknown, c.hotspot, c.reaching, c.recent_reaching, c.reached, CASE WHEN e.is_external THEN NULL WHEN e.file_id IS NOT NULL THEN (SELECT s.references_read FROM files AS s WHERE s.revision_id = e.revision_id AND s.path = f.path) WHEN e.size = 0 THEN NULL WHEN NOT EXISTS (SELECT 1 FROM revision_counts AS n WHERE n.revision_id = e.revision_id AND n.metric = 'files' AND n.key = 'without_references') THEN TRUE WHEN NOT EXISTS (SELECT 1 FROM revision_components AS m WHERE m.revision_id = e.revision_id AND m.component = 'measures') THEN NULL ELSE e.fan_out IS NOT NULL OR EXISTS (SELECT 1 FROM elements AS p WHERE p.revision_id = e.revision_id AND p.parent_id = e.id AND p.fan_out IS NOT NULL) END AS references_read"
 
 /// An element with its kind `k` and the file `f` it is written in.
 priv const ELEMENT_JOINS: str = "JOIN kinds AS k ON k.id = e.kind_id LEFT JOIN elements AS f ON f.revision_id = e.revision_id AND f.id = e.file_id"
@@ -93,6 +96,9 @@ pub struct ElementRecord {
     pub recent_reaching: Option<i64>,
     /// How many others they reached together, where there are any.
     pub reached: Option<i64>,
+    /// Whether what is written in it was read for its references: its file, or a file inside it. None
+    /// for what is declared outside, what holds nothing and where the revision cannot tell.
+    pub references_read: Option<bool>,
 }
 
 pub struct ElementFilter {
@@ -298,15 +304,13 @@ pub struct ElementDetailRecord {
     pub line_end: Option<i64>,
     pub evidence: Option<str>,
     pub refs: i64,
-    /// Of the file it is written in; none when it is written in none.
-    pub references_read: Option<bool>,
     pub key: str,
     /// The key of the file it is written in; none for a file itself and for what is written in none.
     pub file_key: Option<str>,
 }
 
 pub fn element_detail(revision: i64, id: i64) -> ElementDetailRecord needs { sql.Db } fails { sql.Error } {
-    sql"SELECT e.detail, e.visibility, e.abstractness, e.is_mutable, e.is_static, e.line_start, e.line_end, e.evidence, e.refs, s.references_read, e.key, CASE WHEN f.id <> e.id THEN f.key END AS file_key FROM elements AS e LEFT JOIN elements AS f ON f.revision_id = e.revision_id AND f.id = e.file_id LEFT JOIN files AS s ON s.revision_id = f.revision_id AND s.path = f.path WHERE e.revision_id = $revision AND e.id = $id".query_one<ElementDetailRecord>()?
+    sql"SELECT e.detail, e.visibility, e.abstractness, e.is_mutable, e.is_static, e.line_start, e.line_end, e.evidence, e.refs, e.key, CASE WHEN f.id <> e.id THEN f.key END AS file_key FROM elements AS e LEFT JOIN elements AS f ON f.revision_id = e.revision_id AND f.id = e.file_id WHERE e.revision_id = $revision AND e.id = $id".query_one<ElementDetailRecord>()?
 }
 
 @derive(sql.Row)

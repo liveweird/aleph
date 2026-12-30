@@ -1,0 +1,185 @@
+namespace aleph.lang.kotlin
+
+priv fn slot_text(name: str, slot: aleph.core.Outward, mut out: Vec<str>) {
+    match slot {
+        .Usual => {},
+        .Named(given) => out.push("$name=$given"),
+        .Hidden => out.push("$name=-"),
+    }
+}
+
+/// `holder.name what is said of it`, one row for each declaration that says anything.
+priv fn across_rows(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..facts.shapes.len() {
+        let .Some(across) = facts.shapes[i].across else { continue }
+        let holder = if facts.declarations[i].parent is .Some(p) { "${facts.declarations[p].name}." } else { "" }
+        let cells: Vec<str> = []
+        slot_text("name", across.name, mut cells)
+        slot_text("reads", across.reads, mut cells)
+        slot_text("writes", across.writes, mut cells)
+        if across.is_bare { cells.push("bare") }
+        if across.is_lifted { cells.push("lifted") }
+        if across.leaves_out != .Nothing { cells.push("omits=${across.leaves_out}".replace("LeavesOut.", "")) }
+        if across.read_as_value { cells.push("as-value") }
+        if across.passes_content { cells.push("content") }
+        out.push("$holder${facts.declarations[i].name} {${std.text.join(cells, " ")}}")
+    }
+    out
+}
+
+test "every mark in every position is put on the shape of what it marks" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("across_marks")?
+        assert findings(facts) == []
+        assert across_rows(facts) == [
+            // `JvmName` on a function, by its simple and its full names.
+            "plain {name=renamed}", "fullName {name=fully}", "shortName {name=short}",
+            // A constant, an empty text, a template, an escape and a sum show no name.
+            "constant {name=-}", "template {name=-}", "nameless {name=-}", "braced {name=-}", "escaped {name=-}",
+            "added {name=-}",
+            // `JvmSynthetic` hides, a name beside it or not.
+            "hidden {name=-}", "both {name=-}",
+            // A default alone says that all arguments are passed.
+            "defaults {}", "overloaded {omits=FromLast}", "summed {name=sum omits=FromLast}",
+            // `const` and `JvmField`.
+            "WIRE {reads=- writes=- bare}", "field {reads=- writes=- bare}", "targeted {reads=- writes=- bare}",
+            // `lateinit`, which a narrower setter keeps from being a field.
+            "late {bare}", "lateNarrow {writes=-}", "lateInside {bare}",
+            "narrow {writes=-}", "narrowInside {writes=-}",
+            // Names on the accessors, from the property and on the accessor.
+            "renamed {reads=first writes=assign}", "onAccessors {reads=look writes=put}",
+            "onBodies {reads=peek writes=poke}", "ownLine {reads=given}", "sameLine {reads=inline}",
+            "computed {reads=after}", "beside {writes=-}",
+            "silent {reads=- writes=-}", "silentAccessors {reads=- writes=-}",
+            // `silentField` hides a field that nothing sees: it says nothing.
+            "SILENT {reads=- writes=-}", "many {writes=-}", "some {reads=some}", "both2 {reads=-}",
+            // A setter that only its module sees keeps a name that is given to it, a private one does not.
+            "assigned {writes=assignInside}", "assignedInside {writes=assignNarrow}", "assignedPrivately {writes=-}",
+            "Base.lowered {writes=-}",
+            // The properties of an annotation and of a record are read by their own names.
+            "Tag.constructor {omits=All}", "Tag.level {reads=level}", "Tag.isOn {reads=isOn}",
+            "Span.from {reads=from}", "Span.to {reads=upTo}",
+            // What is published keeps its name, though it is `internal`.
+            "Vault.published {name=published}", "Vault.publishedOther {name=other}",
+            "Vault.key {reads=getKey writes=setKey}", "Vault.isOpen {reads=isOpen}",
+            "Vault.isShut {reads=isShut writes=setShut}", "Vault.island {reads=getIsland writes=setIsland}",
+            "Vault.sealedKey {reads=getSealedKey writes=-}", "Vault.openKey {reads=getOpenKey writes=setOpenKey}",
+            "Vault.lateKey {reads=getLateKey writes=setLateKey bare}",
+            // A constant is its field, published or not.
+            "CODE {reads=- writes=- bare}",
+            "Made.constructor {omits=All}", "Partly.constructor {}",
+            "Overloaded.constructor {omits=FromLast}", "Overloaded.b {reads=size}",
+            "Overloaded.c {reads=- writes=- bare}", "Overloaded.d {writes=-}",
+            "Second.constructor {}", "Second.constructor {omits=FromLast}",
+            // `JvmStatic` on a function or a whole property, not on one accessor.
+            "Only.stat {lifted}", "Only.whole {lifted}", "Only.lowered {writes=- lifted}",
+            "Only.ONE {reads=- writes=- bare}", "Only.two {reads=- writes=- bare}", "Only.three {bare}",
+            "Companion.create {lifted}", "Companion.TWO {reads=- writes=- bare}", "Companion.late {bare}",
+            // The companion of an interface hands out no field for `lateinit`.
+            "Companion.ID {reads=- writes=- bare}", "Companion.open {lifted}",
+            // Value classes, not the functions that take them.
+            "Id {content}", "Code {content}", "Old {content}",
+            // A constructor that takes nothing is added, but not to an inner class, not where only the
+            // class sees the one with defaults, and not where one is written.
+            "Inner.constructor {}", "Shut.constructor {}", "Guarded.constructor {omits=All}", "Written.constructor {}",
+            "Level.constructor {}", "After.constructor {omits=All}",
+        ]
+    }
+}
+
+test "a mark counts under the names that mean it in the file, and no others" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("across_names")?
+        assert findings(facts) == []
+        assert across_rows(facts) == [
+            // An alias of the import, and the simple name where nothing else takes it.
+            "aliased {name=alias}", "stillCounts {name=own}",
+            // `JvmSynthetic` is imported from elsewhere, so only the full name counts.
+            "full {name=-}",
+            "imported {omits=FromLast}",
+            // `PublishedApi` is imported from elsewhere too.
+            "reallyPublished {name=reallyPublished}",
+            // `JvmField` is declared here and `JvmStatic` is another import's name: `declared` and
+            // `otherStatic` say nothing, and neither does another package's `JvmName`.
+            "Held.aliasedStatic {lifted}", "Held.qualified {lifted}", "Held.wholeStatic {lifted}",
+        ]
+    }
+}
+
+test "the class of a file is named after it, whatever characters its name has" {
+    provide { std.sys.SystemFs } {
+        for (path, holder) in [
+            ("a/b/orders.kt", "OrdersKt"), ("Orders.kt", "OrdersKt"), ("src/my-orders.kt", "My_ordersKt"),
+            ("orders.test.kt", "Orders_testKt"), ("1st.kt", "_1stKt"), ("_x.kt", "_xKt"), ("a b$$c.kt", "A_b_cKt"),
+            ("zażółć.kt", "ZażółćKt"), ("build.gradle.kts", ""),
+        ] {
+            assert "$path: ${sample_at("across_marks", path)?.holder_name}" == "$path: $holder"
+        }
+    }
+}
+
+test "a file has a holder only where another language could reach something through it" {
+    provide { std.sys.SystemFs } {
+        for (name, holder) in [
+            // `@file:JvmName`, also over what a path would give.
+            ("across_names", "Tools"),
+            // A top-level property alone, an extension one too.
+            ("across_member", "Across_memberKt"),
+            // Several files make the class, the class is synthetic, its name is not shown.
+            ("across_parts", ""), ("across_synthetic", ""), ("across_unnamed", ""),
+            // Only expected here: the file with the actual ones has the class.
+            ("across_expected", ""),
+            // Types and an alias only.
+            ("across_types", ""),
+        ] {
+            let facts = sample(name)?
+            assert findings(facts) == []
+            assert "$name: ${facts.holder_name}" == "$name: $holder"
+        }
+    }
+}
+
+test "a file without marks or defaults says nothing of another language" {
+    provide { std.sys.SystemFs } {
+        for name in ["across_types", "branches"] {
+            let facts = sample(name)?
+            assert facts.shapes.len() > 0
+            assert across_rows(facts) == []
+        }
+    }
+}
+
+test "what another language reaches survives the outline" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("across_marks")?
+        let rows = across_rows(facts)
+        let holder = facts.holder_name.clone()
+        let kept = aleph.core.outline(move facts)
+        assert across_rows(kept) == rows && kept.holder_name == holder && holder == "Across_marksKt"
+    }
+}
+
+test "a property with an annotation on the line before its getter is read with the getter" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("across_marks")?
+        let found = rows(facts)
+        // The lines of the getter are the property's.
+        assert found.contains("97-99 property plainOwnLine : Int <  [Public Final Val Static]")
+        // What the getter reads is the property's too.
+        assert reference_rows(facts).contains("99 Value reads length <plainOwnLine> Member:length(Name:WIRE)")
+    }
+}
+
+test "reading, assigning and updating a value may be a call in another language" {
+    provide { std.sys.SystemFs } {
+        let seen: std.BTreeSet<str> = std.BTreeSet.new()
+        for r in sample("dependencies")?.references {
+            let value = r.use_as is .Value | .Write | .Update
+            assert "${r.name} ${r.across_kind}" == "${r.name} ${if value { "kotlin.calls" } else { "" }}"
+            assert r.across_write_kind == ""
+            if value { let _ = seen.insert("${r.use_as}") }
+        }
+        assert seen.len() == 3
+    }
+}

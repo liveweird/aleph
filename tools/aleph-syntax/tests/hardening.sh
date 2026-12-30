@@ -32,8 +32,13 @@ case $(uname -m) in
     *) fail "unknown architecture" ;;
 esac
 compiles=$(readelf -p .GCC.command.line "$parser" | grep 'clang')
-# tree-sitter, the grammar's two files and the six of ours.
-[ "$(printf '%s\n' "$compiles" | wc -l | tr -d ' ')" = 9 ] || fail "want 9 recorded compiles: $compiles"
+# tree-sitter, the grammar's files and the six of ours. A grammar has a parser and, all but Java's, a
+# scanner.
+case $(basename "$parser") in
+    parse-java) want=8 ;;
+    *) want=9 ;;
+esac
+[ "$(printf '%s\n' "$compiles" | wc -l | tr -d ' ')" = "$want" ] || fail "want $want recorded compiles: $compiles"
 ok
 # The record writes `-D NAME` in two words.
 for flag in '-D _FORTIFY_SOURCE=3' -fPIE -fstack-protector-strong -fstack-clash-protection -ftrivial-auto-var-init=zero \

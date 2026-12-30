@@ -174,6 +174,20 @@ describe("Repository overview", () => {
     expect(section("Dependencies")).toHaveTextContent("references were not read: 3.");
   });
 
+  test("does not say that there are none, or 0, where the references of no file were read", async () => {
+    const none = { references: 0, exact: 0, container: 0, candidate: 0, external: 0, prefix: 0, unresolved: 0, notFound: 0, receiverUnknown: 0, tooMany: 0 };
+    const files = { indexed: 12, syntaxErrors: 0, skipped: 0, noLanguage: 0, withoutReferences: 12 };
+    stubApi({
+      revision: () => jsonResponse(200, revisionResponse({ files, dependencies: [], resolution: { total: none, byKind: [] } })),
+    });
+    renderPage();
+    await screen.findByRole("heading", { level: 3, name: "References" });
+    expect(section("Dependencies")).toHaveTextContent("references were not read: 12.");
+    expect(section("Dependencies")).not.toHaveTextContent("No dependencies were found");
+    expect(section("References")).toHaveTextContent("Not measured: the references of no file were read.");
+    expect(section("References")).not.toHaveTextContent("Exact");
+  });
+
   test("says nothing of missing references when every file had them read", async () => {
     stubApi();
     renderPage();

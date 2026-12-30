@@ -147,6 +147,47 @@ priv fn unindexed_probes(revision: i64) -> str needs { sql.Db } fails { sql.Erro
     std.text.join(found, "\n")
 }
 
+/// `referencesRead` of each element: `+`, `-`, or `?` where nothing is said.
+priv fn said_read(revision: i64, ids: [i64]) -> str needs { sql.Db } fails { sql.Error } {
+    let said = ""
+    for id in ids {
+        let .Some(element) = find_element(revision, id)? else { continue }
+        said.push(match element.references_read { .Some(true) => "+", .Some(false) => "-", .None => "?" })
+    }
+    said
+}
+
+@tag("db")
+test "an element says whether its references were read: by its file, or by what a module or package holds" {
+    let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }
+    let .Some(config) = aleph.store.pool_config("${url}&options=-c%20search_path%3Dt_element_references") else { assert false; return }
+    provide { std.sys.Host, sql.pg.Open(config) } {
+        fresh_schema("t_element_references")?
+        let admin = insert_admin("Admin", "admin@example.test", "unused", false)?
+        let repository = job_target("one", admin)?
+        let revision = seeded_revision(repository, admin, "READY", true)?
+        seed_sample(revision)?
+        // app, its source set and package; core, its package `bank` whose one file was not read, its
+        // test source set and package; both files and a declaration of each; an external module.
+        let asked: [i64; 12] = [0, 1, 2, 12, 13, 20, 21, 3, 14, 5, 15, 24]
+        // No count of files left out: all were read, but for what a file says of itself.
+        assert said_read(revision, asked)? == "++++++++-+-?"
+        let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) VALUES ($revision, 'files', 'without_references', 1)".exec()?
+        // An index of before the fan numbers cannot tell.
+        assert said_read(revision, asked)? == "???????+-+-?"
+        let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, 'measures', '1')".exec()?
+        // What has a level of its own has the number; the two source sets are parts of their modules.
+        let _ = sql"UPDATE elements SET fan_out = 0 WHERE revision_id = $revision AND id IN (0, 2, 3, 12, 21, 22)".exec()?
+        assert said_read(revision, asked)? == "++++-+++-+-?"
+        // A source set with nothing but such a package, and one that holds nothing.
+        let _ = sql"UPDATE elements SET fan_out = NULL WHERE revision_id = $revision AND id = 21".exec()?
+        assert said_read(revision, [20])? == "-"
+        let _ = sql"UPDATE elements SET size = 0 WHERE revision_id = $revision AND id = 20".exec()?
+        assert said_read(revision, [20])? == "?"
+        sql.exec_script("DROP SCHEMA t_element_references CASCADE")?
+    }
+}
+
 @tag("db")
 test "an element is found by its keys with one probe of the identity index, with statistics or without" {
     let url: str = provide { std.sys.SystemEnv } { std.sys.Env.var("DATABASE_URL") ?? "" }

@@ -7,6 +7,7 @@ import type { Revision } from "../api/revisions";
 import { useKinds } from "../hooks/useKinds";
 import type { ElementSortField, Measured } from "../utils/elementViews";
 import { formatCount, formatDecimal } from "../utils/format";
+import { referencesKnown } from "../utils/measures";
 import CertainCount from "./CertainCount";
 import ColumnHelp from "./ColumnHelp";
 import DataTable from "./DataTable";
@@ -24,6 +25,7 @@ function ElementRow({
   reach,
   inPeriod,
   bound,
+  read,
   resolved,
   onOpen,
 }: {
@@ -34,6 +36,8 @@ function ElementRow({
   /** Whether the changes are those of a period, where nothing fades and so there is one number of each. */
   inPeriod: boolean;
   bound: boolean | undefined;
+  /** False where nothing found is not none: the references of what the element is written in were not read. */
+  read: boolean;
   resolved: boolean | undefined;
   onOpen: (elementId: number) => void;
 }) {
@@ -73,11 +77,11 @@ function ElementRow({
       </Table.Td>
       <Table.Td>{complexity ? <Score score={complexity} /> : notMeasured}</Table.Td>
       <Table.Td>
-        {places && <CertainCount totals={element.usedBy} computed={bound} />}
+        {places && <CertainCount totals={element.usedBy} computed={bound} read={read} />}
         {!places && (fan ? counterparts(fan.fanIn, fan.possibleFanIn) : notMeasured)}
       </Table.Td>
       <Table.Td>
-        {places && <CertainCount totals={element.dependsOn} computed={bound} />}
+        {places && <CertainCount totals={element.dependsOn} computed={bound} read={read} />}
         {!places && (fan ? counterparts(fan.fanOut, fan.possibleFanOut) : notMeasured)}
       </Table.Td>
       {reach && (
@@ -102,9 +106,9 @@ function ElementRow({
         <Table.Td>{changes ? formatDecimal(changes.recent, i18n.resolvedLanguage) : notMeasured}</Table.Td>
       )}
       <Table.Td>
-        {resolved === false && element.unresolved === 0 ? (
+        {element.unresolved === 0 && (resolved === false || !read) ? (
           <Text size="sm" c="dimmed">
-            {t("indexing.notComputed")}
+            {t(resolved === false ? "indexing.notComputed" : "indexing.files.notRead")}
           </Text>
         ) : (
           formatCount(element.unresolved, i18n.resolvedLanguage)
@@ -190,6 +194,7 @@ export default function ElementTable({
           reach={reach}
           inPeriod={inPeriod}
           bound={bound}
+          read={referencesKnown(element)}
           resolved={resolved}
           onOpen={onOpen}
         />

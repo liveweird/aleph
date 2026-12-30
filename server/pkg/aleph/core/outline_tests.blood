@@ -32,6 +32,40 @@ test "an outline keeps what the heads reach, moved to its new places, and nothin
     assert kept.shapes[0].result == .Some(1) && kept.shapes[0].body is .None && kept.shapes[1].body == .Some(1)
 }
 
+test "an outline keeps what the second pass needs of imports, heads and calls" {
+    let facts = bound_facts()
+    facts.imports = [Import { path: ["a", "B", "c"], alias: "", is_wildcard: false, line: 1, is_static: true }]
+    let member = Term.empty(.Member, 0)
+    member.of = .Some(1)
+    member.or_plain = true
+    let call = Term.empty(.Call, 0)
+    call.call = .Some(CallShape {
+        count: 1, named: [], has_lambda: false, type_arguments: [], first: .Some(0), result: .None, meant: .Type,
+    })
+    facts.terms = [member, Term.empty(.Name, 0), call]
+    facts.scopes = [Scope { parent: .None, declaration: .None, receiver: .None }]
+    let value = Shape.none()
+    value.body = .Some(2)
+    value.read_by_call = true
+    facts.shapes = [value]
+    let kept = outline(facts)
+    assert kept.imports.len() == 1 && kept.imports[0].is_static
+    assert kept.shapes[0].read_by_call && kept.shapes[0].body == .Some(2)
+    assert kept.terms.len() == 3 && kept.terms[0].or_plain && kept.terms[0].of == .Some(1)
+    assert kept.terms[2].call is .Some(shape) && shape.meant == .Type && shape.first == .Some(0)
+}
+
+test "an outline keeps how another language reaches the file and its declarations" {
+    let facts = bound_facts()
+    facts.holder_name = "Held"
+    let shape = Shape.none()
+    assert shape.across is .None
+    shape.across = .Some(Across { name: .Named("called"), leaves_out: .All })
+    facts.shapes = [shape]
+    let kept = outline(facts)
+    assert kept.holder_name == "Held" && kept.shapes[0].across == .Some(Across { name: .Named("called"), leaves_out: .All })
+}
+
 test "an outline keeps the types of the fields a head writes" {
     let facts = bound_facts()
     facts.types = [outlined("Local", [], 0), outlined("Of", [], 0)]
@@ -41,4 +75,22 @@ test "an outline keeps the types of the fields a head writes" {
     facts.shapes = [alias]
     let kept = outline(facts)
     assert kept.types.len() == 1 && kept.types[0].name == ["Of"] && kept.shapes[0].fields[0].type_ref == .Some(0)
+}
+
+test "an outline keeps the types a made member takes and gives" {
+    let facts = bound_facts()
+    facts.types = [outlined("Local", [], 0), outlined("Of", [], 0), outlined("Gives", [], 0)]
+    facts.scopes = [Scope { parent: .None, declaration: .None, receiver: .None }]
+    let owner = Shape.none()
+    owner.made = [Made {
+        name: "put", of: .None, way: .Inside, is_value: false, is_static: false, visibility: .Public, parameters: [1],
+        result: .Written(2), by: "",
+    }]
+    owner.made_perhaps = ["build"]
+    owner.lists_unwritten = true
+    facts.shapes = [owner]
+    let kept = outline(facts)
+    assert kept.types.len() == 2 && kept.types[0].name == ["Of"] && kept.types[1].name == ["Gives"]
+    assert kept.shapes[0].made[0].parameters == [0] && kept.shapes[0].made[0].result == .Written(1)
+    assert kept.shapes[0].made_perhaps == ["build"] && kept.shapes[0].lists_unwritten
 }

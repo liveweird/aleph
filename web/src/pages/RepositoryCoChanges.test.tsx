@@ -73,7 +73,7 @@ function stubApi(answers: Answers = {}) {
     { match: "/api/v1/revisions/5/elements/7", respond: () => jsonResponse(200, elementDetail()) },
     {
       match: /\/elements\/\d+\/dependencies\?/,
-      respond: () => jsonResponse(200, { items: [], page: 1, pageSize: 20, total: 0 }),
+      respond: () => jsonResponse(200, { items: [], page: 1, pageSize: 20, total: 0, leftOut: { external: 0 } }),
     },
   ]);
   vi.stubGlobal("fetch", api);

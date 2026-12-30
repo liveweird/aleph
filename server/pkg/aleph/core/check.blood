@@ -14,6 +14,8 @@ priv struct Known {
     sets_up: bool,
     /// Its plugin reports constructs of a flow, so what is written in it can be scored.
     scored: bool,
+    /// False for a language that names no kind of dependency: the names in its files are not read.
+    linked: bool,
     holders: Vec<str>,
 }
 
@@ -29,6 +31,7 @@ priv fn known_kinds(plugins: [Plugin]) -> std.BTreeMap<str, Known> {
                 framework: p.role is .Framework,
                 sets_up: k.sets_up,
                 scored: p.flow_roles.len() > 0,
+                linked: !(p.role is .Language) || p.dependency_kinds.len() > 0,
                 holders: copy_of(k.contained_in),
             })
         }
@@ -84,7 +87,81 @@ pub fn check_file(plugins: [Plugin], facts: FileFacts) -> Vec<str> {
         if import.line < 1 || import.line > facts.lines { note(mut problems, "an import is outside the file") }
     }
     check_exports(facts, mut problems)
+    check_across(kinds, facts, mut problems)
+    check_made(facts, mut problems)
     problems
+}
+
+/// A made member has a name, points at what is there, and says which declaration it stands for
+/// exactly where it reads or assigns one.
+priv fn check_made(facts: FileFacts, mut problems: Vec<str>) {
+    for i in 0..facts.shapes.len() {
+        let label = "declaration $i"
+        let count = facts.shapes[i].made.len()
+        if count > MAX_MADE || facts.shapes[i].made_perhaps.len() > MAX_MADE {
+            note(mut problems, "$label lists more made members than a type can")
+        }
+        for name in facts.shapes[i].made_perhaps {
+            if name == "" { note(mut problems, "$label may make a member without a name") }
+        }
+        let types = facts.shapes[i].made_types.len()
+        if types > MAX_MADE || facts.shapes[i].made_constructors.len() > MAX_MADE {
+            note(mut problems, "$label lists more made members than a type can")
+        }
+        for made in facts.shapes[i].made_types {
+            if made.name == "" { note(mut problems, "$label makes a type without a name") }
+        }
+        for m in 0..count {
+            if facts.shapes[i].made[m].name == "" { note(mut problems, "$label makes a member without a name") }
+            let way = facts.shapes[i].made[m].way
+            if facts.shapes[i].made[m].of is .Some(of) {
+                if of >= facts.declarations.len() { note(mut problems, "$label makes a member of no declaration") }
+                if way == .Inside { note(mut problems, "$label makes a member that leads inside and to a declaration") }
+            } else {
+                if way != .Inside { note(mut problems, "$label makes a member that reads or assigns nothing") }
+                if facts.shapes[i].made[m].result == .OfDeclaration {
+                    note(mut problems, "$label makes a member that gives what no declaration does")
+                }
+            }
+            for p in facts.shapes[i].made[m].parameters {
+                if p >= facts.types.len() { note(mut problems, "$label makes a member with no such type") }
+            }
+            if facts.shapes[i].made[m].result is .Written(written) {
+                if written >= facts.types.len() { note(mut problems, "$label makes a member with no such type") }
+            }
+            let held = facts.shapes[i].made[m].within
+            let given: Option<u64> = if facts.shapes[i].made[m].result is .Made(one) { .Some(one) } else { .None }
+            if (held ?? 0) >= types && held is .Some(_) { note(mut problems, "$label makes a member of no made type") }
+            if (given ?? 0) >= types && given is .Some(_) { note(mut problems, "$label makes a member that gives no made type") }
+        }
+    }
+}
+
+/// What says how another language reaches a declaration belongs to some categories only, and a name
+/// that is given is one.
+priv fn check_across(kinds: std.BTreeMap<str, Known>, facts: FileFacts, mut problems: Vec<str>) {
+    let has_top = false
+    for i in 0..facts.declarations.len() {
+        let .Some(known) = kinds.get_view(facts.declarations[i].kind) else { continue }
+        if facts.declarations[i].parent is .None && known.category is .Callable | .Value { has_top = true }
+        if i >= facts.shapes.len() { continue }
+        let .Some(across) = facts.shapes[i].across else { continue }
+        let label = "declaration $i (${facts.declarations[i].kind})"
+        let of_callable = across.name != .Usual || across.leaves_out != .Nothing || across.read_as_value
+        let of_value = across.reads != .Usual || across.writes != .Usual || across.is_bare
+        if (of_callable && !(known.category is .Callable)) || (of_value && !(known.category is .Value))
+            || (across.is_lifted && !(known.category is .Callable | .Value))
+            || (across.passes_content && !(known.category is .Type)) {
+            note(mut problems, "$label is reached in a way that a ${category_word(known.category)} cannot be")
+        }
+        for name in [across.name.clone(), across.reads.clone(), across.writes.clone()] {
+            if name is .Named(given) {
+                if given == "" { note(mut problems, "$label is given no name") }
+            }
+        }
+    }
+    if facts.holder_name != "" && !has_top { note(mut problems, "the file has a holder and nothing for it to hold") }
+    if facts.holder_name.contains(".") { note(mut problems, "the holder of the file is no simple name") }
 }
 
 /// An export is one thing of the file, and only an import can stand for many names.
@@ -142,7 +219,10 @@ priv fn check_references(plugins: [Plugin], facts: FileFacts, mut problems: Vec<
     }
     for i in 0..facts.references.len() {
         let label = "reference $i"
-        for kind in [facts.references[i].kind.clone(), facts.references[i].type_kind.clone(), facts.references[i].value_kind.clone()] {
+        for kind in [
+            facts.references[i].kind.clone(), facts.references[i].type_kind.clone(), facts.references[i].value_kind.clone(),
+            facts.references[i].across_kind.clone(), facts.references[i].across_write_kind.clone(),
+        ] {
             if kind != "" && !kinds.contains(kind) { note(mut problems, "$label has an unknown kind $kind") }
         }
         if facts.references[i].kind == "" { note(mut problems, "$label has no kind") }

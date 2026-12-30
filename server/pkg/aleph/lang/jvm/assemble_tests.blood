@@ -213,3 +213,34 @@ test "what a file that was not read holds as its package is not told" {
     let _ = done.number_in_preorder()
     assert aleph.core.check_revision(unit_plugins(), done.elements) == []
 }
+
+test "a Maven module is known by its name, and keeps a key of its directory" {
+    let poms = [
+        SettingsFile { path: "pom.xml", text: "<project><artifactId>shop</artifactId></project>" },
+        SettingsFile { path: "core/pom.xml", text: "<project><artifactId>shop-core</artifactId></project>" },
+    ]
+    let files = [unit_file("core/src/main/java/a/Order.toy", "a", [unit_declaration("toy.type", .None, "Order", [])])]
+    let done = assemble(unit_plugins(), poms, ["pom.xml", "core/pom.xml"], files)
+    assert lines_of(done.elements) == [
+        "jvm.maven_module shop < -",
+        "jvm.maven_module shop-core < 0",
+        "jvm.source_set shop-core/main < 1",
+        "jvm.package a < 2",
+        "toy.file core/src/main/java/a/Order.toy < 3",
+        "toy.type a.Order < 4",
+    ]
+    assert done.elements[0].key == "jvm.module:" && done.elements[1].key == "jvm.module:core"
+    assert done.notes.len() == 0
+    assert aleph.core.check_revision(unit_plugins(), done.elements) == []
+}
+
+test "Gradle and Maven modules hold one another" {
+    let build_texts = [
+        SettingsFile { path: "settings.gradle", text: "rootProject.name = 'both'" },
+        SettingsFile { path: "tool/pom.xml", text: "<project><artifactId>tool</artifactId></project>" },
+    ]
+    let done = assemble(unit_plugins(), build_texts, ["tool/pom.xml", "tool/plugin/build.gradle"], [])
+    assert lines_of(done.elements)
+        == ["jvm.gradle_module both < -", "jvm.maven_module tool < 0", "jvm.gradle_module :tool:plugin < 1"]
+    assert aleph.core.check_revision(unit_plugins(), done.elements) == []
+}

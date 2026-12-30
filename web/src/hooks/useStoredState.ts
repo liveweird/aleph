@@ -2,6 +2,9 @@ import { useState } from "react";
 
 const PREFIX = "aleph.viewSettings.";
 
+/** The name a view-settings key has in localStorage, as a `storage` event says it. */
+export const storedKey = (key: string) => PREFIX + key;
+
 /**
  * Guarded localStorage JSON read for a view-settings key. Returns `undefined` when absent,
  * unreadable, or corrupt — persistence is best-effort and must never break a page. Shared by
@@ -9,7 +12,7 @@ const PREFIX = "aleph.viewSettings.";
  */
 export function readStoredJson(key: string): unknown {
   try {
-    const raw = localStorage.getItem(PREFIX + key);
+    const raw = localStorage.getItem(storedKey(key));
     return raw == null ? undefined : (JSON.parse(raw) as unknown);
   } catch {
     return undefined;
@@ -19,7 +22,7 @@ export function readStoredJson(key: string): unknown {
 /** Guarded localStorage JSON write for a view-settings key (best-effort, errors swallowed). */
 export function writeStoredJson(key: string, value: unknown) {
   try {
-    localStorage.setItem(PREFIX + key, JSON.stringify(value));
+    localStorage.setItem(storedKey(key), JSON.stringify(value));
   } catch {
     // Best-effort persistence only.
   }

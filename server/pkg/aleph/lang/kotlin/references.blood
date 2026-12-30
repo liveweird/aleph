@@ -9,6 +9,8 @@ const MAX_NAMED: u64 = 32
 /// The arguments after the first whose terms are told.
 const MAX_ARGUMENTS: u64 = 7
 
+/// How many functions of one name, declared in the bodies around, a name after a value keeps.
+const MAX_LOCAL_EXTENSIONS: u64 = 16
 /// A longer path is not looked at as a subject of a test.
 const MAX_PATH: u64 = 200
 
@@ -213,6 +215,21 @@ priv fn local_named(b: Build, name: str, ctx: Ctx) -> Option<u64> {
     }
 }
 
+/// The functions with a receiver that the bodies around declare under the name before this place,
+/// from the nearest. A value of the name does not hide them from `a.name()`.
+priv fn local_extensions(b: Build, name: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = b.bound.get_cloned(name)
+    while out.len() < MAX_LOCAL_EXTENSIONS {
+        let .Some(i) = at else { break }
+        if b.locals[i].function is .Some(f) {
+            if b.shapes[f].receiver is .Some(_) { out.push(f) }
+        }
+        at = b.locals[i].previous
+    }
+    out
+}
+
 priv fn declare_type_name(mut b: Build, name: str) {
     let count = b.type_bound.get_cloned(name) ?? 0
     if count == 0 { b.type_bound.insert(name.clone(), 1) } else { let _ = b.type_bound.replace(name.clone(), count + 1) }
@@ -257,6 +274,12 @@ priv fn kinds_of(use_as: aleph.core.Use) -> (str, str, str) {
     }
 }
 
+/// Another language of the platform may give a value as a callable that reads or assigns it, and
+/// reading or assigning it is then a call.
+priv fn across_kind_of(use_as: aleph.core.Use) -> str {
+    if use_as is .Value | .Write | .Update { "kotlin.calls" } else { "" }
+}
+
 priv fn refer(
     unit: Unit, mut b: Build, node: u64, ctx: Ctx, use_as: aleph.core.Use, name: str, term: Option<u64>,
 ) {
@@ -264,8 +287,8 @@ priv fn refer(
     let kinds = kinds_of(use_as)
     b.references.push(aleph.core.Reference {
         source: ctx.owner, scope: .Some(ctx.scope), use_as, kind: kinds.0.clone(), type_kind: kinds.1.clone(),
-        value_kind: kinds.2.clone(), name: name.clone(), term, type_ref: .None, import: .None,
-        line: unit.first_line(node),
+        value_kind: kinds.2.clone(), across_kind: across_kind_of(use_as), name: name.clone(), term, type_ref: .None,
+        import: .None, line: unit.first_line(node),
     })
 }
 
@@ -506,6 +529,22 @@ priv fn make_type(mut b: Build, sort: aleph.core.TypeSort, ctx: Ctx) -> u64 {
     b.types.len() - 1
 }
 
+/// The type arguments of a type, each in its place: `*` is one of no known type.
+priv fn argument_types(unit: Unit, mut b: Build, node: u64, ctx: Ctx) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let list: Option<u64> = .None
+    for c in unit.children(node) {
+        if unit.node(c) == .TypeArguments { list = .Some(c) }
+    }
+    let .Some(arguments) = list else { return out }
+    for projection in unit.children(arguments) {
+        if unit.node(projection) != .TypeProjection { continue }
+        let found: Option<u64> = if unit.written_type(projection) is .Some(written) { type_at(b, written) } else { .None }
+        out.push(found ?? make_type(mut b, .Unknown, ctx))
+    }
+    out
+}
+
 /// The function type at the node, from the types built inside it.
 priv fn function_type(unit: Unit, mut b: Build, node: u64, ctx: Ctx) -> u64 {
     let at = make_type(mut b, .Function, ctx)
@@ -568,9 +607,7 @@ priv fn build_type(unit: Unit, mut b: Build, root: u64, role: Role, ctx: Ctx) ->
             if parts.len() == 0 { continue }
             let parameter = parts.len() == 1 && b.type_bound.contains(parts[0])
             let at = make_type(mut b, if parameter { aleph.core.TypeSort.Parameter } else { .Named }, ctx)
-            for t in inner_types(unit, node) {
-                if type_at(b, t) is .Some(found) { b.types[at].arguments.push(found) }
-            }
+            for given in argument_types(unit, mut b, node, ctx) { b.types[at].arguments.push(given) }
             b.types[at].name = parts
             b.type_of[node] = at + 1
             if parameter { continue }
@@ -1496,7 +1533,9 @@ priv fn call_shape(unit: Unit, mut b: Build, node: u64, ctx: Ctx) -> aleph.core.
         if unit.child(suffix, .TypeArguments) is .Some(list) {
             for projection in unit.children(list) {
                 if unit.node(projection) != .TypeProjection { continue }
-                if type_at_child(unit, b, projection) is .Some(t) { shape.type_arguments.push(t) }
+                // `_` leaves it to the compiler, and keeps its place.
+                let told = type_at_child(unit, b, projection)
+                shape.type_arguments.push(told ?? make_type(mut b, .Unknown, ctx))
             }
         }
     }
@@ -1555,6 +1594,7 @@ priv fn leave_call(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
             let name = unit.name(found.name)
             b.terms[term].name = name.clone()
             b.terms[term].of = .Some(receiver)
+            b.terms[term].in_bodies = local_extensions(b, name)
             refer_call(unit, mut b, found.name, ctx, name, term)
             return
         }
@@ -1572,6 +1612,7 @@ priv fn leave_navigation(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
     let value = if b.casts.len() > 0 { cast_value(mut b, cast_path(unit, node), term, node, ctx) } else { term }
     hold(mut b, node, value)
     if found.is_reference {
+        b.terms[term].in_bodies = local_extensions(b, name)
         refer_callable(unit, mut b, found.name, ctx, name, term)
     } else {
         refer_value(unit, mut b, found.name, ctx, name, term)
@@ -1631,6 +1672,7 @@ priv fn leave_callable_reference(unit: Unit, node: u64, ctx: Ctx, mut b: Build) 
     } else {
         named_term(mut b, .Name, name, .None, ctx)
     }
+    if receiver is .Some(_) { b.terms[term].in_bodies = local_extensions(b, name) }
     hold(mut b, node, term)
     refer_callable(unit, mut b, named, ctx, name, term)
 }
@@ -1987,6 +2029,7 @@ priv fn leave(unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mu
             let receiver = value_of(mut b, .Some(children[0]), ctx)
             let name = unit.name(children[1])
             let term = named_term(mut b, .Call, name, .Some(receiver), ctx)
+            b.terms[term].in_bodies = local_extensions(b, name)
             b.terms[term].call = .Some(aleph.core.CallShape {
                 count: 1, named: [], has_lambda: false, type_arguments: [], first: term_at(b, children[2]), result: .None,
             })

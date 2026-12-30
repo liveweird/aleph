@@ -7,6 +7,7 @@ import { formatDateTime } from "../utils/dateTime";
 import { formatBytes, formatCount, formatShare } from "../utils/format";
 import { CATEGORY_LABELS, DEPENDENCY_LABELS } from "../utils/graphLabels";
 import { CHANGE_NATURE_LABELS, COMMIT_KIND_LABELS, HISTORY_GAP_LABELS, SKIP_REASON_LABELS, UNLISTED_LABELS } from "../utils/indexLabels";
+import { noReferencesRead } from "../utils/measures";
 import CodeText from "./CodeText";
 import CommitRef from "./CommitRef";
 import DataTable from "./DataTable";
@@ -197,7 +198,7 @@ function Dependencies({ revision }: { revision: Revision }) {
       {!dependencies ? (
         <NotComputed>{t("indexing.overview.dependenciesNotComputed")}</NotComputed>
       ) : dependencies.length === 0 ? (
-        <Text size="sm">{t("indexing.overview.noDependencies")}</Text>
+        !noReferencesRead(revision) && <Text size="sm">{t("indexing.overview.noDependencies")}</Text>
       ) : (
         <>
           <CountTable
@@ -242,6 +243,13 @@ function Resolution({ revision }: { revision: Revision }) {
     return (
       <Section title={t("indexing.overview.resolution")}>
         <NotComputed>{t("indexing.overview.resolutionNotComputed")}</NotComputed>
+      </Section>
+    );
+  }
+  if (noReferencesRead(revision)) {
+    return (
+      <Section title={t("indexing.overview.resolution")}>
+        <NotComputed>{t("measures.noReferences")}</NotComputed>
       </Section>
     );
   }

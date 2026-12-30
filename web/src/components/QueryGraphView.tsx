@@ -16,6 +16,7 @@ import { usePeriod } from "../hooks/usePeriod";
 import { useQueryAnswer } from "../hooks/useQueryAnswer";
 import { queryCheckOptions } from "../hooks/useQueryCheck";
 import { useRevision } from "../hooks/useRevision";
+import { useShownInAddress } from "../hooks/useShownExternal";
 import { answerFrames, mayHoldOne } from "../utils/queryFrames";
 import { asksForCandidates } from "../utils/queryLanguage";
 import { LARGE_GRAPH_NODES } from "../utils/graphLayout";
@@ -33,8 +34,8 @@ import LoadingBlock from "./LoadingBlock";
 import QueryGraphNotes from "./QueryGraphNotes";
 import QueryRefusalAlert from "./QueryRefusalAlert";
 
-/** The two switches of the list, so that both pages of a query show the same elements. */
-const SHOWN = { external: "query.external", test: "query.test" };
+/** The switch of test code of the list, so that both pages of a query show the same elements. */
+const SHOWN = { test: "query.test" };
 
 /**
  * A query follows candidates only where it asks for them, and so does its picture: otherwise "nothing calls it" would
@@ -72,6 +73,7 @@ export default function QueryGraphView({
   const navigate = useNavigate();
   const { keep } = usePeriod();
   const { pathname } = useLocation();
+  useShownInAddress();
   const facts = useRevision(revision.id);
   const { data: check, isError: checkFailed } = useQuery(queryCheckOptions(query));
   const { mark, setMark, measure } = useGraphMark();
@@ -129,7 +131,13 @@ export default function QueryGraphView({
       return (
         <Stack gap={4} align="center">
           <EmptyState icon={IconTopologyStar3} label={t("query.emptyHidden")} />
-          <Button variant="default" size="xs" onClick={filters.showLeftOut}>
+          <Button
+            variant="default"
+            size="xs"
+            onClick={() =>
+              filters.showLeftOut({ test: data!.leftOut.test > 0, external: data!.leftOut.external > 0 })
+            }
+          >
             {t("query.showHidden")}
           </Button>
           {stale && <LoadingBlock py="xs" />}

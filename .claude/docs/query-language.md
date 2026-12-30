@@ -134,7 +134,8 @@ apart would pair every match of one with every match of the other. Inside an `EX
 with what is bound by then, or with a pattern before it in the same block.
 
 **External and test elements** match like any other; `x.external = false` and `x.test = false` narrow. What the page
-shows of the result is chosen by its own two switches. External elements are never a source.
+shows of the result is chosen by two switches; the one for libraries is the same on every page
+([own-and-external](web/own-and-external.md)). External elements are never a source.
 
 **NULL** follows SQL's three-valued logic: `x.cognitive > 15` and `NOT x.cognitive > 15` both drop what was not
 measured, and `x.cognitive IS NULL` finds it. `EXISTS` is never unknown.

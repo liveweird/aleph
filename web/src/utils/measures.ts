@@ -1,6 +1,6 @@
 // What may be said of the measures of a revision. Not measured is never 0: every page asks here why a number is missing.
 import type { ParseKeys } from "i18next";
-import type { ElementDetail, ElementDetailFan, FlowConstruct } from "../api/elements";
+import type { ElementDetail, ElementDetailFan, ElementSummary, FlowConstruct } from "../api/elements";
 import type { Revision } from "../api/revisions";
 import { HISTORY_GAP_LABELS } from "./indexLabels";
 import type { MapMeasure } from "./mapMeasures";
@@ -16,6 +16,12 @@ export function noReferencesRead(revision: Revision): boolean {
   const { indexed, syntaxErrors, withoutReferences } = revision.files;
   return withoutReferences > 0 && withoutReferences === indexed + syntaxErrors;
 }
+
+/**
+ * Whether what the element uses, and what uses it, was looked for: nothing found is none only then. The server says it of
+ * every element, and leaves it out where there was nothing to read.
+ */
+export const referencesKnown = (element: Pick<ElementSummary, "referencesRead">): boolean => element.referencesRead !== false;
 
 const withoutGroup = (revision: Revision): Unmeasured =>
   noReferencesRead(revision) ? "NO_REFERENCES" : "NOT_MEASURED";
@@ -52,7 +58,10 @@ export function missingMeasureLabel(measure: MapMeasure, revision: Revision): Pa
   if (measure === "cognitive") return measures.complexity ? undefined : "measures.spread.noComplexity";
   if (measure === "fanIn") return measures.fanCounted ? undefined : missingGroupLabel(revision);
   if (!measures.changesCounted) return missingChangesLabel(revision);
-  return measure === "recentReaching" && !measures.reachCounted ? "codeMap.notCounted" : undefined;
+  if (measure !== "recentReaching") return undefined;
+  if (!measures.reachCounted) return "codeMap.notCounted";
+  // What a change reached is counted among what has fan numbers.
+  return measures.fanCounted ? undefined : missingGroupLabel(revision);
 }
 
 /** The fewest commits of a known kind of which a share of fixes says something. Fewer are only counted. */

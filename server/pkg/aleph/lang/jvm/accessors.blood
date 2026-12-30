@@ -1,0 +1,366 @@
+/// Callables of another language that are read and assigned as values, as `x.name` stands for
+/// `x.getName()`. What a language makes so its library says (`Library.inward_accessors`); which
+/// callables are meant is told here: those of another language, or what replaces one, that the type
+/// has while it has no value of the name. Only a repository of more than one language asks.
+namespace aleph.lang.jvm
+
+/// What assigning the name means where reading it does not mean the same declaration.
+priv struct Assigned {
+    symbols: Vec<u64>,
+    /// The type that may have one that no text shows, where none is found.
+    made_in: Option<u64>,
+    sure: bool,
+    /// The file's own language has a value of the name, which these replace.
+    is_own: bool,
+}
+
+/// What reading the name from a value of the type means, given what the type has under the name.
+priv fn read_inward(t: Table, mut w: Work, owner: u64, name: str, file: u64, move hit: Hit) -> Hit {
+    let library = t.files[file].library
+    if hit.crowded || library >= t.libraries.len() { return hit }
+    let foreign: Vec<u64> = []
+    if crosses(t, t.symbols[owner].file, file) { foreign.push(owner) }
+    for up in supertypes_of(t, mut w, owner) {
+        if crosses(t, t.symbols[up].file, file) { foreign.push(up) }
+    }
+    if foreign.len() == 0 { return hit }
+    if hit.symbols.len() > 0 { return replaced_inward(t, mut w, foreign, file, hit) }
+    // What the compiler writes into a type, as the name of a constant, comes before any callable.
+    if generates(t, owner, name) { return hit }
+    for up in foreign {
+        if generates(t, up, name) { return hit }
+    }
+    let found = nothing()
+    for prefix in getters_read_as(t, library, name) {
+        let getter = prefix.0.clone()
+        if !has_one(t, mut w, foreign, getter) { continue }
+        let held = instance_hit(t, mut w, owner, getter, file, .Callables, passing_nothing())
+        if held.crowded { continue }
+        for s in held.symbols {
+            if !read_as(t, mut w, s, getter == name, foreign, file) { continue }
+            if !held.sure { found.sure = false }
+            take_in(mut found, s)
+            if prefix.1 == "" || found.symbols.len() != 1 { continue }
+            found.assigned = .Some(setters_of(t, mut w, owner, s, prefix.1, foreign, file))
+        }
+    }
+    if found.symbols.len() == 0 { return hit }
+    // A value of the name comes first, also one of a type from outside.
+    if found.symbols.len() > 1 || outside_may_have(t, mut w, owner, name, library) { found.sure = false }
+    if found.assigned is .None { found.assigned = .Some(Assigned { symbols: [], made_in: .None, sure: true, is_own: false }) }
+    found
+}
+
+priv fn passing_nothing() -> Call { Call { count: 0, named: [], has_lambda: false, any: false } }
+
+/// The callables a value of the name may stand for, each with the name of the one that assigns it;
+/// empty for one that is not assigned so.
+priv fn getters_read_as(t: Table, library: u64, name: str) -> Vec<(str, str)> {
+    let accessors = t.libraries[library].inward_accessors.clone()
+    let writing = ""
+    for one in accessors {
+        if one.writes { writing = one.prefix.clone() }
+    }
+    let out: Vec<(str, str)> = [(name.clone(), "")]
+    for getter in read_through(accessors, name) {
+        let setter = ""
+        for one in accessors {
+            if one.writes || writing == "" || !starts_word(getter, one.prefix) { continue }
+            setter = "$writing${after_prefix(getter, one.prefix.len(), false)}"
+        }
+        // A question is read by a callable of its very name.
+        if getter == name { out[0] = (name.clone(), setter) } else { out.push((getter.clone(), setter)) }
+    }
+    out
+}
+
+/// Whether one of the types writes a callable of the name.
+priv fn has_one(t: Table, mut w: Work, types: Vec<u64>, name: str) -> bool {
+    for one in types {
+        if !w.spend(1) || writes_callable(t, one, name) { return true }
+    }
+    false
+}
+
+/// Whether the callable is read as a value: it takes nothing, gives something and is written in the
+/// other language, or replaces one that is. `by_name` is for one that has the very name of the value.
+priv fn read_as(t: Table, mut w: Work, s: u64, by_name: bool, foreign: Vec<u64>, file: u64) -> bool {
+    if t.symbols[s].is_static || t.symbols[s].parameters.len() > 0 || !is_function(t, s) { return false }
+    if crosses(t, t.symbols[s].file, file) { return stands_for_value(t, s, by_name) }
+    let .Some(owner) = t.symbols[s].owner else { return false }
+    let above = supertypes_of(t, mut w, owner)
+    for up in foreign {
+        if !above.contains(up) || !w.spend(1) { continue }
+        for d in callables_of(t, up, t.symbols[s].name) {
+            if t.symbols[d].parameters.len() == 0 && stands_for_value(t, d, by_name) { return true }
+        }
+    }
+    false
+}
+
+priv fn stands_for_value(t: Table, s: u64, by_name: bool) -> bool {
+    if t.symbols[s].is_static || t.symbols[s].is_private || t.symbols[s].type_parameters.len() > 0 { return false }
+    if t.symbols[s].result is .None { return false }
+    if !by_name || asks(t, s) { return true }
+    if t.across.get_view(s) is .Some(marks) {
+        if marks.read_as_value { return true }
+    }
+    // A part of a type that is made from its head, read by the callable that is written for it.
+    let .Some(owner) = t.symbols[s].owner else { return false }
+    let .Some(names) = t.members.get_view(owner) else { return false }
+    let .Some(group) = names.get_view(t.symbols[s].name) else { return false }
+    for id in group.ids {
+        if t.symbols[id].read_by_call { return true }
+    }
+    false
+}
+
+/// Whether some language of the repository reads the callable by its own name, as a question.
+priv fn asks(t: Table, s: u64) -> bool {
+    for library in t.libraries {
+        for one in library.inward_accessors {
+            if one.keeps && starts_word(t.symbols[s].name, one.prefix) { return true }
+        }
+    }
+    false
+}
+
+priv fn callables_of(t: Table, place: u64, name: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let .Some(names) = t.members.get_view(place) else { return out }
+    let .Some(group) = names.get_view(name) else { return out }
+    for id in group.ids {
+        if is_function(t, id) { out.push(id) }
+    }
+    out
+}
+
+/// The callables that assign what the getter reads: they take one value of the very type it gives.
+priv fn setters_of(
+    t: Table, mut w: Work, owner: u64, getter: u64, name: str, foreign: Vec<u64>, file: u64,
+) -> Assigned {
+    let out = Assigned { symbols: [], made_in: .None, sure: true, is_own: false }
+    let held = instance_hit(t, mut w, owner, name, file, .Callables, any_call())
+    if held.crowded || !held.sure { out.sure = false }
+    let given: Option<str> = if t.symbols[getter].result is .Some(r) { erased(t, mut w, getter, r, 0) } else { .None }
+    let certain: Vec<u64> = []
+    let possible: Vec<u64> = []
+    for s in held.symbols {
+        if t.symbols[s].is_static || t.symbols[s].parameters.len() != 1 || t.symbols[s].type_parameters.len() > 0 { continue }
+        if t.symbols[s].parameters[0].is_variadic || !from_foreign(t, mut w, s, foreign, file) { continue }
+        let taken: Option<str> = if t.symbols[s].parameters[0].type_ref is .Some(r) { erased(t, mut w, s, r, 0) } else { .None }
+        let .Some(one) = given else {
+            possible.push(s)
+            continue
+        }
+        let .Some(other) = taken else {
+            possible.push(s)
+            continue
+        }
+        if one == other { certain.push(s) }
+    }
+    if certain.len() > 0 {
+        out.symbols = certain
+    } else if possible.len() > 0 {
+        out.symbols = possible
+        // Alone, it is the one, or the code would not compile.
+        if held.symbols.len() > 1 { out.sure = false }
+    } else if is_made(t, mut w, owner) {
+        out.made_in = .Some(owner)
+    }
+    if out.symbols.len() > 1 { out.sure = false }
+    out
+}
+
+/// Whether the callable is written in another language than the file's, or replaces one that is.
+priv fn from_foreign(t: Table, mut w: Work, s: u64, foreign: Vec<u64>, file: u64) -> bool {
+    if crosses(t, t.symbols[s].file, file) { return true }
+    let .Some(owner) = t.symbols[s].owner else { return false }
+    let above = supertypes_of(t, mut w, owner)
+    for up in foreign {
+        if !w.spend(1) { return false }
+        if above.contains(up) && writes_callable(t, up, t.symbols[s].name) { return true }
+    }
+    false
+}
+
+/// Whether a type from outside that the type takes over may have the name itself.
+priv fn outside_may_have(t: Table, mut w: Work, owner: u64, name: str, library: u64) -> bool {
+    let above = ancestry(t, mut w, owner)
+    if above.unclear || above.nameless { return true }
+    for one in above.names {
+        let full = platform_name(t, one)
+        let told = for i in 0..t.libraries.len() {
+            if t.answers.contains("$i $full") { break !t.answers.contains("$i $full $name") }
+        } else {
+            false
+        }
+        if !told || is_read_otherwise(t, library, full, name) { return true }
+    }
+    false
+}
+
+/// Whether the language reads a value of this name from the type, which the platform gives under
+/// another one: `keys` of a map, which is `keySet` there.
+priv fn is_read_otherwise(t: Table, library: u64, full: str, name: str) -> bool {
+    for rule in t.libraries[library].rules {
+        if rule.name != name { continue }
+        let has_it = match rule.on {
+            .Map => is_one_of(t, full, t.libraries[library].maps),
+            .Sequence => is_one_of(t, full, t.libraries[library].sequences),
+            .Text => is_one_of(t, full, t.libraries[library].texts),
+            _ => false,
+        }
+        if has_it { return true }
+    }
+    false
+}
+
+/// Whether the type from outside is one of these types of a language, or one below them.
+priv fn is_one_of(t: Table, full: str, types: Vec<str>) -> bool {
+    for one in types {
+        let platform = platform_name(t, one)
+        if platform == full { return true }
+        for i in 0..t.libraries.len() {
+            if t.wider.contains("$i $full $platform") { return true }
+        }
+    }
+    false
+}
+
+/// A value of the file's own language that a nearer type of another one replaces by the callables that
+/// read and assign it there.
+priv fn replaced_inward(t: Table, mut w: Work, foreign: Vec<u64>, file: u64, move hit: Hit) -> Hit {
+    if hit.symbols.len() != 1 { return hit }
+    let s = hit.symbols[0]
+    if crosses(t, t.symbols[s].file, file) || !(t.symbols[s].category is .Value) || t.symbols[s].is_entry { return hit }
+    let .Some(owner) = t.symbols[s].owner else { return hit }
+    let nearer: Vec<u64> = []
+    for one in foreign {
+        if one != owner && supertypes_of(t, mut w, one).contains(owner) { nearer.push(one) }
+    }
+    if nearer.len() == 0 { return hit }
+    let read = nearest_replacing(t, mut w, nearer, owner, s, .Reads, file)
+    let written = nearest_replacing(t, mut w, nearer, owner, s, .Writes, file)
+    if read.symbols.len() == 0 && written.symbols.len() == 0 && read.sure && written.sure { return hit }
+    let assigned = Assigned { symbols: [], made_in: .None, sure: hit.sure && written.sure, is_own: true }
+    for id in written.symbols { assigned.symbols.push(id) }
+    // Where it is not certain that one replaces it, the value itself may be assigned.
+    if (written.symbols.len() == 0 || !written.sure) && t.symbols[s].is_mutable { assigned.symbols.push(s) }
+    if read.symbols.len() > 0 { hit.symbols = read.symbols }
+    if !read.sure { hit.sure = false }
+    hit.assigned = .Some(assigned)
+    hit
+}
+
+/// Whether nothing shows that two callables take different types.
+priv fn may_be_same(a: Vec<ParameterMark>, b: Vec<ParameterMark>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if !b[i].is_parameter && a[i].erased != "" && b[i].erased != "" && a[i].erased != b[i].erased { return false }
+    }
+    true
+}
+
+/// The callable of the nearest of the types that replaces the one which reads or assigns the value for
+/// others. One of its name that takes another type is only beside it.
+priv fn nearest_replacing(
+    t: Table, mut w: Work, types: Vec<u64>, owner: u64, value: u64, way: Way, file: u64,
+) -> Hit {
+    let hit = nothing()
+    let .Some(names) = t.view_members.get_view(owner) else { return hit }
+    // Where the type is not written, the name may be changed for others, as that of a value which is
+    // passed as what it holds is.
+    let is_open = false
+    if way == .Reads && t.has_content && t.symbols[value].result is .None {
+        if declared_type(t, mut w, value) is .Some(ty) {
+            if is_content_type(t, w, t.symbols[value].file, ty) { return hit }
+            is_open = !w.tys[ty].sure
+        } else {
+            is_open = true
+        }
+    }
+    for (name, group) in names.entries_cloned() {
+        for id in group.ids {
+            if !w.spend(1) {
+                hit.sure = false
+                return hit
+            }
+            let is_it = if t.symbols[id].view is .Some(view) { view.of == value && view.way == way } else { false }
+            if !is_it || t.symbols[id].is_static || passes_content(t, mut w, id) { continue }
+            let above = signed(t, mut w, id)
+            for one in types {
+                if !w.spend(1) || makes_callable(t, one, name, file) { hit.sure = false }
+                for s in callables_of(t, one, name) {
+                    if t.symbols[s].is_static { continue }
+                    let own = signed(t, mut w, s)
+                    if same_marks(own.marks, above.marks) {
+                        take_in(mut hit, s)
+                    } else if may_be_same(own.marks, above.marks) {
+                        take_in(mut hit, s)
+                        hit.sure = false
+                    }
+                }
+            }
+        }
+    }
+    if hit.symbols.len() > 1 { hit.symbols = not_replaced(t, mut w, hit.symbols) }
+    if hit.symbols.len() > 1 || (is_open && hit.symbols.len() > 0) { hit.sure = false }
+    hit
+}
+
+/// What a name that is assigned means, from what reading it does. One that is read and assigned means
+/// both.
+priv fn assigned_to(move hit: Hit, reads_too: bool) -> Hit {
+    let .Some(how) = hit.assigned.clone() else { return hit }
+    if reads_too { return hit }
+    hit.assigned = .None
+    let sure = hit.sure && how.sure
+    if how.symbols.len() == 0 {
+        let .Some(owner) = how.made_in else { return unbound(.NotFound) }
+        return if sure { found_inside(owner) } else { unbound(.NotFound) }
+    }
+    hit.symbols = how.symbols
+    hit.sure = sure
+    hit
+}
+
+/// The names of the callables that reading a value of this name may stand for: any number of its
+/// first small letters may be large there, as `getURL` is read as `url`. Each gives this very name.
+priv fn read_through(accessors: Vec<aleph.core.Accessor>, name: str) -> Vec<str> {
+    let bytes: [u8] = name
+    let out: Vec<str> = []
+    for one in accessors {
+        if one.prefix == "" || one.writes { continue }
+        if one.keeps {
+            if starts_word(name, one.prefix) { out.push(name.clone()) }
+            continue
+        }
+        if bytes.len() > 0 && !(bytes[0] >= 'a' && bytes[0] <= 'z') && !(bytes[0] >= 'A' && bytes[0] <= 'Z') {
+            out.push("${one.prefix}$name")
+            continue
+        }
+        let start: Vec<u8> = []
+        for i in 0..bytes.len() {
+            if i >= MAX_LARGE || bytes[i] < 'a' || bytes[i] > 'z' { break }
+            start.push(bytes[i] - 32)
+            let rest = "${std.text.from_utf8_lossy(start)}${after_prefix(name, i + 1, false)}"
+            if with_small(rest) == name { out.push("${one.prefix}$rest") }
+        }
+    }
+    out
+}
+
+/// The name with its first word made small: `URLName` is `urlName`.
+priv fn with_small(name: str) -> str {
+    let bytes: [u8] = name
+    let large: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] < 'A' || bytes[i] > 'Z' { break }
+        large += 1
+    }
+    let count = if large > 1 && large < bytes.len() { large - 1 } else { large }
+    let out: Vec<u8> = []
+    for i in 0..bytes.len() { out.push(if i < count { bytes[i] + 32 } else { bytes[i] }) }
+    std.text.from_utf8_lossy(out)
+}

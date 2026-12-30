@@ -14,22 +14,20 @@ const NO_LINES = {
 } as const;
 
 /** What brings back the parts of an answer that the two switches keep out, and how many they are. */
-function useOffer(graph: QueryGraph, onShowLeftOut: () => void) {
+function useOffer(graph: QueryGraph, onShowLeftOut: (named: { test: boolean; external: boolean }) => void) {
   const { t, i18n } = useTranslation();
   const number = (value: number) => formatCount(value, i18n.resolvedLanguage);
   const { test, external } = graph.leftOut;
   if (test === 0 && external === 0) return undefined;
   const both = { tests: number(test), libraries: number(external) };
+  // What the counts name, and no more.
+  const onTake = () => onShowLeftOut({ test: test > 0, external: external > 0 });
   if (test > 0 && external > 0) {
-    return { words: t("query.graph.leftOutBoth", both), action: t("graph.completeness.showBoth"), onTake: onShowLeftOut };
+    return { words: t("query.graph.leftOutBoth", both), action: t("graph.completeness.showBoth"), onTake };
   }
   return test > 0
-    ? { words: t("query.graph.leftOutTests", both), action: t("graph.completeness.showTests"), onTake: onShowLeftOut }
-    : {
-        words: t("query.graph.leftOutLibraries", both),
-        action: t("graph.completeness.showLibraries"),
-        onTake: onShowLeftOut,
-      };
+    ? { words: t("query.graph.leftOutTests", both), action: t("graph.completeness.showTests"), onTake }
+    : { words: t("query.graph.leftOutLibraries", both), action: t("graph.completeness.showLibraries"), onTake };
 }
 
 /**
@@ -54,7 +52,7 @@ export default function QueryGraphNotes({
   hides: keyof typeof NO_LINES;
   /** Whether an element of the picture may be inside another of it. */
   nested: boolean;
-  onShowLeftOut: () => void;
+  onShowLeftOut: (named: { test: boolean; external: boolean }) => void;
 }) {
   const { t, i18n } = useTranslation();
   const number = (value: number) => formatCount(value, i18n.resolvedLanguage);
@@ -68,7 +66,7 @@ export default function QueryGraphNotes({
     if (!graph.edgesCounted) return [t("query.graph.notCounted")];
     if (unbound) return [t("graph.completeness.notBound")];
     if (nodes.length > 1 && edges.length === 0) {
-      return [t(NO_LINES[hides])];
+      return [t(hides === "nothing" && unread > 0 ? "graph.completeness.noneFound" : NO_LINES[hides])];
     }
     return [];
   };
@@ -83,7 +81,8 @@ export default function QueryGraphNotes({
     ...(none && dashed ? [t("query.graph.candidates")] : []),
     ...(nested && edges.length > 0 ? [t("query.graph.nested")] : []),
     ...(!graph.truncated && edges.length > DENSE_EDGES ? [t("query.graph.dense")] : []),
-    ...(unread > 0 ? [t("indexing.overview.dependenciesMissing", { value: number(unread) })] : []),
+    // Said once: the sentence about what was not found holds it too.
+    ...(!none && unread > 0 ? [t("indexing.overview.dependenciesMissing", { value: number(unread) })] : []),
     ...(checkFailed ? [t("query.checkFailed")] : []),
     // Said once: the sentence about what was not found holds the same two numbers.
     ...(!none && !unbound && graph.references > 0 && nodes.length > 0

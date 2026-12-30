@@ -60,7 +60,9 @@ export default function GraphCompleteness({
           references: number(graph.references),
         });
   const missing = unread > 0 ? [t("indexing.overview.dependenciesMissing", { value: number(unread) })] : [];
-  const lines = [...(drawn ? cut : []), ...(unbound ? [t("graph.completeness.notBound")] : [references(), ...missing])];
+  // No reference among files that were not read for any is not none.
+  const said = graph.references === 0 && unread > 0 ? missing : [references(), ...missing];
+  const lines = [...(drawn ? cut : []), ...(unbound ? [t("graph.completeness.notBound")] : said)];
   const offer = leftOut && { words: t(leftOut[0]), action: t(leftOut[1]), onTake: onShowLeftOut };
   return <GraphNotes offer={offer} lines={lines} />;
 }

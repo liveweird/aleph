@@ -1,90 +1,6 @@
-/// Java as test data: it is not built. It shows that the vocabulary and the JVM platform hold a
-/// second language on the same packages.
+/// Facts of Java and Kotlin files written by hand: what the platform does with a second language,
+/// apart from what the reader of that language gives.
 namespace aleph.plugins
-
-fn java_element(id: str, category: aleph.core.ElementCategory, move contained_in: Vec<str>) -> aleph.core.ElementKind {
-    aleph.core.ElementKind {
-        id: id.clone(), category, at_top: false, external: false, part_of_module: false, contained_in,
-    }
-}
-
-fn java_dependency(id: str, category: aleph.core.DependencyCategory) -> aleph.core.DependencyKind {
-    aleph.core.DependencyKind { id: id.clone(), category }
-}
-
-fn java_types() -> Vec<str> {
-    ["java.class", "java.interface", "java.enum", "java.record", "java.annotation_type", "java.anonymous_class"]
-}
-
-fn java_callables() -> Vec<str> { ["java.method", "java.constructor", "java.initializer"] }
-
-fn java_join(move first: Vec<str>, move rest: Vec<str>) -> Vec<str> {
-    for id in rest { first.push(id.clone()) }
-    first
-}
-
-/// Where code can be written: a callable, a field's initialiser and an enum constant's arguments.
-fn java_code() -> Vec<str> { java_join(java_callables(), ["java.field", "java.enum_constant"]) }
-
-/// What a class body belongs to. An enum constant's body is one, of an anonymous subclass.
-fn java_bodies() -> Vec<str> { java_join(java_types(), ["java.enum_constant"]) }
-
-/// Where a named type can be declared: a file, a type's body or among code.
-fn java_type_holders() -> Vec<str> { java_join(java_join(["java.file"], java_types()), java_code()) }
-
-fn java_fixture() -> aleph.core.Plugin {
-    aleph.core.Plugin {
-        id: "java", role: .Language, version: 1, builds_on: ["jvm"], file_extensions: [".java"],
-        element_kinds: [
-            java_element("java.file", .File, ["jvm.package"]),
-            java_element("java.class", .Type, java_type_holders()),
-            java_element("java.interface", .Type, java_type_holders()),
-            java_element("java.enum", .Type, java_type_holders()),
-            java_element("java.record", .Type, java_type_holders()),
-            java_element("java.annotation_type", .Type, java_type_holders()),
-            java_element("java.anonymous_class", .Type, java_code()),
-            java_element("java.method", .Callable, java_bodies()),
-            java_element("java.constructor", .Callable, java_types()),
-            java_element("java.initializer", .Callable, java_bodies()),
-            java_element("java.field", .Value, java_bodies()),
-            java_element("java.enum_constant", .Value, ["java.enum"]),
-            java_element("java.record_component", .Value, ["java.record"]),
-        ],
-        dependency_kinds: [
-            java_dependency("java.imports", .Import),
-            java_dependency("java.extends", .Inheritance),
-            java_dependency("java.implements", .Realization),
-            java_dependency("java.extends_interface", .Realization),
-            java_dependency("java.field_type", .TypeUse),
-            java_dependency("java.parameter_type", .TypeUse),
-            java_dependency("java.return_type", .TypeUse),
-            java_dependency("java.throws", .TypeUse),
-            java_dependency("java.permits", .TypeUse),
-            java_dependency("java.uses_type", .TypeUse),
-            java_dependency("java.calls", .Call),
-            java_dependency("java.instantiates", .Call),
-            java_dependency("java.references_callable", .Call),
-            java_dependency("java.reads", .Access),
-            java_dependency("java.writes", .Access),
-            java_dependency("java.annotated_with", .Annotation),
-        ],
-        syntax: .Some(aleph.core.SyntaxContract { tool: "parse-java", format: "aleph-syntax", version: 1 }),
-    }
-}
-
-fn java_holds(holder: str, kind: str) -> bool {
-    for k in java_fixture().element_kinds {
-        if k.id == kind { return k.contained_in.contains(holder) }
-    }
-    false
-}
-
-test "an enum constant's body and a field's initialiser hold what Java lets them" {
-    for kind in ["java.class", "java.interface", "java.enum", "java.record", "java.anonymous_class"] {
-        assert java_holds("java.field", kind) && java_holds("java.enum_constant", kind)
-    }
-    for kind in ["java.method", "java.field", "java.initializer"] { assert java_holds("java.enum_constant", kind) }
-}
 
 priv fn java_declaration(
     kind: str, parent: Option<u64>, name: str, first: u64, last: u64, properties: aleph.core.Properties,
@@ -251,4 +167,167 @@ test "the platform binds a Java file's names by the same rules, through the same
     let dependencies = aleph.core.dependencies(facts, placed, done.files[0].declarations, resolved)
     assert checker.dependencies(dependencies) == []
     assert aleph.core.unresolved(facts, placed, done.files[0].declarations, resolved).len() == 0
+}
+
+/// A library that tells of a few types what the shipped one tells of all those of the JDK.
+priv fn phased_java_library() -> aleph.core.Library {
+    let library = java_library()
+    library.phased = true
+    library.subtypes_in_package = true
+    library.root = "java.lang.Object"
+    for name in ["int", "long"] { library.types.push(aleph.core.Named { name: name.clone(), full: name.clone() }) }
+    for name in ["Object", "Integer", "Long", "Enum", "Comparable"] {
+        library.types.push(aleph.core.Named { name: name.clone(), full: "java.lang.$name" })
+    }
+    library.boxes = [
+        aleph.core.Named { name: "int", full: "java.lang.Integer" }, aleph.core.Named { name: "long", full: "java.lang.Long" },
+    ]
+    library.wider = [
+        aleph.core.Wider { name: "int", also: ["long"] }, aleph.core.Wider { name: "java.lang.Enum", also: ["java.lang.Comparable"] },
+    ]
+    library.closed = ["int", "long", "java.lang.String", "java.lang.Integer", "java.lang.Long", "java.lang.Object"]
+    library.final_types = ["int", "long", "java.lang.String", "java.lang.Integer", "java.lang.Long"]
+    library.on_any = [aleph.core.Named { name: "equals", full: "java.lang.Object.equals" }]
+    library
+}
+
+/// A file with a type and the callables `(name, parameter types, result)` in it, numbered from 1.
+priv fn small_file(is_java: bool, name: str, callables: Vec<(str, str, str)>) -> aleph.core.FileFacts {
+    let language = if is_java { "java" } else { "kotlin" }
+    let shown = aleph.core.Properties { visibility: .Some(.Public), abstractness: .Some(.Final) }
+    let declarations: Vec<aleph.core.Declaration> = [java_declaration("$language.class", .None, name, 1, 90, shown)]
+    let types: Vec<aleph.core.TypeRef> = []
+    let scopes: Vec<aleph.core.Scope> = [
+        aleph.core.Scope { parent: .None, declaration: .None, receiver: .None },
+        aleph.core.Scope { parent: .Some(0), declaration: .Some(0), receiver: .None },
+    ]
+    let shapes = fixture_shapes(callables.len() + 1)
+    for i in 0..callables.len() {
+        let kind = if is_java { "java.method" } else { "kotlin.function" }
+        let one = java_declaration(kind, .Some(0), callables[i].0, i + 2, i + 2, shown)
+        for word in std.text.split(callables[i].1, " ") {
+            if word == "" { continue }
+            one.signature.parameters.push(aleph.core.Parameter { type_text: word.clone(), has_default: false, is_variadic: false })
+            shapes[i + 1].parameters.push(aleph.core.ParameterShape {
+                name: "", type_ref: .Some(types.len()), has_default: false, is_variadic: false,
+            })
+            types.push(small_type(word, 1))
+        }
+        shapes[i + 1].result = .Some(types.len())
+        types.push(small_type(callables[i].2, 1))
+        declarations.push(one)
+        scopes.push(aleph.core.Scope { parent: .Some(1), declaration: .Some(i + 1), receiver: .None })
+    }
+    let ending = if is_java { "java" } else { "kt" }
+    aleph.core.FileFacts {
+        path: "core/src/main/$language/shop/$name.$ending", file_kind: "$language.file", declared_namespace: "shop",
+        imports: [], declarations, shapes, types, scopes, lines: 100, origin: .Written, status: .Parsed,
+    }
+}
+
+priv fn small_type(name: str, scope: u64) -> aleph.core.TypeRef {
+    aleph.core.TypeRef {
+        sort: .Named, name: [name.replace("?", "")], arguments: [], receiver: .None, result: .None, scope,
+        nullable: name.ends_with("?"),
+    }
+}
+
+/// A call in the first callable of the file, on a value of the type, with these terms passed.
+priv fn small_call(mut facts: aleph.core.FileFacts, is_java: bool, of: str, name: str, given: Vec<u64>) -> u64 {
+    facts.types.push(small_type(of, 2))
+    let value = aleph.core.Term.empty(.Typed, 2)
+    value.type_ref = .Some(facts.types.len() - 1)
+    facts.terms.push(value)
+    let call = aleph.core.Term.empty(.Call, 2)
+    call.name = name.clone()
+    call.of = .Some(facts.terms.len() - 1)
+    let shape = aleph.core.CallShape {
+        count: given.len(), named: [], has_lambda: false, type_arguments: [], first: given.get_cloned(0), result: .None,
+    }
+    for i in 1..given.len() { shape.rest.push(.Some(given[i])) }
+    if is_java { shape.meant = .Callable }
+    call.call = .Some(shape)
+    facts.terms.push(call)
+    let kind = if is_java { "java.calls" } else { "kotlin.calls" }
+    facts.references.push(aleph.core.Reference {
+        source: .Some(1), scope: .Some(2), use_as: .Call, kind: kind.clone(), type_kind: "", value_kind: "", name: name.clone(),
+        term: .Some(facts.terms.len() - 1), type_ref: .None, import: .None, line: 50 + facts.references.len(),
+    })
+    facts.terms.len() - 1
+}
+
+priv fn small_value(mut facts: aleph.core.FileFacts, name: str) -> u64 {
+    facts.types.push(small_type(name, 2))
+    let value = aleph.core.Term.empty(.Typed, 2)
+    value.type_ref = .Some(facts.types.len() - 1)
+    facts.terms.push(value)
+    facts.terms.len() - 1
+}
+
+/// The rows of a file among others, checked as the pipeline checks them.
+priv fn rows_among(libraries: Vec<aleph.core.Library>, files: Vec<aleph.core.FileFacts>, at: u64) -> Vec<str> {
+    let settings = [aleph.lang.jvm.SettingsFile { path: "settings.gradle", text: "include 'core'" }]
+    let outlines: Vec<aleph.core.FileFacts> = []
+    for f in files {
+        assert aleph.core.check_file(with_fixtures(), f) == []
+        outlines.push(aleph.core.outline(f.clone()))
+    }
+    let done = aleph.lang.jvm.assemble(with_fixtures(), settings, [], outlines)
+    let elements = done.elements.clone()
+    let resolver = aleph.lang.jvm.Resolver.build(libraries.clone(), with_fixtures(), elements, done.files, outlines)
+    let resolved = resolver.resolve(files[at], at)
+    for e in resolver.take_external_elements() { elements.push(e.clone()) }
+    let checker = aleph.core.Checker.new(with_fixtures())
+    checker.add(elements)
+    assert checker.resolution(files[at], done.files[at].file ?? 0, done.files[at].declarations, resolved) == []
+    resolution_rows(files[at], elements, resolved)
+}
+
+test "Java and Kotlin files of one repository name each other's declarations, whatever their order" {
+    let goods = small_file(false, "Goods", [
+        ("price", "Int String", "Int"), ("price", "Any String", "Any"), ("weigh", "Int?", "Long"), ("weigh", "Long", "Long"),
+    ])
+    let desk = small_file(true, "Desk", [
+        ("run", "", "int"), ("count", "int", "String"), ("count", "String", "String"), ("limit", "Integer", "long"),
+    ])
+    let whole = small_value(mut desk, "int")
+    let text = small_value(mut desk, "String")
+    let price = small_call(mut desk, true, "Goods", "price", [whole, text])
+    let _ = small_call(mut desk, true, "Goods", "price", [text, text])
+    // `Int?` is a wrapped value, so the plain one of a wider type is nearer.
+    let _ = small_call(mut desk, true, "Goods", "weigh", [whole])
+    let _ = small_call(mut desk, true, "Desk", "count", [price])
+    let back = small_value(mut goods, "Int")
+    let word = small_value(mut goods, "String")
+    let counted = small_call(mut goods, false, "Desk", "count", [back])
+    let _ = small_call(mut goods, false, "Desk", "count", [counted])
+    let _ = small_call(mut goods, false, "Desk", "limit", [back])
+    let _ = small_call(mut goods, false, "Desk", "count", [word])
+    let libraries: Vec<aleph.core.Library> = [aleph.lang.kotlin.library(), phased_java_library()]
+    let java_rows: Vec<str> = [
+        "50 price Exact java.calls shop.Goods.price Exact", "51 price Exact java.calls shop.Goods.price Exact",
+        "52 weigh Exact java.calls shop.Goods.weigh Exact", "53 count Exact java.calls shop.Desk.count Exact",
+    ]
+    let kotlin_rows: Vec<str> = [
+        "50 count Exact calls shop.Desk.count Exact", "51 count Exact calls shop.Desk.count Exact",
+        "52 limit Exact calls shop.Desk.limit Exact", "53 count Exact calls shop.Desk.count Exact",
+    ]
+    assert rows_among(libraries, [goods.clone(), desk.clone()], 1) == java_rows
+    assert rows_among(libraries, [desk.clone(), goods.clone()], 0) == java_rows
+    assert rows_among(libraries, [goods.clone(), desk.clone()], 0) == kotlin_rows
+    assert rows_among(libraries, [desk, goods], 1) == kotlin_rows
+}
+
+test "the Kotlin corpus is read the same, row for row, with Java's library handed in" {
+    provide { std.sys.SystemFs } {
+        let files: Vec<aleph.core.FileFacts> = []
+        for name in [
+            "kinds", "properties", "generated", "dependencies", "lookup", "receivers", "overloads", "overload_choice", "casts",
+            "flow", "typing", "local_extensions", "accessors", "gaps", "guesses", "nested",
+        ] { files.push(pipeline_facts(name)?) }
+        for at in 0..files.len() {
+            let alone = rows_among([aleph.lang.kotlin.library()], files, at)
+            assert alone == rows_among([aleph.lang.kotlin.library(), phased_java_library()], files, at)
+        }
+    }
 }

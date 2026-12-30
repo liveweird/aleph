@@ -156,6 +156,18 @@ describe("Graph page with a query", () => {
     vi.unstubAllGlobals();
   });
 
+  test("says in the address of a query that libraries are shown, and keeps the query", async () => {
+    stubApi();
+    renderPage();
+    await node("Order");
+    await userEvent.click(screen.getByRole("button", { name: /^Filters/ }));
+
+    await userEvent.click(screen.getByRole("switch", { name: "Libraries" }));
+    await waitFor(() => expect(address()).toBe(`?external=on${fragment(QUERY)}`));
+    await userEvent.click(screen.getByRole("switch", { name: "Libraries" }));
+    await waitFor(() => expect(address()).toBe(fragment(QUERY)));
+  });
+
   test("draws what the query returns, says how many, and has no scope or level", async () => {
     const api = stubApi({ graph: () => answer({ references: 1500, unresolved: 120 }) });
     renderPage();
@@ -224,14 +236,33 @@ describe("Graph page with a query", () => {
   });
 
   test.each([
-    [{ test: 3, external: 0 }, "Left out of the answer as test code: 3.", "Show test code"],
-    [{ test: 0, external: 4 }, "Left out of the answer as libraries: 4.", "Show libraries"],
-  ])("offers back what is left out, %j", async (leftOut, words, offer) => {
-    stubApi({ graph: () => answer({ leftOut }) });
+    [{ test: 3, external: 0 }, "Left out of the answer as test code: 3.", "Show test code", "test", "external"],
+    [{ test: 0, external: 4 }, "Left out of the answer as libraries: 4.", "Show libraries", "external", "test"],
+  ])("offers back what is left out and nothing more, %j", async (leftOut, words, offer, named, other) => {
+    const api = stubApi({ graph: () => answer({ leftOut }) });
     renderPage();
     const said = await notes();
     expect(said).toHaveTextContent(words);
-    expect(within(said).getByRole("button", { name: offer })).toBeInTheDocument();
+    await userEvent.click(within(said).getByRole("button", { name: offer }));
+
+    await waitFor(() => expect(lastAsked(api).has(named)).toBe(false));
+    expect(lastAsked(api).get(other)).toBe("false");
+  });
+
+  test.each([
+    [{ test: 2, external: 0 }, "test", "external"],
+    [{ test: 0, external: 2 }, "external", "test"],
+  ])("shows of an empty picture only what the answer hides, %j", async (leftOut, named, other) => {
+    const api = stubApi({
+      graph: (url) => (url.searchParams.has(named) ? answer({ nodes: [], edges: [], leftOut }) : answer()),
+    });
+    renderPage();
+
+    await userEvent.click(await screen.findByRole("button", { name: "Show them" }));
+
+    await node("Order");
+    expect(lastAsked(api).has(named)).toBe(false);
+    expect(lastAsked(api).get(other)).toBe("false");
   });
 
   test("says that the lines were cut, and that a dense picture can be narrowed", async () => {
@@ -313,6 +344,22 @@ describe("Graph page with a query", () => {
     expect(said).toHaveTextContent("nothing by cognitive or hotspot. Index again.");
     // The numbers of the unresolved references are said once.
     expect(said).not.toHaveTextContent("No line stands for them.");
+  });
+
+  test("says once of how many files the dependencies are missing, and does not say that there are none", async () => {
+    const files = { indexed: 12, syntaxErrors: 0, skipped: 0, noLanguage: 0, withoutReferences: 5 };
+    stubApi({
+      check: { ...clean, absence: true },
+      graph: () => answer({ edges: [], references: 10, unresolved: 1 }),
+      revision: { files },
+    });
+    renderPage();
+    const said = await notes();
+    await waitFor(() => expect(said).toHaveTextContent("no such dependency was found"));
+    expect(said.textContent?.match(/Dependencies are missing/g)).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button", { name: /^Filters/ }));
+    await userEvent.click(screen.getByRole("checkbox", { name: "candidate" }));
+    await waitFor(async () => expect(await notes()).toHaveTextContent("No dependency between these elements was found."));
   });
 
   test("says that dependencies were not computed, and that the check failed", async () => {

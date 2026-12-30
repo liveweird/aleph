@@ -1,0 +1,424 @@
+/// What another language sees in place of a declaration that it does not reach as it is written: the
+/// callables that read and assign a value, a callable under another name or with what is added to it
+/// as its first parameter, what a file declares at its top inside a holder, what is lifted out of an
+/// only instance, and one callable for each number of arguments that may be left out. Each is a symbol
+/// of its own that leads to the element of the declaration, so that choosing among them is the same
+/// as among any others. Only a table that holds more than one language has them.
+namespace aleph.lang.jvm
+
+/// The most parameters that may be left out one after the other, each of which is a view.
+const MAX_LEFT_OUT: u64 = 16
+
+/// What a view stands for.
+@derive(Eq, Copy)
+priv enum Way {
+    /// The declaration, under another name, in another place or with other parameters.
+    Itself
+    /// The callable that reads a value.
+    Reads
+    /// The callable that assigns one.
+    Writes
+    /// The value that holds the only instance of a type.
+    Instance
+    /// The type that holds what a file declares at its top.
+    Holder
+    /// A member that is made and not written and that stands for nothing written: it leads into the
+    /// type that has it (`add_made`).
+    Made
+}
+
+@derive(Copy)
+priv struct View {
+    of: u64,
+    way: Way,
+    /// Its name is written for other languages, so that no rule changes it.
+    is_given: bool,
+    /// The member is made when the repository is built: the language of its type sees it, and no other.
+    is_made: bool = false,
+}
+
+/// Where another language finds a member: in a type or a holder, with or without a value of it.
+@derive(Copy)
+priv struct Spot {
+    place: u64,
+    is_static: bool,
+}
+
+/// Adds the views of every declaration of a language that tells how others reach it.
+priv fn add_views(mut t: Table) {
+    if !t.mixed { return }
+    let accessors: Vec<Vec<aleph.core.Accessor>> = []
+    let instances: Vec<str> = []
+    let shown: Vec<bool> = []
+    for library in t.libraries {
+        accessors.push(library.outward_accessors.clone())
+        instances.push(library.instance_name.clone())
+        shown.push(library.through_holder || library.outward_accessors.len() > 0 || library.instance_name != "")
+        if library.passed_as_content.len() > 0 { t.has_content = true }
+    }
+    let holders: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for file in 0..t.files.len() {
+        if t.files[file].holder_name == "" { continue }
+        holders.insert(file, add_holder(mut t, file))
+    }
+    let count = t.symbols.len()
+    for s in 0..count {
+        let library = t.files[t.symbols[s].file].library
+        if library >= shown.len() || !shown[library] || t.symbols[s].is_private || t.symbols[s].view is .Some(_) { continue }
+        if t.symbols[s].owner is .Some(o) {
+            if !is_type(t, o) { continue }
+        }
+        if is_type(t, s) {
+            show_instance(mut t, s, instances[library])
+        } else if !t.symbols[s].is_entry && t.symbols[s].form != .Initializer {
+            let spots = spots_of(t, holders, s)
+            if t.symbols[s].category is .Value {
+                show_value(mut t, s, accessors[library], spots, holders)
+            } else {
+                show_callable(mut t, s, spots)
+            }
+        }
+    }
+}
+
+priv fn add_holder(mut t: Table, file: u64) -> u64 {
+    let id = t.symbols.len()
+    let holder = blank_symbol(file)
+    holder.name = t.files[file].holder_name.clone()
+    holder.element = t.files[file].element
+    holder.category = .Type
+    holder.frame = t.files[file].frame
+    holder.view = .Some(View { of: id, way: .Holder, is_given: true })
+    let key = "${t.files[file].package} ${holder.name}"
+    t.symbols.push(holder)
+    put(mut t.holders, key, id, .None, file)
+    id
+}
+
+/// Where a member is found; nowhere for one at the top of a file that no holder stands for.
+priv fn spots_of(t: Table, holders: std.BTreeMap<u64, u64>, s: u64) -> Vec<Spot> {
+    let .Some(owner) = t.symbols[s].owner else {
+        let .Some(holder) = holders.get_cloned(t.symbols[s].file) else { return [] }
+        return [Spot { place: holder, is_static: true }]
+    }
+    if !t.symbols[owner].is_singleton { return [Spot { place: owner, is_static: false }] }
+    let is_lifted = if t.across.get_view(s) is .Some(marks) { marks.is_lifted } else { false }
+    if !t.symbols[owner].is_companion { return [Spot { place: owner, is_static: is_lifted }] }
+    let out: Vec<Spot> = [Spot { place: owner, is_static: false }]
+    if is_lifted && t.symbols[owner].owner is .Some(around) { out.push(Spot { place: around, is_static: true }) }
+    out
+}
+
+/// The value that holds the only instance: in the type itself, and for a companion in the one around it.
+priv fn show_instance(mut t: Table, s: u64, instance_name: str) {
+    if !t.symbols[s].is_singleton || t.symbols[s].name == "" || instance_name == "" { return }
+    let view = blank_symbol(t.symbols[s].file)
+    view.element = t.symbols[s].element
+    view.frame = t.symbols[s].frame
+    view.is_static = true
+    view.is_protected = t.symbols[s].is_protected
+    view.view = .Some(View { of: s, way: .Instance, is_given: true })
+    view.name = instance_name.clone()
+    let place = s
+    if t.symbols[s].is_companion {
+        let .Some(around) = t.symbols[s].owner else { return }
+        place = around
+        view.name = t.symbols[s].name.clone()
+    }
+    add_view(mut t, view, place)
+}
+
+priv fn add_view(mut t: Table, move view: Symbol, place: u64) {
+    let id = t.symbols.len()
+    let name = view.name.clone()
+    let file = view.file
+    view.owner = .Some(place)
+    // Its name is written for others or made so that they reach it, whoever sees the declaration.
+    view.is_internal = false
+    if view.form == .Constructor {
+        let held = t.view_constructors.remove(place) ?? []
+        if held.len() < MAX_GROUP { held.push(id) }
+        t.view_constructors.insert(place, held)
+    } else {
+        let names = t.view_members.remove(place) ?? std.BTreeMap.new()
+        put(mut names, name, id, .Some(place), file)
+        t.view_members.insert(place, names)
+    }
+    t.symbols.push(view)
+}
+
+/// The name another language gives a callable that reads or assigns the value; none where it has none.
+/// What only its module sees has a changed one as a member, and its own at the top of a file.
+priv fn outward_name(t: Table, accessors: Vec<aleph.core.Accessor>, s: u64, writes: bool) -> Option<str> {
+    if t.across.get_view(s) is .Some(marks) {
+        match if writes { marks.writes.clone() } else { marks.reads.clone() } {
+            .Named(given) => return .Some(given),
+            .Hidden => return .None,
+            .Usual => {},
+        }
+    }
+    if t.symbols[s].is_internal && t.symbols[s].owner is .Some(_) { return .None }
+    accessor_name(accessors, t.symbols[s].name, writes)
+}
+
+priv fn show_value(
+    mut t: Table, s: u64, accessors: Vec<aleph.core.Accessor>, spots: Vec<Spot>, holders: std.BTreeMap<u64, u64>,
+) {
+    let marks = t.across.get_cloned(s) ?? aleph.core.Across {}
+    if accessors.len() == 0 && !marks.is_bare { return }
+    t.symbols[s].is_restated = true
+    if marks.is_bare {
+        let spot = bare_spot(t, holders, s)
+        if spot is .Some(found) {
+            let view = seen_as(t, s, .Itself, true)
+            view.is_static = found.is_static
+            add_view(mut t, view, found.place)
+        }
+    }
+    for writes in [false, true] {
+        if writes && !t.symbols[s].is_mutable { continue }
+        let .Some(name) = outward_name(t, accessors, s, writes) else { continue }
+        let given = if writes { marks.writes != .Usual } else { marks.reads != .Usual }
+        for spot in spots {
+            let view = seen_as(t, s, if writes { Way.Writes } else { .Reads }, given)
+            view.name = name.clone()
+            view.category = .Callable
+            view.is_static = spot.is_static
+            view.is_mutable = false
+            view.parameters = with_receiver(t, s, [])
+            if writes {
+                view.parameters.push(Named {
+                    name: "", type_ref: t.symbols[s].result, has_default: false, is_variadic: false,
+                })
+                view.result = .None
+                view.body = .None
+            }
+            add_view(mut t, view, spot.place)
+        }
+    }
+}
+
+/// Where a value is reached by its own name (`Across.is_bare`).
+priv fn bare_spot(t: Table, holders: std.BTreeMap<u64, u64>, s: u64) -> Option<Spot> {
+    let .Some(owner) = t.symbols[s].owner else {
+        let .Some(holder) = holders.get_cloned(t.symbols[s].file) else { return .None }
+        return .Some(Spot { place: holder, is_static: true })
+    }
+    if !t.symbols[owner].is_companion { return .Some(Spot { place: owner, is_static: t.symbols[owner].is_singleton }) }
+    let .Some(around) = t.symbols[owner].owner else { return .None }
+    .Some(Spot { place: around, is_static: true })
+}
+
+/// A copy of the declaration to be changed into a view.
+priv fn seen_as(t: Table, s: u64, way: Way, is_given: bool) -> Symbol {
+    let from = t.symbols[s].file
+    let out = blank_symbol(from)
+    out.name = t.symbols[s].name.clone()
+    out.element = t.symbols[s].element
+    out.category = t.symbols[s].category
+    out.form = t.symbols[s].form
+    out.frame = t.symbols[s].frame
+    out.result = t.symbols[s].result
+    out.body = t.symbols[s].body
+    out.type_parameters = t.symbols[s].type_parameters.clone()
+    out.bounds = t.symbols[s].bounds.clone()
+    out.is_protected = t.symbols[s].is_protected
+    out.is_override = t.symbols[s].is_override
+    out.is_mutable = t.symbols[s].is_mutable
+    out.view = .Some(View { of: s, way, is_given })
+    out
+}
+
+/// The parameters with what the declaration is added to as the first of them.
+priv fn with_receiver(t: Table, s: u64, parameters: Vec<Named>) -> Vec<Named> {
+    let out: Vec<Named> = []
+    if t.symbols[s].receiver is .Some(written) {
+        out.push(Named { name: "", type_ref: .Some(written), has_default: false, is_variadic: false })
+    }
+    for one in parameters { out.push(one.clone()) }
+    out
+}
+
+priv fn show_callable(mut t: Table, s: u64, spots: Vec<Spot>) {
+    let is_said = t.across.contains(s)
+    let is_top = t.symbols[s].owner is .None
+    let said = t.across.get_cloned(s) ?? aleph.core.Across {}
+    if is_top && !t.libraries[t.files[t.symbols[s].file].library].through_holder { return }
+    let is_made = t.symbols[s].form == .Constructor
+    let in_instance = if t.symbols[s].owner is .Some(o) { t.symbols[o].is_singleton } else { false }
+    let is_moved = !is_made && (is_top || in_instance || t.symbols[s].receiver is .Some(_) || said.name != .Usual || t.symbols[s].is_suspending)
+    if said.name == .Hidden {
+        t.symbols[s].is_restated = true
+        return
+    }
+    if said.name == .Usual && t.symbols[s].is_internal && !is_top && !is_made { return }
+    let whole = with_receiver(t, s, t.symbols[s].parameters)
+    let each: Vec<Vec<Named>> = []
+    if is_moved { each.push(whole.clone()) }
+    // Each call that leaves some out would be a view of its own: with very many, none is made, and what
+    // may be left out stays open.
+    let open: u64 = 0
+    for one in whole {
+        if one.has_default { open += 1 }
+    }
+    let is_told = is_said && (said.leaves_out != .FromLast || open <= MAX_LEFT_OUT)
+    if is_told {
+        for fewer in fewer_of(whole, said.leaves_out) { each.push(fewer.clone()) }
+    } else if is_said {
+        let _ = t.across.remove(s)
+    }
+    if is_moved { t.symbols[s].is_restated = true }
+    let places: Vec<Spot> = if is_made {
+        if t.symbols[s].owner is .Some(o) { [Spot { place: o, is_static: false }] } else { [] }
+    } else {
+        spots.clone()
+    }
+    for spot in places {
+        for parameters in each {
+            let view = seen_as(t, s, .Itself, said.name != .Usual)
+            if said.name is .Named(given) { view.name = given.clone() }
+            view.is_static = spot.is_static
+            view.parameters = parameters.clone()
+            // It takes one more, which is not followed: its view only says that the name is taken.
+            view.is_suspending = t.symbols[s].is_suspending
+            // What may be left out is said by the views; where nothing is said, it stays open.
+            if is_told {
+                for one in mut view.parameters { one.has_default = false }
+            }
+            add_view(mut t, view, spot.place)
+        }
+    }
+}
+
+/// The parameters that are left where some are left out.
+priv fn fewer_of(whole: Vec<Named>, how: aleph.core.LeavesOut) -> Vec<Vec<Named>> {
+    let out: Vec<Vec<Named>> = []
+    let open: u64 = 0
+    for one in whole {
+        if one.has_default { open += 1 }
+    }
+    if open == 0 || how == .Nothing { return out }
+    if how == .All {
+        if open == whole.len() { out.push([]) }
+        return out
+    }
+    for left in 0..open {
+        // The first of those that may be left out stay, and all of the others.
+        let kept: Vec<Named> = []
+        let seen: u64 = 0
+        for one in whole {
+            if one.has_default {
+                seen += 1
+                if seen > left { continue }
+            }
+            kept.push(one.clone())
+        }
+        out.push(kept)
+    }
+    out
+}
+
+// --- what the lookup asks
+
+priv fn way_of(t: Table, s: u64) -> Way { if t.symbols[s].view is .Some(view) { view.way } else { .Itself } }
+
+/// Adds the views that a place of another language has under the name, and leaves out what takes or
+/// gives a type whose values are passed as what they hold: its name is changed for others.
+priv fn own_views(
+    t: Table, mut w: Work, owner: u64, name: str, file: u64, want: Want, call: Call, mut hit: Hit,
+) {
+    if !crosses(t, t.symbols[owner].file, file) { return }
+    if t.view_members.get_view(owner) is .Some(names) {
+        if names.get_view(name) is .Some(group) { choose(t, mut w, group, file, want, call, mut hit) }
+    }
+    if !t.has_content || want is .Types { return }
+    let kept: Vec<u64> = []
+    for s in hit.symbols {
+        if !passes_content(t, mut w, s) { kept.push(s) }
+    }
+    hit.symbols = kept
+}
+
+/// Whether the callable has a parameter, or as a member a result, whose values are passed as what they
+/// hold, and no name given to it for others.
+priv fn passes_content(t: Table, mut w: Work, s: u64) -> bool {
+    if !t.has_content || !(t.symbols[s].category is .Callable) { return false }
+    let way: Way = way_of(t, s)
+    let is_member = if t.symbols[s].owner is .Some(o) { way_of(t, o) != .Holder } else { false }
+    if t.symbols[s].view is .Some(view) {
+        if view.is_given { return false }
+    }
+    for i in 0..t.symbols[s].parameters.len() {
+        if t.symbols[s].parameters[i].type_ref is .Some(written) {
+            if is_content(t, mut w, t.symbols[s].file, written) { return true }
+        }
+    }
+    if t.symbols[s].form == .Constructor || !(is_member || way == .Reads) { return false }
+    let .Some(written) = t.symbols[s].result else { return false }
+    is_content(t, mut w, t.symbols[s].file, written)
+}
+
+priv fn is_content(t: Table, mut w: Work, file: u64, written: u64) -> bool {
+    let .Some(ty) = written_type(t, mut w, written) else { return false }
+    is_content_type(t, w, file, ty)
+}
+
+priv fn is_content_type(t: Table, w: Work, file: u64, ty: u64) -> bool {
+    if w.tys[ty].sort == .Instance { return t.symbols[w.tys[ty].symbol].passes_content }
+    let library = t.files[file].library
+    w.tys[ty].sort == .External && library < t.libraries.len()
+        && t.libraries[library].passed_as_content.contains(w.tys[ty].name)
+}
+
+/// One of each element: views of one declaration are that declaration.
+priv fn one_each(t: Table, symbols: Vec<u64>) -> Vec<u64> {
+    if !t.mixed || symbols.len() < 2 { return symbols.clone() }
+    let out: Vec<u64> = []
+    for s in symbols {
+        let known = for k in out {
+            if t.symbols[k].element == t.symbols[s].element && way_of(t, k) == way_of(t, s) { break true }
+        } else {
+            false
+        }
+        if !known { out.push(s) }
+    }
+    out
+}
+
+// --- names
+
+/// The name of the callable that reads or assigns a value of this name. One that starts as a question,
+/// `isOpen`, keeps its name where it is read, and loses the start where it is assigned.
+priv fn accessor_name(accessors: Vec<aleph.core.Accessor>, name: str, writes: bool) -> Option<str> {
+    let kept: Option<str> = .None
+    for one in accessors {
+        if one.keeps && starts_word(name, one.prefix) { kept = .Some(one.prefix.clone()) }
+    }
+    if kept is .Some(prefix) {
+        if !writes { return .Some(name.clone()) }
+        for one in accessors {
+            if one.writes { return .Some("${one.prefix}${after_prefix(name, prefix.len(), false)}") }
+        }
+        return .None
+    }
+    for one in accessors {
+        if !one.keeps && one.writes == writes { return .Some("${one.prefix}${with_large(name)}") }
+    }
+    .None
+}
+
+/// Whether the name goes on after the prefix with anything but a small letter.
+priv fn starts_word(name: str, prefix: str) -> bool {
+    if prefix == "" || !name.starts_with(prefix) || name.len() <= prefix.len() { return false }
+    let bytes: [u8] = name
+    let next = bytes[prefix.len()]
+    next < 'a' || next > 'z'
+}
+
+/// The name with its first letter made large.
+priv fn with_large(name: str) -> str {
+    let bytes: [u8] = name
+    let out: Vec<u8> = []
+    for i in 0..bytes.len() { out.push(if i == 0 && bytes[i] >= 'a' && bytes[i] <= 'z' { bytes[i] - 32 } else { bytes[i] }) }
+    std.text.from_utf8_lossy(out)
+}

@@ -120,6 +120,9 @@ pub struct Import {
     pub line: u64,
     /// Whether the file can use what it imports by name. One it only hands on, or only has run, it cannot.
     pub binds: bool = true,
+    /// It brings members of a type, not the type: the path names one member, or with `is_wildcard` the
+    /// type whose members they are.
+    pub is_static: bool = false,
 }
 
 /// A name a file offers to others, in a language where a file says so. Neither a declaration nor an import
@@ -158,6 +161,10 @@ pub struct TypeRef {
     pub scope: u64,
     /// Written as a type that also has no value, as `String?`.
     pub nullable: bool = false,
+    /// For a type argument of no known type: the type that it is at least, so that the values of that
+    /// type are among those it takes. A function written in place where such an argument says what
+    /// it gets is given this type; what is read from a value of the argument is not.
+    pub lower: Option<u64> = .None,
 }
 
 /// What an expression is, as far as its file says. A language resolves its locals itself, so a
@@ -193,6 +200,19 @@ pub enum TermSort {
     Receiver
     /// A function declared inside a body: the declaration.
     Local
+    /// What the method `name` of `of`, named without being called, gives when it is run.
+    Referred
+}
+
+/// What the writing of a call allows it to mean.
+@derive(Eq, Show, Copy)
+pub enum Meant {
+    /// A callable, a type that is created, or a value that is invoked.
+    Any
+    /// Only a callable, never a type or a value of that name.
+    Callable
+    /// Only a type that is created, by its constructors, never a callable or a value.
+    Type
 }
 
 @derive(Eq, Show)
@@ -210,6 +230,11 @@ pub struct CallShape {
     pub rest: Vec<Option<u64>> = [],
     /// The value of the last expression of the function passed last.
     pub result: Option<u64>,
+    /// Narrower than `Any` where a language writes these meanings apart.
+    pub meant: Meant = .Any,
+    /// Made by what takes the created type over, as one of its constructors is called from a type
+    /// below: a language may let only such a call see a constructor that is marked for subtypes.
+    pub from_below: bool = false,
 }
 
 @derive(Eq, Show)
@@ -228,6 +253,12 @@ pub struct Term {
     pub scope: u64,
     /// The parameters the function declares, for one of them; 0 where that says nothing.
     pub arity: u64 = 0,
+    /// For a name after a value: the functions declared in the bodies around, and seen from here,
+    /// that have the name and add to other types. The platform decides whether one is meant.
+    pub in_bodies: Vec<u64> = [],
+    /// For a member: the one of the type of `of` is meant where that type has such an entry, and else
+    /// the name as if nothing were written before it.
+    pub or_plain: bool = false,
 }
 
 pub fn Term.empty(sort: TermSort, scope: u64) -> Term {
@@ -253,6 +284,128 @@ pub struct ParameterShape {
     pub type_ref: Option<u64>,
     pub has_default: bool,
     pub is_variadic: bool,
+}
+
+/// What code of another language on the same platform calls something.
+@derive(Eq, Show)
+pub enum Outward {
+    /// By its own name, or as the rules of the language's library say (`Library.outward_accessors`).
+    /// A member that only its module sees has a changed name there, and so none that can be written; its
+    /// type, a constructor and what is at the top of a file keep theirs and are seen by every module.
+    Usual
+    /// By this name and by no other, whatever the rules say, and also where only its module sees it.
+    Named(str)
+    /// By no name that can be written there.
+    Hidden
+}
+
+/// Which arguments code of another language may leave out of a call.
+@derive(Eq, Show, Copy)
+pub enum LeavesOut {
+    /// None: it passes every one, whatever defaults are written.
+    Nothing
+    /// All of them at once or none, as where every parameter has a default.
+    All
+    /// Those of the parameters with a default, from the last one on.
+    FromLast
+}
+
+/// How code of another language on the same platform reaches a declaration, where the declaration
+/// itself decides it. A language that writes one says all of it: every field means what it holds.
+@derive(Eq, Show)
+pub struct Across {
+    /// For a callable, a constructor too, of which only `Hidden` says something.
+    pub name: Outward = .Usual,
+    /// For a value: the callable that reads it.
+    pub reads: Outward = .Usual,
+    /// For a value that can change: the callable that assigns it.
+    pub writes: Outward = .Usual,
+    /// A value that is also read, and assigned where it can change, by its own name, without a callable,
+    /// also where only its module sees it. In a type with one instance (`Shape.is_singleton`) it is
+    /// static: of that type, or for a companion of the type around it and not of the companion.
+    pub is_bare: bool = false,
+    /// A callable, or the callables of a value, in a type with one instance, that is also reached
+    /// without the instance: by the name of the type, or for a companion by that of the type around it.
+    pub is_lifted: bool = false,
+    /// For a callable.
+    pub leaves_out: LeavesOut = .Nothing,
+    /// A callable that another language reads as a value of its name, and cannot call.
+    pub read_as_value: bool = false,
+    /// A type whose values are passed as what they hold. A callable with a parameter or receiver
+    /// written as this type, a member callable that gives it, and the callables of a value of it, are
+    /// `Hidden` where they are `Usual`.
+    pub passes_content: bool = false,
+}
+
+/// The most members one type can list as made and not written, and the most names it can list as
+/// perhaps made.
+pub const MAX_MADE: u64 = 512
+
+/// What a member that is made and not written stands for.
+@derive(Eq, Show, Copy)
+pub enum MadeWay {
+    /// It reads a value that is written: the use of it leads to that value.
+    Reads
+    /// It assigns one.
+    Writes
+    /// Nothing written stands behind it: the use of it leads into the type that has it.
+    Inside
+}
+
+/// What a made member gives.
+@derive(Eq, Show, Copy)
+pub enum MadeResult {
+    Nothing
+    /// A value of the written type at this place.
+    Written(u64)
+    /// What the declaration that it reads gives.
+    OfDeclaration
+    /// A value of the type that has it.
+    Owner
+    /// A value of the made type at this place (`Shape.made_types`).
+    Made(u64)
+}
+
+/// A member that a program adds to a type when the repository is built, so that no text declares it:
+/// its name and how it is used, as far as the text of the type decides them.
+@derive(Eq, Show)
+pub struct Made {
+    pub name: str,
+    /// The declaration of the same file that it reads or assigns; none for one that leads inside.
+    pub of: Option<u64>,
+    pub way: MadeWay,
+    /// Read by its name, as a field; else invoked.
+    pub is_value: bool,
+    /// It needs no value of the type.
+    pub is_static: bool,
+    pub visibility: Visibility,
+    /// The written types of what it takes.
+    pub parameters: Vec<u64>,
+    pub result: MadeResult,
+    /// What has it written, as the source names it, for a reader.
+    pub by: str,
+    /// The made type that has it, as its place in `Shape.made_types`; none where the declaration
+    /// has it itself.
+    pub within: Option<u64> = .None,
+}
+
+/// A type that is made inside a declaration and not written, such as the one that builds a value
+/// of a class. Its members are the `Made` that are within it.
+@derive(Eq, Show)
+pub struct MadeType {
+    pub name: str,
+    pub visibility: Visibility,
+    /// It may have members of any name besides those that are listed.
+    pub has_more: bool,
+    pub by: str,
+}
+
+/// A constructor that is made and not written, as far as the number of what it takes tells it.
+@derive(Eq, Show)
+pub struct MadeConstructor {
+    pub count: u64,
+    pub visibility: Visibility,
+    pub by: str,
 }
 
 /// What a declaration's head says that resolving names needs; one for each declaration.
@@ -287,6 +440,22 @@ pub struct Shape {
     pub is_inner: bool = false,
     /// Written in a block that is no element, so that only the code in the block knows its name.
     pub is_enclosed: bool = false,
+    /// A value that is also read by calling its name without arguments, which gives the value's own type.
+    pub read_by_call: bool = false,
+    /// None where the language says nothing of it: everything is `Usual`, and whether arguments with a
+    /// default may be left out is open.
+    pub across: Option<Across> = .None,
+    /// The members of a type that are made and not written, where its language can tell them.
+    pub made: Vec<Made> = [],
+    /// Names a member of which may be made, which is not followed.
+    pub made_perhaps: Vec<str> = [],
+    /// The types that are made inside it.
+    pub made_types: Vec<MadeType> = [],
+    /// The constructors that are made for it, as far as they are known; there may be others.
+    pub made_constructors: Vec<MadeConstructor> = [],
+    /// `made` and `made_perhaps` name every member the type has that no text shows, so that any other
+    /// name is one the type writes or takes over. Only a type with `has_unwritten_members` says this.
+    pub lists_unwritten: bool = false,
 }
 
 pub fn Shape.none() -> Shape {
@@ -327,6 +496,13 @@ pub struct Reference {
     pub kind: str,
     pub type_kind: str,
     pub value_kind: str,
+    /// For a target of another language that is not used as it is written there; empty for `kind`.
+    /// Invoked or named: the kind for a value that the callable of this name reads. Read, assigned or
+    /// both: the kind for a callable that does so.
+    pub across_kind: str = "",
+    /// Invoked or named: the kind for a value that the callable of this name assigns; empty for
+    /// `kind`. Nothing for the other uses.
+    pub across_write_kind: str = "",
     /// The name as written.
     pub name: str,
     /// What is named, for an expression.
@@ -347,6 +523,10 @@ pub struct FileFacts {
     pub file_kind: str,
     /// The namespace the file declares; empty for none.
     pub declared_namespace: str,
+    /// The name, in that namespace, by which another language reaches what the file declares at its top
+    /// and is no type (`Library.through_holder`); empty where it declares no such thing or cannot be
+    /// reached. Several files may share one.
+    pub holder_name: str = "",
     pub imports: Vec<Import>,
     /// What the file offers by name, in a language where each file says so.
     pub exports: Vec<Export> = [],

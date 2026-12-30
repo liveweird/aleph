@@ -21,6 +21,14 @@ realization, extension, type use, call, access, annotation and wiring. The exact
 "calls" mean different things to a reader. Inheritance takes over an implementation; realization promises a contract.
 Its source is the element where it is written.
 
+**Members the build writes (built).** A getter, setter or wither that Lombok writes is no element, so the counts of
+elements are those of the source. Where the text shows what is written, the link leads to the field behind it and is a
+read or a write, and the field so carries the uses of its accessors. A class that calls its own getter uses its field.
+The dependency's note names the written member and its annotation, so a reader finds the line that made it.
+The method of a builder that sets a field is the same: it writes the field. A builder is no element either. What no
+field stands behind is a link into the type: `log`, `builder()`, `build()` and the name of the builder's class are
+`Container`, and `new Order(..)` of a constructor that Lombok writes instantiates the type. The rules are in [plugins.md](plugins.md).
+
 **What is counted (built: the flags; planned: the counts).** Neutral counts take only non-external elements of languages
 and platforms. External elements are there so that a dependency has an end. A framework's elements, such as a bean or an
 endpoint, describe a language element that is already counted, and are never counted as fields or methods.
@@ -40,7 +48,7 @@ alone cannot resolve stays visible as unresolved, with the reason. Aleph never g
 
 **Container** is claimed only where the text shows why the member is inside the target: overloads of one holder that
 syntax cannot tell apart, a member the language writes into a declaration (`copy` of a data class, `name` of an enum),
-a field that an object type writes, a member of a type that an alias takes from other types, or a name a type does not
+a field that an object type writes, a member that the build writes and that is not followed (below), a member of a type that an alias takes from other types, or a name a type does not
 declare while it takes something over from outside the repository. A name that may as well come from somewhere else,
 such as a member of a type below after a check or an extension from a library, is a candidate or stays unresolved. When
 in doubt Aleph says so: it is better to find less than to claim a wrong exact or container.
@@ -206,6 +214,8 @@ How hard a function is to read.
   JSX. `??` and `?.` are read as `?:` and `?.` are. A React component holds its JSX and its handlers, so long ones score
   high: outside tests the median of a function is 3 against 2 in Kotlin, and the 99th percentile 46 against 22 (Toadie,
   Flow and Lettuce together, 2026-12-28). A list across both languages therefore starts with components.
+- **Java** follows the same rules. `? :` is a branch, as in TypeScript. A rule or a group of a `switch` is a case, so
+  `case a, b` is one and two `case` labels that fall through one to the other are two.
 - **Recursion** is not counted, so that no resolved name enters a score.
 - A label or an annotation before the second `if` of an `else if` changes nothing; braces and parentheses do.
 - A **declaration** has its own score: a local function and the members of an anonymous object are elements, whose
@@ -490,7 +500,7 @@ depends on. This counts elements, not places: a helper called forty times from o
   inside no other) or a member (one inside another). A counterpart is what the list of the element's dependencies shows,
   placed by the levels (section 1), so a file can count a package or a module that it names as a whole. The list also
   shows rows written in test code and rows whose other end is outside the repository, so it can hold more than the
-  number counts.
+  number counts. Asked with `external=false` the list leaves the second out and says how many.
 - **Each counterpart once,** however many places, kinds and files join the two. A declaration inside no other stands
   for all it holds, so what its members depend on is its own, and what joins two of them is nobody's. A member stands
   only for itself, and so does a nested type: what its own members depend on, and what depends on them, is not in its
@@ -499,6 +509,8 @@ depends on. This counts elements, not places: a helper called forty times from o
   dependency, `fan_in_possible` and `fan_out_possible` those joined only by candidates. Of the names that were resolved,
   the truth lies between the first number and their sum. What a name that stayed unresolved, or a file whose references
   were not read, would add is in neither.
+- **A field's fan-in includes who uses it through a written accessor** (section 1): `getName()` of Lombok counts for
+  `name`.
 - **Both ends in the repository.** A library is no counterpart.
 - **Test code counts for test code only.** For an element that is not test code, the places written in test code are
   left out before anything else: what only tests use is used by 0 elements, and a module whose tests surely use
@@ -513,6 +525,11 @@ depends on. This counts elements, not places: a helper called forty times from o
   were all unread, but that holds a module that was read, says 0 and not NULL. This way a root that only holds other
   modules has a value, by which a reader tells that the revision was measured. **0** says that something of the element
   was read and nothing was found.
+- **A language whose names are not read** (it declares no kind of dependency; no shipped one, now that Java's are read) has neither number for any
+  of its elements: nothing could have been found to use them. A package or module that holds only such has none; one
+  that also holds another language shows that one's numbers, a lower bound.
+- **Two languages in one repository** are counted together: a Java class that only Kotlin uses is used. The kind of such
+  a dependency is one of the language it is written in, and follows what it reaches and not how it is written.
 - **A lower bound.** A name that stayed unresolved joins nothing, so both numbers can be short: the element's
   `unresolved` says by how much at most for fan-out, and the revision's share of resolved names is all there is for
   fan-in. A file whose references were not read lowers the fan-in of what it uses.
@@ -683,7 +700,7 @@ The rule that was tried:
 - A member is a declaration directly inside the type or the file. What sets a type up is no member (`sets_up`:
   constructors and initialisers), since it touches everything.
 - Two members are linked by any dependency between them or what is inside them, in either direction, candidates
-  included. What a member says about what holds it links nothing.
+  included. So a method that calls its own type's written getter is linked to that field. What a member says about what holds it links nothing.
 - A part is a linked group of three members or more, and two parts or more are a finding.
 
 | Variant | Types with parts | Files with parts |

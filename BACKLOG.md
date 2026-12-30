@@ -29,19 +29,67 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Languages and frameworks
 
-- [new] **Add Java as a language.** Enterprise code mixes Java and Kotlin in one repository, so names must
-  resolve in both directions.
-- [new] **Add Spring and Quarkus as framework plugins.** Injection, endpoints, configuration and persistence create
+- [new] **Keep `? extends` apart from the type it names.** `List<? extends Order>` is kept as `List<Order>`, so of
+  `f(Class<Order>)` and `f(Object)` a `Class<? extends Order>` is said to go to the first, and `javac` takes the second.
+- [new] **Follow Java's inference further.** What a method's own type parameter becomes (`run(order, x -> ..)`),
+  `collect(..)`, a function written as a block, a contract that takes its one method over, and a value of a bounded type
+  parameter (`<T extends Order> one.ship()`) are unknown receivers.
+- [next] **Add Spring and Quarkus as framework plugins.** Injection, endpoints, configuration and persistence create
   dependencies that the code does not spell out. Each fact shows the annotation it came from.
 - [new] **Add Ktor as a framework plugin.** The types behind `attributes[Key]` and the handlers are known from the library
   data, but a route is still not an element, so nothing says which code serves which method and path.
 - [new] **Check the library data against the versions a repository declares.** It is read from one current version of each
   library, and for Ktor also from 2.x (`tools/library-data/pins.txt`). Another one can add a member equal to a name of the
   repository, which is then named as certain.
-- [new] **Handle members that exist only after compilation.** Lombok and MapStruct generate code, so a reference to it
+- [new] **Handle the code that MapStruct writes.** The classes it generates are not in the source, so a reference to one
   must read as generated, not as an error.
+- [new] **Follow Lombok's members from Kotlin** where the build shows Lombok's plugin for the Kotlin compiler, or the
+  class is in a module that is compiled first.
+- [new] **Follow more of what Lombok writes:** `@SuperBuilder`, the methods of a `@Singular` field, a builder of a
+  generic type or of a constructor or method, a customised builder class, `@Delegate`, `@Accessors`, static factories,
+  `@With` on a record, and the values of `lombok.config` instead of only whether it is harmless.
+- [new] **Say for each place, not for each row, that a link went through a member the build writes.** A row is one
+  source, target, kind and certainty, so its note speaks of some of its places. Let a query ask for it.
+- [new] **Show on the page of a type which members the build writes for it.**
+- [new] **Know the type of a reference to a written method** (`Order::getName`): the link to the field is made, and what
+  the reference gives where it is passed on is unknown.
 - [new] **Test with a large open-source Spring and Quarkus project.** Limits that look fine on a few hundred files can
   fail on tens of thousands.
+- [new] **Read methods that stand directly in a Java file.** A class that is not written has no element, so neither do
+  they; their code counts for the file.
+- [new] **Know more marks of generated Java code.** `Generated from .. by ANTLR` and the like are not known, and
+  Hibernate's `@Generated`, which marks a column, is taken for one.
+- [new] **Read more of a Maven build.** Properties, what a parent pom hands down, other source folders and those
+  `build-helper` adds are not followed. What is seen and not followed is counted.
+- [new] **Take a build of more than 1,000 poms.** They count among the 1,000 build files that are read, and one more
+  fails the job.
+- [new] **Know what the types of Spring and Quarkus have.** As for the JDK, their member names and member types: inside a class
+  that extends one, a type of the own package is a candidate today.
+- [new] **Call it a write when Kotlin gives a `val` its first value.** `val a: Int; init { a = 1 }` is stored as a read of `a`. In
+  Java it is a write.
+- [new] **Read a value written with its whole package in Java.** `java.time.Month.MAY` without an import gives `java` as not found
+  and an unknown receiver after it.
+- [new] **Know that a Kotlin data class writes `toString`, `equals` and `hashCode`.** They are not among its generated members, so
+  a call may be named exactly as that of a class above. Read from the code, not tried.
+- [new] **Link an enum constant to the constructor it calls.** `RED(1)` in Java and in Kotlin gives no dependency on it.
+- [new] **Follow a pattern variable wherever the language lets it live.** After `if (!(o instanceof T t) || ..) return;`, common
+  in `equals`, its name is doubted.
+- [new] **Doubt a local that a class in a method may hide.** Where that class inherits a field of the same name, Java means
+  the field and Aleph names the local. No case in the projects tried.
+- [new] **Give a generic method the type its arguments fix.** `<T> T pick(Class<T>)` gives an unknown.
+- [new] **Apply the type arguments of an inherited member.** Only the receiver's own are applied.
+- [new] **Choose between two declarations of one full name by the build.** Main and test, or two modules: the module graph
+  could tell which one a file sees. Today both are candidates.
+- [new] **Find the classes a build generates.** Protobuf, MapStruct and annotation processors write classes into a package; a
+  name of theirs is not found.
+- [new] **Let Java call a `suspend` function.** It takes one more argument there.
+- [new] **Find the rest of what Java can reach of Kotlin.** Files that share a holder by `@JvmMultifileClass`, a setter marked
+  `protected`, `@JvmStatic` on one accessor alone, and a file whose name begins with a letter beyond ASCII.
+- [new] **Link a Kotlin class to the constructor of the class it extends.** `class K : Bean()` is only `kotlin.extends`, while Java's
+  `super()`, when written, is a call.
+- [new] **Read the references of Javadoc.** `{@link Type#member}` is a dependency a reader follows.
+- [new] **Suggest a kind the repository has.** For the label `class` the query language now names `java.class`, the first
+  in the alphabet, in a Kotlin repository too.
 - [new] **Count the steps of the look for an import from a library that is not read.** It runs once for each implicit
   receiver around a name, and going through the file's wildcard imports spends no steps.
 - [new] **Offer a candidate only from the modules a module depends on.** A name found by its name alone can be in a module
@@ -56,9 +104,6 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   call. kotlinc refuses the line too, so only code that does not compile is affected.
 - [new] **Follow what `this[0]` gives on a `List<T>` receiver.** A member of it stays unresolved, although the bound of
   `T` shows what it is.
-- [new] **Find an extension function that is declared inside a function.** Toadie's `call.setAttemptCookie(..)` in
-  `SsoRoutes.kt` calls the `fun ApplicationCall.setAttemptCookie` a few lines above it. Aleph names a member of Ktor's
-  `RoutingCall` that does not exist, as exact, which is a wrong answer and not a missing one.
 
 ### TypeScript and JavaScript
 
@@ -204,6 +249,9 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   under the API's fixed limits (600 ms for a picture's edges), so a machine several times slower may still fail there.
 - [new] **Keep the tests that hash passwords or read many rows from failing on a busy machine.** Two tests tagged `db` (the
   password change and the reads without statistics) ran into their time limits while other gates ran beside them.
+- [new] **Say which statement failed in the database test of queries and the log.** 'a query writes no audit event, and
+  no line of the log holds a word of it' failed once in CI on 2026-12-30 with `sql.Error` tag 1 and passed in five runs
+  after it, probably a wait for a lock beyond 2 s.
 - [new] **Test the parser on arm64 in CI.** The C library makes other calls there, and Ubuntu 26.04 broke the parser on arm64 only.
   CI runs on x86-64, so just the image build on a developer's machine sees it.
 - [new] **Bound the work on one file in the worker.** A job checks the clock and listens for a stop between files only
@@ -264,10 +312,6 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Web app
 
-- [new] **One switch between our own code and what is external, the same on every page.** The owner's rule: a dependency is
-  internal when both ends are written in the repository and external when one is not, both are worth knowing, and the
-  external ones must be easy to leave out everywhere. Today the graph, the query and the element list each keep a choice
-  of their own, and the panel of an element lists both kinds together with no filter.
 - [new] **Show who uses a library.** Pick `java.sql` or Exposed and see which packages and files touch it, and which of
   them should not. A query answers it already: on Toadie only test code uses `java.sql`, and 19 packages use Exposed.
   Packages of one library should be grouped under it: Toadie has 171 external packages and groups of packages.
@@ -298,6 +342,11 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   index, and nothing says that it did.
 - [new] **Show the detected address to administrators only while links are switched off.** Every signed-in user sees it
   today, also when an administrator chose no links.
+- [new] **One switch for test code, the same on every page.** The graph, the query, the element list and the code map each
+  keep a choice of their own, as libraries did, and none is in an address.
+- [new] **Show libraries for a query that asks for them.** `WHERE x.external = true` with libraries off shows nothing until
+  the switch is pressed. The picture already starts with candidates where the query names them.
+- [new] **Say how many libraries a graph leaves out.** The lists count them; `getGraph` answers no count.
 
 ## Rules (after comprehension and measurement)
 

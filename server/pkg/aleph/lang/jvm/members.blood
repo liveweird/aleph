@@ -1,0 +1,938 @@
+/// What a name means in a language that looks it up type by type (`Library.phased`): the innermost
+/// type around that has a member of the name ends the search, whether it takes the arguments or
+/// not, then come static imports. A member that no text shows, as one of a type from outside,
+/// leaves nothing certain that it could take the place of.
+namespace aleph.lang.jvm
+
+/// The types whose members a place has, nearest first, the place itself among them.
+priv struct Line {
+    ids: Vec<u64>,
+    above: Above,
+    /// The full names of the types from outside, those the language takes over by itself among them.
+    outside: Vec<str>,
+}
+
+/// What a type may have under a name beside what the repository shows.
+priv struct Dark {
+    /// The full name of what every value has under it.
+    any: Option<str>,
+    /// A type from outside that it takes over has one, or the language writes it.
+    has: bool,
+    may: bool,
+    /// A type of another language around it has one that is not followed: what is found is not certain,
+    /// and what is not found is not claimed to be there.
+    hidden: bool,
+}
+
+/// Whether names inside the declaration are looked for among its members: a type, or a constant with
+/// a body.
+priv fn holds_members(t: Table, s: u64) -> bool {
+    if is_type(t, s) { return !t.symbols[s].is_alias }
+    t.symbols[s].is_entry && t.members.get_view(s) is .Some(_)
+}
+
+/// The type of the place: of a constant, the one that holds it.
+priv fn type_of_place(t: Table, s: u64) -> u64 { if is_type(t, s) { s } else { t.symbols[s].owner ?? s } }
+
+priv fn line_of(t: Table, mut w: Work, holder: u64) -> Line {
+    let owner = type_of_place(t, holder)
+    let above = ancestry(t, mut w, owner)
+    let ids: Vec<u64> = [holder]
+    if owner != holder { ids.push(owner) }
+    for up in above.ids { ids.push(up) }
+    let names = above.names.clone()
+    for s in ids { unwritten_supertypes(t, s, mut names) }
+    let outside: Vec<str> = []
+    for name in names { keep_name(mut outside, platform_name(t, name)) }
+    Line { ids, above, outside }
+}
+
+/// The types a declaration takes over because the language says so.
+priv fn unwritten_supertypes(t: Table, s: u64, mut names: Vec<str>) {
+    let .Some(row) = t.symbols[s].generated else { return }
+    let library = t.files[t.symbols[s].file].library
+    for name in t.libraries[library].generated[row].supertypes { keep_name(mut names, name) }
+}
+
+/// Whether a type from outside answers to the name, where the library lists what it answers to.
+priv fn answers_to(t: Table, file: u64, full: str, name: str) -> Option<bool> {
+    let library = t.files[file].library
+    if !t.answers.contains("$library $full") { return .None }
+    .Some(t.answers.contains("$library $full $name"))
+}
+
+priv fn writes_name(t: Table, s: u64, name: str) -> bool {
+    let .Some(names) = t.members.get_view(s) else { return false }
+    names.contains(name)
+}
+
+/// Whether the type writes a callable of the name.
+priv fn writes_callable(t: Table, s: u64, name: str) -> bool {
+    let .Some(names) = t.members.get_view(s) else { return false }
+    let .Some(group) = names.get_view(name) else { return false }
+    for id in group.ids {
+        if is_function(t, id) { return true }
+    }
+    false
+}
+
+/// Whether the type may have a member of the name that no text shows and that a lookup from the file
+/// does not find. A type that lists what is made for it has only the names it may make besides that,
+/// as far as a file of its own language asks.
+priv fn may_make(t: Table, s: u64, name: str, file: u64) -> bool {
+    if !t.symbols[s].has_unwritten { return false }
+    if !t.symbols[s].lists_unwritten || crosses(t, t.symbols[s].file, file) { return true }
+    let .Some(names) = t.made_perhaps.get_view(s) else { return false }
+    names.contains(name)
+}
+
+/// The same for a callable. One that is written is never made again, whatever it takes; a value of
+/// the name is no reason for that.
+priv fn makes_callable(t: Table, s: u64, name: str, file: u64) -> bool {
+    may_make(t, s, name, file) && !writes_callable(t, s, name)
+}
+
+/// Whether a type nearer than the one that declares the callable may have one of its name in its place.
+priv fn made_nearer(t: Table, mut w: Work, line: Line, s: u64, file: u64) -> bool {
+    let name = t.symbols[s].name.clone()
+    for one in line.ids {
+        if t.symbols[s].owner == .Some(one) { return false }
+        if !w.spend(1) || makes_callable(t, one, name, file) || generates(t, one, name) { return true }
+    }
+    false
+}
+
+priv fn dark_of(t: Table, mut w: Work, line: Line, name: str, is_call: bool, file: u64) -> Dark {
+    let out = Dark {
+        any: if is_call { from_any(t, file, name) } else { .None }, has: false,
+        may: line.above.unclear || line.above.nameless, hidden: false,
+    }
+    for s in line.ids {
+        if !w.spend(1) {
+            out.may = true
+            break
+        }
+        let made = if is_call { makes_callable(t, s, name, file) } else { may_make(t, s, name, file) && !writes_name(t, s, name) }
+        if made { out.may = true }
+        if is_call && generates(t, s, name) { out.has = true }
+        if has_hidden(t, mut w, s, name, is_call, file) { out.hidden = true }
+    }
+    for full in line.outside {
+        if !w.spend(1) {
+            out.may = true
+            break
+        }
+        match answers_to(t, file, full, name) {
+            // The list does not say whether it is a value or a callable.
+            .Some(listed) => if listed && is_call { out.has = true } else if listed { out.may = true },
+            .None => out.may = true,
+        }
+    }
+    out
+}
+
+// --- the members of one name
+
+/// Whether the place has what a type above it declares.
+priv fn has_from(t: Table, place: u64, up: u64, s: u64) -> bool {
+    if t.symbols[s].is_private { return false }
+    // What is static in a contract stays there, but for its values and types.
+    if t.symbols[up].is_contract && t.symbols[s].is_static && is_function(t, s) { return false }
+    !t.symbols[s].is_package || t.files[t.symbols[s].file].package == t.files[t.symbols[place].file].package
+}
+
+/// The callables, or the values, of a name that the types of the line declare and the place has.
+priv fn held_by(t: Table, mut w: Work, line: Line, name: str, is_call: bool, file: u64) -> Hit {
+    let hit = nothing()
+    for i in 0..line.ids.len() {
+        if !w.spend(1) { break }
+        let found = own(t, mut w, line.ids[i], name, file, .Any, any_call())
+        if found.crowded { return found }
+        for s in found.symbols {
+            if is_call && !is_function(t, s) && !reads_by_call(t, s) { continue }
+            if !is_call && (!(t.symbols[s].category is .Value) || has_receiver(t, s)) { continue }
+            if i > 0 && !has_from(t, line.ids[0], line.ids[i], s) { continue }
+            if !found.sure { hit.sure = false }
+            take_in(mut hit, s)
+        }
+    }
+    if hit.symbols.len() > MAX_GROUP {
+        hit.crowded = true
+        hit.crowd_owner = .Some(type_of_place(t, line.ids[0]))
+        return hit
+    }
+    if hit.symbols.len() > 1 { hit.symbols = if is_call { not_replaced(t, mut w, hit.symbols) } else { not_hidden(t, mut w, hit.symbols) } }
+    hit
+}
+
+/// Whether a call without arguments reads the value: it says so, and its type writes no callable that
+/// does so in its place.
+priv fn reads_by_call(t: Table, s: u64) -> bool {
+    if !t.symbols[s].read_by_call { return false }
+    let .Some(owner) = t.symbols[s].owner else { return false }
+    let .Some(names) = t.members.get_view(owner) else { return false }
+    let .Some(group) = names.get_view(t.symbols[s].name) else { return false }
+    for id in group.ids {
+        if is_function(t, id) && t.symbols[id].parameters.len() == 0 { return false }
+    }
+    true
+}
+
+/// Whether the owner of the one takes over that of the other. The body of a constant takes over the
+/// type of it.
+priv fn is_below(t: Table, mut w: Work, s: u64, other: u64) -> bool {
+    let .Some(a) = t.symbols[s].owner else { return false }
+    let .Some(b) = t.symbols[other].owner else { return false }
+    if a == b { return false }
+    if !is_type(t, a) { return true }
+    ancestry(t, mut w, a).ids.contains(b)
+}
+
+/// The values that none of a nearer type hides.
+priv fn not_hidden(t: Table, mut w: Work, symbols: Vec<u64>) -> Vec<u64> {
+    let kept: Vec<u64> = []
+    for s in symbols {
+        let hidden = for d in symbols {
+            if d != s && is_below(t, mut w, d, s) { break true }
+        } else {
+            false
+        }
+        if !hidden { kept.push(s) }
+    }
+    kept
+}
+
+/// A parameter as two callables are compared by it.
+priv struct ParameterMark {
+    /// What is left of its type at run time; empty where that is not known.
+    erased: str,
+    is_parameter: bool,
+    text: str,
+}
+
+priv struct Signed {
+    symbol: u64,
+    marks: Vec<ParameterMark>,
+}
+
+/// The callables that none of a nearer type replaces.
+priv fn not_replaced(t: Table, mut w: Work, symbols: Vec<u64>) -> Vec<u64> {
+    let all: Vec<Signed> = []
+    for s in symbols { all.push(signed(t, mut w, s)) }
+    let gone: Vec<bool> = []
+    for _ in all { gone.push(false) }
+    // From the furthest, so that of a chain of them each has only the next one left to replace.
+    let i = all.len()
+    while i > 0 {
+        i -= 1
+        let same: Vec<u64> = []
+        let like: Vec<u64> = []
+        for k in 0..all.len() {
+            if k == i || gone[k] || !w.spend(1) || !comes_before(t, mut w, all[i].symbol, all[k].symbol) { continue }
+            if same_marks(all[i].marks, all[k].marks) {
+                same.push(k)
+            } else if like_marks(all[i].marks, all[k].marks) {
+                like.push(k)
+            }
+        }
+        for k in same { gone[k] = true }
+        // That it replaces one is written on it: which, is certain where only one can be it.
+        if same.len() == 0 && like.len() == 1 && t.symbols[all[i].symbol].is_override { gone[like[0]] = true }
+    }
+    let kept: Vec<u64> = []
+    for i in 0..all.len() {
+        if !gone[i] { kept.push(all[i].symbol) }
+    }
+    kept
+}
+
+/// Whether the one replaces the other if both are called the same way: from a type below, or from a
+/// class where the other is of a contract.
+priv fn comes_before(t: Table, mut w: Work, s: u64, other: u64) -> bool {
+    if is_below(t, mut w, s, other) { return true }
+    if is_below(t, mut w, other, s) { return false }
+    let .Some(a) = t.symbols[s].owner else { return false }
+    let .Some(b) = t.symbols[other].owner else { return false }
+    a != b && !t.symbols[a].is_contract && t.symbols[b].is_contract
+}
+
+priv fn signed(t: Table, mut w: Work, s: u64) -> Signed {
+    let marks: Vec<ParameterMark> = []
+    for i in 0..t.symbols[s].parameters.len() {
+        let mark = ParameterMark { erased: "", is_parameter: false, text: "" }
+        if t.symbols[s].parameters[i].type_ref is .Some(written) {
+            mark.text = std.text.join(t.types[written].name, ".")
+            if t.types[written].sort == .Parameter { mark.is_parameter = true }
+            mark.erased = erased(t, mut w, s, written, 0) ?? ""
+        }
+        if t.symbols[s].parameters[i].is_variadic && mark.erased != "" { mark.erased = "[${mark.erased}" }
+        marks.push(mark)
+    }
+    Signed { symbol: s, marks }
+}
+
+/// What is left of a written type at run time, by the platform's names, where the text shows it.
+priv fn erased(t: Table, mut w: Work, s: u64, written: u64, depth: u64) -> Option<str> {
+    let library = t.files[t.symbols[s].file].library
+    if library >= t.libraries.len() || depth >= MAX_SIGNATURE_DEPTH { return .None }
+    // Many values of a type are written as a type of no known sort over theirs.
+    if t.types[written].sort == .Unknown && t.types[written].arguments.len() == 1 {
+        let .Some(item) = erased(t, mut w, s, t.types[written].arguments[0], depth + 1) else { return .None }
+        return .Some("[$item")
+    }
+    let .Some(own) = written_type(t, mut w, written) else { return .None }
+    let nullable: Option<bool> = .Some(t.types[written].nullable)
+    let shared: Option<u64> = if t.mixed { on_platform(t, mut w, own, library, nullable, false, 0) } else { .Some(own) }
+    let .Some(ty) = shared else { return .None }
+    if !w.tys[ty].sure { return .None }
+    match w.tys[ty].sort {
+        .Instance => .Some("#${w.tys[ty].symbol}"),
+        .External => .Some(w.tys[ty].name.clone()),
+        .Parameter => {
+            let name = w.tys[ty].name.clone()
+            if name == "" || is_bound(t, s, name) { return .None }
+            .Some(platform_name(t, t.libraries[library].root))
+        },
+        _ => .None,
+    }
+}
+
+/// Whether the type parameter has to be something more than any object.
+priv fn is_bound(t: Table, s: u64, name: str) -> bool {
+    for bound in t.symbols[s].bounds {
+        if bound.starts_with("$name:") { return true }
+    }
+    if t.symbols[s].type_parameters.contains(name) { return false }
+    let at = t.symbols[s].owner
+    for _ in 0..MAX_CHAIN {
+        let .Some(o) = at else { return false }
+        for bound in t.symbols[o].bounds {
+            if bound.starts_with("$name:") { return true }
+        }
+        if t.symbols[o].type_parameters.contains(name) { return false }
+        at = t.symbols[o].owner
+    }
+    true
+}
+
+/// Whether two callables have the same parameters at run time. Of two in one type that do, the one
+/// always replaces the other, or neither would compile.
+priv fn same_marks(a: Vec<ParameterMark>, b: Vec<ParameterMark>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].erased == "" || a[i].erased != b[i].erased { return false }
+    }
+    true
+}
+
+/// Whether they may have, one of them being written with a type parameter that the other fills.
+priv fn like_marks(a: Vec<ParameterMark>, b: Vec<ParameterMark>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if b[i].is_parameter { continue }
+        if a[i].erased != "" && b[i].erased != "" {
+            if a[i].erased != b[i].erased { return false }
+        } else if a[i].text != b[i].text {
+            return false
+        }
+    }
+    true
+}
+
+// --- what a call means among them
+
+/// The one of the callables that the call means, as certain as what is not seen lets it be.
+priv fn landed(
+    t: Table, mut w: Work, line: Line, move found: Hit, call: Call, dark: Dark, file: u64,
+) -> Hit {
+    let holder = type_of_place(t, line.ids[0])
+    let unseen = dark.any is .Some(_) || dark.has || dark.may
+    if dark.hidden && !found.crowded && found.symbols.len() == 0 { return unbound(.NotFound) }
+    if found.crowded {
+        if unseen || dark.hidden { found.crowd_owner = .Some(holder) }
+        return found
+    }
+    if found.symbols.len() == 0 {
+        if dark.any is .Some(full) {
+            if !dark.has && !dark.may { return found_outside(full, true) }
+        }
+        return if unseen { found_inside(holder) } else { unbound(.NotFound) }
+    }
+    let choice = chosen(t, mut w, found.symbols, call, file)
+    if choice.symbols.len() == 0 {
+        // The code compiles, so one that is not seen takes the arguments, or a type was told wrong.
+        if unseen { return found_inside(holder) }
+        found.sure = false
+        return found
+    }
+    if choice.short || ((unseen || dark.hidden) && !stands(t, line, choice, dark)) { found.sure = false }
+    for s in choice.symbols {
+        if made_nearer(t, mut w, line, s, file) { found.sure = false }
+    }
+    found.symbols = one_each(t, choice.symbols)
+    found
+}
+
+/// Leaves out what the place does not reach through a value of the type. Then nothing is certain.
+priv fn reached(t: Table, mut w: Work, move found: Hit, holder: u64, frame: u64) -> Hit {
+    if found.crowded { return found }
+    let kept: Vec<u64> = []
+    for s in found.symbols {
+        if within_reach(t, mut w, s, holder, frame) { kept.push(s) }
+    }
+    if kept.len() == found.symbols.len() { return found }
+    found.sure = false
+    if kept.len() > 0 { found.symbols = kept }
+    found
+}
+
+/// Whether nothing unseen can be meant in place of the one that was chosen: it has the very types of
+/// the arguments, and would replace another one with the same parameters.
+priv fn stands(t: Table, line: Line, choice: Choice, dark: Dark) -> bool {
+    if choice.symbols.len() != 1 { return false }
+    let .Some(owner) = t.symbols[choice.symbols[0]].owner else { return false }
+    if owner != line.ids[0] && t.symbols[owner].is_contract { return false }
+    if dark.has || dark.may || dark.hidden { choice.same } else { choice.near }
+}
+
+/// Keeps what is reached without a value of the type: a call or a read that compiles means no other.
+priv fn without_value(t: Table, move hit: Hit) -> Hit {
+    let kept: Vec<u64> = []
+    for s in hit.symbols {
+        if t.symbols[s].is_static || t.symbols[s].is_entry { kept.push(s) }
+    }
+    hit.symbols = kept
+    hit
+}
+
+/// What was found further out than types that may have the name themselves.
+priv fn behind(move hit: Hit, doubts: Vec<u64>, broken: bool) -> Hit {
+    if doubts.len() == 0 && !broken { return hit }
+    if hit.inside is .Some(_) { return unbound(.ReceiverUnknown) }
+    hit.sure = false
+    hit
+}
+
+/// Nothing was found: the name is in the one type that may have it, where there is only one.
+priv fn left_with(t: Table, doubts: Vec<u64>, broken: bool) -> Hit {
+    if doubts.len() == 0 || broken { return unbound(.NotFound) }
+    if doubts.len() > 1 { return unbound(.ReceiverUnknown) }
+    found_inside(type_of_place(t, doubts[0]))
+}
+
+/// What the types around a frame say of a bare name.
+priv struct Search {
+    /// What ended the search.
+    hit: Option<Hit>,
+    /// The types passed that may have the name.
+    doubts: Vec<u64>,
+    /// Something was met that would not compile, or the search was cut short.
+    broken: bool,
+}
+
+/// Looks for a bare name in the types around, from the innermost.
+priv fn search_around(t: Table, mut w: Work, name: str, call: Call, is_call: bool, frame: u64) -> Search {
+    let file = t.frames[frame].file
+    let out = Search { hit: .None, doubts: [], broken: false }
+    let at: Option<u64> = .Some(frame)
+    // Past a type without a value of the type around it, only what is static can be meant.
+    let has_value = true
+    for _ in 0..MAX_CHAIN {
+        let .Some(f) = at else { return out }
+        if f >= t.frames.len() { return out }
+        if !w.spend(1) { break }
+        if t.frames[f].symbol is .Some(s) {
+            if holds_members(t, s) {
+                let line = line_of(t, mut w, s)
+                let dark = dark_of(t, mut w, line, name, is_call, file)
+                let found = held_by(t, mut w, line, name, is_call, file)
+                if !has_value && found.symbols.len() > 0 && !found.crowded {
+                    found = without_value(t, found)
+                    if found.symbols.len() == 0 { out.broken = true }
+                }
+                if !is_empty(found) || dark.any is .Some(_) || dark.has || dark.hidden {
+                    let hit = if is_call {
+                        landed(t, mut w, line, found, call, dark, file)
+                    } else if is_empty(found) {
+                        unbound(.NotFound)
+                    } else {
+                        read(t, line, name, found, file)
+                    }
+                    out.hit = .Some(behind(hit, out.doubts, out.broken))
+                    return out
+                }
+                if dark.may { out.doubts.push(s) }
+                if t.symbols[s].owner is .Some(around) {
+                    if is_type(t, s) && is_type(t, around) && t.symbols[s].name != "" && !t.symbols[s].is_inner {
+                        has_value = false
+                    }
+                }
+            }
+        }
+        at = t.frames[f].parent
+    }
+    out.broken = true
+    out
+}
+
+/// The value that is read: one that a type may have without its being written is nearer than one of a
+/// type above that one.
+priv fn read(t: Table, line: Line, name: str, move found: Hit, file: u64) -> Hit {
+    if line.above.unclear { found.sure = false }
+    if found.symbols.len() != 1 {
+        if found.symbols.len() > 1 { found.sure = false }
+        return found
+    }
+    for s in line.ids {
+        if t.symbols[found.symbols[0]].owner == .Some(s) { break }
+        if may_make(t, s, name, file) { found.sure = false }
+    }
+    found
+}
+
+// --- static imports
+
+/// What static imports bring under a name.
+priv struct Brought {
+    hit: Hit,
+    /// Types of the repository that may have one that is not seen.
+    shades: Vec<u64>,
+    /// Imports by name whose type is not there.
+    gone: u64,
+    count: u64,
+}
+
+/// The types whose static members the file imports, by this name or all of them.
+priv fn static_holders(t: Table, file: u64, name: str, is_wildcard: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    if is_wildcard {
+        for one in t.files[file].wildcards {
+            if one.is_static { out.push(one.full.clone()) }
+        }
+        return out
+    }
+    for one in t.files[file].imports.get_cloned(name) ?? [] {
+        if !one.is_static { continue }
+        let parts = one.full.split(".")
+        if parts.len() > 1 { out.push(joined(parts, parts.len() - 1)) }
+    }
+    out
+}
+
+priv fn brought(t: Table, mut w: Work, name: str, call: Call, is_call: bool, file: u64, is_wildcard: bool) -> Brought {
+    let out = Brought { hit: nothing(), shades: [], gone: 0, count: 0 }
+    let held: Vec<u64> = []
+    let dark_with_one = false
+    let last: Option<Line> = .None
+    let last_dark = Dark { any: .None, has: false, may: false, hidden: false }
+    for holder in static_holders(t, file, name, is_wildcard) {
+        if !w.spend(1) { break }
+        out.count += 1
+        let found = full_name(t, mut w, holder, file, .Types, any_call())
+        if !found.repository {
+            if is_wildcard && answers_to(t, file, holder, name) == .Some(false) { continue }
+            if out.hit.outside.len() < aleph.core.MAX_CANDIDATES { out.hit.outside.push("$holder.$name") }
+            continue
+        }
+        // A type that is not there may be one that is made, or stand for a file of another language.
+        if found.hit.symbols.len() == 0 { out.gone += 1 }
+        if found.hit.symbols.len() > 1 || !found.hit.sure { out.hit.sure = false }
+        for owner in found.hit.symbols {
+            let line = line_of(t, mut w, owner)
+            let dark = dark_of(t, mut w, line, name, is_call, file)
+            dark.any = .None
+            let one = held_by(t, mut w, line, name, is_call, file)
+            if one.crowded {
+                out.hit = one
+                return out
+            }
+            let here = without_value(t, one)
+            if !here.sure { out.hit.sure = false }
+            if here.symbols.len() == 0 {
+                if dark.has || dark.may { out.shades.push(owner) }
+                if dark.hidden { out.gone += 1 }
+                continue
+            }
+            held.push(owner)
+            for s in here.symbols { take_in(mut out.hit, s) }
+            if dark.has || dark.may || dark.hidden { dark_with_one = true }
+            last = .Some(line)
+            last_dark = dark
+        }
+    }
+    if out.hit.symbols.len() == 0 { return out }
+    if !is_call {
+        // Two of them that both had it would not compile.
+        if out.hit.symbols.len() > 1 { out.hit.sure = false }
+        out.hit.outside = []
+        return out
+    }
+    let outside = out.hit.outside.clone()
+    let alone = outside.len() == 0 && out.shades.len() == 0 && out.gone == 0
+    if held.len() == 1 && alone {
+        if last is .Some(line) { out.hit = landed(t, mut w, line, out.hit, call, last_dark, file) }
+        return out
+    }
+    let choice = chosen(t, mut w, out.hit.symbols, call, file)
+    if !alone || dark_with_one || choice.symbols.len() == 0 { out.hit.sure = false }
+    if choice.symbols.len() > 0 { out.hit.symbols = choice.symbols }
+    out
+}
+
+/// What a bare name means among the static imports: those by name, then the wildcards. One by name is
+/// written because the file means what it brings, so `doubts`, the types around that may have the
+/// name themselves, are cleared where it answers.
+priv fn search_imports(
+    t: Table, mut w: Work, name: str, call: Call, is_call: bool, file: u64, mut doubts: Vec<u64>,
+) -> Option<Hit> {
+    let from_name = brought(t, mut w, name, call, is_call, file, false)
+    if from_name.hit.symbols.len() > 0 { doubts = [] }
+    if from_name.hit.symbols.len() > 0 || from_name.hit.crowded || from_name.hit.inside is .Some(_) {
+        return .Some(from_name.hit)
+    }
+    if from_name.hit.outside.len() > 0 {
+        let hit = from_name.hit.clone()
+        hit.sure = hit.outside.len() == 1 && from_name.shades.len() == 0 && from_name.gone == 0
+        if hit.sure { doubts = [] }
+        return .Some(hit)
+    }
+    if from_name.count > 0 && from_name.gone == from_name.count { return .Some(unbound(.NotFound)) }
+    if from_name.shades.len() > 0 {
+        return .Some(
+            if from_name.shades.len() == 1 { found_inside(from_name.shades[0]) } else { unbound(.ReceiverUnknown) },
+        )
+    }
+    let all = brought(t, mut w, name, call, is_call, file, true)
+    if all.hit.symbols.len() > 0 || all.hit.crowded || all.hit.inside is .Some(_) { return .Some(all.hit) }
+    // A type is named with a capital, so what is written like one is no value of an outside type.
+    if !is_call && capitalized(name) && !constant_shaped(name) { return .None }
+    if all.hit.outside.len() > 0 {
+        let hit = all.hit.clone()
+        hit.sure = false
+        return .Some(hit)
+    }
+    if all.shades.len() == 1 { return .Some(found_inside(all.shades[0])) }
+    if all.shades.len() > 1 { return .Some(unbound(.ReceiverUnknown)) }
+    .None
+}
+
+// --- names with nothing before them
+
+/// A bare name that is invoked.
+priv fn bare_call(t: Table, mut w: Work, name: str, call: Call, frame: u64) -> Hit {
+    let around = search_around(t, mut w, name, call, true, frame)
+    if around.hit is .Some(hit) { return hit }
+    if search_imports(t, mut w, name, call, true, t.frames[frame].file, mut around.doubts) is .Some(hit) {
+        if hit.reason is .None { return behind(hit.clone(), around.doubts, around.broken) }
+        if around.doubts.len() == 0 { return hit }
+    }
+    left_with(t, around.doubts, around.broken)
+}
+
+/// A bare name that is read or written, or that stands before another name: a value first, then a
+/// type, then a package.
+priv fn bare_value(t: Table, mut w: Work, name: str, frame: u64) -> Hit {
+    let file = t.frames[frame].file
+    let around = search_around(t, mut w, name, any_call(), false, frame)
+    if around.hit is .Some(hit) { return hit }
+    // What only may be a value is no reason to doubt a type, unless it is written as a constant.
+    let as_type = capitalized(name) && !constant_shaped(name)
+    let imported = search_imports(t, mut w, name, any_call(), false, file, mut around.doubts)
+    if imported is .Some(hit) {
+        if hit.reason is .None && (hit.sure || hit.symbols.len() > 0) { return behind(hit.clone(), around.doubts, around.broken) }
+    }
+    let named = type_name_at(t, mut w, [name.clone()], frame)
+    if named.symbols.len() > 0 || named.crowded || (named.outside.len() > 0 && named.sure) {
+        if around.broken || (!as_type && (around.doubts.len() > 0 || imported is .Some(_))) { named.sure = false }
+        return named
+    }
+    if t.heads.contains(name) {
+        let hit = nothing()
+        hit.prefix = true
+        return hit
+    }
+    if imported is .Some(hit) {
+        if hit.reason is .None { return behind(hit.clone(), around.doubts, around.broken) }
+    }
+    if named.outside.len() > 0 && capitalized(name) { return named }
+    left_with(t, around.doubts, around.broken)
+}
+
+// --- names after a value or a type
+
+/// The class a type takes over: a declaration, or the full name of one from outside.
+priv fn superclass(t: Table, mut w: Work, s: u64, file: u64) -> Hit {
+    let above = direct_supertypes(t, mut w, s)
+    // What the language says it takes over leaves room for no other class.
+    let unwritten: Vec<str> = []
+    unwritten_supertypes(t, s, mut unwritten)
+    if unwritten.len() > 0 { return found_outside(platform_name(t, unwritten[0]), true) }
+    for up in above.ids {
+        if !t.symbols[up].is_contract {
+            let hit = found_one(up)
+            hit.sure = !above.unclear
+            return hit
+        }
+    }
+    if above.unclear || above.nameless { return unbound(.ReceiverUnknown) }
+    // Whether one from outside is a class or a contract is not told.
+    if above.names.len() > 0 {
+        let hit = nothing()
+        hit.outside = above.names.clone()
+        hit.sure = false
+        return hit
+    }
+    let library = t.files[file].library
+    if t.libraries[library].root == "" { return unbound(.ReceiverUnknown) }
+    found_outside(t.libraries[library].root, true)
+}
+
+/// `a.name` where `a` is a type of the repository, a value of one, or what one takes over.
+priv fn name_on(t: Table, mut w: Work, name: str, call: Call, is_call: bool, base: u64, frame: u64) -> Hit {
+    let file = t.frames[frame].file
+    let sort = w.tys[base].sort
+    let holder = w.tys[base].symbol
+    let sure = w.tys[base].sure
+    if sort == .Super {
+        let up = superclass(t, mut w, holder, file)
+        if up.symbols.len() == 0 {
+            for full in mut up.outside { full.push(".$name") }
+            return up
+        }
+        holder = up.symbols[0]
+        if !up.sure { sure = false }
+    }
+    let line = line_of(t, mut w, holder)
+    let dark = dark_of(t, mut w, line, name, is_call, file)
+    let found = held_by(t, mut w, line, name, is_call, file)
+    if sort != .Super { found = reached(t, mut w, found, holder, frame) }
+    if sort == .Static && !call.is_reference {
+        if !found.crowded { found = without_value(t, found) }
+        dark.any = .None
+    }
+    let hit = if is_call { landed(t, mut w, line, found, call, dark, file) } else { read_on(t, mut w, line, name, found, dark, sort, file) }
+    if sure { return hit }
+    if hit.inside is .Some(_) { return unbound(.ReceiverUnknown) }
+    hit.sure = false
+    hit
+}
+
+priv fn read_on(
+    t: Table, mut w: Work, line: Line, name: str, move found: Hit, dark: Dark, sort: Sort, file: u64,
+) -> Hit {
+    if !is_empty(found) { return read(t, line, name, found, file) }
+    if sort == .Static {
+        let inner = member_hit(t, mut w, line.ids[0], name, file, .Types, any_call())
+        if !is_empty(inner) { return inner }
+    }
+    if dark.has || dark.may { found_inside(type_of_place(t, line.ids[0])) } else { unbound(.NotFound) }
+}
+
+/// `a.name` with the type of `a` where it is known.
+priv fn name_after(
+    t: Table, mut w: Work, name: str, call: Call, is_call: bool, receiver: Option<u64>, frame: u64,
+) -> Hit {
+    let file = t.frames[frame].file
+    let .Some(base) = receiver else { return unbound(.ReceiverUnknown) }
+    match w.tys[base].sort {
+        .Instance | .Static | .Super => name_on(t, mut w, name, call, is_call, base, frame),
+        .Package => in_named_package(t, mut w, w.tys[base].name.clone(), name, file, .Types, call),
+        .Parameter | .Function => unbound(.ReceiverUnknown),
+        .External | .ExternalStatic => found_outside("${w.tys[base].name}.$name", w.tys[base].sure),
+    }
+}
+
+/// A name alone that is the constant of that name of the type of what it is compared with, where that
+/// type has one, and else means what a name alone does (`Term.or_plain`).
+priv fn constant_or_name(t: Table, mut w: Work, at: u64) -> Hit {
+    let name = t.terms[at].name.clone()
+    let scope = t.terms[at].scope
+    let .Some(base) = of_type(t, mut w, t.terms[at].of) else { return unbound(.ReceiverUnknown) }
+    let sure = w.tys[base].sure
+    let hit = nothing()
+    if w.tys[base].sort == .Instance {
+        for s in own(t, mut w, w.tys[base].symbol, name, t.frames[scope].file, .Values, any_call()).symbols {
+            if t.symbols[s].is_entry { take_in(mut hit, s) }
+        }
+        if hit.symbols.len() == 0 { hit = plain_value(t, mut w, name, scope) }
+    } else if w.tys[base].sort == .External {
+        let full = w.tys[base].name.clone()
+        let library = t.files[t.frames[scope].file].library
+        let is_written = library < t.libraries.len()
+            && (is_plain(t, w, library, base) || unboxed(t, library, full) is .Some(_) || t.libraries[library].texts.contains(full))
+        hit = if is_written { plain_value(t, mut w, name, scope) } else { found_outside("$full.$name", true) }
+    } else {
+        return unbound(.ReceiverUnknown)
+    }
+    if !sure { hit.sure = false }
+    hit
+}
+
+// --- constructors
+
+/// The type a creating call names: by its name alone, or inside what stands before that, which is a
+/// type or package, or a value of the type around it.
+priv fn created(t: Table, mut w: Work, at: u64) -> Hit {
+    let scope = t.terms[at].scope
+    let name = t.terms[at].name.clone()
+    let .Some(of) = t.terms[at].of else { return type_name(t, mut w, [name], scope) }
+    let .Some(base) = type_of(t, mut w, of) else { return unbound(.ReceiverUnknown) }
+    let sure = w.tys[base].sure
+    match w.tys[base].sort {
+        .Instance | .Static => {
+            let hit = member_hit(t, mut w, w.tys[base].symbol, name, t.frames[scope].file, .Types, any_call())
+            if is_empty(hit) { return unbound(.NotFound) }
+            if !sure { hit.sure = false }
+            hit
+        },
+        .External | .ExternalStatic => found_outside("${w.tys[base].name}.$name", sure),
+        .Package => in_named_package(
+            t, mut w, w.tys[base].name.clone(), name, t.frames[scope].file, .Types, any_call(),
+        ),
+        _ => unbound(.ReceiverUnknown),
+    }
+}
+
+/// The type of what a creating call gives, whatever constructor it means.
+priv fn created_type(t: Table, mut w: Work, at: u64) -> Option<u64> {
+    let hit = created(t, mut w, at)
+    let ty: Option<u64> = if hit.symbols.len() == 1 && !t.symbols[hit.symbols[0]].is_alias {
+        let made = ty_of(.Instance, hit.symbols[0])
+        made.arguments = written_arguments(t, mut w, at)
+        .Some(intern(mut w, made))
+    } else if hit.symbols.len() == 0 && hit.outside.len() == 1 {
+        let given = written_arguments(t, mut w, at)
+        .Some(outside_value(mut w, hit.outside[0], given))
+    } else {
+        .None
+    }
+    let .Some(found) = ty else { return .None }
+    .Some(if hit.sure { found } else { unsure(mut w, found) })
+}
+
+/// The constructor a creating call means: the type itself where none is written that takes it, and
+/// inside the type where which one is not certain.
+priv fn constructor_of(t: Table, mut w: Work, at: u64, call: Call) -> Hit {
+    let scope = t.terms[at].scope
+    if scope >= t.frames.len() || !w.enter() { return unbound(.NotFound) }
+    let site = w.moved_to(scope)
+    let named = created(t, mut w, at)
+    let hit = if named.symbols.len() == 1 && named.sure && !named.crowded && !t.symbols[named.symbols[0]].is_alias {
+        constructor_in(t, mut w, named.symbols[0], call, t.frames[scope].file)
+    } else {
+        named
+    }
+    w.site = site
+    w.leave()
+    hit
+}
+
+priv fn constructor_in(t: Table, mut w: Work, s: u64, call: Call, file: u64) -> Hit {
+    let written = t.symbols[s].constructors.clone()
+    let is_across = crosses(t, t.symbols[s].file, file)
+    if is_across {
+        for view in t.view_constructors.get_cloned(s) ?? [] { written.push(view) }
+    }
+    if written.len() >= MAX_GROUP { return found_inside(s) }
+    let offered: Vec<u64> = []
+    for c in written {
+        if !w.spend(1) { return found_inside(s) }
+        if constructor_seen(t, c, call, file) != .Seen || (is_across && passes_content(t, mut w, c)) { continue }
+        offered.push(c)
+    }
+    let count = t.symbols[s].parameters.len()
+    // One that the build writes is meant where no written one takes as many arguments.
+    if !is_across && !call.any && !takes_count(t, written, call.count) {
+        if made_constructor(t, s, call, file) is .Some(made) { return found_one(made) }
+    }
+    if written.len() == 0 && count == 0 {
+        // What the language gives a type that writes none takes nothing.
+        return if call.any || call.count == 0 { found_one(s) } else { found_inside(s) }
+    }
+    if count > 0 && !writes_head(t, mut w, s) { offered.push(s) }
+    let choice = chosen(t, mut w, offered, call, file)
+    choice.symbols = one_each(t, choice.symbols)
+    if choice.symbols.len() != 1 || choice.short { return found_inside(s) }
+    // One that no text shows may take the arguments better.
+    if t.symbols[s].has_unwritten && !choice.same { return found_inside(s) }
+    found_one(choice.symbols[0])
+}
+
+/// Whether one of these can take so many arguments.
+priv fn takes_count(t: Table, constructors: Vec<u64>, count: u64) -> bool {
+    for c in constructors {
+        let parameters = t.symbols[c].parameters.len()
+        let is_variadic = parameters > 0 && t.symbols[c].parameters[parameters - 1].is_variadic
+        if count == parameters || (is_variadic && count + 1 >= parameters) { return true }
+    }
+    false
+}
+
+/// What is named after a type and not called: a callable of it, or the constructors of a type inside
+/// it, which are written alike. Where the type has both, neither is certain.
+priv fn callable_or_type(t: Table, mut w: Work, at: u64, base: Option<u64>, move hit: Hit) -> Hit {
+    let .Some(b) = base else { return hit }
+    if w.tys[b].sort != .Static { return hit }
+    let made = constructor_of(t, mut w, at, reference_call())
+    if made.reason is .Some(_) { return hit }
+    if hit.symbols.len() == 0 && !hit.crowded { return made }
+    hit.sure = false
+    hit
+}
+
+/// Whether the type writes the constructor its head stands for: the one with its very parameters.
+priv fn writes_head(t: Table, mut w: Work, s: u64) -> bool {
+    let count = t.symbols[s].parameters.len()
+    let head = signed(t, mut w, s)
+    for c in t.symbols[s].constructors {
+        if t.symbols[c].parameters.len() != count || !w.spend(1 + count) { continue }
+        let own = signed(t, mut w, c)
+        let same = true
+        for i in 0..count {
+            if t.symbols[c].parameters[i].name != t.symbols[s].parameters[i].name { same = false }
+            if head.marks[i].erased != "" && own.marks[i].erased != "" {
+                if head.marks[i].erased != own.marks[i].erased { same = false }
+            } else if !written_alike(t, t.symbols[c].parameters[i].type_ref, t.symbols[s].parameters[i].type_ref, 0) {
+                same = false
+            }
+        }
+        if same { return true }
+    }
+    false
+}
+
+/// Whether two types are written with the same words, for where what they mean is not known.
+priv fn written_alike(t: Table, a: Option<u64>, b: Option<u64>, depth: u64) -> bool {
+    let .Some(one) = a else { return b is .None }
+    let .Some(other) = b else { return false }
+    if t.types[one].sort != t.types[other].sort || t.types[one].name != t.types[other].name { return false }
+    if t.types[one].arguments.len() != t.types[other].arguments.len() || depth >= MAX_SIGNATURE_DEPTH { return false }
+    for i in 0..t.types[one].arguments.len() {
+        if !written_alike(t, .Some(t.types[one].arguments[i]), .Some(t.types[other].arguments[i]), depth + 1) { return false }
+    }
+    true
+}
+
+// --- types of another place that hide a name
+
+/// The full names of the types of a name that the types from outside above a declaration declare, and
+/// whether one of them may that nothing tells of.
+priv fn outside_member_types(t: Table, mut w: Work, s: u64, name: str, file: u64) -> (Vec<str>, bool) {
+    let library = t.files[file].library
+    let out: Vec<str> = []
+    let above = ancestry(t, mut w, s)
+    let names = above.names.clone()
+    unwritten_supertypes(t, s, mut names)
+    for up in above.ids { unwritten_supertypes(t, up, mut names) }
+    let may = above.unclear || above.nameless
+    for one in names {
+        if !w.spend(1) { return (out, true) }
+        let full = platform_name(t, one)
+        if t.declared.contains("$library $full.$name") {
+            keep_name(mut out, "$full.$name")
+        } else if !t.declarers.contains("$library $full") {
+            may = true
+        }
+    }
+    (out, may)
+}

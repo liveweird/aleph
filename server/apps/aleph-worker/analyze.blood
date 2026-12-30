@@ -246,7 +246,7 @@ pub fn Outlining.project_files<T: aleph.plugins.Toolbox>(o: Outlining, tools: T)
     for path in o.commit.project {
         let wanted = false
         for p in o.plugins {
-            if tools.project_file(p.id, path) is .Some(.Read) { wanted = true }
+            if (tools.project_file(p.id, path) ?? .Listed) != .Listed { wanted = true }
         }
         if wanted { out.push(path.clone()) }
     }
@@ -309,7 +309,7 @@ pub fn Outlining.join<T: aleph.plugins.Toolbox>(
     let (joined, assembly) = aleph.plugins.join(mut tools, move texts, commit.project.view_of(), move outlined)
     if assembly.over_limit is .Some(what) { fail Oversize { what: what.clone() } }
     count_reason(mut note_reasons, "BUILD_NOT_FOLLOWED", assembly.unfollowed)
-    count_reason(mut note_reasons, "PLATFORM", assembly.notes.len().saturating_sub(assembly.unfollowed))
+    count_reason(mut note_reasons, "PLATFORM", assembly.notes.len().saturating_sub(assembly.unfollowed_notes))
     for note in assembly.notes { notes.push(note.clone()) }
     let Outlines { languages, at, facts: _, files, faults, fault_reasons } = move found
     note_faults(mut faults, mut fault_reasons, "ELEMENTS", aleph.core.check_revision(plugins.view_of(), assembly.elements.view_of()))
@@ -426,9 +426,19 @@ priv fn Linking.count(mut l: Linking, facts: aleph.core.FileFacts, resolved: ale
     }
 }
 
+/// Whether the language's plugin names any kind of dependency. One that names none does not read
+/// what the names in its files mean.
+priv fn reads_dependencies(plugins: Vec<aleph.core.Plugin>, language: str) -> bool {
+    for p in plugins {
+        if p.id == language { return p.dependency_kinds.len() > 0 }
+    }
+    false
+}
+
 /// One file of the language and grammar last opened in `tools`, read again in full: its references resolved,
 /// checked and summed up. A file not parsed this time keeps the elements the first pass gave it,
-/// and no dependency is taken from it.
+/// and no dependency is taken from it. A file of a language that reads no dependencies is not
+/// said to have had its references read, so that its fan-in and fan-out are unknown and not zero.
 pub fn Linking.take<T: aleph.plugins.Toolbox>(
     mut l: Linking, mut tools: T, language: str, grammar_name: str, move read: Read,
 ) -> Taken fails { aleph.plugins.ToolboxError, Stray } {
@@ -457,10 +467,15 @@ pub fn Linking.take<T: aleph.plugins.Toolbox>(
                     rows: stray_rows(element, dependencies.view_of(), lost.view_of(), unresolved.view_of(), unnamed.view_of()),
                 }
             }
-            l.rollup.add_references(facts, element, declarations)
+            let named = reads_dependencies(l.plugins, language)
+            if named {
+                l.rollup.add_references(facts, element, declarations)
+            } else {
+                count_reason(mut l.note_reasons, "DEPENDENCIES_NOT_READ", 1)
+            }
             let measures = l.rollup.add_flow(facts, element, declarations)
             l.count(facts, linked.resolution)
-            l.files[i].references_read = true
+            l.files[i].references_read = named
             Taken { dependencies, unresolved, measures }
         },
         .Skipped { path, source: _, reason } => {

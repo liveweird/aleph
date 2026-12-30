@@ -204,6 +204,36 @@ describe("Measures on the overview", () => {
     expect(api).not.toHaveBeenCalled();
   });
 
+  test("names no element that lacks the measure, and says that others were left out where none is found", async () => {
+    const files = { indexed: 114, syntaxErrors: 0, skipped: 0, noLanguage: 0, withoutReferences: 90 };
+    const changes = { total: 2, recent: 1, fixes: 0, unknownKind: 0 };
+    // What was not read comes last in a list, so it is first only where nothing in the list was.
+    stubApi({ elements: () => list([found("Stock", elementMeasures({ fan: undefined, changes }))]) });
+    const { unmount } = render({ files });
+    for (const question of ["Most depended on", "Reaches furthest", "Shared code that keeps changing"]) {
+      await waitFor(() => expect(value(question)).toHaveTextContent(/^Not measured\. Dependencies are missing from .*: 90\./));
+      expect(value(question)).not.toHaveTextContent("Stock");
+    }
+    unmount();
+
+    stubApi({ elements: () => list([found("calm.js", elementMeasures({ changes: { ...changes, reaching: 0, recentReaching: 0, reached: 0 } }))]) });
+    render({ files });
+    await waitFor(() =>
+      expect(value("Shared code that keeps changing")).toHaveTextContent(/^No element\. Dependencies are missing from .*: 90\./),
+    );
+  });
+
+  test("names no leader of what changes reached where the references of no file were read", async () => {
+    const api = stubApi();
+    render({
+      measures: { rules: 1, fanCounted: false, changesCounted: true, reachCounted: true },
+      files: { indexed: 114, syntaxErrors: 0, skipped: 0, noLanguage: 0, withoutReferences: 114 },
+    });
+
+    expect(await screen.findAllByText("Not measured: the references of no file were read.")).toHaveLength(3);
+    expect(api.mock.calls.filter(([url]) => String(url).includes("recentReaching"))).toEqual([]);
+  });
+
   test("says where no function outside tests was measured", async () => {
     stubApi();
     render({ measures: revisionMeasures({ complexity: {} }) });
@@ -234,8 +264,8 @@ describe("Measures on the overview", () => {
 
     stubApi({ elements: () => list([elementSummary()]) });
     const second = render();
-    // A first element without the number, such as one a fan count does not reach.
-    expect(await within(value("Most depended on")).findByText("not measured")).toBeInTheDocument();
+    // A first element without the number, which does not lead anything and is not named.
+    expect(await within(value("Most depended on")).findByText("Not measured.")).toBeInTheDocument();
     await waitFor(() => expect(value("Hardest to read")).toHaveTextContent("not measured"));
     second.unmount();
 
@@ -281,6 +311,17 @@ describe("Measures on the overview in a period that holds no change", () => {
       total: 1,
       period: { last: "30d", commits },
     });
+
+  // Nothing changed in the period, whatever else is not known.
+  test("says that the period has no commit before saying that dependencies are not read", async () => {
+    stubApi({ elements: answered(0) });
+    render({ files: { indexed: 114, syntaxErrors: 0, skipped: 0, noLanguage: 0, withoutReferences: 90 } }, "/?last=30d");
+
+    for (const question of ["Hotspots", "Shared code that keeps changing"]) {
+      await waitFor(() => expect(value(question)).toHaveTextContent("No commit was written in this period."));
+      expect(value(question)).not.toHaveTextContent(/Dependencies are missing/);
+    }
+  });
 
   test("names no hotspot where nothing changed", async () => {
     stubApi({ elements: answered(2) });

@@ -15,6 +15,7 @@ Files that keep changing together, on their page and in the element panel: [co-c
 Asking the element list and the graph with a query, and the editor: [query](../.claude/docs/web/query.md).
 Links from file paths, places and commit ids to the source control: [source-links](../.claude/docs/web/source-links.md).
 The page of one element and its lasting address: [element-page](../.claude/docs/web/element-page.md).
+Our own code and libraries, and the one switch between them: [own-and-external](../.claude/docs/web/own-and-external.md).
 
 ## Running it
 
@@ -80,6 +81,7 @@ API from the same origin.
 - A table that may scroll sideways and holds nothing focusable goes in `components/ScrollRegion.tsx`.
 - Ask again only while a job is open: every second while it is new, then every five (`pollWhile` in `api/indexJobs.ts`).
 - Element ids are numbered anew by each revision: `hooks/useElementSelection.ts` drops a choice made in an earlier one.
+- Libraries are shown or left out by one choice for every page, `hooks/useShownExternal.ts`: see own-and-external.
 
 ## List pages (template: `pages/Users.tsx`)
 

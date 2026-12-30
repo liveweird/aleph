@@ -1,0 +1,275 @@
+/// The constructs of a flow that a Java file writes, each with the declaration around it and the
+/// construct that runs it. What one costs is the core's to say. The walk keeps its own stack, because
+/// the tree can be thousands of levels deep.
+namespace aleph.lang.java
+
+/// How a node is to be read.
+@derive(Eq, Copy)
+priv enum FlowPart {
+    /// For what it is.
+    Plain
+    /// The `if` that is all an `else` holds.
+    Alternative
+    /// What an `else` runs, where that is not another `if` alone.
+    Otherwise
+}
+
+priv struct FlowStep {
+    node: u64,
+    part: FlowPart,
+    declaration: Option<u64>,
+    /// The construct that runs the node.
+    parent: Option<u64>,
+    /// The run of logical operators the node is part of.
+    run: Option<u64>,
+    /// The line of the `else`, for what it runs.
+    line: u64,
+}
+
+priv struct FlowWalk {
+    constructs: Vec<aleph.core.Construct>,
+    /// For each construct: whether it, or one around it, is a passed function.
+    passing: Vec<bool>,
+    /// The last operator read of each run.
+    runs: Vec<Node>,
+}
+
+/// Adds the constructs of the file to its facts, in document order. `nodes` gives the declaration
+/// that each node wrote.
+fn read_flow(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: aleph.core.FileFacts) {
+    if unit.len() == 0 { return }
+    let flow = FlowWalk { constructs: [], passing: [], runs: [] }
+    let stack: Vec<FlowStep> = [FlowStep { node: 0, part: .Plain, declaration: .None, parent: .None, run: .None, line: 0 }]
+    loop {
+        let step = try { stack.pop()? } catch { std.NotFound { .. } => break }
+        // A declaration starts over: its constructs are its own, and no level comes from around it.
+        if nodes.get_cloned(step.node) is .Some(declared) {
+            // All of what is declared inside a passed function is inside it.
+            if step.parent is .Some(p) { facts.declarations[declared].in_passed_function = flow.passing[p] }
+            step.declaration = .Some(declared)
+            step.parent = .None
+            step.run = .None
+        }
+        match step.part {
+            .Plain => walk_node(unit, step, mut flow, mut stack),
+            .Alternative => walk_if(unit, step, .Alternative, mut flow, mut stack),
+            .Otherwise => {
+                // The statement is run by the `else`, and is read for what it is.
+                let made = flow.add(step, .Otherwise, step.line)
+                stack.push(under(step, step.node, .Some(made)))
+            },
+        }
+    }
+    facts.flow = std.mem.take(mut flow.constructs)
+}
+
+priv fn FlowWalk.add(mut f: FlowWalk, step: FlowStep, role: aleph.core.FlowRole, line: u64) -> u64 {
+    let around = if step.parent is .Some(p) { f.passing[p] } else { false }
+    f.passing.push(around || role == .PassedFunction)
+    f.constructs.push(aleph.core.Construct { declaration: step.declaration, parent: step.parent, role, line })
+    f.constructs.len() - 1
+}
+
+/// Stacks the steps so that they are read in the order given.
+priv fn push_flow(move steps: Vec<FlowStep>, mut stack: Vec<FlowStep>) {
+    loop {
+        let next = try { steps.pop()? } catch { std.NotFound { .. } => break }
+        stack.push(next)
+    }
+}
+
+/// A node under the one of `step`, run by `parent`.
+priv fn under(step: FlowStep, node: u64, parent: Option<u64>) -> FlowStep {
+    FlowStep { node, part: .Plain, declaration: step.declaration, parent, run: .None, line: 0 }
+}
+
+priv fn walk_children(unit: Unit, step: FlowStep, parent: Option<u64>, mut stack: Vec<FlowStep>) {
+    let steps: Vec<FlowStep> = []
+    for child in unit.children(step.node) { steps.push(under(step, child, parent)) }
+    push_flow(move steps, mut stack)
+}
+
+/// A construct that runs everything the node holds.
+priv fn walk_within(unit: Unit, step: FlowStep, role: aleph.core.FlowRole, mut flow: FlowWalk, mut stack: Vec<FlowStep>) {
+    let made = flow.add(step, role, unit.first_line(step.node))
+    walk_children(unit, step, .Some(made), mut stack)
+}
+
+priv fn walk_node(unit: Unit, step: FlowStep, mut flow: FlowWalk, mut stack: Vec<FlowStep>) {
+    match unit.node(step.node) {
+        // What an annotation is given is a constant, not code that runs.
+        .Annotation | .ElementDeclaration => {},
+        .If => walk_if(unit, step, .Branch, mut flow, mut stack),
+        .Ternary => walk_ternary(unit, step, mut flow, mut stack),
+        .Switch => walk_switch(unit, step, mut flow, mut stack),
+        .SwitchRule | .SwitchGroup => walk_case(unit, step, mut flow, mut stack),
+        .For | .ForEach | .While | .DoWhile => walk_loop(unit, step, mut flow, mut stack),
+        .Catch => walk_within(unit, step, .Handler, mut flow, mut stack),
+        // A function written in place is no declaration: its code stays with the one around it.
+        .Lambda => walk_within(unit, step, .PassedFunction, mut flow, mut stack),
+        .Break | .Continue => {
+            // One without a label leaves the loop or the switch around it.
+            if unit.child(step.node, .Identifier) is .Some(_) { let _ = flow.add(step, .Jump, unit.first_line(step.node)) }
+        },
+        .Binary => walk_run(unit, step, mut flow, mut stack),
+        .AndWord | .OrWord => {
+            let word = unit.node(step.node)
+            let role: aleph.core.FlowRole = .Operator
+            if step.run is .Some(run) {
+                if flow.runs[run] == word { role = .FurtherOperator }
+                flow.runs[run] = word
+            }
+            let _ = flow.add(step, role, unit.first_line(step.node))
+        },
+        // Parentheses end no run; a negation, a call and anything else do.
+        .Parenthesized => {
+            let steps: Vec<FlowStep> = []
+            for child in unit.children(step.node) {
+                let next = under(step, child, step.parent)
+                next.run = step.run
+                steps.push(next)
+            }
+            push_flow(move steps, mut stack)
+        },
+        _ => walk_children(unit, step, step.parent, mut stack),
+    }
+}
+
+/// The logical operators of one expression are read from left to right, as they are written, through
+/// parentheses. Any other operator ends the run.
+priv fn walk_run(unit: Unit, step: FlowStep, mut flow: FlowWalk, mut stack: Vec<FlowStep>) {
+    if unit.child(step.node, .AndWord) is .None && unit.child(step.node, .OrWord) is .None {
+        walk_children(unit, step, step.parent, mut stack)
+        return
+    }
+    let run = step.run
+    if run is .None {
+        flow.runs.push(.Other)
+        run = .Some(flow.runs.len() - 1)
+    }
+    let steps: Vec<FlowStep> = []
+    for child in unit.children(step.node) {
+        let next = under(step, child, step.parent)
+        next.run = run
+        steps.push(next)
+    }
+    push_flow(move steps, mut stack)
+}
+
+/// The `if` that is all an `else` holds, which makes the two an `else if`. A label in front of it
+/// changes nothing; braces do.
+priv fn lone_if(unit: Unit, body: u64) -> Option<u64> {
+    let at = body
+    loop {
+        if unit.node(at) == .If { return .Some(at) }
+        if unit.node(at) != .Labeled { return .None }
+        let found: Option<u64> = .None
+        for child in unit.children(at) {
+            if !(unit.node(child) is .LineComment | .BlockComment | .Identifier | .Colon) { found = .Some(child) }
+        }
+        let .Some(statement) = found else { return .None }
+        at = statement
+    }
+}
+
+/// The condition is tested where the `if` stands; what it runs is a level deeper. The branches of an
+/// `else if` chain all stand where the first `if` does.
+priv fn walk_if(unit: Unit, step: FlowStep, role: aleph.core.FlowRole, mut flow: FlowWalk, mut stack: Vec<FlowStep>) {
+    let made = flow.add(step, role, unit.first_line(step.node))
+    let steps: Vec<FlowStep> = []
+    let tested = false
+    let other = false
+    let else_line: u64 = 0
+    for child in unit.children(step.node) {
+        let sort = unit.node(child)
+        if sort == .ElseWord {
+            other = true
+            else_line = unit.first_line(child)
+        } else if sort is .LineComment | .BlockComment {
+            continue
+        } else if sort == .Parenthesized && !tested {
+            tested = true
+            steps.push(under(step, child, step.parent))
+        } else if !other {
+            steps.push(under(step, child, .Some(made)))
+        } else if lone_if(unit, child) is .Some(inner) {
+            let next = under(step, inner, step.parent)
+            next.part = .Alternative
+            steps.push(next)
+        } else {
+            let next = under(step, child, step.parent)
+            next.part = .Otherwise
+            next.line = else_line
+            steps.push(next)
+        }
+    }
+    push_flow(move steps, mut stack)
+}
+
+/// `a ? b : c` is one branch. Its two results are a level deeper, and the second is no `else`: nothing
+/// of what is read is left behind on the way to it.
+priv fn walk_ternary(unit: Unit, step: FlowStep, mut flow: FlowWalk, mut stack: Vec<FlowStep>) {
+    let made = flow.add(step, .Branch, unit.first_line(step.node))
+    let steps: Vec<FlowStep> = []
+    let tested = false
+    for child in unit.children(step.node) {
+        if unit.node(child) == .Question { tested = true }
+        steps.push(under(step, child, if tested { .Some(made) } else { step.parent }))
+    }
+    push_flow(move steps, mut stack)
+}
+
+priv fn walk_switch(unit: Unit, step: FlowStep, mut flow: FlowWalk, mut stack: Vec<FlowStep>) {
+    let made = flow.add(step, .Switch, unit.first_line(step.node))
+    let steps: Vec<FlowStep> = []
+    for child in unit.children(step.node) {
+        steps.push(under(step, child, if unit.node(child) == .SwitchBlock { .Some(made) } else { step.parent }))
+    }
+    push_flow(move steps, mut stack)
+}
+
+/// Whether a rule or a group of a switch has a label other than `default`.
+priv fn is_case(unit: Unit, node: u64) -> bool {
+    for child in unit.children(node) {
+        if unit.node(child) != .SwitchLabel { continue }
+        let words = unit.children(child)
+        if words.len() > 0 && unit.node(words[0]) != .DefaultWord { return true }
+    }
+    false
+}
+
+/// One rule or group of a `switch`, run by its switch: one case however many values its label names,
+/// and none for `default` alone, whose code is the switch's. A `case x:` that falls through to the
+/// next one is a group of its own. What a label compares with is tested where the switch stands.
+priv fn walk_case(unit: Unit, step: FlowStep, mut flow: FlowWalk, mut stack: Vec<FlowStep>) {
+    if !is_case(unit, step.node) {
+        walk_children(unit, step, step.parent, mut stack)
+        return
+    }
+    let around: Option<u64> = if step.parent is .Some(switch) { flow.constructs[switch].parent } else { .None }
+    let made = flow.add(step, .Case, unit.first_line(step.node))
+    let steps: Vec<FlowStep> = []
+    for child in unit.children(step.node) {
+        let runs: Option<u64> = if unit.node(child) == .SwitchLabel { around } else { .Some(made) }
+        steps.push(under(step, child, runs))
+    }
+    push_flow(move steps, mut stack)
+}
+
+/// What the loop repeats is a level deeper; what it goes over and what it tests are not. The body of
+/// a `for` follows its `)`, that of a `while` its condition, and that of a `do` stands before its
+/// `while`.
+priv fn walk_loop(unit: Unit, step: FlowStep, mut flow: FlowWalk, mut stack: Vec<FlowStep>) {
+    let made = flow.add(step, .Loop, unit.first_line(step.node))
+    let loop_sort = unit.node(step.node)
+    let steps: Vec<FlowStep> = []
+    let inside = false
+    for child in unit.children(step.node) {
+        let sort = unit.node(child)
+        steps.push(under(step, child, if inside { .Some(made) } else { step.parent }))
+        if loop_sort is .For | .ForEach && sort == .CloseParenthesis { inside = true }
+        if loop_sort == .While && sort == .Parenthesized { inside = true }
+        if loop_sort == .DoWhile && sort is .DoWord | .WhileWord { inside = sort == .DoWord }
+    }
+    push_flow(move steps, mut stack)
+}

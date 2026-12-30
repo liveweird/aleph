@@ -43,10 +43,33 @@ refused() {
     [ -s "$work/err" ] || fail "$*: said nothing"
     ok
 }
-# What the checks below write in each language: an ending, a line of code, a number deep in brackets, a
-# start of a block, a string opened inside a string and its end, a line to repeat with two numbers in it, a
-# text the scanner is slow at, texts that open what nothing closes, and a file that ends in a string.
+# What the checks below write in each language: an ending, a line of code, a number deep in brackets and what
+# must follow it, a start of a block, a string opened inside a string and its end, a line to repeat with two
+# numbers in it, a text the scanner is slow at, texts that open what nothing closes, and a file that ends in
+# a string.
+end=
+# Whether a file of U+3000, the blank of three bytes, is read without errors.
+blank=ok
 case $language in
+    java)
+        corpora=$tests/$language
+        x=java
+        line='class Add { static int add(int a, int b) { return a + b; } }'
+        value='int x = '
+        end=';'
+        block='class A '
+        # A string template of a preview version of Java, which the grammar still reads. awk takes one of the
+        # two backslashes.
+        open='"\\{'
+        close='}"'
+        many='class F%d { int f(int a) { return a + %d * 2; } }\n'
+        slow='<a>'
+        # Each word is repeated on its own. Java's `a<` alone, a list of type arguments that nothing closes, takes
+        # more memory than the run has from 16 KiB of it on, which ends the run and is no status.
+        broken='@a( "\\{ a<b, { <a> ('
+        # U+3000 is no white space in Java.
+        blank=errors
+        ;;
     kotlin)
         corpora=$tests
         x=kt
@@ -139,7 +162,7 @@ expect 1 too_deep
 
 # Nesting far beyond any call stack: the parser and the walk must not recurse. These ask about depth, so
 # they get all the time a slow machine needs.
-{ printf '%s' "$value"; repeat '(' 100000; printf 1; repeat ')' 100000; echo; } > "$work/deep.$x"
+{ printf '%s' "$value"; repeat '(' 100000; printf 1; repeat ')' 100000; echo "$end"; } > "$work/deep.$x"
 stream --file "$work/deep.$x" --timeout-ms 600000
 expect 1 too_deep
 stream --file "$work/deep.$x" --max-depth 1000000 --timeout-ms 600000
@@ -148,7 +171,7 @@ expect 1 ok
 stream --file "$work/blocks.$x" --timeout-ms 600000
 expect 1 too_deep
 # More open string templates than the scanner can remember.
-{ printf '%s' "$value"; repeat "$open" 3000; repeat "$close" 3000; echo; } > "$work/strings.$x"
+{ printf '%s' "$value"; repeat "$open" 3000; repeat "$close" 3000; echo "$end"; } > "$work/strings.$x"
 stream --file "$work/strings.$x" --max-depth 1000000 --timeout-ms 600000
 
 # A file that would take too long, then one that does not: the limit is per file.
@@ -181,7 +204,7 @@ if [ "$language" = kotlin ]; then
     expect 1 timeout
 else
     stream --file "$work/wide.$x"
-    expect 1 ok
+    expect 1 "$blank"
 fi
 # Giving up at many different moments must leave nothing behind for the sanitizers to find.
 for text in $broken; do

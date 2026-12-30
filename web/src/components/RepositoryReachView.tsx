@@ -1,7 +1,6 @@
 import { Alert, Anchor, Paper, Select, Stack, Text, Title } from "@mantine/core";
 import { IconTopologyStar3 } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
-import type { ParseKeys } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Link as RouterLink, useSearchParams } from "react-router-dom";
 import { getElementReach, type ElementReach } from "../api/codeMap";
@@ -113,7 +112,7 @@ function Reached({
   const quiet = period !== undefined && !reaches(file);
   const nothing = emptyPeriod ? "period.none" : "period.noneReached";
   // Nothing in the whole history either, so there is no picture to keep.
-  if (quiet && reach.totalFiles === 0) return <NoneFound label={nothing} back={emptyPeriod} />;
+  if (quiet && reach.totalFiles === 0) return <NoneFound words={t(nothing)} back={emptyPeriod} />;
   return (
     <>
       {quiet && (
@@ -152,11 +151,10 @@ function Reached({
 }
 
 /** Why there is no picture, with the way back where the period itself holds nothing. */
-function NoneFound({ label, back }: { label: ParseKeys; back: boolean }) {
-  const { t } = useTranslation();
+function NoneFound({ words, back }: { words: string; back: boolean }) {
   return (
     <Stack align="center" gap={0} pb="md">
-      <EmptyState icon={IconTopologyStar3} label={t(label)} />
+      <EmptyState icon={IconTopologyStar3} label={words} />
       {back && <WholeHistoryButton />}
     </Stack>
   );
@@ -240,6 +238,13 @@ export default function RepositoryReachView({
     }
     return single.data?.measures?.changes?.reaching === undefined ? "measures.notMeasured" : "reach.none";
   };
+  // Among the files that were read for it; what is in the others is not known.
+  const unread = facts.data?.files.withoutReferences ?? 0;
+  const noneSaid = (why: ReturnType<typeof whyNone>) => {
+    // Only "no file" is among those that were read: a period without a commit has none, whatever was read.
+    if ((why !== "reach.noFile" && why !== "period.noFile") || unread === 0) return t(why);
+    return `${t(why)} ${t("indexing.overview.dependenciesMissing", { value: formatCount(unread, i18n.resolvedLanguage) })}`;
+  };
   const body = () => {
     if (unknown) {
       return (
@@ -253,7 +258,7 @@ export default function RepositoryReachView({
       // None is said only where it was counted.
       if (facts.isPending) return <LoadingBlock mih={200} />;
       const why = whyNone();
-      return <NoneFound label={why} back={why === "period.none"} />;
+      return <NoneFound words={noneSaid(why)} back={why === "period.none"} />;
     }
     return (
       <FileReach

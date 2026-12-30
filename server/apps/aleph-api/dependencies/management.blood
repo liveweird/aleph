@@ -29,6 +29,11 @@ priv struct ElementDependencyResponse {
     totals: DependencyTotals,
 }
 
+@derive(std.Json, Copy)
+priv struct NeighboursLeftOutResponse {
+    external: i64,
+}
+
 @derive(std.Json)
 priv struct ElementDependencyPageResponse {
     level: str,
@@ -36,6 +41,7 @@ priv struct ElementDependencyPageResponse {
     page: u64,
     @std.Json(rename: "pageSize") page_size: u64,
     total: i64,
+    @std.Json(rename: "leftOut") left_out: NeighboursLeftOutResponse,
 }
 
 priv fn added(totals: DependencyTotals, certainty: str, places: i64) -> DependencyTotals {
@@ -96,17 +102,22 @@ pub fn list_element_dependencies(req: http.Request) -> http.Response needs { sql
         .Err(why) => return bad_request(why),
     }
     let .Some(way) = direction else { return bad_request("direction is required") }
+    let external: Option<bool> = match flag_param(query, "external") {
+        .Ok(found) => found,
+        .Err(why) => return bad_request(why),
+    }
     let outgoing = way == "OUTGOING"
     sql.tx_with(sql.TxMode.ReadOnly, |mut tx| -> http.Response {
         provide { sql.InTx(tx.id()) } {
             one_snapshot()?
             if find_revision(id)? is .None { return no_such_revision() }
             let .Some(element) = element_place(id, element_id)? else { return no_such_element() }
-            let rows = element_neighbours(id, element, outgoing, page)?
+            let rows = element_neighbours(id, element, outgoing, external, page)?
             let total: i64 = if rows.len() > 0 { rows[0].total } else { 0 }
+            let dropped: i64 = if rows.len() > 0 { rows[0].left_external } else { 0 }
             http.Response.json(200, ElementDependencyPageResponse {
                 level: level_word(own_level(element)), items: dependency_items(id, rows.view_of())?, page: page.page,
-                page_size: page.page_size, total,
+                page_size: page.page_size, total, left_out: NeighboursLeftOutResponse { external: dropped },
             })
         }
     })?
