@@ -52,8 +52,11 @@ The jars of one version are one version of their packages. A name that every ver
 is told as `types`; one that only some have, as `perhaps`. So a new version is added as further lines, never by changing
 an older one:
 
-- Of each major version that keeps the package names, its first release, so that nothing is told as sure that only a
-  later one has. So a type that a later release of the oldest major added is `perhaps`.
+- Beside the current release an old one, so that nothing is told as sure that only a later one has: mostly the first of
+  the oldest major that keeps the package names (Spring 5.0, Spring Boot 2.0), and of Spring also a late one of the major
+  before the current (6.2, Boot 3.5). The first releases of the majors between are not read (Spring 6.0, Spring Boot 3.0
+  and 4.0, Mockito 3 and 4, AssertJ 3.0, Quarkus 3.0, MicroProfile Config 3.0): what only those lacked is told as sure.
+- Of Lombok, the first release of the 1.18 line, which added annotations within it.
 - Of a package that the first release lacks, the first release that has it, as `junit-jupiter-api` 5.1.0 and 5.4.0 for
   `org.junit.jupiter.api.condition` and `.io`: else only the current version would speak for it.
 - Where a later major removed types, also the last release that had them, so that they are told as `perhaps`.

@@ -72,6 +72,9 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Keep a language's own names certain under an import of a framework's package.** In Kotlin, `List` in a file
   with `import jakarta.persistence.*` is a candidate. The jars could say which of those names each package declares, as
   they do for Ktor (`quiet`).
+- [new] **Leave fewer type names unsure inside a Kotlin class that takes over a type from outside.** Nothing lists for
+  Kotlin the classes nested in such a type, the JDK's included, so a type of the package is a candidate there. Interfaces
+  count too, which may be more than Kotlin's own rules need.
 - [new] **Call it a write when Kotlin gives a `val` its first value.** `val a: Int; init { a = 1 }` is stored as a read of `a`. In
   Java it is a write.
 - [new] **Read a value written with its whole package in Java.** `java.time.Month.MAY` without an import gives `java` as not found

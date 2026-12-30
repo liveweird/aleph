@@ -799,7 +799,9 @@ public class Generate {
 
     /**
      * Adds what a jar declares that can be named from outside: the types of each listed package
-     * under its name, and the member types of each of those types under the name of the type.
+     * under its name, and the member types of each of those types under the name of the type. Each
+     * of those types has its own set, empty where it has no member types: a version that has the
+     * type without one of them must count against that one.
      */
     static void namedTypes(Path jar, Map<String, TreeSet<String>> out) throws IOException {
         Map<String, ClassFile> classes = new TreeMap<>();
@@ -828,6 +830,7 @@ public class Generate {
                     ? type.name().substring(0, slash).replace('/', '.')
                     : sourceName(classes, classes.get(type.outer()));
             out.computeIfAbsent(under, key -> new TreeSet<>()).add(type.simple());
+            out.computeIfAbsent(sourceName(classes, type), key -> new TreeSet<>());
         }
     }
 
@@ -878,6 +881,7 @@ public class Generate {
             TreeSet<String> sure = every.get(under);
             TreeSet<String> some = new TreeSet<>(types);
             some.removeAll(sure);
+            if (types.isEmpty()) return;
             out.append("    framework_declared(mut out, \"").append(under).append("\", ")
                     .append(list(sure, "    ")).append(", ").append(list(some, "    ")).append(")\n");
         });

@@ -429,13 +429,15 @@ one of them leads to a type that `declares` lists for sure, and none of the othe
 it names (`perhaps`). Two that list it do not compile where the name is used, so both stay candidates, as both languages
 refuse the name. What no list names is a candidate under every import, also under a package that is listed: a version
 that is not read may have it, and so may a package nobody lists, so a list never says that a name is not somewhere. An
-import of the name itself, and a type that the own package declares, come before every wildcard. A type that no list
-knows, in the package of another import, cannot make a certain name wrong: with it the program would not compile.
+import of the name itself, and a type that the own package declares, come before every wildcard. Where an imported
+package that no list knows declares a type of a listed name, the certain link is still right: a compiler refuses the name
+of two types, so a program that compiles does not have both. That holds of two types only, not of what else may have the
+name (the known gaps below).
 
 **The frameworks.** The JVM platform holds what the common packages of Jakarta, Spring, MicroProfile, Quarkus, Lombok,
 JUnit, Mockito and AssertJ declare (`lang/jvm/frameworks.blood`), and gives it to Java and Kotlin alike
 (`plugins/registry.blood`). Which packages: `FRAMEWORK_PACKAGES` in `tools/library-data/Generate.java`. Most are read
-from several versions, and a name is sure only where every one read that has the package declares it. Lombok, JUnit 4,
+from several versions, and a name is sure only where every one read that has the package declares it. JUnit 4,
 `jakarta.inject` and `jakarta.transaction` are read from one. A framework's lists are `open`: they say what a package or a type declares and never that it declares nothing else. So under a class that
 extends a type of a framework, a name of an import stays a candidate unless that type, or one above it, is listed to
 declare it as a member type. A type is listed under its package where it is public, and under its outer type where it
@@ -457,8 +459,15 @@ What remains: another version of a library can add a member that no read version
 equals it is then named as certain where the library's member is meant. A type that only the current version of Ktor,
 Exposed or kotlinx declares is listed in `declares` also for a project on the older one. Of a framework, a project on a
 version older than every pinned one, or one that dropped a type after the last pinned one, can be told of a type it has
-not. A type of the same name that the text does not show comes first in the language and is not seen: one that the build
-writes into the file's own package, and in Kotlin a class nested in a type from outside that the class around takes over.
+not.
+
+Known gaps, where a name that means something else is certain:
+
+- A type of the file's own package that Aleph does not read comes before every wildcard: one in Groovy or Scala beside
+  the Java, in a file skipped for its size, in another jar with the same package, or in code that the build generates.
+- A static import on demand of a class from outside may bring a field with the name of a listed type, and where a value
+  is written Java takes the field.
+- In Kotlin, another library imported whole may have a property with the name of a listed type.
 
 ### Two passes
 
@@ -566,7 +575,9 @@ For a name with nothing before it:
 3. What the file sees without a full name, in three places: its imports by name; what it declares together with its
    package (the same source set first, then the same module); its wildcard imports. An import by name that points into
    the repository and names nothing there, as that of generated code does, ends the search: the name stays unresolved. A
-   wildcard import of a type brings in what the type itself declares.
+   wildcard import of a type brings in what the type itself declares. In Kotlin, a class nested in a type from outside
+   that a class around the place takes over comes before what the file declares at its top, its package and the
+   wildcards, and nothing lists such classes for Kotlin: inside such a class a type name found there is a candidate.
 4. The language's library, then wildcard imports from outside. A wildcard import from outside comes before what needs no
    import, so where a file has one of a package that may declare a default name (`own` and `quiet` say which do not),
    that name is a candidate. The basic types (`String`, `Int` and the like) stay exact. A type that one of the imported

@@ -3,12 +3,12 @@
 /// with the pinned jars makes of the line; what it refuses is in `wild_refused.java`.
 namespace aleph.plugins
 
-priv const WILD: [str; 10] = [
+priv const WILD: [str; 12] = [
     "wild_storage", "wild_api", "wild_nested", "wild_static", "wild_tests", "wild_web", "wild_below",
-    "wild_refused", "wild_own", "wild_own_use",
+    "wild_refused", "wild_own", "wild_own_use", "wild_member", "wild_member_status",
 ]
 
-/// The rows of the Java files, bound as one repository, and of the Kotlin file beside them.
+/// The rows of the Java files, bound as one repository, and of the Kotlin files beside them.
 priv fn wild_rows() -> Vec<str> needs { std.sys.Fs } fails {
     std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
 } {
@@ -21,6 +21,8 @@ priv fn wild_rows() -> Vec<str> needs { std.sys.Fs } fails {
     }
     files.push(jvm_file(mut tools, "kotlin", "wild.kt", "app/src/main/kotlin/shop/wildkt/Wild.kt")?.facts.clone())
     names.push("wild_kotlin")
+    files.push(jvm_file(mut tools, "kotlin", "wild_below.kt", "app/src/main/kotlin/shop/wildkt/below/Below.kt")?.facts.clone())
+    names.push("wild_kotlin_below")
     bound_rows_of(names, files, shipped_libraries())
 }
 
@@ -127,7 +129,7 @@ test "a name that two imported packages declare is never certain" {
         let rows = wild_rows()?
         never_exact(rows, "wild_refused", "16", "Produces")
         never_exact(rows, "wild_refused", "17", "Value")
-        // One of the two has it in its newest version only.
+        // Both have it in their later versions only.
         never_exact(rows, "wild_refused", "18", "Timeout")
         never_exact(rows, "wild_refused", "20", "Transactional")
         never_exact(rows, "wild_refused", "22", "Order")
@@ -152,6 +154,31 @@ test "a type of a framework is not said to lack a member type" {
         expect_java(rows, "wild_below", ["9 Status External field_type jakarta.ws.rs.core.Response.Status Exact"])
         never_exact(rows, "wild_below", "8", "Column")
         never_exact(rows, "wild_below", "10", "EntityManager")
+    }
+}
+
+test "a member type that only some versions of a type have is certain for neither name" {
+    provide { std.sys.SystemFs } {
+        // Not `Condition.Status`, which an old version lacks, nor the type of the package it hides.
+        never_exact(wild_rows()?, "wild_member", "8", "Status")
+    }
+}
+
+test "in Kotlin a class nested in a type from outside comes before an import" {
+    provide { std.sys.SystemFs } {
+        let rows = wild_rows()?
+        never_exact(rows, "wild_kotlin_below", "12", "Column")
+        never_exact(rows, "wild_kotlin_below", "13", "Marker")
+        never_exact(rows, "wild_kotlin_below", "14", "EntityManager")
+        // The class around takes nothing over, and neither does what is written on the class.
+        expect_java(
+            rows, "wild_kotlin_below",
+            [
+                "10 Entity External kotlin.annotated_with jakarta.persistence.Entity Exact",
+                "19 Column External kotlin.annotated_with jakarta.persistence.Column Exact",
+                "20 Marker Exact kotlin.property_type shop.wildkt.below.Marker Exact",
+            ],
+        )
     }
 }
 
