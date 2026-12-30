@@ -310,6 +310,10 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Operation
 
+- [new] **Upgrade Blood from 0.0.23 to 0.0.28,** in a pull request of its own; the owner asked for it on 2026-12-31, as the
+  next piece of work. Follow `blood.md` "Upgrading". 0.0.27 has packages declare TLS and cryptography, which reaches
+  passwords, sessions and the database connection. Afterwards the facts in `blood.md` have to be measured again, and the
+  ten test projects must give the same rows, in no more time or memory.
 - [new] **Let the test of reads without statistics give queries and pictures more time on a slow machine.** They run
   under the API's fixed limits (600 ms for a picture's edges), so a machine several times slower may still fail there.
 - [new] **Keep the tests that hash passwords or read many rows from failing on a busy machine.** Two tests tagged `db` (the
