@@ -27,6 +27,14 @@ Whether libraries are shown is one choice for every page and every repository, w
 | Picture of a query | The same switch in the filters; how many of the answer are left out |
 | List of a query | A switch over the list, with how many of the answer are left out |
 | Element list by filters, its views included | A switch in the filters; a sentence says that only what the repository declares is listed |
+| "Depends on" of an element, in its panel and on its page | A switch over the list, with how many are left out |
 | "Used by", "Unresolved", "Contains" | No switch: nothing there to leave out, or all of it is what was asked for |
 | Page or panel of a library element | No switch: the page is about it |
 | Line panel, package chooser, groups, code map, reach, change together, overview | No switch: only own code or files are there, or both are said apart |
+
+## What an element depends on
+
+`components/ElementRelations.tsx` asks `listElementDependencies` with `external=false` while libraries are off, and
+`components/ShownSwitch.tsx` says how many the answer left out. The counts of the element do not change, and its hint
+says that they count libraries whatever is switched off. Where nothing but libraries is there, the empty list says that
+nothing else **in this repository** was found, not that there is no dependency.

@@ -498,6 +498,19 @@ describe("The page of one element", () => {
     expect(await screen.findByText("Load failed (500)")).toBeInTheDocument();
   });
 
+  test("leaves libraries out of what it depends on until they are asked for", async () => {
+    const api = stubApi();
+    const user = userEvent.setup();
+    renderPage();
+    const dependencies = () => asked(api).filter((url) => url.includes("/dependencies?"));
+
+    const control = await screen.findByRole("switch", { name: "Libraries" });
+    await waitFor(() => expect(dependencies().at(-1)).toContain("external=false"));
+    await user.click(control);
+
+    await waitFor(() => expect(dependencies().at(-1)).not.toContain("external"));
+  });
+
   test("leads from a name in a list to that element's page", async () => {
     const api = stubApi();
     const implementation = api.getMockImplementation()!;

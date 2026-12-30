@@ -5,10 +5,12 @@ import {
   listElements,
   listUnresolvedReferences,
   type ElementDependency,
+  type ElementDependencyPage,
   type ElementSummary,
   type UnresolvedReference,
 } from "../api/elements";
 import { useKinds } from "../hooks/useKinds";
+import { useShownExternal } from "../hooks/useShownExternal";
 import { formatCount } from "../utils/format";
 import { UNRESOLVED_LABELS } from "../utils/indexLabels";
 import { referencesKnown } from "../utils/measures";
@@ -19,6 +21,7 @@ import ElementLink from "./ElementLink";
 import NotComputed from "./NotComputed";
 import PagedList from "./PagedList";
 import QualifiedName from "./QualifiedName";
+import ShownSwitch from "./ShownSwitch";
 import SourcePlace, { PlaceLink } from "./SourcePlace";
 
 export interface ListProps {
@@ -30,24 +33,60 @@ export interface ListProps {
   bound: boolean;
   /** False where the references written in the element were not read: a list with nothing in it is then not none. */
   read: boolean;
+  /** Whether the element is declared outside the repository. */
+  external: boolean;
 }
 
-export function Dependencies({ revisionId, elementId, onOpenElement, bound, read, direction }: ListProps & { direction: "OUTGOING" | "INCOMING" }) {
+export function Dependencies({
+  revisionId,
+  elementId,
+  onOpenElement,
+  bound,
+  read,
+  external,
+  direction,
+}: ListProps & { direction: "OUTGOING" | "INCOMING" }) {
   const { t, i18n } = useTranslation();
   const { elementKindLabel, dependencyKindLabel } = useKinds();
+  const [shown, setShown] = useShownExternal();
   if (!bound) return <NotComputed>{t("elements.drawer.dependenciesNotComputed")}</NotComputed>;
   const outgoing = direction === "OUTGOING";
+  // Only what an element depends on can be a library, and of a library's element the whole page is about one.
+  const choosable = outgoing && !external;
+  const libraries = (found: ElementDependencyPage | undefined) => (
+    <ShownSwitch
+      label={t("graph.filter.external")}
+      checked={shown}
+      onChange={setShown}
+      leftOut={
+        !shown && found && found.leftOut.external > 0
+          ? t("elements.drawer.leftOut", { value: formatCount(found.leftOut.external, i18n.resolvedLanguage) })
+          : undefined
+      }
+    />
+  );
   const nothingOutgoing = read ? "elements.drawer.dependsOnNothing" : "elements.drawer.referencesNotRead";
   // What uses it is mostly written in files of the same language, whose references were then often not read either.
   const nothingIncoming = read ? "elements.drawer.usedByNothing" : "elements.drawer.usedByNotKnown";
   return (
-    <PagedList<ElementDependency>
+    <PagedList<ElementDependency, ElementDependencyPage>
       label={t(outgoing ? "elements.drawer.dependsOn" : "elements.drawer.usedBy")}
-      queryKey={["element-dependencies", revisionId, elementId, direction]}
+      queryKey={["element-dependencies", revisionId, elementId, direction, ...(choosable ? [shown] : [])]}
       load={(page, pageSize) =>
-        listElementDependencies(revisionId, elementId, { direction, page, pageSize, sort: "-count" })
+        listElementDependencies(revisionId, elementId, {
+          direction,
+          page,
+          pageSize,
+          sort: "-count",
+          external: choosable && !shown ? false : undefined,
+        })
       }
-      emptyLabel={t(outgoing ? nothingOutgoing : nothingIncoming)}
+      header={choosable ? libraries : undefined}
+      emptyLabel={(found) => {
+        // Where libraries were left out of an empty list, there is a dependency on something outside the element.
+        if (read && found.leftOut.external > 0) return t("elements.drawer.dependsOnNothingOwn");
+        return t(outgoing ? nothingOutgoing : nothingIncoming);
+      }}
       itemKey={(row) => row.element.id}
     >
       {(row) => (

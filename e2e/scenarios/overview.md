@@ -19,6 +19,16 @@
 2. They open one of those elements and then "Used by".
    - *Expected*: the elements that depend on it, the first one among them.
 
+## Scenario: libraries are left out of what an element depends on until they are asked for
+
+1. An administrator opens a class from the elements.
+   - *Expected*: what it depends on in the repository, no library among it, and beside the switch of libraries how many
+     are left out.
+2. They switch libraries on.
+   - *Expected*: the library type among what it depends on.
+3. They close the panel and open the graph.
+   - *Expected*: libraries are drawn there too, and only test code is said to be left out.
+
 ## Scenario: the files that were not read say why
 
 1. An administrator goes from the repository's page to its files.

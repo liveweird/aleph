@@ -1,5 +1,5 @@
-import { useId, useState } from "react";
-import { Alert, Box, Button, Group, Stack, Switch, Text } from "@mantine/core";
+import { useState } from "react";
+import { Alert, Box, Button, Group, Stack } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { IconListSearch } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
@@ -22,39 +22,7 @@ import MeasuresNotices from "./MeasuresNotices";
 import PaginationBar from "./PaginationBar";
 import QueryNotices from "./QueryNotices";
 import QueryRefusalAlert from "./QueryRefusalAlert";
-
-/** A switch that shows a part of the answer, with how many of it stay out while it is off. */
-function ShownSwitch({
-  label,
-  leftOut,
-  checked,
-  onChange,
-}: {
-  label: string;
-  leftOut: number;
-  checked: boolean;
-  onChange: (checked: boolean) => void;
-}) {
-  const { t, i18n } = useTranslation();
-  const id = useId();
-  return (
-    <Stack gap={2}>
-      <Switch
-        size="xs"
-        label={label}
-        checked={checked}
-        aria-describedby={leftOut > 0 ? id : undefined}
-        onChange={(event) => onChange(event.currentTarget.checked)}
-      />
-      {leftOut > 0 && (
-        // Beside the switch and not in its label, which would make the count a part of its name.
-        <Text id={id} size="xs" c="dimmed">
-          {t("query.leftOut", { value: formatCount(leftOut, i18n.resolvedLanguage) })}
-        </Text>
-      )}
-    </Stack>
-  );
-}
+import ShownSwitch from "./ShownSwitch";
 
 /**
  * The element list while a query chooses its elements: the two switches that decide what of the answer is shown, what
@@ -109,6 +77,9 @@ export default function QueryElements({
     <QueryRefusalAlert error={error} deadline={deadline} budget={budget} previous={previous} />
   );
   const hidden = data?.leftOut ?? { test: 0, external: 0 };
+  const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
+  // The counts are of the answer they came with, which is not the one the switches ask for after a refusal.
+  const leftOut = (value: number) => (error || value === 0 ? undefined : t("query.leftOut", { value: count(value) }));
   const status = (
     <AnswerStatus
       total={error ? undefined : data?.total}
@@ -128,7 +99,6 @@ export default function QueryElements({
   }
 
   const withoutReferences = revision.data?.files.withoutReferences ?? 0;
-  const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
   const nothing =
     hidden.test + hidden.external > 0 ? (
       <Stack align="center" gap={0} pb="md">
@@ -157,14 +127,13 @@ export default function QueryElements({
       <Group gap="lg" align="flex-start">
         <ShownSwitch
           label={t("graph.filter.test")}
-          // The counts are of the answer they came with, which is not the one the switches ask for after a refusal.
-          leftOut={error ? 0 : hidden.test}
+          leftOut={leftOut(hidden.test)}
           checked={test}
           onChange={(checked) => first(() => setTest(checked))}
         />
         <ShownSwitch
           label={t("graph.filter.external")}
-          leftOut={error ? 0 : hidden.external}
+          leftOut={leftOut(hidden.external)}
           checked={external}
           onChange={(checked) => first(() => setExternal(checked))}
         />

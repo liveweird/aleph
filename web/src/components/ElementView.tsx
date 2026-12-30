@@ -222,6 +222,7 @@ export default function ElementView(props: ViewProps) {
     onOpenElement,
     bound: revision.dependencies !== undefined,
     read: referencesKnown(element),
+    external: element.external,
   };
   if (onOpenElement) {
     return (

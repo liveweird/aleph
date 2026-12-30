@@ -9,24 +9,36 @@ import LoadingBlock from "./LoadingBlock";
 
 const PAGE_SIZE = 20;
 
-/** A list inside a panel, 20 a page, read when it is shown. */
-export default function PagedList<T>({
+/**
+ * A list inside a panel, 20 a page, read when it is shown. Another [queryKey] starts again at its first page. [header]
+ * stands over the list in every state, so that a control in it stays where it is while the list changes.
+ */
+export default function PagedList<T, P extends { items: T[]; total: number } = { items: T[]; total: number }>({
   label,
   queryKey,
   load,
+  header,
   emptyLabel,
   itemKey,
   children,
 }: {
   label: string;
   queryKey: QueryKey;
-  load: (page: number, pageSize: number) => Promise<{ items: T[]; total: number }>;
-  emptyLabel: string;
+  load: (page: number, pageSize: number) => Promise<P>;
+  header?: (page: P | undefined) => ReactNode;
+  emptyLabel: string | ((page: P) => string);
   itemKey: (item: T) => string | number;
   children: (item: T) => ReactNode;
 }) {
   const { t } = useTranslation();
   const [page, setPage] = useState(1);
+  const asked = JSON.stringify(queryKey);
+  const [seen, setSeen] = useState(asked);
+  // Adjusted while rendering, so that the earlier page number is never asked of the new list.
+  if (seen !== asked) {
+    setSeen(asked);
+    setPage(1);
+  }
   const { data, isError, error } = useQuery({
     queryKey: [...queryKey, page],
     queryFn: () => load(page, PAGE_SIZE),
@@ -34,47 +46,57 @@ export default function PagedList<T>({
   });
   useRevisionGone(error);
 
-  if (isError) {
+  const body = () => {
+    if (isError) {
+      return (
+        <Alert color="red" variant="light">
+          {loadErrorMessage(error, t)}
+        </Alert>
+      );
+    }
+    if (!data) return <LoadingBlock />;
+    if (data.total === 0) {
+      return (
+        <Text size="sm" c="dimmed">
+          {typeof emptyLabel === "string" ? emptyLabel : emptyLabel(data)}
+        </Text>
+      );
+    }
+    const pages = Math.ceil(data.total / PAGE_SIZE);
     return (
-      <Alert color="red" variant="light">
-        {loadErrorMessage(error, t)}
-      </Alert>
+      <Stack gap="sm">
+        <Text size="xs" c="dimmed">
+          {t("common.table.total", { count: data.total })}
+        </Text>
+        <List listStyleType="none" spacing="sm" aria-label={label}>
+          {data.items.map((item) => (
+            <List.Item key={itemKey(item)} styles={{ itemWrapper: { display: "block" }, itemLabel: { display: "block" } }}>
+              {children(item)}
+            </List.Item>
+          ))}
+        </List>
+        {pages > 1 && (
+          <Group component="nav" aria-label={t("elements.pages", { list: label })} justify="center">
+            <Pagination
+              size="sm"
+              value={page}
+              onChange={setPage}
+              total={pages}
+              siblings={0}
+              withEdges
+              getControlProps={(control) => ({ "aria-label": t(PAGER_CONTROL_NAMES[control]) })}
+            />
+          </Group>
+        )}
+      </Stack>
     );
-  }
-  if (!data) return <LoadingBlock />;
-  if (data.total === 0) {
-    return (
-      <Text size="sm" c="dimmed">
-        {emptyLabel}
-      </Text>
-    );
-  }
-  const pages = Math.ceil(data.total / PAGE_SIZE);
+  };
+
+  if (!header) return body();
   return (
     <Stack gap="sm">
-      <Text size="xs" c="dimmed">
-        {t("common.table.total", { count: data.total })}
-      </Text>
-      <List listStyleType="none" spacing="sm" aria-label={label}>
-        {data.items.map((item) => (
-          <List.Item key={itemKey(item)} styles={{ itemWrapper: { display: "block" }, itemLabel: { display: "block" } }}>
-            {children(item)}
-          </List.Item>
-        ))}
-      </List>
-      {pages > 1 && (
-        <Group component="nav" aria-label={t("elements.pages", { list: label })} justify="center">
-          <Pagination
-            size="sm"
-            value={page}
-            onChange={setPage}
-            total={pages}
-            siblings={0}
-            withEdges
-            getControlProps={(control) => ({ "aria-label": t(PAGER_CONTROL_NAMES[control]) })}
-          />
-        </Group>
-      )}
+      {header(isError ? undefined : data)}
+      {body()}
     </Stack>
   );
 }

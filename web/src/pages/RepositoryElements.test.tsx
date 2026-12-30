@@ -340,6 +340,21 @@ describe("Elements page", () => {
     expect(localStorage.getItem("aleph.viewSettings.shown.external")).toBe("true");
   });
 
+  test("follows the switch in the panel over it", async () => {
+    const api = stubApi();
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await within(await table()).findByRole("link", { name: /Cart/ }));
+    const panel = await screen.findByRole("dialog", { name: "Cart" });
+
+    await user.click(await within(panel).findByRole("switch", { name: "Libraries" }));
+
+    await waitFor(() => expect(lastQuery(api).get("external")).toBeNull());
+    await user.click(within(panel).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.queryByText(/Only elements declared/)).not.toBeInTheDocument();
+  });
+
   test("keeps the filters of this device, and drops what is not a value", async () => {
     const store = (name: string, value: unknown) =>
       localStorage.setItem(`aleph.viewSettings.elements.filter.${name}`, JSON.stringify(value));

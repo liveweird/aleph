@@ -11,6 +11,7 @@ other views leads here too.
   fact or list goes there.
 - **The page lays it out in view.** What the element holds and what was measured are sections, not tabs, in two columns
   from 1200 px on and one below. What it depends on, what uses it and what stayed unresolved stay tabs.
+- **What it depends on leaves libraries out at first**, as every view does ([own-and-external](own-and-external.md)).
 - **What it holds is its direct children**, 20 a page, each a link to its page. A module or a package is written in no
   file, so it has no link to the source: its files are reached this way, each with its own.
 - **The link beside the heading** is for whatever has a place: not a module, a package or an element of a library. Where

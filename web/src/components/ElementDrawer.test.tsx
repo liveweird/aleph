@@ -436,3 +436,82 @@ describe("Element drawer, with the repository's address known", () => {
     );
   });
 });
+
+describe("Element drawer, what it depends on", () => {
+  beforeEach(() => signInAsUser());
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  const row = (id: number, name: string, external: boolean) => ({
+    element: { id, name, qualifiedName: `any.${name}`, kind: "kotlin.class", category: "TYPE" as const, external },
+    counts: [],
+    totals: { exact: 1, container: 0, candidate: 0 },
+  });
+  const own = row(8, "Order", false);
+  const library = row(30, "String", true);
+  const dependencies = (url: string) =>
+    url.includes("external=false") ? dependencyPage([own], 1, 1200) : dependencyPage([own, library]);
+  const asked = (api: ReturnType<typeof stubApi>) => urls(api).filter((url) => url.includes("/dependencies?"));
+
+  test("leaves libraries out until they are asked for, and says how many", async () => {
+    const api = stubApi({ dependencies });
+    renderWithProviders(<Page />);
+    const drawer = await open();
+
+    const list = await within(drawer).findByRole("list", { name: "Depends on" });
+    const control = within(drawer).getByRole("switch", { name: "Libraries" });
+    expect(control).not.toBeChecked();
+    expect(control).toHaveAccessibleDescription("Left out of this list: 1,200");
+    expect(within(list).queryByRole("link", { name: "String" })).not.toBeInTheDocument();
+    expect(asked(api).at(-1)).toContain("external=false");
+
+    await userEvent.click(control);
+
+    expect(await within(drawer).findByRole("link", { name: "String" })).toBeInTheDocument();
+    expect(asked(api).at(-1)).not.toContain("external");
+    // The switch is the same one as before the change, and keeps the focus.
+    expect(control).toBeChecked();
+    expect(control).toHaveFocus();
+    expect(control).not.toHaveAttribute("aria-describedby");
+  });
+
+  test.each([
+    ["only libraries are there", true, 3, "No dependency on anything else in this repository was found."],
+    ["there is nothing at all", true, 0, "No dependency on anything outside it was found."],
+    ["its references were not read", false, 3, "Not known: the references written in it were not read."],
+  ])("says what an empty list means where %s", async (_case, referencesRead, leftOut, words) => {
+    stubApi({
+      element: () => jsonResponse(200, elementDetail({ referencesRead })),
+      dependencies: () => dependencyPage([], 0, leftOut),
+    });
+    renderWithProviders(<Page />);
+    const drawer = await open();
+
+    expect(await within(drawer).findByText(words)).toBeInTheDocument();
+    expect(within(drawer).getByRole("switch", { name: "Libraries" })).toBeInTheDocument();
+  });
+
+  test("has no switch on what uses it, and asks for no choice there", async () => {
+    const api = stubApi({ dependencies });
+    renderWithProviders(<Page />);
+    const drawer = await open();
+    await within(drawer).findByRole("switch", { name: "Libraries" });
+
+    await userEvent.click(within(drawer).getByRole("tab", { name: "Used by" }));
+
+    await within(drawer).findByRole("list", { name: "Used by" });
+    expect(within(drawer).queryByRole("switch")).not.toBeInTheDocument();
+    expect(asked(api).at(-1)).toContain("direction=INCOMING");
+    expect(asked(api).at(-1)).not.toContain("external");
+  });
+
+  test("has no switch for an element of a library, which lists all of it", async () => {
+    const api = stubApi({ element: () => jsonResponse(200, elementDetail({ external: true })), dependencies });
+    renderWithProviders(<Page />);
+    const drawer = await open();
+
+    expect(await within(drawer).findByRole("link", { name: "String" })).toBeInTheDocument();
+    expect(within(drawer).queryByRole("switch")).not.toBeInTheDocument();
+    expect(asked(api).at(-1)).not.toContain("external");
+  });
+});

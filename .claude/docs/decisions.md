@@ -5,6 +5,7 @@ which case the owner may still change it. A reversed decision stays, marked as r
 
 | Date | Decision | Why | By |
 |---|---|---|---|
+| 2026-12-30 | What an element depends on is listed without libraries at first, with how many are left out and the switch beside it. The counts of the element do not change. | The same start as every other view. A stored number that moved with a switch could not be compared. | Claude, a default the owner may change |
 | 2026-12-30 | Whether libraries are shown is one choice for every page and every repository, kept on the device. It has two states and starts without them. The element list no longer lists only what is outside. | External dependencies are worth knowing and must be easy to leave out everywhere. Three stored choices could contradict each other. Only what is outside meant something in the list alone, and a query asks for it. | The owner's rule; Claude chose the form, a default the owner may change |
 | 2026-12-30 | The three choices stored before are not carried over. | They could differ, and all three started without libraries. | Claude, a default the owner may change |
 | 2026-12-30 | `listElementDependencies` takes `external` and answers `leftOut.external`; without the parameter it answers as before. | The panel has to say how many it leaves out, and a second request for the count would add up the dependencies twice. | Claude, a default the owner may change |

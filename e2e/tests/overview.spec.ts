@@ -64,7 +64,6 @@ test("from an element to what it depends on, and on to the next", async ({ admin
   await expect(item).toContainText("calls × 1");
   await expect(item).toContainText("property type × 1");
   await expect(used.filter({ hasText: "shop.core.Customer" })).toContainText("property type × 1");
-  await expect(used.filter({ hasText: "kotlin.Int" })).toContainText("external type");
 
   await item.getByRole("link", { name: "Item", exact: true }).click();
   const next = await dialog(page, "Item");
@@ -76,6 +75,33 @@ test("from an element to what it depends on, and on to the next", async ({ admin
 
   await page.keyboard.press("Escape");
   await expect(next).toBeHidden();
+});
+
+test("libraries are left out of what an element depends on until they are asked for", async ({ adminPage: page }) => {
+  await page.goto(`/repositories/${journey.id}/elements`);
+  await page.getByRole("button", { name: /^Filters/ }).click();
+  await page.getByRole("textbox", { name: "Name" }).fill("Order");
+  await page.getByRole("table", { name: "Elements" }).getByRole("link", { name: "Order", exact: true }).click();
+
+  const order = await dialog(page, "Order");
+  const used = order.getByRole("list", { name: "Depends on" }).getByRole("listitem");
+  const libraries = order.getByRole("switch", { name: "Libraries" });
+  await expect(used.filter({ hasText: "shop.core.Item" })).toBeVisible();
+  await expect(used.filter({ hasText: "kotlin.Int" })).toHaveCount(0);
+  await expect(libraries).not.toBeChecked();
+  await expect(libraries).toHaveAccessibleDescription("Left out of this list: 1");
+
+  await libraries.click();
+  await expect(libraries).toBeChecked();
+  await expect(used.filter({ hasText: "kotlin.Int" })).toContainText("external type");
+
+  await page.keyboard.press("Escape");
+  await expect(order).toBeHidden();
+  await page.getByRole("navigation", { name: "Repository pages" }).getByRole("link", { name: "Graph" }).click();
+  const leftOut = page.getByRole("region", { name: "What this picture leaves out" });
+  await expect(leftOut).toContainText("Test code is left out.");
+  await expect(leftOut).not.toContainText("Libraries");
+  await expect(page.getByRole("button", { name: /^kotlin external package\b/ })).toBeVisible();
 });
 
 test("the files that were not read say why", async ({ adminPage: page }) => {
