@@ -2,7 +2,8 @@
 
 A parser tool reads source files and writes their concrete syntax trees to standard output. It says what is in the text
 and nothing about what it means: elements, dependencies and metrics are decided in Blood. There is one tool per grammar;
-they are built from `tools/aleph-syntax/` around tree-sitter and the pinned grammars.
+they are built from `tools/aleph-syntax/`, around tree-sitter and the pinned grammars except for `.properties`, which
+has a reader of our own.
 
 | Tool | `H` language | Reads |
 |---|---|---|
@@ -10,12 +11,27 @@ they are built from `tools/aleph-syntax/` around tree-sitter and the pinned gram
 | `parse-kotlin` | `kotlin` | Kotlin |
 | `parse-typescript` | `typescript` | TypeScript without JSX, where `<T>x` is a cast and `<T>(x) => x` a function |
 | `parse-tsx` | `tsx` | TypeScript with JSX, and JavaScript, whose syntax it covers |
+| `parse-properties` | `properties` | The format of `java.util.Properties` |
 
 A language plugin names the tool of each grammar it reads and may read through several
 ([plugins.md](plugins.md) "The declaration"). The worker refuses a tool whose `H` language is not that grammar's name.
 
 The golden streams in `tools/aleph-syntax/tests/golden/` are examples: `header.syntax` followed by any one other file
-there is a whole stream. Those of the other three tools are in `tests/java/`, `tests/typescript/` and `tests/tsx/`.
+there is a whole stream. Those of the other tools are in `tests/java/`, `tests/typescript/`, `tests/tsx/` and
+`tests/properties/`.
+
+### `parse-properties`
+
+The tree of a file is `file`, a `property` for each setting, and in it a `key`, the `=` or `:` if one is written, and a
+`value` if there is one. Comments and blank lines are in no node. A key and a value are as they stand in the file, with
+their escapes and the breaks of continued lines. A byte-order mark is passed over, which Java does not do. Every text is
+a properties file, so the status is never `errors`.
+
+No tree-sitter grammar is used. The one there is (checked at its commit `55f3787`) takes no continued line in a key or
+around the separator, and its recovery from an error, and its reading of `${..}`, can make a part of a value into a
+key. What a value is must not depend on that.
+
+Since a node has no text, the stream says where a value stands and never what it says.
 
 ## Running the tool
 
@@ -156,7 +172,7 @@ passes, and costs nothing.
 
 ## The sandbox
 
-Tree-sitter is C code that reads text somebody hostile may have written. Before it sees the first byte of it, and after
+Tree-sitter, and our reader of `.properties`, are C code that reads text somebody hostile may have written. Before it sees the first byte of it, and after
 the last file has been read, the tool gives up what it does not need. A step that fails ends the run with exit 3, and no
 switch leaves it out.
 
@@ -234,13 +250,13 @@ the compile commands, which the build records in it.
 
 - Any change to the letters, the columns or their meaning raises the integer in the `H` line. A reader refuses a version
   it does not know.
-- The tool version is `<tools/aleph-syntax/VERSION>+tree-sitter.<release>+<language>.<commit>`. Raise `VERSION` when our own
-  code changes what a stream says; the other two follow `sources.pins`. The same input and tool version give the same
-  stream.
+- The tool version is `<tools/aleph-syntax/VERSION>+tree-sitter.<release>+<language>.<commit>`, and for
+  `parse-properties` the first part alone. Raise `VERSION` when our own code changes what a stream says; the other two
+  follow `sources.pins`. The same input and tool version give the same stream.
 
 ## Building and testing
 
-The `parser-build` stage of `Dockerfile` fetches the sources and compiles them; only files listed in
+The `parser-build` stage of `Dockerfile` fetches the sources and compiles them (`parse-properties` needs none of them); only files listed in
 `tools/aleph-syntax/sources.sha256` reach the compiler, and each must match its hash. The build needs GitHub.
 
 ```sh
@@ -257,7 +273,8 @@ with no sandbox, where every check must fail. Looking for leaks needs `ptrace`, 
 A new corpus file goes to `tools/aleph-syntax/tests/corpus/`, or to `tests/java/corpus/`, `tests/typescript/corpus/` and `tests/tsx/corpus/`,
 and is written for this repository; `make corpus` adds its golden stream. Two files of one corpus may not differ in
 their ending alone. `tests/suite.sh` puts every tool through the same checks with texts of its own language; the sandbox
-tests run with `parse-kotlin` only, because all tools link the same object. `make -j3 test-parser` runs the tools side by
+tests run with `parse-kotlin` only, because all tools link the same object. `tests/properties.sh` holds what is
+particular to `parse-properties`. `make -j3 test-parser` runs the tools side by
 side. `make corpus` and `make check-corpus` also cover the `testdata/` of each language under `server/pkg/aleph/lang/`,
 the corpora the Blood plugins are tested on; their tests pin what is read from each file.
 
@@ -287,7 +304,11 @@ Neither Dependabot nor `make image-check` sees these sources, so a fix upstream 
 
 ## Another language
 
-Add a binding like `kotlin.c` (program name, language name, grammar), its grammar to `sources.pins` and
+A language with a tree-sitter grammar (YAML would be one) shares `tree.c`, which walks the tree. One without has a file
+that says the two things `language.h` asks for: the symbols of its header, and the reading of one file. `properties.c`
+is that. Both get the same frame: the list, the limits, the sandbox.
+
+For a grammar, add a binding like `kotlin.c` (program name, language name, grammar), its grammar to `sources.pins` and
 `sources.sha256`, a line to `languages` in `build.sh` and its pin to the licences copied there, its name to `PARSER_LANGUAGES` and `GOLDEN` in the `Makefile`, to
 the checks of the `Dockerfile` and to `tests/build.sh`, its texts to `tests/suite.sh` and a corpus. The rest of the tool
 does not know the language.

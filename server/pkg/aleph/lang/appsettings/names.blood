@@ -1,0 +1,122 @@
+/// The name a line of a settings file gives, and whether the line is taken for a setting at all.
+///
+/// A value may be a password, and a value written over several lines with a backslash missing turns
+/// its later lines into names, as `java.util.Properties` reads them. So not every name it reads is kept:
+/// only what has the characters of a property name, and is written as settings are.
+namespace aleph.lang.appsettings
+
+/// What stands between a name and its value.
+@derive(Eq, Show, Copy)
+pub enum Written {
+    /// A name and nothing after it.
+    Bare
+    /// A value after blanks alone.
+    Blank
+    Colon
+    Equals
+}
+
+/// The name as `java.util.Properties` gives it, from the bytes of a key: the line joins gone and each
+/// escape turned into what it stands for. The bytes are read as UTF-8, which Quarkus does, and as
+/// Latin-1 where they are no UTF-8, which Spring does. None where no setting is named so: the name is
+/// empty, has no letter or has a character that property names do not have.
+pub fn key_name(raw: [u8]) -> Option<str> {
+    let chars = characters(raw)
+    let name = ""
+    let letters = false
+    let at: u64 = 0
+    while at < chars.len() {
+        let c = chars[at]
+        at += 1
+        if c != '\\' {
+            if !is_of_a_name(c) { return .None }
+            letters = letters || is_letter(c)
+            std.text.push_scalar(mut name, c)
+            continue
+        }
+        // A backslash that ends the file stands for nothing.
+        if at >= chars.len() { break }
+        let next = chars[at]
+        if next == '\r' || next == '\n' {
+            while at < chars.len() && is_of_a_join(chars[at]) { at += 1 }
+            continue
+        }
+        at += 1
+        let meant = if next == 'u' { unicode_escape(chars.view_of(), mut at)? } else { next }
+        // `\t`, `\n`, `\r` and `\f` stand for characters that no name has.
+        if next == 't' || next == 'n' || next == 'r' || next == 'f' || !is_of_a_name(meant) { return .None }
+        letters = letters || is_letter(meant)
+        std.text.push_scalar(mut name, meant)
+    }
+    if letters { .Some(name) } else { .None }
+}
+
+/// Whether a line with such a name and so written is taken for a setting. `second` is the first byte of
+/// its value, where it has one.
+///
+/// A name with a dot needs anything after it. A name without one needs `=` and a value, since a line of
+/// an encoded secret can end in `=`. And no value starts with `=`, which is such a line with two.
+pub fn is_setting(name: str, written: Written, second: Option<u8>) -> bool {
+    if second == .Some('=') { return false }
+    if name.contains(".") { return written != .Bare }
+    written == .Equals && second is .Some(_)
+}
+
+priv fn characters(raw: [u8]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if std.bytes.is_valid_utf8(raw) {
+        for c in std.text.from_utf8_lossy(raw).chars() {
+            let code: u32 = c
+            out.push(code)
+        }
+    } else {
+        for b in raw { out.push(b.to_u32()) }
+    }
+    out
+}
+
+/// What follows the backslash of a join: the end of the line and the blanks of the next.
+priv fn is_of_a_join(c: u32) -> bool { c == '\r' || c == '\n' || c == ' ' || c == '\t' || c == '\u{c}' }
+
+/// The character that the digits after `\u` write, one or two of them for one that needs a pair; `at`
+/// moves past them. None where they are no character.
+priv fn unicode_escape(chars: [u32], mut at: u64) -> Option<u32> {
+    let first = four_hex(chars, mut at)?
+    if first < 0xD800 || first > 0xDFFF { return .Some(first) }
+    if first > 0xDBFF || at + 1 >= chars.len() || chars[at] != '\\' || chars[at + 1] != 'u' { return .None }
+    at += 2
+    let second = four_hex(chars, mut at)?
+    if second < 0xDC00 || second > 0xDFFF { return .None }
+    .Some(0x10000 + (first - 0xD800) * 0x400 + (second - 0xDC00))
+}
+
+priv fn four_hex(chars: [u32], mut at: u64) -> Option<u32> {
+    if chars.len() < at + 4 { return .None }
+    let value: u32 = 0
+    for c in chars[at..(at + 4)] {
+        let digit: u32 = if c >= '0' && c <= '9' {
+            c - '0'
+        } else if c >= 'a' && c <= 'f' {
+            c - 'a' + 10
+        } else if c >= 'A' && c <= 'F' {
+            c - 'A' + 10
+        } else {
+            return .None
+        }
+        value = value * 16 + digit
+    }
+    at += 4
+    .Some(value)
+}
+
+/// A letter, of ASCII or beyond it.
+priv fn is_letter(c: u32) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c > 127 }
+
+/// What a property name is written with: letters, digits, the dot and the marks of profiles, lists,
+/// maps and class names, and a blank that an escape wrote. Not `+`, `;`, `!`, `?`, `@`, `&` and the like,
+/// which passwords and encoded keys are full of.
+priv fn is_of_a_name(c: u32) -> bool {
+    if c > 127 { return !aleph.core.is_unprintable(c) }
+    is_letter(c) || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_' || c == '[' || c == ']' || c == '%'
+        || c == ',' || c == '"' || c == '\'' || c == '/' || c == '*' || c == '$' || c == ':' || c == ' '
+}

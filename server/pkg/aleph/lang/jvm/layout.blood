@@ -385,10 +385,12 @@ priv fn nearest(index: std.BTreeMap<str, u64>, directory: str) -> Option<u64> {
     }
 }
 
-/// Which source set of its module a file is in; an empty name for none.
-priv fn set_of(module: str, path: str) -> str {
+/// Which source set of its module a file is in; an empty name for none. A file of data is in a set
+/// also by its resources, where code is only test data or a template.
+priv fn set_of(module: str, path: str, is_data: bool) -> str {
     let from = if module == "" { 0 } else { module.len() + 1 }
     let parts = slice_of(path, from, path.len()).split("/")
+    if is_data && parts.len() > 3 && parts[0] == "src" && parts[2] == "resources" { return parts[1].clone() }
     set_at(parts, 0) ?? ""
 }
 
@@ -414,8 +416,9 @@ pub fn check_build(settings: [SettingsFile], paths: [str]) -> BuildCheck {
 
 /// Lays out a repository. `settings` are the files `is_settings_file` and `is_pom_file` name, with
 /// their text; `paths` may be every path of the repository, and only build files and poms matter
-/// among them; `sources` are the files of the languages on this platform.
-pub fn layout(settings: [SettingsFile], paths: [str], sources: [str]) -> Layout {
+/// among them; `sources` are the files of the languages on this platform, and `data` those of them that
+/// are data and no code.
+pub fn layout(settings: [SettingsFile], paths: [str], sources: [str], data: [str]) -> Layout {
     let out = Layout { modules: [], source_sets: [], placements: [], unread: [] }
     let unread = Unread { said: [], lines: 0 }
     let builds = builds_of(settings, mut unread)
@@ -430,10 +433,12 @@ pub fn layout(settings: [SettingsFile], paths: [str], sources: [str]) -> Layout 
         out.modules.push(Module { directory, name: entry.1.name.clone(), tool, project: entry.1.project.clone(), parent })
     }
     let sets: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let held: std.BTreeSet<str> = std.BTreeSet.new()
+    for path in data { let _ = held.insert(path.clone()) }
     for path in sources {
         let module = nearest(index, directory_of(path))
         let home = if module is .Some(m) { out.modules[m].directory.clone() } else { "" }
-        let name = if module is .Some(_) { set_of(home, path) } else { "" }
+        let name = if module is .Some(_) { set_of(home, path, held.contains(path)) } else { "" }
         let is_loose = name == ""
         let directory = if is_loose { home.clone() } else { under(home, "src/$name") }
         let key = "${if is_loose { "loose" } else { "set" }}:$directory"

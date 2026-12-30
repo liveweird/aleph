@@ -1,0 +1,42 @@
+namespace aleph.lang.appsettings
+
+test "a file and its keys, and no dependency" {
+    let rows: Vec<str> = []
+    for k in manifest().element_kinds {
+        rows.push("${k.id} ${k.category} ${std.text.join(k.contained_in, " ")}".replace("ElementCategory.", ""))
+    }
+    assert rows == ["appsettings.file File jvm.package", "appsettings.key Value appsettings.file"]
+    assert manifest().dependency_kinds.len() == 0 && manifest().flow_roles.len() == 0
+    assert manifest().data_only
+}
+
+/// Whether some reader takes the file.
+priv fn claimed(path: str) -> bool {
+    let plugins: Vec<aleph.core.Plugin> = [manifest()]
+    let readers = aleph.core.source_readers(plugins.view_of())
+    aleph.core.reader_for(readers.view_of(), path) is .Some(_)
+}
+
+test "files are claimed by their names, not by their extension" {
+    for path in [
+        "application.properties", "src/main/resources/application.properties", "a/application-dev.properties",
+        "application-local.secrets.properties", "bootstrap.properties", "x/META-INF/microprofile-config.properties",
+    ] { assert "$path ${claimed(path)}" == "$path true" }
+    for path in [
+        "gradle.properties", "messages.properties", "messages_pl.properties", "log4j.properties",
+        "application-.properties", "applications.properties", "my-application.properties", "application",
+        "application.properties.bak", "bootstrap-dev.properties", "application.yml", "a/application/x.properties",
+        "application.d/gradle.properties",
+    ] { assert "$path ${claimed(path)}" == "$path false" }
+}
+
+/// The worker refuses a tool that names another language than the one it was asked for.
+test "the grammar is named as the tool names it" {
+    provide { std.sys.SystemFs } {
+        let header = std.text.from_utf8(std.sys.Fs.read("pkg/aleph/lang/appsettings/testdata/properties/golden/header.syntax")?)?
+        let plugins: Vec<aleph.core.Plugin> = [manifest()]
+        for reader in aleph.core.source_readers(plugins.view_of()) {
+            assert std.text.starts_with(header, "H\taleph-syntax\t1\t${reader.grammar}\t")
+        }
+    }
+}

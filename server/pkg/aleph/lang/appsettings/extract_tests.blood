@@ -1,0 +1,91 @@
+namespace aleph.lang.appsettings
+
+/// The corpus is beside this package; a test starts in the workspace root.
+priv const CORPUS: str = "pkg/aleph/lang/appsettings/testdata/properties"
+
+/// The facts of one corpus file, from the stream the parser wrote for it.
+priv fn sample(name: str) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
+} {
+    let source = std.sys.Fs.read("$CORPUS/corpus/${name}.properties")?
+    let stream = std.sys.Fs.read("$CORPUS/golden/header.syntax")?
+    for b in std.sys.Fs.read("$CORPUS/golden/${name}.syntax")? { stream.push(b) }
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, source.len())
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    let done: Vec<aleph.core.SyntaxTree> = []
+    reader.push(stream.view_of(), mut done)?
+    reader.finish()?
+    let symbols = Symbols.new(reader.grammar)?
+    let tree = done.pop()?
+    extract(symbols, "${name}.properties", move source, move tree)?
+}
+
+/// `lines name`, one row for each key.
+priv fn rows(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in facts.declarations {
+        assert d.kind == "appsettings.key" && d.parent is .None && d.modifiers.len() == 0
+        assert d.signature == aleph.core.Signature.none()
+        out.push("${d.line_start}-${d.line_end} ${d.name}")
+    }
+    out
+}
+
+test "the settings of a file, each with its lines, one written twice twice" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("spring")?
+        assert facts.file_kind == "appsettings.file" && facts.declared_namespace == "" && facts.imports.len() == 0
+        assert facts.status is .Parsed && facts.lines == 18 && facts.references.len() == 0
+        assert rows(facts) == [
+            "2-2 server.port", "3-3 server.servlet.context-path", "4-4 spring.datasource.url",
+            "5-5 spring.datasource.password", "6-6 logging.level.org.example.shop", "7-7 spring.jpa.hibernate.ddl-auto",
+            "8-8 app.hosts[0]", "9-9 app.hosts[1]", "10-10 app.map.[/**]", "11-11 debug", "12-12 greeting.text",
+            "13-13 server.port", "14-16 app.list", "17-18 app.very.long.name",
+        ]
+    }
+}
+
+test "profiles, quoted names and class names stay as written" {
+    provide { std.sys.SystemFs } {
+        assert rows(sample("quarkus")?) == [
+            "1-1 %dev.quarkus.http.port", "2-2 %dev,test.quarkus.log.level",
+            "3-3 quarkus.log.category.\"io.example.shop\".level", "4-4 quarkus.datasource.\"orders\".jdbc.url",
+            "5-5 io.example.client.PriceClient/mp-rest/url", "6-6 io.example.Outer$$Inner/mp-rest/scope",
+            "7-7 mp.messaging.incoming.orders.connector", "8-8 café.name", "9-9 key with blank.in.it",
+        ]
+    }
+}
+
+/// No value of a setting and no line that is none is anywhere in what is kept of a file.
+test "nothing of a value leaves, nor a line of a secret that lost its backslash" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("secrets")?
+        assert std.text.join(rows(facts), "|") == "1-1 app.password|2-2 app.token|3-3 app.passphrase|4-5 app.folded|6-6 app.wrapped"
+        let kept = "$facts"
+        assert !kept.contains("CANARY") && !kept.contains("hunter2")
+    }
+}
+
+test "bytes that are no text, and what only looks like a name among them" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("hostile")?
+        assert std.text.join(rows(facts), "|") == "1-1 latin.café|2-2 utf.café|3-3 nul.in.value|5-5 bad.escape.in.value|7-7 cr.only|8-8 open.ended"
+        assert !"$facts".contains("CANARY")
+    }
+}
+
+test "a file that was not parsed has no setting and says why" {
+    let source: Vec<u8> = ['a', '.', 'b', '=', '1']
+    let stream = "H\taleph-syntax\t1\tproperties\t0\nS\t2\t1\tproperty\nR\nF\t1\t5\nE\t1\ttoo_large\t0\t0\nZ\t1\n"
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, 5)
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    let done: Vec<aleph.core.SyntaxTree> = []
+    let bytes: [u8] = stream
+    reader.push(bytes, mut done)?
+    reader.finish()?
+    let tree = done.pop()?
+    let facts = extract(Symbols { nodes: [] }, "application.properties", move source, move tree)?
+    assert facts.status is .TooLarge && facts.declarations.len() == 0 && facts.lines == 1
+}

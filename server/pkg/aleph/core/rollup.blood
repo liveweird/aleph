@@ -352,6 +352,10 @@ pub struct Rollup {
     /// language whose names are read, and whether the references of such a file were.
     priv declared: Vec<bool>,
     priv referenced: Vec<bool>,
+    /// Whether each element is, or holds, a file of data or what one declares, and the same of code.
+    /// What holds data and no code uses nothing, with nothing left to read.
+    priv data: Vec<bool>,
+    priv code: Vec<bool>,
     priv sums: Vec<Sums>,
     priv weights: Vec<Weight>,
     priv inside: Vec<Inside>,
@@ -381,6 +385,7 @@ priv fn Rollup.take(mut r: Rollup, element: Element) {
     let sets_up = false
     let scored = false
     let linked = true
+    let data_only = false
     if r.known.get_view(element.kind) is .Some(known) {
         category = .Some(known.category)
         part = known.part_of_module
@@ -389,12 +394,16 @@ priv fn Rollup.take(mut r: Rollup, element: Element) {
         sets_up = known.sets_up
         scored = known.scored
         linked = known.linked
+        data_only = known.data_only
     }
     r.levels.add(element.parent, category, part)
     let unread = element.read is .Some(status) && !(status is .Parsed | .Faulty)
     // Where no name of the language is read, what uses its elements is as unknown as what they use.
     r.declared.push(element.file is .Some(_) && !unread && linked)
     r.referenced.push(false)
+    let in_file = element.file is .Some(_)
+    r.data.push(in_file && data_only)
+    r.code.push(in_file && !data_only)
     r.frameworks.push(framework)
     r.externals.push(external)
     r.standing.push(false)
@@ -424,7 +433,8 @@ pub fn Rollup.new(plugins: [Plugin], elements: [Element]) -> Rollup {
         tree: Tree { parents: [], depths: [], jumps: [] }, frameworks: [], externals: [], standing: [], tests: [],
         kinds: [],
         kind_places: std.BTreeMap.new(), kind_categories: [], kind_totals: [], placed: [],
-        declarations: Placed { drawn: [], coarser: [] }, own: [], declared: [], referenced: [], sums: [],
+        declarations: Placed { drawn: [], coarser: [] }, own: [], declared: [], referenced: [],
+        data: [], code: [], sums: [],
         weights: [], inside: [], elements: [], populations: [],
     }
     for category in element_categories() { out.elements.push(CategoryCount { category, count: 0 }) }
@@ -443,6 +453,8 @@ pub fn Rollup.new(plugins: [Plugin], elements: [Element]) -> Rollup {
     out.own.reserve(count)
     out.declared.reserve(count)
     out.referenced.reserve(count)
+    out.data.reserve(count)
+    out.code.reserve(count)
     for element in elements { out.take(element) }
     for level in rolled_levels() {
         out.placed.push(out.levels.place(level))
@@ -796,7 +808,8 @@ pub fn Rollup.finish(move r: Rollup) -> RolledUp {
 priv fn Rollup.settle_fans(mut r: Rollup, i: u64) {
     let measured = r.own[i] is .Some(_)
     let fan_in: Option<Fan> = if measured && r.declared[i] { .Some(r.weights[i].fan_in ?? Fan {}) } else { .None }
-    let fan_out: Option<Fan> = if measured && r.referenced[i] { .Some(r.weights[i].fan_out ?? Fan {}) } else { .None }
+    let uses_nothing = r.data[i] && !r.code[i]
+    let fan_out: Option<Fan> = if measured && (r.referenced[i] || uses_nothing) { .Some(r.weights[i].fan_out ?? Fan {}) } else { .None }
     r.weights[i].fan_in = fan_in
     r.weights[i].fan_out = fan_out
 }
@@ -818,6 +831,8 @@ priv fn Rollup.gather(mut r: Rollup) {
         if parent == i { continue }
         if r.declared[i] { r.declared[parent] = true }
         if r.referenced[i] { r.referenced[parent] = true }
+        if r.data[i] { r.data[parent] = true }
+        if r.code[i] { r.code[parent] = true }
         let size = r.weights[i].size.saturating_add(if r.frameworks[i] { 0 } else { 1 })
         let unresolved = r.weights[i].unresolved
         let references = r.weights[i].references

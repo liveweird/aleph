@@ -1,0 +1,50 @@
+namespace aleph.lang.appsettings
+
+/// The name of a key written so.
+priv fn named(written: str) -> str {
+    let raw: [u8] = written
+    key_name(raw) ?? "-"
+}
+
+test "a key is read as java.util.Properties reads it" {
+    assert named("server.port") == "server.port"
+    assert named("%dev,test.quarkus.log.level") == "%dev,test.quarkus.log.level"
+    assert named("a.\"quoted name\"/b$$C[0]:*") == "a.\"quoted name\"/b$$C[0]:*"
+    // A backslash before a character that needs none stands for the character.
+    assert named("a\\ b\\:c") == "a b:c"
+    assert named("very.long.na\\\n    me") == "very.long.name"
+    assert named("a.\\\r\n\t b\\\r.c") == "a.b.c"
+    assert named("last\\") == "last"
+    assert named("\\u0061.caf\\u00E9") == "a.café"
+    assert named("a.\\uD835\\uDC00") == "a.𝐀"
+}
+
+test "what no setting is named by gives no name" {
+    for written in [
+        "", "123", "...", "-----", "a+b", "a=b", "a;b", "a!b", "a?b", "a@b", "a&b", "a<b", "a|b", "a(b)", "a{b}",
+        "a#b", "a\\=b", "a\\#b", "a\\tb", "a\\nb", "a\\\\b", "a\\u0000", "a\\u12", "a\\uZZZZ", "a\\uD835", "a\\uDC00x",
+        "a\\uD835\\u0041", "a\u{9}b",
+    ] { assert "$written ${named(written)}" == "$written -" }
+}
+
+test "bytes that are no UTF-8 are read as Latin-1" {
+    let latin: Vec<u8> = ['c', 'a', 'f', 0xE9]
+    assert key_name(latin.view_of()) == .Some("café")
+    let marked: Vec<u8> = ['a', 0]
+    assert key_name(marked.view_of()) == .None
+    // A control character of Latin-1 is no part of a name.
+    let control: Vec<u8> = ['a', 0x85]
+    assert key_name(control.view_of()) == .None
+}
+
+test "which lines are settings" {
+    // With a dot, anything after the name is enough.
+    assert is_setting("a.b", .Equals, .None) && is_setting("a.b", .Colon, .None) && is_setting("a.b", .Blank, .Some('x'))
+    assert !is_setting("a.b", .Bare, .None)
+    // Without one, it takes `=` and a value.
+    assert is_setting("debug", .Equals, .Some('t'))
+    assert !is_setting("debug", .Equals, .None) && !is_setting("debug", .Colon, .Some('t'))
+    assert !is_setting("debug", .Blank, .Some('t')) && !is_setting("debug", .Bare, .None)
+    // A value that starts with a second `=` is the padding of an encoded value.
+    assert !is_setting("a.b", .Equals, .Some('=')) && !is_setting("debug", .Equals, .Some('='))
+}

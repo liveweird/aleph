@@ -4,7 +4,8 @@
 # name what a platform must answer, know none either. This fails when a file of these names one; the
 # tests of all but the core may, since they need a language to run. The names are the directories
 # under pkg/aleph/lang and a few that have no package yet, together with every file extension a
-# manifest or a fixture claims on one line. check-core-neutral_test.sh shows what is caught and what
+# manifest or a fixture claims on one line. An extension that is also the name of a field is found only
+# where a string or a quoted name ends in it. check-core-neutral_test.sh shows what is caught and what
 # is not.
 #
 # Usage: check-core-neutral.sh [workspace directory]
@@ -31,8 +32,12 @@ pattern="$word_start(?i:$(printf '%s\n' "$names" | grep -E '^.{3,}$' | alternati
 short=$(printf '%s\n' "$names" | grep -E '^.{1,2}$' | alternation)
 [ -z "$short" ] || pattern="$pattern|\"(?:$short)[\"./]|\`(?:$short)\\.[a-z_]"
 
-long=$(printf '%s\n' "$extensions" | grep -E '^.{2,}$' | alternation)
+# `declaration.properties` is a field of a declaration, and no file.
+field='properties'
+long=$(printf '%s\n' "$extensions" | grep -E '^.{2,}$' | grep -vxE "$field" | alternation)
 [ -z "$long" ] || pattern="$pattern|\\.(?:$long)(?![A-Za-z0-9_])"
+quoted=$(printf '%s\n' "$extensions" | grep -xE "$field" | alternation)
+[ -z "$quoted" ] || pattern="$pattern|\\.(?:$quoted)(?=[\"'\`])"
 # `x.c` is a field, so a one-letter extension counts after a quote, a backtick or a star.
 single=$(printf '%s\n' "$extensions" | grep -E '^.$' | alternation)
 [ -z "$single" ] || pattern="$pattern|(?<=[\"\`*])\\.(?:$single)(?![A-Za-z0-9_])"

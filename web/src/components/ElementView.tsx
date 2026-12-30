@@ -64,7 +64,7 @@ function Properties({ element }: { element: ElementDetail }) {
 function Summary({ element, revision, onOpenElement }: ViewProps) {
   const page = onOpenElement === undefined;
   const { t, i18n } = useTranslation();
-  const { elementKindLabel } = useKinds();
+  const { elementKindLabel, usedByFollowed } = useKinds();
   const bound = revision === undefined ? undefined : revision.dependencies !== undefined;
   const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
   // What the element is written in, where that is not the element itself.
@@ -143,7 +143,17 @@ function Summary({ element, revision, onOpenElement }: ViewProps) {
         cols={page ? { base: 2, sm: 3, lg: 5 } : { base: 2, sm: 3 }}
         items={[
           { label: t("elements.dependsOn"), value: <CertainCount totals={element.dependsOn} computed={bound} read={read} /> },
-          { label: t("elements.usedBy"), value: <CertainCount totals={element.usedBy} computed={bound} read={read} /> },
+          {
+            label: t("elements.usedBy"),
+            value: (
+              <CertainCount
+                totals={element.usedBy}
+                computed={bound}
+                read={read}
+                followed={usedByFollowed(element.kind)}
+              />
+            ),
+          },
           {
             label: t("elements.unresolved"),
             value: own(element.unresolved),
@@ -219,6 +229,7 @@ export default function ElementView(props: ViewProps) {
   const lists: ListProps = {
     revisionId,
     elementId: element.id,
+    elementKind: element.kind,
     onOpenElement,
     bound: revision.dependencies !== undefined,
     read: referencesKnown(element),

@@ -1445,6 +1445,8 @@ export interface components {
             category: components["schemas"]["ElementCategory"];
             /** @description Elements of this kind are declared outside the repository. */
             external: boolean;
+            /** @description `false` where nothing yet follows what uses an element of this kind, such as a setting that code reads by its name: its `usedBy` of 0 does not mean that nothing uses it. Absent where it is followed. */
+            usedByFollowed?: boolean;
         };
         DependencyKind: {
             /** @description The kind id, `<plugin>.<word>`. */

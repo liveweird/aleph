@@ -12,6 +12,7 @@ for name in c go jvm kotlin typescript; do mkdir -p "$work/pkg/aleph/lang/$name"
 echo '        file_extensions: [".c", ".h"],' > "$work/pkg/aleph/lang/c/manifest.blood"
 echo '        file_extensions: [".kt"],' > "$work/pkg/aleph/lang/kotlin/manifest.blood"
 echo '        id: "rust", file_extensions: [".rs"],' > "$work/pkg/aleph/plugins/fixture_tests.blood"
+echo '        file_extensions: [".properties"],' > "$work/pkg/aleph/lang/go/manifest.blood"
 
 failures=0
 # expect_in file hit|miss 'a line of it'
@@ -45,6 +46,8 @@ expect hit 'let id = "c.file"'
 expect hit 'let id = "go"'
 expect hit '/// The kind `go.file`.'
 expect hit 'let header = ".h"'
+expect hit 'let name = "application.properties"'
+expect hit '/// Such as `gradle.properties`.'
 
 expect miss '/// Never trust the input.'
 expect miss 'for c in k.contained_in {'
@@ -54,6 +57,9 @@ expect miss 'let springboard = 1'
 expect miss '/// A rusty value.'
 expect miss 'let name = "build.kts"'
 expect miss 'pub contained_in: Vec<str>,'
+expect miss 'let visibility = element.properties.visibility'
+expect miss 'properties: declaration.properties, origin,'
+expect miss 'check(label, e.properties)'
 
 expect_in apps/aleph-worker/sample.blood hit 'let id = "kotlin.package"'
 expect_in pkg/aleph/query/sample.blood hit '/// Such as `kotlin.class`.'

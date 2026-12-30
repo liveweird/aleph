@@ -42,7 +42,7 @@ function ElementRow({
   onOpen: (elementId: number) => void;
 }) {
   const { t, i18n } = useTranslation();
-  const { elementKindLabel } = useKinds();
+  const { elementKindLabel, usedByFollowed } = useKinds();
   const { complexity, fan, changes } = element.measures ?? {};
   const notMeasured = (
     <Text size="sm" c="dimmed">
@@ -77,7 +77,9 @@ function ElementRow({
       </Table.Td>
       <Table.Td>{complexity ? <Score score={complexity} /> : notMeasured}</Table.Td>
       <Table.Td>
-        {places && <CertainCount totals={element.usedBy} computed={bound} read={read} />}
+        {places && (
+          <CertainCount totals={element.usedBy} computed={bound} read={read} followed={usedByFollowed(element.kind)} />
+        )}
         {!places && (fan ? counterparts(fan.fanIn, fan.possibleFanIn) : notMeasured)}
       </Table.Td>
       <Table.Td>
