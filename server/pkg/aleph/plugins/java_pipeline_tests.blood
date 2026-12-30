@@ -1199,14 +1199,21 @@ priv fn lombok_from_kotlin() -> aleph.core.FileFacts {
 /// Every name of the files of the corpus and of the Kotlin beside it, bound as the worker binds a
 /// repository that holds these configuration files, those of `texts` with a text: a row for each
 /// name as `file line name bucket links`.
-priv fn lombok_rows(listed: Vec<str>, texts: Vec<(str, str)>) -> Vec<str> needs { std.sys.Fs } fails {
+priv fn lombok_rows(move listed: Vec<str>, move texts: Vec<(str, str)>) -> Vec<str> needs { std.sys.Fs } fails {
     std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
 } {
     let tools = Shipped.new()
-    let names = ["made", "use", "kotlin"]
     let files: Vec<aleph.core.FileFacts> = [
         java_read(mut tools, "names_made")?, java_read(mut tools, "names_made_use")?, lombok_from_kotlin(),
     ]
+    named_rows(mut tools, ["made", "use", "kotlin"], move files, move listed, move texts)
+}
+
+/// As `lombok_rows`, for these files under these names.
+priv fn named_rows(
+    mut tools: Shipped, move names: Vec<str>, move files: Vec<aleph.core.FileFacts>, move listed: Vec<str>,
+    move texts: Vec<(str, str)>,
+) -> Vec<str> {
     let outlines: Vec<aleph.core.FileFacts> = []
     for f in files { outlines.push(aleph.core.outline(f.clone())) }
     let given: Vec<ProjectText> = [ProjectText { path: "settings.gradle.kts", text: "include(\":app\")" }]
@@ -1234,7 +1241,7 @@ priv fn lombok_rows(listed: Vec<str>, texts: Vec<(str, str)>) -> Vec<str> needs 
             let row = "${names[i]} ${files[i].references[r].line} ${files[i].references[r].name} $bucket"
             for l in resolved.links {
                 if l.reference != r { continue }
-                let target = elements[l.target].qualified_name.replace("shop.made.", "")
+                let target = elements[l.target].qualified_name.replace("shop.made.", "").replace("corpus.built.", "")
                 let kind = elements[l.target].kind.clone()
                 if l.target < repository && (kind == "java.method" || kind == "java.constructor") {
                     target.push(":${elements[l.target].line_start}")
@@ -1365,5 +1372,74 @@ test "a row of a dependency through what Lombok writes names the member and the 
             "run depot @Getter getDepot()", "run owner @With withOwner()", "run amount @Value getAmount()",
             "above label @Data setLabel()", "getTitle title @Getter getTitle()",
         ])
+    }
+}
+
+/// The rows of the corpus of builders and of what uses it, with these configuration files.
+priv fn built_rows(move listed: Vec<str>, move texts: Vec<(str, str)>) -> Vec<str> needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let tools = Shipped.new()
+    let files: Vec<aleph.core.FileFacts> = [
+        java_read(mut tools, "names_built")?, java_read(mut tools, "names_built_use")?,
+    ]
+    named_rows(mut tools, ["built", "use"], move files, move listed, move texts)
+}
+
+test "a builder and a made constructor are followed as javac binds the file" {
+    provide { std.sys.SystemFs } {
+        let followed = built_rows([], [])?
+        expect_made(followed, [
+            "use 3 corpus.built.Invoice.InvoiceBuilder Container imports Invoice Container",
+            "use 11 builder Container calls Invoice Container",
+            "use 11 number Exact writes Invoice.number Exact",
+            "use 11 currency Exact writes Invoice.currency Exact",
+            "use 11 build Container calls Invoice Container",
+            "use 12 getNumber Exact reads Invoice.number Exact",
+            "use 13 InvoiceBuilder Container uses_type Invoice Container",
+            "use 14 number Exact writes Invoice.number Exact",
+            "use 15 Invoice.InvoiceBuilder Container uses_type Invoice Container",
+            "use 16 getKind Exact reads Invoice.kind Exact",
+            "use 17 from Exact writes Range.from Exact",
+            "use 17 from Exact calls Range.from Exact",
+            "use 18 unit Exact writes Amount.unit Exact",
+            "use 18 getUnit Exact reads Amount.unit Exact",
+            // One that is written is the one, and keeps the made one from being written.
+            "use 19 builder Exact calls Parcel.builder:33 Exact",
+            "use 20 key Exact writes Entry.key Exact",
+            "use 21 at Exact writes Shelf.Fixed.at Exact",
+            // A field may have the name of what every builder has.
+            "use 22 Parcel Exact instantiates Parcel Exact",
+            "use 22 build Exact writes Parcel.build Exact",
+            "use 22 builder Exact writes Parcel.builder Exact",
+            "use 22 isHeld Exact writes Parcel.isHeld Exact",
+            "use 26 build Container references_callable Invoice Container",
+            "use 27 builder Container references_callable Invoice Container",
+            "use 28 Invoice Exact references_callable Invoice Exact",
+            "use 33 Invoice Exact instantiates Invoice Exact",
+            "use 34 Three Exact instantiates Three Exact",
+            "use 35 Three Exact instantiates Three Exact",
+            "use 36 Amount Exact instantiates Amount Exact",
+            "use 37 Required Exact instantiates Required Exact",
+            "use 38 Given Exact instantiates Given.Given:133 Exact",
+            "use 39 Invoice Exact instantiates Invoice Exact",
+            // Of a generic type, of one with a builder class of its own and of a builder of a
+            // constructor nothing is told, and a field of many items leaves its builder open.
+            "use 43 item Unresolved ReceiverUnknown",
+            "use 44 line Container calls Listed Container",
+            "use 45 name Unresolved ReceiverUnknown",
+            "use 46 name Unresolved ReceiverUnknown",
+            "use 52 Invoice Exact calls Invoice Exact",
+            // The builder is that of the type above, and its methods are fields there.
+            "use 56 number Exact writes Invoice.number Exact",
+            "use 56 getNumber Exact reads Invoice.number Exact",
+        ])
+        // A configuration that may change what is made takes the builders back with the rest.
+        let fluent = ("app/lombok.config", "lombok.accessors.fluent = true")
+        let taken = built_rows([fluent.0.clone()], [(fluent.0.clone(), fluent.1.clone())])?
+        for row in taken {
+            assert "$row: ${row.contains("writes Invoice.number") || row.contains("reads Invoice.kind")}" == "$row: false"
+        }
+        expect_made(taken, ["use 19 builder Exact calls Parcel.builder:33 Exact"])
     }
 }

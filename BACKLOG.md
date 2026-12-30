@@ -45,8 +45,8 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   must read as generated, not as an error.
 - [new] **Follow Lombok's members from Kotlin** where the build shows Lombok's plugin for the Kotlin compiler, or the
   class is in a module that is compiled first.
-- [new] **Follow more of what Lombok writes:** `@SuperBuilder`, `@Singular`, a customised builder class, `@Delegate`, `@Accessors`,
-  static factories, `@With` on a record, and the values of `lombok.config` instead of only whether it is harmless.
+- [new] **Follow more of what Lombok writes:** `@SuperBuilder`, the methods of a `@Singular` field, a builder of a generic
+  type or of a constructor or method, a customised builder class, `@Delegate`, `@Accessors`, static factories, `@With` on a record, and the values of `lombok.config` instead of only whether it is harmless.
 - [new] **Say for each place, not for each row, that a link went through a member the build writes.** A row is one
   source, target, kind and certainty, so its note speaks of some of its places. Let a query ask for it.
 - [new] **Show on the page of a type which members the build writes for it.**

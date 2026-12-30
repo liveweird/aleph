@@ -678,8 +678,9 @@ Where a type it takes over declares the name, that one is a candidate, since the
 
 **Where the text shows what is written** (`lang/java/made.blood`), the reader says so for the type: each member with its
 name, what it takes and gives, who sees it, and the field behind it (`Shape.made`); the names that may be written and are
-not followed (`made_perhaps`); and that every other name is not written (`lists_unwritten`). The table then holds a view
-for each, and a file of Java that names one reaches the field exactly, as `java.reads` or `java.writes`, and knows the
+not followed (`made_perhaps`); that every other name is not written (`lists_unwritten`); the classes written inside the
+type (`made_types`), whose members are in `made` too; and the constructors (`made_constructors`). The table then holds a
+view for each, and a file of Java that names one with a field behind it reaches the field exactly, as `java.reads` or `java.writes`, and knows the
 type of what follows. A name that is neither listed nor possible is looked up as if nothing were written. A repository
 without Lombok, and Kotlin, get the rows they got before. A link through such a member says so in the row's `note`
 (`@Getter getName()`, `@Slf4j log`): the different ones of a row, at most three, which some of its places went through.
@@ -689,12 +690,22 @@ without Lombok, and Kotlin, get the rows they got before. A link through such a 
 | `@Getter`, `@Setter` on a type or a field, `@Data`, `@Value` | Each accessor, with the level of access asked for. `isOpen` and `setOpen` for a `boolean open`; a `boolean isOpen` gets the same. A written method of the name, in any case of letters, that takes as many keeps it from being written |
 | `@With` on a type or a field | `withName(v)`, which writes the field and gives the type |
 | `@Slf4j`, `@Log4j2`, `@Log` and the like | `log`: a link to the type (`Container`), and the type of the logger, so calls on it are external and exact |
-| `@Builder`, `@Jacksonized`, `staticName`, `@ToString`, `@EqualsAndHashCode` | Their members stay as before: the names may be written |
-| Any other annotation of Lombok on the type or a member, and any argument that is not known | Nothing of the type is followed |
+| `@Builder` on a type | `builder()`, `toBuilder()` where asked, and a class `OrderBuilder` in the type, with a method for each field that a constructor of all fields would take, which writes the field and gives the builder. `build()` gives the type. `builder()`, `build()` and the name of the class are a `Container` link to the type. A written method `builder`, whatever it takes, or `toBuilder()`, is the one that is meant. With a `@Singular` field no method for a field is followed |
+| `@NoArgsConstructor`, `@AllArgsConstructor`, `@RequiredArgsConstructor`, and the constructor that `@Data`, `@Value` or `@Builder` writes where none is written or asked for | `new Order(..)`, `super(..)` and `this(..)` are exact to the type where a constructor that Lombok writes takes that many arguments and none in the source does. Its level of access holds |
+| `@Builder` on a constructor or a method, of a generic type, a class inside another without `static`, an enum or a type that writes a class of the builder's name; `@Jacksonized` | `builder` and `toBuilder` may be written. No method of a builder and no constructor is told |
+| `staticName`, `staticConstructor` | The factory may be written; no constructor is told |
+| `@ToString`, `@EqualsAndHashCode` | Their members stay as before: the names may be written |
+| Any other annotation of Lombok on the type or a member, and any argument that is not known, such as `builderMethodName` | Nothing of the type is followed |
 
 Nothing is followed either for a type written inside a method, for a file the grammar did not take whole, for a record
 with annotations for accessors, where the first letter that decides a name is not of ASCII, inside a type with
-`@Accessors`, which holds for every type in it, or past `MAX_MADE` members, 512 fields or 32 annotations of one declaration.
+`@Accessors`, which holds for every type in it, or past `MAX_MADE` members (the builder's methods count), 512 fields or
+32 annotations of one declaration.
+
+The constructor of the required fields also takes a field marked `lombok.NonNull` that has no value. Where such a field
+has an annotation of another library named `NonNull` or `NotNull`, how many it takes is not told, as which names Lombok
+heeds is not worked out. A written constructor with as many parameters as a made one is not told apart from it by their
+types, so the link stays as without the count. A made constructor of more than 64 parameters is not followed.
 
 Where a file imports `lombok.*`, an annotation is Lombok's by its name, as Lombok itself takes it: also where the package has
 a type of that name, but not where the file declares one at its top. Where it declares one inside another type, nothing is
@@ -1145,7 +1156,7 @@ derived from.
 | Java value that comes out of a collection, a stream or another generic type from outside (`list.get(0).name()`, `x -> x.name()`) | none | An unresolved receiver | What the collection holds is not followed. It is most of what stays unresolved |
 | Java class below a framework type | none | Types of its own package are candidates in it | The framework type may declare a type of that name |
 | Java local taken into a class written in a method, where that class inherits a field of the same name | none | The local | Java means the field. No case in the projects tried |
-| Java with Lombok | `java.class` | Accessors and `log` as above; builders, constructors and what is not followed end at the type (`Container`) | What is generated is not declared |
+| Java with Lombok | `java.class` | Accessors, builders, constructors and `log` as above; what is not followed ends at the type (`Container`) | What is generated is not declared |
 | Rust method call on a generic bound | `rust.calls` | The trait's method, else a candidate | Which `impl` runs |
 | Rust paths (`crate::`, `super::`), `use` trees and macro-made items | `rust.imports` | An import edge | A platform of its own: the JVM lookup order does not apply |
 | Kotlin override without written visibility | none | Unknown visibility | What it replaces says |
