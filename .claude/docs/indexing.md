@@ -489,6 +489,29 @@ row of elements, dependencies and unresolved names is.
 **The rules** were read off what Lombok made of more than 110 small classes. They show things its documentation does not say, such as
 that a written `getIsDone()` keeps `isDone()` from being made and `getName(int, int...)` keeps nothing.
 
+## What framework packages declare (2026-12-30)
+
+Aleph was told which types 71 packages of Jakarta, Spring, Quarkus, MicroProfile, Lombok, JUnit, Mockito and AssertJ declare
+([plugins.md](plugins.md)), and the same ten projects were indexed before and after.
+
+| Rows of annotations that are only possible | Before | After |
+|---|---|---|
+| GeoPulse (Quarkus) | 3,801 | 346 |
+| Conductor (Spring) | 590 | 9 |
+| Apollo | 102 | 0 |
+
+**No new exact link is known to be wrong.** There are 2,561 in these three projects. `javac` had not been given the libraries, so it
+could not judge them. Each was compared with the jars and with the imports of its file instead: the type is in the library, a
+wildcard of the file imports its package, and neither the file's own package nor another imported package that is known has the name.
+Two of them stand beside a package that is not known (`org.elasticsearch.client`).
+
+**What was lost.** No exact link in the Java of these projects. In the Kotlin of Toadie, Flow and Lettuce 13 exact rows on
+types of Ktor and Exposed, and on what is reached through them, are candidates or gone: they stand inside a class that takes
+over a type from outside. They were probably right, but nothing shows it. The other four projects are the same row by row.
+
+**Cost.** GeoPulse took 5.7 to 6.3 s of processor time and 140 MB at the peak, against 5.9 to 6.1 s and 139 to 149 MB before, over three
+runs each: no difference that can be measured.
+
 ## The history of real projects (2026-12-27)
 
 A copy of a database with the three projects in it, upgraded and indexed twice in a Compose stack of its own (release
