@@ -58,7 +58,8 @@ test "what is said to be made is taken back below a folder that is not settled" 
         let again = facts.clone()
         forget_made(mut again, [folder.clone()])
         assert !again.shapes[0].lists_unwritten && again.shapes[0].made.len() == 0 && again.shapes[0].made_perhaps.len() == 0
-        assert again.shapes[0].made_types.len() == 0 && again.shapes[0].made_constructors.len() == 0
+        assert again.shapes[0].made_constructors.len() == 0
+        assert again.shapes[0].made_types.len() == 1 && again.shapes[0].made_types[0].has_more
         assert again.shapes[0].has_unwritten_members
     }
 }
@@ -390,4 +391,45 @@ test "a constructor is told by what asks for it, what is written and the fields"
     }
     let factory = of_class([asked("Data"), asked_with("NoArgsConstructor", "staticName", "\"of\"")], [])
     assert !members_of(factory).contains("new(")
+}
+
+/// `f0`, `f1` and so on.
+priv fn many_fields(count: u64) -> Vec<Field> {
+    let out: Vec<Field> = []
+    for i in 0..count { out.push(field(i, "f$i")) }
+    out
+}
+
+test "the methods of a builder are what is given up where a type has too many members" {
+    let count: fn(Vec<Asked>, u64) -> str = |on_type, fields| {
+        let making = making_of(of_class(on_type.clone(), many_fields(fields)))
+        let .Some(told) = making else { return "not told" }
+        let builder: Vec<str> = []
+        for made in told.made {
+            if made.within is .Some(_) || made.name == "builder" { builder.push(made.name.clone()) }
+        }
+        let open = if told.types.len() > 0 && told.types[0].has_more { "+" } else { "" }
+        let perhaps = if told.perhaps.contains("builder") { "?" } else { "" }
+        "${told.made.len() - builder.len()} ${builder.len()}$open$perhaps"
+    }
+    let both: Vec<Asked> = [asked("Data"), asked("Builder")]
+    // Two accessors and one method of the builder for each field, and `build`, `toString`, `builder`.
+    assert count(both.clone(), 169) == "338 172"
+    assert count(both.clone(), 170) == "340 3+"
+    assert count(both.clone(), 253) == "506 3+"
+    // Where not even those three fit, the builder is only said to be there.
+    assert count(both.clone(), 254) == "508 0?"
+    assert count(both.clone(), 255) == "510 0?"
+    assert count(both, 256) == "not told"
+}
+
+test "the class of a builder is the one that is named, and else it is named after what it is for" {
+    for one in [
+        ("\"Maker\"", "Maker"), ("\"\"", "OrderBuilder"), ("NAME", "not told"),
+    ] {
+        let named = builder_class(asked_with("Builder", "builderClassName", one.0), .Some("Order"))
+        assert (named ?? "not told") == one.1
+    }
+    assert (builder_class(asked("Builder"), .None) ?? "not told") == "not told"
+    assert (builder_class(asked_with("Builder", "builderClassName", "\"Maker\""), .None) ?? "not told") == "Maker"
 }

@@ -63,7 +63,9 @@ priv fn lowered(text: str) -> str {
 }
 
 /// Takes back what a file says is made where it is in one of these folders: its types may then have
-/// members of any name that no text shows.
+/// members of any name that no text shows. The classes of its builders keep their names, with no
+/// member told: a setting that renames them is rare, and without a name another type of it would be
+/// taken for them.
 pub fn forget_made(mut facts: aleph.core.FileFacts, folders: [str]) {
     let is_below = for folder in folders {
         if facts.path.starts_with(folder) { break true }
@@ -74,7 +76,7 @@ pub fn forget_made(mut facts: aleph.core.FileFacts, folders: [str]) {
     for shape in mut facts.shapes {
         shape.made.clear()
         shape.made_perhaps.clear()
-        shape.made_types.clear()
+        for one in mut shape.made_types { one.has_more = true }
         shape.made_constructors.clear()
         shape.lists_unwritten = false
     }
@@ -576,22 +578,30 @@ priv fn takes_none(methods: [Method], name: str) -> (bool, bool) {
     (exactly, perhaps)
 }
 
-/// The builder of the type and what gives one. False where not all of it can be told.
+/// The builder of the type and what gives one. False where not all of it can be told. Its methods
+/// count toward the most members of a type, and are the ones that are given up where not all fit.
 priv fn builder_members(record: Record, builds: Builds, mut out: Making) -> bool {
     if builds == .Nothing { return true }
-    if builds == .Untold {
+    // `build`, `toString`, `builder` and `toBuilder` are there for any builder.
+    let is_full = out.made.len() + 4 >= aleph.core.MAX_MADE
+    if builds == .Untold || is_full {
         out.perhaps.push("builder")
         out.perhaps.push("toBuilder")
         return true
     }
     let parts: Vec<Field> = if record.is_record { record.components.clone() } else { record.fields.clone() }
     let is_singular = for field in parts { if field.is_singular { break true } } else { false }
+    let set: u64 = 0
+    for field in parts {
+        if is_set(record, field, true) { set += 1 }
+    }
+    let is_cut = is_singular || out.made.len() + set + 4 >= aleph.core.MAX_MADE
     out.types.push(aleph.core.MadeType {
-        name: "${record.name}Builder", visibility: .Public, has_more: is_singular, by: "@Builder",
+        name: "${record.name}Builder", visibility: .Public, has_more: is_cut, by: "@Builder",
     })
     // Which methods a field of many items gets, and under which names, is not worked out, and one of
     // them may have the name of another field: then no method is told for any field.
-    if !is_singular {
+    if !is_cut {
         for field in parts {
             if !is_set(record, field, true) { continue }
             let .Some(written) = field.type_ref else { return false }
@@ -666,7 +676,75 @@ priv fn making_of(record: Record) -> Option<Making> {
     .Some(out)
 }
 
+// --- the classes that builders are written as
+
+/// The name of the class that a builder is written as, or added into: the one that is given, else
+/// the one after `made_for`. None where neither is told.
+priv fn builder_class(asked: Asked, made_for: Option<str>) -> Option<str> {
+    for one in asked.given {
+        if one.0 != "builderClassName" || one.1 == "\"\"" { continue }
+        return literal_name(one.1)
+    }
+    .Some("${made_for?}Builder")
+}
+
+/// What a builder of a method is named after: what the method returns, and the type that has it where
+/// that is an array. None where the name cannot be told.
+priv fn returned_name(unit: Unit, method: u64, owner: str) -> Option<str> {
+    let .Some(written) = unit.written_type(method) else { return .None }
+    if unit.node(written) == .ArrayType || unit.child(method, .Dimensions) is .Some(_) { return .Some(owner.clone()) }
+    if unit.node(written) == .PlainType { return titled(unit.text(written)) }
+    let parts = written_name(unit, written).parts
+    if parts.len() == 0 { return .None }
+    titled(parts[parts.len() - 1])
+}
+
+/// The classes that the builders of a type are written as, each with the annotation that asks for it.
+/// A name is in the text also where nothing else of the builder is, and it hides any other type of
+/// the name.
+priv fn builder_classes(
+    unit: Unit, b: Build, types: std.BTreeMap<str, bool>, node: u64, members: Vec<u64>,
+) -> std.BTreeMap<str, str> {
+    let out: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let owner = unit.own_name(node)
+    for one in annotations_of(unit, b, types, node) ?? [] {
+        if one.name != "Builder" && one.name != "SuperBuilder" { continue }
+        if builder_class(one, .Some(owner.clone())) is .Some(name) { out.insert(name, "@${one.name}") }
+    }
+    for member in members {
+        let is_method = unit.node(member) == .MethodDeclaration
+        if !(is_method || unit.node(member) is .ConstructorDeclaration | .CompactConstructorDeclaration) { continue }
+        for one in annotations_of(unit, b, types, member) ?? [] {
+            if one.name != "Builder" { continue }
+            let made_for: Option<str> = if is_method {
+                returned_name(unit, member, owner)
+            } else {
+                .Some(owner.clone())
+            }
+            if builder_class(one, made_for) is .Some(name) { out.insert(name, "@Builder") }
+        }
+        if out.len() >= aleph.core.MAX_MADE { break }
+    }
+    out
+}
+
 // --- the record of a type, from the tree
+
+/// What is written in the body of a type, the members of an enum after its constants among them.
+priv fn members_of_type(unit: Unit, node: u64) -> Vec<u64> {
+    let members: Vec<u64> = []
+    for c in unit.children(node) {
+        if !(unit.node(c) is .ClassBody | .EnumBody | .InterfaceBody) { continue }
+        for member in unit.children(c) {
+            if unit.node(member) != .EnumBodyDeclarations {
+                members.push(member)
+                continue
+            }
+            for inner in unit.children(member) { members.push(inner) }
+        }
+    }
+    members
+}
 
 /// Every annotation of Lombok that can stand on a type or a member, to tell one where only a whole
 /// package of it is imported.
@@ -876,25 +954,15 @@ priv fn record_of(
         .Some(asked) => record.asked = asked,
         .None => record.is_over = true,
     }
-    let members: Vec<u64> = []
     for c in unit.children(node) {
-        match unit.node(c) {
-            .FormalParameters => for component in unit.children(c) {
-                take_within(unit, b, types, component, mut record)
-                take_component(unit, nodes, b, types, component, mut record)
-            },
-            .ClassBody | .EnumBody => for member in unit.children(c) {
-                if unit.node(member) != .EnumBodyDeclarations {
-                    members.push(member)
-                    continue
-                }
-                for inner in unit.children(member) { members.push(inner) }
-            },
-            _ => {},
+        if unit.node(c) != .FormalParameters { continue }
+        for component in unit.children(c) {
+            take_within(unit, b, types, component, mut record)
+            take_component(unit, nodes, b, types, component, mut record)
         }
     }
     let builder = "${name}Builder"
-    for member in members {
+    for member in members_of_type(unit, node) {
         match unit.node(member) {
             .FieldDeclaration => take_field(unit, nodes, b, types, member, mut record),
             .MethodDeclaration => take_method(unit, b, types, member, mut record),
@@ -946,43 +1014,78 @@ priv fn fill_made(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut b: Build) {
         let is_plain = if asked is .Some(list) { find(list, "Accessors") is .None && find(list, OPEN) is .None } else { false }
         if !is_plain { let _ = renamed.insert(one.1) }
     }
+    // The classes written in the text that a builder adds its members into.
+    let added_into: Vec<u64> = []
     for one in all {
         let node = one.0
         let declared = one.1
-        if is_renamed(b, renamed, declared) { continue }
         if !b.shapes[declared].has_unwritten_members || !is_of_the_file(b, declared) { continue }
-        if !(unit.node(node) is .ClassDeclaration | .EnumDeclaration | .RecordDeclaration) { continue }
-        let record = record_of(unit, nodes, b, types, node)
-        // A class written inside another without `static` takes a value of that one.
-        record.is_inner = unit.node(node) == .ClassDeclaration && b.declared[declared].parent is .Some(_)
-            && !has_modifier(unit, node, "static")
-        // With none that is recognised, what makes the members is not known.
-        if record.asked.len() == 0 && record.asked_within.len() == 0
-            && !(for field in record.fields { if field.asked.len() > 0 { break true } } else { false }) {
+        if !(unit.node(node) is .ClassDeclaration | .InterfaceDeclaration | .EnumDeclaration | .RecordDeclaration) {
             continue
         }
-        let .Some(making) = making_of(record) else { continue }
-        let made = std.mem.take(mut making.made)
-        if making.log is .Some(log) {
-            let scope = b.shapes[declared].scope ?? 0
-            let ctx = Ctx { scope, owner: .Some(declared), within: .Some(declared) }
-            let written = add_type(mut b, .Named, log.0.clone(), ctx)
-            made.push(aleph.core.Made {
-                name: "log", of: .None, way: .Inside, is_value: true, is_static: true, visibility: .Private,
-                parameters: [], result: .Written(written), by: log.1.clone(),
+        let members = members_of_type(unit, node)
+        let classes = builder_classes(unit, b, types, node, members)
+        for member in members {
+            if unit.node(member) != .ClassDeclaration { continue }
+            if classes.remove(unit.own_name(member)) is .None { continue }
+            if nodes.get_cloned(member) is .Some(found) { added_into.push(found) }
+        }
+        fill_type(unit, nodes, mut b, types, renamed, node, declared)
+        // A class whose members are not told is there all the same.
+        for made in b.shapes[declared].made_types { let _ = classes.remove(made.name) }
+        for (name, by) in classes.entries_cloned() {
+            b.shapes[declared].made_types.push(aleph.core.MadeType {
+                name: name.clone(), visibility: .Public, has_more: true, by: by.clone(),
             })
         }
-        if making.says is .Some(at) {
-            if at < made.len() {
-                let scope = b.shapes[declared].scope ?? 0
-                let ctx = Ctx { scope, owner: .Some(declared), within: .Some(declared) }
-                made[at].result = .Written(add_type(mut b, .Named, ["java", "lang", "String"], ctx))
-            }
-        }
-        b.shapes[declared].made = made
-        b.shapes[declared].made_types = std.mem.take(mut making.types)
-        b.shapes[declared].made_constructors = std.mem.take(mut making.constructors)
-        b.shapes[declared].made_perhaps = std.mem.take(mut making.perhaps)
-        b.shapes[declared].lists_unwritten = true
     }
+    for at in added_into {
+        if at >= b.shapes.len() { continue }
+        b.shapes[at].has_unwritten_members = true
+        b.shapes[at].lists_unwritten = false
+        b.shapes[at].made.clear()
+        b.shapes[at].made_perhaps.clear()
+        b.shapes[at].made_types.clear()
+        b.shapes[at].made_constructors.clear()
+    }
+}
+
+/// Says what is written for one type, where that is told.
+priv fn fill_type(
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, mut b: Build, types: std.BTreeMap<str, bool>,
+    renamed: std.BTreeSet<u64>, node: u64, declared: u64,
+) {
+    if is_renamed(b, renamed, declared) { return }
+    if !(unit.node(node) is .ClassDeclaration | .EnumDeclaration | .RecordDeclaration) { return }
+    let record = record_of(unit, nodes, b, types, node)
+    // A class written inside another without `static` takes a value of that one.
+    record.is_inner = b.shapes[declared].is_inner
+    // With none that is recognised, what makes the members is not known.
+    if record.asked.len() == 0 && record.asked_within.len() == 0
+        && !(for field in record.fields { if field.asked.len() > 0 { break true } } else { false }) {
+        return
+    }
+    let .Some(making) = making_of(record) else { return }
+    let made = std.mem.take(mut making.made)
+    if making.log is .Some(log) {
+        let scope = b.shapes[declared].scope ?? 0
+        let ctx = Ctx { scope, owner: .Some(declared), within: .Some(declared) }
+        let written = add_type(mut b, .Named, log.0.clone(), ctx)
+        made.push(aleph.core.Made {
+            name: "log", of: .None, way: .Inside, is_value: true, is_static: true, visibility: .Private,
+            parameters: [], result: .Written(written), by: log.1.clone(),
+        })
+    }
+    if making.says is .Some(at) {
+        if at < made.len() {
+            let scope = b.shapes[declared].scope ?? 0
+            let ctx = Ctx { scope, owner: .Some(declared), within: .Some(declared) }
+            made[at].result = .Written(add_type(mut b, .Named, ["java", "lang", "String"], ctx))
+        }
+    }
+    b.shapes[declared].made = made
+    b.shapes[declared].made_types = std.mem.take(mut making.types)
+    b.shapes[declared].made_constructors = std.mem.take(mut making.constructors)
+    b.shapes[declared].made_perhaps = std.mem.take(mut making.perhaps)
+    b.shapes[declared].lists_unwritten = true
 }

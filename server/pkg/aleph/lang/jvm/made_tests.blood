@@ -436,3 +436,35 @@ test "a link through a made type or constructor says what has it written" {
         "@AllArgsConstructor Order()", "@Builder OrderBuilder", "@Builder builder()", "@Builder name()",
     ]
 }
+
+test "below a type with a builder, one that may make its own is not certain to have that one" {
+    let below = strict_file("Special.x", "p", [("toy.type", .None, "Special")])
+    below.shapes[0].supertypes = [toy_type(mut below, "Order", 0)]
+    let user = strict_file("User.x", "p", [("toy.type", .None, "User")])
+    let named = toy_term(mut user, .Name, "Special", .None, 0)
+    let start = user.terms.len()
+    toy_call(mut user, "builder", .Some(named), 0)
+    let set = chains(mut user, start, "name", "String")
+    let _ = chains(mut user, set, "build", "")
+    assert told([built(), below.clone(), user.clone()]) == ["Container 0", "Exact 1", "Container 0"]
+    below.shapes[0].has_unwritten_members = true
+    below.shapes[0].lists_unwritten = true
+    below.shapes[0].made_perhaps = ["builder", "toBuilder"]
+    // It may be the one of `Order`, so it is said so, and nothing that follows is certain either.
+    assert told([built(), below, user]) == ["Candidate 0", "Candidate 1", "Candidate 0"]
+}
+
+test "a type below takes over the class of the builder, before one of the name beside it" {
+    let other = strict_file("OrderBuilder.x", "p", [("toy.type", .None, "OrderBuilder")])
+    let below = strict_file("Special.x", "p", [("toy.type", .None, "Special")])
+    below.shapes[0].supertypes = [toy_type(mut below, "Order", 0)]
+    let short = toy_dotted(mut below, ["OrderBuilder"], 1)
+    toy_reference(mut below, .Type, "toy.uses", "OrderBuilder", .None, .Some(short), .None)
+    below.references[below.references.len() - 1].scope = .Some(1)
+    let long = toy_dotted(mut below, ["Special", "OrderBuilder"], 0)
+    toy_reference(mut below, .Type, "toy.uses", "Special.OrderBuilder", .None, .Some(long), .None)
+    let a = built()
+    a.shapes[0].made_types[0].has_more = true
+    let inside = "Container toy.uses p.Order Container"
+    assert strict_resolve([a, other, below])[2] == [inside.clone(), inside]
+}

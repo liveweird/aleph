@@ -690,17 +690,17 @@ without Lombok, and Kotlin, get the rows they got before. A link through such a 
 | `@Getter`, `@Setter` on a type or a field, `@Data`, `@Value` | Each accessor, with the level of access asked for. `isOpen` and `setOpen` for a `boolean open`; a `boolean isOpen` gets the same. A written method of the name, in any case of letters, that takes as many keeps it from being written |
 | `@With` on a type or a field | `withName(v)`, which writes the field and gives the type |
 | `@Slf4j`, `@Log4j2`, `@Log` and the like | `log`: a link to the type (`Container`), and the type of the logger, so calls on it are external and exact |
-| `@Builder` on a type | `builder()`, `toBuilder()` where asked, and a class `OrderBuilder` in the type, with a method for each field that a constructor of all fields would take, which writes the field and gives the builder. `build()` gives the type. `builder()`, `build()` and the name of the class are a `Container` link to the type. A written method `builder`, whatever it takes, or `toBuilder()`, is the one that is meant. With a `@Singular` field no method for a field is followed |
+| `@Builder` on a type | `builder()`, `toBuilder()` where asked, and a class `OrderBuilder` in the type, with a method for each field that a constructor of all fields would take, which writes the field and gives the builder. `build()` gives the type. `builder()`, `build()` and the name of the class are a `Container` link to the type. A written method `builder`, whatever it takes, or `toBuilder()`, is the one that is meant. With a `@Singular` field, or where they would take the type past `MAX_MADE` members, no method for a field is followed |
 | `@NoArgsConstructor`, `@AllArgsConstructor`, `@RequiredArgsConstructor`, and the constructor that `@Data`, `@Value` or `@Builder` writes where none is written or asked for | `new Order(..)`, `super(..)` and `this(..)` are exact to the type where a constructor that Lombok writes takes that many arguments and none in the source does. Its level of access holds |
-| `@Builder` on a constructor or a method, of a generic type, a class inside another without `static`, an enum or a type that writes a class of the builder's name; `@Jacksonized` | `builder` and `toBuilder` may be written. No method of a builder and no constructor is told |
+| `@Builder` on a constructor or a method, of a generic type, a class in a class without `static` (in an interface or an annotation type it takes nothing of what is around), an enum, a record whose last component takes any number, or a type that writes a class of the builder's name; `@Jacksonized` | `builder` and `toBuilder` may be written. No method of a builder and no constructor is told |
 | `staticName`, `staticConstructor` | The factory may be written; no constructor is told |
 | `@ToString`, `@EqualsAndHashCode` | Their members stay as before: the names may be written |
 | Any other annotation of Lombok on the type or a member, and any argument that is not known, such as `builderMethodName` | Nothing of the type is followed |
 
 Nothing is followed either for a type written inside a method, for a file the grammar did not take whole, for a record
 with annotations for accessors, where the first letter that decides a name is not of ASCII, inside a type with
-`@Accessors`, which holds for every type in it, or past `MAX_MADE` members (the builder's methods count), 512 fields or
-32 annotations of one declaration.
+`@Accessors`, which holds for every type in it, past 512 fields or 32 annotations of one declaration, or where the
+accessors alone are past `MAX_MADE` members.
 
 The constructor of the required fields also takes a field marked `lombok.NonNull` that has no value. Where such a field
 has an annotation of another library named `NonNull` or `NotNull`, how many it takes is not told, as which names Lombok
@@ -711,9 +711,22 @@ Where a file imports `lombok.*`, an annotation is Lombok's by its name, as Lombo
 a type of that name, but not where the file declares one at its top. Where it declares one inside another type, nothing is
 followed.
 
+**The class of a builder** has its name in the file also where nothing else of the builder is told (`builder_classes`),
+and it hides any other type of the name. It is `OrderBuilder` for a builder on a type or a constructor; for one on a
+method it is named after what the method returns (`VoidBuilder`, `IntBuilder`, `StringBuilder`, which hides the JDK's),
+and after the type that has it where an array is returned; `builderClassName` names it outright. It is then a class of
+the type with no member told, so its name and what is called on it are `Container` links. A class that is written under
+the name gets the builder's members added into it, so it is marked as having members that no text shows.
+
+A known gap: another type of the name may still be taken for the class, exactly, where `builderClassName` is not written
+as a text, in a file the grammar did not take whole, and where it is open whether the annotation is Lombok's (under
+`import lombok.*` beside a nested type of its name).
+
 **`lombok.config`** (`unsettled_folders`, `forget_made`). A file that sets anything but what is known to change no member,
 or that imports another, or that could not be read (a link, too large) takes all of this back for its folder and all
-below. Not seen are a configuration above the root of the repository and one that the build writes.
+below. The classes of builders keep their names, with no member told: where a configuration renames them
+(`lombok.builder.className`), another type under the old name is taken for them, as a `Container`. Not seen are a
+configuration above the root of the repository and one that the build writes.
 
 **Protected.** A constructor marked so is seen from its package, from `super(..)` and from `new T(..) {}`, and by no other
 `new`. A member that is not static is seen from another package only through a value of the class of the place or one below.
