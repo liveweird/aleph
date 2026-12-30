@@ -660,7 +660,8 @@ export interface paths {
          * @description Any signed-in user. The commits that `measures.changes.total` counts, the latest first: those that
          *     changed the code of the element or of anything in it, under every name and in every file it had.
          *     The commit that created it is not among them, nor are merges, nor commits that changed only
-         *     comments, layout or imports, or renamed what the code uses.
+         *     comments, layout or imports, or renamed what the code uses. Of a settings file, and so of what
+         *     holds one, every change of its content counts.
          *
          *     Empty where the changes were not counted: `measures.changes` tells that from an element that
          *     never changed. For a revision that is no longer the current one, commits are missing that the
@@ -793,7 +794,8 @@ export interface paths {
          *     not listed may still have changed together less often, so nothing follows from its absence.
          *
          *     Counted are the commits that `history.coChanges` of the revision describes: not merges, not commits that
-         *     changed more than 50 files, and no change of a file that is only comments, layout, imports or new names, of
+         *     changed more than 50 files, and no change of a file that is only comments, layout, imports or new names (of a
+         *     settings file every change of its content counts), of
          *     a lock file, or that deletes the file. Such changes do not count towards the 50 either. Links and
          *     submodules are no files here. A file is followed through its renames and listed by its path in this revision.
          *
@@ -1240,7 +1242,7 @@ export interface components {
          */
         ElementOrigin: "WRITTEN" | "GENERATED" | "SYNTHESIZED";
         /**
-         * @description `INDEXED` was read as a whole, and declares nothing if it has no elements. `SYNTAX_ERRORS` was read with parts the parser could not take, so something may be missing. `SKIPPED` was not read, which says nothing about what is in it.
+         * @description `INDEXED` was read as a whole, and declares nothing if it has no elements. `SYNTAX_ERRORS` was read with parts the parser could not take, so something may be missing; of a settings file, not all its entries were taken. `SKIPPED` was not read, which says nothing about what is in it.
          * @enum {string}
          */
         FileStatus: "INDEXED" | "SYNTAX_ERRORS" | "SKIPPED";
@@ -1671,6 +1673,8 @@ export interface components {
             changesCounted: boolean;
             /** @description Whether it was counted too how many others the changes reached. False where `changesCounted` is, and for a revision whose changes were counted before Aleph did so: index that repository again. */
             reachCounted: boolean;
+            /** @description Only ever true. Every file that was read holds data, such as settings, so there is nothing to measure the complexity or the fan numbers of. */
+            noCode?: boolean;
             /** @description How the cognitive totals of the callables are spread, apart for those written by hand outside tests (`product`), for test code (`test`) and for generated code (`generated`). Constructors and initialisers are in none of them. A population without a callable is absent. The whole group is absent where nothing could be measured, as when no file was read. */
             complexity?: {
                 product?: components["schemas"]["ScoreSpread"];
@@ -1748,7 +1752,7 @@ export interface components {
             lines?: number;
             /**
              * Format: int64
-             * @description The places the parser could not take. Absent when the file was not parsed, which is not `0`.
+             * @description The places the parser could not take, and of a settings file the entries that were not taken. Absent when the file was not parsed, which is not `0`.
              */
             syntaxErrors?: number;
             /** @description The language that reads it. Absent for a link or a submodule. */
@@ -2204,13 +2208,13 @@ export interface components {
              */
             inPassed: number;
         };
-        /** @description How many other elements of the element's own level it is joined to. The `possible` numbers count those joined only by candidates: they are never added to the others, and the truth lies between. */
+        /** @description How many other elements of the element's own level it is joined to. The `possible` numbers count those joined only by candidates: they are never added to the others, and the truth lies between. `fanIn` and `possibleFanIn` are absent where what uses the element is not followed, as for a setting and what holds settings alone: that is not 0. */
         ElementFan: {
             /**
              * Format: int32
              * @description Elements that use it, for sure.
              */
-            fanIn: number;
+            fanIn?: number;
             /**
              * Format: int32
              * @description Elements it uses, for sure.
@@ -2220,7 +2224,7 @@ export interface components {
              * Format: int32
              * @description Elements that only may use it.
              */
-            possibleFanIn: number;
+            possibleFanIn?: number;
             /**
              * Format: int32
              * @description Elements it only may use.

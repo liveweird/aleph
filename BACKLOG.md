@@ -36,6 +36,15 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   parameter (`<T extends Order> one.ship()`) are unknown receivers.
 - [next] **Add Spring and Quarkus as framework plugins.** Injection, endpoints, configuration and persistence create
   dependencies that the code does not spell out. Each fact shows the annotation it came from.
+- [new] **Read the settings files written in YAML** (`application.yaml`, `.yml`), as a second grammar of `appsettings`.
+  Only `.properties` is read today.
+- [new] **Follow which code reads a settings key.** A key's "used by" is shown as not followed until then.
+- [new] **Follow the history of single settings keys.** Only the file's changes are kept.
+- [new] **Keep no content id of a settings file.** `files.blob_oid` and `commit_changes` store Git's id of the whole
+  file, so a guess of a password can be checked against the database. Leaving it out loses moved files in the history and
+  needs a migration.
+- [new] **Say "not followed" of a source set that holds only settings.** It says "Used by: 0": a source set has no fan
+  numbers, which is what says it of a package or module.
 - [new] **Add Ktor as a framework plugin.** The types behind `attributes[Key]` and the handlers are known from the library
   data, but a route is still not an element, so nothing says which code serves which method and path.
 - [new] **Check the library data against the versions a repository declares.** It is read from one current version of each

@@ -1,5 +1,5 @@
-/* Parses files with tree-sitter and writes their syntax trees as an aleph-syntax stream. It says
- * what is in the text and nothing about what it means; .claude/docs/syntax-format.md. */
+/* Parses files and writes their syntax trees as an aleph-syntax stream. It says what is in the
+ * text and nothing about what it means; .claude/docs/syntax-format.md. */
 #include <locale.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -8,12 +8,11 @@
 
 #include "input.h"
 #include "language.h"
-#include "parse.h"
 #include "sandbox.h"
 #include "stream.h"
 
 #ifndef TOOL_VERSION
-#error "build.sh defines TOOL_VERSION from sources.pins"
+#error "build.sh defines TOOL_VERSION"
 #endif
 
 #define EXIT_USAGE 2
@@ -92,24 +91,20 @@ static bool parse_options(int argc, char **argv, struct options *options) {
 }
 
 /* Writes one file's part of the stream. Returns 0, or the exit code when the run cannot go on. */
-static int emit_file(const TSLanguage *language, const struct input *input, const struct limits *limits) {
+static int emit_file(const struct input *input, const struct limits *limits) {
     stream_file(stdout, input->id, input->bytes);
     /* Before parsing: after a crash or a kill, the last F line without an E line names the file. */
     if (fflush(stdout) != 0) return EXIT_FAILURE;
     if (sandbox_file_budget() != 0) return EXIT_SANDBOX;
 
-    struct parsed parsed = {.status = STATUS_UNREADABLE, .tree = NULL, .nodes = 0, .errors = 0};
+    struct outcome outcome = {.status = STATUS_UNREADABLE, .nodes = 0, .errors = 0};
     if (input->state == INPUT_TOO_LARGE) {
-        parsed.status = STATUS_TOO_LARGE;
+        outcome.status = STATUS_TOO_LARGE;
     } else if (input->state == INPUT_READY) {
         /* The size is at most MOST_BYTES, so it fits. */
-        if (parse_text(language, input->text, (uint32_t)input->bytes, limits, &parsed) != 0) return EXIT_FAILURE;
+        if (language_read(stdout, input->text, (uint32_t)input->bytes, limits, &outcome) != 0) return EXIT_FAILURE;
     }
-    if (parsed.tree != NULL) {
-        stream_nodes(stdout, parsed.tree);
-        ts_tree_delete(parsed.tree);
-    }
-    stream_end_of_file(stdout, input->id, parsed.status, parsed.nodes, parsed.errors);
+    stream_end_of_file(stdout, input->id, outcome.status, outcome.nodes, outcome.errors);
     return ferror(stdout) != 0 ? EXIT_FAILURE : 0;
 }
 
@@ -122,10 +117,10 @@ static uint64_t bytes_held(const struct input_set *inputs) {
 }
 
 static int run(const struct input_set *inputs, const struct limits *limits) {
-    const TSLanguage *language = language_binding.grammar();
-    stream_header(stdout, language_binding.name, TOOL_VERSION, language);
+    stream_header(stdout, language_binding.name, TOOL_VERSION);
+    language_symbols(stdout);
     for (size_t i = 0; i < inputs->count; i++) {
-        int result = emit_file(language, &inputs->items[i], limits);
+        int result = emit_file(&inputs->items[i], limits);
         if (result != 0) return result;
     }
     stream_end(stdout, inputs->count);
@@ -158,7 +153,8 @@ int main(int argc, char **argv) {
         return EXIT_FAILURE;
     }
 
-    /* 1. Read everything. */
+    /* 1. Read everything, into memory that no core file and no debugger gets. */
+    if (sandbox_forbid_dumps() != 0) return EXIT_SANDBOX;
     struct input_set inputs;
     size_t max_bytes = (size_t)options.limits.max_bytes;
     int read = options.list != NULL ? input_read_list(options.list, max_bytes, &inputs)

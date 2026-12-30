@@ -5,22 +5,7 @@
 #include <stdint.h>
 #include <tree_sitter/api.h>
 
-struct limits {
-    uint64_t max_bytes;
-    uint64_t max_nodes;
-    uint32_t max_depth; /* the root is at depth 0 */
-    uint64_t timeout_ms;
-};
-
-enum status {
-    STATUS_OK,
-    STATUS_ERRORS, /* the nodes are still valid */
-    STATUS_TOO_LARGE,
-    STATUS_TIMEOUT,
-    STATUS_TOO_DEEP,
-    STATUS_TOO_MANY_NODES,
-    STATUS_UNREADABLE,
-};
+#include "stream.h"
 
 struct parsed {
     enum status status;

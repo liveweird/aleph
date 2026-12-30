@@ -6,7 +6,7 @@ two files that only put platforms together and say what one must answer (`plugin
 `plugins/toolbox.blood`): `server/scripts/check-core-neutral.sh`, part of `make lint`, fails when one of these does.
 Tests outside the core may.
 
-**Built**: the vocabulary and the rules that check it, the reader of the syntax stream, two platforms and three languages.
+**Built**: the vocabulary and the rules that check it, the reader of the syntax stream, two platforms and four languages.
 Everything under "Planned" is a design, not code.
 
 ## Roles
@@ -17,10 +17,11 @@ Everything under "Planned" is a design, not code.
 | `Language` | Reads the syntax trees of its files | Platforms only, or nothing when it is its own root | Required |
 | `Framework` | Derives elements and dependencies from what the languages found, never from their trees | At least one language, directly or through a framework | None |
 
-A language or a platform ends in one root; a framework may span several. Only a language claims file extensions.
+A language or a platform ends in one root; a framework may span several. Only a language claims files.
 
 Shipped: the platforms `jvm` and `ecma`, the languages `java` and `kotlin` on the first, and `typescript`, which is
-JavaScript too, on the second. Rust and Spring exist only as test data in `server/pkg/aleph/plugins`, so that the
+JavaScript too, on the second. `appsettings`, on `jvm`, reads the settings files of Spring and Quarkus: data, not code.
+Rust and Spring exist only as test data in `server/pkg/aleph/plugins`, so that the
 vocabulary is not fitted to the languages shipped.
 
 ## The declaration
@@ -34,6 +35,8 @@ vocabulary is not fitted to the languages shipped.
 | `version` | Starts at 1. Raise it whenever the plugin would find something else in the same code |
 | `builds_on` | The plugins it needs |
 | `file_extensions` | The files it reads |
+| `file_names` | Where it claims files by name: the names, without the extension, that it takes among those with its extensions. A name ending in `*` stands for every longer one that starts so. Empty, it takes all |
+| `data_only` | Its files are data and no code: they name nothing, and nothing yet follows who uses what they declare (below) |
 | `element_kinds` | `id`, `category`, `at_top`, `external`, `part_of_module`, `contained_in` and `sets_up` |
 | `dependency_kinds` | `id` and `category`. A language that declares none says that the names of its files are not read (below) |
 | `syntax` | The parser tool, the stream format and its version |
@@ -46,7 +49,20 @@ vocabulary is not fitted to the languages shipped.
 `syntax.dialects` there is one, named by the plugin's id, with the contract's `tool` and `changes`. With dialects those two
 say nothing: each dialect names its grammar (the language of its tool's `H` line), its tool, its part of the plugin's
 extensions and its own change words. `aleph.core.source_readers` lists what every plugin reads with, and
-`aleph.core.reader_for` picks the reader of a path, by the longest extension it ends in.
+`aleph.core.reader_for` picks the reader of a path, by the longest extension it ends in among the readers that take a
+file of its name. A plugin whose tool names another language than the plugin's id declares a dialect, though it has one.
+
+**Files of data.** A plugin that sets `data_only` declares no dependency kind, as a language whose names are not read
+does, but the two mean opposite things. There is nothing to read in data, so nothing of it was left unread:
+
+- `files.references_read` is true for its files, so no page says that their dependencies were not read, and the worker
+  does not read them a second time.
+- An element that holds only data depends on nothing: its `fan_out` is 0. Who uses it is not known: `fan_in` is NULL,
+  and the API gives `fanOut` without `fanIn`, from which the web app says "not followed" where a count of 0 would read as
+  "nothing uses it". This holds for a package or module that holds only data too.
+- Its history is that of whole files, and a pair of it with code that changes with it "cannot be told" apart.
+- A data file that is no test makes no product code of a module whose code is all test code.
+- The JVM platform puts such a file under `src/<name>/resources` into the source set `<name>`.
 
 The worker runs one tool for each grammar and stores its version as `parser.<grammar>`. It gives the grammar's name to
 `open`, `read` and `declared_in`, and a language keeps one symbol table for each. The kinds, the elements and their keys
@@ -126,7 +142,10 @@ plugins that share a root, so `java.module` and `rust.module` may differ. The re
 
 - Plugin ids and kind ids are unique, and a kind id starts with its plugin's id.
 - A version is at least 1.
-- No two plugins claim one file extension, and only a language claims any.
+- No two plugins claim one file extension, and only a language claims any. That is so even where their `file_names`
+  differ: two plugins cannot share `.properties`.
+- A plugin with `file_names` claims an extension, and no name is empty or has a `*` anywhere but at its end.
+- A plugin with `data_only` declares no dependency kind, no construct of a flow and no words to compare versions by.
 - With dialects, a dialect takes only extensions its plugin claims, and each of those has exactly one dialect. No two
   readers of any plugins share a tool or a grammar name.
 - A word for a kind has one category, within the limits above.
@@ -172,7 +191,8 @@ and its **read status**.
 
 A file that was not read (`timeout`, `too_deep`, `too_large`, `too_many_nodes`, `failed`) has no declarations, and
 so does a file that declares nothing. The status tells them apart, on the facts and on the file's element (`read`), and
-`errors` says that some text was not understood. History never reads a file that was not read as everything deleted.
+`errors` says that some text was not understood.
+`not_understood` counts the lines that the language itself did not take, where the tool had nothing against them. History never reads a file that was not read as everything deleted.
 
 A **declaration** has a kind, the declaration around it (an earlier one, or the file), a name (empty when anonymous), a
 signature (type parameters and their bounds, receiver, context parameters, parameters with type, default and variadic,
@@ -274,7 +294,9 @@ document is not read at all. A value over 1,024 bytes is unread, and at most 4,0
 
 A source set is `src/<name>/kotlin` or `src/<name>/java` of a module. `test`, `it`, `*Test`, `*Tests`, `*-test` and
 `test` before a capital (`testFixtures`) are test sets, and everything under `src/<test set>/` is test code. `src/it`
-counts as one only where `java`, `kotlin`, `groovy` or `resources` follows, since `it` also starts a package. Other files
+counts as one only where `java`, `kotlin`, `groovy` or `resources` follows, since `it` also starts a package. A file of
+data (`data_only`) under `src/<name>/resources` belongs to the set `<name>` too: it is on that set's class path. Code
+under `resources` does not. Other files
 of a module are its loose sources, and a file outside every module is in loose sources at the top. Whether a loose file
 is test code is unknown: it counts as production code, and the assembly says how many there are. Build files, settings
 files and poms inside sources or resources are data, and so is every pom below `src/it/`, where Maven's invoker plugin
@@ -1112,6 +1134,64 @@ statements before `super(..)` or `this(..)`, `import module`, and an annotation 
 `continue` with a label; `&&` and `||`; lambdas are passed functions. `try`, `finally`, `synchronized`, `assert`,
 `yield`, a guard and `instanceof` report nothing, and nothing an annotation is given does.
 
+### `appsettings`: language, shipped, builds on `jvm`
+
+The settings files that Spring, Quarkus and MicroProfile read by their names. It claims `application`,
+`application-<profile>`, `bootstrap` and `microprofile-config` with `.properties`, and no other file of that extension:
+those hold messages, or settings of a build or of a logger. It reads them through one dialect, `properties`
+([syntax-format.md](syntax-format.md)). YAML is not read yet.
+
+| Kind | Category | Sits in |
+|---|---|---|
+| `appsettings.file` | File | `jvm.package` (the default one) |
+| `appsettings.key` | Value | `appsettings.file` |
+
+It declares no dependency kind and sets `data_only`.
+
+**A key's name** is what `java.util.Properties` gives, escapes and continued lines resolved, a Quarkus prefix (`%dev.`)
+kept. A key that a file writes twice is two elements. Its lines are those of the property.
+
+**No value is kept.** The parser tool writes where a key, a separator and a value stand, never their text. The language
+reads the bytes of the key, the byte under the separator and whether the value starts with `=`. No value is in a name, a
+signature, a note or a log line. Git's id of the whole file is stored as for every file, and is a hash of it
+([security.md](security.md) "Settings files").
+
+**What is a setting** (`lang/appsettings/names.blood`). A line of a value that lost the backslash before it is read as a
+line of its own, so a part of a secret can look like a key. A line is a setting only where:
+
+- the separator is `=`. The forms with `:` or a blank, which the format also allows, are refused;
+- the name holds a letter, and only letters, digits, characters outside ASCII that can be seen, blanks, and
+  `. - _ [ ] % , " ' / * $ :`;
+- a name without a dot has a value;
+- the value does not start with `=`, as the padding of base64 does;
+- the name is at most 200 characters and holds no unbroken run of more than 24 letters and digits with two digits or
+  more among them, as a token does. One digit is what names such as `OAuth2AuthorizedClientManager` have.
+
+The worker takes from the tool only which lines hold a property. A file that has taken the parser over chooses the rest,
+so the worker reads it from the file itself: where the logical lines start, as `java.util.Properties` finds them (a
+comment is not continued), where the name of a line ends, that an `=` follows, and what the value starts with. The
+properties of the tool are those lines, one for one; a property that is not at the start of its line is refused.
+
+**After the first line that is no setting nothing more of the file is taken,** since what follows may be the rest of a
+value. An empty setting with no dot in its name, such as `banner=`, is left out and the reading goes on. The file stays
+an element. Its state is `SYNTAX_ERRORS`, which the pages call "Read in part", and `files.syntax_errors` counts the
+entries that were not taken (`FileFacts.not_understood`). No page names or quotes a line. None of the 1,436 keys of the
+measured projects is left out.
+
+**What is left.** This is a guard and no proof. These are written as settings are written, and their names are stored
+(`testdata/properties/corpus/remaining.properties` holds them to the word):
+
+- the line after **any** setting whose value was broken over lines without the backslash: `app.password=Tr0ub` then
+  `4dor=3xyz` stores `4dor`; after an empty one, `Tr0ub4dor=3xyz` stores `Tr0ub4dor` and `abc.def=` stores `abc.def`;
+- a line pasted from an ini file: `Password=hunter2` gives `Password`;
+- a key that holds a secret by design, such as a map keyed by a token, where no run of its letters and digits is long;
+- a stretch of letters with fewer than two digits, however long, up to the 200 characters of a name;
+- a short part of an encoded secret, or one broken by characters such as `/`, that ends in `=` and more.
+
+**Its history** is that of whole files. A file of data is compared with nothing: it changed where its content did,
+comments and layout included, and the whole file is the only piece of it (`apps/aleph-worker/readings.blood`,
+`add_data_files`). Keys have no history of their own.
+
 ### `rust`: test data only, its own root
 
 In the table, an **item place** is a file, a module, a function, a `const` or a `static`.
@@ -1158,6 +1238,8 @@ derived from.
 | `spring.entity` | Type | the class |
 | `spring.config_file` | File | a source set |
 | `spring.config_property` | Value | a configuration file |
+
+Its two kinds of settings are older than `appsettings`, which reads those files: a framework claims no file.
 
 | Dependency kind | Category | Source | Target |
 |---|---|---|---|
@@ -1224,6 +1306,8 @@ derived from.
 | Rust field mutability | none | Unknown | Mutability belongs to the binding |
 | Rust `pub use` | `rust.reexports` | An import | It also creates a name |
 | Rust `pub(in path)` | Modifier text (planned) | Namespace visibility | The exact reach |
+| Settings file | `appsettings.file`, `.key` | A file and its values | Which profile, and which file overrides which, is only in its name |
+| Settings key written twice | `appsettings.key` | Two values of one name | The later one wins when the program runs |
 | Spring bean | `spring.bean` | A value under its class | It is a run-time object |
 | Spring entity | `spring.entity` | A type under its class | The same class seen as a table; type counts must take language kinds only |
 | Conditional and library beans | `spring.injects` | A candidate or unresolved dependency (planned) | Profiles and auto-configuration |
@@ -1238,13 +1322,7 @@ since every row of a declaration comes with its file and no list of pairs is kep
 would count a counterpart once for each file that joins them, and so would the counterpart. No shipped language writes
 one so: a Kotlin extension in another file is an element of its own.
 
-## Open design questions
-
-- **Files that no language claims.** `spring.config_file` and `spring.config_property` come from `.yml` and
-  `.properties` files. A framework reads no syntax trees and claims no file extension, so nothing can read them. A
-  framework needs a way to read such files; how is not designed, nor whether they count as files.
-
-Settled, for whoever builds the Kotlin plugin:
+## Settled, for whoever builds the Kotlin plugin
 
 - An object used as a value (`val a = Registry`) is `kotlin.reads` with the object as its target.
 - A primary constructor is an element when the class header has parentheses. It is the source of its parameters' types
@@ -1275,7 +1353,8 @@ rules that are its own, as data where they can.
    whole table. Languages that share modules and packages share a platform. Its extractor comes with a corpus in
    `testdata/corpus/` that has every element kind and every dependency kind of the table, and the streams the parser
    writes for it. A language with several grammars has a folder for each. It emits references and hands its `Library` data to the platform.
-3. Set the role, `builds_on`, version 1, and for a language its file extensions and syntax contract.
+3. Set the role, `builds_on`, version 1, and for a language its file extensions, its file names where it claims by name,
+   and its syntax contract.
 4. Name the kinds by the rules under "Naming kinds": the same relation keeps the name it already has.
 5. Add it to `server/pkg/aleph/plugins/registry.blood` and that package's dependencies. It is the only file that names
    concrete plugins: its manifest in `all()`, a variant of `Language` or `Platform`, and the arms of `Shipped` that the

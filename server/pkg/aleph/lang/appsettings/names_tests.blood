@@ -1,0 +1,117 @@
+namespace aleph.lang.appsettings
+
+/// The name of a key written so.
+priv fn named(written: str) -> str {
+    let raw: [u8] = written
+    key_name(raw) ?? "-"
+}
+
+test "a key is read as java.util.Properties reads it" {
+    assert named("server.port") == "server.port"
+    assert named("%dev,test.quarkus.log.level") == "%dev,test.quarkus.log.level"
+    assert named("a.\"quoted name\"/b$$C[0]:*") == "a.\"quoted name\"/b$$C[0]:*"
+    // A backslash before a character that needs none stands for the character.
+    assert named("a\\ b\\:c") == "a b:c"
+    assert named("very.long.na\\\n    me") == "very.long.name"
+    assert named("a.\\\r\n\t b\\\r.c") == "a.b.c"
+    assert named("last\\") == "last"
+    assert named("\\u0061.caf\\u00E9") == "a.café"
+    assert named("a.\\uD835\\uDC00") == "a.𝐀"
+}
+
+test "what no setting is named by gives no name" {
+    for written in [
+        "", "123", "...", "-----", "a+b", "a=b", "a;b", "a!b", "a?b", "a@b", "a&b", "a<b", "a|b", "a(b)", "a{b}",
+        "a#b", "a\\=b", "a\\#b", "a\\tb", "a\\nb", "a\\\\b", "a\\u0000", "a\\u12", "a\\uZZZZ", "a\\uD835", "a\\uDC00x",
+        "a\\uD835\\u0041", "a\u{9}b",
+    ] { assert "$written ${named(written)}" == "$written -" }
+}
+
+test "bytes that are no UTF-8 are read as Latin-1" {
+    let latin: Vec<u8> = ['c', 'a', 'f', 0xE9]
+    assert key_name(latin.view_of()) == .Some("café")
+    let marked: Vec<u8> = ['a', 0]
+    assert key_name(marked.view_of()) == .None
+    // A control character of Latin-1 is no part of a name.
+    let control: Vec<u8> = ['a', 0x85]
+    assert key_name(control.view_of()) == .None
+}
+
+test "which names a line with `=` makes a setting" {
+    // With a dot, a value is not needed.
+    assert verdict_of("a.b", .None) == .Setting && verdict_of("a.b", .Some('x')) == .Setting
+    assert verdict_of("debug", .Some('t')) == .Setting
+    // Without one, a line of an encoded secret could end in `=`: that line is left out by itself.
+    assert verdict_of("banner", .None) == .Passed
+    // A value that starts with a second `=` is the padding of an encoded value.
+    assert verdict_of("a.b", .Some('=')) == .Refused && verdict_of("debug", .Some('=')) == .Refused
+}
+
+priv fn taken(name: str) -> bool { verdict_of(name, .None) == .Setting }
+
+test "a name that holds what looks like a token is none, and neither is a very long one" {
+    // More than 24 letters and digits in a row with two digits among them are a token.
+    assert taken("app.abcdefghijklmnopqrstuv12.x")
+    assert !taken("app.abcdefghijklmnopqrstuvw12.x")
+    assert !taken("app.12abcdefghijklmnopqrstuvw.x")
+    assert !taken("app.1abcdefghijklmnopqrstuvwxyz2")
+    // With one digit or none it is taken for words written together.
+    for name in [
+        "logging.level.org.springframework.security.oauth2.client.OAuth2AuthorizedClientManager",
+        "com.acme.PaymentV2RestClientInterface/mp-rest/url",
+        "app.abcdefghijklmnopqrstuvwxyzabcdef",
+    ] {
+        assert "$name ${taken(name)}" == "$name true"
+    }
+    let long = "a"
+    for _ in 0..99 { long.push(".a") }
+    assert long.len() == 199 && taken(long)
+    long.push(".a")
+    assert !taken(long)
+}
+
+priv fn starts(source: str) -> str {
+    let raw: [u8] = source
+    let out: Vec<str> = []
+    for at in line_starts(raw) { out.push("$at") }
+    std.text.join(out, " ")
+}
+
+test "where the logical lines of a file start" {
+    assert starts("a=1\nb=2\r\nc=3\rd=4") == "0 4 9 13"
+    assert starts("\n \t\u{c}a=1\n\n") == "4"
+    // A comment is not continued.
+    assert starts("# C:\\data\\\na=1\n  ! x\\\r\nb=2") == "11 23"
+    // A backslash alone on its line, or before a comment, is nothing.
+    assert starts("\\\na=1") == "2"
+    assert starts("\\\n# c\\\nb=2") == "7"
+    // What a join leads to is the same line, and so is what follows two backslashes not.
+    assert starts("a=1\\\nb=2") == "0"
+    assert starts("a=1\\\r\n  b=2\\\r c") == "0"
+    assert starts("a=1\\\\\nb=2") == "0 6"
+    // An empty line ends a continued one.
+    assert starts("a=1\\\n\nb=2") == "0 6"
+    assert starts("a=1\\") == "0"
+    let marked: Vec<u8> = [0xEF, 0xBB, 0xBF, 'a', '=']
+    assert line_starts(marked.view_of()).get_cloned(0) == .Some(3)
+}
+
+priv fn read(source: str) -> str {
+    let raw: [u8] = source
+    let .Some(written) = written_at(raw, 0) else { return "-" }
+    let first = match written.first { .Some(b) => { let c: u32 = b.to_u32(); "$c" }, .None => "none" }
+    "${written.name_end} $first"
+}
+
+test "a line is read from the text itself" {
+    assert read("a.b=v") == "3 118"
+    assert read("a.b = \t v") == "3 118"
+    assert read("a.b=") == "3 none"
+    assert read("a.b=\nc") == "3 none"
+    assert read("a\\=b\\ c=v") == "7 118"
+    // Joins before the `=` and after it.
+    assert read("a.b\\\n   =\\\n  v") == "3 118"
+    assert read("a.\\\n  b=v") == "7 118"
+    assert read("a.b==v") == "3 61"
+    for no in ["a.b", "a.b:v", "a.b v", "a.b v=x", "a.b\nc=1"] { assert "$no ${read(no)}" == "$no -" }
+}

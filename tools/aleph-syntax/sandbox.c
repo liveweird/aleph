@@ -199,6 +199,12 @@ int sandbox_file_budget(void) {
     return 0;
 }
 
+int sandbox_forbid_dumps(void) {
+    /* The memory holds the source code of somebody's repository. */
+    if (prctl(PR_SET_DUMPABLE, 0L, 0L, 0L, 0L) != 0) return failed("forbid core dumps");
+    return lower(RLIMIT_CORE, 0, "forbid core dumps");
+}
+
 int sandbox_enter(const struct sandbox_limits *limits) {
     /* Whatever the starting process left open. */
     if (close_range(3, ~0U, 0) != 0) return failed("close inherited descriptors");
@@ -209,9 +215,6 @@ int sandbox_enter(const struct sandbox_limits *limits) {
     void *volatile first_use = malloc(1);
     free(first_use);
 
-    /* No core file and no debugger: the memory holds the source code of somebody's repository. */
-    if (prctl(PR_SET_DUMPABLE, 0L, 0L, 0L, 0L) != 0) return failed("forbid core dumps");
-    if (lower(RLIMIT_CORE, 0, "forbid core dumps") != 0) return -1;
     if (lower(RLIMIT_NPROC, 0, "forbid new processes") != 0) return -1;
 #ifndef UNDER_ADDRESS_SANITIZER
     /* Not under the sanitizer, whose own mappings are terabytes. */

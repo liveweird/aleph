@@ -990,3 +990,34 @@ describe("Elements page in a period", () => {
     await waitFor(() => expect(lastQuery(api).get("sort")).toBe("changes"));
   });
 });
+
+describe("Elements of settings files", () => {
+  beforeEach(() => signInAsUser());
+
+  afterEach(() => {
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  });
+
+  test("says that there is no code to measure, and does not ask to index again", async () => {
+    stubApi({
+      revision: { measures: revisionMeasures({ noCode: true, fanCounted: false, complexity: undefined }) },
+      elements: () => [elementSummary({ kind: "appsettings.key", category: "VALUE", measures: undefined })],
+    });
+    renderPage();
+
+    expect(await screen.findByText("There is nothing to measure here: no file of code was read.")).toBeInTheDocument();
+    expect(screen.queryByText(/Index again/)).not.toBeInTheDocument();
+  });
+
+  test("says of a row whose users are not followed that they are not, rather than 0", async () => {
+    const measures = { fan: { fanOut: 0, possibleFanOut: 0 } };
+    stubApi({ elements: () => [elementSummary({ name: "app.name", kind: "appsettings.key", category: "VALUE", measures })] });
+    renderPage();
+
+    const row = (await screen.findByRole("link", { name: "app.name" })).closest("tr") as HTMLElement;
+    const cells = within(row).getAllByRole("cell");
+    expect(cells[4]).toHaveTextContent(/^not followed$/);
+    expect(cells[5]).toHaveTextContent(/^0$/);
+  });
+});

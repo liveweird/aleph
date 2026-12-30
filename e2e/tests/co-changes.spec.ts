@@ -31,7 +31,7 @@ test("two files without a dependency that change together, down to the commits",
   await expect(commits).toContainText("feat: round 5");
 
   // A pair with a file that is not read is told apart from one between which nothing was found.
-  await view("With unread files").click();
+  await view("Cannot be told").click();
   await expect(rows).toHaveCount(4);
   await expect(rows.nth(1)).toContainText("cannot be told");
   await view("All pairs").click();

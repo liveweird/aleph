@@ -93,7 +93,7 @@ choice, so a choice outlasts every index. A `*_host` column is the family of the
   work on one. It deletes large rows only: the revision, `revision_counts` and `revision_components` stay.
 - `files` has no foreign key, like every large table. Its paths sort by bytes (`COLLATE "C"`).
 - `revision_counts` holds `(metric, key, value)`: `files` by status, `no_language` and `without_references` (the files
-  read in the first pass and not in the second), `skipped` by reason, `unlisted` by reason, `plugin` by id,
+  read in the first pass and not in the second; a file of data has nothing to read in the second and is not counted), `skipped` by reason, `unlisted` by reason, `plugin` by id,
   `bytes`/`read` and `lines`/`read`; `elements` by category (external ones are not in it); `dependencies.exact`,
   `dependencies.container` and `dependencies.candidate` by dependency category; `resolution.references` and one
   `resolution.<outcome>` for each outcome, by dependency kind; and `analysis`/`passes`, which only a revision whose

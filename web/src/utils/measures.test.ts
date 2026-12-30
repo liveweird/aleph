@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { elementSummary, revisionMeasures, revisionResponse } from "../test/fixtures";
-import { missingMeasureLabel, referencesKnown } from "./measures";
+import { missingGroupLabel, missingMeasureLabel, referencesKnown, usedByFollowed } from "./measures";
 
 const files = (withoutReferences: number) => ({ indexed: 12, syntaxErrors: 0, skipped: 0, noLanguage: 0, withoutReferences });
 const mixed = revisionResponse({ files: files(5), measures: revisionMeasures() });
@@ -17,4 +17,19 @@ test("what a change reached is not measured where nothing has fan numbers", () =
   expect(missingMeasureLabel("recentReaching", unread)).toBe("measures.noReferences");
   expect(missingMeasureLabel("recentReaching", mixed)).toBeUndefined();
   expect(missingMeasureLabel("recent", unread)).toBeUndefined();
+});
+
+test("where only data was read every missing number is told as having no code to measure", () => {
+  const noCode = revisionResponse({
+    measures: revisionMeasures({ noCode: true, fanCounted: false, complexity: undefined, changesCounted: false }),
+  });
+  expect(missingGroupLabel(noCode)).toBe("measures.noCode");
+  expect(missingMeasureLabel("cognitive", noCode)).toBe("measures.noCode");
+  expect(missingMeasureLabel("fanIn", noCode)).toBe("measures.noCode");
+});
+
+test("what uses an element is not followed where its fan numbers leave it out", () => {
+  expect(usedByFollowed(elementSummary({ measures: { fan: { fanOut: 0, possibleFanOut: 0 } } }))).toBe(false);
+  expect(usedByFollowed(elementSummary())).toBe(true);
+  expect(usedByFollowed(elementSummary({ measures: undefined }))).toBe(true);
 });

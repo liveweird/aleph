@@ -32,11 +32,12 @@ case $(uname -m) in
     *) fail "unknown architecture" ;;
 esac
 compiles=$(readelf -p .GCC.command.line "$parser" | grep 'clang')
-# tree-sitter, the grammar's files and the six of ours. A grammar has a parser and, all but Java's, a
-# scanner.
+# tree-sitter, the grammar's files and the seven of ours. A grammar has a parser and, all but Java's, a
+# scanner. A program with no grammar is five files of ours alone.
 case $(basename "$parser") in
-    parse-java) want=8 ;;
-    *) want=9 ;;
+    parse-properties) want=5 ;;
+    parse-java) want=9 ;;
+    *) want=10 ;;
 esac
 [ "$(printf '%s\n' "$compiles" | wc -l | tr -d ' ')" = "$want" ] || fail "want $want recorded compiles: $compiles"
 ok

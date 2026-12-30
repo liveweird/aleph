@@ -1030,3 +1030,47 @@ test "on any tree and any rows the sums are those of the slow way" {
         }
     }
 }
+
+/// The toy plugins and a language of data, whose files sit in a space.
+priv fn with_data() -> Vec<Plugin> {
+    let plugins = toy_plugins()
+    plugins.push(Plugin {
+        id: "sets", role: .Language, version: 1, builds_on: ["base"], file_extensions: [".set"], data_only: true,
+        element_kinds: [ElementKind {
+            id: "sets.file", category: .File, at_top: false, external: false, part_of_module: false,
+            contained_in: ["base.space"],
+        }],
+        dependency_kinds: [], syntax: .Some(SyntaxContract { tool: "parse-sets", format: "aleph-syntax", version: 1 }),
+    })
+    plugins
+}
+
+test "a data file that is no test does not make product code of a module of test files" {
+    let elements = two_modules()
+    // The second module's code is test code; 19 is a file of data of its package that is not.
+    for i in [13u64, 14, 15] { elements[i].is_test = true }
+    elements.push(written("sets.file", "app", 12, 19, 1, 9))
+    let rollup = Rollup.new(with_data(), elements)
+    rollup.add_dependencies([calls(15, 5, 1)])
+    read_files(mut rollup, [(3, [4, 5, 6]), (13, [14, 15]), (19, [])])
+    let done = rollup.finish()
+    assert std.text.join(fans_of(done, [10u64, 12, 13]), ", ") == "10: 0+0 1+0, 12: 0+0 1+0, 13: 0+0 1+0"
+}
+
+test "data is used by nothing that is known and uses nothing, which unread code beside it does not" {
+    let elements = two_modules()
+    // 19 and 20: a space of the first module with a file of data alone. 21 and 22: one with such a file
+    // beside a code file that was not read.
+    elements.push(toy_element("base.space", "s", .Some(1)))
+    elements.push(written("sets.file", "one", 19, 20, 1, 9))
+    elements.push(toy_element("base.space", "t", .Some(1)))
+    elements.push(written("sets.file", "two", 21, 22, 1, 9))
+    elements.push(written("toy.file", "skipped", 21, 23, 1, 9))
+    elements[23].read = .Some(.TooLarge)
+    let rollup = Rollup.new(with_data(), elements)
+    // The worker reads no references of data.
+    read_files(mut rollup, [(3, [4, 5, 6])])
+    let done = rollup.finish()
+    assert std.text.join(fans_of(done, [19u64, 20, 22]), ", ") == "19: - 0+0, 20: - 0+0, 22: - 0+0"
+    assert std.text.join(fans_of(done, [21u64]), ", ") == "21: - -"
+}

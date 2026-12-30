@@ -224,6 +224,25 @@ replaced. Other control and invisible characters are stored as written. The web 
 them as text, never as markup, and writes out what cannot be seen by one rule (`web/src/utils/hiddenText.ts`); another
 client has to do the same.
 
+## Settings files
+
+The settings files of a repository hold passwords. What Aleph promises: **no value of a setting is stored, logged, shown
+or put into an error.** The parser tool writes where a value stands and never its text; the worker reads the name of a
+setting and nothing else of it ([plugins.md](plugins.md) "appsettings"). The worker leaves no core file
+(`ulimits: core: 0`), and the parser gives up core dumps before it reads a file.
+
+What is left:
+
+- A part of a secret that is written as a setting is written is taken for a name and stored: the line after any setting
+  whose value was broken over lines without the backslash, a pasted ini line, a key that holds a secret by design, a
+  long stretch of letters with fewer than two digits. The cases are listed in `plugins.md`.
+- Git's id of a whole file is stored, as for every file, for the current content and for every version in the history.
+  It is a hash: somebody with the database who knows every other byte of a file can check a guessed password with it.
+- The paths and ids of files that Aleph never reads, such as `.env` or `secrets.properties`, are in the history too.
+- The files themselves are in the repository, and in `/scratch`, a tmpfs, while the parser runs.
+- `ulimits: core: 0` does not stop a host whose `core_pattern` pipes dumps to a handler: the kernel passes the limit by
+  for a pipe. On such a host a crash of the worker can leave its memory with that handler.
+
 ## Password storage
 
 `server/apps/aleph-api/auth/password.blood` is the only code that hashes a password.

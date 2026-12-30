@@ -369,6 +369,25 @@ describe("Elements page with a query", () => {
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
   });
 
+  test("does not ask to index again for numbers where only data was read", async () => {
+    stubApi({
+      check: () => ({ ...clean, measures: ["FAN", "COMPLEXITY"] }),
+      revision: { measures: revisionMeasures({ noCode: true, fanCounted: false, complexity: undefined }) },
+    });
+    renderPage(fragment(QUERY));
+
+    expect(await screen.findAllByText(/There is nothing to measure here: no file of code was read\./)).not.toHaveLength(0);
+    expect(screen.queryByText(/Index again/)).not.toBeInTheDocument();
+  });
+
+  test("says of settings keys in an answer about what nothing uses that their use is not followed", async () => {
+    const key = elementSummary({ kind: "appsettings.key", category: "VALUE" });
+    stubApi({ check: () => ({ ...clean, absence: true }), query: () => ({ items: [key] }) });
+    renderPage(fragment(QUERY));
+
+    expect(await screen.findByText(/a settings key can be in this answer although code uses it/)).toBeInTheDocument();
+  });
+
   test("says that none found is not proof that there is none, and how to leave constructors out", async () => {
     const constructor = elementSummary({ kind: "kotlin.constructor", category: "CALLABLE" });
     const tally = { references: 1500, exact: 0, container: 0, candidate: 0, external: 0, prefix: 0, unresolved: 120, notFound: 0 };

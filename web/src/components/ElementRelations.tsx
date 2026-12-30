@@ -13,7 +13,7 @@ import { useKinds } from "../hooks/useKinds";
 import { useShownExternal } from "../hooks/useShownExternal";
 import { formatCount } from "../utils/format";
 import { UNRESOLVED_LABELS } from "../utils/indexLabels";
-import { referencesKnown } from "../utils/measures";
+import { referencesKnown, usedByFollowed } from "../utils/measures";
 import CertainCount from "./CertainCount";
 import CertaintyBadge from "./CertaintyBadge";
 import CodeText from "./CodeText";
@@ -27,6 +27,8 @@ import SourcePlace, { PlaceLink } from "./SourcePlace";
 export interface ListProps {
   revisionId: number;
   elementId: number;
+  /** False where what uses the element is not followed: a list with nothing in it is then not none. */
+  followed: boolean;
   /** What a plain click on a name does in the panel; on the element's page a name is followed (`ElementLink`). */
   onOpenElement?: (elementId: number) => void;
   /** Whether names were bound for this revision; without that there is nothing to count, which is not none. */
@@ -40,6 +42,7 @@ export interface ListProps {
 export function Dependencies({
   revisionId,
   elementId,
+  followed,
   onOpenElement,
   bound,
   read,
@@ -67,7 +70,8 @@ export function Dependencies({
   );
   const nothingOutgoing = read ? "elements.drawer.dependsOnNothing" : "elements.drawer.referencesNotRead";
   // What uses it is mostly written in files of the same language, whose references were then often not read either.
-  const nothingIncoming = read ? "elements.drawer.usedByNothing" : "elements.drawer.usedByNotKnown";
+  const nothingFound = followed ? "elements.drawer.usedByNothing" : "elements.drawer.usedByNotFollowed";
+  const nothingIncoming = read ? nothingFound : "elements.drawer.usedByNotKnown";
   return (
     <PagedList<ElementDependency, ElementDependencyPage>
       label={t(outgoing ? "elements.drawer.dependsOn" : "elements.drawer.usedBy")}
@@ -189,7 +193,13 @@ export function Contains({ revisionId, elementId, onOpenElement, bound }: ListPr
           </Group>
           <Group gap="md">
             <Text size="xs">
-              {t("elements.usedBy")}: <CertainCount totals={row.usedBy} computed={bound} read={referencesKnown(row)} />
+              {t("elements.usedBy")}:{" "}
+              <CertainCount
+                totals={row.usedBy}
+                computed={bound}
+                read={referencesKnown(row)}
+                followed={usedByFollowed(row)}
+              />
             </Text>
             <Text size="xs">
               {t("elements.dependsOn")}: <CertainCount totals={row.dependsOn} computed={bound} read={referencesKnown(row)} />

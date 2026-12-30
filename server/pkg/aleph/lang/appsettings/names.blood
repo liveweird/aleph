@@ -1,0 +1,235 @@
+/// The name a line of a settings file gives, and whether the line is taken for a setting at all.
+///
+/// A value may be a password, and a value written over several lines with a backslash missing turns
+/// its later lines into names, as `java.util.Properties` reads them. So not every name it reads is kept:
+/// only what has the characters of a property name, and is written as settings are.
+namespace aleph.lang.appsettings
+
+/// The most characters of a name, and of an unbroken stretch of letters and digits with two digits or
+/// more in it: a longer one is a token or an encoded key.
+const MOST_NAME: u64 = 200
+const MOST_STRETCH: u64 = 24
+
+/// The name as `java.util.Properties` gives it, from the bytes of a key: the line joins gone and each
+/// escape turned into what it stands for. The bytes are read as UTF-8, which Quarkus does, and as
+/// Latin-1 where they are no UTF-8, which Spring does. None where no setting is named so: the name is
+/// empty, has no letter or has a character that property names do not have.
+pub fn key_name(raw: [u8]) -> Option<str> {
+    let chars = characters(raw)
+    let name = ""
+    let letters = false
+    let at: u64 = 0
+    while at < chars.len() {
+        let c = chars[at]
+        at += 1
+        if c != '\\' {
+            if !is_of_a_name(c) { return .None }
+            letters = letters || is_letter(c)
+            std.text.push_scalar(mut name, c)
+            continue
+        }
+        // A backslash that ends the file stands for nothing.
+        if at >= chars.len() { break }
+        let next = chars[at]
+        if next == '\r' || next == '\n' {
+            while at < chars.len() && is_of_a_join(chars[at]) { at += 1 }
+            continue
+        }
+        at += 1
+        let meant = if next == 'u' { unicode_escape(chars.view_of(), mut at)? } else { next }
+        // `\t`, `\n`, `\r` and `\f` stand for characters that no name has.
+        if next == 't' || next == 'n' || next == 'r' || next == 'f' || !is_of_a_name(meant) { return .None }
+        letters = letters || is_letter(meant)
+        std.text.push_scalar(mut name, meant)
+    }
+    if letters { .Some(name) } else { .None }
+}
+
+/// What a line that writes `=` after a name is taken for.
+@derive(Eq, Show, Copy)
+pub enum Verdict {
+    Setting
+    /// Left out by itself: nothing of a secret follows from it that a setting beside it would not show too.
+    Passed
+    /// Left out with all that follows it in the file.
+    Refused
+}
+
+/// `first` is the first byte of the value, where it has one. A name without a dot needs a value, since
+/// a line of an encoded secret can end in `=`. No value starts with `=`, which is such a line with two.
+/// And no name holds what looks like a token.
+pub fn verdict_of(name: str, first: Option<u8>) -> Verdict {
+    if first == .Some('=') || !is_a_word(name) { return .Refused }
+    if name.contains(".") || first is .Some(_) { .Setting } else { .Passed }
+}
+
+priv fn is_a_word(name: str) -> bool {
+    let length: u64 = 0
+    let stretch: u64 = 0
+    let digits: u64 = 0
+    for found in name.chars() {
+        let c: u32 = found
+        length += 1
+        let digit = c >= '0' && c <= '9'
+        if digit || is_letter(c) {
+            stretch += 1
+            if digit { digits += 1 }
+        } else {
+            stretch = 0
+            digits = 0
+        }
+        // One digit is what names such as `OAuth2AuthorizedClientManager` have.
+        if stretch > MOST_STRETCH && digits >= 2 { return false }
+    }
+    length <= MOST_NAME
+}
+
+priv fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' || c == '\u{c}' }
+
+priv fn is_break(c: u8) -> bool { c == '\r' || c == '\n' }
+
+/// Whether the logical line ends here, given that a join is none of its ends.
+priv fn ends_at(source: [u8], at: u64) -> bool { at >= source.len() || is_break(source[at]) }
+
+/// Where the reading goes on after a join at `at`: a backslash that ends a natural line, the end of that
+/// line and the blanks the next one starts with. A backslash that ends the file is one too.
+priv fn after_join(source: [u8], at: u64) -> Option<u64> {
+    if at >= source.len() || source[at] != '\\' { return .None }
+    let next = at + 1
+    if next == source.len() { return .Some(next) }
+    if !is_break(source[next]) { return .None }
+    next += if source[next] == '\r' && next + 1 < source.len() && source[next + 1] == '\n' { 2 } else { 1 }
+    while next < source.len() && is_blank(source[next]) { next += 1 }
+    .Some(next)
+}
+
+priv fn past_blanks(source: [u8], from: u64) -> u64 {
+    let at = from
+    loop {
+        if at < source.len() && is_blank(source[at]) {
+            at += 1
+        } else if after_join(source, at) is .Some(next) {
+            at = next
+        } else {
+            return at
+        }
+    }
+}
+
+/// Where each logical line starts that is no comment and not blank, as `java.util.Properties` finds them.
+/// A comment is not continued, whatever it ends in.
+pub fn line_starts(source: [u8]) -> Vec<u64> {
+    let starts: Vec<u64> = []
+    // A byte-order mark is no text of the first line.
+    let at: u64 = if source.len() >= 3 && source[0] == 0xEF && source[1] == 0xBB && source[2] == 0xBF { 3 } else { 0 }
+    while at < source.len() {
+        let c = source[at]
+        if is_blank(c) || is_break(c) {
+            at += 1
+        } else if c == '#' || c == '!' {
+            while !ends_at(source, at) { at += 1 }
+        } else if after_join(source, at) is .Some(next) {
+            // Nothing of a line is read yet, so what the join leads to starts one.
+            at = next
+        } else {
+            starts.push(at)
+            while !ends_at(source, at) {
+                if after_join(source, at) is .Some(next) {
+                    at = next
+                } else if source[at] == '\\' {
+                    at += 2
+                } else {
+                    at += 1
+                }
+            }
+        }
+    }
+    starts
+}
+
+/// What a line writes: where its name ends, and the first byte of its value where it has one.
+@derive(Copy)
+pub struct Written {
+    pub name_end: u64,
+    pub first: Option<u8>,
+}
+
+/// The line that starts at `start`, read from the text itself. The name ends at the first `=`, `:`,
+/// blank or end of the line that no backslash is before. None where what follows it is no `=`.
+pub fn written_at(source: [u8], start: u64) -> Option<Written> {
+    let at = start
+    let name_end = start
+    while !ends_at(source, at) {
+        let c = source[at]
+        if c == '=' || c == ':' || is_blank(c) { break }
+        if after_join(source, at) is .Some(next) {
+            at = next
+            continue
+        }
+        at += if c == '\\' { 2 } else { 1 }
+        name_end = if at < source.len() { at } else { source.len() }
+    }
+    let equals = past_blanks(source, at)
+    if ends_at(source, equals) || source[equals] != '=' { return .None }
+    let value = past_blanks(source, equals + 1)
+    .Some(Written { name_end, first: if ends_at(source, value) { .None } else { .Some(source[value]) } })
+}
+
+priv fn characters(raw: [u8]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if std.bytes.is_valid_utf8(raw) {
+        for c in std.text.from_utf8_lossy(raw).chars() {
+            let code: u32 = c
+            out.push(code)
+        }
+    } else {
+        for b in raw { out.push(b.to_u32()) }
+    }
+    out
+}
+
+/// What follows the backslash of a join: the end of the line and the blanks of the next.
+priv fn is_of_a_join(c: u32) -> bool { c == '\r' || c == '\n' || c == ' ' || c == '\t' || c == '\u{c}' }
+
+/// The character that the digits after `\u` write, one or two of them for one that needs a pair; `at`
+/// moves past them. None where they are no character.
+priv fn unicode_escape(chars: [u32], mut at: u64) -> Option<u32> {
+    let first = four_hex(chars, mut at)?
+    if first < 0xD800 || first > 0xDFFF { return .Some(first) }
+    if first > 0xDBFF || at + 1 >= chars.len() || chars[at] != '\\' || chars[at + 1] != 'u' { return .None }
+    at += 2
+    let second = four_hex(chars, mut at)?
+    if second < 0xDC00 || second > 0xDFFF { return .None }
+    .Some(0x10000 + (first - 0xD800) * 0x400 + (second - 0xDC00))
+}
+
+priv fn four_hex(chars: [u32], mut at: u64) -> Option<u32> {
+    if chars.len() < at + 4 { return .None }
+    let value: u32 = 0
+    for c in chars[at..(at + 4)] {
+        let digit: u32 = if c >= '0' && c <= '9' {
+            c - '0'
+        } else if c >= 'a' && c <= 'f' {
+            c - 'a' + 10
+        } else if c >= 'A' && c <= 'F' {
+            c - 'A' + 10
+        } else {
+            return .None
+        }
+        value = value * 16 + digit
+    }
+    at += 4
+    .Some(value)
+}
+
+/// A letter, of ASCII or beyond it.
+priv fn is_letter(c: u32) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c > 127 }
+
+/// What a property name is written with: letters, digits, the dot and the marks of profiles, lists,
+/// maps and class names, and a blank that an escape wrote. Not `+`, `;`, `!`, `?`, `@`, `&` and the like,
+/// which passwords and encoded keys are full of.
+priv fn is_of_a_name(c: u32) -> bool {
+    if c > 127 { return !aleph.core.is_unprintable(c) }
+    is_letter(c) || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_' || c == '[' || c == ']' || c == '%'
+        || c == ',' || c == '"' || c == '\'' || c == '/' || c == '*' || c == '$' || c == ':' || c == ' '
+}

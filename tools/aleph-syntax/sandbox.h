@@ -12,6 +12,9 @@ struct sandbox_limits {
     size_t files;          /* how many files the run has */
 };
 
+/* No core file and no debugger, before the first file is read. Returns as `sandbox_enter` does. */
+int sandbox_forbid_dumps(void);
+
 /* Closes every descriptor above 2, lowers the resource limits and installs the system call filter.
  * There is no way back. Returns 0, or -1 after printing which step failed: then nothing may be
  * parsed. */

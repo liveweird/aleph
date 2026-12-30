@@ -15,6 +15,7 @@ const page = <T,>(items: T[], total = items.length) => ({ items, page: 1, pageSi
 const dependencyPage = <T,>(items: T[], total = items.length, external = 0) => ({ ...page(items, total), leftOut: { external } });
 
 interface Answers {
+  kinds?: typeof kindList;
   element?: () => Response;
   revision?: Record<string, unknown>;
   dependencies?: (url: string) => unknown;
@@ -24,7 +25,7 @@ interface Answers {
 
 function stubApi(answers: Answers = {}) {
   const api = mockFetch([
-    { match: "/api/v1/kinds", respond: () => jsonResponse(200, kindList) },
+    { match: "/api/v1/kinds", respond: () => jsonResponse(200, answers.kinds ?? kindList) },
     { match: "/api/v1/revisions/5", respond: () => jsonResponse(200, revisionResponse(answers.revision)) },
     { match: /\/elements\/\d+\/dependencies\?/, respond: (url) => jsonResponse(200, { ...dependencyPage([]), ...(answers.dependencies?.(url) as object) }) },
     { match: "/api/v1/revisions/5/unresolved-references", respond: () => jsonResponse(200, answers.unresolved ?? page([])) },
@@ -140,6 +141,40 @@ describe("Element drawer", () => {
     const rows = within(contains).getAllByRole("listitem");
     expect(rows[0]).toHaveTextContent("Used by: not read");
     expect(rows[1]).toHaveTextContent("Used by: 0");
+  });
+
+  test("does not say that nothing uses an element whose use is not followed", async () => {
+    const none = { exact: 0, container: 0, candidate: 0 };
+    const setting = { kind: "appsettings.key", category: "VALUE" as const, dependsOn: none, usedBy: none, unresolved: 0 };
+    // What the element uses is known and what uses it is not: its fan numbers leave that out.
+    const fan = { fanOut: 0, possibleFanOut: 0 };
+    stubApi({
+      element: () =>
+        jsonResponse(200, {
+          ...elementDetail(),
+          ...setting,
+          referencesRead: true,
+          measures: { fan: { ...fan, level: "MEMBER" } },
+        }),
+      children: page([elementSummary({ ...setting, id: 8, name: "app.name", measures: { fan } })]),
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<Page />);
+    const drawer = await open();
+    const fact = (term: string) => within(drawer).getByText(term, { selector: "dt" }).nextElementSibling;
+
+    await waitFor(() => expect(fact("Used by")).toHaveTextContent(/^not followed$/));
+    expect(fact("Depends on")).toHaveTextContent(/^0$/);
+    expect(within(drawer).queryByText(/dependencies are missing/)).not.toBeInTheDocument();
+
+    await user.click(within(drawer).getByRole("tab", { name: "Used by" }));
+    expect(await within(drawer).findByText(/does not yet follow what uses/)).toBeInTheDocument();
+    expect(within(drawer).queryByText(/Nothing outside it was found/)).not.toBeInTheDocument();
+
+    await user.click(within(drawer).getByRole("tab", { name: "Contains" }));
+    const contains = await within(drawer).findByRole("list", { name: "Contains" });
+    expect(contains).toHaveTextContent("Used by: not followed");
+    expect(contains).toHaveTextContent("Depends on: 0");
   });
 
   test("still shows the numbers an element has when its file's references were not read", async () => {

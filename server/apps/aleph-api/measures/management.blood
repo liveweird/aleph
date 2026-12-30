@@ -38,9 +38,10 @@ priv struct ComplexityResponse {
 
 @derive(std.Json)
 priv struct FanResponse {
-    @std.Json(rename: "fanIn") fan_in: i64,
+    /// Absent, with `possibleFanIn`, where what uses the element is not followed.
+    @std.Json(rename: "fanIn", omit_empty) fan_in: Option<i64>,
     @std.Json(rename: "fanOut") fan_out: i64,
-    @std.Json(rename: "possibleFanIn") possible_fan_in: i64,
+    @std.Json(rename: "possibleFanIn", omit_empty) possible_fan_in: Option<i64>,
     @std.Json(rename: "possibleFanOut") possible_fan_out: i64,
     /// For the page of one element.
     @std.Json(omit_empty) level: Option<str>,
@@ -94,6 +95,8 @@ pub struct RevisionMeasuresResponse {
     @std.Json(rename: "fanCounted") fan_counted: bool,
     @std.Json(rename: "changesCounted") changes_counted: bool,
     @std.Json(rename: "reachCounted") reach_counted: bool,
+    /// Only ever true: the files that were read hold data, so there is nothing to score.
+    @std.Json(rename: "noCode", omit_empty) no_code: Option<bool>,
     @std.Json(omit_empty) complexity: Option<SpreadsResponse>,
 }
 
@@ -103,12 +106,14 @@ priv fn complexity_of(element: ElementRecord) -> Option<ComplexityResponse> {
     .Some(ComplexityResponse { cognitive, in_passed, own: .None, percentile: .None, constructs: .None })
 }
 
+/// What an element uses can be known where what uses it is not: which code reads a setting is not
+/// followed.
 priv fn fan_of(element: ElementRecord, move level: Option<str>) -> Option<FanResponse> {
-    let .Some(fan_in) = element.fan_in else { return .None }
     let .Some(fan_out) = element.fan_out else { return .None }
-    let .Some(possible_fan_in) = element.fan_in_possible else { return .None }
     let .Some(possible_fan_out) = element.fan_out_possible else { return .None }
-    .Some(FanResponse { fan_in, fan_out, possible_fan_in, possible_fan_out, level })
+    .Some(FanResponse {
+        fan_in: element.fan_in, fan_out, possible_fan_in: element.fan_in_possible, possible_fan_out, level,
+    })
 }
 
 priv fn changes_of(element: ElementRecord) -> Option<ChangesResponse> {
@@ -277,7 +282,7 @@ priv fn page_complexity(revision: i64, element: ElementRecord, row: Option<Measu
 }
 
 priv fn page_fan(revision: i64, element: ElementRecord) -> Option<FanResponse> needs { sql.Db } fails { sql.Error } {
-    if element.fan_in is .None { return .None }
+    if element.fan_out is .None { return .None }
     let .Some(place) = element_place(revision, element.id)? else { return .None }
     fan_of(element, .Some(level_word(own_level(place))))
 }
@@ -290,10 +295,22 @@ pub fn measures_on_page(revision: i64, element: ElementRecord) -> Option<Element
     measures_of_groups(complexity, fan, changes_of(element))
 }
 
+priv fn files_read_in_all(counts: [CountRecord]) -> i64 {
+    counted(counts, "files", "indexed").saturating_add(counted(counts, "files", "syntax_errors"))
+}
+
 /// The files that the second reading took, which is the one that scores.
 priv fn files_scored(counts: [CountRecord]) -> i64 {
-    let read = counted(counts, "files", "indexed").saturating_add(counted(counts, "files", "syntax_errors"))
-    read.saturating_sub(counted(counts, "files", "without_references"))
+    files_read_in_all(counts).saturating_sub(counted(counts, "files", "without_references"))
+}
+
+/// How many of the files that were read hold data.
+priv fn data_files(revision: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    let total: i64 = 0
+    for plugin in aleph.plugins.all() {
+        if plugin.data_only { total += files_read(revision, plugin.id)? }
+    }
+    total
 }
 
 /// The version of the rules the scores were made by, none for a revision made without them.
@@ -322,13 +339,19 @@ priv fn counts_reach(components: [ComponentRecord]) -> bool {
 
 /// What the revision measured, none where it has to be indexed again. A root with a score shows that
 /// it was measured: some builds named the rules before they stored a score. One in which no file
-/// could be scored has none either, and indexing it again would change nothing.
+/// could be scored has none either, and indexing it again would change nothing: that is so too where
+/// every file that was read holds data.
 pub fn revision_measures(
     revision: i64, counts: [CountRecord], components: [ComponentRecord],
 ) -> Option<RevisionMeasuresResponse> needs { sql.Db } fails { sql.Error } {
     let .Some(rules) = rules_of(components) else { return .None }
     let scored = any_measured(revision)?
-    if !scored && files_scored(counts) > 0 { return .None }
+    let read = if scored { 0 } else { files_read_in_all(counts) }
+    let held = if read > 0 { data_files(revision)? } else { 0 }
+    // Every file that was read holds data, whatever was left of the code by the second reading.
+    let data = read > 0 && read <= held
+    // Data is never scored, so only what the second reading took beside it says that another index helps.
+    if !scored && !data && files_scored(counts) > held { return .None }
     let complexity: Option<SpreadsResponse> = if scored {
         .Some(SpreadsResponse {
             product: spread_of(counts, "cognitive.product"), tests: spread_of(counts, "cognitive.test"),
@@ -337,5 +360,8 @@ pub fn revision_measures(
     } else {
         .None
     }
-    .Some(RevisionMeasuresResponse { rules, fan_counted: any_fan_counted(revision)?, changes_counted: counts_changes(components), reach_counted: counts_reach(components), complexity })
+    .Some(RevisionMeasuresResponse {
+        rules, fan_counted: any_fan_counted(revision)?, changes_counted: counts_changes(components), reach_counted: counts_reach(components),
+        no_code: if data { .Some(true) } else { .None }, complexity,
+    })
 }

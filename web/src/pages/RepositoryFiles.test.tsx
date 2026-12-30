@@ -282,4 +282,26 @@ describe("Files page, with the repository's address known", () => {
       at(newer, "src/Cart.kt"),
     );
   });
+
+  test("says of a settings file with lines that are no setting that it was read in part", async () => {
+    stubApi({
+      files: () => [
+        {
+          path: "app/application.properties",
+          status: "SYNTAX_ERRORS",
+          bytes: 9,
+          lines: 2,
+          syntaxErrors: 4,
+          plugin: "appsettings",
+          referencesRead: true,
+        },
+      ],
+    });
+    renderPage();
+    const files = await table();
+    const row = await within(files).findByRole("row", { name: /application\.properties/ });
+    expect(within(row).getAllByRole("cell")[1]?.textContent).toBe(
+      "Read in partEntries not taken: 4. Aleph leaves out an empty setting with no dot in its name, and takes nothing after a line it does not understand.",
+    );
+  });
 });

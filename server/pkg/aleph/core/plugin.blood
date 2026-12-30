@@ -113,6 +113,8 @@ pub struct SourceReader {
     pub format: str,
     pub version: u64,
     pub file_extensions: Vec<str>,
+    /// As `Plugin.file_names`.
+    pub file_names: Vec<str> = [],
     pub changes: Option<ChangeWords>,
 }
 
@@ -124,13 +126,15 @@ pub fn source_readers(plugins: [Plugin]) -> Vec<SourceReader> {
         if syntax.dialects.len() == 0 {
             out.push(SourceReader {
                 plugin: p.id.clone(), grammar: p.id.clone(), tool: syntax.tool.clone(), format: syntax.format.clone(),
-                version: syntax.version, file_extensions: p.file_extensions.clone(), changes: syntax.changes.clone(),
+                version: syntax.version, file_extensions: p.file_extensions.clone(), file_names: p.file_names.clone(),
+                changes: syntax.changes.clone(),
             })
         }
         for d in syntax.dialects {
             out.push(SourceReader {
                 plugin: p.id.clone(), grammar: d.grammar.clone(), tool: d.tool.clone(), format: syntax.format.clone(),
-                version: syntax.version, file_extensions: d.file_extensions.clone(), changes: d.changes.clone(),
+                version: syntax.version, file_extensions: d.file_extensions.clone(), file_names: p.file_names.clone(),
+                changes: d.changes.clone(),
             })
         }
     }
@@ -138,19 +142,49 @@ pub fn source_readers(plugins: [Plugin]) -> Vec<SourceReader> {
 }
 
 /// The place in `readers` of the one for the file at `path`: that with the longest extension the path
-/// ends in. None when no reader takes such a file.
+/// ends in, among those that take a file of its name. None when no reader takes such a file.
 pub fn reader_for(readers: [SourceReader], path: str) -> Option<u64> {
     let longest: u64 = 0
     let found: Option<u64> = .None
     for i in 0..readers.len() {
         for extension in readers[i].file_extensions {
-            if extension.len() > longest && std.text.ends_with(path, extension) {
+            if extension.len() > longest && std.text.ends_with(path, extension) && takes_name(readers[i], path, extension) {
                 longest = extension.len()
                 found = .Some(i)
             }
         }
     }
     found
+}
+
+/// Whether a reader that claims files by name takes this one: what is left of its name without
+/// `extension`, which the path ends in, has to be one of the names. A name that ends in `*` stands for
+/// every longer one that starts so.
+priv fn takes_name(reader: SourceReader, path: str, extension: str) -> bool {
+    if reader.file_names.len() == 0 { return true }
+    let bytes: [u8] = path
+    let end = bytes.len() - extension.len()
+    let start = end
+    while start > 0 && bytes[start - 1] != '/' { start -= 1 }
+    let stem = bytes[start..end]
+    for name in reader.file_names {
+        let wanted: [u8] = name
+        if wanted.len() > 0 && wanted[wanted.len() - 1] == '*' {
+            let fixed = wanted.len() - 1
+            if stem.len() > fixed && std.bytes.eq(stem[0..fixed], wanted[0..fixed]) { return true }
+        } else if std.bytes.eq(stem, wanted) {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether the files of this plugin's language are data (`Plugin.data_only`).
+pub fn holds_data(plugins: [Plugin], id: str) -> bool {
+    for p in plugins {
+        if p.id == id { return p.data_only }
+    }
+    false
 }
 
 /// The names of the named nodes of a grammar that matter when two versions of a file are compared.
@@ -179,6 +213,12 @@ pub struct Plugin {
     /// Plugins this one builds on: a language its platform, a framework its languages.
     pub builds_on: Vec<str>,
     pub file_extensions: Vec<str>,
+    /// For a language that reads only files of certain names: what is left of such a name without its
+    /// extension, `*` at the end standing for more. None for every file with the extension.
+    pub file_names: Vec<str> = [],
+    /// Its files are data and no code: they name nothing, so nothing in them is left to read, and
+    /// nothing yet follows who uses what they declare.
+    pub data_only: bool = false,
     pub element_kinds: Vec<ElementKind>,
     pub dependency_kinds: Vec<DependencyKind>,
     /// Only a language reads syntax trees.
@@ -195,6 +235,8 @@ pub fn validate(plugins: [Plugin]) -> Vec<str> {
     let problems: Vec<str> = []
     check_names(plugins, mut problems)
     check_extensions(plugins, mut problems)
+    check_file_names(plugins, mut problems)
+    check_data(plugins, mut problems)
     check_dialects(plugins, mut problems)
     check_readers(plugins, mut problems)
     check_words(plugins, mut problems)
@@ -284,6 +326,44 @@ fn check_extensions(plugins: [Plugin], mut problems: Vec<str>) {
     }
 }
 
+/// What `takes_name` can follow: names beside the extensions they stand before, none empty, and `*`
+/// only as the last character.
+fn check_file_names(plugins: [Plugin], mut problems: Vec<str>) {
+    for p in plugins {
+        if p.file_names.len() > 0 && p.file_extensions.len() == 0 {
+            problems.push("${p.id} claims files by name and no extension")
+        }
+        for name in p.file_names {
+            let bytes: [u8] = name
+            if bytes.len() == 0 { problems.push("a file name of ${p.id} is empty") }
+            for at in 0..bytes.len() {
+                if bytes[at] == '*' && at + 1 < bytes.len() {
+                    problems.push("file name $name of ${p.id} has a * before its end")
+                    break
+                }
+            }
+        }
+    }
+}
+
+priv fn compares_versions(syntax: SyntaxContract) -> bool {
+    if syntax.changes is .Some(_) { return true }
+    for d in syntax.dialects {
+        if d.changes is .Some(_) { return true }
+    }
+    false
+}
+
+/// Data names nothing, is no code, and two versions of it are compared by their content alone.
+fn check_data(plugins: [Plugin], mut problems: Vec<str>) {
+    for p in plugins {
+        if !p.data_only { continue }
+        if p.dependency_kinds.len() > 0 { problems.push("${p.id} holds data and declares dependency kinds") }
+        if p.flow_roles.len() > 0 { problems.push("${p.id} holds data and reports constructs") }
+        if p.syntax is .Some(syntax) && compares_versions(syntax) { problems.push("${p.id} holds data and compares versions") }
+    }
+}
+
 /// Dialects share out the files of their plugin: each claimed extension has one of them.
 fn check_dialects(plugins: [Plugin], mut problems: Vec<str>) {
     for p in plugins {
@@ -358,7 +438,7 @@ fn check_reports_nothing(p: Plugin, role: str, mut problems: Vec<str>) {
 }
 
 fn check_claims_no_files(p: Plugin, role: str, mut problems: Vec<str>) {
-    if p.file_extensions.len() > 0 {
+    if p.file_extensions.len() > 0 || p.file_names.len() > 0 {
         problems.push("$role ${p.id} claims a file extension, and only a language reads files")
     }
 }

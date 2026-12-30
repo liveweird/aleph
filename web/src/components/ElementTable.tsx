@@ -7,7 +7,7 @@ import type { Revision } from "../api/revisions";
 import { useKinds } from "../hooks/useKinds";
 import type { ElementSortField, Measured } from "../utils/elementViews";
 import { formatCount, formatDecimal } from "../utils/format";
-import { referencesKnown } from "../utils/measures";
+import { referencesKnown, usedByFollowed } from "../utils/measures";
 import CertainCount from "./CertainCount";
 import ColumnHelp from "./ColumnHelp";
 import DataTable from "./DataTable";
@@ -49,8 +49,12 @@ function ElementRow({
       {t("measures.notMeasured")}
     </Text>
   );
-  const counterparts = (sure: number, possible: number) => (
-    <CertainCount totals={{ exact: sure, container: 0, candidate: possible }} computed />
+  const counterparts = (sure: number | undefined, possible: number | undefined) => (
+    <CertainCount
+      totals={{ exact: sure ?? 0, container: 0, candidate: possible ?? 0 }}
+      computed
+      followed={sure !== undefined}
+    />
   );
   return (
     <Table.Tr>
@@ -77,7 +81,9 @@ function ElementRow({
       </Table.Td>
       <Table.Td>{complexity ? <Score score={complexity} /> : notMeasured}</Table.Td>
       <Table.Td>
-        {places && <CertainCount totals={element.usedBy} computed={bound} read={read} />}
+        {places && (
+          <CertainCount totals={element.usedBy} computed={bound} read={read} followed={usedByFollowed(element)} />
+        )}
         {!places && (fan ? counterparts(fan.fanIn, fan.possibleFanIn) : notMeasured)}
       </Table.Td>
       <Table.Td>

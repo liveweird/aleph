@@ -31,6 +31,9 @@ export default function MeasuresNotices({
       notices.push(t("measures.notice.noReferences"));
     } else if (why) {
       notices.push(t("measures.notice.indexAgain"));
+    } else if (revision.measures?.noCode) {
+      // Another index would find no code either.
+      notices.push(t("measures.noCode"));
     } else if (measured.fan === false) {
       notices.push(t("measures.notice.noFan"));
     }
@@ -40,7 +43,9 @@ export default function MeasuresNotices({
     }
     // Without a history at all the notice above says it.
     if (!why && measured.changes === true && measured.reach === false) notices.push(t("codeMap.notCounted"));
-    if (byScore && measured.complexity === false) notices.push(t("measures.notice.noComplexity"));
+    if (byScore && measured.complexity === false && !revision.measures?.noCode) {
+      notices.push(t("measures.notice.noComplexity"));
+    }
     if (!why && containers && unread > 0) {
       notices.push(t("measures.notice.lowerBound", { value: formatCount(unread, i18n.resolvedLanguage) }));
     }

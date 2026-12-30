@@ -233,7 +233,7 @@ priv fn Duty.files_now(mut duty: Duty, signals: std.sys.SignalWatcher, mut runni
 }
 
 @derive(sql.Row)
-priv struct ParsedFile { path: str, element_id: Option<i64>, whole: bool, is_test: bool, generated: bool }
+priv struct ParsedFile { path: str, plugin: Option<str>, element_id: Option<i64>, whole: bool, partly: bool, is_test: bool, generated: bool }
 
 @derive(sql.Row, Copy)
 priv struct Joined { place: i64, sure: bool }
@@ -258,19 +258,24 @@ priv fn Duty.facts_of_pairs(mut duty: Duty, signals: std.sys.SignalWatcher, mut 
     let read: std.BTreeSet<u64> = std.BTreeSet.new()
     let tests: std.BTreeSet<u64> = std.BTreeSet.new()
     let generated: std.BTreeSet<u64> = std.BTreeSet.new()
+    let data: std.BTreeSet<u64> = std.BTreeSet.new()
+    let plugins = aleph.plugins.all()
     let from: u64 = 0
     while from < paths.len() {
         duty.keep(signals, mut running)?
         in_time(until)?
         let to = slice_end(from, paths.len(), running.limits.batch_rows)
         let asked = text_array(paths[from..to])
-        for row in sql"SELECT f.path, f.element_id, (f.references_read AND f.status = 'INDEXED') AS whole, e.is_test, e.origin = 'GENERATED' AS generated FROM files f JOIN elements e ON e.revision_id = f.revision_id AND e.id = f.element_id WHERE f.revision_id = $revision AND f.path = ANY(CAST($asked AS TEXT[]))".query_as<ParsedFile>()? {
+        for row in sql"SELECT f.path, f.plugin, f.element_id, (f.references_read AND f.status = 'INDEXED') AS whole, (f.references_read AND f.status = 'SYNTAX_ERRORS') AS partly, e.is_test, e.origin = 'GENERATED' AS generated FROM files f JOIN elements e ON e.revision_id = f.revision_id AND e.id = f.element_id WHERE f.revision_id = $revision AND f.path = ANY(CAST($asked AS TEXT[]))".query_as<ParsedFile>()? {
             let .Some(place) = by_path.get_cloned(row.path) else { continue }
             let .Some(element) = row.element_id else { continue }
             facts.elements.insert(place, element)
             let _ = parsed.insert(place)
-            // What stands in a part that could not be parsed is not known.
-            if row.whole { let _ = read.insert(place) }
+            let holds_data = aleph.core.holds_data(plugins.view_of(), row.plugin ?? "")
+            if holds_data { let _ = data.insert(place) }
+            // What stands in a part that could not be parsed is not known. Data names nothing, so a part
+            // of it that was not taken joins it to nothing either.
+            if row.whole || (holds_data && row.partly) { let _ = read.insert(place) }
             if row.is_test { let _ = tests.insert(place) }
             if row.generated { let _ = generated.insert(place) }
         }
@@ -297,7 +302,9 @@ priv fn Duty.facts_of_pairs(mut duty: Duty, signals: std.sys.SignalWatcher, mut 
             if generated.contains(pair.first) || generated.contains(pair.second) { .Some(.Generated) } else { .None }
         }
         facts.asides.push(aside)
-        let told = read.contains(pair.first) && read.contains(pair.second)
+        // Which code reads what a file of data holds is not followed, so no dependency is denied
+        // between the two. Two files of data name nothing of each other.
+        let told = read.contains(pair.first) && read.contains(pair.second) && data.contains(pair.first) == data.contains(pair.second)
         facts.dependencies.push(if told { .Some("NONE") } else { .None })
     }
     from = 0

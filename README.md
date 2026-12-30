@@ -28,7 +28,7 @@ ALEPH_REPOS_DIR=~/Sources make up
 ```
 
 Aleph then lists the repositories it finds there, and you choose which ones to add. Kotlin, Java, TypeScript
-and JavaScript are read today.
+and JavaScript are read today, and the `.properties` settings files of Spring and Quarkus.
 
 | Read | For |
 |---|---|

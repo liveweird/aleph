@@ -12,7 +12,7 @@ out=$4
 CC=${CC:-clang-18}
 obj=$out/obj
 mkdir -p "$obj"
-# Each language: its name, which is also that of our binding and of the program, its pin, and where its
+# Each language with a grammar: its name, which is also that of our binding and of the program, its pin, and where its
 # generated parser is. TypeScript has two grammars, because `<T>x` is a cast in one and JSX in the other.
 # A grammar with no scanner of its own, as Java's, is its parser alone.
 languages='java tree-sitter-java tree-sitter-java/src
@@ -70,7 +70,7 @@ LANGUAGES
             $CC $common $ours -isystem "$sources/tree-sitter/lib/include" -DTOOL_VERSION="\"$1\"" \
                 -c "$here/$2.c" -o "$obj/$3.o" < /dev/null
         }
-        for name in input parse stream sandbox; do compile "$emitter" $name $name; done
+        for name in input parse stream tree sandbox; do compile "$emitter" $name $name; done
         while read -r name pin src; do
             grammar=$(awk -v pin="$pin" '$1 == pin { print substr($3, 1, 12) }' "$here/sources.pins")
             compile "$emitter+tree-sitter.$library+$name.$grammar" main "$name-main"
@@ -78,11 +78,16 @@ LANGUAGES
             scanner=
             [ -f "$sources/$src/scanner.c" ] && scanner=$obj/$name-scanner.o
             $CC $common -pie -Wl,-z,relro,-z,now,-z,noexecstack "$obj/$name-main.o" "$obj/input.o" "$obj/parse.o" \
-                "$obj/stream.o" "$obj/$name.o" "$obj/sandbox.o" "$obj/lib.o" "$obj/$name-parser.o" \
+                "$obj/stream.o" "$obj/tree.o" "$obj/$name.o" "$obj/sandbox.o" "$obj/lib.o" "$obj/$name-parser.o" \
                 ${scanner:+"$scanner"} -o "$out/parse-$name" < /dev/null
         done <<LANGUAGES
 $languages
 LANGUAGES
+        # A format that our own code reads: no grammar and nothing of tree-sitter, so our version alone names it.
+        compile "$emitter" main properties-main
+        compile "$emitter" properties properties
+        $CC $common -pie -Wl,-z,relro,-z,now,-z,noexecstack "$obj/properties-main.o" "$obj/input.o" "$obj/stream.o" \
+            "$obj/properties.o" "$obj/sandbox.o" -o "$out/parse-properties"
         # The licence texts travel with the program.
         mkdir -p "$out/licenses"
         cp "$sources/tree-sitter/LICENSE" "$out/licenses/tree-sitter.txt"

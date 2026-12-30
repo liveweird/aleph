@@ -6,14 +6,14 @@ namespace aleph.plugins
 pub fn all() -> Vec<aleph.core.Plugin> {
     [
         aleph.lang.jvm.manifest(), aleph.lang.ecma.manifest(), aleph.lang.java.manifest(), aleph.lang.kotlin.manifest(),
-        aleph.lang.typescript.manifest(),
+        aleph.lang.typescript.manifest(), aleph.lang.appsettings.manifest(),
     ]
 }
 
 /// The languages there is code for. A new one is a variant here, and the compiler then asks for its
 /// arm wherever languages differ.
 @derive(Eq, Show, Copy)
-priv enum Language { Java, Kotlin, TypeScript }
+priv enum Language { Java, Kotlin, TypeScript, AppSettings }
 
 /// The platforms there is code for, in the same way.
 @derive(Eq, Show, Copy)
@@ -23,6 +23,7 @@ priv fn language_of(id: str) -> Option<Language> {
     if id == "java" { return .Some(.Java) }
     if id == "kotlin" { return .Some(.Kotlin) }
     if id == "typescript" { return .Some(.TypeScript) }
+    if id == "appsettings" { return .Some(.AppSettings) }
     .None
 }
 
@@ -57,6 +58,7 @@ pub struct Shipped {
     priv kotlin: Vec<aleph.lang.kotlin.Symbols>,
     /// One for each grammar, by its name.
     priv typescript: std.BTreeMap<str, aleph.lang.typescript.Symbols>,
+    priv appsettings: Vec<aleph.lang.appsettings.Symbols>,
     priv jvm: Vec<aleph.lang.jvm.Resolver>,
     priv ecma: Vec<aleph.lang.ecma.Resolver>,
     /// The package files, from putting the files together until their names are resolved.
@@ -66,7 +68,10 @@ pub struct Shipped {
 }
 
 pub fn Shipped.new() -> Shipped {
-    Shipped { java: [], kotlin: [], typescript: std.BTreeMap.new(), jvm: [], ecma: [], package_files: [], unsettled: [] }
+    Shipped {
+        java: [], kotlin: [], typescript: std.BTreeMap.new(), appsettings: [], jvm: [], ecma: [], package_files: [],
+        unsettled: [],
+    }
 }
 
 /// What a version of a file of the past declares, by a language that was `open`ed for the grammar.
@@ -93,6 +98,8 @@ pub fn Shipped.declared_in(
                 aleph.core.SourceMismatch { parsed_bytes, source_bytes } => fail mismatch(language, parsed_bytes, source_bytes),
             }
         },
+        // No version of a settings file is compared with another, so none of the past is read.
+        .AppSettings => fail no_code(language),
     }
 }
 
@@ -168,6 +175,15 @@ impl Toolbox for Shipped {
                 let _ = t.typescript.remove(grammar_name)
                 t.typescript.insert(grammar_name.clone(), symbols)
             },
+            .AppSettings => {
+                let symbols = try { aleph.lang.appsettings.Symbols.new(grammar)? } catch {
+                    aleph.lang.appsettings.MissingSymbol { name } => fail ToolboxError {
+                        plugin: language.clone(), problem: "the grammar has no symbol $name",
+                    },
+                }
+                t.appsettings.clear()
+                t.appsettings.push(symbols)
+            },
         }
     }
 
@@ -191,6 +207,12 @@ impl Toolbox for Shipped {
             .TypeScript => {
                 let .Some(symbols) = t.typescript.get_view(grammar_name) else { fail not_opened(language) }
                 try { aleph.lang.typescript.extract(symbols, path, move source, move tree)? } catch {
+                    aleph.core.SourceMismatch { parsed_bytes, source_bytes } => fail mismatch(language, parsed_bytes, source_bytes),
+                }
+            },
+            .AppSettings => {
+                if t.appsettings.len() == 0 { fail not_opened(language) }
+                try { aleph.lang.appsettings.extract(t.appsettings[0], path, move source, move tree)? } catch {
                     aleph.core.SourceMismatch { parsed_bytes, source_bytes } => fail mismatch(language, parsed_bytes, source_bytes),
                 }
             },

@@ -10,7 +10,14 @@ import { usePeriod } from "../hooks/usePeriod";
 import { useRevisionGone } from "../hooks/useRevisionGone";
 import { ELEMENT_VIEW_NAMES, ELEMENT_VIEWS, shownSort, type ElementViewName } from "../utils/elementViews";
 import { formatCount, formatDecimal } from "../utils/format";
-import { missingChangesLabel, missingGroupLabel, UNMEASURED_LABELS, unmeasured, unreadFiles } from "../utils/measures";
+import {
+  missingChangesLabel,
+  missingComplexityLabel,
+  missingGroupLabel,
+  UNMEASURED_LABELS,
+  unmeasured,
+  unreadFiles,
+} from "../utils/measures";
 import { loadErrorMessage } from "../utils/saveError";
 import CertainCount from "./CertainCount";
 import ElementLink from "./ElementLink";
@@ -102,19 +109,26 @@ function Questions({ revision, onOpen }: { revision: Revision; onOpen: (elementI
     function number(element: ElementSummary) {
       const found = element.measures?.fan;
       if (!found) return t("measures.notMeasured");
+      const sure = found[way];
       return (
         <>
-          {label}: <CertainCount totals={{ exact: found[way], container: 0, candidate: found[possible] }} computed />
+          {label}:{" "}
+          <CertainCount
+            totals={{ exact: sure ?? 0, container: 0, candidate: found[possible] ?? 0 }}
+            computed
+            followed={sure !== undefined}
+          />
         </>
       );
     };
-  const fanAnswer = (name: ElementViewName, number: (element: ElementSummary) => ReactNode) => {
+  const fanAnswer = (name: ElementViewName, way: "fanIn" | "fanOut", number: (element: ElementSummary) => ReactNode) => {
     if (!fan) return <NotComputed>{t(missingGroupLabel(revision))}</NotComputed>;
     return (
       <TopElement
         revisionId={revision.id}
         query={firstOf(name, fan)}
-        known={({ measures }) => measures?.fan !== undefined}
+        // The first of a list ordered by a number that nothing in it has is not known to lead.
+        known={({ measures }) => measures?.fan?.[way] !== undefined}
         unread={unread}
         number={number}
         onOpen={onOpen}
@@ -139,10 +153,10 @@ function Questions({ revision, onOpen }: { revision: Revision; onOpen: (elementI
         }
       />
     ) : (
-      <NotComputed>{t("measures.spread.noComplexity")}</NotComputed>
+      <NotComputed>{t(missingComplexityLabel(revision))}</NotComputed>
     ),
-    dependedOn: fanAnswer("dependedOn", fanNumber(t("elements.usedBy"), "fanIn", "possibleFanIn")),
-    reaches: fanAnswer("reaches", fanNumber(t("measures.column.uses"), "fanOut", "possibleFanOut")),
+    dependedOn: fanAnswer("dependedOn", "fanIn", fanNumber(t("elements.usedBy"), "fanIn", "possibleFanIn")),
+    reaches: fanAnswer("reaches", "fanOut", fanNumber(t("measures.column.uses"), "fanOut", "possibleFanOut")),
     hotspots: revision.measures?.changesCounted ? (
       <TopElement
         revisionId={revision.id}
@@ -230,7 +244,7 @@ function Spread({ revision }: { revision: Revision }) {
       {complexity?.product ? (
         <ScoreSpreadView spread={complexity.product} />
       ) : (
-        <NotComputed>{t(complexity ? "measures.spread.none" : "measures.spread.noComplexity")}</NotComputed>
+        <NotComputed>{t(complexity ? "measures.spread.none" : missingComplexityLabel(revision))}</NotComputed>
       )}
     </Stack>
   );

@@ -328,4 +328,31 @@ describe("Changes of an element in a period", () => {
 
     expect(within(part("Changes")).getByText("No commit was written in this period.")).toBeInTheDocument();
   });
+
+  // What a setting uses is known, and what uses it is not: its fan numbers leave that out.
+  const setting = { fanOut: 0, possibleFanOut: 0, level: "MEMBER" as const };
+
+  test("says of a settings key that what uses it and its own history are not followed", () => {
+    render({ kind: "appsettings.key", category: "VALUE", measures: { fan: setting } });
+
+    expect(value("Elements that use it")).toHaveTextContent(/^not followed$/);
+    expect(value("Elements it uses")).toHaveTextContent(/^0$/);
+    expect(part("Changes")).toHaveTextContent(
+      "The history of single settings keys is not followed yet. The changes of their settings file are counted.",
+    );
+  });
+
+  test("says of a settings file that every change of it counts, and where it was read in part", () => {
+    render({
+      kind: "appsettings.file",
+      category: "FILE",
+      fileStatus: "SYNTAX_ERRORS",
+      measures: detailMeasures({ complexity: undefined, fan: { ...setting, level: "FILE" } }),
+    });
+
+    expect(part("Changes")).toHaveTextContent("Any change of the content of a settings file counts, comments and layout included.");
+    expect(part("Changes")).not.toHaveTextContent("changed only comments");
+    expect(screen.getByText(/^Aleph did not take every line of this file/)).toBeInTheDocument();
+    expect(screen.queryByText(/syntax errors/)).not.toBeInTheDocument();
+  });
 });

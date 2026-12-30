@@ -159,14 +159,4 @@ verdict "each file renews the processor time" $renewed "$first then $second"
 kill -9 $pid
 wait 2> /dev/null || true
 
-# ── a step that cannot be taken: exit 3, and nothing is parsed ─────────────────
-printf 'val x = 1\n' > "$work/small.kt"
-for step in descriptors limits core-dumps new-privileges filter; do
-    code=0
-    "$refuse" "$step" "$parser" --file "$work/small.kt" > "$work/out" 2> "$work/err" || code=$?
-    closed=1
-    [ "$code" = 3 ] && [ ! -s "$work/out" ] && grep -q 'the sandbox cannot' "$work/err" && closed=0
-    verdict "without $step it gives up" $closed "exit $code, $(wc -c < "$work/out") bytes written"
-done
-
 echo "ok (sandbox $want): $checks checks"

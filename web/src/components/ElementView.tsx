@@ -8,11 +8,12 @@ import { formatCount } from "../utils/format";
 import { CATEGORY_LABELS } from "../utils/graphLabels";
 import {
   ABSTRACTNESS_LABELS,
-  FILE_STATUS_LABELS,
+  fileStatusLabel,
+  isSettingsKind,
   ORIGIN_LABELS,
   VISIBILITY_LABELS,
 } from "../utils/indexLabels";
-import { referencesKnown } from "../utils/measures";
+import { referencesKnown, usedByFollowed } from "../utils/measures";
 import CertainCount from "./CertainCount";
 import CodeText, { CodeLines } from "./CodeText";
 import ElementMeasuresTab from "./ElementMeasuresTab";
@@ -96,7 +97,7 @@ function Summary({ element, revision, onOpenElement }: ViewProps) {
     },
   ];
   if (element.fileStatus) {
-    facts.push({ label: t("indexing.files.status"), value: t(FILE_STATUS_LABELS[element.fileStatus]) });
+    facts.push({ label: t("indexing.files.status"), value: t(fileStatusLabel(element.fileStatus, isSettingsKind(element.kind))) });
   }
   if (element.modifiers.length > 0) {
     facts.push({
@@ -143,7 +144,17 @@ function Summary({ element, revision, onOpenElement }: ViewProps) {
         cols={page ? { base: 2, sm: 3, lg: 5 } : { base: 2, sm: 3 }}
         items={[
           { label: t("elements.dependsOn"), value: <CertainCount totals={element.dependsOn} computed={bound} read={read} /> },
-          { label: t("elements.usedBy"), value: <CertainCount totals={element.usedBy} computed={bound} read={read} /> },
+          {
+            label: t("elements.usedBy"),
+            value: (
+              <CertainCount
+                totals={element.usedBy}
+                computed={bound}
+                read={read}
+                followed={usedByFollowed(element)}
+              />
+            ),
+          },
           {
             label: t("elements.unresolved"),
             value: own(element.unresolved),
@@ -219,6 +230,7 @@ export default function ElementView(props: ViewProps) {
   const lists: ListProps = {
     revisionId,
     elementId: element.id,
+    followed: usedByFollowed(element),
     onOpenElement,
     bound: revision.dependencies !== undefined,
     read: referencesKnown(element),

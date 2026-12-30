@@ -370,3 +370,65 @@ test "no two readers share a tool or a grammar name" {
     other.syntax = .Some(SyntaxContract { tool: "parse-a", format: "aleph-syntax", version: 1 })
     assert beside(other) == ["parser tool parse-a is used again by b"]
 }
+
+/// A language of data on the platform `p` that claims `.set` files by name.
+fn settings(move names: Vec<str>) -> Plugin {
+    let data = language("set")
+    data.dependency_kinds = []
+    data.data_only = true
+    data.file_names = names
+    data
+}
+
+fn found(plugins: [Plugin], problem: str) -> bool {
+    for one in validate(plugins) {
+        if one.contains(problem) { return true }
+    }
+    false
+}
+
+test "a language can claim files by name, and only a file of such a name is read" {
+    let plugins: Vec<Plugin> = [platform("p"), settings(["app", "app-*"])]
+    assert validate(plugins.view_of()) == []
+    let readers = source_readers(plugins.view_of())
+    for path in ["app.set", "a/app-dev.set"] { assert "$path ${reader_for(readers.view_of(), path) is .Some(_)}" == "$path true" }
+    for path in ["apps.set", "app-.set", "other.set"] { assert "$path ${reader_for(readers.view_of(), path) is .Some(_)}" == "$path false" }
+}
+
+test "what holds data is said of the plugin, and of no other" {
+    let plugins: Vec<Plugin> = [platform("p"), settings(["app"]), language("code")]
+    assert holds_data(plugins.view_of(), "set")
+    assert !holds_data(plugins.view_of(), "code") && !holds_data(plugins.view_of(), "p") && !holds_data(plugins.view_of(), "")
+}
+
+test "names that cannot be followed are refused" {
+    for (name, problem) in [("", "is empty"), ("a*b", "before its end"), ("*a", "before its end"), ("**", "before its end")] {
+        let plugins: Vec<Plugin> = [platform("p"), settings([name.clone()])]
+        assert "$name ${found(plugins.view_of(), problem)}" == "$name true"
+    }
+    let without = settings(["app"])
+    without.file_extensions = []
+    let plugins: Vec<Plugin> = [platform("p"), without]
+    assert found(plugins.view_of(), "claims files by name and no extension")
+}
+
+test "data declares no dependency and reports no construct" {
+    let naming = settings(["app"])
+    naming.dependency_kinds = [DependencyKind { id: "set.calls", category: .Call }]
+    let with_names: Vec<Plugin> = [platform("p"), naming]
+    assert found(with_names.view_of(), "holds data and declares dependency kinds")
+    let flowing = settings(["app"])
+    flowing.flow_roles = [.Branch]
+    let with_flow: Vec<Plugin> = [platform("p"), flowing]
+    assert found(with_flow.view_of(), "holds data and reports constructs")
+}
+
+test "data is compared by its content, with no words of a grammar" {
+    let compared = settings(["app"])
+    compared.syntax = .Some(SyntaxContract {
+        tool: "parse-set", format: "aleph-syntax", version: 1,
+        changes: .Some(ChangeWords { comments: [], imports: [], names: [], declares: [], verbatim: [] }),
+    })
+    let plugins: Vec<Plugin> = [platform("p"), compared]
+    assert found(plugins.view_of(), "holds data and compares versions")
+}

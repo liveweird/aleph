@@ -26,7 +26,8 @@ kind.
 A plugin is a **platform** (modules, packages and name resolution, shared by the languages on it), a **language** or a
 **framework**. Each is a package under `server/pkg/aleph/lang/`; `server/pkg/aleph/plugins/registry.blood` is the only
 file that names them. Shipped: the platforms `jvm` and `ecma` (npm
-packages), and the languages `java`, `kotlin` and `typescript`, which reads JavaScript too.
+packages), and the languages `java`, `kotlin`, `typescript`, which reads JavaScript too, and `appsettings`, the settings
+files of Spring and Quarkus.
 
 `aleph.core.validate` checks that the plugins fit together; the API and the worker refuse to start when they do not.
 
