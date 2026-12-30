@@ -681,7 +681,8 @@ name, what it takes and gives, who sees it, and the field behind it (`Shape.made
 not followed (`made_perhaps`); and that every other name is not written (`lists_unwritten`). The table then holds a view
 for each, and a file of Java that names one reaches the field exactly, as `java.reads` or `java.writes`, and knows the
 type of what follows. A name that is neither listed nor possible is looked up as if nothing were written. A repository
-without Lombok, and Kotlin, get the rows they got before.
+without Lombok, and Kotlin, get the rows they got before. A link through such a member says so in the row's `note`
+(`@Getter getName()`, `@Slf4j log`): the different ones of a row, at most three, which some of its places went through.
 
 | Lombok | Followed |
 |---|---|

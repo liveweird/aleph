@@ -24,6 +24,7 @@ Its source is the element where it is written.
 **Members the build writes (built).** A getter, setter or wither that Lombok writes is no element, so the counts of
 elements are those of the source. Where the text shows what is written, the link leads to the field behind it and is a
 read or a write, and the field so carries the uses of its accessors. A class that calls its own getter uses its field.
+The dependency's note names the written member and its annotation, so a reader finds the line that made it.
 `log` has no field and stays a link to the type it is written for. The rules are in [plugins.md](plugins.md).
 
 **What is counted (built: the flags; planned: the counts).** Neutral counts take only non-external elements of languages

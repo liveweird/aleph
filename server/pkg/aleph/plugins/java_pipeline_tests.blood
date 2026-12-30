@@ -1337,3 +1337,33 @@ test "a configuration that may change what Lombok writes takes it all back, and 
         expect_made(taken, kotlin)
     }
 }
+
+test "a row of a dependency through what Lombok writes names the member and the annotation" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let files: Vec<aleph.core.FileFacts> = [
+            java_read(mut tools, "names_made")?, java_read(mut tools, "names_made_use")?,
+        ]
+        let outlines: Vec<aleph.core.FileFacts> = []
+        for f in files { outlines.push(aleph.core.outline(f.clone())) }
+        let settings = [aleph.lang.jvm.SettingsFile { path: "settings.gradle.kts", text: "include(\":app\")" }]
+        let done = aleph.lang.jvm.assemble(all(), settings, ["app/build.gradle.kts"], outlines)
+        let resolver = aleph.lang.jvm.Resolver.build(shipped_libraries(), all(), done.elements, done.files, outlines)
+        let _ = resolver.resolve(files[0], 0)
+        let _ = resolver.take_external_elements()
+        let resolved = resolver.resolve(files[1], 1)
+        let rows: Vec<str> = []
+        for row in aleph.core.dependencies(files[1], done.files[1].file ?? 0, done.files[1].declarations, resolved) {
+            if row.note == "" { continue }
+            let elements = done.elements.view_of()
+            if row.target >= elements.len() { continue }
+            rows.push("${elements[row.source].name} ${elements[row.target].name} ${row.note}")
+        }
+        // A row has the note of those of its places that went through a member, whatever the others did.
+        expect_made(rows, [
+            "run id @Data getId()", "run label @Data setLabel()", "run isHeld @Data setHeld()",
+            "run depot @Getter getDepot()", "run owner @With withOwner()", "run amount @Value getAmount()",
+            "above label @Data setLabel()", "getTitle title @Getter getTitle()",
+        ])
+    }
+}
