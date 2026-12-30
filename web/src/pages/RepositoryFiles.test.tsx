@@ -323,7 +323,7 @@ describe("Files page, with the repository's address known", () => {
     const files = await table();
     const row = await within(files).findByRole("row", { name: /application\.yml/ });
     expect(within(row).getAllByRole("cell")[1]?.textContent).toBe(
-      "Read in partAleph stopped at a line it does not understand. How many entries are after it cannot be counted.",
+      "Read in partAleph stopped at a line it does not understand. Entries before and after that line may be missing, and they cannot be counted.",
     );
   });
 });

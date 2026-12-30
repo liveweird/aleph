@@ -71,7 +71,7 @@ test "a list of values is one setting, and a map in a list has its number" {
 test "what is not followed is passed over and counted" {
     provide { std.sys.SystemFs } {
         let facts = yaml_sample("unfollowed")?
-        assert in_part(facts) == "part 11 10-12 j|15-15 k.l|17-17 n"
+        assert in_part(facts) == "part 9 1-1 a|3-3 d|10-12 j|15-15 k.l|17-17 n"
         assert !"$facts".contains("CANARY")
     }
 }
@@ -95,7 +95,8 @@ test "a broken file gives what stands before the damage" {
             ("broken-quote-end", "1-1 before"), ("broken-tab", "2-2 before.one"), ("broken-json", ""),
             ("broken-escape", "1-1 before|2-2 password"), ("broken-flow-inner", "1-1 before"),
             ("broken-flow", "1-1 before"), ("broken-anchor", "1-1 before"), ("broken-root", ""),
-            ("refused-bytes", ""), ("broken-list", "2-3 first[0]|3-3 first[0][1].two"),
+            ("refused-bytes", ""), ("broken-list", "2-3 first[0]|3-3 first[0][1].two"), ("broken-entry", ""),
+            ("broken-entry-lines", "1-1 before"), ("other-breaks", ""), ("bom-middle", "1-1 a"), ("utf16", ""), ("broken-brackets", "1-1 a"), ("broken-item", "1-1 [/server6/**]"),
         ] {
             let facts = yaml_sample(name)?
             assert "$name ${in_part(facts)}" == "$name part 0 $kept"
@@ -114,10 +115,36 @@ test "a key with another name costs what it holds and nothing else" {
     }
 }
 
+test "brackets give their key as a list with dashes does, and a map is passed over" {
+    provide { std.sys.SystemFs } {
+        let facts = yaml_sample("brackets")?
+        assert in_part(facts) == "part 5 1-1 a|2-2 b|3-3 c|6-10 f|20-20 i[1].j|21-23 k|24-24 l"
+        assert !"$facts".contains("CANARY")
+    }
+}
+
+/// A list that holds no name of a setting is counted as one entry, and so is a key without a letter and an
+/// entry that an anchor or a tag stands before.
+test "lists under names that are none, and marked entries, are counted" {
+    provide { std.sys.SystemFs } {
+        assert in_part(yaml_sample("unnamed-list")?) == "part 3 6-6 ok"
+        assert in_part(yaml_sample("marked-entries")?) == "part 2 4-4 y"
+    }
+}
+
+/// `~` and `null` as a key name the key above, as Quarkus reads them. In quotes they are text.
+test "a key that is null names the key above it" {
+    provide { std.sys.SystemFs } {
+        let facts = yaml_sample("null-keys")?
+        assert in_part(facts) == "part 2 4-4 quarkus.http.cors|5-5 quarkus.http.cors.methods|7-7 quarkus.http.port|10-10 quarkus.log.level|11-11 quarkus.log"
+        assert !"$facts".contains("CANARY")
+    }
+}
+
 /// What is left: by the rules of YAML these are keys, and their names are kept.
 test "what of a secret a YAML file still gives for a name" {
     provide { std.sys.SystemFs } {
-        assert in_part(yaml_sample("remaining")?) == "whole 0 2-2 db.password|3-3 db.Tr0ub4dor|5-5 password.hunter2|6-7 cert|8-8 CANARY-k3y|11-11 tokens.CANARY-k3y.owner|12-12 CANARYcorrecthorsebatterystaplecorrecthorse"
+        assert in_part(yaml_sample("remaining")?) == "whole 0 2-2 db.password|3-3 db.Tr0ub4dor|5-5 password.hunter2|6-7 cert|8-8 CANARY-k3y|11-11 tokens.CANARY-k3y.owner|12-12 CANARYcorrecthorsebatterystaplecorrecthorse|14-14 deeper.cert|15-15 CANARY-left"
     }
 }
 
@@ -154,6 +181,50 @@ priv fn claimed_pairs(source: str, pairs: [u64], status: str, assumed: bool) -> 
     in_part(read_yaml("a", move bytes, stream.view_of())?)
 }
 
+/// The names taken where the tool claims `levels` lists one inside another under the first key of `source`,
+/// and then the key at `last`.
+priv fn claimed_nest(source: str, levels: u64, last: u64) -> str needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
+} {
+    let bytes: Vec<u8> = std.slice.to_vec<u8>(source)
+    let size = bytes.len()
+    let stream = std.sys.Fs.read("$YAML_CORPUS/golden/header.syntax")?
+    let header = std.text.from_utf8_lossy(stream.view_of())
+    let ids: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for line in header.split("\n") {
+        let parts = std.text.split(line, "\t")
+        if parts.len() == 4 && parts[0] == "S" && parts[2] == "1" { ids.insert(parts[3].clone(), parts[1].clone()) }
+    }
+    let map = ids.get_cloned("block_mapping") ?? ""
+    let pair = ids.get_cloned("block_mapping_pair") ?? ""
+    let list = ids.get_cloned("block_sequence") ?? ""
+    let item = ids.get_cloned("block_sequence_item") ?? ""
+    let block = ids.get_cloned("block_node") ?? ""
+    let nodes = "F\t1\t$size\nN\t0\t$map\t0\t0\t$size\t0\n"
+    nodes.push("N\t1\t$pair\t0\t0\t$last\t0\n")
+    let depth: u64 = 2
+    for _ in 0..levels {
+        nodes.push("N\t$depth\t$block\t0\t5\t$last\t0\n")
+        nodes.push("N\t${depth + 1}\t$list\t0\t5\t$last\t0\n")
+        nodes.push("N\t${depth + 2}\t$item\t0\t5\t$last\t0\n")
+        depth += 3
+    }
+    nodes.push("N\t1\t$pair\t0\t$last\t$size\t0\n")
+    nodes.push("E\t1\tok\t${3 + 3 * levels}\t0\nZ\t1\n")
+    let said: [u8] = nodes
+    for b in said { stream.push(b) }
+    in_part(read_yaml("a", move bytes, stream.view_of())?)
+}
+
+/// A tree that nests deeper than the file's own blocks can is not of the file.
+test "a tree with too many lists one inside another is not believed" {
+    provide { std.sys.SystemFs } {
+        let source = "a:\n  - - x\nb: 1\n"
+        assert claimed_nest(source, 2, 11)? == "whole 0 2-2 a[0]|3-3 b"
+        assert claimed_nest(source, 200, 11)? == "part 0 "
+    }
+}
+
 /// Every key the tool claims has to be the next one that the file itself has.
 test "what the tool claims of a YAML file is read again from the file" {
     provide { std.sys.SystemFs } {
@@ -171,6 +242,9 @@ test "what the tool claims of a YAML file is read again from the file" {
         assert claimed_pairs(source, [0, 12], "ok", false)? == "part 0 1-2 a|3-4 c"
         // One more than the file has.
         assert claimed_pairs(source, [0, 12, 28, 31], "ok", false)? == "part 0 1-2 a|3-4 c|5-5 f"
+        // Inside a value without quotes that runs over lines.
+        assert claimed_pairs("a: b\n  c\nd: 1\n", [0, 9], "ok", false)? == "whole 0 1-2 a|3-3 d"
+        assert claimed_pairs("a: b\n  c\nd: 1\n", [0, 7, 9], "ok", false)? == "part 0 1-2 a"
         // A fault the tool does not show, and one it shows at the end.
         assert claimed_pairs(source, [0, 12, 28], "errors", false)? == "part 0 "
         assert claimed_pairs(source, [0, 12, 28], "errors", true)? == "part 0 1-2 a|3-4 c|5-5 f"

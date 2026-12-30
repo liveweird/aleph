@@ -109,7 +109,7 @@ case $language in
         open='['
         close=']'
         many='f%d: { a: %d }\n'
-        slow='- a: '
+        slow='- '
         # Each word is repeated on its own. None of them is a pattern of the shell.
         broken='[ {a: "x &a !t :- a:| - >2'
         ;;

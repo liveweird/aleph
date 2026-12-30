@@ -154,6 +154,8 @@ What the worker does (`apps/aleph-worker/parser.blood`):
   directory goes when the run ends; what a killed worker left is removed when a parser is next started, by the next
   index job that reads files.
 - **One repository per batch.** A parser that a file has taken over can read the other files of its run.
+- **A file of data has a run to itself** (`data_only` plugins: the settings files). Only the names of such a file are
+  kept, and a taken-over parser could carry the other files of its run out as numbers in them.
 - **Nothing of its environment.** The tool gets `LC_ALL=C.UTF-8` and no other variable, so the run holds no secret of
   the worker's and the loader takes no setting from it.
 - **One pipe, capped.** It reads standard output through a pipe and stops at a size it chooses: a MiB for the header,
@@ -283,7 +285,8 @@ uid 10001. The sandbox tests (`tests/sandbox.sh`) try each forbidden thing in a 
 sandbox code and look at the running parser from outside. They run a second time against a build with no sandbox, where
 every check must fail. `tests/steps.sh` makes each step fail, in every shipped tool. Looking for leaks needs `ptrace`, so it runs without the sandbox too.
 
-A new corpus file goes to `tools/aleph-syntax/tests/corpus/`, or to `tests/java/corpus/`, `tests/typescript/corpus/` and `tests/tsx/corpus/`,
+A new corpus file goes to `tools/aleph-syntax/tests/corpus/`, or to the `corpus/` of `tests/java/`, `tests/typescript/`,
+`tests/tsx/`, `tests/properties/` or `tests/yaml/`,
 and is written for this repository; `make corpus` adds its golden stream. Two files of one corpus may not differ in
 their ending alone. `tests/suite.sh` puts every tool through the same checks with texts of its own language; the sandbox
 tests run with `parse-kotlin` only, because all tools link the same object, and `tests/steps.sh` with each. `tests/properties.sh` holds what is

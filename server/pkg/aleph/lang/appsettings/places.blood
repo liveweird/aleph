@@ -2,10 +2,13 @@
 /// file and is believed for nothing else, so this says which of its keys are keys: not one inside a value
 /// written as a block of text, inside quotes or over several lines.
 ///
-/// It reads only YAML written in blocks, one entry on a line, and stops at what it does not know.
+/// It reads only YAML written in blocks, one entry on a line, with maps and lists in brackets as values, and
+/// stops at what it does not know.
 namespace aleph.lang.appsettings
 
-/// The most maps and lists of a document one inside another.
+/// The most maps and lists of a document one inside another. Real settings nest a handful deep. It bounds what
+/// is kept for each open one, and is far under the 200 or so columns from which the grammar's scanner no longer
+/// holds every block in the state it saves.
 const MOST_BLOCKS: u64 = 64
 
 /// A key where it stands: its bytes, with its quotes where it has them, and the lines it takes with what
@@ -50,12 +53,54 @@ priv struct Waiting {
 @derive(Eq, Copy)
 priv enum Open {
     Nothing
-    /// The text of `|` or `>`, held at this column: the blank lines and those indented as its first.
-    Text(u64, Option<u64>)
+    /// The text of `|` or `>`, held at this column: the blank lines and those indented as its first. The last
+    /// is true while a key's block has no line of text yet.
+    Text(u64, Option<u64>, bool)
     /// A value in quotes, its quote and where the line that opened it starts.
     Quoted(u8, u64)
     /// A value without quotes, held at this column, which goes on in deeper lines.
     Plain(u64)
+    /// A map or a list in brackets, and where the line that opened it starts.
+    Flow(u64)
+}
+
+/// What may come next between brackets.
+@derive(Eq, Copy)
+priv enum Seat {
+    /// An entry, or the bracket that closes.
+    Start
+    /// More of a value without quotes.
+    Plain
+    /// After quotes, a bracket or an alias: nothing but what parts or closes.
+    Done
+}
+
+/// A bracket that is open.
+@derive(Copy)
+priv struct Level {
+    close: u8,
+    /// The entry read now has had its `:`.
+    colon: bool,
+}
+
+/// The brackets of a value, as far as they are read.
+priv struct Flow {
+    levels: Vec<Level>,
+    /// The quote that is open, else 0.
+    quote: u8,
+    seat: Seat,
+    /// It holds a map, or what is not followed.
+    held: bool,
+}
+
+/// How far a line takes the brackets.
+@derive(Eq, Copy)
+priv enum Flowed {
+    /// The last one closed before this.
+    Closed(u64)
+    Open
+    /// Not what is read here.
+    Bad
 }
 
 /// What a key or a value without quotes runs to.
@@ -79,6 +124,9 @@ priv struct Scan {
     blocks: Vec<Block>,
     waiting: Option<Waiting>,
     open: Open,
+    flow: Flow,
+    /// The key whose value the open brackets are.
+    flow_key: Option<u64>,
     not_followed: u64,
     stopped: Option<u64>,
 }
@@ -87,20 +135,36 @@ priv struct Scan {
 /// no program that takes its settings from it, and gives nothing.
 pub fn key_places(source: [u8]) -> Places {
     if !std.bytes.is_valid_utf8(source) { return Places { keys: [], stopped: .Some(0), not_followed: 0 } }
-    let s = Scan { keys: [], blocks: [], waiting: .None, open: .Nothing, not_followed: 0, stopped: .None }
+    let s = Scan {
+        keys: [], blocks: [], waiting: .None, open: .Nothing, flow: fresh_flow(), flow_key: .None, not_followed: 0,
+        stopped: .None,
+    }
     let at: u64 = if source.len() >= 3 && source[0] == 0xEF && source[1] == 0xBB && source[2] == 0xBF { 3 } else { 0 }
     let number: u64 = 1
     while at < source.len() && s.stopped is .None {
         let end = at
         while end < source.len() && source[end] != '\n' && source[end] != '\r' { end += 1 }
-        s.line(source, Line { start: at, end, number })
+        // Some programs also end a line at these, and would then see other keys than are read here.
+        if has_another_break(source, at, end) {
+            // Inside quotes or brackets, the key they are the value of goes too.
+            match s.open {
+                .Flow(opened) => s.lose_brackets(opened),
+                .Quoted(_, opened) => s.stop(opened),
+                _ => s.stop(at),
+            }
+        } else {
+            s.line(source, Line { start: at, end, number })
+        }
         if end + 1 < source.len() && source[end] == '\r' && source[end + 1] == '\n' { end += 1 }
         // A line is counted as the rest of Aleph counts it, by its `\n`.
         if end < source.len() && source[end] == '\n' { number += 1 }
         at = end + 1
     }
-    // Quotes that never close.
-    if s.stopped is .None && s.open is .Quoted(_, from) { s.stop(from) }
+    // Quotes or brackets that never close.
+    if s.stopped is .None {
+        if s.open is .Quoted(_, from) { s.stop(from) }
+        if s.open is .Flow(from) { s.lose_brackets(from) }
+    }
     Places { keys: s.keys.clone(), stopped: s.stopped, not_followed: s.not_followed }
 }
 
@@ -116,11 +180,12 @@ priv fn Scan.line(mut s: Scan, source: [u8], line: Line) {
     let column = at - line.start
     let blank = past_spaces(source, at, line.end) >= line.end
     match s.open {
-        .Text(parent, indent) => {
+        .Text(parent, indent, empty) => {
             if blank { return }
             match indent {
                 .Some(first) => {
                     if column >= first {
+                        s.open = .Text(parent, indent, false)
                         s.extend(line.number)
                         return
                     }
@@ -132,13 +197,21 @@ priv fn Scan.line(mut s: Scan, source: [u8], line: Line) {
                 },
                 .None => {
                     if column > parent {
-                        s.open = .Text(parent, .Some(column))
+                        s.open = .Text(parent, .Some(column), false)
                         s.extend(line.number)
                         return
                     }
                 },
             }
+            // Before a block has a line of its own, a comment says nothing of what comes.
+            if empty && source[at] == '#' && column == parent { return }
             s.open = .Nothing
+            // A key's block with no line of its own, and then one at the key's column: likely a pasted text
+            // that lost its indentation, whose lines would be read as keys.
+            if empty && column == parent && !is_marker(source, line) {
+                s.stop(line.start)
+                return
+            }
         },
         .Quoted(quote, from) => {
             if is_marker(source, line) {
@@ -153,6 +226,15 @@ priv fn Scan.line(mut s: Scan, source: [u8], line: Line) {
                 s.open = .Nothing
             }
             s.extend(line.number)
+            return
+        },
+        .Flow(from) => {
+            if is_marker(source, line) {
+                s.lose_brackets(from)
+                return
+            }
+            s.extend(line.number)
+            s.brackets(source, line, line.start, from)
             return
         },
         .Plain(parent) => {
@@ -313,7 +395,7 @@ priv fn Scan.value(mut s: Scan, source: [u8], line: Line, at: u64, column: u64, 
         s.marked(source, line, at, column, key)
     } else if c == '|' || c == '>' {
         match text_indent(source, at + 1, line.end) {
-            .Some(written) => s.open = .Text(column, if written == 0 { .None } else { .Some(column + written) }),
+            .Some(written) => s.open = .Text(column, if written == 0 { .None } else { .Some(column + written) }, key is .Some(_)),
             .None => s.stop(line.start),
         }
     } else if c == '"' || c == '\'' {
@@ -322,7 +404,10 @@ priv fn Scan.value(mut s: Scan, source: [u8], line: Line, at: u64, column: u64, 
             .None => s.open = .Quoted(c, line.start),
         }
     } else if c == '{' || c == '[' {
-        if ends_on_line(source, at, line.end) { s.pass(key) } else { s.stop(line.start) }
+        s.flow = fresh_flow()
+        s.flow_key = key
+        s.open = .Flow(line.start)
+        s.brackets(source, line, at, line.start)
     } else if is_reserved(c) || ((c == '-' || c == '?' || c == ':') && ends_word(source, at + 1, line.end)) {
         s.stop(line.start)
     } else {
@@ -351,8 +436,18 @@ priv fn Scan.marked(mut s: Scan, source: [u8], line: Line, at: u64, column: u64,
     }
     if next >= line.end || source[next] == '#' || source[next] == '|' || source[next] == '>' {
         s.stop(line.start)
-    } else if source[next] == '"' || source[next] == '\'' || source[next] == '{' || source[next] == '[' {
-        if !ends_on_line(source, next, line.end) { s.stop(line.start) }
+    } else if source[next] == '"' || source[next] == '\'' {
+        match closing(source, source[next], next + 1, line.end) {
+            .Some(close) => if !only_comment(source, close + 1, line.end) { s.stop(line.start) },
+            .None => s.stop(line.start),
+        }
+    } else if source[next] == '{' || source[next] == '[' {
+        // Under an anchor or a tag, brackets have to close on their line.
+        s.flow = fresh_flow()
+        match s.flow_line(source, line, next) {
+            .Closed(after) => if !only_comment(source, after, line.end) { s.stop(line.start) },
+            _ => s.stop(line.start),
+        }
     } else {
         match plain_end(source, next, line.end) {
             .Colon(_) => s.stop(line.start),
@@ -419,25 +514,114 @@ priv fn closing(source: [u8], quote: u8, from: u64, end: u64) -> Option<u64> {
     .None
 }
 
-/// Whether the quotes or brackets that start at `at` close on this line with nothing after them but a
-/// comment.
-priv fn ends_on_line(source: [u8], at: u64, end: u64) -> bool {
-    let open: u64 = 0
-    let next = at
-    while next < end {
-        let c = source[next]
-        if c == '"' || c == '\'' {
-            let .Some(close) = closing(source, c, next + 1, end) else { return false }
-            next = close
-        } else if c == '[' || c == '{' {
-            open += 1
-        } else if (c == ']' || c == '}') && open > 0 {
-            open -= 1
-        } else if c == '#' && (source[next - 1] == ' ' || source[next - 1] == '\t') {
-            return false
+priv fn fresh_flow() -> Flow { Flow { levels: [], quote: 0, seat: .Start, held: false } }
+
+/// Reads on in the brackets of a value. When the last one closes, only a comment may follow, and the key that
+/// holds them is one setting unless they hold a map or what is not followed. `from` is where they opened.
+priv fn Scan.brackets(mut s: Scan, source: [u8], line: Line, at: u64, from: u64) {
+    match s.flow_line(source, line, at) {
+        .Open => {},
+        .Bad => s.lose_brackets(from),
+        .Closed(after) => {
+            s.open = .Nothing
+            if !only_comment(source, after, line.end) {
+                s.lose_brackets(from)
+                return
+            }
+            // Of an entry of a list only what is written plainly or in quotes is one.
+            if s.flow.held || s.flow_key is .None { s.pass(s.flow_key) }
+        },
+    }
+}
+
+/// Takes nothing from brackets that are not read, which opened at `from`, nor the key that holds them: what it
+/// holds is not known.
+priv fn Scan.lose_brackets(mut s: Scan, from: u64) {
+    let at = from
+    if s.flow_key is .Some(key) {
+        if key < s.keys.len() && s.keys[key].start < at { at = s.keys[key].start }
+    }
+    s.stop(at)
+}
+
+/// The part of a line that is between brackets, from `from`. No key stands in it. A quote or a bracket counts
+/// only where an entry starts: anywhere else the value is one that is not read here.
+priv fn Scan.flow_line(mut s: Scan, source: [u8], line: Line, from: u64) -> Flowed {
+    let at = from
+    while at < line.end {
+        if s.flow.quote != 0 {
+            let .Some(close) = closing(source, s.flow.quote, at, line.end) else { return .Open }
+            s.flow.quote = 0
+            s.flow.seat = .Done
+            at = close + 1
+            continue
         }
-        if open == 0 { return only_comment(source, next + 1, end) }
-        next += 1
+        let c = source[at]
+        let after_blank = at == line.start || source[at - 1] == ' ' || source[at - 1] == '\t'
+        if c == ' ' || c == '\t' {
+            at += 1
+            continue
+        }
+        if c == '#' && after_blank {
+            // A value without quotes does not go on after a comment.
+            if s.flow.seat == .Plain { s.flow.seat = .Done }
+            return .Open
+        }
+        // The first is the bracket that opens the value.
+        let depth = s.flow.levels.len()
+        if depth > 0 && s.flow.levels[depth - 1].close == '}' && c != '}' { s.flow.held = true }
+        if c == '[' || c == '{' {
+            if s.flow.seat != .Start || depth >= MOST_BLOCKS { return .Bad }
+            if c == '{' && depth > 0 { s.flow.held = true }
+            s.flow.levels.push(Level { close: if c == '[' { ']' } else { '}' }, colon: false })
+        } else if c == ']' || c == '}' {
+            if depth == 0 || s.flow.levels[depth - 1].close != c { return .Bad }
+            s.flow.levels.truncate(depth - 1)
+            s.flow.seat = .Done
+            if depth == 1 { return .Closed(at + 1) }
+        } else if c == ',' {
+            if s.flow.seat == .Start { return .Bad }
+            s.flow.levels[depth - 1].colon = false
+            s.flow.seat = .Start
+        } else if c == ':' && (s.flow.seat == .Done || ends_word(source, at + 1, line.end) || is_flow_end(source[at + 1])) {
+            // A second one is what lines of a block swallowed by an open bracket have.
+            if s.flow.seat == .Start || s.flow.levels[depth - 1].colon { return .Bad }
+            s.flow.levels[depth - 1].colon = true
+            s.flow.held = true
+            s.flow.seat = .Start
+        } else if c == '"' || c == '\'' {
+            if s.flow.seat != .Start { return .Bad }
+            s.flow.quote = c
+        } else if s.flow.seat == .Done {
+            return .Bad
+        } else if s.flow.seat == .Start {
+            if c == '&' || c == '*' || c == '!' {
+                s.flow.held = true
+                while at + 1 < line.end && !is_flow_end(source[at + 1]) && source[at + 1] != ' ' && source[at + 1] != '\t' {
+                    at += 1
+                }
+                if c == '*' { s.flow.seat = .Done }
+            } else if c == '|' || c == '>' || is_reserved(c) || ((c == '-' || c == '?') && ends_word(source, at + 1, line.end)) {
+                return .Bad
+            } else {
+                s.flow.seat = .Plain
+            }
+        }
+        at += 1
+    }
+    .Open
+}
+
+/// What parts and closes the entries between brackets, and opens more.
+priv fn is_flow_end(c: u8) -> bool { c == ',' || c == '[' || c == ']' || c == '{' || c == '}' }
+
+/// Whether the line holds U+0085, U+2028 or U+2029.
+priv fn has_another_break(source: [u8], start: u64, end: u64) -> bool {
+    for at in start..end {
+        if source[at] == 0xC2 && at + 1 < end && source[at + 1] == 0x85 { return true }
+        if source[at] == 0xE2 && at + 2 < end && source[at + 1] == 0x80 && (source[at + 2] == 0xA8 || source[at + 2] == 0xA9) {
+            return true
+        }
     }
     false
 }

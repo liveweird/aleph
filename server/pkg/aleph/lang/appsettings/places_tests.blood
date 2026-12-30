@@ -45,8 +45,46 @@ test "no key stands inside a value" {
 }
 
 test "what is not followed and ends on its line is passed over" {
-    assert scanned("a: [b, c]\nd: {e: f} # g\nh: *i\nj: &k l\nm: !n 'o'\np: !!str q\n  r\ns: 1") == "a! 1-1, d! 2-2, h! 3-3, j! 4-4, m! 5-5, p! 6-7, s 8-8, passed 6"
-    assert scanned("a:\n  - *b\n  - [c]\n  - {d: e}\n  - f\ng:\n  [h]\n<<: *i") == "a 1-5, g! 6-7, <<! 8-8, passed 5"
+    assert scanned("a: &b [c]\nd: {e: f} # g\nh: *i\nj: &k l\nm: !n 'o'\np: !!str q\n  r\ns: 1") == "a! 1-1, d! 2-2, h! 3-3, j! 4-4, m! 5-5, p! 6-7, s 8-8, passed 6"
+    assert scanned("a:\n  - *b\n  - [c]\n  - {d: e}\n  - f\ng:\n  [h]\n<<: *i") == "a 1-5, g 6-7, <<! 8-8, passed 4"
+    assert scanned("a:\n  - &a 1\n  - !!str x\nb: 2") == "a 1-3, b 4-4, passed 2"
+}
+
+/// A list in brackets is one setting, as a list with dashes is. A map is not followed, nor a list that holds
+/// one. Either way the reading goes on after the bracket that closes.
+test "brackets give their key, and no key stands between them" {
+    for (source, told) in [
+        ("a: [b, c]\nd: []\ne: {}\nf: 1", "a 1-1, d 2-2, e 3-3, f 4-4"),
+        ("a: [[b], [c, d]] # [\ne: 1", "a 1-1, e 2-2"),
+        ("a: [\"}\", 'it''s ]', \"\\\"{\", b'']\n", "stop 1"),
+        ("a: [\"}\", 'it''s ]', \"\\\"{\", -1, b:c, d#e]\nf: 1", "a 1-1, f 2-2"),
+        ("a: [\n  b,\n  c: d,\n]\ny: 1", "a! 1-4, y 5-5, passed 1"),
+        ("x: [\n  a,\n  \"]\n  b: 1\",\n  # ] c: 2\n  d\n]\ny: 1", "x 1-7, y 8-8"),
+        ("x: [a, # ]\n  'b\n  ] c: 1' ] # d\ny: 1", "x 1-3, y 4-4"),
+        ("x: {\n  a: 1,\n  b: [2]\n}\ny: 1", "x! 1-4, y 5-5, passed 1"),
+        ("x: {a}\ny: [{}]\nz: [b: c]\nw: [\"b\":c]\nv: [*b]\nu: [!t c]\ns: [&a c]", "x! 1-1, y! 2-2, z! 3-3, w! 4-4, v! 5-5, u! 6-6, s! 7-7, passed 7"),
+        ("x:\n  [a,\n  b]\ny:\n  - [c,\n    d]\n  - e", "x 1-3, y 4-7, passed 1"),
+    ] { assert "$source = ${scanned(source)}" == "$source = $told" }
+}
+
+/// A quote or a bracket that does not start an entry opens nothing that this reads, and what follows a bracket
+/// that is left open would be taken for its entries: from the opening line on nothing is taken.
+test "brackets that are not read stop the reading" {
+    for source in [
+        "[a'b, 'c]\nsecret: x', d]", "[a \"b]", "[a[b]]", "[a {b}]", "[[a] b]", "[\"a\" b]", "[a,, b]", "[,]", "[a}", "{a]",
+        "[a] b", "[a]#b", "[- a]", "[? a]", "[|]", "[>-]", "[@a]", "[a,\n  b: 1\n  c: 2]", "[a\n# c\n  b]",
+        "[a,\n---\n]", "[a,\n  b", "[\"a\n  ]", "[a, |\n  ]",
+    ] {
+        let text = "k: 1\nx: $source\ny: 2"
+        assert "$source = ${scanned(text)}" == "$source = k 1-1, stop 2"
+    }
+    // The key on the line before goes with its brackets.
+    assert scanned("k: 1\nx:\n  [a,\n  b\n") == "k 1-1, stop 2"
+    assert scanned("k: 1\nx:\n  {\n  a: 1\u{2028}}") == "k 1-1, stop 2"
+    let deep = "k: 1\nx: "
+    for _ in 0..65 { deep.push("[") }
+    for _ in 0..65 { deep.push("]") }
+    assert scanned(deep) == "k 1-1, stop 2"
 }
 
 /// From the line it does not know on, nothing is taken: not that line either, and of quotes that go
@@ -57,7 +95,7 @@ test "what stops the reading" {
         ("a: b\n  c: d", "a 1-1, stop 2"), ("a: b\n  c:", "a 1-1, stop 2"), ("a: b # x\n  c", "a 1-1, stop 2"),
         ("? a\n: b", "stop 1"), ("a: ? b", "stop 1"), ("a: - b", "stop 1"), ("%YAML 1.2\n---\na: 1", "stop 1"),
         ("%dev: 1", "stop 1"), ("a: 1\n@b: 2", "a 1-1, stop 2"), ("a: @b", "stop 1"), (": a", "stop 1"),
-        ("a: [b,\n  c]", "stop 1"), ("a: {b: 1\n}", "stop 1"), ("[a]: 1", "stop 1"), ("a: [\"]\"", "stop 1"),
+        ("[a]: 1", "stop 1"), ("a: [\"]\"", "stop 1"), ("key: &a |\n  b: 1", "stop 1, passed 1"), ("a: &b [c\n]", "stop 1, passed 1"),
         ("a: &b\n  c: 1", "stop 1, passed 1"), ("a: !b |\n  c: 1", "stop 1, passed 1"), ("a: &b \"c\n d\"", "stop 1, passed 1"),
         ("a: *b c", "stop 1, passed 1"), ("&a b: 1", "stop 1"), ("a: 1\n  b: 2", "a 1-1, stop 2"),
         ("a:\n    b: 1\n  c: 2", "a 1-2, b 2-2, stop 3"), ("  a: 1\nb: 2", "a 1-1, stop 2"),
@@ -67,6 +105,43 @@ test "what stops the reading" {
         ("a: \"b\n---\nc: 1\n\"", "stop 1"), ("a: \"b\" c", "stop 1"), ("a: \"b\"#c", "stop 1"),
         ("--- a: 1", "stop 1"), ("---\n- a", "stop 2"), ("just text", "stop 1"), ("{a: 1}", "stop 1"),
     ] { assert "$source = ${scanned(source)}" == "$source = $told" }
+}
+
+/// Some programs end a line at U+0085, U+2028 and U+2029 too, and would read other keys.
+test "a line that holds another kind of line break stops the reading" {
+    for separator in ["\u{85}", "\u{2028}", "\u{2029}"] {
+        assert scanned("top:\n  a: # c$separator  b: |\n    hunter2: x\n") == "top 1-1, stop 2"
+        assert scanned("a: 1\nb: |\n  c${separator}d\n") == "a 1-1, b 2-2, stop 3"
+    }
+    assert scanned("a: 1\nb: [\n  c, # d\u{2028} e: 1\n]") == "a 1-1, stop 2"
+    assert scanned("a: 1\nb: \"c\n  d\u{85}\"") == "a 1-1, stop 2"
+    // Other characters that start with the same bytes.
+    assert scanned("a: \u{84}\u{2027}\u{202a}\nb: 1") == "a 1-1, b 2-2"
+}
+
+/// A key's block of text with no line of its own, and then a line at the key's column: what a paste that lost
+/// its indentation looks like. At the end of a map an empty block is one that people write.
+test "a block of text that is empty stops the reading where the next line could be its text" {
+    assert scanned("a: 1\ncert: |\nCANARY-k3y: x\n") == "a 1-1, cert 2-2, stop 3"
+    assert scanned("m:\n  cert: >-\n\n  CANARY: x") == "m 1-2, cert 2-2, stop 4"
+    assert scanned("m:\n  - cert: |2\n    CANARY: x") == "m 1-2, cert 2-2, stop 3"
+    assert scanned("cert: |\n# c\nCANARY: x") == "cert 1-1, stop 3"
+    assert scanned("m:\n  x: |\nn: 1") == "m 1-2, x 2-2, n 3-3"
+    assert scanned("m:\n  x: |\n# c\nn: 1") == "m 1-2, x 2-2, n 4-4"
+    assert scanned("m:\n  - |\n  - a\nx: |\n---\ny: |") == "m 1-3, x 4-4, y 6-6"
+    assert scanned("x: |\n  a\ny: 1") == "x 1-2, y 3-3"
+}
+
+/// What a block of text takes: the digit of its header, blank lines before and between its lines, and a tab
+/// where the text itself starts with one.
+test "how a block of text is held" {
+    assert scanned("a: |2-\n   b: 1\n  c: 2\nd: 3") == "a 1-3, d 4-4"
+    assert scanned("a: |-2\n  b: 1\nd: 3") == "a 1-2, d 3-3"
+    assert scanned("a: |0\n  b: 1") == "stop 1"
+    assert scanned("a: |10\n  b: 1") == "stop 1"
+    assert scanned("a: |\n\n        \n  b: 1\n\n  c: 2\nd: 3") == "a 1-6, d 7-7"
+    assert scanned("a: |\n  b: 1\n  \tc: 2\nd: 3") == "a 1-3, d 4-4"
+    assert scanned("a: |\n\tb: 1\nd: 3") == "a 1-1, stop 2"
 }
 
 test "a document ends what was open" {

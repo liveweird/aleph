@@ -23,6 +23,9 @@ priv struct Taken {
     partly: bool,
 }
 
+/// A block of the file opens at most a list and an entry of it. A tree that nests deeper is not of the file.
+const MOST_FRAMES: u64 = 2 * MOST_BLOCKS + 2
+
 priv fn yaml_settings(symbols: Symbols, unit: aleph.core.SourceTree, faulty: bool) -> Taken {
     let places = key_places(unit.source())
     let stop = places.stopped
@@ -46,6 +49,10 @@ priv fn yaml_settings(symbols: Symbols, unit: aleph.core.SourceTree, faulty: boo
     for i in 0..unit.len() {
         while frames.len() > 0 && frames[frames.len() - 1].after <= i { frames.truncate(frames.len() - 1) }
         if unit.start(i) >= limit && limit < unit.source().len() { continue }
+        if frames.len() > MOST_FRAMES {
+            lost = true
+            break
+        }
         let node = symbols.node(unit.symbol(i))
         let top = frames.len()
         let above = if top > 0 { frames[top - 1].name.clone() } else { "" }
@@ -65,9 +72,14 @@ priv fn yaml_settings(symbols: Symbols, unit: aleph.core.SourceTree, faulty: boo
             if place.followed {
                 // Under a refused name none is put together, so no name grows without bound.
                 if !refused {
-                    match yaml_segment(unit.source()[place.start..place.end]) {
-                        .Some(segment) => name = joined(above, segment),
-                        .None => refused = true,
+                    let written = unit.source()[place.start..place.end]
+                    if is_no_key(written) {
+                        name = above.clone()
+                    } else {
+                        match yaml_segment(written) {
+                            .Some(segment) => name = joined(above, segment),
+                            .None => refused = true,
+                        }
                     }
                     if !is_a_yaml_part(name) {
                         refused = true
@@ -111,6 +123,12 @@ priv fn yaml_settings(symbols: Symbols, unit: aleph.core.SourceTree, faulty: boo
         not_understood: if partly { 0 } else { places.not_followed + unnamed },
         partly: partly || places.not_followed + unnamed > 0,
     }
+}
+
+/// A key that is YAML's null, `~` or `null`, adds nothing: Quarkus takes its value for the key above it.
+priv fn is_no_key(written: [u8]) -> bool {
+    let key = std.text.from_utf8_lossy(written)
+    key == "~" || key == "null" || key == "Null" || key == "NULL"
 }
 
 /// A key that starts with `[` follows the name before it without a dot, as Spring joins them.
@@ -189,7 +207,8 @@ priv fn holds_more(symbols: Symbols, unit: aleph.core.SourceTree, i: u64) -> boo
 /// that ends before `bound` shows it.
 priv fn has_plain_entry(symbols: Symbols, unit: aleph.core.SourceTree, i: u64, bound: u64) -> bool {
     for entry in unit.children(i) {
-        if !closed(unit, entry, bound) { continue }
+        // Where the file is damaged, a dash alone may be all that is left of an entry that holds a map.
+        if !closed(unit, entry, bound) || (bound < unit.source().len() && unit.bytes(entry).len() <= 1) { continue }
         if symbols.node(unit.symbol(entry)) is .Item && is_plain(symbols, unit, entry) { return true }
     }
     false
