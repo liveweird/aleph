@@ -4,6 +4,7 @@ import type { QueryCheck, QueryMeasure } from "../api/queries";
 import type { Revision } from "../api/revisions";
 import type { Measured } from "../utils/elementViews";
 import { formatCount } from "../utils/format";
+import { isSettingsKind } from "../utils/indexLabels";
 import { historyGapLabel, noReferencesRead, unmeasured } from "../utils/measures";
 import { useKinds } from "./useKinds";
 
@@ -54,6 +55,8 @@ export function useQueryNotes(
     elements.some(
       (element) => element.category === "CALLABLE" && element.kind.startsWith("kotlin.") && element.kind !== "kotlin.function",
     );
+  // Which code reads a setting is not followed, so nothing is found to use any of them.
+  const settings = elements.some((element) => isSettingsKind(element.kind));
   const unread = revision.files.withoutReferences;
   const none = [
     total && total.references > 0
@@ -61,6 +64,7 @@ export function useQueryNotes(
       : t("query.noneUnbound"),
     ...(unread > 0 ? [t("indexing.overview.dependenciesMissing", { value: number(unread) })] : []),
     ...(constructors ? [t("query.constructors")] : []),
+    ...(settings ? [t("query.settings")] : []),
   ];
   return { missing, none: none.join(" ") };
 }

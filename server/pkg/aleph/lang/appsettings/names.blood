@@ -5,16 +5,10 @@
 /// only what has the characters of a property name, and is written as settings are.
 namespace aleph.lang.appsettings
 
-/// What stands between a name and its value.
-@derive(Eq, Show, Copy)
-pub enum Written {
-    /// A name and nothing after it.
-    Bare
-    /// A value after blanks alone.
-    Blank
-    Colon
-    Equals
-}
+/// The most characters of a name, and of an unbroken stretch of letters and digits with a digit in it:
+/// a longer one is a token or an encoded key.
+const MOST_NAME: u64 = 200
+const MOST_STRETCH: u64 = 24
 
 /// The name as `java.util.Properties` gives it, from the bytes of a key: the line joins gone and each
 /// escape turned into what it stands for. The bytes are read as UTF-8, which Quarkus does, and as
@@ -51,15 +45,69 @@ pub fn key_name(raw: [u8]) -> Option<str> {
     if letters { .Some(name) } else { .None }
 }
 
-/// Whether a line with such a name and so written is taken for a setting. `second` is the first byte of
-/// its value, where it has one.
+/// Whether a line that writes `=` after such a name is taken for a setting. `second` is the first byte
+/// of its value, where it has one. Only `=` makes a setting: that `:` and blanks do too in the format is
+/// what turns a line of a secret into a name.
 ///
-/// A name with a dot needs anything after it. A name without one needs `=` and a value, since a line of
-/// an encoded secret can end in `=`. And no value starts with `=`, which is such a line with two.
-pub fn is_setting(name: str, written: Written, second: Option<u8>) -> bool {
-    if second == .Some('=') { return false }
-    if name.contains(".") { return written != .Bare }
-    written == .Equals && second is .Some(_)
+/// A name without a dot needs a value, since a line of an encoded secret can end in `=`. No value
+/// starts with `=`, which is such a line with two. And no name holds what looks like a token.
+pub fn is_setting(name: str, second: Option<u8>) -> bool {
+    if second == .Some('=') || !is_a_word(name) { return false }
+    name.contains(".") || second is .Some(_)
+}
+
+priv fn is_a_word(name: str) -> bool {
+    let length: u64 = 0
+    let stretch: u64 = 0
+    let digits = false
+    for found in name.chars() {
+        let c: u32 = found
+        length += 1
+        let digit = c >= '0' && c <= '9'
+        if digit || is_letter(c) {
+            stretch += 1
+            digits = digits || digit
+        } else {
+            stretch = 0
+            digits = false
+        }
+        if digits && stretch > MOST_STRETCH { return false }
+    }
+    length <= MOST_NAME
+}
+
+/// Whether the text before a key, to the start of the file, says that a line starts with it: nothing but
+/// blanks stand before it on its line, and the line before is not continued.
+pub fn begins_a_line(before: [u8]) -> bool {
+    let at = before.len()
+    while at > 0 && (before[at - 1] == ' ' || before[at - 1] == '\t' || before[at - 1] == '\u{c}') { at -= 1 }
+    // A byte-order mark is no text of the first line.
+    if at == 0 || (at == 3 && before[0] == 0xEF && before[1] == 0xBB && before[2] == 0xBF) { return true }
+    if before[at - 1] != '\n' && before[at - 1] != '\r' { return false }
+    at -= 1
+    if before[at] == '\n' && at > 0 && before[at - 1] == '\r' { at -= 1 }
+    let slashes: u64 = 0
+    while at > slashes && before[at - 1 - slashes] == '\\' { slashes += 1 }
+    slashes % 2 == 0
+}
+
+/// Whether the bytes are one key: no `=`, `:`, blank or end of a line but after a backslash.
+pub fn is_one_key(raw: [u8]) -> bool {
+    let at: u64 = 0
+    while at < raw.len() {
+        let c = raw[at]
+        at += 1
+        if c == '\\' {
+            if at < raw.len() && (raw[at] == '\r' || raw[at] == '\n') {
+                while at < raw.len() && is_of_a_join(raw[at].to_u32()) { at += 1 }
+            } else {
+                at += 1
+            }
+        } else if c == '=' || c == ':' || c == ' ' || c == '\t' || c == '\u{c}' || c == '\r' || c == '\n' {
+            return false
+        }
+    }
+    true
 }
 
 priv fn characters(raw: [u8]) -> Vec<u32> {

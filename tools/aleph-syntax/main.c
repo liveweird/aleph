@@ -153,7 +153,8 @@ int main(int argc, char **argv) {
         return EXIT_FAILURE;
     }
 
-    /* 1. Read everything. */
+    /* 1. Read everything, into memory that no core file and no debugger gets. */
+    if (sandbox_forbid_dumps() != 0) return EXIT_SANDBOX;
     struct input_set inputs;
     size_t max_bytes = (size_t)options.limits.max_bytes;
     int read = options.list != NULL ? input_read_list(options.list, max_bytes, &inputs)

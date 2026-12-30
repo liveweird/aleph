@@ -150,10 +150,10 @@ describe("Change together page", () => {
     await rowOf(CART);
     const views = within(screen.getByRole("group", { name: "Views" }));
 
-    await userEvent.click(views.getByRole("button", { name: "With unread files" }));
+    await userEvent.click(views.getByRole("button", { name: "Cannot be told" }));
     await waitFor(() => expect(lastQuery(api).getAll("dependency")).toEqual(["UNKNOWN"]));
     expect(lastQuery(api).getAll("setAside")).toEqual(["NONE"]);
-    expect(pressed("With unread files")).toBe("true");
+    expect(pressed("Cannot be told")).toBe("true");
     expect(screen.getByText(/^Pairs for which it cannot be told/)).toBeInTheDocument();
     expect(screen.getByText(/so are those between which nothing was found\./)).toBeInTheDocument();
 

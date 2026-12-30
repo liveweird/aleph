@@ -21,7 +21,7 @@ import { usePagedSort } from "../hooks/usePagedSort";
 import { useRevisionGone } from "../hooks/useRevisionGone";
 import { isString, useStoredState } from "../hooks/useStoredState";
 import { formatBytes, formatCount } from "../utils/format";
-import { FILE_STATUS_LABELS, SKIP_REASON_LABELS } from "../utils/indexLabels";
+import { FILE_STATUS_LABELS, fileStatusLabel, SETTINGS_PLUGIN, SKIP_REASON_LABELS } from "../utils/indexLabels";
 import { loadErrorMessage } from "../utils/saveError";
 
 const SETTINGS_KEY = "files";
@@ -31,9 +31,10 @@ const SORT_FIELDS = ["path"] as const;
 
 function Status({ file }: { file: RevisionFile }) {
   const { t, i18n } = useTranslation();
+  const settings = file.plugin === SETTINGS_PLUGIN;
   return (
     <>
-      <Text size="sm">{t(FILE_STATUS_LABELS[file.status])}</Text>
+      <Text size="sm">{t(fileStatusLabel(file.status, settings))}</Text>
       {file.skipReason && (
         <Text size="xs" c="dimmed">
           {t(SKIP_REASON_LABELS[file.skipReason])}
@@ -41,7 +42,9 @@ function Status({ file }: { file: RevisionFile }) {
       )}
       {file.syntaxErrors !== undefined && file.syntaxErrors > 0 && (
         <Text size="xs" c="dimmed">
-          {t("indexing.files.errorPlaces", { value: formatCount(file.syntaxErrors, i18n.resolvedLanguage) })}
+          {t(settings ? "indexing.files.settingsNotTaken" : "indexing.files.errorPlaces", {
+            value: formatCount(file.syntaxErrors, i18n.resolvedLanguage),
+          })}
         </Text>
       )}
       {/* A skipped file was not read at all, and its reason says that already. */}

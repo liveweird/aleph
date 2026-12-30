@@ -57,21 +57,86 @@ test "profiles, quoted names and class names stay as written" {
     }
 }
 
-/// No value of a setting and no line that is none is anywhere in what is kept of a file.
+/// No value of a setting and no line that is none is anywhere in what is kept of a file, and nothing
+/// after the first such line is taken.
 test "nothing of a value leaves, nor a line of a secret that lost its backslash" {
     provide { std.sys.SystemFs } {
         let facts = sample("secrets")?
         assert std.text.join(rows(facts), "|") == "1-1 app.password|2-2 app.token|3-3 app.passphrase|4-5 app.folded|6-6 app.wrapped"
+        assert facts.status is .Faulty && facts.not_understood == 17
         let kept = "$facts"
         assert !kept.contains("CANARY") && !kept.contains("hunter2")
+    }
+}
+
+/// Each file starts with the line that is refused, so that no line before it hides what a rule does.
+test "what a secret written over lines can start with gives no name" {
+    provide { std.sys.SystemFs } {
+        for name in ["colon", "blank", "jwt-comment", "jwt-padded", "base64", "pem", "json", "hosts", "long"] {
+            let facts = sample("refused-$name")?
+            assert "$name ${std.text.join(rows(facts), "|")}" == "$name "
+            assert facts.status is .Faulty && facts.not_understood > 0
+            let kept = "$facts"
+            assert !kept.contains("CANARY") && !kept.contains("eyJ") && !kept.contains("Q0FOQVJZ")
+        }
+        // The line after a refused one is one that would be taken by itself.
+        assert sample("refused-colon")?.not_understood == 2
+    }
+}
+
+/// What is left: these are written as settings are, and their names are kept.
+test "what of a secret is still taken for a name" {
+    provide { std.sys.SystemFs } {
+        let facts = sample("remaining")?
+        assert std.text.join(rows(facts), "|") == "1-1 db.password|2-2 Tr0ub4dor|3-3 abc.def|4-4 Password|5-5 app.tokens.CANARY-k3y.owner"
+        assert facts.status is .Parsed && facts.not_understood == 0
     }
 }
 
 test "bytes that are no text, and what only looks like a name among them" {
     provide { std.sys.SystemFs } {
         let facts = sample("hostile")?
-        assert std.text.join(rows(facts), "|") == "1-1 latin.café|2-2 utf.café|3-3 nul.in.value|5-5 bad.escape.in.value|7-7 cr.only|8-8 open.ended"
+        assert std.text.join(rows(facts), "|") == "1-1 latin.café|2-2 utf.café|3-3 nul.in.value|4-4 bad.escape.in.value|5-5 cr.only"
+        assert facts.status is .Faulty && facts.not_understood > 0
         assert !"$facts".contains("CANARY")
+    }
+}
+
+/// What a tool that a file has taken over could say: a line of its own with a key and a separator where
+/// it likes, each a start and an end in `source`.
+priv fn told(source: str, key: (u64, u64), separator: (u64, u64)) -> u64 needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
+} {
+    let bytes: Vec<u8> = std.slice.to_vec<u8>(source)
+    let size = bytes.len()
+    let stream = std.sys.Fs.read("$CORPUS/golden/header.syntax")?
+    let (from, to) = key
+    let (start, end) = separator
+    let nodes: [u8] = "F\t1\t$size\nN\t0\t1\t0\t0\t$size\t0\nN\t1\t2\t0\t$from\t$size\t0\nN\t2\t3\t0\t$from\t$to\t0\nN\t2\t5\t0\t$start\t$end\t0\nE\t1\tok\t4\t0\nZ\t1\n"
+    for b in nodes { stream.push(b) }
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, size)
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    let done: Vec<aleph.core.SyntaxTree> = []
+    reader.push(stream.view_of(), mut done)?
+    reader.finish()?
+    let symbols = Symbols.new(reader.grammar)?
+    let tree = done.pop()?
+    extract(symbols, "a.properties", move bytes, move tree)?.declarations.len()
+}
+
+test "a key that the tool claims is checked against the file" {
+    provide { std.sys.SystemFs } {
+        assert told("a.b=v", (0, 3), (3, 4))? == 1
+        // Not where a line starts.
+        assert told("p: a.b=v", (3, 6), (6, 7))? == 0
+        // On the line after one that goes on.
+        assert told("x=\\\na.b=v", (4, 7), (7, 8))? == 0
+        // More than a key.
+        assert told("a:b.c=v", (0, 5), (5, 6))? == 0
+        assert told("a b.c=v", (0, 5), (5, 6))? == 0
+        // A separator that is no `=`.
+        assert told("a.b:v", (0, 3), (3, 4))? == 0
     }
 }
 

@@ -1445,8 +1445,6 @@ export interface components {
             category: components["schemas"]["ElementCategory"];
             /** @description Elements of this kind are declared outside the repository. */
             external: boolean;
-            /** @description `false` where nothing yet follows what uses an element of this kind, such as a setting that code reads by its name: its `usedBy` of 0 does not mean that nothing uses it. Absent where it is followed. */
-            usedByFollowed?: boolean;
         };
         DependencyKind: {
             /** @description The kind id, `<plugin>.<word>`. */
@@ -1673,6 +1671,8 @@ export interface components {
             changesCounted: boolean;
             /** @description Whether it was counted too how many others the changes reached. False where `changesCounted` is, and for a revision whose changes were counted before Aleph did so: index that repository again. */
             reachCounted: boolean;
+            /** @description Only ever true. Every file that was read holds data, such as settings, so there is nothing to measure the complexity or the fan numbers of. */
+            noCode?: boolean;
             /** @description How the cognitive totals of the callables are spread, apart for those written by hand outside tests (`product`), for test code (`test`) and for generated code (`generated`). Constructors and initialisers are in none of them. A population without a callable is absent. The whole group is absent where nothing could be measured, as when no file was read. */
             complexity?: {
                 product?: components["schemas"]["ScoreSpread"];
@@ -2206,13 +2206,13 @@ export interface components {
              */
             inPassed: number;
         };
-        /** @description How many other elements of the element's own level it is joined to. The `possible` numbers count those joined only by candidates: they are never added to the others, and the truth lies between. */
+        /** @description How many other elements of the element's own level it is joined to. The `possible` numbers count those joined only by candidates: they are never added to the others, and the truth lies between. `fanIn` and `possibleFanIn` are absent where what uses the element is not followed, as for a setting and what holds settings alone: that is not 0. */
         ElementFan: {
             /**
              * Format: int32
              * @description Elements that use it, for sure.
              */
-            fanIn: number;
+            fanIn?: number;
             /**
              * Format: int32
              * @description Elements it uses, for sure.
@@ -2222,7 +2222,7 @@ export interface components {
              * Format: int32
              * @description Elements that only may use it.
              */
-            possibleFanIn: number;
+            possibleFanIn?: number;
             /**
              * Format: int32
              * @description Elements it only may use.

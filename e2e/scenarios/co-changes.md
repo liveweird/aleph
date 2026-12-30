@@ -12,7 +12,7 @@
      and nothing found between them.
 2. They open the commits of that pair.
    - *Expected*: the five commits, by the first lines of their messages.
-3. They choose "With unread files", then "All pairs".
+3. They choose "Cannot be told", then "All pairs".
    - *Expected*: the three pairs with `till.yaml`, for which a dependency cannot be told, then all fifteen.
 
 ## Scenario: a file says what it changes together with

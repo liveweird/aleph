@@ -36,6 +36,15 @@ export const JOB_ERROR_LABELS: Record<IndexJobErrorCode, ParseKeys> = {
   PARSER_TIME_LIMIT: "indexing.error.PARSER_TIME_LIMIT",
 };
 
+/** The plugin that reads settings files, which takes a file only up to the first line it does not understand. */
+export const SETTINGS_PLUGIN = "appsettings";
+
+export const isSettingsKind = (kind: string): boolean => kind.startsWith(`${SETTINGS_PLUGIN}.`);
+
+/** The word for a file's state. A settings file with lines that are no setting has no errors of syntax. */
+export const fileStatusLabel = (status: FileStatus, settings: boolean): ParseKeys =>
+  settings && status === "SYNTAX_ERRORS" ? "indexing.fileStatus.PARTLY_READ" : FILE_STATUS_LABELS[status];
+
 export const FILE_STATUS_LABELS: Record<FileStatus, ParseKeys> = {
   INDEXED: "indexing.fileStatus.INDEXED",
   SYNTAX_ERRORS: "indexing.fileStatus.SYNTAX_ERRORS",

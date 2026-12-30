@@ -41,6 +41,10 @@ test "a row says what was measured, each group on its own, and nothing where not
     element.cognitive = .None
     element.cognitive_in_passed = .None
     assert written(element_measures_of(element)) == "{\"fan\":{\"fanIn\":0,\"fanOut\":3,\"possibleFanIn\":1,\"possibleFanOut\":0}}"
+    // What uses it is not followed: what it uses is said alone.
+    element.fan_in = .None
+    element.fan_in_possible = .None
+    assert written(element_measures_of(element)) == "{\"fan\":{\"fanOut\":3,\"possibleFanOut\":0}}"
 }
 
 test "a spread is read in the order of the scores, and its marks are scores that callables have" {
@@ -148,6 +152,15 @@ test "a revision, its elements and one element say what was measured" {
         // It names the rules and holds no score, so it has to be indexed again.
         let _ = sql"INSERT INTO revision_components (revision_id, component, version) VALUES ($revision, 'measures', '1')".exec()?
         assert measures_in(one, token) == "-"
+        // Where every file that was read holds data there is nothing to score, and the answer says so.
+        for n in 0..4 {
+            let path = "a$n.properties"
+            let _ = sql"INSERT INTO files (revision_id, path, blob_oid, bytes, lines, plugin, status) VALUES ($revision, $path, 'b10b', 1, 1, 'appsettings', 'INDEXED')".exec()?
+        }
+        assert measures_in(one, token) == "-"
+        let _ = sql"INSERT INTO files (revision_id, path, blob_oid, bytes, lines, plugin, status) VALUES ($revision, 'b.properties', 'b10b', 1, 1, 'appsettings', 'SYNTAX_ERRORS')".exec()?
+        assert measures_in(one, token) == "{\"rules\":1,\"fanCounted\":false,\"changesCounted\":false,\"reachCounted\":false,\"noCode\":true}"
+        let _ = sql"DELETE FROM files WHERE revision_id = $revision AND plugin = 'appsettings'".exec()?
         // Unless no file was taken by the reading that scores: indexing it again would change nothing.
         let _ = sql"INSERT INTO revision_counts (revision_id, metric, key, value) VALUES ($revision, 'files', 'without_references', 5)".exec()?
         assert measures_in(one, token) == "{\"rules\":1,\"fanCounted\":false,\"changesCounted\":false,\"reachCounted\":false}"

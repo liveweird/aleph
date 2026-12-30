@@ -32,7 +32,10 @@ field stands behind is a link into the type: `log`, `builder()`, `build()` and t
 **Settings (built: `.properties`).** The settings files of Spring, Quarkus and MicroProfile and the keys written in them
 are elements, a File and Values ([plugins.md](plugins.md) "appsettings"). They count like code in the counts of elements,
 files and lines, and they stand under Files and on the code map. They have no complexity and depend on nothing. Who reads
-a key is not followed yet. No value is kept.
+a key is not followed yet. No value is kept. A file's history is that of the whole file, changed where its content did,
+comments and layout included; keys have none of their own. Whether code and a settings file that change together are
+joined cannot be told. A test settings file is test code, and a settings file never makes product code of a module whose
+code is all test code.
 
 Measured on the 55 `.properties` settings files of five projects (2026-12-30): 1,436 keys, all written with `=`, one on
 a continued line. Aleph lists the same keys as `java.util.Properties`.
@@ -543,7 +546,8 @@ depends on. This counts elements, not places: a helper called forty times from o
   that Java's are read) has neither number for any of its elements: nothing could have been found to use them. A package
   or module that holds only such has none; one that also holds another language shows that one's numbers, a lower bound.
 - **Data** (settings files) names nothing, so what it depends on is 0 and not unknown: a file or key of it, and what
-  holds only such, has `fan_out` 0. Who uses it is not followed, so its `fan_in` is NULL. What holds code too shows the
+  holds only such, has `fan_out` 0. Who uses it is not followed, so its `fan_in` is NULL, and the API gives the one
+  number without the other. What holds code too shows the
   code's numbers.
 - **Two languages in one repository** are counted together: a Java class that only Kotlin uses is used. The kind of such
   a dependency is one of the language it is written in, and follows what it reaches and not how it is written.

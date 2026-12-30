@@ -349,4 +349,23 @@ describe("Measures on the overview in a period that holds no change", () => {
     );
     expect(value("Most depended on")).toHaveTextContent("Cart");
   });
+
+  test("says that there is no code to measure where only data was read", () => {
+    stubApi();
+    render({ measures: revisionMeasures({ noCode: true, fanCounted: false, complexity: undefined }) });
+
+    for (const question of ["Hardest to read", "Most depended on", "Reaches furthest"]) {
+      expect(value(question)).toHaveTextContent("There is nothing to measure here: no file of code was read.");
+    }
+    expect(screen.queryByText(/Index again|Complexity was not measured/)).not.toBeInTheDocument();
+  });
+
+  test("names no leader of a question that nothing of the first element's numbers answers", async () => {
+    const measures = elementMeasures({ fan: { fanOut: 0, possibleFanOut: 0 } });
+    stubApi({ elements: () => list([found("app.name", measures)]) });
+    render();
+
+    await waitFor(() => expect(value("Most depended on")).toHaveTextContent("Not measured"));
+    expect(within(value("Most depended on")).queryByRole("link", { name: /app\.name/ })).not.toBeInTheDocument();
+  });
 });

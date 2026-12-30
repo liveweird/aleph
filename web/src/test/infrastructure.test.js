@@ -63,6 +63,10 @@ describe("containers", () => {
     expect(read("Dockerfile")).toMatch(/^USER 10001$/m);
   });
 
+  it("lets the worker leave no core file, which would hold what it read", () => {
+    expect(base.services.worker.ulimits).toEqual({ core: 0 });
+  });
+
   it("bounds the memory of the worker, swap included", () => {
     const { mem_limit, memswap_limit } = base.services.worker;
     expect(mem_limit).toBe("${ALEPH_WORKER_MEMORY:-3g}");

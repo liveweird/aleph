@@ -8,11 +8,12 @@ import { formatCount } from "../utils/format";
 import { CATEGORY_LABELS } from "../utils/graphLabels";
 import {
   ABSTRACTNESS_LABELS,
-  FILE_STATUS_LABELS,
+  fileStatusLabel,
+  isSettingsKind,
   ORIGIN_LABELS,
   VISIBILITY_LABELS,
 } from "../utils/indexLabels";
-import { referencesKnown } from "../utils/measures";
+import { referencesKnown, usedByFollowed } from "../utils/measures";
 import CertainCount from "./CertainCount";
 import CodeText, { CodeLines } from "./CodeText";
 import ElementMeasuresTab from "./ElementMeasuresTab";
@@ -64,7 +65,7 @@ function Properties({ element }: { element: ElementDetail }) {
 function Summary({ element, revision, onOpenElement }: ViewProps) {
   const page = onOpenElement === undefined;
   const { t, i18n } = useTranslation();
-  const { elementKindLabel, usedByFollowed } = useKinds();
+  const { elementKindLabel } = useKinds();
   const bound = revision === undefined ? undefined : revision.dependencies !== undefined;
   const count = (value: number) => formatCount(value, i18n.resolvedLanguage);
   // What the element is written in, where that is not the element itself.
@@ -96,7 +97,7 @@ function Summary({ element, revision, onOpenElement }: ViewProps) {
     },
   ];
   if (element.fileStatus) {
-    facts.push({ label: t("indexing.files.status"), value: t(FILE_STATUS_LABELS[element.fileStatus]) });
+    facts.push({ label: t("indexing.files.status"), value: t(fileStatusLabel(element.fileStatus, isSettingsKind(element.kind))) });
   }
   if (element.modifiers.length > 0) {
     facts.push({
@@ -150,7 +151,7 @@ function Summary({ element, revision, onOpenElement }: ViewProps) {
                 totals={element.usedBy}
                 computed={bound}
                 read={read}
-                followed={usedByFollowed(element.kind)}
+                followed={usedByFollowed(element)}
               />
             ),
           },
@@ -229,7 +230,7 @@ export default function ElementView(props: ViewProps) {
   const lists: ListProps = {
     revisionId,
     elementId: element.id,
-    elementKind: element.kind,
+    followed: usedByFollowed(element),
     onOpenElement,
     bound: revision.dependencies !== undefined,
     read: referencesKnown(element),

@@ -37,14 +37,47 @@ test "bytes that are no UTF-8 are read as Latin-1" {
     assert key_name(control.view_of()) == .None
 }
 
-test "which lines are settings" {
-    // With a dot, anything after the name is enough.
-    assert is_setting("a.b", .Equals, .None) && is_setting("a.b", .Colon, .None) && is_setting("a.b", .Blank, .Some('x'))
-    assert !is_setting("a.b", .Bare, .None)
-    // Without one, it takes `=` and a value.
-    assert is_setting("debug", .Equals, .Some('t'))
-    assert !is_setting("debug", .Equals, .None) && !is_setting("debug", .Colon, .Some('t'))
-    assert !is_setting("debug", .Blank, .Some('t')) && !is_setting("debug", .Bare, .None)
+test "which names a line with `=` makes a setting" {
+    // With a dot, a value is not needed.
+    assert is_setting("a.b", .None) && is_setting("a.b", .Some('x')) && is_setting("debug", .Some('t'))
+    // Without one, a line of an encoded secret could end in `=`.
+    assert !is_setting("debug", .None)
     // A value that starts with a second `=` is the padding of an encoded value.
-    assert !is_setting("a.b", .Equals, .Some('=')) && !is_setting("debug", .Equals, .Some('='))
+    assert !is_setting("a.b", .Some('=')) && !is_setting("debug", .Some('='))
+}
+
+test "a name that holds what looks like a token is none, and neither is a very long one" {
+    // 24 letters and digits in a row are a word, 25 with a digit a token.
+    assert is_setting("app.abcdefghijklmnopqrstuvw1.x", .None)
+    assert !is_setting("app.abcdefghijklmnopqrstuvwx1.x", .None)
+    assert !is_setting("app.1abcdefghijklmnopqrstuvwx", .None)
+    // Without a digit it is taken for words written together.
+    assert is_setting("app.abcdefghijklmnopqrstuvwxyzabcdef", .None)
+    let long = "a"
+    for _ in 0..99 { long.push(".a") }
+    assert long.len() == 199 && is_setting(long, .None)
+    long.push(".a")
+    assert !is_setting(long, .None)
+}
+
+priv fn begins(before: str) -> bool {
+    let raw: [u8] = before
+    begins_a_line(raw)
+}
+
+test "where a line starts, by what stands before it" {
+    for before in ["", "  ", "a=1\n", "a=1\r\n \t", "a=1\r", "a=1\\\\\n", "\n\n"] { assert "$before|${begins(before)}" == "$before|true" }
+    for before in ["x", "a.b=", "a=1\\\n", "a=1\\\r\n  ", "a=1\\\r", "a=1\\\\\\\n"] { assert "$before|${begins(before)}" == "$before|false" }
+    let marked: Vec<u8> = [0xEF, 0xBB, 0xBF]
+    assert begins_a_line(marked.view_of())
+}
+
+priv fn one(written: str) -> bool {
+    let raw: [u8] = written
+    is_one_key(raw)
+}
+
+test "what is one key and no more" {
+    for written in ["a.b", "a\\ b\\:c\\=d", "a\\\n    b", "a\\\r\n\t b", "a\\"] { assert "$written ${one(written)}" == "$written true" }
+    for written in ["a=b", "a:b", "a b", "a\tb", "a\nb", "a\rb", "a\\\\ b"] { assert "$written ${one(written)}" == "$written false" }
 }

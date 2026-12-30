@@ -23,6 +23,13 @@ export function noReferencesRead(revision: Revision): boolean {
  */
 export const referencesKnown = (element: Pick<ElementSummary, "referencesRead">): boolean => element.referencesRead !== false;
 
+/**
+ * Whether what uses the element is followed: where it is not, as for a setting and what holds settings alone, its fan
+ * numbers say what it uses and leave out what uses it. Nothing found using such an element is not none.
+ */
+export const usedByFollowed = ({ measures }: Pick<ElementSummary, "measures">): boolean =>
+  measures?.fan === undefined || measures.fan.fanIn !== undefined;
+
 const withoutGroup = (revision: Revision): Unmeasured =>
   noReferencesRead(revision) ? "NO_REFERENCES" : "NOT_MEASURED";
 
@@ -39,7 +46,8 @@ export const UNMEASURED_LABELS: Record<Unmeasured, ParseKeys> = {
 };
 
 /** What to say of one group of measures that the revision lacks, such as its fan numbers. */
-export const missingGroupLabel = (revision: Revision): ParseKeys => UNMEASURED_LABELS[withoutGroup(revision)];
+export const missingGroupLabel = (revision: Revision): ParseKeys =>
+  revision.measures?.noCode ? "measures.noCode" : UNMEASURED_LABELS[withoutGroup(revision)];
 
 /** Why the history is not all there; undefined where it is, or was never read. */
 export function historyGapLabel(revision: Revision): ParseKeys | undefined {
@@ -50,12 +58,16 @@ export function historyGapLabel(revision: Revision): ParseKeys | undefined {
 /** Why it is not known how often anything changed: the history is not all there, or it was read before Aleph counted. */
 export const missingChangesLabel = (revision: Revision): ParseKeys => historyGapLabel(revision) ?? "measures.indexAgain";
 
+/** What to say where a measured revision has no score of complexity. */
+export const missingComplexityLabel = (revision: Revision): ParseKeys =>
+  revision.measures?.noCode ? "measures.noCode" : "measures.spread.noComplexity";
+
 /** Why nothing in the revision has the measure of a picture; undefined where it was measured. */
 export function missingMeasureLabel(measure: MapMeasure, revision: Revision): ParseKeys | undefined {
   const { measures } = revision;
   const why = unmeasured(revision);
   if (why || !measures) return UNMEASURED_LABELS[why ?? "NOT_MEASURED"];
-  if (measure === "cognitive") return measures.complexity ? undefined : "measures.spread.noComplexity";
+  if (measure === "cognitive") return measures.complexity ? undefined : missingComplexityLabel(revision);
   if (measure === "fanIn") return measures.fanCounted ? undefined : missingGroupLabel(revision);
   if (!measures.changesCounted) return missingChangesLabel(revision);
   if (measure !== "recentReaching") return undefined;

@@ -369,6 +369,14 @@ describe("Elements page with a query", () => {
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
   });
 
+  test("says of settings keys in an answer about what nothing uses that their use is not followed", async () => {
+    const key = elementSummary({ kind: "appsettings.key", category: "VALUE" });
+    stubApi({ check: () => ({ ...clean, absence: true }), query: () => ({ items: [key] }) });
+    renderPage(fragment(QUERY));
+
+    expect(await screen.findByText(/every settings key is in this answer whether or not code uses it/)).toBeInTheDocument();
+  });
+
   test("says that none found is not proof that there is none, and how to leave constructors out", async () => {
     const constructor = elementSummary({ kind: "kotlin.constructor", category: "CALLABLE" });
     const tally = { references: 1500, exact: 0, container: 0, candidate: 0, external: 0, prefix: 0, unresolved: 120, notFound: 0 };

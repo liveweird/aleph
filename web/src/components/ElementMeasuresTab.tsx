@@ -20,8 +20,10 @@ import {
   ROLE_LABELS,
   UNMEASURED_LABELS,
   unmeasured,
+  usedByFollowed,
   unreadFiles,
 } from "../utils/measures";
+import { isSettingsKind } from "../utils/indexLabels";
 import { periodSentence } from "../utils/period";
 import { reachPath } from "../utils/reachLayout";
 import CertainCount from "./CertainCount";
@@ -169,7 +171,13 @@ function Fan({ element, revision, fan }: { element: ElementDetail; revision: Rev
         items={[
           {
             label: t("measures.fan.usedBy"),
-            value: <CertainCount totals={{ exact: fan.fanIn, container: 0, candidate: fan.possibleFanIn }} computed />,
+            value: (
+              <CertainCount
+                totals={{ exact: fan.fanIn ?? 0, container: 0, candidate: fan.possibleFanIn ?? 0 }}
+                computed
+                followed={usedByFollowed(element)}
+              />
+            ),
           },
           {
             label: t("measures.fan.uses"),
@@ -261,7 +269,7 @@ function Changes({
         </Text>
       )}
       <Text size="xs" c="dimmed">
-        {t("measures.changes.rule")}
+        {t(usedByFollowed(element) ? "measures.changes.rule" : "measures.changes.settingsRule")}
       </Text>
       {changes.total > 0 && (
         <CommitsToggle
@@ -275,6 +283,14 @@ function Changes({
       )}
     </>
   );
+}
+
+/** Why an element of a revision that was measured does not say how often it changed. */
+function missingChanges(element: ElementDetail, revision: Revision) {
+  if (!revision.measures?.changesCounted) return missingChangesLabel(revision);
+  // A settings file has its history as a whole, and its keys none of their own.
+  const key = element.category === "VALUE" && !usedByFollowed(element);
+  return key ? "measures.changes.keysNotFollowed" : "measures.changes.noBeginning";
 }
 
 /**
@@ -317,7 +333,7 @@ export default function ElementMeasuresTab({
     <Stack gap="lg">
       {element.fileStatus === "SYNTAX_ERRORS" && (
         <Alert color="gray" variant="light">
-          {t("measures.drawer.syntaxErrors")}
+          {t(isSettingsKind(element.kind) ? "measures.drawer.settingsNotTaken" : "measures.drawer.syntaxErrors")}
         </Alert>
       )}
       {holdsNoCode(element.category) && unread > 0 && (
@@ -340,9 +356,7 @@ export default function ElementMeasuresTab({
             onOpenElement={onOpenElement}
           />
         ) : (
-          <NotComputed>
-            {t(revision.measures?.changesCounted ? "measures.changes.noBeginning" : missingChangesLabel(revision))}
-          </NotComputed>
+          <NotComputed>{t(missingChanges(element, revision))}</NotComputed>
         )}
       </Part>
       {together}

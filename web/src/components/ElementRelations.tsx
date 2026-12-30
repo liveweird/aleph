@@ -13,7 +13,7 @@ import { useKinds } from "../hooks/useKinds";
 import { useShownExternal } from "../hooks/useShownExternal";
 import { formatCount } from "../utils/format";
 import { UNRESOLVED_LABELS } from "../utils/indexLabels";
-import { referencesKnown } from "../utils/measures";
+import { referencesKnown, usedByFollowed } from "../utils/measures";
 import CertainCount from "./CertainCount";
 import CertaintyBadge from "./CertaintyBadge";
 import CodeText from "./CodeText";
@@ -27,7 +27,8 @@ import SourcePlace, { PlaceLink } from "./SourcePlace";
 export interface ListProps {
   revisionId: number;
   elementId: number;
-  elementKind: string;
+  /** False where what uses the element is not followed: a list with nothing in it is then not none. */
+  followed: boolean;
   /** What a plain click on a name does in the panel; on the element's page a name is followed (`ElementLink`). */
   onOpenElement?: (elementId: number) => void;
   /** Whether names were bound for this revision; without that there is nothing to count, which is not none. */
@@ -41,7 +42,7 @@ export interface ListProps {
 export function Dependencies({
   revisionId,
   elementId,
-  elementKind,
+  followed,
   onOpenElement,
   bound,
   read,
@@ -49,7 +50,7 @@ export function Dependencies({
   direction,
 }: ListProps & { direction: "OUTGOING" | "INCOMING" }) {
   const { t, i18n } = useTranslation();
-  const { elementKindLabel, dependencyKindLabel, usedByFollowed } = useKinds();
+  const { elementKindLabel, dependencyKindLabel } = useKinds();
   const [shown, setShown] = useShownExternal();
   if (!bound) return <NotComputed>{t("elements.drawer.dependenciesNotComputed")}</NotComputed>;
   const outgoing = direction === "OUTGOING";
@@ -69,7 +70,7 @@ export function Dependencies({
   );
   const nothingOutgoing = read ? "elements.drawer.dependsOnNothing" : "elements.drawer.referencesNotRead";
   // What uses it is mostly written in files of the same language, whose references were then often not read either.
-  const nothingFound = usedByFollowed(elementKind) ? "elements.drawer.usedByNothing" : "elements.drawer.usedByNotFollowed";
+  const nothingFound = followed ? "elements.drawer.usedByNothing" : "elements.drawer.usedByNotFollowed";
   const nothingIncoming = read ? nothingFound : "elements.drawer.usedByNotKnown";
   return (
     <PagedList<ElementDependency, ElementDependencyPage>
@@ -172,7 +173,7 @@ export function Unresolved({ revisionId, elementId, onOpenElement, bound, read }
 /** The direct children of an element. A file among them has its way into the source control beside it. */
 export function Contains({ revisionId, elementId, onOpenElement, bound }: ListProps) {
   const { t } = useTranslation();
-  const { elementKindLabel, usedByFollowed } = useKinds();
+  const { elementKindLabel } = useKinds();
   return (
     <PagedList<ElementSummary>
       label={t("elements.drawer.contains")}
@@ -197,7 +198,7 @@ export function Contains({ revisionId, elementId, onOpenElement, bound }: ListPr
                 totals={row.usedBy}
                 computed={bound}
                 read={referencesKnown(row)}
-                followed={usedByFollowed(row.kind)}
+                followed={usedByFollowed(row)}
               />
             </Text>
             <Text size="xs">

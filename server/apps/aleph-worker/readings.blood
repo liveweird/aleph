@@ -8,7 +8,7 @@ namespace aleph_worker
 ///
 /// The keys of the pieces are those a plugin gives its declarations, so a plugin that names one differently
 /// asks for it too: otherwise the elements of a new revision are not found among the pieces.
-pub const HISTORY_RULES: i64 = 4
+pub const HISTORY_RULES: i64 = 5
 
 /// The commits read together, and the changes that are enough for one round.
 priv const READ_COMMITS: i64 = 100
@@ -147,6 +147,7 @@ pub fn Duty.read_commits(mut duty: Duty, signals: std.sys.SignalWatcher, mut run
             in_time(until)?
             let next = duty.compare(signals, mut running, mut opened, mut batch, mut prints, first, until)?
             for i in first..next {
+                if batch[i].whole { add_data_files(mut batch[i], readers) }
                 if stored + batch[i].pieces.len() > running.limits.piece_changes {
                     batch[i].whole = false
                     batch[i].pieces = []
@@ -290,6 +291,40 @@ priv fn plan_reading(mut reading: Reading, readers: Vec<aleph.core.SourceReader>
             }
         }
         if found is .Some(known) { reading.pairs.push(pair_read_by(readers[known], at, at, .None, after)) }
+    }
+}
+
+priv fn holds_data_at(readers: Vec<aleph.core.SourceReader>, plugins: Vec<aleph.core.Plugin>, path: str) -> bool {
+    let .Some(found) = aleph.core.reader_for(readers, path) else { return false }
+    aleph.core.holds_data(plugins.view_of(), readers[found].plugin)
+}
+
+/// A file of data is compared with nothing: it changed where its content did, comments and all, and the
+/// whole file is the only piece of it.
+priv fn add_data_files(mut reading: Reading, readers: Vec<aleph.core.SourceReader>) {
+    let plugins = aleph.plugins.all()
+    // Where each new file of data came from, by its place, and the old ones that moved.
+    let sources: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    let taken: std.BTreeSet<u64> = std.BTreeSet.new()
+    for pair in reading.moved {
+        if !holds_data_at(readers, plugins, reading.changes[pair.from].path) || !holds_data_at(readers, plugins, reading.changes[pair.to].path) { continue }
+        sources.insert(pair.to, pair.from)
+        let _ = taken.insert(pair.from)
+    }
+    for at in 0..reading.changes.len() {
+        if reading.changes[at].entry != "FILE" || !holds_data_at(readers, plugins, reading.changes[at].path) { continue }
+        let file = reading.changes[at].path_id
+        let after = reading.changes[at].after_oid.clone()
+        if sources.get_cloned(at) is .Some(place) {
+            let changed = reading.changes[place].before_oid.clone() != after
+            reading.pieces.push(aleph.core.PieceChange { file, key: "", fate: .Moved, from: .Some((reading.changes[place].path_id, "")), changed })
+        } else if reading.changes[at].kind == "DELETED" {
+            if !taken.contains(at) { reading.pieces.push(aleph.core.PieceChange { file, key: "", fate: .Removed, from: .None, changed: false }) }
+        } else if reading.changes[at].kind == "ADDED" {
+            reading.pieces.push(aleph.core.PieceChange { file, key: "", fate: .Added, from: .None, changed: false })
+        } else if reading.changes[at].before_oid.clone() != after {
+            reading.pieces.push(aleph.core.PieceChange { file, key: "", fate: .Modified, from: .None, changed: true })
+        }
     }
 }
 

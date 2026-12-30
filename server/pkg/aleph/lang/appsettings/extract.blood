@@ -1,5 +1,9 @@
 /// The settings one file declares, read from its syntax tree: the name of each and where it stands.
 /// Of a value only its first byte is looked at, to tell a setting from a line of an encoded secret.
+///
+/// The tool reads text somebody hostile may have written, so what it says is a key is checked against
+/// the file's own bytes. And after the first line that is no setting nothing more of the file is taken:
+/// what follows may be the rest of a value.
 namespace aleph.lang.appsettings
 
 /// Reads the settings of a file. A file the tool did not parse has none, and its status says so.
@@ -10,37 +14,44 @@ pub fn extract(
     let status = tree.status
     let unit = aleph.core.SourceTree.new(move source, move tree)?
     let declarations: Vec<aleph.core.Declaration> = []
+    let not_understood: u64 = 0
     for node in unit.children(0) {
         if !(symbols.node(unit.symbol(node)) is .Property) { continue }
-        if setting_of(symbols, unit, node) is .Some(found) { declarations.push(found) }
+        if not_understood == 0 && setting_of(symbols, unit, node) is .Some(found) {
+            declarations.push(found)
+        } else {
+            not_understood += 1
+        }
     }
     aleph.core.FileFacts {
         path: path.clone(), file_kind: FILE_KIND, declared_namespace: "", imports: [], declarations,
-        lines: unit.lines(), origin: .Written, status,
+        lines: unit.lines(), origin: .Written,
+        status: if not_understood > 0 && status is .Parsed { .Faulty } else { status },
+        not_understood,
     }
 }
 
 priv fn setting_of(symbols: Symbols, unit: aleph.core.SourceTree, node: u64) -> Option<aleph.core.Declaration> {
-    let name: Option<str> = .None
-    let written: Written = .Bare
+    let key: Option<u64> = .None
+    let equals = false
     let first: Option<u8> = .None
     for part in unit.children(node) {
         match symbols.node(unit.symbol(part)) {
-            .Key => name = key_name(unit.bytes(part)),
-            .Equals => written = .Equals,
-            .Colon => written = .Colon,
+            .Key => key = .Some(part),
+            .Equals => equals = std.bytes.eq(unit.bytes(part), "="),
             .Value => {
-                if written == .Bare { written = .Blank }
                 let value = unit.bytes(part)
                 if value.len() > 0 { first = .Some(value[0]) }
             },
-            .Property | .Other => {},
+            .Colon | .Property | .Other => {},
         }
     }
-    let found = name?
-    if !is_setting(found, written, first) { return .None }
+    let at = key?
+    if !equals || !begins_a_line(unit.ahead(at)) || !is_one_key(unit.bytes(at)) { return .None }
+    let name = key_name(unit.bytes(at))?
+    if !is_setting(name, first) { return .None }
     .Some(aleph.core.Declaration {
-        kind: KEY_KIND, parent: .None, name: found, signature: aleph.core.Signature.none(), modifiers: [],
+        kind: KEY_KIND, parent: .None, name, signature: aleph.core.Signature.none(), modifiers: [],
         properties: aleph.core.Properties {}, origin: .Written, line_start: unit.first_line(node),
         line_end: unit.last_line(node),
     })

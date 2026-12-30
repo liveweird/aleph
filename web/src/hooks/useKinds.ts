@@ -9,8 +9,6 @@ export function useKinds() {
     dependencyKinds: data?.dependencyKinds,
     isLoading,
     elementKindLabel: (id: string) => data?.elementKinds.find((kind) => kind.kind === id)?.label ?? id,
-    // Nothing found using an element of a kind that is not followed yet is not none.
-    usedByFollowed: (id: string) => data?.elementKinds.find((kind) => kind.kind === id)?.usedByFollowed !== false,
     dependencyKindLabel: (id: string) => data?.dependencyKinds.find((kind) => kind.kind === id)?.label ?? id,
   };
 }

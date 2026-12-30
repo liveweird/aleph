@@ -146,12 +146,17 @@ describe("Element drawer", () => {
   test("does not say that nothing uses an element whose use is not followed", async () => {
     const none = { exact: 0, container: 0, candidate: 0 };
     const setting = { kind: "appsettings.key", category: "VALUE" as const, dependsOn: none, usedBy: none, unresolved: 0 };
-    const kind = { kind: "appsettings.key", plugin: "appsettings", label: "key", category: "VALUE" as const, external: false };
-    const kinds = { ...kindList, elementKinds: [...kindList.elementKinds, { ...kind, usedByFollowed: false }] };
+    // What the element uses is known and what uses it is not: its fan numbers leave that out.
+    const fan = { fanOut: 0, possibleFanOut: 0 };
     stubApi({
-      kinds,
-      element: () => jsonResponse(200, { ...elementDetail(), ...setting, referencesRead: true }),
-      children: page([elementSummary({ ...setting, id: 8, name: "app.name" })]),
+      element: () =>
+        jsonResponse(200, {
+          ...elementDetail(),
+          ...setting,
+          referencesRead: true,
+          measures: { fan: { ...fan, level: "MEMBER" } },
+        }),
+      children: page([elementSummary({ ...setting, id: 8, name: "app.name", measures: { fan } })]),
     });
     const user = userEvent.setup();
     renderWithProviders(<Page />);

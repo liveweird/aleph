@@ -58,10 +58,10 @@ does, but the two mean opposite things. There is nothing to read in data, so not
 - `files.references_read` is true for its files, so no page says that their dependencies were not read, and the worker
   does not read them a second time.
 - An element that holds only data depends on nothing: its `fan_out` is 0. Who uses it is not known: `fan_in` is NULL,
-  and the list of kinds says `usedByFollowed: false`, so that the web app shows "not followed" where a count of 0 would
-  read as "nothing uses it".
-- The worker stores no content id for such a file (`files.blob_oid` is empty). A hash of a file that holds a password
-  lets a guess of it be checked.
+  and the API gives `fanOut` without `fanIn`, from which the web app says "not followed" where a count of 0 would read as
+  "nothing uses it". This holds for a package or module that holds only data too.
+- Its history is that of whole files, and a pair of it with code that changes with it "cannot be told" apart.
+- A data file that is no test makes no product code of a module whose code is all test code.
 - The JVM platform puts such a file under `src/<name>/resources` into the source set `<name>`.
 
 The worker runs one tool for each grammar and stores its version as `parser.<grammar>`. It gives the grammar's name to
@@ -142,7 +142,10 @@ plugins that share a root, so `java.module` and `rust.module` may differ. The re
 
 - Plugin ids and kind ids are unique, and a kind id starts with its plugin's id.
 - A version is at least 1.
-- No two plugins claim one file extension, and only a language claims any.
+- No two plugins claim one file extension, and only a language claims any. That is so even where their `file_names`
+  differ: two plugins cannot share `.properties`.
+- A plugin with `file_names` claims an extension, and no name is empty or has a `*` anywhere but at its end.
+- A plugin with `data_only` declares no dependency kind and no construct of a flow.
 - With dialects, a dialect takes only extensions its plugin claims, and each of those has exactly one dialect. No two
   readers of any plugins share a tool or a grammar name.
 - A word for a kind has one category, within the limits above.
@@ -188,7 +191,8 @@ and its **read status**.
 
 A file that was not read (`timeout`, `too_deep`, `too_large`, `too_many_nodes`, `failed`) has no declarations, and
 so does a file that declares nothing. The status tells them apart, on the facts and on the file's element (`read`), and
-`errors` says that some text was not understood. History never reads a file that was not read as everything deleted.
+`errors` says that some text was not understood.
+`not_understood` counts the lines that the language itself did not take, where the tool had nothing against them. History never reads a file that was not read as everything deleted.
 
 A **declaration** has a kind, the declaration around it (an earlier one, or the file), a name (empty when anonymous), a
 signature (type parameters and their bounds, receiver, context parameters, parameters with type, default and variadic,
@@ -1148,21 +1152,42 @@ It declares no dependency kind and sets `data_only`.
 kept. A key that a file writes twice is two elements. Its lines are those of the property.
 
 **No value is kept.** The parser tool writes where a key, a separator and a value stand, never their text. The language
-reads the bytes of the key, the kind of the separator and whether the value starts with `=`. No value is in a name, a
-signature, a note, a log line or a hash, and the file has no content id.
+reads the bytes of the key, the byte under the separator and whether the value starts with `=`. No value is in a name, a
+signature, a note or a log line. Git's id of the whole file is stored as for every file, and is a hash of it
+([security.md](security.md) "Settings files").
 
-**What is no key** (`lang/appsettings/names.blood`). A line of a value that lost the backslash before it is read as a
+**What is a setting** (`lang/appsettings/names.blood`). A line of a value that lost the backslash before it is read as a
 line of its own, so a part of a secret can look like a key. A line is a setting only where:
 
+- the separator is `=`. The forms with `:` or a blank, which the format also allows, are refused;
 - the name holds a letter, and only letters, digits, characters outside ASCII that can be seen, blanks, and
   `. - _ [ ] % , " ' / * $ :`;
-- a name with a dot has a separator after it, so a lone word or token is none;
-- a name without a dot has `=` and a value;
-- the value does not start with `=`, as the padding of base64 does.
+- a name without a dot has a value;
+- the value does not start with `=`, as the padding of base64 does;
+- the name is at most 200 characters and holds no unbroken run of more than 24 letters and digits with a digit in it, as
+  a token does.
 
-What is refused is left out and not counted anywhere. This is a guard and no proof: a line of a broken secret such as
-`first.last:rest` or `word=rest` still reads as a key, and its first part is stored as a name. A file that names keys
-after secrets (a map keyed by a token) stores those names.
+The worker does not take the tool's word for where a key is, since a file that has taken the parser over chooses it: only
+blanks may stand between the key and the start of its line, the line before may not end in an odd number of backslashes,
+the key's bytes may hold no `=`, `:`, blank or end of line but after a backslash, and the byte under the separator must be
+`=`.
+
+**After the first line that is no setting nothing more of the file is taken,** since what follows may be the rest of a
+value. The file stays an element. Its state is `SYNTAX_ERRORS`, which the pages call "Read in part", and
+`files.syntax_errors` counts the entries that were not taken (`FileFacts.not_understood`). No page names or quotes a
+line. None of the 1,436 keys of the measured projects is refused.
+
+**What is left.** This is a guard and no proof. These are written as settings are written, and their names are stored
+(`testdata/properties/corpus/remaining.properties` holds them to the word):
+
+- the line right after a `key=` with an empty value: `Tr0ub4dor=3xyz` gives `Tr0ub4dor`, `abc.def=` gives `abc.def`;
+- a line pasted from an ini file: `Password=hunter2` gives `Password`;
+- a key that holds a secret by design, such as a map keyed by a token, where no run of its letters and digits is long;
+- a short part of an encoded secret, or one broken by characters such as `/`, that ends in `=` and more.
+
+**Its history** is that of whole files. A file of data is compared with nothing: it changed where its content did,
+comments and layout included, and the whole file is the only piece of it (`apps/aleph-worker/readings.blood`,
+`add_data_files`). Keys have no history of their own.
 
 ### `rust`: test data only, its own root
 
