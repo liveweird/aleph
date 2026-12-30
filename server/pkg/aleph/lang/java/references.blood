@@ -153,6 +153,8 @@ priv struct Build {
     lombok: std.BTreeSet<str>,
     not_lombok: std.BTreeSet<str>,
     lombok_wildcard: bool,
+    /// The node and the declaration of every type, for what is made for them (`fill_made`).
+    type_nodes: Vec<(u64, u64)>,
 }
 
 priv fn empty_references(nodes: u64, facts: aleph.core.FileFacts) -> Build {
@@ -165,6 +167,7 @@ priv fn empty_references(nodes: u64, facts: aleph.core.FileFacts) -> Build {
         flows: std.BTreeMap.new(),
         lost: std.BTreeSet.new(), subjects: [], group_patterns: [], group_marks: [], superclasses: std.BTreeMap.new(),
         writes: std.BTreeMap.new(), annotations: [], lombok: std.BTreeSet.new(), not_lombok: std.BTreeSet.new(), lombok_wildcard: false,
+        type_nodes: [],
     }
     b.term_of.reserve(nodes)
     b.type_of.reserve(nodes)
@@ -845,6 +848,8 @@ fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: aleph.c
             stack.push(job(annotation.0, annotation.1, .Enter))
         }
     }
+    // Where the grammar could not take a part of the file, a method may be written that is not seen.
+    if facts.status == .Parsed { fill_made(unit, nodes, mut b) }
     facts.shapes = std.mem.take(mut b.shapes)
     facts.types = std.mem.take(mut b.types)
     facts.terms = std.mem.take(mut b.terms)
@@ -1144,6 +1149,7 @@ priv fn enter_type(
         }
     }
     note_unwritten(unit, mut b, node, .Some(declared))
+    b.type_nodes.push((node, declared))
     let jobs: Vec<Job> = []
     for c in unit.children(node) {
         match unit.node(c) {

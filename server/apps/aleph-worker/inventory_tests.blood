@@ -112,13 +112,14 @@ test "too many files or entries fail the listing as a whole" {
 test "a link and a submodule are rows that nobody reads, and project files are set apart" {
     provide { std.sys.SystemFs, std.sys.SystemProcess } {
         let (_, path) = fresh()?
-        sh(path, "printf 'x' > build.gradle.kts; mkdir app; printf 'x' > app/settings.gradle; ln -s A.kt Link.kt; ln -s A.kt pom.xml; git add -A; git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),vendor; git commit -qm more")?
+        sh(path, "printf 'x' > build.gradle.kts; mkdir app; printf 'x' > app/settings.gradle; ln -s A.kt Link.kt; ln -s A.kt pom.xml; ln -s A.kt app/lombok.config; printf 'x' > lombok.config; git add -A; git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),vendor; git commit -qm more")?
         let listing = listed(path, Limits.standard())?
         let project: Vec<str> = []
-        for entry in listing.project { project.push(entry.path.clone()) }
+        for entry in listing.project { project.push("${entry.path} ${entry.is_link}") }
         project.sort()
-        // A link is read by nobody, whatever its name says.
-        assert project == ["app/settings.gradle", "build.gradle.kts"]
+        // A link is read by nobody, whatever its name says. One stays among the project files only where
+        // it matters that it is there.
+        assert project == ["app/lombok.config true", "app/settings.gradle false", "build.gradle.kts false", "lombok.config false"]
         assert listing.sources() == 2
         for found in listing.found {
             if found.kind is .Source { continue }

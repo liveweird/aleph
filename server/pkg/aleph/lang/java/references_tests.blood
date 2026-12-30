@@ -492,6 +492,156 @@ test "calls of what is not written are read as any other" {
     }
 }
 
+/// For each type that has members nobody wrote: whether all of them are told, the names that may be
+/// made, and a row for each that is: its name and what it takes, what it does to which declaration,
+/// who sees it and what it gives.
+priv fn made_rows(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..facts.shapes.len() {
+        if !facts.shapes[i].has_unwritten_members { continue }
+        let name = facts.declarations[i].name.clone()
+        if facts.shapes[i].lists_unwritten {
+            out.push("$name: told, perhaps ${std.text.join(facts.shapes[i].made_perhaps.clone(), " ")}")
+        } else {
+            out.push("$name: not told")
+        }
+        for made in facts.shapes[i].made {
+            let taken: Vec<str> = []
+            for p in made.parameters { taken.push(type_text(facts, p, 0)) }
+            let way = "${made.way}".replace("MadeWay.", "")
+            let of = if made.of is .Some(d) { " ${facts.declarations[d].name}" } else { "" }
+            let who = "${made.visibility}".replace("Visibility.", "")
+            let on_type = if made.is_static { " static" } else { "" }
+            let within = if made.within is .Some(t) { "${facts.shapes[i].made_types[t].name}." } else { "" }
+            let gives = if made.result is .Made(t) {
+                " : ${facts.shapes[i].made_types[t].name}"
+            } else if made.result is .Written(t) {
+                " : ${type_text(facts, t, 0)}"
+            } else if made.result is .Owner {
+                " : owner"
+            } else if made.result is .OfDeclaration {
+                " : its"
+            } else {
+                ""
+            }
+            out.push("  $within${made.name}(${std.text.join(taken, ",")}) $way$of $who$on_type$gives ${made.by}")
+        }
+        for made in facts.shapes[i].made_types {
+            let open = if made.has_more { " and more" } else { "" }
+            out.push("  class ${made.name}$open ${made.by}")
+        }
+        for made in facts.shapes[i].made_constructors {
+            let who = "${made.visibility}".replace("Visibility.", "")
+            out.push("  new(${made.count}) $who ${made.by}")
+        }
+    }
+    out
+}
+
+test "what Lombok writes for a type is told where its text decides it, and nowhere else" {
+    provide { std.sys.SystemFs } {
+        // Held against the members that Lombok 1.18.48 compiles from the file.
+        assert made_rows(named_as("names_made", 0)?) == [
+            "Parcel: told, perhaps toString equals hashCode canEqual",
+            "  getId() Reads id Public : its @Data",
+            "  getNote() Reads note Public : its @Data",
+            "  isSealed() Reads sealed Public : its @Data",
+            "  isHeld() Reads isHeld Public : its @Data",
+            "  getChecked() Reads checked Public : its @Data",
+            "  getSizes() Reads sizes Public : its @Data",
+            "  getWeight() Reads weight Public : its @Data",
+            "  getHeight() Reads height Public : its @Data",
+            "  getOwner() Reads owner Public : its @Data",
+            "  getDepot() Reads depot Subtypes : its @Getter",
+            "  getHistory() Reads history Public : its @Getter",
+            "  setLabel(String) Writes label Public @Data",
+            "  setNote(String) Writes note Public @Data",
+            "  setSealed(boolean) Writes sealed Public @Data",
+            "  setHeld(boolean) Writes isHeld Public @Data",
+            "  setSizes(int[][]) Writes sizes Public @Data",
+            "  setDepot(String) Writes depot Public @Data",
+            "  setOwner(String) Writes owner Public @Data",
+            "  withOwner(String) Writes owner Public : owner @With",
+            "  new(0) Public @NoArgsConstructor",
+            "  new(11) Public @AllArgsConstructor",
+            "Slot: told, perhaps ",
+            "  getRow() Reads row Public : its @Getter",
+            "  getTaken() Reads taken Namespace static : its @Getter",
+            "  setRow(String) Writes row Private @Setter",
+            "Twins: told, perhaps ",
+            "  getURL() Reads URL Public : its @Getter",
+            "  isDone() Reads done Public : its @Getter",
+            "Price: told, perhaps toString equals hashCode canEqual",
+            "  getAmount() Reads amount Public : its @Value",
+            "  getCurrency() Reads currency Public : its @Value",
+            "  isNet() Reads isNet Public : its @Value",
+            "  withNet(boolean) Writes isNet Public : owner @With",
+            "  new(2) Public @Value",
+            "Courier: told, perhaps ",
+            "  log() Inside Private static : java.util.logging.Logger @Log",
+            "Diary: told, perhaps ",
+            "Speed: told, perhaps ",
+            "  getLevel() Reads level Public : its @Getter",
+            "Note: told, perhaps ",
+            "  log() Inside Private static : java.util.logging.Logger @Log",
+            "Stamp: not told",
+            "Order: told, perhaps toString",
+            "  getCode() Reads code Public : its @Getter",
+            "  OrderBuilder.code(String) Writes code Public : OrderBuilder @Builder",
+            "  OrderBuilder.build() Inside Public : owner @Builder",
+            "  OrderBuilder.toString() Inside Public : java.lang.String @Builder",
+            "  builder() Inside Public static : OrderBuilder @Builder",
+            "  toBuilder() Inside Public : OrderBuilder @Builder",
+            "  class OrderBuilder @Builder",
+            "  new(1) Namespace @Builder",
+            "Route: not told",
+            "  class RouteBuilder and more @Builder",
+            "Pair: told, perhaps of",
+            "  getLeft() Reads left Public : its @Getter",
+            "Fluent: not told",
+            "Tolerant: not told",
+            "Within: not told",
+            "Nested: told, perhaps ",
+            "  getName() Reads name Public : its @Getter",
+            "Kept: told, perhaps toString equals hashCode canEqual",
+            "  getId() Reads id Public : its @Data",
+            "  getLabel() Reads label Public : its @Data",
+            "  setName(String) Writes name Public @Data",
+            "  setLabel(String) Writes label Public @Data",
+            "  new(0) Public @Data",
+            "Book: told, perhaps ",
+            "  getTitle() Reads title Public : its @Getter",
+        ]
+        // Under a whole package of it the others' annotations of the same names are told apart, and one
+        // that renames or adds in a way of its own takes the type back.
+        assert made_rows(named_as("names_made_imports", 0)?) == [
+            "Wild: told, perhaps toString equals hashCode canEqual",
+            "  getCode() Reads code Public : its @Data",
+            "  setCode(String) Writes code Public @Data",
+            "  new(0) Public @Data",
+            "Chained: not told",
+            "Tolerated: not told",
+        ]
+        assert made_rows(named_as("names_made_broken", 0)?) == ["Broken: not told"]
+        assert made_rows(named_as("names_made_around", 0)?) == [
+            "Shelf: not told",
+            "Box: not told",
+            "Lid: not told",
+            "User: not told",
+            "Card: told, perhaps ",
+            "  getNumber() Reads number Public : its @Getter",
+            "Crate: told, perhaps ",
+            "  getLabel() Reads label Public : its @Getter",
+        ]
+        // Of a repository without it nothing is told.
+        for name in ["names_records_enums", "names_jdk", "names_forms", "names_members"] {
+            for shape in named_as(name, 0)?.shapes {
+                assert !shape.lists_unwritten && shape.made.len() == 0 && shape.made_perhaps.len() == 0
+            }
+        }
+    }
+}
+
 test "a name that cannot be followed is still there" {
     provide { std.sys.SystemFs } {
         assert reference_rows(named_as("names_gaps", 0)?) == [
@@ -1278,5 +1428,167 @@ test "a method that is named may read or assign a property of another language, 
             if across.read_as_value { elements.push(annotations.declarations[i].name.clone()) }
         }
         assert elements == ["value", "methods", "limit", "handlers", "strict"]
+    }
+}
+
+test "a builder and the constructors are told as Lombok writes them" {
+    provide { std.sys.SystemFs } {
+        // Held against the members that Lombok 1.18.48 compiles from the file, which has more where
+        // nothing is told: of a generic type, of one with a builder class of its own, of a builder of a
+        // constructor, of a field of many items and beside a `@NotNull` of the file.
+        assert made_rows(named_as("names_built", 0)?) == [
+            "Invoice: told, perhaps toString equals hashCode canEqual",
+            "  getNumber() Reads number Public : its @Data",
+            "  getKind() Reads kind Public : its @Data",
+            "  getCurrency() Reads currency Public : its @Data",
+            "  setNumber(String) Writes number Public @Data",
+            "  InvoiceBuilder.number(String) Writes number Public : InvoiceBuilder @Builder",
+            "  InvoiceBuilder.currency(String) Writes currency Public : InvoiceBuilder @Builder",
+            "  InvoiceBuilder.build() Inside Public : owner @Builder",
+            "  InvoiceBuilder.toString() Inside Public : java.lang.String @Builder",
+            "  builder() Inside Public static : InvoiceBuilder @Builder",
+            "  class InvoiceBuilder @Builder",
+            "  new(2) Namespace @Builder",
+            "Parcel: told, perhaps ",
+            "  ParcelBuilder.build(String) Writes build Public : ParcelBuilder @Builder",
+            "  ParcelBuilder.isHeld(boolean) Writes isHeld Public : ParcelBuilder @Builder",
+            "  ParcelBuilder.builder(String) Writes builder Public : ParcelBuilder @Builder",
+            "  ParcelBuilder.build() Inside Public : owner @Builder",
+            "  ParcelBuilder.toString() Inside Public : java.lang.String @Builder",
+            "  toBuilder() Inside Public : ParcelBuilder @Builder",
+            "  class ParcelBuilder @Builder",
+            "  new(3) Namespace @Builder",
+            "Amount: told, perhaps toString equals hashCode canEqual",
+            "  getCurrency() Reads currency Public : its @Value",
+            "  getCents() Reads cents Public : its @Value",
+            "  getUnit() Reads unit Public : its @Value",
+            "  AmountBuilder.currency(String) Writes currency Public : AmountBuilder @Builder",
+            "  AmountBuilder.unit(String) Writes unit Public : AmountBuilder @Builder",
+            "  AmountBuilder.build() Inside Public : owner @Builder",
+            "  AmountBuilder.toString() Inside Public : java.lang.String @Builder",
+            "  builder() Inside Public static : AmountBuilder @Builder",
+            "  class AmountBuilder @Builder",
+            "  new(2) Namespace @Builder",
+            "Entry: told, perhaps ",
+            "  EntryBuilder.key(String) Writes key Public : EntryBuilder @Builder",
+            "  EntryBuilder.build() Inside Public : owner @Builder",
+            "  EntryBuilder.toString() Inside Public : java.lang.String @Builder",
+            "  builder() Inside Public static : EntryBuilder @Builder",
+            "  class EntryBuilder @Builder",
+            "Range: told, perhaps ",
+            "  RangeBuilder.from(int) Writes from Public : RangeBuilder @Builder",
+            "  RangeBuilder.to(int) Writes to Public : RangeBuilder @Builder",
+            "  RangeBuilder.build() Inside Public : owner @Builder",
+            "  RangeBuilder.toString() Inside Public : java.lang.String @Builder",
+            "  builder() Inside Public static : RangeBuilder @Builder",
+            "  toBuilder() Inside Public : RangeBuilder @Builder",
+            "  class RangeBuilder @Builder",
+            "Boxed: told, perhaps builder toBuilder",
+            "  class BoxedBuilder and more @Builder",
+            "Listed: told, perhaps ",
+            "  ListedBuilder.build() Inside Public : owner @Builder",
+            "  ListedBuilder.toString() Inside Public : java.lang.String @Builder",
+            "  builder() Inside Public static : ListedBuilder @Builder",
+            "  class ListedBuilder and more @Builder",
+            "  new(2) Namespace @Builder",
+            "Kept: told, perhaps builder toBuilder",
+            "KeptBuilder: not told",
+            "Fixed: told, perhaps ",
+            "  FixedBuilder.at(String) Writes at Public : FixedBuilder @Builder",
+            "  FixedBuilder.build() Inside Public : owner @Builder",
+            "  FixedBuilder.toString() Inside Public : java.lang.String @Builder",
+            "  builder() Inside Public static : FixedBuilder @Builder",
+            "  class FixedBuilder @Builder",
+            "  new(1) Namespace @Builder",
+            "Made: told, perhaps builder toBuilder",
+            "  class MadeBuilder and more @Builder",
+            "Required: told, perhaps toString equals hashCode canEqual",
+            "  getId() Reads id Public : its @Data",
+            "  getOwner() Reads owner Public : its @Data",
+            "  getPreset() Reads preset Public : its @Data",
+            "  getNote() Reads note Public : its @Data",
+            "  setOwner(String) Writes owner Public @Data",
+            "  setPreset(String) Writes preset Public @Data",
+            "  setNote(String) Writes note Public @Data",
+            "  new(2) Public @Data",
+            "Unsure: told, perhaps toString equals hashCode canEqual",
+            "  getId() Reads id Public : its @Data",
+            "  getOwner() Reads owner Public : its @Data",
+            "  setOwner(String) Writes owner Public @Data",
+            "Given: told, perhaps toString equals hashCode canEqual",
+            "  getId() Reads id Public : its @Data",
+            "  setId(String) Writes id Public @Data",
+            "Three: told, perhaps ",
+            "  new(0) Private @NoArgsConstructor",
+            "  new(3) Namespace @AllArgsConstructor",
+            "  new(2) Public @RequiredArgsConstructor",
+            "Later: told, perhaps ",
+            "  getStamp() Reads stamp Public : its @Getter",
+            "Stamped: told, perhaps withStamp",
+            "  StampedBuilder.stamp(String) Writes stamp Public : StampedBuilder @Builder",
+            "  StampedBuilder.build() Inside Public : owner @Builder",
+            "  StampedBuilder.toString() Inside Public : java.lang.String @Builder",
+            "  builder() Inside Public static : StampedBuilder @Builder",
+            "  class StampedBuilder @Builder",
+        ]
+    }
+}
+
+test "the class of a builder has its name in the file, whatever else of the builder is told" {
+    provide { std.sys.SystemFs } {
+        // Each name is that of a class that Lombok 1.18.48 compiles from the file. The file also shows
+        // what the reader finds itself: that a class in an interface or an annotation type takes none
+        // of it around, that `Gate` does, and that a component of `Open` takes any number.
+        assert made_rows(named_as("names_built_unseen", 0)?) == [
+            "Api: not told",
+            "  class StringBuilder and more @Builder",
+            "Req: told, perhaps toString equals hashCode canEqual",
+            "  getId() Reads id Public : its @Value",
+            "  ReqBuilder.id(String) Writes id Public : ReqBuilder @Builder",
+            "  ReqBuilder.build() Inside Public : owner @Builder",
+            "  ReqBuilder.toString() Inside Public : java.lang.String @Builder",
+            "  builder() Inside Public static : ReqBuilder @Builder",
+            "  class ReqBuilder @Builder",
+            "  new(1) Namespace @Builder",
+            "Note: told, perhaps toString equals hashCode canEqual",
+            "  getText() Reads text Public : its @Data",
+            "  setText(String) Writes text Public @Data",
+            "  NoteBuilder.text(String) Writes text Public : NoteBuilder @Builder",
+            "  NoteBuilder.build() Inside Public : owner @Builder",
+            "  NoteBuilder.toString() Inside Public : java.lang.String @Builder",
+            "  builder() Inside Public static : NoteBuilder @Builder",
+            "  class NoteBuilder @Builder",
+            "  new(1) Namespace @Builder",
+            "Page: told, perhaps builder toBuilder",
+            "  class PageBuilder and more @Builder",
+            "Slip: told, perhaps builder toBuilder",
+            "  class SlipBuilder and more @Builder",
+            "Words: told, perhaps builder toBuilder",
+            "  class StringBuilder and more @Builder",
+            "Kinds: told, perhaps builder toBuilder",
+            "  class VoidBuilder and more @Builder",
+            "Sizes: told, perhaps builder toBuilder",
+            "  class IntBuilder and more @Builder",
+            "Parts: told, perhaps builder toBuilder",
+            "  class PartsBuilder and more @Builder",
+            "Listing: told, perhaps builder toBuilder",
+            "  class ListBuilder and more @Builder",
+            "Named: not told",
+            "  class Maker and more @Builder",
+            "Renamed: not told",
+            "  class Other and more @Builder",
+            "Prefixed: not told",
+            "  class PrefixedBuilder and more @Builder",
+            "Hidden: not told",
+            "  class HiddenBuilder and more @Builder",
+            "Tree: not told",
+            "  class TreeBuilder and more @SuperBuilder",
+            "Letter: told, perhaps builder toBuilder",
+            "LetterBuilder: not told",
+            "Open: told, perhaps builder toBuilder",
+            "  class OpenBuilder and more @Builder",
+            "Gate: told, perhaps builder toBuilder",
+            "  class GateBuilder and more @Builder",
+        ]
     }
 }

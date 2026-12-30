@@ -2408,7 +2408,7 @@ export interface components {
             path: string;
             /** Format: int64 */
             line: number;
-            /** @description Why a framework derived the dependency; absent for one a name in the code states. */
+            /** @description Why a framework derived the dependency. For one a name in the code states it is mostly absent, and otherwise says how some of its places reached the target, not necessarily this one: through a member that no text declares and the build writes, such as `@Data getCustomer()`. Text from the repository. */
             note?: string;
         };
         DependencySitePage: {

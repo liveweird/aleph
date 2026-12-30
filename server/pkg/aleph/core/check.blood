@@ -88,7 +88,53 @@ pub fn check_file(plugins: [Plugin], facts: FileFacts) -> Vec<str> {
     }
     check_exports(facts, mut problems)
     check_across(kinds, facts, mut problems)
+    check_made(facts, mut problems)
     problems
+}
+
+/// A made member has a name, points at what is there, and says which declaration it stands for
+/// exactly where it reads or assigns one.
+priv fn check_made(facts: FileFacts, mut problems: Vec<str>) {
+    for i in 0..facts.shapes.len() {
+        let label = "declaration $i"
+        let count = facts.shapes[i].made.len()
+        if count > MAX_MADE || facts.shapes[i].made_perhaps.len() > MAX_MADE {
+            note(mut problems, "$label lists more made members than a type can")
+        }
+        for name in facts.shapes[i].made_perhaps {
+            if name == "" { note(mut problems, "$label may make a member without a name") }
+        }
+        let types = facts.shapes[i].made_types.len()
+        if types > MAX_MADE || facts.shapes[i].made_constructors.len() > MAX_MADE {
+            note(mut problems, "$label lists more made members than a type can")
+        }
+        for made in facts.shapes[i].made_types {
+            if made.name == "" { note(mut problems, "$label makes a type without a name") }
+        }
+        for m in 0..count {
+            if facts.shapes[i].made[m].name == "" { note(mut problems, "$label makes a member without a name") }
+            let way = facts.shapes[i].made[m].way
+            if facts.shapes[i].made[m].of is .Some(of) {
+                if of >= facts.declarations.len() { note(mut problems, "$label makes a member of no declaration") }
+                if way == .Inside { note(mut problems, "$label makes a member that leads inside and to a declaration") }
+            } else {
+                if way != .Inside { note(mut problems, "$label makes a member that reads or assigns nothing") }
+                if facts.shapes[i].made[m].result == .OfDeclaration {
+                    note(mut problems, "$label makes a member that gives what no declaration does")
+                }
+            }
+            for p in facts.shapes[i].made[m].parameters {
+                if p >= facts.types.len() { note(mut problems, "$label makes a member with no such type") }
+            }
+            if facts.shapes[i].made[m].result is .Written(written) {
+                if written >= facts.types.len() { note(mut problems, "$label makes a member with no such type") }
+            }
+            let held = facts.shapes[i].made[m].within
+            let given: Option<u64> = if facts.shapes[i].made[m].result is .Made(one) { .Some(one) } else { .None }
+            if (held ?? 0) >= types && held is .Some(_) { note(mut problems, "$label makes a member of no made type") }
+            if (given ?? 0) >= types && given is .Some(_) { note(mut problems, "$label makes a member that gives no made type") }
+        }
+    }
 }
 
 /// What says how another language reaches a declaration belongs to some categories only, and a name

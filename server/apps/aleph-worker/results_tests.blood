@@ -127,6 +127,28 @@ test "no writer of the results writes for a claim that was overtaken or cancelle
     }
 }
 
+@tag("db")
+test "a dependency of a language keeps its note, and one that has none stores none" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, sql.pg.Open(settings("t_notes")?) } {
+            migrated("t_notes")?
+            let _ = queued("a", 10)?
+            let claim = claimed("w", now_ms())?
+            let revision = building(claim)?
+            let rows: Vec<aleph.core.Dependency> = []
+            for one in [(1u64, "@Data getName(), @Slf4j log"), (2u64, "")] {
+                rows.push(aleph.core.Dependency {
+                    source: one.0, target: 3, kind: "java.reads", certainty: .Exact, count: 1, lines: [4], note: one.1,
+                })
+            }
+            let kinds = record_kinds(aleph.plugins.all().view_of())?
+            assert write_dependencies(claim, revision, rows.view_of(), kinds, now_ms(), 60_000)?
+            assert said(sql"SELECT string_agg(concat_ws(' ', source_id, coalesce(note, '-')), '; ' ORDER BY source_id) FROM dependencies")? == "1 @Data getName(), @Slf4j log; 2 -"
+            sql.exec_script("DROP SCHEMA t_notes CASCADE")?
+        }
+    }
+}
+
 test "an element of a kind with no stored id is found before it is written" {
     provide { std.sys.SystemFs } {
         let script = four_files()?

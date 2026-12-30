@@ -76,17 +76,28 @@ priv fn writes_callable(t: Table, s: u64, name: str) -> bool {
     false
 }
 
-/// Whether the type may have a callable of the name that is made and not written. One that is written
-/// is never made again, whatever it takes; a value of the name is no reason for that.
-priv fn makes_callable(t: Table, s: u64, name: str) -> bool {
-    t.symbols[s].has_unwritten && !writes_callable(t, s, name)
+/// Whether the type may have a member of the name that no text shows and that a lookup from the file
+/// does not find. A type that lists what is made for it has only the names it may make besides that,
+/// as far as a file of its own language asks.
+priv fn may_make(t: Table, s: u64, name: str, file: u64) -> bool {
+    if !t.symbols[s].has_unwritten { return false }
+    if !t.symbols[s].lists_unwritten || crosses(t, t.symbols[s].file, file) { return true }
+    let .Some(names) = t.made_perhaps.get_view(s) else { return false }
+    names.contains(name)
+}
+
+/// The same for a callable. One that is written is never made again, whatever it takes; a value of
+/// the name is no reason for that.
+priv fn makes_callable(t: Table, s: u64, name: str, file: u64) -> bool {
+    may_make(t, s, name, file) && !writes_callable(t, s, name)
 }
 
 /// Whether a type nearer than the one that declares the callable may have one of its name in its place.
-priv fn made_nearer(t: Table, mut w: Work, line: Line, s: u64) -> bool {
+priv fn made_nearer(t: Table, mut w: Work, line: Line, s: u64, file: u64) -> bool {
+    let name = t.symbols[s].name.clone()
     for one in line.ids {
         if t.symbols[s].owner == .Some(one) { return false }
-        if !w.spend(1) || makes_callable(t, one, t.symbols[s].name) || generates(t, one, t.symbols[s].name) { return true }
+        if !w.spend(1) || makes_callable(t, one, name, file) || generates(t, one, name) { return true }
     }
     false
 }
@@ -101,7 +112,8 @@ priv fn dark_of(t: Table, mut w: Work, line: Line, name: str, is_call: bool, fil
             out.may = true
             break
         }
-        if if is_call { makes_callable(t, s, name) } else { t.symbols[s].has_unwritten && !writes_name(t, s, name) } { out.may = true }
+        let made = if is_call { makes_callable(t, s, name, file) } else { may_make(t, s, name, file) && !writes_name(t, s, name) }
+        if made { out.may = true }
         if is_call && generates(t, s, name) { out.has = true }
         if has_hidden(t, mut w, s, name, is_call, file) { out.hidden = true }
     }
@@ -355,7 +367,7 @@ priv fn landed(
     }
     if choice.short || ((unseen || dark.hidden) && !stands(t, line, choice, dark)) { found.sure = false }
     for s in choice.symbols {
-        if made_nearer(t, mut w, line, s) { found.sure = false }
+        if made_nearer(t, mut w, line, s, file) { found.sure = false }
     }
     found.symbols = one_each(t, choice.symbols)
     found
@@ -444,7 +456,7 @@ priv fn search_around(t: Table, mut w: Work, name: str, call: Call, is_call: boo
                     } else if is_empty(found) {
                         unbound(.NotFound)
                     } else {
-                        read(t, line, found)
+                        read(t, line, name, found, file)
                     }
                     out.hit = .Some(behind(hit, out.doubts, out.broken))
                     return out
@@ -465,7 +477,7 @@ priv fn search_around(t: Table, mut w: Work, name: str, call: Call, is_call: boo
 
 /// The value that is read: one that a type may have without its being written is nearer than one of a
 /// type above that one.
-priv fn read(t: Table, line: Line, move found: Hit) -> Hit {
+priv fn read(t: Table, line: Line, name: str, move found: Hit, file: u64) -> Hit {
     if line.above.unclear { found.sure = false }
     if found.symbols.len() != 1 {
         if found.symbols.len() > 1 { found.sure = false }
@@ -473,7 +485,7 @@ priv fn read(t: Table, line: Line, move found: Hit) -> Hit {
     }
     for s in line.ids {
         if t.symbols[found.symbols[0]].owner == .Some(s) { break }
-        if t.symbols[s].has_unwritten { found.sure = false }
+        if may_make(t, s, name, file) { found.sure = false }
     }
     found
 }
@@ -708,7 +720,7 @@ priv fn name_on(t: Table, mut w: Work, name: str, call: Call, is_call: bool, bas
 priv fn read_on(
     t: Table, mut w: Work, line: Line, name: str, move found: Hit, dark: Dark, sort: Sort, file: u64,
 ) -> Hit {
-    if !is_empty(found) { return read(t, line, found) }
+    if !is_empty(found) { return read(t, line, name, found, file) }
     if sort == .Static {
         let inner = member_hit(t, mut w, line.ids[0], name, file, .Types, any_call())
         if !is_empty(inner) { return inner }
@@ -829,6 +841,10 @@ priv fn constructor_in(t: Table, mut w: Work, s: u64, call: Call, file: u64) -> 
         offered.push(c)
     }
     let count = t.symbols[s].parameters.len()
+    // One that the build writes is meant where no written one takes as many arguments.
+    if !is_across && !call.any && !takes_count(t, written, call.count) {
+        if made_constructor(t, s, call, file) is .Some(made) { return found_one(made) }
+    }
     if written.len() == 0 && count == 0 {
         // What the language gives a type that writes none takes nothing.
         return if call.any || call.count == 0 { found_one(s) } else { found_inside(s) }
@@ -840,6 +856,16 @@ priv fn constructor_in(t: Table, mut w: Work, s: u64, call: Call, file: u64) -> 
     // One that no text shows may take the arguments better.
     if t.symbols[s].has_unwritten && !choice.same { return found_inside(s) }
     found_one(choice.symbols[0])
+}
+
+/// Whether one of these can take so many arguments.
+priv fn takes_count(t: Table, constructors: Vec<u64>, count: u64) -> bool {
+    for c in constructors {
+        let parameters = t.symbols[c].parameters.len()
+        let is_variadic = parameters > 0 && t.symbols[c].parameters[parameters - 1].is_variadic
+        if count == parameters || (is_variadic && count + 1 >= parameters) { return true }
+    }
+    false
 }
 
 /// What is named after a type and not called: a callable of it, or the constructors of a type inside

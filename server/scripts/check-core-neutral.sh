@@ -18,7 +18,7 @@ between='pkg/aleph/plugins/join.blood pkg/aleph/plugins/toolbox.blood'
 # Lines of input, escaped and joined into one regular-expression alternation.
 alternation() { sed 's/[][\.*^$+?(){}|-]/\\&/g' | paste -s -d'|' -; }
 
-names=$( { printf '%s\n' java quarkus rust spring gradle maven; ls pkg/aleph/lang; } | sort -u)
+names=$( { printf '%s\n' java quarkus rust spring gradle maven lombok; ls pkg/aleph/lang; } | sort -u)
 extensions=$(grep -rh 'file_extensions:' pkg/aleph/lang pkg/aleph/plugins | grep -oE '"\.[^"]+"' | tr -d '".' | sort -u)
 
 # A name of three letters or more is found in any casing, also as one word of a longer identifier:
