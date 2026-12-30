@@ -10,6 +10,32 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    version: "0.15.0",
+    date: "2026-12-30",
+    en: `**Settings of Spring and Quarkus, and the code that reads them**
+
+- **Settings files are read,** in YAML and as \`.properties\`: \`application\` with its profiles, \`bootstrap\` and
+  \`microprofile-config\`. Each file and key has its own page. Only the names are kept, never the values.
+- **See which code reads a setting,** in Java and Kotlin: a setting lists its readers, and a class the settings it uses. A
+  setting that code names and no file defines is listed as unresolved.
+- **More types of common frameworks are recognised.** Annotations and types of Spring, Quarkus, Jakarta, Lombok, JUnit,
+  Mockito and AssertJ are found also where a file imports several of their packages whole.
+
+Projects need to be indexed again to get the settings and the new links. The first time, Aleph reads the whole history
+again, so it takes longer than usual.`,
+    pl: `**Ustawienia Springa i Quarkusa oraz kod, który je czyta**
+
+- **Aleph czyta pliki ustawień,** w YAML i jako \`.properties\`: \`application\` z profilami, \`bootstrap\` i
+  \`microprofile-config\`. Każdy plik i klucz ma swoją stronę. Zapisywane są tylko nazwy, nigdy wartości.
+- **Widać, który kod czyta dane ustawienie,** w Javie i Kotlinie: ustawienie pokazuje, kto je czyta, a klasa – z jakich
+  ustawień korzysta. Ustawienie, które kod wymienia, a którego nie ma w żadnym pliku, trafia na listę nierozwiązanych.
+- **Aleph rozpoznaje więcej typów popularnych frameworków.** Adnotacje i typy ze Springa, Quarkusa, Jakarty, Lomboka,
+  JUnit, Mockito i AssertJ znajduje także tam, gdzie plik importuje kilka ich pakietów w całości.
+
+Projekty trzeba zindeksować ponownie, żeby pojawiły się ustawienia i nowe linki. Za pierwszym razem Aleph czyta od nowa
+całą historię, więc trwa to dłużej niż zwykle.`,
+  },
+  {
     version: "0.14.0",
     date: "2026-12-30",
     en: `**Lombok, a period of history, and one switch for libraries**
