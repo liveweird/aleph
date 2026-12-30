@@ -139,6 +139,8 @@ describe("Repository overview", () => {
     const coverage = section("How far the reading got");
     expect(value(coverage, "Files indexed")).toHaveTextContent("110");
     expect(value(coverage, "Files with syntax errors")).toHaveTextContent("4");
+    // Of a settings file more may be missing than the parts that were not understood.
+    expect(coverage).toHaveTextContent("Of a settings file, Aleph leaves out what it does not understand, and in places all that follows it.");
     expect(value(coverage, "Files skipped")).toHaveTextContent("6");
     expect(value(coverage, "Files no language reads")).toHaveTextContent("40");
     expect(value(coverage, "Lines read")).toHaveTextContent("61,234");

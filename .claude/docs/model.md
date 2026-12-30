@@ -29,7 +29,7 @@ The method of a builder that sets a field is the same: it writes the field. A bu
 field stands behind is a link into the type: `log`, `builder()`, `build()` and the name of the builder's class are
 `Container`, and `new Order(..)` of a constructor that Lombok writes instantiates the type. The rules are in [plugins.md](plugins.md).
 
-**Settings (built: `.properties`).** The settings files of Spring, Quarkus and MicroProfile and the keys written in them
+**Settings (built: `.properties` and YAML).** The settings files of Spring, Quarkus and MicroProfile and the keys written in them
 are elements, a File and Values ([plugins.md](plugins.md) "appsettings"). They count like code in the counts of elements,
 files and lines, and they stand under Files and on the code map. They have no complexity and depend on nothing. Who reads
 a key is not followed yet. No value is kept. A file's history is that of the whole file, changed where its content did,
@@ -39,6 +39,11 @@ code is all test code.
 
 Measured on the 55 `.properties` settings files of five projects (2026-12-30): 1,436 keys, all written with `=`, one on
 a continued line. Aleph lists the same keys as `java.util.Properties`.
+
+In YAML a key is its dotted path, only a key with a value of its own is an element, and a list of plain values is one.
+Measured on 34 YAML settings files (2026-12-30): 917 keys as SnakeYAML flattens them, of which Aleph lists 910 with the
+same first and last lines; the other seven are placeholders that are no names. Two files of Komga are Gradle templates
+with `\$` in double quotes, which is no YAML: they are read in part, 35 of their 67 keys.
 
 **What is counted (built: the flags; planned: the counts).** Neutral counts take only non-external elements of languages
 and platforms. External elements are there so that a dependency has an end. A framework's elements, such as a bean or an

@@ -1,5 +1,6 @@
-/// The settings one file declares: the name of each and where it stands. Of a value only its first
-/// byte is looked at, to tell a setting from a line of an encoded secret.
+/// The settings one file declares: the name of each and where it stands. A `.properties` file is read here
+/// and a YAML file in `yaml.blood`. Of a value of the first only its first byte is looked at, to tell a
+/// setting from a line of an encoded secret.
 ///
 /// The tool reads text somebody hostile may have written, so it is believed only for which lines hold a
 /// property. Where a line starts, where its name ends, that an `=` follows and what the value starts
@@ -7,13 +8,29 @@
 /// the file is taken: what follows may be the rest of a value.
 namespace aleph.lang.appsettings
 
-/// Reads the settings of a file. A file the tool did not parse has none, and its status says so.
-/// `source` is the text the tree was made from.
+/// Reads the settings of a file, of the format its grammar is of. A file the tool did not parse has none,
+/// and its status says so. `source` is the text the tree was made from.
 pub fn extract(
     symbols: Symbols, path: str, move source: Vec<u8>, move tree: aleph.core.SyntaxTree,
 ) -> aleph.core.FileFacts fails { aleph.core.SourceMismatch } {
     let status = tree.status
     let unit = aleph.core.SourceTree.new(move source, move tree)?
+    let taken = if !(status is .Parsed || status is .Faulty) {
+        Taken { declarations: [], not_understood: 0, partly: false }
+    } else if symbols.yaml {
+        yaml_settings(symbols, unit, status is .Faulty)
+    } else {
+        properties_settings(symbols, unit)
+    }
+    aleph.core.FileFacts {
+        path: path.clone(), file_kind: FILE_KIND, declared_namespace: "", imports: [],
+        declarations: taken.declarations.clone(), lines: unit.lines(), origin: .Written,
+        status: if taken.partly && status is .Parsed { .Faulty } else { status },
+        not_understood: taken.not_understood,
+    }
+}
+
+priv fn properties_settings(symbols: Symbols, unit: aleph.core.SourceTree) -> Taken {
     let text = unit.source()
     let starts = line_starts(text)
     let declarations: Vec<aleph.core.Declaration> = []
@@ -28,7 +45,7 @@ pub fn extract(
         let (name, verdict) = if !stopped && starts.get_cloned(line) == .Some(at) { judged(text, at) } else { ("", Verdict.Refused) }
         line += 1
         match verdict {
-            .Setting => declarations.push(declaration(unit, node, name)),
+            .Setting => declarations.push(setting(name, unit.first_line(node), unit.last_line(node))),
             .Passed => not_understood += 1,
             .Refused => {
                 not_understood += 1
@@ -36,12 +53,7 @@ pub fn extract(
             },
         }
     }
-    aleph.core.FileFacts {
-        path: path.clone(), file_kind: FILE_KIND, declared_namespace: "", imports: [], declarations,
-        lines: unit.lines(), origin: .Written,
-        status: if not_understood > 0 && status is .Parsed { .Faulty } else { status },
-        not_understood,
-    }
+    Taken { declarations, not_understood, partly: not_understood > 0 }
 }
 
 priv fn judged(source: [u8], start: u64) -> (str, Verdict) {
@@ -51,10 +63,9 @@ priv fn judged(source: [u8], start: u64) -> (str, Verdict) {
     (name, verdict)
 }
 
-priv fn declaration(unit: aleph.core.SourceTree, node: u64, move name: str) -> aleph.core.Declaration {
+priv fn setting(move name: str, line_start: u64, line_end: u64) -> aleph.core.Declaration {
     aleph.core.Declaration {
         kind: KEY_KIND, parent: .None, name, signature: aleph.core.Signature.none(), modifiers: [],
-        properties: aleph.core.Properties {}, origin: .Written, line_start: unit.first_line(node),
-        line_end: unit.last_line(node),
+        properties: aleph.core.Properties {}, origin: .Written, line_start, line_end,
     }
 }

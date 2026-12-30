@@ -135,8 +135,14 @@ priv fn parser_word(step: ParserStep) -> str {
 /// The results of one run over files with these texts, a line each, sorted by path; then the fault
 /// that ended the run, if one did.
 priv fn parser_run(move settings: ParserSettings, texts: [str]) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    parser_run_as(move settings, parser_kotlin(), texts)
+}
+
+/// The same for a reader of the fake tool's grammar.
+priv fn parser_run_as(move settings: ParserSettings, reader: aleph.core.SourceReader, texts: [str]) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let results: Vec<str> = []
-    let opened: Result<Parser, ParserError> = try Parser.open(settings, parser_kotlin())
+    let opened: Result<Parser, ParserError> = try Parser.open(settings, reader)
     match opened {
         .Err(e) => results.push("fault ${parser_name(e.fault)}"),
         .Ok(parser) => {
@@ -201,6 +207,29 @@ test "parser: every file gets its tree, whatever the size of the batch" {
             "src/0.kt Parsed", "src/1.kt Parsed", "src/2.kt Faulty", "src/3.kt Parsed", "src/4.kt Parsed",
             "src/5.kt Parsed", "src/6.kt Parsed",
         ]
+    }
+}
+
+/// What `liar` says depends on whether the run has other files: a reader of files of data gives each its own.
+test "parser: each file of a plugin of data has a run to itself" {
+    provide { std.sys.Host } {
+        let readers = aleph.core.source_readers(aleph.plugins.all().view_of())
+        let data: Vec<aleph.core.SourceReader> = []
+        for reader in readers {
+            if !reader.data_only { continue }
+            let fake = reader.clone()
+            fake.tool = "parse-kotlin"
+            fake.grammar = "kotlin"
+            data.push(fake)
+        }
+        assert data.len() == 2
+        let root = parser_bench("")?
+        for reader in data {
+            let results = parser_run_as(parser_bench_settings(root), reader, ["liar", "a", "liar"])
+            assert results == ["src/0.kt Parsed", "src/1.kt Parsed", "src/2.kt Parsed"]
+        }
+        assert parser_run(parser_bench_settings(root), ["liar", "a"]) == ["src/0.kt Faulty", "src/1.kt Parsed"]
+        std.sys.Fs.remove_tree(root)?
     }
 }
 

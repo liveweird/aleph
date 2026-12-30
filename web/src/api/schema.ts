@@ -1752,7 +1752,7 @@ export interface components {
             lines?: number;
             /**
              * Format: int64
-             * @description The places the parser could not take, and of a settings file the entries that were not taken. Absent when the file was not parsed, which is not `0`.
+             * @description The places the parser could not take, and of a settings file the entries that were not taken. Of a settings file with `SYNTAX_ERRORS`, `0` says that the reading stopped, and that what is left cannot be counted. Absent when the file was not parsed, which is not `0`.
              */
             syntaxErrors?: number;
             /** @description The language that reads it. Absent for a link or a submodule. */

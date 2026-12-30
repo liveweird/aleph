@@ -36,8 +36,17 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   parameter (`<T extends Order> one.ship()`) are unknown receivers.
 - [next] **Add Spring and Quarkus as framework plugins.** Injection, endpoints, configuration and persistence create
   dependencies that the code does not spell out. Each fact shows the annotation it came from.
-- [new] **Read the settings files written in YAML** (`application.yaml`, `.yml`), as a second grammar of `appsettings`.
-  Only `.properties` is read today.
+- [new] **Read a YAML settings file past the `\$` of Gradle's `expand`.** It is an escape YAML does not have, so the
+  reading stops there; Komga's two settings files give 35 of their 67 keys.
+- [new] **Read `@project.version@` without quotes** in a YAML settings file, which Maven fills in. No value may start
+  with `@`, so the reading stops there.
+- [new] **Take no keys of a YAML file whose top level has both `apiVersion` and `kind`.** It is a Kubernetes manifest
+  that has a settings file's name.
+- [new] **Build every tree-sitter scanner with `TREE_SITTER_REUSE_ALLOCATOR`**, so that a failed allocation aborts.
+- [new] **Name a key with dots under a Quarkus map as Quarkus does** (`category."io.example".level`), as a
+  `.properties` file spells it. Aleph writes a YAML one without the quotes, as Spring does.
+- [new] **Follow anchors, aliases and merge keys in YAML settings.** As they stand, one on its line is passed over and
+  counted, and an anchor over a block stops the reading.
 - [new] **Follow which code reads a settings key.** A key's "used by" is shown as not followed until then.
 - [new] **Follow the history of single settings keys.** Only the file's changes are kept.
 - [new] **Keep no content id of a settings file.** `files.blob_oid` and `commit_changes` store Git's id of the whole

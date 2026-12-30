@@ -36,7 +36,7 @@ export const JOB_ERROR_LABELS: Record<IndexJobErrorCode, ParseKeys> = {
   PARSER_TIME_LIMIT: "indexing.error.PARSER_TIME_LIMIT",
 };
 
-/** The plugin that reads settings files, which takes a file only up to the first line it does not understand. */
+/** The plugin that reads settings files, which leaves out what it does not understand, at times with all that follows. */
 export const SETTINGS_PLUGIN = "appsettings";
 
 export const isSettingsKind = (kind: string): boolean => kind.startsWith(`${SETTINGS_PLUGIN}.`);

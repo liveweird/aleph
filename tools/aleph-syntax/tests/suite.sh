@@ -48,6 +48,9 @@ refused() {
 # numbers in it, a text the scanner is slow at, texts that open what nothing closes, and a file that ends in
 # a string.
 end=
+# The brackets that nest.
+nest='('
+unnest=')'
 # Whether a file of U+3000, the blank of three bytes, is read without errors.
 blank=ok
 case $language in
@@ -94,6 +97,21 @@ case $language in
         many='export function f%d(a: number): number { return a + %d * 2; }\n'
         slow='<a>'
         broken='@a( `${ a< { <a> ('
+        ;;
+    yaml)
+        corpora=$tests/$language
+        x=yaml
+        line='add: [a, b]'
+        value='x: '
+        nest='['
+        unnest=']'
+        block='x: '
+        open='['
+        close=']'
+        many='f%d: { a: %d }\n'
+        slow='- '
+        # Each word is repeated on its own. None of them is a pattern of the shell.
+        broken='[ {a: "x &a !t :- a:| - >2'
         ;;
     *) echo "no texts for $language" >&2; exit 2 ;;
 esac
@@ -162,7 +180,7 @@ expect 1 too_deep
 
 # Nesting far beyond any call stack: the parser and the walk must not recurse. These ask about depth, so
 # they get all the time a slow machine needs.
-{ printf '%s' "$value"; repeat '(' 100000; printf 1; repeat ')' 100000; echo "$end"; } > "$work/deep.$x"
+{ printf '%s' "$value"; repeat "$nest" 100000; printf 1; repeat "$unnest" 100000; echo "$end"; } > "$work/deep.$x"
 stream --file "$work/deep.$x" --timeout-ms 600000
 expect 1 too_deep
 stream --file "$work/deep.$x" --max-depth 1000000 --timeout-ms 600000
@@ -173,6 +191,16 @@ expect 1 too_deep
 # More open string templates than the scanner can remember.
 { printf '%s' "$value"; repeat "$open" 3000; repeat "$close" 3000; echo "$end"; } > "$work/strings.$x"
 stream --file "$work/strings.$x" --max-depth 1000000 --timeout-ms 600000
+
+# Indentation is what the scanner of YAML keeps a list of, which it writes into a buffer of a set size. Blocks
+# nested far beyond it, by indentation and by one line of dashes, must end in a status and in no fault.
+if [ "$language" = yaml ]; then
+    awk 'BEGIN { for (i = 0; i < 2000; i++) { printf "%*sk:\n", i, "" } }' > "$work/indented.$x"
+    stream --file "$work/indented.$x" --timeout-ms 600000
+    stream --file "$work/indented.$x" --max-depth 1000000 --timeout-ms 600000
+    { repeat '- ' 100000; echo a; } > "$work/dashes.$x"
+    stream --file "$work/dashes.$x" --timeout-ms 600000
+fi
 
 # A file that would take too long, then one that does not: the limit is per file.
 awk -v many="$many" 'BEGIN { for (i = 0; i < 15000; i++) printf many, i, i }' > "$work/big.$x"

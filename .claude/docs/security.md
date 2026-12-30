@@ -194,8 +194,8 @@ A file that takes the parser over can still:
 - fill the pipes and use up its limits, which the worker bounds;
 - attack the kernel through the few calls that are left.
 
-The worker runs the parser on every file a language plugin reads (today the Kotlin files), in batches of one
-repository at a time. It gives the tool an
+The worker runs the parser on every file a language plugin reads, in batches of one repository at a time, and a file
+of a plugin of data, such as a settings file, in a run of its own. It gives the tool an
 environment with nothing but the locale, so that the database password is not in its memory, reads its output through a
 capped pipe and checks everything in it ("Running a batch" in the same document). A run is bounded by:
 
@@ -228,7 +228,13 @@ client has to do the same.
 
 The settings files of a repository hold passwords. What Aleph promises: **no value of a setting is stored, logged, shown
 or put into an error.** The parser tool writes where a value stands and never its text; the worker reads the name of a
-setting and nothing else of it ([plugins.md](plugins.md) "appsettings"). The worker leaves no core file
+setting and nothing else of it ([plugins.md](plugins.md) "appsettings"). Of a YAML file the worker also reads for
+itself where a key can stand, so that neither a grammar that recovers from an error nor a tool that a file has taken
+over makes a line of a value into a name. Each settings file is parsed in a run of its own, so that a tool that one
+file has taken over holds no bytes of another to write into the numbers of list entries. Every file named
+`application`, `application-*`, `bootstrap` or `microprofile-config` with one of the three extensions is read, in any
+folder, also an Argo CD or Helm `application.yaml`, a Kubernetes Secret or Rails' `config/application.yml`: the names
+of its keys are stored, its values never. The worker leaves no core file
 (`ulimits: core: 0`), and the parser gives up core dumps before it reads a file.
 
 What is left:
@@ -236,6 +242,11 @@ What is left:
 - A part of a secret that is written as a setting is written is taken for a name and stored: the line after any setting
   whose value was broken over lines without the backslash, a pasted ini line, a key that holds a secret by design, a
   long stretch of letters with fewer than two digits. The cases are listed in `plugins.md`.
+- In a YAML file the same holds of what YAML itself reads as a key: a line of a block of text that lost its
+  indentation and reads `key: value`, after a line of the block that kept it or left of the key's column
+  (`CANARY-k3y: CANARY` under `cert: |` and `  {`), the line after a value broken by hand
+  (`password: Tr0ub` then `4dor: x` stores `4dor`), and a value on the next line that reads as a map (`password:` then
+  `hunter2: x` stores `password.hunter2`). `testdata/yaml/corpus/remaining.yaml` holds them.
 - Git's id of a whole file is stored, as for every file, for the current content and for every version in the history.
   It is a hash: somebody with the database who knows every other byte of a file can check a guessed password with it.
 - The paths and ids of files that Aleph never reads, such as `.env` or `secrets.properties`, are in the history too.

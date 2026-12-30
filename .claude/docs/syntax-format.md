@@ -12,13 +12,14 @@ has a reader of our own.
 | `parse-typescript` | `typescript` | TypeScript without JSX, where `<T>x` is a cast and `<T>(x) => x` a function |
 | `parse-tsx` | `tsx` | TypeScript with JSX, and JavaScript, whose syntax it covers |
 | `parse-properties` | `properties` | The format of `java.util.Properties` |
+| `parse-yaml` | `yaml` | YAML 1.2, for the settings files |
 
 A language plugin names the tool of each grammar it reads and may read through several
 ([plugins.md](plugins.md) "The declaration"). The worker refuses a tool whose `H` language is not that grammar's name.
 
 The golden streams in `tools/aleph-syntax/tests/golden/` are examples: `header.syntax` followed by any one other file
-there is a whole stream. Those of the other tools are in `tests/java/`, `tests/typescript/`, `tests/tsx/` and
-`tests/properties/`.
+there is a whole stream. Those of the other tools are in `tests/java/`, `tests/typescript/`, `tests/tsx/`,
+`tests/properties/` and `tests/yaml/`.
 
 ### `parse-properties`
 
@@ -32,6 +33,17 @@ around the separator, and its recovery from an error, and its reading of `${..}`
 key. What a value is must not depend on that.
 
 Since a node has no text, the stream says where a value stands and never what it says.
+
+### `parse-yaml`
+
+The tree of the grammar [`tree-sitter-yaml`](https://github.com/tree-sitter-grammars/tree-sitter-yaml), written as
+every grammar's: kinds and ranges, no text. A block of dashes or of indentation costs about three levels of depth, so
+a file nested some 660 blocks deep is `too_deep`. The grammar recovers from errors and can then make a key of a piece
+of a broken value, and it takes some YAML that it cannot read for an error around far more than the broken line. The
+reader of the settings takes nothing from the first fault on and reads where the keys are from the file itself
+([plugins.md](plugins.md) "appsettings"). Measured on hostile files of 1 MiB (2026-12-30): at most 0.64 s and 380 MiB,
+but for one line of 500,000 dashes or `? `, which runs out of the 512 MiB after about a second, so the file is recorded
+as failed.
 
 ## Running the tool
 
@@ -142,6 +154,8 @@ What the worker does (`apps/aleph-worker/parser.blood`):
   directory goes when the run ends; what a killed worker left is removed when a parser is next started, by the next
   index job that reads files.
 - **One repository per batch.** A parser that a file has taken over can read the other files of its run.
+- **A file of data has a run to itself** (`data_only` plugins: the settings files). Only the names of such a file are
+  kept, and a taken-over parser could carry the other files of its run out as numbers in them.
 - **Nothing of its environment.** The tool gets `LC_ALL=C.UTF-8` and no other variable, so the run holds no secret of
   the worker's and the loader takes no setting from it.
 - **One pipe, capped.** It reads standard output through a pipe and stops at a size it chooses: a MiB for the header,
@@ -271,7 +285,8 @@ uid 10001. The sandbox tests (`tests/sandbox.sh`) try each forbidden thing in a 
 sandbox code and look at the running parser from outside. They run a second time against a build with no sandbox, where
 every check must fail. `tests/steps.sh` makes each step fail, in every shipped tool. Looking for leaks needs `ptrace`, so it runs without the sandbox too.
 
-A new corpus file goes to `tools/aleph-syntax/tests/corpus/`, or to `tests/java/corpus/`, `tests/typescript/corpus/` and `tests/tsx/corpus/`,
+A new corpus file goes to `tools/aleph-syntax/tests/corpus/`, or to the `corpus/` of `tests/java/`, `tests/typescript/`,
+`tests/tsx/`, `tests/properties/` or `tests/yaml/`,
 and is written for this repository; `make corpus` adds its golden stream. Two files of one corpus may not differ in
 their ending alone. `tests/suite.sh` puts every tool through the same checks with texts of its own language; the sandbox
 tests run with `parse-kotlin` only, because all tools link the same object, and `tests/steps.sh` with each. `tests/properties.sh` holds what is
@@ -305,7 +320,7 @@ Neither Dependabot nor `make image-check` sees these sources, so a fix upstream 
 
 ## Another language
 
-A language with a tree-sitter grammar (YAML would be one) shares `tree.c`, which walks the tree. One without has a file
+A language with a tree-sitter grammar (YAML is one) shares `tree.c`, which walks the tree. One without has a file
 that says the two things `language.h` asks for: the symbols of its header, and the reading of one file. `properties.c`
 is that. Both get the same frame: the list, the limits, the sandbox.
 

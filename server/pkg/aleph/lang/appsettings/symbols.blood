@@ -10,6 +10,16 @@ pub enum Node {
     Value
     Equals
     Colon
+    /// A key of a YAML map with its value.
+    Pair
+    Mapping
+    Sequence
+    /// An entry of a YAML list.
+    Item
+    BlockNode
+    Comment
+    /// An anchor, a tag, an alias, or a map or a list in brackets: what is not followed.
+    Marked
 }
 
 /// A grammar without one of these names is another grammar, and reading it would give wrong results
@@ -22,6 +32,7 @@ pub struct MissingSymbol {
 /// The grammar of one stream, read once.
 pub struct Symbols {
     priv nodes: Vec<Node>,
+    priv yaml: bool,
 }
 
 pub fn Symbols.node(s: Symbols, symbol: u64) -> Node { s.nodes.get_cloned(symbol) ?? .Other }
@@ -32,7 +43,23 @@ priv struct Entry {
     node: Node,
 }
 
-priv fn table() -> Vec<Entry> {
+/// The names that the reader of one grammar looks at.
+priv fn table(language: str) -> Vec<Entry> {
+    if language == "yaml" {
+        return [
+            Entry { name: "block_mapping_pair", named: true, node: .Pair },
+            Entry { name: "block_mapping", named: true, node: .Mapping },
+            Entry { name: "block_sequence", named: true, node: .Sequence },
+            Entry { name: "block_sequence_item", named: true, node: .Item },
+            Entry { name: "block_node", named: true, node: .BlockNode },
+            Entry { name: "comment", named: true, node: .Comment },
+            Entry { name: "anchor", named: true, node: .Marked },
+            Entry { name: "tag", named: true, node: .Marked },
+            Entry { name: "alias", named: true, node: .Marked },
+            Entry { name: "flow_sequence", named: true, node: .Marked },
+            Entry { name: "flow_mapping", named: true, node: .Marked },
+        ]
+    }
     [
         Entry { name: "property", named: true, node: .Property },
         Entry { name: "key", named: true, node: .Key },
@@ -45,10 +72,10 @@ priv fn table() -> Vec<Entry> {
 pub fn Symbols.new(grammar: aleph.core.Grammar) -> Symbols fails { MissingSymbol } {
     let nodes: Vec<Node> = []
     for _ in 0..grammar.size() { nodes.push(.Other) }
-    for entry in table() {
+    for entry in table(grammar.language) {
         let ids = grammar.symbols(entry.name, entry.named)
         if ids.len() == 0 { fail MissingSymbol { name: entry.name.clone() } }
         for id in ids { let _ = nodes.replace(id, entry.node) ?? .Other }
     }
-    Symbols { nodes }
+    Symbols { nodes, yaml: grammar.language == "yaml" }
 }

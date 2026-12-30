@@ -1137,9 +1137,9 @@ statements before `super(..)` or `this(..)`, `import module`, and an annotation 
 ### `appsettings`: language, shipped, builds on `jvm`
 
 The settings files that Spring, Quarkus and MicroProfile read by their names. It claims `application`,
-`application-<profile>`, `bootstrap` and `microprofile-config` with `.properties`, and no other file of that extension:
-those hold messages, or settings of a build or of a logger. It reads them through one dialect, `properties`
-([syntax-format.md](syntax-format.md)). YAML is not read yet.
+`application-<profile>`, `bootstrap` and `microprofile-config` with `.properties`, `.yml` and `.yaml`, and no other file
+of those extensions: they hold messages, or settings of a build, a logger or a deployment. It reads them through two
+dialects, `properties` and `yaml` ([syntax-format.md](syntax-format.md)).
 
 | Kind | Category | Sits in |
 |---|---|---|
@@ -1147,6 +1147,12 @@ those hold messages, or settings of a build or of a logger. It reads them throug
 | `appsettings.key` | Value | `appsettings.file` |
 
 It declares no dependency kind and sets `data_only`.
+
+**Every file with one of these names is claimed, in any folder**, whatever it is for: also an Argo CD or Helm
+`application.yaml`, a Kubernetes Secret written in a file of such a name, or Rails' `config/application.yml`. The names
+of their keys are stored and their values never.
+
+Both formats give the same kinds, the same pages and the same promise: **no value is kept**. Of a `.properties` file:
 
 **A key's name** is what `java.util.Properties` gives, escapes and continued lines resolved, a Quarkus prefix (`%dev.`)
 kept. A key that a file writes twice is two elements. Its lines are those of the property.
@@ -1187,6 +1193,78 @@ measured projects is left out.
 - a key that holds a secret by design, such as a map keyed by a token, where no run of its letters and digits is long;
 - a stretch of letters with fewer than two digits, however long, up to the 200 characters of a name;
 - a short part of an encoded secret, or one broken by characters such as `/`, that ends in `=` and more.
+
+**Of a YAML file** (`lang/appsettings/yaml.blood` and `places.blood`):
+
+- **A key's name** is its dotted path as Spring flattens it: `spring:` / `datasource:` / `url:` is
+  `spring.datasource.url`. A key written with dots keeps them, `"%dev":` is the prefix `%dev.` as in a `.properties`
+  file, and a key that starts with `[` follows without a dot. Brackets are written around a key that is a decimal
+  number without a leading zero, `[404]` or `[0]`; every other key stays as it is written (`007`, `0x1F`, `1.5`,
+  `true`). A key that is null, `~` or `null` in no quotes, adds nothing, as Quarkus reads it: `cors:` / `~: true` is
+  `quarkus.http.cors`.
+- **Only a key with a value of its own is an element**, not each step of the path. An empty value counts. A list of
+  plain values is one key, `x`, not `x[0]`, `x[1]`; a map in a list gives `routes[0].id`, and a list in a list is
+  `x[0]`. A list that has both gives `x` and the keys of its maps. A list in brackets, `x: [a, b]`, and `x: []` or
+  `x: {}` give `x` too, on one line or several.
+- **Several documents** give the keys of each. A document for a profile (`spring.config.activate.on-profile`) changes
+  no name, so `server.port` of two documents is two elements of one name, as a key written twice is.
+- A key's lines run from the key to the last line that its value writes on.
+
+**Two readers have to agree.** The tool's tree says what holds what. Where a key can stand the worker reads from the
+file itself (`places.blood`): it follows the columns of blocks, and steps over blocks of text (`|`, `>`), values in
+quotes or without them that run over several lines, and comments. A key of the tree has to be the next key that the
+worker found, at the same byte, or nothing from there on is taken. So a tool that a file has taken over cannot make a
+line inside a value into a key; it can only join real keys wrongly. A key is followed by `:` and a blank or the end of
+its line, and starts after the indentation or `- `.
+
+**Brackets** are read for where they end and for nothing else: brackets and quotes are counted and no key is taken
+between them. A list that holds a map, an anchor, an alias or a tag is passed over and counted, and so is a map that is
+not empty. The reading goes on after the closing bracket where only a comment follows it. A quote or a bracket that does
+not start an entry (`[a'b]`), a second `:` in one entry, and brackets that never close stop it from the line of the
+key that holds them. A list in brackets that is itself an entry of a list is passed over. The grammar is stricter than
+SnakeYAML here: a line between nested brackets, the closing one too, that stands left of its key is an error to it,
+often one that costs the whole file.
+
+**Where the reading stops.** Nothing is taken from the first error or missing node of the grammar on, nor what the
+damaged part encloses, nor from a line that the worker's own reading does not know: a tab in the indentation, a `: ` in
+a value without quotes, a line indented as no block is, quotes that never close, `?`, a directive, a list or a single
+value at the top of a document, more than 64 blocks one inside another, bytes that are no UTF-8, a line that holds
+U+0085, U+2028 or U+2029 (SnakeYAML ends a line at them), and a line at a key's own column after its block of text had
+no line (`cert: |` and then `abc: d` beside it is what a paste that lost its indentation looks like; an empty block at
+the end of a map is read). The file says "Read in
+part", and `files.syntax_errors` is 0, which the pages show as entries that cannot be counted. The grammar sometimes
+makes a fault of everything from the start, as around a block of text whose indentation is broken; then nothing is
+taken at all. A key or a list before the damage that runs into it is listed only where it shows a value before it: on
+the key's own line, or in an entry of the list. In a damaged file a list that holds only
+lists or maps can still come out as a setting. It follows YAML 1.2 and is stricter than SnakeYAML in places: `\$` in double quotes, which Gradle's
+`expand` wants, is an error, and ends Komga's two settings files there.
+
+**What is not followed** is counted and gives no element: anchors, aliases, merge keys, tags and maps in brackets. One
+that ends on its line is passed over (`x: *a`, `<<: *a`, `x: {a: b}`, `x: &a b`). Under an anchor or a tag, something
+under it or running on stops the reading (`defaults: &d` with a block, a bracket that closes on a later line), as does
+a key written with `?`. A name with a character no property name has, or that holds what looks like a token
+or is over 200 characters, is left out with all under it, counted, and the reading goes on: unlike a line of a
+`.properties` file, it says nothing of where values end. The name is checked as a whole, and has to have a letter.
+
+None of the 34 real YAML files measured has any of what is not followed. Aleph lists the same keys with the same lines
+as SnakeYAML 2.4 for them, 910 of 917; the seven others are placeholders such as `<fill-in-the-name>`, which are no
+names. On 600 made files it lists no key that SnakeYAML does not read, and what it does not list has a `#` in its name
+or no letter in it.
+
+**What is left of a secret in a YAML file.** By the rules of YAML these are keys, and their names are stored
+(`testdata/yaml/corpus/remaining.yaml` holds them to the word):
+
+- a line of a block of text or of a longer value that lost its indentation and reads `key: value`, after at least one
+  line of the block that kept it: `cert: |` / `  {` / `CANARY-k3y: CANARY` stores `CANARY-k3y`, also where the file
+  breaks further down. So does such a line at a column left of the key's, with no line of the block before it:
+  `m:` / `  cert: |` / `CANARY-k3y: x`;
+- the line after a setting whose value was broken by hand: `password: Tr0ub` / `4dor: x` stores `4dor`, and under
+  `db:` the line `  Tr0ub4dor: 3xyz` stores `db.Tr0ub4dor`;
+- a value written on the next line that reads as a map: `password:` / `  hunter2: x` stores `password.hunter2`;
+- a key that holds a secret by design, and a stretch of letters with fewer than two digits, as in a `.properties` file.
+
+A parser that a file has taken over chooses the numbers in the names of list entries. It holds that file alone, since
+each settings file has a run of its own, so it can put no other file's bytes there.
 
 **Its history** is that of whole files. A file of data is compared with nothing: it changed where its content did,
 comments and layout included, and the whole file is the only piece of it (`apps/aleph-worker/readings.blood`,
