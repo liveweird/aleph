@@ -145,7 +145,7 @@ plugins that share a root, so `java.module` and `rust.module` may differ. The re
 - No two plugins claim one file extension, and only a language claims any. That is so even where their `file_names`
   differ: two plugins cannot share `.properties`.
 - A plugin with `file_names` claims an extension, and no name is empty or has a `*` anywhere but at its end.
-- A plugin with `data_only` declares no dependency kind and no construct of a flow.
+- A plugin with `data_only` declares no dependency kind, no construct of a flow and no words to compare versions by.
 - With dialects, a dialect takes only extensions its plugin claims, and each of those has exactly one dialect. No two
   readers of any plugins share a tool or a grammar name.
 - A word for a kind has one category, within the limits above.
@@ -1164,25 +1164,28 @@ line of its own, so a part of a secret can look like a key. A line is a setting 
   `. - _ [ ] % , " ' / * $ :`;
 - a name without a dot has a value;
 - the value does not start with `=`, as the padding of base64 does;
-- the name is at most 200 characters and holds no unbroken run of more than 24 letters and digits with a digit in it, as
-  a token does.
+- the name is at most 200 characters and holds no unbroken run of more than 24 letters and digits with two digits or
+  more among them, as a token does. One digit is what names such as `OAuth2AuthorizedClientManager` have.
 
-The worker does not take the tool's word for where a key is, since a file that has taken the parser over chooses it: only
-blanks may stand between the key and the start of its line, the line before may not end in an odd number of backslashes,
-the key's bytes may hold no `=`, `:`, blank or end of line but after a backslash, and the byte under the separator must be
-`=`.
+The worker takes from the tool only which lines hold a property. A file that has taken the parser over chooses the rest,
+so the worker reads it from the file itself: where the logical lines start, as `java.util.Properties` finds them (a
+comment is not continued), where the name of a line ends, that an `=` follows, and what the value starts with. The
+properties of the tool are those lines, one for one; a property that is not at the start of its line is refused.
 
 **After the first line that is no setting nothing more of the file is taken,** since what follows may be the rest of a
-value. The file stays an element. Its state is `SYNTAX_ERRORS`, which the pages call "Read in part", and
-`files.syntax_errors` counts the entries that were not taken (`FileFacts.not_understood`). No page names or quotes a
-line. None of the 1,436 keys of the measured projects is refused.
+value. An empty setting with no dot in its name, such as `banner=`, is left out and the reading goes on. The file stays
+an element. Its state is `SYNTAX_ERRORS`, which the pages call "Read in part", and `files.syntax_errors` counts the
+entries that were not taken (`FileFacts.not_understood`). No page names or quotes a line. None of the 1,436 keys of the
+measured projects is left out.
 
 **What is left.** This is a guard and no proof. These are written as settings are written, and their names are stored
 (`testdata/properties/corpus/remaining.properties` holds them to the word):
 
-- the line right after a `key=` with an empty value: `Tr0ub4dor=3xyz` gives `Tr0ub4dor`, `abc.def=` gives `abc.def`;
+- the line after **any** setting whose value was broken over lines without the backslash: `app.password=Tr0ub` then
+  `4dor=3xyz` stores `4dor`; after an empty one, `Tr0ub4dor=3xyz` stores `Tr0ub4dor` and `abc.def=` stores `abc.def`;
 - a line pasted from an ini file: `Password=hunter2` gives `Password`;
 - a key that holds a secret by design, such as a map keyed by a token, where no run of its letters and digits is long;
+- a stretch of letters with fewer than two digits, however long, up to the 200 characters of a name;
 - a short part of an encoded secret, or one broken by characters such as `/`, that ends in `=` and more.
 
 **Its history** is that of whole files. A file of data is compared with nothing: it changed where its content did,

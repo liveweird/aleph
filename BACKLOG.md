@@ -43,6 +43,8 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Keep no content id of a settings file.** `files.blob_oid` and `commit_changes` store Git's id of the whole
   file, so a guess of a password can be checked against the database. Leaving it out loses moved files in the history and
   needs a migration.
+- [new] **Say "not followed" of a source set that holds only settings.** It says "Used by: 0": a source set has no fan
+  numbers, which is what says it of a package or module.
 - [new] **Add Ktor as a framework plugin.** The types behind `attributes[Key]` and the handlers are known from the library
   data, but a route is still not an element, so nothing says which code serves which method and path.
 - [new] **Check the library data against the versions a repository declares.** It is read from one current version of each

@@ -301,7 +301,7 @@ describe("Files page, with the repository's address known", () => {
     const files = await table();
     const row = await within(files).findByRole("row", { name: /application\.properties/ });
     expect(within(row).getAllByRole("cell")[1]?.textContent).toBe(
-      "Read in partEntries not taken: 4. Aleph stops at the first line it does not understand.",
+      "Read in partEntries not taken: 4. Aleph leaves out an empty setting with no dot in its name, and takes nothing after a line it does not understand.",
     );
   });
 });

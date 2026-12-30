@@ -233,12 +233,15 @@ setting and nothing else of it ([plugins.md](plugins.md) "appsettings"). The wor
 
 What is left:
 
-- A part of a secret that is written as a setting is written is taken for a name and stored: the line after an empty
-  `key=`, a pasted ini line, a key that holds a secret by design. The cases are listed in `plugins.md`.
+- A part of a secret that is written as a setting is written is taken for a name and stored: the line after any setting
+  whose value was broken over lines without the backslash, a pasted ini line, a key that holds a secret by design, a
+  long stretch of letters with fewer than two digits. The cases are listed in `plugins.md`.
 - Git's id of a whole file is stored, as for every file, for the current content and for every version in the history.
   It is a hash: somebody with the database who knows every other byte of a file can check a guessed password with it.
 - The paths and ids of files that Aleph never reads, such as `.env` or `secrets.properties`, are in the history too.
 - The files themselves are in the repository, and in `/scratch`, a tmpfs, while the parser runs.
+- `ulimits: core: 0` does not stop a host whose `core_pattern` pipes dumps to a handler: the kernel passes the limit by
+  for a pipe. On such a host a crash of the worker can leave its memory with that handler.
 
 ## Password storage
 

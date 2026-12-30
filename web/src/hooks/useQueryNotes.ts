@@ -20,6 +20,8 @@ function remedy(revision: Revision, family: QueryMeasure): ParseKeys | undefined
   const why = unmeasured(revision);
   if (why === "NOTHING_READ") return "measures.nothingRead";
   if (family === "CHANGES") return historyGapLabel(revision) ?? "query.indexAgain";
+  // Where only data was read there is nothing to score or to count, however often it is indexed.
+  if (family !== "REACH" && revision.measures?.noCode) return "measures.noCode";
   return family === "FAN" && noReferencesRead(revision) ? "measures.noReferences" : "query.indexAgain";
 }
 

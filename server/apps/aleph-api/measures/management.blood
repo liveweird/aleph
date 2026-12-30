@@ -295,10 +295,13 @@ pub fn measures_on_page(revision: i64, element: ElementRecord) -> Option<Element
     measures_of_groups(complexity, fan, changes_of(element))
 }
 
+priv fn files_read_in_all(counts: [CountRecord]) -> i64 {
+    counted(counts, "files", "indexed").saturating_add(counted(counts, "files", "syntax_errors"))
+}
+
 /// The files that the second reading took, which is the one that scores.
 priv fn files_scored(counts: [CountRecord]) -> i64 {
-    let read = counted(counts, "files", "indexed").saturating_add(counted(counts, "files", "syntax_errors"))
-    read.saturating_sub(counted(counts, "files", "without_references"))
+    files_read_in_all(counts).saturating_sub(counted(counts, "files", "without_references"))
 }
 
 /// How many of the files that were read hold data.
@@ -343,9 +346,12 @@ pub fn revision_measures(
 ) -> Option<RevisionMeasuresResponse> needs { sql.Db } fails { sql.Error } {
     let .Some(rules) = rules_of(components) else { return .None }
     let scored = any_measured(revision)?
-    let read = if scored { 0 } else { files_scored(counts) }
-    let data = read > 0 && read <= data_files(revision)?
-    if read > 0 && !data { return .None }
+    let read = if scored { 0 } else { files_read_in_all(counts) }
+    let held = if read > 0 { data_files(revision)? } else { 0 }
+    // Every file that was read holds data, whatever was left of the code by the second reading.
+    let data = read > 0 && read <= held
+    // Data is never scored, so only what the second reading took beside it says that another index helps.
+    if !scored && !data && files_scored(counts) > held { return .None }
     let complexity: Option<SpreadsResponse> = if scored {
         .Some(SpreadsResponse {
             product: spread_of(counts, "cognitive.product"), tests: spread_of(counts, "cognitive.test"),

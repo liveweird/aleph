@@ -5,8 +5,8 @@
 /// only what has the characters of a property name, and is written as settings are.
 namespace aleph.lang.appsettings
 
-/// The most characters of a name, and of an unbroken stretch of letters and digits with a digit in it:
-/// a longer one is a token or an encoded key.
+/// The most characters of a name, and of an unbroken stretch of letters and digits with two digits or
+/// more in it: a longer one is a token or an encoded key.
 const MOST_NAME: u64 = 200
 const MOST_STRETCH: u64 = 24
 
@@ -45,69 +45,134 @@ pub fn key_name(raw: [u8]) -> Option<str> {
     if letters { .Some(name) } else { .None }
 }
 
-/// Whether a line that writes `=` after such a name is taken for a setting. `second` is the first byte
-/// of its value, where it has one. Only `=` makes a setting: that `:` and blanks do too in the format is
-/// what turns a line of a secret into a name.
-///
-/// A name without a dot needs a value, since a line of an encoded secret can end in `=`. No value
-/// starts with `=`, which is such a line with two. And no name holds what looks like a token.
-pub fn is_setting(name: str, second: Option<u8>) -> bool {
-    if second == .Some('=') || !is_a_word(name) { return false }
-    name.contains(".") || second is .Some(_)
+/// What a line that writes `=` after a name is taken for.
+@derive(Eq, Show, Copy)
+pub enum Verdict {
+    Setting
+    /// Left out by itself: nothing of a secret follows from it that a setting beside it would not show too.
+    Passed
+    /// Left out with all that follows it in the file.
+    Refused
+}
+
+/// `first` is the first byte of the value, where it has one. A name without a dot needs a value, since
+/// a line of an encoded secret can end in `=`. No value starts with `=`, which is such a line with two.
+/// And no name holds what looks like a token.
+pub fn verdict_of(name: str, first: Option<u8>) -> Verdict {
+    if first == .Some('=') || !is_a_word(name) { return .Refused }
+    if name.contains(".") || first is .Some(_) { .Setting } else { .Passed }
 }
 
 priv fn is_a_word(name: str) -> bool {
     let length: u64 = 0
     let stretch: u64 = 0
-    let digits = false
+    let digits: u64 = 0
     for found in name.chars() {
         let c: u32 = found
         length += 1
         let digit = c >= '0' && c <= '9'
         if digit || is_letter(c) {
             stretch += 1
-            digits = digits || digit
+            if digit { digits += 1 }
         } else {
             stretch = 0
-            digits = false
+            digits = 0
         }
-        if digits && stretch > MOST_STRETCH { return false }
+        // One digit is what names such as `OAuth2AuthorizedClientManager` have.
+        if stretch > MOST_STRETCH && digits >= 2 { return false }
     }
     length <= MOST_NAME
 }
 
-/// Whether the text before a key, to the start of the file, says that a line starts with it: nothing but
-/// blanks stand before it on its line, and the line before is not continued.
-pub fn begins_a_line(before: [u8]) -> bool {
-    let at = before.len()
-    while at > 0 && (before[at - 1] == ' ' || before[at - 1] == '\t' || before[at - 1] == '\u{c}') { at -= 1 }
-    // A byte-order mark is no text of the first line.
-    if at == 0 || (at == 3 && before[0] == 0xEF && before[1] == 0xBB && before[2] == 0xBF) { return true }
-    if before[at - 1] != '\n' && before[at - 1] != '\r' { return false }
-    at -= 1
-    if before[at] == '\n' && at > 0 && before[at - 1] == '\r' { at -= 1 }
-    let slashes: u64 = 0
-    while at > slashes && before[at - 1 - slashes] == '\\' { slashes += 1 }
-    slashes % 2 == 0
+priv fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' || c == '\u{c}' }
+
+priv fn is_break(c: u8) -> bool { c == '\r' || c == '\n' }
+
+/// Whether the logical line ends here, given that a join is none of its ends.
+priv fn ends_at(source: [u8], at: u64) -> bool { at >= source.len() || is_break(source[at]) }
+
+/// Where the reading goes on after a join at `at`: a backslash that ends a natural line, the end of that
+/// line and the blanks the next one starts with. A backslash that ends the file is one too.
+priv fn after_join(source: [u8], at: u64) -> Option<u64> {
+    if at >= source.len() || source[at] != '\\' { return .None }
+    let next = at + 1
+    if next == source.len() { return .Some(next) }
+    if !is_break(source[next]) { return .None }
+    next += if source[next] == '\r' && next + 1 < source.len() && source[next + 1] == '\n' { 2 } else { 1 }
+    while next < source.len() && is_blank(source[next]) { next += 1 }
+    .Some(next)
 }
 
-/// Whether the bytes are one key: no `=`, `:`, blank or end of a line but after a backslash.
-pub fn is_one_key(raw: [u8]) -> bool {
-    let at: u64 = 0
-    while at < raw.len() {
-        let c = raw[at]
-        at += 1
-        if c == '\\' {
-            if at < raw.len() && (raw[at] == '\r' || raw[at] == '\n') {
-                while at < raw.len() && is_of_a_join(raw[at].to_u32()) { at += 1 }
-            } else {
-                at += 1
-            }
-        } else if c == '=' || c == ':' || c == ' ' || c == '\t' || c == '\u{c}' || c == '\r' || c == '\n' {
-            return false
+priv fn past_blanks(source: [u8], from: u64) -> u64 {
+    let at = from
+    loop {
+        if at < source.len() && is_blank(source[at]) {
+            at += 1
+        } else if after_join(source, at) is .Some(next) {
+            at = next
+        } else {
+            return at
         }
     }
-    true
+}
+
+/// Where each logical line starts that is no comment and not blank, as `java.util.Properties` finds them.
+/// A comment is not continued, whatever it ends in.
+pub fn line_starts(source: [u8]) -> Vec<u64> {
+    let starts: Vec<u64> = []
+    // A byte-order mark is no text of the first line.
+    let at: u64 = if source.len() >= 3 && source[0] == 0xEF && source[1] == 0xBB && source[2] == 0xBF { 3 } else { 0 }
+    while at < source.len() {
+        let c = source[at]
+        if is_blank(c) || is_break(c) {
+            at += 1
+        } else if c == '#' || c == '!' {
+            while !ends_at(source, at) { at += 1 }
+        } else if after_join(source, at) is .Some(next) {
+            // Nothing of a line is read yet, so what the join leads to starts one.
+            at = next
+        } else {
+            starts.push(at)
+            while !ends_at(source, at) {
+                if after_join(source, at) is .Some(next) {
+                    at = next
+                } else if source[at] == '\\' {
+                    at += 2
+                } else {
+                    at += 1
+                }
+            }
+        }
+    }
+    starts
+}
+
+/// What a line writes: where its name ends, and the first byte of its value where it has one.
+@derive(Copy)
+pub struct Written {
+    pub name_end: u64,
+    pub first: Option<u8>,
+}
+
+/// The line that starts at `start`, read from the text itself. The name ends at the first `=`, `:`,
+/// blank or end of the line that no backslash is before. None where what follows it is no `=`.
+pub fn written_at(source: [u8], start: u64) -> Option<Written> {
+    let at = start
+    let name_end = start
+    while !ends_at(source, at) {
+        let c = source[at]
+        if c == '=' || c == ':' || is_blank(c) { break }
+        if after_join(source, at) is .Some(next) {
+            at = next
+            continue
+        }
+        at += if c == '\\' { 2 } else { 1 }
+        name_end = if at < source.len() { at } else { source.len() }
+    }
+    let equals = past_blanks(source, at)
+    if ends_at(source, equals) || source[equals] != '=' { return .None }
+    let value = past_blanks(source, equals + 1)
+    .Some(Written { name_end, first: if ends_at(source, value) { .None } else { .Some(source[value]) } })
 }
 
 priv fn characters(raw: [u8]) -> Vec<u32> {

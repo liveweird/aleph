@@ -1,9 +1,10 @@
-/// The settings one file declares, read from its syntax tree: the name of each and where it stands.
-/// Of a value only its first byte is looked at, to tell a setting from a line of an encoded secret.
+/// The settings one file declares: the name of each and where it stands. Of a value only its first
+/// byte is looked at, to tell a setting from a line of an encoded secret.
 ///
-/// The tool reads text somebody hostile may have written, so what it says is a key is checked against
-/// the file's own bytes. And after the first line that is no setting nothing more of the file is taken:
-/// what follows may be the rest of a value.
+/// The tool reads text somebody hostile may have written, so it is believed only for which lines hold a
+/// property. Where a line starts, where its name ends, that an `=` follows and what the value starts
+/// with are read from the file's own bytes. And after the first line that is no setting nothing more of
+/// the file is taken: what follows may be the rest of a value.
 namespace aleph.lang.appsettings
 
 /// Reads the settings of a file. A file the tool did not parse has none, and its status says so.
@@ -13,14 +14,26 @@ pub fn extract(
 ) -> aleph.core.FileFacts fails { aleph.core.SourceMismatch } {
     let status = tree.status
     let unit = aleph.core.SourceTree.new(move source, move tree)?
+    let text = unit.source()
+    let starts = line_starts(text)
     let declarations: Vec<aleph.core.Declaration> = []
     let not_understood: u64 = 0
+    let line: u64 = 0
+    let stopped = false
     for node in unit.children(0) {
         if !(symbols.node(unit.symbol(node)) is .Property) { continue }
-        if not_understood == 0 && setting_of(symbols, unit, node) is .Some(found) {
-            declarations.push(found)
-        } else {
-            not_understood += 1
+        // The properties of the tool are the lines of the file, one for one: it cannot move one, nor
+        // leave one out but at the end of the file.
+        let at = unit.start(node)
+        let (name, verdict) = if !stopped && starts.get_cloned(line) == .Some(at) { judged(text, at) } else { ("", Verdict.Refused) }
+        line += 1
+        match verdict {
+            .Setting => declarations.push(declaration(unit, node, name)),
+            .Passed => not_understood += 1,
+            .Refused => {
+                not_understood += 1
+                stopped = true
+            },
         }
     }
     aleph.core.FileFacts {
@@ -31,28 +44,17 @@ pub fn extract(
     }
 }
 
-priv fn setting_of(symbols: Symbols, unit: aleph.core.SourceTree, node: u64) -> Option<aleph.core.Declaration> {
-    let key: Option<u64> = .None
-    let equals = false
-    let first: Option<u8> = .None
-    for part in unit.children(node) {
-        match symbols.node(unit.symbol(part)) {
-            .Key => key = .Some(part),
-            .Equals => equals = std.bytes.eq(unit.bytes(part), "="),
-            .Value => {
-                let value = unit.bytes(part)
-                if value.len() > 0 { first = .Some(value[0]) }
-            },
-            .Colon | .Property | .Other => {},
-        }
-    }
-    let at = key?
-    if !equals || !begins_a_line(unit.ahead(at)) || !is_one_key(unit.bytes(at)) { return .None }
-    let name = key_name(unit.bytes(at))?
-    if !is_setting(name, first) { return .None }
-    .Some(aleph.core.Declaration {
+priv fn judged(source: [u8], start: u64) -> (str, Verdict) {
+    let .Some(written) = written_at(source, start) else { return ("", Verdict.Refused) }
+    let .Some(name) = key_name(source[start..written.name_end]) else { return ("", Verdict.Refused) }
+    let verdict = verdict_of(name, written.first)
+    (name, verdict)
+}
+
+priv fn declaration(unit: aleph.core.SourceTree, node: u64, move name: str) -> aleph.core.Declaration {
+    aleph.core.Declaration {
         kind: KEY_KIND, parent: .None, name, signature: aleph.core.Signature.none(), modifiers: [],
         properties: aleph.core.Properties {}, origin: .Written, line_start: unit.first_line(node),
         line_end: unit.last_line(node),
-    })
+    }
 }

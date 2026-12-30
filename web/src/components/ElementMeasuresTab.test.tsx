@@ -352,7 +352,7 @@ describe("Changes of an element in a period", () => {
 
     expect(part("Changes")).toHaveTextContent("Any change of the content of a settings file counts, comments and layout included.");
     expect(part("Changes")).not.toHaveTextContent("changed only comments");
-    expect(screen.getByText(/^Aleph stopped at a line of this file/)).toBeInTheDocument();
+    expect(screen.getByText(/^Aleph did not take every line of this file/)).toBeInTheDocument();
     expect(screen.queryByText(/syntax errors/)).not.toBeInTheDocument();
   });
 });
