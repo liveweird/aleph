@@ -250,6 +250,34 @@ describe("The page of one element", () => {
     expect(await heading("cart")).toHaveFocus();
   });
 
+  test("says in the lasting address that libraries are shown, and copies it so", async () => {
+    localStorage.setItem("aleph.viewSettings.shown.external", "true");
+    stubApi();
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText");
+    renderPage("/repositories/3/element?revision=5&id=7");
+    const shared = CART_ADDRESS.replace("element#", "element?external=on#");
+
+    await waitFor(() => expect(address()).toBe(shared));
+    await user.click(await screen.findByRole("button", { name: "Copy link" }));
+    expect(write).toHaveBeenCalledWith(`${window.location.origin}${shared}`);
+
+    await user.click(await screen.findByRole("switch", { name: "Libraries" }));
+    await waitFor(() => expect(address()).toBe(CART_ADDRESS));
+  });
+
+  // Both moves are then made in one pass, and the lasting address has to be the one that holds.
+  test("reaches the lasting address also where the element is read already and libraries are shown", async () => {
+    localStorage.setItem("aleph.viewSettings.shown.external", "true");
+    stubApi();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(["repositories", "one", 3], INDEXED);
+    queryClient.setQueryData(["revisions", 5, "elements", 7], CART);
+    renderPage("/repositories/3/element?revision=5&id=7", queryClient);
+
+    await waitFor(() => expect(address()).toBe(CART_ADDRESS.replace("element#", "element?external=on#")));
+  });
+
   test("copies the lasting address, and says so", async () => {
     stubApi();
     const user = userEvent.setup();

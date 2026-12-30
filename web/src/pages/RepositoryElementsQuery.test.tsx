@@ -259,10 +259,12 @@ describe("Elements page with a query", () => {
     await found();
     await userEvent.click(screen.getByRole("switch", { name: "Libraries" }));
     await waitFor(() => expect(lastAsked(api).has("external")).toBe(false));
+    await waitFor(() => expect(address()).toBe(`?external=on${fragment(QUERY)}`));
 
     await userEvent.click(screen.getByRole("button", { name: "Clear" }));
 
     await screen.findByRole("group", { name: "Views" });
+    await waitFor(() => expect(address()).toBe("?external=on"));
     await waitFor(() => expect(listed(api)).not.toHaveLength(0));
     expect(listed(api).at(-1)![0]).not.toContain("external");
     expect(screen.queryByText(/Only elements declared/)).not.toBeInTheDocument();
@@ -284,6 +286,16 @@ describe("Elements page with a query", () => {
     expect(screen.getByRole("switch", { name: "Libraries" })).toBeChecked();
     const pages = asked(api).slice(before).map(([url]) => new URLSearchParams(url.split("?")[1]).get("page"));
     expect(pages).toEqual(["1"]);
+  });
+
+  test("says in the address that libraries are shown, once what the address asked for is taken out of it", async () => {
+    setShownExternal(true);
+    stubApi();
+    renderPage("?q=Cart&view=hardest");
+
+    await waitFor(() => expect(address()).toBe("?external=on"));
+    await screen.findByRole("group", { name: "Views" });
+    expect(localStorage.getItem("aleph.viewSettings.elements.filter.name")).toBe(JSON.stringify("Cart"));
   });
 
   test("says how many were found, and leads to the same query on the graph", async () => {

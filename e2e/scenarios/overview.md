@@ -25,9 +25,15 @@
    - *Expected*: what it depends on in the repository, no library among it, and beside the switch of libraries how many
      are left out.
 2. They switch libraries on.
-   - *Expected*: the library type among what it depends on.
+   - *Expected*: the library type among what it depends on, and an address that says `external=on`.
 3. They close the panel and open the graph.
-   - *Expected*: libraries are drawn there too, and only test code is said to be left out.
+   - *Expected*: libraries are drawn there too, only test code is said to be left out, and the address says so.
+4. They open the page of the class and reload it.
+   - *Expected*: the address still says `external=on`, and the library type is still listed.
+5. A second device opens that address.
+   - *Expected*: the library type is listed without anything being touched.
+6. The second device switches libraries off.
+   - *Expected*: `external=on` is gone from its address, and the library type from the list.
 
 ## Scenario: the files that were not read say why
 

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
-import { setShownExternal, useShownExternal } from "./useShownExternal";
+import { rememberShownFrom, setShownExternal, useShownExternal } from "./useShownExternal";
 
 const KEY = "aleph.viewSettings.shown.external";
 const mount = () => renderHook(() => useShownExternal());
@@ -49,5 +49,29 @@ describe("useShownExternal", () => {
     act(() => result.current[1](true));
     localStorage.clear();
     expect(mount().result.current[0]).toBe(false);
+  });
+});
+
+describe("rememberShownFrom", () => {
+  test.each([
+    ["?external=on", "true"],
+    ["?revision=8&external=on&level=FILE", "true"],
+    ["?external=off", null],
+    ["?external=true", null],
+    ["", null],
+  ])("reads of %o only that libraries are shown", (search, kept) => {
+    rememberShownFrom(search);
+
+    expect(localStorage.getItem(KEY)).toBe(kept);
+  });
+
+  test("leaves the device's choice where the address says nothing", () => {
+    act(() => setShownExternal(true));
+
+    rememberShownFrom("");
+    rememberShownFrom("?external=off");
+
+    expect(localStorage.getItem(KEY)).toBe("true");
+    act(() => setShownExternal(false));
   });
 });

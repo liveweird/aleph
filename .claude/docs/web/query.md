@@ -8,6 +8,7 @@ the graph ask with the same query; the list is support, the picture is the answe
 - It stands in the fragment of the address, `#query=<percent-encoded>`, never in `?query=`: a fragment is not sent to the
   server, whose request line a query would not fit. `hooks/useAppliedQuery.ts` reads and writes it; applying and clearing
   are steps Back returns from. A fragment that does not decode, or is over 2,000 UTF-16 units, is no query.
+- Beside it, the address says `external=on` while libraries are shown ([own-and-external](own-and-external.md)).
 - `setSearchParams` drops the fragment. An effect that rebuilds the parameters has to navigate with the hash it read, as
   `useViewFromAddress` of the element list and `useGraphScope` of the graph do.
 - The text being written is stored on the device for each repository (`useQueryDraft`); a query that comes with the

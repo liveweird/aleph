@@ -588,6 +588,30 @@ describe("filters", () => {
     expect(chip("Import")).toBeChecked();
   });
 
+  test("says in the address that libraries are shown, without asking for the picture again", async () => {
+    localStorage.setItem("aleph.viewSettings.shown.external", "true");
+    renderPage();
+    await node("app.http");
+
+    await expectAddress("revision=8&level=NAMESPACE&external=on");
+    expect(asked).toHaveLength(1);
+
+    await openFilters();
+    await userEvent.click(screen.getByRole("switch", { name: "Libraries" }));
+    await expectAddress("revision=8&level=NAMESPACE");
+    await userEvent.click(screen.getByRole("switch", { name: "Libraries" }));
+    await expectAddress("revision=8&level=NAMESPACE&external=on");
+  });
+
+  test("takes external=on out of an address while libraries are off, and leaves them off", async () => {
+    renderPage("?revision=8&level=NAMESPACE&external=on");
+    await node("app.http");
+
+    await expectAddress("revision=8&level=NAMESPACE");
+    expect(asked.at(-1)!.get("external")).toBe("false");
+    expect(localStorage.getItem("aleph.viewSettings.shown.external")).toBeNull();
+  });
+
   test("narrows by exact kind, certainty, external and test code", async () => {
     renderPage();
     await node("app.http");

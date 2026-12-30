@@ -17,6 +17,7 @@ import "./i18n";
 import App from "./App.tsx";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { shouldRetryQuery } from "./api/http";
+import { rememberShownFrom } from "./hooks/useShownExternal";
 import { bindQueryCacheToAuthBoundary } from "./auth";
 import { theme } from "./theme";
 import { cssVariablesResolver } from "./themeVariables";
@@ -42,6 +43,9 @@ window.addEventListener("vite:preloadError", (event) => {
     window.location.reload();
   }
 });
+
+// Before anything is drawn, and before a redirect to the sign-in page changes the address.
+rememberShownFrom(window.location.search);
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

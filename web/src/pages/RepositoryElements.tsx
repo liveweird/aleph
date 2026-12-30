@@ -28,7 +28,7 @@ import { useElementSelection, type ElementSelection } from "../hooks/useElementS
 import { useKinds } from "../hooks/useKinds";
 import { useQuerySection } from "../hooks/useQuerySection";
 import { useRevisionGone } from "../hooks/useRevisionGone";
-import { useShownExternal } from "../hooks/useShownExternal";
+import { useShownExternal, useShownInAddress } from "../hooks/useShownExternal";
 import { isString, isStringArray, useStoredState } from "../hooks/useStoredState";
 import {
   ELEMENT_SETTINGS_KEY as SETTINGS_KEY,
@@ -336,6 +336,8 @@ function FilteredElements({
 
 /** The list of one repository: what its filters choose, or what the query of its address does. */
 function Elements({ repositoryId, revisionId }: { repositoryId: number; revisionId: number }) {
+  // Before the other one, which strips what the address asked for: where both move at once, that has to hold.
+  useShownInAddress();
   // Before the filters and the order are read from the device.
   useViewFromAddress();
   const query = useAppliedQuery();

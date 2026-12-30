@@ -77,7 +77,11 @@ test("from an element to what it depends on, and on to the next", async ({ admin
   await expect(next).toBeHidden();
 });
 
-test("libraries are left out of what an element depends on until they are asked for", async ({ adminPage: page }) => {
+test("libraries are left out of what an element depends on until they are asked for", async ({
+  adminPage: page,
+  newDevice,
+  adminState,
+}) => {
   await page.goto(`/repositories/${journey.id}/elements`);
   await page.getByRole("button", { name: /^Filters/ }).click();
   await page.getByRole("textbox", { name: "Name" }).fill("Order");
@@ -94,6 +98,7 @@ test("libraries are left out of what an element depends on until they are asked 
   await libraries.click();
   await expect(libraries).toBeChecked();
   await expect(used.filter({ hasText: "kotlin.Int" })).toContainText("external type");
+  await expect(page).toHaveURL(/\/elements\?external=on$/);
 
   await page.keyboard.press("Escape");
   await expect(order).toBeHidden();
@@ -102,6 +107,26 @@ test("libraries are left out of what an element depends on until they are asked 
   await expect(leftOut).toContainText("Test code is left out.");
   await expect(leftOut).not.toContainText("Libraries");
   await expect(page.getByRole("button", { name: /^kotlin external package\b/ })).toBeVisible();
+  await expect(page).toHaveURL(/[?&]external=on\b/);
+
+  // The page of the element has an address to send.
+  await page.goto(`/repositories/${journey.id}/elements`);
+  await page.getByRole("table", { name: "Elements" }).getByRole("link", { name: "Order", exact: true }).click();
+  await (await dialog(page, "Order")).getByRole("link", { name: "Open page", exact: true }).click();
+  await expect(page).toHaveURL(/\/element\?external=on#key=/);
+  const shared = page.url();
+  await page.reload();
+  await expect(page.getByRole("list", { name: "Depends on" })).toContainText("kotlin.Int");
+  await expect(page).toHaveURL(shared);
+
+  // A second device, which has made no choice of its own.
+  const other = await newDevice({ storageState: adminState });
+  await other.goto(shared);
+  const theirs = other.getByRole("list", { name: "Depends on" });
+  await expect(theirs).toContainText("kotlin.Int");
+  await other.getByRole("switch", { name: "Libraries" }).click();
+  await expect(other).toHaveURL(/\/element#key=/);
+  await expect(theirs).not.toContainText("kotlin.Int");
 });
 
 test("the files that were not read say why", async ({ adminPage: page }) => {

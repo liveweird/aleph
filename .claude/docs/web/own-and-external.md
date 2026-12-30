@@ -19,6 +19,20 @@ Whether libraries are shown is one choice for every page and every repository, w
   ([query-language](../query-language.md)). An answer of nothing but libraries says so and offers to show them.
 - Test code has switches of its own, not one for every page.
 
+## The address
+
+- **An address of the graph of a scope or of a query, of the element list and of the page of an element says
+  `external=on` exactly while libraries are shown**, and says nothing while they are not. The groups do not.
+- **A link that says so is read once**, when the document loads (`rememberShownFrom` in `main.tsx`), and the device then
+  remembers it. From then on the switch leads and the address follows (`useShownInAddress`), by `replace`: never a step
+  in the history. Back and Forward never change the choice; an entry that disagrees is corrected.
+- **A known gap:** a link from somebody without libraries says nothing, so a reader whose device has them on sees them
+  on. That is more than the sender saw, with the switch visibly on.
+- An address without the parameter shows the device's choice. Any other value of `external` says nothing. A panel over a
+  page without the switch writes no address.
+- **Nothing else writes this parameter.** What rebuilds an address leaves it out and `useShownInAddress` puts it back.
+  Of two moves in one pass the later one holds, so call it before the page's own effects that rewrite the address.
+
 ## The views
 
 | View | With the choice |

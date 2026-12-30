@@ -12,8 +12,8 @@ an element drives its colour and shape, and the exact kind is only ever shown as
 - **It opens on packages.** Without a scope the levels are modules, packages and files; inside one, only those finer
   than the scope's own (`utils/graphScope.ts`). A click selects an element, a double click drills into it, and a click
   on a neighbour outside the scope moves the scope to it.
-- **The address holds the scope, the level and the revision** (`hooks/useGraphScope.ts`), so Back works and a link
-  reopens. An element id belongs to one revision: an address of another one returns to the top and says so.
+- **The address holds the scope, the level and the revision** (`hooks/useGraphScope.ts`), and says when libraries are
+  shown ([own-and-external](own-and-external.md)), so Back works and a link reopens. An element id belongs to one revision: an address of another one returns to the top and says so.
 - **Libraries and test code start switched off** (`hooks/useGraphFilterState.ts`; the choice of libraries is the one of
   every page, [own-and-external](own-and-external.md)): the first view is there to show the product. With them the package graphs of three real projects had about 200 elements, without them about 35. The filter
   badge counts differences from that default, and the reset button returns to it.

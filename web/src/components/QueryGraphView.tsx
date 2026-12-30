@@ -15,6 +15,7 @@ import { useGraphPanel } from "../hooks/useGraphPanel";
 import { useQueryAnswer } from "../hooks/useQueryAnswer";
 import { queryCheckOptions } from "../hooks/useQueryCheck";
 import { useRevision } from "../hooks/useRevision";
+import { useShownInAddress } from "../hooks/useShownExternal";
 import { answerFrames, mayHoldOne } from "../utils/queryFrames";
 import { asksForCandidates } from "../utils/queryLanguage";
 import { LARGE_GRAPH_NODES } from "../utils/graphLayout";
@@ -70,6 +71,7 @@ export default function QueryGraphView({
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { pathname } = useLocation();
+  useShownInAddress();
   const facts = useRevision(revision.id);
   const { data: check, isError: checkFailed } = useQuery(queryCheckOptions(query));
   const { mark, setMark, measure } = useGraphMark();

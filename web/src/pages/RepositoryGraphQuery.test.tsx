@@ -156,6 +156,18 @@ describe("Graph page with a query", () => {
     vi.unstubAllGlobals();
   });
 
+  test("says in the address of a query that libraries are shown, and keeps the query", async () => {
+    stubApi();
+    renderPage();
+    await node("Order");
+    await userEvent.click(screen.getByRole("button", { name: /^Filters/ }));
+
+    await userEvent.click(screen.getByRole("switch", { name: "Libraries" }));
+    await waitFor(() => expect(address()).toBe(`?external=on${fragment(QUERY)}`));
+    await userEvent.click(screen.getByRole("switch", { name: "Libraries" }));
+    await waitFor(() => expect(address()).toBe(fragment(QUERY)));
+  });
+
   test("draws what the query returns, says how many, and has no scope or level", async () => {
     const api = stubApi({ graph: () => answer({ references: 1500, unresolved: 120 }) });
     renderPage();

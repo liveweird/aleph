@@ -70,6 +70,8 @@ What stays as it was, on purpose:
 - Nothing else may write the fragment: "Skip to content" moves the focus and leaves the address as it is.
 - Ids are numbered anew by each index, so the second form is good for one. Only `utils/elementAddress.ts` writes and
   reads either.
+- Both forms carry `?external=on` while libraries are shown, "Copy link" included
+  ([own-and-external](own-and-external.md)). It names no element.
 
 ## One revision at a time
 
