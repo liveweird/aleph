@@ -451,7 +451,7 @@ test "what cannot be followed is still there, and is not claimed" {
             rows, "names_unwritten",
             [
                 "8 shop.other.Getter External imports shop.other.Getter Exact",
-                "16 getId Container calls shop.names.Order Container",
+                "16 getId Exact reads shop.names.Order.id Exact",
                 "23 log Container reads shop.names.Logged Container",
                 "24 Order Exact uses_type shop.names.Order Exact",
                 "24 builder Container calls shop.names.Order Container",
@@ -1165,4 +1165,175 @@ test "a file of seven thousand lines is bound within the steps of a file" {
     let rows = last_rows([long_file(700)])
     assert rows.len() == 5_600
     for row in rows { assert "$row: ${row.contains(" calls ") && row.ends_with(" Exact")}" == "$row: true" }
+}
+
+// --- members that Lombok writes
+
+/// A Kotlin file of the same module that names members that Lombok writes for the Java: read as
+/// properties, and one called.
+priv fn lombok_from_kotlin() -> aleph.core.FileFacts {
+    let f = kotlin_by_hand("User")
+    f.holder_name = ""
+    f.declared_namespace = "shop.made"
+    for one in ["id", "label", "getId", "noSuch"] { names_member(mut f, "Parcel", one, .Value) }
+    names_member(mut f, "Parcel", "label", .Write)
+    let value = aleph.core.Term.empty(.Typed, 0)
+    value.type_ref = .Some(f.types.len())
+    f.types.push(small_type("Parcel", 0))
+    f.terms.push(value)
+    let call = aleph.core.Term.empty(.Call, 0)
+    call.name = "getLabel"
+    call.of = .Some(f.terms.len() - 1)
+    call.call = .Some(aleph.core.CallShape {
+        count: 0, named: [], has_lambda: false, type_arguments: [], first: .None, result: .None,
+    })
+    f.terms.push(call)
+    f.references.push(aleph.core.Reference {
+        source: .None, scope: .Some(0), use_as: .Call, kind: "kotlin.calls", type_kind: "kotlin.instantiates",
+        value_kind: "kotlin.calls", name: "getLabel", term: .Some(f.terms.len() - 1), type_ref: .None, import: .None,
+        line: f.references.len() + 1,
+    })
+    f
+}
+
+/// Every name of the files of the corpus and of the Kotlin beside it, bound as the worker binds a
+/// repository that holds these configuration files, those of `texts` with a text: a row for each
+/// name as `file line name bucket links`.
+priv fn lombok_rows(listed: Vec<str>, texts: Vec<(str, str)>) -> Vec<str> needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let tools = Shipped.new()
+    let names = ["made", "use", "kotlin"]
+    let files: Vec<aleph.core.FileFacts> = [
+        java_read(mut tools, "names_made")?, java_read(mut tools, "names_made_use")?, lombok_from_kotlin(),
+    ]
+    let outlines: Vec<aleph.core.FileFacts> = []
+    for f in files { outlines.push(aleph.core.outline(f.clone())) }
+    let given: Vec<ProjectText> = [ProjectText { path: "settings.gradle.kts", text: "include(\":app\")" }]
+    for one in texts { given.push(ProjectText { path: one.0.clone(), text: one.1.clone() }) }
+    let paths: Vec<str> = ["settings.gradle.kts", "app/build.gradle.kts"]
+    for path in listed { paths.push(path.clone()) }
+    let done = tools.assemble("jvm", move given, paths.view_of(), outlines.view_of())
+    tools.link("jvm", done.elements.view_of(), done.files.view_of(), move outlines)
+    let elements = done.elements.clone()
+    let repository = elements.len()
+    let checker = aleph.core.Checker.new(all())
+    checker.add(elements)
+    let rows: Vec<str> = []
+    for i in 0..files.len() {
+        let resolved = tools.resolve("jvm", i, files[i])
+        let added = tools.outside("jvm")
+        checker.add(added.view_of())
+        for e in added { elements.push(e.clone()) }
+        let placed = done.files[i].file ?? 0
+        assert checker.resolution(files[i], placed, done.files[i].declarations, resolved) == []
+        assert checker.dependencies(aleph.core.dependencies(files[i], placed, done.files[i].declarations, resolved)) == []
+        for r in 0..files[i].references.len() {
+            let bucket = "${resolved.outcomes[r].bucket}".replace("Bucket.", "")
+            if resolved.outcomes[r].reason is .Some(why) { bucket.push(" $why".replace("Unbound.", "")) }
+            let row = "${names[i]} ${files[i].references[r].line} ${files[i].references[r].name} $bucket"
+            for l in resolved.links {
+                if l.reference != r { continue }
+                let target = elements[l.target].qualified_name.replace("shop.made.", "")
+                let kind = elements[l.target].kind.clone()
+                if l.target < repository && (kind == "java.method" || kind == "java.constructor") {
+                    target.push(":${elements[l.target].line_start}")
+                }
+                let way = l.kind.replace("java.", "").replace("kotlin.", "")
+                row.push(" $way $target ${l.certainty}".replace("Certainty.", ""))
+            }
+            rows.push(row)
+        }
+    }
+    rows
+}
+
+priv fn expect_made(rows: Vec<str>, expected: Vec<str>) {
+    for row in expected {
+        assert "$row: ${rows.contains(row)}" == "$row: true"
+    }
+}
+
+test "a name that Lombok writes is followed to the field behind it, as javac binds the file" {
+    provide { std.sys.SystemFs } {
+        expect_made(lombok_rows([], [])?, [
+            "use 8 getId Exact reads Parcel.id Exact",
+            "use 9 setLabel Exact writes Parcel.label Exact",
+            "use 10 getLabel Exact calls Parcel.getLabel:50 Exact",
+            "use 11 getNote Exact reads Parcel.note Exact",
+            "use 12 getNote Exact calls Parcel.getNote:42 Exact",
+            "use 13 isSealed Exact reads Parcel.sealed Exact",
+            "use 14 setHeld Exact writes Parcel.isHeld Exact",
+            "use 15 getDepot Exact reads Parcel.depot Exact",
+            "use 16 getDepot Exact reads Parcel.depot Exact",
+            "use 17 getId Exact reads Parcel.id Exact",
+            "use 18 withOwner Exact writes Parcel.owner Exact",
+            "use 18 getSizes Exact reads Parcel.sizes Exact",
+            "use 19 getHistory Exact reads Parcel.history Exact",
+            "use 19 size External calls java.util.List.size Exact",
+            "use 20 toString Container calls Parcel Container",
+            "use 22 getCount Unresolved NotFound",
+            "use 23 getAmount Exact reads Price.amount Exact",
+            "use 24 withNet Exact writes Price.isNet Exact",
+            "use 24 getCurrency Exact reads Price.currency Exact",
+            "use 25 log Unresolved NotFound",
+            "use 26 getLevel Exact reads Speed.level Exact",
+            "use 27 getId Exact reads Parcel.id Exact",
+            "use 27 length External calls java.lang.String.length Exact",
+            "use 38 getId Exact calls Desk.getId:30 Exact",
+            "use 39 getLabel Exact calls Parcel.getLabel:50 Exact",
+            "use 40 getOwner Exact reads Parcel.owner Exact",
+            "use 41 getRow Exact reads Slot.row Exact",
+            "use 43 setRow Unresolved NotFound",
+            "use 44 getTaken Exact reads Slot.taken Exact",
+            "use 46 getCode Exact reads Order.code Exact",
+            "use 47 builder Container calls Order Container",
+            "use 48 of Container calls Pair Container",
+            "use 49 getCode Exact reads Order.code Exact",
+            "use 53 getId Exact reads Kept.id Exact",
+            "use 54 setId Exact calls Stored.setId:170 Exact",
+            "use 55 getName Exact calls Stored.getName:172 Exact",
+            "use 56 setLabel Exact writes Kept.label Exact",
+            "use 57 setLabel Exact calls Stored.setLabel:176 Exact",
+            "use 58 getTitle Exact calls Titled.getTitle:190 Exact",
+            "use 59 getTitle Exact reads Book.title Exact",
+            "use 60 getTitle Exact calls Rare.getTitle:65 Exact",
+            "use 67 getTitle Exact reads Book.title Exact",
+            "made 91 log Container reads Courier Container",
+            "made 91 info External calls java.util.logging.Logger.info Exact",
+            "made 160 getName Container calls Around.run.Within Container",
+            "kotlin 1 id Container reads Parcel Container",
+            "kotlin 2 label Exact calls Parcel.getLabel:50 Exact",
+            "kotlin 3 getId Container reads Parcel Container",
+            "kotlin 4 noSuch Container reads Parcel Container",
+            "kotlin 5 label Container writes Parcel Container",
+            "kotlin 6 getLabel Exact calls Parcel.getLabel:50 Exact",
+        ])
+    }
+}
+
+test "a configuration that may change what Lombok writes takes it all back, and Kotlin reads the same" {
+    provide { std.sys.SystemFs } {
+        let followed = lombok_rows([], [])?
+        // A configuration that changes no member, and one of another folder.
+        for one in [("lombok.config", "config.stopBubbling = true"), ("lib/lombok.config", "lombok.accessors.fluent = true")] {
+            assert lombok_rows([one.0.clone()], [(one.0.clone(), one.1.clone())])? == followed
+        }
+        let fluent = ("app/lombok.config", "lombok.accessors.fluent = true")
+        let taken = lombok_rows([fluent.0.clone()], [(fluent.0.clone(), fluent.1.clone())])?
+        expect_made(taken, [
+            "use 8 getId Container calls Parcel Container", "use 23 getAmount Container calls Price Container",
+            "made 91 log Container reads Courier Container", "use 55 getName Candidate calls Stored.getName:172 Candidate",
+        ])
+        // What has no text, as a link, and what brings another file in are no better.
+        assert lombok_rows(["lombok.config"], [])? == taken
+        assert lombok_rows(["app/src/lombok.config"], [("app/src/lombok.config", "import ../../lombok.config")])? == taken
+        // Kotlin is offered nothing that Lombok writes, told or not.
+        let kotlin: Vec<str> = []
+        for row in followed {
+            if row.starts_with("kotlin ") { kotlin.push(row.clone()) }
+        }
+        assert kotlin.len() == 6
+        expect_made(taken, kotlin)
+    }
 }

@@ -59,3 +59,180 @@ test "what is said to be made is taken back below a folder that is not settled" 
         assert again.shapes[0].has_unwritten_members
     }
 }
+
+// --- the rules of the members
+
+priv fn asked(name: str) -> Asked { Asked { name: name.clone(), given: [] } }
+
+priv fn asked_with(name: str, key: str, value: str) -> Asked {
+    Asked { name: name.clone(), given: [(key.clone(), value.clone())] }
+}
+
+priv fn field(at: u64, name: str) -> Field {
+    Field {
+        declaration: at, type_ref: .Some(0), name: name.clone(), is_static: false, is_final: false, is_given: false,
+        is_flag: false, asked: [],
+    }
+}
+
+priv fn flag(at: u64, name: str) -> Field {
+    let out = field(at, name)
+    out.is_flag = true
+    out
+}
+
+priv fn method(name: str, count: u64, is_variadic: bool) -> Method {
+    Method { name: name.clone(), count, is_variadic }
+}
+
+priv fn of_class(move on_type: Vec<Asked>, move fields: Vec<Field>) -> Record {
+    Record { is_record: false, asked: on_type, asked_within: [], fields, methods: [] }
+}
+
+/// `name<declaration` for each member, in the order made, and `?name` for each that may be made.
+priv fn members_of(record: Record) -> str {
+    let .Some(making) = making_of(record) else { return "not told" }
+    let out: Vec<str> = []
+    for made in making.made {
+        let of = made.of ?? 0
+        out.push("${made.name}<$of")
+    }
+    for name in making.perhaps { out.push("?$name") }
+    if making.log is .Some(_) { out.push("log") }
+    std.text.join(out, " ")
+}
+
+test "an accessor is named as Lombok names it" {
+    for one in [
+        ("name", "getName<1 setName<1"), ("uRL", "getURL<1 setURL<1"), ("URL", "getURL<1 setURL<1"),
+        ("xAxis", "getXAxis<1 setXAxis<1"), ("x", "getX<1 setX<1"), ("_under", "get_under<1 set_under<1"),
+        ("a$$b", "getA$$b<1 setA$$b<1"), ("isOpen", "getIsOpen<1 setIsOpen<1"), ("$$spare", ""),
+    ] {
+        assert members_of(of_class([asked("Getter"), asked("Setter")], [field(1, one.0)])) == one.1
+    }
+    for one in [
+        ("active", "isActive<1 setActive<1 withActive<1"), ("isDone", "isDone<1 setDone<1 withDone<1"),
+        ("is", "isIs<1 setIs<1 withIs<1"), ("issue", "isIssue<1 setIssue<1 withIssue<1"),
+        ("is1", "is1<1 set1<1 with1<1"), ("is_a", "is_a<1 set_a<1 with_a<1"), ("isURL", "isURL<1 setURL<1 withURL<1"),
+        ("is$$", "is$$<1 set$$<1 with$$<1"),
+    ] {
+        assert members_of(of_class([asked("Getter"), asked("Setter"), asked("With")], [flag(1, one.0)])) == one.1
+    }
+    // The large form of a letter outside ASCII is not told here, so nothing is told of the type.
+    for name in ["élan", "isÉ"] {
+        assert members_of(of_class([asked("Getter")], [field(1, "a"), flag(2, name)])) == "not told"
+    }
+}
+
+test "a written method of a name that Lombok checks, which can take as many, keeps the member from being made" {
+    let named = of_class([asked("Getter"), asked("Setter")], [field(1, "name")])
+    for one in [
+        (method("getName", 0, false), "setName<1"), (method("getname", 0, false), "setName<1"),
+        (method("SETNAME", 1, false), "getName<1"), (method("getName", 1, false), "getName<1 setName<1"),
+        (method("getName", 1, true), "setName<1"), (method("setName", 1, true), "getName<1"),
+        (method("getName", 2, true), "getName<1 setName<1"), (method("isName", 0, false), "getName<1 setName<1"),
+    ] {
+        let record = of_class([asked("Getter"), asked("Setter")], [field(1, "name")])
+        record.methods = [one.0]
+        assert members_of(record) == one.1
+    }
+    assert members_of(named) == "getName<1 setName<1"
+    for one in [
+        ("done", "getDone", "setDone<1 withDone<1"), ("done", "isDone", "setDone<1 withDone<1"),
+        ("done", "setIsDone", "isDone<1 setDone<1 withDone<1"), ("isDone", "getDone", "setDone<1 withDone<1"),
+        ("isDone", "getIsDone", "setDone<1 withDone<1"), ("isDone", "isIsDone", "setDone<1 withDone<1"),
+    ] {
+        let record = of_class([asked("Getter"), asked("Setter"), asked("With")], [flag(1, one.0)])
+        record.methods = [method(one.1, if one.1.starts_with("set") { 1 } else { 0 }, false)]
+        assert members_of(record) == one.2
+    }
+    let record = of_class([asked("Setter"), asked("With")], [flag(1, "isDone")])
+    record.methods = [method("setIsDone", 1, false), method("withIsDone", 1, false)]
+    assert members_of(record) == ""
+}
+
+test "what the type asks comes first, and a member made keeps a later field from the same name" {
+    let type_first = of_class([asked("Getter")], [field(1, "url"), field(2, "URL")])
+    type_first.fields[0].asked = [asked("Getter")]
+    assert members_of(type_first) == "getURL<2"
+    assert members_of(of_class([asked("Getter")], [field(1, "url"), field(2, "URL"), field(3, "Url")])) == "getUrl<1"
+    assert members_of(of_class([asked("Getter"), asked("Setter")], [flag(1, "isDone"), flag(2, "done")]))
+        == "isDone<1 setDone<1"
+    assert members_of(of_class([asked("Getter"), asked("Setter")], [flag(1, "done"), flag(2, "isDone")]))
+        == "isDone<1 setDone<1"
+}
+
+test "an access level, a field's own annotation and what is final or static decide who has a member" {
+    let plain = of_class([asked("Data")], [field(1, "a")])
+    assert members_of(plain) == "getA<1 setA<1 ?toString ?equals ?hashCode ?canEqual"
+    let none = of_class([asked("Data"), asked_with("Getter", "value", "AccessLevel.NONE")], [field(1, "a")])
+    assert members_of(none).starts_with("setA<1 ?")
+    let own = of_class([asked_with("Getter", "value", "lombok.AccessLevel.NONE")], [field(1, "a"), field(2, "b")])
+    own.fields[1].asked = [asked("Getter")]
+    assert members_of(own) == "getB<2"
+    // What is not known may change the member, so it is only said that it may be there.
+    for given in [("value", "LEVEL"), ("value", "Other.NONE"), ("noIsPrefix", "true")] {
+        let odd = of_class([asked_with("Getter", given.0, given.1)], [field(1, "a")])
+        assert members_of(odd) == "?getA"
+    }
+    let known = of_class([asked_with("Getter", "onMethod_", "@Deprecated")], [field(1, "a")])
+    known.fields[0].asked = [asked_with("Getter", "lazy", "true")]
+    assert members_of(known) == "getA<1"
+    let kept = of_class([asked("Data"), asked("With")], [field(1, "a"), field(2, "b"), field(3, "c")])
+    kept.fields[0].is_static = true
+    kept.fields[1].is_final = true
+    kept.fields[2].is_final = true
+    kept.fields[2].is_given = true
+    assert members_of(kept).starts_with("getB<2 getC<3 withB<2 ?")
+    let value = of_class([asked("Value"), asked("Setter")], [field(1, "a")])
+    assert members_of(value).starts_with("getA<1 ?")
+}
+
+test "the logger is made where no field is the log" {
+    assert members_of(of_class([asked("Slf4j")], [])) == "log"
+    assert members_of(of_class([asked("Slf4j")], [field(1, "log")])) == ""
+    assert members_of(of_class([asked("Slf4j")], [field(1, "LOG")])) == "?log"
+    assert members_of(of_class([asked_with("Slf4j", "topic", "\"t\"")], [])) == "log"
+    assert members_of(of_class([asked("CustomLog")], [])) == "?log"
+}
+
+test "what an annotation may rename is said to be there, and where that is not enough nothing is told" {
+    assert members_of(of_class([asked("Builder")], [])) == "?builder ?toBuilder"
+    assert members_of(of_class([asked_with("Builder", "toBuilder", "true")], [])) == "?builder ?toBuilder"
+    assert members_of(of_class([asked_with("Builder", "builderMethodName", "\"of\"")], [])) == "not told"
+    assert members_of(of_class([asked("Jacksonized"), asked("Builder")], [])) == "?builder ?toBuilder ?builder ?toBuilder"
+    assert members_of(of_class([asked_with("AllArgsConstructor", "staticName", "\"of\"")], [])) == "?of"
+    assert members_of(of_class([asked_with("Data", "staticConstructor", "NAME")], [])) == "not told"
+    assert members_of(of_class([asked_with("NoArgsConstructor", "force", "true")], [])) == ""
+    assert members_of(of_class([asked("ToString"), asked("EqualsAndHashCode")], []))
+        == "?toString ?equals ?hashCode ?canEqual"
+    for name in [
+        "Accessors", "FieldDefaults", "Tolerate", "Delegate", "UtilityClass", "FieldNameConstants", "StandardException",
+        "ExtensionMethod", "NonFinal", "PackagePrivate", "SuperBuilder", "Wither", "Anything",
+    ] {
+        assert members_of(of_class([asked("Getter"), asked(name)], [field(1, "a")])) == "not told"
+        let on_field = of_class([asked("Getter")], [field(1, "a")])
+        on_field.fields[0].asked = [asked(name)]
+        assert members_of(on_field) == "not told"
+        let on_method = of_class([asked("Getter")], [field(1, "a")])
+        on_method.asked_within = [asked(name)]
+        assert members_of(on_method) == "not told"
+    }
+    let on_method = of_class([asked("Getter")], [field(1, "a")])
+    on_method.asked_within = [asked("Builder"), asked("SneakyThrows"), asked("NonNull")]
+    assert members_of(on_method) == "getA<1 ?builder ?toBuilder"
+    // Only a type can ask for the accessors or a constructor of all its fields.
+    on_method.asked_within = [asked("Data")]
+    assert members_of(on_method) == "not told"
+}
+
+test "a record is told only where what is asked for it makes no accessor" {
+    let record = of_class([asked("Slf4j"), asked("Builder")], [])
+    record.is_record = true
+    assert members_of(record) == "?builder ?toBuilder log"
+    for name in ["With", "Getter", "Setter", "Data", "Value"] {
+        let with = of_class([asked(name)], [])
+        with.is_record = true
+        assert members_of(with) == "not told"
+    }
+}
