@@ -1151,7 +1151,7 @@ statements before `super(..)` or `this(..)`, `import module`, and an annotation 
 ### `appsettings`: language, shipped, builds on `jvm`
 
 The settings files that Spring, Quarkus and MicroProfile read by their names. It claims `application`,
-`application-<profile>`, `bootstrap` and `microprofile-config` with `.properties`, `.yml` and `.yaml`, and no other file
+`application-<profile>`, `bootstrap`, `microprofile-config` and `microprofile-config-<profile>` with `.properties`, `.yml` and `.yaml`, and no other file
 of those extensions: they hold messages, or settings of a build, a logger or a deployment. It reads them through two
 dialects, `properties` and `yaml` ([syntax-format.md](syntax-format.md)).
 
@@ -1351,6 +1351,8 @@ command line and a file outside the repository may set it over.
 
 | Case | What is told |
 |---|---|
+| A key of a `.yml`, `.yaml` or `.properties` file that holds `spring.config.activate.on-profile` or `spring.profiles` anywhere | Spring: candidate, as is every key of that file |
+| Spring: a key of a set of tests, read from another set of a module that has several | Candidate |
 | One key of the name in the product's settings of every module, in the reader's own module, under `src/main/resources` or `src/<name>Main/resources`, for a test also under its set of tests (also `config/` there for Spring, `META-INF/` for `microprofile-config`), written as the code writes it, in a file of no profile | Exact |
 | The same name in several places: profile files, `.properties` and YAML, `%dev.`, twice in one file | Each is candidate |
 | A key that stands only in a profile file, only as `%dev.x`, or only in `bootstrap` | Candidate |
@@ -1365,7 +1367,11 @@ command line and a file outside the repository may set it over.
 | No key of the name | Unresolved, with the name: not found |
 | More than 8 keys, or more than 256 of one name in the whole repository | Unresolved: too many |
 
-A module is an application where it has a `main` method: Aleph does not follow the build files' dependencies, so it
+A module is an application where its main code (`src/main` or `src/<name>Main`) has a `main` that a program can start
+with: `public static void main(String[])`, one without parameters that is not private, or Kotlin's at the top of a file.
+That is a guess. A tool's `main` beside a library's code makes it pass for an application, so that a link is exact
+where another module's file is read instead; an application that a server or a framework starts without one gets
+candidates where exact would be right. So Aleph does not follow the build files' dependencies, so it
 cannot tell which module sits on which. Quarkus and SmallRye Config read every file of a name on the class path
 (`PropertiesConfigSourceLoader.inClassPath`, SmallRye Config 3.10.2), so for MicroProfile none hides another.
 
@@ -1373,39 +1379,45 @@ cannot tell which module sits on which. Quarkus and SmallRye Config read every f
 link from the class to everything below the prefix: the member is where the value is used. A link is as sure as the
 key, and only a candidate where it is not sure that the member is given a value.
 
-- Spring, **through a constructor**: a class that has one constructor with parameters, or only one that is not private,
-  or a Kotlin class with such a primary constructor, takes its values through it: a record's components, else its
-  parameters; a field of the same name carries the read, under the name `@Name` gives the parameter.
-- Spring, **through setters**: any other class, and every class that the container makes, which a stereotype
-  (`@Component`, `@Service`, `@Configuration` and the like) has scanned or a constructor of which is injected into
-  (`@Autowired`, `@Inject`). A field that a setter, Lombok or a Kotlin `var` sets, collections, maps and classes of the
-  same file that are only read, and a setter with no field. A private, protected or abstract setter sets nothing, nor
-  does a Kotlin `private`, `internal` or `private set`. A field of Java with no setter at all stays a candidate, except
-  in a class that the container makes, and so does a Kotlin `val` whose type is not written. `@Name` renames.
-- Spring, **either way**: where the stereotype or the injection is only possible, or the class has an annotation that
-  may be composed of a stereotype (any but the usual ones), both, all as candidates.
-- SmallRye: methods that take nothing, in kebab case as SmallRye writes it (`isB2BEnabled` is `is-b2b-enabled`,
+- Spring, **sure in three forms only**. The annotation stands on the type itself; the type extends and implements
+  nothing; the only other annotations on it are `@Validated`, `@EnableConfigurationProperties`, `@Deprecated`,
+  `@SuppressWarnings`, `@FunctionalInterface`, and Kotlin's `@Deprecated`, `@Suppress` and `@OptIn`; and nothing in it
+  is marked `@ConstructorBinding`, `@Autowired` or `@Inject`. A nested type has to be so too, else the link is possible
+  from that level on. The forms:
+  1. a record with no written constructor but a compact one: its components;
+  2. a Kotlin class whose only constructor is that of its head, with parameters: the parameters, under their names or
+     `@Name`'s, and not what its body declares;
+  3. a Java class with no written constructor or only one without parameters: a field with a written, public,
+     non-static `setX` of one parameter whose name is the field's; the same for a Kotlin class without constructor
+     parameters and a public `var` with a public setter, whose name does not start with `is` and a capital.
+- Spring, **everything else that may be bound is possible**: the parameters of any constructor, a field with a setter
+  that is not public or with none, what Lombok writes (under the field's name and the setter's where they differ),
+  what is only read and holds more, a setter with no field, a Kotlin property of an unwritten type, a Kotlin `isX`
+  under `is-x` and `x`. So a `@Component`, a `@ConditionalOnProperty` class or a Lombok class gives no sure link.
+- Spring, **left out** is only what the written code shows nothing to bind: what the constructor of a scanned component
+  takes, a field whose written setter is private, protected or abstract, a Kotlin `private`, `internal` or
+  `private set` property and a `val` of a written type that holds no more.
+- SmallRye: methods that take nothing (sure is only an interface's own method without a body), in kebab case as SmallRye writes it (`isB2BEnabled` is `is-b2b-enabled`,
   `max_size` is `max-size`) unless `namingStrategy` or `@WithName` says otherwise; a nested interface with a mapping of
   its own is named as that says; a Kotlin property and a method with a body are candidates; `@WithParentName` takes the
   other names as candidates.
 - A written type is followed to the class, record or interface of the same file that it resolves to, at most 8 deep. A
   type of another file, and one that may mean several, is not followed: its member takes every name below it, as
   candidates. A map is one by its type, of the JDK, Kotlin or Spring: its member takes every name below it as its keys.
-  A key that matches no member goes to the type, as a candidate, only where the type takes over something, and else
-  nowhere. A key that no member takes is no error and is not listed as unresolved.
+  A key that matches no member goes to the type, as a candidate, only where the type takes over something or has
+  members written for it that are not listed, and else nowhere. A key that no member takes is no error and is not listed as unresolved.
 - `@ConfigurationProperties` on a method (`@Bean`): every key below the prefix, as candidates, from the method; with no
   prefix, nothing.
 
 **Bounds**, for each framework and file: at most 5,000 rows and 200,000 steps, and 1,000 names below one prefix for
-one binding. Past one the framework stops, and the revision says of which file (a note, counted as
-`SETTINGS_READS_CUT`).
+one binding, of at most 4,000 keys that the reader can see. Past one the framework stops, and the revision counts it
+(`notes`, `SETTINGS_READS_CUT`). Neither the file nor the count is served by the API, so the user does not see it.
 
 **Not followed**: `env.getProperty(..)`, `ConfigProvider`, Ktor's `environment.config.property(..)`, a constant in place
 of a text, an annotation of the program that carries one of these, Spring's XML; `spring.config.name`,
 `spring.config.location`, `spring.config.import` and the like, which say which files are read; values that a test or the
-environment sets; a class that carries `@ConfigurationProperties` and is never registered, which is bound all the
-same here; and the profile of a document inside one YAML file (`spring.config.activate.on-profile`), whose keys count as
-keys of no profile. So a setting that nothing is found to read has no count of who uses it rather than 0
+environment sets; and a class that carries `@ConfigurationProperties` and is never registered, or that a `@Bean`
+method makes by hand, which is bound all the same here. So a setting that nothing is found to read has no count of who uses it rather than 0
 ([model.md](model.md)).
 
 ### `spring` as planned: test data only, a framework on `java` and `kotlin`

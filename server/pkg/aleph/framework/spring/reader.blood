@@ -18,15 +18,16 @@ priv fn annotation_names() -> Vec<str> {
         "org.springframework.web.bind.annotation.RestControllerAdvice",
         "org.springframework.boot.autoconfigure.SpringBootApplication",
         "org.springframework.boot.SpringBootConfiguration",
-        // What has a constructor injected into.
+        // What has a constructor injected into, or says which constructor binds.
         "org.springframework.beans.factory.annotation.Autowired", "jakarta.inject.Inject", "javax.inject.Inject",
-        // What makes no component of a class. Any other may be composed of a stereotype.
-        "java.lang.*", "kotlin.*", "lombok.*", "jakarta.annotation.*", "javax.annotation.*", "jakarta.validation.*",
-        "javax.validation.*", "com.fasterxml.jackson.*", "org.jetbrains.annotations.*",
-        "org.springframework.validation.annotation.*", "org.springframework.boot.context.properties.*",
-        "org.springframework.boot.autoconfigure.condition.*", "org.springframework.context.annotation.Profile",
-        "org.springframework.context.annotation.Primary", "org.springframework.context.annotation.Lazy",
-        "org.springframework.context.annotation.Scope", "org.springframework.core.annotation.Order",
+        "org.springframework.boot.context.properties.bind.ConstructorBinding",
+        "org.springframework.boot.context.properties.ConstructorBinding",
+        // What leaves the binding of the type it stands on as it is: a check of the values, a list of
+        // other classes to bind, and notes to the compiler.
+        "org.springframework.validation.annotation.Validated",
+        "org.springframework.boot.context.properties.EnableConfigurationProperties", "java.lang.Deprecated",
+        "java.lang.SuppressWarnings", "java.lang.FunctionalInterface", "kotlin.Deprecated", "kotlin.Suppress",
+        "kotlin.OptIn",
     ]
 }
 
@@ -36,7 +37,7 @@ const CONDITION: u64 = 2
 const NAME: u64 = 3
 const FIRST_STEREOTYPE: u64 = 4
 const FIRST_INJECTION: u64 = 14
-const FIRST_OTHER: u64 = 17
+const FIRST_HARMLESS: u64 = 19
 
 /// The settings files that Spring reads by itself: at the top of the resources and in `config/`.
 priv fn files() -> aleph.framework.settings.Reads {
@@ -46,6 +47,7 @@ priv fn files() -> aleph.framework.settings.Reads {
         profiled: false,
         extras: ["application-*", "bootstrap"],
         one_per_name: true,
+        conditions: ["spring.config.activate.onprofile", "spring.profiles"],
     }
 }
 
@@ -134,11 +136,12 @@ priv fn Spring.bound(
     let is_type = aleph.framework.settings.is_type_kind(facts.declarations[at].kind)
     // A method with no prefix would be said to read every setting there is.
     if !is_type && binding.prefix == "" { return }
-    // What a type takes over may have members that are not seen here.
-    let takes_over = at < facts.shapes.len() && facts.shapes[at].supertypes.len() > 0
+    // What a type takes over, and what is written for it, may have members that are not listed here.
+    let takes_over = at < facts.shapes.len() && (facts.shapes[at].supertypes.len() > 0
+        || (facts.shapes[at].has_unwritten_members && !facts.shapes[at].lists_unwritten))
     let skip = aleph.framework.settings.parts(binding.prefix).len()
     if !rows.step(0) { return }
-    let below = s.settings.below(binding.prefix, .Relaxed)
+    let below = s.settings.below(binding.prefix, .Relaxed, element_of(declarations, file, .Some(at)))
     if !rows.step(below.walked) { return }
     if below.more { rows.cut() }
     for name in below.names {
@@ -167,42 +170,32 @@ priv fn Spring.bound(
     }
 }
 
-/// The stronger of two things said of how a class is made: by setters for sure over either way, and
-/// that over nothing said.
-priv fn noted(mut ways: std.BTreeMap<u64, Way>, class: u64, way: Way) {
-    if ways.get_cloned(class) == .Some(.Setters) { return }
-    ways.insert(class, way)
-}
-
-/// How the classes of the file that `@ConfigurationProperties` stands on, or that have a constructor
-/// injected into, are given their values: a class that a stereotype has scanned, or that is injected
-/// into, by its setters; where that is only possible, or an annotation is on it that may be composed
-/// of a stereotype, either way.
-priv fn ways_of(
-    facts: aleph.core.FileFacts, seen: std.BTreeMap<u64, aleph.framework.settings.Seen>, bindings: [Binding],
-) -> std.BTreeMap<u64, Way> {
-    let ways: std.BTreeMap<u64, Way> = std.BTreeMap.new()
-    let bound: std.BTreeSet<u64> = std.BTreeSet.new()
-    for i in 0..bindings.len() { let _ = bound.insert(bindings[i].at) }
+/// What the annotations of the file say of how its types are bound.
+priv fn marks_of(facts: aleph.core.FileFacts, seen: std.BTreeMap<u64, aleph.framework.settings.Seen>) -> Marks {
+    let marks = Marks { unlike: std.BTreeSet.new(), scanned: std.BTreeSet.new() }
     for annotation in facts.annotations {
         if annotation.reference >= facts.references.len() { continue }
         let .Some(at) = facts.references[annotation.reference].source else { continue }
         if at >= facts.declarations.len() { continue }
-        let kind = facts.declarations[at].kind.clone()
         let one = seen.get_cloned(annotation.reference)
-        let way: Way = if one is .Some(found) && found.certainty == .Exact { .Setters } else { .Either }
-        if one is .Some(found) && found.which >= FIRST_INJECTION && found.which < FIRST_OTHER {
-            let .Some(class) = facts.declarations[at].parent else { continue }
-            if kind == "java.constructor" || kind == "kotlin.constructor" { noted(mut ways, class, way) }
-        } else if bound.contains(at) {
-            if one is .Some(found) {
-                if found.which >= FIRST_STEREOTYPE && found.which < FIRST_INJECTION { noted(mut ways, at, way) }
-            } else {
-                noted(mut ways, at, .Either)
+        let which = if one is .Some(found) { found.which } else { FIRST_INJECTION }
+        let sure = one is .Some(found) && found.certainty == .Exact
+        if annotation.parameter == "" && aleph.framework.settings.is_type_kind(facts.declarations[at].kind) {
+            if !(sure && (which == PROPERTIES || which >= FIRST_HARMLESS)) { let _ = marks.unlike.insert(at) }
+            if sure && which >= FIRST_STEREOTYPE && which < FIRST_INJECTION { let _ = marks.scanned.insert(at) }
+        }
+        if one is .Some(_) && which >= FIRST_INJECTION && which < FIRST_HARMLESS {
+            // The type that the marked declaration stands in.
+            let holder = at
+            while !aleph.framework.settings.is_type_kind(facts.declarations[holder].kind) {
+                let .Some(parent) = facts.declarations[holder].parent else { break }
+                if parent >= holder { break }
+                holder = parent
             }
+            let _ = marks.unlike.insert(holder)
         }
     }
-    ways
+    marks
 }
 
 /// Adds what the file reads to `out`. `added` are the elements from outside that this file was the
@@ -246,8 +239,7 @@ pub fn Spring.derive(
     if bindings.len() > 0 {
         let inside = aleph.framework.settings.held_by(facts)
         let types = aleph.framework.settings.Types.of(facts, declarations, resolved, s.maps.among(resolved))
-        let ways = ways_of(facts, seen, bindings.view_of())
-        let members = bean_members(facts, types, inside, renames, ways)
+        let members = bean_members(facts, types, inside, renames, marks_of(facts, seen))
         for i in 0..bindings.len() {
             let binding = Binding {
                 at: bindings[i].at, prefix: bindings[i].prefix.clone(), certainty: bindings[i].certainty,

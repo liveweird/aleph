@@ -11,7 +11,7 @@ priv fn element(kind: str, name: str, path: str, parent: Option<u64>, is_test: b
 priv fn module_kinds() -> Vec<aleph.core.Plugin> {
     [aleph.core.Plugin {
         id: "p", role: .Platform, version: 1, builds_on: [], file_extensions: [],
-        element_kinds: [aleph.core.ElementKind { id: "p.module", category: .Module, at_top: false, external: false, part_of_module: false, contained_in: [] }], dependency_kinds: [],
+        element_kinds: [aleph.core.ElementKind { id: "p.module", category: .Module, at_top: false, external: false, part_of_module: false, contained_in: [] }, aleph.core.ElementKind { id: "p.set", category: .Module, at_top: false, external: false, part_of_module: true, contained_in: ["p.module"] }], dependency_kinds: [],
         syntax: .None,
     }]
 }
@@ -40,11 +40,24 @@ priv fn World.code(mut w: World, module: u64, is_test: bool) -> u64 {
     w.elements.len() - 1
 }
 
+/// A source set of `module`.
+priv fn World.set(mut w: World, module: u64, name: str, is_test: bool) -> u64 {
+    w.elements.push(element("p.set", name, name, .Some(module), is_test))
+    w.elements.len() - 1
+}
+
+/// A `main` method in the source set `set`, written so.
+priv fn World.main_in(mut w: World, set: u64, detail: str) {
+    let main = element("java.method", "main", "main", .Some(set), false)
+    main.properties = aleph.core.Properties { is_static: .Some(true), visibility: .Some(.Public) }
+    main.detail = detail.clone()
+    w.elements.push(main)
+}
+
 /// A `main` method of `module`, which makes it an application.
 priv fn World.main(mut w: World, module: u64) {
-    let main = element("java.method", "main", "main", .Some(module), false)
-    main.properties = aleph.core.Properties { is_static: .Some(true) }
-    w.elements.push(main)
+    let set = w.set(module, "main", false)
+    w.main_in(set, "main(String[]): void")
 }
 
 priv fn index_of(w: World) -> Index { index_read(w, true) }
@@ -54,6 +67,7 @@ priv fn index_read(w: World, one_per_name: bool) -> Index {
         stems: ["application", "application-*", "bootstrap"],
         folders: [["", "config"], ["", "config"], ["", "config"]], profiled: true,
         extras: ["application-*", "bootstrap"], one_per_name,
+        conditions: ["spring.config.activate.onprofile", "spring.profiles"],
     })
     index.prepare(module_kinds().view_of(), w.elements.view_of())
     index
@@ -94,9 +108,9 @@ test "one key, in the reader's module, where the framework reads it, is sure" {
     assert said(index.find("c.maxSize", .Relaxed, code)) == "3 Exact"
     assert said(index.find("c.maxSize", .Alike, code)) == "3 Candidate"
     assert said(index.find("c.maxSize", .Same, code)) == "NotFound"
-    assert index.below("c", .Relaxed).names == ["c.max-size"]
-    assert index.below("C", .Same).names == []
-    assert index.below("", .Same).names.len() == 5
+    assert index.below("c", .Relaxed, 0).names == ["c.max-size"]
+    assert index.below("C", .Same, 0).names == []
+    assert index.below("", .Same, 0).names.len() == 5
 }
 
 test "a key of another source set than the product's is no sure one" {
@@ -212,8 +226,8 @@ test "two spellings of one name are one name below a prefix, and each keeps its 
     let _ = w.file(app, "app/src/main/resources/application.properties", ["a.max-size"])
     let _ = w.file(app, "app/src/main/resources/application-dev.properties", ["a.maxSize"])
     let index = index_of(w)
-    assert index.below("a", .Relaxed).names.len() == 1
-    assert index.below("a", .Same).names == ["a.max-size", "a.maxSize"]
+    assert index.below("a", .Relaxed, 0).names.len() == 1
+    assert index.below("a", .Same, 0).names == ["a.max-size", "a.maxSize"]
 }
 
 test "a name with more keys than are looked at, and a prefix with more names than one binding takes, stop" {
@@ -227,7 +241,62 @@ test "a name with more keys than are looked at, and a prefix with more names tha
     let code = w.code(app, false)
     let index = index_of(w)
     assert said(index.find("same.key", .Alike, code)) == "TooMany"
-    let below = index.below("p", .Same)
+    let below = index.below("p", .Same, 0)
     assert below.more && below.names.len() == 1_000
-    assert !index.below("a", .Same).more
+    assert !index.below("a", .Same, 0).more
+}
+
+test "what a program starts with is looked for in the main code of a module, by its signature" {
+    for case in [("main", "main(String[]): void"), ("jvmMain", "main(): void"), ("jmh", "main(String[]): void"),
+        ("main", "main(int): void")]
+    {
+        let w = World { elements: [] }
+        let library = w.module("library")
+        let other = w.module("other")
+        let _ = w.file(library, "library/src/main/resources/application.properties", ["a.b"])
+        let _ = w.file(other, "other/src/main/resources/application.properties", ["c"])
+        let code = w.code(library, false)
+        let set = w.set(library, case.0, false)
+        w.main_in(set, case.1)
+        let program = case.0 != "jmh" && case.1 != "main(int): void"
+        assert said(index_of(w).find("a.b", .Same, code)).ends_with("Exact") == program
+    }
+}
+
+test "a key of one set of tests is sure only for a reader of that set, where a module has two" {
+    let w = World { elements: [] }
+    let module = w.module("m")
+    let unit = w.set(module, "test", true)
+    let other = w.set(module, "integrationTest", true)
+    let _ = w.file(unit, "m/src/test/resources/application.properties", ["a.b"])
+    w.elements.push(element("p.code", "c", "c", .Some(unit), true))
+    let near = w.elements.len() - 1
+    w.elements.push(element("p.code", "d", "d", .Some(other), true))
+    let far = w.elements.len() - 1
+    let index = index_of(w)
+    assert said(index.find("a.b", .Same, near)).ends_with("Exact")
+    assert said(index.find("a.b", .Same, far)).ends_with("Candidate")
+}
+
+test "every key of a file that says when a document of it is read is only possible" {
+    for condition in ["spring.config.activate.on-profile", "spring.profiles", "spring.config.activate.onProfile"] {
+        let w = World { elements: [] }
+        let module = w.module("m")
+        let _ = w.file(module, "m/src/main/resources/application.yml", ["a.b", condition.clone()])
+        let code = w.code(module, false)
+        assert said(index_of(w).find("a.b", .Same, code)).ends_with("Candidate")
+    }
+}
+
+test "the keys of another module's tests take no place in what a binding walks" {
+    let w = World { elements: [] }
+    let module = w.module("m")
+    let other = w.module("n")
+    let many: Vec<str> = []
+    for i in 0..MOST_WALKED + 1 { many.push("p.k$i") }
+    let _ = w.file(other, "n/src/test/resources/application.properties", many.view_of())
+    let _ = w.file(module, "m/src/main/resources/application.properties", ["p.z"])
+    let code = w.code(module, false)
+    let below = index_of(w).below("p", .Relaxed, code)
+    assert below.names == ["p.z"] && !below.more
 }

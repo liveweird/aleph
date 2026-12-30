@@ -897,7 +897,9 @@ export interface paths {
         };
         /**
          * List the names that could not be bound to an element
-         * @description Any signed-in user. One row for each element, name, kind and reason, with how often it is
+         * @description References of the code, and names that a framework looked for and did not find.
+         *
+         *     Any signed-in user. One row for each element, name, kind and reason, with how often it is
          *     written there. A revision that is not there, or not readable, is `404`.
          *
          *     - Sortable fields: `id`, `name`, `count`; one of them. Default is `-count`; `id` ascending is
@@ -2339,7 +2341,7 @@ export interface components {
             usedBy: components["schemas"]["DependencyTotals"];
             /**
              * Format: int64
-             * @description References written in it, or anything inside it, that stayed unresolved.
+             * @description What is unresolved in it and in anything inside it: references written there, and names that a framework looked for and did not find, which are no references.
              */
             unresolved: number;
             /** @description Whether what is written in it was read for what it refers to, after what it declares: of an element written in a file, that file; of a module or a package, at least one file inside it. `false` means that its dependencies are missing, not that it has none. Absent on what is declared outside the repository, on a module or package that holds nothing, and where the revision does not tell. */

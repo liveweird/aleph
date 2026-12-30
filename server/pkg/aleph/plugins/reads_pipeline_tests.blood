@@ -122,8 +122,9 @@ test "the annotations of Java read the settings they name" {
         assert rows_from(rows, "maxSize") == ["maxSize app.mail.max-size Exact @ConfigurationProperties"]
         // Nothing sets it, so it may not be bound.
         assert rows_from(rows, "kept") == ["kept app.mail.kept Candidate @ConfigurationProperties"]
-        assert rows_from(rows, "times") == ["times app.mail.retry.times Exact @ConfigurationProperties"]
-        assert rows_from(rows, "setVirtual") == ["setVirtual app.mail.virtual Exact @ConfigurationProperties"]
+        // What is only read, and a setter with no field, are none of the forms that are sure.
+        assert rows_from(rows, "times") == ["times app.mail.retry.times Candidate @ConfigurationProperties"]
+        assert rows_from(rows, "setVirtual") == ["setVirtual app.mail.virtual Candidate @ConfigurationProperties"]
         assert rows_from(rows, "topicName") == ["topicName app.queue.topic-name Exact @ConfigMapping"]
         assert rows_from(rows, "timeout") == ["timeout app.queue.how-long Exact @ConfigMapping"]
         assert rows_from(rows, "maxMessages") == ["maxMessages app.queue.limits.max-messages Exact @ConfigMapping"]
@@ -217,9 +218,11 @@ test "a type written in another is followed to the one that the name means, not 
 test "a class that the container makes is bound by its setters, one that may be is bound as possible" {
     provide { std.sys.SystemFs } {
         let found = reads_bind("java", "java")?
-        assert readers(found, "scan.clock") == "" && readers(found, "wired.clock") == ""
-        assert readers(found, "scan.zone") == "bind.Scanned.zone Exact"
-        assert readers(found, "wired.zone") == "bind.Wired.zone Exact"
+        // What a scanned component's constructor takes is an object; of another class's that is not shown.
+        assert readers(found, "scan.clock") == "" && readers(found, "wired.clock") == "bind.Wired.clock Candidate"
+        // A stereotype and a mark of injection take a class out of the forms that are sure.
+        assert readers(found, "scan.zone") == "bind.Scanned.zone Candidate"
+        assert readers(found, "wired.zone") == "bind.Wired.zone Candidate"
         // An annotation of the project may be composed of a stereotype.
         assert readers(found, "custom.first") == "bind.Composed.first Candidate"
     }
@@ -228,7 +231,7 @@ test "a class that the container makes is bound by its setters, one that may be 
 test "a name that `@Name` gives to a parameter or a component is read" {
     provide { std.sys.SystemFs } {
         let found = reads_bind("java", "java")?
-        assert readers(found, "ctor.the-host") == "bind.ByConstructor.host Exact"
+        assert readers(found, "ctor.the-host") == "bind.ByConstructor.host Candidate"
         assert readers(found, "rec.import") == "bind.Rec.imported Exact"
         assert readers(found, "rec.plain") == "bind.Rec.plain Exact"
     }
@@ -240,8 +243,8 @@ test "a setter that is closed to the binder sets nothing, and only a map of the 
         assert readers(found, "closed.hidden") == "" && readers(found, "closed.guarded") == ""
         assert readers(found, "closed.later") == ""
         assert readers(found, "closed.open") == "bind.Closed.open Exact"
-        assert readers(found, "closed.tags.a") == "bind.Closed.tags Exact"
-        assert readers(found, "closed.queue.size") == "bind.Closed.WaitMap.size Exact"
+        assert readers(found, "closed.tags.a") == "bind.Closed.tags Candidate"
+        assert readers(found, "closed.queue.size") == "bind.Closed.WaitMap.size Candidate"
         // What a method of the factory makes is not looked into.
         assert readers(found, "made.one") == "bind.Factory.thing Candidate"
     }
@@ -266,10 +269,14 @@ test "in Kotlin too: components by setters, the head's constructor, and only ope
     provide { std.sys.SystemFs } {
         let found = reads_bind("kotlin", "kt")?
         assert readers(found, "kscan.clock") == ""
-        assert readers(found, "kscan.zone") == "bindk.KScanned.zone Exact"
-        // The head's constructor, although there is a second one.
-        assert readers(found, "kctor.import") == "bindk.KByConstructor.imported Exact"
-        assert readers(found, "kctor.other") == "bindk.KByConstructor.other Exact"
+        assert readers(found, "kscan.zone") == "bindk.KScanned.zone Candidate"
+        // The head's constructor binds although there is a second one, which leaves it possible.
+        assert readers(found, "kctor.import") == "bindk.KByConstructor.imported Candidate"
+        assert readers(found, "kctor.other") == "bindk.KByConstructor.other Candidate"
+        // With the head's constructor alone it is sure, and what the body declares is not bound.
+        assert readers(found, "khead.import") == "bindk.KHead.imported Exact"
+        assert readers(found, "khead.other") == "bindk.KHead.other Exact"
+        assert readers(found, "khead.late") == ""
         assert readers(found, "kvar.open") == "bindk.KVars.open Exact"
         assert readers(found, "kvar.hidden") == "" && readers(found, "kvar.guarded") == ""
         assert readers(found, "kvar.inside") == ""
@@ -277,11 +284,54 @@ test "in Kotlin too: components by setters, the head's constructor, and only ope
         // Without a name, a field makes one; a parameter of the head's constructor has none.
         assert readers(found, "bindk.KUnnamed.body") == "bindk.KUnnamed.body Exact"
         assert readers(found, "bindk.KUnnamed.head") == ""
-        // A list that is only read is filled all the same.
-        assert readers(found, "kvar.items") == "bindk.KVars.items Exact"
+        // A list that is only read may be filled all the same.
+        assert readers(found, "kvar.items") == "bindk.KVars.items Candidate"
         // A `val` of an unwritten type may hold more, which the binder fills through its getter.
         assert readers(found, "kvar.fonts.directory") == "bindk.KVars.fonts Candidate"
         assert readers(found, "kvar.kept.directory") == ""
+    }
+}
+
+test "a record with no written constructor, and a class that sets through its own public setters, are bound for sure" {
+    provide { std.sys.SystemFs } {
+        let found = reads_bind("java", "java")?
+        assert readers(found, "plain.url") == "bind.Plain.url Exact"
+        assert readers(found, "compact.name") == "bind.Compact.name Exact"
+        // No setter of its name: the setter makes another name of it.
+        assert readers(found, "plain.other") == "bind.Plain.other Candidate"
+        assert readers(found, "plain.is-active") == "bind.Plain.isActive Candidate"
+        assert readers(found, "plain.active") == "bind.Plain.setActive Candidate"
+    }
+}
+
+test "what Lombok writes, a mark of the binder or of injection, and a container's annotation leave a link possible" {
+    provide { std.sys.SystemFs } {
+        let found = reads_bind("java", "java")?
+        for case in [
+            ("data.fixed", "WithData.fixed"), ("data.open", "WithData.open"), ("data.is-active", "WithData.isActive"),
+            ("data.active", "WithData.isActive"), ("required.fixed", "Required.fixed"),
+            ("required.open", "Required.open"), ("noargs.open", "NoArgs.open"), ("bindclass.host", "Bound.host"),
+            ("bindrec.host", "BoundRec.host"), ("hidden.key", "Hidden.key"), ("built.key", "Built.key"),
+            ("chain.key", "Chained.key"), ("managed.key", "Managed.key"), ("injected.key", "Injected.key"),
+            ("mapped.key", "NoInterface.key"),
+            // What is a setter's is bound, although a constructor of a component takes its name.
+            ("autow.key", "Autow.key"),
+        ] {
+            assert readers(found, case.0) == "bind.${case.1} Candidate"
+        }
+        // Members that are not listed may take any name, so the type keeps one that none seen takes;
+        // where Lombok lists them all it does not.
+        assert readers(found, "chain.spare") == "bind.Chained Candidate"
+        assert readers(found, "data.spare") == ""
+    }
+}
+
+test "a Kotlin property named `isX` is possibly bound under both names, and another for sure" {
+    provide { std.sys.SystemFs } {
+        let found = reads_bind("kotlin", "kt")?
+        assert readers(found, "kplain.url") == "bindk.KPlain.url Exact"
+        assert readers(found, "kplain.is-active") == "bindk.KPlain.isActive Candidate"
+        assert readers(found, "kplain.active") == "bindk.KPlain.isActive Candidate"
     }
 }
 

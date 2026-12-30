@@ -122,7 +122,8 @@ levels are counted when they are asked for.
   is inside it, which never adds to an element of the repository;
 - **unresolved** and **references:** the references written inside it that stayed unresolved, and all of them, however
   they ended. A reference counts once, whatever its targets; a framework's dependency is no reference, so a name that a
-  framework looked for and did not find counts in neither, and stands only in the list of unresolved names.
+  framework looked for and did not find is unresolved on its element and is no reference, and the totals that stand
+  beside references leave it out.
 
 The counts of depends on and used by are per target, as the stored rows are. A reference with three candidates outside
 an element adds three to its candidates: that number counts possibilities, not places. Exact and container have one

@@ -39,3 +39,14 @@ class KUnnamed(@ConfigProperty val head: String) {
     @ConfigProperty
     lateinit var body: String
 }
+
+@ConfigurationProperties("kplain")
+class KPlain {
+    var isActive: Boolean = false
+    var url: String = ""
+}
+
+@ConfigurationProperties("khead")
+class KHead(@Name("import") val imported: String, val other: String) {
+    var late: String = ""
+}

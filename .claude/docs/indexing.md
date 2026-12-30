@@ -223,8 +223,8 @@ only from the last 64 KiB of its message.
 
 **Reads of settings** have bounds of their own, per framework and file ([plugins.md](plugins.md)
 "`spring` and `microprofile`"); passing one leaves reads out and fails nothing. While a repository is linked, each of
-the two frameworks holds an index of its own: for each element its module and whether it is test code (two vectors, about
-9 bytes an element, 27 MB at the 3,000,000 of the limit), and each settings key with its name, only for a repository
+the two frameworks holds an index of its own: for each element its module, its source set and whether it is test code
+(three vectors, about 17 bytes an element, 51 MB at the 3,000,000 of the limit), and each settings key with its name, only for a repository
 that has keys. The two are not shared: they are built from different files and by different rules.
 
 A single read cannot be interrupted, and it can take long: a file of at most 1 MiB may lie behind 64 deltas of up to

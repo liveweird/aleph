@@ -68,13 +68,13 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   numbers, which is what says it of a package or module.
 - [new] **Cut a placeholder at the separator that a program sets** instead of the colon. `${pwd-hunter2}` of such a
   program is stored as the name `pwd-hunter2`; the separator stands in a `PlaceholderConfigurer` or a property.
-- [new] **Tell the profile of a document inside one YAML file** (`spring.config.activate.on-profile`). A key that only
-  stands in such a document counts as one of no profile, so its read can be exact.
 - [new] **Follow the dependencies of modules in the build files.** Which settings file hides which on the class path is
   now guessed from which module has a `main` method.
 - [new] **Look through the API's answers for text of an annotation**: a contract test of the test stack that indexes a
   repository whose annotations hold a marker and reads its elements, dependencies and unresolved names. The worker's
   test looks through every table that these are read from, and no test runs the worker and the API together otherwise.
+- [new] **Show that reads of settings were cut.** A framework that stops at a bound leaves a count in the revision
+  (`notes`, `SETTINGS_READS_CUT`) that the API does not serve.
 - [new] **Add Ktor as a framework plugin.** The types behind `attributes[Key]` and the handlers are known from the library
   data, but a route is still not an element, so nothing says which code serves which method and path.
 - [new] **Check the library data against the versions a repository declares.** It is read from one current version of each

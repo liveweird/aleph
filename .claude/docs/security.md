@@ -232,7 +232,7 @@ setting and nothing else of it ([plugins.md](plugins.md) "appsettings"). Of a YA
 itself where a key can stand, so that neither a grammar that recovers from an error nor a tool that a file has taken
 over makes a line of a value into a name. Each settings file is parsed in a run of its own, so that a tool that one
 file has taken over holds no bytes of another to write into the numbers of list entries. Every file named
-`application`, `application-*`, `bootstrap` or `microprofile-config` with one of the three extensions is read, in any
+`application`, `application-*`, `bootstrap`, `microprofile-config` or `microprofile-config-*` with one of the three extensions is read, in any
 folder, also an Argo CD or Helm `application.yaml`, a Kubernetes Secret or Rails' `config/application.yml`: the names
 of its keys are stored, its values never. The worker leaves no core file
 (`ulimits: core: 0`), and the parser gives up core dumps before it reads a file.

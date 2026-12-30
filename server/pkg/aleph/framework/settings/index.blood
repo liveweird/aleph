@@ -11,7 +11,8 @@ const MAX_TARGETS: u64 = 8
 const NO_MODULE: u64 = 0xFFFF_FFFF_FFFF_FFFF
 /// The most keys of one plain name that are looked at; where there are more, nothing is said of it.
 const MOST_ALIKE: u64 = 256
-/// The most names that one prefix gives a binding, and the most keys that are walked for them.
+/// The most names that one prefix gives a binding, and the most keys that are walked for them, of
+/// those that the reader can see: the keys of another module's tests take no place of either.
 const MOST_BELOW: u64 = 1_000
 const MOST_WALKED: u64 = 4_000
 
@@ -31,6 +32,9 @@ pub struct Reads {
     /// Whether, of several files of one name and folder on the class path, one is read and the others
     /// are not.
     pub one_per_name: bool,
+    /// The keys, in their plain form, whose presence makes every key of their file only possible: they
+    /// say that a document of the file is read only under a condition.
+    pub conditions: Vec<str>,
 }
 
 /// How the name in code and the name in a file have to be written alike.
@@ -59,6 +63,8 @@ priv struct Key {
     resource: str,
     /// It is read without a profile and without being asked for.
     always: bool,
+    /// The source set it stands in.
+    set: u64,
 }
 
 pub struct Index {
@@ -68,6 +74,9 @@ pub struct Index {
     /// The module of each element of the repository.
     priv modules: Vec<u64>,
     priv tests: Vec<bool>,
+    /// The source set of each element, and those of each module that hold test code.
+    priv sets: Vec<u64>,
+    priv test_sets: std.BTreeMap<u64, std.BTreeSet<u64>>,
     /// Whether a settings file of the product was read only in part, and the modules in which one of
     /// the tests was.
     priv partly: bool,
@@ -94,7 +103,7 @@ pub struct Found {
 
 pub fn Index.new(move reads: Reads) -> Index {
     Index {
-        reads, keys: [], modules: [], tests: [], partly: false, partly_tests: std.BTreeSet.new(),
+        reads, keys: [], modules: [], tests: [], sets: [], test_sets: std.BTreeMap.new(), partly: false, partly_tests: std.BTreeSet.new(),
         files: std.BTreeMap.new(), test_files: std.BTreeMap.new(), programs: std.BTreeSet.new(),
     }
 }
@@ -189,20 +198,38 @@ priv fn resource_of(path: str, below: str, is_test: bool) -> Option<str> {
     .Some(if below == "" { file } else { "$below/$file" })
 }
 
-/// Whether the element is a `main` method, of Java or of Kotlin.
-priv fn is_main(element: aleph.core.Element) -> bool {
-    element.name == "main" && (element.kind == "java.method" || element.kind == "kotlin.function")
-        && element.properties.is_static == .Some(true)
+/// Whether the element is what a program starts with: `public static void main(String[])`, a `main`
+/// without parameters that is not private, or a `main` of Kotlin at the top of a file.
+priv fn is_program(element: aleph.core.Element) -> bool {
+    if element.name != "main" || element.properties.visibility == .Some(.Private) { return false }
+    if element.kind == "java.method" {
+        if element.detail == "main(): void" { return true }
+        return element.properties.visibility == .Some(.Public) && element.properties.is_static == .Some(true)
+            && (element.detail == "main(String[]): void" || element.detail == "main(String...): void")
+    }
+    if element.kind != "kotlin.function" || element.parent != element.file { return false }
+    let head = element.detail.replace(": Unit", "")
+    head == "main()" || head == "main(Array<String>)" || head == "main(String...)"
+}
+
+/// A name without the number of an entry of a list.
+priv fn unnumbered(name: str) -> str {
+    let pieces = name.split("[")
+    pieces[0].clone()
 }
 
 /// Takes the elements of the repository, each at its number.
 pub fn Index.prepare(mut ix: Index, plugins: [aleph.core.Plugin], elements: [aleph.core.Element]) {
     let modules: std.BTreeSet<str> = std.BTreeSet.new()
+    let parts: std.BTreeSet<str> = std.BTreeSet.new()
     for p in plugins {
         for k in p.element_kinds {
-            if k.category is .Module && !k.part_of_module { let _ = modules.insert(k.id.clone()) }
+            if !(k.category is .Module) { continue }
+            if k.part_of_module { let _ = parts.insert(k.id.clone()) } else { let _ = modules.insert(k.id.clone()) }
         }
     }
+    let test_sets: std.BTreeMap<u64, std.BTreeSet<u64>> = std.BTreeMap.new()
+    ix.sets.clear()
     let files: std.BTreeMap<u64, u64> = std.BTreeMap.new()
     ix.modules.clear()
     ix.tests.clear()
@@ -220,7 +247,24 @@ pub fn Index.prepare(mut ix: Index, plugins: [aleph.core.Plugin], elements: [ale
         }
         ix.modules.push(module)
         ix.tests.push(elements[i].is_test)
-        if is_main(elements[i]) && !elements[i].is_test { let _ = programs.insert(module) }
+        let set = if parts.contains(elements[i].kind) {
+            i
+        } else if elements[i].parent is .Some(p) {
+            ix.sets.get_cloned(p) ?? NO_MODULE
+        } else {
+            NO_MODULE
+        }
+        ix.sets.push(set)
+        if elements[i].is_test && set != NO_MODULE {
+            let held = test_sets.get_cloned(module) ?? std.BTreeSet.new()
+            if held.insert(set) { test_sets.insert(module, held) }
+        }
+        // What a program starts with is looked for in the main code of a module alone, so that a
+        // benchmark or a tool beside it makes no application of a library.
+        if is_program(elements[i]) && set != NO_MODULE {
+            let name = elements[set].name.clone()
+            if name == "main" || name.ends_with("Main") { let _ = programs.insert(module) }
+        }
         if elements[i].kind == "appsettings.file" {
             let .Some(stem) = stem_of(ix.reads, elements[i].qualified_name) else { continue }
             files.insert(i, stem)
@@ -242,6 +286,12 @@ pub fn Index.prepare(mut ix: Index, plugins: [aleph.core.Plugin], elements: [ale
             }
         }
     }
+    let conditional: std.BTreeSet<u64> = std.BTreeSet.new()
+    for i in 0..elements.len() {
+        if elements[i].kind != "appsettings.key" { continue }
+        let .Some(file) = elements[i].parent else { continue }
+        if ix.reads.conditions.contains(plain(unnumbered(elements[i].name))) { let _ = conditional.insert(file) }
+    }
     let found: std.BTreeMap<str, Key> = std.BTreeMap.new()
     for i in 0..elements.len() {
         if elements[i].kind != "appsettings.key" { continue }
@@ -252,18 +302,22 @@ pub fn Index.prepare(mut ix: Index, plugins: [aleph.core.Plugin], elements: [ale
         let resource = resources.get_cloned(file) ?? ""
         let standard = resource != ""
         let always = name == elements[i].name && !ix.reads.extras.contains(ix.reads.stems[stem])
+            && !conditional.contains(file)
         // A name holds no control character, so the parts of the key of this map cannot run together.
         found.insert("$form\t$i", Key {
             plain: form, name, element: i, module: ix.modules[i], is_test: ix.tests[i], standard, resource, always,
+            set: ix.sets[i],
         })
     }
     ix.files = files_of
     ix.test_files = test_files_of
     ix.programs = programs
+    ix.test_sets = test_sets
     // Without a key nothing is ever found, and nothing more has to be held for each element.
     if found.len() == 0 {
         ix.modules = []
         ix.tests = []
+        ix.sets = []
     }
     ix.keys.clear()
     for entry in found.entries_cloned() { ix.keys.push(entry.1.clone()) }
@@ -332,7 +386,11 @@ pub fn Index.find(ix: Index, name: str, spelling: Spelling, from: u64) -> Found 
         if own { near.push(i) }
     }
     let partly = ix.partly || (in_tests && ix.partly_tests.contains(module))
-    let sure = !partly && seen.len() == 1 && near.len() == 1 && ix.keys[near[0]].standard && ix.keys[near[0]].always
+    // A key of tests is that of the run that has its source set on the class path.
+    let set = ix.sets.get_cloned(from) ?? NO_MODULE
+    let of_another_run = near.len() == 1 && ix.keys[near[0]].is_test && ix.keys[near[0]].set != set
+        && ix.test_sets.get_cloned(module) is .Some(held) && held.len() > 1
+    let sure = !partly && !of_another_run && seen.len() == 1 && near.len() == 1 && ix.keys[near[0]].standard && ix.keys[near[0]].always
         && !ix.hidden(near[0], module, in_tests) && (spelling == .Relaxed || ix.keys[near[0]].name == name)
     let chosen = if near.len() > 0 { near } else { seen.clone() }
     let targets: Vec<Target> = []
@@ -356,20 +414,25 @@ pub struct Below {
 /// The names of the keys below `prefix`, one for each plain form, or with `Same` each as written:
 /// all of them where the prefix is empty. With `Same`, a name has to start with the prefix letter
 /// for letter.
-pub fn Index.below(ix: Index, prefix: str, spelling: Spelling) -> Below {
+pub fn Index.below(ix: Index, prefix: str, spelling: Spelling, from: u64) -> Below {
+    let module = ix.modules.get_cloned(from) ?? NO_MODULE
     let form = plain(prefix)
     let names: std.BTreeMap<str, str> = std.BTreeMap.new()
     let at = if form == "" { 0 } else { first_from(ix.keys.view_of(), form) }
     let walked: u64 = 0
+    let seen: u64 = 0
     let more = false
     while at < ix.keys.len() && ix.keys[at].plain.starts_with(form) {
         let i = at
         at += 1
-        if walked >= MOST_WALKED || names.len() >= MOST_BELOW {
+        walked += 1
+        // The keys of another module's tests are not seen, and count against no bound of the names.
+        if ix.keys[i].is_test && ix.keys[i].module != module { continue }
+        if seen >= MOST_WALKED || names.len() >= MOST_BELOW {
             more = true
             break
         }
-        walked += 1
+        seen += 1
         let name = ix.keys[i].name.clone()
         if spelling == .Same {
             if prefix != "" && !(name.starts_with("$prefix.") || name.starts_with("$prefix[")) { continue }

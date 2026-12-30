@@ -2,6 +2,17 @@ package bind;
 
 import java.time.Clock;
 import java.util.Map;
+import jakarta.annotation.ManagedBean;
+import jakarta.inject.Inject;
+import lombok.AccessLevel;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+import lombok.RequiredArgsConstructor;
+import lombok.Setter;
+import lombok.experimental.Accessors;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
+import org.springframework.validation.annotation.Validated;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.Name;
@@ -24,11 +35,20 @@ class Nest {
         return db;
     }
 
+    public void setHttp(Http http) {
+    }
+
+    public void setDb(Db db) {
+    }
+
     static class Http {
         private final Timeout timeout = new Timeout();
 
         public Timeout getTimeout() {
             return timeout;
+        }
+
+        public void setTimeout(Timeout timeout) {
         }
 
         static class Timeout {
@@ -44,6 +64,9 @@ class Nest {
 
         public Timeout getTimeout() {
             return timeout;
+        }
+
+        public void setTimeout(Timeout timeout) {
         }
 
         static class Timeout {
@@ -122,7 +145,7 @@ abstract class Closed {
 
     public abstract void setLater(int later);
 
-    void setOpen(int open) {
+    public void setOpen(int open) {
     }
 
     public Map<String, String> getTags() {
@@ -181,5 +204,131 @@ interface Skew {
 
     interface Deep {
         int deepSize();
+    }
+}
+
+// The three forms a link is sure for, and what takes a type out of them.
+
+@Validated
+@Deprecated
+@ConfigurationProperties("plain")
+class Plain {
+    private String url;
+    private String other;
+    private boolean isActive;
+
+    Plain() {
+    }
+
+    public void setUrl(String url) {
+    }
+
+    public void setActive(boolean active) {
+    }
+}
+
+@ConfigurationProperties("compact")
+record Compact(String name) {
+    Compact {
+    }
+}
+
+@ConfigurationProperties("data")
+@Data
+class WithData {
+    private final String fixed;
+    private String open;
+    private boolean isActive;
+}
+
+@ConfigurationProperties("required")
+@RequiredArgsConstructor
+@Setter
+class Required {
+    private final String fixed;
+    private String open;
+}
+
+@ConfigurationProperties("noargs")
+@NoArgsConstructor
+@Data
+class NoArgs {
+    private String open;
+
+    NoArgs(String open) {
+    }
+}
+
+@ConfigurationProperties("bindclass")
+class Bound {
+    private String host;
+
+    @ConstructorBinding
+    Bound() {
+    }
+
+    public void setHost(String host) {
+    }
+}
+
+@ConfigurationProperties("bindrec")
+record BoundRec(String host) {
+    @ConstructorBinding
+    BoundRec {
+    }
+}
+
+@ConfigurationProperties("hidden")
+class Hidden {
+    @Setter(AccessLevel.PRIVATE)
+    private String key;
+}
+
+@ConfigurationProperties("built")
+@Builder
+class Built {
+    private String key;
+}
+
+@Component
+@Data
+@Accessors(chain = true)
+@ConfigurationProperties("chain")
+class Chained {
+    private String key;
+}
+
+@ManagedBean
+@ConfigurationProperties("managed")
+class Managed {
+    private String key;
+
+    public void setKey(String key) {
+    }
+}
+
+@ConfigurationProperties("injected")
+class Injected {
+    private String key;
+
+    @Inject
+    public void setKey(String key) {
+    }
+}
+
+@ConfigMapping(prefix = "mapped")
+abstract class NoInterface {
+    public abstract String key();
+}
+
+// A component whose own constructor takes what Lombok also sets.
+@Component
+@Data
+@NoArgsConstructor
+@ConfigurationProperties("autow")
+class Autow {
+    private String key;
+
+    Autow(String key) {
     }
 }
