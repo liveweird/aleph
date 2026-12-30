@@ -422,7 +422,24 @@ with no functions (`without_functions`) are fields of that data.
 | `answers` | Every name a type from outside answers to: its members, those it takes over, and the extensions for it. As an implicit receiver, it then hides no other name | It may have any name, so names further out are candidates |
 | `keyed` | A key whose type says what is kept under it, as Ktor's `AttributeKey<T>` | What an index gives is unknown |
 | `quiet` | Packages whose wildcard import replaces no default name, but those listed | A default name is a candidate under such an import |
-| `declares` | The types a package declares, so that a wildcard import of it is certain | The type is a candidate |
+| `declares` | The types a package, or a type, declares, so that a wildcard import of it is certain (below) | The type is a candidate |
+
+**What a wildcard import brings.** A name under one or more imports on demand from outside is certain only where exactly
+one of them leads to a type that `declares` lists for sure, and none of the others may bring it by some version of what
+it names (`perhaps`). Two that list it do not compile where the name is used, so both stay candidates, as both languages
+refuse the name. What no list names is a candidate under every import, also under a package that is listed: a version
+that is not read may have it, and so may a package nobody lists, so a list never says that a name is not somewhere. An
+import of the name itself, and a type that the own package declares, come before every wildcard. A type that no list
+knows, in the package of another import, cannot make a certain name wrong: with it the program would not compile.
+
+**The frameworks.** The JVM platform holds what the common packages of Jakarta, Spring, MicroProfile, Quarkus, Lombok,
+JUnit, Mockito and AssertJ declare (`lang/jvm/frameworks.blood`), and gives it to Java and Kotlin alike
+(`plugins/registry.blood`). Which packages: `FRAMEWORK_PACKAGES` in `tools/library-data/Generate.java`. Most are read
+from several versions, and a name is sure only where every one read that has the package declares it. Lombok, JUnit 4,
+`jakarta.inject` and `jakarta.transaction` are read from one. A framework's lists are `open`: they say what a package or a type declares and never that it declares nothing else. So under a class that
+extends a type of a framework, a name of an import stays a candidate unless that type, or one above it, is listed to
+declare it as a member type. A type is listed under its package where it is public, and under its outer type where it
+is a public static member of one.
 
 `make library-data` reads it from the published jars pinned in `tools/library-data/pins.txt`; the rules are written by
 hand. A rule only applies where the repository declares nothing that may be called instead, and only to the function that
@@ -437,8 +454,11 @@ A name is left unsure where the lists may not hold what answers to it:
   extension for the receiver, so the list says nothing there.
 
 What remains: another version of a library can add a member that no read version has, and a name of the repository that
-equals it is then named as certain where the library's member is meant. A type that only the current version declares is
-listed in `declares` also for a project on the older one.
+equals it is then named as certain where the library's member is meant. A type that only the current version of Ktor,
+Exposed or kotlinx declares is listed in `declares` also for a project on the older one. Of a framework, a project on a
+version older than every pinned one, or one that dropped a type after the last pinned one, can be told of a type it has
+not. A type of the same name that the text does not show comes first in the language and is not seen: one that the build
+writes into the file's own package, and in Kotlin a class nested in a type from outside that the class around takes over.
 
 ### Two passes
 
@@ -550,7 +570,7 @@ For a name with nothing before it:
 4. The language's library, then wildcard imports from outside. A wildcard import from outside comes before what needs no
    import, so where a file has one of a package that may declare a default name (`own` and `quiet` say which do not),
    that name is a candidate. The basic types (`String`, `Int` and the like) stay exact. A type that one of the imported
-   packages is known to declare (`declares`) is that one.
+   packages is known to declare (`declares`), where no other of them does or may, is that one.
 
 A function that tests or casts `this` (`is`, `!is`, `as` or `assertIs`, in a `when` too) has no certain bare name, also
 where its type is read from its body; `this` in the body of an enum entry is not certain either. Smart casts are followed only for
@@ -647,7 +667,8 @@ never a method. Static imports come after the types around: those by name, then 
 outer type, the package or a wildcard import, is then a candidate, unless `answers` (for a type name `declares`) says that
 the type from outside lacks the name. Two things stay certain: what an import by name brings, a static one too, because
 the file imports it to use it; and a type in `java.lang` and the class's own name. Java's library has `answers` and
-`declares` for the JDK types that are commonly extended and for none of a framework.
+`declares` for the JDK types that are commonly extended. Of a framework's types only member types are listed, and their
+lists are open, so none of them lacks a name.
 
 **Choosing among overloads.** Each argument is strict (the same type, a subtype, a wider plain type), loose (boxed or
 unboxed), unknown or impossible for its parameter. Callables that fit strictly come first, then those that fit loosely, then

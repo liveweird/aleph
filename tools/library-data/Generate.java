@@ -1,3 +1,5 @@
+import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
 import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -17,6 +19,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -28,16 +31,18 @@ import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 /**
  * Writes the parts of the Kotlin plugin's libraries.blood that are read from the jars of the
- * libraries, and the part of the Java plugin's jdk.blood that is read from the JDK it runs on,
+ * libraries, the part of the JVM platform's frameworks.blood that is read from the jars of the
+ * frameworks, and the part of the Java plugin's jdk.blood that is read from the JDK it runs on,
  * between their marker lines. What is written by hand stays as it is.
  *
  * <pre>
- *   java Generate.java fetch PINS JARS                              downloads what is missing
- *   java Generate.java write PINS JARS DEFAULTS LIBRARIES JDK       needs no network
+ *   java Generate.java fetch PINS JARS                                         downloads what is missing
+ *   java Generate.java write PINS JARS DEFAULTS LIBRARIES FRAMEWORKS JDK       needs no network
  * </pre>
  */
 public class Generate {
@@ -90,6 +95,83 @@ public class Generate {
             "kotlinx.coroutines.flow",
             "kotlinx.serialization",
             "kotlinx.serialization.json");
+
+    /**
+     * The packages of the frameworks whose types are told to Java and Kotlin alike, read from the
+     * `types` lines of the pins; not the packages under them.
+     */
+    static final List<String> FRAMEWORK_PACKAGES = List.of(
+            "io.quarkus.arc",
+            "io.quarkus.arc.profile",
+            "io.quarkus.arc.properties",
+            "io.quarkus.runtime",
+            "io.quarkus.runtime.annotations",
+            "jakarta.annotation",
+            "jakarta.annotation.security",
+            "jakarta.enterprise.context",
+            "jakarta.enterprise.event",
+            "jakarta.enterprise.inject",
+            "jakarta.inject",
+            "jakarta.persistence",
+            "jakarta.persistence.criteria",
+            "jakarta.servlet",
+            "jakarta.servlet.annotation",
+            "jakarta.servlet.http",
+            "jakarta.transaction",
+            "jakarta.validation",
+            "jakarta.validation.constraints",
+            "jakarta.ws.rs",
+            "jakarta.ws.rs.client",
+            "jakarta.ws.rs.container",
+            "jakarta.ws.rs.core",
+            "jakarta.ws.rs.ext",
+            "jakarta.ws.rs.sse",
+            "lombok",
+            "lombok.experimental",
+            "lombok.extern.slf4j",
+            "org.assertj.core.api",
+            "org.eclipse.microprofile.config",
+            "org.eclipse.microprofile.config.inject",
+            "org.junit",
+            "org.junit.rules",
+            "org.junit.runner",
+            "org.junit.jupiter.api",
+            "org.junit.jupiter.api.condition",
+            "org.junit.jupiter.api.extension",
+            "org.junit.jupiter.api.io",
+            "org.junit.jupiter.params",
+            "org.junit.jupiter.params.provider",
+            "org.mockito",
+            "org.mockito.junit",
+            "org.mockito.junit.jupiter",
+            "org.springframework.beans.factory",
+            "org.springframework.beans.factory.annotation",
+            "org.springframework.boot",
+            "org.springframework.boot.autoconfigure",
+            "org.springframework.boot.autoconfigure.condition",
+            "org.springframework.boot.context.properties",
+            "org.springframework.boot.test.autoconfigure.web.servlet",
+            "org.springframework.boot.test.context",
+            "org.springframework.boot.webmvc.test.autoconfigure",
+            "org.springframework.context",
+            "org.springframework.context.annotation",
+            "org.springframework.context.event",
+            "org.springframework.data.annotation",
+            "org.springframework.data.domain",
+            "org.springframework.data.jpa.repository",
+            "org.springframework.data.repository",
+            "org.springframework.data.repository.query",
+            "org.springframework.http",
+            "org.springframework.scheduling.annotation",
+            "org.springframework.stereotype",
+            "org.springframework.test.context",
+            "org.springframework.test.web.servlet",
+            "org.springframework.transaction.annotation",
+            "org.springframework.web.bind",
+            "org.springframework.web.bind.annotation",
+            "org.springframework.web.client",
+            "org.springframework.web.servlet",
+            "org.springframework.web.servlet.config.annotation");
 
     /** The packages of the JDK whose types are told to the Java plugin; not the packages under them. */
     static final List<String> JDK_PACKAGES = List.of(
@@ -156,7 +238,13 @@ public class Generate {
             "javax.sql.DataSource",
             "org.xml.sax.helpers.DefaultHandler");
 
-    record Jar(String group, String artifact, String version, String sha256, boolean older) {
+    /** A pin: `kind` is its first word, `jar`, `older` or `types`. */
+    record Jar(String group, String artifact, String version, String sha256, String kind) {
+        boolean older() {
+            return kind.equals("older");
+        }
+
+
         String file() {
             return artifact + "-" + version + ".jar";
         }
@@ -170,11 +258,13 @@ public class Generate {
     public static void main(String[] args) throws Exception {
         if (args.length == 3 && args[0].equals("fetch")) {
             fetch(pins(Path.of(args[1])), Path.of(args[2]));
-        } else if (args.length == 6 && args[0].equals("write")) {
+        } else if (args.length == 7 && args[0].equals("write")) {
             write(pins(Path.of(args[1])), Path.of(args[2]), Path.of(args[3]), Path.of(args[4]));
-            writeJdk(Path.of(args[5]));
+            writeFrameworks(pins(Path.of(args[1])), Path.of(args[2]), Path.of(args[5]));
+            writeJdk(Path.of(args[6]));
         } else {
-            throw new IllegalArgumentException("fetch PINS JARS | write PINS JARS DEFAULTS LIBRARIES JDK");
+            throw new IllegalArgumentException(
+                    "fetch PINS JARS | write PINS JARS DEFAULTS LIBRARIES FRAMEWORKS JDK");
         }
     }
 
@@ -182,9 +272,9 @@ public class Generate {
         List<Jar> out = new ArrayList<>();
         for (String line : Files.readAllLines(file)) {
             String[] words = line.strip().split(" ");
-            if (!words[0].equals("jar") && !words[0].equals("older")) continue;
+            if (!List.of("jar", "older", "types").contains(words[0])) continue;
             String[] at = words[1].split(":");
-            out.add(new Jar(at[0], at[1], at[2], words[2], words[0].equals("older")));
+            out.add(new Jar(at[0], at[1], at[2], words[2], words[0]));
         }
         out.sort((a, b) -> a.file().compareTo(b.file()));
         return out;
@@ -194,24 +284,38 @@ public class Generate {
         return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
     }
 
+    /** Says of every jar that could not be had why, so that a new pin is made from one run. */
     static void fetch(List<Jar> jars, Path dir) throws Exception {
         HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
+        List<String> refused = new ArrayList<>();
         for (Jar jar : jars) {
             Path target = dir.resolve(jar.file());
             if (Files.exists(target) && sha256(Files.readAllBytes(target)).equals(jar.sha256())) continue;
             HttpResponse<byte[]> response = client.send(
                     HttpRequest.newBuilder(jar.url()).build(), HttpResponse.BodyHandlers.ofByteArray());
             if (response.statusCode() != 200) {
-                throw new IOException(jar.file() + ": HTTP " + response.statusCode());
+                refused.add(jar.file() + ": HTTP " + response.statusCode());
+                continue;
             }
-            if (!sha256(response.body()).equals(jar.sha256())) {
-                throw new IOException(jar.file() + ": not the bytes that are pinned");
+            String found = sha256(response.body());
+            if (!found.equals(jar.sha256())) {
+                refused.add(jar.file() + ": not the bytes that are pinned, which are " + found);
+                continue;
             }
             Path part = dir.resolve(jar.file() + ".part");
             Files.write(part, response.body());
             Files.move(part, target, StandardCopyOption.REPLACE_EXISTING);
             System.out.println("fetched " + jar.file());
         }
+        if (!refused.isEmpty()) throw new IOException(String.join("\n", refused));
+    }
+
+    static Path checked(Jar jar, Path dir) throws Exception {
+        Path path = dir.resolve(jar.file());
+        if (!sha256(Files.readAllBytes(path)).equals(jar.sha256())) {
+            throw new IOException(jar.file() + ": not the bytes that are pinned");
+        }
+        return path;
     }
 
     static void write(List<Jar> jars, Path dir, Path defaults, Path libraries) throws Exception {
@@ -221,10 +325,8 @@ public class Generate {
         List<Path> beside = new ArrayList<>();
         Path stdlib = null;
         for (Jar jar : jars) {
-            Path path = dir.resolve(jar.file());
-            if (!sha256(Files.readAllBytes(path)).equals(jar.sha256())) {
-                throw new IOException(jar.file() + ": not the bytes that are pinned");
-            }
+            if (jar.kind().equals("types")) continue;
+            Path path = checked(jar, dir);
             if (jar.older()) {
                 older.add(path);
             } else if (jar.artifact().equals("kotlin-stdlib")) {
@@ -626,6 +728,161 @@ public class Generate {
         }
         out.append("    ]\n}\n");
         return out.toString();
+    }
+
+    // Reading the jars of the frameworks, whose class files are read here: what may name a type is told
+    // by the flags of the class file, and a class that a library of its own declares need not be there.
+
+    /** What a class file says of itself. `outer` is empty for a type at the top. */
+    record ClassFile(String name, String outer, String simple, boolean seen) {}
+
+    /** Null for a class that no source can name: one of a body, an anonymous or a written one. */
+    static ClassFile classFile(byte[] bytes) throws IOException {
+        DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes));
+        if (in.readInt() != 0xcafebabe) throw new IOException("not a class file");
+        in.readInt();
+        int count = in.readUnsignedShort();
+        String[] texts = new String[count];
+        int[] classes = new int[count];
+        for (int i = 1; i < count; i++) {
+            int tag = in.readUnsignedByte();
+            switch (tag) {
+                case 1 -> texts[i] = in.readUTF();
+                case 7 -> classes[i] = in.readUnsignedShort();
+                case 8, 16, 19, 20 -> in.skipNBytes(2);
+                case 15 -> in.skipNBytes(3);
+                case 3, 4, 9, 10, 11, 12, 17, 18 -> in.skipNBytes(4);
+                // A long or a double takes two places.
+                case 5, 6 -> {
+                    in.skipNBytes(8);
+                    i++;
+                }
+                default -> throw new IOException("a constant of an unknown kind: " + tag);
+            }
+        }
+        int flags = in.readUnsignedShort();
+        String name = texts[classes[in.readUnsignedShort()]];
+        in.readUnsignedShort();
+        in.skipNBytes(2L * in.readUnsignedShort());
+        // The fields and then the methods.
+        for (int list = 0; list < 2; list++) {
+            for (int left = in.readUnsignedShort(); left > 0; left--) {
+                in.skipNBytes(6);
+                for (int held = in.readUnsignedShort(); held > 0; held--) {
+                    in.skipNBytes(2);
+                    in.skipNBytes(in.readInt());
+                }
+            }
+        }
+        for (int held = in.readUnsignedShort(); held > 0; held--) {
+            String attribute = texts[in.readUnsignedShort()];
+            int length = in.readInt();
+            if (!attribute.equals("InnerClasses")) {
+                in.skipNBytes(length);
+                continue;
+            }
+            for (int left = in.readUnsignedShort(); left > 0; left--) {
+                int inner = in.readUnsignedShort();
+                int outer = in.readUnsignedShort();
+                int simple = in.readUnsignedShort();
+                int found = in.readUnsignedShort();
+                if (!texts[classes[inner]].equals(name)) continue;
+                if (outer == 0 || simple == 0) return null;
+                // Public, and static: the other kind is of a value, and no static import brings it.
+                boolean seen = (found & 0x1009) == 0x0009;
+                return new ClassFile(name, texts[classes[outer]], texts[simple], seen);
+            }
+        }
+        boolean seen = (flags & 0x9001) == 0x0001;
+        return new ClassFile(name, "", name.substring(name.lastIndexOf('/') + 1), seen);
+    }
+
+    /**
+     * Adds what a jar declares that can be named from outside: the types of each listed package
+     * under its name, and the member types of each of those types under the name of the type.
+     */
+    static void namedTypes(Path jar, Map<String, TreeSet<String>> out) throws IOException {
+        Map<String, ClassFile> classes = new TreeMap<>();
+        try (ZipFile zip = new ZipFile(jar.toFile())) {
+            for (ZipEntry entry : Collections.list(zip.entries())) {
+                String name = entry.getName();
+                if (!name.endsWith(".class") || name.startsWith("META-INF/") || name.endsWith("module-info.class")) {
+                    continue;
+                }
+                ClassFile found = classFile(zip.getInputStream(entry).readAllBytes());
+                if (found != null) classes.put(found.name(), found);
+            }
+        }
+        for (ClassFile type : classes.values()) {
+            ClassFile top = type;
+            boolean seen = type.seen();
+            while (seen && !top.outer().isEmpty()) {
+                top = classes.get(top.outer());
+                seen = top != null && top.seen();
+            }
+            if (!seen || !type.simple().matches("[A-Za-z_]\\w*")) continue;
+            int slash = top.name().lastIndexOf('/');
+            if (slash < 0) continue;
+            if (!FRAMEWORK_PACKAGES.contains(top.name().substring(0, slash).replace('/', '.'))) continue;
+            String under = type.outer().isEmpty()
+                    ? type.name().substring(0, slash).replace('/', '.')
+                    : sourceName(classes, classes.get(type.outer()));
+            out.computeIfAbsent(under, key -> new TreeSet<>()).add(type.simple());
+        }
+    }
+
+    static String sourceName(Map<String, ClassFile> classes, ClassFile type) {
+        if (type.outer().isEmpty()) return type.name().replace('/', '.');
+        return sourceName(classes, classes.get(type.outer())) + "." + type.simple();
+    }
+
+    /**
+     * The jars of one version are one version of their packages. What every version that has a
+     * package or a type declares under it is told as sure; what only some of them declare, apart.
+     */
+    static void writeFrameworks(List<Jar> jars, Path dir, Path file) throws Exception {
+        Map<String, Map<String, TreeSet<String>>> versions = new TreeMap<>();
+        Map<String, TreeSet<String>> read = new TreeMap<>();
+        for (Jar jar : jars) {
+            if (!jar.kind().equals("types")) continue;
+            namedTypes(checked(jar, dir), versions.computeIfAbsent(jar.version(), key -> new TreeMap<>()));
+            read.computeIfAbsent(jar.artifact(), key -> new TreeSet<>()).add(jar.version());
+        }
+        Map<String, TreeSet<String>> any = new TreeMap<>();
+        Map<String, TreeSet<String>> every = new TreeMap<>();
+        for (Map<String, TreeSet<String>> version : versions.values()) {
+            version.forEach((under, types) -> {
+                any.computeIfAbsent(under, key -> new TreeSet<>()).addAll(types);
+                every.computeIfAbsent(under, key -> new TreeSet<>(types)).retainAll(types);
+            });
+        }
+        for (String name : FRAMEWORK_PACKAGES) {
+            if (!any.containsKey(name)) throw new IOException("no jar declares " + name);
+        }
+        // A type that is not in every version that has its package is a member of none for sure.
+        every.forEach((under, types) -> {
+            int dot = under.lastIndexOf('.');
+            if (FRAMEWORK_PACKAGES.contains(under)) return;
+            if (!every.getOrDefault(under.substring(0, dot), new TreeSet<>()).contains(under.substring(dot + 1))) {
+                types.clear();
+            }
+        });
+        StringBuilder out = new StringBuilder();
+        out.append("/// Read from the jars of\n");
+        List<String> from = new ArrayList<>();
+        read.forEach((artifact, found) -> from.add(artifact + " " + String.join(" and ", found) + ";"));
+        for (String line : wrap(from, 110)) out.append("/// ").append(line).append('\n');
+        out.append("pub fn framework_types() -> Vec<aleph.core.DeclaredTypes> {\n");
+        out.append("    let out: Vec<aleph.core.DeclaredTypes> = []\n");
+        any.forEach((under, types) -> {
+            TreeSet<String> sure = every.get(under);
+            TreeSet<String> some = new TreeSet<>(types);
+            some.removeAll(sure);
+            out.append("    framework_declared(mut out, \"").append(under).append("\", ")
+                    .append(list(sure, "    ")).append(", ").append(list(some, "    ")).append(")\n");
+        });
+        out.append("    out\n}\n");
+        Files.writeString(file, between(Files.readString(file), "framework types", out.toString()));
     }
 
     // Reading the JDK this runs on, which is the pinned image's.

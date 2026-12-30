@@ -1243,13 +1243,25 @@ priv fn outside_wildcards(t: Table, mut w: Work, file: u64, name: str) -> Vec<st
     out
 }
 
-/// The one of these full names that a package is known to declare as a type.
-priv fn known_declared(t: Table, file: u64, names: Vec<str>) -> Option<str> {
+/// The full name that the library data shows a name to be, of those the wildcard imports from outside
+/// could bring. Two that declare it do not compile where it is used, so neither is taken; nor is one
+/// where another may declare it, by some version of what declares that one.
+priv fn known_declared(t: Table, mut w: Work, file: u64, name: str) -> Option<str> {
     let library = t.files[file].library
-    for full in names {
-        if t.declared.contains("$library $full") { return .Some(full.clone()) }
+    let found: Option<str> = .None
+    // All of them, and not only as many as are offered as candidates.
+    for wildcard in outward_wildcards(t, mut w, file) {
+        let full = "${wildcard.full}.$name"
+        let key = "$library $full"
+        if t.perhaps_declared.contains(key) { return .None }
+        if !t.declared.contains(key) { continue }
+        if found is .Some(first) {
+            // An import that is written twice brings one type.
+            if first != full { return .None }
+        }
+        found = .Some(full)
     }
-    .None
+    found
 }
 
 /// Whether a wildcard import from outside may bring a name in place of the one a language gives:
@@ -1349,7 +1361,7 @@ priv fn type_name_at(t: Table, mut w: Work, parts: Vec<str>, frame: u64) -> Hit 
         } else {
             let names = outside_wildcards(t, mut w, file, head)
             if names.len() == 0 { return unbound(.NotFound) }
-            if known_declared(t, file, names) is .Some(full) {
+            if known_declared(t, mut w, file, head) is .Some(full) {
                 hit.outside.push(full.clone())
                 hit.sure = !clouded
             } else {
@@ -1896,7 +1908,7 @@ priv fn plain_value_at(t: Table, mut w: Work, name: str, frame: u64) -> Hit {
     }
     let names = outside_wildcards(t, mut w, file, name)
     if names.len() == 0 { return unbound(.NotFound) }
-    if known_declared(t, file, names) is .Some(full) { return found_outside(full, true) }
+    if known_declared(t, mut w, file, name) is .Some(full) { return found_outside(full, true) }
     let hit = nothing()
     hit.outside = names
     hit.sure = false

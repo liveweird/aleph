@@ -1,0 +1,50 @@
+namespace aleph.lang.jvm
+
+/// The row of a package or a type; an empty one where there is none.
+priv fn row_of(rows: Vec<aleph.core.DeclaredTypes>, under: str) -> aleph.core.DeclaredTypes {
+    for row in rows {
+        if row.package == under { return row.clone() }
+    }
+    aleph.core.DeclaredTypes { package: "", types: [] }
+}
+
+test "a name is told as sure only where every version read declares it" {
+    let rows = framework_types()
+    let persistence = row_of(rows, "jakarta.persistence")
+    assert persistence.types.contains("Column") && !persistence.perhaps.contains("Column")
+    // Only the newest version has these.
+    for name in ["EnumeratedValue", "Timeout"] {
+        assert persistence.perhaps.contains(name) && !persistence.types.contains(name)
+    }
+    // A package that the first release of a major lacks is read from the first release that has it.
+    let conditions = row_of(rows, "org.junit.jupiter.api.condition")
+    assert conditions.types.contains("EnabledOnOs") && conditions.perhaps.contains("EnabledInNativeImage")
+    // Only an old version has this one.
+    assert row_of(rows, "jakarta.annotation").perhaps.contains("ManagedBean")
+}
+
+test "member types are told under the name of their type" {
+    let rows = framework_types()
+    assert row_of(rows, "jakarta.ws.rs.core.Response").types.contains("Status")
+    assert row_of(rows, "lombok.Builder").types.contains("Default")
+}
+
+test "only what code outside can name is listed" {
+    let rows = framework_types()
+    let events = row_of(rows, "jakarta.enterprise.event")
+    // Not public.
+    assert !events.types.contains("ImmutableNotificationOptions") && !events.perhaps.contains("ImmutableNotificationOptions")
+    // Public inside a class that is not.
+    assert row_of(rows, "org.springframework.context.annotation.ConfigurationClassEnhancer").package == ""
+    // `ConditionMessage.Builder` is of a value of its type, so a static import does not bring it.
+    assert row_of(rows, "org.springframework.boot.autoconfigure.condition.ConditionMessage").types == ["Style"]
+}
+
+test "no list of a framework says that nothing else is declared" {
+    let rows = framework_types()
+    assert rows.len() > 0
+    for row in rows {
+        assert "${row.package}: ${row.open}" == "${row.package}: true"
+        for name in row.perhaps { assert !row.types.contains(name) }
+    }
+}
