@@ -55,6 +55,7 @@ const PACKAGE = elementDetail({
 const FILE_CHILD = elementSummary({ id: 9, name: "Cart.kt", qualifiedName: PATH, category: "FILE", kind: "kotlin.file", path: PATH });
 
 const page = <T,>(items: T[], total = items.length) => ({ items, page: 1, pageSize: 20, total });
+const dependencyPage = <T,>(items: T[], total = items.length, external = 0) => ({ ...page(items, total), leftOut: { external } });
 
 interface Answers {
   repository?: () => RepositoryResponse | Response | Promise<Response>;
@@ -89,7 +90,7 @@ function stubApi(answers: Answers = {}) {
       },
     },
     { match: /\/elements\?/, respond: (url) => answered(answers.children?.(url) ?? page([])) },
-    { match: /\/dependencies\?/, respond: () => jsonResponse(200, page([])) },
+    { match: /\/dependencies\?/, respond: () => jsonResponse(200, dependencyPage([])) },
   ]);
   vi.stubGlobal("fetch", api);
   return api;
@@ -502,7 +503,7 @@ describe("The page of one element", () => {
     const implementation = api.getMockImplementation()!;
     api.mockImplementation(async (url, init) =>
       url.includes("/elements/7/dependencies")
-        ? jsonResponse(200, page([{ element: ref(PACKAGE), counts: [], totals: { exact: 0, container: 0, candidate: 0 } }]))
+        ? jsonResponse(200, dependencyPage([{ element: ref(PACKAGE), counts: [], totals: { exact: 0, container: 0, candidate: 0 } }]))
         : implementation(url, init),
     );
     const user = userEvent.setup();

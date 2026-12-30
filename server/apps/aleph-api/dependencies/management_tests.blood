@@ -12,11 +12,17 @@ priv struct NeighbourBody {
     totals: DependencyTotals,
 }
 
+@derive(std.Json, Copy)
+priv struct NeighboursLeftOutBody {
+    external: i64,
+}
+
 @derive(std.Json)
 priv struct NeighbourPageBody {
     level: str,
     items: Vec<NeighbourBody>,
     total: i64,
+    @std.Json(rename: "leftOut") left_out: NeighboursLeftOutBody,
 }
 
 @derive(std.Json, Copy)
@@ -45,14 +51,25 @@ priv struct PlacePageBody {
 /// A list of neighbours in one line, `DECLARATION: 8 5/1/1, 15 1/0/0 of 2`: each element with its
 /// exact, container and candidate places; or the status of a refusal.
 priv fn neighbour_line(path: str, token: str) -> str needs { http.App } {
+    let (line, _) = neighbours_of(path, token)
+    line
+}
+
+/// The list in the line of [[neighbour_line]], then how many elements `external` left out of it.
+priv fn kept_line(path: str, token: str) -> str needs { http.App } {
+    let (line, left_out) = neighbours_of(path, token)
+    "${line}, left out ${left_out}"
+}
+
+priv fn neighbours_of(path: str, token: str) -> (str, i64) needs { http.App } {
     let res = send(.Get, path, token, "")
-    if res.status != 200 { return "status ${res.status}" }
+    if res.status != 200 { return ("status ${res.status}", 0) }
     let answered: Option<NeighbourPageBody> = try res.json<NeighbourPageBody>()
-    let .Some(page) = answered else { return "unreadable" }
+    let .Some(page) = answered else { return ("unreadable", 0) }
     let rows: Vec<str> = []
     for row in page.items.view_of() { rows.push("${row.element.id} ${row.totals.exact}/${row.totals.container}/${row.totals.candidate}") }
     let joined = std.text.join(rows, ", ")
-    "${page.level}: ${joined} of ${page.total}"
+    ("${page.level}: ${joined} of ${page.total}", page.left_out.external)
 }
 
 /// The places in one line, `8>4 property_type EXACT src/OrderService.kt:5; ...`, then the totals
@@ -147,8 +164,22 @@ test "what an element depends on and what uses it are listed at its own level" {
         assert neighbour_line("${element}/26/${uses}", token) == "DECLARATION: 8 2/0/0 of 1"
         assert neighbour_line("${element}/26/${out}", token) == "DECLARATION:  of 0"
 
+        // Left out by where the other element is declared, and counted.
+        assert kept_line("${element}/9/${out}&external=false", token) == "MEMBER: 5 3/0/0, 4 0/1/0, 6 0/0/1 of 3, left out 1"
+        assert kept_line("${element}/9/${out}&external=true", token) == "MEMBER: 27 1/0/0 of 1, left out 3"
+        assert kept_line("${element}/9/${out}", token) == "MEMBER: 5 3/0/0, 4 0/1/0, 27 1/0/0, 6 0/0/1 of 4, left out 0"
+        assert kept_line("${element}/2/${out}&external=false", token) == "NAMESPACE: 13 2/0/4 of 1, left out 1"
+        assert kept_line("${element}/0/${out}&external=false", token) == "MODULE: 12 2/0/4 of 1, left out 1"
+        // What uses an element is all inside the repository.
+        assert kept_line("${element}/4/${uses}&external=false", token) == "DECLARATION: 8 5/1/1, 15 1/0/0 of 2, left out 0"
+        // Past the last page the totals are still those of the list, and the page is of what is left.
+        assert kept_line("${element}/9/${out}&external=false&page=9", token) == "MEMBER:  of 3, left out 1"
+        assert kept_line("${element}/9/${out}&external=false&pageSize=1&page=3", token) == "MEMBER: 6 0/0/1 of 3, left out 1"
+        assert kept_line("${element}/9/${out}&external=false&sort=name", token) == "MEMBER: 4 0/1/0, 6 0/0/1, 5 3/0/0 of 3, left out 1"
+        assert neighbour_line("${element}/9/${out}&external=maybe", token) == "status 400"
+
         let one = send(.Get, "${element}/4/${uses}&pageSize=1", token, "")
-        assert one.body_text()? == "{\"level\":\"DECLARATION\",\"items\":[{\"element\":{\"id\":8,\"name\":\"OrderService\",\"qualifiedName\":\"shop.OrderService\",\"kind\":\"kotlin.class\",\"category\":\"TYPE\",\"external\":false},\"counts\":[{\"category\":\"ACCESS\",\"kind\":\"kotlin.reads\",\"certainty\":\"CANDIDATE\",\"count\":1},{\"category\":\"CALL\",\"kind\":\"kotlin.calls\",\"certainty\":\"EXACT\",\"count\":3},{\"category\":\"CALL\",\"kind\":\"kotlin.instantiates\",\"certainty\":\"CONTAINER\",\"count\":1},{\"category\":\"TYPE_USE\",\"kind\":\"kotlin.property_type\",\"certainty\":\"EXACT\",\"count\":2}],\"totals\":{\"exact\":5,\"container\":1,\"candidate\":1}}],\"page\":1,\"pageSize\":1,\"total\":2}"
+        assert one.body_text()? == "{\"level\":\"DECLARATION\",\"items\":[{\"element\":{\"id\":8,\"name\":\"OrderService\",\"qualifiedName\":\"shop.OrderService\",\"kind\":\"kotlin.class\",\"category\":\"TYPE\",\"external\":false},\"counts\":[{\"category\":\"ACCESS\",\"kind\":\"kotlin.reads\",\"certainty\":\"CANDIDATE\",\"count\":1},{\"category\":\"CALL\",\"kind\":\"kotlin.calls\",\"certainty\":\"EXACT\",\"count\":3},{\"category\":\"CALL\",\"kind\":\"kotlin.instantiates\",\"certainty\":\"CONTAINER\",\"count\":1},{\"category\":\"TYPE_USE\",\"kind\":\"kotlin.property_type\",\"certainty\":\"EXACT\",\"count\":2}],\"totals\":{\"exact\":5,\"container\":1,\"candidate\":1}}],\"page\":1,\"pageSize\":1,\"total\":2,\"leftOut\":{\"external\":0}}"
 
         for query in ["", "direction=BOTH", "direction=OUTGOING&sort=id", "direction=OUTGOING&sort=count,name", "direction=OUTGOING&pageSize=101"] {
             assert neighbour_line("${element}/4/dependencies?${query}", token) == "status 400"

@@ -164,11 +164,13 @@ priv fn neighbour_rows(revision: i64, element: Placed, outgoing: bool) -> sql.Qu
     sql"SELECT ${drawn_at(level)} AS other, r.kind_id, r.certainty, sum(r.count) AS places FROM dependencies AS r JOIN elements AS o ON o.revision_id = r.revision_id AND o.id = ${other} WHERE r.revision_id = ${hidden_revision(revision)} AND ${mine} AND ${theirs} ${written} ${beside} GROUP BY 1, 2, 3"
 }
 
-/// One certainty and kind of one row of the list. A page past the end is one row with the total and
+/// One certainty and kind of one row of the list. A page past the end is one row with the totals and
 /// nothing else.
 @derive(sql.Row)
 pub struct NeighbourRecord {
     pub total: i64,
+    /// The elements at the other end that the list was asked to leave out.
+    pub left_external: i64,
     pub other: Option<i64>,
     pub kind: Option<str>,
     pub category: Option<str>,
@@ -183,16 +185,24 @@ priv fn neighbour_order(key: SortKey) -> sql.Query {
     if key.descending { sql.frag("p.firm DESC, p.other") } else { sql.frag("p.firm, p.other") }
 }
 
+/// The elements `per` of the list, each with whether it is left out: for being declared outside the
+/// repository or inside it, whichever `external` does not ask for. Each is read by its id.
+priv fn kept_neighbours(revision: i64, external: Option<bool>) -> sql.Query {
+    let .Some(wanted) = external else { return sql.frag("SELECT other, firm, FALSE AS dropped FROM per") }
+    sql"SELECT p.other, p.firm, coalesce(x.is_external, FALSE) <> ${wanted} AS dropped FROM per AS p LEFT JOIN LATERAL (SELECT x.is_external FROM elements AS x WHERE x.revision_id = ${hidden_revision(revision)} AND x.id = p.other ORDER BY x.id OFFSET 0) AS x ON TRUE"
+}
+
 /// A page of the elements at the other end, each with its counts, in one statement: the sums are
-/// made once for the total and the page.
-pub fn element_neighbours(revision: i64, element: Placed, outgoing: bool, page: PageRequest) -> Vec<NeighbourRecord> needs { sql.Db } fails { sql.Error } {
+/// made once for the totals and the page. `external` chooses the elements by where they are declared.
+pub fn element_neighbours(revision: i64, element: Placed, outgoing: bool, external: Option<bool>, page: PageRequest) -> Vec<NeighbourRecord> needs { sql.Db } fails { sql.Error } {
     let rows = neighbour_rows(revision, element, outgoing)
     let key = page.sort[0]
     let by_name = key.field == "name"
     // The names are read only when they sort the list.
     let named: sql.Query = if by_name { sql"JOIN elements AS e ON e.revision_id = ${hidden_revision(revision)} AND e.id = p.other" } else { sql.frag("") }
+    let kept = kept_neighbours(revision, external)
     let offset = (page.page - 1) * page.page_size
-    sql"WITH rows AS MATERIALIZED (${rows}), per AS MATERIALIZED (SELECT other, coalesce(sum(places) FILTER (WHERE certainty <> 'CANDIDATE'), 0) AS firm FROM rows GROUP BY other), page AS MATERIALIZED (SELECT p.other, row_number() OVER (ORDER BY ${neighbour_order(key)}) AS at FROM per AS p ${named} ORDER BY ${neighbour_order(key)} LIMIT ${page.page_size} OFFSET ${offset}) SELECT t.total, p.other, k.name AS kind, k.category, d.certainty, CAST(d.places AS BIGINT) AS places FROM (SELECT count(*) AS total FROM per) AS t LEFT JOIN page AS p ON TRUE LEFT JOIN rows AS d ON d.other = p.other LEFT JOIN kinds AS k ON k.id = d.kind_id ORDER BY p.at, k.category, k.name, d.certainty".query_as<NeighbourRecord>()?
+    sql"WITH rows AS MATERIALIZED (${rows}), per AS MATERIALIZED (SELECT other, coalesce(sum(places) FILTER (WHERE certainty <> 'CANDIDATE'), 0) AS firm FROM rows GROUP BY other), kept AS MATERIALIZED (${kept}), page AS MATERIALIZED (SELECT p.other, row_number() OVER (ORDER BY ${neighbour_order(key)}) AS at FROM kept AS p ${named} WHERE NOT p.dropped ORDER BY ${neighbour_order(key)} LIMIT ${page.page_size} OFFSET ${offset}) SELECT t.total, t.left_external, p.other, k.name AS kind, k.category, d.certainty, CAST(d.places AS BIGINT) AS places FROM (SELECT count(*) FILTER (WHERE NOT dropped) AS total, count(*) FILTER (WHERE dropped) AS left_external FROM kept) AS t LEFT JOIN page AS p ON TRUE LEFT JOIN rows AS d ON d.other = p.other LEFT JOIN kinds AS k ON k.id = d.kind_id ORDER BY p.at, k.category, k.name, d.certainty".query_as<NeighbourRecord>()?
 }
 
 /// The edge whose places are asked for.

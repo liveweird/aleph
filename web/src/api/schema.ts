@@ -621,6 +621,10 @@ export interface paths {
          *     draws no edge from one. A file's import of a class counts in the class's `usedBy` and is in
          *     no row, so the rows of an element can add up to less than its `usedBy`.
          *
+         *     `external` chooses the elements at the other end by where they are declared. `total` counts
+         *     those it leaves and `leftOut.external` those it drops. An `INCOMING` list holds no external
+         *     element, since none is the source of a dependency.
+         *
          *     - Sortable fields: `count` (the `exact` and `container` counts together), `name`; one of
          *       them. Default is `-count`; the other element's `id` ascending is always appended as a
          *       deterministic tiebreaker.
@@ -2373,6 +2377,13 @@ export interface components {
             counts: components["schemas"]["DependencyCount"][];
             totals: components["schemas"]["DependencyTotals"];
         };
+        ElementDependenciesLeftOut: {
+            /**
+             * Format: int64
+             * @description Elements at the other end that the `external` parameter drops. 0 without it.
+             */
+            external: number;
+        };
         ElementDependencyPage: {
             /** @description The level of both ends, to ask `listDependencySites` with. */
             level: components["schemas"]["Level"];
@@ -2381,9 +2392,10 @@ export interface components {
             pageSize: components["schemas"]["PageSizeValue"];
             /**
              * Format: int64
-             * @description Elements at the other end.
+             * @description Elements at the other end that `external` leaves, before pagination.
              */
             total: number;
+            leftOut: components["schemas"]["ElementDependenciesLeftOut"];
         };
         DependencySite: {
             source: components["schemas"]["ElementRef"];
@@ -3693,6 +3705,8 @@ export interface operations {
                 sort?: components["parameters"]["Sort"];
                 /** @description `OUTGOING` for what the element depends on, `INCOMING` for what uses it. */
                 direction: "OUTGOING" | "INCOMING";
+                /** @description `true` for only what is declared outside the repository, `false` for only what is inside it; absent for both. */
+                external?: components["parameters"]["ExternalFilter"];
             };
             header?: never;
             path: {

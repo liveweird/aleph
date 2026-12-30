@@ -56,7 +56,7 @@ function stubApi(answers: Answers = {}) {
       respond: () => jsonResponse(200, { items: [], page: 1, pageSize: 20, total: 0 }),
     },
     { match: "/api/v1/revisions/5/elements/7", respond: () => jsonResponse(200, elementDetail()) },
-    { match: /\/elements\/\d+\/dependencies\?/, respond: () => jsonResponse(200, { items: [], page: 1, pageSize: 20, total: 0 }) },
+    { match: /\/elements\/\d+\/dependencies\?/, respond: () => jsonResponse(200, { items: [], page: 1, pageSize: 20, total: 0, leftOut: { external: 0 } }) },
     {
       method: "POST",
       match: "/api/v1/query/check",

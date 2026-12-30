@@ -472,7 +472,7 @@ depends on. This counts elements, not places: a helper called forty times from o
   inside no other) or a member (one inside another). A counterpart is what the list of the element's dependencies shows,
   placed by the levels (section 1), so a file can count a package or a module that it names as a whole. The list also
   shows rows written in test code and rows whose other end is outside the repository, so it can hold more than the
-  number counts.
+  number counts. Asked with `external=false` the list leaves the second out and says how many.
 - **Each counterpart once,** however many places, kinds and files join the two. A declaration inside no other stands
   for all it holds, so what its members depend on is its own, and what joins two of them is nobody's. A member stands
   only for itself, and so does a nested type: what its own members depend on, and what depends on them, is not in its

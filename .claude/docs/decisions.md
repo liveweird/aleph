@@ -5,6 +5,7 @@ which case the owner may still change it. A reversed decision stays, marked as r
 
 | Date | Decision | Why | By |
 |---|---|---|---|
+| 2026-12-30 | `listElementDependencies` takes `external` and answers `leftOut.external`; without the parameter it answers as before. | The panel has to say how many it leaves out, and a second request for the count would add up the dependencies twice. | Claude, a default the owner may change |
 | 2026-12-29 | What the methods of the JDK's collections give is written by hand, one row for each name that gives the same in every overload, and checked against `javac` on 2,978 generated calls of the public methods of 62 types. | The signatures in the JDK's own data would need type arguments and inference to be of use. The names that matter are few, and the check finds a row that does not hold. | Claude |
 | 2026-12-29 | The third part of Java's names also follows the parameters of functions passed to the repository's own functional interfaces, which was not planned. | Measured before it was built: over 1,000 of the names missing in Conductor stood in such functions. | Claude |
 | 2026-12-29 | Where a call may mean several overloads that all give the same type, what follows the call is known, in Java only. | About 500 names missing in Conductor followed such a call. In Kotlin an extension that is not seen may be meant as well. | Claude |

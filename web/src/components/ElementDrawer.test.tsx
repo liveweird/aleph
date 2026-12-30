@@ -12,6 +12,7 @@ import ElementDrawer from "./ElementDrawer";
 const other = { id: 8, name: "Order", qualifiedName: "shop.Order", kind: "kotlin.class", category: "TYPE" as const, external: false };
 
 const page = <T,>(items: T[], total = items.length) => ({ items, page: 1, pageSize: 20, total });
+const dependencyPage = <T,>(items: T[], total = items.length, external = 0) => ({ ...page(items, total), leftOut: { external } });
 
 interface Answers {
   element?: () => Response;
@@ -25,7 +26,7 @@ function stubApi(answers: Answers = {}) {
   const api = mockFetch([
     { match: "/api/v1/kinds", respond: () => jsonResponse(200, kindList) },
     { match: "/api/v1/revisions/5", respond: () => jsonResponse(200, revisionResponse(answers.revision)) },
-    { match: /\/elements\/\d+\/dependencies\?/, respond: (url) => jsonResponse(200, answers.dependencies?.(url) ?? page([])) },
+    { match: /\/elements\/\d+\/dependencies\?/, respond: (url) => jsonResponse(200, { ...dependencyPage([]), ...(answers.dependencies?.(url) as object) }) },
     { match: "/api/v1/revisions/5/unresolved-references", respond: () => jsonResponse(200, answers.unresolved ?? page([])) },
     { match: "/api/v1/revisions/5/elements", respond: () => jsonResponse(200, answers.children ?? page([])) },
     { match: "/api/v1/revisions/5/elements/7", respond: answers.element ?? (() => jsonResponse(200, elementDetail())) },

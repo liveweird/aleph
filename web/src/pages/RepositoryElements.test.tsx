@@ -62,7 +62,7 @@ function stubApi(answers: Answers = {}) {
     },
     {
       match: /\/elements\/\d+\/dependencies\?/,
-      respond: answers.dependencies ?? (() => jsonResponse(200, { items: [], page: 1, pageSize: 20, total: 0 })),
+      respond: answers.dependencies ?? (() => jsonResponse(200, { items: [], page: 1, pageSize: 20, total: 0, leftOut: { external: 0 } })),
     },
   ]);
   vi.stubGlobal("fetch", api);

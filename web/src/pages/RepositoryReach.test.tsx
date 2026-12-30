@@ -54,7 +54,7 @@ function stubApi({ rows = [row(7, "Rates.kt", 3), row(8, "Other.kt", 1), row(9, 
     { match: "/api/v1/revisions/5/elements/77", respond: () => jsonResponse(200, row(77, "TestSupport.kt", 2)) },
     { match: "/api/v1/revisions/5/elements/9", respond: () => jsonResponse(200, row(9, "Calm.kt", 0)) },
     { match: /\/api\/v1\/revisions\/5\/elements\/\d+$/, respond: () => jsonResponse(200, elementDetail()) },
-    { match: /\/dependencies\?/, respond: () => jsonResponse(200, { items: [], page: 1, pageSize: 20, total: 0 }) },
+    { match: /\/dependencies\?/, respond: () => jsonResponse(200, { items: [], page: 1, pageSize: 20, total: 0, leftOut: { external: 0 } }) },
   ]);
   vi.stubGlobal("fetch", api);
   return api;
