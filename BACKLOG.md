@@ -66,6 +66,15 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   needs a migration.
 - [new] **Say "none found" of a source set that holds only settings.** It says "Used by: 0": a source set has no fan
   numbers, which is what says it of a package or module.
+- [new] **Cut a placeholder at the separator that a program sets** instead of the colon. `${pwd-hunter2}` of such a
+  program is stored as the name `pwd-hunter2`; the separator stands in a `PlaceholderConfigurer` or a property.
+- [new] **Tell the profile of a document inside one YAML file** (`spring.config.activate.on-profile`). A key that only
+  stands in such a document counts as one of no profile, so its read can be exact.
+- [new] **Follow the dependencies of modules in the build files.** Which settings file hides which on the class path is
+  now guessed from which module has a `main` method.
+- [new] **Look through the API's answers for text of an annotation**: a contract test of the test stack that indexes a
+  repository whose annotations hold a marker and reads its elements, dependencies and unresolved names. The worker's
+  test looks through every table that these are read from, and no test runs the worker and the API together otherwise.
 - [new] **Add Ktor as a framework plugin.** The types behind `attributes[Key]` and the handlers are known from the library
   data, but a route is still not an element, so nothing says which code serves which method and path.
 - [new] **Check the library data against the versions a repository declares.** It is read from one current version of each
@@ -352,6 +361,8 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Web app
 
+- [new] **Keep the labels of the kinds in one place for all kinds** of the web app, so that a new plugin's kind is named
+  once.
 - [new] **Show who uses a library.** Pick `java.sql` or Exposed and see which packages and files touch it, and which of
   them should not. A query answers it already: on Toadie only test code uses `java.sql`, and 19 packages use Exposed.
   Packages of one library should be grouped under it: Toadie has 171 external packages and groups of packages.

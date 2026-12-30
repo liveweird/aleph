@@ -413,11 +413,13 @@ file, or a pair that both the code and the framework join is counted twice.
   permutation, and the offset becomes a lookup in it.
 - **What an annotation is given** is in `FileFacts.annotations` for Java and Kotlin: for each value its name and, per
   item, a literal text, a written name such as a constant's or an enum's, or nothing. At most 32 annotations on one
-  declaration (those of a function's parameters count to the function), 16 values each, 16 items each and 256 bytes of text each; what is over says that it was cut. A Java text
+  declaration (those of a function's parameters count to the function): the ones past 32 are not told, and nothing
+  says so. 16 values each, 16 items each and 256 bytes of text each; what is over says that it was cut. A Java text
   block and a text put together are not read. Like the references they are dropped after the file is linked, and are
   in no table. Constant arguments of a call are still not kept, which an endpoint's path in Ktor is written as.
-- A framework's note on a row is only names of annotations (`names_only`), and `check_revision` refuses evidence of an
-  element that is more than that.
+- A framework's note on a row is only names of annotations, written `@A, @B` (`names_only`). The worker drops a row
+  with another note; an element with other evidence is left out before anything numbers by it, with all inside it, and
+  `check_revision` refuses one that is there all the same.
 
 ### Text in rows
 
@@ -1328,54 +1330,83 @@ Where the name may mean something else too, the read is no surer than possible.
 | Written | Read |
 |---|---|
 | `@Value("${a.b}")`, in Kotlin `"\${a.b}"` | `a.b`; each placeholder of the text, also inside `#{..}` |
-| `@Value("${a.b:default}")` | `a.b`. The default is never looked at, a placeholder in it neither |
+| `@Value("${a.b:default}")` | `a.b`. Nothing is read from the default, a placeholder in it neither |
 | `@Value("${a.${b.c}}")` | `b.c`. A key that is put together is not followed |
 | `@Value("\\${a.b}")`, a placeholder that never closes, `"a.b"` | nothing |
 | `@ConditionalOnProperty(prefix = "a", name = "b")`, `value = {..}` | `a.b` for each name. A prefix that is a constant: nothing |
 | `@ConfigurationProperties("a")` | the keys below `a`, each from the member that takes it |
 | `@ConfigProperty(name = "a.b")` | `a.b` |
-| `@ConfigProperty` with no name, on a field | what MicroProfile makes of it: `pkg.Outer.Inner.field` |
+| `@ConfigProperty` with no name, on a field | what MicroProfile makes of it: `pkg.Outer.Inner.field`. A parameter, also a property of a Kotlin class's head, has no such name |
 | `@ConfigMapping(prefix = "a")` | the keys below `a`, each from the method that takes it |
 
-A name leaves a text only where it is written as a key is (`appsettings.is_a_written_key`: letters, digits, `.`, `-`,
-`_`, brackets, and the rule against tokens that file names follow).
+A key is looked up only where it is written as a key is (`appsettings.is_a_written_key`: letters of the usual scripts,
+digits, `.`, `-`, `_`, brackets, and the rule against tokens that file names follow). A name that no file defines is
+stored without what stands in brackets (`tokens[abc]` as `tokens`).
 
 **Which key.** A name in code is held against the keys of the files the framework reads by itself
-(`application`, `application-*`, and `bootstrap` for Spring, `microprofile-config` for MicroProfile). Which of them a
-program reads is decided when it starts, so **exact is told only where one place can be meant**.
+(`application`, `application-*`, and `bootstrap` for Spring; `microprofile-config` and `microprofile-config-*` for
+MicroProfile). Which of them a program reads is decided when it starts, so **exact is told only where one place can be
+meant**. Exact names the entry that the code names, not the value the program gets in the end: the environment, the
+command line and a file outside the repository may set it over.
 
 | Case | What is told |
 |---|---|
-| One key of the name in the product's settings of every module, in the reader's own module, under `src/main/resources` or `src/<name>Main/resources`, for a test also under its set of tests (also `config/` there for Spring, `META-INF/` for `microprofile-config`), written as the code writes it | Exact |
+| One key of the name in the product's settings of every module, in the reader's own module, under `src/main/resources` or `src/<name>Main/resources`, for a test also under its set of tests (also `config/` there for Spring, `META-INF/` for `microprofile-config`), written as the code writes it, in a file of no profile | Exact |
 | The same name in several places: profile files, `.properties` and YAML, `%dev.`, twice in one file | Each is candidate |
+| A key that stands only in a profile file, only as `%dev.x`, or only in `bootstrap` | Candidate |
+| Spring: a file of the same name and folder below the resources may stand in front, so that the key's file is not read at all. For the product's code: its module has no `main` method and another module has such a file. For a test: the test resources of its module have one | Candidate |
 | A key only of another module | Candidate. Where the own module has one, the others are not linked |
 | A key of the module's test resources, read by the product's code | Candidate, beside the link to the product's key |
 | A key of the module's test resources, read by a test | Counted like any other: exact where it is the only one |
 | Keys of the test resources of another module | Not seen |
 | A file that is not where the framework reads it, such as an Argo CD `application.yaml` or `src/dev/resources` | Candidate |
 | Any settings file of the product read only in part (or of the module's tests, for a test) | Candidate: it may hold the name too |
-| Another spelling (`a.maxSize` for `a.max-size`) | `@Value` and `@ConditionalOnProperty`: candidate. `@ConfigurationProperties`: as written so. MicroProfile: no match |
+| Another spelling (`a.maxSize` for `a.max-size`) | `@Value` and `@ConditionalOnProperty`: candidate. `@ConfigurationProperties`: as written so, and two spellings of one name are one read. MicroProfile: no match |
 | No key of the name | Unresolved, with the name: not found |
-| More than 8 keys | Unresolved: too many |
+| More than 8 keys, or more than 256 of one name in the whole repository | Unresolved: too many |
+
+A module is an application where it has a `main` method: Aleph does not follow the build files' dependencies, so it
+cannot tell which module sits on which. Quarkus and SmallRye Config read every file of a name on the class path
+(`PropertiesConfigSourceLoader.inClassPath`, SmallRye Config 3.10.2), so for MicroProfile none hides another.
 
 **What a class binds.** `@ConfigurationProperties` and `@ConfigMapping` give one link for each key and member, not one
 link from the class to everything below the prefix: the member is where the value is used. A link is as sure as the
 key, and only a candidate where it is not sure that the member is given a value.
 
-- Spring: a record's components; with one constructor that takes something, its parameters; else fields that a setter,
-  Lombok or a Kotlin `var` sets, and collections, maps and classes of the same file that are only read; and a setter
-  with no field. `@Name` renames. A field that nothing is seen to set is a candidate.
-- SmallRye: methods that take nothing, in kebab case unless `namingStrategy` or `@WithName` says otherwise; a Kotlin
-  property and a method with a body are candidates; `@WithParentName` takes the other names as candidates.
-- A nested type of the same file is followed, at most 8 deep. A type of another file is not: its member takes every
-  name below it, as candidates. A key that matches no member goes to the type, as a candidate, only where the type
-  takes over something, and else nowhere. A key that no member takes is no error and is not listed as unresolved.
+- Spring, **through a constructor**: a class that has one constructor with parameters, or only one that is not private,
+  or a Kotlin class with such a primary constructor, takes its values through it: a record's components, else its
+  parameters; a field of the same name carries the read, under the name `@Name` gives the parameter.
+- Spring, **through setters**: any other class, and every class that the container makes, which a stereotype
+  (`@Component`, `@Service`, `@Configuration` and the like) has scanned or a constructor of which is injected into
+  (`@Autowired`, `@Inject`). A field that a setter, Lombok or a Kotlin `var` sets, collections, maps and classes of the
+  same file that are only read, and a setter with no field. A private, protected or abstract setter sets nothing, nor
+  does a Kotlin `private`, `internal` or `private set`. A field of Java with no setter at all stays a candidate, except
+  in a class that the container makes, and so does a Kotlin `val` whose type is not written. `@Name` renames.
+- Spring, **either way**: where the stereotype or the injection is only possible, or the class has an annotation that
+  may be composed of a stereotype (any but the usual ones), both, all as candidates.
+- SmallRye: methods that take nothing, in kebab case as SmallRye writes it (`isB2BEnabled` is `is-b2b-enabled`,
+  `max_size` is `max-size`) unless `namingStrategy` or `@WithName` says otherwise; a nested interface with a mapping of
+  its own is named as that says; a Kotlin property and a method with a body are candidates; `@WithParentName` takes the
+  other names as candidates.
+- A written type is followed to the class, record or interface of the same file that it resolves to, at most 8 deep. A
+  type of another file, and one that may mean several, is not followed: its member takes every name below it, as
+  candidates. A map is one by its type, of the JDK, Kotlin or Spring: its member takes every name below it as its keys.
+  A key that matches no member goes to the type, as a candidate, only where the type takes over something, and else
+  nowhere. A key that no member takes is no error and is not listed as unresolved.
 - `@ConfigurationProperties` on a method (`@Bean`): every key below the prefix, as candidates, from the method; with no
   prefix, nothing.
 
+**Bounds**, for each framework and file: at most 5,000 rows and 200,000 steps, and 1,000 names below one prefix for
+one binding. Past one the framework stops, and the revision says of which file (a note, counted as
+`SETTINGS_READS_CUT`).
+
 **Not followed**: `env.getProperty(..)`, `ConfigProvider`, Ktor's `environment.config.property(..)`, a constant in place
-of a text, an annotation of the program that carries one of these, Spring's XML. So a setting that nothing is found to
-read has no count of who uses it rather than 0 ([model.md](model.md)).
+of a text, an annotation of the program that carries one of these, Spring's XML; `spring.config.name`,
+`spring.config.location`, `spring.config.import` and the like, which say which files are read; values that a test or the
+environment sets; a class that carries `@ConfigurationProperties` and is never registered, which is bound all the
+same here; and the profile of a document inside one YAML file (`spring.config.activate.on-profile`), whose keys count as
+keys of no profile. So a setting that nothing is found to read has no count of who uses it rather than 0
+([model.md](model.md)).
 
 ### `spring` as planned: test data only, a framework on `java` and `kotlin`
 

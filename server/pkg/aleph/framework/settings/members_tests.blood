@@ -31,18 +31,29 @@ priv fn told(found: Option<Bound>) -> str {
     "${b.source} ${b.sure}"
 }
 
-priv fn ask(f: aleph.core.FileFacts, members: [Member], rest: [str]) -> str { told(bound(f, members, 0, rest, 0)) }
+/// The types of `typed_facts` as a resolution would tell them: `Inner` is the class of the file.
+priv fn typed(f: aleph.core.FileFacts) -> Types {
+    let types = Types { declared: std.BTreeMap.new(), several: std.BTreeSet.new(), maps: std.BTreeSet.new() }
+    types.declared.insert(0, Declared { declaration: 1, sure: true })
+    let _ = types.maps.insert(1)
+    types
+}
+
+priv fn ask(f: aleph.core.FileFacts, members: Members, rest: [str]) -> str {
+    let rows = Rows.new("f.reads_setting")
+    told(bound(f, typed(f), members, 0, rest, 0, mut rows))
+}
 
 test "a name below a prefix is followed into the types of the file" {
     let f = typed_facts()
-    let members = [
+    let members = Members.of([
         made_member(0, "one", 10, .None, true),
         made_member(0, "inner", 11, .Some(0), true),
         made_member(0, "map", 12, .Some(1), true),
         made_member(0, "list", 13, .Some(2), true),
         made_member(0, "far", 14, .Some(3), true),
         made_member(1, "deep", 20, .None, false),
-    ]
+    ])
     assert ask(f, members, ["one"]) == "10 true"
     assert ask(f, members, ["none"]) == "-"
     assert ask(f, members, ["inner", "deep"]) == "20 false"
@@ -51,12 +62,15 @@ test "a name below a prefix is followed into the types of the file" {
     assert ask(f, members, ["list", "[0]", "deep"]) == "20 false"
     assert ask(f, members, ["far", "x"]) == "14 false"
     assert ask(f, members, []) == "-" && ask(f, members, ["[0]"]) == "-"
-    assert is_map(f, .Some(1)) && is_list(f, .Some(2)) && !is_list(f, .None)
-    assert type_of_file(f, .Some(0)) == .Some(1) && type_of_file(f, .Some(3)) == .None
+    assert typed(f).is_map(.Some(1)) && is_list(f, .Some(2)) && !is_list(f, .None)
+    assert typed(f).declared(.Some(0)) is .Some(_) && typed(f).declared(.Some(3)) is .None
 }
 
 test "a member that takes every name takes those that no other takes, as possible" {
-    let members = [made_member(0, "one", 10, .None, true), Member { owner: 0, name: "", source: 11, type_ref: .None, sure: false, any: true }]
-    assert told(bound(typed_facts(), members, 0, ["two"], 0)) == "11 false"
-    assert told(bound(typed_facts(), members, 0, ["one"], 0)) == "10 true"
+    let members = Members.of([
+        made_member(0, "one", 10, .None, true),
+        Member { owner: 0, name: "", source: 11, type_ref: .None, sure: false, any: true },
+    ])
+    assert ask(typed_facts(), members, ["two"]) == "11 false"
+    assert ask(typed_facts(), members, ["one"]) == "10 true"
 }

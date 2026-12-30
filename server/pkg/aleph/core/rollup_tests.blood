@@ -1074,3 +1074,32 @@ test "data is used by nothing that is known and uses nothing, which unread code 
     assert std.text.join(fans_of(done, [19u64, 20, 22]), ", ") == "19: - 0+0, 20: - 0+0, 22: - 0+0"
     assert std.text.join(fans_of(done, [21u64]), ", ") == "21: - -"
 }
+
+test "data that code is found to read says how many, and data that none is found to read says nothing" {
+    let elements = two_modules()
+    // 19 and 20: a space of the first module with a file of data alone, which a function reads for
+    // sure. 21 and 22: one read only as possible. 23 and 24: one that nothing is found to read.
+    for space in ["s", "t", "u"] {
+        let at = elements.len()
+        elements.push(toy_element("base.space", space, .Some(1)))
+        elements.push(written("sets.file", "f$space", at, at + 1, 1, 9))
+    }
+    let rollup = Rollup.new(with_data(), elements)
+    rollup.add_dependencies([calls(5, 20, 1), toy_dependency(5, 22, .Candidate, 1)])
+    read_files(mut rollup, [(3, [4, 5, 6])])
+    let done = rollup.finish()
+    assert std.text.join(fans_of(done, [20u64, 22, 24]), ", ") == "20: 1+0 0+0, 22: 0+1 0+0, 24: - 0+0"
+}
+
+test "a read that found nothing is counted neither among the unresolved nor among the references" {
+    let rollup = Rollup.new(toy_plugins(), two_modules())
+    read_files(mut rollup, [(3, [4, 5, 6])])
+    let reads: Vec<Unresolved> = [
+        Unresolved { source: 5, kind: "toy.calls", name: "a.b", reason: .NotFound, count: 2, line: 3 },
+        Unresolved { source: 900, kind: "toy.calls", name: "c.d", reason: .NotFound, count: 1, line: 3 },
+        Unresolved { source: 5, kind: "toy.imagines", name: "e.f", reason: .NotFound, count: 1, line: 3 },
+    ]
+    assert rollup.stray_reads(reads.view_of()) == [1, 2]
+    let done = rollup.finish()
+    assert done.weights[5].unresolved == 0 && done.weights[5].references == 0
+}

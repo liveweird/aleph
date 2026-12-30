@@ -438,7 +438,11 @@ test "the scores of the callables of a revision become counts, one for each popu
 }
 
 /// The shipped plugins with a language that declares what a file holds and reads none of its names.
-priv struct NamesNone { inner: aleph.plugins.Shipped }
+priv struct NamesNone {
+    inner: aleph.plugins.Shipped,
+    /// What its frameworks say they left out of each file.
+    cut: u64 = 0,
+}
 
 priv fn without_names(move facts: aleph.core.FileFacts) -> aleph.core.FileFacts {
     facts.references = []
@@ -495,7 +499,20 @@ impl aleph.plugins.Toolbox for NamesNone {
         mut t: Self, facts: aleph.core.FileFacts, file: u64, declarations: [u64],
         resolved: aleph.core.FileResolution, added: [aleph.core.Element], first: u64,
     ) -> aleph.core.Derived {
-        t.inner.derive(facts, file, declarations, resolved, added, first)
+        let out = t.inner.derive(facts, file, declarations, resolved, added, first)
+        out.cut += t.cut
+        out
+    }
+}
+
+test "a file of which a framework left reads out is said to be so, and counted" {
+    provide { std.sys.SystemFs } {
+        let script = four_files()?
+        let commit = commit_of(script)
+        let done = analyzed_by(NamesNone { inner: aleph.plugins.Shipped.new(), cut: 2 }, mut script, move commit)?
+        assert done.note_reasons.get_cloned("SETTINGS_READS_CUT") == .Some(8)
+        assert done.notes.len() == 4
+        for note in done.notes { assert note.ends_with("it reads more settings than are followed, so some of its reads are missing") }
     }
 }
 

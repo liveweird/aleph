@@ -27,7 +27,7 @@ import SourcePlace, { PlaceLink } from "./SourcePlace";
 export interface ListProps {
   revisionId: number;
   elementId: number;
-  /** False where what uses the element is not followed: a list with nothing in it is then not none. */
+  /** False where who uses the element is followed only in part: a list with nothing in it is then not none. */
   followed: boolean;
   /** What a plain click on a name does in the panel; on the element's page a name is followed (`ElementLink`). */
   onOpenElement?: (elementId: number) => void;

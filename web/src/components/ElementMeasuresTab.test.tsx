@@ -332,10 +332,10 @@ describe("Changes of an element in a period", () => {
   // What a setting uses is known, and what uses it is not: its fan numbers leave that out.
   const setting = { fanOut: 0, possibleFanOut: 0, level: "MEMBER" as const };
 
-  test("says of a settings key that what uses it and its own history are not followed", () => {
+  test("says of a settings key that what uses it is followed only in part and its own history not at all", () => {
     render({ kind: "appsettings.key", category: "VALUE", measures: { fan: setting } });
 
-    expect(value("Elements that use it")).toHaveTextContent(/^none found$/);
+    expect(value("Elements that use it")).toHaveTextContent(/^none found outside tests$/);
     expect(value("Elements it uses")).toHaveTextContent(/^0$/);
     expect(part("Changes")).toHaveTextContent(
       "The history of single settings keys is not followed yet. The changes of their settings file are counted.",

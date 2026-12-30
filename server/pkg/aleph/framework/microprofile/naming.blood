@@ -13,23 +13,53 @@ pub enum Naming {
 
 priv fn is_upper(c: u8) -> bool { c >= 'A' && c <= 'Z' }
 
-priv fn is_small_or_digit(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') }
+priv fn is_small(c: u8) -> bool { (c >= 'a' && c <= 'z') || c >= 0x80 }
 
-/// `maxSize` as `max-size`, or with `_`: a mark before a capital that follows a small letter or a
-/// digit, and before the last capital of a row of them that a small letter follows.
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Whether a mark is written before the character at `i`: not at the start, nor after `_` or `-`.
+priv fn parted(bytes: [u8], i: u64) -> bool { i > 0 && bytes[i - 1] != '_' && bytes[i - 1] != '-' }
+
+/// `maxSize` as `max-size`, or with `_`, as SmallRye's `skewer` writes it: a capital starts a word,
+/// a row of capitals and digits is one word, the last capital of which starts the next where a small
+/// letter follows it and no digit is before that; and any other character, as `_`, is the mark.
 priv fn split(name: str, mark: u8) -> str {
     let bytes: [u8] = name
     let out: Vec<u8> = []
-    for i in 0..bytes.len() {
+    let i: u64 = 0
+    while i < bytes.len() {
         let c = bytes[i]
-        if !is_upper(c) {
+        if is_small(c) || is_digit(c) || c == '.' || c == '*' || c == '[' || c == ']' {
             out.push(c)
+        } else if is_upper(c) {
+            if parted(bytes, i) { out.push(mark) }
+            out.push(c + 32)
+            let j = i + 1
+            while j < bytes.len() {
+                let u = bytes[j]
+                if is_upper(u) {
+                    out.push(u + 32)
+                } else if is_digit(u) || u == '-' {
+                    out.push(u)
+                } else {
+                    if j > i + 1 && u != '_' && !is_digit(out[out.len() - 1]) {
+                        let last = out[out.len() - 1]
+                        out[out.len() - 1] = mark
+                        out.push(last)
+                    }
+                    break
+                }
+                j += 1
+            }
+            // The character that ended the row is read by itself.
+            i = j
             continue
+        } else if i == 0 {
+            out.push(c)
+        } else if parted(bytes, i) {
+            out.push(mark)
         }
-        let after = i > 0 && is_small_or_digit(bytes[i - 1])
-        let last = i > 0 && is_upper(bytes[i - 1]) && i + 1 < bytes.len() && bytes[i + 1] >= 'a' && bytes[i + 1] <= 'z'
-        if after || last { out.push(mark) }
-        out.push(c + 32)
+        i += 1
     }
     std.text.from_utf8_lossy(out.view_of())
 }

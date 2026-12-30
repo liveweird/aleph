@@ -40,9 +40,20 @@ priv fn World.code(mut w: World, module: u64, is_test: bool) -> u64 {
     w.elements.len() - 1
 }
 
-priv fn index_of(w: World) -> Index {
+/// A `main` method of `module`, which makes it an application.
+priv fn World.main(mut w: World, module: u64) {
+    let main = element("java.method", "main", "main", .Some(module), false)
+    main.properties = aleph.core.Properties { is_static: .Some(true) }
+    w.elements.push(main)
+}
+
+priv fn index_of(w: World) -> Index { index_read(w, true) }
+
+priv fn index_read(w: World, one_per_name: bool) -> Index {
     let index = Index.new(Reads {
-        stems: ["application", "application-*"], folders: [["", "config"], ["", "config"]], profiled: true,
+        stems: ["application", "application-*", "bootstrap"],
+        folders: [["", "config"], ["", "config"], ["", "config"]], profiled: true,
+        extras: ["application-*", "bootstrap"], one_per_name,
     })
     index.prepare(module_kinds().view_of(), w.elements.view_of())
     index
@@ -83,9 +94,9 @@ test "one key, in the reader's module, where the framework reads it, is sure" {
     assert said(index.find("c.maxSize", .Relaxed, code)) == "3 Exact"
     assert said(index.find("c.maxSize", .Alike, code)) == "3 Candidate"
     assert said(index.find("c.maxSize", .Same, code)) == "NotFound"
-    assert index.below("c", .Relaxed) == ["c.max-size"]
-    assert index.below("C", .Same) == []
-    assert index.below("", .Same).len() == 5
+    assert index.below("c", .Relaxed).names == ["c.max-size"]
+    assert index.below("C", .Same).names == []
+    assert index.below("", .Same).names.len() == 5
 }
 
 test "a key of another source set than the product's is no sure one" {
@@ -124,6 +135,7 @@ test "a key of another module is possible, and tests set keys only for their own
     let _ = w.file(lib, "lib/src/test/resources/application.properties", ["own.key"])
     let code = w.code(app, false)
     let checking = w.code(app, true)
+    w.main(app)
     let index = index_of(w)
     assert said(index.find("own.key", .Alike, code)) == "3 Exact"
     assert said(index.find("their.key", .Alike, code)) == "7 Candidate"
@@ -149,4 +161,73 @@ test "with a settings file read only in part no key is sure" {
     w.elements[main].read = .None
     let again = index_of(w)
     assert said(again.find("a.b", .Alike, code)) == "2 Candidate"
+}
+
+test "a key that only a profile or a file that has to be asked for sets is possible" {
+    let w = World { elements: [] }
+    let app = w.module("app")
+    let _ = w.file(app, "app/src/main/resources/application.properties", ["plain", "%dev.under"])
+    let _ = w.file(app, "app/src/main/resources/application-dev.properties", ["only.dev"])
+    let _ = w.file(app, "app/src/main/resources/bootstrap.yaml", ["only.asked"])
+    let code = w.code(app, false)
+    let index = index_of(w)
+    assert said(index.find("plain", .Alike, code)) == "2 Exact"
+    assert said(index.find("under", .Alike, code)) == "3 Candidate"
+    assert said(index.find("only.dev", .Alike, code)) == "5 Candidate"
+    assert said(index.find("only.asked", .Alike, code)) == "7 Candidate"
+}
+
+test "a file of the same name in front hides the other whole, so its keys are possible" {
+    let w = World { elements: [] }
+    let app = w.module("app")
+    let lib = w.module("lib")
+    let _ = w.file(app, "app/src/main/resources/application.properties", ["app.key"])
+    let _ = w.file(app, "app/src/main/resources/config/application.properties", ["app.config"])
+    let _ = w.file(lib, "lib/src/main/resources/application.properties", ["lib.key"])
+    let _ = w.file(app, "app/src/test/resources/application.properties", [])
+    let code = w.code(app, false)
+    let checking = w.code(app, true)
+    let library = w.code(lib, false)
+    // Neither module is an application: each may sit on top of the other.
+    let index = index_of(w)
+    assert said(index.find("app.key", .Alike, code)) == "3 Candidate"
+    assert said(index.find("lib.key", .Alike, library)) == "7 Candidate"
+    // Another folder below the resources is another name.
+    assert said(index.find("app.config", .Alike, code)) == "5 Exact"
+    // For a test, the file of its own test resources stands in front.
+    assert said(index.find("app.key", .Alike, checking)) == "3 Candidate"
+    assert said(index.find("app.config", .Alike, checking)) == "5 Exact"
+    // A framework that reads every file of a name hides none.
+    assert said(index_read(w, false).find("app.key", .Alike, checking)) == "3 Exact"
+    // An application is on top of its class path.
+    w.main(app)
+    let with_main = index_of(w)
+    assert said(with_main.find("app.key", .Alike, code)) == "3 Exact"
+    assert said(with_main.find("lib.key", .Alike, library)) == "7 Candidate"
+}
+
+test "two spellings of one name are one name below a prefix, and each keeps its own with its spelling" {
+    let w = World { elements: [] }
+    let app = w.module("app")
+    let _ = w.file(app, "app/src/main/resources/application.properties", ["a.max-size"])
+    let _ = w.file(app, "app/src/main/resources/application-dev.properties", ["a.maxSize"])
+    let index = index_of(w)
+    assert index.below("a", .Relaxed).names.len() == 1
+    assert index.below("a", .Same).names == ["a.max-size", "a.maxSize"]
+}
+
+test "a name with more keys than are looked at, and a prefix with more names than one binding takes, stop" {
+    let w = World { elements: [] }
+    let app = w.module("app")
+    let _ = w.file(app, "app/src/main/resources/application.properties", ["a.b"])
+    let many: Vec<str> = []
+    for i in 0..300 { many.push("same.key") }
+    for i in 0..1_200 { many.push("p.k$i") }
+    let _ = w.file(app, "app/src/main/resources/application-big.properties", many.view_of())
+    let code = w.code(app, false)
+    let index = index_of(w)
+    assert said(index.find("same.key", .Alike, code)) == "TooMany"
+    let below = index.below("p", .Same)
+    assert below.more && below.names.len() == 1_000
+    assert !index.below("a", .Same).more
 }

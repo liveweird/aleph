@@ -692,7 +692,8 @@ priv fn tell_given(unit: Unit, mut b: Build, annotation: u64, node: u64, referen
 /// one: such a parameter is no declaration that the annotation could stand on.
 priv fn note_parameters(unit: Unit, mut b: Build) {
     for node in 0..unit.len() {
-        if unit.node(node) != .ClassParameter { continue }
+        // A `val` or `var` is a property, which the annotation stands on itself.
+        if unit.node(node) != .ClassParameter || unit.child(node, .BindingKind) is .Some(_) { continue }
         let .Some(list) = unit.child(node, .Modifiers) else { continue }
         for c in unit.children(list) {
             if unit.node(c) == .Annotation { b.parameters.insert(c, unit.name_in(node, .SimpleIdentifier)) }
@@ -1145,6 +1146,7 @@ priv fn enter_constructor(
     let scope = new_scope(mut b, around, .Some(declared), .None)
     let inside = Ctx { scope, owner: .Some(declared), in_body: true, initializing: class_of }
     b.shapes[declared].scope = .Some(scope)
+    b.shapes[declared].is_primary = unit.node(node) == .PrimaryConstructor
     let frame = restoring(mut b, ctx)
     let jobs: Vec<Job> = []
     if unit.node(node) == .SecondaryConstructor {
@@ -1349,6 +1351,17 @@ priv fn type_at_child(unit: Unit, b: Build, node: u64) -> Option<u64> {
     type_at(b, written)
 }
 
+/// Whether the node is written as open to its own type, module or namespace only.
+priv fn closed(unit: Unit, node: u64) -> bool {
+    let .Some(list) = unit.child(node, .Modifiers) else { return false }
+    for c in unit.children(list) {
+        if unit.node(c) != .Modifier { continue }
+        let word = unit.text(c)
+        if word == "private" || word == "protected" || word == "internal" { return true }
+    }
+    false
+}
+
 priv fn enter_accessor(
     unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>,
 ) {
@@ -1362,6 +1375,9 @@ priv fn enter_accessor(
         if b.generics.get_cloned(p) is .Some(property) { declare_type_parameters(unit, mut b, property) }
     }
     let written: Option<u64> = if declared is .Some(p) { b.shapes[p].result } else { .None }
+    if unit.node(node) == .Setter && closed(unit, node) {
+        if declared is .Some(p) { b.shapes[p].closed_setter = true }
+    }
     // The backing field.
     let field = typed_term(mut b, written, inside)
     declare_local(mut b, "field", field)

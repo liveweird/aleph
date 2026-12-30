@@ -10,7 +10,8 @@ const MOST_DEPTH: u64 = 8
 pub struct Member {
     /// The declaration that has it.
     pub owner: u64,
-    /// The name that it takes, in the form that names are compared in.
+    /// The name that it takes, in the form that names are compared in; a name with dots is several
+    /// parts of a key.
     pub name: str,
     /// The declaration that reads the setting: the member's own, or the type where it has none.
     pub source: u64,
@@ -20,6 +21,113 @@ pub struct Member {
     pub sure: bool,
     /// It takes the names that no other member takes.
     pub any: bool = false,
+    /// Every spelling of the name is it.
+    pub loose: bool = false,
+}
+
+/// The members of the types of one file, found by the type that has them.
+pub struct Members {
+    priv all: Vec<Member>,
+    priv by_owner: std.BTreeMap<u64, Vec<u64>>,
+}
+
+pub fn Members.of(move all: Vec<Member>) -> Members {
+    let by_owner: std.BTreeMap<u64, Vec<u64>> = std.BTreeMap.new()
+    for i in 0..all.len() {
+        let held = by_owner.get_cloned(all[i].owner) ?? []
+        held.push(i)
+        by_owner.insert(all[i].owner, held)
+    }
+    Members { all, by_owner }
+}
+
+/// The type of the file that a written type names.
+@derive(Copy)
+pub struct Declared {
+    pub declaration: u64,
+    /// Nothing else can be meant.
+    pub sure: bool,
+}
+
+/// What the written types of one file name, as its resolution says.
+pub struct Types {
+    /// The one class, record or interface of the file that a written type names, by the type.
+    priv declared: std.BTreeMap<u64, Declared>,
+    /// The written types that may name more than one thing.
+    priv several: std.BTreeSet<u64>,
+    /// The written types that are maps.
+    priv maps: std.BTreeSet<u64>,
+}
+
+/// The maps of the JDK, of Kotlin and of Spring, which take every name below a member as a key.
+pub fn map_names() -> Vec<str> {
+    [
+        "java.util.Map", "java.util.HashMap", "java.util.LinkedHashMap", "java.util.TreeMap", "java.util.SortedMap",
+        "java.util.NavigableMap", "java.util.EnumMap", "java.util.Hashtable", "java.util.Properties",
+        "java.util.concurrent.ConcurrentMap", "java.util.concurrent.ConcurrentHashMap",
+        "kotlin.collections.Map", "kotlin.collections.MutableMap", "kotlin.collections.HashMap",
+        "kotlin.collections.LinkedHashMap", "org.springframework.util.MultiValueMap",
+        "org.springframework.util.LinkedMultiValueMap",
+    ]
+}
+
+/// Whether a name that nothing resolves is written as one of those maps.
+priv fn written_as_map(written: str) -> bool {
+    for name in map_names() {
+        let pieces = name.split(".")
+        if pieces[pieces.len() - 1] == written { return true }
+    }
+    false
+}
+
+/// `maps` are the references of the file that name a known map, `declarations` the elements that
+/// the declarations of the file became.
+pub fn Types.of(
+    facts: aleph.core.FileFacts, declarations: [u64], resolved: aleph.core.FileResolution,
+    maps: std.BTreeMap<u64, Seen>,
+) -> Types {
+    let out = Types { declared: std.BTreeMap.new(), several: std.BTreeSet.new(), maps: std.BTreeSet.new() }
+    let own: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for i in 0..facts.declarations.len() {
+        if i < declarations.len() && is_type_kind(facts.declarations[i].kind) { own.insert(declarations[i], i) }
+    }
+    let linked: std.BTreeSet<u64> = std.BTreeSet.new()
+    let targets: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for i in 0..resolved.links.len() {
+        let at = resolved.links[i].reference
+        if at >= facts.references.len() { continue }
+        let .Some(t) = facts.references[at].type_ref else { continue }
+        let _ = linked.insert(at)
+        let target = resolved.links[i].target
+        if targets.get_cloned(t) is .Some(other) && other != target { let _ = out.several.insert(t) }
+        targets.insert(t, target)
+        if own.get_cloned(target) is .Some(declaration) {
+            out.declared.insert(t, Declared { declaration, sure: resolved.links[i].certainty == .Exact })
+        }
+    }
+    for entry in maps.entries_cloned() {
+        if entry.0 >= facts.references.len() { continue }
+        if facts.references[entry.0].type_ref is .Some(t) { let _ = out.maps.insert(t) }
+    }
+    for i in 0..facts.references.len() {
+        if linked.contains(i) { continue }
+        let .Some(t) = facts.references[i].type_ref else { continue }
+        if t < facts.types.len() && written_as_map(type_name(facts, .Some(t))) { let _ = out.maps.insert(t) }
+    }
+    out
+}
+
+/// The type of the file that the written type names; none where it may name several things.
+pub fn Types.declared(t: Types, type_ref: Option<u64>) -> Option<Declared> {
+    let .Some(at) = type_ref else { return .None }
+    if t.several.contains(at) { return .None }
+    t.declared.get_cloned(at)
+}
+
+/// Whether the type holds keys and values, as a map does.
+pub fn Types.is_map(t: Types, type_ref: Option<u64>) -> bool {
+    let .Some(at) = type_ref else { return false }
+    t.maps.contains(at)
 }
 
 /// Where a name below a prefix went.
@@ -37,11 +145,6 @@ pub fn type_name(facts: aleph.core.FileFacts, type_ref: Option<u64>) -> str {
     facts.types[t].name[facts.types[t].name.len() - 1].clone()
 }
 
-/// Whether the type holds keys and values, as a map does.
-pub fn is_map(facts: aleph.core.FileFacts, type_ref: Option<u64>) -> bool {
-    type_name(facts, type_ref).ends_with("Map")
-}
-
 /// Whether the type holds a row of values.
 pub fn is_list(facts: aleph.core.FileFacts, type_ref: Option<u64>) -> bool {
     let name = type_name(facts, type_ref)
@@ -49,7 +152,7 @@ pub fn is_list(facts: aleph.core.FileFacts, type_ref: Option<u64>) -> bool {
 }
 
 /// What a list or an optional value holds, or the type itself.
-priv fn held(facts: aleph.core.FileFacts, type_ref: Option<u64>) -> Option<u64> {
+pub fn held(facts: aleph.core.FileFacts, type_ref: Option<u64>) -> Option<u64> {
     let found = type_ref
     for _ in 0..MOST_DEPTH {
         if !(is_list(facts, found) || type_name(facts, found) == "Optional") { break }
@@ -60,61 +163,61 @@ priv fn held(facts: aleph.core.FileFacts, type_ref: Option<u64>) -> Option<u64> 
     found
 }
 
-/// The declaration of the file that is the class, record or interface of this written type: one that
-/// is written by its name alone, or behind the name of the type around it.
-pub fn type_of_file(facts: aleph.core.FileFacts, type_ref: Option<u64>) -> Option<u64> {
-    let .Some(t) = type_ref else { return .None }
-    if t >= facts.types.len() { return .None }
-    let count = facts.types[t].name.len()
-    if count == 0 || count > 2 { return .None }
-    let name = facts.types[t].name[count - 1].clone()
-    for i in 0..facts.declarations.len() {
-        if facts.declarations[i].name != name || !is_type_kind(facts.declarations[i].kind) { continue }
-        if count == 2 {
-            let .Some(around) = facts.declarations[i].parent else { continue }
-            if around >= facts.declarations.len() || facts.declarations[around].name != facts.types[t].name[0] { continue }
-        }
-        return .Some(i)
-    }
-    .None
-}
-
 /// The kinds of the languages' types that have members a value can be bound to.
 pub fn is_type_kind(kind: str) -> bool {
     kind == "java.class" || kind == "java.record" || kind == "java.interface" || kind == "kotlin.class"
         || kind == "kotlin.interface"
 }
 
+/// How many of the parts from the first the member's name takes; none where it is not theirs.
+priv fn takes(members: Members, at: u64, rest: [str]) -> Option<u64> {
+    let pieces = members.all[at].name.split(".")
+    if pieces.len() > rest.len() { return .None }
+    for i in 0..pieces.len() {
+        let written = if members.all[at].loose { plain(rest[i]) } else { rest[i].clone() }
+        if written != pieces[i] { return .None }
+    }
+    .Some(pieces.len())
+}
+
 /// The member of the type `class` that takes the name of these parts, with what it holds followed
-/// into the types of the file. A part in brackets says which item of a member is meant.
+/// into the types of the file. A part in brackets says which item of a member is meant. None past
+/// the steps that `rows` has left.
 pub fn bound(
-    facts: aleph.core.FileFacts, members: [Member], class: u64, rest: [str], depth: u64,
+    facts: aleph.core.FileFacts, types: Types, members: Members, class: u64, rest: [str], depth: u64,
+    mut rows: Rows,
 ) -> Option<Bound> {
     if rest.len() == 0 || rest[0].starts_with("[") { return .None }
+    let own = members.by_owner.get_cloned(class) ?? []
+    if !rows.step(1 + own.len()) { return .None }
     let found: Option<u64> = .None
+    let taken: u64 = 0
     let other: Option<u64> = .None
-    for i in 0..members.len() {
-        if members[i].owner != class { continue }
-        if members[i].any {
-            other = .Some(members[i].source)
-        } else if members[i].name == rest[0] {
-            found = .Some(i)
-            break
+    for i in own {
+        if members.all[i].any {
+            other = .Some(members.all[i].source)
+        } else if takes(members, i, rest) is .Some(count) {
+            if count > taken {
+                found = .Some(i)
+                taken = count
+            }
         }
     }
     let .Some(m) = found else {
         let .Some(source) = other else { return .None }
         return .Some(Bound { source, sure: false })
     }
-    let member = Bound { source: members[m].source, sure: members[m].sure }
-    let from: u64 = 1
+    let member = Bound { source: members.all[m].source, sure: members.all[m].sure }
+    let from = taken
     while from < rest.len() && rest[from].starts_with("[") { from += 1 }
     // A map takes every name below it, as its keys.
-    if from >= rest.len() || is_map(facts, members[m].type_ref) { return .Some(member) }
+    if from >= rest.len() || types.is_map(members.all[m].type_ref) { return .Some(member) }
     if depth < MOST_DEPTH {
-        if type_of_file(facts, held(facts, members[m].type_ref)) is .Some(inner) {
-            if bound(facts, members, inner, rest[from..rest.len()], depth + 1) is .Some(deeper) {
-                return .Some(Bound { source: deeper.source, sure: member.sure && deeper.sure })
+        if types.declared(held(facts, members.all[m].type_ref)) is .Some(inner) {
+            if bound(facts, types, members, inner.declaration, rest[from..rest.len()], depth + 1, mut rows)
+                is .Some(deeper)
+            {
+                return .Some(Bound { source: deeper.source, sure: member.sure && deeper.sure && inner.sure })
             }
         }
     }

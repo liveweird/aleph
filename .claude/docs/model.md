@@ -44,7 +44,9 @@ exact and 292 candidate; 378 keys have a reader. `@ConfigProperty` is mostly exa
 several profile files or in another module. Of 510 pairs of a file and a key that a search of the text finds, Aleph has
 502; the other 8 are written with a constant. 182 names are unresolved: no file of the repository defines them. Of 37
 `@ConfigurationProperties` with keys below their prefix, 26 have a link. The keys below the other 11 stand in the
-tests of other modules, belong to a longer prefix or are read by a condition, or name no member of the class. Before the Kotlin reader knew `$$"..."`, 7 reads of one project were lost.
+tests of other modules, belong to a longer prefix or are read by a condition, or name no member of the class. Before the Kotlin reader knew `$$"..."`, 7 reads of one project were lost. The rules on files that hide one another, on profile files, on the ways a
+class is bound and on the same name in two spellings changed none of the 524 links and none of their certainties: the
+ten projects have no case of them. What they guard against is in the tests.
 
 Measured on the 55 `.properties` settings files of five projects (2026-12-30): 1,436 keys, all written with `=`, one on
 a continued line. Aleph lists the same keys as `java.util.Properties`.
@@ -119,7 +121,8 @@ levels are counted when they are asked for.
 - **size:** the elements inside it, at any depth. A framework's elements are not counted. An external element counts what
   is inside it, which never adds to an element of the repository;
 - **unresolved** and **references:** the references written inside it that stayed unresolved, and all of them, however
-  they ended. A reference counts once, whatever its targets; a framework's dependency is no reference.
+  they ended. A reference counts once, whatever its targets; a framework's dependency is no reference, so a name that a
+  framework looked for and did not find counts in neither, and stands only in the list of unresolved names.
 
 The counts of depends on and used by are per target, as the stored rows are. A reference with three candidates outside
 an element adds three to its candidates: that number counts possibilities, not places. Exact and container have one

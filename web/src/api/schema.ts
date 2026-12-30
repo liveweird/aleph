@@ -2210,7 +2210,7 @@ export interface components {
              */
             inPassed: number;
         };
-        /** @description How many other elements of the element's own level it is joined to. The `possible` numbers count those joined only by candidates: they are never added to the others, and the truth lies between. Of a setting, and of what holds settings alone, only some of the ways code reads it are followed, and a framework reads many settings by itself. So `fanIn` and `possibleFanIn` are there only where something was found to use it, and absent otherwise: that is not 0. */
+        /** @description How many other elements of the element's own level it is joined to. The `possible` numbers count those joined only by candidates: they are never added to the others, and the truth lies between. Of a setting, and of what holds settings alone, only some of the ways code reads it are followed, and a framework reads many settings by itself. So `fanIn` and `possibleFanIn` are there only where something was found to use it, and absent otherwise: that is not 0. Absent says that nothing outside tests was found: a list of what uses the element may still name a test. */
         ElementFan: {
             /**
              * Format: int32

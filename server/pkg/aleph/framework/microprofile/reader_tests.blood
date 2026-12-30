@@ -11,3 +11,30 @@ test "nothing is derived of a file with no annotation that is known" {
     reader.derive(facts, 0, [], aleph.core.FileResolution { outcomes: [], links: [] }, [], 0, mut out)
     assert out.dependencies.len() == 0 && out.unresolved.len() == 0
 }
+
+priv fn element(kind: str, name: str, path: str, parent: Option<u64>) -> aleph.core.Element {
+    aleph.core.Element {
+        kind: kind.clone(), name: name.clone(), qualified_name: path.clone(), key: path.clone(), detail: "",
+        modifiers: [], parent, file: parent, line_start: 0, line_end: 0, properties: aleph.core.Properties {},
+        origin: .Written, is_test: false, evidence: "", read: .Some(.Parsed),
+    }
+}
+
+test "a profile's file of MicroProfile Config is read, and makes the key of the plain one possible" {
+    let elements: Vec<aleph.core.Element> = [
+        element("appsettings.file", "f", "app/src/main/resources/META-INF/microprofile-config.properties", .None),
+        element("appsettings.key", "a.b", "a.b", .Some(0)),
+        element("appsettings.key", "only.base", "only.base", .Some(0)),
+        element("appsettings.file", "g", "app/src/main/resources/META-INF/microprofile-config-prod.properties", .None),
+        element("appsettings.key", "a.b", "a.b", .Some(3)),
+        element("appsettings.key", "only.prod", "only.prod", .Some(3)),
+    ]
+    let index = aleph.framework.settings.Index.new(files())
+    let none: Vec<aleph.core.Plugin> = []
+    index.prepare(none.view_of(), elements.view_of())
+    let said: Vec<str> = []
+    for name in ["a.b", "only.base", "only.prod"] {
+        for t in index.find(name, .Same, 0).targets { said.push("$name ${t.element} ${t.certainty}".replace("Certainty.", "")) }
+    }
+    assert said == ["a.b 1 Candidate", "a.b 4 Candidate", "only.base 2 Exact", "only.prod 5 Candidate"]
+}

@@ -10,6 +10,23 @@ priv fn annotation_names() -> Vec<str> {
         "org.springframework.boot.context.properties.ConfigurationProperties",
         "org.springframework.boot.autoconfigure.condition.ConditionalOnProperty",
         "org.springframework.boot.context.properties.bind.Name",
+        // The stereotypes, which have a class scanned and made by the container.
+        "org.springframework.stereotype.Component", "org.springframework.context.annotation.Configuration",
+        "org.springframework.stereotype.Service", "org.springframework.stereotype.Repository",
+        "org.springframework.stereotype.Controller", "org.springframework.web.bind.annotation.RestController",
+        "org.springframework.web.bind.annotation.ControllerAdvice",
+        "org.springframework.web.bind.annotation.RestControllerAdvice",
+        "org.springframework.boot.autoconfigure.SpringBootApplication",
+        "org.springframework.boot.SpringBootConfiguration",
+        // What has a constructor injected into.
+        "org.springframework.beans.factory.annotation.Autowired", "jakarta.inject.Inject", "javax.inject.Inject",
+        // What makes no component of a class. Any other may be composed of a stereotype.
+        "java.lang.*", "kotlin.*", "lombok.*", "jakarta.annotation.*", "javax.annotation.*", "jakarta.validation.*",
+        "javax.validation.*", "com.fasterxml.jackson.*", "org.jetbrains.annotations.*",
+        "org.springframework.validation.annotation.*", "org.springframework.boot.context.properties.*",
+        "org.springframework.boot.autoconfigure.condition.*", "org.springframework.context.annotation.Profile",
+        "org.springframework.context.annotation.Primary", "org.springframework.context.annotation.Lazy",
+        "org.springframework.context.annotation.Scope", "org.springframework.core.annotation.Order",
     ]
 }
 
@@ -17,6 +34,9 @@ const VALUE: u64 = 0
 const PROPERTIES: u64 = 1
 const CONDITION: u64 = 2
 const NAME: u64 = 3
+const FIRST_STEREOTYPE: u64 = 4
+const FIRST_INJECTION: u64 = 14
+const FIRST_OTHER: u64 = 17
 
 /// The settings files that Spring reads by itself: at the top of the resources and in `config/`.
 priv fn files() -> aleph.framework.settings.Reads {
@@ -24,17 +44,21 @@ priv fn files() -> aleph.framework.settings.Reads {
         stems: ["application", "application-*", "bootstrap"],
         folders: [["", "config"], ["", "config"], ["", "config"]],
         profiled: false,
+        extras: ["application-*", "bootstrap"],
+        one_per_name: true,
     }
 }
 
 pub struct Spring {
     priv known: aleph.framework.settings.Known,
+    priv maps: aleph.framework.settings.Known,
     priv settings: aleph.framework.settings.Index,
 }
 
 pub fn Spring.new() -> Spring {
     Spring {
         known: aleph.framework.settings.Known.new(annotation_names()),
+        maps: aleph.framework.settings.Known.new(aleph.framework.settings.map_names()),
         settings: aleph.framework.settings.Index.new(files()),
     }
 }
@@ -43,6 +67,8 @@ pub fn Spring.new() -> Spring {
 pub fn Spring.prepare(mut s: Spring, plugins: [aleph.core.Plugin], elements: [aleph.core.Element]) {
     s.known = aleph.framework.settings.Known.new(annotation_names())
     s.known.notice(elements, 0)
+    s.maps = aleph.framework.settings.Known.new(aleph.framework.settings.map_names())
+    s.maps.notice(elements, 0)
     s.settings.prepare(plugins, elements)
 }
 
@@ -59,6 +85,7 @@ priv fn Spring.value(
 ) {
     for text in aleph.framework.settings.texts(annotation, ["value"]) {
         for key in placeholder_keys(text) {
+            if !rows.step(1) { return }
             rows.read(source, key, s.settings.find(key, .Alike, source), certainty, line, "@Value")
         }
     }
@@ -82,6 +109,7 @@ priv fn Spring.condition(
             "$prefix.$name"
         }
         if !aleph.lang.appsettings.is_a_written_key(key) { continue }
+        if !rows.step(1) { return }
         rows.read(source, key, s.settings.find(key, .Alike, source), certainty, line, "@ConditionalOnProperty")
     }
 }
@@ -98,7 +126,8 @@ priv struct Binding {
 /// Each key below the prefix goes from the member that takes it. Where the annotation stands on a
 /// method, the type it gives is not looked into, and the method may read every key below the prefix.
 priv fn Spring.bound(
-    s: Spring, facts: aleph.core.FileFacts, members: [aleph.framework.settings.Member], binding: Binding,
+    s: Spring, facts: aleph.core.FileFacts, types: aleph.framework.settings.Types,
+    members: aleph.framework.settings.Members, binding: Binding,
     declarations: [u64], file: u64, mut rows: aleph.framework.settings.Rows,
 ) {
     let at = binding.at
@@ -108,14 +137,19 @@ priv fn Spring.bound(
     // What a type takes over may have members that are not seen here.
     let takes_over = at < facts.shapes.len() && facts.shapes[at].supertypes.len() > 0
     let skip = aleph.framework.settings.parts(binding.prefix).len()
-    for name in s.settings.below(binding.prefix, .Relaxed) {
+    if !rows.step(0) { return }
+    let below = s.settings.below(binding.prefix, .Relaxed)
+    if !rows.step(below.walked) { return }
+    if below.more { rows.cut() }
+    for name in below.names {
+        if !rows.step(1) { return }
         let parts = aleph.framework.settings.parts(name)
         if parts.len() <= skip { continue }
         let rest: Vec<str> = []
         for p in skip..parts.len() { rest.push(aleph.framework.settings.plain(parts[p])) }
         let taken: Option<aleph.framework.settings.Bound> = if !is_type {
             .Some(aleph.framework.settings.Bound { source: at, sure: false })
-        } else if aleph.framework.settings.bound(facts, members, at, rest.view_of(), 0) is .Some(found) {
+        } else if aleph.framework.settings.bound(facts, types, members, at, rest.view_of(), 0, mut rows) is .Some(found) {
             .Some(found)
         } else if takes_over {
             .Some(aleph.framework.settings.Bound { source: at, sure: false })
@@ -133,6 +167,44 @@ priv fn Spring.bound(
     }
 }
 
+/// The stronger of two things said of how a class is made: by setters for sure over either way, and
+/// that over nothing said.
+priv fn noted(mut ways: std.BTreeMap<u64, Way>, class: u64, way: Way) {
+    if ways.get_cloned(class) == .Some(.Setters) { return }
+    ways.insert(class, way)
+}
+
+/// How the classes of the file that `@ConfigurationProperties` stands on, or that have a constructor
+/// injected into, are given their values: a class that a stereotype has scanned, or that is injected
+/// into, by its setters; where that is only possible, or an annotation is on it that may be composed
+/// of a stereotype, either way.
+priv fn ways_of(
+    facts: aleph.core.FileFacts, seen: std.BTreeMap<u64, aleph.framework.settings.Seen>, bindings: [Binding],
+) -> std.BTreeMap<u64, Way> {
+    let ways: std.BTreeMap<u64, Way> = std.BTreeMap.new()
+    let bound: std.BTreeSet<u64> = std.BTreeSet.new()
+    for i in 0..bindings.len() { let _ = bound.insert(bindings[i].at) }
+    for annotation in facts.annotations {
+        if annotation.reference >= facts.references.len() { continue }
+        let .Some(at) = facts.references[annotation.reference].source else { continue }
+        if at >= facts.declarations.len() { continue }
+        let kind = facts.declarations[at].kind.clone()
+        let one = seen.get_cloned(annotation.reference)
+        let way: Way = if one is .Some(found) && found.certainty == .Exact { .Setters } else { .Either }
+        if one is .Some(found) && found.which >= FIRST_INJECTION && found.which < FIRST_OTHER {
+            let .Some(class) = facts.declarations[at].parent else { continue }
+            if kind == "java.constructor" || kind == "kotlin.constructor" { noted(mut ways, class, way) }
+        } else if bound.contains(at) {
+            if one is .Some(found) {
+                if found.which >= FIRST_STEREOTYPE && found.which < FIRST_INJECTION { noted(mut ways, at, way) }
+            } else {
+                noted(mut ways, at, .Either)
+            }
+        }
+    }
+    ways
+}
+
 /// Adds what the file reads to `out`. `added` are the elements from outside that this file was the
 /// first to name, numbered from `first`.
 pub fn Spring.derive(
@@ -140,6 +212,7 @@ pub fn Spring.derive(
     added: [aleph.core.Element], first: u64, mut out: aleph.core.Derived,
 ) {
     s.known.notice(added, first)
+    s.maps.notice(added, first)
     let seen = s.known.among(resolved)
     if seen.len() == 0 { return }
     let rows = aleph.framework.settings.Rows.new(READS_SETTING)
@@ -172,13 +245,15 @@ pub fn Spring.derive(
     }
     if bindings.len() > 0 {
         let inside = aleph.framework.settings.held_by(facts)
-        let members = bean_members(facts, inside, renames)
+        let types = aleph.framework.settings.Types.of(facts, declarations, resolved, s.maps.among(resolved))
+        let ways = ways_of(facts, seen, bindings.view_of())
+        let members = bean_members(facts, types, inside, renames, ways)
         for i in 0..bindings.len() {
             let binding = Binding {
                 at: bindings[i].at, prefix: bindings[i].prefix.clone(), certainty: bindings[i].certainty,
                 line: bindings[i].line,
             }
-            s.bound(facts, members.view_of(), binding, declarations, file, mut rows)
+            s.bound(facts, types, members, binding, declarations, file, mut rows)
         }
     }
     rows.into(mut out)

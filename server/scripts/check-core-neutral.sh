@@ -3,7 +3,8 @@
 # The worker, the query language, and the parts of `plugins` that only put platforms together and
 # name what a platform must answer, know none either. This fails when a file of these names one; the
 # tests of all but the core may, since they need a language to run. The names are the directories
-# under pkg/aleph/lang and a few that have none there, together with every file extension a
+# under pkg/aleph/lang and pkg/aleph/framework (but for `settings` there, the frameworks' shared part
+# and an ordinary word) and a few that have none, together with every file extension a
 # manifest or a fixture claims on one line. An extension that is also the name of a field is found only
 # where a string or a quoted name ends in it. check-core-neutral_test.sh shows what is caught and what
 # is not.
@@ -12,14 +13,15 @@
 set -eu
 cd "${1:-.}"
 between='pkg/aleph/plugins/join.blood pkg/aleph/plugins/toolbox.blood'
-[ -d pkg/aleph/core ] && [ -d pkg/aleph/lang ] && [ -d pkg/aleph/query ] && [ -d apps/aleph-worker ] &&
+[ -d pkg/aleph/core ] && [ -d pkg/aleph/lang ] && [ -d pkg/aleph/framework ] && [ -d pkg/aleph/query ] && [ -d apps/aleph-worker ] &&
     [ -f pkg/aleph/plugins/join.blood ] && [ -f pkg/aleph/plugins/toolbox.blood ] ||
     { echo 'core check: no core and plugins here' >&2; exit 2; }
 
 # Lines of input, escaped and joined into one regular-expression alternation.
 alternation() { sed 's/[][\.*^$+?(){}|-]/\\&/g' | paste -s -d'|' -; }
 
-names=$( { printf '%s\n' java quarkus rust spring microprofile gradle maven lombok; ls pkg/aleph/lang; } | sort -u)
+names=$( { printf '%s\n' java quarkus rust gradle maven lombok; ls pkg/aleph/lang; ls pkg/aleph/framework | grep -vx settings; } |
+    sort -u)
 extensions=$(grep -rh 'file_extensions:' pkg/aleph/lang pkg/aleph/plugins | grep -oE '"\.[^"]+"' | tr -d '".' | sort -u)
 
 # A name of three letters or more is found in any casing, also as one word of a longer identifier:

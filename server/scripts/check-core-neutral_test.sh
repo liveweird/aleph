@@ -9,6 +9,7 @@ mkdir -p "$work/pkg/aleph/core" "$work/pkg/aleph/plugins" "$work/pkg/aleph/query
 : > "$work/pkg/aleph/plugins/join.blood"
 : > "$work/pkg/aleph/plugins/toolbox.blood"
 for name in c go jvm kotlin typescript; do mkdir -p "$work/pkg/aleph/lang/$name"; done
+for name in ktor microprofile settings spring; do mkdir -p "$work/pkg/aleph/framework/$name"; done
 echo '        file_extensions: [".c", ".h"],' > "$work/pkg/aleph/lang/c/manifest.blood"
 echo '        file_extensions: [".kt"],' > "$work/pkg/aleph/lang/kotlin/manifest.blood"
 echo '        id: "rust", file_extensions: [".rs"],' > "$work/pkg/aleph/plugins/fixture_tests.blood"
@@ -54,7 +55,11 @@ expect miss '/// Never trust the input.'
 expect miss 'for c in k.contained_in {'
 expect miss 'let go = true // and go on'
 expect miss 'let found = x.c + y.h'
+expect hit '/// A route of Ktor.'
+expect hit '/// What Spring binds.'
+
 expect miss 'let springboard = 1'
+expect miss 'let settings = 1'
 expect miss '/// A rusty value.'
 expect miss 'let name = "build.kts"'
 expect miss 'pub contained_in: Vec<str>,'

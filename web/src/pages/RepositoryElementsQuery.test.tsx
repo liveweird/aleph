@@ -380,7 +380,7 @@ describe("Elements page with a query", () => {
     expect(screen.queryByText(/Index again/)).not.toBeInTheDocument();
   });
 
-  test("says of settings keys in an answer about what nothing uses that their use is not followed", async () => {
+  test("says of settings keys in an answer about what nothing uses that their use is followed only in part", async () => {
     const key = elementSummary({ kind: "appsettings.key", category: "VALUE" });
     stubApi({ check: () => ({ ...clean, absence: true }), query: () => ({ items: [key] }) });
     renderPage(fragment(QUERY));
