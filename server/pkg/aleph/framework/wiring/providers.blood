@@ -1,0 +1,248 @@
+/// What provides objects of which type in the whole repository, and which of it a type that code asks for
+/// may be given.
+///
+/// Whether a provider is there is decided when the program starts, by its profiles and conditions, none
+/// of which is read. A program that starts has found something for what it asks, though: where one
+/// declaration alone can provide the type, that is the one. Where several do, each is possible.
+/// A class that nothing known provides may be provided in a way that is not followed, so where the
+/// repository has another class of the type, the one that is known is possible only.
+namespace aleph.framework.wiring
+
+/// The module of an element that is in none.
+const NO_MODULE: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+/// Providers of one type past which none is looked at: they are too many to be told, whichever is seen.
+const CROWD: u64 = 256
+
+/// A provider under one of its types.
+@derive(Copy)
+priv struct Route {
+    /// Its place among the offers.
+    offer: u64,
+    sure: bool,
+}
+
+pub struct Providers {
+    priv offered: Vec<aleph.core.Offered>,
+    /// By the element of a type of the repository.
+    priv own: std.BTreeMap<u64, Vec<Route>>,
+    /// By the full name of a type from outside.
+    priv outside: std.BTreeMap<str, Vec<Route>>,
+    /// The elements from outside with one of these names.
+    priv named: std.BTreeMap<u64, str>,
+    /// Of each element of the repository: its module, whether it is of a test, and the element around it.
+    priv modules: Vec<u64>,
+    priv tests: Vec<bool>,
+    priv parents: Vec<u64>,
+    /// The elements that provide something.
+    priv providing: std.BTreeSet<u64>,
+    /// The types of the repository of which it has a class that nothing known provides.
+    priv rivalled: std.BTreeSet<u64>,
+    /// The types of the repository that an object can be asked for by.
+    priv types: std.BTreeSet<u64>,
+}
+
+pub fn Providers.new() -> Providers {
+    Providers {
+        offered: [], own: std.BTreeMap.new(), outside: std.BTreeMap.new(), named: std.BTreeMap.new(), modules: [],
+        tests: [], parents: [], providing: std.BTreeSet.new(),
+        rivalled: std.BTreeSet.new(), types: std.BTreeSet.new(),
+    }
+}
+
+/// Takes the elements of the repository, each at its number, and what provides objects among them.
+pub fn Providers.prepare(
+    mut p: Providers, plugins: [aleph.core.Plugin], elements: [aleph.core.Element], offered: [aleph.core.Offered],
+) {
+    p = Providers.new()
+    // Without a provider nothing is ever found, and nothing has to be held for each element.
+    if offered.len() == 0 { return }
+    let modules: std.BTreeSet<str> = std.BTreeSet.new()
+    for i in 0..plugins.len() {
+        for k in plugins[i].element_kinds {
+            if k.category is .Module && !k.part_of_module { let _ = modules.insert(k.id.clone()) }
+        }
+    }
+    for i in 0..elements.len() {
+        let parent = elements[i].parent ?? NO_MODULE
+        let module = if modules.contains(elements[i].kind) { i } else { p.modules.get_cloned(parent) ?? NO_MODULE }
+        p.modules.push(module)
+        p.tests.push(elements[i].is_test)
+        p.parents.push(parent)
+        if is_asked_for(elements[i].kind) { let _ = p.types.insert(i) }
+    }
+    // One declaration may be offered by several frameworks, and provides one object all the same.
+    let places: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for o in 0..offered.len() {
+        if offered[o].is_rival { continue }
+        if places.get_cloned(offered[o].element) is .Some(at) {
+            p.offered[at].join_with(offered[o])
+            continue
+        }
+        places.insert(offered[o].element, p.offered.len())
+        let _ = p.providing.insert(offered[o].element)
+        p.offered.push(offered[o].clone())
+    }
+    for o in 0..p.offered.len() {
+        let one = p.offered[o].clone()
+        for type_of in one.types.own { p.own_route(type_of.element, Route { offer: o, sure: type_of.sure && one.sure }) }
+        for name in one.types.outside {
+            let routes = p.outside.remove(name) ?? []
+            if routes.len() <= CROWD { routes.push(Route { offer: o, sure: false }) }
+            p.outside.insert(name.clone(), routes)
+        }
+    }
+    for o in 0..offered.len() {
+        let element = offered[o].element
+        if !offered[o].is_rival || p.providing.contains(element) || (p.tests.get_cloned(element) ?? false) { continue }
+        for type_of in offered[o].types.own { let _ = p.rivalled.insert(type_of.element) }
+    }
+}
+
+/// Takes over what another offer of the same declaration says of it.
+priv fn aleph.core.Offered.join_with(mut o: aleph.core.Offered, other: aleph.core.Offered) {
+    o.sure = o.sure || other.sure
+    for name in other.names { if !o.names.contains(name) { o.names.push(name.clone()) } }
+    for one in other.evidence.split(", ") {
+        if one == "" || o.evidence.split(", ").contains(one) { continue }
+        o.evidence.push(if o.evidence == "" { one.clone() } else { ", $one" })
+    }
+}
+
+priv fn Providers.own_route(mut p: Providers, element: u64, route: Route) {
+    let routes = p.own.remove(element) ?? []
+    if routes.len() <= CROWD { routes.push(route) }
+    p.own.insert(element, routes)
+}
+
+/// The kinds of types that an object is asked for by. An alias is none: what it stands for is not
+/// followed.
+priv fn is_asked_for(kind: str) -> bool {
+    kind == "java.class" || kind == "java.interface" || kind == "java.record" || kind == "java.enum"
+        || kind == "kotlin.class" || kind == "kotlin.interface" || kind == "kotlin.object"
+}
+
+/// Takes elements from outside, the first of them numbered `first`.
+pub fn Providers.notice(mut p: Providers, added: [aleph.core.Element], first: u64) {
+    if p.outside.len() == 0 { return }
+    for i in 0..added.len() {
+        if p.outside.contains(added[i].qualified_name) { p.named.insert(first + i, added[i].qualified_name.clone()) }
+    }
+}
+
+/// What code asks for.
+pub struct Wanted {
+    /// The element that asks: a field, a constructor or a method.
+    pub reader: u64,
+    /// The types that the written type may mean, by their elements.
+    pub types: Vec<u64>,
+    /// No surer than this, whatever is found.
+    pub at_most: aleph.core.Certainty,
+    /// The name it is asked for by; none where none is written.
+    pub name: Option<str>,
+    /// What the class around the reader provides itself is given to it only where nothing else is there.
+    pub others_first: bool,
+}
+
+/// What it may be given.
+@derive(Eq, Show)
+pub struct Given {
+    pub element: u64,
+    pub certainty: aleph.core.Certainty,
+    pub evidence: str,
+}
+
+pub struct Found {
+    pub given: Vec<Given>,
+    /// Why there is nothing; none too where nothing has to be said, as of a type from outside, which
+    /// something from outside may provide.
+    pub missing: Option<aleph.core.Unbound>,
+}
+
+/// Whether what the reader's own class provides is what the offer is: the class, or a method in it. What a
+/// provider asks for may well come from the one beside it.
+priv fn Providers.is_own(p: Providers, reader: u64, offer: u64) -> bool {
+    if p.providing.contains(reader) { return false }
+    let class = p.parents.get_cloned(reader) ?? NO_MODULE
+    let provider = p.offered[offer].element
+    // A class that is written inside it is another provider.
+    provider == class || (p.parents.get_cloned(provider) == .Some(class) && !p.types.contains(provider))
+}
+
+/// Whether the code at `reader` can be given what the offer provides: what a test provides is there for
+/// the tests of its own module alone.
+priv fn Providers.is_seen(p: Providers, reader: u64, offer: u64) -> bool {
+    let provider = p.offered[offer].element
+    if !(p.tests.get_cloned(provider) ?? false) { return true }
+    (p.tests.get_cloned(reader) ?? false) && p.modules.get_cloned(provider) == p.modules.get_cloned(reader)
+}
+
+/// The providers that [[Providers.find]] would look at.
+pub fn Providers.work(p: Providers, types: Vec<u64>) -> u64 {
+    let out: u64 = 0
+    for element in types {
+        if p.own.get_view(element) is .Some(routes) { out += routes.len() }
+        if p.named.get_cloned(element) is .Some(name) {
+            if p.outside.get_view(name) is .Some(routes) { out += routes.len() }
+        }
+    }
+    out
+}
+
+/// Whether the provider is there under a condition only.
+priv fn is_conditional(evidence: str) -> bool { evidence.contains("@Profile") || evidence.contains("@Conditional") }
+
+/// What the reader may be given, each once.
+///
+/// Sure is only the one declaration that provides a type of the repository which is certainly meant, and
+/// only where it has the name that is asked for and no other class could be the one. A name narrows
+/// several, and what is left is possible still.
+pub fn Providers.find(p: Providers, wanted: Wanted) -> Found {
+    let routes: std.BTreeMap<u64, bool> = std.BTreeMap.new()
+    let all_own = wanted.types.len() > 0
+    for element in wanted.types {
+        if !p.types.contains(element) { all_own = false }
+        let from: Vec<Route> = if p.named.get_cloned(element) is .Some(name) {
+            p.outside.get_cloned(name) ?? []
+        } else {
+            p.own.get_cloned(element) ?? []
+        }
+        if from.len() > CROWD { return Found { given: [], missing: .Some(.TooMany) } }
+        for route in from {
+            if !p.is_seen(wanted.reader, route.offer) || p.offered[route.offer].element == wanted.reader { continue }
+            routes.insert(route.offer, route.sure || (routes.get_cloned(route.offer) ?? false))
+        }
+    }
+    let seen: Vec<(u64, bool)> = []
+    for entry in routes.entries_cloned() {
+        if !wanted.others_first || !p.is_own(wanted.reader, entry.0) { seen.push((entry.0, entry.1)) }
+    }
+    if seen.len() == 0 { for entry in routes.entries_cloned() { seen.push((entry.0, entry.1)) } }
+    if seen.len() == 0 {
+        // A type that may be another one is not said to have no provider.
+        return Found { given: [], missing: if all_own && wanted.types.len() == 1 { .Some(.NotFound) } else { .None } }
+    }
+    let alone = seen.len() == 1 && all_own && wanted.types.len() == 1
+    if alone {
+        let provider = p.offered[seen[0].0].clone()
+        // Where the condition does not hold, the class is given its own.
+        if routes.len() > 1 && is_conditional(provider.evidence) { alone = false }
+        // Another class of the type; what a method makes is the type that it says.
+        if provider.element != wanted.types[0] && p.types.contains(provider.element) && p.rivalled.contains(wanted.types[0]) {
+            alone = false
+        }
+    }
+    if wanted.name is .Some(name) {
+        let called: Vec<(u64, bool)> = []
+        for one in seen { if p.offered[one.0].names.contains(name) { called.push((one.0, one.1)) } }
+        // What has the name is not known then: its name may be written in a way that is not read.
+        if called.len() > 0 { seen = called } else { alone = false }
+    }
+    if seen.len() > aleph.core.MAX_CANDIDATES { return Found { given: [], missing: .Some(.TooMany) } }
+    let given: Vec<Given> = []
+    for one in seen {
+        let certainty: aleph.core.Certainty = if alone && one.1 && wanted.at_most == .Exact { .Exact } else { .Candidate }
+        given.push(Given { element: p.offered[one.0].element, certainty, evidence: p.offered[one.0].evidence.clone() })
+    }
+    Found { given, missing: .None }
+}

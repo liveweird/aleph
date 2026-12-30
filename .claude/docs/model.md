@@ -55,6 +55,15 @@ and four more that Spring Boot brings itself. 204 of the 1,072 have a part that 
 60 of GeoPulse, nearly all because the class's path is a constant, and 14 because a type above the class may bring one. No dependency, unresolved name or other element of the
 ten changed.
 
+**Injections, measured** on the same ten projects (2026-12-31): 5,868 links from what is given an object to what provides
+it, 3,916 exact and 1,952 candidate, in the seven projects that use Spring or Jakarta: GeoPulse 2,175, Conductor 1,747,
+Komga 888, Apollo 882, DGS 138, Quarkus Super Heroes 25, Spring PetClinic 13. They join an interface to the class behind it, which
+no name in the code does, in Komga most of all. Half of Conductor's are candidates because it has a class for each
+database it can run on. 37 types are not found, 16 of them MapStruct's mappers, whose
+classes are made when the program is built, and 54 have too many providers. None of 463 exact links by a supertype has another class of the type
+that nothing known provides. No other dependency, unresolved name or element of the ten changed. An injection counts in fan-in and fan-out, once
+with the code's own use of the type where both join the same two, so these numbers grew.
+
 Measured on the 55 `.properties` settings files of five projects (2026-12-30): 1,436 keys, all written with `=`, one on
 a continued line. Aleph lists the same keys as `java.util.Properties`.
 
@@ -64,7 +73,7 @@ same first and last lines; the other seven are placeholders that are no names. T
 with `\$` in double quotes, which is no YAML: they are read in part, 35 of their 67 keys.
 
 **What is counted (built: the flags; planned: the counts).** Neutral counts take only non-external elements of languages
-and platforms. External elements are there so that a dependency has an end. A framework's elements, such as a bean or an
+and platforms. External elements are there so that a dependency has an end. A framework's elements, such as an
 endpoint, describe a language element that is already counted, and are never counted as fields or methods.
 
 **Extension and members (built: the dependency; planned: membership).** A block or function that adds to a type declared

@@ -1,0 +1,186 @@
+/// Which annotations of one file have something given objects, and what it is that is given them.
+namespace aleph.framework.wiring
+
+/// What an annotation says of the place it stands on.
+@derive(Eq, Show, Copy)
+priv enum Sense { Asks, OthersAsk, Makes, Scope, Value, Name }
+
+struct Senses {
+    /// The full name of each annotation with what it says, in the order that `known` has them.
+    names: Vec<str>,
+    senses: Vec<Sense>,
+    known: aleph.framework.facts.Known,
+    /// How many elements the repository has: those from outside follow them.
+    own: u64,
+}
+
+fn Senses.new(rules: Rules) -> Senses {
+    let names: Vec<str> = []
+    let senses: Vec<Sense> = []
+    let groups: Vec<(Sense, Vec<str>)> = [
+        (.Asks, rules.asks.clone()), (.OthersAsk, rules.others_ask.clone()), (.Makes, rules.makes.clone()),
+        (.Scope, rules.scopes.clone()), (.Value, rules.values.clone()), (.Name, rules.names.clone()),
+    ]
+    for group in groups {
+        for name in group.1 {
+            names.push(name.clone())
+            senses.push(group.0)
+        }
+    }
+    let known = aleph.framework.facts.Known.new(names.clone())
+    Senses { names, senses, known, own: 0 }
+}
+
+/// Lets go of the elements of another revision, for one with so many of its own.
+fn Senses.forget(mut s: Senses, own: u64) {
+    s.known = aleph.framework.facts.Known.new(s.names.clone())
+    s.own = own
+}
+
+fn Senses.notice(mut s: Senses, added: [aleph.core.Element], first: u64) { s.known.notice(added, first) }
+
+/// An annotation on a declaration, or on a parameter of it that is none itself.
+priv struct Said {
+    at: u64,
+    parameter: str,
+    line: u64,
+    certainty: aleph.core.Certainty,
+    evidence: str,
+}
+
+priv fn place_of(declaration: u64, parameter: str) -> str { "$declaration/$parameter" }
+
+/// What the annotations of a file say, by what they say it of.
+priv struct Heard {
+    asks: Vec<Said>,
+    makes: Vec<Said>,
+    scopes: Vec<Said>,
+    /// The constructors that some annotation has given objects.
+    constructors: std.BTreeSet<u64>,
+    values: std.BTreeSet<str>,
+    names: std.BTreeMap<str, str>,
+    /// Where an annotation of the repository stands, which may say which object is meant.
+    narrowed: std.BTreeSet<str>,
+}
+
+priv fn Senses.heard(s: Senses, facts: aleph.core.FileFacts, resolved: aleph.core.FileResolution) -> Heard {
+    let out = Heard {
+        asks: [], makes: [], scopes: [], constructors: std.BTreeSet.new(), values: std.BTreeSet.new(),
+        names: std.BTreeMap.new(), narrowed: std.BTreeSet.new(),
+    }
+    let seen = s.known.among(resolved)
+    if seen.len() == 0 { return out }
+    let own: std.BTreeSet<u64> = std.BTreeSet.new()
+    for link in resolved.links { if link.target < s.own { let _ = own.insert(link.reference) } }
+    for annotation in facts.annotations {
+        if annotation.reference < facts.references.len() && own.contains(annotation.reference) {
+            if facts.references[annotation.reference].source is .Some(at) {
+                let _ = out.narrowed.insert(place_of(at, annotation.parameter))
+            }
+        }
+        let .Some(one) = seen.get_cloned(annotation.reference) else { continue }
+        if annotation.reference >= facts.references.len() { continue }
+        let .Some(at) = facts.references[annotation.reference].source else { continue }
+        if at >= facts.declarations.len() || at >= facts.shapes.len() { continue }
+        let parts = s.names[one.which].split(".")
+        let said = Said {
+            at, parameter: annotation.parameter.clone(), line: facts.references[annotation.reference].line,
+            certainty: one.certainty, evidence: "@${parts[parts.len() - 1]}",
+        }
+        let sense = s.senses[one.which]
+        if (sense == .Asks || sense == .OthersAsk) && annotation.parameter == "" && is_constructor(facts.declarations[at].kind) {
+            let _ = out.constructors.insert(at)
+        }
+        match sense {
+            .Asks => out.asks.push(said),
+            .OthersAsk => {},
+            .Makes => out.makes.push(said),
+            .Scope => out.scopes.push(said),
+            .Value => { let _ = out.values.insert(place_of(at, annotation.parameter)) },
+            .Name => {
+                let texts = aleph.framework.facts.texts(annotation, ["value"])
+                if texts.len() == 1 { out.names.insert(place_of(at, annotation.parameter), texts[0].clone()) }
+            },
+        }
+    }
+    out
+}
+
+/// The places of the file that are given objects: those that an annotation says so of, what a method takes
+/// that makes an object, and what the only constructor of a class takes that a container makes.
+fn Senses.points_of(s: Senses, facts: aleph.core.FileFacts, resolved: aleph.core.FileResolution) -> Vec<Point> {
+    let out: Vec<Point> = []
+    let heard = s.heard(facts, resolved)
+    if heard.asks.len() + heard.makes.len() + heard.scopes.len() == 0 { return out }
+    // By the written type: the reference that names it.
+    let naming: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for r in 0..facts.references.len() {
+        if facts.references[r].type_ref is .Some(t) { naming.insert(t, r) }
+    }
+    let inside = aleph.framework.facts.held_by(facts)
+    // By the class: how many of its constructors are marked.
+    let marked: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for c in 0..facts.declarations.len() {
+        if !heard.constructors.contains(c) { continue }
+        if facts.declarations[c].parent is .Some(class) { marked.insert(class, (marked.get_cloned(class) ?? 0) + 1) }
+    }
+    for said in heard.asks {
+        let kind = facts.declarations[said.at].kind.clone()
+        let taken: Vec<Taken> = if said.parameter != "" {
+            let one: Vec<Taken> = []
+            for t in taken_by(facts, said.at) { if t.parameter == said.parameter { one.push(t.clone()) } }
+            one
+        } else if facts.declarations[said.at].properties.is_static == .Some(true) {
+            // Nothing is given to what belongs to the type.
+            []
+        } else if kind == "java.field" || kind == "kotlin.property" {
+            if facts.shapes[said.at].result is .Some(type_ref) {
+                [Taken { declaration: said.at, parameter: "", type_ref }]
+            } else {
+                []
+            }
+        } else {
+            taken_by(facts, said.at)
+        }
+        // Of several constructors one is taken, by what there is when the program starts.
+        let class = facts.declarations[said.at].parent ?? said.at
+        let one_of_several = heard.constructors.contains(said.at) && (marked.get_cloned(class) ?? 0) > 1
+        heard.add(facts, naming, taken, said, one_of_several, mut out)
+    }
+    for said in heard.makes {
+        if said.parameter == "" { heard.add(facts, naming, taken_by(facts, said.at), said, false, mut out) }
+    }
+    for said in heard.scopes {
+        if said.parameter != "" || marked.contains(said.at) || !is_made(facts, said.at) { continue }
+        let held = inside.get_cloned(said.at) ?? []
+        heard.add(facts, naming, only_constructor(facts, said.at, held.view_of()), said, false, mut out)
+    }
+    out
+}
+
+/// Adds a point for each value that is taken, but for those that an annotation gives a value.
+priv fn Heard.add(
+    h: Heard, facts: aleph.core.FileFacts, naming: std.BTreeMap<u64, u64>, taken: Vec<Taken>, said: Said,
+    unsure: bool, mut out: Vec<Point>,
+) {
+    for one in taken {
+        // A parameter in the head of a class may be a property, which carries its annotations.
+        let written = one.declaration
+        let line = said.line
+        if naming.get_cloned(one.type_ref) is .Some(r) {
+            written = facts.references[r].source ?? written
+            line = facts.references[r].line
+        }
+        let own = place_of(one.declaration, one.parameter)
+        let other = place_of(written, "")
+        let apart = written != one.declaration
+        if h.values.contains(own) || (apart && h.values.contains(other)) { continue }
+        let name = h.names.get_cloned(own)
+        if name is .None && apart { name = h.names.get_cloned(other) }
+        let narrowed = h.narrowed.contains(own) || (apart && h.narrowed.contains(other))
+        out.push(Point {
+            taken: one.clone(), line, certainty: if unsure || narrowed { .Candidate } else { said.certainty },
+            evidence: said.evidence.clone(), name,
+        })
+    }
+}

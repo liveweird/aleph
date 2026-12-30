@@ -1,0 +1,32 @@
+/// Which declarations of a file each declaration directly holds.
+namespace aleph.framework.facts
+
+pub fn held_by(facts: aleph.core.FileFacts) -> std.BTreeMap<u64, Vec<u64>> {
+    let out: std.BTreeMap<u64, Vec<u64>> = std.BTreeMap.new()
+    for i in 0..facts.declarations.len() {
+        let .Some(parent) = facts.declarations[i].parent else { continue }
+        let held = out.get_cloned(parent) ?? []
+        held.push(i)
+        out.insert(parent, held)
+    }
+    out
+}
+
+/// The properties that the head of a Kotlin class writes: each has the name of a parameter of the
+/// constructor there, and is declared before that constructor ends.
+pub fn from_heads(facts: aleph.core.FileFacts) -> std.BTreeSet<u64> {
+    let ends: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in 0..facts.declarations.len() {
+        if i >= facts.shapes.len() || !facts.shapes[i].is_primary { continue }
+        let .Some(owner) = facts.declarations[i].parent else { continue }
+        for p in facts.shapes[i].parameters { ends.insert("$owner ${p.name}", facts.declarations[i].line_end) }
+    }
+    let out: std.BTreeSet<u64> = std.BTreeSet.new()
+    for i in 0..facts.declarations.len() {
+        if facts.declarations[i].kind != "kotlin.property" { continue }
+        let .Some(owner) = facts.declarations[i].parent else { continue }
+        let .Some(end) = ends.get_cloned("$owner ${facts.declarations[i].name}") else { continue }
+        if facts.declarations[i].line_start <= end { let _ = out.insert(i) }
+    }
+    out
+}

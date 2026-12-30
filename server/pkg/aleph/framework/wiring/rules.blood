@@ -1,0 +1,144 @@
+/// The annotations by which a framework hands out objects, as data, and what of one file they have provide
+/// something.
+namespace aleph.framework.wiring
+
+/// All by their full names.
+pub struct Rules {
+    /// On a field, a parameter, a constructor or a method: it is given objects.
+    pub asks: Vec<str>,
+    /// Annotations that do the same and that another framework speaks for.
+    pub others_ask: Vec<str>,
+    /// On a method: it makes an object of the type it gives, and is given objects for that.
+    pub makes: Vec<str>,
+    /// Whether a field can be marked so too, and provides what it holds.
+    pub makes_by_fields: bool,
+    /// On a class: the container makes its objects, and gives its only constructor what that takes.
+    pub scopes: Vec<str>,
+    /// On a class: objects of it are provided, whoever makes them.
+    pub provided: Vec<str>,
+    /// On an interface: the framework writes the class of its objects.
+    pub written_for: Vec<str>,
+    /// The packages, each with a dot at its end, of the interfaces for which the framework writes the class
+    /// of every interface that takes one over.
+    pub written_below: Vec<str>,
+    /// What the name of such an interface ends in.
+    pub written_ending: str,
+    /// On an interface: none is written for it, whatever it takes over.
+    pub never_written: Vec<str>,
+    /// Whether a class is given what it provides itself only where nothing else is there.
+    pub others_first: bool,
+    /// Beside one of the first: what is given is a value and no object of the container.
+    pub values: Vec<str>,
+    /// The name that something is provided or asked for by.
+    pub names: Vec<str>,
+    /// What else is told of a provider.
+    pub marks: Vec<str>,
+}
+
+priv fn simple(names: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in names {
+        let parts = name.split(".")
+        out.push(parts[parts.len() - 1].clone())
+    }
+    out
+}
+
+priv fn is_capital(c: u8) -> bool { c >= 'A' && c <= 'Z' }
+
+/// The name an object of the class has where none is written: that of the class with a small first letter,
+/// but for one that starts with two capitals.
+priv fn default_name(class: str) -> str {
+    let bytes: [u8] = class
+    if bytes.len() == 0 || !is_capital(bytes[0]) || (bytes.len() > 1 && is_capital(bytes[1])) { return class.clone() }
+    let out: Vec<u8> = []
+    for i in 0..bytes.len() { out.push(if i == 0 { bytes[i] + 32 } else { bytes[i] }) }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Whether the declaration is a class of which a container can make objects: not abstract, and neither
+/// inside a body nor in need of an object of the class around it.
+priv fn is_made(facts: aleph.core.FileFacts, at: u64) -> bool {
+    if !aleph.framework.facts.is_concrete_class(facts.declarations[at]) { return false }
+    if at < facts.shapes.len() && (facts.shapes[at].is_inner || facts.shapes[at].is_enclosed) { return false }
+    let around = facts.declarations[at].parent
+    while around is .Some(p) {
+        let kind = facts.declarations[p].kind.clone()
+        if aleph.framework.facts.is_handler_kind(kind) || is_constructor(kind) { return false }
+        around = facts.declarations[p].parent
+    }
+    true
+}
+
+priv fn is_interface(kind: str) -> bool { kind == "java.interface" || kind == "kotlin.interface" }
+
+/// The first annotation of the declaration that is called as one of these, with what has to hold for it to
+/// be that one.
+priv fn told_by(
+    marks: aleph.framework.facts.Marks, declaration: u64, names: Vec<str>,
+) -> Option<(aleph.framework.facts.Mark, aleph.core.Need)> {
+    let .Some(mark) = marks.first(declaration, simple(names)) else { return .None }
+    let need = mark.meant(names)
+    .Some((mark, need))
+}
+
+/// The offers of one file, in the order of its declarations.
+pub fn offers_of(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, rules: Rules, mut out: Vec<aleph.core.Offer>,
+) {
+    let on_classes = rules.scopes.clone()
+    for one in rules.provided { on_classes.push(one.clone()) }
+    for i in 0..facts.declarations.len() {
+        let kind = facts.declarations[i].kind.clone()
+        let is_value = kind == "java.field" || kind == "kotlin.property"
+        if is_value && !rules.makes_by_fields { continue }
+        let by: Option<(aleph.framework.facts.Mark, aleph.core.Need)> = if aleph.framework.facts.is_handler_kind(kind) || is_value {
+            told_by(marks, i, rules.makes)
+        } else if is_interface(kind) {
+            told_by(marks, i, rules.written_for)
+        } else if is_made(facts, i) {
+            told_by(marks, i, on_classes)
+        } else {
+            .None
+        }
+        if by is .None && !is_interface(kind) { continue }
+        let names: Vec<str> = [
+            if aleph.framework.facts.is_handler_kind(kind) || is_value {
+                facts.declarations[i].name.clone()
+            } else {
+                default_name(facts.declarations[i].name)
+            },
+        ]
+        let said: Vec<aleph.core.Need> = []
+        for name in simple(rules.marks) {
+            if marks.first(i, [name.clone()]) is .Some(mark) { said.push(mark.meant(rules.marks)) }
+        }
+        for name in simple(rules.names) {
+            let .Some(mark) = marks.first(i, [name.clone()]) else { continue }
+            for text in aleph.framework.facts.texts(facts.annotations[mark.annotation], ["value"]) { names.push(text.clone()) }
+        }
+        if by is .Some(told) {
+            // The name that is written stands beside the usual one: it may be asked for by either.
+            for text in aleph.framework.facts.texts(facts.annotations[told.0.annotation], ["value", "name"]) {
+                names.push(text.clone())
+            }
+            out.push(aleph.core.Offer { declaration: i, needs: [told.1.clone()], marks: said, names })
+            continue
+        }
+        if told_by(marks, i, rules.never_written) is .Some(_) { continue }
+        if is_interface(kind) && rules.written_below.len() > 0 && i < facts.shapes.len() && facts.shapes[i].supertypes.len() > 0 {
+            out.push(aleph.core.Offer { declaration: i, needs: [], above: rules.written_below.clone(), ending: rules.written_ending.clone(), marks: said, names })
+        }
+    }
+}
+
+/// The classes that take something over and that no offer of the file is of: an object of one could be
+/// provided in a way that is not followed.
+pub fn rivals_of(facts: aleph.core.FileFacts, mut out: Vec<aleph.core.Offer>) {
+    let offered: std.BTreeSet<u64> = std.BTreeSet.new()
+    for one in out { let _ = offered.insert(one.declaration) }
+    for i in 0..facts.declarations.len() {
+        if i >= facts.shapes.len() || facts.shapes[i].supertypes.len() == 0 || offered.contains(i) || !is_made(facts, i) { continue }
+        out.push(aleph.core.Offer { declaration: i, needs: [], is_rival: true })
+    }
+}

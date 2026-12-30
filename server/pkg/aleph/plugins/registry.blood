@@ -76,6 +76,8 @@ pub struct Shipped {
     priv ecma: Vec<aleph.lang.ecma.Resolver>,
     priv spring: aleph.framework.spring.Spring,
     priv microprofile: aleph.framework.microprofile.MicroProfile,
+    priv spring_wiring: aleph.framework.wiring.Wiring,
+    priv jakarta_wiring: aleph.framework.wiring.Wiring,
     /// The package files, from putting the files together until their names are resolved.
     priv package_files: Vec<aleph.lang.ecma.PackageFile>,
     /// The folders whose configuration may change what the build writes, for the same time.
@@ -87,6 +89,8 @@ pub fn Shipped.new() -> Shipped {
         java: [], kotlin: [], typescript: std.BTreeMap.new(), appsettings: std.BTreeMap.new(), jvm: [], ecma: [], package_files: [],
         unsettled: [], spring: aleph.framework.spring.Spring.new(),
         microprofile: aleph.framework.microprofile.MicroProfile.new(),
+        spring_wiring: aleph.framework.wiring.Wiring.new(aleph.framework.spring.INJECTS, aleph.framework.spring.injection()),
+        jakarta_wiring: aleph.framework.wiring.Wiring.new(aleph.framework.jakarta.INJECTS, aleph.framework.jakarta.injection()),
     }
 }
 
@@ -238,7 +242,7 @@ impl Toolbox for Shipped {
     fn leads(t: Self, facts: aleph.core.FileFacts) -> Vec<aleph.core.Lead> {
         let out: Vec<aleph.core.Lead> = []
         if facts.annotations.len() == 0 { return out }
-        let marks = aleph.framework.routes.Marks.of(facts)
+        let marks = aleph.framework.facts.Marks.of(facts)
         for p in all() {
             let .Some(known) = framework_of(p.id) else { continue }
             match known {
@@ -247,6 +251,22 @@ impl Toolbox for Shipped {
                 .MicroProfile => {},
             }
         }
+        out
+    }
+
+    fn offers(t: Self, facts: aleph.core.FileFacts) -> Vec<aleph.core.Offer> {
+        let out: Vec<aleph.core.Offer> = []
+        if facts.annotations.len() == 0 && facts.shapes.len() == 0 { return out }
+        let marks = aleph.framework.facts.Marks.of(facts)
+        for p in all() {
+            let .Some(known) = framework_of(p.id) else { continue }
+            match known {
+                .Spring => aleph.framework.wiring.offers_of(facts, marks, aleph.framework.spring.injection(), mut out),
+                .Jakarta => aleph.framework.wiring.offers_of(facts, marks, aleph.framework.jakarta.injection(), mut out),
+                .MicroProfile => {},
+            }
+        }
+        aleph.framework.wiring.rivals_of(facts, mut out)
         out
     }
 
@@ -314,12 +334,20 @@ impl Toolbox for Shipped {
         }
     }
 
-    fn meaning(mut t: Self, platform: str, at: u64, written: [str], within: Option<u64>) -> Option<str> {
-        let .Some(known) = platform_of(platform) else { return .None }
+    fn meaning(mut t: Self, platform: str, at: u64, written: [str], within: Option<u64>) -> aleph.core.Meaning {
+        let .Some(known) = platform_of(platform) else { return .Open }
         match known {
-            .Jvm => if t.jvm.len() == 0 { .None } else { t.jvm[0].meaning(at, written, within) },
+            .Jvm => if t.jvm.len() == 0 { .Open } else { t.jvm[0].meaning(at, written, within) },
             // No framework reads its languages.
-            .Ecma => .None,
+            .Ecma => .Open,
+        }
+    }
+
+    fn types_of(mut t: Self, platform: str, at: u64, declaration: u64) -> aleph.core.ValueTypes {
+        let .Some(known) = platform_of(platform) else { return aleph.core.ValueTypes.nothing() }
+        match known {
+            .Jvm => if t.jvm.len() == 0 { aleph.core.ValueTypes.nothing() } else { t.jvm[0].types_of(at, declaration) },
+            .Ecma => aleph.core.ValueTypes.nothing(),
         }
     }
 
@@ -351,13 +379,16 @@ impl Toolbox for Shipped {
         }
     }
 
-    fn prepare(mut t: Self, elements: [aleph.core.Element]) {
+    fn prepare(mut t: Self, elements: [aleph.core.Element], offered: [aleph.core.Offered]) {
         for p in all() {
             let .Some(known) = framework_of(p.id) else { continue }
             match known {
-                .Spring => t.spring.prepare(all(), elements),
+                .Spring => {
+                    t.spring.prepare(all(), elements)
+                    t.spring_wiring.prepare(all(), elements, offered)
+                },
                 .MicroProfile => t.microprofile.prepare(all(), elements),
-                .Jakarta => {},
+                .Jakarta => t.jakarta_wiring.prepare(all(), elements, offered),
             }
         }
     }
@@ -370,9 +401,12 @@ impl Toolbox for Shipped {
         for p in all() {
             let .Some(known) = framework_of(p.id) else { continue }
             match known {
-                .Spring => t.spring.derive(facts, file, declarations, resolved, added, first, mut out),
+                .Spring => {
+                    t.spring.derive(facts, file, declarations, resolved, added, first, mut out)
+                    t.spring_wiring.derive(facts, declarations, resolved, added, first, mut out)
+                },
                 .MicroProfile => t.microprofile.derive(facts, file, declarations, resolved, added, first, mut out),
-                .Jakarta => {},
+                .Jakarta => t.jakarta_wiring.derive(facts, declarations, resolved, added, first, mut out),
             }
         }
         out

@@ -36,7 +36,12 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   parameter (`<T extends Order> one.ship()`) are unknown receivers.
 - [next] **Add Spring and Quarkus as framework plugins.** Injection, endpoints, configuration and persistence create
   dependencies that the code does not spell out. Each fact shows the annotation it came from. Built: which code reads
-  which setting, and which endpoints it serves, by annotations. Not built: injection, persistence.
+  which setting, which endpoints it serves, and what is given which objects, by annotations. Not built: persistence.
+- [new] **Follow more ways to provide an object:** annotations of the program that carry `@Service` or the like, qualifiers
+  of its own, `FactoryBean`, `@Import`, Spring's XML, type aliases of Kotlin, and the modules of Dagger and Guice.
+- [new] **Take a mapper of MapStruct as provided.** Its class is made when the program is built, so an injected mapper is
+  said not to be found: most of the names not found in GeoPulse and Quarkus Super Heroes.
+- [new] **Compare the type arguments of what is provided** (`Handler<Order>`), so that one of several can be told.
 - [new] **Follow endpoints that are not written on a class of their own:** handlers of interfaces and abstract classes
   that a class takes over, and annotations of the program that carry a mapping.
 - [new] **Follow a constant to an endpoint's path** (`@RequestMapping(TASKS)`, `@Path(ApiPaths.GPS + "/x")`). 204 of 1,072

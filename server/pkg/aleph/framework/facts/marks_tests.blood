@@ -1,0 +1,54 @@
+namespace aleph.framework.facts
+
+priv fn no_facts() -> aleph.core.FileFacts {
+    aleph.core.FileFacts {
+        path: "a", file_kind: "java.file", declared_namespace: "p", imports: [], declarations: [], lines: 1, origin: .Written,
+        status: .Parsed,
+    }
+}
+
+priv fn declared(kind: str, name: str, parent: Option<u64>) -> aleph.core.Declaration {
+    aleph.core.Declaration {
+        kind: kind.clone(), name: name.clone(), parent, line_start: 1, line_end: 1, modifiers: [], origin: .Written,
+        properties: aleph.core.Properties {},
+        signature: aleph.core.Signature { type_parameters: [], receiver: "", parameters: [], result: "" },
+    }
+}
+
+priv fn annotated(names: Vec<Vec<str>>, parameter: str) -> aleph.core.FileFacts {
+    let facts = no_facts()
+    facts.declarations.push(declared("java.class", "C", .None))
+    for i in 0..names.len() {
+        facts.types.push(aleph.core.TypeRef { sort: .Named, name: names[i].clone(), arguments: [], receiver: .None, result: .None, scope: 0 })
+        facts.references.push(aleph.core.Reference {
+            source: .Some(0), scope: .None, use_as: .Type, kind: "k", type_kind: "", value_kind: "",
+            name: names[i][names[i].len() - 1].clone(), term: .None, type_ref: .Some(i), import: .None, line: 4 + i,
+        })
+        facts.annotations.push(aleph.core.Annotation { reference: i, values: [], parameter: parameter.clone() })
+    }
+    facts
+}
+
+test "an annotation is known by the name it was declared with" {
+    let facts = annotated([["Served"], ["x", "Other"]], "")
+    facts.imports.push(aleph.core.Import { path: ["a", "Service"], alias: "Served", is_wildcard: false, line: 1 })
+    let marks = Marks.of(facts)
+    let .Some(mark) = marks.first(0, ["Other", "Service"]) else { assert false; return }
+    assert mark.name == "Service" && mark.line == 4 && mark.annotation == 0
+    assert marks.first(0, ["Served"]) is .None && marks.first(1, ["Service"]) is .None
+    // The name as it is written is what gets resolved.
+    assert mark.needed(["a", "b"]).one_of == ["a.Service", "b.Service"] && mark.needed(["a"]).written == ["Served"]
+    assert mark.meant(["a.Service", "a.MyService", "b.Service", "a.Other"]).one_of == ["a.Service", "b.Service"]
+}
+
+test "what is written on a parameter is no mark of the declaration" {
+    assert Marks.of(annotated([["Service"]], "p")).first(0, ["Service"]) is .None
+}
+
+test "only a class that can be made is concrete" {
+    let class = declared("java.class", "C", .None)
+    assert is_concrete_class(class)
+    class.properties.abstractness = .Some(.Abstract)
+    assert !is_concrete_class(class) && !is_concrete_class(declared("java.interface", "C", .None))
+    assert is_handler_kind("kotlin.function") && !is_handler_kind("java.constructor")
+}

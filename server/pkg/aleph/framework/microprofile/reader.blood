@@ -32,24 +32,24 @@ priv fn files() -> aleph.framework.settings.Reads {
 }
 
 pub struct MicroProfile {
-    priv known: aleph.framework.settings.Known,
-    priv maps: aleph.framework.settings.Known,
+    priv known: aleph.framework.facts.Known,
+    priv maps: aleph.framework.facts.Known,
     priv settings: aleph.framework.settings.Index,
 }
 
 pub fn MicroProfile.new() -> MicroProfile {
     MicroProfile {
-        known: aleph.framework.settings.Known.new(annotation_names()),
-        maps: aleph.framework.settings.Known.new(aleph.framework.settings.map_names()),
+        known: aleph.framework.facts.Known.new(annotation_names()),
+        maps: aleph.framework.facts.Known.new(aleph.framework.settings.map_names()),
         settings: aleph.framework.settings.Index.new(files()),
     }
 }
 
 /// Takes the elements of the repository, each at its number.
 pub fn MicroProfile.prepare(mut m: MicroProfile, plugins: [aleph.core.Plugin], elements: [aleph.core.Element]) {
-    m.known = aleph.framework.settings.Known.new(annotation_names())
+    m.known = aleph.framework.facts.Known.new(annotation_names())
     m.known.notice(elements, 0)
-    m.maps = aleph.framework.settings.Known.new(aleph.framework.settings.map_names())
+    m.maps = aleph.framework.facts.Known.new(aleph.framework.settings.map_names())
     m.maps.notice(elements, 0)
     m.settings.prepare(plugins, elements)
 }
@@ -88,11 +88,11 @@ priv fn made_name(facts: aleph.core.FileFacts, heads: std.BTreeSet<u64>, at: u64
 
 priv fn MicroProfile.property(
     m: MicroProfile, facts: aleph.core.FileFacts, heads: std.BTreeSet<u64>, annotation: aleph.core.Annotation,
-    source: u64, certainty: aleph.core.Certainty, mut rows: aleph.framework.settings.Rows,
+    source: u64, certainty: aleph.core.Certainty, mut rows: aleph.framework.facts.Rows,
 ) {
     let written = facts.references[annotation.reference].source
-    let key = if aleph.framework.settings.gives(annotation, ["name"]) {
-        let names = aleph.framework.settings.texts(annotation, ["name"])
+    let key = if aleph.framework.facts.gives(annotation, ["name"]) {
+        let names = aleph.framework.facts.texts(annotation, ["name"])
         if names.len() == 1 { names[0].clone() } else { "" }
     } else if written is .Some(at) && at < facts.declarations.len() && annotation.parameter == "" && !annotation.cut {
         made_name(facts, heads, at)
@@ -101,7 +101,7 @@ priv fn MicroProfile.property(
     }
     if !aleph.lang.appsettings.is_a_written_key(key) || !rows.step(1) { return }
     let line = facts.references[annotation.reference].line
-    rows.read(source, key, m.settings.find(key, .Same, source), certainty, line, "@ConfigProperty")
+    aleph.framework.settings.read(mut rows, source, key, m.settings.find(key, .Same, source), certainty, line, "@ConfigProperty")
 }
 
 /// What one `@ConfigMapping` of a file binds.
@@ -117,7 +117,7 @@ priv struct Mapping {
 priv fn MicroProfile.bound(
     m: MicroProfile, facts: aleph.core.FileFacts, types: aleph.framework.settings.Types,
     members: aleph.framework.settings.Members, mapping: Mapping,
-    declarations: [u64], file: u64, mut rows: aleph.framework.settings.Rows,
+    declarations: [u64], file: u64, mut rows: aleph.framework.facts.Rows,
 ) {
     let at = mapping.at
     let takes_over = at < facts.shapes.len() && facts.shapes[at].supertypes.len() > 0
@@ -148,7 +148,7 @@ priv fn MicroProfile.bound(
         if found.missing == .Some(aleph.core.Unbound.NotFound) { continue }
         let at_most: aleph.core.Certainty = if bound.sure { mapping.certainty } else { .Candidate }
         let line = if bound.source == at { mapping.line } else { facts.declarations[bound.source].line_start }
-        rows.read(source, name, found, at_most, line, "@ConfigMapping")
+        aleph.framework.settings.read(mut rows, source, name, found, at_most, line, "@ConfigMapping")
     }
 }
 
@@ -161,8 +161,8 @@ priv fn mapping_of(
     if at >= facts.declarations.len() || !aleph.framework.settings.is_type_kind(facts.declarations[at].kind) {
         return .None
     }
-    let prefixes = aleph.framework.settings.texts(annotation, ["prefix"])
-    if prefixes.len() == 0 && aleph.framework.settings.gives(annotation, ["prefix"]) { return .None }
+    let prefixes = aleph.framework.facts.texts(annotation, ["prefix"])
+    if prefixes.len() == 0 && aleph.framework.facts.gives(annotation, ["prefix"]) { return .None }
     let prefix = if prefixes.len() > 0 { prefixes[0].clone() } else { "" }
     if prefix != "" && !aleph.lang.appsettings.is_a_written_key(prefix) { return .None }
     let naming: Naming = .Kebab
@@ -186,10 +186,10 @@ pub fn MicroProfile.derive(
     m.maps.notice(added, first)
     let seen = m.known.among(resolved)
     if seen.len() == 0 { return }
-    let rows = aleph.framework.settings.Rows.new(READS_SETTING)
+    let rows = aleph.framework.facts.Rows.new(READS_SETTING)
     let marks = Marks { renamed: std.BTreeMap.new(), lifted: std.BTreeSet.new() }
     let mappings: Vec<Mapping> = []
-    let heads = aleph.framework.settings.from_heads(facts)
+    let heads = aleph.framework.facts.from_heads(facts)
     for annotation in facts.annotations {
         let .Some(one) = seen.get_cloned(annotation.reference) else { continue }
         if annotation.reference >= facts.references.len() { continue }
@@ -198,7 +198,7 @@ pub fn MicroProfile.derive(
             m.property(facts, heads, annotation, element_of(declarations, file, written), one.certainty, mut rows)
         } else if one.which == WITH_NAME {
             let .Some(at) = written else { continue }
-            let names = aleph.framework.settings.texts(annotation, ["value"])
+            let names = aleph.framework.facts.texts(annotation, ["value"])
             let given: Option<str> = if names.len() == 1 { .Some(names[0].clone()) } else { .None }
             marks.renamed.insert(at, given)
         } else if one.which == PARENT_NAME {
@@ -209,7 +209,7 @@ pub fn MicroProfile.derive(
         }
     }
     if mappings.len() > 0 {
-        let inside = aleph.framework.settings.held_by(facts)
+        let inside = aleph.framework.facts.held_by(facts)
         let types = aleph.framework.settings.Types.of(facts, declarations, resolved, m.maps.among(resolved))
         let own: std.BTreeMap<u64, Naming> = std.BTreeMap.new()
         for i in 0..mappings.len() { own.insert(mappings[i].at, mappings[i].naming) }
@@ -231,5 +231,5 @@ pub fn MicroProfile.derive(
             m.bound(facts, types, built[at], mapping, declarations, file, mut rows)
         }
     }
-    rows.into(mut out)
+    out.cut = out.cut.saturating_add(rows.into(mut out))
 }

@@ -1,0 +1,58 @@
+namespace aleph.framework.wiring
+
+priv fn no_facts() -> aleph.core.FileFacts {
+    aleph.core.FileFacts {
+        path: "a", file_kind: "java.file", declared_namespace: "p", imports: [], declarations: [], lines: 1, origin: .Written,
+        status: .Parsed,
+    }
+}
+
+priv fn declared(kind: str, name: str, parent: Option<u64>) -> aleph.core.Declaration {
+    aleph.core.Declaration {
+        kind: kind.clone(), name: name.clone(), parent, line_start: 1, line_end: 1, modifiers: [], origin: .Written,
+        properties: aleph.core.Properties {},
+        signature: aleph.core.Signature { type_parameters: [], receiver: "", parameters: [], result: "" },
+    }
+}
+
+/// A class with the fields of these: whether it is final. It writes `written` constructors, and one that
+/// takes `made` values is made for it.
+priv fn a_class(finals: Vec<bool>, written: u64, made: u64) -> aleph.core.FileFacts {
+    let facts = no_facts()
+    facts.declarations.push(declared("java.class", "C", .None))
+    facts.shapes.push(aleph.core.Shape.none())
+    if made > 0 { facts.shapes[0].made_constructors.push(aleph.core.MadeConstructor { count: made, visibility: .Public, by: "@Made" }) }
+    for i in 0..finals.len() {
+        let field = declared("java.field", "f$i", .Some(0))
+        field.properties.is_mutable = .Some(!finals[i])
+        facts.declarations.push(field)
+        let shape = aleph.core.Shape.none()
+        shape.result = .Some(i)
+        facts.shapes.push(shape)
+    }
+    for _ in 0..written {
+        facts.declarations.push(declared("java.constructor", "C", .Some(0)))
+        let shape = aleph.core.Shape.none()
+        shape.parameters.push(aleph.core.ParameterShape { name: "p", type_ref: .Some(9), has_default: false, is_variadic: false })
+        facts.shapes.push(shape)
+    }
+    facts
+}
+
+priv fn taken(facts: aleph.core.FileFacts) -> Vec<str> {
+    let inside: Vec<u64> = []
+    for i in 1..facts.declarations.len() { inside.push(i) }
+    let out: Vec<str> = []
+    for one in only_constructor(facts, 0, inside) { out.push("${one.declaration} ${one.parameter} ${one.type_ref}") }
+    out
+}
+
+test "the only constructor that is written is taken, and none of several" {
+    assert taken(a_class([true], 1, 0)) == ["2 p 9"]
+    assert taken(a_class([true], 2, 0)) == [] && taken(a_class([true], 1, 1)) == []
+}
+
+test "a made constructor sets the final fields, where there are as many as it takes" {
+    assert taken(a_class([true, false, true], 0, 2)) == ["1  0", "3  2"]
+    assert taken(a_class([true, false, true], 0, 3)) == []
+}
