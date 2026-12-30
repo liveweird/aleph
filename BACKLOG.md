@@ -41,8 +41,17 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Check the library data against the versions a repository declares.** It is read from one current version of each
   library, and for Ktor also from 2.x (`tools/library-data/pins.txt`). Another one can add a member equal to a name of the
   repository, which is then named as certain.
-- [new] **Handle members that exist only after compilation.** Lombok and MapStruct generate code, so a reference to it
+- [new] **Handle the code that MapStruct writes.** The classes it generates are not in the source, so a reference to one
   must read as generated, not as an error.
+- [new] **Follow Lombok's members from Kotlin** where the build shows Lombok's plugin for the Kotlin compiler, or the
+  class is in a module that is compiled first.
+- [new] **Follow more of what Lombok writes:** `@SuperBuilder`, `@Singular`, a customised builder class, `@Delegate`, `@Accessors`,
+  static factories, `@With` on a record, and the values of `lombok.config` instead of only whether it is harmless.
+- [new] **Say for each place, not for each row, that a link went through a member the build writes.** A row is one
+  source, target, kind and certainty, so its note speaks of some of its places. Let a query ask for it.
+- [new] **Show on the page of a type which members the build writes for it.**
+- [new] **Know the type of a reference to a written method** (`Order::getName`): the link to the field is made, and what
+  the reference gives where it is passed on is unknown.
 - [new] **Test with a large open-source Spring and Quarkus project.** Limits that look fine on a few hundred files can
   fail on tens of thousands.
 - [new] **Read methods that stand directly in a Java file.** A class that is not written has no element, so neither do

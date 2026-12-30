@@ -58,6 +58,8 @@ pub struct Link {
     pub target: u64,
     pub kind: str,
     pub certainty: Certainty,
+    /// How the link was reached where no name in the code says it, for a reader; empty otherwise.
+    pub note: str = "",
 }
 
 @derive(Eq, Show)
@@ -107,7 +109,8 @@ pub struct Dependency {
     pub count: u64,
     /// The first lines it is written on, at most `MAX_SITES`.
     pub lines: Vec<u64>,
-    /// Why a framework derived it; empty for what a name in the code says.
+    /// Why a framework derived it. For what a name in the code says it is empty, or says how some of
+    /// its places reached the target, such as through a member that is made and not written.
     pub note: str,
 }
 
@@ -129,9 +132,14 @@ priv fn source_of(facts: FileFacts, reference: u64, file: u64, declarations: [u6
     if d < declarations.len() { declarations[d] } else { file }
 }
 
+/// The most ways of reaching the target that one row tells of.
+const MAX_NOTES: u64 = 3
+
 /// The links of one file as dependencies: rows ready to be stored, in the order first seen.
 pub fn dependencies(facts: FileFacts, file: u64, declarations: [u64], resolved: FileResolution) -> Vec<Dependency> {
     let out: Vec<Dependency> = []
+    // By row, the different notes of its links.
+    let notes: Vec<Vec<str>> = []
     let index: std.BTreeMap<str, u64> = std.BTreeMap.new()
     for i in 0..resolved.links.len() {
         let reference = resolved.links[i].reference
@@ -142,13 +150,19 @@ pub fn dependencies(facts: FileFacts, file: u64, declarations: [u64], resolved: 
         let certainty = resolved.links[i].certainty
         let key = "$source $target $certainty $kind"
         let line = facts.references[reference].line
+        let note = resolved.links[i].note.clone()
         if index.get_cloned(key) is .Some(at) {
             out[at].count += 1
             if out[at].lines.len() < MAX_SITES { out[at].lines.push(line) }
+            if note != "" && notes[at].len() < MAX_NOTES && !notes[at].contains(note) { notes[at].push(note) }
         } else {
             index.insert(key, out.len())
             out.push(Dependency { source, target, kind, certainty, count: 1, lines: [line], note: "" })
+            notes.push(if note == "" { [] } else { [note] })
         }
+    }
+    for i in 0..out.len() {
+        if notes[i].len() > 0 { out[i].note = std.text.join(notes[i].clone(), ", ") }
     }
     out
 }
@@ -341,9 +355,7 @@ pub fn Checker.dependencies(c: Checker, rows: [Dependency]) -> Vec<str> {
             note_problem(mut problems, "$label has an unknown kind")
             continue
         }
-        if derived != (rows[i].note != "") {
-            note_problem(mut problems, "$label: a framework's dependency says why, and no other does")
-        }
+        if derived && rows[i].note == "" { note_problem(mut problems, "$label: a framework's dependency says why") }
     }
     problems
 }

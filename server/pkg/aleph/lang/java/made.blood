@@ -1,0 +1,686 @@
+/// What a program that writes members of a type when the repository is built (Lombok) is known to
+/// write, as far as a file of Java and the files that configure that program (`lombok.config`) show
+/// it. What is told here is taken as certain, so a rule that does not show a name says that it may be
+/// made, or says nothing of the whole type.
+namespace aleph.lang.java
+
+/// The name of a file that configures what is written, in its folder and in all below it.
+priv const CONFIG: str = "lombok.config"
+
+pub fn is_config_file(path: str) -> bool { path == CONFIG || path.ends_with("/$CONFIG") }
+
+/// The folders in which, and below which, a configuration may change what is written: those of the
+/// configuration files among `paths` that have no text, because it could not be read, or whose text
+/// says more than is known to change no member. A folder ends in `/`; the top is empty.
+pub fn unsettled_folders(paths: [str], texts: std.BTreeMap<str, str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for path in paths {
+        if !is_config_file(path) { continue }
+        let settled = if texts.get_view(path) is .Some(text) { changes_nothing(text) } else { false }
+        if !settled { out.push((std.text.strip_suffix(path, CONFIG) ?? path).clone()) }
+    }
+    out
+}
+
+/// Whether nothing in the text is known to change a member's name or type, or whether it is written.
+priv fn changes_nothing(text: str) -> bool {
+    for line in text.lines() {
+        let said = line.trim()
+        if said == "" || said.starts_with("#") { continue }
+        let words: Vec<str> = []
+        for word in said.split(" ") {
+            if word != "" { words.push(word.clone()) }
+        }
+        let key = if words.len() == 2 && words[0] == "clear" {
+            words[1].clone()
+        } else {
+            let sides = said.split("=")
+            if sides.len() < 2 { return false }
+            // `key += value` and `key -= value` change a list.
+            let left = sides[0].trim()
+            let cut = std.text.strip_suffix(left, "+") ?? std.text.strip_suffix(left, "-") ?? left
+            cut.trim().clone()
+        }
+        if !is_harmless(lowered(key)) { return false }
+    }
+    true
+}
+
+/// Keys, in small letters as their case does not matter, that change no member.
+priv fn is_harmless(key: str) -> bool {
+    key == "config.stopbubbling" || key == "lombok.addlombokgeneratedannotation"
+        || key == "lombok.addnullannotations" || key == "lombok.anyconstructor.addconstructorproperties"
+        || key == "lombok.copyableannotations" || key == "lombok.extern.findbugs.addsuppressfbwarnings"
+        || key.starts_with("lombok.tostring.") || key.starts_with("lombok.equalsandhashcode.")
+        || key.ends_with(".flagusage")
+}
+
+priv fn lowered(text: str) -> str {
+    let bytes: [u8] = text
+    let out: Vec<u8> = []
+    for i in 0..bytes.len() { out.push(if bytes[i] >= 'A' && bytes[i] <= 'Z' { bytes[i] + 32 } else { bytes[i] }) }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Takes back what a file says is made where it is in one of these folders: its types may then have
+/// members of any name that no text shows.
+pub fn forget_made(mut facts: aleph.core.FileFacts, folders: [str]) {
+    let is_below = for folder in folders {
+        if facts.path.starts_with(folder) { break true }
+    } else {
+        false
+    }
+    if !is_below { return }
+    for shape in mut facts.shapes {
+        shape.made.clear()
+        shape.made_perhaps.clear()
+        shape.lists_unwritten = false
+    }
+}
+
+// --- what decides the members of a type
+
+/// An annotation of that program on a type or a member: its name without the program's packages, and
+/// what it is given.
+priv struct Asked {
+    name: str,
+    given: Vec<(str, str)>,
+}
+
+/// A field, as far as it decides what is made for it.
+priv struct Field {
+    /// Its declaration, and its written type.
+    declaration: u64,
+    type_ref: Option<u64>,
+    name: str,
+    is_static: bool,
+    is_final: bool,
+    /// A value is given where it is declared.
+    is_given: bool,
+    /// It is written as `boolean`, which names its accessors otherwise.
+    is_flag: bool,
+    asked: Vec<Asked>,
+}
+
+/// A method that the type writes itself.
+priv struct Method {
+    name: str,
+    count: u64,
+    is_variadic: bool,
+}
+
+/// The most fields a type can have, and the most annotations one declaration, to be told. No more
+/// than so many members are listed for a type, and one file must not cost more than its share.
+priv const MAX_FIELDS: u64 = 512
+priv const MAX_ASKED: u64 = 32
+
+/// The most values an annotation is read with, and the longest text of one. What is over either is
+/// taken as a value that is not known.
+priv const MAX_GIVEN: u64 = 16
+priv const MAX_TEXT: u64 = 256
+
+/// What stands for the name of an annotation where it is open whether it is one of Lombok. No rule
+/// knows it, so that nothing is told of the type.
+priv const OPEN: str = "?"
+
+priv struct Record {
+    /// A record of the language, whose components have their accessors written by the language.
+    is_record: bool,
+    asked: Vec<Asked>,
+    /// What stands on its methods, constructors, constants and components.
+    asked_within: Vec<Asked>,
+    fields: Vec<Field>,
+    methods: Vec<Method>,
+    /// It has more than is read here.
+    is_over: bool,
+}
+
+/// What is made for a type.
+priv struct Making {
+    made: Vec<aleph.core.Made>,
+    /// The names that may be made and are not followed.
+    perhaps: Vec<str>,
+    /// The type of the `log` that is made, and what asks for it.
+    log: Option<(Vec<str>, str)>,
+}
+
+/// What an annotation says of who sees a member.
+@derive(Copy)
+priv enum Granted {
+    Seen(aleph.core.Visibility)
+    /// No member.
+    Never
+    /// It is given something that is not known, which may change the member.
+    Unknown
+}
+
+/// The three members that a field may have.
+@derive(Eq, Copy)
+priv enum Accessor { Get, Set, With }
+
+priv fn granted_to(asked: Asked) -> Granted {
+    let out: Granted = .Seen(.Public)
+    for one in asked.given {
+        // What is put on the member or on its parameter changes neither its name nor its type.
+        if one.0.starts_with("onMethod") || one.0.starts_with("onParam") { continue }
+        if one.0 == "lazy" && asked.name == "Getter" { continue }
+        if one.0 != "value" { return .Unknown }
+        out = granted_by(one.1)
+    }
+    out
+}
+
+priv fn granted_by(text: str) -> Granted {
+    let parts = text.split(".")
+    let count = parts.len()
+    let is_of_it = count == 1 || (count == 2 && parts[0] == "AccessLevel")
+        || (count == 3 && parts[0] == "lombok" && parts[1] == "AccessLevel")
+    if !is_of_it { return .Unknown }
+    let word = parts[count - 1].clone()
+    if word == "PUBLIC" { return .Seen(.Public) }
+    // Java has no visibility of a module: what is written for it is seen in the package.
+    if word == "MODULE" || word == "PACKAGE" { return .Seen(.Namespace) }
+    if word == "PROTECTED" { return .Seen(.Subtypes) }
+    if word == "PRIVATE" { return .Seen(.Private) }
+    if word == "NONE" { return .Never }
+    .Unknown
+}
+
+priv fn find(asked: [Asked], name: str) -> Option<u64> {
+    for i in 0..asked.len() {
+        if asked[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// Annotations that make no member.
+priv fn makes_nothing(name: str) -> bool {
+    name == "NonNull" || name == "SneakyThrows" || name == "Cleanup" || name == "Synchronized" || name == "Singular"
+        || name == "Generated" || name == "Builder.Default" || name == "Builder.ObtainVia" || name == "ToString.Include"
+        || name == "ToString.Exclude" || name == "EqualsAndHashCode.Include" || name == "EqualsAndHashCode.Exclude"
+}
+
+priv fn asks_constructor(name: str) -> bool {
+    name == "NoArgsConstructor" || name == "AllArgsConstructor" || name == "RequiredArgsConstructor"
+}
+
+/// The class of the logger that each annotation writes as `log`.
+priv fn logger_of(name: str) -> Option<str> {
+    if name == "Slf4j" { return .Some("org.slf4j.Logger") }
+    if name == "XSlf4j" { return .Some("org.slf4j.ext.XLogger") }
+    if name == "Log" { return .Some("java.util.logging.Logger") }
+    if name == "Log4j" { return .Some("org.apache.log4j.Logger") }
+    if name == "Log4j2" { return .Some("org.apache.logging.log4j.Logger") }
+    if name == "CommonsLog" { return .Some("org.apache.commons.logging.Log") }
+    if name == "JBossLog" { return .Some("org.jboss.logging.Logger") }
+    if name == "Flogger" { return .Some("com.google.common.flogger.FluentLogger") }
+    .None
+}
+
+/// A name given as a text, such as that of a method that creates; none where it is not plainly one.
+priv fn literal_name(text: str) -> Option<str> {
+    let bytes: [u8] = text
+    if bytes.len() < 3 || bytes[0] != '"' || bytes[bytes.len() - 1] != '"' { return .None }
+    let out: Vec<u8> = []
+    for i in 1..bytes.len() - 1 {
+        if !is_word(bytes[i]) { return .None }
+        out.push(bytes[i])
+    }
+    .Some(std.text.from_utf8_lossy(out))
+}
+
+/// Takes what an annotation on the type, or on a member that is no field, says beside the accessors.
+/// False where it is one of which nothing is known here.
+priv fn take_asked(asked: Asked, on_type: bool, mut out: Making) -> bool {
+    let name = asked.name.clone()
+    if makes_nothing(name) { return true }
+    if name == "Builder" || name == "Jacksonized" {
+        // Any other argument may rename what is made.
+        for one in asked.given {
+            if one.0 != "toBuilder" { return false }
+        }
+        out.perhaps.push("builder")
+        out.perhaps.push("toBuilder")
+        return true
+    }
+    if !on_type { return false }
+    if name == "Getter" || name == "Setter" || name == "With" { return true }
+    if name == "Data" || name == "Value" || asks_constructor(name) {
+        for one in asked.given {
+            if one.0 == "staticName" || one.0 == "staticConstructor" {
+                let .Some(factory) = literal_name(one.1) else { return false }
+                out.perhaps.push(factory)
+            } else if !(one.0 == "access" || one.0 == "force" || one.0.starts_with("onConstructor")) {
+                return false
+            }
+        }
+    }
+    if name == "Data" || name == "Value" || name == "ToString" { out.perhaps.push("toString") }
+    if name == "Data" || name == "Value" || name == "EqualsAndHashCode" {
+        for one in ["equals", "hashCode", "canEqual"] { out.perhaps.push(one.clone()) }
+    }
+    if name == "CustomLog" {
+        out.perhaps.push("log")
+        return true
+    }
+    if logger_of(name) is .Some(class) {
+        if out.log is .None { out.log = .Some((class.split("."), "@$name")) }
+        return true
+    }
+    name == "Data" || name == "Value" || name == "ToString" || name == "EqualsAndHashCode" || asks_constructor(name)
+}
+
+/// The name with its first letter made large; none where that letter is not of ASCII, whose large
+/// form is not told here.
+priv fn titled(name: str) -> Option<str> {
+    let bytes: [u8] = name
+    if bytes.len() == 0 || bytes[0] >= 128 { return .None }
+    let out: Vec<u8> = []
+    for i in 0..bytes.len() { out.push(if i == 0 && bytes[i] >= 'a' && bytes[i] <= 'z' { bytes[i] - 32 } else { bytes[i] }) }
+    .Some(std.text.from_utf8_lossy(out))
+}
+
+/// What follows the `is` of a `boolean` field that starts with it and goes on with anything but a
+/// small letter; the name itself where it does not. None where a letter outside ASCII decides.
+priv fn without_is(name: str) -> Option<str> {
+    let bytes: [u8] = name
+    if bytes.len() < 3 || bytes[0] != 'i' || bytes[1] != 's' { return .Some(name.clone()) }
+    if bytes[2] >= 128 { return .None }
+    if bytes[2] >= 'a' && bytes[2] <= 'z' { return .Some(name.clone()) }
+    let out: Vec<u8> = []
+    for i in 2..bytes.len() { out.push(bytes[i]) }
+    .Some(std.text.from_utf8_lossy(out))
+}
+
+/// The name of an accessor of a field, and the names that a written method must not have for it to be
+/// made, in small letters as their case does not matter. None where a name cannot be told.
+priv fn names_of(field: Field, which: Accessor) -> Option<(str, Vec<str>)> {
+    let base: str = if field.is_flag { without_is(field.name)? } else { field.name.clone() }
+    let large = titled(base)?
+    let prefix: str = match which {
+        .Get => if field.is_flag { "is" } else { "get" },
+        .Set => "set",
+        .With => "with",
+    }
+    let name = "$prefix$large"
+    let checked: Vec<str> = [lowered(name)]
+    if field.is_flag {
+        if which == .Get { checked.push(lowered("get$large")) }
+        if base != field.name {
+            let whole = titled(field.name)?
+            checked.push(lowered("$prefix$whole"))
+            if which == .Get { checked.push(lowered("get$whole")) }
+        }
+    }
+    .Some((name, checked))
+}
+
+/// Whether one of these methods, or one made for an earlier field, keeps a member of so many
+/// parameters from being made: it has one of the names and can take as many.
+priv fn is_taken_by(taken: [Method], checked: Vec<str>, count: u64) -> bool {
+    for one in taken {
+        let can = if one.is_variadic { count + 1 >= one.count } else { count == one.count }
+        if can && checked.contains(one.name) { return true }
+    }
+    false
+}
+
+/// What the type asks for every field of it that asks for nothing itself, and what asks.
+priv fn asked_of_all(record: Record, which: Accessor) -> Option<(Granted, str)> {
+    let own = match which { .Get => "Getter", .Set => "Setter", .With => "With" }
+    if find(record.asked, own) is .Some(i) { return .Some((granted_to(record.asked[i]), "@$own")) }
+    if which == .With { return .None }
+    if find(record.asked, "Data") is .Some(_) { return .Some((.Seen(.Public), "@Data")) }
+    if which == .Get && find(record.asked, "Value") is .Some(_) { return .Some((.Seen(.Public), "@Value")) }
+    .None
+}
+
+/// The accessor of one field, where there is one. False where its name cannot be told.
+priv fn accessor_of(
+    record: Record, at: u64, which: Accessor, level: Granted, by: str, mut taken: Vec<Method>, mut out: Making,
+) -> bool {
+    if level is .Never { return true }
+    let is_value_type = find(record.asked, "Value") is .Some(_)
+    let is_static = record.fields[at].is_static
+    let is_final = record.fields[at].is_final || (is_value_type && !is_static)
+    if which == .Set && is_final { return true }
+    if which == .With && (is_static || (is_final && record.fields[at].is_given)) { return true }
+    let bytes: [u8] = record.fields[at].name
+    if bytes.len() == 0 || (which == .With && bytes[0] == '$') { return true }
+    let .Some(found) = names_of(record.fields[at], which) else { return false }
+    let count: u64 = if which == .Get { 0 } else { 1 }
+    if is_taken_by(taken, found.1, count) { return true }
+    taken.push(Method { name: lowered(found.0), count, is_variadic: false })
+    let visibility: aleph.core.Visibility = .Public
+    match level {
+        .Seen(seen) => visibility = seen,
+        .Never => return true,
+        .Unknown => {
+            out.perhaps.push(found.0.clone())
+            return true
+        },
+    }
+    let parameters: Vec<u64> = []
+    if which != .Get {
+        let .Some(written) = record.fields[at].type_ref else { return false }
+        parameters.push(written)
+    }
+    out.made.push(aleph.core.Made {
+        name: found.0.clone(), of: .Some(record.fields[at].declaration), way: if which == .Get { .Reads } else { .Writes },
+        is_value: false, is_static, visibility, parameters,
+        result: match which { .Get => .OfDeclaration, .Set => .Nothing, .With => .Owner }, by: by.clone(),
+    })
+    true
+}
+
+/// The accessors of one sort: first those that the type asks for, then those that a field asks for
+/// itself, each in the order of the fields, as a member made earlier keeps a later one from being
+/// made.
+priv fn accessors_of(record: Record, which: Accessor, mut taken: Vec<Method>, mut out: Making) -> bool {
+    let own = match which { .Get => "Getter", .Set => "Setter", .With => "With" }
+    if asked_of_all(record, which) is .Some(all) {
+        for i in 0..record.fields.len() {
+            if record.fields[i].is_static || find(record.fields[i].asked, own) is .Some(_) { continue }
+            // What the type asks for leaves out a field whose name starts so; what the field asks does not.
+            if record.fields[i].name.starts_with("$$") { continue }
+            if !accessor_of(record, i, which, all.0, all.1, mut taken, mut out) { return false }
+        }
+    }
+    for i in 0..record.fields.len() {
+        let .Some(a) = find(record.fields[i].asked, own) else { continue }
+        let level = granted_to(record.fields[i].asked[a])
+        if !accessor_of(record, i, which, level, "@$own", mut taken, mut out) { return false }
+    }
+    true
+}
+
+/// What is made for the type; none where not every name that may be made for it is told.
+priv fn making_of(record: Record) -> Option<Making> {
+    if record.is_over { return .None }
+    let out = Making { made: [], perhaps: [], log: .None }
+    for one in record.asked {
+        if !take_asked(one, true, mut out) { return .None }
+    }
+    for one in record.asked_within {
+        if !take_asked(one, false, mut out) { return .None }
+    }
+    for field in record.fields {
+        for one in field.asked {
+            let is_accessor = one.name == "Getter" || one.name == "Setter" || one.name == "With"
+            if !is_accessor && !makes_nothing(one.name) { return .None }
+        }
+    }
+    let taken: Vec<Method> = []
+    for one in record.methods {
+        taken.push(Method { name: lowered(one.name), count: one.count, is_variadic: one.is_variadic })
+    }
+    if record.is_record {
+        // Which members of these a record gets is not told here.
+        if asked_of_all(record, .Get) is .Some(_) || asked_of_all(record, .With) is .Some(_)
+            || find(record.asked, "Setter") is .Some(_) {
+            return .None
+        }
+    }
+    for which in [Accessor.Get, .Set, .With] {
+        if !accessors_of(record, which, mut taken, mut out) { return .None }
+    }
+    // A field of the name is what `log` means; one that differs in case leaves open which.
+    let has_log = false
+    let has_like = false
+    for field in record.fields {
+        if field.name == "log" { has_log = true } else if lowered(field.name) == "log" { has_like = true }
+    }
+    if has_log { out.log = .None }
+    if has_like && out.log is .Some(_) {
+        out.log = .None
+        out.perhaps.push("log")
+    }
+    if out.made.len() >= aleph.core.MAX_MADE || out.perhaps.len() > aleph.core.MAX_MADE { return .None }
+    .Some(out)
+}
+
+// --- the record of a type, from the tree
+
+/// Every annotation of Lombok that can stand on a type or a member, to tell one where only a whole
+/// package of it is imported.
+priv fn is_of_lombok(name: str) -> bool {
+    for one in [
+        "Accessors", "AllArgsConstructor", "Builder", "Cleanup", "CommonsLog", "CustomLog", "Data", "Delegate",
+        "EqualsAndHashCode", "ExtensionMethod", "FieldDefaults", "FieldNameConstants", "Flogger", "Generated", "Getter",
+        "Helper", "JBossLog", "Jacksonized", "Locked", "Log", "Log4j", "Log4j2", "NoArgsConstructor", "NonFinal",
+        "NonNull", "PackagePrivate", "RequiredArgsConstructor", "Setter", "Singular", "Slf4j", "SneakyThrows",
+        "StandardException", "SuperBuilder", "Synchronized", "Tolerate", "ToString", "UtilityClass", "Value", "With",
+        "WithBy", "Wither", "XSlf4j",
+    ] {
+        if name == one { return true }
+    }
+    false
+}
+
+/// The names of the types that a file declares, and whether one of the name is at its top.
+priv fn declared_types(b: Build) -> std.BTreeMap<str, bool> {
+    let out: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    for one in b.declared {
+        if !one.is_type { continue }
+        let is_top = one.parent is .None || (out.get_cloned(one.name) ?? false)
+        out.insert(one.name.clone(), is_top)
+    }
+    out
+}
+
+/// The name of an annotation of Lombok without its packages; none for one of anything else.
+priv fn lombok_name(unit: Unit, b: Build, types: std.BTreeMap<str, bool>, annotation: u64) -> Option<str> {
+    for c in unit.children(annotation) {
+        if !(unit.node(c) is .Identifier | .ScopedIdentifier) { continue }
+        let parts = unit.parts(c)
+        if parts.len() == 0 { return .None }
+        if parts[0] == "lombok" && parts.len() > 1 {
+            let out: Vec<str> = []
+            for part in parts {
+                let bytes: [u8] = part
+                if out.len() == 0 && bytes.len() > 0 && bytes[0] >= 'a' && bytes[0] <= 'z' { continue }
+                out.push(part.clone())
+            }
+            return .Some(std.text.join(out, "."))
+        }
+        let head = parts[0].clone()
+        if b.lombok.contains(head) { return .Some(std.text.join(parts, ".")) }
+        if !b.lombok_wildcard || b.not_lombok.contains(head) || !is_of_lombok(head) { return .None }
+        // A type at the top of the file is nearer than what a whole package brings. One inside a type
+        // is so only for what is in that type too, which is not worked out here.
+        if types.get_cloned(head) is .Some(is_top) { return if is_top { .None } else { .Some(OPEN.clone()) } }
+        return .Some(std.text.join(parts, "."))
+    }
+    .None
+}
+
+/// What an annotation is given: each value with its name, `value` where none is written.
+priv fn given_to(unit: Unit, annotation: u64) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for list in unit.children(annotation) {
+        if unit.node(list) is .Identifier | .ScopedIdentifier || is_token(unit, list) { continue }
+        for c in unit.children(list) {
+            if is_token(unit, c) || unit.node(c) is .LineComment | .BlockComment { continue }
+            if out.len() >= MAX_GIVEN { return [(OPEN.clone(), "")] }
+            if unit.node(c) != .ElementValuePair {
+                out.push(("value", short_text(unit, c)))
+                continue
+            }
+            let parts = unit.children(c)
+            if parts.len() == 0 { continue }
+            out.push((unit.own_name(c), short_text(unit, parts[parts.len() - 1])))
+        }
+    }
+    out
+}
+
+priv fn short_text(unit: Unit, node: u64) -> str {
+    let text = unit.text(node)
+    if text.len() > MAX_TEXT { OPEN.clone() } else { text.clone() }
+}
+
+/// The annotations of Lombok among the modifiers of a declaration; none where there are too many.
+priv fn annotations_of(unit: Unit, b: Build, types: std.BTreeMap<str, bool>, node: u64) -> Option<Vec<Asked>> {
+    let out: Vec<Asked> = []
+    let .Some(list) = unit.child(node, .Modifiers) else { return .Some(out) }
+    for c in unit.children(list) {
+        if unit.node(c) != .Annotation { continue }
+        let .Some(name) = lombok_name(unit, b, types, c) else { continue }
+        if out.len() >= MAX_ASKED { return .None }
+        out.push(Asked { name, given: given_to(unit, c) })
+    }
+    .Some(out)
+}
+
+/// Adds those of a member that is no field.
+priv fn take_within(unit: Unit, b: Build, types: std.BTreeMap<str, bool>, node: u64, mut record: Record) {
+    let .Some(asked) = annotations_of(unit, b, types, node) else {
+        record.is_over = true
+        return
+    }
+    for one in asked { record.asked_within.push(one.clone()) }
+}
+
+priv fn take_field(
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, b: Build, types: std.BTreeMap<str, bool>, node: u64, mut record: Record,
+) {
+    let .Some(asked) = annotations_of(unit, b, types, node) else {
+        record.is_over = true
+        return
+    }
+    let first = nodes.get_cloned(node)
+    let is_static = has_modifier(unit, node, "static")
+    let is_final = has_modifier(unit, node, "final")
+    for c in unit.children(node) {
+        if unit.node(c) != .VariableDeclarator { continue }
+        if record.fields.len() >= MAX_FIELDS {
+            record.is_over = true
+            return
+        }
+        let own: Option<u64> = if nodes.get_cloned(c) is .Some(found) { .Some(found) } else { first }
+        let .Some(declaration) = own else { continue }
+        if declaration >= b.shapes.len() { continue }
+        let type_ref = b.shapes[declaration].result
+        let is_flag = if type_ref is .Some(t) { b.types[t].sort == .Named && b.types[t].name == ["boolean"] } else { false }
+        record.fields.push(Field {
+            declaration, type_ref, name: unit.own_name(c), is_static, is_final,
+            is_given: given_value(unit, c) is .Some(_), is_flag, asked: asked.clone(),
+        })
+    }
+}
+
+priv fn take_method(unit: Unit, b: Build, types: std.BTreeMap<str, bool>, node: u64, mut record: Record) {
+    take_within(unit, b, types, node, mut record)
+    let count: u64 = 0
+    let is_variadic = false
+    if unit.child(node, .FormalParameters) is .Some(list) {
+        for c in unit.children(list) {
+            if is_receiver(unit, c) || !(unit.node(c) is .FormalParameter | .SpreadParameter) { continue }
+            count += 1
+            if unit.node(c) == .SpreadParameter { is_variadic = true }
+        }
+    }
+    record.methods.push(Method { name: unit.own_name(node), count, is_variadic })
+}
+
+priv fn record_of(
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, b: Build, types: std.BTreeMap<str, bool>, node: u64,
+) -> Record {
+    let record = Record {
+        is_record: unit.node(node) == .RecordDeclaration, asked: [], asked_within: [], fields: [], methods: [],
+        is_over: false,
+    }
+    match annotations_of(unit, b, types, node) {
+        .Some(asked) => record.asked = asked,
+        .None => record.is_over = true,
+    }
+    let members: Vec<u64> = []
+    for c in unit.children(node) {
+        match unit.node(c) {
+            .FormalParameters => for component in unit.children(c) {
+                take_within(unit, b, types, component, mut record)
+            },
+            .ClassBody | .EnumBody => for member in unit.children(c) {
+                if unit.node(member) != .EnumBodyDeclarations {
+                    members.push(member)
+                    continue
+                }
+                for inner in unit.children(member) { members.push(inner) }
+            },
+            _ => {},
+        }
+    }
+    for member in members {
+        match unit.node(member) {
+            .FieldDeclaration => take_field(unit, nodes, b, types, member, mut record),
+            .MethodDeclaration => take_method(unit, b, types, member, mut record),
+            .ConstructorDeclaration | .CompactConstructorDeclaration | .EnumConstant =>
+                take_within(unit, b, types, member, mut record),
+            _ => {},
+        }
+    }
+    record
+}
+
+/// Whether the type and all around it are types, so that no body is between it and the file.
+priv fn is_of_the_file(b: Build, declared: u64) -> bool {
+    let at = declared
+    loop {
+        if at >= b.declared.len() || !b.declared[at].is_type { return false }
+        let .Some(parent) = b.declared[at].parent else { return true }
+        at = parent
+    }
+}
+
+/// Whether the type, or one around it, has its accessors named in another way (`@Accessors`), which
+/// holds for every type inside too.
+priv fn is_renamed(b: Build, renamed: std.BTreeSet<u64>, declared: u64) -> bool {
+    if renamed.len() == 0 { return false }
+    let at = declared
+    loop {
+        if renamed.contains(at) { return true }
+        if at >= b.declared.len() { return false }
+        let .Some(parent) = b.declared[at].parent else { return false }
+        at = parent
+    }
+}
+
+/// Says for each type that has members written for it what they are, where that is told. It is called
+/// once the whole file is walked, as what stands after a field may keep its accessor from being made.
+priv fn fill_made(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut b: Build) {
+    let all = std.mem.take(mut b.type_nodes)
+    let types = declared_types(b)
+    let renamed: std.BTreeSet<u64> = std.BTreeSet.new()
+    for one in all {
+        let asked = annotations_of(unit, b, types, one.0)
+        let is_plain = if asked is .Some(list) { find(list, "Accessors") is .None && find(list, OPEN) is .None } else { false }
+        if !is_plain { let _ = renamed.insert(one.1) }
+    }
+    for one in all {
+        let node = one.0
+        let declared = one.1
+        if is_renamed(b, renamed, declared) { continue }
+        if !b.shapes[declared].has_unwritten_members || !is_of_the_file(b, declared) { continue }
+        if !(unit.node(node) is .ClassDeclaration | .EnumDeclaration | .RecordDeclaration) { continue }
+        let record = record_of(unit, nodes, b, types, node)
+        // With none that is recognised, what makes the members is not known.
+        if record.asked.len() == 0 && record.asked_within.len() == 0
+            && !(for field in record.fields { if field.asked.len() > 0 { break true } } else { false }) {
+            continue
+        }
+        let .Some(making) = making_of(record) else { continue }
+        let made = std.mem.take(mut making.made)
+        if making.log is .Some(log) {
+            let scope = b.shapes[declared].scope ?? 0
+            let ctx = Ctx { scope, owner: .Some(declared), within: .Some(declared) }
+            let written = add_type(mut b, .Named, log.0.clone(), ctx)
+            made.push(aleph.core.Made {
+                name: "log", of: .None, way: .Inside, is_value: true, is_static: true, visibility: .Private,
+                parameters: [], result: .Written(written), by: log.1.clone(),
+            })
+        }
+        b.shapes[declared].made = made
+        b.shapes[declared].made_perhaps = std.mem.take(mut making.perhaps)
+        b.shapes[declared].lists_unwritten = true
+    }
+}

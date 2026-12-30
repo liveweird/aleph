@@ -487,6 +487,7 @@ another by them is under "Between Java and Kotlin".
 | `CallShape` | `from_below` | The call is made by what takes the type over, which may use a constructor marked for subtypes from another package |
 | `Term` | `or_plain` | For a member: the one of the type of `of` where that type has such an entry, else the plain name |
 | `Shape` | `read_by_call` | The value is also read by calling its name without arguments, which gives its own type |
+| `Shape` | `made`, `made_perhaps`, `lists_unwritten` | The members that the build writes for a type (`Made`), those that may be written and are not followed, and that there are no others |
 | `Shape` | `across` | How another language reaches the declaration (`Across`): the `name` of a callable, or what `reads` and `writes` a value, each as usual, as given or hidden; whether a value `is_bare` (reached without a callable); whether it `is_lifted` out of an only instance; which arguments a call `leaves_out`; whether a callable is `read_as_value`; whether a type `passes_content`, which hides what takes or gives it |
 | `FileFacts` | `holder_name` | The name that holds what the file declares at its top |
 | `Reference` | `across_kind`, `across_write_kind` | The kind where the target is of another language and is used as something else than it is there: a value that is called, a callable that is read |
@@ -500,7 +501,7 @@ another by them is under "Between Java and Kotlin".
 | `Library` | `instance_name` | The static value through which another language reaches the only instance of a type |
 | `Library` | `passed_as_content` | Types from outside that are like one that `passes_content` |
 
-The Java reader sets the first five, the kinds of a `Reference`, and `read_as_value` on the elements of an annotation. Java's
+The Java reader sets the first five and what is made, the kinds of a `Reference`, and `read_as_value` on the elements of an annotation. Java's
 library gives `phased`, `boxes`, `subtypes_in_package` and `types_are_no_values`, and `restated`, `map_entry` and
 `function_types` of the section before. The Kotlin reader sets the rest of `across`
 and `holder_name`, and Kotlin's library gives `same_as`, `through_holder`, the accessors, `instance_name` and
@@ -675,6 +676,34 @@ with other type arguments, what a function written as a block gives, and a funct
 (`has_unwritten_members`). A name such a type does not declare is a `Container` link to it, and what it gives is unknown.
 Where a type it takes over declares the name, that one is a candidate, since the build may write a nearer one.
 
+**Where the text shows what is written** (`lang/java/made.blood`), the reader says so for the type: each member with its
+name, what it takes and gives, who sees it, and the field behind it (`Shape.made`); the names that may be written and are
+not followed (`made_perhaps`); and that every other name is not written (`lists_unwritten`). The table then holds a view
+for each, and a file of Java that names one reaches the field exactly, as `java.reads` or `java.writes`, and knows the
+type of what follows. A name that is neither listed nor possible is looked up as if nothing were written. A repository
+without Lombok, and Kotlin, get the rows they got before. A link through such a member says so in the row's `note`
+(`@Getter getName()`, `@Slf4j log`): the different ones of a row, at most three, which some of its places went through.
+
+| Lombok | Followed |
+|---|---|
+| `@Getter`, `@Setter` on a type or a field, `@Data`, `@Value` | Each accessor, with the level of access asked for. `isOpen` and `setOpen` for a `boolean open`; a `boolean isOpen` gets the same. A written method of the name, in any case of letters, that takes as many keeps it from being written |
+| `@With` on a type or a field | `withName(v)`, which writes the field and gives the type |
+| `@Slf4j`, `@Log4j2`, `@Log` and the like | `log`: a link to the type (`Container`), and the type of the logger, so calls on it are external and exact |
+| `@Builder`, `@Jacksonized`, `staticName`, `@ToString`, `@EqualsAndHashCode` | Their members stay as before: the names may be written |
+| Any other annotation of Lombok on the type or a member, and any argument that is not known | Nothing of the type is followed |
+
+Nothing is followed either for a type written inside a method, for a file the grammar did not take whole, for a record
+with annotations for accessors, where the first letter that decides a name is not of ASCII, inside a type with
+`@Accessors`, which holds for every type in it, or past `MAX_MADE` members, 512 fields or 32 annotations of one declaration.
+
+Where a file imports `lombok.*`, an annotation is Lombok's by its name, as Lombok itself takes it: also where the package has
+a type of that name, but not where the file declares one at its top. Where it declares one inside another type, nothing is
+followed.
+
+**`lombok.config`** (`unsettled_folders`, `forget_made`). A file that sets anything but what is known to change no member,
+or that imports another, or that could not be read (a link, too large) takes all of this back for its folder and all
+below. Not seen are a configuration above the root of the repository and one that the build writes.
+
 **Protected.** A constructor marked so is seen from its package, from `super(..)` and from `new T(..) {}`, and by no other
 `new`. A member that is not static is seen from another package only through a value of the class of the place or one below.
 
@@ -704,7 +733,8 @@ not written (`open var count = 0`) both stay candidates.
 **Not seen from Java,** as `NotFound` and never as a guess: aliases, `internal` members, `suspend` functions, what
 `@JvmSynthetic` hides, and what takes or gives a value class, whose names the compiler changes. So is a setter marked
 `protected`, `@JvmStatic` on one accessor alone, a file whose name does not begin with an ASCII letter, digit or `_`,
-and what several files share by `@JvmMultifileClass`. A Lombok getter read as a property is a link to its type.
+and what several files share by `@JvmMultifileClass`. Of what Lombok writes nothing is offered to Kotlin: a getter read
+as a property is a link to its type.
 
 **Views** (`lang/jvm/views.blood`). What another language sees of a declaration is a symbol of its own in the table that
 leads to the same element, so that choosing among overloads needs no second set of rules. They are made only for a
@@ -800,7 +830,7 @@ A file made to be expensive costs itself, never the run: steps per reference and
 64 supertypes, 24 levels of a written signature, 64 declarations of one name weighed (more make the name crowded), 8
 alias hops, 64 parameters and type parameters, 4 companions and 64 wildcard imports per file.
 For Java and between the languages: 8 overloads compared pairwise, 4 names of one platform type and 16 leading capitals in a
-getter's name.
+getter's name. 512 members that the build writes for one type; past that, none of the type is followed.
 
 The references of a file are resolved from the outside in: those inside more functions that receive something come later.
 What such a function receives follows from a call a level further out, which is then remembered; taken from the inside
@@ -1115,7 +1145,7 @@ derived from.
 | Java value that comes out of a collection, a stream or another generic type from outside (`list.get(0).name()`, `x -> x.name()`) | none | An unresolved receiver | What the collection holds is not followed. It is most of what stays unresolved |
 | Java class below a framework type | none | Types of its own package are candidates in it | The framework type may declare a type of that name |
 | Java local taken into a class written in a method, where that class inherits a field of the same name | none | The local | Java means the field. No case in the projects tried |
-| Java with Lombok | `java.class` | Names it does not declare end at the type (`Container`) | What is generated is not declared |
+| Java with Lombok | `java.class` | Accessors and `log` as above; builders, constructors and what is not followed end at the type (`Container`) | What is generated is not declared |
 | Rust method call on a generic bound | `rust.calls` | The trait's method, else a candidate | Which `impl` runs |
 | Rust paths (`crate::`, `super::`), `use` trees and macro-made items | `rust.imports` | An import edge | A platform of its own: the JVM lookup order does not apply |
 | Kotlin override without written visibility | none | Unknown visibility | What it replaces says |

@@ -50,10 +50,12 @@ pub struct Shipped {
     priv ecma: Vec<aleph.lang.ecma.Resolver>,
     /// The package files, from putting the files together until their names are resolved.
     priv package_files: Vec<aleph.lang.ecma.PackageFile>,
+    /// The folders whose configuration may change what the build writes, for the same time.
+    priv unsettled: Vec<str>,
 }
 
 pub fn Shipped.new() -> Shipped {
-    Shipped { java: [], kotlin: [], typescript: std.BTreeMap.new(), jvm: [], ecma: [], package_files: [] }
+    Shipped { java: [], kotlin: [], typescript: std.BTreeMap.new(), jvm: [], ecma: [], package_files: [], unsettled: [] }
 }
 
 /// What a version of a file of the past declares, by a language that was `open`ed for the grammar.
@@ -117,6 +119,7 @@ impl Toolbox for Shipped {
         match known {
             .Jvm => {
                 if aleph.lang.jvm.is_settings_file(path) || aleph.lang.jvm.is_pom_file(path) { return .Some(.Read) }
+                if aleph.lang.java.is_config_file(path) { return .Some(.Needed) }
                 if aleph.lang.jvm.is_build_file(path) { return .Some(.Listed) }
                 .None
             },
@@ -194,10 +197,16 @@ impl Toolbox for Shipped {
         match known {
             .Jvm => {
                 let settings: Vec<aleph.lang.jvm.SettingsFile> = []
+                let configs: std.BTreeMap<str, str> = std.BTreeMap.new()
                 for one in move texts {
                     let ProjectText { path, text } = move one
-                    settings.push(aleph.lang.jvm.SettingsFile { path, text })
+                    if aleph.lang.java.is_config_file(path) {
+                        configs.insert(path, text)
+                    } else {
+                        settings.push(aleph.lang.jvm.SettingsFile { path, text })
+                    }
                 }
+                t.unsettled = aleph.lang.java.unsettled_folders(paths, configs)
                 let build = aleph.lang.jvm.check_build(settings.view_of(), paths)
                 if build.too_many_modules {
                     return aleph.core.Assembly { elements: [], files: [], notes: [], over_limit: .Some("MODULES") }
@@ -226,6 +235,7 @@ impl Toolbox for Shipped {
         match known {
             .Jvm => {
                 let libraries: Vec<aleph.core.Library> = [aleph.lang.kotlin.library(), aleph.lang.java.library()]
+                for one in mut outlines { aleph.lang.java.forget_made(mut one, t.unsettled.view_of()) }
                 let visible = resolvable(libraries.view_of(), places, outlines.view_of())
                 t.jvm.clear()
                 t.jvm.push(aleph.lang.jvm.Resolver.build(move libraries, all(), elements, visible.view_of(), move outlines))

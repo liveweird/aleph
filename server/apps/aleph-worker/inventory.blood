@@ -17,6 +17,8 @@ pub struct Found {
 pub struct ProjectEntry {
     pub path: str,
     pub oid: git.Oid,
+    /// It is a link: its text is not read.
+    pub is_link: bool,
 }
 
 /// Every tree of one commit. `step` reads one tree, so the caller can do other work between.
@@ -54,9 +56,12 @@ pub fn Listing.new(tree: git.Oid, limits: Limits) -> Listing {
     }
 }
 
-priv fn is_project_file(listing: Listing, path: str) -> bool {
+/// Whether some platform has a use for the file. A link is one only where that it is there matters
+/// without its text.
+priv fn is_project_file(listing: Listing, path: str, is_link: bool) -> bool {
     for platform in listing.platforms {
-        if listing.tools.project_file(platform, path) is .Some(_) { return true }
+        let use_of = listing.tools.project_file(platform, path)
+        if if is_link { use_of == .Some(.Needed) } else { use_of is .Some(_) } { return true }
     }
     false
 }
@@ -97,9 +102,9 @@ pub fn Listing.step(mut listing: Listing, mut opened: Opened) -> bool needs { st
             listing.paths.push(path)
             continue
         }
-        if !child.is_symlink() && !child.is_gitlink() && is_project_file(listing, path) {
+        if !child.is_gitlink() && is_project_file(listing, path, child.is_symlink()) {
             if listing.project.len() >= listing.limits.files { fail failure(.TooManyFiles, "") }
-            listing.project.push(ProjectEntry { path: path.clone(), oid: child.oid })
+            listing.project.push(ProjectEntry { path: path.clone(), oid: child.oid, is_link: child.is_symlink() })
         }
         // A link or a submodule is read by no language, whatever its name.
         let plugin: Option<str> = if child.is_symlink() || child.is_gitlink() { .None } else { language_of(listing, child.name) }

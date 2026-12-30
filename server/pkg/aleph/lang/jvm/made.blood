@@ -1,0 +1,118 @@
+/// Members that a program adds to a type when the repository is built, so that no text declares them,
+/// as far as the language that read the type could tell their names and what they stand for. Each is a
+/// symbol of its own that leads to what it stands for, or into the type, so that choosing among the
+/// members of a type is the same as among any others. There is no element for one. Only a file of the
+/// language of the type is offered it.
+namespace aleph.lang.jvm
+
+/// A made member as the file of its type tells it, until its symbol is added.
+struct Making {
+    /// The type that has it.
+    owner: u64,
+    name: str,
+    /// What it reads or assigns.
+    of: Option<u64>,
+    way: aleph.core.MadeWay,
+    is_value: bool,
+    is_static: bool,
+    visibility: aleph.core.Visibility,
+    /// The written types of what it takes, and of what it gives, among those of the table.
+    parameters: Vec<u64>,
+    result: aleph.core.MadeResult,
+    by: str,
+}
+
+/// Keeps what a type says is made for it, while the written types of its file are copied.
+priv fn keep_made(mut t: Table, facts: aleph.core.FileFacts, at: u64, id: u64, mut c: Copying) {
+    for i in 0..facts.shapes[at].made.len() {
+        if i >= aleph.core.MAX_MADE { break }
+        let of: Option<u64> = .None
+        if facts.shapes[at].made[i].of is .Some(d) {
+            if d >= c.declarations { continue }
+            of = .Some(c.first + d)
+        }
+        let parameters: Vec<u64> = []
+        for p in 0..facts.shapes[at].made[i].parameters.len() {
+            if p >= MAX_PARAMETERS { break }
+            let written = facts.shapes[at].made[i].parameters[p]
+            parameters.push(copy_type(mut t, facts, written, 0, mut c))
+        }
+        let result: aleph.core.MadeResult = facts.shapes[at].made[i].result
+        if result is .Written(written) { result = .Written(copy_type(mut t, facts, written, 0, mut c)) }
+        t.making.push(Making {
+            owner: id, name: facts.shapes[at].made[i].name.clone(), of, way: facts.shapes[at].made[i].way,
+            is_value: facts.shapes[at].made[i].is_value, is_static: facts.shapes[at].made[i].is_static,
+            visibility: facts.shapes[at].made[i].visibility, parameters, result, by: facts.shapes[at].made[i].by.clone(),
+        })
+    }
+    if facts.shapes[at].made_perhaps.len() > 0 {
+        let names: std.BTreeSet<str> = std.BTreeSet.new()
+        for name in facts.shapes[at].made_perhaps { let _ = names.insert(name.clone()) }
+        t.made_perhaps.insert(id, names)
+    }
+}
+
+/// Adds a symbol for every made member. Whether another language is in the table does not matter.
+priv fn add_made(mut t: Table) {
+    let making: Vec<Making> = []
+    std.mem.swap(mut making, mut t.making)
+    for one in making { add_one(mut t, one) }
+}
+
+priv fn add_one(mut t: Table, one: Making) {
+    let of = one.of ?? one.owner
+    let file = t.symbols[one.owner].file
+    let made = blank_symbol(file)
+    made.name = one.name.clone()
+    made.element = t.symbols[of].element
+    made.frame = t.symbols[of].frame
+    made.category = if one.is_value { .Value } else { .Callable }
+    made.owner = .Some(one.owner)
+    made.is_static = one.is_static
+    made.is_private = one.visibility == .Private
+    made.is_internal = one.visibility == .Module
+    made.is_package = one.visibility == .Namespace
+    made.is_protected = one.visibility == .Subtypes
+    for type_ref in one.parameters {
+        made.parameters.push(Named { name: "", type_ref: .Some(type_ref), has_default: false, is_variadic: false })
+    }
+    match one.result {
+        .Nothing => {},
+        .Written(written) => made.result = .Some(written),
+        .OfDeclaration => {
+            made.result = t.symbols[of].result
+            made.body = t.symbols[of].body
+        },
+        .Owner => made.gives = .Some(one.owner),
+    }
+    let way: Way = match one.way {
+        .Reads => .Reads,
+        .Writes => .Writes,
+        .Inside => .Made,
+    }
+    made.view = .Some(View { of, way, is_given: true, is_made: true })
+    let id = t.symbols.len()
+    // A method is told apart from a field by what follows its name.
+    let called = if one.is_value { one.name.clone() } else { "${one.name}()" }
+    if one.by != "" { t.made_notes.insert(id, "${one.by} $called") }
+    let names = t.made_members.remove(one.owner) ?? std.BTreeMap.new()
+    put(mut names, one.name, id, .Some(one.owner), file)
+    t.made_members.insert(one.owner, names)
+    t.symbols.push(made)
+}
+
+/// Says on the links from the one at `from` which made member a reference went through, where the
+/// symbol is one: the member and what has it written.
+priv fn say_made(t: Table, s: u64, from: u64, mut links: Vec<aleph.core.Link>) {
+    let .Some(note) = t.made_notes.get_view(s) else { return }
+    for i in from..links.len() { links[i].note = note.to_owned() }
+}
+
+/// Adds the made members that the type has under the name, for a file of its own language.
+priv fn own_made(
+    t: Table, mut w: Work, owner: u64, name: str, file: u64, want: Want, call: Call, mut hit: Hit,
+) {
+    if crosses(t, t.symbols[owner].file, file) { return }
+    let .Some(names) = t.made_members.get_view(owner) else { return }
+    if names.get_view(name) is .Some(group) { choose(t, mut w, group, file, want, call, mut hit) }
+}
