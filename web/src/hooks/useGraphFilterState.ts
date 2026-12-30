@@ -1,4 +1,5 @@
 import { CERTAINTIES, DEPENDENCY_CATEGORIES, type Certainty, type DependencyCategory } from "../utils/graphModel";
+import { useShownExternal } from "./useShownExternal";
 import { isBoolean, isStringArray, useStoredState } from "./useStoredState";
 
 /** The graph request's filter parameters. A parameter is absent when nothing of it is switched off. */
@@ -43,7 +44,6 @@ const DEFAULT_TEST = false;
 
 /** Where a picture keeps its switches, and how it starts, where that is not the graph's own way. */
 interface GraphFilterStart {
-  external: string;
   test: string;
   certainties: string;
   /** The certainties that start switched off. */
@@ -51,17 +51,17 @@ interface GraphFilterStart {
 }
 
 /**
- * The graph page's filters, stored on the device under `aleph.viewSettings.<viewKey>.filter.*`. [kinds] are the exact
- * dependency kinds the server knows; while they load, `ready` holds the request back if a stored choice needs them.
- * `emptied` names the lists switched off as a whole: with one of them there is nothing to ask for. [start] is for a
- * picture that shares the switches of libraries and test code with a list, and starts with other certainties.
+ * The graph page's filters, stored on the device under `aleph.viewSettings.<viewKey>.filter.*`; whether libraries are
+ * shown is not one of them but the choice of every page ([useShownExternal]). [kinds] are the exact dependency kinds
+ * the server knows; while they load, `ready` holds the request back if a stored choice needs them. `emptied` names the
+ * lists switched off as a whole: with one of them there is nothing to ask for. [start] is for a picture that shares the
+ * switch of test code with a list, and starts with other certainties.
  */
 export function useGraphFilterState(
   viewKey: string,
   kinds: readonly string[],
   kindsLoading = false,
   start: GraphFilterStart = {
-    external: `${viewKey}.filter.external`,
     test: `${viewKey}.filter.test`,
     certainties: `${viewKey}.filter.hiddenCertainties`,
     uncertain: NONE,
@@ -70,7 +70,7 @@ export function useGraphFilterState(
   const categories = useSwitches(`${viewKey}.filter.hiddenCategories`, DEPENDENCY_CATEGORIES);
   const exactKinds = useSwitches(`${viewKey}.filter.hiddenKinds`, kinds);
   const certainties = useSwitches(start.certainties, CERTAINTIES, start.uncertain);
-  const [external, setExternal] = useStoredState(start.external, DEFAULT_EXTERNAL, isBoolean);
+  const [external, setExternal] = useShownExternal();
   const [test, setTest] = useStoredState(start.test, DEFAULT_TEST, isBoolean);
 
   const values: GraphFilterValues = {

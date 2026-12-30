@@ -39,6 +39,18 @@ describe("useGraphFilterState", () => {
     expect(result.current).toMatchObject({ external: false, test: false, activeFilterCount: 0 });
   });
 
+  test("shares the choice of libraries with every picture, and keeps the switch of test code to its own", () => {
+    const own = { test: "q.test", certainties: "q.certainties", uncertain: ["CANDIDATE"] } as const;
+    const graph = mount();
+    const query = renderHook(() => useGraphFilterState("graph", KINDS, false, own));
+
+    act(() => graph.result.current.setExternal(true));
+    act(() => graph.result.current.setTest(true));
+
+    expect(query.result.current.external).toBe(true);
+    expect(query.result.current.test).toBe(false);
+  });
+
   test("shows what was left out without touching the rest, or everything at once", () => {
     const { result } = mount();
     act(() => result.current.certainties.setHidden(new Set(["CANDIDATE"])));
@@ -54,7 +66,7 @@ describe("useGraphFilterState", () => {
   });
 
   test("starts and resets with the certainties a picture starts without, and counts only what differs", () => {
-    const start = { external: "q.external", test: "q.test", certainties: "q.certainties", uncertain: ["CANDIDATE"] } as const;
+    const start = { test: "q.test", certainties: "q.certainties", uncertain: ["CANDIDATE"] } as const;
     const { result } = renderHook(() => useGraphFilterState("graph", KINDS, false, start));
     expect(result.current.values.certainty).toEqual(["EXACT", "CONTAINER"]);
     expect(result.current.activeFilterCount).toBe(0);

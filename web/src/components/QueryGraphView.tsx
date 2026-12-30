@@ -32,8 +32,8 @@ import LoadingBlock from "./LoadingBlock";
 import QueryGraphNotes from "./QueryGraphNotes";
 import QueryRefusalAlert from "./QueryRefusalAlert";
 
-/** The two switches of the list, so that both pages of a query show the same elements. */
-const SHOWN = { external: "query.external", test: "query.test" };
+/** The switch of test code of the list, so that both pages of a query show the same elements. */
+const SHOWN = { test: "query.test" };
 
 /**
  * A query follows candidates only where it asks for them, and so does its picture: otherwise "nothing calls it" would

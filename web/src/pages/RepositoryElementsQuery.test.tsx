@@ -5,6 +5,7 @@ import { Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { QueryClient, focusManager, onlineManager } from "@tanstack/react-query";
 import type { ElementSummary } from "../api/elements";
 import type { QueryCheck, QueryLeftOut } from "../api/queries";
+import { setShownExternal } from "../hooks/useShownExternal";
 import {
   currentRevision,
   elementDetail,
@@ -250,6 +251,39 @@ describe("Elements page with a query", () => {
     await waitFor(() => expect(lastAsked(api).has("external")).toBe(false));
     await waitFor(() => expect(screen.queryByText(/Left out of the answer/)).not.toBeInTheDocument());
     expect(localStorage.getItem("aleph.viewSettings.query.test")).toBe("true");
+  });
+
+  test("shows libraries in the filtered list too, once they are switched on over the query", async () => {
+    const api = stubApi();
+    renderPage(fragment(QUERY));
+    await found();
+    await userEvent.click(screen.getByRole("switch", { name: "Libraries" }));
+    await waitFor(() => expect(lastAsked(api).has("external")).toBe(false));
+
+    await userEvent.click(screen.getByRole("button", { name: "Clear" }));
+
+    await screen.findByRole("group", { name: "Views" });
+    await waitFor(() => expect(listed(api)).not.toHaveLength(0));
+    expect(listed(api).at(-1)![0]).not.toContain("external");
+    expect(screen.queryByText(/Only elements declared/)).not.toBeInTheDocument();
+  });
+
+  test("goes back to the first page when libraries are switched from elsewhere, asking once", async () => {
+    const api = stubApi({ query: () => ({ total: 45 }) });
+    renderPage(fragment(QUERY));
+    await found();
+    await userEvent.click(screen.getByRole("button", { name: "2" }));
+    await waitFor(() => expect(lastAsked(api).get("page")).toBe("2"));
+    const before = asked(api).length;
+
+    act(() => setShownExternal(true));
+
+    await waitFor(() => expect(asked(api).length).toBeGreaterThan(before));
+    await found();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByRole("switch", { name: "Libraries" })).toBeChecked();
+    const pages = asked(api).slice(before).map(([url]) => new URLSearchParams(url.split("?")[1]).get("page"));
+    expect(pages).toEqual(["1"]);
   });
 
   test("says how many were found, and leads to the same query on the graph", async () => {

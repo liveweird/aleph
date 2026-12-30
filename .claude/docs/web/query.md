@@ -42,8 +42,10 @@ request that the editor present once the address has followed takes; none is lef
   where it was refused or failed. The request carries no abort signal of the query cache's, since one that is cut off is
   charged in full.
 - An answer that nothing shows is kept for an hour (`ANSWER_KEPT_MS`), so Back costs nothing; a sign-in change clears it.
-- Test code and libraries are off at first and send `test=false` and `external=false`. The two pages store the switches
-  under the same keys, so both show the same elements. How many of the answer they leave out is said.
+- Test code and libraries are off at first and send `test=false` and `external=false`. The two pages store the switch of
+  test code under the same key, and that of libraries is the one of every page
+  ([own-and-external](own-and-external.md)), so both show the same elements. How many of the answer they leave out is
+  said.
 - "The query found N elements." comes from the answer's total. It stands in a region that is there before the answer, so
   it is announced; an empty answer is announced by the same region (`components/AnswerStatus.tsx`).
 - **A query that is wrong in itself shows its explanation and nothing else.** Any other refusal or failure (too broad, too

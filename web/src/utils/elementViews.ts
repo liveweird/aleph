@@ -154,7 +154,7 @@ export function storeFilesBy(field: ElementSortField) {
  * nothing else leaves a match out. The order stays.
  */
 export function storeNameSearch(name: string) {
-  storeFilters({ name: searchable(name), categories: [], kinds: [], declared: "any", test: "", origin: "" });
+  storeFilters({ name: searchable(name), categories: [], kinds: [], test: "", origin: "" });
 }
 
 /**
@@ -180,7 +180,6 @@ function store(view: Pick<ElementView, "categories" | "field" | "dir" | "test" |
     name: "",
     categories: view.categories,
     kinds: [],
-    declared: "own",
     test: view.test,
     origin: view.origin,
   });

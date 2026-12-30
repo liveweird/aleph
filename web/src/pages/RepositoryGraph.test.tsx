@@ -623,7 +623,7 @@ describe("filters", () => {
     ["false", "false", "Libraries and test code are left out.", "Show libraries and test code", "external"],
   ])("says what is left out (tests shown: %s, libraries shown: %s) and switches it on", async (test, external, words, action, param) => {
     localStorage.setItem("aleph.viewSettings.graph.filter.test", test);
-    localStorage.setItem("aleph.viewSettings.graph.filter.external", external);
+    localStorage.setItem("aleph.viewSettings.shown.external", external);
     renderPage();
     await node("app.http");
     expect(completeness()).toHaveTextContent(words);
