@@ -46,6 +46,8 @@ test "what is said to be made is taken back below a folder that is not settled" 
         name: "getName", of: .Some(0), way: .Reads, is_value: false, is_static: false, visibility: .Public,
         parameters: [], result: .OfDeclaration, by: "@Getter",
     }]
+    shape.made_types = [aleph.core.MadeType { name: "ABuilder", visibility: .Public, has_more: false, by: "@Builder" }]
+    shape.made_constructors = [aleph.core.MadeConstructor { count: 1, visibility: .Public, by: "@Value" }]
     let facts = aleph.core.FileFacts {
         path: "app/src/A.java", file_kind: "java.file", declared_namespace: "a", imports: [], declarations: [],
         shapes: [shape], lines: 1, origin: .Written, status: .Parsed,
@@ -56,6 +58,8 @@ test "what is said to be made is taken back below a folder that is not settled" 
         let again = facts.clone()
         forget_made(mut again, [folder.clone()])
         assert !again.shapes[0].lists_unwritten && again.shapes[0].made.len() == 0 && again.shapes[0].made_perhaps.len() == 0
+        assert again.shapes[0].made_constructors.len() == 0
+        assert again.shapes[0].made_types.len() == 1 && again.shapes[0].made_types[0].has_more
         assert again.shapes[0].has_unwritten_members
     }
 }
@@ -71,8 +75,14 @@ priv fn asked_with(name: str, key: str, value: str) -> Asked {
 priv fn field(at: u64, name: str) -> Field {
     Field {
         declaration: at, type_ref: .Some(0), name: name.clone(), is_static: false, is_final: false, is_given: false,
-        is_flag: false, asked: [],
+        is_flag: false, asked: [], is_default: false, is_singular: false, nulls: .No,
     }
+}
+
+priv fn component(at: u64, name: str) -> Field {
+    let out = field(at, name)
+    out.is_final = true
+    out
 }
 
 priv fn flag(at: u64, name: str) -> Field {
@@ -86,19 +96,30 @@ priv fn method(name: str, count: u64, is_variadic: bool) -> Method {
 }
 
 priv fn of_class(move on_type: Vec<Asked>, move fields: Vec<Field>) -> Record {
-    Record { is_record: false, asked: on_type, asked_within: [], fields, methods: [], is_over: false }
+    Record {
+        is_record: false, is_enum: false, name: "Order", is_generic: false, is_inner: false, has_constructor: false,
+        has_builder_class: false, components: [], is_open_ended: false, asked: on_type, asked_within: [], fields,
+        methods: [], is_over: false,
+    }
 }
 
-/// `name<declaration` for each member, in the order made, and `?name` for each that may be made.
+/// `name<declaration` for each member, in the order made, `name` for one that no field stands behind,
+/// with a dot before one of a made type, and `?name` for each that may be made. Then the made types,
+/// one that has more ending in `+`, and the made constructors as `new(count)visibility`.
 priv fn members_of(record: Record) -> str {
     let .Some(making) = making_of(record) else { return "not told" }
     let out: Vec<str> = []
     for made in making.made {
-        let of = made.of ?? 0
-        out.push("${made.name}<$of")
+        let dot = if made.within is .Some(_) { "." } else { "" }
+        if made.of is .Some(of) { out.push("$dot${made.name}<$of") } else { out.push("$dot${made.name}") }
     }
     for name in making.perhaps { out.push("?$name") }
     if making.log is .Some(_) { out.push("log") }
+    for one in making.types { out.push(if one.has_more { "${one.name}+" } else { one.name.clone() }) }
+    for one in making.constructors {
+        let who = "${one.visibility}".replace("Visibility.", "")
+        out.push("new(${one.count})$who")
+    }
     std.text.join(out, " ")
 }
 
@@ -164,7 +185,7 @@ test "what the type asks comes first, and a member made keeps a later field from
 
 test "an access level, a field's own annotation and what is final or static decide who has a member" {
     let plain = of_class([asked("Data")], [field(1, "a")])
-    assert members_of(plain) == "getA<1 setA<1 ?toString ?equals ?hashCode ?canEqual"
+    assert members_of(plain) == "getA<1 setA<1 ?toString ?equals ?hashCode ?canEqual new(0)Public"
     let none = of_class([asked("Data"), asked_with("Getter", "value", "AccessLevel.NONE")], [field(1, "a")])
     assert members_of(none).starts_with("setA<1 ?")
     let own = of_class([asked_with("Getter", "value", "lombok.AccessLevel.NONE")], [field(1, "a"), field(2, "b")])
@@ -211,13 +232,12 @@ test "the logger is made where no field is the log" {
 }
 
 test "what an annotation may rename is said to be there, and where that is not enough nothing is told" {
-    assert members_of(of_class([asked("Builder")], [])) == "?builder ?toBuilder"
-    assert members_of(of_class([asked_with("Builder", "toBuilder", "true")], [])) == "?builder ?toBuilder"
+    assert members_of(of_class([asked_with("Builder", "toBuilder", "YES")], [])) == "?builder ?toBuilder"
     assert members_of(of_class([asked_with("Builder", "builderMethodName", "\"of\"")], [])) == "not told"
-    assert members_of(of_class([asked("Jacksonized"), asked("Builder")], [])) == "?builder ?toBuilder ?builder ?toBuilder"
+    assert members_of(of_class([asked("Jacksonized"), asked("Builder")], [])) == "?builder ?toBuilder"
     assert members_of(of_class([asked_with("AllArgsConstructor", "staticName", "\"of\"")], [])) == "?of"
     assert members_of(of_class([asked_with("Data", "staticConstructor", "NAME")], [])) == "not told"
-    assert members_of(of_class([asked_with("NoArgsConstructor", "force", "true")], [])) == ""
+    assert members_of(of_class([asked_with("NoArgsConstructor", "force", "true")], [])) == "new(0)Public"
     assert members_of(of_class([asked("ToString"), asked("EqualsAndHashCode")], []))
         == "?toString ?equals ?hashCode ?canEqual"
     for name in [
@@ -235,6 +255,9 @@ test "what an annotation may rename is said to be there, and where that is not e
     let on_method = of_class([asked("Getter")], [field(1, "a")])
     on_method.asked_within = [asked("Builder"), asked("SneakyThrows"), asked("NonNull")]
     assert members_of(on_method) == "getA<1 ?builder ?toBuilder"
+    // The class that such a builder would be, and what takes it, are not told.
+    on_method.asked = [asked("Data")]
+    assert members_of(on_method).ends_with("?canEqual ?builder ?toBuilder")
     // Only a type can ask for the accessors or a constructor of all its fields.
     on_method.asked_within = [asked("Data")]
     assert members_of(on_method) == "not told"
@@ -243,10 +266,170 @@ test "what an annotation may rename is said to be there, and where that is not e
 test "a record is told only where what is asked for it makes no accessor" {
     let record = of_class([asked("Slf4j"), asked("Builder")], [])
     record.is_record = true
+    record.components = [component(4, "id")]
+    assert members_of(record) == ".id<4 .build .toString builder log OrderBuilder"
+    record.is_open_ended = true
     assert members_of(record) == "?builder ?toBuilder log"
     for name in ["With", "Getter", "Setter", "Data", "Value"] {
         let with = of_class([asked(name)], [])
         with.is_record = true
         assert members_of(with) == "not told"
     }
+}
+
+// --- builders and constructors
+
+/// `a`, a `b` that is static, a `c` that has its value for good, a `$$d` and an `e` with a value for
+/// the builder.
+priv fn mixed_fields() -> Vec<Field> {
+    let fields = [field(1, "a"), field(2, "b"), field(3, "c"), field(4, "$$d"), field(5, "e")]
+    fields[1].is_static = true
+    for i in [2u64, 4] {
+        fields[i].is_final = true
+        fields[i].is_given = true
+    }
+    fields[4].is_default = true
+    [
+        fields[0].clone(), fields[1].clone(), fields[2].clone(), fields[3].clone(), fields[4].clone(),
+    ]
+}
+
+test "a builder sets every field that a constructor of all of them takes" {
+    let plain = of_class([asked("Builder")], mixed_fields())
+    assert members_of(plain) == ".a<1 .e<5 .build .toString builder OrderBuilder new(2)Namespace"
+    // Without a builder the value of `e` stays, and no constructor takes it.
+    assert members_of(of_class([asked("AllArgsConstructor")], mixed_fields())) == "new(1)Public"
+    assert members_of(of_class([asked("Builder"), asked("AllArgsConstructor")], mixed_fields()))
+        == ".a<1 .e<5 .build .toString builder OrderBuilder new(2)Public"
+    // For `@Value` a field with a value has it for good, whether the word is written or not.
+    let valued = of_class([asked("Value"), asked("Builder")], [field(1, "a"), field(2, "b")])
+    valued.fields[1].is_given = true
+    assert members_of(valued).contains(" .a<1 .build ") && members_of(valued).ends_with("new(1)Namespace")
+}
+
+test "a written method of the exact name keeps what gives a builder from being made" {
+    let base = ".a<1 .build .toString"
+    for one in [
+        (method("builder", 0, false), "toBuilder"), (method("builder", 2, false), "toBuilder"),
+        (method("Builder", 0, false), "builder toBuilder"), (method("toBuilder", 0, false), "builder"),
+        (method("toBuilder", 1, false), "builder toBuilder"), (method("TOBUILDER", 0, false), "builder toBuilder"),
+        // One that takes any number may be called with nothing, and what is then meant is left open.
+        (method("toBuilder", 1, true), "builder ?toBuilder"),
+    ] {
+        let record = of_class([asked_with("Builder", "toBuilder", "true")], [field(1, "a")])
+        record.methods = [one.0]
+        assert members_of(record) == "$base ${one.1} OrderBuilder new(1)Namespace"
+    }
+    assert members_of(of_class([asked_with("Builder", "toBuilder", "false")], [field(1, "a")]))
+        == "$base builder OrderBuilder new(1)Namespace"
+}
+
+test "where what a builder is cannot be told, it is only said to be there" {
+    let perhaps = "?builder ?toBuilder"
+    for which in 0..5 {
+        let record = of_class([asked("Builder")], [field(1, "a")])
+        if which == 0 { record.is_generic = true }
+        if which == 1 { record.is_inner = true }
+        if which == 2 { record.has_builder_class = true }
+        if which == 3 { record.is_enum = true }
+        if which == 4 { record.asked_within = [asked("Builder")] }
+        assert members_of(record) == perhaps
+    }
+}
+
+test "a field of many items leaves the builder open" {
+    let record = of_class([asked("Builder")], [field(1, "a"), field(2, "lines")])
+    record.fields[1].is_singular = true
+    assert members_of(record) == ".build .toString builder OrderBuilder+ new(2)Namespace"
+}
+
+test "a constructor is told by what asks for it, what is written and the fields" {
+    let fields = [field(1, "a"), field(2, "b"), field(3, "c")]
+    fields[0].is_final = true
+    fields[1].nulls = .Marked
+    let kept: Vec<Field> = [fields[0].clone(), fields[1].clone(), fields[2].clone()]
+    // The counts: all are three, those required two.
+    let cases: Vec<(Vec<str>, str)> = [
+        (["Data"], "new(2)Public"), (["Value"], "new(3)Public"), (["Data", "Value"], ""),
+        (["NoArgsConstructor"], "new(0)Public"), (["AllArgsConstructor", "Data"], "new(3)Public"),
+        (["AllArgsConstructor", "AllArgsConstructor"], "new(3)Public"),
+        (["RequiredArgsConstructor", "Value"], "new(3)Public"),
+        (["NoArgsConstructor", "AllArgsConstructor", "Data"], "new(0)Public new(3)Public"),
+        (["Getter"], ""),
+    ]
+    for one in cases {
+        let on_type: Vec<Asked> = []
+        for name in one.0 { on_type.push(asked(name)) }
+        let told: Vec<str> = []
+        for part in members_of(of_class(on_type, kept.clone())).split(" ") {
+            if part.starts_with("new(") { told.push(part.clone()) }
+        }
+        assert std.text.join(told, " ") == one.1
+    }
+    for one in [
+        ("AccessLevel.NONE", ""), ("AccessLevel.PRIVATE", "new(0)Private"), ("AccessLevel.PACKAGE", "new(0)Namespace"),
+        ("AccessLevel.PROTECTED", "new(0)Subtypes"), ("LEVEL", ""),
+    ] {
+        assert members_of(of_class([asked_with("NoArgsConstructor", "access", one.0)], [])) == one.1
+    }
+    // A written one keeps what the type asks for from making one, not what is asked for by name.
+    let written = of_class([asked("Data")], [])
+    written.has_constructor = true
+    assert !members_of(written).contains("new(")
+    let named = of_class([asked("AllArgsConstructor")], [])
+    named.has_constructor = true
+    assert members_of(named) == "new(0)Public"
+    // Where it is not known whether a field is required, neither is the number.
+    let unsure = of_class([asked("Data")], [field(1, "a")])
+    unsure.fields[0].nulls = .Unknown
+    assert !members_of(unsure).contains("new(")
+    for which in 0..2 {
+        let record = of_class([asked("AllArgsConstructor")], [])
+        if which == 0 { record.is_enum = true }
+        if which == 1 { record.is_record = true }
+        assert members_of(record) == ""
+    }
+    let factory = of_class([asked("Data"), asked_with("NoArgsConstructor", "staticName", "\"of\"")], [])
+    assert !members_of(factory).contains("new(")
+}
+
+/// `f0`, `f1` and so on.
+priv fn many_fields(count: u64) -> Vec<Field> {
+    let out: Vec<Field> = []
+    for i in 0..count { out.push(field(i, "f$i")) }
+    out
+}
+
+test "the methods of a builder are what is given up where a type has too many members" {
+    let count: fn(Vec<Asked>, u64) -> str = |on_type, fields| {
+        let making = making_of(of_class(on_type.clone(), many_fields(fields)))
+        let .Some(told) = making else { return "not told" }
+        let builder: Vec<str> = []
+        for made in told.made {
+            if made.within is .Some(_) || made.name == "builder" { builder.push(made.name.clone()) }
+        }
+        let open = if told.types.len() > 0 && told.types[0].has_more { "+" } else { "" }
+        let perhaps = if told.perhaps.contains("builder") { "?" } else { "" }
+        "${told.made.len() - builder.len()} ${builder.len()}$open$perhaps"
+    }
+    let both: Vec<Asked> = [asked("Data"), asked("Builder")]
+    // Two accessors and one method of the builder for each field, and `build`, `toString`, `builder`.
+    assert count(both.clone(), 169) == "338 172"
+    assert count(both.clone(), 170) == "340 3+"
+    assert count(both.clone(), 253) == "506 3+"
+    // Where not even those three fit, the builder is only said to be there.
+    assert count(both.clone(), 254) == "508 0?"
+    assert count(both.clone(), 255) == "510 0?"
+    assert count(both, 256) == "not told"
+}
+
+test "the class of a builder is the one that is named, and else it is named after what it is for" {
+    for one in [
+        ("\"Maker\"", "Maker"), ("\"\"", "OrderBuilder"), ("NAME", "not told"),
+    ] {
+        let named = builder_class(asked_with("Builder", "builderClassName", one.0), .Some("Order"))
+        assert (named ?? "not told") == one.1
+    }
+    assert (builder_class(asked("Builder"), .None) ?? "not told") == "not told"
+    assert (builder_class(asked_with("Builder", "builderClassName", "\"Maker\""), .None) ?? "not told") == "Maker"
 }

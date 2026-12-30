@@ -381,7 +381,7 @@ the share of them that Aleph names exactly:
 **No exact link is known to be wrong.** In 34 places of the five `javac` names another declaration. The 2 of Apollo were read,
 and Aleph is right. The 32 of Conductor are of two sorts, of which some were read: overloads that take a type of a library
 that `javac` did not have, and classes without a name, where it names the class and Aleph the constructor. 24 links of Conductor that only Aleph has, picked by chance, are right when read. What this cannot show: names that
-`javac` itself cannot tell without the libraries, what Lombok would write, and two files of Conductor on which it fails. Nor
+`javac` itself cannot tell without the libraries, what Lombok writes (compared later, see below), and two files of Conductor on which it fails. Nor
 does it show what these projects do not write: a review of the code found a dozen ways to a wrong exact link that the comparison
 had not shown, such as a protected constructor of another package beside a public one. They are mended and pinned by tests.
 
@@ -391,7 +391,7 @@ places in Apollo and 1,193 in Conductor.
 
 At that time, what was not exact was mostly a value taken from a list or a stream (`tasks.get(0).getId()`, `t -> t.getId()`), which is an
 unknown receiver. Then come classes that exist in two modules (candidates), types of the own package inside a class that
-extends a framework type (candidates), and what Lombok writes (on the type). Of the constructors most that are missing are
+extends a framework type (candidates), and what Lombok writes (on the type; followed since, see below). Of the constructors most that are missing are
 called by enum constants, which is not read.
 
 **Kotlin beside it.** Komga, Toadie, Flow and Lettuce were indexed before and after: every row of elements, dependencies
@@ -463,19 +463,30 @@ is what `javac` says is meant, so no rule of Aleph takes part in the answer.
 | Calls of a member that Lombok wrote | Conductor | Exact before | after | GeoPulse | Exact before | after |
 |---|---|---|---|---|---|---|
 | Getters | 4,561 | 0 | 98.8% | 13,440 | 0 | 98.9% |
-| Setters | 1,951 | 0 | 99.7% | 4,154 | 0 | 92.6% |
+| Setters | 1,951 | 0 | 99.7% | 4,154 | 0 | 92.8% |
+| Builder, the method for a field | 3,322 | 0.8% | 100.0% | 7,156 | 3.6% | 99.8% |
+| Constructors, on the type | 659 | 91.4% | 99.7% | 1,029 | 77.3% | 99.7% |
 
-What stays possible are setters of classes that extend one from outside (`PanacheEntityBase`), which may have an overload of its
-own. Calls with an unknown receiver went from 26,455 to 25,113 in Conductor and from 33,622 to 29,138 in GeoPulse. Two files of
-Conductor on which `javac` fails were left out.
+`builder()`, `build()` and `log` are links to the type (`Container`) on purpose, so they are not in the table. What stays
+possible are setters of classes that extend one from outside (`PanacheEntityBase`), which may have an overload of its own. Two
+files of Conductor on which `javac` fails were left out.
 
-**No exact link is known to be wrong.** The comparison disputes one more place than before: a getter on a value whose type
-`javac` cannot tell without a library. Aleph is right there.
+**No exact link is known to be wrong.** In GeoPulse the comparison disputes 109 places more than before Lombok was followed. All
+were checked against the source, and Aleph is right. In 97 `javac` says nothing, since a library that it did not have ends the
+chain; each chain starts at the class that Aleph names. In 11 it names the argument, which has the name of the method
+(`.payload(payload(..))`), and in one the type of a value is from a library. In Conductor none is new.
 
 **What did not change.** The elements of both projects are the same. In the eight other projects, which do not use Lombok, every
 row of elements, dependencies and unresolved names is.
 
-**The rules** were read off what Lombok made of some 90 small classes. They show things its documentation does not say, such as
+**What it costs**, as means of three runs each with a new worker, before and after by turns:
+
+| Indexing again | Conductor before | after | GeoPulse before | after |
+|---|---|---|---|---|
+| Processor time | 10.4 s | 9.9 s | 8.0 s | 8.0 s |
+| Memory of the container at its peak | 188 MB | 197 MB | 136 MB | 148 MB |
+
+**The rules** were read off what Lombok made of more than 110 small classes. They show things its documentation does not say, such as
 that a written `getIsDone()` keeps `isDone()` from being made and `getName(int, int...)` keeps nothing.
 
 ## The history of real projects (2026-12-27)

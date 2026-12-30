@@ -45,8 +45,9 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   must read as generated, not as an error.
 - [new] **Follow Lombok's members from Kotlin** where the build shows Lombok's plugin for the Kotlin compiler, or the
   class is in a module that is compiled first.
-- [new] **Follow more of what Lombok writes:** `@SuperBuilder`, `@Singular`, a customised builder class, `@Delegate`, `@Accessors`,
-  static factories, `@With` on a record, and the values of `lombok.config` instead of only whether it is harmless.
+- [new] **Follow more of what Lombok writes:** `@SuperBuilder`, the methods of a `@Singular` field, a builder of a
+  generic type or of a constructor or method, a customised builder class, `@Delegate`, `@Accessors`, static factories,
+  `@With` on a record, and the values of `lombok.config` instead of only whether it is harmless.
 - [new] **Say for each place, not for each row, that a link went through a member the build writes.** A row is one
   source, target, kind and certainty, so its note speaks of some of its places. Let a query ask for it.
 - [new] **Show on the page of a type which members the build writes for it.**
@@ -244,6 +245,9 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   under the API's fixed limits (600 ms for a picture's edges), so a machine several times slower may still fail there.
 - [new] **Keep the tests that hash passwords or read many rows from failing on a busy machine.** Two tests tagged `db` (the
   password change and the reads without statistics) ran into their time limits while other gates ran beside them.
+- [new] **Say which statement failed in the database test of queries and the log.** 'a query writes no audit event, and
+  no line of the log holds a word of it' failed once in CI on 2026-12-30 with `sql.Error` tag 1 and passed in five runs
+  after it, probably a wait for a lock beyond 2 s.
 - [new] **Test the parser on arm64 in CI.** The C library makes other calls there, and Ubuntu 26.04 broke the parser on arm64 only.
   CI runs on x86-64, so just the image build on a developer's machine sees it.
 - [new] **Bound the work on one file in the worker.** A job checks the clock and listens for a stop between files only

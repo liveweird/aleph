@@ -487,7 +487,7 @@ another by them is under "Between Java and Kotlin".
 | `CallShape` | `from_below` | The call is made by what takes the type over, which may use a constructor marked for subtypes from another package |
 | `Term` | `or_plain` | For a member: the one of the type of `of` where that type has such an entry, else the plain name |
 | `Shape` | `read_by_call` | The value is also read by calling its name without arguments, which gives its own type |
-| `Shape` | `made`, `made_perhaps`, `lists_unwritten` | The members that the build writes for a type (`Made`), those that may be written and are not followed, and that there are no others |
+| `Shape` | `made`, `made_perhaps`, `lists_unwritten`, `made_types`, `made_constructors` | The members that the build writes for a type (`Made`), those that may be written and are not followed, that there are no others, the types it writes inside it (`MadeType`) and the number of parameters of each constructor it writes (`MadeConstructor`) |
 | `Shape` | `across` | How another language reaches the declaration (`Across`): the `name` of a callable, or what `reads` and `writes` a value, each as usual, as given or hidden; whether a value `is_bare` (reached without a callable); whether it `is_lifted` out of an only instance; which arguments a call `leaves_out`; whether a callable is `read_as_value`; whether a type `passes_content`, which hides what takes or gives it |
 | `FileFacts` | `holder_name` | The name that holds what the file declares at its top |
 | `Reference` | `across_kind`, `across_write_kind` | The kind where the target is of another language and is used as something else than it is there: a value that is called, a callable that is read |
@@ -678,8 +678,9 @@ Where a type it takes over declares the name, that one is a candidate, since the
 
 **Where the text shows what is written** (`lang/java/made.blood`), the reader says so for the type: each member with its
 name, what it takes and gives, who sees it, and the field behind it (`Shape.made`); the names that may be written and are
-not followed (`made_perhaps`); and that every other name is not written (`lists_unwritten`). The table then holds a view
-for each, and a file of Java that names one reaches the field exactly, as `java.reads` or `java.writes`, and knows the
+not followed (`made_perhaps`); that every other name is not written (`lists_unwritten`); the classes written inside the
+type (`made_types`), whose members are in `made` too; and the constructors (`made_constructors`). The table then holds a
+view for each, and a file of Java that names one with a field behind it reaches the field exactly, as `java.reads` or `java.writes`, and knows the
 type of what follows. A name that is neither listed nor possible is looked up as if nothing were written. A repository
 without Lombok, and Kotlin, get the rows they got before. A link through such a member says so in the row's `note`
 (`@Getter getName()`, `@Slf4j log`): the different ones of a row, at most three, which some of its places went through.
@@ -689,20 +690,43 @@ without Lombok, and Kotlin, get the rows they got before. A link through such a 
 | `@Getter`, `@Setter` on a type or a field, `@Data`, `@Value` | Each accessor, with the level of access asked for. `isOpen` and `setOpen` for a `boolean open`; a `boolean isOpen` gets the same. A written method of the name, in any case of letters, that takes as many keeps it from being written |
 | `@With` on a type or a field | `withName(v)`, which writes the field and gives the type |
 | `@Slf4j`, `@Log4j2`, `@Log` and the like | `log`: a link to the type (`Container`), and the type of the logger, so calls on it are external and exact |
-| `@Builder`, `@Jacksonized`, `staticName`, `@ToString`, `@EqualsAndHashCode` | Their members stay as before: the names may be written |
-| Any other annotation of Lombok on the type or a member, and any argument that is not known | Nothing of the type is followed |
+| `@Builder` on a type | `builder()`, `toBuilder()` where asked, and a class `OrderBuilder` in the type, with a method for each field that a constructor of all fields would take, which writes the field and gives the builder. `build()` gives the type. `builder()`, `build()` and the name of the class are a `Container` link to the type. A written method `builder`, whatever it takes, or `toBuilder()`, is the one that is meant. With a `@Singular` field, or where they would take the type past `MAX_MADE` members, no method for a field is followed |
+| `@NoArgsConstructor`, `@AllArgsConstructor`, `@RequiredArgsConstructor`, and the constructor that `@Data`, `@Value` or `@Builder` writes where none is written or asked for | `new Order(..)`, `super(..)` and `this(..)` are exact to the type where a constructor that Lombok writes takes that many arguments and none in the source does. Its level of access holds |
+| `@Builder` on a constructor or a method, of a generic type, a class in a class without `static` (in an interface or an annotation type it takes nothing of what is around), an enum, a record whose last component takes any number, or a type that writes a class of the builder's name; `@Jacksonized` | `builder` and `toBuilder` may be written. No method of a builder and no constructor is told |
+| `staticName`, `staticConstructor` | The factory may be written; no constructor is told |
+| `@ToString`, `@EqualsAndHashCode` | Their members stay as before: the names may be written |
+| Any other annotation of Lombok on the type or a member, and any argument that is not known, such as `builderMethodName` | Nothing of the type is followed |
 
 Nothing is followed either for a type written inside a method, for a file the grammar did not take whole, for a record
 with annotations for accessors, where the first letter that decides a name is not of ASCII, inside a type with
-`@Accessors`, which holds for every type in it, or past `MAX_MADE` members, 512 fields or 32 annotations of one declaration.
+`@Accessors`, which holds for every type in it, past 512 fields or 32 annotations of one declaration, or where the
+accessors alone are past `MAX_MADE` members.
+
+The constructor of the required fields also takes a field marked `lombok.NonNull` that has no value. Where such a field
+has an annotation of another library named `NonNull` or `NotNull`, how many it takes is not told, as which names Lombok
+heeds is not worked out. A written constructor with as many parameters as a made one is not told apart from it by their
+types, so the link stays as without the count. A made constructor of more than 64 parameters is not followed.
 
 Where a file imports `lombok.*`, an annotation is Lombok's by its name, as Lombok itself takes it: also where the package has
 a type of that name, but not where the file declares one at its top. Where it declares one inside another type, nothing is
 followed.
 
+**The class of a builder** has its name in the file also where nothing else of the builder is told (`builder_classes`),
+and it hides any other type of the name. It is `OrderBuilder` for a builder on a type or a constructor; for one on a
+method it is named after what the method returns (`VoidBuilder`, `IntBuilder`, `StringBuilder`, which hides the JDK's),
+and after the type that has it where an array is returned; `builderClassName` names it outright. It is then a class of
+the type with no member told, so its name and what is called on it are `Container` links. A class that is written under
+the name gets the builder's members added into it, so it is marked as having members that no text shows.
+
+A known gap: another type of the name may still be taken for the class, exactly, where `builderClassName` is not written
+as a text, in a file the grammar did not take whole, and where it is open whether the annotation is Lombok's (under
+`import lombok.*` beside a nested type of its name).
+
 **`lombok.config`** (`unsettled_folders`, `forget_made`). A file that sets anything but what is known to change no member,
 or that imports another, or that could not be read (a link, too large) takes all of this back for its folder and all
-below. Not seen are a configuration above the root of the repository and one that the build writes.
+below. The classes of builders keep their names, with no member told: where a configuration renames them
+(`lombok.builder.className`), another type under the old name is taken for them, as a `Container`. Not seen are a
+configuration above the root of the repository and one that the build writes.
 
 **Protected.** A constructor marked so is seen from its package, from `super(..)` and from `new T(..) {}`, and by no other
 `new`. A member that is not static is seen from another package only through a value of the class of the place or one below.
@@ -1145,7 +1169,7 @@ derived from.
 | Java value that comes out of a collection, a stream or another generic type from outside (`list.get(0).name()`, `x -> x.name()`) | none | An unresolved receiver | What the collection holds is not followed. It is most of what stays unresolved |
 | Java class below a framework type | none | Types of its own package are candidates in it | The framework type may declare a type of that name |
 | Java local taken into a class written in a method, where that class inherits a field of the same name | none | The local | Java means the field. No case in the projects tried |
-| Java with Lombok | `java.class` | Accessors and `log` as above; builders, constructors and what is not followed end at the type (`Container`) | What is generated is not declared |
+| Java with Lombok | `java.class` | Accessors, builders, constructors and `log` as above; what is not followed ends at the type (`Container`) | What is generated is not declared |
 | Rust method call on a generic bound | `rust.calls` | The trait's method, else a candidate | Which `impl` runs |
 | Rust paths (`crate::`, `super::`), `use` trees and macro-made items | `rust.imports` | An import edge | A platform of its own: the JVM lookup order does not apply |
 | Kotlin override without written visibility | none | Unknown visibility | What it replaces says |
