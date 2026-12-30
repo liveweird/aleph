@@ -39,8 +39,8 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   which setting, and which endpoints it serves, by annotations. Not built: injection, persistence.
 - [new] **Follow endpoints that are not written on a class of their own:** handlers of interfaces and abstract classes
   that a class takes over, and annotations of the program that carry a mapping.
-- [new] **Follow a constant to an endpoint's path** (`@RequestMapping(TASKS)`, `@Path(ApiPaths.GPS + "/x")`). 190 of 1,072
-  endpoints have a part that is not read, 111 of Conductor's 198, nearly all for this.
+- [new] **Follow a constant to an endpoint's path** (`@RequestMapping(TASKS)`, `@Path(ApiPaths.GPS + "/x")`). 204 of 1,072
+  endpoints have a part that is not read, 111 of Conductor's 198, most of them for this.
 - [new] **Put in front of an endpoint what goes before every path:** `server.servlet.context-path`, `@ApplicationPath`,
   `quarkus.rest.path`. The first is a setting's value, which is never stored, so it needs the owner's word.
 - [new] **Read routes that code puts together:** Ktor's `routing { get("/x") }`, which needs constant arguments of calls,

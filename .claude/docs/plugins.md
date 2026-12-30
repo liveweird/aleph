@@ -1343,7 +1343,8 @@ handler's said again (`frequency.blood`; the API lists the handler's commits), r
   names of placeholders without their defaults. `…` stands for a part that is not read: a constant, an expression, or a
   text that is no path.
 - **A class with no mapping of its own that takes something over** has paths that start with `/…`: Spring takes the mapping
-  of a type above it, which may be in any file. Of the 703 endpoints of Spring measured one is so.
+  of a type above it, which may be in any file. Of the 703 endpoints of Spring measured 14 are so,
+  nine of them in a class whose interface the build generates.
 - **Bounds:** at most 32 endpoints on one declaration. Equal names on one handler are one.
 - **Not followed:** handlers in interfaces and abstract classes, and those a class takes over; annotations of the program
   that carry one of these; constants; what goes before every path (`server.servlet.context-path`, `@ApplicationPath`,

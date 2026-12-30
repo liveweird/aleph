@@ -51,8 +51,8 @@ ten projects have no case of them. What they guard against is in the tests.
 **Endpoints, measured** on the same ten projects (2026-12-30): 1,072, on 1,039 handlers: Conductor 198, GeoPulse 366,
 Komga 252, Apollo 236, Spring PetClinic 17, Quarkus Super Heroes 3, and none in the other four, whose routes are Ktor's
 or GraphQL. PetClinic was built and started, and its `/actuator/mappings` lists the same 17 methods, paths and handlers,
-and four more that Spring Boot brings itself. 190 of the 1,072 have a part that is not read (`…`): 111 of Conductor and
-60 of GeoPulse, nearly all because the class's path is a constant. No dependency, unresolved name or other element of the
+and four more that Spring Boot brings itself. 204 of the 1,072 have a part that is not read (`…`): 111 of Conductor and
+60 of GeoPulse, nearly all because the class's path is a constant, and 14 because a type above the class may bring one. No dependency, unresolved name or other element of the
 ten changed.
 
 Measured on the 55 `.properties` settings files of five projects (2026-12-30): 1,436 keys, all written with `=`, one on
