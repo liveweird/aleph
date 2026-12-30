@@ -240,7 +240,11 @@ export default function RepositoryGraphView({
           <Stack gap={4} align="center">
             <EmptyState icon={IconTopologyStar3} label={t("graph.state.nothingHere")} />
             {(insideTests || insideLibrary) && (
-              <Button variant="default" size="xs" onClick={filters.showLeftOut}>
+              <Button
+                variant="default"
+                size="xs"
+                onClick={() => filters.showLeftOut({ test: insideTests, external: !insideTests })}
+              >
                 {t(insideTests ? "graph.completeness.showTests" : "graph.completeness.showLibraries")}
               </Button>
             )}
@@ -315,7 +319,9 @@ export default function RepositoryGraphView({
             note={noEdges}
             librariesOff={values.external === false}
             testsOff={values.test === false}
-            onShowLeftOut={filters.showLeftOut}
+            onShowLeftOut={() =>
+              filters.showLeftOut({ test: values.test === false, external: values.external === false })
+            }
             drawn={!tooManyFiles}
           />
         </Box>

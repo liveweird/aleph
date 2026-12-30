@@ -52,7 +52,52 @@ describe("useShownExternal", () => {
   });
 });
 
+describe("a choice made in another tab", () => {
+  const elsewhere = (key: string | null) => act(() => void window.dispatchEvent(new StorageEvent("storage", { key })));
+  afterEach(() => vi.restoreAllMocks());
+
+  test("is followed at once, a cleared storage included", () => {
+    const { result } = mount();
+
+    localStorage.setItem(KEY, "true");
+    elsewhere(KEY);
+    expect(result.current[0]).toBe(true);
+
+    localStorage.clear();
+    elsewhere(null);
+    expect(result.current[0]).toBe(false);
+  });
+
+  test("holds over one that this device would not keep", () => {
+    const { result } = mount();
+    const refused = vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+      throw new Error("full");
+    });
+    act(() => result.current[1](true));
+    refused.mockRestore();
+
+    localStorage.setItem(KEY, "false");
+    elsewhere(KEY);
+
+    expect(result.current[0]).toBe(false);
+  });
+});
+
 describe("rememberShownFrom", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  test.each([
+    ["navigate", "true"],
+    ["reload", null],
+    ["back_forward", null],
+  ])("takes the address of a document that was come to by %s as %o", (type, kept) => {
+    vi.spyOn(performance, "getEntriesByType").mockReturnValue([{ type } as unknown as PerformanceEntry]);
+
+    rememberShownFrom("?external=on");
+
+    expect(localStorage.getItem(KEY)).toBe(kept);
+  });
+
   test.each([
     ["?external=on", "true"],
     ["?revision=8&external=on&level=FILE", "true"],

@@ -399,6 +399,7 @@ describe("the graph page", () => {
     await userEvent.click(await screen.findByRole("button", { name: offer }));
 
     await waitFor(() => expect(asked.at(-1)!.has(parameter)).toBe(false));
+    expect(asked.at(-1)!.get(parameter === "test" ? "external" : "test")).toBe("false");
     expect(screen.queryByRole("button", { name: offer })).not.toBeInTheDocument();
   });
 

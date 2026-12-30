@@ -22,7 +22,7 @@ import { PlaceLink } from "../components/SourcePlace";
 import { useCopyText } from "../hooks/useCopyText";
 import { useRevision } from "../hooks/useRevision";
 import { useRevisionAsked } from "../hooks/useRevisionGone";
-import { useShownExternal, useShownInAddress } from "../hooks/useShownExternal";
+import { SHOWN_SEARCH, useShownExternal, useShownInAddress } from "../hooks/useShownExternal";
 import { formatDateTime } from "../utils/dateTime";
 import {
   lastingFragment,
@@ -203,7 +203,7 @@ function CopyLink({ element }: { element: ElementDetail }) {
   const { t } = useTranslation();
   const copy = useCopyText(t("elements.page.linkCopied"));
   const [shown] = useShownExternal();
-  const href = useHref({ search: shown ? "?external=on" : "", hash: lastingFragment(element) });
+  const href = useHref({ search: shown ? SHOWN_SEARCH : "", hash: lastingFragment(element) });
   if (!copy) return null;
   return (
     <Button

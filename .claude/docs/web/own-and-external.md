@@ -10,11 +10,14 @@ Whether libraries are shown is one choice for every page and every repository, w
 (`aleph.viewSettings.shown.external`, `hooks/useShownExternal.ts`). It starts without them.
 
 - **A view that can show external elements reads `useShownExternal`**, says what it leaves out, and keeps no choice of
-  its own. All who read it on one page follow a change at once.
-- **The control is hidden where it would change nothing**, never shown disabled: a disabled switch would suggest that the
-  page could show libraries.
-- **The switch changes no number.** Stored counts and measures stay as [model](../model.md) says; only rows and boxes are
-  left out, each time with a sentence.
+  its own. All who read it follow a change at once, one made in another tab included (the `storage` event).
+- **A paged list starts again at its first page** (`useFirstPageOnShown`). Where the row that opened a panel is gone
+  when the panel closes, the focus goes to the main content.
+- **A view that cannot show libraries has no control**, not a disabled one, which would suggest that it could. "Depends
+  on" of an element of the repository always has its switch: whether it changes anything is known only from the answer.
+- **A button that offers back what is left out switches on only what its words name.**
+- **The switch changes no number.** Stored counts and measures stay as [model](../model.md) says; only rows and boxes
+  are left out, each time with a sentence.
 - **It never changes what a query finds**, only what of the answer is shown
   ([query-language](../query-language.md)). An answer of nothing but libraries says so and offers to show them.
 - Test code has switches of its own, not one for every page.
@@ -24,8 +27,10 @@ Whether libraries are shown is one choice for every page and every repository, w
 - **An address of the graph of a scope or of a query, of the element list and of the page of an element says
   `external=on` exactly while libraries are shown**, and says nothing while they are not. The groups do not.
 - **A link that says so is read once**, when the document loads (`rememberShownFrom` in `main.tsx`), and the device then
-  remembers it. From then on the switch leads and the address follows (`useShownInAddress`), by `replace`: never a step
-  in the history. Back and Forward never change the choice; an entry that disagrees is corrected.
+  remembers it. A reload, and Back or Forward from another document, open no link: there the device's choice counts.
+- From then on the switch leads and the address follows (`useShownInAddress`), by `replace`: never a step in the
+  history. Back and Forward never change the choice; an entry that disagrees is corrected. So the link to the page one
+  is on replaces the entry where the address differs from it by this parameter only (`RepositoryNav`).
 - **A known gap:** a link from somebody without libraries says nothing, so a reader whose device has them on sees them
   on. That is more than the sender saw, with the switch visibly on.
 - An address without the parameter shows the device's choice. Any other value of `external` says nothing. A panel over a

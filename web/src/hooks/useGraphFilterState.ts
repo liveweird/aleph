@@ -98,10 +98,10 @@ export function useGraphFilterState(
     setExternal(DEFAULT_EXTERNAL);
     setTest(DEFAULT_TEST);
   };
-  /** Switches libraries and test code on; what narrows the dependencies stays. */
-  const showLeftOut = () => {
-    setExternal(true);
-    setTest(true);
+  /** Switches on what is named, and nothing else: a button brings back only what its words say. */
+  const showLeftOut = (named: { external: boolean; test: boolean }) => {
+    if (named.external) setExternal(true);
+    if (named.test) setTest(true);
   };
   const lists = [categories, exactKinds, certainties].filter((list) => list.changed).length;
 
@@ -120,7 +120,7 @@ export function useGraphFilterState(
     /** Every filter off, the defaults included: for a picture that they leave empty. */
     showEverything: () => {
       everyDependency();
-      showLeftOut();
+      showLeftOut({ external: true, test: true });
     },
     /** For the filter panel's badge: the differences from how the page starts. */
     activeFilterCount: lists + Number(external !== DEFAULT_EXTERNAL) + Number(test !== DEFAULT_TEST),

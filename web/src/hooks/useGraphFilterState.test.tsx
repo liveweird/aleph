@@ -55,7 +55,11 @@ describe("useGraphFilterState", () => {
     const { result } = mount();
     act(() => result.current.certainties.setHidden(new Set(["CANDIDATE"])));
 
-    act(() => result.current.showLeftOut());
+    act(() => result.current.showLeftOut({ external: false, test: true }));
+    expect(result.current.external).toBe(false);
+    expect(result.current.test).toBe(true);
+
+    act(() => result.current.showLeftOut({ external: true, test: false }));
     expect(result.current.values).toEqual({ certainty: ["EXACT", "CONTAINER"] });
     expect(result.current.activeFilterCount).toBe(3);
 

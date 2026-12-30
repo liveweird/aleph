@@ -129,7 +129,13 @@ export default function QueryGraphView({
       return (
         <Stack gap={4} align="center">
           <EmptyState icon={IconTopologyStar3} label={t("query.emptyHidden")} />
-          <Button variant="default" size="xs" onClick={filters.showLeftOut}>
+          <Button
+            variant="default"
+            size="xs"
+            onClick={() =>
+              filters.showLeftOut({ test: data!.leftOut.test > 0, external: data!.leftOut.external > 0 })
+            }
+          >
             {t("query.showHidden")}
           </Button>
           {stale && <LoadingBlock py="xs" />}

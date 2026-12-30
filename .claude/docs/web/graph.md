@@ -12,11 +12,13 @@ an element drives its colour and shape, and the exact kind is only ever shown as
 - **It opens on packages.** Without a scope the levels are modules, packages and files; inside one, only those finer
   than the scope's own (`utils/graphScope.ts`). A click selects an element, a double click drills into it, and a click
   on a neighbour outside the scope moves the scope to it.
-- **The address holds the scope, the level and the revision** (`hooks/useGraphScope.ts`), and says when libraries are
-  shown ([own-and-external](own-and-external.md)), so Back works and a link reopens. An element id belongs to one revision: an address of another one returns to the top and says so.
+- **The address holds the scope, the level and the revision** (`hooks/useGraphScope.ts`), so Back works and a link
+  reopens. It also says when libraries are shown ([own-and-external](own-and-external.md)). An element id belongs to one
+  revision: an address of another one returns to the top and says so.
 - **Libraries and test code start switched off** (`hooks/useGraphFilterState.ts`; the choice of libraries is the one of
-  every page, [own-and-external](own-and-external.md)): the first view is there to show the product. With them the package graphs of three real projects had about 200 elements, without them about 35. The filter
-  badge counts differences from that default, and the reset button returns to it.
+  every page, [own-and-external](own-and-external.md)): the first view is there to show the product. With them the
+  package graphs of three real projects had about 200 elements, without them about 35. The filter badge counts
+  differences from that default, and the reset button returns to it.
 - **Filters are stored on the device**, not in the address. External and test code are sent only when switched off.
   Whether libraries are shown is not the graph's own filter but the choice of every page.
 - **What is missing is always said** (`components/GraphCompleteness.tsx`): that libraries or test code are left out, with
@@ -52,7 +54,8 @@ The same canvas, legend, filters, mark and panels as the graph of a scope; what 
 - **The filters of categories and kinds are the graph's own**, under the same keys, so the two pictures read alike.
   **Candidates start switched off**, unlike in the graph of a scope: a query follows them only where it asks, and "nothing
   calls it" would otherwise show calls. Where the text of the query names `candidate` or `any` they start on, and the
-  choice made there is kept apart. The switch for test code is the query's, shared with the list; the one for libraries is that of every page.
+  choice made there is kept apart. The switch for test code is the query's, shared with the list; the one for libraries
+  is that of every page.
 - **Containment is no line**, and is read off frames made from each node's `parent` (`utils/queryFrames.ts`). The API
   gives a parent only as far as the next coarser level: a method's is its outermost type, a type's its file, a file's its
   package. So a type is framed with its methods, and a file or a package with the files or types they are the parent of,

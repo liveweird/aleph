@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { Alert, Box, Button, Group, Stack } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { IconListSearch } from "@tabler/icons-react";
@@ -10,7 +9,7 @@ import type { ElementSelection } from "../hooks/useElementSelection";
 import { useQueryAnswer } from "../hooks/useQueryAnswer";
 import { queryCheckOptions } from "../hooks/useQueryCheck";
 import { useQueryNotes } from "../hooks/useQueryNotes";
-import { useShownExternal } from "../hooks/useShownExternal";
+import { useFirstPageOnShown, useShownExternal } from "../hooks/useShownExternal";
 import { isBoolean, useStoredState } from "../hooks/useStoredState";
 import { formatCount } from "../utils/format";
 import AnswerStatus from "./AnswerStatus";
@@ -46,12 +45,8 @@ export default function QueryElements({
   const [external, setExternal] = useShownExternal();
   const { revision, measured, order, sortParam, awaits, sortField, setSort, page, setPage, pageSize, setPageSize } =
     useElementOrder(revisionId, []);
-  // The panel over the list can switch libraries too. Adjusted while rendering, so that no page past the end is asked for.
-  const [seen, setSeen] = useState(external);
-  if (seen !== external) {
-    setSeen(external);
-    setPage(1);
-  }
+  // The panel over the list can switch libraries too.
+  useFirstPageOnShown(external, setPage);
   const { data: check, isError: checkFailed } = useQuery(queryCheckOptions(query));
   const { data, error, deadline, stale, previous, answered, invalid } = useQueryAnswer({
     queryKey: [...queryAnswerKey(revisionId, query), "elements", page, pageSize, sortParam, external, test],

@@ -16,6 +16,7 @@ import {
   revisionResponse,
   sourceControl,
 } from "../test/fixtures";
+import { setShownExternal } from "../hooks/useShownExternal";
 import { jsonResponse, mockFetch } from "../test/http";
 import { act, renderWithProviders, screen, waitFor, within } from "../test/render";
 import { signInAsUser } from "../test/session";
@@ -86,12 +87,62 @@ const table = () => screen.findByRole("table", { name: "Elements" });
 
 const NONE = { exact: 0, container: 0, candidate: 0 };
 
+/** Two pages of one element each, as far as the list can tell. */
+const paged = (url: string) => {
+  const second = new URLSearchParams(url.split("?")[1]).get("page") === "2";
+  const items = [elementSummary(second ? { id: 7, name: "Basket" } : { id: 2, name: "Cart" })];
+  return Promise.resolve(jsonResponse(200, { items, page: second ? 2 : 1, pageSize: 20, total: 40 }));
+};
+
 describe("Elements page", () => {
   beforeEach(() => signInAsUser());
 
   afterEach(() => {
     localStorage.clear();
     vi.unstubAllGlobals();
+  });
+
+  test("goes back to the first page when libraries are switched, asking once", async () => {
+    const api = stubApi({ elements: paged });
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "2" }));
+    await screen.findByRole("link", { name: "Basket" });
+    const before = listed(api).length;
+
+    act(() => setShownExternal(true));
+
+    await screen.findByRole("link", { name: "Cart" });
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    const pages = listed(api)
+      .slice(before)
+      .map((url) => new URLSearchParams(url.split("?")[1]).get("page"));
+    expect(pages).toEqual(["1"]);
+    act(() => setShownExternal(false));
+  });
+
+  test("keeps the keyboard's place where switching in the panel takes away the row that opened it", async () => {
+    stubApi({ elements: paged });
+    const user = userEvent.setup();
+    renderWithProviders(
+      <main id="main-content" tabIndex={-1}>
+        <Routes>
+          <Route path="/repositories/:id/elements" element={<RepositoryElements />} />
+        </Routes>
+      </main>,
+      { route: "/repositories/3/elements" },
+    );
+    await user.click(await screen.findByRole("button", { name: "2" }));
+    await user.click(await screen.findByRole("link", { name: "Basket" }));
+    const panel = await screen.findByRole("dialog");
+    await user.click(await within(panel).findByRole("switch", { name: "Libraries" }));
+    // The list behind the panel is at its first page again.
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Basket", hidden: true })).not.toBeInTheDocument());
+
+    await user.click(within(panel).getByRole("button", { name: "Close" }));
+
+    await waitFor(() => expect(screen.getByRole("main")).toHaveFocus());
+    act(() => setShownExternal(false));
   });
 
   test("lists the repository's types, the most depended on first, with candidates beside the sure numbers", async () => {
