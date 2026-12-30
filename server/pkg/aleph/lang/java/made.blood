@@ -1,0 +1,77 @@
+/// What a program that writes members of a type when the repository is built is known to write, as
+/// far as a file of Java and the files that configure that program (`lombok.config`) show it.
+namespace aleph.lang.java
+
+/// The name of a file that configures what is written, in its folder and in all below it.
+priv const CONFIG: str = "lombok.config"
+
+pub fn is_config_file(path: str) -> bool { path == CONFIG || path.ends_with("/$CONFIG") }
+
+/// The folders in which, and below which, a configuration may change what is written: those of the
+/// configuration files among `paths` that have no text, because it could not be read, or whose text
+/// says more than is known to change no member. A folder ends in `/`; the top is empty.
+pub fn unsettled_folders(paths: [str], texts: std.BTreeMap<str, str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for path in paths {
+        if !is_config_file(path) { continue }
+        let settled = if texts.get_view(path) is .Some(text) { changes_nothing(text) } else { false }
+        if !settled { out.push((std.text.strip_suffix(path, CONFIG) ?? path).clone()) }
+    }
+    out
+}
+
+/// Whether nothing in the text is known to change a member's name or type, or whether it is written.
+priv fn changes_nothing(text: str) -> bool {
+    for line in text.lines() {
+        let said = line.trim()
+        if said == "" || said.starts_with("#") { continue }
+        let words: Vec<str> = []
+        for word in said.split(" ") {
+            if word != "" { words.push(word.clone()) }
+        }
+        let key = if words.len() == 2 && words[0] == "clear" {
+            words[1].clone()
+        } else {
+            let sides = said.split("=")
+            if sides.len() < 2 { return false }
+            // `key += value` and `key -= value` change a list.
+            let left = sides[0].trim()
+            let cut = std.text.strip_suffix(left, "+") ?? std.text.strip_suffix(left, "-") ?? left
+            cut.trim().clone()
+        }
+        if !is_harmless(lowered(key)) { return false }
+    }
+    true
+}
+
+/// Keys, in small letters as their case does not matter, that change no member.
+priv fn is_harmless(key: str) -> bool {
+    key == "config.stopbubbling" || key == "lombok.addlombokgeneratedannotation"
+        || key == "lombok.addnullannotations" || key == "lombok.anyconstructor.addconstructorproperties"
+        || key == "lombok.copyableannotations" || key == "lombok.extern.findbugs.addsuppressfbwarnings"
+        || key.starts_with("lombok.tostring.") || key.starts_with("lombok.equalsandhashcode.")
+        || key.ends_with(".flagusage")
+}
+
+priv fn lowered(text: str) -> str {
+    let bytes: [u8] = text
+    let out: Vec<u8> = []
+    for i in 0..bytes.len() { out.push(if bytes[i] >= 'A' && bytes[i] <= 'Z' { bytes[i] + 32 } else { bytes[i] }) }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Takes back what a file says is made where it is in one of these folders: its types may then have
+/// members of any name that no text shows.
+pub fn forget_made(mut facts: aleph.core.FileFacts, folders: [str]) {
+    let is_below = for folder in folders {
+        if facts.path.starts_with(folder) { break true }
+    } else {
+        false
+    }
+    if !is_below { return }
+    for shape in mut facts.shapes {
+        shape.made.clear()
+        shape.made_perhaps.clear()
+        shape.lists_unwritten = false
+    }
+}

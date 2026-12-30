@@ -1,0 +1,61 @@
+namespace aleph.lang.java
+
+/// Whether a configuration with this text leaves what is written as it would be without it.
+priv fn settled(text: str) -> bool {
+    let texts: std.BTreeMap<str, str> = std.BTreeMap.new()
+    texts.insert("lombok.config", text.clone())
+    unsettled_folders(["lombok.config"], texts).len() == 0
+}
+
+test "a configuration changes nothing only where every line is known to change no member" {
+    for text in [
+        "", "\n# a comment\n\n", "config.stopBubbling = true", "lombok.addLombokGeneratedAnnotation=true\r\n",
+        "lombok.addNullAnnotations = jetbrains", "lombok.anyConstructor.addConstructorProperties = true",
+        "lombok.copyableAnnotations += org.example.Qualifier", "lombok.copyableAnnotations -= org.example.Qualifier",
+        "clear lombok.copyableAnnotations", "lombok.extern.findbugs.addSuppressFBWarnings = false",
+        "lombok.toString.callSuper = CALL", "lombok.EqualsAndHashCode.doNotUseGetters = true",
+        "lombok.data.flagUsage = warning",
+    ] {
+        assert settled(text)
+    }
+    for text in [
+        "lombok.accessors.fluent = true", "lombok.accessors.chain=true", "lombok.accessors.prefix += m",
+        "lombok.getter.noIsPrefix = true", "lombok.log.fieldName = logger", "lombok.log.custom.declaration = a.B.b()",
+        "lombok.fieldDefaults.defaultPrivate = true", "lombok.singular.useGuava = true", "import ../other.config",
+        "clear lombok.accessors.chain", "lombok.addNullAnnotations", "config.stopBubbling = true\nnonsense",
+    ] {
+        assert !settled(text)
+    }
+}
+
+test "what is not settled is a folder and all below it, and a configuration without a text is not" {
+    let texts: std.BTreeMap<str, str> = std.BTreeMap.new()
+    texts.insert("lombok.config", "config.stopBubbling = true")
+    texts.insert("app/lombok.config", "lombok.accessors.fluent = true")
+    let paths = ["lombok.config", "app/lombok.config", "lib/lombok.config", "lib/build.gradle", "not-lombok.config"]
+    assert unsettled_folders(paths, texts) == ["app/", "lib/"]
+    assert is_config_file("lombok.config") && is_config_file("a/b/lombok.config") && !is_config_file("a/my.lombok.config")
+}
+
+test "what is said to be made is taken back below a folder that is not settled" {
+    let shape = aleph.core.Shape.none()
+    shape.has_unwritten_members = true
+    shape.lists_unwritten = true
+    shape.made_perhaps = ["build"]
+    shape.made = [aleph.core.Made {
+        name: "getName", of: .Some(0), way: .Reads, is_value: false, is_static: false, visibility: .Public,
+        parameters: [], result: .OfDeclaration, by: "@Getter",
+    }]
+    let facts = aleph.core.FileFacts {
+        path: "app/src/A.java", file_kind: "java.file", declared_namespace: "a", imports: [], declarations: [],
+        shapes: [shape], lines: 1, origin: .Written, status: .Parsed,
+    }
+    forget_made(mut facts, ["lib/", "app/srcs/"])
+    assert facts.shapes[0].lists_unwritten && facts.shapes[0].made.len() == 1
+    for folder in ["app/", "app/src/", ""] {
+        let again = facts.clone()
+        forget_made(mut again, [folder.clone()])
+        assert !again.shapes[0].lists_unwritten && again.shapes[0].made.len() == 0 && again.shapes[0].made_perhaps.len() == 0
+        assert again.shapes[0].has_unwritten_members
+    }
+}
