@@ -1351,7 +1351,7 @@ command line and a file outside the repository may set it over.
 
 | Case | What is told |
 |---|---|
-| A key of a `.yml`, `.yaml` or `.properties` file that holds `spring.config.activate.on-profile` or `spring.profiles` anywhere | Spring: candidate, as is every key of that file |
+| A key of a `.yml`, `.yaml` or `.properties` file that holds `spring.config.activate.on-profile`, `spring.config.activate.on-cloud-platform` or `spring.profiles` anywhere | Spring: candidate, as is every key of that file |
 | Spring: a key of a set of tests, read from another set of a module that has several | Candidate |
 | One key of the name in the product's settings of every module, in the reader's own module, under `src/main/resources` or `src/<name>Main/resources`, for a test also under its set of tests (also `config/` there for Spring, `META-INF/` for `microprofile-config`), written as the code writes it, in a file of no profile | Exact |
 | The same name in several places: profile files, `.properties` and YAML, `%dev.`, twice in one file | Each is candidate |
@@ -1367,33 +1367,32 @@ command line and a file outside the repository may set it over.
 | No key of the name | Unresolved, with the name: not found |
 | More than 8 keys, or more than 256 of one name in the whole repository | Unresolved: too many |
 
-A module is an application where its main code (`src/main` or `src/<name>Main`) has a `main` that a program can start
+Aleph does not follow the build files' dependencies, so it cannot tell which module sits on which. Instead it takes a
+module for an application where its main code (`src/main` or `src/<name>Main`) has a `main` that a program can start
 with: `public static void main(String[])`, one without parameters that is not private, or Kotlin's at the top of a file.
 That is a guess. A tool's `main` beside a library's code makes it pass for an application, so that a link is exact
 where another module's file is read instead; an application that a server or a framework starts without one gets
-candidates where exact would be right. So Aleph does not follow the build files' dependencies, so it
-cannot tell which module sits on which. Quarkus and SmallRye Config read every file of a name on the class path
+candidates where exact would be right. Quarkus and SmallRye Config read every file of a name on the class path
 (`PropertiesConfigSourceLoader.inClassPath`, SmallRye Config 3.10.2), so for MicroProfile none hides another.
 
 **What a class binds.** `@ConfigurationProperties` and `@ConfigMapping` give one link for each key and member, not one
 link from the class to everything below the prefix: the member is where the value is used. A link is as sure as the
 key, and only a candidate where it is not sure that the member is given a value.
 
-- Spring, **sure in three forms only**. The annotation stands on the type itself; the type extends and implements
-  nothing; the only other annotations on it are `@Validated`, `@EnableConfigurationProperties`, `@Deprecated`,
-  `@SuppressWarnings`, `@FunctionalInterface`, and Kotlin's `@Deprecated`, `@Suppress` and `@OptIn`; and nothing in it
-  is marked `@ConstructorBinding`, `@Autowired` or `@Inject`. A nested type has to be so too, else the link is possible
-  from that level on. The forms:
-  1. a record with no written constructor but a compact one: its components;
-  2. a Kotlin class whose only constructor is that of its head, with parameters: the parameters, under their names or
-     `@Name`'s, and not what its body declares;
-  3. a Java class with no written constructor or only one without parameters: a field with a written, public,
-     non-static `setX` of one parameter whose name is the field's; the same for a Kotlin class without constructor
-     parameters and a public `var` with a public setter, whose name does not start with `is` and a capital.
-- Spring, **everything else that may be bound is possible**: the parameters of any constructor, a field with a setter
-  that is not public or with none, what Lombok writes (under the field's name and the setter's where they differ),
-  what is only read and holds more, a setter with no field, a Kotlin property of an unwritten type, a Kotlin `isX`
-  under `is-x` and `x`. So a `@Component`, a `@ConditionalOnProperty` class or a Lombok class gives no sure link.
+- Spring, **exact only for what a record or a Kotlin head is passed**. All of this has to hold:
+  - the annotation stands on the type itself, and the type is a record with no written constructor but a compact one,
+    or a Kotlin class whose only constructor is that of its head, with parameters;
+  - the type is not private and not inner, and extends and implements nothing; the only other annotations on it are
+    `@Validated`, `@EnableConfigurationProperties`, `@Deprecated`, `@SuppressWarnings`, `@FunctionalInterface`, and
+    Kotlin's `@Deprecated`, `@Suppress` and `@OptIn`; and nothing in it is marked `@ConstructorBinding`, `@Autowired`
+    or `@Inject`;
+  - the key is the prefix plus the name of one component or head parameter, or `@Name`'s, with nothing below it, a list
+    index neither; and the body of a Kotlin class has no other property of that name.
+- Spring, **everything else that may be bound is possible**: whatever a setter sets, every key reached through a nested
+  type, a map, a collection or an `Optional`, the parameters of any other constructor, what the body of a type declares,
+  what Lombok writes (under the field's name and the setter's where they differ), what is only read and holds more, a
+  Kotlin property of an unwritten type, a Kotlin `isX` under `is-x` and `x`. So a `@Component`, a class of setters and a
+  Lombok class give no exact link.
 - Spring, **left out** is only what the written code shows nothing to bind: what the constructor of a scanned component
   takes, a field whose written setter is private, protected or abstract, a Kotlin `private`, `internal` or
   `private set` property and a `val` of a written type that holds no more.
@@ -1410,7 +1409,8 @@ key, and only a candidate where it is not sure that the member is given a value.
   prefix, nothing.
 
 **Bounds**, for each framework and file: at most 5,000 rows and 200,000 steps, and 1,000 names below one prefix for
-one binding, of at most 4,000 keys that the reader can see. Past one the framework stops, and the revision counts it
+one binding, of at most 4,000 keys that the reader can see. Each key walked below a prefix is a step, also one that the
+reader cannot see, and the walk ends where the steps do. Past one the framework stops, and the revision counts it
 (`notes`, `SETTINGS_READS_CUT`). Neither the file nor the count is served by the API, so the user does not see it.
 
 **Not followed**: `env.getProperty(..)`, `ConfigProvider`, Ktor's `environment.config.property(..)`, a constant in place

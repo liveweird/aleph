@@ -108,7 +108,7 @@ describe("Measures of an element", () => {
     expect(part("Fan-in and fan-out")).toHaveTextContent(
       "Counted among types, and functions and values that stand in no type.",
     );
-    expect(screen.getByText("References written inside it that stayed unresolved: 6. It may use more than shown.")).toBeInTheDocument();
+    expect(screen.getByText("References, and names a framework looked for, that stayed unresolved inside it: 6. It may use more than shown.")).toBeInTheDocument();
     expect(screen.getByText(/References of the whole index that stayed unresolved: 12%\./)).toBeInTheDocument();
   });
 

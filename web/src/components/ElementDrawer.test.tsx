@@ -107,7 +107,7 @@ describe("Element drawer", () => {
 
     await user.click(within(drawer).getByRole("tab", { name: "Unresolved" }));
     expect(await within(drawer).findByText(/Not known: the references/)).toBeInTheDocument();
-    expect(within(drawer).queryByText(/No reference inside it stayed unresolved/)).not.toBeInTheDocument();
+    expect(within(drawer).queryByText(/Nothing inside it stayed unresolved/)).not.toBeInTheDocument();
 
     await user.click(within(drawer).getByRole("tab", { name: "Contains" }));
     const contains = await within(drawer).findByRole("list", { name: "Contains" });

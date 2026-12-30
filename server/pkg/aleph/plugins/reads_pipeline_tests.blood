@@ -118,8 +118,8 @@ test "the annotations of Java read the settings they name" {
         assert rows_from(rows, "cased") == []
         assert unfound.contains("cased app.quarkus.Only NotFound")
         assert rows_from(rows, "Reads") == ["Reads app.feature.on Exact @ConditionalOnProperty", "Reads app.url Exact @Value"]
-        assert rows_from(rows, "host") == ["host app.mail.host Exact @ConfigurationProperties"]
-        assert rows_from(rows, "maxSize") == ["maxSize app.mail.max-size Exact @ConfigurationProperties"]
+        assert rows_from(rows, "host") == ["host app.mail.host Candidate @ConfigurationProperties"]
+        assert rows_from(rows, "maxSize") == ["maxSize app.mail.max-size Candidate @ConfigurationProperties"]
         // Nothing sets it, so it may not be bound.
         assert rows_from(rows, "kept") == ["kept app.mail.kept Candidate @ConfigurationProperties"]
         // What is only read, and a setter with no field, are none of the forms that are sure.
@@ -210,8 +210,8 @@ priv fn readers(found: std.BTreeMap<str, Vec<str>>, key: str) -> str {
 test "a type written in another is followed to the one that the name means, not to the first of its name" {
     provide { std.sys.SystemFs } {
         let found = reads_bind("java", "java")?
-        assert readers(found, "nest.http.timeout.connect") == "bind.Nest.Http.Timeout.connect Exact"
-        assert readers(found, "nest.db.timeout.connect") == "bind.Nest.Db.Timeout.connect Exact"
+        assert readers(found, "nest.http.timeout.connect") == "bind.Nest.Http.Timeout.connect Candidate"
+        assert readers(found, "nest.db.timeout.connect") == "bind.Nest.Db.Timeout.connect Candidate"
     }
 }
 
@@ -242,7 +242,7 @@ test "a setter that is closed to the binder sets nothing, and only a map of the 
         let found = reads_bind("java", "java")?
         assert readers(found, "closed.hidden") == "" && readers(found, "closed.guarded") == ""
         assert readers(found, "closed.later") == ""
-        assert readers(found, "closed.open") == "bind.Closed.open Exact"
+        assert readers(found, "closed.open") == "bind.Closed.open Candidate"
         assert readers(found, "closed.tags.a") == "bind.Closed.tags Candidate"
         assert readers(found, "closed.queue.size") == "bind.Closed.WaitMap.size Candidate"
         // What a method of the factory makes is not looked into.
@@ -276,11 +276,11 @@ test "in Kotlin too: components by setters, the head's constructor, and only ope
         // With the head's constructor alone it is sure, and what the body declares is not bound.
         assert readers(found, "khead.import") == "bindk.KHead.imported Exact"
         assert readers(found, "khead.other") == "bindk.KHead.other Exact"
-        assert readers(found, "khead.late") == ""
-        assert readers(found, "kvar.open") == "bindk.KVars.open Exact"
+        assert readers(found, "khead.late") == "bindk.KHead.late Candidate"
+        assert readers(found, "kvar.open") == "bindk.KVars.open Candidate"
         assert readers(found, "kvar.hidden") == "" && readers(found, "kvar.guarded") == ""
         assert readers(found, "kvar.inside") == ""
-        assert readers(found, "kvar.tags.a") == "bindk.KVars.tags Exact"
+        assert readers(found, "kvar.tags.a") == "bindk.KVars.tags Candidate"
         // Without a name, a field makes one; a parameter of the head's constructor has none.
         assert readers(found, "bindk.KUnnamed.body") == "bindk.KUnnamed.body Exact"
         assert readers(found, "bindk.KUnnamed.head") == ""
@@ -292,10 +292,10 @@ test "in Kotlin too: components by setters, the head's constructor, and only ope
     }
 }
 
-test "a record with no written constructor, and a class that sets through its own public setters, are bound for sure" {
+test "only a record's component and a Kotlin head's parameter are bound for sure, and by their own key alone" {
     provide { std.sys.SystemFs } {
         let found = reads_bind("java", "java")?
-        assert readers(found, "plain.url") == "bind.Plain.url Exact"
+        assert readers(found, "plain.url") == "bind.Plain.url Candidate"
         assert readers(found, "compact.name") == "bind.Compact.name Exact"
         // No setter of its name: the setter makes another name of it.
         assert readers(found, "plain.other") == "bind.Plain.other Candidate"
@@ -329,9 +329,54 @@ test "what Lombok writes, a mark of the binder or of injection, and a container'
 test "a Kotlin property named `isX` is possibly bound under both names, and another for sure" {
     provide { std.sys.SystemFs } {
         let found = reads_bind("kotlin", "kt")?
-        assert readers(found, "kplain.url") == "bindk.KPlain.url Exact"
+        assert readers(found, "kplain.url") == "bindk.KPlain.url Candidate"
         assert readers(found, "kplain.is-active") == "bindk.KPlain.isActive Candidate"
         assert readers(found, "kplain.active") == "bindk.KPlain.isActive Candidate"
+    }
+}
+
+test "what a setter sets, and what stands in a type, a map, a list or an `Optional`, is bound as possible" {
+    provide { std.sys.SystemFs } {
+        let found = reads_bind("java", "java")?
+        assert readers(found, "compact.name") == "bind.Compact.name Exact"
+        assert readers(found, "rec.import") == "bind.Rec.imported Exact"
+        assert readers(found, "opt.tags") == "bind.Optionals.tags Exact"
+        for case in [
+            ("types.url", "OtherType.url"), ("over.size", "Overloaded.size"), ("plain.url", "Plain.url"),
+            ("secret.name", "Holder.Secret.name"), ("opt.server.host", "Optionals.Server.host"),
+            ("opt.direct.host", "Optionals.Server.host"), ("opt.tags.a", "Optionals.tags"),
+            ("opt.names[0]", "Optionals.names"),
+        ] {
+            assert readers(found, case.0) == "bind.${case.1} Candidate"
+        }
+    }
+}
+
+test "in Kotlin too: a body property is not sure to be bound, nor a private or an inner class" {
+    provide { std.sys.SystemFs } {
+        let found = reads_bind("kotlin", "kt")?
+        assert readers(found, "khead.import") == "bindk.KHead.imported Exact"
+        assert readers(found, "khead.other") == "bindk.KHead.other Exact"
+        // The parameter is followed, and the property of its name is not the source.
+        assert readers(found, "kshadow.url") == "bindk.KShadow Candidate"
+        // What the body of a head's class declares may be set by its setter.
+        assert readers(found, "knest.pool.size") == "bindk.KNest.Pool.size Candidate"
+        assert readers(found, "knest.pool.name") == "bindk.KNest.Pool.name Candidate"
+        assert readers(found, "kprivate.name") == "bindk.KHolder.Secret.name Candidate"
+        assert readers(found, "kinner.name") == "bindk.KHolder.Inner.name Candidate"
+        assert readers(found, "kfield.flat") == "bindk.KFields.flat Candidate"
+        assert readers(found, "kfield.wait") == "bindk.KFields.wait Candidate"
+    }
+}
+
+test "a file that a document reads only on one cloud platform makes its keys possible" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let files: Vec<aleph.core.FileFacts> = []
+        files.push(jvm_file(mut tools, "java", "reads_bind.java", "app/src/main/java/reads_bind.java")?.facts.clone())
+        files.push(settings_read(mut tools, "reads_cloud", "$READS_MAIN/application.properties")?.facts.clone())
+        let (rows, _) = reads_named(files, true)
+        assert rows.contains("bind.Compact.name compact.name Candidate @ConfigurationProperties")
     }
 }
 

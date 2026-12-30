@@ -59,25 +59,6 @@ priv fn element_of(declarations: [u64], file: u64, at: Option<u64>) -> u64 {
     if d < declarations.len() { declarations[d] } else { file }
 }
 
-/// The properties that the head of a Kotlin class writes: each has the name of a parameter of the
-/// constructor there, and is declared before that constructor ends.
-priv fn from_heads(facts: aleph.core.FileFacts) -> std.BTreeSet<u64> {
-    let ends: std.BTreeMap<str, u64> = std.BTreeMap.new()
-    for i in 0..facts.declarations.len() {
-        if i >= facts.shapes.len() || !facts.shapes[i].is_primary { continue }
-        let .Some(owner) = facts.declarations[i].parent else { continue }
-        for p in facts.shapes[i].parameters { ends.insert("$owner ${p.name}", facts.declarations[i].line_end) }
-    }
-    let out: std.BTreeSet<u64> = std.BTreeSet.new()
-    for i in 0..facts.declarations.len() {
-        if facts.declarations[i].kind != "kotlin.property" { continue }
-        let .Some(owner) = facts.declarations[i].parent else { continue }
-        let .Some(end) = ends.get_cloned("$owner ${facts.declarations[i].name}") else { continue }
-        if facts.declarations[i].line_start <= end { let _ = out.insert(i) }
-    }
-    out
-}
-
 /// The name MicroProfile gives a field that `@ConfigProperty` gives none: the full name of its class,
 /// a dot and its own. Empty for what is no field of a class.
 priv fn made_name(facts: aleph.core.FileFacts, heads: std.BTreeSet<u64>, at: u64) -> str {
@@ -142,7 +123,8 @@ priv fn MicroProfile.bound(
     let takes_over = at < facts.shapes.len() && facts.shapes[at].supertypes.len() > 0
     let skip = aleph.framework.settings.parts(mapping.prefix).len()
     if !rows.step(0) { return }
-    let below = m.settings.below(mapping.prefix, .Same, element_of(declarations, file, .Some(at)))
+    let reader = element_of(declarations, file, .Some(at))
+    let below = m.settings.below(mapping.prefix, .Same, reader, rows.left())
     if !rows.step(below.walked) { return }
     if below.more { rows.cut() }
     for name in below.names {
@@ -207,7 +189,7 @@ pub fn MicroProfile.derive(
     let rows = aleph.framework.settings.Rows.new(READS_SETTING)
     let marks = Marks { renamed: std.BTreeMap.new(), lifted: std.BTreeSet.new() }
     let mappings: Vec<Mapping> = []
-    let heads = from_heads(facts)
+    let heads = aleph.framework.settings.from_heads(facts)
     for annotation in facts.annotations {
         let .Some(one) = seen.get_cloned(annotation.reference) else { continue }
         if annotation.reference >= facts.references.len() { continue }

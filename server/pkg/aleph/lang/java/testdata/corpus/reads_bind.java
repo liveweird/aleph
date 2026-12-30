@@ -1,7 +1,9 @@
 package bind;
 
 import java.time.Clock;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import jakarta.annotation.ManagedBean;
 import jakarta.inject.Inject;
 import lombok.AccessLevel;
@@ -330,5 +332,38 @@ class Autow {
     private String key;
 
     Autow(String key) {
+    }
+}
+
+// What Spring binds in another way than the text of a setter class or of a nested type says.
+
+@ConfigurationProperties("types")
+class OtherType {
+    private String url;
+
+    public void setUrl(int url) {
+    }
+}
+
+@ConfigurationProperties("over")
+class Overloaded {
+    private int size;
+
+    public void setSize(int size) {
+    }
+
+    public void setSize(String size) {
+    }
+}
+
+class Holder {
+    @ConfigurationProperties("secret")
+    private record Secret(String name) {
+    }
+}
+
+@ConfigurationProperties("opt")
+record Optionals(Optional<Server> server, Server direct, Map<String, String> tags, List<String> names) {
+    record Server(String host) {
     }
 }

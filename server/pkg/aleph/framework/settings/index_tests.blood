@@ -67,7 +67,7 @@ priv fn index_read(w: World, one_per_name: bool) -> Index {
         stems: ["application", "application-*", "bootstrap"],
         folders: [["", "config"], ["", "config"], ["", "config"]], profiled: true,
         extras: ["application-*", "bootstrap"], one_per_name,
-        conditions: ["spring.config.activate.onprofile", "spring.profiles"],
+        conditions: ["spring.config.activate.onprofile", "spring.config.activate.oncloudplatform", "spring.profiles"],
     })
     index.prepare(module_kinds().view_of(), w.elements.view_of())
     index
@@ -108,9 +108,9 @@ test "one key, in the reader's module, where the framework reads it, is sure" {
     assert said(index.find("c.maxSize", .Relaxed, code)) == "3 Exact"
     assert said(index.find("c.maxSize", .Alike, code)) == "3 Candidate"
     assert said(index.find("c.maxSize", .Same, code)) == "NotFound"
-    assert index.below("c", .Relaxed, 0).names == ["c.max-size"]
-    assert index.below("C", .Same, 0).names == []
-    assert index.below("", .Same, 0).names.len() == 5
+    assert index.below("c", .Relaxed, 0, 100_000).names == ["c.max-size"]
+    assert index.below("C", .Same, 0, 100_000).names == []
+    assert index.below("", .Same, 0, 100_000).names.len() == 5
 }
 
 test "a key of another source set than the product's is no sure one" {
@@ -226,8 +226,8 @@ test "two spellings of one name are one name below a prefix, and each keeps its 
     let _ = w.file(app, "app/src/main/resources/application.properties", ["a.max-size"])
     let _ = w.file(app, "app/src/main/resources/application-dev.properties", ["a.maxSize"])
     let index = index_of(w)
-    assert index.below("a", .Relaxed, 0).names.len() == 1
-    assert index.below("a", .Same, 0).names == ["a.max-size", "a.maxSize"]
+    assert index.below("a", .Relaxed, 0, 100_000).names.len() == 1
+    assert index.below("a", .Same, 0, 100_000).names == ["a.max-size", "a.maxSize"]
 }
 
 test "a name with more keys than are looked at, and a prefix with more names than one binding takes, stop" {
@@ -241,9 +241,9 @@ test "a name with more keys than are looked at, and a prefix with more names tha
     let code = w.code(app, false)
     let index = index_of(w)
     assert said(index.find("same.key", .Alike, code)) == "TooMany"
-    let below = index.below("p", .Same, 0)
+    let below = index.below("p", .Same, 0, 100_000)
     assert below.more && below.names.len() == 1_000
-    assert !index.below("a", .Same, 0).more
+    assert !index.below("a", .Same, 0, 100_000).more
 }
 
 test "what a program starts with is looked for in the main code of a module, by its signature" {
@@ -279,7 +279,10 @@ test "a key of one set of tests is sure only for a reader of that set, where a m
 }
 
 test "every key of a file that says when a document of it is read is only possible" {
-    for condition in ["spring.config.activate.on-profile", "spring.profiles", "spring.config.activate.onProfile"] {
+    for condition in [
+        "spring.config.activate.on-profile", "spring.profiles", "spring.config.activate.onProfile",
+        "spring.config.activate.on-cloud-platform",
+    ] {
         let w = World { elements: [] }
         let module = w.module("m")
         let _ = w.file(module, "m/src/main/resources/application.yml", ["a.b", condition.clone()])
@@ -297,6 +300,9 @@ test "the keys of another module's tests take no place in what a binding walks" 
     let _ = w.file(other, "n/src/test/resources/application.properties", many.view_of())
     let _ = w.file(module, "m/src/main/resources/application.properties", ["p.z"])
     let code = w.code(module, false)
-    let below = index_of(w).below("p", .Relaxed, code)
+    let below = index_of(w).below("p", .Relaxed, code, 100_000)
     assert below.names == ["p.z"] && !below.more
+    // With fewer steps left than there are keys, no more are walked than that, seen or not.
+    let few = index_of(w).below("p", .Relaxed, code, 100)
+    assert few.walked == 101 && few.more && few.names.len() == 0
 }

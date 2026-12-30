@@ -50,3 +50,32 @@ class KPlain {
 class KHead(@Name("import") val imported: String, val other: String) {
     var late: String = ""
 }
+
+@ConfigurationProperties("kshadow")
+class KShadow(url: String) {
+    val url: String = url
+}
+
+@ConfigurationProperties("knest")
+class KNest {
+    var pool: Pool = Pool()
+
+    class Pool(var size: Int = 1) {
+        var name: String = ""
+    }
+}
+
+class KHolder {
+    @ConfigurationProperties("kprivate")
+    private class Secret(val name: String)
+
+    @ConfigurationProperties("kinner")
+    inner class Inner(val name: String)
+}
+
+@ConfigurationProperties("kfield")
+class KFields {
+    @JvmField
+    var flat: String = ""
+    var wait: kotlin.time.Duration = kotlin.time.Duration.ZERO
+}
