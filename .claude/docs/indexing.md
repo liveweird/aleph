@@ -454,6 +454,30 @@ beside an overload for `Object`; it is in the backlog.
 Flow a few candidates became exact, in functions passed to a contract of the repository. In the project of both languages 366
 of the 385 edges are exact.
 
+## What Lombok writes (2026-12-30)
+
+**Against javac with Lombok on.** Conductor (261 files import Lombok) and GeoPulse (824) were compiled with Lombok 1.18.48 on
+the processor path, in a container without a network. For a member that Lombok made, the field that its body reads or assigns
+is what `javac` says is meant, so no rule of Aleph takes part in the answer.
+
+| Calls of a member that Lombok wrote | Conductor | Exact before | after | GeoPulse | Exact before | after |
+|---|---|---|---|---|---|---|
+| Getters | 4,561 | 0 | 98.8% | 13,440 | 0 | 98.9% |
+| Setters | 1,951 | 0 | 99.7% | 4,154 | 0 | 92.6% |
+
+What stays possible are setters of classes that extend one from outside (`PanacheEntityBase`), which may have an overload of its
+own. Calls with an unknown receiver went from 26,455 to 25,113 in Conductor and from 33,622 to 29,138 in GeoPulse. Two files of
+Conductor on which `javac` fails were left out.
+
+**No exact link is known to be wrong.** The comparison disputes one more place than before: a getter on a value whose type
+`javac` cannot tell without a library. Aleph is right there.
+
+**What did not change.** The elements of both projects are the same. In the eight other projects, which do not use Lombok, every
+row of elements, dependencies and unresolved names is.
+
+**The rules** were read off what Lombok made of some 90 small classes. They show things its documentation does not say, such as
+that a written `getIsDone()` keeps `isDone()` from being made and `getName(int, int...)` keeps nothing.
+
 ## The history of real projects (2026-12-27)
 
 A copy of a database with the three projects in it, upgraded and indexed twice in a Compose stack of its own (release

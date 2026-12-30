@@ -693,13 +693,16 @@ without Lombok, and Kotlin, get the rows they got before. A link through such a 
 | Any other annotation of Lombok on the type or a member, and any argument that is not known | Nothing of the type is followed |
 
 Nothing is followed either for a type written inside a method, for a file the grammar did not take whole, for a record
-with annotations for accessors, where the first letter that decides a name is not of ASCII, or past `MAX_MADE` members.
+with annotations for accessors, where the first letter that decides a name is not of ASCII, inside a type with
+`@Accessors`, which holds for every type in it, or past `MAX_MADE` members, 512 fields or 32 annotations of one declaration.
+
+Where a file imports `lombok.*`, an annotation is Lombok's by its name, as Lombok itself takes it: also where the package has
+a type of that name, but not where the file declares one at its top. Where it declares one inside another type, nothing is
+followed.
 
 **`lombok.config`** (`unsettled_folders`, `forget_made`). A file that sets anything but what is known to change no member,
 or that imports another, or that could not be read (a link, too large) takes all of this back for its folder and all
-below. Not seen are a configuration above the root of the repository and one that the build writes. Also not told apart
-is an annotation of the repository that has the name of one of Lombok, stands in the package of the file and is meant
-where the file imports `lombok.*`.
+below. Not seen are a configuration above the root of the repository and one that the build writes.
 
 **Protected.** A constructor marked so is seen from its package, from `super(..)` and from `new T(..) {}`, and by no other
 `new`. A member that is not static is seen from another package only through a value of the class of the place or one below.
