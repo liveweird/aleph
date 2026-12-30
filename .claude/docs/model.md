@@ -48,6 +48,13 @@ tests of other modules, belong to a longer prefix or are read by a condition, or
 class is bound and on the same name in two spellings changed none of the 524 links and none of their certainties: the
 ten projects have no case of them. What they guard against is in the tests.
 
+**Endpoints, measured** on the same ten projects (2026-12-30): 1,072, on 1,039 handlers: Conductor 198, GeoPulse 366,
+Komga 252, Apollo 236, Spring PetClinic 17, Quarkus Super Heroes 3, and none in the other four, whose routes are Ktor's
+or GraphQL. PetClinic was built and started, and its `/actuator/mappings` lists the same 17 methods, paths and handlers,
+and four more that Spring Boot brings itself. 204 of the 1,072 have a part that is not read (`…`): 111 of Conductor and
+60 of GeoPulse, nearly all because the class's path is a constant, and 14 because a type above the class may bring one. No dependency, unresolved name or other element of the
+ten changed.
+
 Measured on the 55 `.properties` settings files of five projects (2026-12-30): 1,436 keys, all written with `=`, one on
 a continued line. Aleph lists the same keys as `java.util.Properties`.
 
@@ -407,6 +414,8 @@ or the file itself. They roll up through the containers like any other measure. 
 - **Where the beginning is not known, nothing is measured.** That is so for what was written inside a merge, for what was
   added or renamed on one branch while the other renamed the file, and for what is in a file of which an old version could
   not be read. A count from the middle on would look like a whole one.
+- **What a framework made of a declaration**, such as an endpoint, is written there and nowhere else. Its counts are those
+  of the declaration said again, and what holds the two counts them once. It has no complexity, no fan and no hotspot.
 - **Change frequency:** the commits that changed it. A type, a file or a package counts distinct commits, not the sum of
   its functions.
 - **Recent change frequency:** the same with each commit weighted by its age, halved every 90 days and counted back from

@@ -342,6 +342,20 @@ describe("Changes of an element in a period", () => {
     );
   });
 
+  test("says of what a framework made of a function that the function has the numbers", () => {
+    render({
+      kind: "spring.endpoint",
+      category: "CALLABLE",
+      evidence: "@RestController, @GetMapping",
+      measures: detailMeasures({ complexity: undefined, fan: undefined }),
+    });
+
+    expect(screen.getByText(/are measured on the function around it/)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Fan-in and fan-out" })).not.toBeInTheDocument();
+    expect(screen.queryByText("not measured")).not.toBeInTheDocument();
+    expect(part("Changes")).toHaveTextContent("Commits that changed its code");
+  });
+
   test("says of a settings file that every change of it counts, and where it was read in part", () => {
     render({
       kind: "appsettings.file",

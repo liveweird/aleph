@@ -537,7 +537,7 @@ describe("Elements page", () => {
     expect(
       screen.getByText(/^Functions, constructors and initialisers written by hand, by cognitive score/),
     ).toBeInTheDocument();
-    expect(screen.getByText("Only functions are listed, without test code.")).toBeInTheDocument();
+    expect(screen.getByText("Only functions and endpoints are listed, without test code.")).toBeInTheDocument();
     expect(screen.getByText("Generated and synthesized code is left out.")).toBeInTheDocument();
     expect(header("Cognitive")).toHaveAttribute("aria-sort", "descending");
   });

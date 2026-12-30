@@ -39,6 +39,9 @@ export const JOB_ERROR_LABELS: Record<IndexJobErrorCode, ParseKeys> = {
 /** The plugin that reads settings files, which leaves out what it does not understand, at times with all that follows. */
 export const SETTINGS_PLUGIN = "appsettings";
 
+/** A request that a framework hands to a function: each framework that serves some has a kind of this name. */
+export const isEndpointKind = (kind: string): boolean => kind.endsWith(".endpoint");
+
 export const isSettingsKind = (kind: string): boolean => kind.startsWith(`${SETTINGS_PLUGIN}.`);
 
 /** The word for a file's state. A settings file with lines that are no setting has no errors of syntax. */

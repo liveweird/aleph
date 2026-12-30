@@ -7,7 +7,7 @@ pub fn all() -> Vec<aleph.core.Plugin> {
     [
         aleph.lang.jvm.manifest(), aleph.lang.ecma.manifest(), aleph.lang.java.manifest(), aleph.lang.kotlin.manifest(),
         aleph.lang.typescript.manifest(), aleph.lang.appsettings.manifest(), aleph.framework.spring.manifest(),
-        aleph.framework.microprofile.manifest(),
+        aleph.framework.microprofile.manifest(), aleph.framework.jakarta.manifest(),
     ]
 }
 
@@ -18,11 +18,12 @@ priv enum Language { Java, Kotlin, TypeScript, AppSettings }
 
 /// The frameworks there is code for, in the same way.
 @derive(Eq, Show, Copy)
-priv enum Framework { Spring, MicroProfile }
+priv enum Framework { Spring, MicroProfile, Jakarta }
 
 priv fn framework_of(id: str) -> Option<Framework> {
     if id == "spring" { return .Some(.Spring) }
     if id == "microprofile" { return .Some(.MicroProfile) }
+    if id == "jakarta" { return .Some(.Jakarta) }
     .None
 }
 
@@ -234,6 +235,21 @@ impl Toolbox for Shipped {
         }
     }
 
+    fn leads(t: Self, facts: aleph.core.FileFacts) -> Vec<aleph.core.Lead> {
+        let out: Vec<aleph.core.Lead> = []
+        if facts.annotations.len() == 0 { return out }
+        let marks = aleph.framework.routes.Marks.of(facts)
+        for p in all() {
+            let .Some(known) = framework_of(p.id) else { continue }
+            match known {
+                .Spring => aleph.framework.spring.endpoint_leads(facts, marks, mut out),
+                .Jakarta => aleph.framework.jakarta.endpoint_leads(facts, marks, mut out),
+                .MicroProfile => {},
+            }
+        }
+        out
+    }
+
     fn assemble(
         mut t: Self, platform: str, move texts: Vec<ProjectText>, paths: [str], outlines: [aleph.core.FileFacts],
     ) -> aleph.core.Assembly {
@@ -298,6 +314,15 @@ impl Toolbox for Shipped {
         }
     }
 
+    fn meaning(mut t: Self, platform: str, at: u64, written: [str], within: Option<u64>) -> Option<str> {
+        let .Some(known) = platform_of(platform) else { return .None }
+        match known {
+            .Jvm => if t.jvm.len() == 0 { .None } else { t.jvm[0].meaning(at, written, within) },
+            // No framework reads its languages.
+            .Ecma => .None,
+        }
+    }
+
     fn resolve(mut t: Self, platform: str, at: u64, facts: aleph.core.FileFacts) -> aleph.core.FileResolution {
         let .Some(known) = platform_of(platform) else { return nothing_resolved(facts) }
         match known {
@@ -332,6 +357,7 @@ impl Toolbox for Shipped {
             match known {
                 .Spring => t.spring.prepare(all(), elements),
                 .MicroProfile => t.microprofile.prepare(all(), elements),
+                .Jakarta => {},
             }
         }
     }
@@ -346,6 +372,7 @@ impl Toolbox for Shipped {
             match known {
                 .Spring => t.spring.derive(facts, file, declarations, resolved, added, first, mut out),
                 .MicroProfile => t.microprofile.derive(facts, file, declarations, resolved, added, first, mut out),
+                .Jakarta => {},
             }
         }
         out

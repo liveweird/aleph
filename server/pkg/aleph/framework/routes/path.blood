@@ -1,0 +1,98 @@
+/// The path of an endpoint, from the texts its annotations are given. Only what names something is
+/// kept of them: the default of a placeholder and the pattern of a variable are left out, and a text
+/// that is no path is not kept at all. A default may be a password, and any text may be an address.
+namespace aleph.framework.routes
+
+/// Stands in a name for what is not read there, such as a constant.
+pub const UNREAD: str = "…"
+
+/// Where the brace that opens at `from` is closed.
+priv fn closing(bytes: [u8], from: u64) -> Option<u64> {
+    let open: u64 = 0
+    for i in from..bytes.len() {
+        if bytes[i] == '{' { open += 1 }
+        if bytes[i] != '}' { continue }
+        if open <= 1 { return .Some(i) }
+        open -= 1
+    }
+    .None
+}
+
+priv fn is_word(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c >= 128
+}
+
+/// The name between two braces, before the colon that a pattern or a default follows; none where it
+/// is no name. One that takes the rest of a path starts with `*`.
+priv fn name_between(bytes: [u8], from: u64, end: u64) -> Option<str> {
+    let stop = from
+    while stop < end && bytes[stop] != ':' { stop += 1 }
+    let first = from
+    while first < stop && bytes[first] == ' ' { first += 1 }
+    let last = stop
+    while last > first && bytes[last - 1] == ' ' { last -= 1 }
+    if last == first { return .None }
+    for i in first..last {
+        if !(is_word(bytes[i]) || (i == first && last - first > 1 && bytes[i] == '*')) { return .None }
+    }
+    .Some(std.text.from_utf8_lossy(bytes[first..last]))
+}
+
+/// What may stand in a path outside braces. `?`, `=` and `&` may not: they belong to a query.
+priv fn is_plain(c: u8) -> bool {
+    is_word(c) || c == '/' || c == '~' || c == '!' || c == '$' || c == '(' || c == ')' || c == '*' || c == '+'
+        || c == ',' || c == ';' || c == ':' || c == '@' || c == '%' || c == '\''
+}
+
+/// The path that a text writes; none where it writes something else, or something that is not read.
+pub fn path_of(text: str) -> Option<str> {
+    if text.contains("//") { return .None }
+    let bytes: [u8] = text
+    let out: Vec<u8> = []
+    // An `@` after a colon is how an address writes a password, which may hold a `/`.
+    let colon = false
+    let i: u64 = 0
+    while i < bytes.len() {
+        let c = bytes[i]
+        if c == '{' {
+            let .Some(end) = closing(bytes, i) else { return .None }
+            let .Some(name) = name_between(bytes, i + 1, end) else { return .None }
+            out.push('{')
+            let inner: [u8] = name
+            for b in inner { out.push(b) }
+            out.push('}')
+            i = end + 1
+            continue
+        }
+        if !is_plain(c) || (c == '@' && colon) { return .None }
+        if c == ':' { colon = true }
+        out.push(c)
+        i += 1
+    }
+    .Some(std.text.from_utf8_lossy(out.view_of()))
+}
+
+/// Two parts of a path as one, with one `/` between them and one at the start. A `*` that ends the first
+/// stands for what the second says, as in Spring.
+pub fn joined(first: str, second: str) -> str {
+    let out = ""
+    let before = first.clone()
+    if second != "" {
+        for wild in ["/**", "/*"] {
+            if before.ends_with(wild) {
+                before = before[0..before.len() - wild.len()].clone()
+                break
+            }
+        }
+    }
+    for part in [before, second.clone()] {
+        if part == "" { continue }
+        if out.ends_with("/") && part.starts_with("/") {
+            out.push(part[1..part.len()].clone())
+        } else {
+            if !out.ends_with("/") && !part.starts_with("/") { out.push("/") }
+            out.push(part)
+        }
+    }
+    if out == "" { "/" } else { out }
+}

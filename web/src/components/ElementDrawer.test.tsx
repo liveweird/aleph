@@ -275,6 +275,7 @@ describe("Element drawer", () => {
     }
     expect(within(drawer).getByText("Has syntax errors")).toBeInTheDocument();
     expect(within(drawer).getByText("Derived because").nextElementSibling).toHaveTextContent("@Component");
+    expect(within(drawer).getByText(/^A framework makes this of the function around it/)).toBeInTheDocument();
     expect(within(drawer).getByText("Not written in any file")).toBeInTheDocument();
   });
 

@@ -1,0 +1,39 @@
+namespace aleph.framework.routes
+
+priv fn shown(text: str) -> str { path_of(text) ?? "-" }
+
+test "a path is kept as it is written" {
+    for text in ["", "/", "/orders", "orders/", "/a/*/b", "/a/**", "/v1/items:batch", "/@me", "/a-b_c.d/~x", "/größe"] {
+        assert shown(text) == text
+    }
+}
+
+test "of a variable its name is kept and not its pattern" {
+    assert shown("/orders/{id}") == "/orders/{id}"
+    assert shown("/orders/{id:[0-9]{1,3}}/x") == "/orders/{id}/x"
+    assert shown("/files/{ path : .+ }") == "/files/{path}"
+    assert shown("/files/{*path}") == "/files/{*path}"
+}
+
+test "of a placeholder its key is kept and never its default" {
+    assert shown("${"$"}{api.base:/CANARY}/x") == "${"$"}{api.base}/x"
+    assert shown("${"$"}{api.${"$"}{CANARY}}/x") == "-"
+}
+
+test "what is no path is not kept" {
+    for text in [
+        "https://user:CANARY@host/x", "//host/x", "#{CANARY}", "/x?token=CANARY", "/a b", "/{", "/{}", "/{a b}", "/{*}",
+        "user:CANARY@host", "/a\\d", "/a\nb", "/x&y", "/x?CANARY", "admin:p/CANARY@host/x",
+    ] {
+        assert shown(text) == "-"
+    }
+}
+
+test "the parts of a path are joined by one slash" {
+    assert joined("", "") == "/"
+    assert joined("/a", "") == "/a" && joined("", "b") == "/b"
+    assert joined("a", "b") == "/a/b" && joined("/a/", "/b/") == "/a/b/"
+    assert joined("/a/*", "/b") == "/a/b" && joined("/a/**", "b") == "/a/b" && joined("/*", "/b") == "/b"
+    assert joined("/a/*", "") == "/a/*" && joined("/a*", "/b") == "/a*/b"
+    assert joined("/", "/b") == "/b" && joined("/a", UNREAD) == "/a/…"
+}

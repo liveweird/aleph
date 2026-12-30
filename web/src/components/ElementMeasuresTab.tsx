@@ -21,6 +21,7 @@ import {
   UNMEASURED_LABELS,
   unmeasured,
   holdsSettings,
+  isDerived,
   usedByFollowed,
   unreadFiles,
 } from "../utils/measures";
@@ -342,12 +343,18 @@ export default function ElementMeasuresTab({
           {t("measures.drawer.lowerBound", { value: formatCount(unread, i18n.resolvedLanguage) })}
         </Alert>
       )}
-      <Part order={partOrder} title={t("measures.drawer.complexity")}>
-        {measures?.complexity ? <Complexity element={element} complexity={measures.complexity} /> : missing}
-      </Part>
-      <Part order={partOrder} title={t("measures.fan.title")}>
-        {measures?.fan ? <Fan element={element} revision={revision} fan={measures.fan} /> : missing}
-      </Part>
+      {isDerived(element) ? (
+        <NotComputed>{t("measures.drawer.derived")}</NotComputed>
+      ) : (
+        <>
+          <Part order={partOrder} title={t("measures.drawer.complexity")}>
+            {measures?.complexity ? <Complexity element={element} complexity={measures.complexity} /> : missing}
+          </Part>
+          <Part order={partOrder} title={t("measures.fan.title")}>
+            {measures?.fan ? <Fan element={element} revision={revision} fan={measures.fan} /> : missing}
+          </Part>
+        </>
+      )}
       <Part order={partOrder} title={t("measures.changes.title")}>
         {measures?.changes ? (
           <Changes

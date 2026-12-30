@@ -381,7 +381,8 @@ does not count: containment is certain.
 **What "nothing calls it" finds (2026-12-28).** 1,182, 1,422 and 859 functions of the product in Toadie, Flow and Lettuce,
 and 74 to 82% of them are constructors and initialisers, since creating a type is stored on the type. `(f:kotlin.function)`
 leaves them out. Of 21 others looked up in the sources most are used: Ktor starts them from `application.yaml`, or a
-framework calls them. A call of an overloaded function counts for the type around it. So it is a list to start from, and
+framework calls them. `callable` takes in endpoints too, which nothing in the code calls; a kind of a language leaves them
+out. A call of an overloaded function counts for the type around it. So it is a list to start from, and
 not one of dead code.
 
 `measures` names the families read: `Complexity` (`cognitive`, `hotspot`), `Fan` (`fanIn`, `fanOut`), `Changes`

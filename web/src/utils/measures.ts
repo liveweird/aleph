@@ -34,6 +34,9 @@ export const usedByFollowed = ({ measures }: Pick<ElementSummary, "measures">): 
 /** A settings file or one of its keys: its history is that of its file as a whole. */
 export const holdsSettings = ({ kind }: Pick<ElementSummary, "kind">): boolean => kind.startsWith("appsettings.");
 
+/** Made by a framework of the declaration it sits in, such as an endpoint: it has no code, so the declaration has the numbers. */
+export const isDerived = ({ evidence }: Pick<ElementDetail, "evidence">): boolean => evidence !== undefined;
+
 const withoutGroup = (revision: Revision): Unmeasured =>
   noReferencesRead(revision) ? "NO_REFERENCES" : "NOT_MEASURED";
 

@@ -13,7 +13,7 @@ import {
   ORIGIN_LABELS,
   VISIBILITY_LABELS,
 } from "../utils/indexLabels";
-import { referencesKnown, usedByFollowed } from "../utils/measures";
+import { isDerived, referencesKnown, usedByFollowed } from "../utils/measures";
 import CertainCount from "./CertainCount";
 import CodeText, { CodeLines } from "./CodeText";
 import ElementMeasuresTab from "./ElementMeasuresTab";
@@ -164,7 +164,7 @@ function Summary({ element, revision, onOpenElement }: ViewProps) {
         ]}
       />
       <Text size="xs" c="dimmed">
-        {t("elements.drawer.countsHint")}
+        {t(isDerived(element) ? "elements.drawer.derivedHint" : "elements.drawer.countsHint")}
       </Text>
     </Stack>
   );
