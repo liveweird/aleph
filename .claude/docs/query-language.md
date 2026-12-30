@@ -81,7 +81,7 @@ dependency kind of a plugin. Both take any casing.
 | `kind`, `category`, `origin`, `visibility`, `abstractness` | text, the contract's words in lower case |
 | `external`, `test`, `static`, `mutable` | true or false |
 | `size`, `lines` | whole number: elements inside; lines from first to last |
-| `depIn`, `depOut`, `unresolved` | whole number: places (exact and container); references |
+| `depIn`, `depOut`, `unresolved` | whole number: places (exact and container); for `unresolved`, references and names that a framework did not find |
 | `cognitive`, `fanIn`, `fanOut`, `changes`, `reaching` | whole number |
 | `recentChanges`, `recentReaching` | decimal, as the page shows it |
 | `hotspot` | decimal, in per cent, 0 to 100, as the page shows it |

@@ -232,13 +232,35 @@ setting and nothing else of it ([plugins.md](plugins.md) "appsettings"). Of a YA
 itself where a key can stand, so that neither a grammar that recovers from an error nor a tool that a file has taken
 over makes a line of a value into a name. Each settings file is parsed in a run of its own, so that a tool that one
 file has taken over holds no bytes of another to write into the numbers of list entries. Every file named
-`application`, `application-*`, `bootstrap` or `microprofile-config` with one of the three extensions is read, in any
+`application`, `application-*`, `bootstrap`, `microprofile-config` or `microprofile-config-*` with one of the three extensions is read, in any
 folder, also an Argo CD or Helm `application.yaml`, a Kubernetes Secret or Rails' `config/application.yml`: the names
 of its keys are stored, its values never. The worker leaves no core file
 (`ulimits: core: 0`), and the parser gives up core dumps before it reads a file.
 
+**What an annotation is given** may hold a password too: the default of `${app.password:hunter2}`, an expression, a
+query. The owner's line: *"Names only: an endpoint's method and path, a bean or qualifier name, a settings key, a
+profile name. Never defaults, expressions, queries, or any settings value."* The readers of Java and Kotlin keep the
+texts in memory from the reading of a file to the end of its linking (`FileFacts.annotations`), and in no table. A
+text over 256 bytes is not copied, and what shows the facts shows no text. One function takes a placeholder apart and
+gives key names only (`framework/spring/placeholder.blood`): what follows the colon of a placeholder is passed over to
+find where it closes, and nothing is read from it or kept of it. A name that no file defines is stored only where it is
+written as a key is (letters of the usual scripts, digits, `.`, `-`, `_`, and no long run like a token), without what
+stands in brackets, which may be a key of a map and so a value. A framework's note has the form `@Name, @Name`, and
+the worker drops a row whose note is anything else; an element of a framework whose evidence is anything else is not
+made. A written type leaves out texts and what the parser could not read, so that a broken annotation puts none into a
+signature. No text of an annotation reaches a table, a line of the log, an error or an answer; a test indexes a
+repository whose defaults, expressions, queries and values hold a marker, in Java and in Kotlin, and looks for it in
+every table and in the log.
+
 What is left:
 
+- A key that is itself a secret, or a default written where a key belongs (`${hunter2}`), is a name and is stored as
+  one. So is the key of `${user:password}`: `user`.
+- A default after anything but a colon is part of the name: a program that sets another separator writes
+  `${pwd-hunter2}`, and `pwd-hunter2` is written as a key is. So is the shell's form `${PWD-hunter2}`. It is stored as
+  a name that no file defines.
+- A name that only code mentions is stored, where no settings file defines it: the owner's line names "a settings key"
+  among what may be stored (a default of Claude's in `decisions.md`, which the owner may change).
 - A part of a secret that is written as a setting is written is taken for a name and stored: the line after any setting
   whose value was broken over lines without the backslash, a pasted ini line, a key that holds a secret by design, a
   long stretch of letters with fewer than two digits. The cases are listed in `plugins.md`.

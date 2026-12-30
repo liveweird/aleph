@@ -1,0 +1,91 @@
+/// The methods of the types of one file that `@ConfigMapping` binds settings to: those that take
+/// nothing, each under the name that its type's naming gives it.
+namespace aleph.framework.microprofile
+
+/// What the annotations of a method say of its name.
+pub struct Marks {
+    /// The name that `@WithName` gives a method, by its declaration; none where it is not read.
+    pub renamed: std.BTreeMap<u64, Option<str>>,
+    /// The methods that `@WithParentName` puts at the level of their type.
+    pub lifted: std.BTreeSet<u64>,
+}
+
+/// Adds the members of the type `class`; `inside` are the declarations it directly holds.
+priv fn members_of_type(
+    facts: aleph.core.FileFacts, class: u64, inside: [u64], marks: Marks, naming: Naming,
+    mut out: Vec<aleph.framework.settings.Member>,
+) {
+    for i in inside {
+        if !is_getter(facts, i) { continue }
+        let method = facts.declarations[i].kind != "kotlin.property"
+        let type_ref = facts.shapes[i].result
+        // Sure is an interface's own method without a body. What a method does with its body, a
+        // property of Kotlin's, or a class, which SmallRye does not map, is not sure.
+        let interface = facts.declarations[class].kind == "java.interface"
+            || facts.declarations[class].kind == "kotlin.interface"
+        let sure = interface && method
+            && facts.declarations[i].properties.abstractness == .Some(aleph.core.Abstractness.Abstract)
+            && naming != .Unknown
+        if marks.lifted.contains(i) {
+            out.push(aleph.framework.settings.Member { owner: class, name: "", source: i, type_ref, sure: false, any: true })
+            continue
+        }
+        // A name that `@WithName` gives is taken as written; one that the naming makes, too, unless
+        // the naming is not told.
+        let renamed = marks.renamed.contains(i)
+        let name = written_as(facts.declarations[i].name, naming)
+        if renamed {
+            let .Some(written) = marks.renamed.get_cloned(i) ?? .None else { continue }
+            name = written.clone()
+        }
+        out.push(aleph.framework.settings.Member {
+            owner: class, name, source: i, type_ref, sure, loose: !renamed && naming == .Unknown,
+        })
+    }
+}
+
+/// Whether the declaration is a property, or a method that takes nothing.
+priv fn is_getter(facts: aleph.core.FileFacts, at: u64) -> bool {
+    let kind = facts.declarations[at].kind.clone()
+    let method = kind == "java.method" || kind == "kotlin.function"
+    if !(method || kind == "kotlin.property") || at >= facts.shapes.len() { return false }
+    !method || facts.shapes[at].parameters.len() == 0
+}
+
+/// The members of the type `root` and of the types of the file that it may hold; `inside` are the
+/// declarations each one directly holds. A type that has a mapping of its own, in `own`, is named as
+/// that says, any other as the type that holds it; one that two holders name in two ways is not told.
+pub fn mapped_members(
+    facts: aleph.core.FileFacts, types: aleph.framework.settings.Types, inside: std.BTreeMap<u64, Vec<u64>>,
+    marks: Marks, own: std.BTreeMap<u64, Naming>, root: u64,
+) -> Vec<aleph.framework.settings.Member> {
+    let named: std.BTreeMap<u64, Naming> = std.BTreeMap.new()
+    named.insert(root, own.get_cloned(root) ?? .Kebab)
+    let waiting: Vec<u64> = [root]
+    let at: u64 = 0
+    // A type is looked at once, and once more where its naming turns out to be two.
+    while at < waiting.len() {
+        let class = waiting[at]
+        at += 1
+        let naming = named.get_cloned(class) ?? .Unknown
+        for i in inside.get_cloned(class) ?? [] {
+            if !is_getter(facts, i) { continue }
+            let held = aleph.framework.settings.held(facts, facts.shapes[i].result)
+            let .Some(holds) = types.declared(held) else { continue }
+            let under = own.get_cloned(holds.declaration) ?? naming
+            let before = named.get_cloned(holds.declaration)
+            if before is .None {
+                named.insert(holds.declaration, under)
+                waiting.push(holds.declaration)
+            } else if before != .Some(under) && before != .Some(Naming.Unknown) {
+                named.insert(holds.declaration, .Unknown)
+                waiting.push(holds.declaration)
+            }
+        }
+    }
+    let out: Vec<aleph.framework.settings.Member> = []
+    for entry in named.entries_cloned() {
+        members_of_type(facts, entry.0, (inside.get_cloned(entry.0) ?? []).view_of(), marks, entry.1, mut out)
+    }
+    out
+}

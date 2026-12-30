@@ -6,8 +6,8 @@ two files that only put platforms together and say what one must answer (`plugin
 `plugins/toolbox.blood`): `server/scripts/check-core-neutral.sh`, part of `make lint`, fails when one of these does.
 Tests outside the core may.
 
-**Built**: the vocabulary and the rules that check it, the reader of the syntax stream, two platforms and four languages.
-Everything under "Planned" is a design, not code.
+**Built**: the vocabulary and the rules that check it, the reader of the syntax stream, two platforms, four languages and
+two frameworks. Everything under "Planned" is a design, not code.
 
 ## Roles
 
@@ -21,7 +21,9 @@ A language or a platform ends in one root; a framework may span several. Only a 
 
 Shipped: the platforms `jvm` and `ecma`, the languages `java` and `kotlin` on the first, and `typescript`, which is
 JavaScript too, on the second. `appsettings`, on `jvm`, reads the settings files of Spring and Quarkus: data, not code.
-Rust and Spring exist only as test data in `server/pkg/aleph/plugins`, so that the
+The frameworks `spring` and `microprofile` (which Quarkus reads its settings with), on `java`, `kotlin` and
+`appsettings`, tell which code reads which setting.
+Rust, and Spring as it is planned to be, exist as test data in `server/pkg/aleph/plugins`, so that the
 vocabulary is not fitted to the languages shipped.
 
 ## The declaration
@@ -57,10 +59,12 @@ does, but the two mean opposite things. There is nothing to read in data, so not
 
 - `files.references_read` is true for its files, so no page says that their dependencies were not read, and the worker
   does not read them a second time.
-- An element that holds only data depends on nothing: its `fan_out` is 0. Who uses it is not known: `fan_in` is NULL,
-  and the API gives `fanOut` without `fanIn`, from which the web app says "not followed" where a count of 0 would read as
-  "nothing uses it". This holds for a package or module that holds only data too.
-- Its history is that of whole files, and a pair of it with code that changes with it "cannot be told" apart.
+- An element that holds only data depends on nothing: its `fan_out` is 0. Who uses it is followed only in part, by the
+  frameworks: `fan_in` is there where something was found to use it and is NULL otherwise, and the API then gives
+  `fanOut` without `fanIn`, from which the web app says "none found" where a count of 0 would read as "nothing uses
+  it". This holds for a package or module that holds only data too.
+- Its history is that of whole files. A pair of it with code that changes with it is told where a read was found between
+  them, and "cannot be told" where none was.
 - A data file that is no test makes no product code of a module whose code is all test code.
 - The JVM platform puts such a file under `src/<name>/resources` into the source set `<name>`.
 
@@ -374,7 +378,10 @@ what a framework puts in one. `size` counts no element of a framework, so it is 
 
 ### A framework and the numbering
 
-No framework is built; this is the contract for the first one, with Spring as the example. It rests on one rule that
+The frameworks that are built derive dependencies and no element, so of the table below they use steps 4 to 7:
+`Toolbox.prepare` takes the elements once they are numbered, and `Toolbox.derive` is called for each file in pass 2,
+after its names are resolved. It is given the file's `FileFacts` and its resolution. The rows of the elements are the
+contract for the first framework that derives one, with Spring as the example. It rests on one rule that
 already holds: **a platform's ids are its own**. Its resolver links by the numbers it was built over, and `join`
 translates every link into the revision's numbers. So the numbering may move without any platform noticing.
 
@@ -401,11 +408,18 @@ file, or a pair that both the code and the framework join is counted twice.
   may be added with the outside ones, at any time.
 - A resolver never links to a framework's element, because no name in the code means one. So a platform's numbers need
   no place for them.
-- **What it costs today: nothing.** Without a framework there are no notes, no third reading and no element added, and
-  `join` moves a platform's numbers by an offset as it does now. With the first one, step 4 goes between `assemble` and
-  the numbering, the numbering hands out its permutation, and the offset becomes a lookup in it.
-- Missing for Spring: `FileFacts` does not keep the constant arguments of an annotation or a call, which an endpoint's
-  path and a property's key are written as.
+- **What it costs today: no element.** No framework adds one yet, so `join` moves a platform's numbers by an offset.
+  With the first one that does, step 4 goes between `assemble` and the numbering, the numbering hands out its
+  permutation, and the offset becomes a lookup in it.
+- **What an annotation is given** is in `FileFacts.annotations` for Java and Kotlin: for each value its name and, per
+  item, a literal text, a written name such as a constant's or an enum's, or nothing. At most 32 annotations on one
+  declaration (those of a function's parameters count to the function): the ones past 32 are not told, and nothing
+  says so. 16 values each, 16 items each and 256 bytes of text each; what is over says that it was cut. A Java text
+  block and a text put together are not read. Like the references they are dropped after the file is linked, and are
+  in no table. Constant arguments of a call are still not kept, which an endpoint's path in Ktor is written as.
+- A framework's note on a row is only names of annotations, written `@A, @B` (`names_only`). The worker drops a row
+  with another note; an element with other evidence is left out before anything numbers by it, with all inside it, and
+  `check_revision` refuses one that is there all the same.
 
 ### Text in rows
 
@@ -1137,7 +1151,7 @@ statements before `super(..)` or `this(..)`, `import module`, and an annotation 
 ### `appsettings`: language, shipped, builds on `jvm`
 
 The settings files that Spring, Quarkus and MicroProfile read by their names. It claims `application`,
-`application-<profile>`, `bootstrap` and `microprofile-config` with `.properties`, `.yml` and `.yaml`, and no other file
+`application-<profile>`, `bootstrap`, `microprofile-config` and `microprofile-config-<profile>` with `.properties`, `.yml` and `.yaml`, and no other file
 of those extensions: they hold messages, or settings of a build, a logger or a deployment. It reads them through two
 dialects, `properties` and `yaml` ([syntax-format.md](syntax-format.md)).
 
@@ -1304,7 +1318,109 @@ Rust has no `Inheritance` kind. It declares no external kinds yet.
 - A `derive` gives `rust.derives`, the annotation, and also `rust.implements` from the type to the trait, with origin
   Synthesized (planned).
 
-### `spring`: test data only, a framework on `java` and `kotlin`
+### `spring` and `microprofile`: frameworks, shipped, on `java`, `kotlin` and `appsettings`
+
+One dependency kind each, `spring.reads_setting` and `microprofile.reads_setting`, both Access. The source is the field,
+parameter, method or class that carries the annotation, or the member that a value is bound to; the target is an
+`appsettings.key`. Neither declares an element. The shared part is `framework/settings`.
+
+An annotation is known by what its name resolves to, never by how it is written: `@Value` of Lombok is not Spring's.
+Where the name may mean something else too, the read is no surer than possible.
+
+| Written | Read |
+|---|---|
+| `@Value("${a.b}")`, in Kotlin `"\${a.b}"` | `a.b`; each placeholder of the text, also inside `#{..}` |
+| `@Value("${a.b:default}")` | `a.b`. Nothing is read from the default, a placeholder in it neither |
+| `@Value("${a.${b.c}}")` | `b.c`. A key that is put together is not followed |
+| `@Value("\\${a.b}")`, a placeholder that never closes, `"a.b"` | nothing |
+| `@ConditionalOnProperty(prefix = "a", name = "b")`, `value = {..}` | `a.b` for each name. A prefix that is a constant: nothing |
+| `@ConfigurationProperties("a")` | the keys below `a`, each from the member that takes it |
+| `@ConfigProperty(name = "a.b")` | `a.b` |
+| `@ConfigProperty` with no name, on a field | what MicroProfile makes of it: `pkg.Outer.Inner.field`. A parameter, also a property of a Kotlin class's head, has no such name |
+| `@ConfigMapping(prefix = "a")` | the keys below `a`, each from the method that takes it |
+
+A key is looked up only where it is written as a key is (`appsettings.is_a_written_key`: letters of the usual scripts,
+digits, `.`, `-`, `_`, brackets, and the rule against tokens that file names follow). A name that no file defines is
+stored without what stands in brackets (`tokens[abc]` as `tokens`).
+
+**Which key.** A name in code is held against the keys of the files the framework reads by itself
+(`application`, `application-*`, and `bootstrap` for Spring; `microprofile-config` and `microprofile-config-*` for
+MicroProfile). Which of them a program reads is decided when it starts, so **exact is told only where one place can be
+meant**. Exact names the entry that the code names, not the value the program gets in the end: the environment, the
+command line and a file outside the repository may set it over.
+
+| Case | What is told |
+|---|---|
+| A key of a `.yml`, `.yaml` or `.properties` file that holds `spring.config.activate.on-profile`, `spring.config.activate.on-cloud-platform` or `spring.profiles` anywhere | Spring: candidate, as is every key of that file |
+| Spring: a key of a set of tests, read from another set of a module that has several | Candidate |
+| One key of the name in the product's settings of every module, in the reader's own module, under `src/main/resources` or `src/<name>Main/resources`, for a test also under its set of tests (also `config/` there for Spring, `META-INF/` for `microprofile-config`), written as the code writes it, in a file of no profile | Exact |
+| The same name in several places: profile files, `.properties` and YAML, `%dev.`, twice in one file | Each is candidate |
+| A key that stands only in a profile file, only as `%dev.x`, or only in `bootstrap` | Candidate |
+| Spring: a file of the same name and folder below the resources may stand in front, so that the key's file is not read at all. For the product's code: its module has no `main` method and another module has such a file. For a test: the test resources of its module have one | Candidate |
+| A key only of another module | Candidate. Where the own module has one, the others are not linked |
+| A key of the module's test resources, read by the product's code | Candidate, beside the link to the product's key |
+| A key of the module's test resources, read by a test | Counted like any other: exact where it is the only one |
+| Keys of the test resources of another module | Not seen |
+| A file that is not where the framework reads it, such as an Argo CD `application.yaml` or `src/dev/resources` | Candidate |
+| Any settings file of the product read only in part (or of the module's tests, for a test) | Candidate: it may hold the name too |
+| Another spelling (`a.maxSize` for `a.max-size`) | `@Value` and `@ConditionalOnProperty`: candidate. `@ConfigurationProperties`: as written so, and two spellings of one name are one read. MicroProfile: no match |
+| No key of the name | Unresolved, with the name: not found |
+| More than 8 keys, or more than 256 of one name in the whole repository | Unresolved: too many |
+
+Aleph does not follow the build files' dependencies, so it cannot tell which module sits on which. Instead it takes a
+module for an application where its main code (`src/main` or `src/<name>Main`) has a `main` that a program can start
+with: `public static void main(String[])`, one without parameters that is not private, or Kotlin's at the top of a file.
+That is a guess. A tool's `main` beside a library's code makes it pass for an application, so that a link is exact
+where another module's file is read instead; an application that a server or a framework starts without one gets
+candidates where exact would be right. Quarkus and SmallRye Config read every file of a name on the class path
+(`PropertiesConfigSourceLoader.inClassPath`, SmallRye Config 3.10.2), so for MicroProfile none hides another.
+
+**What a class binds.** `@ConfigurationProperties` and `@ConfigMapping` give one link for each key and member, not one
+link from the class to everything below the prefix: the member is where the value is used. A link is as sure as the
+key, and only a candidate where it is not sure that the member is given a value.
+
+- Spring, **exact only for what a record or a Kotlin head is passed**. All of this has to hold:
+  - the annotation stands on the type itself, and the type is a record with no written constructor but a compact one,
+    or a Kotlin class whose only constructor is that of its head, with parameters;
+  - the type is not private and not inner, and extends and implements nothing; the only other annotations on it are
+    `@Validated`, `@EnableConfigurationProperties`, `@Deprecated`, `@SuppressWarnings`, `@FunctionalInterface`, and
+    Kotlin's `@Deprecated`, `@Suppress` and `@OptIn`; and nothing in it is marked `@ConstructorBinding`, `@Autowired`
+    or `@Inject`;
+  - the key is the prefix plus the name of one component or head parameter, or `@Name`'s, with nothing below it, a list
+    index neither; and the body of a Kotlin class has no other property of that name.
+- Spring, **everything else that may be bound is possible**: whatever a setter sets, every key reached through a nested
+  type, a map, a collection or an `Optional`, the parameters of any other constructor, what the body of a type declares,
+  what Lombok writes (under the field's name and the setter's where they differ), what is only read and holds more, a
+  Kotlin property of an unwritten type, a Kotlin `isX` under `is-x` and `x`. So a `@Component`, a class of setters and a
+  Lombok class give no exact link.
+- Spring, **left out** is only what the written code shows nothing to bind: what the constructor of a scanned component
+  takes, a field whose written setter is private, protected or abstract, a Kotlin `private`, `internal` or
+  `private set` property and a `val` of a written type that holds no more.
+- SmallRye: methods that take nothing (sure is only an interface's own method without a body), in kebab case as SmallRye writes it (`isB2BEnabled` is `is-b2b-enabled`,
+  `max_size` is `max-size`) unless `namingStrategy` or `@WithName` says otherwise; a nested interface with a mapping of
+  its own is named as that says; a Kotlin property and a method with a body are candidates; `@WithParentName` takes the
+  other names as candidates.
+- A written type is followed to the class, record or interface of the same file that it resolves to, at most 8 deep. A
+  type of another file, and one that may mean several, is not followed: its member takes every name below it, as
+  candidates. A map is one by its type, of the JDK, Kotlin or Spring: its member takes every name below it as its keys.
+  A key that matches no member goes to the type, as a candidate, only where the type takes over something or has
+  members written for it that are not listed, and else nowhere. A key that no member takes is no error and is not listed as unresolved.
+- `@ConfigurationProperties` on a method (`@Bean`): every key below the prefix, as candidates, from the method; with no
+  prefix, nothing.
+
+**Bounds**, for each framework and file: at most 5,000 rows and 200,000 steps, and 1,000 names below one prefix for
+one binding, of at most 4,000 keys that the reader can see. Each key walked below a prefix is a step, also one that the
+reader cannot see, and the walk ends where the steps do. Past one the framework stops, and the revision counts it
+(`notes`, `SETTINGS_READS_CUT`). Neither the file nor the count is served by the API, so the user does not see it.
+
+**Not followed**: `env.getProperty(..)`, `ConfigProvider`, Ktor's `environment.config.property(..)`, a constant in place
+of a text, an annotation of the program that carries one of these, Spring's XML; `spring.config.name`,
+`spring.config.location`, `spring.config.import` and the like, which say which files are read; values that a test or the
+environment sets; and a class that carries `@ConfigurationProperties` and is never registered, or that a `@Bean`
+method makes by hand, which is bound all the same here. So a setting that nothing is found to read has no count of who uses it rather than 0
+([model.md](model.md)).
+
+### `spring` as planned: test data only, a framework on `java` and `kotlin`
 
 A framework fact is an ordinary element or dependency of the framework's kinds, placed under the language element it was
 derived from.

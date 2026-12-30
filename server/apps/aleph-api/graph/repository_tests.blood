@@ -32,6 +32,15 @@ test "a scope is at the level of what it is, and holds a range or what a walk fi
         assert scope_of(revision, 99)? == "none"
         let totals = revision_references(revision)?
         assert totals.refs == 37 && totals.unresolved == 4
+        // What a framework looked for and did not find counts on an element and on what holds it, and is
+        // no reference: the totals beside the references stay as they were.
+        let before = graph_scope(revision, 3)?.map({ move s => s.unresolved }) ?? -1
+        let _ = sql"INSERT INTO kinds (target, name, plugin, category) VALUES ('DEPENDENCY', 'spring.reads_setting', 'spring', 'ACCESS') ON CONFLICT DO NOTHING".exec()?
+        let _ = sql"INSERT INTO unresolved_references (revision_id, id, source_id, kind_id, reason, count, first_line, name) SELECT ${revision}, 900, 5, k.id, 'NOT_FOUND', 3, 1, 'a.b' FROM kinds AS k WHERE k.name = 'spring.reads_setting'".exec()?
+        let _ = sql"UPDATE elements SET unresolved = unresolved + 3 WHERE revision_id = ${revision} AND id IN (0, 1, 2, 3, 4, 5)".exec()?
+        let after = revision_references(revision)?
+        assert after.refs == 37 && after.unresolved == 4
+        assert graph_scope(revision, 3)?.map({ move s => s.unresolved }) == .Some(before)
         sql.exec_script("DROP SCHEMA t_graph_reads CASCADE")?
     }
 }

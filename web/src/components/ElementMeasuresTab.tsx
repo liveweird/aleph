@@ -20,6 +20,7 @@ import {
   ROLE_LABELS,
   UNMEASURED_LABELS,
   unmeasured,
+  holdsSettings,
   usedByFollowed,
   unreadFiles,
 } from "../utils/measures";
@@ -269,7 +270,7 @@ function Changes({
         </Text>
       )}
       <Text size="xs" c="dimmed">
-        {t(usedByFollowed(element) ? "measures.changes.rule" : "measures.changes.settingsRule")}
+        {t(holdsSettings(element) ? "measures.changes.settingsRule" : "measures.changes.rule")}
       </Text>
       {changes.total > 0 && (
         <CommitsToggle
@@ -289,7 +290,7 @@ function Changes({
 function missingChanges(element: ElementDetail, revision: Revision) {
   if (!revision.measures?.changesCounted) return missingChangesLabel(revision);
   // A settings file has its history as a whole, and its keys none of their own.
-  const key = element.category === "VALUE" && !usedByFollowed(element);
+  const key = element.category === "VALUE" && holdsSettings(element);
   return key ? "measures.changes.keysNotFollowed" : "measures.changes.noBeginning";
 }
 

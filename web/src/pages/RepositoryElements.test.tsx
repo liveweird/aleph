@@ -1010,14 +1010,14 @@ describe("Elements of settings files", () => {
     expect(screen.queryByText(/Index again/)).not.toBeInTheDocument();
   });
 
-  test("says of a row whose users are not followed that they are not, rather than 0", async () => {
+  test("says of a row whose users are followed only in part that none was found, rather than 0", async () => {
     const measures = { fan: { fanOut: 0, possibleFanOut: 0 } };
     stubApi({ elements: () => [elementSummary({ name: "app.name", kind: "appsettings.key", category: "VALUE", measures })] });
     renderPage();
 
     const row = (await screen.findByRole("link", { name: "app.name" })).closest("tr") as HTMLElement;
     const cells = within(row).getAllByRole("cell");
-    expect(cells[4]).toHaveTextContent(/^not followed$/);
+    expect(cells[4]).toHaveTextContent(/^none found outside tests$/);
     expect(cells[5]).toHaveTextContent(/^0$/);
   });
 });

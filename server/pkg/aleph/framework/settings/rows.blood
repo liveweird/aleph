@@ -1,0 +1,108 @@
+/// The rows that a framework derives for one file: each read of a setting, once for each source,
+/// target and certainty with its lines, and each name that no file defines.
+namespace aleph.framework.settings
+
+/// As many as a language's dependency keeps.
+const MAX_SITES: u64 = 20
+/// The most rows that one framework makes of one file, and the most steps it takes to find them: a
+/// file of many bindings over many keys would else make rows without end. Real code is far below.
+const MOST_ROWS: u64 = 5_000
+const MOST_STEPS: u64 = 200_000
+
+pub struct Rows {
+    /// The framework's dependency kind for a read of a setting.
+    priv kind: str,
+    priv dependencies: Vec<aleph.core.Dependency>,
+    priv unresolved: Vec<aleph.core.Unresolved>,
+    priv index: std.BTreeMap<str, u64>,
+    priv missing: std.BTreeMap<str, u64>,
+    priv steps: u64,
+    /// How often something was left out because of a bound.
+    priv cuts: u64,
+    priv spent: bool,
+}
+
+pub fn Rows.new(kind: str) -> Rows {
+    Rows {
+        kind: kind.clone(), dependencies: [], unresolved: [], index: std.BTreeMap.new(), missing: std.BTreeMap.new(),
+        steps: 0, cuts: 0, spent: false,
+    }
+}
+
+/// Takes `count` steps of the file's; false where it has none left, which is noted once.
+pub fn Rows.step(mut r: Rows, count: u64) -> bool {
+    r.steps = r.steps.saturating_add(count)
+    if r.steps > MOST_STEPS || r.dependencies.len() + r.unresolved.len() >= MOST_ROWS { r.stop() }
+    !r.spent
+}
+
+priv fn Rows.stop(mut r: Rows) {
+    if !r.spent { r.cuts += 1 }
+    r.spent = true
+}
+
+/// Something was left out because of a bound of its own.
+pub fn Rows.cut(mut r: Rows) { r.cuts += 1 }
+
+/// The steps that may still be taken.
+pub fn Rows.left(r: Rows) -> u64 { MOST_STEPS.saturating_sub(r.steps) }
+
+/// `source` reads `target`, as the annotation `by` on the line says.
+pub fn Rows.link(mut r: Rows, source: u64, target: u64, certainty: aleph.core.Certainty, line: u64, by: str) {
+    let key = "$source $target $certainty"
+    if r.index.get_cloned(key) is .None && r.dependencies.len() + r.unresolved.len() >= MOST_ROWS {
+        r.stop()
+        return
+    }
+    if r.index.get_cloned(key) is .Some(at) {
+        r.dependencies[at].count += 1
+        if r.dependencies[at].lines.len() < MAX_SITES { r.dependencies[at].lines.push(line) }
+        if !r.dependencies[at].note.split(", ").contains(by) { r.dependencies[at].note.push(", $by") }
+        return
+    }
+    r.index.insert(key, r.dependencies.len())
+    r.dependencies.push(aleph.core.Dependency {
+        source, target, kind: r.kind.clone(), certainty, count: 1, lines: [line], note: by.clone(),
+    })
+}
+
+/// `source` asks for the setting `name`. This is the one place where a name that no file defines is
+/// kept, so here it is held to a name of a setting: what stands in brackets may be the key of a map,
+/// which is a value as much as a name, and is not kept.
+priv fn Rows.note_missing(mut r: Rows, source: u64, written: str, reason: aleph.core.Unbound, line: u64) {
+    let name = written.split("[")[0].clone()
+    if !aleph.lang.appsettings.is_a_written_key(name) { return }
+    if r.missing.get_cloned("$source $reason $name") is .None && r.dependencies.len() + r.unresolved.len() >= MOST_ROWS {
+        r.stop()
+        return
+    }
+    let key = "$source $reason $name"
+    if r.missing.get_cloned(key) is .Some(at) {
+        r.unresolved[at].count += 1
+        return
+    }
+    r.missing.insert(key, r.unresolved.len())
+    r.unresolved.push(aleph.core.Unresolved { source, kind: r.kind.clone(), name: name.clone(), reason, count: 1, line })
+}
+
+/// A read of the setting `name`, as `Index.find` answered it, or the unresolved name. The links are
+/// no surer than `at_most`, which is how sure the annotation itself is.
+pub fn Rows.read(
+    mut r: Rows, source: u64, name: str, found: Found, at_most: aleph.core.Certainty, line: u64, by: str,
+) {
+    if found.missing is .Some(reason) {
+        r.note_missing(source, name, reason, line)
+        return
+    }
+    for target in found.targets {
+        r.link(source, target.element, weakest(target.certainty, at_most), line, by)
+    }
+}
+
+/// Puts what was gathered after what `out` holds.
+pub fn Rows.into(move r: Rows, mut out: aleph.core.Derived) {
+    let Rows { kind: _, dependencies, unresolved, index: _, missing: _, steps: _, cuts, spent: _ } = move r
+    out.cut = out.cut.saturating_add(cuts)
+    for one in dependencies { out.dependencies.push(one.clone()) }
+    for one in unresolved { out.unresolved.push(one.clone()) }
+}

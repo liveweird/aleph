@@ -1,0 +1,66 @@
+namespace aleph.framework.spring
+
+test "nothing is derived of a file with no annotation that is known" {
+    let spring = Spring.new()
+    spring.prepare([], [])
+    let out = aleph.core.Derived { dependencies: [], unresolved: [] }
+    let facts = aleph.core.FileFacts {
+        path: "a", file_kind: "java.file", declared_namespace: "p", imports: [], declarations: [], lines: 1, origin: .Written,
+        status: .Parsed,
+    }
+    spring.derive(facts, 0, [], aleph.core.FileResolution { outcomes: [], links: [] }, [], 0, mut out)
+    assert out.dependencies.len() == 0 && out.unresolved.len() == 0
+}
+
+priv fn element(kind: str, name: str, path: str, parent: Option<u64>) -> aleph.core.Element {
+    aleph.core.Element {
+        kind: kind.clone(), name: name.clone(), qualified_name: path.clone(), key: path.clone(), detail: "",
+        modifiers: [], parent, file: parent, line_start: 0, line_end: 0, properties: aleph.core.Properties {},
+        origin: .Written, is_test: false, evidence: "", read: .Some(.Parsed),
+    }
+}
+
+/// A file of `count` methods, each under `@ConfigurationProperties("a")`, the annotation the element 0.
+priv fn many_bindings(count: u64) -> (aleph.core.FileFacts, aleph.core.FileResolution) {
+    let facts = aleph.core.FileFacts {
+        path: "a", file_kind: "java.file", declared_namespace: "p", imports: [], declarations: [], lines: 1, origin: .Written,
+        status: .Parsed,
+    }
+    let links: Vec<aleph.core.Link> = []
+    for i in 0..count {
+        facts.declarations.push(aleph.core.Declaration {
+            kind: "java.method", name: "m$i", parent: .None, line_start: 1, line_end: 1, modifiers: [],
+            properties: aleph.core.Properties {}, origin: .Written,
+            signature: aleph.core.Signature { type_parameters: [], receiver: "", parameters: [], result: "" },
+        })
+        facts.shapes.push(aleph.core.Shape.none())
+        facts.references.push(aleph.core.Reference {
+            source: .Some(i), scope: .None, use_as: .Type, kind: "java.annotated_with", type_kind: "", value_kind: "",
+            name: "ConfigurationProperties", term: .None, type_ref: .None, import: .None, line: 1,
+        })
+        let prefix = aleph.core.AnnotationValue { name: "value", items: [aleph.core.Given.Text("a")] }
+        facts.annotations.push(aleph.core.Annotation { reference: i, values: [prefix] })
+        links.push(aleph.core.Link { reference: i, target: 0, kind: "java.annotated_with", certainty: .Exact })
+    }
+    (facts, aleph.core.FileResolution { outcomes: [], links })
+}
+
+test "a file of very many bindings over very many keys stops at its bounds and says so" {
+    let full = "org.springframework.boot.context.properties.ConfigurationProperties"
+    let elements: Vec<aleph.core.Element> = [
+        element("java.external_type", "ConfigurationProperties", full, .None),
+        element("appsettings.file", "f", "app/src/main/resources/application.properties", .None),
+    ]
+    for i in 0..15_000 { elements.push(element("appsettings.key", "a.k$i", "a.k$i", .Some(1))) }
+    let reader = Spring.new()
+    let none: Vec<aleph.core.Plugin> = []
+    reader.prepare(none.view_of(), elements.view_of())
+    let (facts, resolved) = many_bindings(1_000)
+    let places: Vec<u64> = []
+    for i in 0..1_000 { places.push(20_000 + i) }
+    let added: Vec<aleph.core.Element> = []
+    let out = aleph.core.Derived { dependencies: [], unresolved: [] }
+    reader.derive(facts, 19_999, places.view_of(), resolved, added.view_of(), 0, mut out)
+    assert out.dependencies.len() > 0 && out.dependencies.len() <= 5_000 && out.unresolved.len() == 0
+    assert out.cut > 0
+}

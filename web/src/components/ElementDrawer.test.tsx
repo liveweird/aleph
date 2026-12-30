@@ -107,7 +107,7 @@ describe("Element drawer", () => {
 
     await user.click(within(drawer).getByRole("tab", { name: "Unresolved" }));
     expect(await within(drawer).findByText(/Not known: the references/)).toBeInTheDocument();
-    expect(within(drawer).queryByText(/No reference inside it stayed unresolved/)).not.toBeInTheDocument();
+    expect(within(drawer).queryByText(/Nothing inside it stayed unresolved/)).not.toBeInTheDocument();
 
     await user.click(within(drawer).getByRole("tab", { name: "Contains" }));
     const contains = await within(drawer).findByRole("list", { name: "Contains" });
@@ -143,7 +143,7 @@ describe("Element drawer", () => {
     expect(rows[1]).toHaveTextContent("Used by: 0");
   });
 
-  test("does not say that nothing uses an element whose use is not followed", async () => {
+  test("does not say that nothing uses an element whose use is followed only in part", async () => {
     const none = { exact: 0, container: 0, candidate: 0 };
     const setting = { kind: "appsettings.key", category: "VALUE" as const, dependsOn: none, usedBy: none, unresolved: 0 };
     // What the element uses is known and what uses it is not: its fan numbers leave that out.
@@ -163,17 +163,17 @@ describe("Element drawer", () => {
     const drawer = await open();
     const fact = (term: string) => within(drawer).getByText(term, { selector: "dt" }).nextElementSibling;
 
-    await waitFor(() => expect(fact("Used by")).toHaveTextContent(/^not followed$/));
+    await waitFor(() => expect(fact("Used by")).toHaveTextContent(/^none found outside tests$/));
     expect(fact("Depends on")).toHaveTextContent(/^0$/);
     expect(within(drawer).queryByText(/dependencies are missing/)).not.toBeInTheDocument();
 
     await user.click(within(drawer).getByRole("tab", { name: "Used by" }));
-    expect(await within(drawer).findByText(/does not yet follow what uses/)).toBeInTheDocument();
+    expect(await within(drawer).findByText(/No code outside tests that reads it was found/)).toBeInTheDocument();
     expect(within(drawer).queryByText(/Nothing outside it was found/)).not.toBeInTheDocument();
 
     await user.click(within(drawer).getByRole("tab", { name: "Contains" }));
     const contains = await within(drawer).findByRole("list", { name: "Contains" });
-    expect(contains).toHaveTextContent("Used by: not followed");
+    expect(contains).toHaveTextContent("Used by: none found outside tests");
     expect(contains).toHaveTextContent("Depends on: 0");
   });
 

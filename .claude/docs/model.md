@@ -32,10 +32,21 @@ field stands behind is a link into the type: `log`, `builder()`, `build()` and t
 **Settings (built: `.properties` and YAML).** The settings files of Spring, Quarkus and MicroProfile and the keys written in them
 are elements, a File and Values ([plugins.md](plugins.md) "appsettings"). They count like code in the counts of elements,
 files and lines, and they stand under Files and on the code map. They have no complexity and depend on nothing. Who reads
-a key is not followed yet. No value is kept. A file's history is that of the whole file, changed where its content did,
-comments and layout included; keys have none of their own. Whether code and a settings file that change together are
-joined cannot be told. A test settings file is test code, and a settings file never makes product code of a module whose
+a key is followed in part, by the annotations of Spring and MicroProfile ([plugins.md](plugins.md)
+"`spring` and `microprofile`"). No value is kept. A file's history is that of the whole file, changed where its content did,
+comments and layout included; keys have none of their own. A settings file and code that change together are joined
+where a read was found between them; where none was, it cannot be told. A test settings file is test code, and a settings file never makes product code of a module whose
 code is all test code.
+
+**Reads of settings, measured** on ten public and own projects (2026-12-30; 2,103 keys): 524 links from annotations, 232
+exact and 292 candidate; 378 keys have a reader. `@ConfigProperty` is mostly exact (213 of 239): one file, one writing.
+`@Value`, `@ConditionalOnProperty` and `@ConfigurationProperties` are mostly candidates, as those projects write a key in
+several profile files or in another module. Of 510 pairs of a file and a key that a search of the text finds, Aleph has
+502; the other 8 are written with a constant. 182 names are unresolved: no file of the repository defines them. Of 37
+`@ConfigurationProperties` with keys below their prefix, 26 have a link. The keys below the other 11 stand in the
+tests of other modules, belong to a longer prefix or are read by a condition, or name no member of the class. Before the Kotlin reader knew `$$"..."`, 7 reads of one project were lost. The rules on files that hide one another, on profile files, on the ways a
+class is bound and on the same name in two spellings changed none of the 524 links and none of their certainties: the
+ten projects have no case of them. What they guard against is in the tests.
 
 Measured on the 55 `.properties` settings files of five projects (2026-12-30): 1,436 keys, all written with `=`, one on
 a continued line. Aleph lists the same keys as `java.util.Properties`.
@@ -110,7 +121,9 @@ levels are counted when they are asked for.
 - **size:** the elements inside it, at any depth. A framework's elements are not counted. An external element counts what
   is inside it, which never adds to an element of the repository;
 - **unresolved** and **references:** the references written inside it that stayed unresolved, and all of them, however
-  they ended. A reference counts once, whatever its targets; a framework's dependency is no reference.
+  they ended. A reference counts once, whatever its targets; a framework's dependency is no reference, so a name that a
+  framework looked for and did not find is unresolved on its element and is no reference, and the totals that stand
+  beside references leave it out.
 
 The counts of depends on and used by are per target, as the stored rows are. A reference with three candidates outside
 an element adds three to its candidates: that number counts possibilities, not places. Exact and container have one
@@ -551,16 +564,17 @@ depends on. This counts elements, not places: a helper called forty times from o
   that Java's are read) has neither number for any of its elements: nothing could have been found to use them. A package
   or module that holds only such has none; one that also holds another language shows that one's numbers, a lower bound.
 - **Data** (settings files) names nothing, so what it depends on is 0 and not unknown: a file or key of it, and what
-  holds only such, has `fan_out` 0. Who uses it is not followed, so its `fan_in` is NULL, and the API gives the one
-  number without the other. What holds code too shows the
-  code's numbers.
+  holds only such, has `fan_out` 0. Who uses it is followed only in part, and a framework reads many settings by itself
+  (`server.port`). So it has a `fan_in` only where something was found to use it, sure or possible, and NULL otherwise:
+  never 0, which would read as "nothing uses it". The API then gives the one number without the other. What holds code
+  too shows the code's numbers.
 - **Two languages in one repository** are counted together: a Java class that only Kotlin uses is used. The kind of such
   a dependency is one of the language it is written in, and follows what it reaches and not how it is written.
 - **A lower bound.** A name that stayed unresolved joins nothing, so both numbers can be short: the element's
   `unresolved` says by how much at most for fan-out, and the revision's share of resolved names is all there is for
   fan-in. A file whose references were not read lowers the fan-in of what it uses.
 - **The rules have a version** of their own, `coupling` in `revision_components`. Numbers of two revisions compare only
-  where it is the same.
+  where it is the same. It is 2 since a setting that something reads has a `fan_in`.
 
 **What it gave on three projects** (Toadie `3489ed58`, Flow `ca883a2b`, Lettuce `57b7c95b`):
 

@@ -27,7 +27,7 @@ import SourcePlace, { PlaceLink } from "./SourcePlace";
 export interface ListProps {
   revisionId: number;
   elementId: number;
-  /** False where what uses the element is not followed: a list with nothing in it is then not none. */
+  /** False where who uses the element is followed only in part: a list with nothing in it is then not none. */
   followed: boolean;
   /** What a plain click on a name does in the panel; on the element's page a name is followed (`ElementLink`). */
   onOpenElement?: (elementId: number) => void;
@@ -70,7 +70,7 @@ export function Dependencies({
   );
   const nothingOutgoing = read ? "elements.drawer.dependsOnNothing" : "elements.drawer.referencesNotRead";
   // What uses it is mostly written in files of the same language, whose references were then often not read either.
-  const nothingFound = followed ? "elements.drawer.usedByNothing" : "elements.drawer.usedByNotFollowed";
+  const nothingFound = followed ? "elements.drawer.usedByNothing" : "elements.drawer.usedByNoneFound";
   const nothingIncoming = read ? nothingFound : "elements.drawer.usedByNotKnown";
   return (
     <PagedList<ElementDependency, ElementDependencyPage>

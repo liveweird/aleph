@@ -14,7 +14,7 @@ const MIN_ROOM: u64 = 65536
 
 /// The version of the rules of fan-in and fan-out, recorded with a revision. It goes up with every
 /// change to what they count: which places, which counterparts, what is test code.
-pub const COUPLING_RULES: u64 = 1
+pub const COUPLING_RULES: u64 = 2
 
 /// The levels summed when a revision is indexed. The finer ones are counted when they are asked for.
 pub fn rolled_levels() -> Vec<Level> { [.Module, .Namespace, .File] }
@@ -619,8 +619,10 @@ priv fn Rollup.count_edges(mut r: Rollup, edges: [Rolled], level: Level) {
     }
 }
 
-/// Takes the unresolved references of one file, as `unresolved` gives them. A row whose source is
-/// nowhere or whose kind no plugin declares is left out, and its place in `rows` is answered.
+/// Takes the unresolved names of one file: the references of the code, as `unresolved` gives them, and
+/// what a framework looked for and did not find, which is listed with them and is no reference. A row
+/// whose source is nowhere or whose kind no plugin declares is left out, and its place in `rows` is
+/// answered.
 pub fn Rollup.add_unresolved(mut r: Rollup, rows: [Unresolved]) -> Vec<u64> {
     let left_out: Vec<u64> = []
     for i in 0..rows.len() {
@@ -815,8 +817,18 @@ pub fn Rollup.finish(move r: Rollup) -> RolledUp {
 /// A measured element that nothing joins says 0; one that is not measured says nothing.
 priv fn Rollup.settle_fans(mut r: Rollup, i: u64) {
     let measured = r.own[i] is .Some(_)
-    let fan_in: Option<Fan> = if measured && r.declared[i] { .Some(r.weights[i].fan_in ?? Fan {}) } else { .None }
     let uses_nothing = r.data[i] && !r.code[i]
+    // Who reads data is only in part followed. So what holds data alone says how many were found to use
+    // it, and never that none does.
+    let found = r.weights[i].fan_in
+    let some = if found is .Some(fan) { fan.sure + fan.possible > 0 } else { false }
+    let fan_in: Option<Fan> = if measured && r.declared[i] {
+        .Some(found ?? Fan {})
+    } else if measured && uses_nothing && some {
+        found
+    } else {
+        .None
+    }
     let fan_out: Option<Fan> = if measured && (r.referenced[i] || uses_nothing) { .Some(r.weights[i].fan_out ?? Fan {}) } else { .None }
     r.weights[i].fan_in = fan_in
     r.weights[i].fan_out = fan_out

@@ -91,7 +91,7 @@ priv struct ScopeRecord {
 }
 
 pub fn graph_scope(revision: i64, id: i64) -> Option<GraphScope> needs { sql.Db } fails { sql.Error } {
-    let found: Option<ScopeRecord> = sql"SELECT last_id, category, declaration_id, refs, unresolved FROM elements WHERE revision_id = ${hidden_revision(revision)} AND id = $id".query_opt<ScopeRecord>()?
+    let found: Option<ScopeRecord> = sql"SELECT e.last_id, e.category, e.declaration_id, e.refs, CAST(e.unresolved - (SELECT coalesce(sum(u.count), 0) FROM unresolved_references AS u WHERE u.revision_id = ${hidden_revision(revision)} AND u.source_id BETWEEN e.id AND coalesce(e.last_id, e.id) AND u.kind_id IN (SELECT k.id FROM kinds AS k WHERE k.target = 'DEPENDENCY' AND k.plugin = ANY(string_to_array(${framework_ids()}, ',')))) AS BIGINT) AS unresolved FROM elements AS e WHERE e.revision_id = ${hidden_revision(revision)} AND e.id = $id".query_opt<ScopeRecord>()?
     let .Some(element) = found else { return .None }
     let level: GraphLevel = if element.category == "MODULE" {
         .Module
@@ -328,7 +328,16 @@ pub struct ReferenceTotals {
     pub unresolved: i64,
 }
 
+/// The frameworks, whose names stand among the unresolved ones and are no references.
+priv fn framework_ids() -> str {
+    let out: Vec<str> = []
+    for p in aleph.plugins.all() {
+        if p.role is .Framework { out.push(p.id.clone()) }
+    }
+    std.text.join(out, ",")
+}
+
 /// The references of the whole revision: those of the elements at the top cover all of them.
 pub fn revision_references(revision: i64) -> ReferenceTotals needs { sql.Db } fails { sql.Error } {
-    sql"SELECT CAST(coalesce(sum(refs), 0) AS BIGINT) AS refs, CAST(coalesce(sum(unresolved), 0) AS BIGINT) AS unresolved FROM elements WHERE revision_id = ${hidden_revision(revision)} AND parent_id IS NULL AND NOT is_external".query_one<ReferenceTotals>()?
+    sql"SELECT CAST(coalesce(sum(refs), 0) AS BIGINT) AS refs, CAST(coalesce(sum(unresolved), 0) - (SELECT coalesce(sum(u.count), 0) FROM unresolved_references AS u WHERE u.revision_id = ${hidden_revision(revision)} AND u.kind_id IN (SELECT k.id FROM kinds AS k WHERE k.target = 'DEPENDENCY' AND k.plugin = ANY(string_to_array(${framework_ids()}, ',')))) AS BIGINT) AS unresolved FROM elements WHERE revision_id = ${hidden_revision(revision)} AND parent_id IS NULL AND NOT is_external".query_one<ReferenceTotals>()?
 }

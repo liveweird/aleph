@@ -380,12 +380,12 @@ describe("Elements page with a query", () => {
     expect(screen.queryByText(/Index again/)).not.toBeInTheDocument();
   });
 
-  test("says of settings keys in an answer about what nothing uses that their use is not followed", async () => {
+  test("says of settings keys in an answer about what nothing uses that their use is followed only in part", async () => {
     const key = elementSummary({ kind: "appsettings.key", category: "VALUE" });
     stubApi({ check: () => ({ ...clean, absence: true }), query: () => ({ items: [key] }) });
     renderPage(fragment(QUERY));
 
-    expect(await screen.findByText(/a settings key can be in this answer although code uses it/)).toBeInTheDocument();
+    expect(await screen.findByText(/a settings key can be in this answer although something uses it/)).toBeInTheDocument();
   });
 
   test("says that none found is not proof that there is none, and how to leave constructors out", async () => {

@@ -1,0 +1,263 @@
+/// The members of the types of one file that `@ConfigurationProperties` binds values to.
+///
+/// A link is sure only for a component of a record with no written constructor but a compact one, and
+/// for a parameter of the head of a Kotlin class that has no other constructor, and only by the key of
+/// its own name. Such a type is neither private nor inner, takes over no other and has no annotation
+/// that is not known to leave binding as it is. Whatever else may be bound is possible, and only what
+/// is shown to be bound by nothing is left out.
+namespace aleph.framework.spring
+
+/// A name that `@Name` gives to a member or to a parameter; none where it is not read. The place is
+/// the declaration and, for a parameter that is none, its name.
+pub struct Renames {
+    pub at: std.BTreeMap<str, Option<str>>,
+}
+
+pub fn place_of(declaration: u64, parameter: str) -> str { "$declaration/$parameter" }
+
+/// What the annotations of one file say of its types.
+pub struct Marks {
+    /// Those with an annotation that is not known to leave binding as it is, and those with a mark of
+    /// injection or of a binding constructor inside.
+    pub unlike: std.BTreeSet<u64>,
+    /// Those that a stereotype has scanned for certain: the container makes them, so that what their
+    /// constructors take are objects and no settings.
+    pub scanned: std.BTreeSet<u64>,
+}
+
+priv fn lowered_first(name: str) -> str {
+    let bytes: [u8] = name
+    let out: Vec<u8> = []
+    for i in 0..bytes.len() { out.push(if i == 0 && bytes[i] >= 'A' && bytes[i] <= 'Z' { bytes[i] + 32 } else { bytes[i] }) }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The property that a method `set`, `get` or `is` of this name is of, also a property whose own
+/// name starts with `is`; empty for any other name.
+priv fn property_of(name: str, prefix: str) -> str {
+    let bytes: [u8] = name
+    let from = prefix.len()
+    if !name.starts_with(prefix) || bytes.len() <= from || !(bytes[from] >= 'A' && bytes[from] <= 'Z') { return "" }
+    lowered_first(std.text.from_utf8_lossy(bytes[from..bytes.len()]))
+}
+
+/// Whether the visibility keeps the framework out: it takes what is public or of the package.
+priv fn kept_out(visibility: Option<aleph.core.Visibility>) -> bool {
+    visibility == .Some(.Private) || visibility == .Some(.Subtypes) || visibility == .Some(.Module)
+}
+
+priv fn open_to_binding(properties: aleph.core.Properties) -> bool {
+    !kept_out(properties.visibility) && properties.abstractness != .Some(.Abstract)
+}
+
+/// What a type holds that a binder looks at.
+priv struct Accessors {
+    /// The names that a setter sets which is not left out, written or written by Lombok.
+    set: std.BTreeSet<str>,
+    read: std.BTreeSet<str>,
+    /// The names that have a written setter which is left out, being private, protected or abstract.
+    closed: std.BTreeSet<str>,
+    /// The methods that set a name, by the name.
+    setters: std.BTreeMap<str, u64>,
+    constructors: Vec<u64>,
+    fields: Vec<u64>,
+}
+
+priv fn accessors(facts: aleph.core.FileFacts, class: u64, inside: [u64]) -> Accessors {
+    let out = Accessors {
+        set: std.BTreeSet.new(), read: std.BTreeSet.new(), closed: std.BTreeSet.new(), setters: std.BTreeMap.new(),
+        constructors: [], fields: [],
+    }
+    for i in inside {
+        let kind = facts.declarations[i].kind.clone()
+        let name = facts.declarations[i].name.clone()
+        let is_static = facts.declarations[i].properties.is_static == .Some(true)
+        if kind == "java.constructor" || kind == "kotlin.constructor" { out.constructors.push(i) }
+        if (kind == "java.field" || kind == "java.record_component" || kind == "kotlin.property") && !is_static {
+            out.fields.push(i)
+        }
+        if kind != "java.method" || is_static || i >= facts.shapes.len() { continue }
+        let takes = facts.shapes[i].parameters.len()
+        let open = open_to_binding(facts.declarations[i].properties)
+        let written = property_of(name, "set")
+        if takes == 1 && written != "" {
+            if open {
+                let _ = out.set.insert(written.clone())
+                out.setters.insert(written, i)
+            } else {
+                let _ = out.closed.insert(written)
+            }
+        }
+        if takes != 0 || !open { continue }
+        for prefix in ["get", "is"] {
+            let property = property_of(name, prefix)
+            if property != "" { let _ = out.read.insert(property) }
+        }
+    }
+    if class < facts.shapes.len() {
+        for m in 0..facts.shapes[class].made.len() {
+            let .Some(of) = facts.shapes[class].made[m].of else { continue }
+            if of >= facts.declarations.len() { continue }
+            let made = facts.shapes[class].made[m].clone()
+            if made.way == .Reads { let _ = out.read.insert(facts.declarations[of].name.clone()) }
+            if made.way == .Writes && made.visibility != .Private {
+                let _ = out.set.insert(facts.declarations[of].name.clone())
+            }
+        }
+    }
+    out
+}
+
+/// The name that a made setter of the field sets, where it is another than the field's.
+priv fn made_name(facts: aleph.core.FileFacts, class: u64, field: u64) -> str {
+    if class >= facts.shapes.len() { return "" }
+    for m in 0..facts.shapes[class].made.len() {
+        let made = facts.shapes[class].made[m].clone()
+        if made.of != .Some(field) || made.way != .Writes || made.visibility == .Private { continue }
+        let name = property_of(made.name, "set")
+        if name != facts.declarations[field].name { return name }
+    }
+    ""
+}
+
+/// The name a member takes, after what renames it; none where that is not read.
+priv fn name_of(renames: Renames, place: str, written: str) -> Option<str> {
+    let given = renames.at.get_cloned(place) ?? .Some(written.clone())
+    let .Some(name) = given else { return .None }
+    .Some(aleph.framework.settings.plain(name))
+}
+
+/// Whether what the type is passed is sure to be bound.
+priv fn is_sure(facts: aleph.core.FileFacts, class: u64, constructors: [u64], marks: Marks) -> bool {
+    if marks.unlike.contains(class) || facts.declarations[class].properties.visibility == .Some(.Private) {
+        return false
+    }
+    if class < facts.shapes.len() && (facts.shapes[class].supertypes.len() > 0 || facts.shapes[class].is_inner) {
+        return false
+    }
+    if facts.declarations[class].kind == "java.record" {
+        for c in constructors {
+            if !facts.declarations[c].modifiers.contains("compact") { return false }
+        }
+        return true
+    }
+    if facts.declarations[class].kind != "kotlin.class" || constructors.len() != 1 { return false }
+    let head = constructors[0]
+    head < facts.shapes.len() && facts.shapes[head].is_primary && facts.shapes[head].parameters.len() > 0
+}
+
+/// Adds the members of the type `class`; `inside` are the declarations it directly holds, and `heads`
+/// the properties that a head of a Kotlin class writes.
+priv fn members_of_type(
+    facts: aleph.core.FileFacts, types: aleph.framework.settings.Types, class: u64, inside: [u64],
+    heads: std.BTreeSet<u64>, renames: Renames, marks: Marks, mut out: Vec<aleph.framework.settings.Member>,
+) {
+    let found = accessors(facts, class, inside)
+    let sure = is_sure(facts, class, found.constructors.view_of(), marks)
+    let scanned = marks.scanned.contains(class)
+    // Where members are written that are not listed, a setter cannot be told to be missing.
+    let unlisted = class < facts.shapes.len() && facts.shapes[class].has_unwritten_members
+        && !facts.shapes[class].lists_unwritten
+    // What the constructors take, with the place where each parameter is renamed.
+    let passed: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let injected: std.BTreeSet<str> = std.BTreeSet.new()
+    for c in found.constructors {
+        if c >= facts.shapes.len() { continue }
+        for p in 0..facts.shapes[c].parameters.len() {
+            let written = facts.shapes[c].parameters[p].name.clone()
+            if scanned { let _ = injected.insert(written) } else { passed.insert(written.clone(), place_of(c, written)) }
+        }
+    }
+    let taken: std.BTreeSet<str> = std.BTreeSet.new()
+    // The names of parameters that a property of the body has too.
+    let shadowed: std.BTreeSet<str> = std.BTreeSet.new()
+    for i in found.fields {
+        let written = facts.declarations[i].name.clone()
+        // Such a property is not what the parameter writes: the parameter stands for the name, with
+        // its own type.
+        if facts.declarations[i].kind == "kotlin.property" && passed.contains(written) && !heads.contains(i) {
+            let _ = shadowed.insert(written)
+            continue
+        }
+        let _ = taken.insert(written.clone())
+        let type_ref: Option<u64> = if i < facts.shapes.len() { facts.shapes[i].result } else { .None }
+        let properties = facts.declarations[i].properties
+        let kind = facts.declarations[i].kind.clone()
+        let kotlin = kind == "kotlin.property"
+        let component = kind == "java.record_component"
+        let by_constructor = passed.contains(written) || (component && !scanned)
+        let settable = if kotlin {
+            let closed_setter = i < facts.shapes.len() && facts.shapes[i].closed_setter
+            properties.is_mutable == .Some(true) && !closed_setter && open_to_binding(properties)
+        } else {
+            found.set.contains(written)
+        }
+        let readable = if kotlin { open_to_binding(properties) } else { found.read.contains(written) }
+        let holds = types.is_map(type_ref) || aleph.framework.settings.is_list(facts, type_ref)
+            || types.declared(type_ref) is .Some(_)
+        // Nothing sets a Kotlin `val` of a written type that holds no more, nor a Java field whose
+        // written setter is closed, or that takes an object of the container and has no setter. A field
+        // of Java without any setter may still have one that is not seen.
+        let unbound = if kotlin {
+            !(readable && type_ref is .None)
+        } else {
+            component || found.closed.contains(written) || (injected.contains(written) && !unlisted)
+        }
+        if !by_constructor && !settable && !(holds && readable) && unbound { continue }
+        // Java's setter and Kotlin's `var` named `isX` are not of the property `isX`.
+        let other = if kotlin { property_of(written, "is") } else { made_name(facts, class, i) }
+        let by_head = sure && (component || heads.contains(i))
+        let renamed = passed.get_cloned(written) ?? ""
+        let place = if renames.at.contains(renamed) { renamed } else { place_of(i, "") }
+        if name_of(renames, place, written) is .Some(name) {
+            out.push(aleph.framework.settings.Member { owner: class, name, source: i, type_ref, sure: by_head })
+        }
+        if other != "" && (settable || !kotlin) {
+            let name = aleph.framework.settings.plain(other)
+            out.push(aleph.framework.settings.Member { owner: class, name, source: i, type_ref, sure: false })
+        }
+    }
+    // A parameter that no field keeps.
+    for entry in passed.entries_cloned() {
+        let written = entry.0.clone()
+        if taken.contains(written) { continue }
+        let .Some(name) = name_of(renames, entry.1, written) else { continue }
+        let type_ref: Option<u64> = parameter_type(facts, found.constructors.view_of(), written)
+        let alone = sure && !shadowed.contains(written)
+        out.push(aleph.framework.settings.Member { owner: class, name, source: class, type_ref, sure: alone })
+    }
+    // A method that sets a name no field has.
+    for entry in found.setters.entries_cloned() {
+        let written = entry.0.clone()
+        let method = entry.1
+        if taken.contains(written) { continue }
+        let type_ref = facts.shapes[method].parameters[0].type_ref
+        let .Some(name) = name_of(renames, place_of(method, ""), written) else { continue }
+        out.push(aleph.framework.settings.Member { owner: class, name, source: method, type_ref, sure: false })
+    }
+}
+
+priv fn parameter_type(facts: aleph.core.FileFacts, constructors: [u64], written: str) -> Option<u64> {
+    for c in constructors {
+        if c >= facts.shapes.len() { continue }
+        for p in 0..facts.shapes[c].parameters.len() {
+            if facts.shapes[c].parameters[p].name == written { return facts.shapes[c].parameters[p].type_ref }
+        }
+    }
+    .None
+}
+
+/// The members of every type of the file; `inside` are the declarations each one directly holds.
+pub fn bean_members(
+    facts: aleph.core.FileFacts, types: aleph.framework.settings.Types, inside: std.BTreeMap<u64, Vec<u64>>,
+    renames: Renames, marks: Marks,
+) -> aleph.framework.settings.Members {
+    let out: Vec<aleph.framework.settings.Member> = []
+    let heads = aleph.framework.settings.from_heads(facts)
+    for class in 0..facts.declarations.len() {
+        if !aleph.framework.settings.is_type_kind(facts.declarations[class].kind) { continue }
+        let held = inside.get_cloned(class) ?? []
+        members_of_type(facts, types, class, held.view_of(), heads, renames, marks, mut out)
+    }
+    aleph.framework.settings.Members.of(out)
+}

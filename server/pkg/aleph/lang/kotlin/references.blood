@@ -80,6 +80,11 @@ priv struct Build {
     scopes: Vec<aleph.core.Scope>,
     shapes: Vec<aleph.core.Shape>,
     references: Vec<aleph.core.Reference>,
+    /// What each annotation is given, how many of them each declaration has had so far, and the
+    /// parameter that one is written on, by its node.
+    given: Vec<aleph.core.Annotation>,
+    told: std.BTreeMap<str, u64>,
+    parameters: std.BTreeMap<u64, str>,
     /// By node: the term of an expression and the written type, each one more than its place.
     term_of: Vec<u64>,
     type_of: Vec<u64>,
@@ -114,7 +119,8 @@ priv struct Build {
 
 priv fn empty_build(nodes: u64, declarations: u64) -> Build {
     let b = Build {
-        types: [], terms: [], scopes: [], shapes: [], references: [], term_of: [], type_of: [], taken: [],
+        types: [], terms: [], scopes: [], shapes: [], references: [], given: [], told: std.BTreeMap.new(),
+        parameters: std.BTreeMap.new(), term_of: [], type_of: [], taken: [],
         lambdas: std.BTreeMap.new(), lambda_names: std.BTreeMap.new(), results: std.BTreeMap.new(), locals: [], bound: std.BTreeMap.new(), type_names: [],
         type_bound: std.BTreeMap.new(), subjects: [], firsts: std.BTreeMap.new(),
         cast_names: std.BTreeMap.new(), casts: [],
@@ -656,8 +662,41 @@ priv fn annotation_types(unit: Unit, mut b: Build, node: u64, ctx: Ctx) {
         let named: Option<u64> = if unit.node(c) == .ConstructorInvocation { unit.written_type(c) } else { .Some(c) }
         if named is .Some(t) {
             if is_written_type(unit.node(t)) {
+                let next = b.references.len()
                 let _ = build_type(unit, mut b, t, role_of("kotlin.annotated_with"), ctx)
+                // A type argument of the annotation is referred to as well, under another kind.
+                for i in next..b.references.len() {
+                    if b.references[i].kind != "kotlin.annotated_with" { continue }
+                    tell_given(unit, mut b, node, c, i, ctx.owner)
+                    break
+                }
             }
+        }
+    }
+}
+
+/// Puts on the facts what an annotation is given: that of `annotation`, or one of those it lists,
+/// written at `node`; `reference` is the one that names it. A declaration has at most
+/// `MAX_ANNOTATIONS` told so.
+priv fn tell_given(unit: Unit, mut b: Build, annotation: u64, node: u64, reference: u64, owner: Option<u64>) {
+    let holder = if owner is .Some(i) { "$i" } else { "" }
+    let so_far = b.told.get_cloned(holder) ?? 0
+    if so_far >= aleph.core.MAX_ANNOTATIONS { return }
+    b.told.insert(holder, so_far + 1)
+    let (values, cut) = given_values(unit, node)
+    let parameter = b.parameters.get_cloned(annotation) ?? ""
+    b.given.push(aleph.core.Annotation { reference, values, cut, parameter })
+}
+
+/// The name of the parameter of a constructor that is no value of its class, for each annotation of
+/// one: such a parameter is no declaration that the annotation could stand on.
+priv fn note_parameters(unit: Unit, mut b: Build) {
+    for node in 0..unit.len() {
+        // A `val` or `var` is a property, which the annotation stands on itself.
+        if unit.node(node) != .ClassParameter || unit.child(node, .BindingKind) is .Some(_) { continue }
+        let .Some(list) = unit.child(node, .Modifiers) else { continue }
+        for c in unit.children(list) {
+            if unit.node(c) == .Annotation { b.parameters.insert(c, unit.name_in(node, .SimpleIdentifier)) }
         }
     }
 }
@@ -691,6 +730,7 @@ priv fn restoring(mut b: Build, ctx: Ctx) -> Job {
 pub fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: aleph.core.FileFacts) {
     let b = empty_build(unit.len(), facts.declarations.len())
     read_casts(unit, mut b)
+    note_parameters(unit, mut b)
     b.scopes.push(aleph.core.Scope { parent: .None, declaration: .None, receiver: .None })
     for i in 0..facts.imports.len() {
         let name = std.text.join(facts.imports[i].path, ".")
@@ -719,6 +759,7 @@ pub fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: ale
     facts.terms = std.mem.take(mut b.terms)
     facts.scopes = std.mem.take(mut b.scopes)
     facts.references = std.mem.take(mut b.references)
+    facts.annotations = std.mem.take(mut b.given)
 }
 
 /// Enters the children, then leaves the node.
@@ -1105,6 +1146,7 @@ priv fn enter_constructor(
     let scope = new_scope(mut b, around, .Some(declared), .None)
     let inside = Ctx { scope, owner: .Some(declared), in_body: true, initializing: class_of }
     b.shapes[declared].scope = .Some(scope)
+    b.shapes[declared].is_primary = unit.node(node) == .PrimaryConstructor
     let frame = restoring(mut b, ctx)
     let jobs: Vec<Job> = []
     if unit.node(node) == .SecondaryConstructor {
@@ -1309,6 +1351,17 @@ priv fn type_at_child(unit: Unit, b: Build, node: u64) -> Option<u64> {
     type_at(b, written)
 }
 
+/// Whether the node is written as open to its own type, module or namespace only.
+priv fn closed(unit: Unit, node: u64) -> bool {
+    let .Some(list) = unit.child(node, .Modifiers) else { return false }
+    for c in unit.children(list) {
+        if unit.node(c) != .Modifier { continue }
+        let word = unit.text(c)
+        if word == "private" || word == "protected" || word == "internal" { return true }
+    }
+    false
+}
+
 priv fn enter_accessor(
     unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>,
 ) {
@@ -1322,6 +1375,9 @@ priv fn enter_accessor(
         if b.generics.get_cloned(p) is .Some(property) { declare_type_parameters(unit, mut b, property) }
     }
     let written: Option<u64> = if declared is .Some(p) { b.shapes[p].result } else { .None }
+    if unit.node(node) == .Setter && closed(unit, node) {
+        if declared is .Some(p) { b.shapes[p].closed_setter = true }
+    }
     // The backing field.
     let field = typed_term(mut b, written, inside)
     declare_local(mut b, "field", field)

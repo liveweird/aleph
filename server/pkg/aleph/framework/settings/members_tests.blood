@@ -1,0 +1,76 @@
+namespace aleph.framework.settings
+
+priv fn written_type(name: str, arguments: Vec<u64>) -> aleph.core.TypeRef {
+    aleph.core.TypeRef { sort: .Named, name: [name.clone()], arguments: arguments.clone(), receiver: .None, result: .None, scope: 0 }
+}
+
+priv fn made_member(owner: u64, name: str, source: u64, type_ref: Option<u64>, sure: bool) -> Member {
+    Member { owner, name: name.clone(), source, type_ref, sure }
+}
+
+priv fn typed_facts() -> aleph.core.FileFacts {
+    let facts = aleph.core.FileFacts {
+        path: "a", file_kind: "java.file", declared_namespace: "p", imports: [], declarations: [], lines: 1, origin: .Written,
+        status: .Parsed,
+    }
+    for (kind, name) in [("java.class", "Root"), ("java.class", "Inner")] {
+        facts.declarations.push(aleph.core.Declaration {
+            kind: kind.clone(), name: name.clone(), parent: .None, line_start: 1, line_end: 1, modifiers: [],
+            properties: aleph.core.Properties {}, origin: .Written,
+            signature: aleph.core.Signature { type_parameters: [], receiver: "", parameters: [], result: "" },
+        })
+    }
+    facts.types = [
+        written_type("Inner", []), written_type("HashMap", []), written_type("List", [0]), written_type("Elsewhere", []),
+    ]
+    facts
+}
+
+priv fn told(found: Option<Bound>) -> str {
+    let .Some(b) = found else { return "-" }
+    "${b.source} ${b.sure}"
+}
+
+/// The types of `typed_facts` as a resolution would tell them: `Inner` is the class of the file.
+priv fn typed(f: aleph.core.FileFacts) -> Types {
+    let types = Types { declared: std.BTreeMap.new(), several: std.BTreeSet.new(), maps: std.BTreeSet.new() }
+    types.declared.insert(0, Declared { declaration: 1, sure: true })
+    let _ = types.maps.insert(1)
+    types
+}
+
+priv fn ask(f: aleph.core.FileFacts, members: Members, rest: [str]) -> str {
+    let rows = Rows.new("f.reads_setting")
+    told(bound(f, typed(f), members, 0, rest, 0, mut rows))
+}
+
+test "a name below a prefix is followed into the types of the file" {
+    let f = typed_facts()
+    let members = Members.of([
+        made_member(0, "one", 10, .None, true),
+        made_member(0, "inner", 11, .Some(0), true),
+        made_member(0, "map", 12, .Some(1), true),
+        made_member(0, "list", 13, .Some(2), true),
+        made_member(0, "far", 14, .Some(3), true),
+        made_member(1, "deep", 20, .None, false),
+    ])
+    assert ask(f, members, ["one"]) == "10 true"
+    assert ask(f, members, ["none"]) == "-"
+    assert ask(f, members, ["inner", "deep"]) == "20 false"
+    assert ask(f, members, ["inner", "none"]) == "11 false"
+    assert ask(f, members, ["map", "any", "thing"]) == "12 true"
+    assert ask(f, members, ["list", "[0]", "deep"]) == "20 false"
+    assert ask(f, members, ["far", "x"]) == "14 false"
+    assert ask(f, members, []) == "-" && ask(f, members, ["[0]"]) == "-"
+    assert typed(f).is_map(.Some(1)) && is_list(f, .Some(2)) && !is_list(f, .None)
+    assert typed(f).declared(.Some(0)) is .Some(_) && typed(f).declared(.Some(3)) is .None
+}
+
+test "a member that takes every name takes those that no other takes, as possible" {
+    let members = Members.of([
+        made_member(0, "one", 10, .None, true),
+        Member { owner: 0, name: "", source: 11, type_ref: .None, sure: false, any: true },
+    ])
+    assert ask(typed_facts(), members, ["two"]) == "11 false"
+    assert ask(typed_facts(), members, ["one"]) == "10 true"
+}

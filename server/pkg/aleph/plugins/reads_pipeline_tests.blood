@@ -1,0 +1,399 @@
+/// Which code reads which setting, from the parsers' streams to the rows: the shipped readers, the JVM
+/// platform and both frameworks, on samples of Java, Kotlin and settings files.
+namespace aleph.plugins
+
+priv const READS_MAIN: str = "app/src/main/resources"
+priv const READS_TEST: str = "app/src/test/resources"
+
+/// A settings file of the corpus, read as if it stood at `path`.
+priv fn settings_read(mut tools: Shipped, file: str, path: str) -> Outlined needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let corpus = "pkg/aleph/lang/appsettings/testdata/properties"
+    let source = std.sys.Fs.read("$corpus/corpus/$file.properties")?
+    let stream = std.sys.Fs.read("$corpus/golden/header.syntax")?
+    for b in std.sys.Fs.read("$corpus/golden/$file.syntax")? { stream.push(b) }
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, source.len())
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    let done: Vec<aleph.core.SyntaxTree> = []
+    reader.push(stream.view_of(), mut done)?
+    reader.finish()?
+    tools.open("appsettings", "properties", reader.grammar)?
+    Outlined { language: "appsettings", facts: tools.read("appsettings", "properties", path, move source, move done.pop()?)? }
+}
+
+/// The rows of a repository of one module: `source target certainty note`, and for what was not found
+/// `source name reason`. Everything is checked as the worker checks it.
+priv fn reads_of(move files: Vec<aleph.core.FileFacts>) -> (Vec<str>, Vec<str>) {
+    reads_named(files, false)
+}
+
+/// The same, with the reader by its full name where `full`.
+priv fn reads_named(move files: Vec<aleph.core.FileFacts>, full: bool) -> (Vec<str>, Vec<str>) {
+    let tools = Shipped.new()
+    let outlines: Vec<aleph.core.FileFacts> = []
+    for f in files {
+        assert aleph.core.check_file(all(), f) == []
+        outlines.push(aleph.core.outline(f.clone()))
+    }
+    let settings = [aleph.lang.jvm.SettingsFile { path: "settings.gradle.kts", text: "include(\":app\")" }]
+    let done = aleph.lang.jvm.assemble(all(), settings, ["app/build.gradle.kts"], outlines)
+    let elements = done.elements.clone()
+    let resolver = aleph.lang.jvm.Resolver.build(jvm_libraries(), all(), elements, done.files, outlines)
+    tools.prepare(elements.view_of())
+    let checker = aleph.core.Checker.new(all())
+    checker.add(elements.view_of())
+    let rows: Vec<str> = []
+    let unfound: Vec<str> = []
+    for i in 0..files.len() {
+        let resolved = resolver.resolve(files[i], i)
+        let added = resolver.take_external_elements()
+        checker.add(added.view_of())
+        let first = elements.len()
+        for e in added { elements.push(e.clone()) }
+        let placed = done.files[i].file ?? 0
+        let derived = tools.derive(files[i], placed, done.files[i].declarations, resolved, added.view_of(), first)
+        assert checker.dependencies(derived.dependencies) == []
+        for row in derived.dependencies {
+            let certainty = "${row.certainty}".replace("Certainty.", "")
+            // A key that stands in another file than the plain one is told with that file.
+            let target = elements[row.target].qualified_name.clone()
+            let file = if elements[row.target].file is .Some(at) { elements[at].qualified_name.clone() } else { "" }
+            if file != "$READS_MAIN/application.properties" { target.push("@$file") }
+            let source = if full { elements[row.source].qualified_name.clone() } else { elements[row.source].name.clone() }
+            rows.push("$source $target $certainty ${row.note}")
+        }
+        for row in derived.unresolved {
+            unfound.push("${elements[row.source].name} ${row.name} ${row.reason}".replace("Unbound.", ""))
+        }
+    }
+    rows.sort()
+    (rows, unfound)
+}
+
+priv fn rows_from(rows: Vec<str>, source: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in rows { if r.starts_with("$source ") { out.push(r.clone()) } }
+    out
+}
+
+priv fn java_and_settings(extra: bool, test_source: bool) -> Vec<aleph.core.FileFacts> needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let tools = Shipped.new()
+    let code = if test_source { "app/src/test/java/shop/Reads.java" } else { "app/src/main/java/shop/Reads.java" }
+    let files: Vec<aleph.core.FileFacts> = []
+    files.push(jvm_file(mut tools, "java", "reads_app.java", code)?.facts.clone())
+    files.push(settings_read(mut tools, "reads_app", "$READS_MAIN/application.properties")?.facts.clone())
+    if extra {
+        let profile = settings_read(mut tools, "reads_app_dev", "$READS_MAIN/application-dev.properties")?.facts
+        files.push(profile.clone())
+    }
+    files
+}
+
+priv fn kotlin_and_settings() -> Vec<aleph.core.FileFacts> needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let tools = Shipped.new()
+    let files: Vec<aleph.core.FileFacts> = []
+    files.push(jvm_file(mut tools, "kotlin", "reads_app.kt", "app/src/main/kotlin/shop/reads_app.kt")?.facts.clone())
+    files.push(settings_read(mut tools, "reads_app", "$READS_MAIN/application.properties")?.facts.clone())
+    files
+}
+
+test "the annotations of Java read the settings they name" {
+    provide { std.sys.SystemFs } {
+        let (rows, unfound) = reads_of(java_and_settings(false, false)?)
+        for r in rows { assert !r.contains("CANARY") }
+        for r in unfound { assert !r.contains("CANARY") }
+        assert rows_from(rows, "url") == ["url app.url Exact @Value"]
+        // The default is not looked into: the placeholder in it is no read of its own.
+        assert rows_from(rows, "several") == ["several app.name Exact @Value"]
+        assert unfound.contains("several app.missing NotFound")
+        assert rows_from(rows, "name") == ["name app.name Exact @ConfigProperty"]
+        assert rows_from(rows, "unnamed") == ["unnamed shop.Reads.unnamed Exact @ConfigProperty"]
+        // MicroProfile holds a name to its spelling.
+        assert rows_from(rows, "cased") == []
+        assert unfound.contains("cased app.quarkus.Only NotFound")
+        assert rows_from(rows, "Reads") == ["Reads app.feature.on Exact @ConditionalOnProperty", "Reads app.url Exact @Value"]
+        assert rows_from(rows, "host") == ["host app.mail.host Candidate @ConfigurationProperties"]
+        assert rows_from(rows, "maxSize") == ["maxSize app.mail.max-size Candidate @ConfigurationProperties"]
+        // Nothing sets it, so it may not be bound.
+        assert rows_from(rows, "kept") == ["kept app.mail.kept Candidate @ConfigurationProperties"]
+        // What is only read, and a setter with no field, are none of the forms that are sure.
+        assert rows_from(rows, "times") == ["times app.mail.retry.times Candidate @ConfigurationProperties"]
+        assert rows_from(rows, "setVirtual") == ["setVirtual app.mail.virtual Candidate @ConfigurationProperties"]
+        assert rows_from(rows, "topicName") == ["topicName app.queue.topic-name Exact @ConfigMapping"]
+        assert rows_from(rows, "timeout") == ["timeout app.queue.how-long Exact @ConfigMapping"]
+        assert rows_from(rows, "maxMessages") == ["maxMessages app.queue.limits.max-messages Exact @ConfigMapping"]
+        // Of a default that holds a placeholder, the key before the colon and nothing else.
+        assert rows_from(rows, "nested") == ["nested app.kept Exact @Value"]
+        assert rows_from(rows, "plain") == [] && rows_from(rows, "computed") == []
+        assert rows.len() == 15
+    }
+}
+
+test "a key that several files define is read from each as possible" {
+    provide { std.sys.SystemFs } {
+        let (rows, _) = reads_of(java_and_settings(true, false)?)
+        assert rows_from(rows, "name") == [
+            "name app.name Candidate @ConfigProperty",
+            "name app.name@app/src/main/resources/application-dev.properties Candidate @ConfigProperty",
+        ]
+        // A file of a profile holds no key of these names.
+        assert rows_from(rows, "url") == ["url app.url Exact @Value"]
+        // A `%dev.` of Quarkus names a profile and is no part of the name; the key is only under one.
+        assert rows_from(rows, "cased") == [
+            "cased %dev.app.quarkus.Only@app/src/main/resources/application-dev.properties Candidate @ConfigProperty",
+        ]
+    }
+}
+
+test "main code reads a key of its test resources only as possible, and a test never a key twice as one" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let files: Vec<aleph.core.FileFacts> = []
+        files.push(jvm_file(mut tools, "java", "reads_app.java", "app/src/main/java/shop/Reads.java")?.facts.clone())
+        files.push(settings_read(mut tools, "reads_app", "$READS_TEST/application.properties")?.facts.clone())
+        let (rows, _) = reads_of(files)
+        assert rows_from(rows, "url") == ["url app.url@app/src/test/resources/application.properties Candidate @Value"]
+        let both = java_and_settings(false, true)?
+        both.push(settings_read(mut tools, "reads_app", "$READS_TEST/application.properties")?.facts.clone())
+        let (tested, _) = reads_of(both)
+        for row in rows_from(tested, "url") { assert row.contains(" Candidate ") }
+        assert rows_from(tested, "url").len() == 2
+    }
+}
+
+test "the annotations of Kotlin read the settings they name" {
+    provide { std.sys.SystemFs } {
+        let (rows, unfound) = reads_of(kotlin_and_settings()?)
+        for r in rows { assert !r.contains("CANARY") }
+        assert rows_from(rows, "url") == ["url app.url Exact @Value"]
+        assert rows_from(rows, "name") == ["name app.name Exact @ConfigProperty"]
+        assert rows_from(rows, "feature") == ["feature app.feature.on Exact @Value"]
+        assert rows_from(rows, "kept") == ["kept app.kept Exact @Value"]
+        assert rows_from(rows, "plain") == []
+        assert rows_from(rows, "host") == ["host app.mail.host Exact @ConfigurationProperties"]
+        assert rows_from(rows, "maxSize") == ["maxSize app.mail.max-size Exact @ConfigurationProperties"]
+        assert rows.len() == 6
+        assert unfound == []
+    }
+}
+
+/// The reads of a sample of bindings, each `reader certainty` with the readers by their full names,
+/// for the key; and for a Kotlin sample the same.
+priv fn reads_bind(language: str, code: str) -> std.BTreeMap<str, Vec<str>> needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let tools = Shipped.new()
+    let files: Vec<aleph.core.FileFacts> = []
+    files.push(jvm_file(mut tools, language, "reads_bind.$code", "app/src/main/$language/reads_bind.$code")?.facts.clone())
+    files.push(settings_read(mut tools, "reads_bind", "$READS_MAIN/application.properties")?.facts.clone())
+    let (rows, _) = reads_named(files, true)
+    let out: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new()
+    for row in rows {
+        let pieces = row.split(" ")
+        let readers = out.get_cloned(pieces[1]) ?? []
+        readers.push("${pieces[0]} ${pieces[2]}")
+        out.insert(pieces[1].clone(), readers)
+    }
+    out
+}
+
+priv fn readers(found: std.BTreeMap<str, Vec<str>>, key: str) -> str {
+    std.text.join(found.get_cloned(key) ?? [], ", ")
+}
+
+test "a type written in another is followed to the one that the name means, not to the first of its name" {
+    provide { std.sys.SystemFs } {
+        let found = reads_bind("java", "java")?
+        assert readers(found, "nest.http.timeout.connect") == "bind.Nest.Http.Timeout.connect Candidate"
+        assert readers(found, "nest.db.timeout.connect") == "bind.Nest.Db.Timeout.connect Candidate"
+    }
+}
+
+test "a class that the container makes is bound by its setters, one that may be is bound as possible" {
+    provide { std.sys.SystemFs } {
+        let found = reads_bind("java", "java")?
+        // What a scanned component's constructor takes is an object; of another class's that is not shown.
+        assert readers(found, "scan.clock") == "" && readers(found, "wired.clock") == "bind.Wired.clock Candidate"
+        // A stereotype and a mark of injection take a class out of the forms that are sure.
+        assert readers(found, "scan.zone") == "bind.Scanned.zone Candidate"
+        assert readers(found, "wired.zone") == "bind.Wired.zone Candidate"
+        // An annotation of the project may be composed of a stereotype.
+        assert readers(found, "custom.first") == "bind.Composed.first Candidate"
+    }
+}
+
+test "a name that `@Name` gives to a parameter or a component is read" {
+    provide { std.sys.SystemFs } {
+        let found = reads_bind("java", "java")?
+        assert readers(found, "ctor.the-host") == "bind.ByConstructor.host Candidate"
+        assert readers(found, "rec.import") == "bind.Rec.imported Exact"
+        assert readers(found, "rec.plain") == "bind.Rec.plain Exact"
+    }
+}
+
+test "a setter that is closed to the binder sets nothing, and only a map of the platform takes any key" {
+    provide { std.sys.SystemFs } {
+        let found = reads_bind("java", "java")?
+        assert readers(found, "closed.hidden") == "" && readers(found, "closed.guarded") == ""
+        assert readers(found, "closed.later") == ""
+        assert readers(found, "closed.open") == "bind.Closed.open Candidate"
+        assert readers(found, "closed.tags.a") == "bind.Closed.tags Candidate"
+        assert readers(found, "closed.queue.size") == "bind.Closed.WaitMap.size Candidate"
+        // What a method of the factory makes is not looked into.
+        assert readers(found, "made.one") == "bind.Factory.thing Candidate"
+    }
+}
+
+test "the names of a mapping are written as SmallRye writes them" {
+    provide { std.sys.SystemFs } {
+        let found = reads_bind("java", "java")?
+        assert readers(found, "names.someName") == "bind.Verbatim.someName Exact"
+        assert readers(found, "skew.is-b2b-enabled") == "bind.Skew.isB2BEnabled Exact"
+        assert readers(found, "skew.max-size") == "bind.Skew.max_size Exact"
+        assert readers(found, "skew.a.b") == "bind.Skew.dotted Exact"
+        // What `@WithParentName` puts at this level takes a name that no other method takes.
+        assert readers(found, "skew.flat") == "bind.Skew.lifted Candidate"
+        // A nested interface with a mapping of its own is named as that says, and what it holds too.
+        assert readers(found, "skew.inner.inner_size") == "bind.Skew.Inner.innerSize Exact"
+        assert readers(found, "skew.inner.deep.deep_size") == "bind.Skew.Deep.deepSize Exact"
+    }
+}
+
+test "in Kotlin too: components by setters, the head's constructor, and only open setters" {
+    provide { std.sys.SystemFs } {
+        let found = reads_bind("kotlin", "kt")?
+        assert readers(found, "kscan.clock") == ""
+        assert readers(found, "kscan.zone") == "bindk.KScanned.zone Candidate"
+        // The head's constructor binds although there is a second one, which leaves it possible.
+        assert readers(found, "kctor.import") == "bindk.KByConstructor.imported Candidate"
+        assert readers(found, "kctor.other") == "bindk.KByConstructor.other Candidate"
+        // With the head's constructor alone it is sure, and what the body declares is not bound.
+        assert readers(found, "khead.import") == "bindk.KHead.imported Exact"
+        assert readers(found, "khead.other") == "bindk.KHead.other Exact"
+        assert readers(found, "khead.late") == "bindk.KHead.late Candidate"
+        assert readers(found, "kvar.open") == "bindk.KVars.open Candidate"
+        assert readers(found, "kvar.hidden") == "" && readers(found, "kvar.guarded") == ""
+        assert readers(found, "kvar.inside") == ""
+        assert readers(found, "kvar.tags.a") == "bindk.KVars.tags Candidate"
+        // Without a name, a field makes one; a parameter of the head's constructor has none.
+        assert readers(found, "bindk.KUnnamed.body") == "bindk.KUnnamed.body Exact"
+        assert readers(found, "bindk.KUnnamed.head") == ""
+        // A list that is only read may be filled all the same.
+        assert readers(found, "kvar.items") == "bindk.KVars.items Candidate"
+        // A `val` of an unwritten type may hold more, which the binder fills through its getter.
+        assert readers(found, "kvar.fonts.directory") == "bindk.KVars.fonts Candidate"
+        assert readers(found, "kvar.kept.directory") == ""
+    }
+}
+
+test "only a record's component and a Kotlin head's parameter are bound for sure, and by their own key alone" {
+    provide { std.sys.SystemFs } {
+        let found = reads_bind("java", "java")?
+        assert readers(found, "plain.url") == "bind.Plain.url Candidate"
+        assert readers(found, "compact.name") == "bind.Compact.name Exact"
+        // No setter of its name: the setter makes another name of it.
+        assert readers(found, "plain.other") == "bind.Plain.other Candidate"
+        assert readers(found, "plain.is-active") == "bind.Plain.isActive Candidate"
+        assert readers(found, "plain.active") == "bind.Plain.setActive Candidate"
+    }
+}
+
+test "what Lombok writes, a mark of the binder or of injection, and a container's annotation leave a link possible" {
+    provide { std.sys.SystemFs } {
+        let found = reads_bind("java", "java")?
+        for case in [
+            ("data.fixed", "WithData.fixed"), ("data.open", "WithData.open"), ("data.is-active", "WithData.isActive"),
+            ("data.active", "WithData.isActive"), ("required.fixed", "Required.fixed"),
+            ("required.open", "Required.open"), ("noargs.open", "NoArgs.open"), ("bindclass.host", "Bound.host"),
+            ("bindrec.host", "BoundRec.host"), ("hidden.key", "Hidden.key"), ("built.key", "Built.key"),
+            ("chain.key", "Chained.key"), ("managed.key", "Managed.key"), ("injected.key", "Injected.key"),
+            ("mapped.key", "NoInterface.key"),
+            // What is a setter's is bound, although a constructor of a component takes its name.
+            ("autow.key", "Autow.key"),
+        ] {
+            assert readers(found, case.0) == "bind.${case.1} Candidate"
+        }
+        // Members that are not listed may take any name, so the type keeps one that none seen takes;
+        // where Lombok lists them all it does not.
+        assert readers(found, "chain.spare") == "bind.Chained Candidate"
+        assert readers(found, "data.spare") == ""
+    }
+}
+
+test "a Kotlin property named `isX` is possibly bound under both names, and another for sure" {
+    provide { std.sys.SystemFs } {
+        let found = reads_bind("kotlin", "kt")?
+        assert readers(found, "kplain.url") == "bindk.KPlain.url Candidate"
+        assert readers(found, "kplain.is-active") == "bindk.KPlain.isActive Candidate"
+        assert readers(found, "kplain.active") == "bindk.KPlain.isActive Candidate"
+    }
+}
+
+test "what a setter sets, and what stands in a type, a map, a list or an `Optional`, is bound as possible" {
+    provide { std.sys.SystemFs } {
+        let found = reads_bind("java", "java")?
+        assert readers(found, "compact.name") == "bind.Compact.name Exact"
+        assert readers(found, "rec.import") == "bind.Rec.imported Exact"
+        assert readers(found, "opt.tags") == "bind.Optionals.tags Exact"
+        for case in [
+            ("types.url", "OtherType.url"), ("over.size", "Overloaded.size"), ("plain.url", "Plain.url"),
+            ("secret.name", "Holder.Secret.name"), ("opt.server.host", "Optionals.Server.host"),
+            ("opt.direct.host", "Optionals.Server.host"), ("opt.tags.a", "Optionals.tags"),
+            ("opt.names[0]", "Optionals.names"),
+        ] {
+            assert readers(found, case.0) == "bind.${case.1} Candidate"
+        }
+    }
+}
+
+test "in Kotlin too: a body property is not sure to be bound, nor a private or an inner class" {
+    provide { std.sys.SystemFs } {
+        let found = reads_bind("kotlin", "kt")?
+        assert readers(found, "khead.import") == "bindk.KHead.imported Exact"
+        assert readers(found, "khead.other") == "bindk.KHead.other Exact"
+        // The parameter is followed, and the property of its name is not the source.
+        assert readers(found, "kshadow.url") == "bindk.KShadow Candidate"
+        // What the body of a head's class declares may be set by its setter.
+        assert readers(found, "knest.pool.size") == "bindk.KNest.Pool.size Candidate"
+        assert readers(found, "knest.pool.name") == "bindk.KNest.Pool.name Candidate"
+        assert readers(found, "kprivate.name") == "bindk.KHolder.Secret.name Candidate"
+        assert readers(found, "kinner.name") == "bindk.KHolder.Inner.name Candidate"
+        assert readers(found, "kfield.flat") == "bindk.KFields.flat Candidate"
+        assert readers(found, "kfield.wait") == "bindk.KFields.wait Candidate"
+    }
+}
+
+test "a file that a document reads only on one cloud platform makes its keys possible" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let files: Vec<aleph.core.FileFacts> = []
+        files.push(jvm_file(mut tools, "java", "reads_bind.java", "app/src/main/java/reads_bind.java")?.facts.clone())
+        files.push(settings_read(mut tools, "reads_cloud", "$READS_MAIN/application.properties")?.facts.clone())
+        let (rows, _) = reads_named(files, true)
+        assert rows.contains("bind.Compact.name compact.name Candidate @ConfigurationProperties")
+    }
+}
+
+test "a framework's row whose note is more than names is refused" {
+    let element = aleph.core.Element {
+        kind: "jvm.module", name: "app", qualified_name: "app", key: "app", detail: "", modifiers: [], parent: .None,
+        file: .None, line_start: 0, line_end: 0, properties: aleph.core.Properties {}, origin: .Written,
+        is_test: false, evidence: "",
+    }
+    let checker = aleph.core.Checker.new(all())
+    checker.add([element.clone(), element.clone()])
+    assert told_of_note(checker, "a:CANARY").contains("a framework's note holds names only")
+    assert !told_of_note(checker, "@Value").contains("names only")
+}
+
+priv fn told_of_note(checker: aleph.core.Checker, note: str) -> str {
+    std.text.join(checker.dependencies([aleph.core.Dependency {
+        source: 0, target: 1, kind: "spring.reads_setting", certainty: .Exact, count: 1, lines: [1], note: note.clone(),
+    }]), "; ")
+}

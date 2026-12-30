@@ -1,0 +1,254 @@
+/// What Spring's annotations of one file say it reads of the settings: `@Value` with its
+/// placeholders, `@ConditionalOnProperty` and what `@ConfigurationProperties` binds. What code asks
+/// for while it runs, as through `Environment`, is not followed.
+namespace aleph.framework.spring
+
+/// The full names of the annotation types, in the order of the places below.
+priv fn annotation_names() -> Vec<str> {
+    [
+        "org.springframework.beans.factory.annotation.Value",
+        "org.springframework.boot.context.properties.ConfigurationProperties",
+        "org.springframework.boot.autoconfigure.condition.ConditionalOnProperty",
+        "org.springframework.boot.context.properties.bind.Name",
+        // The stereotypes, which have a class scanned and made by the container.
+        "org.springframework.stereotype.Component", "org.springframework.context.annotation.Configuration",
+        "org.springframework.stereotype.Service", "org.springframework.stereotype.Repository",
+        "org.springframework.stereotype.Controller", "org.springframework.web.bind.annotation.RestController",
+        "org.springframework.web.bind.annotation.ControllerAdvice",
+        "org.springframework.web.bind.annotation.RestControllerAdvice",
+        "org.springframework.boot.autoconfigure.SpringBootApplication",
+        "org.springframework.boot.SpringBootConfiguration",
+        // What has a constructor injected into, or says which constructor binds.
+        "org.springframework.beans.factory.annotation.Autowired", "jakarta.inject.Inject", "javax.inject.Inject",
+        "org.springframework.boot.context.properties.bind.ConstructorBinding",
+        "org.springframework.boot.context.properties.ConstructorBinding",
+        // What leaves the binding of the type it stands on as it is: a check of the values, a list of
+        // other classes to bind, and notes to the compiler.
+        "org.springframework.validation.annotation.Validated",
+        "org.springframework.boot.context.properties.EnableConfigurationProperties", "java.lang.Deprecated",
+        "java.lang.SuppressWarnings", "java.lang.FunctionalInterface", "kotlin.Deprecated", "kotlin.Suppress",
+        "kotlin.OptIn",
+    ]
+}
+
+const VALUE: u64 = 0
+const PROPERTIES: u64 = 1
+const CONDITION: u64 = 2
+const NAME: u64 = 3
+const FIRST_STEREOTYPE: u64 = 4
+const FIRST_INJECTION: u64 = 14
+const FIRST_HARMLESS: u64 = 19
+
+/// The settings files that Spring reads by itself: at the top of the resources and in `config/`.
+priv fn files() -> aleph.framework.settings.Reads {
+    aleph.framework.settings.Reads {
+        stems: ["application", "application-*", "bootstrap"],
+        folders: [["", "config"], ["", "config"], ["", "config"]],
+        profiled: false,
+        extras: ["application-*", "bootstrap"],
+        one_per_name: true,
+        conditions: ["spring.config.activate.onprofile", "spring.config.activate.oncloudplatform", "spring.profiles"],
+    }
+}
+
+pub struct Spring {
+    priv known: aleph.framework.settings.Known,
+    priv maps: aleph.framework.settings.Known,
+    priv settings: aleph.framework.settings.Index,
+}
+
+pub fn Spring.new() -> Spring {
+    Spring {
+        known: aleph.framework.settings.Known.new(annotation_names()),
+        maps: aleph.framework.settings.Known.new(aleph.framework.settings.map_names()),
+        settings: aleph.framework.settings.Index.new(files()),
+    }
+}
+
+/// Takes the elements of the repository, each at its number.
+pub fn Spring.prepare(mut s: Spring, plugins: [aleph.core.Plugin], elements: [aleph.core.Element]) {
+    s.known = aleph.framework.settings.Known.new(annotation_names())
+    s.known.notice(elements, 0)
+    s.maps = aleph.framework.settings.Known.new(aleph.framework.settings.map_names())
+    s.maps.notice(elements, 0)
+    s.settings.prepare(plugins, elements)
+}
+
+/// The element a declaration became, else the file.
+priv fn element_of(declarations: [u64], file: u64, at: Option<u64>) -> u64 {
+    let .Some(d) = at else { return file }
+    if d < declarations.len() { declarations[d] } else { file }
+}
+
+/// The settings that the placeholders of a `@Value` name.
+priv fn Spring.value(
+    s: Spring, annotation: aleph.core.Annotation, source: u64, certainty: aleph.core.Certainty, line: u64,
+    mut rows: aleph.framework.settings.Rows,
+) {
+    for text in aleph.framework.settings.texts(annotation, ["value"]) {
+        for key in placeholder_keys(text) {
+            if !rows.step(1) { return }
+            rows.read(source, key, s.settings.find(key, .Alike, source), certainty, line, "@Value")
+        }
+    }
+}
+
+/// The settings that a `@ConditionalOnProperty` asks for. What value it wants is not read.
+priv fn Spring.condition(
+    s: Spring, annotation: aleph.core.Annotation, source: u64, certainty: aleph.core.Certainty, line: u64,
+    mut rows: aleph.framework.settings.Rows,
+) {
+    let prefixes = aleph.framework.settings.texts(annotation, ["prefix"])
+    // A prefix that is not read leaves no name whole.
+    if prefixes.len() == 0 && aleph.framework.settings.gives(annotation, ["prefix"]) { return }
+    let prefix = if prefixes.len() > 0 { prefixes[0].clone() } else { "" }
+    for name in aleph.framework.settings.texts(annotation, ["value", "name"]) {
+        let key = if prefix == "" {
+            name.clone()
+        } else if prefix.ends_with(".") {
+            "$prefix$name"
+        } else {
+            "$prefix.$name"
+        }
+        if !aleph.lang.appsettings.is_a_written_key(key) { continue }
+        if !rows.step(1) { return }
+        rows.read(source, key, s.settings.find(key, .Alike, source), certainty, line, "@ConditionalOnProperty")
+    }
+}
+
+/// What one `@ConfigurationProperties` of a file binds.
+priv struct Binding {
+    /// The declaration the annotation stands on.
+    at: u64,
+    prefix: str,
+    certainty: aleph.core.Certainty,
+    line: u64,
+}
+
+/// Each key below the prefix goes from the member that takes it. Where the annotation stands on a
+/// method, the type it gives is not looked into, and the method may read every key below the prefix.
+priv fn Spring.bound(
+    s: Spring, facts: aleph.core.FileFacts, types: aleph.framework.settings.Types,
+    members: aleph.framework.settings.Members, binding: Binding,
+    declarations: [u64], file: u64, mut rows: aleph.framework.settings.Rows,
+) {
+    let at = binding.at
+    let is_type = aleph.framework.settings.is_type_kind(facts.declarations[at].kind)
+    // A method with no prefix would be said to read every setting there is.
+    if !is_type && binding.prefix == "" { return }
+    // What a type takes over, and what is written for it, may have members that are not listed here.
+    let takes_over = at < facts.shapes.len() && (facts.shapes[at].supertypes.len() > 0
+        || (facts.shapes[at].has_unwritten_members && !facts.shapes[at].lists_unwritten))
+    let skip = aleph.framework.settings.parts(binding.prefix).len()
+    if !rows.step(0) { return }
+    let reader = element_of(declarations, file, .Some(at))
+    let below = s.settings.below(binding.prefix, .Relaxed, reader, rows.left())
+    if !rows.step(below.walked) { return }
+    if below.more { rows.cut() }
+    for name in below.names {
+        if !rows.step(1) { return }
+        let parts = aleph.framework.settings.parts(name)
+        if parts.len() <= skip { continue }
+        let rest: Vec<str> = []
+        for p in skip..parts.len() { rest.push(aleph.framework.settings.plain(parts[p])) }
+        let taken: Option<aleph.framework.settings.Bound> = if !is_type {
+            .Some(aleph.framework.settings.Bound { source: at, sure: false })
+        } else if aleph.framework.settings.bound(facts, types, members, at, rest.view_of(), 0, mut rows) is .Some(found) {
+            .Some(found)
+        } else if takes_over {
+            .Some(aleph.framework.settings.Bound { source: at, sure: false })
+        } else {
+            .None
+        }
+        let .Some(bound) = taken else { continue }
+        let source = element_of(declarations, file, .Some(bound.source))
+        let found = s.settings.find(name, .Relaxed, source)
+        // A key that the code cannot see is no read, and none that is missing.
+        if found.missing == .Some(.NotFound) { continue }
+        // Sure is only what the type is passed under the key's own name.
+        let at_most: aleph.core.Certainty = if bound.sure && bound.direct { binding.certainty } else { .Candidate }
+        let line = if bound.source == at { binding.line } else { facts.declarations[bound.source].line_start }
+        rows.read(source, name, found, at_most, line, "@ConfigurationProperties")
+    }
+}
+
+/// What the annotations of the file say of how its types are bound.
+priv fn marks_of(facts: aleph.core.FileFacts, seen: std.BTreeMap<u64, aleph.framework.settings.Seen>) -> Marks {
+    let marks = Marks { unlike: std.BTreeSet.new(), scanned: std.BTreeSet.new() }
+    for annotation in facts.annotations {
+        if annotation.reference >= facts.references.len() { continue }
+        let .Some(at) = facts.references[annotation.reference].source else { continue }
+        if at >= facts.declarations.len() { continue }
+        let one = seen.get_cloned(annotation.reference)
+        let which = if one is .Some(found) { found.which } else { FIRST_INJECTION }
+        let sure = one is .Some(found) && found.certainty == .Exact
+        if annotation.parameter == "" && aleph.framework.settings.is_type_kind(facts.declarations[at].kind) {
+            if !(sure && (which == PROPERTIES || which >= FIRST_HARMLESS)) { let _ = marks.unlike.insert(at) }
+            if sure && which >= FIRST_STEREOTYPE && which < FIRST_INJECTION { let _ = marks.scanned.insert(at) }
+        }
+        if one is .Some(_) && which >= FIRST_INJECTION && which < FIRST_HARMLESS {
+            // The type that the marked declaration stands in.
+            let holder = at
+            while !aleph.framework.settings.is_type_kind(facts.declarations[holder].kind) {
+                let .Some(parent) = facts.declarations[holder].parent else { break }
+                if parent >= holder { break }
+                holder = parent
+            }
+            let _ = marks.unlike.insert(holder)
+        }
+    }
+    marks
+}
+
+/// Adds what the file reads to `out`. `added` are the elements from outside that this file was the
+/// first to name, numbered from `first`.
+pub fn Spring.derive(
+    mut s: Spring, facts: aleph.core.FileFacts, file: u64, declarations: [u64], resolved: aleph.core.FileResolution,
+    added: [aleph.core.Element], first: u64, mut out: aleph.core.Derived,
+) {
+    s.known.notice(added, first)
+    s.maps.notice(added, first)
+    let seen = s.known.among(resolved)
+    if seen.len() == 0 { return }
+    let rows = aleph.framework.settings.Rows.new(READS_SETTING)
+    let renames = Renames { at: std.BTreeMap.new() }
+    let bindings: Vec<Binding> = []
+    for annotation in facts.annotations {
+        let .Some(one) = seen.get_cloned(annotation.reference) else { continue }
+        if annotation.reference >= facts.references.len() { continue }
+        let written = facts.references[annotation.reference].source
+        let line = facts.references[annotation.reference].line
+        let source = element_of(declarations, file, written)
+        if one.which == VALUE {
+            s.value(annotation, source, one.certainty, line, mut rows)
+        } else if one.which == CONDITION {
+            s.condition(annotation, source, one.certainty, line, mut rows)
+        } else if one.which == NAME {
+            let .Some(at) = written else { continue }
+            let names = aleph.framework.settings.texts(annotation, ["value"])
+            let given: Option<str> = if names.len() == 1 { .Some(names[0].clone()) } else { .None }
+            renames.at.insert(place_of(at, annotation.parameter), given)
+        } else if one.which == PROPERTIES {
+            let .Some(at) = written else { continue }
+            if at >= facts.declarations.len() { continue }
+            let prefixes = aleph.framework.settings.texts(annotation, ["value", "prefix"])
+            if prefixes.len() == 0 && aleph.framework.settings.gives(annotation, ["value", "prefix"]) { continue }
+            let prefix = if prefixes.len() > 0 { prefixes[0].clone() } else { "" }
+            if prefix != "" && !aleph.lang.appsettings.is_a_written_key(prefix) { continue }
+            bindings.push(Binding { at, prefix, certainty: one.certainty, line })
+        }
+    }
+    if bindings.len() > 0 {
+        let inside = aleph.framework.settings.held_by(facts)
+        let types = aleph.framework.settings.Types.of(facts, declarations, resolved, s.maps.among(resolved))
+        let members = bean_members(facts, types, inside, renames, marks_of(facts, seen))
+        for i in 0..bindings.len() {
+            let binding = Binding {
+                at: bindings[i].at, prefix: bindings[i].prefix.clone(), certainty: bindings[i].certainty,
+                line: bindings[i].line,
+            }
+            s.bound(facts, types, members, binding, declarations, file, mut rows)
+        }
+    }
+    rows.into(mut out)
+}

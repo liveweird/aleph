@@ -1,0 +1,235 @@
+/// What the annotations of one file say it reads of the settings: `@ConfigProperty`, under its name
+/// or the one MicroProfile makes where it is given none, and what `@ConfigMapping` binds. What code
+/// asks for while it runs, as through `ConfigProvider`, is not followed.
+namespace aleph.framework.microprofile
+
+/// The full names of the annotation types, in the order of the places below.
+priv fn annotation_names() -> Vec<str> {
+    [
+        "org.eclipse.microprofile.config.inject.ConfigProperty",
+        "io.smallrye.config.ConfigMapping",
+        "io.smallrye.config.WithName",
+        "io.smallrye.config.WithParentName",
+    ]
+}
+
+const PROPERTY: u64 = 0
+const MAPPING: u64 = 1
+const WITH_NAME: u64 = 2
+const PARENT_NAME: u64 = 3
+
+/// The settings files that Quarkus and MicroProfile read by themselves. A `%profile.` before a key
+/// of one is Quarkus's way to set it for a profile.
+priv fn files() -> aleph.framework.settings.Reads {
+    aleph.framework.settings.Reads {
+        stems: ["application", "application-*", "microprofile-config", "microprofile-config-*"],
+        folders: [[""], [""], ["META-INF"], ["META-INF"]],
+        profiled: true,
+        extras: ["application-*", "microprofile-config-*"],
+        one_per_name: false,
+        conditions: [],
+    }
+}
+
+pub struct MicroProfile {
+    priv known: aleph.framework.settings.Known,
+    priv maps: aleph.framework.settings.Known,
+    priv settings: aleph.framework.settings.Index,
+}
+
+pub fn MicroProfile.new() -> MicroProfile {
+    MicroProfile {
+        known: aleph.framework.settings.Known.new(annotation_names()),
+        maps: aleph.framework.settings.Known.new(aleph.framework.settings.map_names()),
+        settings: aleph.framework.settings.Index.new(files()),
+    }
+}
+
+/// Takes the elements of the repository, each at its number.
+pub fn MicroProfile.prepare(mut m: MicroProfile, plugins: [aleph.core.Plugin], elements: [aleph.core.Element]) {
+    m.known = aleph.framework.settings.Known.new(annotation_names())
+    m.known.notice(elements, 0)
+    m.maps = aleph.framework.settings.Known.new(aleph.framework.settings.map_names())
+    m.maps.notice(elements, 0)
+    m.settings.prepare(plugins, elements)
+}
+
+priv fn element_of(declarations: [u64], file: u64, at: Option<u64>) -> u64 {
+    let .Some(d) = at else { return file }
+    if d < declarations.len() { declarations[d] } else { file }
+}
+
+/// The name MicroProfile gives a field that `@ConfigProperty` gives none: the full name of its class,
+/// a dot and its own. Empty for what is no field of a class.
+priv fn made_name(facts: aleph.core.FileFacts, heads: std.BTreeSet<u64>, at: u64) -> str {
+    let kind = facts.declarations[at].kind.clone()
+    if !(kind == "java.field" || kind == "kotlin.property") { return "" }
+    // A property that the head of a Kotlin class writes is a parameter of its constructor, which has
+    // no name of its own to make one from.
+    if facts.declarations[at].parent is .None || heads.contains(at) { return "" }
+    let names: Vec<str> = []
+    let next: Option<u64> = .Some(at)
+    loop {
+        let .Some(d) = next else { break }
+        if d >= facts.declarations.len() { return "" }
+        names.push(facts.declarations[d].name.clone())
+        next = facts.declarations[d].parent
+    }
+    let out = facts.declared_namespace.clone()
+    let left = names.len()
+    while left > 0 {
+        left -= 1
+        if names[left] == "" { return "" }
+        if out != "" { out.push(".") }
+        out.push(names[left])
+    }
+    out
+}
+
+priv fn MicroProfile.property(
+    m: MicroProfile, facts: aleph.core.FileFacts, heads: std.BTreeSet<u64>, annotation: aleph.core.Annotation,
+    source: u64, certainty: aleph.core.Certainty, mut rows: aleph.framework.settings.Rows,
+) {
+    let written = facts.references[annotation.reference].source
+    let key = if aleph.framework.settings.gives(annotation, ["name"]) {
+        let names = aleph.framework.settings.texts(annotation, ["name"])
+        if names.len() == 1 { names[0].clone() } else { "" }
+    } else if written is .Some(at) && at < facts.declarations.len() && annotation.parameter == "" && !annotation.cut {
+        made_name(facts, heads, at)
+    } else {
+        ""
+    }
+    if !aleph.lang.appsettings.is_a_written_key(key) || !rows.step(1) { return }
+    let line = facts.references[annotation.reference].line
+    rows.read(source, key, m.settings.find(key, .Same, source), certainty, line, "@ConfigProperty")
+}
+
+/// What one `@ConfigMapping` of a file binds.
+priv struct Mapping {
+    at: u64,
+    prefix: str,
+    naming: Naming,
+    certainty: aleph.core.Certainty,
+    line: u64,
+}
+
+/// Each key below the prefix goes from the method that takes it.
+priv fn MicroProfile.bound(
+    m: MicroProfile, facts: aleph.core.FileFacts, types: aleph.framework.settings.Types,
+    members: aleph.framework.settings.Members, mapping: Mapping,
+    declarations: [u64], file: u64, mut rows: aleph.framework.settings.Rows,
+) {
+    let at = mapping.at
+    let takes_over = at < facts.shapes.len() && facts.shapes[at].supertypes.len() > 0
+    let skip = aleph.framework.settings.parts(mapping.prefix).len()
+    if !rows.step(0) { return }
+    let reader = element_of(declarations, file, .Some(at))
+    let below = m.settings.below(mapping.prefix, .Same, reader, rows.left())
+    if !rows.step(below.walked) { return }
+    if below.more { rows.cut() }
+    for name in below.names {
+        if !rows.step(1) { return }
+        let parts = aleph.framework.settings.parts(name)
+        if parts.len() <= skip { continue }
+        let rest: Vec<str> = []
+        for p in skip..parts.len() { rest.push(parts[p].clone()) }
+        let taken: Option<aleph.framework.settings.Bound> =
+            if aleph.framework.settings.bound(facts, types, members, at, rest.view_of(), 0, mut rows) is .Some(found) {
+                .Some(found)
+            } else if takes_over {
+                .Some(aleph.framework.settings.Bound { source: at, sure: false })
+            } else {
+                .None
+            }
+        let .Some(bound) = taken else { continue }
+        let source = element_of(declarations, file, .Some(bound.source))
+        let found = m.settings.find(name, .Same, source)
+        // A key that the code cannot see is no read, and none that is missing.
+        if found.missing == .Some(aleph.core.Unbound.NotFound) { continue }
+        let at_most: aleph.core.Certainty = if bound.sure { mapping.certainty } else { .Candidate }
+        let line = if bound.source == at { mapping.line } else { facts.declarations[bound.source].line_start }
+        rows.read(source, name, found, at_most, line, "@ConfigMapping")
+    }
+}
+
+/// What a `@ConfigMapping` on the type `at` says; none where its prefix is not read or it stands on
+/// no interface.
+priv fn mapping_of(
+    facts: aleph.core.FileFacts, annotation: aleph.core.Annotation, certainty: aleph.core.Certainty,
+) -> Option<Mapping> {
+    let at = facts.references[annotation.reference].source?
+    if at >= facts.declarations.len() || !aleph.framework.settings.is_type_kind(facts.declarations[at].kind) {
+        return .None
+    }
+    let prefixes = aleph.framework.settings.texts(annotation, ["prefix"])
+    if prefixes.len() == 0 && aleph.framework.settings.gives(annotation, ["prefix"]) { return .None }
+    let prefix = if prefixes.len() > 0 { prefixes[0].clone() } else { "" }
+    if prefix != "" && !aleph.lang.appsettings.is_a_written_key(prefix) { return .None }
+    let naming: Naming = .Kebab
+    for value in annotation.values {
+        if value.name != "namingStrategy" { continue }
+        naming = .Unknown
+        for item in value.items {
+            if item is .Name(written) { naming = naming_of(written) }
+        }
+    }
+    .Some(Mapping { at, prefix, naming, certainty, line: facts.references[annotation.reference].line })
+}
+
+/// Adds what the file reads to `out`. `added` are the elements from outside that this file was the
+/// first to name, numbered from `first`.
+pub fn MicroProfile.derive(
+    mut m: MicroProfile, facts: aleph.core.FileFacts, file: u64, declarations: [u64],
+    resolved: aleph.core.FileResolution, added: [aleph.core.Element], first: u64, mut out: aleph.core.Derived,
+) {
+    m.known.notice(added, first)
+    m.maps.notice(added, first)
+    let seen = m.known.among(resolved)
+    if seen.len() == 0 { return }
+    let rows = aleph.framework.settings.Rows.new(READS_SETTING)
+    let marks = Marks { renamed: std.BTreeMap.new(), lifted: std.BTreeSet.new() }
+    let mappings: Vec<Mapping> = []
+    let heads = aleph.framework.settings.from_heads(facts)
+    for annotation in facts.annotations {
+        let .Some(one) = seen.get_cloned(annotation.reference) else { continue }
+        if annotation.reference >= facts.references.len() { continue }
+        let written = facts.references[annotation.reference].source
+        if one.which == PROPERTY {
+            m.property(facts, heads, annotation, element_of(declarations, file, written), one.certainty, mut rows)
+        } else if one.which == WITH_NAME {
+            let .Some(at) = written else { continue }
+            let names = aleph.framework.settings.texts(annotation, ["value"])
+            let given: Option<str> = if names.len() == 1 { .Some(names[0].clone()) } else { .None }
+            marks.renamed.insert(at, given)
+        } else if one.which == PARENT_NAME {
+            let .Some(at) = written else { continue }
+            let _ = marks.lifted.insert(at)
+        } else if one.which == MAPPING {
+            if mapping_of(facts, annotation, one.certainty) is .Some(mapping) { mappings.push(mapping) }
+        }
+    }
+    if mappings.len() > 0 {
+        let inside = aleph.framework.settings.held_by(facts)
+        let types = aleph.framework.settings.Types.of(facts, declarations, resolved, m.maps.among(resolved))
+        let own: std.BTreeMap<u64, Naming> = std.BTreeMap.new()
+        for i in 0..mappings.len() { own.insert(mappings[i].at, mappings[i].naming) }
+        // The members that a mapped type may hold are named once for the type.
+        let named: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+        let built: Vec<aleph.framework.settings.Members> = []
+        for i in 0..mappings.len() {
+            let mapping = Mapping {
+                at: mappings[i].at, prefix: mappings[i].prefix.clone(), naming: mappings[i].naming,
+                certainty: mappings[i].certainty, line: mappings[i].line,
+            }
+            if !named.contains(mapping.at) {
+                named.insert(mapping.at, built.len())
+                let members = mapped_members(facts, types, inside, marks, own, mapping.at)
+                if !rows.step(1 + members.len()) { break }
+                built.push(aleph.framework.settings.Members.of(members))
+            }
+            let at = named.get_cloned(mapping.at) ?? 0
+            m.bound(facts, types, built[at], mapping, declarations, file, mut rows)
+        }
+    }
+    rows.into(mut out)
+}

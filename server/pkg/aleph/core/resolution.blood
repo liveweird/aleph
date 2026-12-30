@@ -114,6 +114,33 @@ pub struct Dependency {
     pub note: str,
 }
 
+/// What a framework derives for one file: rows to be stored with those of the file.
+@derive(Eq, Show)
+pub struct Derived {
+    pub dependencies: Vec<Dependency>,
+    /// What the framework was asked to find and did not.
+    pub unresolved: Vec<Unresolved>,
+    /// How often something was left out because of a bound.
+    pub cut: u64 = 0,
+}
+
+/// Whether a text is the names of annotations and nothing else, as `@Value, @ConfigurationProperties`,
+/// or is empty. The evidence and the note of what a framework derives are held to this, so that no
+/// text of an annotation, which may be a password or an address, can pass into them.
+pub fn names_only(text: str) -> bool {
+    if text == "" { return true }
+    for one in text.split(", ") {
+        let bytes: [u8] = one
+        if bytes.len() < 2 || bytes[0] != '@' { return false }
+        for i in 1..bytes.len() {
+            let c = bytes[i]
+            let letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+            if !(letter || (i > 1 && ((c >= '0' && c <= '9') || c == '.'))) { return false }
+        }
+    }
+    true
+}
+
 /// The references of one source that stayed unresolved, one row for each name, kind and reason.
 @derive(Eq, Show)
 pub struct Unresolved {
@@ -356,6 +383,7 @@ pub fn Checker.dependencies(c: Checker, rows: [Dependency]) -> Vec<str> {
             continue
         }
         if derived && rows[i].note == "" { note_problem(mut problems, "$label: a framework's dependency says why") }
+        if derived && !names_only(rows[i].note) { note_problem(mut problems, "$label: a framework's note holds names only") }
     }
     problems
 }

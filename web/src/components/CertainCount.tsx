@@ -8,7 +8,7 @@ import { formatCount } from "../utils/format";
  * `computed` is false where the revision was made without binding names, which is not the same as none, and undefined
  * while that is not known yet. It only decides what nothing means: an element's own numbers are shown whenever it has
  * any. `read` is false where the references of the element's file were not read: nothing then is not none either.
- * `followed` is false where nothing yet follows what is counted: nothing then is not none, though all was read.
+ * `followed` is false where what is counted is followed only in part: nothing then is none found, not none.
  */
 export default function CertainCount({
   totals,
@@ -24,7 +24,7 @@ export default function CertainCount({
   const { t, i18n } = useTranslation();
   const counted = totals.exact + totals.container + totals.candidate > 0;
   if (!counted && (computed === false || !read || !followed)) {
-    const why = computed === false ? "indexing.notComputed" : !read ? "indexing.files.notRead" : "elements.notFollowed";
+    const why = computed === false ? "indexing.notComputed" : !read ? "indexing.files.notRead" : "elements.noneFound";
     return (
       <Text span size="sm" c="dimmed">
         {t(why)}

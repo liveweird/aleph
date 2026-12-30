@@ -1,0 +1,64 @@
+/// The keys that the placeholders of a text name, such as `${app.name:default}`, and nothing else of
+/// the text. What stands after the colon is a default, which may be a password: it is not looked at,
+/// for a placeholder of its own either.
+namespace aleph.framework.spring
+
+/// The most placeholders one inside another in the key of one, and the most keys of one text.
+const MOST_DEPTH: u64 = 8
+const MOST_KEYS: u64 = 16
+
+/// Where a placeholder that opens at `from` ends: the brace that closes it. Braces are counted, as
+/// Spring counts them.
+priv fn closing(bytes: [u8], from: u64, end: u64) -> Option<u64> {
+    let open: u64 = 0
+    for i in from..end {
+        if bytes[i] == '{' { open += 1 }
+        if bytes[i] != '}' { continue }
+        if open <= 1 { return .Some(i) }
+        open -= 1
+    }
+    .None
+}
+
+/// Where the colon stands that ends the key of the placeholder between `from` and `end`, not one of a
+/// placeholder inside it; `end` where there is none.
+priv fn key_end(bytes: [u8], from: u64, end: u64) -> u64 {
+    let open: u64 = 0
+    for i in from..end {
+        if bytes[i] == '{' { open += 1 }
+        if bytes[i] == '}' && open > 0 { open -= 1 }
+        if bytes[i] == ':' && open == 0 { return i }
+    }
+    end
+}
+
+priv fn scan(bytes: [u8], from: u64, end: u64, depth: u64, mut out: Vec<str>) {
+    let i = from
+    while i + 1 < end && out.len() < MOST_KEYS {
+        if bytes[i] != '$' || bytes[i + 1] != '{' {
+            i += 1
+            continue
+        }
+        // One that never closes is no placeholder, and what follows it may be part of anything.
+        let .Some(close) = closing(bytes, i + 1, end) else { return }
+        // A backslash before it says that it is text as it stands.
+        if !(i > from && bytes[i - 1] == '\\') {
+            let stop = key_end(bytes, i + 2, close)
+            let key = std.text.from_utf8_lossy(bytes[(i + 2)..stop])
+            if key.contains("${"$"}{") {
+                // A key that is put together is not followed; a placeholder that helps to make it is.
+                if depth < MOST_DEPTH { scan(bytes, i + 2, stop, depth + 1, mut out) }
+            } else if aleph.lang.appsettings.is_a_written_key(key) {
+                out.push(key)
+            }
+        }
+        i = close + 1
+    }
+}
+
+pub fn placeholder_keys(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let bytes: [u8] = text
+    scan(bytes, 0, bytes.len(), 0, mut out)
+    out
+}

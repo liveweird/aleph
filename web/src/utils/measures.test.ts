@@ -28,7 +28,7 @@ test("where only data was read every missing number is told as having no code to
   expect(missingMeasureLabel("fanIn", noCode)).toBe("measures.noCode");
 });
 
-test("what uses an element is not followed where its fan numbers leave it out", () => {
+test("what uses an element is followed only in part where its fan numbers leave it out", () => {
   expect(usedByFollowed(elementSummary({ measures: { fan: { fanOut: 0, possibleFanOut: 0 } } }))).toBe(false);
   expect(usedByFollowed(elementSummary())).toBe(true);
   expect(usedByFollowed(elementSummary({ measures: undefined }))).toBe(true);

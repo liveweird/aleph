@@ -57,7 +57,7 @@ export function useQueryNotes(
     elements.some(
       (element) => element.category === "CALLABLE" && element.kind.startsWith("kotlin.") && element.kind !== "kotlin.function",
     );
-  // Which code reads a setting is not followed, so nothing is found to use any of them.
+  // Which code reads a setting is followed only in part, so a missing count of users says little.
   const settings = elements.some((element) => isSettingsKind(element.kind));
   const unread = revision.files.withoutReferences;
   const none = [

@@ -897,7 +897,9 @@ export interface paths {
         };
         /**
          * List the names that could not be bound to an element
-         * @description Any signed-in user. One row for each element, name, kind and reason, with how often it is
+         * @description References of the code, and names that a framework looked for and did not find.
+         *
+         *     Any signed-in user. One row for each element, name, kind and reason, with how often it is
          *     written there. A revision that is not there, or not readable, is `404`.
          *
          *     - Sortable fields: `id`, `name`, `count`; one of them. Default is `-count`; `id` ascending is
@@ -2127,7 +2129,9 @@ export interface components {
          *     - `NONE`: both were read as a whole, and nothing was found. A name that stayed unresolved may still hide
          *       a dependency (`listUnresolvedReferences`).
          *     - `UNKNOWN`: it cannot be told, because one of them was not read for its references, or has parts that
-         *       could not be parsed. That is so for every file in a language Aleph does not read.
+         *       could not be parsed. That is so for every file in a language Aleph does not read. It is so too for a
+         *       settings file beside code where no read between them was found, as only some ways of reading a setting
+         *       are followed.
          * @enum {string}
          */
         FileDependency: "SURE" | "POSSIBLE" | "NONE" | "UNKNOWN";
@@ -2208,7 +2212,7 @@ export interface components {
              */
             inPassed: number;
         };
-        /** @description How many other elements of the element's own level it is joined to. The `possible` numbers count those joined only by candidates: they are never added to the others, and the truth lies between. `fanIn` and `possibleFanIn` are absent where what uses the element is not followed, as for a setting and what holds settings alone: that is not 0. */
+        /** @description How many other elements of the element's own level it is joined to. The `possible` numbers count those joined only by candidates: they are never added to the others, and the truth lies between. Of a setting, and of what holds settings alone, only some of the ways code reads it are followed, and a framework reads many settings by itself. So `fanIn` and `possibleFanIn` are there only where something was found to use it, and absent otherwise: that is not 0. Absent says that nothing outside tests was found: a list of what uses the element may still name a test. */
         ElementFan: {
             /**
              * Format: int32
@@ -2337,7 +2341,7 @@ export interface components {
             usedBy: components["schemas"]["DependencyTotals"];
             /**
              * Format: int64
-             * @description References written in it, or anything inside it, that stayed unresolved.
+             * @description What is unresolved in it and in anything inside it: references written there, and names that a framework looked for and did not find, which are no references.
              */
             unresolved: number;
             /** @description Whether what is written in it was read for what it refers to, after what it declares: of an element written in a file, that file; of a module or a package, at least one file inside it. `false` means that its dependencies are missing, not that it has none. Absent on what is declared outside the repository, on a module or package that holds nothing, and where the revision does not tell. */

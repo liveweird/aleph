@@ -1,0 +1,156 @@
+/// What an annotation is given, read from its tree and the text of its literals. The values may hold
+/// secrets, so they go on the facts of the file and nowhere else (`aleph.core.Given`).
+namespace aleph.lang.java
+
+/// The values of the annotation at `node`, each with its name, and whether some were left out.
+fn given_values(unit: Unit, node: u64) -> (Vec<aleph.core.AnnotationValue>, bool) {
+    let out: Vec<aleph.core.AnnotationValue> = []
+    for list in unit.children(node) {
+        if unit.node(list) is .Identifier | .ScopedIdentifier || is_token(unit, list) { continue }
+        for c in unit.children(list) {
+            if !is_given(unit, c) { continue }
+            if out.len() >= aleph.core.MAX_ANNOTATION_VALUES { return (out, true) }
+            if unit.node(c) != .ElementValuePair {
+                out.push(aleph.core.AnnotationValue { name: "value", items: items_of(unit, c) })
+                continue
+            }
+            let parts = unit.children(c)
+            if parts.len() == 0 { continue }
+            let value = parts[parts.len() - 1]
+            out.push(aleph.core.AnnotationValue { name: unit.own_name(c), items: items_of(unit, value) })
+        }
+    }
+    (out, false)
+}
+
+/// Whether a child of a list of values is one of them: no bracket, comma or comment.
+priv fn is_given(unit: Unit, node: u64) -> bool {
+    !is_token(unit, node) && !(unit.node(node) is .LineComment | .BlockComment)
+}
+
+/// The items of one value. Those past the most that are kept are one that is not read.
+priv fn items_of(unit: Unit, node: u64) -> Vec<aleph.core.Given> {
+    if unit.node(node) != .ElementValues { return [item_of(unit, node)] }
+    let out: Vec<aleph.core.Given> = []
+    for c in unit.children(node) {
+        if !is_given(unit, c) { continue }
+        if out.len() >= aleph.core.MAX_ANNOTATION_ITEMS {
+            out.push(.Unread)
+            break
+        }
+        out.push(item_of(unit, c))
+    }
+    out
+}
+
+priv fn item_of(unit: Unit, node: u64) -> aleph.core.Given {
+    let sort = unit.node(node)
+    if sort == .Text {
+        // A text of one byte is written in six at the most, so a longer literal is over the bound
+        // and is not copied.
+        if unit.size(node) > 6 * aleph.core.MAX_ANNOTATION_TEXT + 8 { return .Unread }
+        let .Some(text) = literal_text(unit.text(node)) else { return .Unread }
+        return if text.len() > aleph.core.MAX_ANNOTATION_TEXT { .Unread } else { .Text(text) }
+    }
+    if !(sort is .Identifier | .ScopedIdentifier | .FieldAccess) { return .Unread }
+    if unit.size(node) > aleph.core.MAX_ANNOTATION_TEXT { return .Unread }
+    let written = unit.text(node)
+    if !is_dotted_name(written) { return .Unread }
+    .Name(written)
+}
+
+/// Whether the text is names with dots between them and nothing else.
+priv fn is_dotted_name(text: str) -> bool {
+    let bytes: [u8] = text
+    for c in bytes {
+        let plain = c >= 128 || c == '.' || c == '_' || c == '$' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+            || (c >= '0' && c <= '9')
+        if !plain { return false }
+    }
+    bytes.len() > 0
+}
+
+/// The text a literal writes, as the running program gets it, from the literal with its quotes. None
+/// for a text block and for an escape that is not followed here.
+pub fn literal_text(written: str) -> Option<str> {
+    let bytes: [u8] = written
+    let size = bytes.len()
+    if size < 2 || bytes[0] != '"' || bytes[size - 1] != '"' || written.starts_with("\"\"\"") { return .None }
+    let out: Vec<u8> = []
+    let at: u64 = 1
+    let end = size - 1
+    while at < end {
+        let c = bytes[at]
+        at += 1
+        if c != '\\' {
+            out.push(c)
+            continue
+        }
+        if at >= end { return .None }
+        let next = bytes[at]
+        at += 1
+        if next == '"' || next == '\'' || next == '\\' {
+            out.push(next)
+        } else if next == 'b' {
+            out.push(8)
+        } else if next == 't' {
+            out.push(9)
+        } else if next == 'n' {
+            out.push(10)
+        } else if next == 'f' {
+            out.push(12)
+        } else if next == 'r' {
+            out.push(13)
+        } else if next == 's' {
+            out.push(32)
+        } else if next >= '0' && next <= '7' {
+            // Up to three digits, and two where the first is over 3.
+            let value: u32 = next.to_u32() - 48
+            let most: u64 = if next <= '3' { 2 } else { 1 }
+            let more: u64 = 0
+            while more < most && at < end && bytes[at] >= '0' && bytes[at] <= '7' {
+                value = value * 8 + (bytes[at].to_u32() - 48)
+                at += 1
+                more += 1
+            }
+            push_code(mut out, value)
+        } else if next == 'u' {
+            while at < end && bytes[at] == 'u' { at += 1 }
+            let value = hex_code(bytes, at, end)?
+            at += 4
+            // Java reads these before it reads anything else: a quote or a backslash written so
+            // means something else than the character.
+            if value == 34 || value == 92 || (value >= 0xD800 && value <= 0xDFFF) { return .None }
+            push_code(mut out, value)
+        } else {
+            return .None
+        }
+    }
+    .Some(std.text.from_utf8_lossy(out.view_of()))
+}
+
+priv fn push_code(mut out: Vec<u8>, code: u32) {
+    let text = ""
+    std.text.push_scalar(mut text, code)
+    let bytes: [u8] = text
+    for b in bytes { out.push(b) }
+}
+
+/// The number that the four hexadecimal digits from `at` write.
+priv fn hex_code(bytes: [u8], at: u64, end: u64) -> Option<u32> {
+    if at + 4 > end { return .None }
+    let value: u32 = 0
+    for c in bytes[at..(at + 4)] {
+        let digit: u32 = if c >= '0' && c <= '9' {
+            c.to_u32() - 48
+        } else if c >= 'a' && c <= 'f' {
+            c.to_u32() - 87
+        } else if c >= 'A' && c <= 'F' {
+            c.to_u32() - 55
+        } else {
+            return .None
+        }
+        value = value * 16 + digit
+    }
+    .Some(value)
+}

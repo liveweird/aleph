@@ -108,7 +108,7 @@ describe("Measures of an element", () => {
     expect(part("Fan-in and fan-out")).toHaveTextContent(
       "Counted among types, and functions and values that stand in no type.",
     );
-    expect(screen.getByText("References written inside it that stayed unresolved: 6. It may use more than shown.")).toBeInTheDocument();
+    expect(screen.getByText("References, and names a framework looked for, that stayed unresolved inside it: 6. It may use more than shown.")).toBeInTheDocument();
     expect(screen.getByText(/References of the whole index that stayed unresolved: 12%\./)).toBeInTheDocument();
   });
 
@@ -332,10 +332,10 @@ describe("Changes of an element in a period", () => {
   // What a setting uses is known, and what uses it is not: its fan numbers leave that out.
   const setting = { fanOut: 0, possibleFanOut: 0, level: "MEMBER" as const };
 
-  test("says of a settings key that what uses it and its own history are not followed", () => {
+  test("says of a settings key that what uses it is followed only in part and its own history not at all", () => {
     render({ kind: "appsettings.key", category: "VALUE", measures: { fan: setting } });
 
-    expect(value("Elements that use it")).toHaveTextContent(/^not followed$/);
+    expect(value("Elements that use it")).toHaveTextContent(/^none found outside tests$/);
     expect(value("Elements it uses")).toHaveTextContent(/^0$/);
     expect(part("Changes")).toHaveTextContent(
       "The history of single settings keys is not followed yet. The changes of their settings file are counted.",

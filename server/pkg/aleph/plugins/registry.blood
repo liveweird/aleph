@@ -6,7 +6,8 @@ namespace aleph.plugins
 pub fn all() -> Vec<aleph.core.Plugin> {
     [
         aleph.lang.jvm.manifest(), aleph.lang.ecma.manifest(), aleph.lang.java.manifest(), aleph.lang.kotlin.manifest(),
-        aleph.lang.typescript.manifest(), aleph.lang.appsettings.manifest(),
+        aleph.lang.typescript.manifest(), aleph.lang.appsettings.manifest(), aleph.framework.spring.manifest(),
+        aleph.framework.microprofile.manifest(),
     ]
 }
 
@@ -14,6 +15,16 @@ pub fn all() -> Vec<aleph.core.Plugin> {
 /// arm wherever languages differ.
 @derive(Eq, Show, Copy)
 priv enum Language { Java, Kotlin, TypeScript, AppSettings }
+
+/// The frameworks there is code for, in the same way.
+@derive(Eq, Show, Copy)
+priv enum Framework { Spring, MicroProfile }
+
+priv fn framework_of(id: str) -> Option<Framework> {
+    if id == "spring" { return .Some(.Spring) }
+    if id == "microprofile" { return .Some(.MicroProfile) }
+    .None
+}
 
 /// The platforms there is code for, in the same way.
 @derive(Eq, Show, Copy)
@@ -62,6 +73,8 @@ pub struct Shipped {
     priv appsettings: std.BTreeMap<str, aleph.lang.appsettings.Symbols>,
     priv jvm: Vec<aleph.lang.jvm.Resolver>,
     priv ecma: Vec<aleph.lang.ecma.Resolver>,
+    priv spring: aleph.framework.spring.Spring,
+    priv microprofile: aleph.framework.microprofile.MicroProfile,
     /// The package files, from putting the files together until their names are resolved.
     priv package_files: Vec<aleph.lang.ecma.PackageFile>,
     /// The folders whose configuration may change what the build writes, for the same time.
@@ -71,7 +84,8 @@ pub struct Shipped {
 pub fn Shipped.new() -> Shipped {
     Shipped {
         java: [], kotlin: [], typescript: std.BTreeMap.new(), appsettings: std.BTreeMap.new(), jvm: [], ecma: [], package_files: [],
-        unsettled: [],
+        unsettled: [], spring: aleph.framework.spring.Spring.new(),
+        microprofile: aleph.framework.microprofile.MicroProfile.new(),
     }
 }
 
@@ -310,5 +324,30 @@ impl Toolbox for Shipped {
                 t.ecma[0].take_external_elements()
             },
         }
+    }
+
+    fn prepare(mut t: Self, elements: [aleph.core.Element]) {
+        for p in all() {
+            let .Some(known) = framework_of(p.id) else { continue }
+            match known {
+                .Spring => t.spring.prepare(all(), elements),
+                .MicroProfile => t.microprofile.prepare(all(), elements),
+            }
+        }
+    }
+
+    fn derive(
+        mut t: Self, facts: aleph.core.FileFacts, file: u64, declarations: [u64],
+        resolved: aleph.core.FileResolution, added: [aleph.core.Element], first: u64,
+    ) -> aleph.core.Derived {
+        let out = aleph.core.Derived { dependencies: [], unresolved: [] }
+        for p in all() {
+            let .Some(known) = framework_of(p.id) else { continue }
+            match known {
+                .Spring => t.spring.derive(facts, file, declarations, resolved, added, first, mut out),
+                .MicroProfile => t.microprofile.derive(facts, file, declarations, resolved, added, first, mut out),
+            }
+        }
+        out
     }
 }
