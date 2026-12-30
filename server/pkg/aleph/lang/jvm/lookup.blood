@@ -1029,7 +1029,7 @@ priv fn without_types(t: Table, move hit: Hit) -> Hit {
 
 /// A type named in the frame, among the declarations around it. `clouded` is set where one of them
 /// takes over a type from outside that may have a type of the name, so that what is found further
-/// out is not certain. Only a language that looks names up type by type is told what that type has.
+/// out is not certain; only a language that looks names up type by type asks.
 priv fn enclosing_type(t: Table, mut w: Work, name: str, frame: u64, file: u64, mut clouded: bool) -> Hit {
     let phased = is_phased(t, file)
     let at: Option<u64> = .Some(frame)
@@ -1056,10 +1056,6 @@ priv fn enclosing_type(t: Table, mut w: Work, name: str, frame: u64, file: u64, 
                     return named
                 }
                 if outside.1 { clouded = true }
-            } else if is_type(t, s) && ancestry(t, mut w, s).outside {
-                // A class nested in a type from outside is taken over too, before an import. Nothing
-                // lists for this language what such a type has.
-                clouded = true
             }
         }
         at = t.frames[f].parent
@@ -1338,6 +1334,21 @@ priv fn type_name(t: Table, mut w: Work, parts: Vec<str>, frame: u64) -> Hit {
     hit
 }
 
+/// Whether a type around the frame takes over one from outside. A class nested in that one would come
+/// before what a file imports whole, and nothing tells whether it has one of the name.
+priv fn is_below_outside(t: Table, mut w: Work, frame: u64) -> bool {
+    let at: Option<u64> = .Some(frame)
+    for _ in 0..MAX_CHAIN {
+        let .Some(f) = at else { return false }
+        if f >= t.frames.len() || !w.spend(1) { return true }
+        if t.frames[f].symbol is .Some(s) {
+            if is_type(t, s) && ancestry(t, mut w, s).outside { return true }
+        }
+        at = t.frames[f].parent
+    }
+    true
+}
+
 priv fn type_name_at(t: Table, mut w: Work, parts: Vec<str>, frame: u64) -> Hit {
     let file = t.frames[frame].file
     let head = parts[0].clone()
@@ -1367,7 +1378,8 @@ priv fn type_name_at(t: Table, mut w: Work, parts: Vec<str>, frame: u64) -> Hit 
             if names.len() == 0 { return unbound(.NotFound) }
             if known_declared(t, mut w, file, head) is .Some(full) {
                 hit.outside.push(full.clone())
-                hit.sure = !clouded
+                // Where names are looked up type by type, `clouded` says it already, and more precisely.
+                hit.sure = !clouded && (is_phased(t, file) || !is_below_outside(t, mut w, frame))
             } else {
                 hit.outside = names
                 hit.sure = false

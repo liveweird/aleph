@@ -9,3 +9,8 @@ abstract class Below extends Response {
     Status status;
     EntityManager manager;
 }
+
+abstract class Beside implements java.io.Serializable {
+    @Column
+    String name;
+}

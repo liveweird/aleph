@@ -1,5 +1,5 @@
 // A class that takes over a type from outside also takes over the classes nested in it, which come
-// before what a file imports whole and before what it declares at its top.
+// before what a file imports whole.
 package shop.wildkt.below
 
 import jakarta.persistence.*

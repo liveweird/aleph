@@ -575,13 +575,14 @@ For a name with nothing before it:
 3. What the file sees without a full name, in three places: its imports by name; what it declares together with its
    package (the same source set first, then the same module); its wildcard imports. An import by name that points into
    the repository and names nothing there, as that of generated code does, ends the search: the name stays unresolved. A
-   wildcard import of a type brings in what the type itself declares. In Kotlin, a class nested in a type from outside
-   that a class around the place takes over comes before what the file declares at its top, its package and the
-   wildcards, and nothing lists such classes for Kotlin: inside such a class a type name found there is a candidate.
+   wildcard import of a type brings in what the type itself declares. Known gap: in Kotlin, a class nested in a type from
+   outside that a class around the place takes over comes before what the file declares at its top, its package and the
+   wildcards. Nothing lists such classes for Kotlin, and a type of the repository is still taken as certain there.
 4. The language's library, then wildcard imports from outside. A wildcard import from outside comes before what needs no
    import, so where a file has one of a package that may declare a default name (`own` and `quiet` say which do not),
    that name is a candidate. The basic types (`String`, `Int` and the like) stay exact. A type that one of the imported
-   packages is known to declare (`declares`), where no other of them does or may, is that one.
+   packages is known to declare (`declares`), where no other of them does or may, is that one; in Kotlin
+   not inside a class that takes over a type from outside, where it is a candidate.
 
 A function that tests or casts `this` (`is`, `!is`, `as` or `assertIs`, in a `when` too) has no certain bare name, also
 where its type is read from its body; `this` in the body of an enum entry is not certain either. Smart casts are followed only for
