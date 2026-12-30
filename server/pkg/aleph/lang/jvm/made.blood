@@ -20,6 +20,19 @@ struct Making {
     parameters: Vec<u64>,
     result: aleph.core.MadeResult,
     by: str,
+    /// The made type that has it, as its place among those of the owner.
+    within: Option<u64>,
+}
+
+/// A made type, and a made constructor, until their symbols are added.
+struct MakingType {
+    owner: u64,
+    made: aleph.core.MadeType,
+}
+
+struct MakingConstructor {
+    owner: u64,
+    made: aleph.core.MadeConstructor,
 }
 
 /// Keeps what a type says is made for it, while the written types of its file are copied.
@@ -43,7 +56,16 @@ priv fn keep_made(mut t: Table, facts: aleph.core.FileFacts, at: u64, id: u64, m
             owner: id, name: facts.shapes[at].made[i].name.clone(), of, way: facts.shapes[at].made[i].way,
             is_value: facts.shapes[at].made[i].is_value, is_static: facts.shapes[at].made[i].is_static,
             visibility: facts.shapes[at].made[i].visibility, parameters, result, by: facts.shapes[at].made[i].by.clone(),
+            within: facts.shapes[at].made[i].within,
         })
+    }
+    for i in 0..facts.shapes[at].made_types.len() {
+        if i >= aleph.core.MAX_MADE { break }
+        t.making_types.push(MakingType { owner: id, made: facts.shapes[at].made_types[i].clone() })
+    }
+    for i in 0..facts.shapes[at].made_constructors.len() {
+        if i >= aleph.core.MAX_MADE { break }
+        t.making_constructors.push(MakingConstructor { owner: id, made: facts.shapes[at].made_constructors[i].clone() })
     }
     if facts.shapes[at].made_perhaps.len() > 0 {
         let names: std.BTreeSet<str> = std.BTreeSet.new()
@@ -52,27 +74,102 @@ priv fn keep_made(mut t: Table, facts: aleph.core.FileFacts, at: u64, id: u64, m
     }
 }
 
-/// Adds a symbol for every made member. Whether another language is in the table does not matter.
+/// Adds a symbol for every made type, constructor and member. Whether another language is in the
+/// table does not matter.
 priv fn add_made(mut t: Table) {
+    // The made types first: their members name them by their places.
+    let types: std.BTreeMap<u64, Vec<u64>> = std.BTreeMap.new()
+    let making_types: Vec<MakingType> = []
+    std.mem.swap(mut making_types, mut t.making_types)
+    for one in making_types {
+        let held = types.remove(one.owner) ?? []
+        held.push(add_type_of(mut t, one))
+        types.insert(one.owner, held)
+    }
+    let constructors: Vec<MakingConstructor> = []
+    std.mem.swap(mut constructors, mut t.making_constructors)
+    for one in constructors { add_constructor(mut t, one) }
     let making: Vec<Making> = []
     std.mem.swap(mut making, mut t.making)
-    for one in making { add_one(mut t, one) }
+    for one in making { add_one(mut t, one, types) }
 }
 
-priv fn add_one(mut t: Table, one: Making) {
-    let of = one.of ?? one.owner
-    let file = t.symbols[one.owner].file
-    let made = blank_symbol(file)
-    made.name = one.name.clone()
+/// A symbol that the owner's program adds: it stands where `of` stands, and leads to its element.
+priv fn made_symbol(t: Table, owner: u64, of: u64, name: str, visibility: aleph.core.Visibility) -> Symbol {
+    let made = blank_symbol(t.symbols[owner].file)
+    made.name = name.clone()
     made.element = t.symbols[of].element
     made.frame = t.symbols[of].frame
+    made.owner = .Some(owner)
+    made.is_private = visibility == .Private
+    made.is_internal = visibility == .Module
+    made.is_package = visibility == .Namespace
+    made.is_protected = visibility == .Subtypes
+    made
+}
+
+/// Enters a made symbol under its name in what has it.
+priv fn enter_made(mut t: Table, move made: Symbol, holder: u64, note: str) -> u64 {
+    let id = t.symbols.len()
+    if note != "" { t.made_notes.insert(id, note.clone()) }
+    let file = made.file
+    let names = t.made_members.remove(holder) ?? std.BTreeMap.new()
+    put(mut names, made.name, id, .Some(holder), file)
+    t.made_members.insert(holder, names)
+    t.symbols.push(made)
+    id
+}
+
+priv fn add_type_of(mut t: Table, one: MakingType) -> u64 {
+    let made = made_symbol(t, one.owner, one.owner, one.made.name, one.made.visibility)
+    made.category = .Type
+    made.is_static = true
+    made.has_unwritten = true
+    made.lists_unwritten = !one.made.has_more
+    made.view = .Some(View { of: one.owner, way: .Made, is_given: true, is_made: true })
+    enter_made(mut t, move made, one.owner, if one.made.by == "" { "" } else { "${one.made.by} ${one.made.name}" })
+}
+
+/// A made constructor is entered under no name: a call that creates a value of the type asks for it.
+priv fn add_constructor(mut t: Table, one: MakingConstructor) {
+    let name = t.symbols[one.owner].name.clone()
+    let made = made_symbol(t, one.owner, one.owner, name, one.made.visibility)
+    made.category = .Callable
+    made.form = .Constructor
+    for _ in 0..(if one.made.count < MAX_PARAMETERS { one.made.count } else { MAX_PARAMETERS }) {
+        made.parameters.push(Named { name: "", type_ref: .None, has_default: false, is_variadic: false })
+    }
+    // One of more parameters than are told apart is not offered.
+    if one.made.count > MAX_PARAMETERS { return }
+    made.view = .Some(View { of: one.owner, way: .Itself, is_given: true, is_made: true })
+    let id = t.symbols.len()
+    if one.made.by != "" { t.made_notes.insert(id, "${one.made.by} ${made.name}()") }
+    let held = t.made_constructors.remove(one.owner) ?? []
+    held.push(id)
+    t.made_constructors.insert(one.owner, held)
+    t.symbols.push(made)
+}
+
+/// The made constructor that takes as many as the call gives and is seen from the file.
+priv fn made_constructor(t: Table, s: u64, call: Call, file: u64) -> Option<u64> {
+    for c in t.made_constructors.get_cloned(s) ?? [] {
+        if t.symbols[c].parameters.len() == call.count && constructor_seen(t, c, call, file) == .Seen { return .Some(c) }
+    }
+    .None
+}
+
+priv fn add_one(mut t: Table, one: Making, types: std.BTreeMap<u64, Vec<u64>>) {
+    let of_types = types.get_cloned(one.owner) ?? []
+    let holder = if one.within is .Some(i) {
+        let .Some(within) = of_types.get_cloned(i) else { return }
+        within
+    } else {
+        one.owner
+    }
+    let of = one.of ?? holder
+    let made = made_symbol(t, holder, of, one.name, one.visibility)
     made.category = if one.is_value { .Value } else { .Callable }
-    made.owner = .Some(one.owner)
     made.is_static = one.is_static
-    made.is_private = one.visibility == .Private
-    made.is_internal = one.visibility == .Module
-    made.is_package = one.visibility == .Namespace
-    made.is_protected = one.visibility == .Subtypes
     for type_ref in one.parameters {
         made.parameters.push(Named { name: "", type_ref: .Some(type_ref), has_default: false, is_variadic: false })
     }
@@ -84,6 +181,7 @@ priv fn add_one(mut t: Table, one: Making) {
             made.body = t.symbols[of].body
         },
         .Owner => made.gives = .Some(one.owner),
+        .Made(i) => made.gives = of_types.get_cloned(i),
     }
     let way: Way = match one.way {
         .Reads => .Reads,
@@ -91,14 +189,9 @@ priv fn add_one(mut t: Table, one: Making) {
         .Inside => .Made,
     }
     made.view = .Some(View { of, way, is_given: true, is_made: true })
-    let id = t.symbols.len()
     // A method is told apart from a field by what follows its name.
     let called = if one.is_value { one.name.clone() } else { "${one.name}()" }
-    if one.by != "" { t.made_notes.insert(id, "${one.by} $called") }
-    let names = t.made_members.remove(one.owner) ?? std.BTreeMap.new()
-    put(mut names, one.name, id, .Some(one.owner), file)
-    t.made_members.insert(one.owner, names)
-    t.symbols.push(made)
+    let _ = enter_made(mut t, move made, holder, if one.by == "" { "" } else { "${one.by} $called" })
 }
 
 /// Says on the links from the one at `from` which made member a reference went through, where the

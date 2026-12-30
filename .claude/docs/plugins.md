@@ -487,7 +487,7 @@ another by them is under "Between Java and Kotlin".
 | `CallShape` | `from_below` | The call is made by what takes the type over, which may use a constructor marked for subtypes from another package |
 | `Term` | `or_plain` | For a member: the one of the type of `of` where that type has such an entry, else the plain name |
 | `Shape` | `read_by_call` | The value is also read by calling its name without arguments, which gives its own type |
-| `Shape` | `made`, `made_perhaps`, `lists_unwritten` | The members that the build writes for a type (`Made`), those that may be written and are not followed, and that there are no others |
+| `Shape` | `made`, `made_perhaps`, `lists_unwritten`, `made_types`, `made_constructors` | The members that the build writes for a type (`Made`), those that may be written and are not followed, that there are no others, the types it writes inside it (`MadeType`) and the number of parameters of each constructor it writes (`MadeConstructor`) |
 | `Shape` | `across` | How another language reaches the declaration (`Across`): the `name` of a callable, or what `reads` and `writes` a value, each as usual, as given or hidden; whether a value `is_bare` (reached without a callable); whether it `is_lifted` out of an only instance; which arguments a call `leaves_out`; whether a callable is `read_as_value`; whether a type `passes_content`, which hides what takes or gives it |
 | `FileFacts` | `holder_name` | The name that holds what the file declares at its top |
 | `Reference` | `across_kind`, `across_write_kind` | The kind where the target is of another language and is used as something else than it is there: a value that is called, a callable that is read |

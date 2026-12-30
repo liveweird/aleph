@@ -234,3 +234,205 @@ priv fn noted(files: Vec<aleph.core.FileFacts>) -> Vec<str> {
     }
     out
 }
+
+/// `order()` with a builder: `builder()`, `name(..)` on it and `build()`.
+priv fn built() -> aleph.core.FileFacts {
+    let a = order()
+    let text = a.shapes[1].result ?? 0
+    a.shapes[0].made_types = [aleph.core.MadeType { name: "OrderBuilder", visibility: .Public, has_more: false, by: "@Builder" }]
+    let start = one_made("builder", .None, .Inside, [])
+    start.is_static = true
+    start.result = .Made(0)
+    start.by = "@Builder"
+    let set = one_made("name", .Some(1), .Writes, [text])
+    set.within = .Some(0)
+    set.result = .Made(0)
+    set.by = "@Builder"
+    let end = one_made("build", .None, .Inside, [])
+    end.within = .Some(0)
+    end.result = .Owner
+    end.by = "@Builder"
+    a.shapes[0].made.push(start)
+    a.shapes[0].made.push(set)
+    a.shapes[0].made.push(end)
+    a.shapes[0].made_perhaps = []
+    a
+}
+
+/// A written type of these names, seen from the scope; returns its place.
+priv fn toy_dotted(mut facts: aleph.core.FileFacts, move names: Vec<str>, scope: u64) -> u64 {
+    facts.types.push(aleph.core.TypeRef {
+        sort: .Named, name: names, arguments: [], receiver: .None, result: .None, scope,
+    })
+    facts.types.len() - 1
+}
+
+/// `Order.builder()`; returns the term of the call.
+priv fn calls_builder(mut facts: aleph.core.FileFacts) -> u64 {
+    let named = toy_term(mut facts, .Name, "Order", .None, 0)
+    let call = facts.terms.len()
+    toy_call(mut facts, "builder", .Some(named), 0)
+    call
+}
+
+/// A call of a name on what a term gives, with arguments of these types; returns its term.
+priv fn chains(mut facts: aleph.core.FileFacts, on: u64, name: str, given: str) -> u64 {
+    let call = facts.terms.len()
+    toy_call(mut facts, name, .Some(on), 0)
+    passes(mut facts, words_of(given), 0, .Callable)
+    let last = facts.references.len() - 1
+    facts.references[last].across_kind = "toy.reads"
+    facts.references[last].across_write_kind = "toy.writes"
+    call
+}
+
+test "a made type is a member of the type that has it, and what is made on it leads on" {
+    let user = strict_file("User.x", "p", [("toy.type", .None, "User")])
+    let start = calls_builder(mut user)
+    let set = chains(mut user, start, "name", "String")
+    let end = chains(mut user, set, "build", "")
+    let _ = chains(mut user, end, "getName", "")
+    let _ = chains(mut user, start, "gone", "")
+    // The type named in code, and a value of it.
+    let written = toy_dotted(mut user, ["Order", "OrderBuilder"], 0)
+    toy_reference(mut user, .Type, "toy.uses", "Order.OrderBuilder", .None, .Some(written), .None)
+    let value = toy_term(mut user, .Typed, "", .None, 0)
+    user.terms[value].type_ref = .Some(written)
+    let _ = chains(mut user, value, "name", "String")
+    let rows = strict_resolve([built(), user.clone()])[1]
+    assert rows[0] == "Container toy.calls p.Order Container"
+    assert rows[1] == "Exact toy.writes p.Order.name Exact"
+    assert rows[2] == "Container toy.calls p.Order Container"
+    assert rows[3] == "Exact toy.reads p.Order.name Exact"
+    assert rows[4] == "Unresolved NotFound"
+    assert rows[5] == "Container toy.uses p.Order Container"
+    assert rows[6] == "Exact toy.writes p.Order.name Exact"
+    // One that may have more than is listed is looked at as before the list.
+    let a = built()
+    a.shapes[0].made_types[0].has_more = true
+    let more = strict_resolve([a, user])[1]
+    assert more[1] == rows[1] && more[4] == "Container toy.calls p.Order Container"
+}
+
+test "a type below has the builder of the type it takes over" {
+    let below = strict_file("Special.x", "p", [("toy.type", .None, "Special")])
+    below.shapes[0].supertypes = [toy_type(mut below, "Order", 0)]
+    let user = strict_file("User.x", "p", [("toy.type", .None, "User")])
+    let named = toy_term(mut user, .Name, "Special", .None, 0)
+    let start = user.terms.len()
+    toy_call(mut user, "builder", .Some(named), 0)
+    let set = chains(mut user, start, "name", "String")
+    let _ = chains(mut user, set, "build", "")
+    assert told([built(), below, user]) == ["Container 0", "Exact 1", "Container 0"]
+}
+
+/// `new Order(..)` with arguments of these types, from the scope.
+priv fn creates_order(mut facts: aleph.core.FileFacts, given: str, scope: u64) {
+    toy_call(mut facts, "Order", .None, scope)
+    passes(mut facts, words_of(given), scope, .Type)
+}
+
+/// `order()` with a written constructor of each of these lists of parameters.
+priv fn order_with(written: Vec<str>, made: Vec<u64>) -> aleph.core.FileFacts {
+    let a = order()
+    for parameters in written {
+        let at = a.declarations.len()
+        a.declarations.push(aleph.core.Declaration {
+            kind: "strict.callable", parent: .Some(0), name: "Order", signature: aleph.core.Signature.none(),
+            modifiers: [], properties: aleph.core.Properties {}, origin: .Written, line_start: 3, line_end: 3,
+            form: .Constructor,
+        })
+        a.shapes.push(aleph.core.Shape.none())
+        a.scopes.push(aleph.core.Scope { parent: .Some(1), declaration: .Some(at), receiver: .None })
+        takes_these(mut a, at, words_of(parameters))
+    }
+    for count in made {
+        a.shapes[0].made_constructors.push(aleph.core.MadeConstructor { count, visibility: .Public, by: "@Data" })
+    }
+    a
+}
+
+/// What `new Order(..)` with these arguments is told to be, from a file beside it.
+priv fn created_as(a: aleph.core.FileFacts, given: str) -> str {
+    let user = strict_file("User.x", "p", [("toy.type", .None, "User")])
+    creates_order(mut user, given, 0)
+    strict_resolve([a.clone(), user])[1][0].clone()
+}
+
+test "a made constructor is meant where no written one takes as many arguments" {
+    let exact = "Exact toy.makes p.Order Exact"
+    let inside = "Container toy.calls p.Order Container"
+    // None is written: only the made ones are.
+    assert created_as(order_with([], [1]), "?") == exact && created_as(order_with([], [1]), "? ?") == inside
+    // One that is written takes as many, so which is meant is not told by the number.
+    assert created_as(order_with(["Integer"], [1]), "?") == inside
+    assert created_as(order_with(["Integer"], [1]), "String") == inside
+    assert created_as(order_with(["Integer..."], [1]), "?") == inside
+    assert created_as(order_with(["Integer Integer"], [1]), "?") == exact
+    // Without a made one of that number it is as before.
+    assert created_as(order_with(["Integer Integer"], [3]), "?") == inside
+}
+
+test "a made constructor is seen by those its visibility allows" {
+    for one in [
+        (aleph.core.Visibility.Private, false, false), (.Namespace, true, false), (.Public, true, true),
+    ] {
+        let a = order_with([], [1])
+        a.shapes[0].made_constructors[0].visibility = one.0
+        let own = a.clone()
+        creates_order(mut own, "?", 1)
+        assert strict_resolve([own])[0][0] == "Exact toy.makes p.Order Exact"
+        for place in [("p", one.1), ("q", one.2)] {
+            let other = strict_file("Other.x", place.0, [("toy.type", .None, "Other")])
+            static_import(mut other, ["p", "Order"], false)
+            other.imports[0].is_static = false
+            creates_order(mut other, "?", 1)
+            let row = strict_resolve([a.clone(), other])[1][1].clone()
+            assert row.starts_with("Exact") == place.1
+        }
+    }
+}
+
+test "another language is offered no made type and no made constructor" {
+    let libraries = showing_libraries()
+    let listing = built()
+    listing.shapes[0].made_constructors = [aleph.core.MadeConstructor { count: 1, visibility: .Public, by: "@Data" }]
+    let plain = order()
+    plain.shapes[0].lists_unwritten = false
+    plain.shapes[0].made = []
+    plain.shapes[0].made_perhaps = []
+    let user = toy_file("User.x", "p", [("toy.type", .None, "User")])
+    let written = toy_dotted(mut user, ["Order", "OrderBuilder"], 0)
+    toy_reference(mut user, .Type, "toy.uses", "Order.OrderBuilder", .None, .Some(written), .None)
+    let start = calls_builder(mut user)
+    toy_call(mut user, "name", .Some(start), 0)
+    toy_call(mut user, "Order", .None, 0)
+    passes(mut user, ["String"], 0, .Type)
+    assert told_with(libraries, [listing, user.clone()]) == told_with(libraries, [plain, user])
+    // A constructor is picked by its arguments only where the language of the caller does so, so the
+    // type is one of the other language here.
+    let other = toy_file("Order.x", "p", [("toy.type", .None, "Order")])
+    other.shapes[0].has_unwritten_members = true
+    let without = other.clone()
+    other.shapes[0].lists_unwritten = true
+    other.shapes[0].made_constructors = [aleph.core.MadeConstructor { count: 1, visibility: .Public, by: "@Data" }]
+    let caller = strict_file("User.x", "p", [("toy.type", .None, "User")])
+    creates_order(mut caller, "?", 0)
+    assert strict_resolve([other, caller.clone()])[1] == strict_resolve([without, caller])[1]
+}
+
+test "a link through a made type or constructor says what has it written" {
+    let a = built()
+    a.shapes[0].made_constructors = [
+        aleph.core.MadeConstructor { count: 1, visibility: .Public, by: "@AllArgsConstructor" },
+    ]
+    let user = strict_file("User.x", "p", [("toy.type", .None, "User")])
+    creates_order(mut user, "?", 0)
+    let written = toy_dotted(mut user, ["Order", "OrderBuilder"], 0)
+    toy_reference(mut user, .Type, "toy.uses", "Order.OrderBuilder", .None, .Some(written), .None)
+    let start = calls_builder(mut user)
+    let _ = chains(mut user, start, "name", "String")
+    assert noted([a, user]) == [
+        "@AllArgsConstructor Order()", "@Builder OrderBuilder", "@Builder builder()", "@Builder name()",
+    ]
+}
