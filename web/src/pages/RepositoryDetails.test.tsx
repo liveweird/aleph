@@ -752,7 +752,8 @@ describe("Where a repository's source is shown", () => {
     expect(address()).toHaveAccessibleDescription(/Enter the address/);
     expect(puts(api)).toEqual([]);
 
-    await user.type(address(), "  https://me:secret@git.example.com/a/b ");
+    await user.click(address());
+    await user.paste("  https://me:secret@git.example.com/a/b ");
     await save();
     await waitFor(() => expect(address()).toHaveAccessibleDescription(/This address cannot be used\./));
     expect(puts(api).at(-1)![1]).toEqual({
