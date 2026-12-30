@@ -1,0 +1,169 @@
+/// Where the code of one file is given objects: which written type is asked for at which place, and the
+/// rows that say what provides it.
+namespace aleph.framework.wiring
+
+/// Containers one inside another that are looked into.
+const MOST_NESTED: u64 = 3
+
+/// What holds the object that is asked for, or all there are of its type, in place of the object. The
+/// annotations of a map say nothing here: its keys are the names of the objects.
+priv fn holder_names() -> Vec<str> {
+    [
+        "java.util.Optional", "java.util.List", "java.util.Set", "java.util.Collection", "java.util.Map",
+        "kotlin.Array", "kotlin.collections.List", "kotlin.collections.MutableList", "kotlin.collections.Set",
+        "kotlin.collections.MutableSet", "kotlin.collections.Collection", "kotlin.collections.Map",
+        "kotlin.collections.MutableMap", "org.springframework.beans.factory.ObjectProvider",
+        "org.springframework.beans.factory.ObjectFactory", "jakarta.inject.Provider", "javax.inject.Provider",
+        "jakarta.enterprise.inject.Instance", "javax.enterprise.inject.Instance",
+    ]
+}
+
+/// A place that is given an object.
+struct Point {
+    taken: Taken,
+    line: u64,
+    certainty: aleph.core.Certainty,
+    /// The annotation that has it given one.
+    evidence: str,
+    name: Option<str>,
+}
+
+/// What a framework hands to the code of one file after another.
+pub struct Wiring {
+    /// The framework's kind of dependency.
+    priv kind: str,
+    priv providers: Providers,
+    priv holders: aleph.framework.facts.Known,
+    priv marks: Senses,
+    priv others_first: bool,
+}
+
+pub fn Wiring.new(kind: str, rules: Rules) -> Wiring {
+    Wiring {
+        kind: kind.clone(), providers: Providers.new(), holders: aleph.framework.facts.Known.new(holder_names()),
+        marks: Senses.new(rules), others_first: rules.others_first,
+    }
+}
+
+pub fn Wiring.prepare(
+    mut w: Wiring, plugins: [aleph.core.Plugin], elements: [aleph.core.Element], offered: [aleph.core.Offered],
+) {
+    w.providers.prepare(plugins, elements, offered)
+    w.holders = aleph.framework.facts.Known.new(holder_names())
+    w.marks.forget(elements.len())
+    // An annotation may be written in the repository, under a name of its own.
+    w.notice(elements, 0)
+}
+
+/// Takes elements from outside, the first of them numbered `first`.
+pub fn Wiring.notice(mut w: Wiring, added: [aleph.core.Element], first: u64) {
+    w.providers.notice(added, first)
+    w.holders.notice(added, first)
+    w.marks.notice(added, first)
+}
+
+/// What the written types of one file mean, by their places in its list.
+priv struct Written {
+    targets: std.BTreeMap<u64, Vec<aleph.core.Link>>,
+    /// The reference of each.
+    references: std.BTreeMap<u64, u64>,
+}
+
+priv fn written_types(facts: aleph.core.FileFacts, resolved: aleph.core.FileResolution) -> Written {
+    let out = Written { targets: std.BTreeMap.new(), references: std.BTreeMap.new() }
+    for link in resolved.links {
+        if link.reference >= facts.references.len() { continue }
+        let .Some(t) = facts.references[link.reference].type_ref else { continue }
+        let held = out.targets.remove(t) ?? []
+        held.push(link.clone())
+        out.targets.insert(t, held)
+        out.references.insert(t, link.reference)
+    }
+    out
+}
+
+/// The type of the object itself: what a holder of the kinds above holds, or an array.
+priv fn object_of(
+    facts: aleph.core.FileFacts, written: Written, holders: std.BTreeMap<u64, aleph.framework.facts.Seen>, type_ref: u64,
+) -> Option<u64> {
+    let at = type_ref
+    for _ in 0..MOST_NESTED {
+        if at >= facts.types.len() { return .None }
+        let arguments = facts.types[at].arguments.len()
+        if facts.types[at].sort == .Unknown && arguments == 1 {
+            at = facts.types[at].arguments[0]
+            continue
+        }
+        let holds = if written.references.get_cloned(at) is .Some(r) { holders.contains(r) } else { false }
+        if !holds { return .Some(at) }
+        // Of a map the value, which stands last.
+        if arguments == 0 { return .None }
+        at = facts.types[at].arguments[arguments - 1]
+    }
+    .None
+}
+
+/// Adds the rows of one file, in the order that its points are found, each written type once. `file` and
+/// `declarations` are the elements that the file and its declarations became. `added` are the elements
+/// from outside that it was the first to name, numbered from `first`.
+pub fn Wiring.derive(
+    mut w: Wiring, facts: aleph.core.FileFacts, declarations: [u64], resolved: aleph.core.FileResolution,
+    added: [aleph.core.Element], first: u64, mut out: aleph.core.Derived,
+) {
+    w.notice(added, first)
+    if w.providers.offered.len() == 0 { return }
+    let points = w.marks.points_of(facts, resolved)
+    if points.len() == 0 { return }
+    let rows = aleph.framework.facts.Rows.new(w.kind)
+    let written = written_types(facts, resolved)
+    let holders = w.holders.among(resolved)
+    let done: std.BTreeSet<u64> = std.BTreeSet.new()
+    for point in points {
+        if !done.insert(point.taken.type_ref) { continue }
+        if !w.connect(facts, declarations, written, holders, point, mut rows) { break }
+    }
+    out.cut_wiring = out.cut_wiring.saturating_add(rows.into(mut out))
+}
+
+/// Adds the rows of one point; false where the file has no steps left.
+priv fn Wiring.connect(
+    w: Wiring, facts: aleph.core.FileFacts, declarations: [u64], written: Written,
+    holders: std.BTreeMap<u64, aleph.framework.facts.Seen>, point: Point, mut rows: aleph.framework.facts.Rows,
+) -> bool {
+    let .Some(t) = object_of(facts, written, holders, point.taken.type_ref) else { return true }
+    // A name that stays unresolved says so by itself.
+    let targets = written.targets.get_cloned(t) ?? []
+    if targets.len() == 0 { return true }
+    // Which arguments a type is provided with is not compared.
+    let certainty: aleph.core.Certainty = if facts.types[t].arguments.len() > 0 { .Candidate } else { point.certainty }
+    let types: Vec<u64> = []
+    for link in targets {
+        // Something inside the type is meant, and which is not known.
+        if link.certainty == .Container { return true }
+        if link.certainty != .Exact { certainty = .Candidate }
+        if !types.contains(link.target) { types.push(link.target) }
+    }
+    // A type in the head of a class may be written in a property of its own.
+    let place = point.taken.declaration
+    if written.references.get_cloned(t) is .Some(r) { place = facts.references[r].source ?? place }
+    if place >= declarations.len() { return true }
+    let reader = declarations[place]
+    if !rows.step(1 + types.len() + w.providers.work(types)) { return false }
+    let found = w.providers.find(Wanted { reader, types, at_most: certainty, name: point.name.clone(), others_first: w.others_first })
+    if found.missing is .Some(reason) {
+        let parts = facts.types[t].name.clone()
+        if parts.len() > 0 {
+            let name = aleph.core.element_text(parts[parts.len() - 1], aleph.core.MAX_ELEMENT_NAME)
+            rows.missing(reader, name, reason, point.line)
+        }
+        return true
+    }
+    for given in found.given {
+        let note = point.evidence.clone()
+        for one in given.evidence.split(", ") {
+            if one != "" && !note.split(", ").contains(one) { note.push(", $one") }
+        }
+        rows.link(reader, given.element, given.certainty, point.line, note)
+    }
+    true
+}

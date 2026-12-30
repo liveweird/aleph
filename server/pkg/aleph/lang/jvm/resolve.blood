@@ -49,13 +49,13 @@ pub fn Resolver.take_external_elements(mut r: Resolver) -> Vec<aleph.core.Elemen
     out
 }
 
-/// The full name of the type from outside that `written` certainly means in the file at `at`, inside its
-/// declaration `within` or at its top. No element is made for it.
-pub fn Resolver.meaning(mut r: Resolver, at: u64, written: [str], within: Option<u64>) -> Option<str> {
-    let .Some(file) = r.numbers.get_cloned(at) ?? .None else { return .None }
+/// What `written` means as the name of a type in the file at `at`, inside its declaration `within` or at
+/// its top. No element is made for it.
+pub fn Resolver.meaning(mut r: Resolver, at: u64, written: [str], within: Option<u64>) -> aleph.core.Meaning {
+    let .Some(file) = r.numbers.get_cloned(at) ?? .None else { return .Open }
     let frame = r.table.files[file].frame
     if within is .Some(d) {
-        if d >= r.table.files[file].declarations { return .None }
+        if d >= r.table.files[file].declarations { return .Open }
         frame = r.table.symbols[r.table.files[file].first + d].frame
     }
     let parts: Vec<str> = []
@@ -67,8 +67,49 @@ pub fn Resolver.meaning(mut r: Resolver, at: u64, written: [str], within: Option
     let hit = type_name(r.table, mut r.work, parts, frame)
     let clear = !r.work.exhausted() && !r.work.cut
     r.work.end_reference()
-    if !clear || !hit.sure || hit.crowded || hit.symbols.len() > 0 || hit.outside.len() != 1 { return .None }
-    .Some(hit.outside[0].clone())
+    if !clear || !hit.sure || hit.crowded { return .Open }
+    if hit.symbols.len() == 1 && hit.outside.len() == 0 { return .Own }
+    if hit.symbols.len() > 0 || hit.outside.len() != 1 { return .Open }
+    .Outside(hit.outside[0].clone())
+}
+
+/// The types that the values of a declaration have, by its place in the file at `at`: a type's own, or
+/// that of what it gives, written or taken from its body, and those above. One that is guessed, or
+/// that stands above where something could not be told, is not sure. No element is made for those from
+/// outside, and what those take over in their turn is not known.
+pub fn Resolver.types_of(mut r: Resolver, at: u64, declaration: u64) -> aleph.core.ValueTypes {
+    let out = aleph.core.ValueTypes.nothing()
+    let .Some(file) = r.numbers.get_cloned(at) ?? .None else { return out }
+    if declaration >= r.table.files[file].declarations { return out }
+    let s = r.table.files[file].first + declaration
+    r.work.start_file(1, r.table.terms.len())
+    r.work.start_reference()
+    let own: Option<u64> = .None
+    let sure = true
+    if is_type(r.table, s) {
+        own = .Some(s)
+    } else if declared_type(r.table, mut r.work, s) is .Some(given) {
+        let ty = r.work.tys[given].clone()
+        sure = ty.sure
+        if ty.sort == .Instance {
+            own = .Some(ty.symbol)
+        } else if ty.sort == .External {
+            out.outside.push(ty.name.clone())
+        }
+    }
+    if own is .Some(type_symbol) {
+        let above = ancestry(r.table, mut r.work, type_symbol)
+        let clear = !r.work.exhausted() && !r.work.cut
+        out.own.push(aleph.core.ValueType { element: r.table.symbols[type_symbol].element, sure: sure && clear })
+        for up in above.ids {
+            out.own.push(aleph.core.ValueType {
+                element: r.table.symbols[up].element, sure: sure && clear && !above.unclear,
+            })
+        }
+        for name in above.names { out.outside.push(name.clone()) }
+    }
+    r.work.end_reference()
+    out
 }
 
 /// The outcome and the links of every reference of a file: the one at `at` in the list given to

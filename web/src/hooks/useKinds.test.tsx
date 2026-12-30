@@ -8,22 +8,23 @@ vi.mock("../api/graph", () => ({ listKinds: vi.fn() }));
 function Words() {
   const { dependencyKindLabel, dependencyKinds } = useKinds();
   if (!dependencyKinds) return null;
-  return <p>{["spring.reads_setting", "microprofile.reads_setting", "kotlin.calls", "no.such"].map(dependencyKindLabel).join("; ")}</p>;
+  return <p>{["spring.reads_setting", "microprofile.reads_setting", "jakarta.injects", "kotlin.calls", "no.such"].map(dependencyKindLabel).join("; ")}</p>;
 }
 
 afterEach(() => vi.restoreAllMocks());
 
-test("words the reads of a setting here and every other kind as the server does", async () => {
+test("words the reads of a setting and the injections here and every other kind as the server does", async () => {
   vi.mocked(listKinds).mockResolvedValue({
     elementKinds: [],
     dependencyKinds: [
       { kind: "spring.reads_setting", label: "server words", category: "ACCESS" },
       { kind: "microprofile.reads_setting", label: "server words", category: "ACCESS" },
+      { kind: "jakarta.injects", label: "server words", category: "WIRING" },
       { kind: "kotlin.calls", label: "calls", category: "CALL" },
     ],
   } as unknown as Awaited<ReturnType<typeof listKinds>>);
 
   renderWithProviders(<Words />);
 
-  expect(await screen.findByText("reads setting; reads setting; calls; no.such")).toBeInTheDocument();
+  expect(await screen.findByText("reads setting; reads setting; injects; calls; no.such")).toBeInTheDocument();
 });

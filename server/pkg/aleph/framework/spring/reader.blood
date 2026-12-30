@@ -52,24 +52,24 @@ priv fn files() -> aleph.framework.settings.Reads {
 }
 
 pub struct Spring {
-    priv known: aleph.framework.settings.Known,
-    priv maps: aleph.framework.settings.Known,
+    priv known: aleph.framework.facts.Known,
+    priv maps: aleph.framework.facts.Known,
     priv settings: aleph.framework.settings.Index,
 }
 
 pub fn Spring.new() -> Spring {
     Spring {
-        known: aleph.framework.settings.Known.new(annotation_names()),
-        maps: aleph.framework.settings.Known.new(aleph.framework.settings.map_names()),
+        known: aleph.framework.facts.Known.new(annotation_names()),
+        maps: aleph.framework.facts.Known.new(aleph.framework.settings.map_names()),
         settings: aleph.framework.settings.Index.new(files()),
     }
 }
 
 /// Takes the elements of the repository, each at its number.
 pub fn Spring.prepare(mut s: Spring, plugins: [aleph.core.Plugin], elements: [aleph.core.Element]) {
-    s.known = aleph.framework.settings.Known.new(annotation_names())
+    s.known = aleph.framework.facts.Known.new(annotation_names())
     s.known.notice(elements, 0)
-    s.maps = aleph.framework.settings.Known.new(aleph.framework.settings.map_names())
+    s.maps = aleph.framework.facts.Known.new(aleph.framework.settings.map_names())
     s.maps.notice(elements, 0)
     s.settings.prepare(plugins, elements)
 }
@@ -83,12 +83,12 @@ priv fn element_of(declarations: [u64], file: u64, at: Option<u64>) -> u64 {
 /// The settings that the placeholders of a `@Value` name.
 priv fn Spring.value(
     s: Spring, annotation: aleph.core.Annotation, source: u64, certainty: aleph.core.Certainty, line: u64,
-    mut rows: aleph.framework.settings.Rows,
+    mut rows: aleph.framework.facts.Rows,
 ) {
-    for text in aleph.framework.settings.texts(annotation, ["value"]) {
+    for text in aleph.framework.facts.texts(annotation, ["value"]) {
         for key in placeholder_keys(text) {
             if !rows.step(1) { return }
-            rows.read(source, key, s.settings.find(key, .Alike, source), certainty, line, "@Value")
+            aleph.framework.settings.read(mut rows, source, key, s.settings.find(key, .Alike, source), certainty, line, "@Value")
         }
     }
 }
@@ -96,13 +96,13 @@ priv fn Spring.value(
 /// The settings that a `@ConditionalOnProperty` asks for. What value it wants is not read.
 priv fn Spring.condition(
     s: Spring, annotation: aleph.core.Annotation, source: u64, certainty: aleph.core.Certainty, line: u64,
-    mut rows: aleph.framework.settings.Rows,
+    mut rows: aleph.framework.facts.Rows,
 ) {
-    let prefixes = aleph.framework.settings.texts(annotation, ["prefix"])
+    let prefixes = aleph.framework.facts.texts(annotation, ["prefix"])
     // A prefix that is not read leaves no name whole.
-    if prefixes.len() == 0 && aleph.framework.settings.gives(annotation, ["prefix"]) { return }
+    if prefixes.len() == 0 && aleph.framework.facts.gives(annotation, ["prefix"]) { return }
     let prefix = if prefixes.len() > 0 { prefixes[0].clone() } else { "" }
-    for name in aleph.framework.settings.texts(annotation, ["value", "name"]) {
+    for name in aleph.framework.facts.texts(annotation, ["value", "name"]) {
         let key = if prefix == "" {
             name.clone()
         } else if prefix.ends_with(".") {
@@ -112,7 +112,7 @@ priv fn Spring.condition(
         }
         if !aleph.lang.appsettings.is_a_written_key(key) { continue }
         if !rows.step(1) { return }
-        rows.read(source, key, s.settings.find(key, .Alike, source), certainty, line, "@ConditionalOnProperty")
+        aleph.framework.settings.read(mut rows, source, key, s.settings.find(key, .Alike, source), certainty, line, "@ConditionalOnProperty")
     }
 }
 
@@ -130,7 +130,7 @@ priv struct Binding {
 priv fn Spring.bound(
     s: Spring, facts: aleph.core.FileFacts, types: aleph.framework.settings.Types,
     members: aleph.framework.settings.Members, binding: Binding,
-    declarations: [u64], file: u64, mut rows: aleph.framework.settings.Rows,
+    declarations: [u64], file: u64, mut rows: aleph.framework.facts.Rows,
 ) {
     let at = binding.at
     let is_type = aleph.framework.settings.is_type_kind(facts.declarations[at].kind)
@@ -168,12 +168,12 @@ priv fn Spring.bound(
         // Sure is only what the type is passed under the key's own name.
         let at_most: aleph.core.Certainty = if bound.sure && bound.direct { binding.certainty } else { .Candidate }
         let line = if bound.source == at { binding.line } else { facts.declarations[bound.source].line_start }
-        rows.read(source, name, found, at_most, line, "@ConfigurationProperties")
+        aleph.framework.settings.read(mut rows, source, name, found, at_most, line, "@ConfigurationProperties")
     }
 }
 
 /// What the annotations of the file say of how its types are bound.
-priv fn marks_of(facts: aleph.core.FileFacts, seen: std.BTreeMap<u64, aleph.framework.settings.Seen>) -> Marks {
+priv fn marks_of(facts: aleph.core.FileFacts, seen: std.BTreeMap<u64, aleph.framework.facts.Seen>) -> Marks {
     let marks = Marks { unlike: std.BTreeSet.new(), scanned: std.BTreeSet.new() }
     for annotation in facts.annotations {
         if annotation.reference >= facts.references.len() { continue }
@@ -210,7 +210,7 @@ pub fn Spring.derive(
     s.maps.notice(added, first)
     let seen = s.known.among(resolved)
     if seen.len() == 0 { return }
-    let rows = aleph.framework.settings.Rows.new(READS_SETTING)
+    let rows = aleph.framework.facts.Rows.new(READS_SETTING)
     let renames = Renames { at: std.BTreeMap.new() }
     let bindings: Vec<Binding> = []
     for annotation in facts.annotations {
@@ -225,21 +225,21 @@ pub fn Spring.derive(
             s.condition(annotation, source, one.certainty, line, mut rows)
         } else if one.which == NAME {
             let .Some(at) = written else { continue }
-            let names = aleph.framework.settings.texts(annotation, ["value"])
+            let names = aleph.framework.facts.texts(annotation, ["value"])
             let given: Option<str> = if names.len() == 1 { .Some(names[0].clone()) } else { .None }
             renames.at.insert(place_of(at, annotation.parameter), given)
         } else if one.which == PROPERTIES {
             let .Some(at) = written else { continue }
             if at >= facts.declarations.len() { continue }
-            let prefixes = aleph.framework.settings.texts(annotation, ["value", "prefix"])
-            if prefixes.len() == 0 && aleph.framework.settings.gives(annotation, ["value", "prefix"]) { continue }
+            let prefixes = aleph.framework.facts.texts(annotation, ["value", "prefix"])
+            if prefixes.len() == 0 && aleph.framework.facts.gives(annotation, ["value", "prefix"]) { continue }
             let prefix = if prefixes.len() > 0 { prefixes[0].clone() } else { "" }
             if prefix != "" && !aleph.lang.appsettings.is_a_written_key(prefix) { continue }
             bindings.push(Binding { at, prefix, certainty: one.certainty, line })
         }
     }
     if bindings.len() > 0 {
-        let inside = aleph.framework.settings.held_by(facts)
+        let inside = aleph.framework.facts.held_by(facts)
         let types = aleph.framework.settings.Types.of(facts, declarations, resolved, s.maps.among(resolved))
         let members = bean_members(facts, types, inside, renames, marks_of(facts, seen))
         for i in 0..bindings.len() {
@@ -250,5 +250,5 @@ pub fn Spring.derive(
             s.bound(facts, types, members, binding, declarations, file, mut rows)
         }
     }
-    rows.into(mut out)
+    out.cut = out.cut.saturating_add(rows.into(mut out))
 }

@@ -1,0 +1,66 @@
+/// The constructor that a container makes an object of a class with, as far as the class shows it.
+namespace aleph.framework.wiring
+
+/// A value that a declaration takes.
+pub struct Taken {
+    pub declaration: u64,
+    /// The name of the parameter; empty for a field that a made constructor sets.
+    pub parameter: str,
+    pub type_ref: u64,
+}
+
+/// What the parameters of a callable are, by its place in the list.
+pub fn taken_by(facts: aleph.core.FileFacts, callable: u64) -> Vec<Taken> {
+    let out: Vec<Taken> = []
+    if callable >= facts.shapes.len() { return out }
+    for p in facts.shapes[callable].parameters {
+        let .Some(type_ref) = p.type_ref else { continue }
+        out.push(Taken { declaration: callable, parameter: p.name.clone(), type_ref })
+    }
+    out
+}
+
+pub fn is_constructor(kind: str) -> bool { kind == "java.constructor" || kind == "kotlin.constructor" }
+
+/// The constructors that the class writes; `inside` are the declarations it directly holds.
+pub fn constructors_of(facts: aleph.core.FileFacts, inside: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in 0..inside.len() {
+        let i = inside[k]
+        if is_constructor(facts.declarations[i].kind) { out.push(i) }
+    }
+    out
+}
+
+/// What the only constructor of a class takes. Of one that is made and not written, only its number of
+/// parameters is known: they are the final fields where there are as many of those and no other
+/// field is marked to be set as well.
+pub fn only_constructor(facts: aleph.core.FileFacts, class: u64, inside: [u64]) -> Vec<Taken> {
+    let written = constructors_of(facts, inside)
+    // Beside one that is made, neither is the only one.
+    if written.len() == 1 && (class >= facts.shapes.len() || facts.shapes[class].made_constructors.len() == 0) {
+        return taken_by(facts, written[0])
+    }
+    let out: Vec<Taken> = []
+    if written.len() > 0 || class >= facts.shapes.len() || facts.shapes[class].made_constructors.len() != 1 { return out }
+    for k in 0..inside.len() {
+        let i = inside[k]
+        let properties = facts.declarations[i].properties
+        if facts.declarations[i].kind != "java.field" || properties.is_static == .Some(true) { continue }
+        if properties.is_mutable != .Some(false) { continue }
+        let .Some(type_ref) = facts.shapes[i].result else { return [] }
+        out.push(Taken { declaration: i, parameter: "", type_ref })
+    }
+    if out.len() != facts.shapes[class].made_constructors[0].count || marks_non_null(facts) { return [] }
+    out
+}
+
+/// Whether something in the file is marked as never null, which has a constructor made that sets it though
+/// it is not final.
+priv fn marks_non_null(facts: aleph.core.FileFacts) -> bool {
+    for annotation in facts.annotations {
+        if annotation.reference >= facts.references.len() { continue }
+        if facts.references[annotation.reference].name.ends_with("NonNull") { return true }
+    }
+    false
+}

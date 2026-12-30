@@ -379,9 +379,9 @@ what a framework puts in one. `size` counts no element of a framework, so it is 
 
 ### A framework and the numbering
 
-Frameworks derive elements (endpoints) in steps 1 and 3 of the table below, and dependencies (reads of settings) in step
-7: `Toolbox.prepare` takes the elements once they are numbered, and `Toolbox.derive` is called for each file in pass 2,
-after its names are resolved. It is given the file's `FileFacts` and its resolution. What the table says of beans,
+Frameworks derive elements (endpoints) in steps 1 and 3 of the table below, and dependencies (reads of settings,
+injections) in step 7: `Toolbox.prepare` takes the elements once they are numbered, and `Toolbox.derive` is called for each file in pass 2,
+after its names are resolved. It is given the file's `FileFacts` and its resolution. What the table says of
 entities and calls is planned. All of it rests on one rule: **a platform's ids are its own**. Its resolver links by the
 numbers it was built over, and `join` translates every link into the revision's numbers. So the numbering may move
 without any platform noticing.
@@ -390,13 +390,15 @@ without any platform noticing.
 
 | Step | What happens | Spring |
 |---|---|---|
-| 1. Pass 1, per file | `Toolbox.leads`: the framework reads the `FileFacts`, annotations still there, and gives a `Lead` for each element it would make: the declaration, kind, name, line, evidence, and the annotations it needs, each as written with the full names that will do | `GET /orders` on a method with `@GetMapping`, if that and the class's `@RestController` are Spring's; planned: `@Service`, `@Bean`, `@Entity` |
+| 1. Pass 1, per file | `Toolbox.leads`: the framework reads the `FileFacts`, annotations still there, and gives a `Lead` for each element it would make: the declaration, kind, name, line, evidence, and the annotations it needs, each as written with the full names that will do | `GET /orders` on a method with `@GetMapping`, if that and the class's `@RestController` are Spring's; planned: `@Entity` |
+| 1b. In the same pass | `Toolbox.offers`: the framework gives an `Offer` for each declaration that provides an object: the annotations that make it one, those that are only told of it, and its names | A class with `@Service`, a method with `@Bean` |
 | 2. Per platform | `assemble`, then `link` | |
-| 3. Elements | `join` asks the platform for the `meaning` of each name a lead needs, and makes the element only where every one is certainly the annotation meant. No file is read again | An endpoint under each handler; planned: a bean under each `@Service` class |
+| 3. Elements | `join` asks the platform for the `meaning` of each name a lead needs, and makes the element only where every one is certainly the annotation meant. No file is read again | An endpoint under each handler |
+| 3b. What is provided | `join` keeps an offer whose annotations may be the framework's, sure or not, and asks the platform for its `types_of`: the type of the class or the value, and all above it. `Toolbox.prepare` gets them all, so every provider of the repository is known before the first row is written | `@Bean Clock clock()` provides `Clock` and what `Clock` extends |
 | 4. Numbering | `Assembly.add_inside` puts each element after all that its holder contains, and `Moved` says where every other one went. `join` translates a platform's links by it | |
 | 5. `check_revision`, elements stored | | |
 | 6. Pass 2, per file | References resolved and translated; elements from outside follow all others | |
-| 7. Dependencies | `derive_dependencies` from the resolved dependencies and the notes, in the revision's numbers | `spring.injects` from each constructor parameter's type to the beans that provide it; `spring.reads_property` |
+| 7. Dependencies | `Toolbox.derive` from the resolved names, in the revision's numbers | `spring.injects` from what is given an object to what provides it; `spring.reads_setting` |
 
 Fan-in and fan-out ([model.md](model.md)) count a counterpart of a declaration or a member once for each call that gives
 `Rollup` rows of the source. A framework's rows therefore have to come in one call with the other rows of their source's
@@ -1454,6 +1456,60 @@ environment sets; and a class that carries `@ConfigurationProperties` and is nev
 method makes by hand, which is bound all the same here. So a setting that nothing is found to read has no count of who uses it rather than 0
 ([model.md](model.md)).
 
+### `spring` and `jakarta`: injection, shipped, on `java` and `kotlin`
+
+Which code is given an object by the container, and what provides it, as the kinds `spring.injects` and
+`jakarta.injects` (Wiring). **A bean is no element**: the provider is the class or the method that makes it.
+
+| | Spring | Jakarta, with Quarkus |
+|---|---|---|
+| Is given objects | `@Autowired` on a field, a constructor, a method or a parameter; the parameters of a `@Bean` method; the only constructor of a class of the next row, but for the last two of it, where none is marked | `@Inject` on a field, a constructor or a method; the parameters of a `@Produces` method; the only constructor of a class with a scope |
+| Provides by its class | `@Component`, `@Service`, `@Repository`, `@Controller`, `@RestController`, `@ControllerAdvice`, `@RestControllerAdvice`, `@Configuration`, `@TestConfiguration`, `@SpringBootApplication`, `@SpringBootConfiguration`, `@AutoConfiguration`, `@ConfigurationProperties`, `@Named` | `@ApplicationScoped`, `@RequestScoped`, `@SessionScoped`, `@ConversationScoped`, `@Dependent`, `@Singleton`, `@Stateless`, `@Stateful`, EJB's `@Singleton`, `@Path` |
+| Provides by a method | `@Bean` | `@Produces`, on a field too |
+| Provides by an interface | one that takes over a `…Repository` of `org.springframework.data.` and has no `@NoRepositoryBean`; `@FeignClient` | `@ConfigMapping` (SmallRye), `@RegisterRestClient` |
+| Told of the provider | `@Primary`, `@Profile`, `@Conditional`, `@ConditionalOn…` | `@Alternative`, `@DefaultBean`, `@IfBuildProfile` and the like |
+
+- **The row's kind is that of the annotation that has the object given**, not of the provider: `@Inject` gives a
+  `jakarta.injects`, also to a class of Spring's. Providers of both are looked up together.
+- **The source** is the declaration in which the type is written: the field, the constructor or method, or the
+  property in the head of a Kotlin class. So the pair is that of the code's own use of the type where the class itself
+  is the provider, and fan-in counts it once.
+- **The note** names annotations and nothing they are given: first the one that has the object given (for an unmarked
+  constructor that of its class), then the provider's, as `@Autowired, @Service, @Profile`.
+- **A class provides** only where an object of it can be made: not abstract, not inner, not inside a function. An
+  interface or a class above it is provided too. A `@Bean` method provides the type it says it gives, not what it returns.
+- A holder is looked into: `Optional`, `List`, `Set`, `Collection`, the values of a `Map`, an array, `ObjectProvider`,
+  `ObjectFactory`, `Provider`, `Instance`. All that provide the type are linked, as for one object.
+- What carries `@Value` or `@ConfigProperty` is a setting and no injection. A made constructor (Lombok) sets the final
+  fields, where it takes as many values as there are. Beside a made one, a written one is not the only one.
+
+| What is found | The row |
+|---|---|
+| The type is the repository's and one declaration provides it | **Exact**, but for the rows below. The program starts, so something was found, and only this one is known |
+| Another class of the product is of the type, and nothing known provides it | Possible, where a class is what provides: the other may be provided in a way that is not followed |
+| It is asked for by a name that the only provider does not have, or an annotation of the repository stands beside it | Possible: that may say another one |
+| Several provide it | Each is possible. `@Qualifier` or `@Named` leaves those of that name, still possible; `@Primary` only stands in the note |
+| Conditions or profiles on the provider | In the note; they do not lower it |
+| The type is from outside, with a provider in the repository | Possible: a library may provide one as well |
+| The type is generic (`Handler<Order>`) | Possible: what a provider's type is given is not compared |
+| One of several constructors marked `@Autowired(required = false)` | Possible |
+| An annotation that may be another, or a name that is not certain | Possible |
+| Nothing provides a type of the repository | Unresolved, not found; nothing is said where the repository provides nothing at all |
+| More than 8 provide it | Unresolved, too many |
+| Nothing provides a type from outside | Nothing is said: a library provides it |
+
+- **Spring gives a class not itself**, nor what its own `@Bean` methods make, where something else provides the type: a
+  wrapper gets what it wraps (asked of 6.2.12, as the other rules above). Where the other is there under a condition,
+  it is only possible. Jakarta has no such rule: both are possible.
+- **What a test provides** is there for the tests of its own module, beside the product's.
+- **Bounds** are those of the reads of settings; past one the revision counts it (`WIRING_CUT`).
+
+**Not followed**: annotations of the program that carry one of these, `@Import`, XML, `FactoryBean`, `getBean`,
+`@Resource`, `@Lookup`, records as components in a head without annotation, Kotlin's type aliases, a `@Bean` function whose type is neither
+written nor told by its body (it is then no provider, so another may be exact beside it), Dagger's and Guice's modules, mocks
+(`@MockitoBean`), classes that a tool writes (MapStruct's, so their interfaces are not found), qualifiers of the
+program's own, whether a class is scanned at all, and which module sits on the class path of which.
+
 ### `spring` as planned: test data only, a framework on `java` and `kotlin`
 
 A framework fact is an ordinary element or dependency of the framework's kinds, placed under the language element it was
@@ -1461,7 +1517,6 @@ derived from.
 
 | Element kind | Category | Sits in |
 |---|---|---|
-| `spring.bean` | Value | a class or an interface, or a `@Bean` method |
 | `spring.endpoint` (built, above), `.event_listener` | Callable | the handler |
 | `spring.entity` | Type | the class |
 | `spring.config_file` | File | a source set |
@@ -1471,7 +1526,6 @@ Its two kinds of settings are older than `appsettings`, which reads those files:
 
 | Dependency kind | Category | Source | Target |
 |---|---|---|---|
-| `spring.injects` | Wiring | what needs an object | what provides it |
 | `spring.publishes_to` | Wiring | what publishes an event | a listener that receives it |
 | `spring.reads_property` | Access | what asks for the value | the configuration property |
 | `spring.binds_property` | Access | a class bound to configuration | each property it is given |
@@ -1536,9 +1590,9 @@ Its two kinds of settings are older than `appsettings`, which reads those files:
 | Rust `pub(in path)` | Modifier text (planned) | Namespace visibility | The exact reach |
 | Settings file | `appsettings.file`, `.key` | A file and its values | Which profile, and which file overrides which, is only in its name |
 | Settings key written twice | `appsettings.key` | Two values of one name | The later one wins when the program runs |
-| Spring bean | `spring.bean` | A value under its class | It is a run-time object |
+| Bean of Spring or Jakarta | none | The class or the method that makes it, and dependencies on it | It is a run-time object: one class may give several |
 | Spring entity | `spring.entity` | A type under its class | The same class seen as a table; type counts must take language kinds only |
-| Conditional and library beans | `spring.injects` | A candidate or unresolved dependency (planned) | Profiles and auto-configuration |
+| Conditional and library beans | `spring.injects`, `jakarta.injects` | A dependency with the condition in its note; nothing for a type from outside that only a library provides | Whether the condition holds, and what auto-configuration adds |
 | Spring and Ktor calls by name or string (`getBean`, attributes, routes) | none | An unresolved or external call | The framework plugin adds the wiring; the platform knows no framework |
 
 One thing fits badly in the store and not in the neutral view. `element_measures` has one row per element, and the

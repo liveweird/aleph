@@ -1,0 +1,213 @@
+/// Which code is given which objects, from the parsers' streams to the rows: the shipped readers, the JVM
+/// platform and the frameworks, on samples of Java and Kotlin. What Spring gives in the cases of
+/// `wires_spring.java` was asked of Spring 6.2.12 itself.
+namespace aleph.plugins
+
+/// `source -> target certainty note line` of each row of wiring, by the files; and `source name reason` of
+/// what was asked for and not found. Everything is checked as the worker checks it.
+priv fn wires_of(move files: Vec<Outlined>) -> (Vec<str>, Vec<str>) {
+    let tools = Shipped.new()
+    let outlined: Vec<Outlined> = []
+    for one in files {
+        assert aleph.core.check_file(all(), one.facts) == []
+        outlined.push(Outlined {
+            language: one.language.clone(), facts: aleph.core.outline(one.facts.clone()), leads: tools.leads(one.facts),
+            offers: tools.offers(one.facts),
+        })
+    }
+    let texts: Vec<ProjectText> = [ProjectText { path: "settings.gradle.kts", text: "include(\":app\", \":other\")" }]
+    let (joined, assembly) = join(mut tools, move texts, ["app/build.gradle.kts", "other/build.gradle.kts"], move outlined)
+    let elements = assembly.elements.clone()
+    tools.prepare(elements.view_of(), joined.offered.view_of())
+    let checker = aleph.core.Checker.new(all())
+    checker.add(elements.view_of())
+    let rows: Vec<str> = []
+    let missing: Vec<str> = []
+    for i in 0..files.len() {
+        let linked = joined.resolve(mut tools, i, files[i].facts)
+        checker.add(linked.added.view_of())
+        let first = elements.len()
+        for e in linked.added { elements.push(e.clone()) }
+        let derived = tools.derive(
+            files[i].facts, assembly.files[i].file ?? 0, assembly.files[i].declarations, linked.resolution,
+            linked.added.view_of(), first,
+        )
+        assert checker.dependencies(derived.dependencies) == []
+        for row in derived.dependencies {
+            assert !row.note.contains("CANARY")
+            if !row.kind.ends_with(".injects") { continue }
+            let certainty = "${row.certainty}".replace("Certainty.", "")
+            rows.push("${short(elements, row.source)} -> ${short(elements, row.target)} $certainty ${row.note} ${row.lines[0]}")
+        }
+        for row in derived.unresolved {
+            // The settings that the samples name are read by their names.
+            if !row.kind.ends_with(".injects") { continue }
+            assert !row.name.contains("CANARY")
+            missing.push("${short(elements, row.source)} ${row.name} ${row.reason}".replace("Unbound.", ""))
+        }
+    }
+    (rows, missing)
+}
+
+/// The rows that are only in one of the two: `+` for one that was not expected, `-` for one that is lost.
+priv fn differing(rows: Vec<str>, expected: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..rows.len() { if !expected.contains(rows[i]) { out.push("+ ${rows[i]}") } }
+    for i in 0..expected.len() { if !rows.contains(expected[i]) { out.push("- ${expected[i]}") } }
+    out
+}
+
+priv fn short(elements: Vec<aleph.core.Element>, at: u64) -> str {
+    let parts = elements[at].qualified_name.split(".")
+    if parts.len() < 2 { return elements[at].qualified_name.clone() }
+    "${parts[parts.len() - 2]}.${parts[parts.len() - 1]}"
+}
+
+test "Spring gives a bean where one declaration provides the type, and what may be one where several do" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let (rows, missing) = wires_of([
+            jvm_file(mut tools, "java", "wires_spring.java", "app/src/main/java/shop/Wires.java")?,
+        ])
+        assert differing(rows, [
+            "EitherConstructor.EitherConstructor -> shop.OnlyOne Candidate @Autowired, @Component, @Profile 70",
+            "EitherConstructor.EitherConstructor -> shop.OnlyOne Candidate @Autowired, @Component, @Profile 74",
+            "ByField.alone -> shop.OnlyOne Exact @Autowired, @Component, @Profile 85",
+            "ByField.several -> shop.First Candidate @Autowired, @Component, @Primary 87",
+            "ByField.several -> shop.Second Candidate @Autowired, @Component 87",
+            "ByField.named -> shop.Second Candidate @Autowired, @Component 90",
+            "ByField.generic -> shop.TextHandler Candidate @Autowired, @Component 92",
+            "ByField.set -> shop.OnlyOne Exact @Autowired, @Component, @Profile 98",
+            "ByField.set -> shop.First Candidate @Autowired, @Component, @Primary 98",
+            "ByField.set -> shop.Second Candidate @Autowired, @Component 98",
+            "Itself.self -> shop.Itself Exact @Autowired, @Component 154",
+            "Factory.made -> shop.OnlyOne Exact @Bean, @Component, @Profile 124",
+            "Factory.outside -> Factory.made Exact @Bean 129",
+            "ByConstructor.ByConstructor -> shop.OnlyOne Exact @Service, @Component, @Profile 54",
+            "ByConstructor.ByConstructor -> Around.Nested Exact @Service, @Component 54",
+            "Holders.Holders -> shop.First Candidate @Component, @Primary 105",
+            "Holders.Holders -> shop.Second Candidate @Component 105",
+            "Holders.Holders -> shop.OnlyOne Exact @Component, @Profile 105",
+            "Holders.Holders -> Around.Nested Exact @Component 106",
+            "Factory.Factory -> shop.OnlyOne Exact @Configuration, @Component, @Profile 119",
+            "AsksForMade.AsksForMade -> Factory.made Exact @Component, @Bean 136",
+            "AsksForMade.AsksForMade -> Factory.outside Candidate @Component, @Bean 136",
+            "Wrapper.Wrapper -> shop.Plain Exact @Component 147",
+        ]) == []
+        assert differing(missing, [
+            "ByConstructor.ByConstructor Nobody NotFound",
+            "AsksForMade.AsksForMade MadeHere NotFound",
+        ]) == []
+    }
+}
+
+test "an interface of Spring Data, a class of settings and a constructor of Lombok are followed" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let (rows, missing) = wires_of([
+            jvm_file(mut tools, "java", "wires_data.java", "app/src/main/java/shop/Data.java")?,
+        ])
+        assert differing(rows, [
+            "Made.orders -> shop.Orders Exact @Component 19",
+            "Made.limits -> shop.Limits Exact @Component, @ConfigurationProperties 20",
+        ]) == []
+        assert differing(missing, []) == []
+    }
+}
+
+test "Jakarta gives what a scope, a producer and the interfaces of Quarkus provide" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let (rows, missing) = wires_of([
+            jvm_file(mut tools, "java", "wires_jakarta.java", "app/src/main/java/shop/Stock.java")?,
+        ])
+        assert differing(rows, [
+            "Stock.prices -> shop.Prices Exact @Inject, @Dependent 20",
+            "Stock.init -> Makes.clerk Candidate @Inject, @Produces, @DefaultBean 26",
+            "Stock.init -> shop.Prices Exact @Inject, @Dependent 26",
+            "StockResource.remote -> shop.Remote Exact @Inject, @RegisterRestClient 61",
+            "StockResource.setup -> shop.Setup Exact @Inject, @ConfigMapping 63",
+            "StockResource.StockResource -> shop.Stock Exact @Inject, @ApplicationScoped 66",
+            "Makes.clerk -> shop.Prices Exact @Produces, @Dependent 41",
+            "Prices.Prices -> Makes.clerk Exact @Dependent, @Produces, @DefaultBean 32",
+        ]) == []
+        assert differing(missing, []) == []
+    }
+}
+
+test "an annotation that may be another leaves its class possible, and one of the program's own none" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let (rows, missing) = wires_of([
+            jvm_file(mut tools, "java", "wires_unsure.java", "app/src/main/java/shop/Unsure.java")?,
+        ])
+        assert differing(rows, [
+            "Post.parcel -> shop.Sent Candidate @Autowired, @Component 19",
+        ]) == []
+        assert differing(missing, []) == []
+    }
+}
+
+test "what a test provides is given to the tests of its own module alone" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        for folder in ["app", "other"] {
+            let (rows, missing) = wires_of([
+                jvm_file(mut tools, "java", "wires_spring.java", "app/src/main/java/shop/Wires.java")?,
+                jvm_file(mut tools, "java", "wires_test.java", "$folder/src/test/java/shop/WiresTest.java")?,
+            ])
+            let kept: Vec<str> = []
+            for row in rows { if row.starts_with("WiresTest") || row.contains("Setup") { kept.push(row.clone()) } }
+            let expected: Vec<str> = [
+                "WiresTest.alone -> shop.OnlyOne Exact @Autowired, @Component, @Profile 9",
+                "WiresTest.hidden -> Around.Nested Candidate @Autowired, @Component 11",
+                "WiresTest.hidden -> Setup.other Candidate @Autowired, @Bean 11",
+                "WiresTest.WiresTest -> shop.OnlyOne Exact @Autowired, @Component, @Profile 13",
+            ]
+            assert differing(kept, expected) == []
+        }
+    }
+}
+
+test "Kotlin's beans are given as Java's are, to the properties in the head of a class too" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let (rows, missing) = wires_of([
+            jvm_file(mut tools, "kotlin", "wires_spring.kt", "app/src/main/kotlin/shop/wires.kt")?,
+        ])
+        assert differing(rows, [
+            "ReaderTest.store -> shop.DiskStore Exact @Autowired, @Component 45",
+            "ReaderTest.zone -> Clocks.zone Exact @Autowired, @Bean 49",
+            "ReaderTest.single -> shop.Single Exact @Autowired, @Component 52",
+            "Marked.store -> shop.DiskStore Exact @Autowired, @Component 55",
+            "Clocks.zone -> Clocks.clock Exact @Bean 28",
+            "Reader.store -> shop.DiskStore Exact @Service, @Component 33",
+            "Reader.constructor -> Clocks.clock Exact @Service, @Bean 34",
+            "Reader.zones -> Clocks.zone Exact @Service, @Bean 36",
+            "Reader.other -> Clocks.clock Exact @Service, @Bean 37",
+        ]) == []
+        assert differing(missing, []) == []
+    }
+}
+
+test "where another could be given, the one that is found is possible only" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let (rows, missing) = wires_of([
+            jvm_file(mut tools, "java", "wires_others.java", "app/src/main/java/shop/Others.java")?,
+        ])
+        let expected: Vec<str> = [
+            "Asks.client -> shop.Client Candidate @Autowired, @FeignClient 66",
+            "Asks.client -> shop.Fallback Candidate @Autowired, @Component 66",
+            "Asks.port -> shop.Known Candidate @Autowired, @Component 68",
+            "Asks.known -> shop.Known Exact @Autowired, @Component 70",
+            "Asks.both -> shop.BySeveral Exact @Autowired, @Named, @ApplicationScoped 72",
+            "Asks.base -> shop.Countries Exact @Autowired 74",
+            "Asks.auditor -> shop.AuditorBean Exact @Autowired, @Component 76",
+            "Asks.old -> Fields.old Exact @Inject, @Produces 78",
+            "Asks.narrowed -> shop.BySeveral Candidate @Inject, @Named, @ApplicationScoped 81",
+        ]
+        assert std.text.join(differing(rows, expected), "\n") == ""
+        assert differing(missing, []) == []
+    }
+}

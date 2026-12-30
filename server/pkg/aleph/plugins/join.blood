@@ -14,6 +14,8 @@ pub struct Outlined {
     pub facts: aleph.core.FileFacts,
     /// What the frameworks may make elements of, found when the file was read in full.
     pub leads: Vec<aleph.core.Lead> = [],
+    /// What of it provides an object, found at the same time.
+    pub offers: Vec<aleph.core.Offer> = [],
 }
 
 /// What a platform resolved in one file.
@@ -46,6 +48,8 @@ pub struct Joined {
     /// For each element of the repository, the last element inside it, or itself. Those from outside
     /// have none: they are numbered as they are found.
     pub last_inside: Vec<u64>,
+    /// What provides an object, by the file and in the order of its declarations.
+    pub offered: Vec<aleph.core.Offered>,
     priv parts: Vec<Part>,
     priv files: Vec<Held>,
     /// Where the elements of frameworks went between those of the platforms.
@@ -119,6 +123,75 @@ priv fn append(
     places
 }
 
+/// What the platform said of the names of one file, so that a class is asked about once for all of its
+/// methods.
+priv struct Asked {
+    platform: str,
+    at: u64,
+    known: std.BTreeMap<str, aleph.core.Meaning>,
+}
+
+priv fn Asked.meaning<T: Toolbox>(mut a: Asked, mut tools: T, need: aleph.core.Need) -> aleph.core.Meaning {
+    let asked = "${need.within} ${std.text.join(need.written, ".")}"
+    if a.known.get_cloned(asked) is .Some(known) { return known }
+    let found = tools.meaning(a.platform, a.at, need.written, need.within)
+    a.known.insert(asked, found.clone())
+    found
+}
+
+/// Whether the annotation is one that will do; none where that cannot be told.
+priv fn Asked.meets<T: Toolbox>(mut a: Asked, mut tools: T, need: aleph.core.Need) -> Option<bool> {
+    match a.meaning(mut tools, need) {
+        .Outside(full) => .Some(need.one_of.contains(full)),
+        .Own => .Some(false),
+        .Open => .None,
+    }
+}
+
+/// The offers that hold, with the types they are of. One whose annotation is another is dropped, and
+/// one whose annotation may be another is kept as no sure one: it may be what something else is given.
+priv fn Joined.offers_that_hold<T: Toolbox>(
+    j: Joined, mut tools: T, offers: [Vec<aleph.core.Offer>], all: aleph.core.Assembly,
+) -> Vec<aleph.core.Offered> {
+    let out: Vec<aleph.core.Offered> = []
+    // Where nothing provides an object, nothing has a rival.
+    let provided = false
+    for held in offers { for offer in held { if !offer.is_rival { provided = true } } }
+    if !provided { return out }
+    for f in 0..offers.len() {
+        let held = j.files[f]
+        if offers[f].len() == 0 || held.part == NO_PART { continue }
+        let asked = Asked { platform: j.parts[held.part].platform.clone(), at: held.at, known: std.BTreeMap.new() }
+        for offer in offers[f] {
+            let .Some(element) = all.files[f].declarations.get_cloned(offer.declaration) else { continue }
+            let holds = true
+            let sure = true
+            let evidence = ""
+            for need in offer.needs {
+                let met = asked.meets(mut tools, need)
+                if met == .Some(false) { holds = false }
+                if met is .None { sure = false }
+                aleph.core.add_evidence(mut evidence, need)
+            }
+            if !holds { continue }
+            let types = tools.types_of(asked.platform, held.at, offer.declaration)
+            if offer.above.len() > 0 {
+                let found = false
+                for name in types.outside {
+                    for start in offer.above { if name.starts_with(start) && name.ends_with(offer.ending) { found = true } }
+                }
+                if !found { continue }
+            }
+            for mark in offer.marks {
+                if asked.meets(mut tools, mark) == .Some(true) { aleph.core.add_evidence(mut evidence, mark) }
+            }
+            for one in mut types.own { one.element = j.parts[held.part].global(j.moved, one.element) }
+            out.push(aleph.core.Offered { element, sure, is_rival: offer.is_rival, types, names: offer.names.clone(), evidence })
+        }
+    }
+    out
+}
+
 /// The elements that the leads of the files come to, now that the platforms can say what the
 /// annotations mean, each in the element of its declaration. One whose annotation may mean something
 /// else is left out, and counted in the notes.
@@ -130,24 +203,14 @@ priv fn Joined.elements_of_leads<T: Toolbox>(
     for f in 0..leads.len() {
         let held = j.files[f]
         if leads[f].len() == 0 || held.part == NO_PART { continue }
-        let platform = j.parts[held.part].platform.clone()
-        // A class is asked about once for all of its methods.
-        let known: std.BTreeMap<str, Option<str>> = std.BTreeMap.new()
+        let asked = Asked { platform: j.parts[held.part].platform.clone(), at: held.at, known: std.BTreeMap.new() }
         for lead in leads[f] {
             let .Some(at) = all.files[f].declarations.get_cloned(lead.declaration) else { continue }
             let holds = aleph.core.names_only(lead.evidence)
             for need in lead.needs {
                 if !holds { break }
-                let asked = "${need.within} ${std.text.join(need.written, ".")}"
-                if !known.contains(asked) {
-                    known.insert(asked.clone(), tools.meaning(platform, held.at, need.written, need.within))
-                }
-                if (known.get_cloned(asked) ?? .None) is .Some(full) {
-                    holds = need.one_of.contains(full)
-                } else {
-                    holds = false
-                    unsure += 1
-                }
+                holds = asked.meets(mut tools, need) == .Some(true)
+                if !holds && !(asked.meaning(mut tools, need) is .Outside(_)) { unsure += 1 }
             }
             if holds { out.push(aleph.core.element_of_lead(lead, all.elements[at], at)) }
         }
@@ -163,10 +226,11 @@ pub fn join<T: Toolbox>(
     mut tools: T, move texts: Vec<ProjectText>, paths: [str], move files: Vec<Outlined>,
 ) -> (Joined, aleph.core.Assembly) {
     let plugins = tools.plugins()
-    let out = Joined { last_inside: [], parts: parts_of(plugins, files), files: [], moved: aleph.core.Moved.nothing(), total: 0 }
+    let out = Joined { last_inside: [], offered: [], parts: parts_of(plugins, files), files: [], moved: aleph.core.Moved.nothing(), total: 0 }
     let outlines: Vec<Vec<aleph.core.FileFacts>> = []
     for _ in 0..out.parts.len() { outlines.push([]) }
     let leads: Vec<Vec<aleph.core.Lead>> = []
+    let offers: Vec<Vec<aleph.core.Offer>> = []
     for one in move files {
         let held = Held { part: NO_PART, at: 0 }
         if root_of(plugins, one.language) is .Some(platform) {
@@ -176,6 +240,7 @@ pub fn join<T: Toolbox>(
             }
         }
         leads.push(std.mem.take(mut one.leads))
+        offers.push(std.mem.take(mut one.offers))
         if held.part != NO_PART { outlines[held.part].push(one.facts) }
         out.files.push(held)
     }
@@ -229,6 +294,7 @@ pub fn join<T: Toolbox>(
     }
     let added = out.elements_of_leads(mut tools, leads.view_of(), mut all)
     out.moved = all.add_inside(mut out.last_inside, move added)
+    out.offered = out.offers_that_hold(mut tools, offers.view_of(), all)
     out.total = all.elements.len()
     (out, all)
 }
