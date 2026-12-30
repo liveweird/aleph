@@ -296,6 +296,7 @@ describe("the reach of a file in a period", () => {
       screen.getByText(/^The files reached, the element that reaches the most and the picture count the whole history/),
     ).toBeInTheDocument();
     expect(screen.getByText("Files with a change in the period that reached at least 5 others, the most first.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Back to the map" })).toHaveAttribute("href", "/repositories/3/map?last=30d");
     expect(screen.getByRole("combobox", { name: "File" })).toHaveValue("Rates.kt (3)");
     expect(screen.queryByText(/^Recent:/)).not.toBeInTheDocument();
     await waitFor(() => expect(urls(api).some((url) => /\/elements\/7\/commits\?.*last=30d/.test(url))).toBe(true));
@@ -358,8 +359,8 @@ describe("the reach of a named file that reached nothing in the period", () => {
     await thePicture();
     expect(screen.getByText(EMPTY_PERIOD, { exact: false })).toBeInTheDocument();
     expect(screen.queryByText(NOTHING)).not.toBeInTheDocument();
-    // The line under the pages of the repository may have the same way back.
-    expect(screen.getAllByRole("button", { name: "Show the whole history" }).length).toBeGreaterThan(0);
+    // Beside the one of the line under the pages of the repository.
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Show the whole history" })).toHaveLength(2));
     view.unmount();
 
     stubQuiet({ commits: 0, reach: { ...REACH, members: [], files: [], links: [], totalFiles: 0 } });
@@ -370,7 +371,8 @@ describe("the reach of a named file that reached nothing in the period", () => {
     stubQuiet({ commits: 0, rows: [] });
     renderPage("?last=30d");
     expect(await screen.findByText(EMPTY_PERIOD)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Show the whole history" }));
+    // The second is the view's own, after the line's.
+    await userEvent.click(screen.getAllByRole("button", { name: "Show the whole history" })[1]);
     expect(await screen.findByText("No file here has a change that reached 5 others.")).toBeInTheDocument();
   });
 
@@ -379,7 +381,8 @@ describe("the reach of a named file that reached nothing in the period", () => {
     renderPage("?last=30d");
 
     expect(await screen.findByText("No file here has a change in the period that reached 5 others.")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Show the whole history" })).not.toBeInTheDocument();
+    // Only the line under the pages of the repository leads back: the view offers no way of its own.
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Show the whole history" })).toHaveLength(1));
   });
 
   // "No file" is among those that were read. A period with no commit has none, whatever was read.

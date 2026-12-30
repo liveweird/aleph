@@ -2,6 +2,9 @@ import { describe, expect, test } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { clearSession } from "../api/session";
+import { notifyAuthChange } from "../auth";
+import { signInAsUser } from "../test/session";
 import { PeriodProvider, usePeriod, usePeriodAddress } from "./usePeriod";
 
 function at(address: string) {
@@ -78,5 +81,21 @@ describe("the period of a repository", () => {
     act(() => void result.current.navigate("/repositories/3?since=nonsense"));
 
     await waitFor(() => expect(result.current.location.search).toBe("?last=6m"));
+  });
+
+  test("is forgotten when the sign-in ends", async () => {
+    signInAsUser();
+    const { result } = at("/repositories/3?last=30d");
+    act(() => void result.current.navigate("/repositories/4"));
+
+    act(() => {
+      clearSession();
+      notifyAuthChange();
+    });
+    act(() => void result.current.navigate("/repositories/3"));
+
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(result.current.location.search).toBe("");
+    expect(result.current.period).toBeUndefined();
   });
 });

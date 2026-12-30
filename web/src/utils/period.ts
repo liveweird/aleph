@@ -66,11 +66,17 @@ export function periodSearch(search: string, period: Period | undefined): string
   return written && `?${written}`;
 }
 
+/** [text] before the first [mark], and from it on. */
+function cutAt(text: string, mark: string): [string, string] {
+  const at = text.indexOf(mark);
+  return at < 0 ? [text, ""] : [text.slice(0, at), text.slice(at)];
+}
+
 /** A link with the period in its query, so that it keeps the period where it is opened in another tab. */
 export function withPeriod(to: string, period: Period | undefined): string {
-  const at = to.indexOf("?");
-  const [path, search] = at < 0 ? [to, ""] : [to.slice(0, at), to.slice(at)];
-  return path + periodSearch(search, period);
+  const [address, fragment] = cutAt(to, "#");
+  const [path, search] = cutAt(address, "?");
+  return path + periodSearch(search, period) + fragment;
 }
 
 /** The day [count] months before one, or the last of that month where it is shorter, as PostgreSQL counts. */

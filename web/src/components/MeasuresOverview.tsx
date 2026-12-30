@@ -53,7 +53,10 @@ function TopElement({
   known?: (element: ElementSummary) => boolean;
   /** Whether the first of the list answers the question at all: the first of nothing but zeros does not. */
   leads?: (element: ElementSummary) => boolean;
-  /** Whether the question is about the history, which a period with no commit cannot answer. */
+  /**
+   * Whether the question is about the history, and so asked in the period. The others are not: a history too large to
+   * count a period would refuse them an answer that it has.
+   */
   counted?: boolean;
   /** How many files were left out of the measure, so that none among the others is not none at all. */
   unread?: number;
@@ -63,8 +66,8 @@ function TopElement({
   const { t, i18n } = useTranslation();
   const period = usePeriod();
   const { data, isError, error } = useQuery({
-    queryKey: ["elements", revisionId, "first", query, ...period.key],
-    queryFn: () => listElements(revisionId, { ...query, ...period.query }),
+    queryKey: ["elements", revisionId, "first", query, ...(counted ? period.key : [])],
+    queryFn: () => listElements(revisionId, { ...query, ...(counted && period.query) }),
   });
   useRevisionGone(error);
   if (isError) return <Text size="sm">{loadErrorMessage(error, t)}</Text>;
@@ -91,7 +94,7 @@ function TopElement({
 /** One line per question: the element that leads, and the way to the whole list. */
 function Questions({ revision, onOpen }: { revision: Revision; onOpen: (elementId: number) => void }) {
   const { t, i18n } = useTranslation();
-  const { period } = usePeriod();
+  const { period, keep } = usePeriod();
   const fan = revision.measures?.fanCounted === true;
   const unread = revision.files.withoutReferences;
 
@@ -201,7 +204,7 @@ function Questions({ revision, onOpen }: { revision: Revision; onOpen: (elementI
               {answers[name]}
               <Anchor
                 component={RouterLink}
-                to={`/repositories/${revision.repositoryId}/elements?view=${name}`}
+                to={keep(`/repositories/${revision.repositoryId}/elements?view=${name}`)}
                 size="xs"
                 underline="always"
                 aria-label={t("measures.answer.showListAria", { question })}

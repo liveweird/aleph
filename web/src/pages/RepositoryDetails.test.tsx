@@ -232,6 +232,7 @@ describe("Repository overview", () => {
     await screen.findByRole("heading", { level: 3, name: "History" });
 
     expect(screen.getByRole("combobox", { name: "Period of history" })).toHaveValue("Last 30 days");
+    expect(screen.getByRole("link", { name: "Open the graph" })).toHaveAttribute("href", "/repositories/3/graph?last=30d");
     expect(screen.getByText(/^History numbers count/)).toBeInTheDocument();
     expect(section("History")).toHaveTextContent("This counts the whole history; it does not follow the period.");
     expect(value(section("History"), "Commits")).toHaveTextContent("1,218");
@@ -249,6 +250,11 @@ describe("Repository overview", () => {
     expect(api.mock.calls.map(([url]) => url)).toContain("/api/v1/revisions/5");
     expect(screen.queryByRole("combobox", { name: "Period of history" })).not.toBeInTheDocument();
     expect(screen.queryByText(/History numbers count/)).not.toBeInTheDocument();
+    // The server ignores it, so nothing is left to say of it, or to carry on.
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "Open the graph" })).toHaveAttribute("href", "/repositories/3/graph"),
+    );
+    expect(screen.queryByText(/does not follow the period/)).not.toBeInTheDocument();
   });
 
   test("says what the commits and their changes were read as", async () => {

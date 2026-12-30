@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { Route, Routes, useLocation } from "react-router-dom";
+import { Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import type { components } from "../api/schema";
@@ -16,7 +16,7 @@ import {
   sitePage,
 } from "../test/graphApi";
 import { jsonResponse, mockFetch, type MockRoute } from "../test/http";
-import { act, fireEvent, renderWithProviders, screen, waitFor, within } from "../test/render";
+import { act, cleanup, fireEvent, renderWithProviders, screen, waitFor, within } from "../test/render";
 import { signInAsAdmin, signInAsUser } from "../test/session";
 import RepositoryGraph from "./RepositoryGraph";
 
@@ -964,5 +964,73 @@ describe("the panels", () => {
     await userEvent.keyboard("e");
 
     expect(await panel()).toBeInTheDocument();
+  });
+});
+
+// The page is left and come back to, as by Back or by a link that leaves the period out: what it reads is in the cache
+// then, so the frame puts the period back and the page corrects its address in one and the same pass.
+describe("The graph page come back to, with a period remembered", () => {
+  beforeEach(() => signInAsUser());
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  });
+
+  function Away({ back }: { back: string }) {
+    const navigate = useNavigate();
+    return (
+      <>
+        <button onClick={() => void navigate("/elsewhere")}>away</button>
+        <button onClick={() => void navigate(`/repositories/3/graph${back}`)}>return</button>
+      </>
+    );
+  }
+
+  async function comeBack(back: string) {
+    renderWithProviders(
+      <>
+        <Routes>
+          <Route
+            path="/repositories/:id/graph"
+            element={
+              <>
+                <RepositoryGraph />
+                <Address />
+              </>
+            }
+          />
+          <Route path="/elsewhere" element={<p>elsewhere</p>} />
+        </Routes>
+        <Away back={back} />
+      </>,
+      { route: "/repositories/3/graph?revision=8&level=NAMESPACE&last=30d" },
+    );
+    await node("app.http");
+    await userEvent.click(screen.getByRole("button", { name: "away" }));
+    await screen.findByText("elsewhere");
+    await userEvent.click(screen.getByRole("button", { name: "return" }));
+  }
+
+  test.each([
+    ["without revision and level", "", false],
+    ["of an earlier index", "?revision=7&level=NAMESPACE", false],
+    ["of an earlier index, libraries shown", "?revision=7&level=NAMESPACE", true],
+  ])("corrects an address %s, and keeps the period", async (_, back, shown) => {
+    if (shown) localStorage.setItem("aleph.viewSettings.shown.external", "true");
+    await comeBack(back);
+
+    await waitFor(() =>
+      expect(Object.fromEntries(address())).toEqual({
+        revision: "8",
+        level: "NAMESPACE",
+        last: "30d",
+        ...(shown && { external: "on" }),
+      }),
+    );
+    if (back) {
+      await userEvent.click(await screen.findByRole("button", { name: "Close" }));
+      expect(screen.queryByText(/A newer index replaced/)).not.toBeInTheDocument();
+    }
   });
 });

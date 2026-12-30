@@ -615,3 +615,40 @@ describe("the page of an element in a period", () => {
     expect(screen.queryByText(/address/i, { selector: "[role=alert] *" })).not.toBeInTheDocument();
   });
 });
+
+describe("what the page of an element says without one, in a period", () => {
+  beforeEach(() => signInAsUser());
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  test("keeps the period in the way to the list and to the repository", async () => {
+    stubApi();
+    renderPage("/repositories/3/element?last=30d");
+
+    expect(await screen.findByRole("link", { name: "Open the element list" })).toHaveAttribute(
+      "href",
+      "/repositories/3/elements?last=30d",
+    );
+    expect(screen.getByRole("link", { name: INDEXED.name })).toHaveAttribute("href", "/repositories/3?last=30d");
+  });
+
+  test("keeps it in the search of the list, and reads the file of a gone element without it", async () => {
+    // Whether the file was read is no number of the history, and a history too large to count refuses one with a period.
+    const api = stubApi({
+      locate: () => ({ file: ref(FILE_CHILD) }),
+      element: () => elementDetail({ id: 9, name: "Cart.kt", category: "FILE", kind: "kotlin.file", fileStatus: "SKIPPED" }),
+    });
+    renderPage(`/repositories/3/element?last=30d#${new URLSearchParams({ key: "type:Cart", in: FILE_KEY, name: "shop.cart.Cart" })}`);
+
+    const said = await screen.findByText(/has no element at this address/);
+    await waitFor(() => expect(said).toHaveTextContent("Its file was not read in that index"));
+    expect(asked(api)).toContain("/api/v1/revisions/5/elements/9");
+    expect(screen.getByRole("link", { name: /^Search the element list/ })).toHaveAttribute(
+      "href",
+      "/repositories/3/elements?q=Cart&last=30d",
+    );
+  });
+});

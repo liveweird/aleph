@@ -31,7 +31,7 @@ export function notifyAuthChange(): void {
 }
 
 /** The sign-in/sign-out boundary: consumers use it to discard state owned by the former session. */
-function subscribeAuthLifecycle(cb: () => void): () => void {
+export function subscribeAuthLifecycle(cb: () => void): () => void {
   let sessionId = getSessionId();
   const onStorage = (event: StorageEvent) => {
     if (!isSessionEvent(event)) return;

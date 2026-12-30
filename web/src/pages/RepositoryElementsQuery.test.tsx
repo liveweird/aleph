@@ -190,6 +190,11 @@ describe("Elements page with a query", () => {
     await found();
 
     expect(screen.getByText("This counts the whole history; it does not follow the period.")).toBeInTheDocument();
+    // The query goes to the other picture with its period.
+    expect(screen.getByRole("link", { name: "Show in the graph" })).toHaveAttribute(
+      "href",
+      `/repositories/3/graph?last=30d${fragment(QUERY)}`,
+    );
   });
 
   test("opens with the query of the address, in an open section and in the editor", async () => {

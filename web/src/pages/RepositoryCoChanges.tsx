@@ -30,6 +30,7 @@ import RepositoryFrame from "../components/RepositoryFrame";
 import TableLoadingRow from "../components/TableLoadingRow";
 import WholeHistoryButton from "../components/WholeHistoryButton";
 import { useElementSelection } from "../hooks/useElementSelection";
+import { useFirstPageOn } from "../hooks/useFirstPageOn";
 import { usePeriod } from "../hooks/usePeriod";
 import { usePagedSort } from "../hooks/usePagedSort";
 import { useRevision } from "../hooks/useRevision";
@@ -207,7 +208,7 @@ function CoChanges({ repositoryId, revisionId }: { repositoryId: number; revisio
   const { dependency, setAside } = filters;
   const [debouncedPath] = useDebouncedValue(filters.path, 300);
   const selection = useElementSelection(revisionId);
-  const { query, key } = usePeriod();
+  const { period: asked, query, key } = usePeriod();
   const revision = useRevision(revisionId);
   const counted = revision.data?.history?.coChanges;
   // Not counted is not none: the list is then not there at all.
@@ -219,6 +220,8 @@ function CoChanges({ repositoryId, revisionId }: { repositoryId: number; revisio
     [...filterKey, revisionId, repositoryId, key.join()],
     { key: SETTINGS_KEY, sortFields: ["strength"] },
   );
+  // The hook's own return to the first page comes a request late, and the period is chosen beside the list.
+  useFirstPageOn(key.join(), setPage);
 
   const { data, isError, error } = useQuery({
     queryKey: ["co-changes", revisionId, page, pageSize, ...filterKey, ...key],
@@ -243,7 +246,9 @@ function CoChanges({ repositoryId, revisionId }: { repositoryId: number; revisio
   const asides = !sameChoice(setAside, ["NONE"]);
   // What the answer on screen counted, which is not the one asked for while that is on its way.
   const period = data?.period;
-  const columns = COLUMNS + (asides ? 1 : 0) - (period ? 1 : 0);
+  // Without an answer, such as beside a refusal, what was asked for: nothing of the whole history goes beside it.
+  const inPeriod = data ? period !== undefined : asked !== undefined;
+  const columns = COLUMNS + (asides ? 1 : 0) - (inPeriod ? 1 : 0);
   const chooseView = (name: CoChangeViewName) => {
     filters.setDependency(CO_CHANGE_VIEWS[name].dependency);
     filters.setSetAside(CO_CHANGE_VIEWS[name].setAside);
@@ -278,7 +283,7 @@ function CoChanges({ repositoryId, revisionId }: { repositoryId: number; revisio
           commits={counted?.commits}
           columns={columns}
           asides={asides}
-          inPeriod={period !== undefined}
+          inPeriod={inPeriod}
           onOpen={selection.open}
         />
       ));
@@ -308,7 +313,7 @@ function CoChanges({ repositoryId, revisionId }: { repositoryId: number; revisio
       <CoChangesLeftOut dependency={dependency} setAside={setAside} q={debouncedPath} onShow={show} />
       <Text size="sm" c="dimmed">
         {period && `${t("period.commits", { count: period.commits, value: count(period.commits) })} `}
-        {!period &&
+        {!inPeriod &&
           counted &&
           `${t("coChanges.counted", { commits: count(counted.commits), tooLarge: count(counted.tooLarge) })} `}
         {counted && counted.leftOut > 0 && `${t("coChanges.weakest", { value: count(counted.leftOut) })} `}
@@ -334,7 +339,7 @@ function CoChanges({ repositoryId, revisionId }: { repositoryId: number; revisio
               {header("coChanges.column.shared", "coChanges.help.shared")}
               {header("coChanges.column.ofFirst", "coChanges.help.ofFirst")}
               {header("coChanges.column.ofSecond", "coChanges.help.ofSecond")}
-              {!period && header("coChanges.column.lift", "coChanges.help.lift")}
+              {!inPeriod && header("coChanges.column.lift", "coChanges.help.lift")}
               {header("coChanges.column.between", "coChanges.help.between")}
               {asides && header("coChanges.column.setAside", "coChanges.help.setAside")}
             </Table.Tr>

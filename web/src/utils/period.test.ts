@@ -89,3 +89,13 @@ describe("the days of a period", () => {
     expect(periodSentence(i18n.t, { until: "2024-01-31" }, "en")).toBe("History numbers count up to Jan 31, 2024.");
   });
 });
+
+describe("a link with the period", () => {
+  test.each([
+    ["/repositories/3/graph#query=a", "/repositories/3/graph?last=30d#query=a"],
+    ["/repositories/3/elements?view=x#q", "/repositories/3/elements?view=x&last=30d#q"],
+  ])("keeps the fragment of %s behind the query", (to, expected) => {
+    expect(withPeriod(to, { last: "30d" })).toBe(expected);
+    expect(withPeriod(to, undefined)).toBe(to);
+  });
+});

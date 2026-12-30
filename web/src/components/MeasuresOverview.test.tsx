@@ -293,8 +293,15 @@ describe("Measures on the overview in a period", () => {
       expect(value("Shared code that keeps changing")).toHaveTextContent("Changes that reached 5 or more files: 3"),
     );
     expect(value("Shared code that keeps changing")).not.toHaveTextContent("recent");
-    expect(asked(api).filter((query) => query.includes("sort=")).every((query) => query.endsWith("last=12m"))).toBe(true);
-    expect(screen.getByRole("link", { name: "Show the list: Hotspots" })).toBeInTheDocument();
+    // Only the two questions about the history are asked in the period: the others have an answer where a history is too
+    // large to count.
+    await waitFor(() => expect(asked(api).filter((query) => query.includes("sort="))).toHaveLength(5));
+    const inPeriod = asked(api).filter((query) => query.includes("last=12m"));
+    expect(inPeriod.map((query) => new URLSearchParams(query).get("sort")).sort()).toEqual(["-hotspot", "-recentReaching"]);
+    expect(screen.getByRole("link", { name: "Show the list: Hotspots" })).toHaveAttribute(
+      "href",
+      "/repositories/3/elements?view=hotspots&last=12m",
+    );
   });
 });
 

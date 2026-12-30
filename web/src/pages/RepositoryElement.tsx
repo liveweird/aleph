@@ -116,13 +116,14 @@ function NoElement({
   message: string;
 }) {
   const { t } = useTranslation();
+  const { keep } = usePeriod();
   return (
     <>
       <HintHeading identity={message} focusedRef={focusedRef} name={name} otherwise={t("elements.page.title")} />
       <Alert color="gray" variant="light">
         {message}
       </Alert>
-      <Anchor component={RouterLink} to={`/repositories/${repositoryId}/elements`} size="sm" underline="always">
+      <Anchor component={RouterLink} to={keep(`/repositories/${repositoryId}/elements`)} size="sm" underline="always">
         {t("elements.page.openList")}
       </Anchor>
     </>
@@ -154,12 +155,13 @@ function Gone({
   const { t, i18n } = useTranslation();
   const term = searchedName(address);
   const list = `/repositories/${repositoryId}/elements`;
-  const { query, key } = usePeriod();
+  const { keep } = usePeriod();
   // What was not read of the file may hold the element still, so no cause is named before that is known.
   const read = useQuery({
-    // The page of the file reads it under the same key.
-    queryKey: ["revisions", revision.id, "elements", file?.id, ...key],
-    queryFn: () => getElement(revision.id, file!.id, query),
+    // Without the period, which changes nothing of what was read and may be refused. The page of the file reads it
+    // under the same key while the whole history is chosen.
+    queryKey: ["revisions", revision.id, "elements", file?.id],
+    queryFn: () => getElement(revision.id, file!.id),
     enabled: file !== undefined,
   });
   return (
@@ -190,7 +192,7 @@ function Gone({
       )}
       <Anchor
         component={RouterLink}
-        to={term ? `${list}?${new URLSearchParams({ q: term })}` : list}
+        to={keep(term ? `${list}?${new URLSearchParams({ q: term })}` : list)}
         size="sm"
         underline="always"
       >

@@ -189,7 +189,7 @@ export default function RepositoryReachView({
   const { t, i18n } = useTranslation();
   const [params, setParams] = useSearchParams();
   const facts = useRevision(revision.id);
-  const { period, query, key } = usePeriod();
+  const { period, query, key, keep } = usePeriod();
   // An id belongs to one revision: of another one's address only the page is kept.
   const outdated = params.has("file") && params.get("revision") !== String(revision.id);
   const asked = outdated ? null : params.get("file");
@@ -281,7 +281,7 @@ export default function RepositoryReachView({
   };
   return (
     <Stack gap="md">
-      <Anchor component={RouterLink} to={`/repositories/${repositoryId}/map`} size="sm" underline="always">
+      <Anchor component={RouterLink} to={keep(`/repositories/${repositoryId}/map`)} size="sm" underline="always">
         {t("reach.back")}
       </Anchor>
       <Title order={2} size="h4">

@@ -9,7 +9,7 @@ import type { RepositoryResponse } from "../api/repositories";
 import { isAdmin } from "../api/session";
 import { ElementPages } from "../hooks/useElementPage";
 import { useIndexNow } from "../hooks/useIndexNow";
-import { usePeriod, usePeriodAddress } from "../hooks/usePeriod";
+import { PeriodAddress, usePeriod } from "../hooks/usePeriod";
 import { useRepository } from "../hooks/useRepository";
 import { useRevision } from "../hooks/useRevision";
 import { SourceScope } from "../hooks/useSourceScope";
@@ -49,9 +49,10 @@ export default function RepositoryFrame({
   const idIsValid = Number.isInteger(id) && id >= 0;
   const { data, isLoading, error } = useRepository(id, idIsValid);
   const indexNow = useIndexNow();
-  usePeriodAddress();
-  const { keep } = usePeriod();
   const facts = useRevision(data?.currentRevision?.id);
+  // Unknown until the revision is here.
+  const offered = facts.data && facts.data.history?.state === "COMPLETE";
+  const { keep } = usePeriod();
 
   if (!idIsValid) return <Navigate to="/repositories" replace />;
 
@@ -61,6 +62,7 @@ export default function RepositoryFrame({
   if (!data || gone) {
     return (
       <Stack gap="md">
+        <PeriodAddress offered={offered} />
         <PageHeader title={t("repositories.detailsTitle")} />
         <EditPageLoadState
           isLoading={isLoading}
@@ -79,7 +81,7 @@ export default function RepositoryFrame({
       ? undefined
       : (elementId: number) => keep(elementPagePath(data.id, revisionId, elementId));
   // Without a complete history the server takes no notice of a period, so none is offered or said.
-  const commitTime = facts.data?.history?.state === "COMPLETE" ? data.currentRevision?.commit.time : undefined;
+  const commitTime = offered ? data.currentRevision?.commit.time : undefined;
   const pages = (
     <Stack gap="xs">
       <Group justify="space-between" wrap="wrap" gap="xs">
@@ -109,12 +111,14 @@ export default function RepositoryFrame({
   );
   return (
     <Stack gap="md" mih={fill ? WINDOW_HEIGHT : undefined}>
+      {/* First, so that it moves before the views below do. */}
+      <PeriodAddress offered={offered} />
       {titled ? (
         <PageHeader title={data.name} backTo={back} actions={buttons} toolbar={pages} />
       ) : (
         <Stack gap="sm">
           <Group justify="space-between" wrap="wrap" gap="sm">
-            <Anchor component={RouterLink} to={`/repositories/${data.id}`} fw={600} style={{ overflowWrap: "anywhere" }}>
+            <Anchor component={RouterLink} to={keep(`/repositories/${data.id}`)} fw={600} style={{ overflowWrap: "anywhere" }}>
               {data.name}
             </Anchor>
             {buttons}

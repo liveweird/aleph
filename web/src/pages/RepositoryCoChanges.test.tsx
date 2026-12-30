@@ -482,4 +482,35 @@ describe("Change together page in a period", () => {
       await screen.findByText("This history is too large to count a period when asked. Choose the whole history."),
     ).toBeInTheDocument();
   });
+
+  test("shows nothing of the whole history beside a refusal of the period", async () => {
+    stubApi({ pairs: () => jsonResponse(400, { type: "urn:aleph:problem:period-too-slow" }) });
+    renderPage(undefined, "?last=30d");
+
+    await screen.findByText("This history is too large to count a period when asked. Choose the whole history.");
+
+    expect(screen.queryByText(/Commits counted/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "Lift" })).not.toBeInTheDocument();
+  });
+
+  test("goes back to the first page where the period is changed, asking once", async () => {
+    const api = stubApi({ total: 40 });
+    const user = userEvent.setup();
+    renderPage(undefined, "?last=30d");
+    await rowOf(CART);
+    await user.click(screen.getByRole("button", { name: "2" }));
+    await waitFor(() => expect(lastQuery(api).get("page")).toBe("2"));
+    const before = listed(api).length;
+
+    await user.click(screen.getByRole("combobox", { name: "Period of history" }));
+    await user.click(await screen.findByRole("option", { name: "Last 90 days" }));
+
+    await waitFor(() => expect(lastQuery(api).get("last")).toBe("90d"));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(
+      listed(api)
+        .slice(before)
+        .map((url) => new URLSearchParams(url.split("?")[1]).get("page")),
+    ).toEqual(["1"]);
+  });
 });

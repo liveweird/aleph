@@ -14,6 +14,7 @@ import RepositoryFrame from "../components/RepositoryFrame";
 import RevisionOverview from "../components/RevisionOverview";
 import SourceControlFact from "../components/SourceControlFact";
 import SourceControlModal from "../components/SourceControlModal";
+import { usePeriod } from "../hooks/usePeriod";
 import { useRevision } from "../hooks/useRevision";
 import { useSourceControl } from "../hooks/useSourceControl";
 import { formatDateTime } from "../utils/dateTime";
@@ -53,6 +54,7 @@ function Overview({ repository }: { repository: RepositoryResponse }) {
 export default function RepositoryDetails() {
   const { t } = useTranslation();
   const source = useSourceControl();
+  const { keep } = usePeriod();
 
   return (
     <>
@@ -62,7 +64,7 @@ export default function RepositoryDetails() {
           const graph = repository.currentRevision && (
             <Button
               component={RouterLink}
-              to={`/repositories/${repository.id}/graph`}
+              to={keep(`/repositories/${repository.id}/graph`)}
               leftSection={<IconTopologyStar3 size={16} />}
             >
               {t("repositories.openGraph")}
