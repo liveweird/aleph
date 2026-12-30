@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { revisionMeasures, revisionResponse } from "../test/fixtures";
-import { awaitsMeasures, isElementSortField, isElementView, measuredBy, shownSort, storeElementView, storeFilesBy } from "./elementViews";
+import { awaitsMeasures, isElementSortField, isElementView, measuredBy, shownSort, storeElementView, storeFilesBy, storeNameSearch } from "./elementViews";
 
 const all = { complexity: true, fan: true, changes: true, reach: true };
 const unknown = { complexity: undefined, fan: undefined, changes: undefined, reach: undefined };
@@ -77,6 +77,12 @@ describe("a stored view", () => {
 
   test("replaces the filters and the order, and keeps the page size", () => {
     localStorage.setItem("aleph.viewSettings.elements.paging", JSON.stringify({ pageSize: 60, sortField: "name" }));
+    storeElementView("hardest");
+    // Whether libraries are shown is not a view's to say.
+    expect(stored("filter.declared")).toBeNull();
+    storeNameSearch("Cart");
+    expect(stored("filter.declared")).toBeNull();
+    expect(localStorage.getItem("aleph.viewSettings.shown.external")).toBeNull();
     storeElementView("hardest");
 
     expect(stored("filter.categories")).toEqual(["CALLABLE"]);

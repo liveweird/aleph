@@ -20,8 +20,9 @@ export function useElementSelection(revisionId: number) {
     close: () => {
       const from = opener.current;
       setSelected(null);
-      // Once the panel and its focus trap are gone.
-      setTimeout(() => from?.focus());
+      // Once the panel and its focus trap are gone. What opened it may have left its list meanwhile, as where switching
+      // libraries in the panel starts the list anew: then the page takes the focus, as after "Skip to content".
+      setTimeout(() => (from?.isConnected ? from : document.getElementById("main-content"))?.focus());
     },
   };
 }

@@ -1,9 +1,8 @@
 import { useEffect, useState } from "react";
-import { Alert, Group, MultiSelect, Select, Stack } from "@mantine/core";
+import { Alert, Group, MultiSelect, Select, Stack, Switch } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
 import { useQuery } from "@tanstack/react-query";
 import { IconListSearch } from "@tabler/icons-react";
-import type { ParseKeys } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { listElements, type ElementOrigin } from "../api/elements";
@@ -29,6 +28,7 @@ import { useElementSelection, type ElementSelection } from "../hooks/useElementS
 import { useKinds } from "../hooks/useKinds";
 import { useQuerySection } from "../hooks/useQuerySection";
 import { useRevisionGone } from "../hooks/useRevisionGone";
+import { useFirstPageOnShown, useShownExternal, useShownInAddress } from "../hooks/useShownExternal";
 import { isString, isStringArray, useStoredState } from "../hooks/useStoredState";
 import {
   ELEMENT_SETTINGS_KEY as SETTINGS_KEY,
@@ -50,16 +50,6 @@ import { ELEMENT_CATEGORIES, type ElementCategory } from "../utils/graphModel";
 import { ORIGIN_LABELS } from "../utils/indexLabels";
 import { loadErrorMessage } from "../utils/saveError";
 
-// External elements are there so that a dependency has an end; the list starts with the repository's own.
-const DECLARED = ["own", "external", "any"] as const;
-type Declared = (typeof DECLARED)[number];
-const DECLARED_LABELS: Record<Declared, ParseKeys> = {
-  own: "elements.declared.own",
-  external: "elements.declared.external",
-  any: "elements.declared.any",
-};
-const EXTERNAL: Record<Declared, boolean | undefined> = { own: false, external: true, any: undefined };
-const isDeclared = (value: unknown): boolean => DECLARED.includes(value as Declared);
 const isTest = (value: unknown): boolean => value === "" || value === "true" || value === "false";
 const ORIGINS = Object.keys(ORIGIN_LABELS) as ElementOrigin[];
 const isOrigin = (value: unknown): boolean => value === "" || ORIGINS.includes(value as ElementOrigin);
@@ -72,7 +62,8 @@ function useElementFilters() {
     isStringArray,
   );
   const [kinds, setKinds] = useStoredState<string[]>(`${SETTINGS_KEY}.filter.kinds`, [], isStringArray);
-  const [declared, setDeclared] = useStoredState<Declared>(`${SETTINGS_KEY}.filter.declared`, "own", isDeclared);
+  // External elements are there so that a dependency has an end; the list starts with the repository's own.
+  const [external, setExternal] = useShownExternal();
   const [test, setTest] = useStoredState<"" | "true" | "false">(`${SETTINGS_KEY}.filter.test`, "false", isTest);
   const [origin, setOrigin] = useStoredState<ElementOrigin | "">(`${SETTINGS_KEY}.filter.origin`, "", isOrigin);
   return {
@@ -84,8 +75,8 @@ function useElementFilters() {
     setCategories,
     kinds,
     setKinds,
-    declared,
-    setDeclared,
+    external,
+    setExternal,
     test,
     setTest,
     origin,
@@ -100,7 +91,7 @@ function Filters({ filters }: { filters: ReturnType<typeof useElementFilters> })
     filters.name.trim(),
     !sameCategories(filters.categories, START_VIEW.categories),
     filters.kinds.length > 0,
-    filters.declared !== "own",
+    filters.external,
     filters.test !== "false",
     filters.origin,
   ].filter(Boolean).length;
@@ -137,12 +128,11 @@ function Filters({ filters }: { filters: ReturnType<typeof useElementFilters> })
         clearButtonProps={{ "aria-label": t("elements.clearKind") }}
         w={260}
       />
-      <Select
-        label={t("elements.declared.label")}
-        value={filters.declared}
-        onChange={(value) => filters.setDeclared(value as Declared)}
-        allowDeselect={false}
-        data={DECLARED.map((value) => ({ value, label: t(DECLARED_LABELS[value]) }))}
+      <Switch
+        size="xs"
+        label={t("graph.filter.external")}
+        checked={filters.external}
+        onChange={(event) => filters.setExternal(event.currentTarget.checked)}
       />
       <Select
         label={t("elements.test.label")}
@@ -205,17 +195,19 @@ function FilteredElements({
   const filters = useElementFilters();
   const { elementKinds, elementKindLabel } = useKinds();
   const [debouncedName] = useDebouncedValue(filters.name, 300);
-  const { categories, declared, test, origin } = filters;
+  const { categories, external, test, origin } = filters;
   // A kind stored on this device that no plugin declares any more would be refused.
   const kinds = elementKinds
     ? filters.kinds.filter((value) => elementKinds.some((kind) => kind.kind === value))
     : filters.kinds;
   // A kind that is asked for says what is wanted: the categories the list starts with do not narrow it further.
   const asked = sameCategories(categories, START_VIEW.categories) && kinds.length > 0 ? [] : categories;
-  const filterKey = [debouncedName, asked.join(), kinds.join(), declared, test, origin];
+  const filterKey = [debouncedName, asked.join(), kinds.join(), external, test, origin];
 
   const { revision, measured, order, sortParam, awaits, page, setPage, pageSize, setPageSize, sortField, setSort } =
     useElementOrder(revisionId, [...filterKey, revisionId, repositoryId]);
+  // The panel over the list can switch libraries too, and the order's own return to the first page comes a request late.
+  useFirstPageOnShown(external, setPage);
 
   const { data, isError, error } = useQuery({
     queryKey: ["elements", revisionId, page, pageSize, sortParam, ...filterKey],
@@ -227,7 +219,7 @@ function FilteredElements({
         q: debouncedName || undefined,
         category: asked,
         kind: kinds,
-        external: EXTERNAL[declared],
+        external: external ? undefined : false,
         test: test === "" ? undefined : test === "true",
         origin: origin || undefined,
       }),
@@ -244,7 +236,6 @@ function FilteredElements({
     const view = ELEMENT_VIEWS[name];
     filters.setCategories(view.categories);
     filters.setKinds([]);
-    filters.setDeclared("own");
     filters.setTest(view.test);
     filters.setOrigin(view.origin);
     setSort(view.field, view.dir);
@@ -255,7 +246,6 @@ function FilteredElements({
     return (
       sameCategories(categories, view.categories) &&
       kinds.length === 0 &&
-      declared === "own" &&
       test === view.test &&
       origin === view.origin &&
       wanted.field === order.field &&
@@ -276,7 +266,7 @@ function FilteredElements({
     if (what !== "all") return;
     filters.setName("");
     filters.setKinds([]);
-    filters.setDeclared("any");
+    filters.setExternal(true);
     filters.setOrigin("");
   };
 
@@ -293,7 +283,7 @@ function FilteredElements({
           categories: asked,
           kinds: kinds.map(elementKindLabel),
           name: debouncedName,
-          declared,
+          external,
           test,
           origin,
         }}
@@ -348,6 +338,7 @@ function FilteredElements({
 
 /** The list of one repository: what its filters choose, or what the query of its address does. */
 function Elements({ repositoryId, revisionId }: { repositoryId: number; revisionId: number }) {
+  useShownInAddress();
   // Before the filters and the order are read from the device.
   useViewFromAddress();
   const query = useAppliedQuery();

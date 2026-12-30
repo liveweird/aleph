@@ -308,10 +308,6 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Web app
 
-- [next] **One switch between our own code and what is external, the same on every page.** The owner's rule: a dependency is
-  internal when both ends are written in the repository and external when one is not, both are worth knowing, and the
-  external ones must be easy to leave out everywhere. Today the graph, the query and the element list each keep a choice
-  of their own, and the panel of an element lists both kinds together with no filter.
 - [new] **Show who uses a library.** Pick `java.sql` or Exposed and see which packages and files touch it, and which of
   them should not. A query answers it already: on Toadie only test code uses `java.sql`, and 19 packages use Exposed.
   Packages of one library should be grouped under it: Toadie has 171 external packages and groups of packages.
@@ -342,6 +338,11 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   index, and nothing says that it did.
 - [new] **Show the detected address to administrators only while links are switched off.** Every signed-in user sees it
   today, also when an administrator chose no links.
+- [new] **One switch for test code, the same on every page.** The graph, the query, the element list and the code map each
+  keep a choice of their own, as libraries did, and none is in an address.
+- [new] **Show libraries for a query that asks for them.** `WHERE x.external = true` with libraries off shows nothing until
+  the switch is pressed. The picture already starts with candidates where the query names them.
+- [new] **Say how many libraries a graph leaves out.** The lists count them; `getGraph` answers no count.
 
 ## Rules (after comprehension and measurement)
 

@@ -16,6 +16,7 @@ import {
   revisionResponse,
   sourceControl,
 } from "../test/fixtures";
+import { setShownExternal } from "../hooks/useShownExternal";
 import { jsonResponse, mockFetch } from "../test/http";
 import { act, renderWithProviders, screen, waitFor, within } from "../test/render";
 import { signInAsUser } from "../test/session";
@@ -62,7 +63,7 @@ function stubApi(answers: Answers = {}) {
     },
     {
       match: /\/elements\/\d+\/dependencies\?/,
-      respond: answers.dependencies ?? (() => jsonResponse(200, { items: [], page: 1, pageSize: 20, total: 0 })),
+      respond: answers.dependencies ?? (() => jsonResponse(200, { items: [], page: 1, pageSize: 20, total: 0, leftOut: { external: 0 } })),
     },
   ]);
   vi.stubGlobal("fetch", api);
@@ -86,12 +87,62 @@ const table = () => screen.findByRole("table", { name: "Elements" });
 
 const NONE = { exact: 0, container: 0, candidate: 0 };
 
+/** Two pages of one element each, as far as the list can tell. */
+const paged = (url: string) => {
+  const second = new URLSearchParams(url.split("?")[1]).get("page") === "2";
+  const items = [elementSummary(second ? { id: 7, name: "Basket" } : { id: 2, name: "Cart" })];
+  return Promise.resolve(jsonResponse(200, { items, page: second ? 2 : 1, pageSize: 20, total: 40 }));
+};
+
 describe("Elements page", () => {
   beforeEach(() => signInAsUser());
 
   afterEach(() => {
     localStorage.clear();
     vi.unstubAllGlobals();
+  });
+
+  test("goes back to the first page when libraries are switched, asking once", async () => {
+    const api = stubApi({ elements: paged });
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "2" }));
+    await screen.findByRole("link", { name: "Basket" });
+    const before = listed(api).length;
+
+    act(() => setShownExternal(true));
+
+    await screen.findByRole("link", { name: "Cart" });
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    const pages = listed(api)
+      .slice(before)
+      .map((url) => new URLSearchParams(url.split("?")[1]).get("page"));
+    expect(pages).toEqual(["1"]);
+    act(() => setShownExternal(false));
+  });
+
+  test("keeps the keyboard's place where switching in the panel takes away the row that opened it", async () => {
+    stubApi({ elements: paged });
+    const user = userEvent.setup();
+    renderWithProviders(
+      <main id="main-content" tabIndex={-1}>
+        <Routes>
+          <Route path="/repositories/:id/elements" element={<RepositoryElements />} />
+        </Routes>
+      </main>,
+      { route: "/repositories/3/elements" },
+    );
+    await user.click(await screen.findByRole("button", { name: "2" }));
+    await user.click(await screen.findByRole("link", { name: "Basket" }));
+    const panel = await screen.findByRole("dialog");
+    await user.click(await within(panel).findByRole("switch", { name: "Libraries" }));
+    // The list behind the panel is at its first page again.
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Basket", hidden: true })).not.toBeInTheDocument());
+
+    await user.click(within(panel).getByRole("button", { name: "Close" }));
+
+    await waitFor(() => expect(screen.getByRole("main")).toHaveFocus());
+    act(() => setShownExternal(false));
   });
 
   test("lists the repository's types, the most depended on first, with candidates beside the sure numbers", async () => {
@@ -239,6 +290,8 @@ describe("Elements page", () => {
     expect(lastQuery(api).get("external")).toBeNull();
     expect(screen.queryByText(/left out|listed|Only elements/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Filters/ })).toHaveTextContent("3");
+    await user.click(screen.getByRole("button", { name: /Filters/ }));
+    expect(screen.getByRole("switch", { name: "Libraries" })).toBeChecked();
   });
 
   test("asks for a chosen kind whatever its category, while the categories are as the list starts", async () => {
@@ -253,10 +306,11 @@ describe("Elements page", () => {
     expect(screen.queryByText(/left out/)).not.toBeInTheDocument();
   });
 
-  test("filters by place of declaration, tests and origin", async () => {
+  test("shows libraries on a switch, and filters by tests and origin", async () => {
     const api = stubApi();
-    const { choose } = await openFilters();
-    await choose("Declared", "Anywhere");
+    const { user, choose } = await openFilters();
+    expect(screen.queryByRole("combobox", { name: "Declared" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("switch", { name: "Libraries" }));
     await choose("Test code", "Without tests");
     await choose("Origin", "Written");
 
@@ -265,10 +319,11 @@ describe("Elements page", () => {
     expect(lastQuery(api).get("test")).toBe("false");
     expect(screen.queryByText(/Only elements declared/)).not.toBeInTheDocument();
 
-    await choose("Declared", "Outside it");
+    await user.click(screen.getByRole("switch", { name: "Libraries" }));
     await choose("Test code", "Only tests");
-    await waitFor(() => expect(lastQuery(api).get("external")).toBe("true"));
-    expect(lastQuery(api).get("test")).toBe("true");
+    await waitFor(() => expect(lastQuery(api).get("test")).toBe("true"));
+    expect(lastQuery(api).get("external")).toBe("false");
+    expect(screen.getByText(/Only elements declared in this repository\./)).toBeInTheDocument();
     await choose("Origin", "Any");
     await waitFor(() => expect(lastQuery(api).get("origin")).toBeNull());
   });
@@ -312,17 +367,56 @@ describe("Elements page", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 
+  test("does not take over the choice the list kept of its own", async () => {
+    localStorage.setItem("aleph.viewSettings.elements.filter.declared", JSON.stringify("external"));
+    const api = stubApi();
+    renderPage();
+    await table();
+    await waitFor(() => expect(lastQuery(api).get("external")).toBe("false"));
+    expect(screen.getByRole("button", { name: "Filters" })).toBeInTheDocument();
+  });
+
+  test("leaves the choice of libraries to the switch when a view is chosen", async () => {
+    localStorage.setItem("aleph.viewSettings.shown.external", "true");
+    const api = stubApi();
+    const user = userEvent.setup();
+    renderPage();
+    await table();
+
+    await user.click(screen.getByRole("button", { name: "Hardest to read" }));
+
+    await waitFor(() => expect(lastQuery(api).get("sort")).toBe("-cognitive"));
+    expect(lastQuery(api).get("external")).toBeNull();
+    expect(screen.getByRole("button", { name: "Hardest to read" })).toHaveAttribute("aria-pressed", "true");
+    expect(localStorage.getItem("aleph.viewSettings.shown.external")).toBe("true");
+  });
+
+  test("follows the switch in the panel over it", async () => {
+    const api = stubApi();
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await within(await table()).findByRole("link", { name: /Cart/ }));
+    const panel = await screen.findByRole("dialog", { name: "Cart" });
+
+    await user.click(await within(panel).findByRole("switch", { name: "Libraries" }));
+
+    await waitFor(() => expect(lastQuery(api).get("external")).toBeNull());
+    await user.click(within(panel).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.queryByText(/Only elements declared/)).not.toBeInTheDocument();
+  });
+
   test("keeps the filters of this device, and drops what is not a value", async () => {
     const store = (name: string, value: unknown) =>
       localStorage.setItem(`aleph.viewSettings.elements.filter.${name}`, JSON.stringify(value));
-    store("declared", "external");
+    localStorage.setItem("aleph.viewSettings.shown.external", "true");
     store("test", "true");
     store("origin", "NONSENSE");
     const api = stubApi();
     renderPage();
     await table();
-    await waitFor(() => expect(lastQuery(api).get("external")).toBe("true"));
-    expect(lastQuery(api).get("test")).toBe("true");
+    await waitFor(() => expect(lastQuery(api).get("test")).toBe("true"));
+    expect(lastQuery(api).get("external")).toBeNull();
     expect(lastQuery(api).get("origin")).toBeNull();
     // The closed panel says how many filters differ from where it starts.
     expect(screen.getByRole("button", { name: /Filters/ })).toHaveTextContent("2");
@@ -544,7 +638,11 @@ describe("Elements page", () => {
 
     await waitFor(() => expect(lastQuery(api).get("q")).toBe("price"));
     const query = lastQuery(api);
-    for (const filter of ["category", "kind", "test", "origin", "external"]) expect(query.has(filter)).toBe(false);
+    for (const filter of ["category", "kind", "test", "origin"]) expect(query.has(filter)).toBe(false);
+    // Libraries are not a filter of the list: a search leaves the choice as it is.
+    expect(query.get("external")).toBe("false");
+    expect(screen.getByText(/Only elements declared in this repository\./)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show everything" })).toBeInTheDocument();
     expect(query.get("sort")).toBe("-fanIn");
     expect(await screen.findByText("Only names with “price” are listed.")).toBeInTheDocument();
   });
@@ -600,7 +698,6 @@ describe("Elements page", () => {
       name: "Ca",
       categories: ["TYPE", "VALUE"],
       kinds: ["kotlin.class"],
-      declared: "external",
       test: "true",
       origin: "GENERATED",
     };
@@ -613,7 +710,7 @@ describe("Elements page", () => {
     await table();
 
     for (const sentence of [
-      "Only elements declared outside this repository.",
+      "Only elements declared in this repository.",
       "Only these categories are listed: Type, Value.",
       "Only test code is listed.",
       "Only these kinds are listed: Class.",

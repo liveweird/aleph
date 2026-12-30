@@ -55,6 +55,7 @@ const PACKAGE = elementDetail({
 const FILE_CHILD = elementSummary({ id: 9, name: "Cart.kt", qualifiedName: PATH, category: "FILE", kind: "kotlin.file", path: PATH });
 
 const page = <T,>(items: T[], total = items.length) => ({ items, page: 1, pageSize: 20, total });
+const dependencyPage = <T,>(items: T[], total = items.length, external = 0) => ({ ...page(items, total), leftOut: { external } });
 
 interface Answers {
   repository?: () => RepositoryResponse | Response | Promise<Response>;
@@ -89,7 +90,7 @@ function stubApi(answers: Answers = {}) {
       },
     },
     { match: /\/elements\?/, respond: (url) => answered(answers.children?.(url) ?? page([])) },
-    { match: /\/dependencies\?/, respond: () => jsonResponse(200, page([])) },
+    { match: /\/dependencies\?/, respond: () => jsonResponse(200, dependencyPage([])) },
   ]);
   vi.stubGlobal("fetch", api);
   return api;
@@ -247,6 +248,34 @@ describe("The page of one element", () => {
 
     await user.click(screen.getByRole("button", { name: "forward" }));
     expect(await heading("cart")).toHaveFocus();
+  });
+
+  test("says in the lasting address that libraries are shown, and copies it so", async () => {
+    localStorage.setItem("aleph.viewSettings.shown.external", "true");
+    stubApi();
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText");
+    renderPage("/repositories/3/element?revision=5&id=7");
+    const shared = CART_ADDRESS.replace("element#", "element?external=on#");
+
+    await waitFor(() => expect(address()).toBe(shared));
+    await user.click(await screen.findByRole("button", { name: "Copy link" }));
+    expect(write).toHaveBeenCalledWith(`${window.location.origin}${shared}`);
+
+    await user.click(await screen.findByRole("switch", { name: "Libraries" }));
+    await waitFor(() => expect(address()).toBe(CART_ADDRESS));
+  });
+
+  // Both moves are then made in one pass, and the lasting address has to be the one that holds.
+  test("reaches the lasting address also where the element is read already and libraries are shown", async () => {
+    localStorage.setItem("aleph.viewSettings.shown.external", "true");
+    stubApi();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(["repositories", "one", 3], INDEXED);
+    queryClient.setQueryData(["revisions", 5, "elements", 7], CART);
+    renderPage("/repositories/3/element?revision=5&id=7", queryClient);
+
+    await waitFor(() => expect(address()).toBe(CART_ADDRESS.replace("element#", "element?external=on#")));
   });
 
   test("copies the lasting address, and says so", async () => {
@@ -497,12 +526,25 @@ describe("The page of one element", () => {
     expect(await screen.findByText("Load failed (500)")).toBeInTheDocument();
   });
 
+  test("leaves libraries out of what it depends on until they are asked for", async () => {
+    const api = stubApi();
+    const user = userEvent.setup();
+    renderPage();
+    const dependencies = () => asked(api).filter((url) => url.includes("/dependencies?"));
+
+    const control = await screen.findByRole("switch", { name: "Libraries" });
+    await waitFor(() => expect(dependencies().at(-1)).toContain("external=false"));
+    await user.click(control);
+
+    await waitFor(() => expect(dependencies().at(-1)).not.toContain("external"));
+  });
+
   test("leads from a name in a list to that element's page", async () => {
     const api = stubApi();
     const implementation = api.getMockImplementation()!;
     api.mockImplementation(async (url, init) =>
       url.includes("/elements/7/dependencies")
-        ? jsonResponse(200, page([{ element: ref(PACKAGE), counts: [], totals: { exact: 0, container: 0, candidate: 0 } }]))
+        ? jsonResponse(200, dependencyPage([{ element: ref(PACKAGE), counts: [], totals: { exact: 0, container: 0, candidate: 0 } }]))
         : implementation(url, init),
     );
     const user = userEvent.setup();

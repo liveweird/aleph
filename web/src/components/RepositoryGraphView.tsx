@@ -13,6 +13,7 @@ import { useGraphMark, type GraphMarkChoice } from "../hooks/useGraphMark";
 import { GraphMarkContext } from "../hooks/useGraphNodeEvents";
 import { useGraphPanel } from "../hooks/useGraphPanel";
 import { useGraphScope } from "../hooks/useGraphScope";
+import { useShownInAddress } from "../hooks/useShownExternal";
 import { useRevision } from "../hooks/useRevision";
 import { useRevisionGone } from "../hooks/useRevisionGone";
 import { useScopeElement } from "../hooks/useScopeElement";
@@ -125,6 +126,8 @@ export default function RepositoryGraphView({
   queryPanel: ReactNode;
 }) {
   const { t } = useTranslation();
+  // Before the scope, whose own correction of the address has to hold where both move at once.
+  useShownInAddress();
   const scope = useGraphScope(revision.id);
   const { scopeId, lose, correct } = scope;
   // Said by the page that left a query to open an element: the keyboard's place goes with it.
@@ -237,7 +240,11 @@ export default function RepositoryGraphView({
           <Stack gap={4} align="center">
             <EmptyState icon={IconTopologyStar3} label={t("graph.state.nothingHere")} />
             {(insideTests || insideLibrary) && (
-              <Button variant="default" size="xs" onClick={filters.showLeftOut}>
+              <Button
+                variant="default"
+                size="xs"
+                onClick={() => filters.showLeftOut({ test: insideTests, external: !insideTests })}
+              >
                 {t(insideTests ? "graph.completeness.showTests" : "graph.completeness.showLibraries")}
               </Button>
             )}
@@ -312,7 +319,9 @@ export default function RepositoryGraphView({
             note={noEdges}
             librariesOff={values.external === false}
             testsOff={values.test === false}
-            onShowLeftOut={filters.showLeftOut}
+            onShowLeftOut={() =>
+              filters.showLeftOut({ test: values.test === false, external: values.external === false })
+            }
             drawn={!tooManyFiles}
           />
         </Box>

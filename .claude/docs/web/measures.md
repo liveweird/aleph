@@ -39,6 +39,8 @@ section in view. What the numbers mean: [model](../model.md).
 - `components/ElementsLeftOut.tsx` has a sentence for every filter that leaves something out, set by a view or by hand,
   and a button. "Show everything" takes all of them away; where only holders of code or test code are left out, the
   button says that instead. A new filter brings its sentence.
+- The list has no filter by where an element is declared. Libraries are shown or not by the one choice of every page
+  ([own-and-external](own-and-external.md)), which a view leaves as it is.
 - What the numbers of a column are is said by `components/ColumnHelp.tsx`, a button in the column's header, so that
   only two lines stand above the table: what the view shows and what is left out.
 - `?view=` in the address, as the overview's links have it, is put into what the device remembers of the list, once. So is
