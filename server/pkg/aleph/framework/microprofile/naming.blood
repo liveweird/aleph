@@ -1,0 +1,53 @@
+/// The names in settings files that SmallRye gives to the methods of a `@ConfigMapping`.
+namespace aleph.framework.microprofile
+
+/// How a method's name is written in a settings file.
+@derive(Eq, Copy)
+pub enum Naming {
+    Kebab
+    Snake
+    Verbatim
+    /// Not told: the method's name may be written in any spelling.
+    Unknown
+}
+
+priv fn is_upper(c: u8) -> bool { c >= 'A' && c <= 'Z' }
+
+priv fn is_small_or_digit(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') }
+
+/// `maxSize` as `max-size`, or with `_`: a mark before a capital that follows a small letter or a
+/// digit, and before the last capital of a row of them that a small letter follows.
+priv fn split(name: str, mark: u8) -> str {
+    let bytes: [u8] = name
+    let out: Vec<u8> = []
+    for i in 0..bytes.len() {
+        let c = bytes[i]
+        if !is_upper(c) {
+            out.push(c)
+            continue
+        }
+        let after = i > 0 && is_small_or_digit(bytes[i - 1])
+        let last = i > 0 && is_upper(bytes[i - 1]) && i + 1 < bytes.len() && bytes[i + 1] >= 'a' && bytes[i + 1] <= 'z'
+        if after || last { out.push(mark) }
+        out.push(c + 32)
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The name of the method as `naming` writes it.
+pub fn written_as(name: str, naming: Naming) -> str {
+    match naming {
+        .Kebab => split(name, '-'),
+        .Snake => split(name, '_'),
+        .Verbatim => name.clone(),
+        .Unknown => aleph.framework.settings.plain(name),
+    }
+}
+
+/// The naming that the written value of `namingStrategy` names.
+pub fn naming_of(written: str) -> Naming {
+    if written.ends_with("KEBAB_CASE") { return .Kebab }
+    if written.ends_with("SNAKE_CASE") { return .Snake }
+    if written.ends_with("VERBATIM") { return .Verbatim }
+    .Unknown
+}

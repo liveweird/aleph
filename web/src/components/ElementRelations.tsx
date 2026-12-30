@@ -70,7 +70,7 @@ export function Dependencies({
   );
   const nothingOutgoing = read ? "elements.drawer.dependsOnNothing" : "elements.drawer.referencesNotRead";
   // What uses it is mostly written in files of the same language, whose references were then often not read either.
-  const nothingFound = followed ? "elements.drawer.usedByNothing" : "elements.drawer.usedByNotFollowed";
+  const nothingFound = followed ? "elements.drawer.usedByNothing" : "elements.drawer.usedByNoneFound";
   const nothingIncoming = read ? nothingFound : "elements.drawer.usedByNotKnown";
   return (
     <PagedList<ElementDependency, ElementDependencyPage>

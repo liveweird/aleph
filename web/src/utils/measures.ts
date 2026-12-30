@@ -24,11 +24,15 @@ export function noReferencesRead(revision: Revision): boolean {
 export const referencesKnown = (element: Pick<ElementSummary, "referencesRead">): boolean => element.referencesRead !== false;
 
 /**
- * Whether what uses the element is followed: where it is not, as for a setting and what holds settings alone, its fan
- * numbers say what it uses and leave out what uses it. Nothing found using such an element is not none.
+ * Whether nothing found using the element means that nothing uses it. Not so for a setting and what holds settings alone
+ * that nothing was found to read: only some ways of reading a setting are followed, so their fan numbers then leave out
+ * what uses them.
  */
 export const usedByFollowed = ({ measures }: Pick<ElementSummary, "measures">): boolean =>
   measures?.fan === undefined || measures.fan.fanIn !== undefined;
+
+/** A settings file or one of its keys: its history is that of its file as a whole. */
+export const holdsSettings = ({ kind }: Pick<ElementSummary, "kind">): boolean => kind.startsWith("appsettings.");
 
 const withoutGroup = (revision: Revision): Unmeasured =>
   noReferencesRead(revision) ? "NO_REFERENCES" : "NOT_MEASURED";

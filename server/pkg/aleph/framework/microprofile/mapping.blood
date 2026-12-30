@@ -1,0 +1,52 @@
+/// The methods of the types of one file that `@ConfigMapping` binds settings to: those that take
+/// nothing, each under the name that its type's naming gives it.
+namespace aleph.framework.microprofile
+
+/// What the annotations of a method say of its name.
+pub struct Marks {
+    /// The name that `@WithName` gives a method, by its declaration; none where it is not read.
+    pub renamed: std.BTreeMap<u64, Option<str>>,
+    /// The methods that `@WithParentName` puts at the level of their type.
+    pub lifted: std.BTreeSet<u64>,
+}
+
+/// Adds the members of the type `class`; `inside` are the declarations it directly holds.
+priv fn members_of_type(
+    facts: aleph.core.FileFacts, class: u64, inside: [u64], marks: Marks, naming: Naming,
+    mut out: Vec<aleph.framework.settings.Member>,
+) {
+    for i in inside {
+        let kind = facts.declarations[i].kind.clone()
+        let method = kind == "java.method" || kind == "kotlin.function"
+        if !(method || kind == "kotlin.property") || i >= facts.shapes.len() { continue }
+        if method && facts.shapes[i].parameters.len() != 0 { continue }
+        let type_ref = facts.shapes[i].result
+        // What a method does with its own body, or a property of Kotlin's, is not sure to be mapped.
+        let sure = method && facts.declarations[i].properties.abstractness == .Some(aleph.core.Abstractness.Abstract)
+            && naming != .Unknown
+        if marks.lifted.contains(i) {
+            out.push(aleph.framework.settings.Member { owner: class, name: "", source: i, type_ref, sure: false, any: true })
+            continue
+        }
+        let name = if marks.renamed.get_cloned(i) is .Some(given) {
+            let .Some(written) = given else { continue }
+            written
+        } else {
+            written_as(facts.declarations[i].name, naming)
+        }
+        out.push(aleph.framework.settings.Member { owner: class, name, source: i, type_ref, sure })
+    }
+}
+
+/// The members of the type `root` and of the types of the file that it may hold, all named as the
+/// mapping of `root` says; `inside` are the declarations each one directly holds.
+pub fn mapped_members(
+    facts: aleph.core.FileFacts, inside: std.BTreeMap<u64, Vec<u64>>, marks: Marks, naming: Naming,
+) -> Vec<aleph.framework.settings.Member> {
+    let out: Vec<aleph.framework.settings.Member> = []
+    for class in 0..facts.declarations.len() {
+        if !aleph.framework.settings.is_type_kind(facts.declarations[class].kind) { continue }
+        members_of_type(facts, class, (inside.get_cloned(class) ?? []).view_of(), marks, naming, mut out)
+    }
+    out
+}

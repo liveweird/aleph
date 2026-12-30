@@ -1,0 +1,123 @@
+/// The members of the types of one file that a framework may bind to settings, and the walk from a
+/// name below a prefix to the member that takes it. A type that another file writes is not followed:
+/// its member takes every name below it, as possible.
+namespace aleph.framework.settings
+
+/// The most types one inside another that a name is followed into.
+const MOST_DEPTH: u64 = 8
+
+/// One member of one type of the file.
+pub struct Member {
+    /// The declaration that has it.
+    pub owner: u64,
+    /// The name that it takes, in the form that names are compared in.
+    pub name: str,
+    /// The declaration that reads the setting: the member's own, or the type where it has none.
+    pub source: u64,
+    /// Its written type.
+    pub type_ref: Option<u64>,
+    /// The framework surely gives it a value.
+    pub sure: bool,
+    /// It takes the names that no other member takes.
+    pub any: bool = false,
+}
+
+/// Where a name below a prefix went.
+@derive(Copy)
+pub struct Bound {
+    /// The declaration that reads it.
+    pub source: u64,
+    pub sure: bool,
+}
+
+/// The last part of a written type's name; empty for what has none.
+pub fn type_name(facts: aleph.core.FileFacts, type_ref: Option<u64>) -> str {
+    let .Some(t) = type_ref else { return "" }
+    if t >= facts.types.len() || facts.types[t].name.len() == 0 { return "" }
+    facts.types[t].name[facts.types[t].name.len() - 1].clone()
+}
+
+/// Whether the type holds keys and values, as a map does.
+pub fn is_map(facts: aleph.core.FileFacts, type_ref: Option<u64>) -> bool {
+    type_name(facts, type_ref).ends_with("Map")
+}
+
+/// Whether the type holds a row of values.
+pub fn is_list(facts: aleph.core.FileFacts, type_ref: Option<u64>) -> bool {
+    let name = type_name(facts, type_ref)
+    name.ends_with("List") || name.ends_with("Set") || name == "Collection" || name == "Iterable" || name == "Array"
+}
+
+/// What a list or an optional value holds, or the type itself.
+priv fn held(facts: aleph.core.FileFacts, type_ref: Option<u64>) -> Option<u64> {
+    let found = type_ref
+    for _ in 0..MOST_DEPTH {
+        if !(is_list(facts, found) || type_name(facts, found) == "Optional") { break }
+        let .Some(t) = found else { break }
+        if t >= facts.types.len() || facts.types[t].arguments.len() != 1 { break }
+        found = .Some(facts.types[t].arguments[0])
+    }
+    found
+}
+
+/// The declaration of the file that is the class, record or interface of this written type: one that
+/// is written by its name alone, or behind the name of the type around it.
+pub fn type_of_file(facts: aleph.core.FileFacts, type_ref: Option<u64>) -> Option<u64> {
+    let .Some(t) = type_ref else { return .None }
+    if t >= facts.types.len() { return .None }
+    let count = facts.types[t].name.len()
+    if count == 0 || count > 2 { return .None }
+    let name = facts.types[t].name[count - 1].clone()
+    for i in 0..facts.declarations.len() {
+        if facts.declarations[i].name != name || !is_type_kind(facts.declarations[i].kind) { continue }
+        if count == 2 {
+            let .Some(around) = facts.declarations[i].parent else { continue }
+            if around >= facts.declarations.len() || facts.declarations[around].name != facts.types[t].name[0] { continue }
+        }
+        return .Some(i)
+    }
+    .None
+}
+
+/// The kinds of the languages' types that have members a value can be bound to.
+pub fn is_type_kind(kind: str) -> bool {
+    kind == "java.class" || kind == "java.record" || kind == "java.interface" || kind == "kotlin.class"
+        || kind == "kotlin.interface"
+}
+
+/// The member of the type `class` that takes the name of these parts, with what it holds followed
+/// into the types of the file. A part in brackets says which item of a member is meant.
+pub fn bound(
+    facts: aleph.core.FileFacts, members: [Member], class: u64, rest: [str], depth: u64,
+) -> Option<Bound> {
+    if rest.len() == 0 || rest[0].starts_with("[") { return .None }
+    let found: Option<u64> = .None
+    let other: Option<u64> = .None
+    for i in 0..members.len() {
+        if members[i].owner != class { continue }
+        if members[i].any {
+            other = .Some(members[i].source)
+        } else if members[i].name == rest[0] {
+            found = .Some(i)
+            break
+        }
+    }
+    let .Some(m) = found else {
+        let .Some(source) = other else { return .None }
+        return .Some(Bound { source, sure: false })
+    }
+    let member = Bound { source: members[m].source, sure: members[m].sure }
+    let from: u64 = 1
+    while from < rest.len() && rest[from].starts_with("[") { from += 1 }
+    // A map takes every name below it, as its keys.
+    if from >= rest.len() || is_map(facts, members[m].type_ref) { return .Some(member) }
+    if depth < MOST_DEPTH {
+        if type_of_file(facts, held(facts, members[m].type_ref)) is .Some(inner) {
+            if bound(facts, members, inner, rest[from..rest.len()], depth + 1) is .Some(deeper) {
+                return .Some(Bound { source: deeper.source, sure: member.sure && deeper.sure })
+            }
+        }
+    }
+    // What the type below the member does with the rest is not seen.
+    .Some(Bound { source: member.source, sure: false })
+}

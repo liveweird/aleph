@@ -1,0 +1,66 @@
+/// The rows that a framework derives for one file: each read of a setting, once for each source,
+/// target and certainty with its lines, and each name that no file defines.
+namespace aleph.framework.settings
+
+/// As many as a language's dependency keeps.
+const MAX_SITES: u64 = 20
+
+pub struct Rows {
+    /// The framework's dependency kind for a read of a setting.
+    priv kind: str,
+    priv dependencies: Vec<aleph.core.Dependency>,
+    priv unresolved: Vec<aleph.core.Unresolved>,
+    priv index: std.BTreeMap<str, u64>,
+    priv missing: std.BTreeMap<str, u64>,
+}
+
+pub fn Rows.new(kind: str) -> Rows {
+    Rows { kind: kind.clone(), dependencies: [], unresolved: [], index: std.BTreeMap.new(), missing: std.BTreeMap.new() }
+}
+
+/// `source` reads `target`, as the annotation `by` on the line says.
+pub fn Rows.link(mut r: Rows, source: u64, target: u64, certainty: aleph.core.Certainty, line: u64, by: str) {
+    let key = "$source $target $certainty"
+    if r.index.get_cloned(key) is .Some(at) {
+        r.dependencies[at].count += 1
+        if r.dependencies[at].lines.len() < MAX_SITES { r.dependencies[at].lines.push(line) }
+        if !r.dependencies[at].note.split(", ").contains(by) { r.dependencies[at].note.push(", $by") }
+        return
+    }
+    r.index.insert(key, r.dependencies.len())
+    r.dependencies.push(aleph.core.Dependency {
+        source, target, kind: r.kind.clone(), certainty, count: 1, lines: [line], note: by.clone(),
+    })
+}
+
+/// `source` asks for the setting `name`, which is a name of a setting and nothing else of its text.
+priv fn Rows.note_missing(mut r: Rows, source: u64, name: str, reason: aleph.core.Unbound, line: u64) {
+    let key = "$source $reason $name"
+    if r.missing.get_cloned(key) is .Some(at) {
+        r.unresolved[at].count += 1
+        return
+    }
+    r.missing.insert(key, r.unresolved.len())
+    r.unresolved.push(aleph.core.Unresolved { source, kind: r.kind.clone(), name: name.clone(), reason, count: 1, line })
+}
+
+/// A read of the setting `name`, as `Index.find` answered it, or the unresolved name. The links are
+/// no surer than `at_most`, which is how sure the annotation itself is.
+pub fn Rows.read(
+    mut r: Rows, source: u64, name: str, found: Found, at_most: aleph.core.Certainty, line: u64, by: str,
+) {
+    if found.missing is .Some(reason) {
+        r.note_missing(source, name, reason, line)
+        return
+    }
+    for target in found.targets {
+        r.link(source, target.element, weakest(target.certainty, at_most), line, by)
+    }
+}
+
+/// Puts what was gathered after what `out` holds.
+pub fn Rows.into(move r: Rows, mut out: aleph.core.Derived) {
+    let Rows { kind: _, dependencies, unresolved, index: _, missing: _ } = move r
+    for one in dependencies { out.dependencies.push(one.clone()) }
+    for one in unresolved { out.unresolved.push(one.clone()) }
+}

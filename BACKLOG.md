@@ -35,7 +35,8 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   `collect(..)`, a function written as a block, a contract that takes its one method over, and a value of a bounded type
   parameter (`<T extends Order> one.ship()`) are unknown receivers.
 - [next] **Add Spring and Quarkus as framework plugins.** Injection, endpoints, configuration and persistence create
-  dependencies that the code does not spell out. Each fact shows the annotation it came from.
+  dependencies that the code does not spell out. Each fact shows the annotation it came from. Built: which code reads
+  which setting, by annotations. Not built: injection, endpoints, persistence.
 - [new] **Read a YAML settings file past the `\$` of Gradle's `expand`.** It is an escape YAML does not have, so the
   reading stops there; Komga's two settings files give 35 of their 67 keys.
 - [new] **Read `@project.version@` without quotes** in a YAML settings file, which Maven fills in. No value may start
@@ -47,12 +48,23 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   `.properties` file spells it. Aleph writes a YAML one without the quotes, as Spring does.
 - [new] **Follow anchors, aliases and merge keys in YAML settings.** As they stand, one on its line is passed over and
   counted, and an anchor over a block stops the reading.
-- [new] **Follow which code reads a settings key.** A key's "used by" is shown as not followed until then.
+- [new] **Follow settings that code asks for while it runs**: `env.getProperty("x")`, `getRequiredProperty`,
+  MicroProfile's `ConfigProvider.getConfig().getValue("x", ..)` and SmallRye's `getOptionalValue`.
+- [new] **Follow Ktor's `environment.config.property("x")` and `propertyOrNull`**, and `config.config("x")` below it.
+  The owner's own three projects read their settings so.
+- [new] **Follow a constant to its text** where an annotation is given `@Value(Keys.URL)` or `prefix = PREFIX`.
+- [new] **Read annotations of the program that carry one of Spring's or MicroProfile's** (a composed `@Value` or
+  condition), and `@ConditionalOnBooleanProperty`, `@ConfigProperties`, `@PropertySource` and Spring's XML.
+- [new] **Follow what a class binds into types of other files**, and the members it takes over. Today their names are
+  candidates of the member or the type.
+- [new] **Read the placeholders inside settings values** (`url: ${db.host}/x`), which would join setting to setting. The
+  owner's line forbids storing values, not reading names out of them: ask first.
+- [new] **Give Lombok's reader the annotation values of `FileFacts.annotations`.** It reads them from the tree itself.
 - [new] **Follow the history of single settings keys.** Only the file's changes are kept.
 - [new] **Keep no content id of a settings file.** `files.blob_oid` and `commit_changes` store Git's id of the whole
   file, so a guess of a password can be checked against the database. Leaving it out loses moved files in the history and
   needs a migration.
-- [new] **Say "not followed" of a source set that holds only settings.** It says "Used by: 0": a source set has no fan
+- [new] **Say "none found" of a source set that holds only settings.** It says "Used by: 0": a source set has no fan
   numbers, which is what says it of a package or module.
 - [new] **Add Ktor as a framework plugin.** The types behind `attributes[Key]` and the handlers are known from the library
   data, but a route is still not an element, so nothing says which code serves which method and path.

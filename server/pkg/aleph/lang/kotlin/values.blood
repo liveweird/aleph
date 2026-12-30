@@ -1,0 +1,154 @@
+/// What an annotation is given, read from its tree and the text of its literals. The values may hold
+/// secrets, so they go on the facts of the file and nowhere else (`aleph.core.Given`).
+namespace aleph.lang.kotlin
+
+/// The values of the annotation that the `constructor_invocation` at `node` gives, each with its
+/// name, and whether some were left out.
+fn given_values(unit: Unit, node: u64) -> (Vec<aleph.core.AnnotationValue>, bool) {
+    let out: Vec<aleph.core.AnnotationValue> = []
+    let .Some(list) = unit.child(node, .ValueArguments) else { return (out, false) }
+    for argument in unit.children(list) {
+        if unit.node(argument) != .ValueArgument { continue }
+        if out.len() >= aleph.core.MAX_ANNOTATION_VALUES { return (out, true) }
+        let parts: Vec<u64> = []
+        for c in unit.children(argument) {
+            if !(unit.node(c) is .LineComment | .BlockComment) { parts.push(c) }
+        }
+        if parts.len() == 0 { continue }
+        let named = parts.len() > 2 && unit.node(parts[1]) == .Equals
+        let name = if named { unit.name(parts[0]) } else { "value" }
+        // What is spread, as `*names`, is not the one thing that is written.
+        let spread = !named && parts.len() > 1
+        let items: Vec<aleph.core.Given> = if spread { [aleph.core.Given.Unread] } else { items_of(unit, parts[parts.len() - 1]) }
+        out.push(aleph.core.AnnotationValue { name, items })
+    }
+    (out, false)
+}
+
+/// The items of one value. Those past the most that are kept are one that is not read.
+priv fn items_of(unit: Unit, node: u64) -> Vec<aleph.core.Given> {
+    if unit.node(node) != .CollectionLiteral { return [item_of(unit, node)] }
+    let out: Vec<aleph.core.Given> = []
+    for c in unit.children(node) {
+        // The brackets and commas are leaves of no kind that is read.
+        if unit.node(c) is .LineComment | .BlockComment || (unit.node(c) == .Other && unit.after(c) == c + 1) { continue }
+        if out.len() >= aleph.core.MAX_ANNOTATION_ITEMS {
+            out.push(.Unread)
+            break
+        }
+        out.push(item_of(unit, c))
+    }
+    out
+}
+
+priv fn item_of(unit: Unit, node: u64) -> aleph.core.Given {
+    let sort = unit.node(node)
+    if sort == .Text {
+        let .Some(text) = literal_text(unit.text(node)) else { return .Unread }
+        return if text.len() > aleph.core.MAX_ANNOTATION_TEXT { .Unread } else { .Text(text) }
+    }
+    if !(sort is .SimpleIdentifier | .Navigation) { return .Unread }
+    let written = unit.text(node)
+    if written.len() > aleph.core.MAX_ANNOTATION_TEXT || !is_dotted_name(written) { return .Unread }
+    .Name(written)
+}
+
+/// Whether the text is names with dots between them and nothing else.
+priv fn is_dotted_name(text: str) -> bool {
+    let bytes: [u8] = text
+    for c in bytes {
+        let plain = c >= 128 || c == '.' || c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+            || (c >= '0' && c <= '9')
+        if !plain { return false }
+    }
+    bytes.len() > 0
+}
+
+/// Whether a `$` at `at` takes something into the text: it is before a brace or a name.
+priv fn interpolates(bytes: [u8], at: u64, end: u64) -> bool {
+    let next = at + 1
+    if next >= end { return false }
+    let c = bytes[next]
+    c == '{' || c == '_' || c == '`' || c >= 128 || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+/// The text a literal writes, as the running program gets it, from the literal with its quotes. None
+/// for one that something is put into, and for an escape that is not followed here.
+pub fn literal_text(written: str) -> Option<str> {
+    let bytes: [u8] = written
+    let size = bytes.len()
+    // `$$"..."` takes two dollars to put something in, so that one stands for itself.
+    let prefix: u64 = 0
+    while prefix < size && bytes[prefix] == '$' { prefix += 1 }
+    let needed: u64 = if prefix == 0 { 1 } else { prefix }
+    let raw = size >= prefix + 6 && std.bytes.find_byte(bytes, prefix, size, '"') == prefix && bytes[prefix + 1] == '"'
+        && bytes[prefix + 2] == '"' && written.ends_with("\"\"\"")
+    if !raw && (size < prefix + 2 || bytes[prefix] != '"' || bytes[size - 1] != '"') { return .None }
+    let out: Vec<u8> = []
+    let at: u64 = prefix + if raw { 3 } else { 1 }
+    let end: u64 = if raw { size - 3 } else { size - 1 }
+    while at < end {
+        let c = bytes[at]
+        if c == '$' {
+            let run: u64 = 1
+            while at + run < end && bytes[at + run] == '$' { run += 1 }
+            if run >= needed && interpolates(bytes, at + run - 1, end) { return .None }
+            for _ in 0..run { out.push('$') }
+            at += run
+            continue
+        }
+        at += 1
+        if c != '\\' || raw {
+            out.push(c)
+            continue
+        }
+        if at >= end { return .None }
+        let next = bytes[at]
+        at += 1
+        if next == '"' || next == '\'' || next == '\\' || next == '$' {
+            out.push(next)
+        } else if next == 'b' {
+            out.push(8)
+        } else if next == 't' {
+            out.push(9)
+        } else if next == 'n' {
+            out.push(10)
+        } else if next == 'r' {
+            out.push(13)
+        } else if next == 'u' {
+            let value = hex_code(bytes, at, end)?
+            at += 4
+            if value >= 0xD800 && value <= 0xDFFF { return .None }
+            push_code(mut out, value)
+        } else {
+            return .None
+        }
+    }
+    .Some(std.text.from_utf8_lossy(out.view_of()))
+}
+
+priv fn push_code(mut out: Vec<u8>, code: u32) {
+    let text = ""
+    std.text.push_scalar(mut text, code)
+    let bytes: [u8] = text
+    for b in bytes { out.push(b) }
+}
+
+/// The number that the four hexadecimal digits from `at` write.
+priv fn hex_code(bytes: [u8], at: u64, end: u64) -> Option<u32> {
+    if at + 4 > end { return .None }
+    let value: u32 = 0
+    for c in bytes[at..(at + 4)] {
+        let digit: u32 = if c >= '0' && c <= '9' {
+            c.to_u32() - 48
+        } else if c >= 'a' && c <= 'f' {
+            c.to_u32() - 87
+        } else if c >= 'A' && c <= 'F' {
+            c.to_u32() - 55
+        } else {
+            return .None
+        }
+        value = value * 16 + digit
+    }
+    .Some(value)
+}

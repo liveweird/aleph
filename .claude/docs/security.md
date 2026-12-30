@@ -237,8 +237,19 @@ folder, also an Argo CD or Helm `application.yaml`, a Kubernetes Secret or Rails
 of its keys are stored, its values never. The worker leaves no core file
 (`ulimits: core: 0`), and the parser gives up core dumps before it reads a file.
 
+**What an annotation is given** may hold a password too: the default of `${app.password:hunter2}`, an expression, a
+query. The owner's line: *"Names only: an endpoint's method and path, a bean or qualifier name, a settings key, a
+profile name. Never defaults, expressions, queries, or any settings value."* The readers of Java and Kotlin keep the
+texts in memory while a file is linked (`FileFacts.annotations`). One function takes a placeholder apart and gives key
+names only (`framework/spring/placeholder.blood`), and it never looks at what follows the colon. A name is stored only
+where it is written as a key is. A framework's note names annotations and nothing else, and the worker drops a row
+whose note holds more. No text of an annotation reaches a table, a line of the log, an error or an answer; a test
+reads a repository whose every default, expression and query holds a marker and looks for it.
+
 What is left:
 
+- A key that is itself a secret, or a default written where a key belongs (`${hunter2}`), is a name and is stored as
+  one. So is the key of `${user:password}`: `user`.
 - A part of a secret that is written as a setting is written is taken for a name and stored: the line after any setting
   whose value was broken over lines without the backslash, a pasted ini line, a key that holds a secret by design, a
   long stretch of letters with fewer than two digits. The cases are listed in `plugins.md`.

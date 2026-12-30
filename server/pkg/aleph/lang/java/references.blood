@@ -148,6 +148,11 @@ priv struct Build {
     writes: std.BTreeMap<u64, bool>,
     /// Annotations met inside a written type, to be read next.
     annotations: Vec<(u64, Ctx)>,
+    /// What each annotation is given, how many of them each declaration has had so far, and the
+    /// parameter that one is written on, by its node.
+    given: Vec<aleph.core.Annotation>,
+    told: std.BTreeMap<str, u64>,
+    parameters: std.BTreeMap<u64, str>,
     /// The simple names imported from Lombok, those imported from elsewhere, and whether all of
     /// one of its packages is imported.
     lombok: std.BTreeSet<str>,
@@ -166,7 +171,8 @@ priv fn empty_references(nodes: u64, facts: aleph.core.FileFacts) -> Build {
         typed: std.BTreeMap.new(), finals: std.BTreeSet.new(), compacted: std.BTreeSet.new(),
         flows: std.BTreeMap.new(),
         lost: std.BTreeSet.new(), subjects: [], group_patterns: [], group_marks: [], superclasses: std.BTreeMap.new(),
-        writes: std.BTreeMap.new(), annotations: [], lombok: std.BTreeSet.new(), not_lombok: std.BTreeSet.new(), lombok_wildcard: false,
+        writes: std.BTreeMap.new(), annotations: [], given: [], told: std.BTreeMap.new(),
+        parameters: std.BTreeMap.new(), lombok: std.BTreeSet.new(), not_lombok: std.BTreeSet.new(), lombok_wildcard: false,
         type_nodes: [],
     }
     b.term_of.reserve(nodes)
@@ -773,12 +779,38 @@ priv fn read_annotation(unit: Unit, mut b: Build, node: u64, ctx: Ctx, mut stack
             take(mut b, c)
             let name = std.text.join(parts, ".")
             let at = add_type(mut b, .Named, parts, ctx)
+            let next = b.references.len()
             add_reference(unit, mut b, c, ctx, one_kind(.Type, "java.annotated_with"), name, .None, .Some(at))
+            if b.references.len() > next { tell_given(unit, mut b, node, next, ctx.owner) }
         } else if !is_token(unit, c) {
             jobs.push(job(c, ctx, .Enter))
         }
     }
     push_jobs_of(jobs, mut stack)
+}
+
+/// Puts on the facts what the annotation at `node` is given; `reference` is the one that names it. A
+/// declaration has at most `MAX_ANNOTATIONS` told so.
+priv fn tell_given(unit: Unit, mut b: Build, node: u64, reference: u64, owner: Option<u64>) {
+    let holder = if owner is .Some(i) { "$i" } else { "" }
+    let so_far = b.told.get_cloned(holder) ?? 0
+    if so_far >= aleph.core.MAX_ANNOTATIONS { return }
+    b.told.insert(holder, so_far + 1)
+    let (values, cut) = given_values(unit, node)
+    let parameter = b.parameters.get_cloned(node) ?? ""
+    b.given.push(aleph.core.Annotation { reference, values, cut, parameter })
+}
+
+/// The name of the parameter that each annotation of one is written on.
+priv fn note_parameters(unit: Unit, mut b: Build) {
+    for node in 0..unit.len() {
+        let sort = unit.node(node)
+        if sort != .FormalParameter { continue }
+        let .Some(list) = unit.child(node, .Modifiers) else { continue }
+        for c in unit.children(list) {
+            if unit.node(c) == .Annotation { b.parameters.insert(c, unit.own_name(node)) }
+        }
+    }
 }
 
 // --- the walk
@@ -827,6 +859,7 @@ fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: aleph.c
             line: facts.imports[i].line,
         })
     }
+    note_parameters(unit, mut b)
     let top = Ctx { scope: 0, owner: .None, within: .None }
     let stack: Vec<Job> = []
     if unit.len() > 0 { stack.push(job(0, top, .Enter)) }
@@ -855,6 +888,7 @@ fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: aleph.c
     facts.terms = std.mem.take(mut b.terms)
     facts.scopes = std.mem.take(mut b.scopes)
     facts.references = std.mem.take(mut b.references)
+    facts.annotations = std.mem.take(mut b.given)
 }
 
 priv fn enter_node(

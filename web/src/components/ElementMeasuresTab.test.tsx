@@ -335,7 +335,7 @@ describe("Changes of an element in a period", () => {
   test("says of a settings key that what uses it and its own history are not followed", () => {
     render({ kind: "appsettings.key", category: "VALUE", measures: { fan: setting } });
 
-    expect(value("Elements that use it")).toHaveTextContent(/^not followed$/);
+    expect(value("Elements that use it")).toHaveTextContent(/^none found$/);
     expect(value("Elements it uses")).toHaveTextContent(/^0$/);
     expect(part("Changes")).toHaveTextContent(
       "The history of single settings keys is not followed yet. The changes of their settings file are counted.",

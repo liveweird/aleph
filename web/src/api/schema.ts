@@ -2127,7 +2127,9 @@ export interface components {
          *     - `NONE`: both were read as a whole, and nothing was found. A name that stayed unresolved may still hide
          *       a dependency (`listUnresolvedReferences`).
          *     - `UNKNOWN`: it cannot be told, because one of them was not read for its references, or has parts that
-         *       could not be parsed. That is so for every file in a language Aleph does not read.
+         *       could not be parsed. That is so for every file in a language Aleph does not read. It is so too for a
+         *       settings file beside code where no read between them was found, as only some ways of reading a setting
+         *       are followed.
          * @enum {string}
          */
         FileDependency: "SURE" | "POSSIBLE" | "NONE" | "UNKNOWN";
@@ -2208,7 +2210,7 @@ export interface components {
              */
             inPassed: number;
         };
-        /** @description How many other elements of the element's own level it is joined to. The `possible` numbers count those joined only by candidates: they are never added to the others, and the truth lies between. `fanIn` and `possibleFanIn` are absent where what uses the element is not followed, as for a setting and what holds settings alone: that is not 0. */
+        /** @description How many other elements of the element's own level it is joined to. The `possible` numbers count those joined only by candidates: they are never added to the others, and the truth lies between. Of a setting, and of what holds settings alone, only some of the ways code reads it are followed, and a framework reads many settings by itself. So `fanIn` and `possibleFanIn` are there only where something was found to use it, and absent otherwise: that is not 0. */
         ElementFan: {
             /**
              * Format: int32

@@ -163,17 +163,17 @@ describe("Element drawer", () => {
     const drawer = await open();
     const fact = (term: string) => within(drawer).getByText(term, { selector: "dt" }).nextElementSibling;
 
-    await waitFor(() => expect(fact("Used by")).toHaveTextContent(/^not followed$/));
+    await waitFor(() => expect(fact("Used by")).toHaveTextContent(/^none found$/));
     expect(fact("Depends on")).toHaveTextContent(/^0$/);
     expect(within(drawer).queryByText(/dependencies are missing/)).not.toBeInTheDocument();
 
     await user.click(within(drawer).getByRole("tab", { name: "Used by" }));
-    expect(await within(drawer).findByText(/does not yet follow what uses/)).toBeInTheDocument();
+    expect(await within(drawer).findByText(/No code that reads it was found/)).toBeInTheDocument();
     expect(within(drawer).queryByText(/Nothing outside it was found/)).not.toBeInTheDocument();
 
     await user.click(within(drawer).getByRole("tab", { name: "Contains" }));
     const contains = await within(drawer).findByRole("list", { name: "Contains" });
-    expect(contains).toHaveTextContent("Used by: not followed");
+    expect(contains).toHaveTextContent("Used by: none found");
     expect(contains).toHaveTextContent("Depends on: 0");
   });
 

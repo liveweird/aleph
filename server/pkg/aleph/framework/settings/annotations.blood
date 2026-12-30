@@ -1,0 +1,71 @@
+/// Which of the annotations of a file are those a framework knows, told by what their names resolved
+/// to and never by how they are written: `Value` of one program is not `Value` of another.
+namespace aleph.framework.settings
+
+/// The annotations that a framework knows.
+pub struct Known {
+    priv names: Vec<str>,
+    /// The elements that are one of them, each with its place among the names.
+    priv at: std.BTreeMap<u64, u64>,
+}
+
+/// `names` are the full names of the annotation types.
+pub fn Known.new(move names: Vec<str>) -> Known { Known { names, at: std.BTreeMap.new() } }
+
+/// Takes elements of the revision, the first of them numbered `first`.
+pub fn Known.notice(mut k: Known, elements: [aleph.core.Element], first: u64) {
+    for i in 0..elements.len() {
+        for n in 0..k.names.len() {
+            if elements[i].qualified_name == k.names[n] { k.at.insert(first + i, n) }
+        }
+    }
+}
+
+/// One of the annotations that is known, as a file writes it.
+@derive(Copy)
+pub struct Seen {
+    /// Its place among the names that are known.
+    pub which: u64,
+    /// Candidate where the name may also mean something else.
+    pub certainty: aleph.core.Certainty,
+}
+
+/// For each reference of a file that means a known annotation, which one, by the reference.
+pub fn Known.among(k: Known, resolved: aleph.core.FileResolution) -> std.BTreeMap<u64, Seen> {
+    let out: std.BTreeMap<u64, Seen> = std.BTreeMap.new()
+    for i in 0..resolved.links.len() {
+        let .Some(which) = k.at.get_cloned(resolved.links[i].target) else { continue }
+        let certainty: aleph.core.Certainty = if resolved.links[i].certainty == .Exact { .Exact } else { .Candidate }
+        out.insert(resolved.links[i].reference, Seen { which, certainty })
+    }
+    out
+}
+
+/// The texts that an annotation is given under one of `names`, in their order. What is no literal
+/// text is left out: a constant is not followed.
+pub fn texts(annotation: aleph.core.Annotation, names: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for value in annotation.values {
+        let wanted = for i in 0..names.len() { if value.name == names[i] { break true } } else { false }
+        if !wanted { continue }
+        for item in value.items {
+            if item is .Text(text) { out.push(text.clone()) }
+        }
+    }
+    out
+}
+
+/// Whether the annotation is given anything under one of `names`.
+pub fn gives(annotation: aleph.core.Annotation, names: [str]) -> bool {
+    for value in annotation.values {
+        for i in 0..names.len() {
+            if value.name == names[i] { return true }
+        }
+    }
+    false
+}
+
+/// The surer of two is not what both together say: the less sure of them is.
+pub fn weakest(one: aleph.core.Certainty, other: aleph.core.Certainty) -> aleph.core.Certainty {
+    if one < other { other } else { one }
+}

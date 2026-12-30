@@ -1,0 +1,191 @@
+/// Which code reads which setting, from the parsers' streams to the rows: the shipped readers, the JVM
+/// platform and both frameworks, on samples of Java, Kotlin and settings files.
+namespace aleph.plugins
+
+priv const READS_MAIN: str = "app/src/main/resources"
+priv const READS_TEST: str = "app/src/test/resources"
+
+/// A settings file of the corpus, read as if it stood at `path`.
+priv fn settings_read(mut tools: Shipped, file: str, path: str) -> Outlined needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let corpus = "pkg/aleph/lang/appsettings/testdata/properties"
+    let source = std.sys.Fs.read("$corpus/corpus/$file.properties")?
+    let stream = std.sys.Fs.read("$corpus/golden/header.syntax")?
+    for b in std.sys.Fs.read("$corpus/golden/$file.syntax")? { stream.push(b) }
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, source.len())
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    let done: Vec<aleph.core.SyntaxTree> = []
+    reader.push(stream.view_of(), mut done)?
+    reader.finish()?
+    tools.open("appsettings", "properties", reader.grammar)?
+    Outlined { language: "appsettings", facts: tools.read("appsettings", "properties", path, move source, move done.pop()?)? }
+}
+
+/// The rows of a repository of one module: `source target certainty note`, and for what was not found
+/// `source name reason`. Everything is checked as the worker checks it.
+priv fn reads_of(move files: Vec<aleph.core.FileFacts>) -> (Vec<str>, Vec<str>) {
+    let tools = Shipped.new()
+    let outlines: Vec<aleph.core.FileFacts> = []
+    for f in files {
+        assert aleph.core.check_file(all(), f) == []
+        outlines.push(aleph.core.outline(f.clone()))
+    }
+    let settings = [aleph.lang.jvm.SettingsFile { path: "settings.gradle.kts", text: "include(\":app\")" }]
+    let done = aleph.lang.jvm.assemble(all(), settings, ["app/build.gradle.kts"], outlines)
+    let elements = done.elements.clone()
+    let resolver = aleph.lang.jvm.Resolver.build(jvm_libraries(), all(), elements, done.files, outlines)
+    tools.prepare(elements.view_of())
+    let checker = aleph.core.Checker.new(all())
+    checker.add(elements.view_of())
+    let rows: Vec<str> = []
+    let unfound: Vec<str> = []
+    for i in 0..files.len() {
+        let resolved = resolver.resolve(files[i], i)
+        let added = resolver.take_external_elements()
+        checker.add(added.view_of())
+        let first = elements.len()
+        for e in added { elements.push(e.clone()) }
+        let placed = done.files[i].file ?? 0
+        let derived = tools.derive(files[i], placed, done.files[i].declarations, resolved, added.view_of(), first)
+        assert checker.dependencies(derived.dependencies) == []
+        for row in derived.dependencies {
+            let certainty = "${row.certainty}".replace("Certainty.", "")
+            // A key that stands in another file than the plain one is told with that file.
+            let target = elements[row.target].qualified_name.clone()
+            let file = if elements[row.target].file is .Some(at) { elements[at].qualified_name.clone() } else { "" }
+            if file != "$READS_MAIN/application.properties" { target.push("@$file") }
+            rows.push("${elements[row.source].name} $target $certainty ${row.note}")
+        }
+        for row in derived.unresolved {
+            unfound.push("${elements[row.source].name} ${row.name} ${row.reason}".replace("Unbound.", ""))
+        }
+    }
+    rows.sort()
+    (rows, unfound)
+}
+
+priv fn rows_from(rows: Vec<str>, source: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in rows { if r.starts_with("$source ") { out.push(r.clone()) } }
+    out
+}
+
+priv fn java_and_settings(extra: bool, test_source: bool) -> Vec<aleph.core.FileFacts> needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let tools = Shipped.new()
+    let code = if test_source { "app/src/test/java/shop/Reads.java" } else { "app/src/main/java/shop/Reads.java" }
+    let files: Vec<aleph.core.FileFacts> = []
+    files.push(jvm_file(mut tools, "java", "reads_app.java", code)?.facts.clone())
+    files.push(settings_read(mut tools, "reads_app", "$READS_MAIN/application.properties")?.facts.clone())
+    if extra {
+        let profile = settings_read(mut tools, "reads_app_dev", "$READS_MAIN/application-dev.properties")?.facts
+        files.push(profile.clone())
+    }
+    files
+}
+
+priv fn kotlin_and_settings() -> Vec<aleph.core.FileFacts> needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let tools = Shipped.new()
+    let files: Vec<aleph.core.FileFacts> = []
+    files.push(jvm_file(mut tools, "kotlin", "reads_app.kt", "app/src/main/kotlin/shop/reads_app.kt")?.facts.clone())
+    files.push(settings_read(mut tools, "reads_app", "$READS_MAIN/application.properties")?.facts.clone())
+    files
+}
+
+test "the annotations of Java read the settings they name" {
+    provide { std.sys.SystemFs } {
+        let (rows, unfound) = reads_of(java_and_settings(false, false)?)
+        for r in rows { assert !r.contains("CANARY") }
+        for r in unfound { assert !r.contains("CANARY") }
+        assert rows_from(rows, "url") == ["url app.url Exact @Value"]
+        // The default is not looked into: the placeholder in it is no read of its own.
+        assert rows_from(rows, "several") == ["several app.name Exact @Value"]
+        assert unfound.contains("several app.missing NotFound")
+        assert rows_from(rows, "name") == ["name app.name Exact @ConfigProperty"]
+        assert rows_from(rows, "unnamed") == ["unnamed shop.Reads.unnamed Exact @ConfigProperty"]
+        // MicroProfile holds a name to its spelling.
+        assert rows_from(rows, "cased") == []
+        assert unfound.contains("cased app.quarkus.Only NotFound")
+        assert rows_from(rows, "Reads") == ["Reads app.feature.on Exact @ConditionalOnProperty", "Reads app.url Exact @Value"]
+        assert rows_from(rows, "host") == ["host app.mail.host Exact @ConfigurationProperties"]
+        assert rows_from(rows, "maxSize") == ["maxSize app.mail.max-size Exact @ConfigurationProperties"]
+        // Nothing sets it, so it may not be bound.
+        assert rows_from(rows, "kept") == ["kept app.mail.kept Candidate @ConfigurationProperties"]
+        assert rows_from(rows, "times") == ["times app.mail.retry.times Exact @ConfigurationProperties"]
+        assert rows_from(rows, "setVirtual") == ["setVirtual app.mail.virtual Exact @ConfigurationProperties"]
+        assert rows_from(rows, "topicName") == ["topicName app.queue.topic-name Exact @ConfigMapping"]
+        assert rows_from(rows, "timeout") == ["timeout app.queue.how-long Exact @ConfigMapping"]
+        assert rows_from(rows, "maxMessages") == ["maxMessages app.queue.limits.max-messages Exact @ConfigMapping"]
+        // Of a default that holds a placeholder, the key before the colon and nothing else.
+        assert rows_from(rows, "nested") == ["nested app.kept Exact @Value"]
+        assert rows_from(rows, "plain") == [] && rows_from(rows, "computed") == []
+        assert rows.len() == 15
+    }
+}
+
+test "a key that several files define is read from each as possible" {
+    provide { std.sys.SystemFs } {
+        let (rows, _) = reads_of(java_and_settings(true, false)?)
+        assert rows_from(rows, "name") == [
+            "name app.name Candidate @ConfigProperty",
+            "name app.name@app/src/main/resources/application-dev.properties Candidate @ConfigProperty",
+        ]
+        // A `%dev.` of Quarkus is a second writing of the key.
+        assert rows_from(rows, "url") == ["url app.url Exact @Value"]
+    }
+}
+
+test "main code reads a key of its test resources only as possible, and a test never a key twice as one" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let files: Vec<aleph.core.FileFacts> = []
+        files.push(jvm_file(mut tools, "java", "reads_app.java", "app/src/main/java/shop/Reads.java")?.facts.clone())
+        files.push(settings_read(mut tools, "reads_app", "$READS_TEST/application.properties")?.facts.clone())
+        let (rows, _) = reads_of(files)
+        assert rows_from(rows, "url") == ["url app.url@app/src/test/resources/application.properties Candidate @Value"]
+        let both = java_and_settings(false, true)?
+        both.push(settings_read(mut tools, "reads_app", "$READS_TEST/application.properties")?.facts.clone())
+        let (tested, _) = reads_of(both)
+        for row in rows_from(tested, "url") { assert row.contains(" Candidate ") }
+        assert rows_from(tested, "url").len() == 2
+    }
+}
+
+test "the annotations of Kotlin read the settings they name" {
+    provide { std.sys.SystemFs } {
+        let (rows, unfound) = reads_of(kotlin_and_settings()?)
+        for r in rows { assert !r.contains("CANARY") }
+        assert rows_from(rows, "url") == ["url app.url Exact @Value"]
+        assert rows_from(rows, "name") == ["name app.name Exact @ConfigProperty"]
+        assert rows_from(rows, "feature") == ["feature app.feature.on Exact @Value"]
+        assert rows_from(rows, "kept") == ["kept app.kept Exact @Value"]
+        assert rows_from(rows, "plain") == []
+        assert rows_from(rows, "host") == ["host app.mail.host Exact @ConfigurationProperties"]
+        assert rows_from(rows, "maxSize") == ["maxSize app.mail.max-size Exact @ConfigurationProperties"]
+        assert rows.len() == 6
+        assert unfound == []
+    }
+}
+
+test "a framework's row whose note is more than names is refused" {
+    let element = aleph.core.Element {
+        kind: "jvm.module", name: "app", qualified_name: "app", key: "app", detail: "", modifiers: [], parent: .None,
+        file: .None, line_start: 0, line_end: 0, properties: aleph.core.Properties {}, origin: .Written,
+        is_test: false, evidence: "",
+    }
+    let checker = aleph.core.Checker.new(all())
+    checker.add([element.clone(), element.clone()])
+    assert told_of_note(checker, "a:CANARY").contains("a framework's note holds names only")
+    assert !told_of_note(checker, "@Value").contains("names only")
+}
+
+priv fn told_of_note(checker: aleph.core.Checker, note: str) -> str {
+    std.text.join(checker.dependencies([aleph.core.Dependency {
+        source: 0, target: 1, kind: "spring.reads_setting", certainty: .Exact, count: 1, lines: [1], note: note.clone(),
+    }]), "; ")
+}

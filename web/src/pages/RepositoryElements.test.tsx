@@ -1017,7 +1017,7 @@ describe("Elements of settings files", () => {
 
     const row = (await screen.findByRole("link", { name: "app.name" })).closest("tr") as HTMLElement;
     const cells = within(row).getAllByRole("cell");
-    expect(cells[4]).toHaveTextContent(/^not followed$/);
+    expect(cells[4]).toHaveTextContent(/^none found$/);
     expect(cells[5]).toHaveTextContent(/^0$/);
   });
 });

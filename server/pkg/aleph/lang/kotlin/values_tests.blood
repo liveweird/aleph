@@ -1,0 +1,57 @@
+namespace aleph.lang.kotlin
+
+/// `line holder parameter annotation name=items`, one row for each annotation that is told of.
+priv fn given_rows(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in facts.annotations {
+        let r = facts.references[a.reference].clone()
+        let from = if r.source is .Some(i) { facts.declarations[i].name.clone() } else { "-" }
+        let values: Vec<str> = []
+        for v in a.values {
+            let items: Vec<str> = []
+            for item in v.items {
+                items.push(match item {
+                    .Text(text) => "'$text'",
+                    .Name(written) => written.clone(),
+                    .Unread => "?",
+                })
+            }
+            values.push("${v.name}=${std.text.join(items, ",")}")
+        }
+        let parameter = if a.parameter == "" { "" } else { "(${a.parameter})" }
+        out.push("${r.line} $from$parameter @${r.name}${if a.cut { "+" } else { "" }} ${std.text.join(values, "; ")}")
+    }
+    out
+}
+
+test "what an annotation is given is read with the declaration it stands on" {
+    provide { std.sys.SystemFs } {
+        let rows = given_rows(sample("annotation_values")?)
+        for expected in [
+            "8 Reads @ConditionalOnProperty prefix='app'; name='one','two'; havingValue='CANARY'",
+            "10 constructor(plain) @Value value='${"$"}{by.parameter}'",
+            "11 property(property) @Value value='${"$"}{by.property:CANARY}'",
+            "13 name @Value value='${"$"}{app.name}'",
+            "16 escaped @Value value='a ${"$"}{b.c:CANARY} ${"$"}x \tA \"q\" ${"$"} 5${"$"}'",
+            "19 constant @Value value=Constants.NAME", "22 interpolated @Value value=?", "25 short @Value value=?",
+            "28 joined @Value value=?", "31 greeting @ConfigProperty name='greeting.message'; defaultValue='CANARY'",
+            "34 raw @Value value=?", "37 rawPlain @Value value='plain.raw\\n'", "40 listed @Value value='${"$"}{first.one}'",
+            "40 listed @Suppress value='x'", "43 call @Suppress names=?; value=?; value='c'",
+            "44 call @Value value='${"$"}{by.method}'",
+        ] {
+            assert rows.contains(expected.clone())
+        }
+    }
+}
+
+test "a literal is the text that the running program gets" {
+    assert literal_text("\"\\${"$"}{a} \\\\ \\u0041 $ 1$\"") == .Some("${"$"}{a} \\ A $ 1$")
+    assert literal_text("\"\"\"a\\n\"\"\"") == .Some("a\\n")
+    // With two dollars in front, one dollar stands for itself.
+    assert literal_text("${"$"}${"$"}\"${"$"}{a.b:${"$"}c}\"") == .Some("${"$"}{a.b:${"$"}c}")
+    assert literal_text("${"$"}${"$"}\"${"$"}${"$"}{a}\"") == .None
+    assert literal_text("${"$"}${"$"}\"\"\"${"$"}{a}\"\"\"") == .Some("${"$"}{a}")
+    for refused in ["\"${"$"}{a}\"", "\"${"$"}a\"", "\"\"\"${"$"}a\"\"\"", "\"\\q\"", "\"\\101\"", "\"open", "\"\\ud800\""] {
+        assert literal_text(refused) == .None
+    }
+}

@@ -1,0 +1,65 @@
+namespace aleph.lang.java
+
+/// `line holder parameter annotation name=items`, one row for each annotation that is told of.
+priv fn given_rows(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in facts.annotations {
+        let r = facts.references[a.reference].clone()
+        let from = if r.source is .Some(i) { facts.declarations[i].name.clone() } else { "-" }
+        let values: Vec<str> = []
+        for v in a.values {
+            let items: Vec<str> = []
+            for item in v.items {
+                items.push(match item {
+                    .Text(text) => "'$text'",
+                    .Name(written) => written.clone(),
+                    .Unread => "?",
+                })
+            }
+            values.push("${v.name}=${std.text.join(items, ",")}")
+        }
+        let parameter = if a.parameter == "" { "" } else { "(${a.parameter})" }
+        out.push("${r.line} $from$parameter @${r.name}${if a.cut { "+" } else { "" }} ${std.text.join(values, "; ")}")
+    }
+    out
+}
+
+test "what an annotation is given is read with the declaration it stands on" {
+    provide { std.sys.SystemFs } {
+        let rows = given_rows(named_as("annotation_values", 0)?)
+        for expected in [
+            "8 Reads @ConditionalOnProperty prefix='app'; name='one','two'; havingValue='CANARY'",
+            "10 name @Value value='${"$"}{app.name}'",
+            "11 escaped @Value value='a ${"$"}{b.c:CANARY} \\${"$"}{escaped} \tAA \"q\"'",
+            "12 constant @Value value=Constants.NAME", "13 plain @Value value=NAME", "14 joined @Value value=?",
+            "15 greeting @ConfigProperty name='greeting.message'; defaultValue='CANARY'", "16 unnamed @ConfigProperty ",
+            "17 block @Value value=?", "19 none @SuppressWarnings value=", "20 nested @SuppressWarnings value=?,'x'",
+            "21 commented @Value value='after.comment'", "24 Reads(p) @Value value='${"$"}{by.parameter}'",
+            "26 set(n) @Value value='${"$"}{by.method}'",
+        ] {
+            assert rows.contains(expected.clone())
+        }
+    }
+}
+
+test "a literal is the text that the running program gets" {
+    assert literal_text("\"a\\\\b\\s\\101\\u0041\\uu0042\"") == .Some("a\\b AAB")
+    assert literal_text("\"\\400\"") == .Some(" 0")
+    for refused in ["\"\\q\"", "\"\\u005c\"", "\"\\u12\"", "\"open", "\"\"\"x\"\"\"", "\"\\ud800\""] {
+        assert literal_text(refused) == .None
+    }
+}
+
+test "no more of an annotation is read than the bounds allow" {
+    provide { std.sys.SystemFs } {
+        let facts = named_as("annotation_bounds", 0)?
+        let first = facts.annotations[0].clone()
+        assert first.values.len() == aleph.core.MAX_ANNOTATION_VALUES && first.cut
+        let second = facts.annotations[1].clone()
+        assert second.values[0].items.len() == aleph.core.MAX_ANNOTATION_ITEMS + 1
+        assert second.values[0].items[aleph.core.MAX_ANNOTATION_ITEMS] == .Unread
+        assert facts.annotations[2].values[0].items == [aleph.core.Given.Unread]
+        // Two of the first field, and then as many of the third as one declaration may have.
+        assert facts.annotations.len() == 3 + aleph.core.MAX_ANNOTATIONS
+    }
+}

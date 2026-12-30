@@ -322,6 +322,7 @@ pub fn Outlining.join<T: aleph.plugins.Toolbox>(
         files[i].references_read = aleph.core.holds_data(plugins.view_of(), languages[i])
         answered.push(false)
     }
+    tools.prepare(assembly.elements.view_of())
     let checker = aleph.core.Checker.new(plugins.view_of())
     checker.add(assembly.elements.view_of())
     let rollup = aleph.core.Rollup.new(plugins.view_of(), assembly.elements.view_of())
@@ -459,14 +460,37 @@ pub fn Linking.take<T: aleph.plugins.Toolbox>(
             if orphans.len() > 0 { fail Stray { rows: orphans.clone() } }
             l.checker.add(linked.added.view_of())
             l.rollup.add_elements(linked.added.view_of())
+            let first = l.elements.len()
             for added in linked.added { l.elements.push(added.clone()) }
             let declarations = l.places[i].declarations.view_of()
             note_faults(mut l.faults, mut l.fault_reasons, "RESOLUTION", l.checker.resolution(facts, element, declarations, linked.resolution))
             let dependencies = aleph.core.dependencies(facts, element, declarations, linked.resolution)
+            // What the frameworks derive joins the rows of the file, in the same call of the sums, so that
+            // a pair which both the code and a framework join is counted once.
+            let derived = tools.derive(
+                facts, element, declarations, linked.resolution, linked.added.view_of(), first,
+            )
+            for row in derived.dependencies {
+                // A note that is more than names could carry text of an annotation: it is not stored.
+                if aleph.core.names_only(row.note) {
+                    dependencies.push(row.clone())
+                } else {
+                    note_fault(mut l.faults, mut l.fault_reasons, "DEPENDENCIES", "a framework's note holds more than names")
+                }
+            }
             note_faults(mut l.faults, mut l.fault_reasons, "DEPENDENCIES", l.checker.dependencies(dependencies.view_of()))
             let unresolved = aleph.core.unresolved(facts, element, declarations, linked.resolution)
             let lost = l.rollup.add_dependencies(dependencies.view_of())
             let unnamed = l.rollup.add_unresolved(unresolved.view_of())
+            let unfound = l.rollup.add_reads(derived.unresolved.view_of())
+            if unfound.len() > 0 {
+                let none: Vec<aleph.core.Dependency> = []
+                let no_places: Vec<u64> = []
+                fail Stray {
+                    rows: stray_rows(element, none.view_of(), no_places.view_of(), derived.unresolved.view_of(), unfound.view_of()),
+                }
+            }
+            for row in derived.unresolved { unresolved.push(row.clone()) }
             if lost.len() > 0 || unnamed.len() > 0 {
                 fail Stray {
                     rows: stray_rows(element, dependencies.view_of(), lost.view_of(), unresolved.view_of(), unnamed.view_of()),
