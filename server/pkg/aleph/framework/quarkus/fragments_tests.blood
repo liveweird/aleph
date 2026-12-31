@@ -1,0 +1,73 @@
+namespace aleph.framework.quarkus
+
+/// What is said of a text, as a word: the statement itself where there is one.
+priv fn told(member: str, text: str) -> str {
+    match said(member, text) {
+        .Statement(statement) => statement,
+        .Entity => "entity",
+        .Nothing => "nothing",
+    }
+}
+
+test "the calls that are asked for are those of the members that take a text" {
+    assert asked_query_calls() == ["find", "list", "stream", "count", "delete", "update"]
+    for call in asked_query_calls() { assert takes_text(call) }
+    assert !takes_text("persist") && !takes_text("findAll") && !takes_text("deleteById")
+}
+
+test "a reading member runs a text that starts with from, select or with as it stands" {
+    for member in ["find", "list", "stream", "count"] {
+        for text in ["from Hero", "select h from Hero h", "with q as (select 1) select * from q", "  \n\tFROM Hero",
+            "Select\nh from Hero h"] {
+            assert told(member, text) == text
+        }
+    }
+}
+
+test "to a reading member every other text is a part of a statement about the entity" {
+    for member in ["find", "list", "stream", "count"] {
+        for text in ["name", "name = ?1", "order by name", "update Hero set a = 1", "delete from Hero",
+            "insert into Hero select * from Villain", "fromDate > ?1", "selected = ?1", "from(a) = ?1", "from",
+            "within = 1", "from= ?1"] {
+            assert "$member $text ${told(member, text)}" == "$member $text entity"
+        }
+    }
+}
+
+test "delete runs a text that starts with delete, and puts delete before one that starts with from" {
+    assert told("delete", "delete from Hero where a = 1") == "delete from Hero where a = 1"
+    assert told("delete", "DELETE Hero") == "DELETE Hero"
+    assert told("delete", " from Villain where a = 1") == "delete  from Villain where a = 1"
+    assert told("delete", "From Villain") == "delete From Villain"
+}
+
+test "to delete every other text is a part of a statement about the entity" {
+    for text in ["name = ?1", "insert into Hero", "with q as (select 1) delete from Hero", "select h from Hero h",
+        "update Hero set a = 1", "deleted = true", "delete", "fromDate < ?1", "from(a) = 1"] {
+        assert "$text ${told("delete", text)}" == "$text entity"
+    }
+}
+
+test "update runs a text that starts with update, and is not told of one that starts with from" {
+    assert told("update", "update Hero set a = 1") == "update Hero set a = 1"
+    assert told("update", "\n UPDATE Hero h set h.a = 1") == "\n UPDATE Hero h set h.a = 1"
+    assert told("update", "from Hero set a = 1") == "nothing"
+    for text in ["set a = ?1", "a = ?1", "insert into Hero", "with q as (select 1) update Hero set a = 1",
+        "delete from Hero", "updated = now()", "update", "fromDate = ?1"] {
+        assert "$text ${told("update", text)}" == "$text entity"
+    }
+}
+
+test "the name of a query says no row to any member" {
+    for member in ["find", "list", "stream", "count", "delete", "update"] {
+        assert "$member ${told(member, "#Hero.byName")}" == "$member nothing"
+        assert "$member ${told(member, " #Hero.byName")}" == "$member nothing"
+    }
+}
+
+test "an empty or a blank text is the whole entity, and updates nothing" {
+    for member in ["find", "list", "stream", "count", "delete"] {
+        for text in ["", "  \n "] { assert "$member ${told(member, text)}" == "$member entity" }
+    }
+    assert told("update", "") == "nothing" && told("update", "  ") == "nothing"
+}

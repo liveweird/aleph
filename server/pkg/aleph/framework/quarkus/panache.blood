@@ -1,7 +1,8 @@
 /// The repositories of Panache: the classes that take over `PanacheRepository` or `PanacheRepositoryBase`,
 /// whose first type argument names the entity, and what the members that a class takes over do with its
 /// rows. The names are those of Quarkus 3.40. Panache makes no query of the name of a method, so only calls
-/// are told: a method that a repository declares says nothing, and what its body calls does.
+/// are told: a method that a repository declares says nothing, and what its body calls does. A member that
+/// takes a text may read or change other tables than the entity's, as [[said]] says.
 namespace aleph.framework.quarkus
 
 /// The kind of the leads on repositories. No element has it.
@@ -15,12 +16,13 @@ priv fn repository_types() -> Vec<str> { ["$ORM.PanacheRepository", "$ORM.Panach
 /// types over is none, and one between such a type and a class is not followed.
 priv fn classes() -> Vec<str> { [".class", ".object"] }
 
+/// Those that take no text. [[READING_WITH_TEXT]] read beside them.
 priv const MEMBERS_THAT_READ: [str; 6] = [
     "findById", "findByIdOptional", "findByIds", "findAll", "listAll", "streamAll",
 ]
 
 /// `flush`, `isPersistent`, `getEntityManager` and `getSession` are in neither list: they change no rows of
-/// their own and name none.
+/// their own and name none. [[DELETING]] and [[UPDATING]] write beside these.
 priv const MEMBERS_THAT_WRITE: [str; 4] = ["persist", "persistAndFlush", "deleteById", "deleteAll"]
 
 /// The leads of the repositories of one file.
@@ -38,8 +40,11 @@ pub struct Panache {
 pub fn Panache.new(reads: str, writes: str) -> Panache {
     let read_by: Vec<str> = []
     for name in MEMBERS_THAT_READ { read_by.push(name.clone()) }
+    for name in READING_WITH_TEXT { read_by.push(name.clone()) }
     let written_by: Vec<str> = []
     for name in MEMBERS_THAT_WRITE { written_by.push(name.clone()) }
+    written_by.push(DELETING.clone())
+    written_by.push(UPDATING.clone())
     Panache {
         reads: reads.clone(), writes: writes.clone(),
         repositories: aleph.framework.repositories.Repositories.new(aleph.framework.repositories.Rules {
@@ -58,21 +63,77 @@ pub fn Panache.prepare(
     p.repositories.prepare(catalog, elements, called)
 }
 
-/// Adds the rows of one file: one from each declaration that calls a member which a repository takes over,
-/// to the table of its entity. `file` and `declarations` are the elements that the file and its
-/// declarations became.
+/// What one file says of the first arguments of its calls.
+priv struct Arguments {
+    /// The place in `FileFacts.passed` of what each call is given first, by the reference that names it.
+    told: std.BTreeMap<u64, u64>,
+}
+
+priv fn arguments_of(facts: aleph.core.FileFacts) -> Arguments {
+    let out = Arguments { told: std.BTreeMap.new() }
+    for i in 0..facts.passed.len() { out.told.insert(facts.passed[i].reference, i) }
+    out
+}
+
+/// Whether the call that the reference names is written with nothing to it.
+priv fn takes_nothing(facts: aleph.core.FileFacts, reference: u64) -> bool {
+    if reference >= facts.references.len() { return false }
+    let .Some(term) = facts.references[reference].term else { return false }
+    if term >= facts.terms.len() { return false }
+    let .Some(shape) = facts.terms[term].call else { return false }
+    shape.count == 0
+}
+
+/// Adds the rows of one call. A member that takes a text is told by what its first argument says; one that
+/// is not read, such as an entity that is handed to `delete` or a text that is put together, leaves the row
+/// of the entity's table possible.
+priv fn add_call(
+    catalog: aleph.framework.queries.Catalog, facts: aleph.core.FileFacts, file: u64, declarations: [u64],
+    arguments: Arguments, call: aleph.framework.repositories.Call, mut reads: aleph.framework.facts.Rows,
+    mut writes: aleph.framework.facts.Rows, mut untold: u64,
+) {
+    if !takes_text(call.name) || takes_nothing(facts, call.reference) {
+        call.add(call.certainty, mut reads, mut writes, mut untold)
+        return
+    }
+    if arguments.told.get_cloned(call.reference) is .Some(at) && at < facts.passed.len() {
+        if facts.passed[at].text is .Text(text) {
+            match said(call.name, text) {
+                .Nothing => {},
+                .Entity => call.add(call.certainty, mut reads, mut writes, mut untold),
+                // What the statement names, whatever the entity of the repository is.
+                .Statement(statement) => aleph.framework.queries.add_query(
+                    catalog, facts, file, declarations,
+                    aleph.framework.queries.Query {
+                        reference: call.reference, language: .Jpql, certainty: call.certainty,
+                        text: .Text(statement), by: "${call.name}()",
+                    },
+                    mut reads, mut writes, mut untold,
+                ),
+            }
+            return
+        }
+    }
+    call.add(.Candidate, mut reads, mut writes, mut untold)
+}
+
+/// Adds the rows of one file: those of each call of a member which a repository takes over, from the
+/// declaration that writes it, to the table of the repository's entity or to the tables that a whole
+/// statement names, which the catalog knows. `file` and `declarations` are the elements that the file and
+/// its declarations became.
 pub fn Panache.derive(
-    p: Panache, facts: aleph.core.FileFacts, file: u64, declarations: [u64],
-    resolved: aleph.core.FileResolution, mut out: aleph.core.Derived,
+    p: Panache, catalog: aleph.framework.queries.Catalog, facts: aleph.core.FileFacts, file: u64,
+    declarations: [u64], resolved: aleph.core.FileResolution, mut out: aleph.core.Derived,
 ) {
     let calls = p.repositories.calls(facts, file, declarations, resolved)
     if calls.len() == 0 { return }
+    let arguments = arguments_of(facts)
     let reads = aleph.framework.facts.Rows.new(p.reads)
     let writes = aleph.framework.facts.Rows.new(p.writes)
     let untold: u64 = 0
     for call in calls {
         if !reads.step(1) { break }
-        call.add(call.certainty, mut reads, mut writes, mut untold)
+        add_call(catalog, facts, file, declarations, arguments, call, mut reads, mut writes, mut untold)
     }
     out.untold_names = out.untold_names.saturating_add(untold)
     out.cut_statements = out.cut_statements.saturating_add(reads.into(mut out))
