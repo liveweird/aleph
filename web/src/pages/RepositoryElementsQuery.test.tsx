@@ -401,7 +401,7 @@ describe("Elements page with a query", () => {
     stubApi({ check: () => ({ ...clean, absence: true }), query: () => ({ items: [table] }) });
     renderPage(fragment(QUERY));
 
-    expect(await screen.findByText(/A table that nothing joins can still be read and written by code/)).toBeInTheDocument();
+    expect(await screen.findByText(/A table that nothing is found to use can still be read and written by code/)).toBeInTheDocument();
   });
 
   test("says that none found is not proof that there is none, and how to leave constructors out", async () => {
