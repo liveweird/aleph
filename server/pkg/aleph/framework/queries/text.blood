@@ -200,6 +200,12 @@ priv fn past_value(bytes: [u8], at: u64, dots: bool) -> u64 {
     end
 }
 
+/// Whether a word or a quoted name ends right before `at`.
+priv fn ends_name(bytes: [u8], at: u64) -> bool {
+    let before = if at > 0 { byte_at(bytes, at - 1) } else { 0 }
+    is_of_word(before) || before == '"' || before == '`' || before == ']'
+}
+
 /// The word or sign that starts at `at`, which is neither white space nor the start of a comment, and
 /// where it ends. None refuses the text.
 priv fn sign_at(bytes: [u8], at: u64) -> Option<(Sort, u64)> {
@@ -213,7 +219,8 @@ priv fn sign_at(bytes: [u8], at: u64) -> Option<(Sort, u64)> {
         if quoting && byte_at(bytes, end) == '\'' { return .None }
         return .Some((.Word, end))
     }
-    if is_digit(c) || (c == '.' && is_digit(next)) {
+    // In MySQL's `shop.2020_orders` the dot parts a name.
+    if is_digit(c) || (c == '.' && is_digit(next) && !ends_name(bytes, at)) {
         return .Some((.Other, past_value(bytes, at + 1, true)))
     }
     if c == '\'' { return .Some((.Other, past_quoted(bytes, at)?)) }
@@ -224,7 +231,9 @@ priv fn sign_at(bytes: [u8], at: u64) -> Option<(Sort, u64)> {
     if c == ',' { return .Some((.Comma, at + 1)) }
     if c == ';' { return .Some((.Semicolon, at + 1)) }
     // Templates, escapes of JDBC and placeholders: what stands there in the end is not known.
-    if c == '{' || c == '}' || c == '\\' { return .None }
+    if c == '{' || c == '}' { return .None }
+    // Hibernate takes `\:` and `\?` for the signs themselves, as in the cast `\:\:text`.
+    if c == '\\' { return if next == ':' || next == '?' { .Some((.Other, at + 1)) } else { .None } }
     // `#` starts a comment in MySQL, MariaDB and BigQuery, PostgreSQL's signs `#>` and `#-` too, and `//`
     // starts one in H2 and others.
     if c == '#' || (c == '/' && next == '/') { return .None }

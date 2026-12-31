@@ -443,6 +443,12 @@ priv fn Reading.query_name(mut r: Reading, tokens: [Token], at: u64) -> u64 {
     r.frame.with = .Behind
     let .Some(body) = body_of(tokens, at) else { return at + 1 }
     let name = folded(aleph.framework.tables.name_of(tokens[at].written) ?? "")
+    // A query before it in the list has read the name: PostgreSQL and SQLite may mean this one, others a table.
+    if r.frame.declared.len() > 0 {
+        for read in r.named.reads {
+            if folded(read) == name { r.refused = true }
+        }
+    }
     // Only a recursive one is named inside itself from its start.
     if r.frame.recursive { r.declare(name) }
     r.open(name)
@@ -718,11 +724,14 @@ priv fn ends_at(tokens: [Token], at: u64) -> bool {
 pub fn names_of(text: str, language: Language) -> Option<Named> {
     let all = tokens_of(text, language)?
     let tokens = all.view_of()
-    let first: u64 = 0
+    // SQL Server's habit of `;with ..`.
+    let start: u64 = 0
+    while is_sign(tokens, start, .Semicolon) { start += 1 }
+    let first = start
     while is_sign(tokens, first, .Open) { first += 1 }
     if verb_at(tokens, first, language) is .None { return .None }
     let r = Reading.new(language)
-    let at: u64 = 0
+    let at = start
     while at < tokens.len() && !r.refused {
         match tokens[at].sort {
             .Word | .Quoted => { at = r.word(tokens, at) },

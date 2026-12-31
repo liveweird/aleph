@@ -89,17 +89,18 @@ is in that list and not on the map. A statement that both reads and writes gives
 each, in the weights of links as a statement of Exposed does.
 
 **Queries, measured** on the same ten projects (2026-12-31): 485 dependencies at 515 places, 282 that read and 203 that
-write, in GeoPulse 391, Apollo 76, Flow 15, Toadie 2 and Spring PetClinic 1; half of them start in tests. All are exact but
-two of Toadie, whose files import `java.sql.*`. 321 rows name a table that no code maps: read one by one they are 55
-tables of migrations, tests and the database itself, and no other word of a text. Conductor and Komga have only
+write, in GeoPulse 391, Apollo 76, Flow 15, Toadie 2 and Spring PetClinic 1; half of them start in tests. All are exact
+but two of Toadie, whose files import `java.sql.*`. 321 rows name a table that no code maps: read one by one they are
+55 tables of migrations, tests and the database itself, and no other word of a text. Conductor and Komga have only
 such. Two parsers were asked beside it. Of 1,143 texts that a script finds in the source, Hibernate's parser and
 JSqlParser read 1,043 that Aleph reads too, with the same tables read and written in each; Aleph refuses what defines
-or alters tables. The stored rows say the same as the parsers at 717 places and nothing else at any. Rare
-forms that no project has were wrong at first, and are refused now. A generator makes statements whose tables are
-known by construction, with misleading words in literals, comments and columns: of 240,000, none gave a table that is
-not there, 95 percent gave all, and the others were refused (3 percent) or gave fewer. Not told in GeoPulse are at least 95 queries on `getEntityManager()` of a Panache repository. No other row of the ten
-projects changed; fan numbers grew for the classes around a query and around its table. The time and memory of indexing
-are the same within what two runs differ by.
+or alters tables. The stored rows say the same as the parsers at 717 places and nothing else at any. Rare forms that no
+project has were wrong at first, and are refused now. A generator makes statements whose tables are known by
+construction, with misleading words in literals, comments and columns: of 240,000, none gave a table that is not there,
+95 percent gave all, and the others were refused (3 percent) or gave fewer. Not told in GeoPulse are at least 95
+queries on `getEntityManager()` of a Panache repository. No other row of the ten projects changed; fan numbers grew for
+the classes around a query and around its table. The time and memory of indexing are the same within what two runs
+differ by.
 
 Measured on the 55 `.properties` settings files of five projects (2026-12-30): 1,436 keys, all written with `=`, one on
 a continued line. Aleph lists the same keys as `java.util.Properties`.

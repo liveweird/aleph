@@ -1687,16 +1687,19 @@ is left out.
 
 **Refused whole**, each because the text could be read otherwise or a rule for it would bring wrong rows of its own:
 
-- **not one statement:** DDL, `set`, `call`, `explain`, `replace`, `upsert`, a second statement after `;`;
-- **unclear for the database:** `#`, `//`, `/*!`, `/*+`, nested comments, a backslash in quotes, `'''…'''` that may end
-  elsewhere, `$$`, `$tag$`, `q'…'`, `{`, `}`, `${`, `#{` outside `@Query`, `--x` or JPQL's `--` before a quote or `/*`, a
-  carriage return alone in a comment, a `[` that is none of the above (`[% of x]`, `u.[Last, First]`), `]]` or a bracket
-  in a literal or comment inside brackets, and anything that does not close;
+- **not one statement:** DDL, `set`, `call`, `exec`, `show`, `explain`, `begin … end`, `replace`, `upsert`, a second
+  statement after `;`;
+- **unclear for the database:** `//`, `/*!`, `/*+`, nested comments, a backslash but in `\:` and `\?` outside quotes,
+  `'''…'''` that may end elsewhere, `$$`, `$tag$`, `q'…'`, `{`, `}`, `${`, any `#` but in Spring's `:#{…}` and `?#{…}`
+  of `@Query` (so `#{#entityName}` too), `--x` or JPQL's `--` before a quote or `/*`, a carriage return alone in a
+  comment, a `[` that is none of the above (`[% of x]`, `u.[Last, First]`), `]]` or a bracket in a literal or comment
+  inside brackets, and anything that does not close;
 - **`update`** of several tables (a comma or a join before `set`), with `ignore`, `low_priority`, `or …` or `top`, of a
   parenthesis, and `update statistics`;
 - **`delete`** of any other form than in the table: `delete t`, `delete a from …`, `delete top`;
-- **other rare forms:** `insert` without `into` or into a parenthesis, `for system_time from`, `for portion of`, a table
-  before `partition`, `rows from`, `final table`, `nth_value … from last`, `merge top`, `truncate cluster`;
+- **other rare forms:** a query of a `with` that an earlier one of the list names, `insert` without `into` or into a
+  parenthesis, `for system_time from`, `for portion of`, a table before `partition`, `rows from`, `final table`,
+  `nth_value … from last`, `merge top`, `truncate cluster`;
 - **too much:** over 8,192 bytes, 4,096 words and signs, 32 parentheses deep or 32 names.
 
 **Where it is wrong.** It misses what stands in brackets, also a subquery of an array; `merge` without `into`; `select …
