@@ -1,0 +1,334 @@
+/// What reads and writes the tables of Exposed: a statement function called on a table object, from the
+/// function or other declaration that writes the call to the table. The functions are extensions that
+/// Exposed keeps apart from its tables, so that which function a call means is what its name resolved
+/// to, and a function of the program of one of these names reads and writes nothing. The joins are
+/// members of tables and of joins: each reads the tables that it names.
+namespace aleph.framework.exposed
+
+/// The library. A statement function is one from outside under it.
+priv const STATEMENT_LIBRARY: str = "org.jetbrains.exposed.v1."
+/// The packages that the statement functions are in.
+priv const STATEMENT_PACKAGES: [str; 2] = ["org.jetbrains.exposed.v1.r2dbc", "org.jetbrains.exposed.v1.jdbc"]
+/// What reads the table that it is called on. On a join, the joins have told the reads already.
+priv const READING: [str; 2] = ["select", "selectAll"]
+/// What changes the rows of the table that it is called on.
+priv const WRITING: [str; 17] = [
+    "insert", "insertAndGetId", "insertIgnore", "insertIgnoreAndGetId", "insertReturning", "batchInsert",
+    "batchReplace", "batchUpsert", "replace", "updateReturning", "upsert", "upsertReturning", "deleteWhere",
+    "deleteIgnoreWhere", "deleteAll", "deleteReturning", "mergeFrom",
+]
+/// What joins the table or join that it is called on to what is written first.
+priv const JOINING: [str; 6] = ["join", "innerJoin", "leftJoin", "rightJoin", "fullJoin", "crossJoin"]
+/// The most joins that are followed from one call.
+const MOST_JOINS: u64 = 8
+
+/// What a call of a name may do.
+@derive(Eq, Copy)
+priv enum Statement {
+    Read
+    Write
+    /// Changes the table that it is called on, or one of those that a join joins.
+    Update
+    /// Only of a join: changes the table that is written first.
+    Delete
+    Join
+    /// Reads the table that it is called on, and gives a join.
+    JoinQuery
+}
+
+priv fn statement_of(name: str) -> Option<Statement> {
+    for one in READING {
+        if name == one { return .Some(.Read) }
+    }
+    for one in WRITING {
+        if name == one { return .Some(.Write) }
+    }
+    for one in JOINING {
+        if name == one { return .Some(.Join) }
+    }
+    if name == "update" { return .Some(.Update) }
+    if name == "delete" { return .Some(.Delete) }
+    if name == "joinQuery" { return .Some(.JoinQuery) }
+    .None
+}
+
+pub struct Statements {
+    /// The dependency kinds of the rows.
+    priv reads: str,
+    priv writes: str,
+    /// The elements from outside that are one of the functions.
+    priv functions: std.BTreeSet<u64>,
+    /// What elements of the repository declare under one of the names, as `<element> <name>`.
+    priv declared: std.BTreeSet<str>,
+}
+
+pub fn Statements.new(reads: str, writes: str) -> Statements {
+    Statements { reads: reads.clone(), writes: writes.clone(), functions: std.BTreeSet.new(), declared: std.BTreeSet.new() }
+}
+
+/// Takes the elements of the repository, in the order of their numbers.
+pub fn Statements.prepare(mut s: Statements, elements: [aleph.core.Element]) {
+    s.functions = std.BTreeSet.new()
+    s.declared = std.BTreeSet.new()
+    for one in elements {
+        let .Some(holder) = one.parent else { continue }
+        if statement_of(one.name) is .Some(_) { let _ = s.declared.insert("$holder ${one.name}") }
+    }
+}
+
+/// Whether a link says no more than that the name is written on this object, which declares nothing of
+/// that name. A link to what declares several says the same where none of them is certainly meant.
+priv fn Statements.is_only_on(s: Statements, e: Exposed, link: aleph.core.Link, name: str) -> bool {
+    link.certainty == .Container && e.objects.contains(link.target) && !s.declared.contains("${link.target} $name")
+}
+
+/// How surely the links of the call lead to the functions: none where no link leads to one, and
+/// `Candidate` where one of those that do is not exact.
+priv fn Statements.from_outside(s: Statements, by: Resolved, r: u64) -> Option<aleph.core.Certainty> {
+    let out: Option<aleph.core.Certainty> = .None
+    for link in by.links.get_cloned(r) ?? [] {
+        if !s.functions.contains(link.target) { continue }
+        if link.certainty != .Exact { return .Some(.Candidate) }
+        out = .Some(.Exact)
+    }
+    out
+}
+
+/// Whether the file imports a package of the statement functions whole.
+priv fn imports_statements_whole(facts: aleph.core.FileFacts) -> bool {
+    for one in facts.imports {
+        if !one.is_wildcard { continue }
+        let written = std.text.join(one.path, ".")
+        for package in STATEMENT_PACKAGES {
+            if written == package { return true }
+        }
+    }
+    false
+}
+
+/// Whether the call is one of the functions: every way it is meant is one. Where the file imports their
+/// package whole, the name is not linked to them: it leads to the table object that it is written on and
+/// no further, which says that the program declares no such function, so that it is Exposed's.
+priv fn Statements.is_statement(
+    s: Statements, e: Exposed, facts: aleph.core.FileFacts, by: Resolved, whole: bool, r: u64,
+) -> bool {
+    let meant = by.links.get_cloned(r) ?? []
+    if meant.len() == 0 { return false }
+    let outside = true
+    let held = whole
+    for link in meant {
+        if !s.functions.contains(link.target) { outside = false }
+        if !s.is_only_on(e, link, facts.references[r].name) || !e.tables.contains(link.target) { held = false }
+    }
+    outside || held
+}
+
+/// The reference of a call term that is a join: by its name, and not leading to anything but a function of
+/// Exposed, or to the object that it is written on.
+priv fn Statements.join_at(
+    s: Statements, e: Exposed, facts: aleph.core.FileFacts, by: Resolved, term: u64,
+) -> Option<u64> {
+    if term >= facts.terms.len() || facts.terms[term].sort != .Call { return .None }
+    let r = by.by_term.get_cloned(term)?
+    let kind = statement_of(facts.references[r].name)?
+    if !(kind == .Join || kind == .JoinQuery) { return .None }
+    for link in by.links.get_cloned(r) ?? [] {
+        if !s.functions.contains(link.target) && !s.is_only_on(e, link, facts.references[r].name) { return .None }
+    }
+    .Some(r)
+}
+
+/// The joins from a call down to what the innermost is called on.
+priv struct Chain {
+    joins: u64,
+    /// What is written first in each, from the outermost in.
+    others: Vec<u64>,
+    /// What the innermost is called on, where that is no join.
+    base: Option<u64>,
+    /// The joins are Exposed's: one of them leads there, or the base is certainly a table.
+    is_exposed: bool,
+    /// The base is certainly one table object.
+    on_table: bool,
+    /// A link from one of the joins to Exposed's is not exact.
+    doubted: bool,
+    /// There are more joins than are followed.
+    deeper: bool,
+}
+
+priv fn Statements.chain(s: Statements, e: Exposed, facts: aleph.core.FileFacts, by: Resolved, term: u64) -> Chain {
+    let out = Chain {
+        joins: 0, others: [], base: .None, is_exposed: false, on_table: false, doubted: false, deeper: false,
+    }
+    let at = term
+    for _ in 0..(MOST_JOINS + 1) {
+        let .Some(r) = s.join_at(e, facts, by, at) else {
+            out.base = .Some(at)
+            break
+        }
+        if out.joins == MOST_JOINS {
+            out.deeper = true
+            break
+        }
+        out.joins += 1
+        if s.from_outside(by, r) is .Some(certainty) {
+            out.is_exposed = true
+            if certainty != .Exact { out.doubted = true }
+        }
+        if statement_of(facts.references[r].name) == .Some(.Join) {
+            if facts.terms[at].call is .Some(call) {
+                if call.first is .Some(first) { out.others.push(first) }
+            }
+        }
+        let .Some(of) = facts.terms[at].of else { break }
+        at = of
+    }
+    if out.joins > 0 {
+        if out.base is .Some(base) {
+            if e.is_one_table(facts, by, base) {
+                out.is_exposed = true
+                out.on_table = true
+            }
+        }
+    }
+    out
+}
+
+/// Whether the term certainly names one table object.
+priv fn Exposed.is_one_table(e: Exposed, facts: aleph.core.FileFacts, by: Resolved, term: u64) -> bool {
+    let held = e.named(facts, by, term).tables.entries_cloned()
+    if held.len() != 1 { return false }
+    let (_, certainty) = held[0]
+    certainty == .Exact
+}
+
+/// What the object that a term names leads to.
+priv fn Exposed.named(e: Exposed, facts: aleph.core.FileFacts, by: Resolved, term: u64) -> Reached {
+    let to = Reached { tables: std.BTreeMap.new(), lacking: "", inside: false }
+    if term < facts.terms.len() { e.follow(facts, by, term, false, mut to) }
+    to
+}
+
+/// Adds the rows of one call to the tables that the terms name; `sure` where the call says which of them
+/// it means.
+priv fn Exposed.run(
+    e: Exposed, facts: aleph.core.FileFacts, by: Resolved, source: u64, r: u64, terms: [u64], sure: bool,
+    mut rows: aleph.framework.facts.Rows,
+) {
+    let line = facts.references[r].line
+    let function = facts.references[r].name.clone()
+    let found: Reached = Reached { tables: std.BTreeMap.new(), lacking: "", inside: false }
+    for term in terms {
+        let to = e.named(facts, by, term)
+        if to.tables.len() > aleph.core.MAX_CANDIDATES {
+            rows.cut()
+            continue
+        }
+        if to.tables.len() == 0 {
+            if to.lacking != "" { rows.missing(source, to.lacking, .NotFound, line) }
+            continue
+        }
+        for entry in to.tables.entries_cloned() {
+            let (table, certainty) = entry
+            found.table(table, if to.tables.len() > 1 || !sure { .Candidate } else { certainty })
+        }
+    }
+    for entry in found.tables.entries_cloned() {
+        let (table, certainty) = entry
+        rows.link(source, table, certainty, line, "$function()")
+    }
+}
+
+/// The calls of a file that may be statements, by their references.
+priv fn statement_calls(facts: aleph.core.FileFacts) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for r in 0..facts.references.len() {
+        if facts.references[r].use_as != .Call || statement_of(facts.references[r].name) is .None { continue }
+        let .Some(term) = facts.references[r].term else { continue }
+        if term < facts.terms.len() && facts.terms[term].call is .Some(_) && facts.terms[term].of is .Some(_) {
+            out.push(r)
+        }
+    }
+    out
+}
+
+/// Adds the rows of the references of one file, after [[Exposed.prepare]] has taken the elements. The
+/// other arguments are those of [[Exposed.derive]].
+pub fn Statements.derive(
+    mut s: Statements, e: Exposed, facts: aleph.core.FileFacts, file: u64, declarations: [u64],
+    resolved: aleph.core.FileResolution, added: [aleph.core.Element], first: u64, mut out: aleph.core.Derived,
+) {
+    for i in 0..added.len() {
+        if added[i].kind == "jvm.external_callable" && statement_of(added[i].name) is .Some(_)
+            && added[i].qualified_name.starts_with(STATEMENT_LIBRARY) {
+            let _ = s.functions.insert(first + i)
+        }
+    }
+    if e.tables.len() == 0 { return }
+    let calls = statement_calls(facts)
+    if calls.len() == 0 { return }
+    let by = resolved_of(facts, resolved)
+    let whole = imports_statements_whole(facts)
+    let reads = aleph.framework.facts.Rows.new(s.reads)
+    let writes = aleph.framework.facts.Rows.new(s.writes)
+    for r in calls {
+        if !reads.step(1) { break }
+        let at = facts.references[r].source
+        let source = if at is .Some(d) { if d < declarations.len() { declarations[d] } else { file } } else { file }
+        s.statement(e, facts, by, whole, source, r, mut reads, mut writes)
+    }
+    out.cut_statements = out.cut_statements.saturating_add(reads.into(mut out))
+    out.cut_statements = out.cut_statements.saturating_add(writes.into(mut out))
+}
+
+/// Adds the rows of one call that may be a statement, written in the element `source`.
+priv fn Statements.statement(
+    s: Statements, e: Exposed, facts: aleph.core.FileFacts, by: Resolved, whole: bool, source: u64, r: u64,
+    mut reads: aleph.framework.facts.Rows, mut writes: aleph.framework.facts.Rows,
+) {
+    let .Some(term) = facts.references[r].term else { return }
+    let .Some(of) = facts.terms[term].of else { return }
+    let .Some(call) = facts.terms[term].call else { return }
+    let .Some(kind) = statement_of(facts.references[r].name) else { return }
+    let on: Vec<u64> = [of]
+    match kind {
+        .Join | .JoinQuery => {
+            if s.join_at(e, facts, by, term) is .None { return }
+            let chain = s.chain(e, facts, by, term)
+            if !chain.is_exposed { return }
+            if kind == .Join {
+                if call.first is .Some(other) { on.push(other) }
+            }
+            // Where a link to Exposed's function is in doubt, so is the row, unless what is joined to is
+            // certainly a table.
+            e.run(facts, by, source, r, on.view_of(), chain.on_table || !chain.doubted, mut reads)
+        },
+        .Read => {
+            if s.is_statement(e, facts, by, whole, r) { e.run(facts, by, source, r, on.view_of(), true, mut reads) }
+        },
+        .Write => {
+            if s.is_statement(e, facts, by, whole, r) { e.run(facts, by, source, r, on.view_of(), true, mut writes) }
+        },
+        .Update | .Delete => {
+            if !s.is_statement(e, facts, by, whole, r) { return }
+            let chain = s.chain(e, facts, by, of)
+            // On a table itself only `update` is a function of Exposed.
+            if chain.joins == 0 {
+                if kind == .Update { e.run(facts, by, source, r, on.view_of(), true, mut writes) }
+                return
+            }
+            if !chain.is_exposed { return }
+            if chain.deeper { writes.cut() }
+            if kind == .Delete {
+                let named: Vec<u64> = []
+                if call.first is .Some(other) { named.push(other) }
+                let sure = chain.on_table || (!chain.doubted && s.from_outside(by, r) == .Some(.Exact))
+                e.run(facts, by, source, r, named.view_of(), sure, mut writes)
+                return
+            }
+            // A join does not say which of its tables is changed.
+            let joined = chain.others.clone()
+            if chain.base is .Some(base) { joined.push(base) }
+            e.run(facts, by, source, r, joined.view_of(), false, mut writes)
+        },
+    }
+}

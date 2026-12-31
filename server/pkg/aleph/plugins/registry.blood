@@ -7,7 +7,7 @@ pub fn all() -> Vec<aleph.core.Plugin> {
     [
         aleph.lang.jvm.manifest(), aleph.lang.ecma.manifest(), aleph.lang.java.manifest(), aleph.lang.kotlin.manifest(),
         aleph.lang.typescript.manifest(), aleph.lang.appsettings.manifest(), aleph.framework.spring.manifest(),
-        aleph.framework.microprofile.manifest(), aleph.framework.jakarta.manifest(),
+        aleph.framework.microprofile.manifest(), aleph.framework.jakarta.manifest(), aleph.framework.exposed.manifest(),
     ]
 }
 
@@ -18,12 +18,13 @@ priv enum Language { Java, Kotlin, TypeScript, AppSettings }
 
 /// The frameworks there is code for, in the same way.
 @derive(Eq, Show, Copy)
-priv enum Framework { Spring, MicroProfile, Jakarta }
+priv enum Framework { Spring, MicroProfile, Jakarta, Exposed }
 
 priv fn framework_of(id: str) -> Option<Framework> {
     if id == "spring" { return .Some(.Spring) }
     if id == "microprofile" { return .Some(.MicroProfile) }
     if id == "jakarta" { return .Some(.Jakarta) }
+    if id == "exposed" { return .Some(.Exposed) }
     .None
 }
 
@@ -79,6 +80,8 @@ pub struct Shipped {
     priv spring_wiring: aleph.framework.wiring.Wiring,
     priv jakarta_wiring: aleph.framework.wiring.Wiring,
     priv jakarta_tables: aleph.framework.jakarta.Tables,
+    priv exposed: aleph.framework.exposed.Exposed,
+    priv exposed_statements: aleph.framework.exposed.Statements,
     /// The package files, from putting the files together until their names are resolved.
     priv package_files: Vec<aleph.lang.ecma.PackageFile>,
     /// The folders whose configuration may change what the build writes, for the same time.
@@ -93,6 +96,10 @@ pub fn Shipped.new() -> Shipped {
         spring_wiring: aleph.framework.wiring.Wiring.new(aleph.framework.spring.INJECTS, aleph.framework.spring.injection()),
         jakarta_wiring: aleph.framework.wiring.Wiring.new(aleph.framework.jakarta.INJECTS, aleph.framework.jakarta.injection()),
         jakarta_tables: aleph.framework.jakarta.Tables.new(aleph.framework.jakarta.JOINS),
+        exposed: aleph.framework.exposed.Exposed.new(aleph.framework.exposed.JOINS),
+        exposed_statements: aleph.framework.exposed.Statements.new(
+            aleph.framework.exposed.READS, aleph.framework.exposed.WRITES,
+        ),
     }
 }
 
@@ -243,16 +250,18 @@ impl Toolbox for Shipped {
 
     fn leads(t: Self, facts: aleph.core.FileFacts) -> Vec<aleph.core.Lead> {
         let out: Vec<aleph.core.Lead> = []
-        if facts.annotations.len() == 0 { return out }
+        let annotated = facts.annotations.len() > 0
+        if !annotated && facts.handed.len() == 0 { return out }
         let marks = aleph.framework.facts.Marks.of(facts)
         for p in all() {
             let .Some(known) = framework_of(p.id) else { continue }
             match known {
-                .Spring => aleph.framework.spring.endpoint_leads(facts, marks, mut out),
-                .Jakarta => {
+                .Spring => if annotated { aleph.framework.spring.endpoint_leads(facts, marks, mut out) },
+                .Jakarta => if annotated {
                     aleph.framework.jakarta.endpoint_leads(facts, marks, mut out)
                     aleph.framework.jakarta.table_leads(facts, marks, mut out)
                 },
+                .Exposed => aleph.framework.exposed.table_leads(facts, mut out),
                 .MicroProfile => {},
             }
         }
@@ -268,7 +277,7 @@ impl Toolbox for Shipped {
             match known {
                 .Spring => aleph.framework.wiring.offers_of(facts, marks, aleph.framework.spring.injection(), mut out),
                 .Jakarta => aleph.framework.wiring.offers_of(facts, marks, aleph.framework.jakarta.injection(), mut out),
-                .MicroProfile => {},
+                .MicroProfile | .Exposed => {},
             }
         }
         aleph.framework.wiring.rivals_of(facts, mut out)
@@ -397,6 +406,10 @@ impl Toolbox for Shipped {
                     t.jakarta_wiring.prepare(all(), elements, offered)
                     t.jakarta_tables.prepare(elements)
                 },
+                .Exposed => {
+                    t.exposed.prepare(elements)
+                    t.exposed_statements.prepare(elements)
+                },
             }
         }
     }
@@ -417,6 +430,10 @@ impl Toolbox for Shipped {
                 .Jakarta => {
                     t.jakarta_wiring.derive(facts, declarations, resolved, added, first, mut out)
                     t.jakarta_tables.derive(facts, declarations, resolved, added, first, mut out)
+                },
+                .Exposed => {
+                    t.exposed.derive(facts, file, declarations, resolved, added, first, mut out)
+                    t.exposed_statements.derive(t.exposed, facts, file, declarations, resolved, added, first, mut out)
                 },
             }
         }

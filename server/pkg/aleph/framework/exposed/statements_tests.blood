@@ -1,0 +1,213 @@
+namespace aleph.framework.exposed
+
+// What whole files give is in `pkg/aleph/plugins/exposed_pipeline_tests.blood`.
+
+priv fn thing(kind: str, name: str, parent: Option<u64>) -> aleph.core.Element {
+    aleph.core.Element {
+        kind: kind.clone(), name: name.clone(), qualified_name: name.clone(), key: name.clone(), detail: "", modifiers: [],
+        parent, file: .None, line_start: 1, line_end: 9, properties: aleph.core.Properties {}, origin: .Written,
+        is_test: false, evidence: "",
+    }
+}
+
+/// Object 0 with table 1, object 2 with table 3, object 4 without one, and function 5 of the program. Then
+/// object 6 with table 7, which declares an `insert` and a `join` of its own, and the class 10.
+priv fn program() -> Vec<aleph.core.Element> {
+    [
+        thing("kotlin.object", "Users", .None), thing(TABLE, "users", .Some(0)),
+        thing("kotlin.object", "Goals", .None), thing(TABLE, "goals", .Some(2)),
+        thing("kotlin.object", "Plain", .None), thing("kotlin.function", "insert", .None),
+        thing("kotlin.object", "Own", .None), thing(TABLE, "own", .Some(6)), thing("kotlin.function", "insert", .Some(6)),
+        thing("kotlin.function", "join", .Some(6)), thing("kotlin.class", "LogTable", .None),
+    ]
+}
+
+/// The functions from outside, numbered from [[FIRST]] in this order.
+priv const OUTSIDE: [str; 6] = ["selectAll", "insert", "update", "delete", "innerJoin", "join"]
+
+priv const FIRST: u64 = 11
+
+priv fn library() -> Vec<aleph.core.Element> {
+    let out: Vec<aleph.core.Element> = []
+    for name in OUTSIDE {
+        let one = thing("jvm.external_callable", name, .None)
+        one.qualified_name = "org.jetbrains.exposed.v1.jdbc.$name"
+        out.push(one)
+    }
+    // One of the same name that is none of Exposed's.
+    let other = thing("jvm.external_callable", "join", .None)
+    other.qualified_name = "kotlinx.coroutines.Job.join"
+    out.push(other)
+    out
+}
+
+priv fn refer(mut facts: aleph.core.FileFacts, name: str, use_as: aleph.core.Use, term: u64) {
+    facts.references.push(aleph.core.Reference {
+        source: .None, scope: .None, use_as, kind: "kotlin.calls", type_kind: "", value_kind: "", name: name.clone(),
+        term: .Some(term), type_ref: .None, import: .None, line: 3,
+    })
+}
+
+/// A file where each of `functions` is called on what the one before gave, the first on the name of
+/// reference 0, and each is handed the name of reference 1. Reference `2 + i` is the call of the i-th.
+priv fn calls(functions: [str], whole: bool) -> aleph.core.FileFacts {
+    let imports: Vec<aleph.core.Import> = []
+    if whole {
+        imports.push(aleph.core.Import {
+            path: ["org", "jetbrains", "exposed", "v1", "jdbc"], alias: "", is_wildcard: true, line: 1,
+        })
+    }
+    let facts = aleph.core.FileFacts {
+        path: "A.kt", file_kind: "kotlin.file", declared_namespace: "p", imports: move imports, declarations: [],
+        lines: 9, origin: .Written, status: .Parsed,
+    }
+    facts.terms = [aleph.core.Term.empty(.Name, 0), aleph.core.Term.empty(.Name, 0)]
+    refer(mut facts, "Users", .Value, 0)
+    refer(mut facts, "Goals", .Value, 1)
+    for i in 0..functions.len() {
+        let term = aleph.core.Term.empty(.Call, 0)
+        term.of = .Some(if i == 0 { 0 } else { i + 1 })
+        term.call = .Some(aleph.core.CallShape {
+            count: 1, named: [], has_lambda: false, type_arguments: [], first: .Some(1), rest: [], result: .None,
+        })
+        facts.terms.push(term)
+        refer(mut facts, functions[i], .Call, i + 2)
+    }
+    facts
+}
+
+priv fn to(reference: u64, target: u64, certainty: aleph.core.Certainty) -> aleph.core.Link {
+    aleph.core.Link { reference, target, kind: "kotlin.reads", certainty }
+}
+
+/// The number that the function from outside of this name has.
+priv fn outer(name: str) -> u64 {
+    for i in 0..OUTSIDE.len() {
+        if OUTSIDE[i] == name { return FIRST + i }
+    }
+    99
+}
+
+/// The rows as `target kind certainty note`, and how often something was left out.
+priv fn rows_of(facts: aleph.core.FileFacts, links: Vec<aleph.core.Link>) -> (Vec<str>, u64) {
+    let exposed = Exposed.new(JOINS)
+    let elements = program()
+    exposed.prepare(elements.view_of())
+    let statements = Statements.new(READS, WRITES)
+    statements.prepare(elements.view_of())
+    let out = aleph.core.Derived { dependencies: [], unresolved: [] }
+    let resolved = aleph.core.FileResolution { outcomes: [], links: links.clone() }
+    statements.derive(exposed, facts, 9, [], resolved, library().view_of(), FIRST, mut out)
+    let rows: Vec<str> = []
+    for row in out.dependencies {
+        assert row.source == 9 && aleph.core.names_only(row.note)
+        rows.push("${row.target} ${row.kind} ${row.certainty} ${row.note}".replace("Certainty.", "").replace("exposed.", ""))
+    }
+    (rows, out.cut_statements)
+}
+
+test "a call counts where every way it is meant is a function of Exposed" {
+    let users = to(0, 0, .Exact)
+    assert rows_of(calls(["selectAll"], false), [users.clone(), to(2, outer("selectAll"), .Exact)]).0
+        == ["1 reads_table Exact selectAll()"]
+    assert rows_of(calls(["insert"], false), [users.clone(), to(2, outer("insert"), .Exact)]).0
+        == ["1 writes_table Exact insert()"]
+    // The program's own, alone or beside Exposed's.
+    assert rows_of(calls(["insert"], false), [users.clone(), to(2, 5, .Exact)]).0 == []
+    assert rows_of(calls(["insert"], false), [users.clone(), to(2, outer("insert"), .Candidate), to(2, 5, .Candidate)]).0 == []
+    // Not linked at all, and no table at all.
+    assert rows_of(calls(["insert"], true), [users]).0 == []
+    assert rows_of(calls(["insert"], false), [to(2, outer("insert"), .Exact)]).0 == []
+}
+
+test "a link to Exposed's that is not exact makes a candidate, unless what it is on is certainly a table" {
+    // On a table itself, the name of the object says which table it is.
+    assert rows_of(calls(["insert"], false), [to(0, 0, .Exact), to(2, outer("insert"), .Candidate)]).0
+        == ["1 writes_table Exact insert()"]
+    // A join on something else is Exposed's only by its link.
+    assert rows_of(calls(["join"], false), [to(1, 2, .Exact), to(2, outer("join"), .Candidate)]).0
+        == ["3 reads_table Candidate join()"]
+    let on_table: Vec<aleph.core.Link> = [to(0, 0, .Exact), to(1, 2, .Exact), to(2, outer("join"), .Candidate)]
+    assert rows_of(calls(["join"], false), on_table).0 == ["1 reads_table Exact join()", "3 reads_table Exact join()"]
+    let removed: Vec<aleph.core.Link> = [to(1, 2, .Exact), to(2, outer("join"), .Exact), to(3, outer("delete"), .Candidate)]
+    assert rows_of(calls(["join", "delete"], false), removed).0
+        == ["3 reads_table Exact join()", "3 writes_table Candidate delete()"]
+}
+
+test "a name that leads no further than the table object is Exposed's where its package is imported whole" {
+    let links: Vec<aleph.core.Link> = [to(0, 0, .Exact), to(2, 0, .Container)]
+    assert rows_of(calls(["insert"], true), links).0 == ["1 writes_table Exact insert()"]
+    assert rows_of(calls(["insert"], false), links).0 == []
+    // An object without a table may have a member of the name from anywhere.
+    assert rows_of(calls(["insert"], true), [to(0, 4, .Exact), to(2, 4, .Container)]).0 == []
+    // On a table itself `delete` is no function of Exposed.
+    assert rows_of(calls(["delete"], true), [to(0, 0, .Exact), to(2, 0, .Container)]).0 == []
+}
+
+test "a join reads what it names, and a change of it may be of any of its tables" {
+    let links: Vec<aleph.core.Link> = [to(0, 0, .Exact), to(1, 2, .Exact), to(2, 0, .Container)]
+    assert rows_of(calls(["innerJoin"], false), links).0 == ["1 reads_table Exact innerJoin()", "3 reads_table Exact innerJoin()"]
+    // `select` on the join adds nothing.
+    links.push(to(3, outer("selectAll"), .Exact))
+    assert rows_of(calls(["innerJoin", "selectAll"], false), links).0.len() == 2
+    let changed: Vec<aleph.core.Link> = [
+        to(0, 0, .Exact), to(1, 2, .Exact), to(2, 0, .Container), to(3, outer("update"), .Exact),
+    ]
+    assert rows_of(calls(["innerJoin", "update"], false), changed).0 == [
+        "1 reads_table Exact innerJoin()", "3 reads_table Exact innerJoin()", "1 writes_table Candidate update()",
+        "3 writes_table Candidate update()",
+    ]
+    let removed: Vec<aleph.core.Link> = [
+        to(0, 0, .Exact), to(1, 2, .Exact), to(2, 0, .Container), to(3, outer("delete"), .Exact),
+    ]
+    assert rows_of(calls(["innerJoin", "delete"], false), removed).0 == [
+        "1 reads_table Exact innerJoin()", "3 reads_table Exact innerJoin()", "3 writes_table Exact delete()",
+    ]
+}
+
+test "a join is Exposed's only on a table or where it leads there" {
+    // A `join` of something else, and one of the program.
+    assert rows_of(calls(["join"], false), [to(1, 2, .Exact)]).0 == []
+    assert rows_of(calls(["join"], false), [to(0, 0, .Exact), to(1, 2, .Exact), to(2, 5, .Exact)]).0 == []
+    assert rows_of(calls(["join"], false), [to(0, 0, .Exact), to(1, 2, .Exact), to(2, FIRST + OUTSIDE.len(), .Exact)]).0 == []
+    // A receiver that may be one of two objects, or perhaps this one, is not certainly a table.
+    assert rows_of(calls(["join"], false), [to(0, 0, .Exact), to(0, 2, .Candidate)]).0 == []
+    assert rows_of(calls(["join"], false), [to(0, 0, .Candidate)]).0 == []
+    // Where the name leads to Exposed's, the table that is handed to it is read, whatever it is called on.
+    assert rows_of(calls(["join"], false), [to(1, 2, .Exact), to(2, outer("join"), .Exact)]).0 == ["3 reads_table Exact join()"]
+}
+
+test "a function that the table object or a class above declares is none of Exposed's, also where which one is open" {
+    // Several of the name fit, so the link leads to what declares them.
+    assert rows_of(calls(["insert"], true), [to(0, 6, .Exact), to(2, 6, .Container)]).0 == []
+    assert rows_of(calls(["deleteAll"], true), [to(0, 6, .Exact), to(2, 6, .Container)]).0 == ["7 writes_table Exact deleteAll()"]
+    assert rows_of(calls(["join"], true), [to(0, 6, .Exact), to(1, 2, .Exact), to(2, 6, .Container)]).0 == []
+    assert rows_of(calls(["join"], false), [to(0, 0, .Exact), to(1, 2, .Exact), to(2, 10, .Container)]).0 == []
+}
+
+test "a change of a join of more than eight tables is told as incomplete, and a chain of something else is not" {
+    let functions: Vec<str> = []
+    let links: Vec<aleph.core.Link> = [to(0, 0, .Exact), to(1, 2, .Exact)]
+    for i in 0..8 {
+        functions.push("innerJoin")
+        if i > 0 { links.push(to(i + 2, outer("innerJoin"), .Exact)) }
+    }
+    functions.push("update")
+    links.push(to(10, outer("update"), .Exact))
+    let changed = rows_of(calls(functions.view_of(), false), links)
+    assert changed.1 == 0 && changed.0.contains("1 writes_table Candidate update()")
+    functions.pop()?
+    functions.push("innerJoin")
+    functions.push("update")
+    links.pop()?
+    links.push(to(10, outer("innerJoin"), .Exact))
+    links.push(to(11, outer("update"), .Exact))
+    let deeper = rows_of(calls(functions.view_of(), false), links)
+    // The first table is out of reach.
+    assert deeper.1 == 1 && !deeper.0.contains("1 writes_table Candidate update()")
+    assert deeper.0.contains("3 writes_table Candidate update()")
+    // Nothing says that these joins are Exposed's.
+    let other: Vec<str> = []
+    for _ in 0..12 { other.push("join") }
+    assert rows_of(calls(other.view_of(), false), [to(1, 2, .Exact)]) == ([], 0)
+}

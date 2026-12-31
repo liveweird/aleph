@@ -192,7 +192,7 @@ priv fn Joined.offers_that_hold<T: Toolbox>(
     out
 }
 
-/// A lead whose annotations certainly are the ones it needs.
+/// A lead whose names certainly mean what it needs.
 priv struct Holding {
     file: u64,
     /// The element of its declaration.
@@ -212,16 +212,44 @@ priv fn Joined.held_above<T: Toolbox>(j: Joined, mut tools: T, one: Holding, hel
     false
 }
 
-/// The elements that the leads of the files come to, now that the platforms can say what the
-/// annotations mean, each in the element of its declaration. One whose annotation may mean something
-/// else is left out, and so are one without a name and one that a type above has already; each sort is
-/// counted in a note.
+/// The name that a declaration below a class of the repository hands to it: of what it hands up, the
+/// one at the place that the class right above takes, and empty where that one is no name or it is not
+/// sure that the class is above. None where the class above takes none, or where several classes may be
+/// the one: then there is no element at all.
+/// `takes` says by element and kind which place each class takes.
+priv fn Joined.handed_name<T: Toolbox>(
+    j: Joined, mut tools: T, one: Holding, handed: [aleph.core.Given], takes: std.BTreeMap<str, u64>,
+    elements: [aleph.core.Element],
+) -> Option<str> {
+    // With no class that takes a name, there is nothing to ask the platform.
+    if takes.len() == 0 { return .None }
+    let file = j.files[one.file]
+    let types = tools.types_of(j.parts[file.part].platform.clone(), file.at, one.lead.declaration)
+    // The declaration itself is first. An interface has no constructor, so the first type above it that
+    // is none is the class right above, wherever it is written.
+    for i in 1..types.own.len() {
+        let element = j.parts[file.part].global(j.moved, types.own[i].element)
+        if element >= elements.len() || elements[element].kind.ends_with(".interface") { continue }
+        let .Some(place) = takes.get_cloned("$element ${one.lead.kind}") else { return .None }
+        if types.own[i].sure && place < handed.len() {
+            if handed[place] is .Text(name) { return .Some(name.clone()) }
+        }
+        return .Some("")
+    }
+    .None
+}
+
+/// The elements that the leads of the files come to, now that the platforms can say what the names mean,
+/// each in the element of its declaration. One whose annotation may mean something else is left out, and
+/// so are one without a name and one that a type above has already; each sort is counted in a note.
 priv fn Joined.elements_of_leads<T: Toolbox>(
     j: Joined, mut tools: T, leads: [Vec<aleph.core.Lead>], mut all: aleph.core.Assembly,
 ) -> Vec<aleph.core.Element> {
     let holding: Vec<Holding> = []
     // By element and kind, where a lead holds or may.
     let held_by: std.BTreeSet<str> = std.BTreeSet.new()
+    // By element and kind, for the classes that take a name from those below them.
+    let takes: std.BTreeMap<str, u64> = std.BTreeMap.new()
     let unsure: u64 = 0
     for f in 0..leads.len() {
         let held = j.files[f]
@@ -236,27 +264,38 @@ priv fn Joined.elements_of_leads<T: Toolbox>(
                 let met = asked.meets(mut tools, need)
                 if holds && met != .Some(true) {
                     holds = false
-                    if !(asked.meaning(mut tools, need) is .Outside(_)) { unsure += 1 }
+                    if lead.takes is .None && !(asked.meaning(mut tools, need) is .Outside(_)) { unsure += 1 }
                 }
                 if met == .Some(false) { may_hold = false }
             }
             if may_hold { let _ = held_by.insert("$at ${lead.kind}") }
-            if holds { holding.push(Holding { file: f, at, lead: lead.clone() }) }
+            if holds {
+                if lead.takes is .Some(place) {
+                    takes.insert("$at ${lead.kind}", place)
+                } else {
+                    holding.push(Holding { file: f, at, lead: lead.clone() })
+                }
+            }
         }
     }
     let out: Vec<aleph.core.Element> = []
     let below: u64 = 0
     let unnamed: u64 = 0
     for one in holding {
-        if one.lead.unless_above && j.held_above(mut tools, one, held_by) {
+        let lead = one.lead.clone()
+        if lead.handed is .Some(handed) {
+            let .Some(name) = j.handed_name(mut tools, one, handed.view_of(), takes, all.elements.view_of()) else { continue }
+            lead.name = name
+        }
+        if lead.unless_above && j.held_above(mut tools, one, held_by) {
             below += 1
-        } else if one.lead.name == "" {
+        } else if lead.name == "" {
             unnamed += 1
         } else {
-            out.push(aleph.core.element_of_lead(one.lead, all.elements[one.at], one.at))
+            out.push(aleph.core.element_of_lead(lead, all.elements[one.at], one.at))
         }
     }
-    if unsure > 0 { all.notes.push("$unsure elements of frameworks were left out: their annotations are the repository's own, or may be") }
+    if unsure > 0 { all.notes.push("$unsure elements of frameworks were left out: what they go by is the repository's own, or may be") }
     if unnamed > 0 { all.notes.push("$unnamed elements of frameworks were left out: their names are not read") }
     if below > 0 {
         all.notes.push("$below elements of frameworks were left out: a type above their declaration has one of the same kind, or may")

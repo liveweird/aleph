@@ -73,6 +73,14 @@ has. It corrected two beliefs: a class inside another has the table `Outer$Inner
 single-table class is refused, not ignored. No other element or dependency of the ten changed, and no fan number; the
 number of uses grew by the 66.
 
+**Exposed's tables, measured** on the same ten projects (2026-12-31): 180, in Flow 80, Lettuce 66 and Toadie 34, with
+every name as the source writes it; two take the name that Exposed gives. 164 relations join them (Flow 81, Lettuce 58,
+Toadie 25), all exact. 2,348 dependencies say what reads and writes them, at 2,587 places: 1,588 reads and 999 writes,
+all exact, 1,019 of the places in tests. A script that reads the source by itself found 1,846 statements written
+directly on a table object, and each is told. The other 741 places are explained one by one: a short name that is set to the table, or
+a join that names it. Not told are 13 relations of a table that is handed to a table class of the repository. No other
+row of the ten projects changed, and no fan number; the use totals of what gets a new row did.
+
 Measured on the 55 `.properties` settings files of five projects (2026-12-30): 1,436 keys, all written with `=`, one on
 a continued line. Aleph lists the same keys as `java.util.Properties`.
 
@@ -575,7 +583,8 @@ depends on. This counts elements, not places: a helper called forty times from o
   `name`.
 - **Both ends in the repository.** A library is no counterpart.
 - **What a framework made is no counterpart:** a field whose relation joins a table counts the class that it is typed
-  with, and not the table of that class as well. Its list of dependencies shows both.
+  with, and not the table of that class as well, and a column of Exposed that refers to another table counts the object,
+  not its table, as does a statement that reads or writes it. Its list of dependencies shows both.
 - **Test code counts for test code only.** For an element that is not test code, the places written in test code are
   left out before anything else: what only tests use is used by 0 elements, and a module whose tests surely use
   something that its other code only may use counts it as possible. An element of test code counts every place. So does

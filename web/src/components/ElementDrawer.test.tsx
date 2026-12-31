@@ -286,7 +286,7 @@ describe("Element drawer", () => {
     });
     renderWithProviders(<Page />);
     const drawer = await open();
-    expect(within(drawer).getByText(/^A framework makes this of the class or member around it/)).toHaveTextContent(
+    expect(within(drawer).getByText(/^A framework makes this of the class, object or member around it/)).toHaveTextContent(
       "Aleph follows only some of the ways code uses a table.",
     );
   });

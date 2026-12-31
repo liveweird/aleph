@@ -1,0 +1,40 @@
+namespace aleph.framework.tables
+
+test "a name is taken as written, without the quotes around it" {
+    for (text, name) in [
+        ("orders", "orders"), ("OrderItem", "OrderItem"), ("`App`", "App"), ("\"group\"", "group"), ("[main]", "main"),
+        ("Zamówienia_2", "Zamówienia_2"), ("a$$b-c", "a$$b-c"),
+    ] {
+        assert name_of(text) == .Some(name.clone())
+    }
+}
+
+test "what is no name is not kept" {
+    for text in [
+        "", "``", "`", "[]", "two words", "sales.orders", "orders;drop", "password=hunter2", "a/b", "x@y", "'x'",
+        "`open", "shut]", "``twice``", "(select 1)", "line\nbreak", "pre:fix", "un\u{200B}seen", "turned\u{202E}round",
+    ] {
+        assert name_of(text) is .None
+    }
+    assert name_of("x".repeat(128)) is .Some(_) && name_of("`${"x".repeat(128)}`") is .Some(_)
+    assert name_of("x".repeat(129)) is .None
+}
+
+test "a class is named after those around it, and no name grows past the bound" {
+    let facts = aleph.core.FileFacts {
+        path: "A.kt", file_kind: "kotlin.file", declared_namespace: "p", imports: [], declarations: [], lines: 9,
+        origin: .Written, status: .Parsed,
+    }
+    for i in 0..200 {
+        let parent: Option<u64> = if i == 0 { .None } else { .Some(i - 1) }
+        facts.declarations.push(aleph.core.Declaration {
+            kind: "kotlin.object", name: if i == 0 { "Outer" } else if i == 1 { "Inner" } else { "x".repeat(100) }, parent,
+            line_start: 1, line_end: 9, modifiers: [], origin: .Written, properties: aleph.core.Properties {},
+            signature: aleph.core.Signature.none(),
+        })
+    }
+    assert compiled_name(facts, 0) == "Outer"
+    assert compiled_name(facts, 1) == "Outer$$Inner"
+    // One part past the bound, and it stops.
+    assert compiled_name(facts, 199).len() == 201
+}

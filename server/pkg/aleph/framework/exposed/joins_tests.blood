@@ -1,0 +1,178 @@
+namespace aleph.framework.exposed
+
+// What whole files give is in `pkg/aleph/plugins/exposed_pipeline_tests.blood`.
+
+priv fn element(kind: str, name: str, parent: Option<u64>) -> aleph.core.Element {
+    aleph.core.Element {
+        kind: kind.clone(), name: name.clone(), qualified_name: name.clone(), key: name.clone(), detail: "", modifiers: [],
+        parent, file: .None, line_start: 1, line_end: 9, properties: aleph.core.Properties {}, origin: .Written,
+        is_test: false, evidence: "",
+    }
+}
+
+/// Object 0 with property 1 and table 2, object 3 without a table, and object 4 with table 5.
+priv fn repository() -> Vec<aleph.core.Element> {
+    [
+        element("kotlin.object", "Users", .None), element("kotlin.property", "login", .Some(0)),
+        element(TABLE, "users", .Some(0)), element("kotlin.object", "Unnamed", .None),
+        element("kotlin.object", "Goals", .None), element(TABLE, "goals", .Some(4)),
+    ]
+}
+
+/// The elements from outside, numbered from 6.
+priv fn outside(function: str, under: str) -> Vec<aleph.core.Element> {
+    let out = element("jvm.external_callable", function, .None)
+    out.qualified_name = "$under.$function"
+    [out]
+}
+
+/// A file with one call of `function`, whose first and second argument are the terms 1 and 2. Term 1 is
+/// the name `Users`, term 2 the name after it: reference 0 is the call, 1 and 2 those names.
+priv fn call(function: str) -> aleph.core.FileFacts {
+    let facts = aleph.core.FileFacts {
+        path: "A.kt", file_kind: "kotlin.file", declared_namespace: "p", imports: [], declarations: [], lines: 9,
+        origin: .Written, status: .Parsed,
+    }
+    let called = aleph.core.Term.empty(.Call, 0)
+    called.call = .Some(aleph.core.CallShape {
+        count: 2, named: [], has_lambda: false, type_arguments: [], first: .Some(1), rest: [.Some(2)], result: .None,
+    })
+    let member = aleph.core.Term.empty(.Member, 0)
+    member.of = .Some(1)
+    facts.terms = [called, aleph.core.Term.empty(.Name, 0), member]
+    for (name, use_as, term) in [
+        (function.clone(), aleph.core.Use.Call, 0u64), ("Users", .Value, 1), ("id", .Value, 2),
+    ] {
+        facts.references.push(aleph.core.Reference {
+            source: .None, scope: .None, use_as, kind: "kotlin.calls", type_kind: "", value_kind: "", name: name.clone(),
+            term: .Some(term), type_ref: .None, import: .None, line: 3,
+        })
+    }
+    facts
+}
+
+priv fn link(reference: u64, target: u64) -> aleph.core.Link {
+    aleph.core.Link { reference, target, kind: "kotlin.reads", certainty: .Exact }
+}
+
+/// The rows of the call of `function`, whose names lead to `links`, as `source target certainty note`, and
+/// the names that are not found.
+priv fn derived(function: str, under: str, links: Vec<aleph.core.Link>) -> (Vec<str>, Vec<str>) {
+    let exposed = Exposed.new(JOINS)
+    let elements = repository()
+    exposed.prepare(elements.view_of())
+    let facts = call(function)
+    let resolved = aleph.core.FileResolution { outcomes: [], links: links.clone() }
+    let out = aleph.core.Derived { dependencies: [], unresolved: [] }
+    exposed.derive(facts, 9, [], resolved, outside(function, under), 6, mut out)
+    let rows: Vec<str> = []
+    for row in out.dependencies {
+        assert row.kind == JOINS && aleph.core.names_only(row.note)
+        rows.push("${row.source} ${row.target} ${row.certainty} ${row.note}".replace("Certainty.", ""))
+    }
+    let missing: Vec<str> = []
+    for one in out.unresolved { missing.push(one.name.clone()) }
+    (rows, missing)
+}
+
+priv const CORE: str = "org.jetbrains.exposed.v1.core.Table"
+
+test "reference takes what its second argument names, and references its first" {
+    // The call is element 6, from outside. `Users` is the object 0 and `id` a column from outside.
+    let (second, _) = derived("reference", CORE, [link(0, 6), link(2, 4)])
+    assert second == ["9 5 Exact reference()"]
+    let (first, _) = derived("references", CORE, [link(0, 6), link(1, 4), link(2, 0)])
+    assert first == ["9 5 Exact references()"]
+    // A column that the object declares.
+    assert derived("optReference", CORE, [link(0, 6), link(2, 1)]).0 == ["9 2 Exact optReference()"]
+}
+
+test "a column that the object takes over leads to the object before the dot" {
+    // The name after the dot leads outside, or nowhere.
+    assert derived("reference", CORE, [link(0, 6), link(1, 0), link(2, 7)]).0 == ["9 2 Exact reference()"]
+    assert derived("reference", CORE, [link(0, 6), link(1, 0)]).0 == ["9 2 Exact reference()"]
+    // Where it leads to something of the repository that is no column, it may be a table of its own.
+    assert derived("reference", CORE, [link(0, 6), link(1, 0), link(2, 3)]).0 == []
+}
+
+test "a link to what holds the name is not taken for what the name is" {
+    let held = aleph.core.Link { reference: 2, target: 0, kind: "kotlin.reads", certainty: .Container }
+    // `Users.id`: the column is that of the object before the dot, as sure as that name is.
+    assert derived("reference", CORE, [link(0, 6), link(1, 0), held.clone()]).0 == ["9 2 Exact reference()"]
+    // With nothing said of the object before the dot, nothing is told.
+    assert derived("reference", CORE, [link(0, 6), held]).0 == []
+    let (rows, missing) = derived("reference", CORE, [
+        link(0, 6), link(1, 3), aleph.core.Link { reference: 2, target: 3, kind: "kotlin.reads", certainty: .Container },
+    ])
+    assert rows == [] && missing == ["Users"]
+}
+
+test "only a call that certainly means a function of Exposed joins" {
+    assert derived("reference", "org.jetbrains.exposedly.Table", [link(0, 6), link(2, 4)]).0 == []
+    assert derived("reference", "shop.Table", [link(0, 6), link(2, 4)]).0 == []
+    // One of the ways it may be meant is something else.
+    assert derived("reference", CORE, [link(0, 6), link(0, 1), link(2, 4)]).0 == []
+    assert derived("reference", CORE, [link(2, 4)]).0 == []
+    assert derived("foreignKey", CORE, [link(0, 6), link(2, 4)]).0 == []
+}
+
+test "an object with no table is not found, and several tables are each possible" {
+    let (rows, missing) = derived("reference", CORE, [link(0, 6), link(2, 3)])
+    assert rows == [] && missing == ["id"]
+    let (both, _) = derived("reference", CORE, [link(0, 6), link(2, 0), link(2, 4)])
+    assert both == ["9 2 Candidate reference()", "9 5 Candidate reference()"]
+}
+
+/// Where a call of `reference` for the property 1 of the object 0, which has a table, is written.
+@derive(Copy)
+priv enum Place { Value, InFunction, NotItsValue, OfAnotherType }
+
+/// The rows of that call, linked as `links` say or else to nothing for `reason`.
+priv fn placed(place: Place, links: Vec<aleph.core.Link>, reason: aleph.core.Unbound, declarations: [u64]) -> Vec<str> {
+    let exposed = Exposed.new(JOINS)
+    exposed.prepare(repository().view_of())
+    let facts = call("reference")
+    facts.declarations = [declaration("kotlin.object", "Pets", .None), declaration("kotlin.property", "owner", .Some(0))]
+    facts.shapes = [aleph.core.Shape.none(), aleph.core.Shape.none()]
+    facts.scopes = [
+        aleph.core.Scope { parent: .None, declaration: .Some(0), receiver: .None },
+        aleph.core.Scope { parent: .Some(0), declaration: .Some(1), receiver: .None },
+        aleph.core.Scope { parent: .Some(1), declaration: .None, receiver: .Some(1) },
+    ]
+    // The value is what another call gives that is made on the one of `reference`, as `.nullable()`.
+    let after = aleph.core.Term.empty(.Call, 1)
+    after.of = .Some(0)
+    facts.terms.push(after)
+    facts.terms[0].scope = if place is .InFunction { 2 } else { 1 }
+    if !(place is .NotItsValue) { facts.shapes[1].body = .Some(3) }
+    if place is .OfAnotherType { facts.shapes[1].receiver = .Some(0) }
+    let all: Vec<aleph.core.Link> = [link(2, 4)]
+    for one in links { all.push(one.clone()) }
+    let resolved = aleph.core.FileResolution {
+        outcomes: [aleph.core.Outcome { bucket: .Unresolved, reason: .Some(reason) }], links: all,
+    }
+    let out = aleph.core.Derived { dependencies: [], unresolved: [] }
+    exposed.derive(facts, 9, declarations, resolved, outside("reference", CORE), 6, mut out)
+    let rows: Vec<str> = []
+    for row in out.dependencies { rows.push("${row.target} ${row.certainty}".replace("Certainty.", "")) }
+    rows
+}
+
+test "a name that leads nowhere is what the table object takes over" {
+    assert placed(.Value, [], .NotFound, [0, 1]) == ["5 Exact"]
+    // Something was found, and too much of it.
+    assert placed(.Value, [], .TooMany, [0, 1]) == []
+    // Another receiver stands between, or may, and the object 3 has no table.
+    assert placed(.InFunction, [], .NotFound, [0, 1]) == []
+    assert placed(.OfAnotherType, [], .NotFound, [0, 1]) == []
+    assert placed(.NotItsValue, [], .NotFound, [0, 1]) == ["5 Candidate"]
+    assert placed(.Value, [], .NotFound, [3, 1]) == []
+}
+
+test "a call that is only likely one of Exposed's joins as likely, unless the object says more" {
+    let likely = aleph.core.Link { reference: 0, target: 6, kind: "kotlin.calls", certainty: .Candidate }
+    assert placed(.Value, [likely.clone()], .NotFound, [0, 1]) == ["5 Exact"]
+    assert placed(.InFunction, [likely.clone()], .NotFound, [0, 1]) == ["5 Candidate"]
+    assert placed(.Value, [likely], .NotFound, [3, 1]) == ["5 Candidate"]
+    assert placed(.InFunction, [link(0, 6)], .NotFound, [0, 1]) == ["5 Exact"]
+}

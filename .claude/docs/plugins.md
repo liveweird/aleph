@@ -390,15 +390,15 @@ without any platform noticing.
 
 | Step | What happens | Spring |
 |---|---|---|
-| 1. Pass 1, per file | `Toolbox.leads`: the framework reads the `FileFacts`, annotations still there, and gives a `Lead` for each element it would make: the declaration, kind, name, line, evidence, and the annotations it needs, each as written with the full names that will do. A lead has no name where the framework knows there is an element and cannot read what it is called, and says `unless_above` where a type above its declaration may have the element already | `GET /orders` on a method with `@GetMapping`, if that and the class's `@RestController` are Spring's; the table of a class with `@Entity`, if that is Jakarta's |
+| 1. Pass 1, per file | `Toolbox.leads`: the framework reads the `FileFacts`, what annotations and supertypes are given still there, and gives a `Lead` for each element it would make: the declaration, kind, name, line, evidence, and the annotations or the supertype it needs, each as written with the full names that will do. A lead has no name where the framework knows there is an element and cannot read what it is called, and says `unless_above` where a type above its declaration may have the element already. A name that passes through a class of the repository takes two leads: the class's says which place of its constructor it `takes`, the declaration's below what it has `handed` up | `GET /orders` on a method with `@GetMapping`, if that and the class's `@RestController` are Spring's; the table of a class with `@Entity`, if that is Jakarta's |
 | 1b. In the same pass | `Toolbox.offers`: the framework gives an `Offer` for each declaration that provides an object: the annotations that make it one, those that are only told of it, and its names | A class with `@Service`, a method with `@Bean` |
 | 2. Per platform | `assemble`, then `link` | |
-| 3. Elements | `join` asks the platform for the `meaning` of each name a lead needs, and makes the element only where every one is certainly the annotation meant and the lead has a name. For a lead that says `unless_above` it asks for the `types_of` its declaration, once every file has been asked, and makes none where one of the types above holds a lead of the same kind, or may. No file is read again | An endpoint under each handler; a table under each mapped class |
+| 3. Elements | `join` asks the platform for the `meaning` of each name a lead needs, and makes the element only where every one is certainly the annotation meant and the lead has a name. For a lead that says `unless_above` it asks for the `types_of` its declaration, once every file has been asked, and makes none where one of the types above holds a lead of the same kind, or may. A lead that `takes` makes no element. For one with `handed` it asks for the `types_of` too, and names the element by what stands at the place that the class right above takes; with no such class there is none. No file is read again | An endpoint under each handler; a table under each mapped class |
 | 3b. What is provided | `join` keeps an offer whose annotations may be the framework's, sure or not, and asks the platform for its `types_of`: the type of the class or the value, and all above it. `Toolbox.prepare` gets them all, so every provider of the repository is known before the first row is written | `@Bean Clock clock()` provides `Clock` and what `Clock` extends |
 | 4. Numbering | `Assembly.add_inside` puts each element after all that its holder contains, and `Moved` says where every other one went. `join` translates a platform's links by it | |
 | 5. `check_revision`, elements stored | | |
 | 6. Pass 2, per file | References resolved and translated; elements from outside follow all others | |
-| 7. Dependencies | `Toolbox.derive` from the resolved names, in the revision's numbers | `spring.injects` from what is given an object to what provides it; `spring.reads_setting`; `jakarta.joins` from a relation to the table of the other class |
+| 7. Dependencies | `Toolbox.derive` from the resolved names, in the revision's numbers | `spring.injects` from what is given an object to what provides it; `spring.reads_setting`; `jakarta.joins` from a relation to the table of the other class; `exposed.joins` from a column that refers to another table; `exposed.reads_table` and `exposed.writes_table` from a statement |
 
 Fan-in and fan-out ([model.md](model.md)) count a counterpart of a declaration or a member once for each call that gives
 `Rollup` rows of the source. A framework's rows therefore have to come in one call with the other rows of their source's
@@ -424,7 +424,10 @@ file, or a pair that both the code and the framework join is counted twice.
   says so. 16 values each, 16 items each and 256 bytes of text each; what is over says that it was cut. A Java text
   block and a text put together are not read. Like the references they are dropped after the file is linked, and are
   in no table. Constant arguments of a call are still not kept, which an endpoint's path in Ktor is written as.
-- A framework's note on a row is only names of annotations, written `@A, @B` (`names_only`). The worker drops a row
+- **What the constructor of a supertype is handed** (`: Table("name")`) is in `FileFacts.handed`, for Kotlin: the same
+  node of the tree as an annotation, read the same way, within the same bounds and dropped at the same time.
+- A framework's note on a row is only names, of annotations written `@A, @B` or of what is called written `name()`
+  (`names_only`). The worker drops a row
   with another note; an element with other evidence is left out before anything numbers by it, with all inside it, and
   `check_revision` refuses one that is there all the same.
 
@@ -1368,7 +1371,8 @@ A table that a class is mapped to, named as the code writes it. It has a page, a
 and the history of what holds it, and no code: no size, complexity, fan or place among the hotspots. At the level of
 declarations and above it counts for what holds it. The mapped class is no element of its own: it is counted already.
 A table that no class maps has none, and two classes mapped to one name give two elements. The annotations are those of
-`jakarta.persistence` and `javax.persistence`.
+`jakarta.persistence` and `javax.persistence`. Which text is a name, and what a class is called once compiled, it shares
+with `exposed` (`framework/tables/name.blood`).
 
 | Written | Result |
 |---|---|
@@ -1422,6 +1426,126 @@ are joined, and the table as what is reached.
 - **Not followed:** a relation that gives `mappedBy`, the inverse side, which the other side tells; one that gives
   `targetEntity`, since the written type may then lead to another table. Neither gives a row, and neither is counted.
 - **Fan numbers** do not change by these rows: a table is no counterpart ([model.md](model.md)).
+
+### `exposed`: tables, their joins and what reads and writes them, shipped, on `kotlin`
+
+| Element kind | Category | Sits in |
+|---|---|---|
+| `exposed.table` | Value | the object that declares it: `kotlin.object` |
+
+A table that an object of Exposed declares, named as the code writes it, or as Exposed names one that is handed no name.
+It has a page, a key (`<object key>|@exposed.table:<name>`) and the history of its object, and no code, as a table of
+`jakarta`. The object is an element of its own already, so names in code lead to it and not to the table. Two objects of
+one table name give two elements. Only Exposed 1 is known (`org.jetbrains.exposed.v1`).
+
+**Which object is one:** one right below `Table`, `IdTable`, `IntIdTable`, `UIntIdTable`, `LongIdTable`,
+`ULongIdTable`, `CompositeIdTable` or `UuidTable` of `org.jetbrains.exposed.v1.core` (`.dao.id`), or
+`dao.id.java.UUIDTable`. The platform says what the written name means, as for an annotation, and it is asked only where
+that name, after an import alias, ends as one of these does. Under `import org.jetbrains.exposed.v1.core.*` `Table` is
+known; an id table imported only by `dao.id.*` is not, since no list says what that package declares, and the object is
+counted as unsure. None of the three projects measured imports it so.
+
+| Written | Result |
+|---|---|
+| `Table("orders")`, `IntIdTable(name = "orders")` | Table `orders` in the object, on the line of the supertype. What is handed beside the name is not read |
+| `Table("metrics.item_stage")` | The name with its schema, and a database before it: at most three parts, each a name by the rule of `jakarta` |
+| `UIntIdTable()`, `IntIdTable("")`, `IntIdTable(columnName = "key")` | Exposed's own name: the compiled name of the object, what follows its first `$`, without a `Table` at the end. `UserService.OrderTable` is `Order`, `UserService.Inner.Deep` is `Inner$Deep` |
+| No name, for an object inside a function, a property or an object written in place | No element; counted. The compiled name is not written |
+| A constant, a template, a text that is no name, more than three parts | No element; counted in a note |
+| A class, an anonymous object, a companion object, `Users.alias("u")` | None |
+
+**Through a class of the repository.** `object Audit : EventLogTable("audit", ..)` is a table where the class right
+above it takes a name: a class directly below one of the types above that hands a parameter of its constructor on as it
+is (`EventLogTable(name: String, ..) : UIntIdTable(name)`). The table is then named by what the object hands at that
+place, and by Exposed's own name where that is `""`.
+
+| Case | Result |
+|---|---|
+| What stands at the place is no literal name, is passed under a parameter's name or after one that is, or is not passed | No element; counted |
+| The class hands on a fixed text, nothing, a text put together, or a value that is no parameter of its own | None, and no count |
+| The class has a second constructor, a `vararg` before the parameter, or a parameter called `value` | None |
+| A class between the two (`Middle(name) : EventLogTable(name, ..)`) | None |
+| An interface written before the class | Changes nothing |
+| A class of the repository named as a type of Exposed is, such as its own `Table` | None; counted with those whose names are the repository's own |
+
+A file cannot see another file's constructor, so each side gives a lead (`core/leads.blood`): the class one that says
+which place it `takes`, which becomes no element, and the object one with what it has `handed` up. `join` puts the two
+together by the first type above the object that is no interface (`types_of`).
+
+- **The evidence** is the supertype as written with `()`: `UIntIdTable()`, `EventLogTable()`. A supertype whose name has
+  a letter outside ASCII is no name of that form (`names_only`), and no table is made there.
+- **Not read:** columns, `override val tableName`, classes that are tables, DAO classes, the packages of Exposed before 1,
+  constants, and SQL migrations.
+
+| Dependency kind | Category | From | To |
+|---|---|---|---|
+| `exposed.joins` | Wiring | the property, or other declaration, that writes the call | the table of the object that is named |
+
+Exposed connects the two when the program runs, and the table is not named there but the object, so it is wiring. The
+name in the code reads the object already: new is the kind, and the table as what is reached.
+
+- **Which calls:** `reference`, `optReference` and `references`, where every way the name is meant is a function from
+  outside under `org.jetbrains.exposed.`. A function of the program of one of these names joins nothing. The note is the
+  function's name with `()`.
+- **Without a link.** No file has to import a function that its object takes over, so where only names are imported the
+  platform links `reference` to nothing. It is then Exposed's for certain where it gives a property of a table object
+  its value, alone or with calls after it: a function of the program would have been found, and Kotlin looks at what the
+  object takes over before it looks at imports. A class right below a type of Exposed counts as such an object, and its
+  columns are told once, at the class.
+- **Only likely** (candidate): a call that an import explains but another receiver may answer first; one for a property
+  whose value is not known to start with it, as with a written type; and `references` after a column, whose type is not
+  known. In a lambda that is passed to a call, in a function and in a property of another type (`val Form.x`) a
+  call without a link tells nothing; in a lambda that is itself the value, it is only likely.
+- **Which argument:** the first of `references`, the second of the others, taken by its place. A call that passes the
+  column's name under `name` is not read.
+- **Which table:** that of the object that the argument names, or of the object that declares the property it names, a
+  column. For a column that the object takes over, as `Users.id`, it is that of the object the name is written after;
+  for `reference` and `optReference` only where the column is from outside, since a property of the program there may
+  hold a table of its own. A link that only says what holds a name, as that of `Users.id` to `Users`, is not taken for
+  what the name is.
+- **Not found:** an object with no table is listed with the unresolved names, under the name that is written. A
+  parameter, an alias (`Users.alias("u")`), a column named without its object and a call are passed over without a word.
+- **Not built:** `foreignKey`, DAO classes, and a table that is handed to a table class of the repository, which only
+  reads the object.
+- **Fan numbers** do not change by these rows: a table is no counterpart ([model.md](model.md)).
+
+| Dependency kind | Category | From | To |
+|---|---|---|---|
+| `exposed.reads_table` | Access | the function, or other declaration, that writes the call | the table that a statement or a join reads |
+| `exposed.writes_table` | Access | the same | the table that a statement changes |
+
+The name in the code reads the object already. These rows say whether its rows are read or changed, so a place that
+runs a statement counts twice in the weight of a link between groups: once for the object and once for the table.
+
+| Call | Reads | Writes |
+|---|---|---|
+| `select`, `selectAll` on a table | the table | |
+| `insert`, `insertAndGetId`, `insertIgnore`, `insertIgnoreAndGetId`, `insertReturning`, `batchInsert`, `batchReplace`, `batchUpsert`, `replace`, `update`, `updateReturning`, `upsert`, `upsertReturning`, `deleteWhere`, `deleteIgnoreWhere`, `deleteAll`, `deleteReturning`, `mergeFrom` on a table | | the table |
+| `join`, `innerJoin`, `leftJoin`, `rightJoin`, `fullJoin`, `crossJoin` | the table it is called on and the one written first, once for each such call | |
+| `joinQuery` | the table it is called on | |
+| `select`, `selectAll` on a join | nothing more: the joins told it | |
+| `update` on a join | | every table of the join, each as possible: a join does not say which |
+| `delete(T)` on a join | | `T` |
+
+- **Which statement calls:** every way the name is meant is a function from outside under `org.jetbrains.exposed.v1.`.
+  They are extensions, so a file imports them. A function of the program of one of these names, a member of a table
+  class of the repository included, reads and writes nothing. Where such a link is not exact, the row is a candidate,
+  unless what the call is on, or joins to, is certainly a table object.
+- **Where the package is imported whole** (`org.jetbrains.exposed.v1.r2dbc.*` or `jdbc.*`), the platform does not link
+  the name: it leads to the table object and no further. Where the object declares nothing of the name, it is
+  then Exposed's. Another library that is imported whole and extends a table with the same name is not told apart.
+- **Which joins:** a member of a table or of a join, which the platform links to the object it is called on and no
+  further, or to Exposed's join. It is Exposed's where one of the joins leads to Exposed's, or the innermost is called
+  on a name that is certainly one table object. A function of the program of one of these names is no join. At most 8
+  joins are followed from one call. An `update` of more of them misses tables, and the revision counts it
+  (`STATEMENTS_CUT`), as it does past the bounds of the rows of a file.
+- **Which table:** the object that is named before the dot, or written first in the join. A local `val` that is given
+  the object or a join is followed, as the names are. An object with no table is listed with the unresolved names
+  where the call is known to be Exposed's. It is passed over where nothing says so: the statement's package is imported
+  whole, or the object is the first of a join.
+- **Not followed**, each without a word: a receiver that is not written (`with(Users) { selectAll() }`, a function of
+  the table object) or is `this`, a function that is imported under another name, an alias, a parameter, a property that holds a table or a join, the other table of a join that is
+  called on one of these or on an object with no table, `mergeFrom`'s source, `exists`, and the DAO classes.
 
 ### `spring` and `microprofile`: reads of settings, shipped, on `java`, `kotlin` and `appsettings`
 
