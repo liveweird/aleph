@@ -352,7 +352,7 @@ to 6.9 and 3.9 to 4.1), and the worker's peak memory was no higher even when eve
 ## 3. Change over time (built: the commits, what they mean, and how often each piece of code changed; planned: the rest)
 
 **The history (built).** Every commit the indexed one descends from: who wrote it and with whom, when, the first line of
-its message, its parents, and each file of any type that it changed, with the content before and after. A merge has only
+its message that is not empty, its parents, and each file of any type that it changed, with the content before and after. A merge has only
 what was written in the merge itself; the rest is in the commits it brings together, and would count twice. This is what
 Git says, as written. What it means is stored apart from it, with the version of the rules (below). Merged identities,
 bots and which commits count are decided when something is measured.

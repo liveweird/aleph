@@ -1,29 +1,44 @@
 # Working with Blood
 
-Blood is pre-alpha, and its releases break compatibility. Aleph pins **0.0.23**. The facts below were measured with that
-version on linux/arm64; check them again after an upgrade.
+Blood is pre-alpha, and its releases break compatibility. Aleph pins **0.0.28**. Of the facts below,
+measured on linux/arm64, these were tried again with it: traps, `with_timeout`, `--frozen`, the exit code of `blood test`,
+what a layer's `let` can do, functions in struct fields, and names shared by tests and functions. The others are from
+0.0.23. Tests of ours pin what matters of them for safety: links and odd names in `candidates_tests.blood`, the
+subprocess in `parser_tests.blood`.
 
 ## Toolchain
 
 - The `toolchain` stage of `Dockerfile` holds the compiler, installed by `docker/blood/install.sh`. That file is the
-  upstream installer, unmodified (SHA-256 `274a4dcb8b763c0f565110f77aa764f26b1d46dd071cbed569ecf195ede8adb3`). It
+  upstream installer (`tools/install/install.sh` at the tag of the release), unmodified (SHA-256 `29e42b571c5a519500dd65a94a285d20ade25f9a953f78c935f139309b526251`). It
   verifies the downloaded archive before extracting it.
 - The compiler cache lives on the `blood-cache` volume (`BLOOD_CACHE_DIR`). It cannot live in an image layer: renames
   there fail with errno 18.
 - `blood build -o` writes straight to the bind-mounted `build/`, and the files belong to the host user.
-- `--frozen` (locked and offline) fails on a fresh clone with "no workspace store found". Run a plain `blood check`
-  first.
+- `--frozen` (locked and offline) fails on a fresh clone, because the packages are not cached. Run
+  `blood pkg fetch` first.
 - `blood test` exits 2 when no test matches its filter.
 - There is no formatter and no line-coverage tool. The substitutes are `scripts/check-test-siblings.sh` and the
   zero-dead-code rule in `scripts/lint.sh`.
 
 ## Upgrading
 
-Change the version in `Dockerfile` and `server/workspace.blood` together, take the new installer and update its hash
-above, read every release note in between, then run `make toolchain lock gate`.
+1. Read every release note in between, and the `UPGRADE.md` attached to each release.
+2. Work in a worktree with a toolchain image and a cache of its own: the image `aleph-toolchain` serves every checkout.
+3. Change the version in `Dockerfile`, take the new installer and update its hash above, then run `make toolchain`.
+4. In `make shell-blood`, with `BLOOD_TOOLCHAIN=local`: `blood pkg update`, then `blood rewrite --to <new> --from <old>`.
+   Without `--apply` it only lists what each release changed and where Aleph uses it.
+5. Set the version in `server/workspace.blood`, and repair what `blood check` refuses. Then `make lock gate`.
+6. Index the test projects with both versions: the same rows, the history included, in no more time or memory. Sign in
+   with an account that the old version made.
+7. Try the facts on this page again.
+
+Some changes no tool reports, so look for them by hand: the release notes call them "silent".
 
 ## House rules
 
+- `sql.pg` and `http`'s client ask for a `tls.Tls`, and `sql.pg` for a `crypto.Crypto` too. The database gets both from
+  `aleph.store.PgSecurity`, the one place that chooses them. What only talks in plain text gets `tls.Disabled`, which
+  refuses TLS instead of trying it.
 - A runtime trap (index out of bounds, integer overflow, division by zero, a cut UTF-8 character) exits the process with
   code 101 and skips `defer`. For any value that comes from outside, use the recoverable form: `get`, `get_view`,
   `checked_add`, `parse_*`.
@@ -34,7 +49,7 @@ above, read every release note in between, then run `make toolchain lock gate`.
   belongs in the worker.
 - `with_timeout` cannot end a loop that never waits. It cancels, and only a wait notices: 600 ms of arithmetic under a
   100 ms limit runs its 600 ms, and only then does the caller get `std.tasks.Timeout`, the result thrown away (tried
-  on 0.0.23). So the 4 s of a request do not bound work in memory, and nobody else is answered meanwhile. Work whose
+  on 0.0.28). So the 4 s of a request do not bound work in memory, and nobody else is answered meanwhile. Work whose
   size the data decides counts what it does and gives up past a fixed number (`MAX_MAPPING_WORK` in
   `aleph-api/queries/edges.blood`).
 - A layer goes in `provide { ... }` only in `main` or a test. Every other function names the services it `needs`.

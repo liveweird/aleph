@@ -419,7 +419,8 @@ error's name.
 
 The HTTP server refuses some requests itself, before the route and the guard, and answers them as `text/plain` rather
 than a problem: a body over 1 MiB (413), a request head over 8 KiB or 32 header lines (431, or 414 when the target is
-what does not fit) and a malformed request (400). Blood 0.0.23 has no way to change those answers.
+what does not fit) and a malformed request (400). Blood 0.0.28 has no way to change those answers,
+only the limits. A file of the web build whose name starts with a dot is never served.
 
 ## The first administrator
 

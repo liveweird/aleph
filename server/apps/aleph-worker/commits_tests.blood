@@ -22,7 +22,7 @@ const FIRST: str = "the first commit README.md:ADDED:FILE,src/main/kotlin/A.kt:A
 @tag("db")
 test "a job stores the history, and the next one adds only what is new" {
     provide { std.sys.SystemEnv } {
-        provide { std.sys.Host, sql.pg.Open(settings("t_commits")?) } {
+        provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(settings("t_commits")?) } {
             migrated("t_commits")?
             let (root, path) = fresh()?
             let _ = git_in(path, ["checkout", "-q", "-b", "side"])?
@@ -64,7 +64,7 @@ test "a job stores the history, and the next one adds only what is new" {
 @tag("db")
 test "a commit that a rewrite leaves behind is marked, and taken back when it is reached again" {
     provide { std.sys.SystemEnv } {
-        provide { std.sys.Host, sql.pg.Open(settings("t_rewrite")?) } {
+        provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(settings("t_rewrite")?) } {
             migrated("t_rewrite")?
             let (root, path) = fresh()?
             put("${path}/a.txt", "1\n")?
@@ -94,7 +94,7 @@ test "a commit that a rewrite leaves behind is marked, and taken back when it is
 @tag("db")
 test "a marked commit outlives the ten minutes while a commit of an unfinished history descends from it" {
     provide { std.sys.SystemEnv } {
-        provide { std.sys.Host, sql.pg.Open(settings("t_descends")?) } {
+        provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(settings("t_descends")?) } {
             migrated("t_descends")?
             let (root, path) = fresh()?
             put("${path}/a.txt", "1\n")?
@@ -134,7 +134,7 @@ test "a marked commit outlives the ten minutes while a commit of an unfinished h
 @tag("db")
 test "a history that cannot be stored costs no revision, and says why" {
     provide { std.sys.SystemEnv } {
-        provide { std.sys.Host, sql.pg.Open(settings("t_gaps")?) } {
+        provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(settings("t_gaps")?) } {
             migrated("t_gaps")?
             let (root, path) = fresh()?
             put("${path}/a.txt", "1\n")?
@@ -182,7 +182,7 @@ test "a history that cannot be stored costs no revision, and says why" {
 @tag("db")
 test "a job stopped in mid-history keeps the whole commits it stored, and a third attempt leaves history out" {
     provide { std.sys.SystemEnv } {
-        provide { std.sys.Host, sql.pg.Open(settings("t_halfway")?) } {
+        provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(settings("t_halfway")?) } {
             migrated("t_halfway")?
             let (root, path) = fresh()?
             for i in 0..3 {
@@ -217,7 +217,7 @@ test "a job stopped in mid-history keeps the whole commits it stored, and a thir
 @tag("db")
 test "a claim that is lost or cancelled while its commits are written leaves none" {
     provide { std.sys.SystemEnv } {
-        provide { std.sys.Host, sql.pg.Open(settings("t_fenced")?) } {
+        provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(settings("t_fenced")?) } {
             migrated("t_fenced")?
             // Set by a trigger, since it has to happen between the first row and the last.
             sql.exec_script("CREATE TABLE meanwhile (change TEXT); CREATE FUNCTION meddle() RETURNS trigger LANGUAGE plpgsql AS 'DECLARE c TEXT; BEGIN SELECT change INTO c FROM meanwhile; IF c IS NOT NULL THEN EXECUTE c; END IF; RETURN NEW; END'; CREATE TRIGGER meddle AFTER INSERT ON commits FOR EACH ROW EXECUTE FUNCTION meddle()")?
@@ -245,7 +245,7 @@ test "a claim that is lost or cancelled while its commits are written leaves non
 @tag("db")
 test "a job waits for a sweep of its repository, and not for ever" {
     provide { std.sys.SystemEnv } {
-        provide { std.sys.Host, sql.pg.Open(settings("t_waits")?) } {
+        provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(settings("t_waits")?) } {
             migrated("t_waits")?
             let _ = queued("a", 10)?
             let repository = sql"SELECT id FROM repositories".scalar<i64>()?
@@ -257,4 +257,12 @@ test "a job waits for a sweep of its repository, and not for ever" {
             sql.exec_script("DROP SCHEMA t_waits CASCADE")?
         }
     }
+}
+
+test "the summary of a commit is the first line of its message with something in it" {
+    let head = "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor A <a@example.test> 1700000000 +0000\ncommitter A <a@example.test> 1700000000 +0000\n\n"
+    assert git.object.parse_commit(git.ObjectFormat.Sha1, "${head}fix: one\n\nmore\n")?.summary == "fix: one"
+    // Git drops empty lines in front, but not from a message it is told to keep as it is.
+    assert git.object.parse_commit(git.ObjectFormat.Sha1, "${head}\n\nfix: two\n")?.summary == "fix: two"
+    assert git.object.parse_commit(git.ObjectFormat.Sha1, "${head}\n\n")?.summary == ""
 }

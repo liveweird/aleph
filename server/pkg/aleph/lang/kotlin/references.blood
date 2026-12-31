@@ -15,7 +15,7 @@ const MAX_LOCAL_EXTENSIONS: u64 = 16
 const MAX_PATH: u64 = 200
 
 @derive(Copy)
-priv struct Ctx {
+priv struct ReferenceContext {
     scope: u64,
     /// The declaration around what is read; none for the file.
     owner: Option<u64>,
@@ -38,7 +38,7 @@ priv enum Step {
 @derive(Copy)
 priv struct Job {
     node: u64,
-    ctx: Ctx,
+    ctx: ReferenceContext,
     step: Step,
 }
 
@@ -46,7 +46,7 @@ priv fn either_of(first: Option<u64>, second: Option<u64>) -> Option<u64> {
     if first is .Some(_) { first } else { second }
 }
 
-priv fn job(node: u64, ctx: Ctx, step: Step) -> Job { Job { node, ctx, step } }
+priv fn job(node: u64, ctx: ReferenceContext, step: Step) -> Job { Job { node, ctx, step } }
 
 /// What a written type is for.
 priv struct Role {
@@ -140,19 +140,19 @@ priv fn empty_build(nodes: u64, declarations: u64) -> Build {
 
 // --- terms, scopes and locals
 
-priv fn new_term(mut b: Build, sort: aleph.core.TermSort, ctx: Ctx) -> u64 {
+priv fn new_term(mut b: Build, sort: aleph.core.TermSort, ctx: ReferenceContext) -> u64 {
     b.terms.push(aleph.core.Term.empty(sort, ctx.scope))
     b.terms.len() - 1
 }
 
-priv fn named_term(mut b: Build, sort: aleph.core.TermSort, name: str, of: Option<u64>, ctx: Ctx) -> u64 {
+priv fn named_term(mut b: Build, sort: aleph.core.TermSort, name: str, of: Option<u64>, ctx: ReferenceContext) -> u64 {
     let at = new_term(mut b, sort, ctx)
     b.terms[at].name = name.clone()
     b.terms[at].of = of
     at
 }
 
-priv fn typed_term(mut b: Build, type_ref: Option<u64>, ctx: Ctx) -> u64 {
+priv fn typed_term(mut b: Build, type_ref: Option<u64>, ctx: ReferenceContext) -> u64 {
     let at = new_term(mut b, if type_ref is .Some(_) { aleph.core.TermSort.Typed } else { .Unknown }, ctx)
     b.terms[at].type_ref = type_ref
     at
@@ -190,7 +190,7 @@ priv fn only_index(unit: Unit, b: Build, parts: Vec<u64>) -> Option<u64> {
     if b.terms[term].sort is .Name | .Member { .Some(term) } else { .None }
 }
 
-priv fn value_of(mut b: Build, node: Option<u64>, ctx: Ctx) -> u64 {
+priv fn value_of(mut b: Build, node: Option<u64>, ctx: ReferenceContext) -> u64 {
     if node is .Some(n) {
         if term_at(b, n) is .Some(t) { return t }
     }
@@ -212,7 +212,7 @@ priv fn bind(mut b: Build, name: str, term: u64, ctor_of: Option<u64>, function:
 priv fn declare_local(mut b: Build, name: str, term: u64) { bind(mut b, name, term, .None, .None, false) }
 
 /// The local a name means here.
-priv fn local_named(b: Build, name: str, ctx: Ctx) -> Option<u64> {
+priv fn local_named(b: Build, name: str, ctx: ReferenceContext) -> Option<u64> {
     let at = b.bound.get_cloned(name)
     loop {
         let .Some(i) = at else { return .None }
@@ -287,7 +287,7 @@ priv fn across_kind_of(use_as: aleph.core.Use) -> str {
 }
 
 priv fn refer(
-    unit: Unit, mut b: Build, node: u64, ctx: Ctx, use_as: aleph.core.Use, name: str, term: Option<u64>,
+    unit: Unit, mut b: Build, node: u64, ctx: ReferenceContext, use_as: aleph.core.Use, name: str, term: Option<u64>,
 ) {
     if name == "" { return }
     let kinds = kinds_of(use_as)
@@ -298,26 +298,26 @@ priv fn refer(
     })
 }
 
-priv fn refer_value(unit: Unit, mut b: Build, node: u64, ctx: Ctx, name: str, term: u64) {
+priv fn refer_value(unit: Unit, mut b: Build, node: u64, ctx: ReferenceContext, name: str, term: u64) {
     refer(unit, mut b, node, ctx, .Value, name, .Some(term))
 }
 
-priv fn refer_call(unit: Unit, mut b: Build, node: u64, ctx: Ctx, name: str, term: u64) {
+priv fn refer_call(unit: Unit, mut b: Build, node: u64, ctx: ReferenceContext, name: str, term: u64) {
     refer(unit, mut b, node, ctx, .Call, name, .Some(term))
 }
 
-priv fn refer_callable(unit: Unit, mut b: Build, node: u64, ctx: Ctx, name: str, term: u64) {
+priv fn refer_callable(unit: Unit, mut b: Build, node: u64, ctx: ReferenceContext, name: str, term: u64) {
     refer(unit, mut b, node, ctx, .CallableRef, name, .Some(term))
 }
 
 /// A write, or with `update` a read and a write.
-priv fn refer_write(unit: Unit, mut b: Build, node: u64, ctx: Ctx, name: str, term: u64, update: bool) {
+priv fn refer_write(unit: Unit, mut b: Build, node: u64, ctx: ReferenceContext, name: str, term: u64, update: bool) {
     let use_as: aleph.core.Use = if update { .Update } else { .Write }
     refer(unit, mut b, node, ctx, use_as, name, .Some(term))
 }
 
 /// A name standing alone where a value is read: a local has its term, anything else is a reference.
-priv fn read_name(unit: Unit, mut b: Build, node: u64, ctx: Ctx, name: str) {
+priv fn read_name(unit: Unit, mut b: Build, node: u64, ctx: ReferenceContext, name: str) {
     // `"$this"` is the only place where the word reads as a name.
     if name == "this" { return }
     if local_named(b, name, ctx) is .Some(i) {
@@ -337,20 +337,20 @@ priv fn read_name(unit: Unit, mut b: Build, node: u64, ctx: Ctx, name: str) {
 
 /// The language gives a name the narrower type that a test, a cast or an assignment shows, which is
 /// followed only right after `is`. Elsewhere in the body the written type is a guess.
-priv fn local_value(mut b: Build, i: u64, name: str, node: u64, ctx: Ctx) -> u64 {
+priv fn local_value(mut b: Build, i: u64, name: str, node: u64, ctx: ReferenceContext) -> u64 {
     let term = b.locals[i].term
     if b.locals[i].tested { return term }
     if b.locals[i].assigned { return doubted(mut b, .Some(term), ctx) ?? term }
     cast_value(mut b, name, term, node, ctx)
 }
 
-priv fn cast_value(mut b: Build, name: str, term: u64, node: u64, ctx: Ctx) -> u64 {
+priv fn cast_value(mut b: Build, name: str, term: u64, node: u64, ctx: ReferenceContext) -> u64 {
     if !is_cast(b, name, node, ctx) { return term }
     doubted(mut b, .Some(term), ctx) ?? term
 }
 
 /// Whether the name or path is tested or cast above the node, within the body around.
-priv fn is_cast(b: Build, name: str, node: u64, ctx: Ctx) -> bool {
+priv fn is_cast(b: Build, name: str, node: u64, ctx: ReferenceContext) -> bool {
     let .Some(place) = b.cast_names.get_cloned(name) else { return false }
     let from: u64 = 0
     if ctx.owner is .Some(owner) { from = b.bodies.get_cloned(owner) ?? 0 }
@@ -528,7 +528,7 @@ priv fn inner_types(unit: Unit, node: u64) -> Vec<u64> {
     out
 }
 
-priv fn make_type(mut b: Build, sort: aleph.core.TypeSort, ctx: Ctx) -> u64 {
+priv fn make_type(mut b: Build, sort: aleph.core.TypeSort, ctx: ReferenceContext) -> u64 {
     b.types.push(aleph.core.TypeRef {
         sort, name: [], arguments: [], receiver: .None, result: .None, scope: ctx.scope,
     })
@@ -536,7 +536,7 @@ priv fn make_type(mut b: Build, sort: aleph.core.TypeSort, ctx: Ctx) -> u64 {
 }
 
 /// The type arguments of a type, each in its place: `*` is one of no known type.
-priv fn argument_types(unit: Unit, mut b: Build, node: u64, ctx: Ctx) -> Vec<u64> {
+priv fn argument_types(unit: Unit, mut b: Build, node: u64, ctx: ReferenceContext) -> Vec<u64> {
     let out: Vec<u64> = []
     let list: Option<u64> = .None
     for c in unit.children(node) {
@@ -552,7 +552,7 @@ priv fn argument_types(unit: Unit, mut b: Build, node: u64, ctx: Ctx) -> Vec<u64
 }
 
 /// The function type at the node, from the types built inside it.
-priv fn function_type(unit: Unit, mut b: Build, node: u64, ctx: Ctx) -> u64 {
+priv fn function_type(unit: Unit, mut b: Build, node: u64, ctx: ReferenceContext) -> u64 {
     let at = make_type(mut b, .Function, ctx)
     let after_parameters = false
     for c in unit.children(node) {
@@ -577,7 +577,7 @@ priv fn function_type(unit: Unit, mut b: Build, node: u64, ctx: Ctx) -> u64 {
 
 /// Reads the written type at `root` once: one `TypeRef` for each name in it, each with its
 /// reference. The outer name has the role, those inside are any other use of a type.
-priv fn build_type(unit: Unit, mut b: Build, root: u64, role: Role, ctx: Ctx) -> Option<u64> {
+priv fn build_type(unit: Unit, mut b: Build, root: u64, role: Role, ctx: ReferenceContext) -> Option<u64> {
     if type_at(b, root) is .Some(found) { return .Some(found) }
     let stack: Vec<TypeJob> = [TypeJob { node: root, expanded: false, outer: true }]
     while stack.len() > 0 {
@@ -633,7 +633,7 @@ priv fn build_type(unit: Unit, mut b: Build, root: u64, role: Role, ctx: Ctx) ->
 }
 
 /// The written type after the `:` among the children of the node, read with the role.
-priv fn type_after(unit: Unit, mut b: Build, node: u64, role: Role, ctx: Ctx) -> Option<u64> {
+priv fn type_after(unit: Unit, mut b: Build, node: u64, role: Role, ctx: ReferenceContext) -> Option<u64> {
     let colon = false
     for c in unit.children(node) {
         if unit.node(c) == .Colon {
@@ -645,7 +645,7 @@ priv fn type_after(unit: Unit, mut b: Build, node: u64, role: Role, ctx: Ctx) ->
     .None
 }
 
-priv fn receiver_type(unit: Unit, mut b: Build, node: u64, ctx: Ctx) -> Option<u64> {
+priv fn receiver_type(unit: Unit, mut b: Build, node: u64, ctx: ReferenceContext) -> Option<u64> {
     for c in unit.children(node) {
         if unit.node(c) != .ReceiverType { continue }
         for t in unit.children(c) {
@@ -657,7 +657,7 @@ priv fn receiver_type(unit: Unit, mut b: Build, node: u64, ctx: Ctx) -> Option<u
     .None
 }
 
-priv fn annotation_types(unit: Unit, mut b: Build, node: u64, ctx: Ctx) {
+priv fn annotation_types(unit: Unit, mut b: Build, node: u64, ctx: ReferenceContext) {
     for c in unit.children(node) {
         let named: Option<u64> = if unit.node(c) == .ConstructorInvocation { unit.written_type(c) } else { .Some(c) }
         if named is .Some(t) {
@@ -704,7 +704,7 @@ priv fn note_parameters(unit: Unit, mut b: Build) {
 // --- the walk
 
 /// Jobs that enter the nodes in the order given.
-priv fn push_all(nodes: [u64], ctx: Ctx, mut stack: Vec<Job>) {
+priv fn push_all(nodes: [u64], ctx: ReferenceContext, mut stack: Vec<Job>) {
     let at = nodes.len()
     while at > 0 {
         at -= 1
@@ -721,7 +721,7 @@ priv fn push_jobs(jobs: [Job], mut stack: Vec<Job>) {
     }
 }
 
-priv fn restoring(mut b: Build, ctx: Ctx) -> Job {
+priv fn restoring(mut b: Build, ctx: ReferenceContext) -> Job {
     b.marks.push((b.locals.len(), b.type_names.len()))
     job(0, ctx, .Restore)
 }
@@ -741,7 +741,7 @@ pub fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: ale
             line: facts.imports[i].line,
         })
     }
-    let top = Ctx { scope: 0, owner: .None, in_body: false, initializing: .None }
+    let top = ReferenceContext { scope: 0, owner: .None, in_body: false, initializing: .None }
     let stack: Vec<Job> = []
     if unit.len() > 0 { stack.push(job(0, top, .Enter)) }
     while stack.len() > 0 {
@@ -763,19 +763,19 @@ pub fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: ale
 }
 
 /// Enters the children, then leaves the node.
-priv fn through(unit: Unit, node: u64, ctx: Ctx, mut stack: Vec<Job>) {
+priv fn through(unit: Unit, node: u64, ctx: ReferenceContext, mut stack: Vec<Job>) {
     stack.push(job(node, ctx, .Leave))
     push_all(unit.children(node), ctx, mut stack)
 }
 
 /// The same with locals of the node's own.
-priv fn framed(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+priv fn framed(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>) {
     stack.push(restoring(mut b, ctx))
     through(unit, node, ctx, mut stack)
 }
 
 priv fn enter(
-    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>,
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>,
 ) {
     let sort = unit.node(node)
     if is_written_type(sort) {
@@ -802,7 +802,7 @@ priv fn enter(
         },
         .Initializer => {
             let declared = nodes.get_cloned(node)
-            let inside = Ctx {
+            let inside = ReferenceContext {
                 scope: new_scope(mut b, ctx.scope, declared, .None), owner: either_of(declared, ctx.owner), in_body: true,
                 initializing: ctx.owner,
             }
@@ -890,7 +890,7 @@ priv fn enter(
     }
 }
 
-priv fn literal(mut b: Build, node: u64, type_name: str, ctx: Ctx) {
+priv fn literal(mut b: Build, node: u64, type_name: str, ctx: ReferenceContext) {
     let term = named_term(mut b, .Literal, type_name, .None, ctx)
     hold(mut b, node, term)
 }
@@ -971,7 +971,7 @@ priv fn declare_type_parameters(unit: Unit, mut b: Build, node: u64) {
 
 /// A class, interface, object, anonymous object or enum entry.
 priv fn enter_type(
-    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>,
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>,
 ) {
     let .Some(declared) = nodes.get_cloned(node) else {
         through(unit, node, ctx, mut stack)
@@ -998,14 +998,14 @@ priv fn enter_type(
         b.terms[term].declaration = .Some(declared)
         hold(mut b, node, term)
     }
-    let outside = Ctx { scope: ctx.scope, owner: .Some(declared), in_body: ctx.in_body, initializing: .None }
-    let header = Ctx { scope, owner: .Some(declared), in_body: false, initializing: .None }
+    let outside = ReferenceContext { scope: ctx.scope, owner: .Some(declared), in_body: ctx.in_body, initializing: .None }
+    let header = ReferenceContext { scope, owner: .Some(declared), in_body: false, initializing: .None }
     // What is passed to a supertype sees the class, whose supertypes are named outside it.
-    let setting_up = Ctx { scope, owner: .Some(declared), in_body: true, initializing: .Some(declared) }
+    let setting_up = ReferenceContext { scope, owner: .Some(declared), in_body: true, initializing: .Some(declared) }
     // Constructor parameters that are no properties can be read while the class is set up.
     if unit.child(node, .PrimaryConstructor) is .Some(constructor) {
         let owner = nodes.get_cloned(constructor) ?? declared
-        let inside = Ctx { scope, owner: .Some(owner), in_body: true, initializing: .Some(declared) }
+        let inside = ReferenceContext { scope, owner: .Some(owner), in_body: true, initializing: .Some(declared) }
         for p in unit.children(constructor) {
             if unit.node(p) != .ClassParameter || unit.child(p, .BindingKind) is .Some(_) { continue }
             let written = type_after(unit, mut b, p, role_of("kotlin.parameter_type"), inside)
@@ -1029,10 +1029,10 @@ priv fn enter_type(
 }
 
 /// One supertype of the class that owns the context, with what is passed to it.
-priv fn read_delegation(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+priv fn read_delegation(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>) {
     let .Some(declared) = ctx.owner else { return }
     let contract = b.shapes[declared].is_contract
-    let outer = Ctx { scope: b.scopes[ctx.scope].parent ?? 0, owner: ctx.owner, in_body: false, initializing: .None }
+    let outer = ReferenceContext { scope: b.scopes[ctx.scope].parent ?? 0, owner: ctx.owner, in_body: false, initializing: .None }
     for c in unit.children(node) {
         let sort = unit.node(c)
         let written: Option<u64> = if sort is .ConstructorInvocation | .ExplicitDelegation {
@@ -1061,13 +1061,13 @@ priv fn read_delegation(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack
 }
 
 priv fn enter_alias(
-    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>,
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>,
 ) {
     let .Some(declared) = nodes.get_cloned(node) else { return }
     let frame = restoring(mut b, ctx)
     declare_type_parameters(unit, mut b, node)
     let scope = new_scope(mut b, ctx.scope, .Some(declared), .None)
-    let inside = Ctx { scope, owner: .Some(declared), in_body: false, initializing: .None }
+    let inside = ReferenceContext { scope, owner: .Some(declared), in_body: false, initializing: .None }
     b.shapes[declared].scope = .Some(scope)
     b.shapes[declared].is_alias = true
     if unit.written_type(node) is .Some(t) {
@@ -1083,7 +1083,7 @@ priv fn enter_alias(
 
 /// One parameter of a constructor or function: its type, its shape and the local it binds.
 priv fn read_parameter(
-    unit: Unit, mut b: Build, node: u64, ctx: Ctx, declared: u64, variadic: bool, mut jobs: Vec<Job>,
+    unit: Unit, mut b: Build, node: u64, ctx: ReferenceContext, declared: u64, variadic: bool, mut jobs: Vec<Job>,
 ) {
     let name = unit.name_in(node, .SimpleIdentifier)
     let written = type_after(unit, mut b, node, role_of("kotlin.parameter_type"), ctx)
@@ -1095,7 +1095,7 @@ priv fn read_parameter(
 }
 
 /// A parameter that takes any number of values is an array of them inside.
-priv fn variadic_term(mut b: Build, element: Option<u64>, ctx: Ctx) -> u64 {
+priv fn variadic_term(mut b: Build, element: Option<u64>, ctx: ReferenceContext) -> u64 {
     let array = make_type(mut b, .Named, ctx)
     b.types[array].name = ["kotlin", "Array"]
     if element is .Some(e) { b.types[array].arguments.push(e) }
@@ -1110,7 +1110,7 @@ priv fn is_vararg(unit: Unit, modifiers: u64) -> bool {
 }
 
 /// The parameters of a list, with the modifiers and the default that stand around each.
-priv fn read_parameters(unit: Unit, mut b: Build, list: u64, ctx: Ctx, declared: u64, mut jobs: Vec<Job>) {
+priv fn read_parameters(unit: Unit, mut b: Build, list: u64, ctx: ReferenceContext, declared: u64, mut jobs: Vec<Job>) {
     let variadic = false
     for c in unit.children(list) {
         let sort = unit.node(c)
@@ -1135,7 +1135,7 @@ priv fn read_parameters(unit: Unit, mut b: Build, list: u64, ctx: Ctx, declared:
 }
 
 priv fn enter_constructor(
-    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>,
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>,
 ) {
     let .Some(declared) = nodes.get_cloned(node) else {
         through(unit, node, ctx, mut stack)
@@ -1144,7 +1144,7 @@ priv fn enter_constructor(
     let around = ctx.scope
     let class_of = b.scopes[around].declaration
     let scope = new_scope(mut b, around, .Some(declared), .None)
-    let inside = Ctx { scope, owner: .Some(declared), in_body: true, initializing: class_of }
+    let inside = ReferenceContext { scope, owner: .Some(declared), in_body: true, initializing: class_of }
     b.shapes[declared].scope = .Some(scope)
     b.shapes[declared].is_primary = unit.node(node) == .PrimaryConstructor
     let frame = restoring(mut b, ctx)
@@ -1172,13 +1172,13 @@ priv fn enter_constructor(
 
 /// A constructor parameter; with `val` or `var` also a property, which then owns the type.
 priv fn read_class_parameter(
-    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, constructor: u64, mut b: Build, mut jobs: Vec<Job>,
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: ReferenceContext, constructor: u64, mut b: Build, mut jobs: Vec<Job>,
 ) {
     let name = unit.name_in(node, .SimpleIdentifier)
     let property: Option<u64> = if unit.child(node, .BindingKind) is .Some(_) { nodes.get_cloned(node) } else { .None }
     let owner = property ?? constructor
     let role = role_of(if property is .Some(_) { "kotlin.property_type" } else { "kotlin.parameter_type" })
-    let own = Ctx { scope: ctx.scope, owner: .Some(owner), in_body: true, initializing: ctx.initializing }
+    let own = ReferenceContext { scope: ctx.scope, owner: .Some(owner), in_body: true, initializing: ctx.initializing }
     let written = type_after(unit, mut b, node, role, own)
     let variadic = false
     if unit.child(node, .Modifiers) is .Some(m) {
@@ -1196,7 +1196,7 @@ priv fn read_class_parameter(
 }
 
 priv fn enter_function(
-    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>,
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>,
 ) {
     let .Some(declared) = nodes.get_cloned(node) else {
         through(unit, node, ctx, mut stack)
@@ -1211,8 +1211,8 @@ priv fn enter_function(
     let frame = restoring(mut b, ctx)
     declare_type_parameters(unit, mut b, node)
     let scope = new_scope(mut b, ctx.scope, .Some(declared), .None)
-    let inside = Ctx { scope, owner: .Some(declared), in_body: false, initializing: .None }
-    let body = Ctx { scope, owner: .Some(declared), in_body: true, initializing: .None }
+    let inside = ReferenceContext { scope, owner: .Some(declared), in_body: false, initializing: .None }
+    let body = ReferenceContext { scope, owner: .Some(declared), in_body: true, initializing: .None }
     // A local function keeps what the body around it tests.
     if !ctx.in_body { b.bodies.insert(declared, node) }
     b.shapes[declared].scope = .Some(scope)
@@ -1240,7 +1240,7 @@ priv fn enter_function(
 }
 
 priv fn enter_property(
-    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>,
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>,
 ) {
     let declared = nodes.get_cloned(node)
     let jobs: Vec<Job> = []
@@ -1250,13 +1250,13 @@ priv fn enter_property(
         if unit.child(node, .TypeParameters) is .Some(_) { b.generics.insert(first, node) }
         let scope = new_scope(mut b, ctx.scope, .Some(first), .None)
         let class_of = b.scopes[ctx.scope].declaration
-        let inside = Ctx { scope, owner: .Some(first), in_body: false, initializing: class_of }
-        let value = Ctx { scope, owner: .Some(first), in_body: true, initializing: class_of }
+        let inside = ReferenceContext { scope, owner: .Some(first), in_body: false, initializing: class_of }
+        let value = ReferenceContext { scope, owner: .Some(first), in_body: true, initializing: class_of }
         b.shapes[first].receiver = receiver_type(unit, mut b, node, inside)
         let at = first
         for variable in variables_of(unit, node) {
             if unit.name_in(variable, .SimpleIdentifier) == "" || at >= b.shapes.len() { continue }
-            let own = Ctx { scope, owner: .Some(at), in_body: false, initializing: class_of }
+            let own = ReferenceContext { scope, owner: .Some(at), in_body: false, initializing: class_of }
             b.shapes[at].result = type_after(unit, mut b, variable, role_of("kotlin.property_type"), own)
             b.shapes[at].scope = .Some(scope)
             at += 1
@@ -1316,7 +1316,7 @@ priv fn property_term(unit: Unit, b: Build, node: u64) -> Option<u64> {
     .None
 }
 
-priv fn leave_property(unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build) {
+priv fn leave_property(unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: ReferenceContext, mut b: Build) {
     let term = property_term(unit, b, node)
     if nodes.get_cloned(node) is .Some(first) {
         // A getter on the line of the property has been read by now. What it told stays, unless the
@@ -1363,12 +1363,12 @@ priv fn closed(unit: Unit, node: u64) -> bool {
 }
 
 priv fn enter_accessor(
-    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>,
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>,
 ) {
     let declared = nodes.get_cloned(node)
     let owner = either_of(declared, ctx.owner)
     let scope = new_scope(mut b, ctx.scope, owner, .None)
-    let inside = Ctx { scope, owner, in_body: true, initializing: .None }
+    let inside = ReferenceContext { scope, owner, in_body: true, initializing: .None }
     let frame = restoring(mut b, ctx)
     // One written further down is read after its property, whose type parameters are gone by then.
     if declared is .Some(p) {
@@ -1404,7 +1404,7 @@ priv fn expression_body(unit: Unit, b: Build, node: u64) -> Option<u64> {
 
 /// The parameters of a lambda or a loop, each bound to what `whole` gives at its place.
 priv fn bind_variable(
-    unit: Unit, mut b: Build, variable: u64, ctx: Ctx, whole: u64,
+    unit: Unit, mut b: Build, variable: u64, ctx: ReferenceContext, whole: u64,
 ) {
     let name = unit.name_in(variable, .SimpleIdentifier)
     let written = type_after(unit, mut b, variable, role_of("kotlin.uses_type"), ctx)
@@ -1412,7 +1412,7 @@ priv fn bind_variable(
     declare_local(mut b, name, term)
 }
 
-priv fn bind_apart(unit: Unit, mut b: Build, list: u64, ctx: Ctx, whole: u64) {
+priv fn bind_apart(unit: Unit, mut b: Build, list: u64, ctx: ReferenceContext, whole: u64) {
     let position: u64 = 0
     for variable in unit.children(list) {
         if unit.node(variable) != .VariableDeclaration { continue }
@@ -1423,7 +1423,7 @@ priv fn bind_apart(unit: Unit, mut b: Build, list: u64, ctx: Ctx, whole: u64) {
     }
 }
 
-priv fn parameter_term(mut b: Build, call: Option<u64>, position: u64, argument: Option<u64>, ctx: Ctx) -> u64 {
+priv fn parameter_term(mut b: Build, call: Option<u64>, position: u64, argument: Option<u64>, ctx: ReferenceContext) -> u64 {
     let term = new_term(mut b, if call is .Some(_) { aleph.core.TermSort.Parameter } else { .Unknown }, ctx)
     b.terms[term].of = call
     b.terms[term].position = position
@@ -1431,7 +1431,7 @@ priv fn parameter_term(mut b: Build, call: Option<u64>, position: u64, argument:
     term
 }
 
-priv fn enter_lambda(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+priv fn enter_lambda(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>) {
     let frame = restoring(mut b, ctx)
     let place = b.lambdas.get_cloned(node)
     let call: Option<u64> = if place is .Some(p) { .Some(p.0) } else { .None }
@@ -1445,7 +1445,7 @@ priv fn enter_lambda(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: V
         b.terms[receiver].name = named.clone()
         scope = new_scope(mut b, ctx.scope, .None, .Some(receiver))
     }
-    let inside = Ctx { scope, owner: ctx.owner, in_body: true, initializing: ctx.initializing }
+    let inside = ReferenceContext { scope, owner: ctx.owner, in_body: true, initializing: ctx.initializing }
     if unit.child(node, .LambdaParameters) is .Some(list) {
         let arity: u64 = 0
         for c in unit.children(list) {
@@ -1481,9 +1481,9 @@ priv fn enter_lambda(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: V
     push_jobs(jobs, mut stack)
 }
 
-priv fn enter_anonymous(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+priv fn enter_anonymous(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>) {
     let frame = restoring(mut b, ctx)
-    let inside = Ctx { scope: ctx.scope, owner: ctx.owner, in_body: true, initializing: ctx.initializing }
+    let inside = ReferenceContext { scope: ctx.scope, owner: ctx.owner, in_body: true, initializing: ctx.initializing }
     let jobs: Vec<Job> = []
     for c in unit.children(node) {
         if unit.node(c) != .FunctionParameters {
@@ -1539,7 +1539,7 @@ priv fn trailing_lambda(unit: Unit, call: u64) -> Option<u64> {
     lambda_at(unit, written)
 }
 
-priv fn enter_call(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+priv fn enter_call(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>) {
     let term = new_term(mut b, .Call, ctx)
     hold(mut b, node, term)
     if asserted(unit, node) is .Some(value) {
@@ -1560,7 +1560,7 @@ priv fn enter_call(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec
     through(unit, node, ctx, mut stack)
 }
 
-priv fn call_shape(unit: Unit, mut b: Build, node: u64, ctx: Ctx) -> aleph.core.CallShape {
+priv fn call_shape(unit: Unit, mut b: Build, node: u64, ctx: ReferenceContext) -> aleph.core.CallShape {
     let shape = aleph.core.CallShape {
         count: 0, named: [], has_lambda: false, type_arguments: [], first: .None, result: .None,
     }
@@ -1618,7 +1618,7 @@ priv fn navigated(unit: Unit, node: u64) -> Option<Navigated> {
     .Some(Navigated { receiver, name, is_reference })
 }
 
-priv fn leave_call(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
+priv fn leave_call(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
     let .Some(term) = term_at(b, node) else { return }
     let shape = call_shape(unit, mut b, node, ctx)
     b.terms[term].call = .Some(shape)
@@ -1659,7 +1659,7 @@ priv fn leave_call(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
     b.terms[term].of = .Some(invoked)
 }
 
-priv fn leave_navigation(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
+priv fn leave_navigation(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
     if is_taken(b, node) { return }
     let .Some(found) = navigated(unit, node) else { return }
     let receiver = value_of(mut b, found.receiver, ctx)
@@ -1676,7 +1676,7 @@ priv fn leave_navigation(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
 }
 
 /// `::name`, `Type::name`, `value::name` and `Type::class`.
-priv fn leave_callable_reference(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
+priv fn leave_callable_reference(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
     let left: Option<u64> = .None
     let right: Option<u64> = .None
     let colons = false
@@ -1734,7 +1734,7 @@ priv fn leave_callable_reference(unit: Unit, node: u64, ctx: Ctx, mut b: Build) 
 }
 
 /// What an assignment or `++` writes, as a reference; a local and an item of something are none.
-priv fn write_target(unit: Unit, target: u64, ctx: Ctx, update: bool, mut b: Build) {
+priv fn write_target(unit: Unit, target: u64, ctx: ReferenceContext, update: bool, mut b: Build) {
     let at = target
     while unit.node(at) == .Assignable && parts_of(unit, at).len() == 1 { at = parts_of(unit, at)[0] }
     if unit.node(at) == .SimpleIdentifier {
@@ -1762,7 +1762,7 @@ priv fn write_target(unit: Unit, target: u64, ctx: Ctx, update: bool, mut b: Bui
     refer_write(unit, mut b, named, ctx, name, term, update)
 }
 
-priv fn enter_if(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+priv fn enter_if(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>) {
     let condition: Option<u64> = .None
     let then: Option<u64> = .None
     let otherwise: Option<u64> = .None
@@ -1787,7 +1787,7 @@ priv fn enter_if(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<J
     push_jobs(jobs, mut stack)
 }
 
-priv fn enter_for(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+priv fn enter_for(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>) {
     let frame = restoring(mut b, ctx)
     let jobs: Vec<Job> = []
     let in_seen = false
@@ -1820,7 +1820,7 @@ priv fn walked(unit: Unit, node: u64) -> Option<u64> {
     .None
 }
 
-priv fn enter_entry(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+priv fn enter_entry(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>) {
     let jobs: Vec<Job> = []
     let frame = restoring(mut b, ctx)
     for c in unit.children(node) {
@@ -1831,7 +1831,7 @@ priv fn enter_entry(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Ve
     push_jobs(jobs, mut stack)
 }
 
-priv fn enter_catch(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+priv fn enter_catch(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>) {
     let frame = restoring(mut b, ctx)
     let name = unit.child(node, .SimpleIdentifier)
     if name is .Some(n) {
@@ -1848,13 +1848,13 @@ priv fn enter_catch(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Ve
 
 /// `this is T` or `this as T` gives the receiver a second type where the language can tell, which is
 /// not followed: nothing is certain about the implicit receivers of the function then.
-priv fn doubt_cast_this(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
+priv fn doubt_cast_this(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
     let parts = parts_of(unit, node)
     if parts.len() > 0 && unit.node(parts[0]) == .ThisExpression { doubt_receiver(mut b, ctx) }
 }
 
 /// Gives the scope a receiver that nothing shows.
-priv fn doubt_receiver(mut b: Build, ctx: Ctx) {
+priv fn doubt_receiver(mut b: Build, ctx: ReferenceContext) {
     if ctx.scope >= b.scopes.len() { return }
     let unknown = new_term(mut b, .Unknown, ctx)
     b.scopes[ctx.scope].receiver = .Some(unknown)
@@ -1882,7 +1882,7 @@ priv fn first_of(unit: Unit, condition: u64, mut b: Build) -> u64 {
 }
 
 /// `x is T`: inside what follows, `x` is a `T` as well as what it was.
-priv fn narrow(unit: Unit, condition: u64, ctx: Ctx, mut b: Build) {
+priv fn narrow(unit: Unit, condition: u64, ctx: ReferenceContext, mut b: Build) {
     let check = first_of(unit, condition, mut b)
     if unit.node(check) != .Check { return }
     let children = unit.children(check)
@@ -1891,7 +1891,7 @@ priv fn narrow(unit: Unit, condition: u64, ctx: Ctx, mut b: Build) {
     if type_at_child(unit, b, check) is .Some(written) { narrow_name(mut b, name, written, ctx) }
 }
 
-priv fn narrow_name(mut b: Build, name: str, written: u64, ctx: Ctx) {
+priv fn narrow_name(mut b: Build, name: str, written: u64, ctx: ReferenceContext) {
     let term = typed_term(mut b, .Some(written), ctx)
     // A local stays one; any other name still is a reference.
     let narrowed = if local_named(b, name, ctx) is .Some(i) { b.locals[i].narrowed } else { true }
@@ -1899,7 +1899,7 @@ priv fn narrow_name(mut b: Build, name: str, written: u64, ctx: Ctx) {
     if name != "" && name != "_" { b.locals[b.locals.len() - 1].tested = true }
 }
 
-priv fn bind_between(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
+priv fn bind_between(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
     match unit.node(node) {
         .Conjunction => {
             let parts = parts_of(unit, node)
@@ -1951,7 +1951,7 @@ priv fn last_value(unit: Unit, b: Build, node: u64) -> Option<u64> {
     term_at(b, parts[parts.len() - 1])
 }
 
-priv fn either(mut b: Build, first: Option<u64>, second: Option<u64>, ctx: Ctx) -> Option<u64> {
+priv fn either(mut b: Build, first: Option<u64>, second: Option<u64>, ctx: ReferenceContext) -> Option<u64> {
     let .Some(a) = first else { return second }
     let .Some(other) = second else { return first }
     let term = named_term(mut b, .Either, "", .Some(a), ctx)
@@ -1961,7 +1961,7 @@ priv fn either(mut b: Build, first: Option<u64>, second: Option<u64>, ctx: Ctx) 
 
 /// What `a + b` and the like give. Only of literals is it known: an operator of a type may give
 /// anything, so elsewhere the type of the first is a guess.
-priv fn operated(unit: Unit, mut b: Build, parts: Vec<u64>, ctx: Ctx) -> Option<u64> {
+priv fn operated(unit: Unit, mut b: Build, parts: Vec<u64>, ctx: ReferenceContext) -> Option<u64> {
     let first = term_at(b, parts[0])
     if unit.node(parts[0]) == .Text { return first }
     // Literals of one sort give that sort; of two, the wider one, and two characters give a number.
@@ -1975,14 +1975,14 @@ priv fn operated(unit: Unit, mut b: Build, parts: Vec<u64>, ctx: Ctx) -> Option<
 }
 
 /// A type that is likely and not sure.
-priv fn doubted(mut b: Build, likely: Option<u64>, ctx: Ctx) -> Option<u64> {
+priv fn doubted(mut b: Build, likely: Option<u64>, ctx: ReferenceContext) -> Option<u64> {
     let unknown = new_term(mut b, .Unknown, ctx)
     either(mut b, likely, .Some(unknown), ctx)
 }
 
 /// What an expression with something before it gives: `-a` and `!a` are calls of an operator, but
 /// for literals, and an annotation or a label changes nothing.
-priv fn prefixed(unit: Unit, mut b: Build, node: u64, operand: u64, ctx: Ctx) -> Option<u64> {
+priv fn prefixed(unit: Unit, mut b: Build, node: u64, operand: u64, ctx: ReferenceContext) -> Option<u64> {
     let value = term_at(b, operand)
     if unit.node(operand) is .Number | .LongNumber | .RealNumber | .Truth { return value }
     for c in unit.children(node) {
@@ -1996,7 +1996,7 @@ priv fn prefixed(unit: Unit, mut b: Build, node: u64, operand: u64, ctx: Ctx) ->
 /// What one of the ways a value can come from gives: its term, or one that shows nothing where the
 /// text of the branch cannot be told. None where the branch gives no value at all, as a `return`,
 /// or only `null`.
-priv fn branch(unit: Unit, mut b: Build, node: u64, ctx: Ctx) -> Option<u64> {
+priv fn branch(unit: Unit, mut b: Build, node: u64, ctx: ReferenceContext) -> Option<u64> {
     if term_at(b, node) is .Some(found) { return .Some(found) }
     let at = node
     while unit.node(at) is .ControlBody | .Statements {
@@ -2011,7 +2011,7 @@ priv fn branch(unit: Unit, mut b: Build, node: u64, ctx: Ctx) -> Option<u64> {
 }
 
 /// The one of any number of ways, paired so that the depth grows with the logarithm of their number.
-priv fn one_of(mut b: Build, move values: Vec<u64>, ctx: Ctx) -> Option<u64> {
+priv fn one_of(mut b: Build, move values: Vec<u64>, ctx: ReferenceContext) -> Option<u64> {
     while values.len() > 1 {
         let next: Vec<u64> = []
         let i: u64 = 0
@@ -2032,7 +2032,7 @@ priv fn pass(mut b: Build, node: u64, value: Option<u64>) {
     if value is .Some(t) { hold(mut b, node, t) }
 }
 
-priv fn leave(unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build) {
+priv fn leave(unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: ReferenceContext, mut b: Build) {
     match unit.node(node) {
         .CallExpression => leave_call(unit, node, ctx, mut b),
         .Navigation => leave_navigation(unit, node, ctx, mut b),

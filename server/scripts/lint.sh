@@ -1,6 +1,6 @@
 #!/bin/sh
 # Fails on any lint finding or dead definition. The output is checked as well as the exit code,
-# because Blood 0.0.23 does not document which findings change the exit code.
+# because `blood lint` succeeds when all it found is advice.
 set -eu
 sh scripts/check-core-neutral_test.sh
 sh scripts/check-core-neutral.sh

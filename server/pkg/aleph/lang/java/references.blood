@@ -14,7 +14,7 @@ const MAX_PATTERNS: u64 = 32
 const MAX_DIMENSIONS: u64 = 255
 
 @derive(Copy)
-priv struct Ctx {
+priv struct ReferenceContext {
     scope: u64,
     /// The declaration around what is read; none for the file.
     owner: Option<u64>,
@@ -40,11 +40,11 @@ priv enum Step {
 @derive(Copy)
 priv struct Job {
     node: u64,
-    ctx: Ctx,
+    ctx: ReferenceContext,
     step: Step,
 }
 
-priv fn job(node: u64, ctx: Ctx, step: Step) -> Job { Job { node, ctx, step } }
+priv fn job(node: u64, ctx: ReferenceContext, step: Step) -> Job { Job { node, ctx, step } }
 
 /// What a written type is for.
 priv struct Role {
@@ -147,7 +147,7 @@ priv struct Build {
     /// By field access that is assigned to: whether it is read too.
     writes: std.BTreeMap<u64, bool>,
     /// Annotations met inside a written type, to be read next.
-    annotations: Vec<(u64, Ctx)>,
+    annotations: Vec<(u64, ReferenceContext)>,
     /// What each annotation is given, how many of them each declaration has had so far, and the
     /// parameter that one is written on, by its node.
     given: Vec<aleph.core.Annotation>,
@@ -217,21 +217,21 @@ priv fn empty_references(nodes: u64, facts: aleph.core.FileFacts) -> Build {
 
 // --- terms, scopes and places
 
-priv fn add_term(mut b: Build, sort: aleph.core.TermSort, ctx: Ctx) -> u64 {
+priv fn add_term(mut b: Build, sort: aleph.core.TermSort, ctx: ReferenceContext) -> u64 {
     b.terms.push(aleph.core.Term.empty(sort, ctx.scope))
     b.terms.len() - 1
 }
 
-priv fn add_named_term(mut b: Build, sort: aleph.core.TermSort, name: str, of: Option<u64>, ctx: Ctx) -> u64 {
+priv fn add_named_term(mut b: Build, sort: aleph.core.TermSort, name: str, of: Option<u64>, ctx: ReferenceContext) -> u64 {
     let at = add_term(mut b, sort, ctx)
     b.terms[at].name = name.clone()
     b.terms[at].of = of
     at
 }
 
-priv fn unknown_term(mut b: Build, ctx: Ctx) -> u64 { add_term(mut b, .Unknown, ctx) }
+priv fn unknown_term(mut b: Build, ctx: ReferenceContext) -> u64 { add_term(mut b, .Unknown, ctx) }
 
-priv fn literal_term(mut b: Build, type_name: str, ctx: Ctx) -> u64 {
+priv fn literal_term(mut b: Build, type_name: str, ctx: ReferenceContext) -> u64 {
     add_named_term(mut b, .Literal, type_name, .None, ctx)
 }
 
@@ -265,7 +265,7 @@ priv fn take_name(unit: Unit, mut b: Build, node: u64) {
 }
 
 /// The term of the expression at the node, or one that says nothing.
-priv fn value_of(mut b: Build, node: u64, ctx: Ctx) -> u64 {
+priv fn value_of(mut b: Build, node: u64, ctx: ReferenceContext) -> u64 {
     if term_at(b, node) is .Some(t) { return t }
     unknown_term(mut b, ctx)
 }
@@ -368,7 +368,7 @@ priv fn restore_scope(mut b: Build) {
 
 /// Whether the name is that of a class that a body around declares, where the class is not yet, or no
 /// longer, in scope. The platform finds it in the whole of the body, so the name is left unsaid.
-priv fn hidden_class(b: Build, name: str, ctx: Ctx) -> bool {
+priv fn hidden_class(b: Build, name: str, ctx: ReferenceContext) -> bool {
     if !b.body_names.contains(name) || b.class_bound.contains(name) { return false }
     let at = ctx.owner
     loop {
@@ -397,7 +397,7 @@ priv struct Marks {
 priv fn one_kind(use_as: aleph.core.Use, kind: str) -> Marks { Marks { use_as, kind: kind.clone(), type_kind: "", value_kind: "" } }
 
 priv fn add_reference(
-    unit: Unit, mut b: Build, node: u64, ctx: Ctx, move how: Marks, name: str, term: Option<u64>,
+    unit: Unit, mut b: Build, node: u64, ctx: ReferenceContext, move how: Marks, name: str, term: Option<u64>,
     type_ref: Option<u64>,
 ) {
     if name == "" { return }
@@ -409,13 +409,13 @@ priv fn add_reference(
     })
 }
 
-priv fn refer_read(unit: Unit, mut b: Build, node: u64, ctx: Ctx, name: str, term: u64) {
+priv fn refer_read(unit: Unit, mut b: Build, node: u64, ctx: ReferenceContext, name: str, term: u64) {
     let how = Marks { use_as: .Value, kind: "java.reads", type_kind: "java.uses_type", value_kind: "java.reads" }
     add_reference(unit, mut b, node, ctx, move how, name, .Some(term), .None)
 }
 
 /// A call of a method: a type or a value of the name is never what it means.
-priv fn refer_method(unit: Unit, mut b: Build, node: u64, ctx: Ctx, name: str, term: u64) {
+priv fn refer_method(unit: Unit, mut b: Build, node: u64, ctx: ReferenceContext, name: str, term: u64) {
     let how = Marks {
         use_as: .Call, kind: "java.calls", type_kind: "java.calls", value_kind: "java.calls",
         across_kind: "java.reads", across_write_kind: "java.writes",
@@ -424,12 +424,12 @@ priv fn refer_method(unit: Unit, mut b: Build, node: u64, ctx: Ctx, name: str, t
 }
 
 /// A call of constructors: `kind` for `new`, and another for `this(..)` and `super(..)`.
-priv fn refer_construction(unit: Unit, mut b: Build, node: u64, ctx: Ctx, kind: str, name: str, term: u64) {
+priv fn refer_construction(unit: Unit, mut b: Build, node: u64, ctx: ReferenceContext, kind: str, name: str, term: u64) {
     let how = Marks { use_as: .Call, kind: kind.clone(), type_kind: kind.clone(), value_kind: kind.clone() }
     add_reference(unit, mut b, node, ctx, move how, name, .Some(term), .None)
 }
 
-priv fn refer_method_name(unit: Unit, mut b: Build, node: u64, ctx: Ctx, name: str, term: u64) {
+priv fn refer_method_name(unit: Unit, mut b: Build, node: u64, ctx: ReferenceContext, name: str, term: u64) {
     let how = Marks {
         use_as: .CallableRef, kind: "java.references_callable", type_kind: "java.references_callable",
         value_kind: "java.reads", across_kind: "java.reads", across_write_kind: "java.writes",
@@ -438,7 +438,7 @@ priv fn refer_method_name(unit: Unit, mut b: Build, node: u64, ctx: Ctx, name: s
 }
 
 /// A write, or with `update` a read and a write.
-priv fn refer_assigned(unit: Unit, mut b: Build, node: u64, ctx: Ctx, name: str, term: u64, update: bool) {
+priv fn refer_assigned(unit: Unit, mut b: Build, node: u64, ctx: ReferenceContext, name: str, term: u64, update: bool) {
     let use_as: aleph.core.Use = if update { .Update } else { .Write }
     // A plain assignment writes also what cannot change: a constructor gives a final field its value.
     let unchanging = if update { "java.reads" } else { "java.writes" }
@@ -447,12 +447,12 @@ priv fn refer_assigned(unit: Unit, mut b: Build, node: u64, ctx: Ctx, name: str,
 }
 
 /// A name that nothing may be said of: it stays a reference and is found nowhere.
-priv fn refer_nowhere(unit: Unit, mut b: Build, node: u64, ctx: Ctx, kind: str, name: str) {
+priv fn refer_nowhere(unit: Unit, mut b: Build, node: u64, ctx: ReferenceContext, kind: str, name: str) {
     add_reference(unit, mut b, node, ctx, one_kind(.Type, kind), name, .None, .None)
 }
 
 /// A name standing alone where a value is read: a local has its term, anything else is a reference.
-priv fn read_name(unit: Unit, mut b: Build, node: u64, ctx: Ctx, name: str) {
+priv fn read_name(unit: Unit, mut b: Build, node: u64, ctx: ReferenceContext, name: str) {
     if name == "" { return }
     if local_of(b, name) is .Some(i) {
         let value = if b.locals[i].doubted { unknown_term(mut b, ctx) } else { b.locals[i].term }
@@ -530,7 +530,7 @@ priv fn types_inside(unit: Unit, node: u64) -> Vec<u64> {
     out
 }
 
-priv fn add_type(mut b: Build, sort: aleph.core.TypeSort, move name: Vec<str>, ctx: Ctx) -> u64 {
+priv fn add_type(mut b: Build, sort: aleph.core.TypeSort, move name: Vec<str>, ctx: ReferenceContext) -> u64 {
     b.types.push(aleph.core.TypeRef {
         sort, name, arguments: [], receiver: .None, result: .None, scope: ctx.scope,
     })
@@ -538,7 +538,7 @@ priv fn add_type(mut b: Build, sort: aleph.core.TypeSort, move name: Vec<str>, c
 }
 
 /// An array is told by a type of no known sort over the type of its items.
-priv fn array_of(mut b: Build, item: u64, dimensions: u64, ctx: Ctx) -> u64 {
+priv fn array_of(mut b: Build, item: u64, dimensions: u64, ctx: ReferenceContext) -> u64 {
     if dimensions == 0 { return item }
     let depth: u64 = 0
     let at = item
@@ -573,7 +573,7 @@ priv fn is_primitive(name: str) -> bool {
 
 /// Reads the written type at `root` once: one `TypeRef` for each name in it, each with its
 /// reference. The outer name has the role, those inside are any other use of a type.
-priv fn build_type(unit: Unit, mut b: Build, root: u64, role: Role, ctx: Ctx) -> Option<u64> {
+priv fn build_type(unit: Unit, mut b: Build, root: u64, role: Role, ctx: ReferenceContext) -> Option<u64> {
     if type_at(b, root) is .Some(found) { return .Some(found) }
     let stack: Vec<TypeJob> = [TypeJob { node: root, expanded: false, outer: true }]
     while stack.len() > 0 {
@@ -643,7 +643,7 @@ priv fn build_type(unit: Unit, mut b: Build, root: u64, role: Role, ctx: Ctx) ->
     type_at(b, root)
 }
 
-priv fn named_type(unit: Unit, mut b: Build, node: u64, outer: bool, role: Role, ctx: Ctx) {
+priv fn named_type(unit: Unit, mut b: Build, node: u64, outer: bool, role: Role, ctx: ReferenceContext) {
     let written = written_name(unit, node)
     for a in written.annotations { b.annotations.push((a, ctx)) }
     let parts = std.mem.take(mut written.parts)
@@ -672,14 +672,14 @@ priv fn named_type(unit: Unit, mut b: Build, node: u64, outer: bool, role: Role,
 }
 
 /// The first written type among the children of the node, read with the role.
-priv fn type_in(unit: Unit, mut b: Build, node: u64, role: Role, ctx: Ctx) -> Option<u64> {
+priv fn type_in(unit: Unit, mut b: Build, node: u64, role: Role, ctx: ReferenceContext) -> Option<u64> {
     let .Some(written) = unit.written_type(node) else { return .None }
     build_type(unit, mut b, written, role, ctx)
 }
 
 /// What a value of the written type is: a primitive is told as itself, and of an array also what its
 /// items are.
-priv fn term_of_type(mut b: Build, type_ref: Option<u64>, ctx: Ctx) -> u64 {
+priv fn term_of_type(mut b: Build, type_ref: Option<u64>, ctx: ReferenceContext) -> u64 {
     let .Some(first) = type_ref else { return unknown_term(mut b, ctx) }
     // The items of an array of arrays are arrays: the innermost is made first. Names written with one
     // type share its terms: one for each name and dimension would be far more than the file writes.
@@ -718,7 +718,7 @@ priv fn term_of_type(mut b: Build, type_ref: Option<u64>, ctx: Ctx) -> u64 {
 }
 
 /// One item of the value, where the file shows what its items are, else what the platform can tell.
-priv fn item_term(mut b: Build, of: u64, position: u64, ctx: Ctx) -> u64 {
+priv fn item_term(mut b: Build, of: u64, position: u64, ctx: ReferenceContext) -> u64 {
     if b.items.get_cloned(of) is .Some(item) { return item }
     let term = add_named_term(mut b, .Element, "", .Some(of), ctx)
     b.terms[term].position = position
@@ -770,7 +770,7 @@ priv fn note_unwritten(unit: Unit, mut b: Build, node: u64, type_declaration: Op
     }
 }
 
-priv fn read_annotation(unit: Unit, mut b: Build, node: u64, ctx: Ctx, mut stack: Vec<Job>) {
+priv fn read_annotation(unit: Unit, mut b: Build, node: u64, ctx: ReferenceContext, mut stack: Vec<Job>) {
     let jobs: Vec<Job> = []
     for c in unit.children(node) {
         if unit.node(c) is .Identifier | .ScopedIdentifier {
@@ -832,7 +832,7 @@ priv fn push_jobs_of(jobs: [Job], mut stack: Vec<Job>) {
 }
 
 /// Jobs that enter the nodes in the order given.
-priv fn push_entering(nodes: [u64], ctx: Ctx, mut stack: Vec<Job>) {
+priv fn push_entering(nodes: [u64], ctx: ReferenceContext, mut stack: Vec<Job>) {
     let at = nodes.len()
     while at > 0 {
         at -= 1
@@ -841,13 +841,13 @@ priv fn push_entering(nodes: [u64], ctx: Ctx, mut stack: Vec<Job>) {
 }
 
 /// Enters the children, then leaves the node.
-priv fn through_node(unit: Unit, node: u64, ctx: Ctx, mut stack: Vec<Job>) {
+priv fn through_node(unit: Unit, node: u64, ctx: ReferenceContext, mut stack: Vec<Job>) {
     stack.push(job(node, ctx, .Leave))
     push_entering(unit.children(node), ctx, mut stack)
 }
 
 /// The same with names of the node's own.
-priv fn in_own_scope(unit: Unit, node: u64, ctx: Ctx, mut stack: Vec<Job>) {
+priv fn in_own_scope(unit: Unit, node: u64, ctx: ReferenceContext, mut stack: Vec<Job>) {
     stack.push(job(node, ctx, .Restore))
     through_node(unit, node, ctx, mut stack)
     stack.push(job(node, ctx, .Mark))
@@ -867,7 +867,7 @@ fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: aleph.c
         })
     }
     note_parameters(unit, mut b)
-    let top = Ctx { scope: 0, owner: .None, within: .None }
+    let top = ReferenceContext { scope: 0, owner: .None, within: .None }
     let stack: Vec<Job> = []
     if unit.len() > 0 { stack.push(job(0, top, .Enter)) }
     while stack.len() > 0 {
@@ -899,7 +899,7 @@ fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: aleph.c
 }
 
 priv fn enter_node(
-    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>,
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>,
 ) {
     let sort = unit.node(node)
     if is_written_type(sort) {
@@ -1055,7 +1055,7 @@ priv fn number_type(written: str, sort: Node) -> str {
 
 // --- declarations
 
-priv fn declare_parameters(unit: Unit, mut b: Build, node: u64, ctx: Ctx) {
+priv fn declare_parameters(unit: Unit, mut b: Build, node: u64, ctx: ReferenceContext) {
     let .Some(list) = unit.child(node, .TypeParameters) else { return }
     // All of them are in scope in the bounds of each.
     for child in unit.children(list) {
@@ -1079,7 +1079,7 @@ priv fn declare_parameters(unit: Unit, mut b: Build, node: u64, ctx: Ctx) {
 }
 
 /// The supertypes written in a list, or alone, with the role, which the declaration takes over.
-priv fn take_over(unit: Unit, mut b: Build, node: u64, role: Role, declared: u64, ctx: Ctx) {
+priv fn take_over(unit: Unit, mut b: Build, node: u64, role: Role, declared: u64, ctx: ReferenceContext) {
     for c in unit.children(node) {
         if unit.node(c) == .TypeList {
             for written in unit.children(c) {
@@ -1092,7 +1092,7 @@ priv fn take_over(unit: Unit, mut b: Build, node: u64, role: Role, declared: u64
 }
 
 /// The types of a list, which a `throws` writes itself and others hold in a list.
-priv fn listed_types(unit: Unit, mut b: Build, node: u64, kind: str, ctx: Ctx) {
+priv fn listed_types(unit: Unit, mut b: Build, node: u64, kind: str, ctx: ReferenceContext) {
     for c in unit.children(node) {
         if is_written_type(unit.node(c)) {
             let _ = build_type(unit, mut b, c, type_role(kind), ctx)
@@ -1154,7 +1154,7 @@ priv fn hide_by_fields(unit: Unit, mut b: Build, body: u64) {
 }
 
 priv fn enter_type(
-    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>,
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>,
 ) {
     let .Some(declared) = nodes.get_cloned(node) else {
         through_node(unit, node, ctx, mut stack)
@@ -1171,8 +1171,8 @@ priv fn enter_type(
     // each such name is one of a member, their own or one found further out.
     if sort != .ClassDeclaration || has_modifier(unit, node, "static") { b.floor = b.locals.len() }
     let scope = add_scope(mut b, ctx.scope, declared)
-    let header = Ctx { scope: ctx.scope, owner: .Some(declared), within: .Some(declared) }
-    let inside = Ctx { scope, owner: .Some(declared), within: .Some(declared) }
+    let header = ReferenceContext { scope: ctx.scope, owner: .Some(declared), within: .Some(declared) }
+    let inside = ReferenceContext { scope, owner: .Some(declared), within: .Some(declared) }
     declare_parameters(unit, mut b, node, header)
     let contract = sort == .InterfaceDeclaration || sort == .AnnotationTypeDeclaration
     b.shapes[declared].scope = .Some(scope)
@@ -1224,14 +1224,14 @@ priv fn enter_type(
 
 /// The components of a record: each a value of the record, and what its canonical constructor takes.
 priv fn read_record_head(
-    unit: Unit, nodes: std.BTreeMap<u64, u64>, list: u64, record: u64, ctx: Ctx, mut b: Build, mut jobs: Vec<Job>,
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, list: u64, record: u64, ctx: ReferenceContext, mut b: Build, mut jobs: Vec<Job>,
 ) {
     for c in unit.children(list) {
         let sort = unit.node(c)
         if sort != .FormalParameter && sort != .SpreadParameter { continue }
         if b.shapes[record].parameters.len() >= MAX_PARAMETERS { break }
         let component: Option<u64> = nodes.get_cloned(c)
-        let own = Ctx { scope: ctx.scope, owner: .Some(component ?? record), within: ctx.within }
+        let own = ReferenceContext { scope: ctx.scope, owner: .Some(component ?? record), within: ctx.within }
         let holder = if sort == .SpreadParameter { unit.child(c, .VariableDeclarator) ?? c } else { c }
         let written = type_in(unit, mut b, c, type_role("java.field_type"), own)
         let type_ref = dimensioned(unit, mut b, written, holder, own)
@@ -1254,7 +1254,7 @@ priv fn read_record_head(
 }
 
 /// A written type with the dimensions written after the name.
-priv fn dimensioned(unit: Unit, mut b: Build, written: Option<u64>, holder: u64, ctx: Ctx) -> Option<u64> {
+priv fn dimensioned(unit: Unit, mut b: Build, written: Option<u64>, holder: u64, ctx: ReferenceContext) -> Option<u64> {
     let .Some(item) = written else { return .None }
     let more = brackets(unit, unit.child(holder, .Dimensions))
     .Some(array_of(mut b, item, more, ctx))
@@ -1262,7 +1262,7 @@ priv fn dimensioned(unit: Unit, mut b: Build, written: Option<u64>, holder: u64,
 
 /// The parameters of a method or a constructor: the type and the shape of each, and the local it is.
 priv fn read_parameter_list(
-    unit: Unit, mut b: Build, list: u64, ctx: Ctx, header: Ctx, declared: u64, mut jobs: Vec<Job>,
+    unit: Unit, mut b: Build, list: u64, ctx: ReferenceContext, header: ReferenceContext, declared: u64, mut jobs: Vec<Job>,
 ) {
     for c in unit.children(list) {
         let sort = unit.node(c)
@@ -1293,7 +1293,7 @@ priv fn read_parameter_list(
 }
 
 priv fn enter_method(
-    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>,
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>,
 ) {
     let .Some(declared) = nodes.get_cloned(node) else {
         in_own_scope(unit, node, ctx, mut stack)
@@ -1302,8 +1302,8 @@ priv fn enter_method(
     if declared >= b.shapes.len() { return }
     mark_scope(mut b)
     let scope = add_scope(mut b, ctx.scope, declared)
-    let header = Ctx { scope: ctx.scope, owner: .Some(declared), within: ctx.within }
-    let inside = Ctx { scope, owner: .Some(declared), within: ctx.within }
+    let header = ReferenceContext { scope: ctx.scope, owner: .Some(declared), within: ctx.within }
+    let inside = ReferenceContext { scope, owner: .Some(declared), within: ctx.within }
     declare_parameters(unit, mut b, node, header)
     b.shapes[declared].scope = .Some(scope)
     // An element of an annotation is a property for other languages.
@@ -1348,7 +1348,7 @@ priv fn is_taken_name(unit: Unit, node: u64, identifier: u64) -> bool {
 }
 
 priv fn enter_constructor(
-    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>,
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>,
 ) {
     let .Some(declared) = nodes.get_cloned(node) else {
         in_own_scope(unit, node, ctx, mut stack)
@@ -1357,8 +1357,8 @@ priv fn enter_constructor(
     if declared >= b.shapes.len() { return }
     mark_scope(mut b)
     let scope = add_scope(mut b, ctx.scope, declared)
-    let header = Ctx { scope: ctx.scope, owner: .Some(declared), within: ctx.within }
-    let inside = Ctx { scope, owner: .Some(declared), within: ctx.within }
+    let header = ReferenceContext { scope: ctx.scope, owner: .Some(declared), within: ctx.within }
+    let inside = ReferenceContext { scope, owner: .Some(declared), within: ctx.within }
     declare_parameters(unit, mut b, node, header)
     b.shapes[declared].scope = .Some(scope)
     note_unwritten(unit, mut b, node, ctx.within)
@@ -1403,13 +1403,13 @@ priv fn enter_constructor(
 
 /// The fields of one declaration share its written type, which the first of them is the source of.
 priv fn enter_field(
-    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>,
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>,
 ) {
     let .Some(first) = nodes.get_cloned(node) else {
         through_node(unit, node, ctx, mut stack)
         return
     }
-    let own = Ctx { scope: ctx.scope, owner: .Some(first), within: ctx.within }
+    let own = ReferenceContext { scope: ctx.scope, owner: .Some(first), within: ctx.within }
     note_unwritten(unit, mut b, node, ctx.within)
     let written = type_in(unit, mut b, node, type_role("java.field_type"), own)
     let jobs: Vec<Job> = []
@@ -1419,7 +1419,7 @@ priv fn enter_field(
         let declared = nodes.get_cloned(c) ?? first
         if declared >= b.shapes.len() { continue }
         let scope = add_scope(mut b, ctx.scope, declared)
-        let value = Ctx { scope, owner: .Some(declared), within: ctx.within }
+        let value = ReferenceContext { scope, owner: .Some(declared), within: ctx.within }
         b.shapes[declared].scope = .Some(scope)
         b.shapes[declared].result = dimensioned(unit, mut b, written, c, own)
         jobs.push(job(c, value, .Enter))
@@ -1428,11 +1428,11 @@ priv fn enter_field(
 }
 
 priv fn enter_initializer(
-    unit: Unit, node: u64, declared: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>,
+    unit: Unit, node: u64, declared: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>,
 ) {
     if declared >= b.shapes.len() { return }
     let scope = add_scope(mut b, ctx.scope, declared)
-    let inside = Ctx { scope, owner: .Some(declared), within: ctx.within }
+    let inside = ReferenceContext { scope, owner: .Some(declared), within: ctx.within }
     b.shapes[declared].scope = .Some(scope)
     stack.push(job(node, inside, .Restore))
     push_entering(unit.children(node), inside, mut stack)
@@ -1440,7 +1440,7 @@ priv fn enter_initializer(
 }
 
 priv fn enter_constant(
-    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>,
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>,
 ) {
     take_name(unit, mut b, node)
     let .Some(declared) = nodes.get_cloned(node) else {
@@ -1449,7 +1449,7 @@ priv fn enter_constant(
     }
     if declared >= b.shapes.len() { return }
     let scope = add_scope(mut b, ctx.scope, declared)
-    let inside = Ctx { scope, owner: .Some(declared), within: ctx.within }
+    let inside = ReferenceContext { scope, owner: .Some(declared), within: ctx.within }
     b.shapes[declared].scope = .Some(scope)
     b.shapes[declared].is_instance = true
     note_unwritten(unit, mut b, node, ctx.within)
@@ -1462,7 +1462,7 @@ priv fn enter_constant(
 
 /// The declarators of a local declaration, in order: each is a name from where it is written, and
 /// one of an unwritten type has that of its value.
-priv fn enter_local(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+priv fn enter_local(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>) {
     let unwritten = if unit.written_type(node) is .Some(t) { unit.node(t) == .TypeIdentifier && unit.text(t) == "var" } else { false }
     let written = type_in(unit, mut b, node, type_role("java.uses_type"), ctx)
     let fixed = has_modifier(unit, node, "final") && may_be_constant(unit, node)
@@ -1497,7 +1497,7 @@ priv fn given_value(unit: Unit, node: u64) -> Option<u64> {
     .None
 }
 
-priv fn bind_declarator(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
+priv fn bind_declarator(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
     let name = unit.own_name(node)
     let term = if type_at(b, node) is .Some(written) {
         term_of_type(mut b, .Some(written), ctx)
@@ -1521,7 +1521,7 @@ priv fn may_be_constant(unit: Unit, node: u64) -> bool {
 }
 
 /// A resource that declares a name; any other only says what is closed.
-priv fn enter_resource(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+priv fn enter_resource(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>) {
     let .Some(type_node) = unit.written_type(node) else {
         through_node(unit, node, ctx, mut stack)
         return
@@ -1544,7 +1544,7 @@ priv fn enter_resource(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack:
 }
 
 /// The names of the resources are those of the block alone, not of what takes over when it fails.
-priv fn enter_try(unit: Unit, node: u64, ctx: Ctx, mut stack: Vec<Job>) {
+priv fn enter_try(unit: Unit, node: u64, ctx: ReferenceContext, mut stack: Vec<Job>) {
     let jobs: Vec<Job> = [job(node, ctx, .Mark)]
     let closed = false
     for c in unit.children(node) {
@@ -1558,7 +1558,7 @@ priv fn enter_try(unit: Unit, node: u64, ctx: Ctx, mut stack: Vec<Job>) {
     push_jobs_of(jobs, mut stack)
 }
 
-priv fn enter_handler(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+priv fn enter_handler(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>) {
     mark_scope(mut b)
     let jobs: Vec<Job> = []
     for c in unit.children(node) {
@@ -1591,7 +1591,7 @@ priv fn enter_handler(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: 
     push_jobs_of(jobs, mut stack)
 }
 
-priv fn enter_for_each(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+priv fn enter_for_each(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>) {
     mark_scope(mut b)
     let unwritten = if unit.written_type(node) is .Some(t) { unit.node(t) == .TypeIdentifier && unit.text(t) == "var" } else { false }
     let written = type_in(unit, mut b, node, type_role("java.uses_type"), ctx)
@@ -1620,7 +1620,7 @@ priv fn enter_for_each(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack:
 }
 
 /// What a `for` over values binds: what is written, or an item of what it goes over.
-priv fn bind_item(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
+priv fn bind_item(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
     let name = unit.own_name(node)
     if type_at(b, node) is .Some(written) {
         declare_value(mut b, name, term_of_type(mut b, .Some(written), ctx))
@@ -1676,7 +1676,7 @@ priv fn bind_patterns(mut b: Build, node: u64, when_true: bool, doubt: bool) {
 }
 
 /// The names a pattern binds, with the term of each.
-priv fn pattern_names(unit: Unit, root: u64, ctx: Ctx, mut b: Build, mut out: Vec<Pattern>) {
+priv fn pattern_names(unit: Unit, root: u64, ctx: ReferenceContext, mut b: Build, mut out: Vec<Pattern>) {
     let stack: Vec<u64> = [root]
     while stack.len() > 0 {
         let node = stack[stack.len() - 1]
@@ -1784,7 +1784,7 @@ priv fn after_loop(unit: Unit, node: u64, mut b: Build) {
     doubt_patterns(mut b, flow.when_true.view_of(), true)
 }
 
-priv fn enter_if_statement(unit: Unit, node: u64, ctx: Ctx, mut stack: Vec<Job>) {
+priv fn enter_if_statement(unit: Unit, node: u64, ctx: ReferenceContext, mut stack: Vec<Job>) {
     let parts = parts_of(unit, node)
     if parts.len() < 2 {
         through_node(unit, node, ctx, mut stack)
@@ -1803,7 +1803,7 @@ priv fn enter_if_statement(unit: Unit, node: u64, ctx: Ctx, mut stack: Vec<Job>)
     push_jobs_of(jobs, mut stack)
 }
 
-priv fn enter_ternary(unit: Unit, node: u64, ctx: Ctx, mut stack: Vec<Job>) {
+priv fn enter_ternary(unit: Unit, node: u64, ctx: ReferenceContext, mut stack: Vec<Job>) {
     let parts = parts_of(unit, node)
     if parts.len() != 3 {
         through_node(unit, node, ctx, mut stack)
@@ -1816,7 +1816,7 @@ priv fn enter_ternary(unit: Unit, node: u64, ctx: Ctx, mut stack: Vec<Job>) {
     ], mut stack)
 }
 
-priv fn enter_while(unit: Unit, node: u64, ctx: Ctx, mut stack: Vec<Job>) {
+priv fn enter_while(unit: Unit, node: u64, ctx: ReferenceContext, mut stack: Vec<Job>) {
     let parts = parts_of(unit, node)
     if parts.len() != 2 {
         through_node(unit, node, ctx, mut stack)
@@ -1828,7 +1828,7 @@ priv fn enter_while(unit: Unit, node: u64, ctx: Ctx, mut stack: Vec<Job>) {
     ], mut stack)
 }
 
-priv fn bind_first(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
+priv fn bind_first(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
     let parts = parts_of(unit, node)
     if parts.len() == 0 { return }
     match unit.node(node) {
@@ -1853,7 +1853,7 @@ priv fn bind_first(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
     }
 }
 
-priv fn bind_second(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
+priv fn bind_second(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
     match unit.node(node) {
         .VariableDeclarator | .Resource => bind_declarator(unit, node, ctx, mut b),
         .ForEach => bind_item(unit, node, ctx, mut b),
@@ -1898,7 +1898,7 @@ priv fn forget_group(mut b: Build) {
 }
 
 /// `case` with what it names: constants, patterns and a guard.
-priv fn enter_label(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+priv fn enter_label(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>) {
     let jobs: Vec<Job> = []
     for c in parts_of(unit, node) {
         let sort = unit.node(c)
@@ -1921,7 +1921,7 @@ priv fn enter_label(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Ve
 /// A bare `case NAME` is the constant of the selector's type where that has one, else the name. A
 /// label of an `enum` never means a local, so only a local that could be a constant of the language
 /// leaves it unsaid.
-priv fn read_case_name(unit: Unit, mut b: Build, node: u64, ctx: Ctx) {
+priv fn read_case_name(unit: Unit, mut b: Build, node: u64, ctx: ReferenceContext) {
     let name = unit.name(node)
     if name == "" { return }
     if local_of(b, name) is .Some(i) && b.locals[i].constant { return }
@@ -1932,7 +1932,7 @@ priv fn read_case_name(unit: Unit, mut b: Build, node: u64, ctx: Ctx) {
     refer_read(unit, mut b, node, ctx, name, term)
 }
 
-priv fn bind_label(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
+priv fn bind_label(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
     let found: Vec<Pattern> = []
     for c in unit.children(node) {
         if unit.node(c) is .Pattern | .TypePattern | .RecordPattern { pattern_names(unit, c, ctx, mut b, mut found) }
@@ -1987,7 +1987,7 @@ priv fn shape_of_call(
 }
 
 /// The type arguments written on a call, read.
-priv fn call_type_arguments(unit: Unit, mut b: Build, list: Option<u64>, ctx: Ctx) -> Vec<u64> {
+priv fn call_type_arguments(unit: Unit, mut b: Build, list: Option<u64>, ctx: ReferenceContext) -> Vec<u64> {
     let out: Vec<u64> = []
     let .Some(written) = list else { return out }
     for c in parts_of(unit, written) {
@@ -2017,7 +2017,7 @@ priv fn invoked(unit: Unit, node: u64) -> Invoked {
 }
 
 /// Whether `X.super` is what a type around the reference takes over, and not an interface named.
-priv fn names_around(b: Build, name: str, ctx: Ctx) -> bool {
+priv fn names_around(b: Build, name: str, ctx: ReferenceContext) -> bool {
     let at = ctx.within
     loop {
         let .Some(i) = at else { return false }
@@ -2028,7 +2028,7 @@ priv fn names_around(b: Build, name: str, ctx: Ctx) -> bool {
 }
 
 /// The term of `X.super`, where `X` has these parts.
-priv fn qualified_super(unit: Unit, mut b: Build, qualifier: u64, move parts: Vec<str>, ctx: Ctx) -> u64 {
+priv fn qualified_super(unit: Unit, mut b: Build, qualifier: u64, move parts: Vec<str>, ctx: ReferenceContext) -> u64 {
     let term = add_term(mut b, .Super, ctx)
     if parts.len() == 0 { return term }
     let last = parts[parts.len() - 1].clone()
@@ -2068,7 +2068,7 @@ priv fn take_qualifier(unit: Unit, mut b: Build, node: u64) {
     if unit.node(node) == .Identifier || unit.node(node) == .FieldAccess { take(mut b, node) }
 }
 
-priv fn enter_invocation(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+priv fn enter_invocation(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>) {
     let term = add_term(mut b, .Call, ctx)
     hold(mut b, node, term)
     let found = invoked(unit, node)
@@ -2087,7 +2087,7 @@ priv fn enter_invocation(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stac
     push_jobs_of(jobs, mut stack)
 }
 
-priv fn leave_invocation(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
+priv fn leave_invocation(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
     let .Some(term) = term_at(b, node) else { return }
     let found = invoked(unit, node)
     let .Some(named) = found.name else { return }
@@ -2105,7 +2105,7 @@ priv fn leave_invocation(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
 }
 
 /// The term of a name made of several parts, which no reference is made for but the last.
-priv fn name_chain(mut b: Build, parts: [str], count: u64, ctx: Ctx) -> Option<u64> {
+priv fn name_chain(mut b: Build, parts: [str], count: u64, ctx: ReferenceContext) -> Option<u64> {
     let out: Option<u64> = .None
     for i in 0..count {
         let part = parts[i].clone()
@@ -2122,7 +2122,7 @@ priv fn starts_small(name: str) -> bool {
 }
 
 /// The type a constructor's name is written after, as `Outer` of `new Outer.Inner()`: a type used.
-priv fn refer_qualifier(unit: Unit, mut b: Build, node: u64, ctx: Ctx, parts: [str], count: u64) {
+priv fn refer_qualifier(unit: Unit, mut b: Build, node: u64, ctx: ReferenceContext, parts: [str], count: u64) {
     if count == 0 { return }
     let head: Vec<str> = []
     for i in 0..count { head.push(parts[i].clone()) }
@@ -2132,7 +2132,7 @@ priv fn refer_qualifier(unit: Unit, mut b: Build, node: u64, ctx: Ctx, parts: [s
 }
 
 /// `this(..)` and `super(..)`: constructors of the class itself and of the one it takes over.
-priv fn enter_delegation(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+priv fn enter_delegation(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>) {
     let written: Option<u64> = .None
     let qualifier: Option<u64> = .None
     for c in parts_of(unit, node) {
@@ -2160,7 +2160,7 @@ priv fn outer_scope(b: Build, scope: u64) -> u64 {
     b.scopes[around].parent ?? 0
 }
 
-priv fn leave_delegation(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
+priv fn leave_delegation(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
     let .Some(term) = term_at(b, node) else { return }
     let written: Option<u64> = if unit.child(node, .This) is .Some(t) { .Some(t) } else { unit.child(node, .Super) }
     let .Some(word) = written else { return }
@@ -2178,7 +2178,7 @@ priv fn leave_delegation(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
     let count = parts.len()
     let name = parts[count - 1].clone()
     let scope = outer_scope(b, ctx.scope)
-    let site = Ctx { scope, owner: ctx.owner, within: ctx.within }
+    let site = ReferenceContext { scope, owner: ctx.owner, within: ctx.within }
     if count > 1 && starts_small(parts[0]) {
         // A name written with its package.
         let full = std.text.join(parts, ".")
@@ -2226,7 +2226,7 @@ priv fn creation_of(unit: Unit, node: u64) -> Creation {
 
 /// Whether `new` calls a constructor that is looked for by the name: not where the body written
 /// there is all there is to it, nor for a type written with its package, which is a written type.
-priv fn calls_constructor(unit: Unit, b: Build, node: u64, found: Creation, parts: [str], ctx: Ctx) -> bool {
+priv fn calls_constructor(unit: Unit, b: Build, node: u64, found: Creation, parts: [str], ctx: ReferenceContext) -> bool {
     if parts.len() == 0 { return false }
     if found.outer is .None {
         if parts.len() > 1 && starts_small(parts[0]) { return false }
@@ -2236,7 +2236,7 @@ priv fn calls_constructor(unit: Unit, b: Build, node: u64, found: Creation, part
 }
 
 priv fn enter_creation(
-    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>,
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>,
 ) {
     let found = creation_of(unit, node)
     let .Some(written) = found.written else {
@@ -2290,11 +2290,11 @@ priv fn enter_creation(
         if declared < b.shapes.len() {
             let body = found.body ?? node
             let scope = add_scope(mut b, ctx.scope, declared)
-            let inside = Ctx { scope, owner: .Some(declared), within: .Some(declared) }
+            let inside = ReferenceContext { scope, owner: .Some(declared), within: .Some(declared) }
             b.shapes[declared].scope = .Some(scope)
             b.shapes[declared].is_inner = true
             if type_ref is .Some(t) { b.shapes[declared].supertypes.push(t) }
-            let header = Ctx { scope: ctx.scope, owner: .Some(declared), within: .Some(declared) }
+            let header = ReferenceContext { scope: ctx.scope, owner: .Some(declared), within: .Some(declared) }
             // Whether it is a class or an interface is shown by what it is found to be, and with
             // arguments it can only be a class.
             let kind = if arguments_in(unit, node).len() > 0 { "java.extends" } else { "java.implements" }
@@ -2312,7 +2312,7 @@ priv fn enter_creation(
 
 /// The constructor call, once what it is passed is read; then the value of a class written there.
 priv fn leave_creation(
-    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build,
+    unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: ReferenceContext, mut b: Build,
 ) {
     let found = creation_of(unit, node)
     let .Some(written) = found.written else { return }
@@ -2351,7 +2351,7 @@ priv fn leave_creation(
 // --- reads, writes and names of methods
 
 /// `X.this`: the value of a type around, by its name.
-priv fn label_this(unit: Unit, mut b: Build, node: u64, qualifier: u64, ctx: Ctx) {
+priv fn label_this(unit: Unit, mut b: Build, node: u64, qualifier: u64, ctx: ReferenceContext) {
     let parts = expression_name(unit, qualifier)
     let term = add_term(mut b, .This, ctx)
     hold(mut b, node, term)
@@ -2362,7 +2362,7 @@ priv fn label_this(unit: Unit, mut b: Build, node: u64, qualifier: u64, ctx: Ctx
     add_reference(unit, mut b, qualifier, ctx, one_kind(.Type, "java.uses_type"), name, .None, .Some(at))
 }
 
-priv fn enter_access(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+priv fn enter_access(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>) {
     let parts = parts_of(unit, node)
     if parts.len() < 2 {
         through_node(unit, node, ctx, mut stack)
@@ -2383,7 +2383,7 @@ priv fn enter_access(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: V
     }
 }
 
-priv fn leave_access(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
+priv fn leave_access(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
     let parts = parts_of(unit, node)
     if parts.len() < 2 { return }
     let field = parts[parts.len() - 1]
@@ -2405,7 +2405,7 @@ priv fn leave_access(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
 }
 
 /// What stands left of `=` is written, and with `update` read too. A local is neither a reference.
-priv fn take_assigned(unit: Unit, mut b: Build, target: u64, ctx: Ctx, update: bool) {
+priv fn take_assigned(unit: Unit, mut b: Build, target: u64, ctx: ReferenceContext, update: bool) {
     let at = unwrapped(unit, target)
     if unit.node(at) == .FieldAccess {
         b.writes.insert(at, update)
@@ -2438,7 +2438,7 @@ priv fn super_qualifier(unit: Unit, parts: [u64]) -> Vec<str> {
     out
 }
 
-priv fn enter_method_reference(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+priv fn enter_method_reference(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>) {
     let parts = parts_of(unit, node)
     if parts.len() == 0 { return }
     let making = unit.child(node, .NewWord) is .Some(_)
@@ -2459,7 +2459,7 @@ priv fn enter_method_reference(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mu
 }
 
 /// `Type::new`, whose name is that of the type: one written with its package is a written type.
-priv fn constructor_reference(unit: Unit, object: u64, ctx: Ctx, mut b: Build) {
+priv fn constructor_reference(unit: Unit, object: u64, ctx: ReferenceContext, mut b: Build) {
     let names = expression_name(unit, object)
     let count = names.len()
     if count == 0 { return }
@@ -2482,7 +2482,7 @@ priv fn constructor_reference(unit: Unit, object: u64, ctx: Ctx, mut b: Build) {
 }
 
 /// `value::name` and `Type::new`.
-priv fn leave_method_reference(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
+priv fn leave_method_reference(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
     let parts = parts_of(unit, node)
     if parts.len() == 0 { return }
     let object = parts[0]
@@ -2512,7 +2512,7 @@ priv fn leave_method_reference(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
 
 /// What `Type::new` makes when it is run: a value of the type. Nothing for an array, nor for a name
 /// that may be a class of a body.
-priv fn made_by_reference(unit: Unit, object: u64, ctx: Ctx, mut b: Build) -> Option<u64> {
+priv fn made_by_reference(unit: Unit, object: u64, ctx: ReferenceContext, mut b: Build) -> Option<u64> {
     if is_written_type(unit.node(object)) {
         let .Some(written) = type_at(b, object) else { return .None }
         if b.types[written].sort != .Named { return .None }
@@ -2528,7 +2528,7 @@ priv fn made_by_reference(unit: Unit, object: u64, ctx: Ctx, mut b: Build) -> Op
 
 /// A parameter of a lambda whose type is not written: what the call it is passed to gives it.
 priv fn parameter_term(
-    mut b: Build, place: Option<(u64, u64)>, position: u64, arity: u64, ctx: Ctx,
+    mut b: Build, place: Option<(u64, u64)>, position: u64, arity: u64, ctx: ReferenceContext,
 ) -> u64 {
     let .Some(passed) = place else { return unknown_term(mut b, ctx) }
     let term = add_term(mut b, .Parameter, ctx)
@@ -2539,7 +2539,7 @@ priv fn parameter_term(
     term
 }
 
-priv fn enter_lambda_body(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut stack: Vec<Job>) {
+priv fn enter_lambda_body(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>) {
     let parts = parts_of(unit, node)
     if parts.len() < 2 {
         in_own_scope(unit, node, ctx, mut stack)
@@ -2587,7 +2587,7 @@ priv fn enter_lambda_body(unit: Unit, node: u64, ctx: Ctx, mut b: Build, mut sta
     push_jobs_of(jobs, mut stack)
 }
 
-priv fn leave_lambda(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
+priv fn leave_lambda(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
     let parts = parts_of(unit, node)
     if parts.len() < 2 || unit.node(parts[1]) == .Block { return }
     b.results.insert(node, value_of(mut b, parts[1], ctx))
@@ -2600,7 +2600,7 @@ priv fn keep_value(mut b: Build, node: u64, of: u64) {
 }
 
 /// The names of the patterns of a `for` are in scope in ways that are not followed.
-priv fn doubt_header_patterns(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
+priv fn doubt_header_patterns(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
     let parts = parts_of(unit, node)
     if parts.len() < 2 { return }
     let end = unit.after(parts[parts.len() - 2])
@@ -2632,7 +2632,7 @@ priv fn doubt_header_patterns(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
     }
 }
 
-priv fn leave_instance_of(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
+priv fn leave_instance_of(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
     hold(mut b, node, literal_term(mut b, "boolean", ctx))
     let found: Vec<Pattern> = []
     let written: Option<u64> = if unit.written_type(node) is .Some(t) { type_at(b, t) } else { .None }
@@ -2651,7 +2651,7 @@ priv fn leave_instance_of(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
 
 /// `!x`: what `x` binds when it is false, this binds when it is true. Only of a test itself is
 /// that followed.
-priv fn leave_unary(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
+priv fn leave_unary(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
     let parts = parts_of(unit, node)
     if parts.len() != 1 { return }
     let of = parts[0]
@@ -2678,7 +2678,7 @@ priv fn is_comparison(word: str) -> bool {
 }
 
 /// The patterns of both sides. After `&&` those of a true value stand; every other is doubted.
-priv fn leave_binary(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
+priv fn leave_binary(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
     let parts = parts_of(unit, node)
     if parts.len() != 2 { return }
     let and = unit.child(node, .AndWord) is .Some(_)
@@ -2699,7 +2699,7 @@ priv fn leave_binary(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
 }
 
 /// `c ? a : b` is one of its two values; what its parts bind is doubted after it.
-priv fn leave_ternary(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
+priv fn leave_ternary(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
     let parts = parts_of(unit, node)
     if parts.len() != 3 { return }
     let first = value_of(mut b, parts[1], ctx)
@@ -2720,7 +2720,7 @@ priv fn leave_ternary(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
 }
 
 /// `(T) e` is a `T`; of a cast to several types at once nothing is told.
-priv fn leave_cast(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
+priv fn leave_cast(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
     let found: Vec<u64> = []
     for c in unit.children(node) {
         if is_written_type(unit.node(c)) && type_at(b, c) is .Some(t) { found.push(t) }
@@ -2728,7 +2728,7 @@ priv fn leave_cast(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
     if found.len() == 1 { hold(mut b, node, term_of_type(mut b, .Some(found[0]), ctx)) }
 }
 
-priv fn leave_array_creation(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
+priv fn leave_array_creation(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
     let .Some(written) = unit.written_type(node) else { return }
     let .Some(item) = type_at(b, written) else { return }
     let dimensions: u64 = 0
@@ -2743,7 +2743,7 @@ priv fn leave_array_creation(unit: Unit, node: u64, ctx: Ctx, mut b: Build) {
     hold(mut b, node, term_of_type(mut b, .Some(array), ctx))
 }
 
-priv fn leave_node(unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: Ctx, mut b: Build) {
+priv fn leave_node(unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: ReferenceContext, mut b: Build) {
     match unit.node(node) {
         .Parenthesized => {
             let parts = parts_of(unit, node)

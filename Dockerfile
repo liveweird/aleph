@@ -17,7 +17,7 @@ RUN useradd --create-home --uid "$DEV_UID" dev \
 USER dev
 COPY --chown=dev docker/blood/install.sh /home/dev/install.sh
 # The installer checks the archive's SHA-256 before it extracts anything.
-RUN sh /home/dev/install.sh --version 0.0.23
+RUN sh /home/dev/install.sh --version 0.0.28
 # The compiler cache must sit on a volume: in an image layer its renames fail with errno 18.
 ENV PATH=/home/dev/.blood/bin:$PATH \
     BLOOD_CC=/usr/bin/clang-18 \

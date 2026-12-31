@@ -104,7 +104,7 @@ const SAMPLE_FILES: str = "src/main/kotlin/A.kt INDEXED 8 1, src/main/kotlin/B.k
 @tag("db")
 test "a job records the commit's files and counts, and the next one replaces its revision" {
     provide { std.sys.SystemEnv } {
-        provide { std.sys.Host, sql.pg.Open(settings("t_index")?) } {
+        provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(settings("t_index")?) } {
             migrated("t_index")?
             let (root, path) = fresh()?
             let head = git_in(path, ["rev-parse", "HEAD"])?
@@ -137,7 +137,7 @@ test "a job records the commit's files and counts, and the next one replaces its
 @tag("db")
 test "a stop signal puts the job back, and the next attempt names each file before it reads it" {
     provide { std.sys.SystemEnv } {
-        provide { std.sys.Host, sql.pg.Open(settings("t_stop")?) } {
+        provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(settings("t_stop")?) } {
             migrated("t_stop")?
             sql.exec_script("CREATE TABLE named (path TEXT); CREATE FUNCTION note() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN INSERT INTO named VALUES (NEW.current_path); RETURN NEW; END'; CREATE TRIGGER note AFTER UPDATE ON index_jobs FOR EACH ROW WHEN (NEW.current_path IS NOT NULL) EXECUTE FUNCTION note()")?
             let (root, _) = fresh()?
@@ -169,7 +169,7 @@ test "a stop signal puts the job back, and the next attempt names each file befo
 @tag("db")
 test "a job cancelled, taken over or left without a repository stops between two files" {
     provide { std.sys.SystemEnv } {
-        provide { std.sys.Host, sql.pg.Open(settings("t_cancel")?) } {
+        provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(settings("t_cancel")?) } {
             migrated("t_cancel")?
             // Each happens as the first file is written, for the job named in the table.
             sql.exec_script("CREATE TABLE meanwhile (change TEXT); CREATE FUNCTION meddle() RETURNS trigger LANGUAGE plpgsql AS 'DECLARE c TEXT; BEGIN DELETE FROM meanwhile RETURNING change INTO c; IF c IS NOT NULL THEN EXECUTE c; END IF; RETURN NEW; END'; CREATE TRIGGER meddle AFTER INSERT ON files FOR EACH ROW EXECUTE FUNCTION meddle()")?
@@ -209,7 +209,7 @@ test "a job cancelled, taken over or left without a repository stops between two
 @tag("db")
 test "a repository swapped between the scan and the job, or while it is read, gets no revision" {
     provide { std.sys.SystemEnv } {
-        provide { std.sys.Host, sql.pg.Open(settings("t_swap")?) } {
+        provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(settings("t_swap")?) } {
             migrated("t_swap")?
             let (root, path) = fresh()?
             let first = queued("repo", 10)?
@@ -247,7 +247,7 @@ test "a repository swapped between the scan and the job, or while it is read, ge
 @tag("db")
 test "a job fails with its reason, leaves out what stopped the worker, and is left running when the database fails" {
     provide { std.sys.SystemEnv } {
-        provide { std.sys.Host, sql.pg.Open(settings("t_failures")?) } {
+        provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(settings("t_failures")?) } {
             migrated("t_failures")?
             let (root, path) = fresh()?
             let job = queued("repo", 10)?
@@ -293,7 +293,7 @@ test "a job fails with its reason, leaves out what stopped the worker, and is le
 @tag("db")
 test "a job out of time or with too many files that broke the reading fails with its own code" {
     provide { std.sys.SystemEnv } {
-        provide { std.sys.Host, sql.pg.Open(settings("t_budget")?) } {
+        provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(settings("t_budget")?) } {
             migrated("t_budget")?
             let (root, _) = fresh()?
             let slow = queued("repo", 10)?
@@ -330,7 +330,7 @@ test "a job out of time or with too many files that broke the reading fails with
 @tag("db")
 test "a lost claim or a cancel stops the job at its next renewal, with nothing to write" {
     provide { std.sys.SystemEnv } {
-        provide { std.sys.Host, sql.pg.Open(settings("t_keep")?) } {
+        provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(settings("t_keep")?) } {
             migrated("t_keep")?
             let job = queued("repo", 10)?
             provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
@@ -367,7 +367,7 @@ priv fn kept(mut duty: Duty, signals: std.sys.SignalWatcher, mut running: Runnin
 @tag("db")
 test "a job whose release or end cannot be written is left running with no file to blame" {
     provide { std.sys.SystemEnv } {
-        provide { std.sys.Host, sql.pg.Open(settings("t_blame")?) } {
+        provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(settings("t_blame")?) } {
             migrated("t_blame")?
             let (root, path) = fresh()?
             let job = queued("repo", 10)?
@@ -395,7 +395,7 @@ test "a job whose release or end cannot be written is left running with no file 
 @tag("db")
 test "objects swapped for a link during a job, and left so, give no revision" {
     provide { std.sys.SystemEnv } {
-        provide { std.sys.Host, sql.pg.Open(settings("t_objects")?) } {
+        provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(settings("t_objects")?) } {
             migrated("t_objects")?
             let (root, _) = fresh()?
             let job = queued("repo", 10)?
@@ -416,7 +416,7 @@ test "objects swapped for a link during a job, and left so, give no revision" {
 @tag("db")
 test "a file name with a line break reaches no line of the log" {
     provide { std.sys.SystemEnv } {
-        provide { std.sys.Host, sql.pg.Open(settings("t_forged")?) } {
+        provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(settings("t_forged")?) } {
             migrated("t_forged")?
             let (root, path) = fresh()?
             let name = "x\nlevel=info forged=yes.kt"
@@ -454,7 +454,7 @@ priv fn everything(schema: str) -> str needs { sql.Db } fails { sql.Error } {
 @tag("db")
 test "a job records where origin is hosted, without its user name and token, and leaves an administrator's choice alone" {
     provide { std.sys.SystemEnv } {
-        provide { std.sys.Host, sql.pg.Open(settings("t_source")?) } {
+        provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(settings("t_source")?) } {
             migrated("t_source")?
             let (root, path) = fresh()?
             let _ = git_in(path, ["remote", "add", "origin", "https://made-up-bot:made-up-s3cr3t@github.com/made-up/sample.git"])?
@@ -517,7 +517,7 @@ test "a job records where origin is hosted, without its user name and token, and
 @tag("db")
 test "a config that proposes nothing never fails a job" {
     provide { std.sys.SystemEnv } {
-        provide { std.sys.Host, sql.pg.Open(settings("t_unread")?) } {
+        provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(settings("t_unread")?) } {
             migrated("t_unread")?
             let (root, path) = fresh()?
             let _ = git_in(path, ["remote", "add", "origin", "https://github.com/made-up/sample"])?
@@ -560,7 +560,7 @@ test "a write that ended the job as cancelled says so, whatever was meant" {
 @tag("db")
 test "a job that failed before goes file by file, and has named the one it is at before it reads it" {
     provide { std.sys.SystemEnv } {
-        provide { std.sys.Host, sql.pg.Open(settings("t_named")?) } {
+        provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(settings("t_named")?) } {
             migrated("t_named")?
             let (root, path) = fresh()?
             let job = queued("repo", 10)?
