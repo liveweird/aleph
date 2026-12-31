@@ -447,16 +447,32 @@ file, or a pair that both the code and the framework join is counted twice.
     with parentheses around them or not. The escapes, the indent of a text block and the breaks of lines are read as the
     language defines them, so that the text is the one the program sees. `true` and `false` are `Given.Truth`, a
     name that stands alone is `Name`, as of any annotation.
-  - Not read: a text with a `$` template; a name, a call or a number among the parts; a constant, a local,
-    `String.format` or a builder; an escape that is not followed, and in a Java text block every `\u`; a text over
-    8,192 bytes, a literal written in more than 65,536, or more than 1,024 signs and parentheses.
+  - A call's first argument that is the name of a local of a body, alone or in parentheses, is read as the text the
+    local is declared with, written in one of the ways above: in Java a local that nothing in its scope assigns,
+    before or after the call, in Kotlin a `val` with its value. The name is the local that is in scope where the call
+    stands, found as for the receiver of a call, also from a lambda or a local function inside the body. It stays a
+    name where the local is assigned, is declared without a value or with one that is no such text (another name too),
+    or is bound again by something else: a parameter, a loop or `catch` variable, a pattern, a `when` subject, a type
+    test in Kotlin, Kotlin's `it`. In a file with a syntax error no local is read, since the assignment may be in
+    what was not taken.
+  - In a class that is written in a body (anonymous, `object`, `object : T`, a local class) no local declared outside
+    that class is read, whether or not the class shows a supertype: it may inherit a field or property of the name,
+    which is then the one that is meant and which the file does not show. Lost with that are the callbacks written
+    as such classes that pass a local of the method around, and in Kotlin also what such a class gives its supertype
+    (Java's `new T(x) {}` reads `x` outside the class). A local and a call that are both in the class are read.
+    In a Kotlin script, an object written with nothing declared around it cannot be told apart, so from there on no
+    local is read.
+  - Not read: a text with a `$` template; a name, a call or a number among the parts; a constant, a field, a
+    parameter, `String.format` or a builder; an escape that is not followed, and in a Java text block every `\u`; a
+    text over 8,192 bytes, a literal written in more than 65,536, or more than 1,024 signs and parentheses.
   - Not read either, so that no shorter or other text is taken for the one the program has: what stands where the
     parser could not take something beside it (an `ERROR` among the arguments of the call, the values of the
     annotation, the items of an array or within parentheses); and, with a space beyond ASCII where the blanks of a
     line are cut, which these readers do not cut, a Java text block (at the start or the end of a line) and a trimmed
     Kotlin raw text (at the start of one).
-  - At most 512 texts of one file are read so: each call that is told spends one, whatever it is given, and each text
-    that an annotation gives. Past that no call is told and annotations are read as any other, and nothing says so.
+  - At most 512 texts of one file are read so: each call that is told spends one, whatever it is given, so also each
+    call that passes the same local, and each text that an annotation gives. Past that no call is told and annotations
+    are read as any other, and nothing says so.
   - Every other value keeps its bound of 256 bytes and is read as before. Arguments of other calls are not kept, which
     an endpoint's path in Ktor is written as.
 - A framework's note on a row is only names, of annotations written `@A, @B` or of what is called written `name()`
@@ -1618,7 +1634,7 @@ is not told as of a framework that the code does not use. It declares no element
 
 **What is not told**, each without a word but where the lines above say otherwise:
 
-- a text that is a constant, a local, `String.format`, a builder or a Kotlin template; one that the reader or the
+- a text that is a constant, a local that is assigned again, `String.format`, a builder or a Kotlin template; one that the reader or the
   tokenizer refuses (below);
 - a receiver whose type is not written and not followed: `conn.createStatement().executeQuery(..)`, `var st =
   conn.createStatement()`, `getJdbcTemplate()`, `getEntityManager()` of a Panache repository;

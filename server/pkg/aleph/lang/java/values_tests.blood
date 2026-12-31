@@ -256,11 +256,11 @@ test "a text is put together only within its bounds, however many parts the sour
     }
 }
 
-/// What is read, with `asks`, of a file that is one piece of source `count` times over, its tree as the
-/// grammar writes it: under the root `root`, for each copy the nodes of the piece, each as its depth, its
-/// symbol, and where it starts and ends in the piece.
-priv fn repeated(
-    root: str, piece: str, nodes: Vec<(u64, str, u64, u64)>, count: u64, move asks: aleph.core.TextAsks,
+/// What is read, with `asks`, of a file that is these pieces of source one after another, their tree as the
+/// grammar writes it: under the root `root`, for each piece its nodes, each as its depth, its symbol, and
+/// where it starts and ends in the piece.
+priv fn written_in_a_row(
+    root: str, pieces: Vec<(str, Vec<(u64, str, u64, u64)>)>, move asks: aleph.core.TextAsks,
 ) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
     std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
 } {
@@ -269,33 +269,49 @@ priv fn repeated(
     let probe = aleph.core.SyntaxReader.new(std.BTreeMap.new())
     probe.push(header.view_of(), mut done)?
     let grammar = probe.grammar.clone()
-    // A word or a sign of the language has a symbol that is not named.
-    let symbols_of: Vec<u64> = []
-    for i in 0..nodes.len() {
-        let (_, name, _, _) = nodes[i].clone()
-        let named = grammar.symbols(name, true)
-        symbols_of.push(if named.len() > 0 { named[0] } else { grammar.symbols(name, false)[0] })
-    }
-    let source = piece.repeat(count)
-    let lines = "N\t0\t${grammar.symbols(root, true)[0]}\t0\t0\t${source.len()}\t0\n"
-    for copy in 0..count {
-        let base = copy * piece.len()
+    let symbols_of: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let source = ""
+    let lines = ""
+    let count: u64 = 1
+    for at in 0..pieces.len() {
+        let (piece, nodes) = pieces[at].clone()
+        let base = source.len()
+        source.push(piece)
         for i in 0..nodes.len() {
-            let (depth, _, start, end) = nodes[i].clone()
-            lines.push("N\t$depth\t${symbols_of[i]}\t0\t${base + start}\t${base + end}\t0\n")
+            let (depth, name, start, end) = nodes[i].clone()
+            if !symbols_of.contains(name) {
+                // A word or a sign of the language has a symbol that is not named.
+                let named = grammar.symbols(name, true)
+                symbols_of.insert(name.clone(), if named.len() > 0 { named[0] } else { grammar.symbols(name, false)[0] })
+            }
+            let symbol = symbols_of.get_cloned(name) ?? 0
+            lines.push("N\t$depth\t$symbol\t0\t${base + start}\t${base + end}\t0\n")
+            count += 1
         }
     }
+    let top = "N\t0\t${grammar.symbols(root, true)[0]}\t0\t0\t${source.len()}\t0\n"
     let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
     sizes.insert(1, source.len())
     let reader = aleph.core.SyntaxReader.new(move sizes)
     reader.push(header.view_of(), mut done)?
-    let rest = "F\t1\t${source.len()}\n${lines}E\t1\tok\t${count * nodes.len() + 1}\t0\nZ\t1\n"
+    let rest = "F\t1\t${source.len()}\n$top${lines}E\t1\tok\t$count\t0\nZ\t1\n"
     let bytes: [u8] = rest
     reader.push(bytes, mut done)?
     reader.finish()?
     let text: Vec<u8> = std.bytes.of_str(source)
     let symbols = Symbols.new(reader.grammar)?.asking(move asks)
     extract(symbols, "Many.java", move text, move done.pop()?)?
+}
+
+/// The same for one piece `count` times over.
+priv fn repeated(
+    root: str, piece: str, nodes: Vec<(u64, str, u64, u64)>, count: u64, move asks: aleph.core.TextAsks,
+) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
+} {
+    let pieces: Vec<(str, Vec<(u64, str, u64, u64)>)> = []
+    for _ in 0..count { pieces.push((piece.clone(), nodes.clone())) }
+    written_in_a_row(root, pieces, move asks)?
 }
 
 /// A file with this many calls `q("a")`, one after another.
@@ -405,5 +421,136 @@ test "a text block with a blank beyond ASCII at a start or an end of a line is n
     // Java keeps the spaces that do not break a line wherever they stand.
     for kept in ["\u{a0}", "\u{2007}", "\u{202f}"] {
         assert block_text("\"\"\"\n  ${kept}a${kept}\n  \"\"\"") == .Some("${kept}a${kept}\n")
+    }
+}
+
+/// The rows of a file by the method that makes the call, without the name of the call.
+priv fn texts_of(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in facts.passed {
+        let r = facts.references[p.reference].clone()
+        let from = if r.source is .Some(i) { facts.declarations[i].name.clone() } else { "-" }
+        out.push("$from ${shown(p.text)}")
+    }
+    out
+}
+
+priv fn rows_of(rows: [str], holder: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..rows.len() {
+        if rows[i].starts_with("$holder ") { out.push(rows[i].replace("$holder ", "")) }
+    }
+    out
+}
+
+test "a local that is declared with a text and never assigned is read where a call passes it" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("asked_locals", test_asks())?
+        let rows = texts_of(facts)
+        assert rows_of(rows.view_of(), "literal") == ["'select literal'"]
+        assert rows_of(rows.view_of(), "block") == ["'select *\\nfrom block\\n'"]
+        // Each call that passes it, in parentheses or not.
+        assert rows_of(rows.view_of(), "joined") == ["'select three parts'", "'select other'", "'select three parts'", "'select other'"]
+        assert rows_of(rows.view_of(), "inferred") == ["'select inferred'", "'select final'", "'select final inferred'"]
+        // A field, a constant and a parameter are no local, and what is no text stays as it is written.
+        assert rows_of(rows.view_of(), "notALocal") == ["q", "CONSTANT", "parameter", "this.q", "Locals.CONSTANT"]
+        assert rows_of(rows.view_of(), "notAText") == ["computed", "named", "chained", "nothing"]
+        assert rows_of(rows.view_of(), "notAlone") == ["?", "?", "?"]
+        assert !"${facts.passed}".contains("select")
+    }
+}
+
+test "a local that something assigns, before or after the call, is not read" {
+    provide { std.sys.SystemFs } {
+        let rows = texts_of(asked_sample("asked_locals", test_asks())?)
+        assert rows_of(rows.view_of(), "assignedBefore") == ["q"]
+        assert rows_of(rows.view_of(), "assignedAfter") == ["q"]
+        assert rows_of(rows.view_of(), "added") == ["q"]
+        assert rows_of(rows.view_of(), "assignedWithin") == ["q", "s"]
+        assert rows_of(rows.view_of(), "assignedOnce") == ["q"]
+        // What is assigned is a field of the same name, not the local.
+        assert rows_of(rows.view_of(), "assignedElsewhere") == ["'select elsewhere'"]
+    }
+}
+
+test "a name is the local that is in scope where the call stands" {
+    provide { std.sys.SystemFs } {
+        let rows = texts_of(asked_sample("asked_locals", test_asks())?)
+        // Before it is declared the name is the field's.
+        assert rows_of(rows.view_of(), "declaredAfter") == ["q", "'select later'"]
+        assert rows_of(rows.view_of(), "siblings") == ["'select first'", "q", "'select second'", "q", "q", "'select untouched'"]
+        // The blocks and lambdas inside see it.
+        assert rows_of(rows.view_of(), "inner") == [
+            "'select outer'", "'select outer'", "'select outer'", "'select outer'", "'select outer'",
+        ]
+        // Not the methods of an anonymous class and of a class of the body.
+        assert rows_of(rows.view_of(), "anonymous") == ["q"]
+        assert rows_of(rows.view_of(), "local") == ["q"]
+        // Nor where such a class declares the name, a method binds it, or the class sees no local at all; a
+        // local of its own is read in it.
+        assert rows_of(rows.view_of(), "anonymousField") == ["q"]
+        assert rows_of(rows.view_of(), "anonymousParameter") == ["q"]
+        assert rows_of(rows.view_of(), "anonymousLocal") == ["q"]
+        assert rows_of(rows.view_of(), "anonymousOwnText") == ["'select inside'"]
+        assert rows_of(rows.view_of(), "localField") == ["q"]
+        assert rows_of(rows.view_of(), "inRecord") == ["q"]
+        assert rows_of(rows.view_of(), "hiddenByMember") == ["'select hidden'"]
+        // A `for` variable, a lambda parameter and a pattern variable, after a local of the name is gone.
+        assert rows_of(rows.view_of(), "boundAgain") == ["q", "q", "q", "q"]
+        assert rows_of(rows.view_of(), "caught") == ["'select tried'", "q", "q"]
+        assert rows_of(rows.view_of(), "looped") == ["'select looped'", "q"]
+        assert rows_of(rows.view_of(), "switched") == ["q", "q", "'select arrow'", "q", "'select group'"]
+    }
+}
+
+test "in a class written after a local its text is not read, and a local of the class is" {
+    provide { std.sys.SystemFs } {
+        let rows = texts_of(asked_sample("asked_locals", test_asks())?)
+        // In the methods, the outer local stays a name, and one of their own is read, in a lambda too.
+        assert rows_of(rows.view_of(), "run") == ["q", "'select within'", "q"]
+        // What the class is made with stands outside it, as what follows it does.
+        assert rows_of(rows.view_of(), "aroundClasses") == ["'select around'", "'select around'"]
+    }
+}
+
+test "no local is read of a file that the parser could not take as a whole" {
+    provide { std.sys.SystemFs } {
+        let rows = texts_of(asked_sample("asked_locals_broken", test_asks())?)
+        assert rows == ["juxtaposed q", "assigned q", "whole q", "whole 'select direct'"]
+    }
+}
+
+/// A file that declares a local and passes it in this many calls, and then in as many pairs declares one
+/// more and passes that.
+priv fn locals_and_calls(uses: u64, locals: u64) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
+} {
+    let declared = "String s=\"a\";"
+    let call = "q(s);"
+    let declaration: Vec<(u64, str, u64, u64)> = [
+        (1, "local_variable_declaration", 0, 13), (2, "type_identifier", 0, 6), (2, "variable_declarator", 7, 12),
+        (3, "identifier", 7, 8), (3, "=", 8, 9), (3, "string_literal", 9, 12),
+    ]
+    let called: Vec<(u64, str, u64, u64)> = [
+        (1, "method_invocation", 0, 4), (2, "identifier", 0, 1), (2, "argument_list", 1, 4), (3, "identifier", 2, 3),
+    ]
+    let pieces: Vec<(str, Vec<(u64, str, u64, u64)>)> = [(declared.clone(), declaration.clone())]
+    for _ in 0..uses { pieces.push((call.clone(), called.clone())) }
+    for _ in 0..locals {
+        pieces.push((declared.clone(), declaration.clone()))
+        pieces.push((call.clone(), called.clone()))
+    }
+    written_in_a_row("program", pieces, aleph.core.TextAsks { calls: ["q"], annotations: [] })?
+}
+
+test "each call that passes a local spends a text of the file, and a body of many is read through" {
+    provide { std.sys.SystemFs } {
+        let most = aleph.core.MAX_ASKED_PER_FILE
+        let facts = locals_and_calls(most + 3, 0)?
+        assert facts.passed.len() == most
+        for p in facts.passed { assert p.text == .Text("a") }
+        let many = locals_and_calls(1, 5_000)?
+        assert many.references.len() == 10_002 && many.passed.len() == most
+        assert many.passed[most - 1].text == .Text("a")
     }
 }

@@ -72,6 +72,11 @@ priv struct Local {
     gone: bool,
     /// A `final` of a basic type or of `String` with a value, which a `case` can name.
     constant: bool = false,
+    /// For a local of a body that is declared with a value: its declarator, whose text a call that passes
+    /// the local may be told ([[fill_local_texts]]).
+    declarator: Option<u64> = .None,
+    /// With a declarator, the type declaration around it: only a call inside the same one is told its text.
+    within: Option<u64> = .None,
 }
 
 /// A name that a pattern binds where its expression has one of the two values.
@@ -156,6 +161,10 @@ priv struct Build {
     /// spent on what was asked (`MAX_ASKED_PER_FILE`).
     passed: Vec<aleph.core.Passed>,
     asked: u64,
+    /// Those of `passed` that pass a local, each as its place there and the declarator of the local, and the
+    /// declarators whose local something assigns.
+    by_local: Vec<(u64, u64)>,
+    assigned: std.BTreeSet<u64>,
     parameters: std.BTreeMap<u64, str>,
     /// The simple names imported from Lombok, those imported from elsewhere, and whether all of
     /// one of its packages is imported.
@@ -176,6 +185,7 @@ priv fn empty_references(nodes: u64, facts: aleph.core.FileFacts) -> Build {
         flows: std.BTreeMap.new(),
         lost: std.BTreeSet.new(), subjects: [], group_patterns: [], group_marks: [], superclasses: std.BTreeMap.new(),
         writes: std.BTreeMap.new(), annotations: [], given: [], told: std.BTreeMap.new(), passed: [], asked: 0,
+        by_local: [], assigned: std.BTreeSet.new(),
         parameters: std.BTreeMap.new(), lombok: std.BTreeSet.new(), not_lombok: std.BTreeSet.new(), lombok_wildcard: false,
         type_nodes: [],
     }
@@ -895,8 +905,12 @@ fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: aleph.c
             stack.push(job(annotation.0, annotation.1, .Enter))
         }
     }
-    // Where the grammar could not take a part of the file, a method may be written that is not seen.
-    if facts.status == .Parsed { fill_made(unit, nodes, mut b) }
+    // Where the grammar could not take a part of the file, a method may be written that is not seen, and an
+    // assignment to a local.
+    if facts.status == .Parsed {
+        fill_made(unit, nodes, mut b)
+        fill_local_texts(unit, mut b)
+    }
     facts.shapes = std.mem.take(mut b.shapes)
     facts.types = std.mem.take(mut b.types)
     facts.terms = std.mem.take(mut b.terms)
@@ -1516,7 +1530,12 @@ priv fn bind_declarator(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Bui
     }
     let at = b.locals.len()
     declare_value(mut b, name, term)
-    if b.locals.len() > at && b.finals.contains(node) { b.locals[at].constant = true }
+    if b.locals.len() == at { return }
+    if b.finals.contains(node) { b.locals[at].constant = true }
+    if unit.node(node) == .VariableDeclarator && given_value(unit, node) is .Some(_) {
+        b.locals[at].declarator = .Some(node)
+        b.locals[at].within = ctx.within
+    }
 }
 
 /// Whether a local of the written type can be what a `case` names: of a basic type, of `String` or
@@ -2111,12 +2130,12 @@ priv fn leave_invocation(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Bu
     }
     let next = b.references.len()
     refer_method(unit, mut b, named, ctx, name, term)
-    if b.references.len() > next { tell_passed(unit, mut b, node, name, next) }
+    if b.references.len() > next { tell_passed(unit, mut b, node, name, next, ctx) }
 }
 
 /// Puts on the facts what the call at `node` is given first, where a framework asked for its name;
 /// `reference` is the one that names it.
-priv fn tell_passed(unit: Unit, mut b: Build, node: u64, name: str, reference: u64) {
+priv fn tell_passed(unit: Unit, mut b: Build, node: u64, name: str, reference: u64, ctx: ReferenceContext) {
     if b.asked >= aleph.core.MAX_ASKED_PER_FILE || !unit.asks.calls.contains(name) { return }
     let arguments = arguments_in(unit, node)
     if arguments.len() == 0 { return }
@@ -2126,6 +2145,38 @@ priv fn tell_passed(unit: Unit, mut b: Build, node: u64, name: str, reference: u
     let broken = unit.child(node, .ArgumentList) is .Some(list) && has_error(unit, list)
     let text: aleph.core.Given = if broken { .Unread } else { asked_item(unit, arguments[0]) }
     b.passed.push(aleph.core.Passed { reference, text })
+    if !broken { note_local(unit, mut b, arguments[0], ctx) }
+}
+
+/// Notes that the call told last passes a local, where its argument is the name of one and nothing else. The
+/// name finds its local as it does everywhere in a body, as for the receiver of a call; one that nothing is
+/// said of there finds none. A call in a class that is written after the local, anonymous or of a body, is
+/// not told its text: the class may inherit a field of the name, which the file does not show.
+priv fn note_local(unit: Unit, mut b: Build, argument: u64, ctx: ReferenceContext) {
+    let at = in_parentheses(unit, argument)
+    if unit.node(at) != .Identifier { return }
+    let name = unit.name(at)
+    if b.lost.contains(name) { return }
+    let .Some(i) = local_of(b, name) else { return }
+    if b.locals[i].doubted || b.locals[i].within != ctx.within { return }
+    if b.locals[i].declarator is .Some(declarator) { b.by_local.push((b.passed.len() - 1, declarator)) }
+}
+
+/// Tells each call that passes a local the text that the local is declared with, where nothing in its scope
+/// assigns it, before or after the call. A declaration is read once, however many calls pass it, and each of
+/// them has spent a text of the file already (`tell_passed`). Where the declaration gives no text, the call
+/// keeps the name.
+priv fn fill_local_texts(unit: Unit, mut b: Build) {
+    let read: std.BTreeMap<u64, aleph.core.Given> = std.BTreeMap.new()
+    for i in 0..b.by_local.len() {
+        let (at, declarator) = b.by_local[i]
+        if b.assigned.contains(declarator) { continue }
+        if !read.contains(declarator) {
+            let .Some(value) = given_value(unit, declarator) else { continue }
+            read.insert(declarator, asked_item(unit, value))
+        }
+        if read.get_cloned(declarator) is .Some(.Text(text)) { b.passed[at].text = .Text(text) }
+    }
 }
 
 /// The term of a name made of several parts, which no reference is made for but the last.
@@ -2439,6 +2490,7 @@ priv fn take_assigned(unit: Unit, mut b: Build, target: u64, ctx: ReferenceConte
     take(mut b, at)
     let name = unit.name(at)
     if local_of(b, name) is .Some(i) {
+        if b.locals[i].declarator is .Some(declarator) { let _ = b.assigned.insert(declarator) }
         let value = if b.locals[i].doubted { unknown_term(mut b, ctx) } else { b.locals[i].term }
         hold(mut b, at, value)
         return

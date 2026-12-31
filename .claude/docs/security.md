@@ -247,9 +247,10 @@ texts in memory from the reading of a file to the end of its linking (`FileFacts
 `FileFacts.passed`), and in no table. A
 text over 256 bytes is not copied, and what shows the facts shows no text.
 
-**The text of a query** is what a call or an annotation is given that a framework asked for by name
-([plugins.md](plugins.md) "What is asked for"): `jakarta`, `spring` and `jdbc` ask for the queries they read
-("Queries written as text"). Such a text may hold a password, in a literal or
+**The text of a query** is what a call or an annotation is given that a framework asked for by name, also where a
+call passes a local that is declared with the text ([plugins.md](plugins.md) "What is asked for"): `jakarta`,
+`spring` and `jdbc` ask for the queries they read ("Queries written as text"). Such a text may hold a password, in a
+literal or
 a comment. It is kept up to 8,192 bytes, and at most 512 such texts for a file: each call that is told and each text
 that an annotation gives counts as one, and past that an annotation's text is read as any other, up to 256 bytes. It is
 held as any value of an annotation is: shown by nothing, dropped with the outline of the file, and in no table, line of
