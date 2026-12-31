@@ -4,6 +4,7 @@ import org.jetbrains.exposed.v1.core.*
 import org.jetbrains.exposed.v1.core.dao.id.IdTable
 import org.jetbrains.exposed.v1.core.dao.id.IntIdTable
 import org.jetbrains.exposed.v1.core.dao.id.UIntIdTable
+import org.forms.Form
 import shop.data.base.EventLogTable
 
 private const val SHARED = "CANARY_join_name"
@@ -50,6 +51,9 @@ object Aliased : IntIdTable("aliased") {
     val actor = reference("actor_id", Audit.ownerId)
     val login = varchar("login", 80).references(Users.login)
 }
+
+// The import would do, but what the receiver has of the name comes first.
+fun Form.author() = reference("CANARY_author", Users)
 
 class Graph {
     fun reference(name: String, to: Any) = to

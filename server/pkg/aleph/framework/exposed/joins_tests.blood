@@ -123,34 +123,56 @@ test "an object with no table is not found, and several tables are each possible
     assert both == ["9 2 Candidate reference()", "9 5 Candidate reference()"]
 }
 
-/// The certainty of a call of `reference` that is linked to nothing for `reason`, written for the
-/// property 1 of the object 0, which has a table.
-priv fn unlinked(reason: aleph.core.Unbound, declarations: [u64], between: bool) -> Vec<str> {
+/// Where a call of `reference` for the property 1 of the object 0, which has a table, is written.
+@derive(Copy)
+priv enum Place { Value, InFunction, NotItsValue, OfAnotherType }
+
+/// The rows of that call, linked as `links` say or else to nothing for `reason`.
+priv fn placed(place: Place, links: Vec<aleph.core.Link>, reason: aleph.core.Unbound, declarations: [u64]) -> Vec<str> {
     let exposed = Exposed.new(JOINS)
     exposed.prepare(repository().view_of())
     let facts = call("reference")
     facts.declarations = [declaration("kotlin.object", "Pets", .None), declaration("kotlin.property", "owner", .Some(0))]
+    facts.shapes = [aleph.core.Shape.none(), aleph.core.Shape.none()]
     facts.scopes = [
         aleph.core.Scope { parent: .None, declaration: .Some(0), receiver: .None },
         aleph.core.Scope { parent: .Some(0), declaration: .Some(1), receiver: .None },
         aleph.core.Scope { parent: .Some(1), declaration: .None, receiver: .Some(1) },
     ]
-    facts.terms[0].scope = if between { 2 } else { 1 }
+    // The value is what another call gives that is made on the one of `reference`, as `.nullable()`.
+    let after = aleph.core.Term.empty(.Call, 1)
+    after.of = .Some(0)
+    facts.terms.push(after)
+    facts.terms[0].scope = if place is .InFunction { 2 } else { 1 }
+    if !(place is .NotItsValue) { facts.shapes[1].body = .Some(3) }
+    if place is .OfAnotherType { facts.shapes[1].receiver = .Some(0) }
+    let all: Vec<aleph.core.Link> = [link(2, 4)]
+    for one in links { all.push(one.clone()) }
     let resolved = aleph.core.FileResolution {
-        outcomes: [aleph.core.Outcome { bucket: .Unresolved, reason: .Some(reason) }], links: [link(2, 4)],
+        outcomes: [aleph.core.Outcome { bucket: .Unresolved, reason: .Some(reason) }], links: all,
     }
     let out = aleph.core.Derived { dependencies: [], unresolved: [] }
-    exposed.derive(facts, 9, declarations, resolved, [], 6, mut out)
+    exposed.derive(facts, 9, declarations, resolved, outside("reference", CORE), 6, mut out)
     let rows: Vec<str> = []
     for row in out.dependencies { rows.push("${row.target} ${row.certainty}".replace("Certainty.", "")) }
     rows
 }
 
 test "a name that leads nowhere is what the table object takes over" {
-    assert unlinked(.NotFound, [0, 1], false) == ["5 Exact"]
+    assert placed(.Value, [], .NotFound, [0, 1]) == ["5 Exact"]
     // Something was found, and too much of it.
-    assert unlinked(.TooMany, [0, 1], false) == []
-    // Another receiver may stand between, and the object 3 has no table.
-    assert unlinked(.NotFound, [0, 1], true) == []
-    assert unlinked(.NotFound, [3, 3], false) == []
+    assert placed(.Value, [], .TooMany, [0, 1]) == []
+    // Another receiver stands between, or may, and the object 3 has no table.
+    assert placed(.InFunction, [], .NotFound, [0, 1]) == []
+    assert placed(.OfAnotherType, [], .NotFound, [0, 1]) == []
+    assert placed(.NotItsValue, [], .NotFound, [0, 1]) == ["5 Candidate"]
+    assert placed(.Value, [], .NotFound, [3, 1]) == []
+}
+
+test "a call that is only likely one of Exposed's joins as likely, unless the object says more" {
+    let likely = aleph.core.Link { reference: 0, target: 6, kind: "kotlin.calls", certainty: .Candidate }
+    assert placed(.Value, [likely.clone()], .NotFound, [0, 1]) == ["5 Exact"]
+    assert placed(.InFunction, [likely.clone()], .NotFound, [0, 1]) == ["5 Candidate"]
+    assert placed(.Value, [likely], .NotFound, [3, 1]) == ["5 Candidate"]
+    assert placed(.InFunction, [link(0, 6)], .NotFound, [0, 1]) == ["5 Exact"]
 }
