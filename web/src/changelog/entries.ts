@@ -10,6 +10,32 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    version: "0.16.0",
+    date: "2026-12-31",
+    en: `**Endpoints and injection of Spring and Jakarta**
+
+- **Endpoints are elements of their own,** such as \`GET /orders/{id}\`, inside the method that handles them, in Java and
+  Kotlin. Each has a page and a history. Quarkus is covered through Jakarta REST.
+- **Ask what an endpoint leads to.** The query editor has a new example: Spring endpoints that lead to a function in at most
+  three calls.
+- **See what is injected into which code.** A field, a constructor or a method that is given an object leads to the class or
+  method that provides it. Where several can provide it, each is shown as possible.
+- **The first line of a commit message is found also below empty lines,** as in Git.
+
+Projects need to be indexed again to get the endpoints and the new links.`,
+    pl: `**Endpointy i wstrzykiwanie w Springu i Jakarcie**
+
+- **Endpointy są osobnymi elementami,** na przykład \`GET /orders/{id}\`, wewnątrz metody, która je obsługuje, w Javie
+  i Kotlinie. Każdy ma swoją stronę i historię. Quarkus jest obsługiwany przez Jakarta REST.
+- **Można zapytać, dokąd prowadzi endpoint.** W edytorze zapytań jest nowy przykład: endpointy Springa, które prowadzą do
+  funkcji w najwyżej trzech wywołaniach.
+- **Widać, co jest wstrzykiwane i do jakiego kodu.** Pole, konstruktor lub metoda, która dostaje obiekt, prowadzi do klasy
+  lub metody, która go dostarcza. Jeśli może to zrobić kilka, każda jest pokazana jako możliwa.
+- **Pierwsza linia opisu commita jest znajdowana także pod pustymi liniami,** tak jak w Gicie.
+
+Projekty trzeba zindeksować ponownie, żeby pojawiły się endpointy i nowe linki.`,
+  },
+  {
     version: "0.15.0",
     date: "2026-12-30",
     en: `**Settings of Spring and Quarkus, and the code that reads them**
