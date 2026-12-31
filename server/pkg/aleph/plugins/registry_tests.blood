@@ -3,7 +3,7 @@ namespace aleph.plugins
 test "the platforms and languages are registered, and they fit together" {
     let ids: Vec<str> = []
     for p in all() { ids.push(p.id.clone()) }
-    assert ids == ["jvm", "ecma", "java", "kotlin", "typescript", "appsettings", "spring", "microprofile", "jakarta", "exposed"]
+    assert ids == ["jvm", "ecma", "java", "kotlin", "typescript", "appsettings", "spring", "microprofile", "jakarta", "exposed", "jdbc"]
     assert aleph.core.validate(all()) == []
 }
 
@@ -64,16 +64,14 @@ priv fn marked_texts(facts: aleph.core.FileFacts) -> (u64, u64) {
 test "what a framework asks for reaches the readers, and nothing of it goes further than the facts of a file" {
     provide { std.sys.SystemFs } {
         let tools = Shipped.new()
-        // No plugin that is shipped asks for a text yet, so the test asks as one would.
-        assert tools.asks == aleph.core.TextAsks.none()
-        tools.asks = aleph.core.TextAsks {
-            calls: ["createQuery", "createNativeQuery"], annotations: ["org.springframework.data.jpa.repository.Query"],
-        }
+        assert tools.asks == aleph.core.TextAsks.of(all().view_of())
+        assert tools.asks.calls.contains("createNativeQuery") && tools.asks.calls.contains("prepareStatement")
+        assert tools.asks.annotations == ["org.springframework.data.jpa.repository.Query"]
         let java = jvm_file(mut tools, "java", "reads_canary.java", "app/src/main/java/shop/Markers.java")?
         let kotlin = jvm_file(mut tools, "kotlin", "reads_canary.kt", "app/src/main/kotlin/shop/reads_canary.kt")?
         // Of the calls of Java, a text put together with a name and one over the bound are not read.
-        assert java.facts.passed.len() == 5 && kotlin.facts.passed.len() == 4
-        assert marked_texts(java.facts) == (3, 3)
+        assert java.facts.passed.len() == 9 && kotlin.facts.passed.len() == 4
+        assert marked_texts(java.facts) == (7, 3)
         assert marked_texts(kotlin.facts) == (2, 1)
         let files: Vec<aleph.core.FileFacts> = []
         for one in [java.facts.clone(), kotlin.facts.clone()] {

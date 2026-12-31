@@ -240,8 +240,7 @@ of its keys are stored, its values never. The worker leaves no core file
 **What an annotation is given** may hold a password too: the default of `${app.password:hunter2}`, an expression, a
 query. The owner's line: *"Names only: an endpoint's method and path, a bean or qualifier name, a settings key, a
 profile name. Never defaults, expressions, queries, or any settings value."* On 2026-12-31 the owner added the names of
-tables: a table is an element, and of a query's text, which nothing reads yet, only the names of tables and classes in
-it may be stored. **What the constructor of a supertype is
+tables: a table is an element, and of a query's text only the names of tables and classes in it may be stored. **What the constructor of a supertype is
 handed**, as in `object Users : Table("users")`, is held as what an annotation is given is (a default of Claude's). The
 readers of Java and Kotlin keep the
 texts in memory from the reading of a file to the end of its linking (`FileFacts.annotations`, `FileFacts.handed`,
@@ -249,11 +248,16 @@ texts in memory from the reading of a file to the end of its linking (`FileFacts
 text over 256 bytes is not copied, and what shows the facts shows no text.
 
 **The text of a query** is what a call or an annotation is given that a framework asked for by name
-([plugins.md](plugins.md) "What is asked for"; none is asked for yet). Such a text may hold a password, in a literal or
+([plugins.md](plugins.md) "What is asked for"): `jakarta`, `spring` and `jdbc` ask for the queries they read
+("Queries written as text"). Such a text may hold a password, in a literal or
 a comment. It is kept up to 8,192 bytes, and at most 512 such texts for a file: each call that is told and each text
 that an annotation gives counts as one, and past that an annotation's text is read as any other, up to 256 bytes. It is
 held as any value of an annotation is: shown by nothing, dropped with the outline of the file, and in no table, line of
-the log, error, note or evidence. A reader that takes the text apart gives names only.
+the log, error, note or evidence. A reader that takes the text apart gives names only: a row names a table that the
+repository maps, and a name that none maps is listed with the unresolved names, as it stands where a table does in the
+query. A query that puts a word of a secret where a table stands would put that word in the list, so nothing else of a
+text than such a place is read. A canary job with the shipped plugins holds this
+(`apps/aleph-worker/secrets_tests.blood`).
 
 One function takes a placeholder apart and
 gives key names only (`framework/spring/placeholder.blood`): what follows the colon of a placeholder is passed over to

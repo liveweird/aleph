@@ -1,0 +1,141 @@
+/// What a plugin that reads the texts of queries derives of one file: a row from each declaration that
+/// runs a query to each table that the query names, or the name where no table has it. A text is given to
+/// a member of a type from outside, which the plugin names, or to an annotation, which the plugin reads
+/// itself. Nothing of a text is kept but the names that [[names_of]] takes from it.
+namespace aleph.framework.queries
+
+/// A query that a declaration runs.
+pub struct Query {
+    /// The reference that names what is given the text. Its declaration runs the query.
+    pub reference: u64,
+    pub language: Language,
+    pub certainty: aleph.core.Certainty,
+    /// The text, which may hold a secret (`aleph.core.Given`).
+    pub text: aleph.core.Given,
+    /// The evidence of the rows: `name()` of a call, `@Name` of an annotation.
+    pub by: str,
+}
+
+/// The queries of one plugin.
+pub struct Runs {
+    /// The dependency kinds of the rows.
+    priv reads: str,
+    priv writes: str,
+    /// The members whose first argument is a query, by their full names.
+    priv members: std.BTreeMap<str, Language>,
+    /// The elements from outside that are one of them.
+    priv at: std.BTreeMap<u64, Language>,
+}
+
+/// `members` are full names, a type's and after a dot the member's, each with the language of the query
+/// that it is given.
+pub fn Runs.new(reads: str, writes: str, members: [(str, Language)]) -> Runs {
+    let r = Runs { reads: reads.clone(), writes: writes.clone(), members: std.BTreeMap.new(), at: std.BTreeMap.new() }
+    for i in 0..members.len() {
+        let (name, language) = members[i]
+        r.members.insert(name.clone(), language)
+    }
+    r
+}
+
+/// Forgets the elements of the revision before.
+pub fn Runs.prepare(mut r: Runs) { r.at = std.BTreeMap.new() }
+
+/// Takes the elements from outside that a file was the first to name, numbered from `first`.
+priv fn Runs.notice(mut r: Runs, added: [aleph.core.Element], first: u64) {
+    for i in 0..added.len() {
+        if added[i].kind != "jvm.external_callable" { continue }
+        if r.members.get_cloned(added[i].qualified_name) is .Some(language) { r.at.insert(first + i, language) }
+    }
+}
+
+/// The queries of the calls of one file: those whose every link leads to one of the members. One link
+/// that is not exact makes the call likely.
+priv fn Runs.called(r: Runs, facts: aleph.core.FileFacts, resolved: aleph.core.FileResolution) -> Vec<Query> {
+    let out: Vec<Query> = []
+    if r.at.len() == 0 { return out }
+    // The calls that are given a text, by the reference that names each.
+    let given: std.BTreeSet<u64> = std.BTreeSet.new()
+    for one in facts.passed {
+        if one.text is .Text(_) && one.reference < facts.references.len() { let _ = given.insert(one.reference) }
+    }
+    if given.len() == 0 { return out }
+    let meant: std.BTreeMap<u64, (Language, aleph.core.Certainty)> = std.BTreeMap.new()
+    let elsewhere: std.BTreeSet<u64> = std.BTreeSet.new()
+    for link in resolved.links {
+        if !given.contains(link.reference) { continue }
+        let .Some(language) = r.at.get_cloned(link.target) else {
+            let _ = elsewhere.insert(link.reference)
+            continue
+        }
+        let certainty: aleph.core.Certainty = if link.certainty == .Exact { .Exact } else { .Candidate }
+        if meant.get_cloned(link.reference) is .Some(held) { certainty = aleph.framework.facts.weakest(held.1, certainty) }
+        meant.insert(link.reference, (language, certainty))
+    }
+    for one in facts.passed {
+        if elsewhere.contains(one.reference) { continue }
+        let .Some((language, certainty)) = meant.get_cloned(one.reference) else { continue }
+        out.push(Query {
+            reference: one.reference, language, certainty, text: one.text.clone(),
+            by: "${facts.references[one.reference].name}()",
+        })
+    }
+    out
+}
+
+/// Adds the rows of the queries of one file: those of its calls, and `annotated`, which the plugin read
+/// from annotations. `file` and `declarations` are the elements that the file and its declarations
+/// became, `added` the elements from outside that it was the first to name, numbered from `first`. It is
+/// given every file that is resolved, so that no element from outside is missed.
+pub fn Runs.derive(
+    mut r: Runs, catalog: Catalog, facts: aleph.core.FileFacts, file: u64, declarations: [u64],
+    resolved: aleph.core.FileResolution, added: [aleph.core.Element], first: u64, annotated: [Query],
+    mut out: aleph.core.Derived,
+) {
+    r.notice(added, first)
+    let called = r.called(facts, resolved)
+    if called.len() == 0 && annotated.len() == 0 { return }
+    let reads = aleph.framework.facts.Rows.new(r.reads)
+    let writes = aleph.framework.facts.Rows.new(r.writes)
+    let untold: u64 = 0
+    for i in 0..(called.len() + annotated.len()) {
+        if !reads.step(1) { break }
+        if i < called.len() {
+            run(catalog, facts, file, declarations, called[i], mut reads, mut writes, mut untold)
+        } else {
+            run(catalog, facts, file, declarations, annotated[i - called.len()], mut reads, mut writes, mut untold)
+        }
+    }
+    out.untold_names = out.untold_names.saturating_add(untold)
+    out.cut_statements = out.cut_statements.saturating_add(reads.into(mut out))
+    out.cut_statements = out.cut_statements.saturating_add(writes.into(mut out))
+}
+
+/// Adds the rows of one query. A text that is refused names nothing.
+priv fn run(
+    catalog: Catalog, facts: aleph.core.FileFacts, file: u64, declarations: [u64], query: Query,
+    mut reads: aleph.framework.facts.Rows, mut writes: aleph.framework.facts.Rows, mut untold: u64,
+) {
+    let .Text(text) = query.text else { return }
+    if query.reference >= facts.references.len() { return }
+    let .Some(named) = names_of(text, query.language) else { return }
+    let at = facts.references[query.reference].source
+    let source = if at is .Some(d) { if d < declarations.len() { declarations[d] } else { file } } else { file }
+    let line = facts.references[query.reference].line
+    for name in named.reads { tell(catalog, name, query, source, line, mut reads, mut untold) }
+    for name in named.writes { tell(catalog, name, query, source, line, mut writes, mut untold) }
+}
+
+/// The row from `source` to what one name leads to.
+priv fn tell(
+    catalog: Catalog, name: str, query: Query, source: u64, line: u64, mut rows: aleph.framework.facts.Rows,
+    mut untold: u64,
+) {
+    match catalog.find(name, query.language) {
+        .Exact(table) => rows.link(source, table, query.certainty, line, query.by),
+        .Candidates(tables) => for table in tables { rows.link(source, table, .Candidate, line, query.by) },
+        .TooMany | .Tableless => { untold = untold.saturating_add(1) },
+        // A name of a table, as `names_of` takes it from where a table stands, and no other word.
+        .Unknown => rows.missing(source, aleph.core.element_text(name, aleph.core.MAX_ELEMENT_NAME), .NotFound, line),
+    }
+}

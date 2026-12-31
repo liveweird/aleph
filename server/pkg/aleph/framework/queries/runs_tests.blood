@@ -1,0 +1,118 @@
+namespace aleph.framework.queries
+
+/// An element of a sample, of which only the kind and the names matter here.
+priv fn listed_element(kind: str, name: str, qualified_name: str) -> aleph.core.Element {
+    aleph.core.Element {
+        kind: kind.clone(), name: name.clone(), qualified_name: qualified_name.clone(), key: qualified_name.clone(),
+        detail: "", modifiers: [], parent: .None, file: .None, line_start: 1, line_end: 1,
+        properties: aleph.core.Properties {}, origin: .Written, is_test: false, evidence: "",
+    }
+}
+
+/// A file with one call of `run` for each text, on the lines that follow one another, and what each was
+/// linked to.
+priv fn calling_file(texts: [str]) -> aleph.core.FileFacts {
+    let facts = aleph.core.FileFacts {
+        path: "A.java", file_kind: "java.file", declared_namespace: "p", imports: [], declarations: [], lines: 9,
+        origin: .Written, status: .Parsed,
+    }
+    for i in 0..texts.len() {
+        facts.references.push(aleph.core.Reference {
+            kind: "java.calls", type_kind: "java.instantiates", value_kind: "java.reads", source: .None, name: "run",
+            use_as: .Call, term: .None, type_ref: .None, scope: .None, import: .None, line: i + 1,
+        })
+        facts.passed.push(aleph.core.Passed { reference: i, text: .Text(texts[i].clone()) })
+    }
+    facts
+}
+
+priv fn linked_as(of: [(u64, u64, aleph.core.Certainty)]) -> aleph.core.FileResolution {
+    let out = aleph.core.FileResolution { outcomes: [], links: [] }
+    for i in 0..of.len() {
+        let (reference, target, certainty) = of[i]
+        out.links.push(aleph.core.Link { reference, target, kind: "java.calls", certainty })
+    }
+    out
+}
+
+/// The rows, `source target certainty lines`, and the names not found, of one file whose first element
+/// from outside is numbered 10.
+priv fn rows_run(
+    facts: aleph.core.FileFacts, to: [(u64, u64, aleph.core.Certainty)], annotated: [Query],
+) -> (Vec<str>, Vec<str>, u64) {
+    let runs = Runs.new("x.reads_table", "x.writes_table", [("lib.Db.run", .Sql), ("lib.Old.run", .Sql)])
+    let elements: Vec<aleph.core.Element> = [listed_element("x.table", "a", "a"), listed_element("x.table", "b", "b")]
+    let catalog = Catalog.new(elements.view_of(), [Entity { name: .Some("E"), class: "p.E", table: .None }])
+    let added: Vec<aleph.core.Element> = [
+        listed_element("jvm.external_callable", "run", "lib.Db.run"), listed_element("jvm.external_callable", "run", "lib.Old.run"),
+        listed_element("jvm.external_callable", "run", "lib.Other.run"),
+    ]
+    let out = aleph.core.Derived { dependencies: [], unresolved: [] }
+    runs.prepare()
+    runs.derive(catalog, facts, 7, [], linked_as(to), added.view_of(), 10, annotated, mut out)
+    let rows: Vec<str> = []
+    for d in out.dependencies {
+        let certainty = "${d.certainty}".replace("Certainty.", "")
+        rows.push("${d.source} ${d.target} ${d.kind} $certainty ${d.note} ${d.lines}")
+    }
+    let missing: Vec<str> = []
+    for u in out.unresolved { missing.push("${u.source} ${u.name} ${u.kind}") }
+    (rows, missing, out.untold_names)
+}
+
+test "a call whose every link leads to a member runs its query, and one likely link makes it likely" {
+    let facts = calling_file([
+        "select * from a", "select * from a", "select * from a", "select * from a", "select * from a",
+    ])
+    let (rows, missing, untold) = rows_run(
+        facts,
+        [
+            (0, 10, .Exact),
+            // Likely.
+            (1, 11, .Candidate),
+            // Two members, of which each may be meant.
+            (2, 10, .Candidate), (2, 11, .Candidate),
+            // Something else may be meant, before or after the member.
+            (3, 10, .Candidate), (3, 12, .Candidate),
+            (4, 12, .Candidate), (4, 10, .Candidate),
+        ],
+        [],
+    )
+    assert rows == ["7 0 x.reads_table Exact run() [1]", "7 0 x.reads_table Candidate run() [2, 3]"]
+    assert missing == [] && untold == 0
+}
+
+test "a call without a link, without a text or with a refused one says nothing" {
+    let facts = calling_file(["select * from a", "drop table a"])
+    facts.references.push(aleph.core.Reference {
+        kind: "java.calls", type_kind: "java.instantiates", value_kind: "java.reads", source: .None, name: "run",
+        use_as: .Call, term: .None, type_ref: .None, scope: .None, import: .None, line: 3,
+    })
+    facts.passed.push(aleph.core.Passed { reference: 2, text: .Name("A.QUERY") })
+    let (rows, missing, untold) = rows_run(facts, [(1, 10, .Exact), (2, 10, .Exact)], [])
+    assert rows == [] && missing == [] && untold == 0
+}
+
+test "a query reads and writes by the name, lists what no table has and counts what has none of its own" {
+    let facts = calling_file(["insert into b select * from a, missing", "delete from gone"])
+    facts.references.push(aleph.core.Reference {
+        kind: "java.annotated_with", type_kind: "java.annotated_with", value_kind: "java.reads", source: .None,
+        name: "Query", use_as: .Type, term: .None, type_ref: .None, scope: .None, import: .None, line: 4,
+    })
+    let annotated: Vec<Query> = [
+        Query { reference: 2, language: .Jpql, certainty: .Candidate, text: .Text("select e from E e, F f"), by: "@Query" },
+    ]
+    let (rows, missing, untold) = rows_run(facts, [(0, 10, .Exact), (1, 10, .Exact)], annotated.view_of())
+    assert rows == ["7 0 x.reads_table Exact run() [1]", "7 1 x.writes_table Exact run() [1]"]
+    assert missing == ["7 missing x.reads_table", "7 F x.reads_table", "7 gone x.writes_table"]
+    // `E` is an entity without a table.
+    assert untold == 1
+}
+
+test "before a member is named by any file, a file says nothing" {
+    let runs = Runs.new("x.reads_table", "x.writes_table", [("lib.Db.run", .Sql)])
+    let out = aleph.core.Derived { dependencies: [], unresolved: [] }
+    let facts = calling_file(["select * from a"])
+    runs.derive(Catalog.new([], []), facts, 7, [], linked_as([(0, 10, .Exact)]), [], 10, [], mut out)
+    assert out.dependencies.len() == 0 && out.unresolved.len() == 0
+}

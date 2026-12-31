@@ -81,6 +81,13 @@ directly on a table object, and each is told. The other 741 places are explained
 a join that names it. Not told are 13 relations of a table that is handed to a table class of the repository. No other
 row of the ten projects changed, and no fan number; the use totals of what gets a new row did.
 
+**Queries written as text (built; not yet measured through Aleph on the ten projects).** A method that hands SQL or JPQL
+to Jakarta Persistence, Spring or JDBC reads and writes the tables that the text names: `reads_table` and `writes_table` of
+`jakarta`, `spring` or `jdbc`, one row for each table and certainty with its places ([plugins.md](plugins.md) "Queries
+written as text"). A name that no table has is an unresolved name on the method, so a table that only migrations create
+is in that list and not on the map. A statement that both reads and writes gives both rows, and a table counts once for
+each, in the weights of links as a statement of Exposed does.
+
 Measured on the 55 `.properties` settings files of five projects (2026-12-30): 1,436 keys, all written with `=`, one on
 a continued line. Aleph lists the same keys as `java.util.Properties`.
 
@@ -582,6 +589,9 @@ depends on. This counts elements, not places: a helper called forty times from o
 - **A field's fan-in includes who uses it through a written accessor** (section 1): `getName()` of Lombok counts for
   `name`.
 - **Both ends in the repository.** A library is no counterpart.
+- **A query is the one use of a table that no code name stands beside.** A row from a text counts, as every row does, for
+  the declaration around the method and the declaration around the table: a repository and the entity it queries are
+  counterparts, and their files and packages, though neither names the other. A method of a class counts no table.
 - **What a framework made is no counterpart:** a field whose relation joins a table counts the class that it is typed
   with, and not the table of that class as well, and a column of Exposed that refers to another table counts the object,
   not its table, as does a statement that reads or writes it. Its list of dependencies shows both.

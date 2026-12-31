@@ -1,0 +1,101 @@
+/// The queries of Spring: what `@Query` of Spring Data JPA is given, and what is given to a JDBC template
+/// or client of Spring.
+namespace aleph.framework.spring
+
+priv const QUERY: str = "org.springframework.data.jpa.repository.Query"
+/// The types whose methods of [[TEMPLATE_CALLS]] are given SQL first. A method of one is looked up by the
+/// type that the code writes, so each interface and class stands for itself.
+priv const TEMPLATES: [str; 4] = [
+    "org.springframework.jdbc.core.JdbcTemplate", "org.springframework.jdbc.core.JdbcOperations",
+    "org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate",
+    "org.springframework.jdbc.core.namedparam.NamedParameterJdbcOperations",
+]
+const TEMPLATE_CALLS: [str; 11] = [
+    "query", "queryForObject", "queryForList", "queryForMap", "queryForRowSet", "queryForStream", "queryForInt",
+    "queryForLong", "update", "batchUpdate", "execute",
+]
+priv const CLIENT: str = "org.springframework.jdbc.core.simple.JdbcClient"
+const CLIENT_CALL: str = "sql"
+
+/// The names of the calls whose first argument is read, for the manifest.
+fn asked_query_calls() -> Vec<str> {
+    let out: Vec<str> = []
+    for call in TEMPLATE_CALLS { out.push(call.clone()) }
+    out.push(CLIENT_CALL.clone())
+    out
+}
+
+pub struct Queries {
+    priv known: aleph.framework.facts.Known,
+    priv runs: aleph.framework.queries.Runs,
+}
+
+pub fn Queries.new(reads: str, writes: str) -> Queries {
+    let members: Vec<(str, aleph.framework.queries.Language)> = []
+    for template in TEMPLATES {
+        for call in TEMPLATE_CALLS { members.push(("$template.$call", .Sql)) }
+    }
+    members.push(("$CLIENT.$CLIENT_CALL", .Sql))
+    Queries {
+        known: aleph.framework.facts.Known.new([QUERY]),
+        runs: aleph.framework.queries.Runs.new(reads, writes, members.view_of()),
+    }
+}
+
+/// Takes the elements of the repository, in the order of their numbers.
+pub fn Queries.prepare(mut q: Queries, elements: [aleph.core.Element]) {
+    q.known = aleph.framework.facts.Known.new([QUERY])
+    q.known.notice(elements, 0)
+    q.runs.prepare()
+}
+
+/// Which language the query of an annotation is in: JPQL unless `nativeQuery` says that it is SQL. None
+/// where that is not read, or may be left out of what is told.
+priv fn language_of_query(annotation: aleph.core.Annotation) -> Option<aleph.framework.queries.Language> {
+    for value in annotation.values {
+        if value.name != "nativeQuery" { continue }
+        if value.items.len() != 1 { return .None }
+        let .Truth(native) = value.items[0] else { return .None }
+        return .Some(if native { .Sql } else { .Jpql })
+    }
+    if annotation.cut { .None } else { .Some(.Jpql) }
+}
+
+/// The queries of the `@Query` of one file: each is run by the method it stands on. `countQuery` is not
+/// read.
+priv fn Queries.annotated(
+    q: Queries, facts: aleph.core.FileFacts, resolved: aleph.core.FileResolution,
+) -> Vec<aleph.framework.queries.Query> {
+    let out: Vec<aleph.framework.queries.Query> = []
+    let seen = q.known.among(resolved)
+    if seen.len() == 0 { return out }
+    for annotation in facts.annotations {
+        let .Some(one) = seen.get_cloned(annotation.reference) else { continue }
+        if annotation.parameter != "" || annotation.reference >= facts.references.len() { continue }
+        let .Some(at) = facts.references[annotation.reference].source else { continue }
+        if at >= facts.declarations.len() || !aleph.framework.facts.is_handler_kind(facts.declarations[at].kind) {
+            continue
+        }
+        let .Some(language) = language_of_query(annotation) else { continue }
+        for value in annotation.values {
+            if value.name != "value" || value.items.len() != 1 { continue }
+            out.push(aleph.framework.queries.Query {
+                reference: annotation.reference, language, certainty: one.certainty, text: value.items[0].clone(),
+                by: "@Query",
+            })
+            break
+        }
+    }
+    out
+}
+
+/// Adds the rows of the queries of one file, as [[aleph.framework.queries.Runs.derive]] takes them.
+pub fn Queries.derive(
+    mut q: Queries, catalog: aleph.framework.queries.Catalog, facts: aleph.core.FileFacts, file: u64,
+    declarations: [u64], resolved: aleph.core.FileResolution, added: [aleph.core.Element], first: u64,
+    mut out: aleph.core.Derived,
+) {
+    q.known.notice(added, first)
+    let annotated = q.annotated(facts, resolved)
+    q.runs.derive(catalog, facts, file, declarations, resolved, added, first, annotated.view_of(), mut out)
+}

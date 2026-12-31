@@ -1,0 +1,60 @@
+/// The queries that an `EntityManager` of Jakarta Persistence is given, by its present name and by
+/// `javax`, and the mapped classes as such a query of JPQL names them.
+namespace aleph.framework.jakarta
+
+priv const MANAGERS: [str; 2] = ["jakarta.persistence.EntityManager", "javax.persistence.EntityManager"]
+/// What is given a query of JPQL. Given a criteria query it is given no text, and reads nothing.
+const JPQL_CALL: str = "createQuery"
+const SQL_CALL: str = "createNativeQuery"
+
+/// The calls of `createQuery` and `createNativeQuery` on an `EntityManager`.
+pub fn query_runs() -> aleph.framework.queries.Runs {
+    let members: Vec<(str, aleph.framework.queries.Language)> = []
+    for manager in MANAGERS {
+        members.push(("$manager.$JPQL_CALL", .Jpql))
+        members.push(("$manager.$SQL_CALL", .Sql))
+    }
+    aleph.framework.queries.Runs.new(READS, WRITES, members.view_of())
+}
+
+/// What each mapped class of a file is called in a query: what `@Entity` names it, else its own name.
+pub fn entity_leads(facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, mut out: Vec<aleph.core.Lead>) {
+    for i in 0..facts.declarations.len() {
+        if !is_class(facts.declarations[i].kind) { continue }
+        let .Some(entity) = marks.first(i, ["Entity"]) else { continue }
+        let name: aleph.core.Given = match written(facts.annotations[entity.annotation], "name") {
+            .Name(name) => .Text(name),
+            // A constant may be any name, so the class's own is not taken for it.
+            .Unread => .Unread,
+            .Nothing => match aleph.framework.tables.name_of(facts.declarations[i].name) {
+                .Some(name) => .Text(name),
+                .None => .Unread,
+            },
+        }
+        out.push(aleph.core.Lead {
+            declaration: i, kind: TABLE.clone(), name: "", line: entity.line, evidence: "@Entity",
+            needs: [entity.needed(MAPPING)], called: .Some(name),
+        })
+    }
+}
+
+/// The mapped classes of the repository, each with its table where it has one of its own: from the
+/// elements in the order of their numbers, and from what [[entity_leads]] called the classes.
+pub fn entities(
+    elements: [aleph.core.Element], called: [aleph.core.Called],
+) -> Vec<aleph.framework.queries.Entity> {
+    let primary: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for i in 0..elements.len() {
+        if elements[i].kind != TABLE || elements[i].evidence == SECONDARY { continue }
+        if elements[i].parent is .Some(holder) { primary.insert(holder, i) }
+    }
+    let out: Vec<aleph.framework.queries.Entity> = []
+    for one in called {
+        if one.kind != TABLE || one.element >= elements.len() { continue }
+        out.push(aleph.framework.queries.Entity {
+            name: one.name.clone(), class: elements[one.element].qualified_name.clone(),
+            table: primary.get_cloned(one.element),
+        })
+    }
+    out
+}
