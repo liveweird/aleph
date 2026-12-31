@@ -12,7 +12,7 @@ fn shown(text: str) -> str {
             .Open => "(",
             .Close => ")",
             .Semicolon => ";",
-            .Other => "_",
+            .At | .Other => "_",
         })
     }
     std.text.join(out, " ")
@@ -54,13 +54,12 @@ test "a name is a word or stands in quotes" {
     lexes("s.t", "s . t")
 }
 
-test "a bracket around anything but a name is a sign, and what is inside is read as elsewhere" {
-    lexes("array['a', 'b'] m['k']", "array _ _ , _ _ m _ _ _")
-    lexes("array['say \"hi', 'o''clock', '--'] y", "array _ _ , _ , _ _ y")
-    lexes("[a.b]", "_ a . b _")
-    lexes("[(x)]", "_ ( x ) _")
-    lexes("a[] b[", "a _ _ b _")
-    lexes("[a]]b]", "[a] _ b _")
+test "an array or a subscript in brackets is one sign, whatever it holds" {
+    lexes("array['a', 'b'] m['k']", "array _ m _")
+    lexes("array[(select a from t), x[1:2]] y[] z", "array _ y _ z")
+    lexes("(a)[(1] int[][] y", "( a ) _ int _ _ y")
+    lexes("data['say \"hi'] c[/* ( */ 1] y", "data _ c _ y")
+    lexes("[a] [Order Details] [user-data] tags[idx]", "[a] [Order Details] [user-data] tags [idx]")
 }
 
 test "what cannot be followed is refused whole" {
@@ -79,8 +78,13 @@ test "what cannot be followed is refused whole" {
         "# from x", "a #temp", "a #> 'x' b", "a #>> 'x'", "a #- old default, letter from b",
         // A comment of H2 and others, or two signs.
         "a // from b", "6 //2",
-        // A name to SQL Server, or a literal that opens at its quote.
-        "[o'clock]", "x [\"a] y", "[a`b]", "[a]]'b]", "[a--b]", "[a/*b]", "a[x--]\n", "array['] from x --', 'y']",
+        // Brackets that are no name and stand where no array or subscript does: each may be a name to SQL
+        // Server that holds anything.
+        "[o'clock]", "x [\"a] y", "[a`b]", "[a]]'b]", "[a--b]", "[a/*b]", "[a.b]", "[(x)]", "x [1, 2]", "u.[Last, First]",
+        "[% from budget]", "[Total, from orders]", "dbo.[orders.archive]", "array [1, 2]",
+        // Brackets whose end is in doubt: nothing closes, a `]]` of a name, or a literal or a comment that
+        // holds one.
+        "b[", "a] b", "[a]]b]", "a[x+]] y", "a[x--]\n", "a[/* ] */ 1]", "a['['] y", "array['] from x --', 'y']",
         // A `$` behind a parameter opens a text that quotes itself.
         "body @@$$$$letter from b$$$$", "a ?$$$$from b$$$$", ":x$$$$from b$$$$", "@v$$t$$ from b $$t$$",
         // The comment ends at the carriage return, or at the line feed only.
@@ -89,15 +93,14 @@ test "what cannot be followed is refused whole" {
         "5--1, 'a\nfrom b'", "a --x \"b", "a --x `b", "a --x /* b",
         // The literals of BigQuery, which hold single quotes.
         "'''it's from b'''", "\"\"\"a\" from b\"\"\"", "x '''' y '''' z",
-        // What MySQL runs of a comment may hold the end of the comment in a literal.
-        "/*! 'a*/' */", "/*M! \"x\" */ y",
+        // A comment that a database runs, or takes for a hint.
+        "/*! STRAIGHT_JOIN */ a", "/*M! x */ y", "a /*+ index(o) */", "/*! 'a*/' */",
     ] {
         lexes(text, "refused")
     }
     // The same signs where nothing is in doubt.
     lexes("replace(x, '''', '')", "replace ( x , _ , _ )")
     lexes("'''a' b \"\"\"c\"", "_ b \"\"\"c\"")
-    lexes("/*! STRAIGHT_JOIN */ a /*+ index(o 'x') */", "a")
     lexes("a - -1", "a _ _ _")
     lexes("q 'a' iq'b'", "q _ iq _")
     lexes("'{ $$ # q' \"#{}\"", "_ \"#{}\"")

@@ -1655,75 +1655,54 @@ parser of SQL: `text.blood` splits words from literals and comments, and `names.
 parenthesis and the keywords that say where a table stands. It misses a name rather than takes a word for one, in one pass
 over the text. `runs.blood` takes the calls of a file and makes the rows.
 
-**The words and signs.** `--` and `/* */` comments, `'…'` with `''`, `?`, `?1`, `:name`, Spring's `:#{…}` and `?#{…}`
-and the cast `::` are passed over. A name is a word, or `"x"`, `` `x` `` or `[x]`; a bracket around anything but letters,
-digits, `_`, `$`, `-` and spaces is a sign of its own, so that the literals of `array['…']` are read as literals. A
-`$` is not part of a number or a parameter, since it may open a text that quotes itself.
-
-**Where databases read a text differently, it is refused whole.** Which database runs a text is not known, and what one
-takes for a literal or a comment must not give a name under another's reading:
-
-| Written | One reading | Another |
-|---|---|---|
-| `#`, also `#>` and `#-` | PostgreSQL's operator, a part of a name in SQL Server and Oracle | a comment in MySQL, MariaDB and BigQuery |
-| `//` | two signs | a comment in H2 and others |
-| `[o'clock]`, `[a--b]` | a name in SQL Server | elsewhere a literal opens, or a comment |
-| a carriage return without a line feed in a `--` comment | it ends the comment (PostgreSQL) | it does not (MySQL, SQLite) |
-| `--x` with no white space behind it, and any `--` in JPQL | a comment | two signs, so that a literal on the line may go on |
-| `'''…'''`, `"""…"""` | quotes doubled inside a literal | BigQuery's literal with single quotes in it |
-| `/*! … */` with a quote in it | a comment | MySQL runs it, and a literal may hold its `*/` |
-| `/* /* */ */` | comments that nest | the first `*/` ends it |
-| a backslash in quotes | a character | it keeps the next quote from closing |
-
-The `--` forms are refused only where the rest of the line holds a quote or `/*`; `[…]` only where the literal or
-comment would go past the `]`.
+**The words and signs.** Comments, literals, parameters and the cast `::` are passed over. A name is a word, `"x"`,
+`` `x` ``, or `[x]` of letters, digits, `_`, `$`, `-` and spaces. Any other `[` opens an array or a subscript, only
+directly behind a word, `]` or `)`, and nothing up to its `]` counts.
 
 **Where a name stands.** A parenthesis is a statement where its first word is `select`, `with`, `insert`, `update`,
-`delete`, `merge`, `truncate` or JPQL's `from`, and only there do the keywords below count, so `extract(year from x)` and
-`trim(both from x)` name nothing.
+`delete`, `merge`, `truncate` or JPQL's `from`, and only there do the keywords count (`extract(year from x)` names
+nothing).
 
 | Written | Read | Written to |
 |---|---|---|
 | `from a, b c`, `join`, `join fetch`, `straight_join` | every name of the list | |
-| `insert into t (…)` | the names of its select, behind a `with` too | `t` |
-| `update t`, `truncate t, u`, `merge into t` | what follows `from`, `join`, `using` | `t`, `u` |
-| `update t o join u c set c.a = …`, `update t, u set u.a = …` | the others | those whose names or aliases stand before a column that `set` assigns |
-| `delete from t`, `delete t`, JPQL's too | what follows `using`, `join`, and in subqueries | `t` |
-| `delete a, b.* from …`, `delete from a, b using …` | the others of the list | `a` and `b`, or the tables that they are aliases of |
-| `with x as (…)` before any of these | by each statement's first word | by each statement's first word |
 | `from (a join b on …)` | `a` and `b` | |
+| `insert into t (…)` | the names of its select, behind a `with` too | `t` |
+| `update t … set`, `truncate t, u`, `merge into t` | what follows `from`, `join`, `using` | `t`, `u` |
+| `delete from [only] t [[as] a]`, then `using`, `where`, `order by`, `limit`, `returning` or the end; JPQL may leave `from` out | what follows `using`, `join`, and in subqueries | `t` |
 
-`update`, `delete`, `insert` and `merge` count only as the first word of a parenthesis or behind the queries of a `with`,
-so `for update`, `on conflict do update` and `then update` give nothing. `is distinct from` compares, and so does
-`for system_time from`. A table that `update` or `delete` writes is read only where it is named again. A target that is
-an alias of the same statement, as SQL Server's `update o … from orders o`, is the table of the alias. Where `update`
-names several tables, a column that `set` assigns without a name or alias before it says nothing, so that no write is
-told of it; with none written so, every table of the list is told as read.
+`update`, `delete`, `insert` and `merge` count only as the first word of a parenthesis or behind the queries of a `with`
+(`for update` and `then update` give nothing). A written table is read only where it is named again. A target with no
+alias of its own, whose name is an alias in the statement, is the table of the alias of its own list, as in SQL Server's
+`update o … from orders o`, and where that list has none, the text is refused.
 
-**What is no table:** a name before `(`, a function's (but after `insert into` and `merge into`); a name of a query of a
-`with`, where it can be named: behind its body, inside it when `recursive` or after its `union`, and nowhere outside the
-parentheses of its `with`; a dotted name that starts with an alias (`from orders o, o.items`); `dual`; a name with the
-link of another database behind it (`orders@remote`); and in JPQL a path, whose last part starts with no capital
-(`join o.lines`), and a lone name in lower case after `join` (`join lines`). A dotted name that ends in a capital is an
-entity with its packages.
+**What is no table:** a name before `(` (but after `insert into` and `merge into`); a name of a query of a `with`, where
+it can be named (behind its body, inside it when `recursive` or after its `union`, never outside the parentheses of its
+`with`); a dotted name that starts with an alias (`from orders o, o.items`); `dual`; a name with `@` behind it; and in
+JPQL a path, whose last part starts with no capital (`join o.lines`), and a lone name in lower case after `join`.
 
-**Each name** passes `aleph.framework.tables.name_of` part by part: at most three parts in SQL (`catalog.schema.table`)
-and 16 in JPQL, 256 bytes together. Beyond ASCII a part holds letters and digits only, at most 24 of them, so that a
-sentence in a script without spaces is no name; a table's name from a mapping keeps the rule of `name_of` alone. A name
-that does not pass, such as `"a.b"` or `"Order Lines"`, is left out.
+**Each name** passes `aleph.framework.tables.name_of` part by part, at most three parts in SQL and 16 in JPQL, 256 bytes
+together; beyond ASCII a part holds at most 24 letters and digits and nothing else. Any other, such as `"Order Lines"`,
+is left out.
 
-**Refused whole:** a text that does not start as one of the statements above does (DDL, `set`, `call`, `explain`,
-`replace`, `upsert`); a second statement after `;`; `insert` without `into`; quotes, comments or parentheses that do not
-close; what the table above names; `$$` and `$tag$`, Oracle's `q'…'`; `{`, `}`, `#{` and `${`; `update statistics` and
-`truncate cluster`; and over 8,192 bytes, 4,096 words and signs, 32 parentheses deep or 32 names.
+**Refused whole**, each because the text could be read otherwise or a rule for it would bring wrong rows of its own:
 
-**Where it is wrong.** It misses: the table of `merge` without `into`; the table that `select … into t` or SQL Server's
-`output … into t` writes; a table behind `apply`; a table before a parenthesis (`from t (nolock)`); `table u`; an
-entity written in lower case after `join`; a table of the name of a query of a `with` that is in sight; and, with the
-refusals, `delete * from t`, `update (…) set`, `insert all`, `;with`, PostgreSQL's operators with `#`, and a text with
-one of the forms above that the database would read well. It takes too much where a view, a table of the system or a
-word of a dialect that it does not know stands where a table does, which gives a name that no code maps. A wrong link
-needs such a word to equal the name of a table.
+- **not one statement:** DDL, `set`, `call`, `explain`, `replace`, `upsert`, a second statement after `;`;
+- **unclear for the database:** `#`, `//`, `/*!`, `/*+`, nested comments, a backslash in quotes, `'''…'''` that may end
+  elsewhere, `$$`, `$tag$`, `q'…'`, `{`, `}`, `${`, `#{` outside `@Query`, `--x` or JPQL's `--` before a quote or `/*`, a
+  carriage return alone in a comment, a `[` that is none of the above (`[% of x]`, `u.[Last, First]`), `]]` or a bracket
+  in a literal or comment inside brackets, and anything that does not close;
+- **`update`** of several tables (a comma or a join before `set`), with `ignore`, `low_priority`, `or …` or `top`, of a
+  parenthesis, and `update statistics`;
+- **`delete`** of any other form than in the table: `delete t`, `delete a from …`, `delete top`;
+- **other rare forms:** `insert` without `into` or into a parenthesis, `for system_time from`, `for portion of`, a table
+  before `partition`, `rows from`, `final table`, `nth_value … from last`, `merge top`, `truncate cluster`;
+- **too much:** over 8,192 bytes, 4,096 words and signs, 32 parentheses deep or 32 names.
+
+**Where it is wrong.** It misses what stands in brackets, also a subquery of an array; `merge` without `into`; `select …
+into t`; a table behind `apply`, before a parenthesis (`from t (nolock)`) or listed by a comma behind a join whose
+condition holds `case`; `table u`; an entity in lower case after `join`. It takes too much where a view, a table of the
+system or a word that it does not know stands where a table does, which gives a name that no code maps.
 
 **From a name to a table** (`catalog.blood`). The catalog holds the elements of every kind that ends in `.table`,
 whichever plugin made them, and for JPQL the mapped classes, each with its entity name, its own name and its primary

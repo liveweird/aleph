@@ -259,7 +259,8 @@ the log, error, note or evidence. A reader that takes the text apart gives names
 repository maps, and a name that none maps is listed with the unresolved names, as it stands where a table does in the
 query. A query that puts a word of a secret where a table stands would put that word in the list, so nothing else of a
 text than such a place is read. Where databases do not agree on where a literal or a comment ends, the text is refused
-whole ([plugins.md](plugins.md) "`framework/queries`"), and beyond ASCII a name is at most 24 letters and digits to a
+whole, as is a rare form of a statement that would need a rule of its own, and nothing that brackets hold is read but a
+plain name ([plugins.md](plugins.md) "`framework/queries`"). Beyond ASCII a name is at most 24 letters and digits to a
 part. A canary job with the shipped plugins holds this, and one in which the job fails as it saves the rows
 (`apps/aleph-worker/secrets_tests.blood`); both compare without case.
 

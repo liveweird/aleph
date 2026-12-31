@@ -1,7 +1,8 @@
 /// The names of the tables, or of the entities, that a query reads and writes: those written where a
 /// table stands, after `from`, `join`, `update`, `insert into`, `delete from`, `merge into` and
 /// `truncate`. It is no parser of SQL. It knows one frame for each parenthesis and the few keywords
-/// that say where a table stands, and it misses a name rather than takes a word for one.
+/// that say where a table stands, and it misses a name rather than takes a word for one. A rare form of a
+/// statement is not modelled but refused: a rule made for one is another way to invent a name.
 ///
 /// A name is one that `aleph.framework.tables.name_of` takes, part by part. Everything else of the
 /// text is dropped here: it may hold a password.
@@ -44,12 +45,14 @@ priv const ENDS_LIST: [str; 25] = [
 priv const INSERT_WORDS: [str; 9] = [
     "abort", "delayed", "fail", "high_priority", "ignore", "low_priority", "or", "replace", "rollback",
 ]
-/// What may stand between `delete` and `from`.
-priv const DELETE_WORDS: [str; 3] = ["ignore", "low_priority", "quick"]
-/// What ends the assignments of an `update`.
-priv const ENDS_SET: [str; 4] = ["limit", "order", "returning", "where"]
-/// What may stand between `update` and its table in SQL.
-priv const UPDATE_WORDS: [str; 7] = ["abort", "fail", "ignore", "low_priority", "or", "replace", "rollback"]
+/// What may follow the one table of a `delete` and its alias.
+priv const AFTER_DELETED: [str; 5] = ["limit", "order", "returning", "using", "where"]
+/// Behind `update` and before another word or a parenthesis, these make it another statement than the change
+/// of a table of that name.
+priv const OTHER_UPDATES: [str; 5] = ["ignore", "low_priority", "or", "statistics", "top"]
+/// What follows no name of a table that is read in a form that is followed: the name before one is a word of
+/// `rows from (..)`, of `final table (..)` or of `from last over (..)`, or a partition hides the alias.
+priv const NEVER_AFTER_A_TABLE: [str; 6] = ["from", "over", "partition", "respect", "subpartition", "table"]
 
 /// The names that a query gives, each once in each list, in no order that means anything.
 pub struct Named {
@@ -84,10 +87,8 @@ priv enum Slot {
     Alias
     /// After a name that is a function's: the parenthesis of its call.
     Call
-    /// After `delete`: `from`, or a table of those that are deleted from, or in JPQL the entity.
+    /// After `delete`: `from` and its table, or in JPQL the entity.
     Delete
-    /// After such a table: a comma and another, or `from`.
-    Deleting
     /// After `insert`: `into`, without which the query is refused.
     Insert
     /// After `merge`: `into`.
@@ -110,42 +111,6 @@ priv enum With {
     Name
     /// One has been read: a comma and another, or the statement itself.
     Behind
-}
-
-/// A table of the list of an `update`, or of the `from` of a `delete` that names before it what it
-/// deletes from. Which of them are written is known where the statement ends.
-priv struct Listed {
-    /// Empty where what stands there is no table.
-    name: str,
-    alias: str,
-}
-
-/// What an `update` or a `delete` of SQL writes, kept until the statement has been read.
-priv struct Changes {
-    /// The tables that come now are listed, and not told.
-    listing: bool,
-    listed: Vec<Listed>,
-    /// `update`: it names more than one table before `set`, as MySQL's does.
-    several: bool,
-    /// `update`: `set` has been read, and the assignments go on.
-    set_seen: bool,
-    assigning: bool,
-    /// `update`: what the columns that `set` assigns are written after.
-    assigned: Vec<str>,
-    /// `delete`: what is named before `from`.
-    named: Vec<str>,
-    /// `delete`: the table after `delete from`, and those that a comma adds, which count with `using`.
-    target: Vec<str>,
-    more: Vec<str>,
-    from_seen: bool,
-    using_seen: bool,
-}
-
-priv fn Changes.new(listing: bool) -> Changes {
-    Changes {
-        listing, listed: [], several: false, set_seen: false, assigning: false, assigned: [], named: [], target: [],
-        more: [], from_seen: false, using_seen: false,
-    }
 }
 
 /// The text between two parentheses, or the whole of it.
@@ -175,14 +140,19 @@ priv struct Frame {
     item: str,
     /// The tables of the frame by their aliases.
     aliases: std.BTreeMap<str, str>,
-    changes: Changes,
+    /// `update`: `set` has been read.
+    set_seen: bool,
+    /// The table that an `update` or `delete` of SQL writes, told where the statement ends; empty for none.
+    target: str,
+    /// The target has an alias of its own, so that it is no alias itself.
+    target_aliased: bool,
 }
 
 priv fn Frame.new(source: bool, own: str) -> Frame {
     Frame {
         fresh: true, statement: false, grouped: false, source, verb: .Select, slot: .Closed, list: .Over,
         with: .Outside, recursive: false, joined: false, by_join: false, own: own.clone(), declared: [], item: "",
-        aliases: std.BTreeMap.new(), changes: Changes.new(false),
+        aliases: std.BTreeMap.new(), set_seen: false, target: "", target_aliased: false,
     }
 }
 
@@ -327,13 +297,8 @@ priv fn Reading.is_modifier(r: Reading, tokens: [Token], at: u64) -> bool {
         if r.frame.slot == .Source { return word == "fetch" && r.frame.by_join && followed }
         return word == "versioned" && r.frame.verb == .Update && followed
     }
-    if r.frame.slot == .Source {
-        // `from final table (insert ..)` of H2 and DB2.
-        let delta = (word == "final" || word == "new" || word == "old") && word_at(tokens, at + 1) == "table"
-        return delta || word == "lateral" || word == "only"
-    }
-    if word == "only" || word == "table" { return true }
-    r.frame.verb == .Update && followed && among(word, UPDATE_WORDS)
+    if r.frame.slot == .Source { return word == "lateral" || word == "only" }
+    word == "only" || word == "table"
 }
 
 priv fn Reading.add(mut r: Reading, name: str, writes: bool) {
@@ -362,7 +327,9 @@ priv fn Reading.begin(mut r: Reading, verb: Verb) {
     r.frame.list = .Over
     r.frame.joined = false
     r.frame.by_join = false
-    r.frame.changes = Changes.new(verb == .Update && r.language == .Sql)
+    r.frame.set_seen = false
+    r.frame.target = ""
+    r.frame.target_aliased = false
     r.frame.slot = match verb {
         .Select => .Closed,
         .With => .Closed,
@@ -393,9 +360,9 @@ priv fn Reading.open(mut r: Reading, own: str) {
         }
     }
     let source = r.frame.slot == .Source
-    // A subquery among the tables of a list is one of them, and tables joined in parentheses are more.
-    let listing = r.frame.changes.listing && r.frame.slot == .Source
-    if r.frame.slot == .Source { r.list_table("") }
+    // `update (..)` and `insert into (..)` change what is inside, which is not followed.
+    let changing = r.frame.slot == .Target && (r.frame.verb == .Insert || r.frame.verb == .Update)
+    if r.frame.statement && (changing || r.frame.slot == .Insert) { r.refused = true }
     // The statement behind the queries of a `with`, in parentheses.
     if own == "" && r.frame.with == .Behind { r.frame.with = .Outside }
     // What stands in parentheses is a table too, so an alias may follow.
@@ -403,94 +370,21 @@ priv fn Reading.open(mut r: Reading, own: str) {
     r.frame.item = ""
     let outer = std.mem.replace(mut r.frame, Frame.new(source, own))
     r.around.push(outer)
-    r.frame.changes.listing = listing
 }
 
-/// Adds a table to those of the list, where they are kept.
-priv fn Reading.list_table(mut r: Reading, name: str) {
-    if r.frame.changes.listing { r.frame.changes.listed.push(Listed { name: name.clone(), alias: "" }) }
-}
-
-/// Which of the listed tables each of `keys` means: the one of that alias, else the one of that name that
-/// has no alias, else the one of that name. Where several fit, none is meant.
-priv fn meant(listed: [Listed], keys: [str]) -> std.BTreeSet<u64> {
-    let aliased: std.BTreeMap<str, Vec<u64>> = std.BTreeMap.new()
-    let bare: std.BTreeMap<str, Vec<u64>> = std.BTreeMap.new()
-    let named: std.BTreeMap<str, Vec<u64>> = std.BTreeMap.new()
-    for i in 0..listed.len() {
-        let alias = listed[i].alias.clone()
-        if alias != "" { at_key(mut aliased, alias, i) }
-        if listed[i].name == "" { continue }
-        let whole = folded(listed[i].name)
-        let last = folded(last_part(listed[i].name))
-        if alias == "" { at_key(mut bare, whole, i) } else { at_key(mut named, whole, i) }
-        if last != whole {
-            if alias == "" { at_key(mut bare, last, i) } else { at_key(mut named, last, i) }
-        }
-    }
-    let out: std.BTreeSet<u64> = std.BTreeSet.new()
-    for key in keys {
-        let found = aliased.get_cloned(key) ?? bare.get_cloned(key) ?? named.get_cloned(key) ?? []
-        if found.len() == 1 { let _ = out.insert(found[0]) }
-    }
-    out
-}
-
-priv fn at_key(mut into: std.BTreeMap<str, Vec<u64>>, key: str, at: u64) {
-    let held = into.remove(key) ?? []
-    held.push(at)
-    into.insert(key.clone(), held)
-}
-
-/// Tells the listed tables, those that `keys` mean as written and the others as read.
-priv fn Reading.tell_listed(mut r: Reading, keys: [str]) {
-    let written = meant(r.frame.changes.listed.view_of(), keys)
-    for i in 0..r.frame.changes.listed.len() {
-        let name = r.frame.changes.listed[i].name.clone()
-        if name != "" { r.add(name, written.contains(i)) }
-    }
-}
-
-/// Tells that `name` is written, or the table that it is the alias of: `update o set .. from orders o`
-/// writes what `o` stands for.
-priv fn Reading.write_through(mut r: Reading, name: str) {
-    match r.frame.aliases.get_cloned(folded(name)) {
-        .Some(table) => {
-            let written = if folded(table) == folded(name) { name.clone() } else { table }
-            if written != "" { r.add(written, true) }
-        },
-        .None => r.add(name, true),
-    }
-}
-
-/// Tells what an `update` or a `delete` of SQL writes, now that the whole of it has been read.
+/// Tells what an `update` or a `delete` of SQL writes, now that the aliases of the statement have been read. A
+/// target with no alias of its own may be the alias of a table, as in SQL Server's `update o .. from orders o`:
+/// that table is written where the frame's own list has the alias, and else the text is refused.
 priv fn Reading.settle(mut r: Reading) {
-    if r.language != .Sql { return }
-    if r.frame.verb == .Update {
-        // Over several tables, what a column is written after says which of them is changed.
-        if r.frame.changes.several {
-            let keys = r.frame.changes.assigned.clone()
-            r.tell_listed(keys.view_of())
-        } else if r.frame.changes.listed.len() > 0 {
-            let name = r.frame.changes.listed[0].name.clone()
-            if name != "" { r.write_through(name) }
-        }
+    let name = r.frame.target.clone()
+    if name == "" { return }
+    let key = folded(name)
+    if r.frame.target_aliased || name.contains(".") || !r.aliases.contains(key) {
+        r.add(name, true)
         return
     }
-    if r.frame.verb != .Delete { return }
-    let named = r.frame.changes.named.clone()
-    if r.frame.changes.listing {
-        r.tell_listed(named.view_of())
-    } else if named.len() == 1 {
-        // `delete t where ..` leaves `from` out.
-        r.add(named[0].clone(), true)
-    }
-    let target = r.frame.changes.target.clone()
-    for name in target { r.write_through(name) }
-    if r.frame.changes.using_seen {
-        let more = r.frame.changes.more.clone()
-        for name in more { r.write_through(name) }
-    }
+    let table = r.frame.aliases.get_cloned(key) ?? ""
+    if table == "" { r.refused = true } else { r.add(table, true) }
 }
 
 /// What is left to do where a frame ends.
@@ -510,16 +404,12 @@ priv fn Reading.close(mut r: Reading) {
         r.refused = true
         return
     }
-    // What tables joined in parentheses list; a subquery lists nothing.
-    let joined: Vec<Listed> = []
-    if r.frame.changes.listing && r.frame.verb == .Select { std.mem.swap(mut joined, mut r.frame.changes.listed) }
     r.frame = r.around.pop() ?? return
-    for one in joined { r.frame.changes.listed.push(Listed { name: one.name.clone(), alias: one.alias.clone() }) }
     // A query of a `with` can be named after its body.
     r.declare(own)
 }
 
-priv fn Reading.comma(mut r: Reading, tokens: [Token], at: u64) {
+priv fn Reading.comma(mut r: Reading) {
     r.frame.fresh = false
     if !r.frame.statement { return }
     if r.frame.slot == .Insert { r.refused = true }
@@ -528,42 +418,13 @@ priv fn Reading.comma(mut r: Reading, tokens: [Token], at: u64) {
         return
     }
     r.frame.by_join = false
-    let in_update = r.frame.verb == .Update && r.language == .Sql
-    // MySQL's `update a, b set ..`.
-    if in_update && !r.frame.changes.set_seen {
-        r.frame.changes.several = true
-        r.source()
-        return
-    }
-    if in_update && r.frame.changes.assigning { r.assignment(tokens, at + 1) }
-    if r.frame.slot == .Deleting {
-        r.frame.slot = .Delete
-        return
-    }
-    // MySQL's `delete from a, b using ..`: a comma right behind the table.
-    if r.frame.verb == .Delete && r.frame.slot == .Alias && r.frame.changes.target.len() > 0
-        && !r.frame.changes.from_seen && !r.frame.changes.using_seen {
-        r.frame.slot = .Target
-        return
-    }
+    // MySQL's `update a, b set ..` changes whichever of them `set` says.
+    if r.frame.verb == .Update && !r.frame.set_seen { r.refused = true }
     r.frame.slot = match r.frame.list {
         .Over => .Closed,
         .Reads => .Source,
         .Writes => .Target,
     }
-}
-
-/// Notes what the column that `set` assigns at `at` is written after.
-priv fn Reading.assignment(mut r: Reading, tokens: [Token], at: u64) {
-    if !is_word_at(tokens, at) { return }
-    let parts: Vec<str> = []
-    let last = at
-    while is_sign(tokens, last + 1, .Dot) && is_word_at(tokens, last + 2) {
-        parts.push(tokens[last].written.clone())
-        last += 2
-    }
-    if parts.len() == 0 || !is_sign(tokens, last + 1, .Other) { return }
-    if qualified(parts.view_of(), r.language) is .Some(name) { r.frame.changes.assigned.push(folded(name)) }
 }
 
 /// Takes what is no word, no comma and no parenthesis.
@@ -603,16 +464,13 @@ priv fn Reading.table(r: Reading, parts: [str]) -> Option<str> {
 }
 
 /// The parts of the name that starts at `at`, the place after them, and whether no dot is left over.
-/// With `star`, a dot before a sign at the end is MariaDB's and MySQL's `t.*`.
-priv fn name_at(tokens: [Token], at: u64, star: bool) -> (Vec<str>, u64, bool) {
+priv fn name_at(tokens: [Token], at: u64) -> (Vec<str>, u64, bool) {
     let parts: Vec<str> = [tokens[at].written.clone()]
     let whole = true
     let end = at + 1
     while is_sign(tokens, end, .Dot) {
         if is_word_at(tokens, end + 1) {
             parts.push(tokens[end + 1].written.clone())
-            end += 2
-        } else if star && is_sign(tokens, end + 1, .Other) {
             end += 2
         } else {
             whole = false
@@ -624,13 +482,20 @@ priv fn name_at(tokens: [Token], at: u64, star: bool) -> (Vec<str>, u64, bool) {
 
 /// Takes what stands where a table does, and gives the place after it.
 priv fn Reading.item(mut r: Reading, tokens: [Token], at: u64) -> u64 {
-    let (parts, end, whole) = name_at(tokens, at, r.frame.verb == .Delete)
+    let (parts, end, whole) = name_at(tokens, at)
     let written = r.frame.slot == .Target
     r.frame.item = ""
+    // `orders@link` is a table of another database.
+    if is_sign(tokens, end, .At) {
+        r.frame.slot = .Closed
+        return end
+    }
+    let after = word_at(tokens, end)
+    let ignoring = after == "ignore" && word_at(tokens, end + 1) == "nulls"
+    if !written && (ignoring || among(after, NEVER_AFTER_A_TABLE)) { r.refused = true }
     // A name before a parenthesis is a function's, but for the table of an insert or a merge with its
     // columns.
     if is_sign(tokens, end, .Open) && !(written && (r.frame.verb == .Insert || r.frame.verb == .Merge)) {
-        r.list_table("")
         r.frame.slot = .Call
         return end
     }
@@ -638,28 +503,38 @@ priv fn Reading.item(mut r: Reading, tokens: [Token], at: u64) -> u64 {
     let found: Option<str> = if whole { r.table(parts.view_of()) } else { .None }
     let name = found ?? ""
     r.frame.item = name.clone()
-    if r.frame.changes.listing {
-        r.list_table(name)
-    } else if name != "" {
-        if !written || r.language != .Sql || r.frame.verb != .Delete {
-            r.add(name, written)
-        } else if r.frame.changes.target.len() == 0 {
-            r.frame.changes.target.push(name)
-        } else {
-            r.frame.changes.more.push(name)
-        }
-    }
+    if name == "" { return end }
+    if written && r.frame.verb == .Update && r.language == .Sql { r.frame.target = name } else { r.add(name, written) }
     end
 }
 
-/// Takes a table that `delete` names before `from`, and gives the place after it.
-priv fn Reading.deleted(mut r: Reading, tokens: [Token], at: u64) -> u64 {
-    let (parts, end, whole) = name_at(tokens, at, true)
-    r.frame.slot = .Deleting
-    if whole {
-        if qualified(parts.view_of(), r.language) is .Some(name) { r.frame.changes.named.push(name) }
+/// The one table of a `delete`, at `at` behind that word: `from [only] name [[as] alias]`, which `using`,
+/// `where`, `returning` or the end follows. JPQL may leave `from` out. Any other form is refused.
+priv fn Reading.delete_target(mut r: Reading, tokens: [Token], at: u64) -> u64 {
+    let next = at
+    if word_at(tokens, next) == "from" { next += 1 } else if r.language == .Sql { r.refused = true }
+    if r.language == .Sql && word_at(tokens, next) == "only" && is_word_at(tokens, next + 1) { next += 1 }
+    r.frame.slot = .Closed
+    if !r.is_name(tokens, next) {
+        r.refused = true
+        return at + 1
     }
-    end
+    let (parts, end, whole) = name_at(tokens, next)
+    let after = if word_at(tokens, end) == "as" { end + 1 } else { end }
+    let aliased = r.is_name(tokens, after) && !among(word_at(tokens, after), NO_ALIAS)
+    let done = if aliased { after + 1 } else { after }
+    let ends = done >= tokens.len() || is_sign(tokens, done, .Close) || is_sign(tokens, done, .Semicolon)
+    if !ends && !among(word_at(tokens, done), AFTER_DELETED) { r.refused = true }
+    let found: Option<str> = if whole { r.table(parts.view_of()) } else { .None }
+    let name = found ?? ""
+    r.frame.item = name.clone()
+    if aliased {
+        r.alias(tokens[after].written)
+        r.frame.target_aliased = true
+    }
+    if name == "" { return done }
+    if r.language == .Sql { r.frame.target = name } else { r.add(name, true) }
+    done
 }
 
 /// The next table of a list that `from`, `join` or `using` opens.
@@ -669,18 +544,11 @@ priv fn Reading.source(mut r: Reading) {
     r.frame.by_join = false
 }
 
-/// Whether the `from` at `at` opens no list of tables.
-priv fn is_no_source(tokens: [Token], at: u64) -> bool {
-    if at < 2 { return false }
-    let before = word_at(tokens, at - 1)
-    // `a is distinct from b` compares.
-    if before == "distinct" { return word_at(tokens, at - 2) == "is" || word_at(tokens, at - 2) == "not" }
-    // `nth_value(a, 2) from last over (..)` of the standard.
-    let end = word_at(tokens, at + 1)
-    let then = word_at(tokens, at + 2)
-    if (end == "first" || end == "last") && (then == "over" || then == "respect" || then == "ignore") { return true }
-    // `for system_time from .. to ..`, and MariaDB's `for portion of p from .. to ..`.
-    before == "system_time" || (at >= 3 && word_at(tokens, at - 2) == "of" && word_at(tokens, at - 3) == "portion")
+/// Whether the `from` at `at` is that of `a is distinct from b`, which compares.
+priv fn compares(tokens: [Token], at: u64) -> bool {
+    if at < 2 || word_at(tokens, at - 1) != "distinct" { return false }
+    let before = word_at(tokens, at - 2)
+    before == "is" || before == "not"
 }
 
 /// Whether a query of a `with` starts at `at`: `with recursive name (columns) as (`.
@@ -693,21 +561,14 @@ priv fn starts_with_at(tokens: [Token], at: u64) -> bool {
 /// Takes a word of a statement that no table and no alias stands at.
 priv fn Reading.keyword(mut r: Reading, tokens: [Token], at: u64) {
     let word = tokens[at].folded.clone()
-    let in_update = r.frame.verb == .Update && r.language == .Sql
-    // MySQL's `straight_join` joins where a list is, and is a hint right after `select`.
-    let joins = word == "join"
-        || (word == "straight_join" && (r.frame.list == .Reads || (in_update && !r.frame.changes.set_seen)))
+    // `update` before `set`: a join there is MySQL's update of several tables.
+    let changing = r.frame.verb == .Update && !r.frame.set_seen
     if word == "from" {
-        if is_no_source(tokens, at) { return }
-        r.frame.changes.from_seen = true
-        r.frame.changes.assigning = false
-        // `delete t output .. from t`: the list that the names before `from` are taken from.
-        if r.frame.verb == .Delete && r.frame.changes.named.len() > 0 { r.frame.changes.listing = true }
-        r.source()
-    } else if joins {
+        if !compares(tokens, at) { r.source() }
+    } else if word == "join" || (word == "straight_join" && (changing || r.frame.list == .Reads)) {
         // MySQL's `use index for join (..)` names an index.
         if at >= 1 && word_at(tokens, at - 1) == "for" { return }
-        if in_update && !r.frame.changes.set_seen { r.frame.changes.several = true }
+        if changing { r.refused = true }
         r.source()
         r.frame.joined = true
         r.frame.by_join = true
@@ -715,14 +576,16 @@ priv fn Reading.keyword(mut r: Reading, tokens: [Token], at: u64) {
         if (r.frame.verb == .Delete || r.frame.verb == .Merge) && !r.frame.joined {
             r.source()
             r.frame.joined = true
-            r.frame.changes.using_seen = true
         }
-    } else if word == "set" && in_update && !r.frame.changes.set_seen {
-        r.frame.changes.set_seen = true
-        r.frame.changes.assigning = true
-        r.frame.changes.listing = false
+    } else if word == "set" && changing {
+        r.frame.set_seen = true
         r.frame.list = .Over
-        r.assignment(tokens, at + 1)
+    } else if word == "for" {
+        // `for portion of p from a to b` and `for system_time from a to b` put values where tables would be.
+        let next = word_at(tokens, at + 1)
+        let then = word_at(tokens, at + 2)
+        if (next == "portion" && then == "of") || (next == "system_time" && then == "from") { r.refused = true }
+        r.frame.list = .Over
     } else if word == "with" {
         // `insert into t with x as (..) select`: the query that is inserted has queries of its own.
         if r.frame.verb == .Insert && starts_with_at(tokens, at) {
@@ -731,7 +594,6 @@ priv fn Reading.keyword(mut r: Reading, tokens: [Token], at: u64) {
         }
     } else if among(word, ENDS_LIST) {
         r.frame.list = .Over
-        if among(word, ENDS_SET) { r.frame.changes.assigning = false }
         // What follows a `union` in the body of a query of a `with` may be that query itself.
         if word == "union" {
             let own = r.frame.own.clone()
@@ -745,39 +607,19 @@ priv fn Reading.alias(mut r: Reading, written: str) {
     let alias = alias_of(written)
     r.frame.aliases.insert(alias.clone(), r.frame.item.clone())
     let _ = r.aliases.insert(alias.clone())
-    if r.frame.changes.listing && r.frame.changes.listed.len() > 0 {
-        let last = r.frame.changes.listed.len() - 1
-        if r.frame.changes.listed[last].alias == "" { r.frame.changes.listed[last].alias = alias }
-    }
+    // Before `set` an `update` has but one table, so this is its alias.
+    if r.frame.verb == .Update && !r.frame.set_seen { r.frame.target_aliased = true }
 }
 
-/// Where SQL Server's `top (n) percent` at `at` ends, before the table of the statement. What it is given
-/// is a number or a parameter, so a table of the name `top` with its column is none.
-priv fn Reading.past_top(r: Reading, tokens: [Token], at: u64) -> Option<u64> {
-    let before = r.frame.slot == .Target || r.frame.slot == .Delete || r.frame.slot == .Insert || r.frame.slot == .Merge
-    if !before || tokens[at].folded != "top" || r.language != .Sql { return .None }
-    if !is_sign(tokens, at + 1, .Open) || !is_sign(tokens, at + 2, .Other) || !is_sign(tokens, at + 3, .Close) {
-        return .None
-    }
-    .Some(if word_at(tokens, at + 4) == "percent" { at + 5 } else { at + 4 })
-}
-
-/// SQL Server's `update statistics t` and Oracle's `truncate cluster c` change no rows of a table of that
-/// name.
-priv fn Reading.is_no_statement(r: Reading, tokens: [Token], at: u64) -> bool {
-    if r.frame.slot != .Target || r.language != .Sql || !is_word_at(tokens, at + 1) { return false }
+/// `update ignore t`, `update top (5) t`, SQL Server's `update statistics t` and Oracle's `truncate cluster c`.
+/// A table called `statistics` with an alias is read: `set` follows that.
+priv fn Reading.is_other_statement(r: Reading, tokens: [Token], at: u64) -> bool {
+    if r.frame.slot != .Target || r.language != .Sql { return false }
     let word = tokens[at].folded.clone()
-    (word == "statistics" && r.frame.verb == .Update && word_at(tokens, at + 1) != "set")
-        || (word == "cluster" && r.frame.verb == .Truncate)
-}
-
-/// Where `partition (p0, p1)` at `at` ends, which stands between a table and its alias.
-priv fn past_partition(tokens: [Token], at: u64) -> Option<u64> {
-    let word = word_at(tokens, at)
-    if !(word == "partition" || word == "subpartition") || !is_sign(tokens, at + 1, .Open) { return .None }
-    let end = at + 2
-    while is_word_at(tokens, end) || is_sign(tokens, end, .Comma) { end += 1 }
-    if is_sign(tokens, end, .Close) { .Some(end + 1) } else { .None }
+    let next = word_at(tokens, at + 1)
+    let followed = is_sign(tokens, at + 1, .Open) || (is_word_at(tokens, at + 1) && next != "set" && next != "as")
+    if !followed || (word == "statistics" && word_at(tokens, at + 2) == "set") { return false }
+    (r.frame.verb == .Update && among(word, OTHER_UPDATES)) || (r.frame.verb == .Truncate && word == "cluster")
 }
 
 /// Takes a word or a quoted name, and gives the place after what was read with it.
@@ -816,16 +658,9 @@ priv fn Reading.word(mut r: Reading, tokens: [Token], at: u64) -> u64 {
         }
         return next
     }
-    if r.past_top(tokens, at) is .Some(end) { return end }
-    if r.is_no_statement(tokens, at) {
+    if r.is_other_statement(tokens, at) {
         r.refused = true
         return next
-    }
-    // PostgreSQL's `rows from (..)` calls functions.
-    if r.frame.slot == .Source && word == "rows" && word_at(tokens, next) == "from" && is_sign(tokens, at + 2, .Open) {
-        r.list_table("")
-        r.frame.slot = .Call
-        return at + 2
     }
     match r.frame.slot {
         .Source | .Target => {
@@ -835,37 +670,13 @@ priv fn Reading.word(mut r: Reading, tokens: [Token], at: u64) -> u64 {
         },
         .Alias => {
             if word == "as" { return next }
-            if past_partition(tokens, at) is .Some(end) { return end }
             r.frame.slot = .Closed
             if !among(word, NO_ALIAS) {
                 r.alias(tokens[at].written)
                 return next
             }
         },
-        .Delete | .Deleting => {
-            if word == "from" {
-                // Behind the names of tables, `from` opens the list that they are taken from.
-                if r.frame.changes.named.len() == 0 {
-                    r.frame.slot = .Target
-                } else {
-                    r.source()
-                    r.frame.changes.listing = true
-                }
-                return next
-            }
-            if r.frame.slot == .Delete {
-                // MariaDB's `delete history from t`.
-                let history = word == "history" && word_at(tokens, next) == "from"
-                if r.language == .Sql && (history || among(word, DELETE_WORDS)) { return next }
-                // JPQL leaves `from` out.
-                if r.language == .Jpql {
-                    r.frame.slot = .Target
-                    return at
-                }
-                if r.is_name(tokens, at) { return r.deleted(tokens, at) }
-            }
-            r.frame.slot = .Closed
-        },
+        .Delete => return r.delete_target(tokens, at),
         .Insert => {
             if word == "into" {
                 r.frame.slot = .Target
@@ -879,6 +690,8 @@ priv fn Reading.word(mut r: Reading, tokens: [Token], at: u64) -> u64 {
                 r.frame.slot = .Target
                 return next
             }
+            // SQL Server's `merge top (5) into t`.
+            if word == "top" && is_sign(tokens, at + 1, .Open) { r.refused = true }
             r.frame.slot = .Closed
         },
         .Closed => {},
@@ -899,7 +712,9 @@ priv fn ends_at(tokens: [Token], at: u64) -> bool {
 /// The names that the query `text` reads and writes; none where it is refused, of which nothing more is
 /// said. Refused are a text that does not start as `select`, `with`, `insert`, `update`, `delete`,
 /// `merge`, `truncate` or JPQL's `from` do, a second statement, what [[tokens_of]] cannot follow,
-/// parentheses that do not close, `insert` without `into`, and a text over one of the bounds.
+/// parentheses that do not close, `insert` without `into`, the rare forms (`update` of several tables or with a
+/// modifier, any `delete` but that of one table, `update (..)` and `insert into (..)`), and a text over one of
+/// the bounds.
 pub fn names_of(text: str, language: Language) -> Option<Named> {
     let all = tokens_of(text, language)?
     let tokens = all.view_of()
@@ -920,14 +735,14 @@ pub fn names_of(text: str, language: Language) -> Option<Named> {
                 at += 1
             },
             .Comma => {
-                r.comma(tokens, at)
+                r.comma()
                 at += 1
             },
             .Semicolon => {
                 if !ends_at(tokens, at) { return .None }
                 break
             },
-            .Dot | .Other => {
+            .Dot | .At | .Other => {
                 r.sign()
                 at += 1
             },
