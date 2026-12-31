@@ -10,6 +10,30 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    version: "0.17.0",
+    date: "2026-12-31",
+    en: `**Tables of a database, and the code that uses them**
+
+- **Tables are elements of their own,** with their name in the database, inside the class or object that declares them.
+  Each has a page and a history. Covered are Exposed in Kotlin, and the mapped classes of Jakarta Persistence (JPA) in Java
+  and Kotlin.
+- **See what joins the tables.** A column or a field that refers to another table leads to it.
+- **See which functions read and write a table of Exposed.** The page of the table lists them under “Used by”. For Jakarta
+  Persistence this is still to come.
+
+Projects need to be indexed again to get the tables and the new links.`,
+    pl: `**Tabele bazy danych i kod, który ich używa**
+
+- **Tabele są osobnymi elementami,** ze swoją nazwą w bazie danych, wewnątrz klasy lub obiektu, który je deklaruje. Każda
+  ma swoją stronę i historię. Obsługiwane są Exposed w Kotlinie oraz mapowane klasy Jakarta Persistence (JPA) w Javie
+  i Kotlinie.
+- **Widać, co łączy tabele.** Kolumna lub pole, które odwołuje się do innej tabeli, prowadzi do niej.
+- **Widać, które funkcje czytają i zapisują tabelę Exposed.** Strona tabeli wymienia je pod „Używane przez”. Dla Jakarta
+  Persistence dopiero to powstanie.
+
+Projekty trzeba zindeksować ponownie, żeby pojawiły się tabele i nowe linki.`,
+  },
+  {
     version: "0.16.0",
     date: "2026-12-31",
     en: `**Endpoints and injection of Spring and Jakarta**
