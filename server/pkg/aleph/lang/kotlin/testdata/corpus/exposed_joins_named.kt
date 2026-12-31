@@ -2,6 +2,7 @@ package shop.data.named
 
 import org.jetbrains.exposed.v1.core.dao.id.UIntIdTable
 import org.jetbrains.exposed.v1.core.Table
+import org.forms.Form
 
 object Owners : UIntIdTable("owners") {
     val login = varchar("login", 80)
@@ -18,6 +19,19 @@ object Pets : UIntIdTable("pets") {
     val lent = run { reference("CANARY_lent", Owners) }
 
     fun more() = reference("CANARY_more", Owners)
+
+    val Form.lender get() = reference("CANARY_form", Owners)
+
+    // A value that is a function has a receiver of its own, which the written type names.
+    val later: Form.() -> Unit = { reference("CANARY_later", Owners) }
+
+    // The places say nothing of arguments that are passed by name.
+    val swapped = reference(foreign = Owners, name = Owners.login)
+}
+
+// Below a class of the program, which is below a type of Exposed.
+object Collars : Kept("collars") {
+    val petId = reference("pet_id", Pets)
 }
 
 // What the object declares itself comes first.

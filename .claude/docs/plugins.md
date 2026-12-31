@@ -1490,12 +1490,15 @@ name in the code reads the object already: new is the kind, and the table as wha
   outside under `org.jetbrains.exposed.`. A function of the program of one of these names joins nothing. The note is the
   function's name with `()`.
 - **Without a link.** No file has to import a function that its object takes over, so where only names are imported the
-  platform links `reference` to nothing. It is then Exposed's for certain where it is written plainly for a property of
-  a table object, or of a class right below a type of Exposed, which is told once at the class: a function of the program would have been found, and Kotlin looks at what the object takes over before
-  it looks at imports. `references` after a column, whose type is not known, is taken the same way, but only as likely
-  (candidate). In a lambda or a function another receiver may stand between, so nothing is told there.
-- **Which argument:** the first of `references`, the second of the others, taken by its place. One that is passed by name
-  out of its place is not found there.
+  platform links `reference` to nothing. It is then Exposed's for certain where it gives a property of a table object
+  its value, alone or with calls after it: a function of the program would have been found, and Kotlin looks at what the
+  object takes over before it looks at imports. A class right below a type of Exposed counts as such an object, and its
+  columns are told once, at the class.
+- **Only likely** (candidate): a call that an import explains but another receiver may answer first; one for a property
+  whose value is not known to start with it, as with a written type; and `references` after a column, whose type is not
+  known. In a lambda, a function or a property of another type (`val Form.x`) a call without a link tells nothing.
+- **Which argument:** the first of `references`, the second of the others, taken by its place. A call that passes the
+  column's name under `name` is not read.
 - **Which table:** that of the object that the argument names, or of the object that declares the property it names, a
   column. For a column that the object takes over, as `Users.id`, it is that of the object the name is written after;
   for `reference` and `optReference` only where the column is from outside, since a property of the program there may
