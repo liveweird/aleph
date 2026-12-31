@@ -446,8 +446,13 @@ file, or a pair that both the code and the framework join is counted twice.
   - Not read: a text with a `$` template; a name, a call or a number among the parts; a constant, a local,
     `String.format` or a builder; an escape that is not followed, and in a Java text block every `\u`; a text over
     8,192 bytes, a literal written in more than 65,536, or more than 1,024 signs and parentheses.
-  - At most 512 calls and annotations of one file are read so. The calls past that are not told and the annotations
-    are read as any other, and nothing says so.
+  - Not read either, so that no shorter or other text is taken for the one the program has: what stands where the
+    parser could not take something beside it (an `ERROR` among the arguments of the call, the values of the
+    annotation, the items of an array or within parentheses); and, with a space beyond ASCII where the blanks of a
+    line are cut, which these readers do not cut, a Java text block (at the start or the end of a line) and a trimmed
+    Kotlin raw text (at the start of one).
+  - At most 512 texts of one file are read so: each call that is told spends one, whatever it is given, and each text
+    that an annotation gives. Past that no call is told and annotations are read as any other, and nothing says so.
   - Every other value keeps its bound of 256 bytes and is read as before. Arguments of other calls are not kept, which
     an endpoint's path in Ktor is written as.
 - A framework's note on a row is only names, of annotations written `@A, @B` or of what is called written `name()`

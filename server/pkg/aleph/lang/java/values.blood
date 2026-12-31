@@ -3,22 +3,34 @@
 namespace aleph.lang.java
 
 /// The values of the annotation at `node`, each with its name, and whether some were left out. With
-/// `asked`, a framework asked for the annotation, and each value is read as [[asked_item]] reads it.
-fn given_values(unit: Unit, node: u64, asked: bool) -> (Vec<aleph.core.AnnotationValue>, bool) {
+/// `wanted`, a framework asked for the annotation: each value is read as [[one_item]] reads it, which
+/// counts in `texts`, and one that the parser may have cut short is not read.
+fn given_values(unit: Unit, node: u64, wanted: bool, mut texts: u64) -> (Vec<aleph.core.AnnotationValue>, bool) {
     let out: Vec<aleph.core.AnnotationValue> = []
     for list in unit.children(node) {
         if unit.node(list) is .Identifier | .ScopedIdentifier || is_token(unit, list) { continue }
+        let broken = wanted && has_error(unit, list)
         for c in unit.children(list) {
             if !is_given(unit, c) { continue }
             if out.len() >= aleph.core.MAX_ANNOTATION_VALUES { return (out, true) }
             if unit.node(c) != .ElementValuePair {
-                out.push(aleph.core.AnnotationValue { name: "value", items: items_of(unit, c, asked) })
+                let items: Vec<aleph.core.Given> = if broken {
+                    [aleph.core.Given.Unread]
+                } else {
+                    items_of(unit, c, wanted, mut texts)
+                }
+                out.push(aleph.core.AnnotationValue { name: "value", items })
                 continue
             }
             let parts = unit.children(c)
             if parts.len() == 0 { continue }
             let value = parts[parts.len() - 1]
-            out.push(aleph.core.AnnotationValue { name: unit.own_name(c), items: items_of(unit, value, asked) })
+            let items: Vec<aleph.core.Given> = if broken || (wanted && has_error(unit, c)) {
+                [aleph.core.Given.Unread]
+            } else {
+                items_of(unit, value, wanted, mut texts)
+            }
+            out.push(aleph.core.AnnotationValue { name: unit.own_name(c), items })
         }
     }
     (out, false)
@@ -30,8 +42,9 @@ priv fn is_given(unit: Unit, node: u64) -> bool {
 }
 
 /// The items of one value. Those past the most that are kept are one that is not read.
-priv fn items_of(unit: Unit, node: u64, asked: bool) -> Vec<aleph.core.Given> {
-    if unit.node(node) != .ElementValues { return [one_item(unit, node, asked)] }
+priv fn items_of(unit: Unit, node: u64, wanted: bool, mut texts: u64) -> Vec<aleph.core.Given> {
+    if unit.node(node) != .ElementValues { return [one_item(unit, node, wanted, mut texts)] }
+    if wanted && has_error(unit, node) { return [aleph.core.Given.Unread] }
     let out: Vec<aleph.core.Given> = []
     for c in unit.children(node) {
         if !is_given(unit, c) { continue }
@@ -39,14 +52,23 @@ priv fn items_of(unit: Unit, node: u64, asked: bool) -> Vec<aleph.core.Given> {
             out.push(.Unread)
             break
         }
-        out.push(one_item(unit, c, asked))
+        out.push(one_item(unit, c, wanted, mut texts))
     }
     out
 }
 
-priv fn one_item(unit: Unit, node: u64, asked: bool) -> aleph.core.Given {
-    if asked { asked_item(unit, node) } else { item_of(unit, node) }
+/// One item of a value: as a framework that asked for it reads it, while the file has texts left for
+/// one (`MAX_ASKED_PER_FILE`), and else as any other.
+priv fn one_item(unit: Unit, node: u64, wanted: bool, mut texts: u64) -> aleph.core.Given {
+    if !wanted || texts >= aleph.core.MAX_ASKED_PER_FILE { return item_of(unit, node) }
+    let item = asked_item(unit, node)
+    if item is .Text(_) { texts += 1 }
+    item
 }
+
+/// Whether the parser could not take something that stands between the children of the node, so that one
+/// of them may be only a part of what was written.
+priv fn has_error(unit: Unit, node: u64) -> bool { unit.child(node, .Error) is .Some(_) }
 
 priv fn item_of(unit: Unit, node: u64) -> aleph.core.Given {
     let sort = unit.node(node)
@@ -67,11 +89,23 @@ priv fn item_of(unit: Unit, node: u64) -> aleph.core.Given {
 /// One value as a framework that asked for it reads it: a text of up to `MAX_ASKED_TEXT` bytes, written
 /// as literals and text blocks with `+` between them, `true` or `false`, and else as any value is read.
 fn asked_item(unit: Unit, node: u64) -> aleph.core.Given {
-    let at = unwrapped(unit, node)
+    let at = in_parentheses(unit, node)
     let sort = unit.node(at)
     if sort == .Truth { return .Truth(unit.text(at) == "true") }
     if sort == .Text || (sort == .Binary && has_word(unit, at, "+")) { return joined_text(unit, at) }
     item_of(unit, at)
+}
+
+/// The expression inside the parentheses that hold one thing. Where they hold more, as around what the
+/// parser could not take, it stays at them.
+priv fn in_parentheses(unit: Unit, node: u64) -> u64 {
+    let at = node
+    while unit.node(at) == .Parenthesized {
+        let parts = parts_of(unit, at)
+        if parts.len() != 1 { break }
+        at = parts[0]
+    }
+    at
 }
 
 /// The text of literals with `+` and parentheses around them. Anything else among the parts leaves it
@@ -132,6 +166,22 @@ pub fn literal_text(written: str) -> Option<str> {
 /// Whether the byte is one of the blanks of a line, as the indent of a text block is made of.
 priv fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' || c == 11 || c == 12 || (c >= 28 && c <= 31) }
 
+/// Whether a character of 128 or more that Java strips from a line (`Character.isWhitespace`) starts at
+/// `at` and ends by `end`. The spaces that do not break a line (U+00A0, U+2007, U+202F) are kept by Java
+/// as they are here.
+priv fn is_wide_blank(bytes: [u8], at: u64, end: u64) -> bool {
+    if at + 3 > end { return false }
+    let (a, b, c) = (bytes[at], bytes[at + 1], bytes[at + 2])
+    // U+1680
+    (a == 0xE1 && b == 0x9A && c == 0x80)
+        // U+2000 to U+200A without U+2007, U+2028 and U+2029
+        || (a == 0xE2 && b == 0x80 && ((c >= 0x80 && c <= 0x8A && c != 0x87) || c == 0xA8 || c == 0xA9))
+        // U+205F
+        || (a == 0xE2 && b == 0x81 && c == 0x9F)
+        // U+3000
+        || (a == 0xE3 && b == 0x80 && c == 0x80)
+}
+
 /// The offset after the line break at `at`: `\n`, `\r` or both as one.
 priv fn after_break(bytes: [u8], at: u64, end: u64) -> u64 {
     if bytes[at] == '\r' && at + 1 < end && bytes[at + 1] == '\n' { at + 2 } else { at + 1 }
@@ -140,8 +190,9 @@ priv fn after_break(bytes: [u8], at: u64, end: u64) -> u64 {
 /// The text a text block writes, as the running program gets it, from the block with its quotes: the line
 /// of the opening quotes is dropped, the indent that the lines share and the blanks at their ends are
 /// taken away, and then the escapes are read (JLS 3.10.6). None where the opening quotes do not end their
-/// line, and for an escape that is not followed here, among them every `\u`, which Java reads before the
-/// lines.
+/// line, where the blanks at a start or an end of a line meet a space beyond ASCII, which Java takes away
+/// too and this does not, and for an escape that is not followed here, among them every `\u`, which Java
+/// reads before the lines.
 priv fn block_text(written: str) -> Option<str> {
     let bytes: [u8] = written
     let size = bytes.len()
@@ -170,6 +221,11 @@ priv fn block_text(written: str) -> Option<str> {
         let (from, to) = lines[i]
         let first = from
         while first < to && is_blank(bytes[first]) { first += 1 }
+        let stop = to
+        while stop > first && is_blank(bytes[stop - 1]) { stop -= 1 }
+        if is_wide_blank(bytes, first, to) || (stop >= first + 3 && is_wide_blank(bytes, stop - 3, stop)) {
+            return .None
+        }
         if (first < to || i + 1 == lines.len()) && first - from < indent { indent = first - from }
     }
     let kept: Vec<u8> = []

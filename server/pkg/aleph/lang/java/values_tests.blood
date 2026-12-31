@@ -256,8 +256,12 @@ test "a text is put together only within its bounds, however many parts the sour
     }
 }
 
-/// A file with this many calls `q("a")`, one after another.
-priv fn many_calls(count: u64) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+/// What is read, with `asks`, of a file that is one piece of source `count` times over, its tree as the
+/// grammar writes it: under the root `root`, for each copy the nodes of the piece, each as its depth, its
+/// symbol, and where it starts and ends in the piece.
+priv fn repeated(
+    root: str, piece: str, nodes: Vec<(u64, str, u64, u64)>, count: u64, move asks: aleph.core.TextAsks,
+) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
     std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
 } {
     let header = std.sys.Fs.read("$CORPUS/golden/header.syntax")?
@@ -265,29 +269,75 @@ priv fn many_calls(count: u64) -> aleph.core.FileFacts needs { std.sys.Fs } fail
     let probe = aleph.core.SyntaxReader.new(std.BTreeMap.new())
     probe.push(header.view_of(), mut done)?
     let grammar = probe.grammar.clone()
-    let program = grammar.symbols("program", true)[0]
-    let call = grammar.symbols("method_invocation", true)[0]
-    let name = grammar.symbols("identifier", true)[0]
-    let list = grammar.symbols("argument_list", true)[0]
-    let literal = grammar.symbols("string_literal", true)[0]
-    let source = "q(\"a\")".repeat(count)
-    let lines = "N\t0\t$program\t0\t0\t${source.len()}\t0\n"
-    for i in 0..count {
-        let at = i * 6
-        lines.push("N\t1\t$call\t0\t$at\t${at + 6}\t0\nN\t2\t$name\t0\t$at\t${at + 1}\t0\n")
-        lines.push("N\t2\t$list\t0\t${at + 1}\t${at + 6}\t0\nN\t3\t$literal\t0\t${at + 2}\t${at + 5}\t0\n")
+    // A word or a sign of the language has a symbol that is not named.
+    let symbols_of: Vec<u64> = []
+    for i in 0..nodes.len() {
+        let (_, name, _, _) = nodes[i].clone()
+        let named = grammar.symbols(name, true)
+        symbols_of.push(if named.len() > 0 { named[0] } else { grammar.symbols(name, false)[0] })
+    }
+    let source = piece.repeat(count)
+    let lines = "N\t0\t${grammar.symbols(root, true)[0]}\t0\t0\t${source.len()}\t0\n"
+    for copy in 0..count {
+        let base = copy * piece.len()
+        for i in 0..nodes.len() {
+            let (depth, _, start, end) = nodes[i].clone()
+            lines.push("N\t$depth\t${symbols_of[i]}\t0\t${base + start}\t${base + end}\t0\n")
+        }
     }
     let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
     sizes.insert(1, source.len())
     let reader = aleph.core.SyntaxReader.new(move sizes)
     reader.push(header.view_of(), mut done)?
-    let rest = "F\t1\t${source.len()}\n${lines}E\t1\tok\t${4 * count + 1}\t0\nZ\t1\n"
+    let rest = "F\t1\t${source.len()}\n${lines}E\t1\tok\t${count * nodes.len() + 1}\t0\nZ\t1\n"
     let bytes: [u8] = rest
     reader.push(bytes, mut done)?
     reader.finish()?
     let text: Vec<u8> = std.bytes.of_str(source)
-    let symbols = Symbols.new(reader.grammar)?.asking(aleph.core.TextAsks { calls: ["q"], annotations: [] })
+    let symbols = Symbols.new(reader.grammar)?.asking(move asks)
     extract(symbols, "Many.java", move text, move done.pop()?)?
+}
+
+/// A file with this many calls `q("a")`, one after another.
+priv fn many_calls(count: u64) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
+} {
+    let nodes: Vec<(u64, str, u64, u64)> = [
+        (1, "method_invocation", 0, 6), (2, "identifier", 0, 1), (2, "argument_list", 1, 6),
+        (3, "string_literal", 2, 5),
+    ]
+    repeated("program", "q(\"a\")", nodes, count, aleph.core.TextAsks { calls: ["q"], annotations: [] })?
+}
+
+/// A file with this many classes, each with an annotation `@Q` that gives so many times `"a"+"b"`.
+priv fn many_annotations(count: u64, values: u64) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
+} {
+    let list = values > 1
+    let given: Vec<str> = []
+    for _ in 0..values { given.push("\"a\"+\"b\"") }
+    let inner = std.text.join(given, ",")
+    let written = if list { "{$inner}" } else { inner }
+    let piece = "@Q($written)class C{}"
+    let close = 3 + written.len()
+    let word = close + 1
+    let nodes: Vec<(u64, str, u64, u64)> = [
+        (1, "class_declaration", 0, piece.len()), (2, "modifiers", 0, word), (3, "annotation", 0, word),
+        (4, "identifier", 1, 2), (4, "annotation_argument_list", 2, word),
+    ]
+    if list { nodes.push((5, "element_value_array_initializer", 3, close)) }
+    let depth: u64 = if list { 6 } else { 5 }
+    for i in 0..values {
+        let at = if list { 4 + i * 8 } else { 3 }
+        nodes.push((depth, "binary_expression", at, at + 7))
+        nodes.push((depth + 1, "string_literal", at, at + 3))
+        nodes.push((depth + 1, "+", at + 3, at + 4))
+        nodes.push((depth + 1, "string_literal", at + 4, at + 7))
+    }
+    nodes.push((2, "class", word, word + 5))
+    nodes.push((2, "identifier", word + 6, word + 7))
+    nodes.push((2, "class_body", word + 7, word + 9))
+    repeated("program", piece, nodes, count, aleph.core.TextAsks { calls: [], annotations: ["Q"] })?
 }
 
 test "no more calls of a file are told than the bound allows" {
@@ -296,5 +346,64 @@ test "no more calls of a file are told than the bound allows" {
         let facts = many_calls(most + 3)?
         assert facts.references.len() == most + 3 && facts.passed.len() == most
         assert facts.passed[most - 1].text == .Text("a")
+    }
+}
+
+test "no more texts of annotations are read for a framework than the bound allows" {
+    provide { std.sys.SystemFs } {
+        let most = aleph.core.MAX_ASKED_PER_FILE
+        let facts = many_annotations(most + 1, 1)?
+        assert facts.annotations.len() == most + 1
+        assert facts.annotations[most - 1].values[0].items == [aleph.core.Given.Text("ab")]
+        // The last is read as any other: two literals are no text then.
+        assert facts.annotations[most].values[0].items == [aleph.core.Given.Unread]
+
+        // The bound is on the texts, however many of them one annotation gives.
+        let each = aleph.core.MAX_ANNOTATION_ITEMS
+        let wide = many_annotations(most / each + 1, each)?
+        assert wide.annotations.len() == most / each + 1
+        for i in 0..wide.annotations.len() {
+            let items = wide.annotations[i].values[0].items.clone()
+            assert items.len() == each
+            let expected: aleph.core.Given = if i < most / each { .Text("ab") } else { .Unread }
+            for item in items { assert item == expected }
+        }
+    }
+}
+
+test "what is asked for is not read where the parser could not take what stands beside it" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("asked_broken", test_asks())?
+        // Two literals side by side, in and out of parentheses, a name after or before the text.
+        assert passed_rows(facts) == [
+            "run createQuery ?", "run createQuery ?", "run createQuery ?", "run createQuery ?",
+            "run createQuery ?",
+        ]
+        assert value_rows(facts) == [
+            "juxtaposed @Query value=?; value=?", "parenthesized @Query value=?",
+            "named @Query value=?; nativeQuery=true", "listed @Query value=?",
+        ]
+        // Where nothing is asked for, the values are read as they were.
+        assert value_rows(asked_sample("asked_broken", aleph.core.TextAsks.none())?) == [
+            "juxtaposed @Query value=?; value='where x'", "parenthesized @Query value=?",
+            "named @Query value='where x'; nativeQuery=?", "listed @Query value=?,'where x','select b'",
+        ]
+    }
+}
+
+test "a text block with a blank beyond ASCII at a start or an end of a line is not read" {
+    for blank in ["\u{1680}", "\u{2000}", "\u{2006}", "\u{2008}", "\u{200a}", "\u{2028}", "\u{2029}", "\u{205f}", "\u{3000}"] {
+        for written in [
+            "\"\"\"\n  ${blank}a\n  \"\"\"", "\"\"\"\n  a${blank} \n  \"\"\"", "\"\"\"\n  a\n${blank}\n  \"\"\"",
+            "\"\"\"\n  a${blank}\"\"\"",
+        ] {
+            assert block_text(written) == .None
+        }
+        // Inside a line it is a character like any other.
+        assert block_text("\"\"\"\n  a${blank}b\n  \"\"\"") == .Some("a${blank}b\n")
+    }
+    // Java keeps the spaces that do not break a line wherever they stand.
+    for kept in ["\u{a0}", "\u{2007}", "\u{202f}"] {
+        assert block_text("\"\"\"\n  ${kept}a${kept}\n  \"\"\"") == .Some("${kept}a${kept}\n")
     }
 }

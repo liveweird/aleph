@@ -152,8 +152,8 @@ priv struct Build {
     /// parameter that one is written on, by its node.
     given: Vec<aleph.core.Annotation>,
     told: std.BTreeMap<str, u64>,
-    /// What the calls that a framework asked for are given first, and how many calls and annotations
-    /// were read as asked.
+    /// What the calls that a framework asked for are given first, and how many texts of the file were
+    /// spent on what was asked (`MAX_ASKED_PER_FILE`).
     passed: Vec<aleph.core.Passed>,
     asked: u64,
     parameters: std.BTreeMap<u64, str>,
@@ -786,8 +786,8 @@ priv fn read_annotation(unit: Unit, mut b: Build, node: u64, ctx: ReferenceConte
             let next = b.references.len()
             add_reference(unit, mut b, c, ctx, one_kind(.Type, "java.annotated_with"), name, .None, .Some(at))
             if b.references.len() > next {
-                let asked = unit.asks.may_name(b.references[next].name) && b.asked < aleph.core.MAX_ASKED_PER_FILE
-                tell_given(unit, mut b, node, next, ctx.owner, asked)
+                let wanted = unit.asks.may_name(b.references[next].name)
+                tell_given(unit, mut b, node, next, ctx.owner, wanted)
             }
         } else if !is_token(unit, c) {
             jobs.push(job(c, ctx, .Enter))
@@ -798,13 +798,12 @@ priv fn read_annotation(unit: Unit, mut b: Build, node: u64, ctx: ReferenceConte
 
 /// Puts on the facts what the annotation at `node` is given; `reference` is the one that names it. A
 /// declaration has at most `MAX_ANNOTATIONS` told so.
-priv fn tell_given(unit: Unit, mut b: Build, node: u64, reference: u64, owner: Option<u64>, asked: bool) {
+priv fn tell_given(unit: Unit, mut b: Build, node: u64, reference: u64, owner: Option<u64>, wanted: bool) {
     let holder = if owner is .Some(i) { "$i" } else { "" }
     let so_far = b.told.get_cloned(holder) ?? 0
     if so_far >= aleph.core.MAX_ANNOTATIONS { return }
     b.told.insert(holder, so_far + 1)
-    if asked { b.asked += 1 }
-    let (values, cut) = given_values(unit, node, asked)
+    let (values, cut) = given_values(unit, node, wanted, mut b.asked)
     let parameter = b.parameters.get_cloned(node) ?? ""
     b.given.push(aleph.core.Annotation { reference, values, cut, parameter })
 }
@@ -2122,7 +2121,11 @@ priv fn tell_passed(unit: Unit, mut b: Build, node: u64, name: str, reference: u
     let arguments = arguments_in(unit, node)
     if arguments.len() == 0 { return }
     b.asked += 1
-    b.passed.push(aleph.core.Passed { reference, text: asked_item(unit, arguments[0]) })
+    // Where the parser could not take something among the arguments, the one that stands first may be
+    // only a part of what was written.
+    let broken = unit.child(node, .ArgumentList) is .Some(list) && has_error(unit, list)
+    let text: aleph.core.Given = if broken { .Unread } else { asked_item(unit, arguments[0]) }
+    b.passed.push(aleph.core.Passed { reference, text })
 }
 
 /// The term of a name made of several parts, which no reference is made for but the last.

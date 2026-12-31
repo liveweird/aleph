@@ -250,9 +250,10 @@ text over 256 bytes is not copied, and what shows the facts shows no text.
 
 **The text of a query** is what a call or an annotation is given that a framework asked for by name
 ([plugins.md](plugins.md) "What is asked for"; none is asked for yet). Such a text may hold a password, in a literal or
-a comment. It is kept up to 8,192 bytes, at most 512 of them for a file, and is held as any value of an annotation is:
-shown by nothing, dropped with the outline of the file, and in no table, line of the log, error, note or evidence. A
-reader that takes the text apart gives names only.
+a comment. It is kept up to 8,192 bytes, and at most 512 such texts for a file: each call that is told and each text
+that an annotation gives counts as one, and past that an annotation's text is read as any other, up to 256 bytes. It is
+held as any value of an annotation is: shown by nothing, dropped with the outline of the file, and in no table, line of
+the log, error, note or evidence. A reader that takes the text apart gives names only.
 
 One function takes a placeholder apart and
 gives key names only (`framework/spring/placeholder.blood`): what follows the colon of a placeholder is passed over to
@@ -273,8 +274,9 @@ made. A written type leaves out texts and what the parser could not read, so tha
 signature. No text of an annotation reaches a table, a line of the log, an error or an answer; a test indexes a
 repository whose defaults, expressions, queries and values hold a marker, in Java and in Kotlin, and looks for it in
 every table and in the log. Its queries hold the marker in literals, comments, the names and values of parameters, a
-text over the bound and texts that are not read; a second test reads them with asking turned on and looks in all that
-is made of them.
+text over the bound and texts that are not read; a second test reads them with asking turned on and looks in what the
+facts show of themselves, in what the frameworks are led to and offer, in the elements and notes, and in the rows of
+dependencies and of unresolved names, both those that the names lead to and those that the frameworks add.
 
 What is left:
 

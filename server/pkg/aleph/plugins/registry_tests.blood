@@ -83,9 +83,28 @@ test "what a framework asks for reaches the readers, and nothing of it goes furt
             assert kept.passed.len() == 0 && kept.annotations.len() == 0
             files.push(one.clone())
         }
-        let (rows, unfound) = reads_of(move files)
+        let (rows, unfound) = reads_of(files.clone())
         for r in rows { assert !r.contains("CANARY") }
         for r in unfound { assert !r.contains("CANARY") }
+        // The rows of dependencies and of unresolved names that the two files are stored with.
+        let outlines: Vec<Outlined> = []
+        for one in [java.clone(), kotlin.clone()] {
+            outlines.push(Outlined { language: one.language.clone(), facts: aleph.core.outline(one.facts.clone()) })
+        }
+        let texts: Vec<ProjectText> = [ProjectText { path: "settings.gradle.kts", text: "include(\":app\")" }]
+        let (joined, assembly) = join(mut tools, move texts, ["app/build.gradle.kts"], move outlines)
+        let (dependencies, unresolved): (u64, u64) = (0, 0)
+        for i in 0..files.len() {
+            let linked = joined.resolve(mut tools, i, files[i])
+            let file = assembly.files[i].file ?? 0
+            let declared = assembly.files[i].declarations.clone()
+            let stated = aleph.core.dependencies(files[i], file, declared, linked.resolution)
+            let left = aleph.core.unresolved(files[i], file, declared, linked.resolution)
+            assert !"$stated".contains("CANARY") && !"$left".contains("CANARY") && !"${linked.added}".contains("CANARY")
+            dependencies += stated.len()
+            unresolved += left.len()
+        }
+        assert dependencies > 0 && unresolved > 0
         let made = served_of([java, kotlin], ".table")
         for note in made.notes { assert !note.contains("CANARY") }
         for e in made.elements { assert !e.name.contains("CANARY") && !e.detail.contains("CANARY") && !e.qualified_name.contains("CANARY") }

@@ -4,11 +4,13 @@
 namespace aleph.lang.kotlin
 
 /// The values that the `constructor_invocation` at `node` gives, of an annotation or of a supertype,
-/// each with its name, and whether some were left out. With `asked`, a framework asked for the
-/// annotation, and each value is read as [[asked_item]] reads it.
-fn given_values(unit: Unit, node: u64, asked: bool) -> (Vec<aleph.core.AnnotationValue>, bool) {
+/// each with its name, and whether some were left out. With `wanted`, a framework asked for the
+/// annotation: each value is read as [[one_item]] reads it, which counts in `texts`, and one that the
+/// parser may have cut short is not read.
+fn given_values(unit: Unit, node: u64, wanted: bool, mut texts: u64) -> (Vec<aleph.core.AnnotationValue>, bool) {
     let out: Vec<aleph.core.AnnotationValue> = []
     let .Some(list) = unit.child(node, .ValueArguments) else { return (out, false) }
+    let broken = wanted && has_error(unit, list)
     for argument in unit.children(list) {
         if unit.node(argument) != .ValueArgument { continue }
         if out.len() >= aleph.core.MAX_ANNOTATION_VALUES { return (out, true) }
@@ -21,10 +23,10 @@ fn given_values(unit: Unit, node: u64, asked: bool) -> (Vec<aleph.core.Annotatio
         let name = if named { unit.name(parts[0]) } else { "value" }
         // What is spread, as `*names`, is not the one thing that is written.
         let spread = !named && parts.len() > 1
-        let items: Vec<aleph.core.Given> = if spread {
+        let items: Vec<aleph.core.Given> = if spread || broken || (wanted && has_error(unit, argument)) {
             [aleph.core.Given.Unread]
         } else {
-            items_of(unit, parts[parts.len() - 1], asked)
+            items_of(unit, parts[parts.len() - 1], wanted, mut texts)
         }
         out.push(aleph.core.AnnotationValue { name, items })
     }
@@ -32,8 +34,9 @@ fn given_values(unit: Unit, node: u64, asked: bool) -> (Vec<aleph.core.Annotatio
 }
 
 /// The items of one value. Those past the most that are kept are one that is not read.
-priv fn items_of(unit: Unit, node: u64, asked: bool) -> Vec<aleph.core.Given> {
-    if unit.node(node) != .CollectionLiteral { return [one_item(unit, node, asked)] }
+priv fn items_of(unit: Unit, node: u64, wanted: bool, mut texts: u64) -> Vec<aleph.core.Given> {
+    if unit.node(node) != .CollectionLiteral { return [one_item(unit, node, wanted, mut texts)] }
+    if wanted && has_error(unit, node) { return [aleph.core.Given.Unread] }
     let out: Vec<aleph.core.Given> = []
     for c in unit.children(node) {
         // The brackets and commas are leaves of no kind that is read.
@@ -42,14 +45,23 @@ priv fn items_of(unit: Unit, node: u64, asked: bool) -> Vec<aleph.core.Given> {
             out.push(.Unread)
             break
         }
-        out.push(one_item(unit, c, asked))
+        out.push(one_item(unit, c, wanted, mut texts))
     }
     out
 }
 
-priv fn one_item(unit: Unit, node: u64, asked: bool) -> aleph.core.Given {
-    if asked { asked_item(unit, node) } else { item_of(unit, node) }
+/// One item of a value: as a framework that asked for it reads it, while the file has texts left for
+/// one (`MAX_ASKED_PER_FILE`), and else as any other.
+priv fn one_item(unit: Unit, node: u64, wanted: bool, mut texts: u64) -> aleph.core.Given {
+    if !wanted || texts >= aleph.core.MAX_ASKED_PER_FILE { return item_of(unit, node) }
+    let item = asked_item(unit, node)
+    if item is .Text(_) { texts += 1 }
+    item
 }
+
+/// Whether the parser could not take something that stands between the children of the node, so that one
+/// of them may be only a part of what was written.
+priv fn has_error(unit: Unit, node: u64) -> bool { unit.child(node, .Error) is .Some(_) }
 
 priv fn item_of(unit: Unit, node: u64) -> aleph.core.Given {
     let sort = unit.node(node)
@@ -109,7 +121,7 @@ priv fn cut_of(unit: Unit, node: u64) -> Option<(u64, Cut)> {
     if parts.len() != 2 || unit.node(parts[0]) != .Navigation || unit.node(parts[1]) != .CallSuffix { return .None }
     let suffix = parts_of(unit, parts[1])
     if suffix.len() != 1 || unit.node(suffix[0]) != .ValueArguments { return .None }
-    if unit.child(suffix[0], .ValueArgument) is .Some(_) { return .None }
+    if unit.child(suffix[0], .ValueArgument) is .Some(_) || has_error(unit, suffix[0]) { return .None }
     let .Some(found) = navigated(unit, parts[0]) else { return .None }
     let .Some(receiver) = found.receiver else { return .None }
     if found.is_reference || unit.node(receiver) != .Text || !is_raw(unit, receiver) { return .None }
@@ -153,7 +165,8 @@ priv fn joined_text(unit: Unit, root: u64) -> aleph.core.Given {
             .Some(text)
         } else if cut_of(unit, at) is .Some((raw, cut)) {
             let .Some(text) = written_text(unit, raw) else { return .Unread }
-            .Some(trimmed(text, cut))
+            let .Some(left) = trimmed(text, cut) else { return .Unread }
+            .Some(left)
         } else {
             .None
         }
@@ -180,10 +193,31 @@ priv fn joined_text(unit: Unit, root: u64) -> aleph.core.Given {
 /// Whether the byte is one of the blanks of a line that Kotlin trims.
 priv fn is_blank(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) || (c >= 28 && c <= 31) }
 
+/// Whether a space of 128 or more starts at `at`: a space, line or paragraph separator of Unicode. Kotlin
+/// trims these too. The ones that do not break a line (U+00A0, U+2007, U+202F) are among them, as not
+/// every platform of Kotlin tells them alike.
+priv fn is_wide_blank(bytes: [u8], at: u64) -> bool {
+    if at + 2 > bytes.len() { return false }
+    let (a, b) = (bytes[at], bytes[at + 1])
+    // U+00A0
+    if a == 0xC2 { return b == 0xA0 }
+    if at + 3 > bytes.len() { return false }
+    let c = bytes[at + 2]
+    // U+1680
+    (a == 0xE1 && b == 0x9A && c == 0x80)
+        // U+2000 to U+200A, U+2028, U+2029 and U+202F
+        || (a == 0xE2 && b == 0x80 && ((c >= 0x80 && c <= 0x8A) || c == 0xA8 || c == 0xA9 || c == 0xAF))
+        // U+205F
+        || (a == 0xE2 && b == 0x81 && c == 0x9F)
+        // U+3000
+        || (a == 0xE3 && b == 0x80 && c == 0x80)
+}
+
 /// What `trimIndent()` or `trimMargin()` gives: the first and the last line are dropped where they are
 /// blank, and of each line the indent that all lines share that are not blank, or the blanks up to and with
-/// a `|`, are taken away.
-priv fn trimmed(text: str, cut: Cut) -> str {
+/// a `|`, are taken away. None where the blanks of a line meet a space beyond ASCII, which Kotlin takes
+/// away too and this does not.
+priv fn trimmed(text: str, cut: Cut) -> Option<str> {
     let lines = text.split("\n")
     // For each line, how many blanks it starts with, and whether it has nothing else.
     let starts: Vec<u64> = []
@@ -193,6 +227,7 @@ priv fn trimmed(text: str, cut: Cut) -> str {
         let bytes: [u8] = lines[i]
         let first: u64 = 0
         while first < bytes.len() && is_blank(bytes[first]) { first += 1 }
+        if is_wide_blank(bytes, first) { return .None }
         starts.push(first)
         empty.push(first == bytes.len())
         if first < bytes.len() && first < indent { indent = first }
@@ -212,7 +247,7 @@ priv fn trimmed(text: str, cut: Cut) -> str {
         kept += 1
         out.push(std.text.from_utf8_lossy(bytes[from..bytes.len()]))
     }
-    out
+    .Some(out)
 }
 
 /// Whether the text is names with dots between them and nothing else.
