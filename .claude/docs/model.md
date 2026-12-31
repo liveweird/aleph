@@ -97,10 +97,28 @@ JSqlParser read 1,043 that Aleph reads too, with the same tables read and writte
 or alters tables. The stored rows say the same as the parsers at 717 places and nothing else at any. Rare forms that no
 project has were wrong at first, and are refused now. A generator makes statements whose tables are known by
 construction, with misleading words in literals, comments and columns: of 240,000, none gave a table that is not there,
-95 percent gave all, and the others were refused (3 percent) or gave fewer. Not told in GeoPulse are at least 95
-queries on `getEntityManager()` of a Panache repository. No other row of the ten projects changed; fan numbers grew for
+95 percent gave all, and the others were refused (3 percent) or gave fewer. The queries on `getEntityManager()` of a
+Panache repository came with the repositories, below. No other row of the ten projects changed; fan numbers grew for
 the classes around a query and around its table. The time and memory of indexing are the same within what two runs
 differ by.
+
+**Repositories (built).** Code that reads or writes a table through a repository of Spring Data, with no query written,
+gets the same rows as a query: the declaration that calls `save(x)`, and the repository's method whose name is the
+query (`findByAppId`). Who calls that method gets none, so no statement counts twice ([plugins.md](plugins.md)
+"Repositories").
+
+**Repositories, measured** on the same ten projects (2026-12-31): 352 dependencies, in Apollo 334 and Spring PetClinic
+18, all exact; the other eight have no repository of Spring Data. A script that reads the source by itself expects 387
+places, and Aleph has those and no other. Spring Data's own parser of names was asked about each of the 126 declared
+methods that a name makes a query, and says read or write as Aleph does. In GeoPulse 127 dependencies are new by the
+queries on `getEntityManager()`, which Panache's repositories take over; at 812 places of the ten projects the parsers
+of queries now find the same tables as Aleph, and others at none. A generator writes programs in Java and Kotlin whose
+reads and writes are known by construction, with types that look like a repository, methods that a fragment or an
+annotation of the program answers, and supertypes that are not there: of 1,067 true rows in ten programs 897 were
+found, and none was invented. 169 of the missed are in Kotlin, where a name that another interface declares is not
+linked; the other has a class `…Impl` of its repository's name in another package. No other row of the ten projects
+changed, but for the calls after `getEntityManager()` in GeoPulse, which are linked now; the use totals of what gets a
+new row did. Time and memory of indexing are the same within what two runs differ by.
 
 Measured on the 55 `.properties` settings files of five projects (2026-12-30): 1,436 keys, all written with `=`, one on
 a continued line. Aleph lists the same keys as `java.util.Properties`.

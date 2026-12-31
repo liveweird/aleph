@@ -38,9 +38,19 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   dependencies that the code does not spell out. Each fact shows the annotation it came from. Built: which code reads
   which setting, which endpoints it serves, what is given which objects, which tables Jakarta's mapped classes have and
   which relations join them, by annotations, which tables the objects of Exposed declare, which columns refer from
-  one to another, which code reads and writes them by statements, and which tables the queries written as text for
-  Jakarta, Spring and JDBC read and write. Not built of persistence: what reads or writes a table of Jakarta without
-  a query, as through `find`, `persist` or a repository's methods.
+  one to another, which code reads and writes them by statements, which tables the queries written as text for
+  Jakarta, Spring and JDBC read and write, and which code reads and writes them through a repository of Spring Data.
+  Not built of persistence: what does so through a repository of Panache, or through `find` and `persist` of an
+  `EntityManager`.
+- [new] **Link more Kotlin calls of inherited members.** `repository.save(x)` is not linked where any interface of the
+  program declares `save`, in case the value turns out to be more than it is written as. A tested or cast name is
+  doubted already, so the rule may be stricter than it needs to be. It hid 169 of 1,067 rows of repositories in
+  made programs, and concerns every Kotlin call.
+- [new] **Follow a repository through an interface of the program** between it and Spring's (`BaseRepository<T>`), and
+  tables that a method's name reaches by a property (`findByOwner_Name`).
+- [new] **Follow `find`, `persist`, `merge` and `remove` of an `EntityManager`:** at least 58 calls in the main code of
+  GeoPulse. The entity is the type of an argument, which no framework can ask for yet.
+- [new] **Follow a method reference to a repository** (`forEach(repo::save)`) and Kotlin's `findByIdOrNull`.
 - [new] **Read a query that is a constant or is put together with one.** Only a literal, a text block and such texts
   joined by `+` are read, and a local of a method.
 - [new] **Follow more ways to write a query:** `@SQLDelete` and `@SQLRestriction` of Hibernate, the `exec` of Exposed,
