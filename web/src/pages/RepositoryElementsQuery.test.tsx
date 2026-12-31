@@ -396,6 +396,14 @@ describe("Elements page with a query", () => {
     expect(await screen.findByText(/An endpoint is called from outside the program/)).toBeInTheDocument();
   });
 
+  test("says of tables in an answer about what nothing joins that code may still use them", async () => {
+    const table = elementSummary({ kind: "jakarta.table", category: "VALUE" });
+    stubApi({ check: () => ({ ...clean, absence: true }), query: () => ({ items: [table] }) });
+    renderPage(fragment(QUERY));
+
+    expect(await screen.findByText(/A table that nothing joins can still be read and written by code/)).toBeInTheDocument();
+  });
+
   test("says that none found is not proof that there is none, and how to leave constructors out", async () => {
     const constructor = elementSummary({ kind: "kotlin.constructor", category: "CALLABLE" });
     const tally = { references: 1500, exact: 0, container: 0, candidate: 0, external: 0, prefix: 0, unresolved: 120, notFound: 0 };

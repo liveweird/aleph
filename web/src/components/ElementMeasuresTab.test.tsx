@@ -356,6 +356,20 @@ describe("Changes of an element in a period", () => {
     expect(part("Changes")).toHaveTextContent("Commits that changed its code");
   });
 
+  test("says of a table that no numbers are measured of it, and not that a function has them", () => {
+    render({
+      kind: "jakarta.table",
+      category: "VALUE",
+      evidence: "@Entity, @Table",
+      measures: detailMeasures({ complexity: undefined, fan: undefined }),
+    });
+
+    expect(screen.getByText(/no complexity, fan-in or fan-out is measured of it/)).toBeInTheDocument();
+    expect(screen.queryByText(/function around it/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Fan-in and fan-out" })).not.toBeInTheDocument();
+    expect(part("Changes")).toHaveTextContent("Commits that changed its code");
+  });
+
   test("says of a settings file that every change of it counts, and where it was read in part", () => {
     render({
       kind: "appsettings.file",

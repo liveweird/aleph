@@ -44,6 +44,9 @@ export const isEndpointKind = (kind: string): boolean => kind.endsWith(".endpoin
 
 export const isSettingsKind = (kind: string): boolean => kind.startsWith(`${SETTINGS_PLUGIN}.`);
 
+/** A table of a database, as code maps a class to it: each library that does so has a kind of this name. */
+export const isTableKind = (kind: string): boolean => kind.endsWith(".table");
+
 /** The word for a file's state. A settings file with lines that are no setting has no errors of syntax. */
 export const fileStatusLabel = (status: FileStatus, settings: boolean): ParseKeys =>
   settings && status === "SYNTAX_ERRORS" ? "indexing.fileStatus.PARTLY_READ" : FILE_STATUS_LABELS[status];

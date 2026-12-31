@@ -25,7 +25,7 @@ import {
   usedByFollowed,
   unreadFiles,
 } from "../utils/measures";
-import { isSettingsKind } from "../utils/indexLabels";
+import { isSettingsKind, isTableKind } from "../utils/indexLabels";
 import { periodSentence } from "../utils/period";
 import { reachPath } from "../utils/reachLayout";
 import CertainCount from "./CertainCount";
@@ -344,7 +344,9 @@ export default function ElementMeasuresTab({
         </Alert>
       )}
       {isDerived(element) ? (
-        <NotComputed>{t("measures.drawer.derived")}</NotComputed>
+        <NotComputed>
+          {t(isTableKind(element.kind) ? "measures.drawer.derivedTable" : "measures.drawer.derived")}
+        </NotComputed>
       ) : (
         <>
           <Part order={partOrder} title={t("measures.drawer.complexity")}>
