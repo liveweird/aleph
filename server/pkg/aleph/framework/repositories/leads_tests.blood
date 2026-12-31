@@ -1,0 +1,55 @@
+namespace aleph.framework.repositories
+
+priv fn declaration(kind: str, name: str) -> aleph.core.Declaration {
+    aleph.core.Declaration {
+        kind: kind.clone(), name: name.clone(), parent: .None, line_start: 1, line_end: 9, modifiers: [],
+        origin: .Written, properties: aleph.core.Properties {}, signature: aleph.core.Signature.none(),
+    }
+}
+
+priv fn written(sort: aleph.core.TypeSort, name: str, move arguments: Vec<u64>) -> aleph.core.TypeRef {
+    let parts: Vec<str> = []
+    for part in name.split(".") { parts.push(part.clone()) }
+    aleph.core.TypeRef { sort, name: parts, arguments, receiver: .None, result: .None, scope: 0 }
+}
+
+priv fn takes_over(source: u64, type_ref: u64) -> aleph.core.Reference {
+    aleph.core.Reference {
+        kind: "java.extends_interface", type_kind: "java.extends", value_kind: "java.reads", source: .Some(source),
+        name: "x", use_as: .Supertype, term: .None, type_ref: .Some(type_ref), scope: .None, import: .None, line: 3,
+    }
+}
+
+test "an interface below a type of a framework is a lead about the first type argument" {
+    let facts = aleph.core.FileFacts {
+        path: "A.java", file_kind: "java.file", declared_namespace: "p", imports: [
+            aleph.core.Import { path: ["f", "Crud"], alias: "Renamed", is_wildcard: false, line: 1 },
+        ], declarations: [], lines: 9, origin: .Written, status: .Parsed,
+    }
+    for name in ["Apps", "Aliased", "Own", "Raw", "Generic", "Nested"] {
+        facts.declarations.push(declaration("java.interface", name))
+    }
+    facts.declarations.push(declaration("java.class", "Fake"))
+    // 0 and 1 are arguments, 2 a type parameter.
+    facts.types.push(written(.Named, "shop.App", []))
+    facts.types.push(written(.Named, "Page", [0]))
+    facts.types.push(written(.Parameter, "T", []))
+    facts.types.push(written(.Named, "Crud", [0]))
+    facts.types.push(written(.Named, "Renamed", [0]))
+    facts.types.push(written(.Named, "Other", [0]))
+    facts.types.push(written(.Named, "f.Crud", []))
+    facts.types.push(written(.Named, "Crud", [2]))
+    facts.types.push(written(.Named, "Crud", [1]))
+    for (source, type_ref) in [(0u64, 3u64), (1, 4), (2, 5), (3, 6), (4, 7), (5, 8), (6, 3)] {
+        facts.references.push(takes_over(source, type_ref))
+    }
+    let out: Vec<aleph.core.Lead> = []
+    leads(facts, "f.repository", ["f.Crud", "g.Crud", "f.Jpa"], mut out)
+    let said: Vec<str> = []
+    for lead in out {
+        assert lead.kind == "f.repository" && lead.name == "" && lead.called is .Some(.Unread) && lead.line == 3
+        let about = if lead.about is .Some(need) { std.text.join(need.written, ".") } else { "" }
+        said.push("${lead.declaration} ${lead.evidence} ${std.text.join(lead.needs[0].one_of, " ")} <$about>")
+    }
+    assert said == ["0 Crud() f.Crud g.Crud <shop.App>", "1 Crud() f.Crud g.Crud <shop.App>"]
+}

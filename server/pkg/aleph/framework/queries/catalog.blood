@@ -7,6 +7,8 @@ priv const TABLE_KIND: str = ".table"
 
 /// A class that is mapped, as JPQL names it.
 pub struct Entity {
+    /// The element of the class.
+    pub element: u64,
     /// What the class is called in a query: what `@Entity(name = ..)` says, else the simple name of the
     /// class. None where the annotation gives a name that is not read.
     pub name: Option<str>,
@@ -44,6 +46,8 @@ pub struct Catalog {
     priv loosely: std.BTreeMap<str, Vec<u64>>,
     priv entities: std.BTreeMap<str, Classes>,
     priv classes: std.BTreeMap<str, Classes>,
+    /// The table of each mapped class by its element, none where it has none of its own.
+    priv mapped: std.BTreeMap<u64, Option<u64>>,
     /// The simple names of the classes whose entity name is not read.
     priv unread: std.BTreeSet<str>,
 }
@@ -90,7 +94,7 @@ priv fn put_class(mut into: std.BTreeMap<str, Classes>, name: str, table: Option
 pub fn Catalog.new(elements: [aleph.core.Element], entities: [Entity]) -> Catalog {
     let c = Catalog {
         exact: std.BTreeMap.new(), loosely: std.BTreeMap.new(), entities: std.BTreeMap.new(),
-        classes: std.BTreeMap.new(), unread: std.BTreeSet.new(),
+        classes: std.BTreeMap.new(), mapped: std.BTreeMap.new(), unread: std.BTreeSet.new(),
     }
     for i in 0..elements.len() {
         if !elements[i].kind.ends_with(TABLE_KIND) { continue }
@@ -99,6 +103,7 @@ pub fn Catalog.new(elements: [aleph.core.Element], entities: [Entity]) -> Catalo
         if name != "" { put(mut c.loosely, name, i) }
     }
     for entity in entities {
+        c.mapped.insert(entity.element, entity.table)
         put_class(mut c.classes, entity.class, entity.table)
         if entity.name is .Some(name) {
             put_class(mut c.entities, name, entity.table)
@@ -137,6 +142,12 @@ priv fn Catalog.sql_table(c: Catalog, name: str) -> Found {
         .Some(tables) => candidates(move tables),
         .None => .Unknown,
     }
+}
+
+/// The table of the class that is this element: `.Unknown` where the class is not mapped.
+pub fn Catalog.table_of(c: Catalog, element: u64) -> Found {
+    let .Some(table) = c.mapped.get_cloned(element) else { return .Unknown }
+    if table is .Some(one) { .Exact(one) } else { .Tableless }
 }
 
 /// What a name that [[names_of]] gave for a query of this language leads to.

@@ -1,0 +1,165 @@
+/// The repositories of a revision, each with the table of its entity, and the rows from the code that uses
+/// one to that table. A member that a repository takes over is written nowhere in it, so the platform links
+/// its call to the repository itself, and the name of the call says which it is. What a method that the
+/// repository declares does is told by the method's own name ([[Repositories.declared_methods]]).
+namespace aleph.framework.repositories
+
+/// What a plugin knows of the repositories of its framework.
+pub struct Rules {
+    /// The kind of its leads ([[leads]]), which says whose called declarations they are.
+    pub kind: str,
+    /// The dependency kinds of the rows.
+    pub reads_kind: str,
+    pub writes_kind: str,
+    /// The full names of the types whose first type argument is the entity ([[leads]]).
+    pub bases: Vec<str>,
+    /// The full names of the other types from outside whose members it knows. A repository below one that
+    /// is in neither list may take over something that is named as these are and does something else.
+    pub others: Vec<str>,
+    /// The members of those, by what they do with the rows of the entity. Any other says nothing.
+    pub reads: Vec<str>,
+    pub writes: Vec<str>,
+    /// How the name of a method that a repository declares begins, before `By` and what it asks for, where
+    /// its query reads and where it changes rows.
+    pub starts_reading: Vec<str>,
+    pub starts_writing: Vec<str>,
+    /// How the name of an annotation ends that gives a method its query, so that its name is not read.
+    pub queried_by: Vec<str>,
+    /// What a class that implements a repository by hand is called: the repository's name and this.
+    pub implemented_by: str,
+}
+
+struct Held {
+    /// The table of the entity; none where the entity has no table of its own.
+    table: Option<u64>,
+    /// Likely where the repository takes over a type that is not known, or one that was not followed.
+    certainty: aleph.core.Certainty,
+    /// The names of what the repository declares itself.
+    declared: std.BTreeSet<str>,
+    /// The names of what the program's own types above it declare: code of the program may be what a
+    /// member of such a name runs, so no row is told by the name.
+    inherited: std.BTreeSet<str>,
+    /// The name of the type that the entity is told to, as the evidence of the rows of its methods.
+    base: str,
+    /// Whether a class of the repository's name may be what its methods run.
+    implemented: bool,
+}
+
+pub struct Repositories {
+    rules: Rules,
+    /// By the element of the repository.
+    at: std.BTreeMap<u64, Held>,
+}
+
+pub fn Repositories.new(move rules: Rules) -> Repositories { Repositories { rules, at: std.BTreeMap.new() } }
+
+/// Takes the repositories of a revision: what the leads of this framework called, each about an entity
+/// that the catalog knows. `elements` are in the order of their numbers.
+pub fn Repositories.prepare(
+    mut r: Repositories, catalog: aleph.framework.queries.Catalog, elements: [aleph.core.Element],
+    called: [aleph.core.Called],
+) {
+    r.at = std.BTreeMap.new()
+    // By a type of the program, the repositories below it.
+    let below: std.BTreeMap<u64, Vec<u64>> = std.BTreeMap.new()
+    for one in called {
+        if one.kind != r.rules.kind || r.at.contains(one.element) { continue }
+        let .Some(about) = one.about else { continue }
+        let table: Option<u64> = match catalog.table_of(about) {
+            .Exact(found) => .Some(found),
+            .Tableless => .None,
+            _ => continue,
+        }
+        let certainty: aleph.core.Certainty = if one.partial { .Candidate } else { .Exact }
+        for name in one.outside {
+            if !r.rules.bases.contains(name) && !r.rules.others.contains(name) { certainty = .Candidate }
+        }
+        let base = ""
+        for i in 0..r.rules.bases.len() {
+            if base == "" && one.outside.contains(r.rules.bases[i]) {
+                let parts = r.rules.bases[i].split(".")
+                base = parts[parts.len() - 1].clone()
+            }
+        }
+        // Where the type that the entity is told to is not found above it, not all above it was followed.
+        if base == "" { continue }
+        r.at.insert(one.element, Held {
+            table, certainty, declared: std.BTreeSet.new(), inherited: std.BTreeSet.new(), base, implemented: false,
+        })
+        for up in one.above {
+            let held = below.remove(up) ?? []
+            held.push(one.element)
+            below.insert(up, held)
+        }
+    }
+    if r.at.len() == 0 { return }
+    // The repositories that a class of each name would implement.
+    let implementers: std.BTreeMap<str, Vec<u64>> = std.BTreeMap.new()
+    for i in 0..elements.len() {
+        if !r.at.contains(i) { continue }
+        let name = "${elements[i].name}${r.rules.implemented_by}"
+        let held = implementers.remove(name) ?? []
+        held.push(i)
+        implementers.insert(name, held)
+    }
+    for i in 0..elements.len() {
+        if elements[i].kind.ends_with(".class") {
+            for one in implementers.get_cloned(elements[i].name) ?? [] {
+                let .Some(held) = r.at.remove(one) else { continue }
+                held.implemented = true
+                r.at.insert(one, held)
+            }
+        }
+        let .Some(holder) = elements[i].parent else { continue }
+        for one in below.get_cloned(holder) ?? [] {
+            let .Some(held) = r.at.remove(one) else { continue }
+            let _ = held.inherited.insert(elements[i].name.clone())
+            r.at.insert(one, held)
+        }
+        let .Some(held) = r.at.remove(holder) else { continue }
+        let _ = held.declared.insert(elements[i].name.clone())
+        r.at.insert(holder, held)
+    }
+}
+
+/// Adds the rows of one file, to the tables of the entities: one from each declaration that calls a member
+/// which a repository takes over, and one from each method of a repository whose name says what it does. `file` and `declarations` are the elements that the file and its
+/// declarations became.
+pub fn Repositories.derive(
+    r: Repositories, facts: aleph.core.FileFacts, file: u64, declarations: [u64],
+    resolved: aleph.core.FileResolution, mut out: aleph.core.Derived,
+) {
+    if r.at.len() == 0 { return }
+    let reads = aleph.framework.facts.Rows.new(r.rules.reads_kind)
+    let writes = aleph.framework.facts.Rows.new(r.rules.writes_kind)
+    let untold: u64 = 0
+    for link in resolved.links {
+        // Only what the repository does not declare itself is linked to the repository.
+        if link.certainty != .Container || link.reference >= facts.references.len() { continue }
+        let .Some(held) = r.at.get_view(link.target) else { continue }
+        let reference = link.reference
+        if facts.references[reference].use_as != .Call { continue }
+        let name = facts.references[reference].name.clone()
+        // One that it declares and whose overloads are not told apart is linked so too.
+        if held.declared.contains(name) || held.inherited.contains(name) { continue }
+        let changes = r.rules.writes.contains(name)
+        if !changes && !r.rules.reads.contains(name) { continue }
+        if !reads.step(1) { break }
+        let .Some(table) = held.table else {
+            untold = untold.saturating_add(1)
+            continue
+        }
+        let at = facts.references[reference].source
+        let source = if at is .Some(d) { if d < declarations.len() { declarations[d] } else { file } } else { file }
+        let line = facts.references[reference].line
+        if changes {
+            writes.link(source, table, held.certainty, line, "$name()")
+        } else {
+            reads.link(source, table, held.certainty, line, "$name()")
+        }
+    }
+    r.declared_methods(facts, declarations, resolved, mut reads, mut writes, mut untold)
+    out.untold_names = out.untold_names.saturating_add(untold)
+    out.cut_statements = out.cut_statements.saturating_add(reads.into(mut out))
+    out.cut_statements = out.cut_statements.saturating_add(writes.into(mut out))
+}

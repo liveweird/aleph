@@ -1625,6 +1625,8 @@ is not told as of a framework that the code does not use. It declares no element
 - **Which text:** what "What is asked for" reads. Of a batch that is given several texts only the first is read.
 - **The evidence** is what is given the text: `createNativeQuery()`, `@Query`. The line is the call's or the annotation's.
   The reads and the writes of one declaration are each one row for a table and a certainty, with its places.
+- **`getEntityManager()`** in a Java class that takes over `PanacheRepository` or `PanacheRepositoryBase` gives Jakarta's
+  `EntityManager`, with `this.`, a receiver or nothing before it. A static import that may bring the name leaves it unread.
 - **A name that no table has** is listed with the unresolved names of the declaration, under the kind of the query and as
   the query writes it. It is a name that stands where a table does, and no other word of the text.
 - **A name that leads to no one table** (an entity without a table of its own, or more than 8 tables) makes no row; the
@@ -1638,12 +1640,11 @@ is not told as of a framework that the code does not use. It declares no element
 - a text that is a constant, a local that is assigned again, `String.format`, a builder or a Kotlin template; one that the reader or the
   tokenizer refuses (below);
 - a receiver whose type is not written and not followed: `conn.createStatement().executeQuery(..)`, `var st =
-  conn.createStatement()`, `getJdbcTemplate()`, `getEntityManager()` of a Panache repository;
+  conn.createStatement()`, `getJdbcTemplate()`, and in Kotlin `getEntityManager()` of a Panache repository;
 - a call through a type of the repository that takes one of the types over (`interface Em extends EntityManager`, `class
   Dao extends JdbcTemplate`, also a bare `query(..)` inside it): the platform links it to that type and no further;
 - `countQuery`, the `@NativeQuery` and the `@Query` of other modules of Spring Data, `@NamedQuery` and `createNamedQuery`;
-- Hibernate's `Session` and `@SQLDelete`, Exposed's `exec`, jOOQ, Jdbi, MyBatis, derived method names and fragments of
-  Panache;
+- Hibernate's `Session` and `@SQLDelete`, Exposed's `exec`, jOOQ, Jdbi, MyBatis and fragments of Panache;
 - a helper of the program that is handed a text and passes it on.
 
 #### `framework/queries`: what the three share
@@ -1725,6 +1726,47 @@ is not read, such as a constant, the name is not known.
 
 A SQL name that only another schema tells from a table's is possible too: which schema a name without one means is the
 database's search path, which is not read, so two written schemas that differ are not told apart either.
+
+### Repositories: `spring`, shipped, on `java` and `kotlin`
+
+Which code reads and writes a table through a repository of Spring Data, where no query is written. The rows have the
+kinds of the queries, `spring.reads_table` and `spring.writes_table`. `framework/repositories` holds the rules that
+frameworks share, and `framework/spring/repositories.blood` the types and the lists of members.
+
+**Which repository, for which table.** An interface of the program that extends `Repository`, `CrudRepository`,
+`ListCrudRepository`, `PagingAndSortingRepository`, `ListPagingAndSortingRepository` or `JpaRepository`, written there
+itself, with a class of the program as the first type argument. Its table is the primary table of that class. A class
+that is not mapped gives nothing; a mapped one without a table of its own is counted (`QUERY_NAMES_UNTOLD`).
+
+| Written | Row from | Reads | Writes |
+|---|---|---|---|
+| a call of an inherited member, `repo.save(x)` | the declaration that writes the call | `count`, `exists`, `existsById`, `findAll`, `findAllById`, `findBy`, `findById`, `findOne`, `getById`, `getOne`, `getReferenceById` | `save…`, `delete…`, `update` |
+| a declared method without a body, whose name is a query | the method | `find`, `read`, `get`, `query`, `search`, `stream`, `count`, `exists`, then `…By…` | `delete`, `remove`, then `…By…` |
+| a declared method with the name of an inherited member | the method | as that member | as that member |
+
+- **No statement counts twice:** a caller of a method that the repository declares gets no row, since its call leads to
+  that method. A method with `@Query` gets the row of its query and none by its name.
+- **Certainty:** exact, where the lead is certain, the entity is one class with one table, and everything above the
+  repository is known. A type above it that the plugin does not know, or that is not found, may answer the call: the
+  row is then possible.
+- **The evidence** is `save()` for a call and the type taken over, `JpaRepository()`, for a declared method.
+
+**What is not told**, each without a word:
+
+- an interface of the program between the repository and Spring's, a type parameter as the entity, a call on
+  `JpaSpecificationExecutor` alone, a type below a repository, such as a fake of a test;
+- a declared method with an annotation of the program, which may carry a query itself, one that a type of the program
+  above the repository declares too, and every declared method of a repository `X` where a class `XImpl` stands in any package, as
+  Spring looks for it by that name;
+- a call of `findAll()` where the repository declares only `findAll(Pageable)`: the name decides, not the parameters;
+- a table that is reached by a property (`findByOwner_Name`), the tables of subclasses, and a named query that has the
+  name of the method;
+- a method reference (`forEach(repo::save)`), and Kotlin's `findByIdOrNull`;
+- **in Kotlin** a call of a name that another interface of the program declares as well (`save` of a port): the platform
+  does not link it, since a value may turn out to be more than it is written as (see "What fits badly"). An inherited
+  member that is called with no receiver inside the repository gives no row either;
+- the calls of `EntityManager` itself (`find`, `persist`, `merge`, `remove`), Panache's own members, and the repositories
+  of other modules of Spring Data, whose entities have no table.
 
 ### `spring` and `microprofile`: reads of settings, shipped, on `java`, `kotlin` and `appsettings`
 

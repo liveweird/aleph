@@ -85,6 +85,7 @@ pub struct Shipped {
     priv exposed: aleph.framework.exposed.Exposed,
     priv exposed_statements: aleph.framework.exposed.Statements,
     priv spring_queries: aleph.framework.spring.Queries,
+    priv spring_repositories: aleph.framework.repositories.Repositories,
     priv jakarta_queries: aleph.framework.queries.Runs,
     priv jdbc_queries: aleph.framework.queries.Runs,
     /// The tables of the revision and the mapped classes, which every query is looked up in.
@@ -110,6 +111,9 @@ pub fn Shipped.new() -> Shipped {
             aleph.framework.exposed.READS, aleph.framework.exposed.WRITES,
         ),
         spring_queries: aleph.framework.spring.Queries.new(aleph.framework.spring.READS, aleph.framework.spring.WRITES),
+        spring_repositories: aleph.framework.spring.repositories(
+            aleph.framework.spring.READS, aleph.framework.spring.WRITES,
+        ),
         jakarta_queries: aleph.framework.jakarta.query_runs(),
         jdbc_queries: aleph.framework.jdbc.query_runs(),
         catalog: aleph.framework.queries.Catalog.new([], []),
@@ -264,12 +268,17 @@ impl Toolbox for Shipped {
     fn leads(t: Self, facts: aleph.core.FileFacts) -> Vec<aleph.core.Lead> {
         let out: Vec<aleph.core.Lead> = []
         let annotated = facts.annotations.len() > 0
-        if !annotated && facts.handed.len() == 0 { return out }
+        // A repository may carry no annotation: what it takes over is all that shows it.
+        let takes_over = for reference in facts.references { if reference.use_as == .Supertype { break true } } else { false }
+        if !annotated && !takes_over && facts.handed.len() == 0 { return out }
         let marks = aleph.framework.facts.Marks.of(facts)
         for p in all() {
             let .Some(known) = framework_of(p.id) else { continue }
             match known {
-                .Spring => if annotated { aleph.framework.spring.endpoint_leads(facts, marks, mut out) },
+                .Spring => {
+                    if annotated { aleph.framework.spring.endpoint_leads(facts, marks, mut out) }
+                    if takes_over { aleph.framework.spring.repository_leads(facts, mut out) }
+                },
                 .Jakarta => if annotated {
                     aleph.framework.jakarta.endpoint_leads(facts, marks, mut out)
                     aleph.framework.jakarta.table_leads(facts, marks, mut out)
@@ -418,6 +427,7 @@ impl Toolbox for Shipped {
                     t.spring.prepare(all(), elements)
                     t.spring_wiring.prepare(all(), elements, offered)
                     t.spring_queries.prepare(elements)
+                    t.spring_repositories.prepare(t.catalog, elements, called)
                 },
                 .MicroProfile => t.microprofile.prepare(all(), elements),
                 .Jakarta => {
@@ -446,6 +456,7 @@ impl Toolbox for Shipped {
                     t.spring.derive(facts, file, declarations, resolved, added, first, mut out)
                     t.spring_wiring.derive(facts, declarations, resolved, added, first, mut out)
                     t.spring_queries.derive(t.catalog, facts, file, declarations, resolved, added, first, mut out)
+                    t.spring_repositories.derive(facts, file, declarations, resolved, mut out)
                 },
                 .MicroProfile => t.microprofile.derive(facts, file, declarations, resolved, added, first, mut out),
                 .Jakarta => {

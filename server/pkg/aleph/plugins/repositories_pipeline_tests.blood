@@ -1,0 +1,151 @@
+/// What calling the members that a repository takes over reads and writes, in samples of Java and Kotlin,
+/// from the parsers' streams to the rows: the shipped readers, the JVM platform and the frameworks.
+namespace aleph.plugins
+
+/// The entities, the repositories of both languages and what calls them, in this order or in the other.
+priv fn repository_files(mut tools: Shipped, backwards: bool) -> Vec<Outlined> needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let out: Vec<Outlined> = [
+        java_query(mut tools, "repositories_entities")?, java_query(mut tools, "repositories")?,
+        java_query(mut tools, "repository_calls")?, java_query(mut tools, "repositories_twins")?,
+        kotlin_query(mut tools, "repositories")?, java_query(mut tools, "repositories_bare")?,
+    ]
+    if backwards { out.reverse() }
+    out
+}
+
+test "a call of what a repository takes over reads or writes the table of its entity" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        for backwards in [false, true] {
+            let found = queries_of(repository_files(mut tools, backwards)?)
+            assert found.rows == sorted([
+                // On a field, on `this.`, on a parameter, and in a function written in place.
+                "field -> apps spring.writes_table Exact save()",
+                "onThis -> apps spring.reads_table Exact findById()",
+                "parameter -> apps spring.writes_table Exact deleteAll()",
+                "inLambda -> apps spring.writes_table Exact delete()",
+                // A query of the same declaration that reads the same table is in the same row.
+                "twice -> apps spring.reads_table Exact query(), findAll()",
+                "everything -> namespaces spring.reads_table Exact @Query",
+                // `findAll` and `save` are declared by this one: no call of them is told, and each of its
+                // methods goes by its name.
+                "use -> namespaces spring.reads_table Exact findById()",
+                "findAll -> namespaces spring.reads_table Exact CrudRepository()",
+                "save -> namespaces spring.writes_table Exact CrudRepository()",
+                "save -> namespaces spring.writes_table Exact CrudRepository()",
+                // A `default` method calls what its own repository takes over.
+                "reset -> items spring.writes_table Exact delete(), update()",
+                // What an unknown type adds may do something else.
+                "audit -> audits spring.reads_table Candidate count()",
+                // Another class of the same name, in another package.
+                "use -> other_apps spring.reads_table Exact findAll()",
+                // A file that has no annotation at all.
+                "bare -> releases spring.reads_table Exact findAll()",
+                // Kotlin: a body of the interface, a property, a constructor property, a parameter and `this`.
+                "clean -> k_tickets spring.writes_table Exact deleteAllInBatch()",
+                "all -> k_tickets spring.reads_table Exact findById()",
+                "constructorProperty -> k_tickets spring.writes_table Exact saveAndFlush()",
+                "parameter -> k_tickets spring.writes_table Exact deleteById()",
+                "onThis -> k_tickets spring.reads_table Exact existsById()",
+                // Each language calls a repository of the other.
+                "ofJava -> apps spring.reads_table Exact findAllById()",
+                "ofKotlin -> k_tickets spring.writes_table Exact saveAll()",
+            ])
+            // `Dog` is mapped and has no table of its own; `Note` is not mapped.
+            assert found.untold == 1 && found.missing == []
+        }
+    }
+}
+
+test "with no entity known there is no repository and no row" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let found = queries_of([java_query(mut tools, "repositories")?, java_query(mut tools, "repository_calls")?])
+        assert found.rows == [] && found.untold == 0
+    }
+}
+
+test "a method that a repository declares reads or writes as its name says, where nothing else says" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        for backwards in [false, true] {
+            let files: Vec<Outlined> = [
+                java_query(mut tools, "repositories_entities")?, java_query(mut tools, "repository_names")?,
+                kotlin_query(mut tools, "repository_names")?,
+            ]
+            if backwards { files.reverse() }
+            let found = queries_of(move files)
+            let reads = "-> releases spring.reads_table Exact JpaRepository()"
+            let writes = "-> releases spring.writes_table Exact JpaRepository()"
+            assert found.rows == sorted([
+                "findByName $reads", "readByName $reads", "getByName $reads", "queryByName $reads",
+                "searchByName $reads", "streamByName $reads", "countByName $reads", "existsByName $reads",
+                "findFirstByNameOrderByIdDesc $reads", "findAll $reads", "deleteByName $writes",
+                "removeAllByName $writes", "save $writes",
+                // The query that is written, and no row by the name.
+                "findByQuery -> audits spring.reads_table Exact @Query",
+                // A `default` method is code, and calls what is taken over.
+                "findByDefault -> releases spring.reads_table Exact count()",
+                // A repository that only marks what it is one of.
+                "findByActor -> audits spring.reads_table Exact Repository()",
+                "findByActor -> audits spring.reads_table Candidate JpaRepository()",
+                // Kotlin.
+                "findByTitle -> k_badges spring.reads_table Exact JpaRepository()",
+                "countByTitle -> k_badges spring.reads_table Exact JpaRepository()",
+                "deleteByTitle -> k_badges spring.writes_table Exact JpaRepository()",
+                "findByQuery -> k_badges spring.reads_table Exact @Query",
+            ])
+            // The method of the repository whose entity has no table of its own.
+            assert found.untold == 1
+        }
+    }
+}
+
+test "a method is not read by its name where an annotation or a type of the program may say otherwise" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        for backwards in [false, true] {
+            let files: Vec<Outlined> = [
+                java_query(mut tools, "repositories_entities")?, java_query(mut tools, "repository_names")?,
+                java_query(mut tools, "repository_program")?, kotlin_query(mut tools, "repository_names")?,
+                kotlin_query(mut tools, "repository_program")?,
+            ]
+            if backwards { files.reverse() }
+            let found = queries_of(move files)
+            let rows: Vec<str> = []
+            for row in found.rows {
+                // Those of the other two samples are told above.
+                for holder in ["findByLatest ", "findByUnknown ", "findByAll ", "findByMost ", "findByStatus ",
+                    "findByOwner ", "fragment ", "twice "] {
+                    if row.starts_with(holder) { rows.push(row.clone()) }
+                }
+                if row.contains("-> audits") && row.starts_with("findAll ") { rows.push(row.clone()) }
+                if row.contains("-> apps") && row.starts_with("findByName ") { rows.push(row.clone()) }
+                if row.contains("-> items") && row.contains("Candidate") { rows.push(row.clone()) }
+                if row.starts_with("findByActor -> audits") { rows.push(row.clone()) }
+                if row.starts_with("findByTitle -> k_badges") { rows.push(row.clone()) }
+            }
+            assert rows == sorted([
+                // `findByLatest`, `findByUnknown` and `findByAll` have no row, in either language.
+                "findAll -> audits spring.reads_table Exact JpaRepository()",
+                "findByMost -> audits spring.reads_table Exact JpaRepository()",
+                // That of the other sample, and that of this one.
+                "findByActor -> audits spring.reads_table Exact Repository()",
+                "findByActor -> audits spring.reads_table Candidate JpaRepository()",
+                "findByActor -> audits spring.reads_table Exact JpaRepository()",
+                // Not all above these two was followed.
+                "findByName -> apps spring.reads_table Candidate JpaRepository()",
+                "findByName -> items spring.reads_table Candidate JpaRepository()",
+                "twice -> apps spring.reads_table Candidate findAll()",
+                // What the fragment declares, `findByStatus` and `deleteAll`, is told by no row.
+                "findByOwner -> apps spring.reads_table Exact JpaRepository()",
+                "fragment -> apps spring.reads_table Exact count()",
+                // Kotlin, of both samples.
+                "findByTitle -> k_badges spring.reads_table Exact JpaRepository()",
+                "findByTitle -> k_badges spring.reads_table Exact JpaRepository()",
+            ])
+        }
+    }
+}

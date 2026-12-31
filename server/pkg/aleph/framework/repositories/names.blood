@@ -1,0 +1,86 @@
+/// What the name of a method that a repository declares reads or changes: a framework makes the query of
+/// such a method from its name. Only a method with no code of its own and no query written for it is one.
+namespace aleph.framework.repositories
+
+/// Whether the name starts with `start` and goes on with `By`, or with a subject that a capital starts
+/// and then `By`, as `findByName` and `countDistinctByName` do and `countries` does not.
+priv fn goes_by(name: str, start: str) -> bool {
+    if !name.starts_with(start) { return false }
+    let bytes: [u8] = name
+    let rest = std.text.from_utf8_lossy(bytes[start.len()..bytes.len()])
+    if rest.starts_with("By") { return true }
+    let following: [u8] = rest
+    following.len() > 0 && following[0] >= 'A' && following[0] <= 'Z' && rest.contains("By")
+}
+
+/// Whether a method of the name changes the rows, or only reads them; none where the name says neither.
+/// The name of a member that is taken over says what that member does.
+priv fn changes(rules: Rules, name: str) -> Option<bool> {
+    if rules.writes.contains(name) { return .Some(true) }
+    if rules.reads.contains(name) { return .Some(false) }
+    for start in rules.starts_writing { if goes_by(name, start) { return .Some(true) } }
+    for start in rules.starts_reading { if goes_by(name, start) { return .Some(false) } }
+    .None
+}
+
+/// The declarations with an annotation that is not certainly from outside the repository. One of the
+/// program's own may stand for one that gives a query, and so may one whose type is not told. What is
+/// written on a parameter gives no query.
+priv fn marked_from_within(facts: aleph.core.FileFacts, resolved: aleph.core.FileResolution) -> std.BTreeSet<u64> {
+    let out: std.BTreeSet<u64> = std.BTreeSet.new()
+    for annotation in facts.annotations {
+        let reference = annotation.reference
+        if annotation.parameter != "" || reference >= facts.references.len() { continue }
+        let .Some(at) = facts.references[reference].source else { continue }
+        if reference >= resolved.outcomes.len() || resolved.outcomes[reference].bucket != .External {
+            let _ = out.insert(at)
+        }
+    }
+    out
+}
+
+/// Adds the rows of the methods that one file declares in a repository, each from the method to the table of
+/// the repository's entity. A method is not read by its name where an annotation gives it a query or may,
+/// where a type of the program above the repository declares one of the name, and neither is any of a
+/// repository that a class of its name implements.
+fn Repositories.declared_methods(
+    r: Repositories, facts: aleph.core.FileFacts, declarations: [u64], resolved: aleph.core.FileResolution,
+    mut reads: aleph.framework.facts.Rows, mut writes: aleph.framework.facts.Rows, mut untold: u64,
+) {
+    // Read only for a file that declares a method in a repository.
+    let marks: Option<aleph.framework.facts.Marks> = .None
+    let from_within: std.BTreeSet<u64> = std.BTreeSet.new()
+    for d in 0..facts.declarations.len() {
+        if d >= declarations.len() || !aleph.framework.facts.is_handler_kind(facts.declarations[d].kind) { continue }
+        let .Some(holder) = facts.declarations[d].parent else { continue }
+        if holder >= declarations.len() { continue }
+        let .Some(held) = r.at.get_view(declarations[holder]) else { continue }
+        if held.implemented || facts.declarations[d].properties.abstractness != .Some(.Abstract) { continue }
+        // An extension is no member of the repository that a query could be made for.
+        if facts.declarations[d].signature.receiver != "" { continue }
+        let name = facts.declarations[d].name.clone()
+        let .Some(written) = changes(r.rules, name) else { continue }
+        if held.inherited.contains(name) { continue }
+        if marks is .None {
+            marks = .Some(aleph.framework.facts.Marks.of(facts))
+            from_within = marked_from_within(facts, resolved)
+        }
+        if marks is .Some(found) {
+            // One that has more annotations than are told may have a query among those left out.
+            if found.may_lack(d) || found.ends_one(d, r.rules.queried_by.view_of()) { continue }
+        }
+        if from_within.contains(d) { continue }
+        if !reads.step(1) { break }
+        let .Some(table) = held.table else {
+            untold = untold.saturating_add(1)
+            continue
+        }
+        let line = facts.declarations[d].line_start
+        let by = "${held.base}()"
+        if written {
+            writes.link(declarations[d], table, held.certainty, line, by)
+        } else {
+            reads.link(declarations[d], table, held.certainty, line, by)
+        }
+    }
+}

@@ -751,6 +751,7 @@ priv fn rule_gives(
 ) -> Option<u64> {
     let gives = t.libraries[rule.0].rules[rule.1].gives
     let container = t.libraries[rule.0].rules[rule.1].container.clone()
+    if t.libraries[rule.0].rules[rule.1].no_arguments && passes_any(t, call) { return .None }
     if t.libraries[rule.0].rules[rule.1].first_only && gives is .OfResult | .ResultWithin && after_first(t, call) {
         return .Some(outside_value(mut w, container, []))
     }
@@ -760,6 +761,12 @@ priv fn rule_gives(
     let item = item_of(t, mut w, file, base)
     let grouped = pair_type(mut w, container, key, of_one(mut w, inner, item))
     as_sure_as(mut w, grouped, base)
+}
+
+/// Whether the call is given an argument.
+priv fn passes_any(t: Table, call: Option<u64>) -> bool {
+    let .Some(at) = call else { return false }
+    if t.terms[at].call is .Some(shape) { shape.count > 0 } else { false }
 }
 
 priv fn pair_type(mut w: Work, container: str, key: Option<u64>, value: Option<u64>) -> Option<u64> {
@@ -1192,12 +1199,63 @@ priv fn call_type(t: Table, mut w: Work, at: u64) -> Option<u64> {
             return .Some(if found.0.sure { made } else { unsure(mut w, made) })
         }
     }
-    let .Some(rule) = rule_for(t, mut w, file, name, base, on_value) else { return .None }
-    let given = rule_gives(t, mut w, file, rule, base, .Some(at))
+    let ruled: Option<((u64, u64), Option<u64>)> = match rule_for(t, mut w, file, name, base, on_value) {
+        .Some(rule) => .Some((rule, base)),
+        .None => inherited_rule(t, mut w, at, found.0),
+    }
+    let .Some((rule, receiver)) = ruled else { return .None }
+    let given = rule_gives(t, mut w, file, rule, receiver, .Some(at))
     // A name that only may be the library's gives what it does only perhaps.
     if found.0.sure || found.0.outside.len() == 0 { return given }
     let .Some(value) = given else { return .None }
     .Some(unsure(mut w, value))
+}
+
+/// The rule that a call with nothing before it has from the type it stands in, with a value of that
+/// type. Where such a call names nothing that the program declares or imports, a language that is read
+/// in phases finds it in what the type takes over from outside, as after `this.`. Only the innermost
+/// type is asked: a class inside another has its own names before those of the one around it.
+priv fn inherited_rule(t: Table, mut w: Work, at: u64, hit: Hit) -> Option<((u64, u64), Option<u64>)> {
+    let scope = t.terms[at].scope
+    let file = t.frames[scope].file
+    if t.terms[at].of is .Some(_) || !is_phased(t, file) { return .None }
+    if hit.symbols.len() > 0 || hit.outside.len() > 0 || hit.crowded { return .None }
+    let name = t.terms[at].name.clone()
+    // Nothing is worked out for a name that no rule of this sort has.
+    if !told_to_descendants(t, file, name) { return .None }
+    let .Some(own_type) = type_with_value(t, scope) else { return .None }
+    let receiver = intern(mut w, ty_of(.Instance, own_type))
+    let .Some(rule) = rule_for(t, mut w, file, name, .Some(receiver), true) else { return .None }
+    if t.libraries[rule.0].rules[rule.1].on != .Descendant { return .None }
+    .Some((rule, .Some(receiver)))
+}
+
+/// Whether the library of the file has a rule of the name for what takes over one of its types.
+priv fn told_to_descendants(t: Table, file: u64, name: str) -> bool {
+    let library = t.files[file].library
+    if library >= t.libraries.len() { return false }
+    for i in 0..t.libraries[library].rules.len() {
+        if t.libraries[library].rules[i].name == name && t.libraries[library].rules[i].on == .Descendant {
+            return true
+        }
+    }
+    false
+}
+
+/// The innermost type around a place, where the place has a value of it: none in a static context.
+priv fn type_with_value(t: Table, frame: u64) -> Option<u64> {
+    let at: Option<u64> = .Some(frame)
+    for _ in 0..MAX_CHAIN {
+        let .Some(f) = at else { return .None }
+        if f >= t.frames.len() { return .None }
+        if t.frames[f].symbol is .Some(s) {
+            if holds_members(t, s) { return if is_type(t, s) { .Some(s) } else { .None } }
+            // A static initializer has no modifier of its own: its name is the keyword.
+            if t.symbols[s].is_static || t.symbols[s].is_entry || t.symbols[s].name == "static" { return .None }
+        }
+        at = t.frames[f].parent
+    }
+    .None
 }
 
 /// What a function of a holder gives for a key; a function of the holder's own comes before any
