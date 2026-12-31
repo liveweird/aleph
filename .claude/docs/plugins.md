@@ -1377,7 +1377,7 @@ A table that no class maps has none, and two classes mapped to one name give two
 | `schema`, `catalog` | Part of the name, `catalog.schema.name`; `…` for one that is not read |
 | A name in backticks, `\"..\"` or `[..]` | The quotes are dropped |
 | A name that is a constant, a concatenation or, in Java, a text block | No element; counted in a note |
-| A name with anything but letters, digits, `_`, `$`, `-`, or over 128 bytes | No element; counted. It may be no name |
+| A name with an ASCII character other than letters, digits, `_`, `$` and `-`, with one that cannot be seen, or over 128 bytes | No element; counted. It may be no name |
 | `@SecondaryTable`, also repeated | One element each, in the class |
 | `@SecondaryTables({..})` | Java: each listed one is read, as a repeated one. Kotlin, where those inside are calls: not read |
 | `@JoinTable(name = ..)`, `@CollectionTable(name = ..)` | Element in the field, getter or property, also in a class that has no table |
@@ -1386,6 +1386,8 @@ A table that no class maps has none, and two classes mapped to one name give two
 | A class below a mapped one, without a table name | None; counted. Whose table it is depends on the strategy of the one at the top |
 | A class below a mapped one, with `@Table(name = ..)` | Made. In a single-table hierarchy Hibernate 7.4 refuses such a class, so no program that starts has it |
 | `@Entity` with a `@Subselect` | None |
+| An abstract class with `@Inheritance(strategy = TABLE_PER_CLASS)` | None; counted. Hibernate makes tables only for the classes below it |
+| No `@Table` found on a class with 32 annotations or more, those inside others included in Java | None; counted. The one that names the table may be among those that are not told |
 
 - **The evidence** names what the table rests on: `@Entity, @Table`; `@Entity` alone where no annotation names any part
   of it; `@Entity, @SecondaryTable`; `@ManyToMany, @JoinTable`; `@ElementCollection, @CollectionTable`.
@@ -1395,7 +1397,7 @@ A table that no class maps has none, and two classes mapped to one name give two
   into `order_item`, written names included. The strategy is a setting's value, so the element is named as written, and
   nothing is matched by name.
 - **Bounds:** at most 16 tables on one declaration. Equal names on one holder are one.
-- **Not read:** `@Inheritance`, `@Column`, what `@JoinColumn` is given, `@MongoEntity`, Spring Data's `@Document` and its
+- **Not read:** `@Inheritance` but for the row above, `@Column`, what `@JoinColumn` is given, `@MongoEntity`, Spring Data's `@Document` and its
   own `@Table`, `orm.xml`, constants, and SQL migrations.
 
 | Dependency kind | Category | From | To |
@@ -1410,7 +1412,7 @@ are joined, and the table as what is reached.
   The note holds the relation, then `@JoinColumn` or `@JoinTable` where one stands beside it. The line is the relation's.
 - **Which classes:** those of the written type of the field, getter or property, with all its arguments, so the items of
   a `List<Pet>` and both sides of a `Map<Key, Value>`. A Kotlin property that writes no type gives the types that its
-  value names (`mutableSetOf<Tag>()`). What a body names is no relation.
+  value writes as type arguments (`mutableSetOf<Tag>()`); one made by a constructor (`= Owner()`) gives nothing. What a body names is no relation.
 - **Which table:** the class's own, never a secondary table of it, nor the join or collection table that a field inside
   it names. One table is as sure as the annotation and the type are; of several, each is possible; more than 8 give no
   row, and the revision counts it (`JOINS_CUT`), as it does past the bounds of the rows of a file.

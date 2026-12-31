@@ -250,7 +250,7 @@ written as a key is (letters of the usual scripts, digits, `.`, `-`, `_`, and no
 stands in brackets, which may be a key of a map and so a value. One function gives the path of an endpoint
 (`framework/routes/path.blood`): of `{id:[0-9]+}` and `${key:default}` it keeps what stands before the colon, and a text
 that is no path, or looks like an address or a query, it does not keep. One function gives the name of a table
-(`framework/jakarta/tables.blood`), for each of catalog, schema and name: letters, digits, `_`, `$` and `-`, at most 128
+(`framework/jakarta/tables.blood`), for each of catalog, schema and name: of ASCII only letters, digits, `_`, `$` and `-`, at most 128
 bytes, without the quotes around it. Anything else is not kept, a constant is not followed, and nothing is read of what
 `@Column` or `@JoinColumn` are given, or of Hibernate's `@SQLDelete`; of `mappedBy` and `targetEntity` on a relation only
 that they are there. A framework's note has the form `@Name, @Name`, and

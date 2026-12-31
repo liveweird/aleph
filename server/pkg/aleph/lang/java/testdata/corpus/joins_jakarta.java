@@ -26,7 +26,7 @@ class Purchase extends Owned {
     private Purchase parent;
 
     @OneToMany
-    @JoinTable(name = "purchase_items")
+    @JoinTable(name = "purchase_items", joinColumns = @JoinColumn(name = "CANARY_own"), inverseJoinColumns = @JoinColumn(name = "CANARY_other"))
     private List<Item> items;
 
     @OneToMany
