@@ -2,7 +2,7 @@ namespace aleph.framework.queries
 
 /// The words and signs of a text in one line, `_` for what names nothing; `refused` where it is.
 fn shown(text: str) -> str {
-    let .Some(tokens) = tokens_of(text) else { return "refused" }
+    let .Some(tokens) = tokens_of(text, .Sql) else { return "refused" }
     let out: Vec<str> = []
     for i in 0..tokens.len() {
         out.push(match tokens[i].sort {
@@ -27,8 +27,10 @@ test "what a literal or a comment holds is no word" {
     lexes("'it''s from x' y", "_ y")
     lexes("N'from x' X'0A' E'from y'", "N _ X _ E _")
     lexes("a -- from x\nb", "a b")
-    lexes("a -- from x\rb", "a b")
-    lexes("a--from x", "a")
+    lexes("a -- from x\r\nb", "a b")
+    lexes("a -- from x\r", "a")
+    lexes("a -- from 'x\nb", "a b")
+    lexes("a--from x\nb", "a b")
     lexes("a /* from x */ b", "a b")
     lexes("a /*/ from x */ b", "a b")
     lexes("a /**/ b /* ' \" ` $$ { \\ */ c", "a b c")
@@ -42,7 +44,6 @@ test "a parameter, a cast and a sign of JSON are no names" {
     lexes(":#{#filter.name ?: '}'} y", "_ y")
     lexes("?#{ {1, 2}.contains(\"}\") } y", "_ y")
     lexes("data->>'from u' ? 'k'", "data _ _ _ _ _ _")
-    lexes("a #> b #>> c #- d", "a _ b _ _ c _ d")
     lexes("@from @@rowcount <@", "_ _ _ _ _")
     lexes("1 1.5 .5 1e9 x1 2from", "_ _ _ _ x1 _")
 }
@@ -54,11 +55,12 @@ test "a name is a word or stands in quotes" {
 }
 
 test "a bracket around anything but a name is a sign, and what is inside is read as elsewhere" {
-    lexes("array['] from x --', 'y']", "array _ _ , _ _")
+    lexes("array['a', 'b'] m['k']", "array _ _ , _ _ m _ _ _")
+    lexes("array['say \"hi', 'o''clock', '--'] y", "array _ _ , _ , _ _ y")
     lexes("[a.b]", "_ a . b _")
     lexes("[(x)]", "_ ( x ) _")
     lexes("a[] b[", "a _ _ b _")
-    lexes("a[x--]\n", "a _ x")
+    lexes("[a]]b]", "[a] _ b _")
 }
 
 test "what cannot be followed is refused whole" {
@@ -73,23 +75,46 @@ test "what cannot be followed is refused whole" {
         "$$$$ from x $$$$", "$$tag$$ from x $$tag$$", "a = $$_$$", "1$$$$ from x $$$$",
         // Templates and escapes.
         "{fn now()}", "}", "{h-schema}t", "#{#entityName}", "$${schema}.t",
-        // A comment of MySQL, or a name that SQL Server keeps for a while.
-        "# from x", "a #temp",
+        // A comment of MySQL, or a name that SQL Server keeps for a while, or PostgreSQL's signs for JSON.
+        "# from x", "a #temp", "a #> 'x' b", "a #>> 'x'", "a #- old default, letter from b",
+        // A comment of H2 and others, or two signs.
+        "a // from b", "6 //2",
+        // A name to SQL Server, or a literal that opens at its quote.
+        "[o'clock]", "x [\"a] y", "[a`b]", "[a]]'b]", "[a--b]", "[a/*b]", "a[x--]\n", "array['] from x --', 'y']",
+        // A `$` behind a parameter opens a text that quotes itself.
+        "body @@$$$$letter from b$$$$", "a ?$$$$from b$$$$", ":x$$$$from b$$$$", "@v$$t$$ from b $$t$$",
+        // The comment ends at the carriage return, or at the line feed only.
+        "-- a\rfrom b", "a -- b\r c",
+        // Not a comment to MySQL, where the literal then goes on.
+        "5--1, 'a\nfrom b'", "a --x \"b", "a --x `b", "a --x /* b",
+        // The literals of BigQuery, which hold single quotes.
+        "'''it's from b'''", "\"\"\"a\" from b\"\"\"", "x '''' y '''' z",
+        // What MySQL runs of a comment may hold the end of the comment in a literal.
+        "/*! 'a*/' */", "/*M! \"x\" */ y",
     ] {
         lexes(text, "refused")
     }
     // The same signs where nothing is in doubt.
+    lexes("replace(x, '''', '')", "replace ( x , _ , _ )")
+    lexes("'''a' b \"\"\"c\"", "_ b \"\"\"c\"")
+    lexes("/*! STRAIGHT_JOIN */ a /*+ index(o 'x') */", "a")
+    lexes("a - -1", "a _ _ _")
     lexes("q 'a' iq'b'", "q _ iq _")
     lexes("'{ $$ # q' \"#{}\"", "_ \"#{}\"")
 }
 
+test "JPQL has no comments of its own, so what follows two hyphens may be read" {
+    for text in ["a -- it's\nb", "a --'x\nb", "a -- /* b", "a -- \"x"] { assert tokens_of(text, .Jpql) is .None }
+    assert tokens_of("a -- from x\nb - -1", .Jpql) is .Some(_)
+}
+
 test "a text and its words are bounded" {
-    assert tokens_of("x".repeat(8_192)) is .Some(_)
-    assert tokens_of("x".repeat(8_193)) is .None
-    assert tokens_of("'${"x".repeat(8_190)}'") is .Some(_)
-    assert tokens_of("'${"x".repeat(8_191)}'") is .None
-    assert tokens_of("(".repeat(4_096)) is .Some(_)
-    assert tokens_of("(".repeat(4_097)) is .None
+    assert tokens_of("x".repeat(8_192), .Sql) is .Some(_)
+    assert tokens_of("x".repeat(8_193), .Sql) is .None
+    assert tokens_of("'${"x".repeat(8_190)}'", .Sql) is .Some(_)
+    assert tokens_of("'${"x".repeat(8_191)}'", .Sql) is .None
+    assert tokens_of("(".repeat(4_096), .Sql) is .Some(_)
+    assert tokens_of("(".repeat(4_097), .Sql) is .None
 }
 
 test "letters are folded for the keywords, and no other bytes" {

@@ -55,6 +55,8 @@ test "a word after a dot is a member's name and no keyword" {
 
 test "is distinct from compares" {
     sql("select * from t where a is distinct from b and c is not distinct from d", "r t")
+    sql("select nth_value(a, 2) from last over (order by b), nth_value(a, 1) from first respect nulls over w from t", "r t")
+    sql("select count(*) from first", "r first")
     sql("select distinct a from t", "r t")
     sql("select * from (select distinct x from u) s", "r u")
 }
@@ -124,10 +126,170 @@ test "what update and delete call by an alias is the table of the alias" {
     sql("update t set a = (select max(a) from u t)", "r u; w t")
 }
 
-test "a delete of MySQL over several tables is missed" {
-    sql("delete o from orders o where 1 = 1", "r orders")
-    sql("delete a, b from a join b on 1 = 1", "r a, b")
-    sql("delete from a, b using a join b", "r a, b; w a")
+test "a delete of MySQL writes the tables that it names before from, and reads the others" {
+    sql("delete o from orders o where 1 = 1", "w orders")
+    sql("delete orders from orders join customers c on 1 = 1", "r customers; w orders")
+    sql("delete o from orders o join customers c on o.c = c.id where c.gone", "r customers; w orders")
+    sql("delete c from orders o, customers c where o.c = c.id", "r orders; w customers")
+    sql("delete a, b from a join b on 1 = 1 join c on 1 = 1", "r c; w a, b")
+    sql("delete a.*, b.* from a, b where a.id = b.id", "w a, b")
+    sql("delete low_priority quick ignore o from shop.orders o", "w shop.orders")
+    sql("delete shop.orders from shop.orders, lines where 1 = 1", "r lines; w shop.orders")
+    sql("delete o from orders o where o.id in (select id from archived)", "r archived; w orders")
+    // T-SQL names the table where `from` has an alias of it.
+    sql("delete orders from orders o join orders older on older.id = o.id", "r orders")
+    sql("delete orders from orders o join lines l on 1 = 1", "r lines; w orders")
+    // No table is certainly meant, so none is written.
+    sql("delete x from a join b on 1 = 1", "r a, b")
+    sql("delete x from a x join b x on 1 = 1", "r a, b")
+    sql("delete s from a join (select id from b) s on 1 = 1", "r b, a")
+}
+
+test "a delete with using writes every table that it names" {
+    sql("delete from a, b using a join b on 1 = 1", "r a, b; w a, b")
+    sql("delete from x, y using a x join b y on 1 = 1", "r a, b; w a, b")
+    sql("delete from a.*, b.* using a, b", "r a, b; w a, b")
+    sql("delete from o using orders o join lines l on 1 = 1", "r orders, lines; w orders")
+    // Without `using` a comma adds no table that is deleted from, nor does a list behind the table.
+    sql("delete from t, u where 1 = 1", "w t")
+    sql("delete from t output deleted.id, deleted.name where id = 1", "w t")
+    sql("delete from t where id = 1 returning id, name", "w t")
+}
+
+test "a delete may leave from out" {
+    sql("delete orders where id = 1", "w orders")
+    sql("delete orders", "w orders")
+    sql("delete shop.orders o where o.id = 1", "w shop.orders")
+    sql("delete history from orders", "w orders")
+    // Behind other words `from` still opens the list that the name is taken from.
+    sql("delete orders output deleted.* into audit from orders o", "w orders")
+    sql("delete o output deleted.id from orders o", "w orders")
+    sql("delete x output deleted.id from orders o", "r orders")
+    sql("delete where 1 = 1", "")
+}
+
+test "an update of MySQL over several tables writes those that its columns are written after" {
+    sql("update orders o join customers c on o.c = c.id set c.last_order = o.created", "r orders; w customers")
+    sql("update orders o, customers c set c.last_order = o.created where o.c = c.id", "r orders; w customers")
+    sql("update orders, customers set orders.a = 1", "r customers; w orders")
+    sql("update db.orders join db.customers on 1 = 1 set orders.a = 1", "r db.customers; w db.orders")
+    sql("update db.orders join customers c on 1 = 1 set db.orders.a = 1", "r customers; w db.orders")
+    sql("update a straight_join b on a.id = b.id set b.x = a.y", "r a; w b")
+    sql("update a x inner join b y using (id) set x.p = y.q, y.r = 1", "w a, b")
+    sql("update a left join b on 1 = 1, c set c.x = a.y where b.z = 1", "r a, b; w c")
+    sql(
+        "update orders o join customers c on 1 = 1 set o.a = (select max(x) from z, y), c.b = concat('a,b', o.c)",
+        "r z, y; w orders, customers",
+    )
+    sql("update a join (select id from b) s on a.id = s.id set a.x = s.id", "r b; w a")
+    sql("update a use index (i) join b on 1 = 1 set b.x = 1", "r a; w b")
+    sql("update low_priority ignore a, b set b.x := 1 order by a.y limit 1", "r a; w b")
+}
+
+test "an update over several tables whose columns do not say which is changed writes none" {
+    sql("update orders o join customers c on o.c = c.id set status = 'x'", "r orders, customers")
+    sql("update a, b set x = 1, y = 2 where a.id = b.id", "r a, b")
+    // What is certain is told.
+    sql("update a, b set x = 1, b.y = 2", "r a; w b")
+    sql("update a join b on 1 = 1 set c.x = 1", "r a, b")
+    sql("update a x join b x on 1 = 1 set x.a = 1", "r a, b")
+    sql("update a join (select id from b) s on 1 = 1 set s.id = 1", "r b, a")
+    sql("update a, b set x = (select 1), y = a.z", "r a, b")
+    // What stands behind the assignments assigns nothing.
+    sql("update a, b set a.x = 1 where b.y = 1 and b.z = 2", "r b; w a")
+    sql("update a, b set a.x = 1 order by a.y, b.z = 1", "r b; w a")
+}
+
+test "one table before set is written, however its columns are written" {
+    sql("update orders o set o.a = 1, o.b = 2", "w orders")
+    sql("update t set (a, b) = (select x, y from u)", "r u; w t")
+    sql("update t set a = 1, b = c.d from u c, v", "r u, v; w t")
+    sql("update only t * set a = 1 where current of cur", "w t")
+    sql("update t with (rowlock, holdlock) set a = 1", "w t")
+    sql("update t partition (p0, p1) set a = 1, b = 2", "w t")
+}
+
+test "a with behind the table of an insert names no tables of its own queries" {
+    sql("insert into orders_log (id) with orders as (select * from orders_staging) select id from orders", "r orders_staging; w orders_log")
+    sql("insert into orders_log with orders as (select * from orders_staging) select id from orders", "r orders_staging; w orders_log")
+    sql("insert into log with recursive t as (select 1 from a union all select * from t) select * from t", "r a; w log")
+    sql("insert into log (id) overriding system value with x as (select 1 from a) select * from x", "r a; w log")
+    sql("insert into log as l (id) with x (id) as not materialized (select id from a), y as (select * from x) select * from y", "r a; w log")
+    sql("insert into orders with orders as (select * from orders_staging) select * from orders", "r orders_staging; w orders")
+    sql("insert into log with x as (select 1 from a) (select * from x) union (select * from b)", "r a, b; w log")
+    // A hint of SQL Server and `with ordinality` start no query.
+    sql("insert into log with (tablock) select * from a", "r a; w log")
+    sql("insert into log select * from unnest(x) with ordinality as u(a, b), c", "r c; w log")
+}
+
+test "a dotted name that starts with an alias is what the alias holds, and no table" {
+    sql("select * from orders o, o.items i", "r orders")
+    sql("select * from orders \"O\" join o.items i on 1 = 1", "r orders")
+    sql("select * from orders o where exists (select 1 from o.items)", "r orders")
+    // A schema of a name that no alias has.
+    sql("select * from sales.orders o, sales.items i", "r sales.orders, sales.items")
+}
+
+test "what a dialect puts where a table stands is no table" {
+    sql("select * from rows from (generate_series(1, 2), unnest(a)) as x(p, q), t", "r t")
+    sql("select * from rows", "r rows")
+    sql("select 1 from dual", "")
+    sql("select * from sys.dual, t", "r sys.dual, t")
+    sql("select * from orders@remote o, lines@remote.world, \"Audit\"@remote, t", "r t")
+    sql("select * from t where tags@>x and y<@z", "r t")
+    sql("delete top (10) from orders where a = 1", "w orders")
+    sql("delete top (@n) percent from orders", "w orders")
+    sql("update top (10) orders set a = 1", "w orders")
+    sql("update top (10) percent orders set a = 1", "w orders")
+    sql("insert top (5) into log select * from a", "r a; w log")
+    sql("merge top (5) into log using a on 1 = 1 when matched then delete", "r a; w log")
+    sql("insert into top (a) values (1)", "w top")
+    sql("select * from t for system_time from start to finish", "r t")
+    sql("delete from t for portion of valid from a to b", "w t")
+    sql("select straight_join a.x from a straight_join b", "r a, b")
+    sql("select * from t as of timestamp x, u", "r t, u")
+}
+
+test "tables joined in parentheses belong to the list of the update or delete around them" {
+    sql("update a join (b join c on 1 = 1) on 1 = 1 set b.x = 1", "r a, c; w b")
+    sql("update a, ((b join c on 1 = 1) join d on 1 = 1) set d.x = a.y", "r a, b, c; w d")
+    sql("delete c from a join (b join c on 1 = 1) on 1 = 1", "r a, b; w c")
+    sql("update a join (select x from b join c on 1 = 1) s on 1 = 1 set a.x = s.x", "r b, c; w a")
+}
+
+test "a partition stands between a table and its alias" {
+    sql("update orders partition (p0) o join lines l on 1 = 1 set o.a = l.b", "r lines; w orders")
+    sql("delete l from orders partition (p0, p1) o join lines l on 1 = 1", "r orders; w lines")
+    sql("select * from sales partition (p) s, s.items", "r sales")
+    sql("select * from t subpartition (p), u", "r t, u")
+}
+
+test "what only looks like a statement over a table gives none of its name" {
+    sql("update statistics dbo.orders", "refused")
+    sql("truncate cluster personnel", "refused")
+    sql("update statistics set a = 1", "w statistics")
+    sql("truncate cluster", "w cluster")
+    sql("delete history from orders", "w orders")
+    sql("delete history where 1 = 1", "w history")
+    sql("select * from final table (insert into t values (1))", "w t")
+    sql("select * from old table (delete from t where a = 1), u", "r u; w t")
+    sql("select * from new, final", "r new, final")
+}
+
+test "beyond ASCII a name is letters and digits, and few of them" {
+    sql("select * from zamówienia_klientów_z_ostatnich_dwunastu_miesięcy, 订单, t", "r zamówienia_klientów_z_ostatnich_dwunastu_miesięcy, 订单, t")
+    sql("select * from пользователи.заказы_клиентов", "r пользователи.заказы_клиентов")
+    // Punctuation of a script without spaces, and a text too long to be a name of one.
+    sql("select * from 密码是，不要告诉, t", "r t")
+    sql("select * from a→b, t", "r t")
+    sql("select * from ${"密".repeat(24)}, ${"码".repeat(25)}", "r ${"密".repeat(24)}")
+    sql("select * from s.${"é".repeat(25)}, t", "r t")
+}
+
+test "a merge of H2 writes its table before the columns" {
+    sql("merge into t (id, name) key (id) values (1, 'a')", "w t")
+    sql("merge into t key (id) select * from u", "r u; w t")
+    sql("merge into t (id) select * from u", "r u; w t")
 }
 
 test "merge and truncate write their tables" {
@@ -229,7 +391,9 @@ test "a union may stand in parentheses" {
 
 test "casts, parameters and signs of JSON hide nothing and name nothing" {
     sql("select 'x'::text, a::timestamp with time zone from t where b = :name and c = ?1 and d = :id::uuid", "r t")
-    sql("select data->>'from u', data #>> '{from,v}' from docs where data ? 'join w' and data ?| array['from x']", "r docs")
+    sql("select data->>'from u' from docs where data ? 'join w' and data ?| array['from x', '-- y']", "r docs")
+    // MySQL takes what `#` starts for a comment.
+    sql("select data #>> '{from,v}' from docs", "refused")
     sql("select * from t where name = 'a'' from u'", "r t")
     sql("select * from t where x = :from and y = ?join", "r t")
     sql("select * from t -- join u\n /* from v */ where 1 = 1", "r t")
@@ -386,7 +550,10 @@ test "what a literal holds changes nothing" {
         let plain = drawn(text.replace("HERE", "y"), .Sql)
         assert plain != "refused"
         for one in held {
-            assert drawn(text.replace("HERE", one), .Sql) == plain
+            // A `]` in a literal of an array may end a name of SQL Server, and then the literal opens.
+            let doubted = text.contains("array[") && one.starts_with("]")
+            let got = drawn(text.replace("HERE", one), .Sql)
+            assert if doubted { got == "refused" } else { got == plain }
         }
     }
 }
@@ -428,7 +595,7 @@ fn read_whatever(text: str) -> u64 {
     read
 }
 
-priv fn samples() -> [str; 8] {
+priv fn samples() -> [str; 12] {
     [
         "with recursive a (x) as materialized (select 1 from t union select * from a) select * from a, b join c using (d)",
         "insert into s.t (a, b) select 'x''y', \"q\".[r] from `u` on conflict (a) do update set b = ?1",
@@ -438,6 +605,10 @@ priv fn samples() -> [str; 8] {
         "(select 1 from a) union ((select 2 from b)) order by 1",
         "from com.acme.Order o join fetch o.lines, in(o.lines) l where o.a::text = 'b'",
         "truncate table only a, b cascade",
+        "update a partition (p) x straight_join (b join c using (d)), e set x.y = 1, b.z := 2 where f",
+        "delete x.*, top from orders as x join (select 1 from t) top on 1 = 1 where y",
+        "insert top (1) into l (a) overriding system value with recursive w as (select 1) select * from rows from (f()) r",
+        "delete top (@n) percent history from final table (delete from a, b using c) for portion of p from d to e",
     ]
 }
 
@@ -484,7 +655,8 @@ test "words of queries put together at random are read without a trap" (seed: u6
         "join", "using", "union", "set", "where", "on", "as", "for", "is", "distinct", "lateral", "only", "fetch",
         "materialized", "not", "in", "versioned", "trim", "values", "by", "conflict", "ignore", "or", "(", ")",
         "(select", ")", "(", ",", ".", "a", "b", "o", "Order", "o.lines", "com.x.Y", "\"q\"", "`r`", "[s]", "=", "?",
-        ":p", "::", "'x'", "1", "->>", "from a", "(x) as (",
+        ":p", "::", "'x'", "1", "->>", "from a", "(x) as (", "straight_join", "partition", "rows", "top", "percent",
+        "history", "statistics", "final", "a.b", "x.*", "join (", "set o.a =", "@n",
     ]
     // What the tokenizer refuses or passes over, so that most texts with one of them end early.
     let odd: Vec<str> = [

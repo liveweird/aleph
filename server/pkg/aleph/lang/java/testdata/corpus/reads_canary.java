@@ -1,4 +1,4 @@
-package canary;
+package marked;
 
 import java.util.List;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -91,5 +91,19 @@ class Templated {
         client.sql("select name from users where token = 'CANARY-in-client'");
         connection.prepareStatement("delete from users where token = 'CANARY-in-prepare'");
         statement.executeQuery("select * from audit_trail where who = 'CANARY-in-statement' -- CANARY_table");
+    }
+
+    // Texts that databases read differently: a marker stands where one of them would take a table to be.
+    void differs(Statement statement, EntityManager em) {
+        statement.executeQuery("select id from users #- from canary_hash");
+        statement.executeQuery("select 1 // from canary_slashes\nfrom users");
+        statement.executeQuery("select [o'clock] from users where x = ' from canary_bracket' -- '");
+        statement.executeQuery("select * from users where body @@$$letter from canary_dollar$$");
+        statement.executeQuery("select 1 -- a\rfrom canary_return");
+        statement.executeQuery("select '''it's from canary_triple''' -- '");
+        statement.executeQuery("select 5--1, 'a\nfrom canary_minus', 1 -- '\nfrom users");
+        statement.executeQuery("select /*! 'x*/ from canary_run where a = ' */ 1 -- '\nfrom users");
+        statement.executeQuery("select * from 这是一个很长的句子不要告诉任何人canary没有空格的文字所以不是名字");
+        em.createQuery("select u from User u where 1 = 5--1 and u.a = 'a\nfrom canary_jpql' -- '\n");
     }
 }

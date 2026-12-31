@@ -252,13 +252,16 @@ call passes a local that is declared with the text ([plugins.md](plugins.md) "Wh
 `spring` and `jdbc` ask for the queries they read ("Queries written as text"). Such a text may hold a password, in a
 literal or
 a comment. It is kept up to 8,192 bytes, and at most 512 such texts for a file: each call that is told and each text
-that an annotation gives counts as one, and past that an annotation's text is read as any other, up to 256 bytes. It is
+that an annotation gives counts as one, and past that an annotation's text is read as any other, up to 256 bytes, and
+the revision counts what was not read so (`QUERY_TEXTS_CUT`). It is
 held as any value of an annotation is: shown by nothing, dropped with the outline of the file, and in no table, line of
 the log, error, note or evidence. A reader that takes the text apart gives names only: a row names a table that the
 repository maps, and a name that none maps is listed with the unresolved names, as it stands where a table does in the
 query. A query that puts a word of a secret where a table stands would put that word in the list, so nothing else of a
-text than such a place is read. A canary job with the shipped plugins holds this
-(`apps/aleph-worker/secrets_tests.blood`).
+text than such a place is read. Where databases do not agree on where a literal or a comment ends, the text is refused
+whole ([plugins.md](plugins.md) "`framework/queries`"), and beyond ASCII a name is at most 24 letters and digits to a
+part. A canary job with the shipped plugins holds this, and one in which the job fails as it saves the rows
+(`apps/aleph-worker/secrets_tests.blood`); both compare without case.
 
 One function takes a placeholder apart and
 gives key names only (`framework/spring/placeholder.blood`): what follows the colon of a placeholder is passed over to
@@ -291,6 +294,13 @@ What is left:
   `${pwd-hunter2}`, and `pwd-hunter2` is written as a key is. So is the shell's form `${PWD-hunter2}`. It is stored as
   a name that no file defines.
 - A secret written as a part of an endpoint's path (`/hook/hunter2`) is a path, and is stored as one.
+- A secret written where the text of a query takes a table to stand (`from hunter2`, `update hunter2 set`) is a name,
+  and is stored as one, as a table that no code maps.
+- The tokenizer of queries knows the forms of literals and comments that are listed in `plugins.md`. A form of another
+  database that it does not know could leave words of a literal or a comment to be read, and one that stands where a
+  table does would be stored.
+- The name of a table or a schema of a query is stored as written, also one that is made for one customer or person
+  (`orders_jane_doe`, a schema for each tenant).
 - A secret written as the name of a table, a schema, a catalog or an entity (`@Table(name = "hunter2")`,
   `Table("hunter2")`) is a name, and is stored as one. So is one that an object hands to a class of the repository at the
   place where that class takes the name.
