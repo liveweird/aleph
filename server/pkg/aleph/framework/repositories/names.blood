@@ -1,0 +1,63 @@
+/// What the name of a method that a repository declares reads or changes: a framework makes the query of
+/// such a method from its name. Only a method with no code of its own and no query written for it is one.
+namespace aleph.framework.repositories
+
+/// Whether the name starts with `start` and goes on with `By`, or with a subject that a capital starts
+/// and then `By`, as `findByName` and `countDistinctByName` do and `countries` does not.
+priv fn goes_by(name: str, start: str) -> bool {
+    if !name.starts_with(start) { return false }
+    let bytes: [u8] = name
+    let rest = std.text.from_utf8_lossy(bytes[start.len()..bytes.len()])
+    if rest.starts_with("By") { return true }
+    let following: [u8] = rest
+    following.len() > 0 && following[0] >= 'A' && following[0] <= 'Z' && rest.contains("By")
+}
+
+/// Whether a method of the name changes the rows, or only reads them; none where the name says neither.
+/// The name of a member that is taken over says what that member does.
+priv fn changes(rules: Rules, name: str) -> Option<bool> {
+    if rules.writes.contains(name) { return .Some(true) }
+    if rules.reads.contains(name) { return .Some(false) }
+    for start in rules.starts_writing { if goes_by(name, start) { return .Some(true) } }
+    for start in rules.starts_reading { if goes_by(name, start) { return .Some(false) } }
+    .None
+}
+
+/// Adds the rows of the methods that one file declares in a repository, each from the method to the table of
+/// the repository's entity. A method that an annotation gives a query is not read by its name, and neither is
+/// any of a repository that a class of its name implements.
+fn Repositories.declared_methods(
+    r: Repositories, facts: aleph.core.FileFacts, declarations: [u64], mut reads: aleph.framework.facts.Rows,
+    mut writes: aleph.framework.facts.Rows, mut untold: u64,
+) {
+    // Read only for a file that declares a method in a repository.
+    let marks: Option<aleph.framework.facts.Marks> = .None
+    for d in 0..facts.declarations.len() {
+        if d >= declarations.len() || !aleph.framework.facts.is_handler_kind(facts.declarations[d].kind) { continue }
+        let .Some(holder) = facts.declarations[d].parent else { continue }
+        if holder >= declarations.len() { continue }
+        let .Some(held) = r.at.get_view(declarations[holder]) else { continue }
+        if held.implemented || facts.declarations[d].properties.abstractness != .Some(.Abstract) { continue }
+        // An extension is no member of the repository that a query could be made for.
+        if facts.declarations[d].signature.receiver != "" { continue }
+        let name = facts.declarations[d].name.clone()
+        let .Some(written) = changes(r.rules, name) else { continue }
+        if marks is .None { marks = .Some(aleph.framework.facts.Marks.of(facts)) }
+        if marks is .Some(found) {
+            // One that has more annotations than are told may have a query among those left out.
+            if found.may_lack(d) || found.ends_one(d, r.rules.queried_by.view_of()) { continue }
+        }
+        if !reads.step(1) { break }
+        let .Some(table) = held.table else {
+            untold = untold.saturating_add(1)
+            continue
+        }
+        let line = facts.declarations[d].line_start
+        let by = "${held.base}()"
+        if written {
+            writes.link(declarations[d], table, held.certainty, line, by)
+        } else {
+            reads.link(declarations[d], table, held.certainty, line, by)
+        }
+    }
+}

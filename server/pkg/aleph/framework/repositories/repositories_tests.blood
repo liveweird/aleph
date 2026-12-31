@@ -10,8 +10,9 @@ priv fn element(kind: str, name: str, parent: Option<u64>) -> aleph.core.Element
 
 priv fn known_as() -> Rules {
     Rules {
-        kind: "f.repository", reads_kind: "f.reads_table", writes_kind: "f.writes_table", known: ["f.Crud"],
-        reads: ["find"], writes: ["save"],
+        kind: "f.repository", reads_kind: "f.reads_table", writes_kind: "f.writes_table", bases: ["f.Crud"],
+        others: [], reads: ["find"], writes: ["save"], starts_reading: ["find"], starts_writing: ["delete"],
+        queried_by: ["Query"], implemented_by: "Impl",
     }
 }
 
@@ -36,6 +37,8 @@ priv fn prepared() -> Repositories {
         aleph.core.Called { element: 5, kind: "f.repository", name: .None, about: .Some(2), outside: ["f.Crud"] },
         aleph.core.Called { element: 6, kind: "f.repository", name: .None, about: .Some(6), outside: [] },
         aleph.core.Called { element: 6, kind: "f.repository", name: .None },
+        // What is above it was not followed up to the type of the framework.
+        aleph.core.Called { element: 6, kind: "f.repository", name: .None, about: .Some(0), outside: ["g.Other"] },
         // What another framework calls.
         aleph.core.Called { element: 6, kind: "g.repository", name: .None, about: .Some(0) },
     ]
@@ -82,4 +85,40 @@ test "what is declared, no call, no member of the framework or no repository say
 test "an entity without a table of its own is counted where a row would be" {
     assert rows_of("save", .Call, 5, .Container) == "untold 1"
     assert rows_of("flush", .Call, 5, .Container) == ""
+}
+
+/// The rows of a file that declares an interface with a method of each name, which are the elements 3, or
+/// 4, and on.
+priv fn rows_of_methods(repository: u64, names: [str], abstractness: aleph.core.Abstractness) -> str {
+    let facts = aleph.core.FileFacts {
+        path: "R.java", file_kind: "java.file", declared_namespace: "p", imports: [], declarations: [], lines: 9,
+        origin: .Written, status: .Parsed,
+    }
+    facts.declarations.push(aleph.core.Declaration {
+        kind: "java.interface", name: "R", parent: .None, line_start: 1, line_end: 9, modifiers: [], origin: .Written,
+        properties: aleph.core.Properties {}, signature: aleph.core.Signature.none(),
+    })
+    let declarations: Vec<u64> = [repository]
+    for i in 0..names.len() {
+        facts.declarations.push(aleph.core.Declaration {
+            kind: "java.method", name: names[i].clone(), parent: .Some(0), line_start: 2 + i, line_end: 2 + i,
+            modifiers: [], origin: .Written, properties: aleph.core.Properties { abstractness: .Some(abstractness) },
+            signature: aleph.core.Signature.none(),
+        })
+        declarations.push(20 + i)
+    }
+    let out = aleph.core.Derived { dependencies: [], unresolved: [] }
+    prepared().derive(facts, 90, declarations.view_of(), aleph.core.FileResolution { outcomes: [], links: [] }, mut out)
+    let said: Vec<str> = []
+    for one in out.dependencies { said.push("${one.source} ${one.target} ${one.kind} ${one.certainty} ${one.note}") }
+    if out.untold_names > 0 { said.push("untold ${out.untold_names}") }
+    std.text.join(said, "; ")
+}
+
+test "a method of a repository with no code of its own reads or writes by its name" {
+    assert rows_of_methods(3, ["findByName"], .Abstract) == "20 1 f.reads_table Certainty.Exact Crud()"
+    assert rows_of_methods(4, ["deleteByName"], .Abstract) == "20 1 f.writes_table Certainty.Candidate Crud()"
+    assert rows_of_methods(5, ["findByName", "other"], .Abstract) == "untold 1"
+    assert rows_of_methods(3, ["findByName"], .Open) == ""
+    assert rows_of_methods(6, ["findByName"], .Abstract) == ""
 }
