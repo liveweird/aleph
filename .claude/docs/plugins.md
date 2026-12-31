@@ -1576,6 +1576,76 @@ runs a statement counts twice in the weight of a link between groups: once for t
   the table object) or is `this`, a function that is imported under another name, an alias, a parameter, a property that holds a table or a join, the other table of a join that is
   called on one of these or on an object with no table, `mergeFrom`'s source, `exists`, and the DAO classes.
 
+### `framework/queries`: the tables that the text of a query names, a shared part that no plugin uses yet
+
+No plugin and no kind: what the plugins that will read query texts share, so that nothing stored changes yet. It takes a
+text and which language it is, SQL or JPQL with HQL, and gives the names that the query reads and those that it writes,
+each once, or refuses the text whole. **A text may hold a password:** of it only names leave, a refusal says nothing
+about it, and nothing here logs or can be shown ([security.md](security.md)). It is no parser of SQL: `text.blood` splits
+words from literals and comments, and `names.blood` knows one frame for each parenthesis and the keywords that say where
+a table stands. It misses a name rather than takes a word for one, in one pass over the text.
+
+**The words and signs.** `--` and `/* */` comments, `'…'` with `''`, `?`, `?1`, `:name`, Spring's `:#{…}` and `?#{…}`
+and the cast `::` are passed over. A name is a word, or `"x"`, `` `x` `` or `[x]`; a bracket around anything but letters,
+digits, `_`, `$`, `-` and spaces is a sign of its own, so that the literals of `array['…']` are read as literals.
+
+**Where a name stands.** A parenthesis is a statement where its first word is `select`, `with`, `insert`, `update`,
+`delete`, `merge`, `truncate` or JPQL's `from`, and only there do the keywords below count, so `extract(year from x)` and
+`trim(both from x)` name nothing.
+
+| Written | Read | Written to |
+|---|---|---|
+| `from a, b c`, `join`, `join fetch` | every name of the list | |
+| `insert into t (…)` | the names of its select | `t` |
+| `update t`, `merge into t`, `truncate t, u` | what follows `from`, `join`, `using` | `t`, `u` |
+| `delete from t`, JPQL's `delete t` | what follows `using`, `join`, and in subqueries | `t` |
+| `with x as (…)` before any of these | by each statement's first word | by each statement's first word |
+| `from (a join b on …)` | `a` and `b` | |
+
+`update`, `delete`, `insert` and `merge` count only as the first word of a parenthesis or behind the queries of a `with`,
+so `for update`, `on conflict do update` and `then update` give nothing. `is distinct from` compares. A table that
+`update` or `delete` writes is read only where it is named again. In SQL a target that is an alias of the same statement,
+as SQL Server's `update o … from orders o`, is the table of the alias.
+
+**What is no table:** a name before `(`, a function's (but after `insert into`); a name of a query of a `with`, where it
+can be named: behind its body, inside it when `recursive` or after its `union`, and nowhere outside the parentheses of
+its `with`; in JPQL a path, which is a dotted name that starts with an alias or whose last part starts with no capital
+(`join o.lines`), and a lone name in lower case after `join` (`join lines`). A dotted name that ends in a capital is an
+entity with its packages.
+
+**Each name** passes `aleph.framework.tables.name_of` part by part: at most three parts in SQL (`catalog.schema.table`)
+and 16 in JPQL, 256 bytes together. One that does not, such as `"a.b"` or `"Order Lines"`, is left out.
+
+**Refused whole:** a text that does not start as one of the statements above does (DDL, `set`, `call`, `explain`,
+`replace`, `upsert`); a second statement after `;`; `insert` without `into`; quotes, comments or parentheses that do not
+close; where the end of a literal or comment is in doubt, so a backslash in quotes, a comment inside a comment, `$$` and
+`$tag$`, Oracle's `q'…'` and a `#` that is no sign of JSON; `{`, `}`, `#{` and `${`; and over 8,192 bytes, 4,096 words
+and signs, 32 parentheses deep or 32 names.
+
+**Where it is wrong.** It misses: MySQL's delete over several tables (`delete o from orders o` reads `orders` only, and
+`delete from a, b` writes `a`); the second table of `update a, b set`; `merge` without `into`; `select … into t`;
+`straight_join` and `apply`; a table before a parenthesis (`from t (nolock)`); an entity written in lower case after
+`join`; a table of the name of a query of a `with` that is in sight. It takes too much where a view, a table of the
+system (`dual`) or a word of a dialect that it does not know stands where a table does, which gives a name that no code
+maps. A wrong link needs such a word to equal the name of a table.
+
+**From a name to a table** (`catalog.blood`). The catalog holds the elements of every kind that ends in `.table`,
+whichever plugin made them, and for JPQL the mapped classes, each with its entity name, its own name and its primary
+table.
+
+| Name | Found | Told |
+|---|---|---|
+| SQL | one table of the very name, schema included where written | exact |
+| SQL | several of the very name; else those equal without case, `_` and schema | possible each |
+| JPQL | one class of that entity name, case counting, or of that name with packages, with a table | exact, to it |
+| JPQL | several such classes | possible each, those with a table |
+| JPQL | classes with no table of their own, or a class of that simple name whose entity name is not read | no row |
+| either | more than 8 | none |
+| either | nothing | unknown |
+
+A SQL name that only another schema tells from a table's is possible too: which schema a name without one means is the
+database's search path, which is not read, so two written schemas that differ are not told apart either.
+
 ### `spring` and `microprofile`: reads of settings, shipped, on `java`, `kotlin` and `appsettings`
 
 One dependency kind each, `spring.reads_setting` and `microprofile.reads_setting`, both Access. The source is the field,

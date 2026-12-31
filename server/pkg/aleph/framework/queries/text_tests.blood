@@ -1,0 +1,98 @@
+namespace aleph.framework.queries
+
+/// The words and signs of a text in one line, `_` for what names nothing; `refused` where it is.
+fn shown(text: str) -> str {
+    let .Some(tokens) = tokens_of(text) else { return "refused" }
+    let out: Vec<str> = []
+    for i in 0..tokens.len() {
+        out.push(match tokens[i].sort {
+            .Word | .Quoted => tokens[i].written.clone(),
+            .Dot => ".",
+            .Comma => ",",
+            .Open => "(",
+            .Close => ")",
+            .Semicolon => ";",
+            .Other => "_",
+        })
+    }
+    std.text.join(out, " ")
+}
+
+fn lexes(text: str, expected: str) needs { std.test.Asserts } {
+    std.test.assert_eq(text, shown(text), expected.clone())
+}
+
+test "what a literal or a comment holds is no word" {
+    lexes("select 'a from b' from t", "select _ from t")
+    lexes("'it''s from x' y", "_ y")
+    lexes("N'from x' X'0A' E'from y'", "N _ X _ E _")
+    lexes("a -- from x\nb", "a b")
+    lexes("a -- from x\rb", "a b")
+    lexes("a--from x", "a")
+    lexes("a /* from x */ b", "a b")
+    lexes("a /*/ from x */ b", "a b")
+    lexes("a /**/ b /* ' \" ` $$ { \\ */ c", "a b c")
+    lexes("a - b / c * d", "a _ b _ c _ d")
+}
+
+test "a parameter, a cast and a sign of JSON are no names" {
+    lexes("? ?1 :name :a_1 $$1", "_ _ _ _ _")
+    lexes("x::text", "x _ text")
+    lexes(":from ?from", "_ _")
+    lexes(":#{#filter.name ?: '}'} y", "_ y")
+    lexes("?#{ {1, 2}.contains(\"}\") } y", "_ y")
+    lexes("data->>'from u' ? 'k'", "data _ _ _ _ _ _")
+    lexes("a #> b #>> c #- d", "a _ b _ _ c _ d")
+    lexes("@from @@rowcount <@", "_ _ _ _ _")
+    lexes("1 1.5 .5 1e9 x1 2from", "_ _ _ _ x1 _")
+}
+
+test "a name is a word or stands in quotes" {
+    lexes("orders Zamówienia_2 a$$b v$$session", "orders Zamówienia_2 a$$b v$$session")
+    lexes("\"a b\" `from x` [Order Details] \"x\"\"y\" \"it's\"", "\"a b\" `from x` [Order Details] \"x\"\"y\" \"it's\"")
+    lexes("s.t", "s . t")
+}
+
+test "a bracket around anything but a name is a sign, and what is inside is read as elsewhere" {
+    lexes("array['] from x --', 'y']", "array _ _ , _ _")
+    lexes("[a.b]", "_ a . b _")
+    lexes("[(x)]", "_ ( x ) _")
+    lexes("a[] b[", "a _ _ b _")
+    lexes("a[x--]\n", "a _ x")
+}
+
+test "what cannot be followed is refused whole" {
+    for text in [
+        // Nothing closes.
+        "'open", "\"open", "`open", "/* open", "/*/", "a 'b''", ":#{open", "?#{ 'a }",
+        // Where one comment ends, the databases do not agree.
+        "/* a /* b */ c */", "/*/ from x /*/",
+        // Where one literal ends, neither.
+        "'a\\'b'", "\"a\\\"b\"", "`a\\b`", "x \\ y", "q'[a]'", "Q'{a}'", "nq'[a]'", "NQ'[a]'",
+        // Text that quotes itself.
+        "$$$$ from x $$$$", "$$tag$$ from x $$tag$$", "a = $$_$$", "1$$$$ from x $$$$",
+        // Templates and escapes.
+        "{fn now()}", "}", "{h-schema}t", "#{#entityName}", "$${schema}.t",
+        // A comment of MySQL, or a name that SQL Server keeps for a while.
+        "# from x", "a #temp",
+    ] {
+        lexes(text, "refused")
+    }
+    // The same signs where nothing is in doubt.
+    lexes("q 'a' iq'b'", "q _ iq _")
+    lexes("'{ $$ # q' \"#{}\"", "_ \"#{}\"")
+}
+
+test "a text and its words are bounded" {
+    assert tokens_of("x".repeat(8_192)) is .Some(_)
+    assert tokens_of("x".repeat(8_193)) is .None
+    assert tokens_of("'${"x".repeat(8_190)}'") is .Some(_)
+    assert tokens_of("'${"x".repeat(8_191)}'") is .None
+    assert tokens_of("(".repeat(4_096)) is .Some(_)
+    assert tokens_of("(".repeat(4_097)) is .None
+}
+
+test "letters are folded for the keywords, and no other bytes" {
+    assert folded("SeLeCt_1 Ż") == "select_1 Ż"
+    assert folded("") == ""
+}

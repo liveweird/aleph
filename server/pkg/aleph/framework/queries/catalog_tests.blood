@@ -1,0 +1,136 @@
+namespace aleph.framework.queries
+
+fn element(kind: str, name: str) -> aleph.core.Element {
+    aleph.core.Element {
+        kind: kind.clone(), name: name.clone(), qualified_name: name.clone(), key: name.clone(), detail: "", modifiers: [],
+        parent: .None, file: .None, line_start: 1, line_end: 1, properties: aleph.core.Properties {}, origin: .Written,
+        is_test: false, evidence: "",
+    }
+}
+
+fn tables(names: [str]) -> Vec<aleph.core.Element> {
+    let out: Vec<aleph.core.Element> = []
+    for name in names { out.push(element("jakarta.table", name)) }
+    out
+}
+
+fn told(found: Found) -> str {
+    match found {
+        .Exact(table) => "exact $table",
+        .Candidates(tables) => {
+            let out = "candidates"
+            for table in tables { out.push(" $table") }
+            out
+        },
+        .TooMany => "too many",
+        .Tableless => "tableless",
+        .Unknown => "unknown",
+    }
+}
+
+test "a table of any plugin with the very name is certain, and nothing but a table is one" {
+    let catalog = Catalog.new(
+        [element("jakarta.table", "orders"), element("java.class", "lines"), element("exposed.table", "users")],
+        [],
+    )
+    assert told(catalog.find("orders", .Sql)) == "exact 0"
+    assert told(catalog.find("users", .Sql)) == "exact 2"
+    assert told(catalog.find("lines", .Sql)) == "unknown"
+    assert told(catalog.find("order", .Sql)) == "unknown"
+    assert told(catalog.find("", .Sql)) == "unknown"
+}
+
+test "the same name but for case, underscores or schema is possible" {
+    let catalog = Catalog.new(tables(["order_items", "sales.Orders", "….audit", "crm.sales.people"]).view_of(), [])
+    for name in ["OrderItems", "ORDER_ITEMS", "orderitems", "public.order_items", "a.b.Order_Items"] {
+        assert told(catalog.find(name, .Sql)) == "candidates 0"
+    }
+    assert told(catalog.find("sales.Orders", .Sql)) == "exact 1"
+    for name in ["Orders", "orders", "other.orders"] {
+        assert told(catalog.find(name, .Sql)) == "candidates 1"
+    }
+    assert told(catalog.find("audit", .Sql)) == "candidates 2"
+    assert told(catalog.find("people", .Sql)) == "candidates 3"
+    assert told(catalog.find("sales", .Sql)) == "unknown"
+    assert told(catalog.find("order-items", .Sql)) == "unknown"
+}
+
+test "one table with the very name goes before those that are alike, and two of it are possible" {
+    let catalog = Catalog.new(tables(["orders", "Orders", "config", "config"]).view_of(), [])
+    assert told(catalog.find("orders", .Sql)) == "exact 0"
+    assert told(catalog.find("Orders", .Sql)) == "exact 1"
+    assert told(catalog.find("ORDERS", .Sql)) == "candidates 0 1"
+    assert told(catalog.find("config", .Sql)) == "candidates 2 3"
+}
+
+test "more than eight are not told" {
+    let names: Vec<str> = []
+    for _ in 0..8 { names.push("t") }
+    assert told(Catalog.new(tables(names.view_of()).view_of(), []).find("t", .Sql)) == "candidates 0 1 2 3 4 5 6 7"
+    names.push("t")
+    names.push("t")
+    let catalog = Catalog.new(tables(names.view_of()).view_of(), [])
+    assert told(catalog.find("t", .Sql)) == "too many"
+    assert told(catalog.find("T", .Sql)) == "too many"
+}
+
+test "a name of nothing but underscores is like no other" {
+    let catalog = Catalog.new(tables(["_"]).view_of(), [])
+    assert told(catalog.find("_", .Sql)) == "exact 0"
+    assert told(catalog.find("__", .Sql)) == "unknown"
+}
+
+fn entity(name: str, class: str, table: Option<u64>) -> Entity { Entity { name: .Some(name.clone()), class: class.clone(), table } }
+
+test "an entity leads to the table of its class, by its name or by that of the class" {
+    let catalog = Catalog.new(
+        tables(["orders"]).view_of(),
+        [entity("Order", "com.acme.Order", .Some(0)), entity("Purchase", "com.acme.Deal", .Some(0))],
+    )
+    assert told(catalog.find("Order", .Jpql)) == "exact 0"
+    assert told(catalog.find("com.acme.Order", .Jpql)) == "exact 0"
+    assert told(catalog.find("Purchase", .Jpql)) == "exact 0"
+    assert told(catalog.find("com.acme.Deal", .Jpql)) == "exact 0"
+    // Its case counts, the class's own name is not the entity's, and a table's name is none.
+    for name in ["order", "Deal", "orders", "com.other.Order", "com.acme.Purchase"] {
+        assert told(catalog.find(name, .Jpql)) == "unknown"
+    }
+}
+
+test "two classes of one entity name are possible" {
+    let catalog = Catalog.new(
+        tables(["config", "config"]).view_of(),
+        [
+            entity("ServerConfig", "a.ServerConfig", .Some(0)), entity("ServerConfig", "b.ServerConfig", .Some(1)),
+            entity("Half", "a.Half", .Some(0)), entity("Half", "b.Half", .None), entity("Bare", "a.Bare", .None),
+            entity("Bare", "b.Bare", .None),
+        ],
+    )
+    assert told(catalog.find("ServerConfig", .Jpql)) == "candidates 0 1"
+    assert told(catalog.find("b.ServerConfig", .Jpql)) == "exact 1"
+    // The one without a table may be the one meant.
+    assert told(catalog.find("Half", .Jpql)) == "candidates 0"
+    assert told(catalog.find("Bare", .Jpql)) == "tableless"
+}
+
+test "a class without a table of its own, or with a name that is not read, has no row" {
+    let catalog = Catalog.new(
+        tables(["odd"]).view_of(),
+        [entity("Child", "a.Child", .None), Entity { name: .None, class: "com.acme.Odd", table: .Some(0) }],
+    )
+    assert told(catalog.find("Child", .Jpql)) == "tableless"
+    assert told(catalog.find("Odd", .Jpql)) == "tableless"
+    assert told(catalog.find("com.acme.Odd", .Jpql)) == "exact 0"
+    assert told(catalog.find("Other", .Jpql)) == "unknown"
+}
+
+test "more than eight classes of one name are not told" {
+    let entities: Vec<Entity> = []
+    let names: Vec<str> = []
+    for i in 0..9 {
+        names.push("t$i")
+        entities.push(entity("Same", "p$i.Same", .Some(i)))
+    }
+    let catalog = Catalog.new(tables(names.view_of()).view_of(), entities.view_of())
+    assert told(catalog.find("Same", .Jpql)) == "too many"
+}
