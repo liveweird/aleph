@@ -588,10 +588,53 @@ test "each call that passes a local spends a text of the file, and a body of man
     provide { std.sys.SystemFs } {
         let most = aleph.core.MAX_ASKED_PER_FILE
         let facts = locals_and_calls(most + 3, 0)?
-        assert facts.passed.len() == most
-        for p in facts.passed { assert p.text == .Text("a") }
+        assert facts.passed.len() == most + 3 && facts.untold_texts == 3
+        for i in 0..most { assert facts.passed[i].text == .Text("a") }
+        for i in most..(most + 3) { assert facts.passed[i].text == .Name("s") }
         let many = locals_and_calls(1, 5_000)?
-        assert many.references.len() == 5_001 && many.passed.len() == most
-        assert many.passed[most - 1].text == .Text("a")
+        assert many.references.len() == 5_001 && many.passed.len() == 5_001
+        assert many.passed[most - 1].text == .Text("a") && many.passed[most].text == .Name("s")
+        assert many.untold_texts == 5_001 - most
+    }
+}
+
+/// A file that declares a local with no text, passes it in `before` calls `find(s)`, then makes so many
+/// queries of a text, and passes the local in `after` calls more.
+priv fn among_textless(before: u64, queries: u64, after: u64) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, SourceMismatch, std.NotFound,
+} {
+    let declared = "val s=t;"
+    let declaration: Vec<(u64, str, u64, u64)> = [
+        (1, "property_declaration", 0, 7), (2, "binding_pattern_kind", 0, 3), (3, "val", 0, 3),
+        (2, "variable_declaration", 4, 5), (3, "simple_identifier", 4, 5), (2, "=", 5, 6),
+        (2, "simple_identifier", 6, 7),
+    ]
+    let found: Vec<(u64, str, u64, u64)> = [
+        (1, "call_expression", 0, 7), (2, "simple_identifier", 0, 4), (2, "call_suffix", 4, 7),
+        (3, "value_arguments", 4, 7), (4, "value_argument", 5, 6), (5, "simple_identifier", 5, 6),
+    ]
+    let queried: Vec<(u64, str, u64, u64)> = [
+        (1, "call_expression", 0, 16), (2, "simple_identifier", 0, 11), (2, "call_suffix", 11, 16),
+        (3, "value_arguments", 11, 16), (4, "value_argument", 12, 15), (5, "string_literal", 12, 15),
+    ]
+    let pieces: Vec<(str, Vec<(u64, str, u64, u64)>)> = [(declared, declaration)]
+    for _ in 0..before { pieces.push(("find(s);", found.clone())) }
+    for _ in 0..queries { pieces.push(("createQuery(\"a\");", queried.clone())) }
+    for _ in 0..after { pieces.push(("find(s);", found.clone())) }
+    written_in_a_row("statements", pieces, aleph.core.TextAsks { calls: ["find", "createQuery"], annotations: [] })?
+}
+
+test "calls with no text spend none of the texts of a file, however many they are" {
+    provide { std.sys.SystemFs } {
+        let most = aleph.core.MAX_ASKED_PER_FILE
+        let textless = most + 3
+        let facts = among_textless(textless, 1, 0)?
+        assert facts.passed.len() == textless + 1 && facts.untold_texts == 0
+        for i in 0..textless { assert facts.passed[i].text == .Name("s") }
+        assert facts.passed[textless].text == .Text("a")
+        // Past the bound a call with no text is still told, and is not counted.
+        let past = among_textless(0, most + 3, 1)?
+        assert past.passed.len() == most + 1 && past.untold_texts == 3
+        assert past.passed[most].text == .Name("s")
     }
 }

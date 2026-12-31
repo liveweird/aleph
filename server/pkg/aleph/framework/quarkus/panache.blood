@@ -2,19 +2,21 @@
 /// whose first type argument names the entity, and the entities that take over `PanacheEntity` or
 /// `PanacheEntityBase`, each of which is its own repository. Told is what the members that such a class takes
 /// over do with the rows. The packages are those of Hibernate ORM, in Java and in Kotlin, and of Hibernate
-/// Reactive; the names of the members are those of Quarkus 3.40's ORM, in Java. Panache makes no query of the
-/// name of a method, so only calls are told: a method that a repository declares says nothing, and what its
-/// body calls does. A member that takes a text may read or change other tables than the entity's, as [[said]]
-/// says. Panache for MongoDB has no table, and none of its types is here.
+/// Reactive, in Java and in Kotlin; the names of the members are those of Quarkus 3.40's ORM, in Java. Panache
+/// makes no query of the name of a method, so only calls are told. A method that a repository declares hides
+/// the member of its name: its calls say nothing by the name, and neither does `super.persist(x)` or
+/// `PanacheRepository.super.persist(x)` in it, so an override that calls what it overrides leaves no row of
+/// that write. A member that takes a text may read or change other tables than the entity's, as [[said]] says.
+/// Panache for MongoDB has no table, and none of its types is here.
 namespace aleph.framework.quarkus
 
 /// The kinds of the leads on repositories and on entities that are their own. No element has one.
 priv const REPOSITORY: str = "quarkus.repository"
 priv const ACTIVE_RECORD: str = "quarkus.active_record"
 
-priv const PACKAGES: [str; 3] = [
+priv const PACKAGES: [str; 4] = [
     "io.quarkus.hibernate.orm.panache", "io.quarkus.hibernate.orm.panache.kotlin",
-    "io.quarkus.hibernate.reactive.panache",
+    "io.quarkus.hibernate.reactive.panache", "io.quarkus.hibernate.reactive.panache.kotlin",
 ]
 
 /// The types of the names in each of the packages.
@@ -179,8 +181,14 @@ pub fn Panache.derive(
     let reads = aleph.framework.facts.Rows.new(p.reads)
     let writes = aleph.framework.facts.Rows.new(p.writes)
     let untold: u64 = 0
-    for i in 0..(calls.len() + own.len()) {
+    // The calls of the two in the order they stand in, so that a row holds its lines in order.
+    let order: Vec<(u64, u64, u64)> = []
+    for i in 0..calls.len() { order.push((calls[i].line, calls[i].reference, i)) }
+    for i in 0..own.len() { order.push((own[i].line, own[i].reference, calls.len() + i)) }
+    order.sort()
+    for next in order {
         if !reads.step(1) { break }
+        let i = next.2
         if i < calls.len() {
             add_call(
                 catalog, facts, file, declarations, arguments, calls[i], false, mut reads, mut writes, mut untold,

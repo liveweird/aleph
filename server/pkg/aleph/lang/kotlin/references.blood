@@ -1727,10 +1727,6 @@ priv fn refer_invocation(
     if !unit.asks.calls.contains(name) { return }
     let arguments = arguments_of(unit, node)
     if arguments.len() == 0 { return }
-    if b.asked >= aleph.core.MAX_ASKED_PER_FILE {
-        b.asked += 1
-        return
-    }
     let parts: Vec<u64> = []
     for c in unit.children(arguments[0]) {
         if !(unit.node(c) is .LineComment | .BlockComment) { parts.push(c) }
@@ -1739,8 +1735,14 @@ priv fn refer_invocation(
     // only a part of what was written.
     let broken = unit.child(node, .CallSuffix) is .Some(suffix)
         && unit.child(suffix, .ValueArguments) is .Some(list) && has_error(unit, list)
+    // A call with no text spends nothing and is told however many there are: many names that are asked
+    // for are ordinary ones. Reading it walks its arguments once and, of the first, only the parentheses, `+`
+    // and literals, which no other call walks, so all of them together cost what the file is long.
     let text: aleph.core.Given = if parts.len() == 1 && !broken { asked_item(unit, parts[0]) } else { .Unread }
-    b.asked += 1
+    if text is .Text(_) {
+        b.asked += 1
+        if b.asked > aleph.core.MAX_ASKED_PER_FILE { return }
+    }
     b.passed.push(aleph.core.Passed { reference, text })
     if parts.len() == 1 && !broken { note_local(unit, mut b, parts[0], ctx) }
 }
@@ -1761,17 +1763,25 @@ priv fn note_local(unit: Unit, mut b: Build, argument: u64, ctx: ReferenceContex
 
 /// Tells each call that passes a local the text that the local is declared with, where nothing assigns it,
 /// which only a file that does not compile does to a `val`. A declaration is read once, however many calls
-/// pass it, and each of them has spent a text of the file already (`refer_invocation`). Where the declaration
-/// gives no text, the call keeps the name.
+/// pass it. Each call that is told a text so spends one of the file, after all that are given theirs where
+/// they stand; past the bound it keeps the name, as where the declaration gives no text, and no text is
+/// copied for it.
 priv fn fill_local_texts(unit: Unit, mut b: Build) {
+    // By declaration: its text, where it has one.
     let read: std.BTreeMap<u64, aleph.core.Given> = std.BTreeMap.new()
+    let texts: std.BTreeSet<u64> = std.BTreeSet.new()
     for i in 0..b.by_local.len() {
         let (at, declaration) = b.by_local[i]
         if b.written.contains(declaration) { continue }
         if !read.contains(declaration) {
             let .Some(value) = after_equals(unit, declaration) else { continue }
-            read.insert(declaration, asked_item(unit, value))
+            let item = asked_item(unit, value)
+            if item is .Text(_) { let _ = texts.insert(declaration) }
+            read.insert(declaration, item)
         }
+        if !texts.contains(declaration) { continue }
+        b.asked += 1
+        if b.asked > aleph.core.MAX_ASKED_PER_FILE { continue }
         if read.get_cloned(declaration) is .Some(.Text(text)) { b.passed[at].text = .Text(text) }
     }
 }

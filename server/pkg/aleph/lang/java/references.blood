@@ -2141,12 +2141,17 @@ priv fn tell_passed(unit: Unit, mut b: Build, node: u64, name: str, reference: u
     if !unit.asks.calls.contains(name) { return }
     let arguments = arguments_in(unit, node)
     if arguments.len() == 0 { return }
-    b.asked += 1
-    if b.asked > aleph.core.MAX_ASKED_PER_FILE { return }
     // Where the parser could not take something among the arguments, the one that stands first may be
     // only a part of what was written.
     let broken = unit.child(node, .ArgumentList) is .Some(list) && has_error(unit, list)
+    // A call with no text spends nothing and is told however many there are: many names that are asked
+    // for are ordinary ones. Reading it walks only the parentheses, `+` and literals of its argument, which
+    // no other call walks, so all of them together cost what the file is long.
     let text: aleph.core.Given = if broken { .Unread } else { asked_item(unit, arguments[0]) }
+    if text is .Text(_) {
+        b.asked += 1
+        if b.asked > aleph.core.MAX_ASKED_PER_FILE { return }
+    }
     b.passed.push(aleph.core.Passed { reference, text })
     if !broken { note_local(unit, mut b, arguments[0], ctx) }
 }
@@ -2166,18 +2171,25 @@ priv fn note_local(unit: Unit, mut b: Build, argument: u64, ctx: ReferenceContex
 }
 
 /// Tells each call that passes a local the text that the local is declared with, where nothing in its scope
-/// assigns it, before or after the call. A declaration is read once, however many calls pass it, and each of
-/// them has spent a text of the file already (`tell_passed`). Where the declaration gives no text, the call
-/// keeps the name.
+/// assigns it, before or after the call. A declaration is read once, however many calls pass it. Each call
+/// that is told a text so spends one of the file, after all that are given theirs where they stand; past the
+/// bound it keeps the name, as where the declaration gives no text, and no text is copied for it.
 priv fn fill_local_texts(unit: Unit, mut b: Build) {
+    // By declarator: its text, where it has one.
     let read: std.BTreeMap<u64, aleph.core.Given> = std.BTreeMap.new()
+    let texts: std.BTreeSet<u64> = std.BTreeSet.new()
     for i in 0..b.by_local.len() {
         let (at, declarator) = b.by_local[i]
         if b.assigned.contains(declarator) { continue }
         if !read.contains(declarator) {
             let .Some(value) = given_value(unit, declarator) else { continue }
-            read.insert(declarator, asked_item(unit, value))
+            let item = asked_item(unit, value)
+            if item is .Text(_) { let _ = texts.insert(declarator) }
+            read.insert(declarator, item)
         }
+        if !texts.contains(declarator) { continue }
+        b.asked += 1
+        if b.asked > aleph.core.MAX_ASKED_PER_FILE { continue }
         if read.get_cloned(declarator) is .Some(.Text(text)) { b.passed[at].text = .Text(text) }
     }
 }
