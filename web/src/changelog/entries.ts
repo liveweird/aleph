@@ -10,6 +10,35 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    version: "0.18.0",
+    date: "2026-12-31",
+    en: `**Which code reads and writes a table**
+
+- **Queries written as text.** Aleph reads the SQL and JPQL that code hands to Jakarta Persistence, Spring and JDBC, and links
+  the function to the tables that the query reads and writes. Only the names of tables are kept, never the query.
+- **Repositories of Spring Data.** Code that calls \`save(x)\` or \`findAll()\` leads to the table, and so does a method whose
+  name is the query, such as \`findByName\`.
+- **Panache of Quarkus.** The same for its repositories and entities, such as \`find("status = ?1")\` and
+  \`hero.persist()\`.
+- **Tables that no class declares** are listed with the unresolved names of the function whose query names them.
+
+Aleph leaves out what it is not sure of, or marks it as a candidate. More is left out in Kotlin than in Java. Projects need to be
+indexed again to get the new links.`,
+    pl: `**Który kod czyta i zapisuje tabelę**
+
+- **Zapytania pisane jako tekst.** Aleph czyta SQL i JPQL, które kod przekazuje do Jakarta Persistence, Springa i JDBC,
+  i łączy funkcję z tabelami, które zapytanie czyta i zapisuje. Zapamiętywane są tylko nazwy tabel, nigdy samo zapytanie.
+- **Repozytoria Spring Data.** Kod, który wywołuje \`save(x)\` lub \`findAll()\`, prowadzi do tabeli, podobnie jak metoda,
+  której nazwa jest zapytaniem, na przykład \`findByName\`.
+- **Panache z Quarkusa.** To samo dla jego repozytoriów i encji, na przykład \`find("status = ?1")\`
+  i \`hero.persist()\`.
+- **Tabele, których nie deklaruje żadna klasa,** są wymienione wśród nierozwiązanych nazw funkcji, której zapytanie je
+  wymienia.
+
+Aleph pomija to, czego nie jest pewien, albo oznacza to jako kandydata. W Kotlinie pomija więcej niż w Javie. Projekty trzeba
+zindeksować ponownie, żeby pojawiły się nowe linki.`,
+  },
+  {
     version: "0.17.0",
     date: "2026-12-31",
     en: `**Tables of a database, and the code that uses them**
