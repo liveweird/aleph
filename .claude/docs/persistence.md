@@ -103,7 +103,8 @@ choice, so a choice outlasts every index. A `*_host` column is the family of the
   revision with neither the mark nor a sum.
 - The reasons of `notes`, what could not be read or was left out, are `PROJECT_FILE_UNREAD` (a build file over 1 MiB,
   for one), `BUILD_NOT_FOLLOWED` (lines of settings files and poms), `DEPENDENCIES_NOT_READ`, `SETTINGS_READS_CUT` (a framework stopped at
-  one of its bounds, so reads of settings are missing), `WIRING_CUT` (the same of injections) and `PLATFORM` (the rest of what a
+  one of its bounds, so reads of settings are missing), `WIRING_CUT` (the same of injections), `JOINS_CUT` (the same of what
+  joins the tables) and `PLATFORM` (the rest of what a
   platform says, such as files in no source set). Those of `faults`, the mistakes of a plugin, say which check found
   them: `FILE_FACTS`, `ELEMENTS`, `RESOLUTION`, `DEPENDENCIES` and `TREES`. The lines themselves are not stored or
   logged, since they name files. The API does not serve either.

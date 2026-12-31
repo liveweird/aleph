@@ -251,8 +251,9 @@ stands in brackets, which may be a key of a map and so a value. One function giv
 (`framework/routes/path.blood`): of `{id:[0-9]+}` and `${key:default}` it keeps what stands before the colon, and a text
 that is no path, or looks like an address or a query, it does not keep. One function gives the name of a table
 (`framework/jakarta/tables.blood`), for each of catalog, schema and name: letters, digits, `_`, `$` and `-`, at most 128
-bytes, without the quotes around it. Anything else is not kept, a constant is not followed, and nothing is read of
-`@Column` or `@JoinColumn`, or of Hibernate's `@SQLDelete`. A framework's note has the form `@Name, @Name`, and
+bytes, without the quotes around it. Anything else is not kept, a constant is not followed, and nothing is read of what
+`@Column` or `@JoinColumn` are given, or of Hibernate's `@SQLDelete`; of `mappedBy` and `targetEntity` on a relation only
+that they are there. A framework's note has the form `@Name, @Name`, and
 the worker drops a row whose note is anything else; an element of a framework whose evidence is anything else is not
 made. A written type leaves out texts and what the parser could not read, so that a broken annotation puts none into a
 signature. No text of an annotation reaches a table, a line of the log, an error or an answer; a test indexes a

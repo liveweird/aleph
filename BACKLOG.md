@@ -36,8 +36,12 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   parameter (`<T extends Order> one.ship()`) are unknown receivers.
 - [next] **Add Spring and Quarkus as framework plugins.** Injection, endpoints, configuration and persistence create
   dependencies that the code does not spell out. Each fact shows the annotation it came from. Built: which code reads
-  which setting, which endpoints it serves, what is given which objects, and which tables Jakarta's mapped classes have,
-  by annotations. Not built of persistence: what joins the tables and what reads or writes them, and Exposed's tables.
+  which setting, which endpoints it serves, what is given which objects, which tables Jakarta's mapped classes have and
+  which relations join them, by annotations. Not built of persistence: what reads or writes the tables, and Exposed's
+  tables.
+- [new] **Lead a relation to a class that shares a table** (`@ManyToOne Dog`, where `Dog` is below a mapped `Animal` in one
+  table) to the table of the one at the top. It is listed as not found, as is an `@Embeddable` key of a map.
+- [new] **Follow `targetEntity` of a relation.** Its row is left out, since the written type may lead to another table.
 - [new] **Follow more ways to provide an object:** annotations of the program that carry `@Service` or the like, qualifiers
   of its own, `FactoryBean`, `@Import`, Spring's XML, type aliases of Kotlin, and the modules of Dagger and Guice.
 - [new] **Take a mapper of MapStruct as provided.** Its class is made when the program is built, so an injected mapper is

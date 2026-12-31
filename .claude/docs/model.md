@@ -565,6 +565,8 @@ depends on. This counts elements, not places: a helper called forty times from o
 - **A field's fan-in includes who uses it through a written accessor** (section 1): `getName()` of Lombok counts for
   `name`.
 - **Both ends in the repository.** A library is no counterpart.
+- **What a framework made is no counterpart:** a field whose relation joins a table counts the class that it is typed
+  with, and not the table of that class as well. Its list of dependencies shows both.
 - **Test code counts for test code only.** For an element that is not test code, the places written in test code are
   left out before anything else: what only tests use is used by 0 elements, and a module whose tests surely use
   something that its other code only may use counts it as possible. An element of test code counts every place. So does

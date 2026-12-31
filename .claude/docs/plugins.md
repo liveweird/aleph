@@ -23,7 +23,7 @@ Shipped: the platforms `jvm` and `ecma`, the languages `java` and `kotlin` on th
 JavaScript too, on the second. `appsettings`, on `jvm`, reads the settings files of Spring and Quarkus: data, not code.
 The frameworks `spring` and `microprofile` (which Quarkus reads its settings with), on `java`, `kotlin` and
 `appsettings`, tell which code reads which setting. `spring` and `jakarta`, on `java` and `kotlin`, tell which endpoints
-the code serves, and `jakarta` which tables its classes are mapped to.
+the code serves, and `jakarta` which tables its classes are mapped to and which relations join them.
 Rust, and Spring as it is planned to be, exist as test data in `server/pkg/aleph/plugins`, so that the
 vocabulary is not fitted to the languages shipped.
 
@@ -398,7 +398,7 @@ without any platform noticing.
 | 4. Numbering | `Assembly.add_inside` puts each element after all that its holder contains, and `Moved` says where every other one went. `join` translates a platform's links by it | |
 | 5. `check_revision`, elements stored | | |
 | 6. Pass 2, per file | References resolved and translated; elements from outside follow all others | |
-| 7. Dependencies | `Toolbox.derive` from the resolved names, in the revision's numbers | `spring.injects` from what is given an object to what provides it; `spring.reads_setting` |
+| 7. Dependencies | `Toolbox.derive` from the resolved names, in the revision's numbers | `spring.injects` from what is given an object to what provides it; `spring.reads_setting`; `jakarta.joins` from a relation to the table of the other class |
 
 Fan-in and fan-out ([model.md](model.md)) count a counterpart of a declaration or a member once for each call that gives
 `Rollup` rows of the source. A framework's rows therefore have to come in one call with the other rows of their source's
@@ -1382,7 +1382,7 @@ A table that no class maps has none, and two classes mapped to one name give two
 | `@SecondaryTables({..})` | Java: each listed one is read, as a repeated one. Kotlin, where those inside are calls: not read |
 | `@JoinTable(name = ..)`, `@CollectionTable(name = ..)` | Element in the field, getter or property, also in a class that has no table |
 | A join or collection table without a name | None |
-| `@MappedSuperclass`, `@Embeddable` | No table of their own |
+| `@MappedSuperclass`, `@Embeddable` | No table of their own. The relations written in them join as any other |
 | A class below a mapped one, without a table name | None; counted. Whose table it is depends on the strategy of the one at the top |
 | A class below a mapped one, with `@Table(name = ..)` | Made. In a single-table hierarchy Hibernate 7.4 refuses such a class, so no program that starts has it |
 | `@Entity` with a `@Subselect` | None |
@@ -1395,8 +1395,31 @@ A table that no class maps has none, and two classes mapped to one name give two
   into `order_item`, written names included. The strategy is a setting's value, so the element is named as written, and
   nothing is matched by name.
 - **Bounds:** at most 16 tables on one declaration. Equal names on one holder are one.
-- **Not read:** `@Inheritance`, `@Column`, `@JoinColumn`, `@MongoEntity`, Spring Data's `@Document` and its own
-  `@Table`, `orm.xml`, constants, and SQL migrations.
+- **Not read:** `@Inheritance`, `@Column`, what `@JoinColumn` is given, `@MongoEntity`, Spring Data's `@Document` and its
+  own `@Table`, `orm.xml`, constants, and SQL migrations.
+
+| Dependency kind | Category | From | To |
+|---|---|---|---|
+| `jakarta.joins` | Wiring | the field, getter or property with the relation | the table of the other class |
+
+The ORM connects the two when the program runs, and the name of the table is not written at the field, so it is wiring.
+The type that is written joins the two classes already: new is the kind, the direction from the side that says how they
+are joined, and the table as what is reached.
+
+- **Which relations:** `@ManyToOne`, `@OneToOne`, `@OneToMany` and `@ManyToMany`, of either package, sure or possible.
+  The note holds the relation, then `@JoinColumn` or `@JoinTable` where one stands beside it. The line is the relation's.
+- **Which classes:** those of the written type of the field, getter or property, with all its arguments, so the items of
+  a `List<Pet>` and both sides of a `Map<Key, Value>`. A Kotlin property that writes no type gives the types that its
+  value names (`mutableSetOf<Tag>()`). What a body names is no relation.
+- **Which table:** the class's own, never a secondary table of it, nor the join or collection table that a field inside
+  it names. One table is as sure as the annotation and the type are; of several, each is possible; more than 8 give no
+  row, and the revision counts it (`JOINS_CUT`), as it does past the bounds of the rows of a file.
+- **Not found:** a class of the repository with no table is listed with the unresolved names, under the name that the
+  type writes. That is also a class below another whose table it shares, and a map's key that is an `@Embeddable`. An
+  enum, an interface and a type from outside are passed over.
+- **Not followed:** a relation that gives `mappedBy`, the inverse side, which the other side tells; one that gives
+  `targetEntity`, since the written type may then lead to another table. Neither gives a row, and neither is counted.
+- **Fan numbers** do not change by these rows: a table is no counterpart ([model.md](model.md)).
 
 ### `spring` and `microprofile`: reads of settings, shipped, on `java`, `kotlin` and `appsettings`
 
@@ -1635,6 +1658,7 @@ Its two kinds of settings are older than `appsettings`, which reads those files:
 | Settings key written twice | `appsettings.key` | Two values of one name | The later one wins when the program runs |
 | Bean of Spring or Jakarta | none | The class or the method that makes it, and dependencies on it | It is a run-time object: one class may give several |
 | Mapped class of Jakarta | `jakarta.table` | A value inside its class | The class is no element of its own; a table that no class maps has none, and two classes of one table give two |
+| Relation between mapped classes | `jakarta.joins` | A dependency from the field to the other class's table | The inverse side, and which column joins the two |
 | Single-table hierarchy | `jakarta.table` | One table for the class at the top | Which strategy a hierarchy has: a class below without a table name has none here, also where it has one of its own |
 | Naming strategy of an ORM | `jakarta.table` | The name as written | What the database calls it |
 | Conditional and library beans | `spring.injects`, `jakarta.injects` | A dependency with the condition in its note; nothing for a type from outside that only a library provides | Whether the condition holds, and what auto-configuration adds |

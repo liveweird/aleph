@@ -1,0 +1,164 @@
+/// What the relations of mapped classes join, from the parsers' streams to the rows: the shipped readers,
+/// the JVM platform and Jakarta's framework, on samples of Java and Kotlin. Which table each relation of
+/// Java leads to is what Hibernate says of the same mappings.
+namespace aleph.plugins
+
+/// What the framework derived of the relations of some files.
+priv struct Related {
+    /// `holder.member -> table certainty note line`.
+    rows: Vec<str>,
+    /// `holder.member name reason` of what was asked for and not found.
+    missing: Vec<str>,
+    /// How often a bound left something out.
+    cut: u64,
+    /// The elements whose fan numbers the rows of relations changed, with both.
+    moved: Vec<str>,
+}
+
+priv fn joins_of(move files: Vec<Outlined>) -> Related {
+    let tools = Shipped.new()
+    let outlined: Vec<Outlined> = []
+    for one in files {
+        assert aleph.core.check_file(all(), one.facts) == []
+        outlined.push(Outlined {
+            language: one.language.clone(), facts: aleph.core.outline(one.facts.clone()), leads: tools.leads(one.facts),
+            offers: tools.offers(one.facts),
+        })
+    }
+    let texts: Vec<ProjectText> = [ProjectText { path: "settings.gradle.kts", text: "include(\":app\")" }]
+    let (joined, assembly) = join(mut tools, move texts, ["app/build.gradle.kts"], move outlined)
+    let elements = assembly.elements.clone()
+    tools.prepare(elements.view_of(), joined.offered.view_of())
+    let checker = aleph.core.Checker.new(all())
+    checker.add(elements.view_of())
+    // As the worker does, with the rows of relations and without them.
+    let with = aleph.core.Rollup.new(all(), elements.clone())
+    let without = aleph.core.Rollup.new(all(), elements.clone())
+    let out = Related { rows: [], missing: [], cut: 0, moved: [] }
+    for i in 0..files.len() {
+        let place = assembly.files[i].file ?? 0
+        let declarations = assembly.files[i].declarations.view_of()
+        let linked = joined.resolve(mut tools, i, files[i].facts)
+        checker.add(linked.added.view_of())
+        with.add_elements(linked.added.view_of())
+        without.add_elements(linked.added.view_of())
+        let first = elements.len()
+        for e in linked.added { elements.push(e.clone()) }
+        let derived = tools.derive(files[i].facts, place, declarations, linked.resolution, linked.added.view_of(), first)
+        assert checker.dependencies(derived.dependencies) == []
+        out.cut += derived.cut_joins
+        let all_rows = aleph.core.dependencies(files[i].facts, place, declarations, linked.resolution)
+        let other_rows = all_rows.clone()
+        for row in derived.dependencies {
+            assert !row.note.contains("CANARY")
+            assert aleph.core.names_only(row.note)
+            all_rows.push(row.clone())
+            if row.kind != "jakarta.joins" {
+                other_rows.push(row.clone())
+                continue
+            }
+            let certainty = "${row.certainty}".replace("Certainty.", "")
+            assert elements[row.target].kind == "jakarta.table"
+            out.rows.push("${member(elements, row.source)} -> ${elements[row.target].name} $certainty ${row.note} ${row.lines[0]}")
+        }
+        for row in derived.unresolved {
+            if row.kind != "jakarta.joins" { continue }
+            assert !row.name.contains("CANARY")
+            out.missing.push("${member(elements, row.source)} ${row.name} ${row.reason}".replace("Unbound.", ""))
+        }
+        assert with.add_dependencies(all_rows.view_of()) == []
+        assert without.add_dependencies(other_rows.view_of()) == []
+        with.add_references(files[i].facts, place, declarations)
+        without.add_references(files[i].facts, place, declarations)
+    }
+    let with_done = with.finish()
+    let without_done = without.finish()
+    for i in 0..with_done.weights.len() {
+        let one = "${with_done.weights[i].fan_in} ${with_done.weights[i].fan_out}"
+        let other = "${without_done.weights[i].fan_in} ${without_done.weights[i].fan_out}"
+        if one != other { out.moved.push("${member(elements, i)} $one, was $other") }
+    }
+    out
+}
+
+/// The element with the one around it.
+priv fn member(elements: Vec<aleph.core.Element>, at: u64) -> str {
+    let holder = elements[at].parent ?? at
+    "${elements[holder].name}.${elements[at].name}"
+}
+
+priv fn java_joins(mut tools: Shipped, file: str, below: str) -> Outlined needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    jvm_file(mut tools, "java", "$file.java", "app/src/main/java/shop/$below/$file.java")?
+}
+
+test "a relation of Java joins its field or getter to the table of the other class" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let found = joins_of([java_joins(mut tools, "joins_jakarta", "joins")?])
+        assert std.text.join(differing(found.rows, [
+            "Purchase.buyer -> buyers Exact @ManyToOne 21",
+            "Purchase.parent -> purchases Exact @ManyToOne, @JoinColumn 24",
+            "Purchase.items -> items Exact @OneToMany, @JoinTable 28",
+            "Purchase.lines -> lines Exact @OneToMany, @JoinColumn 32",
+            "Purchase.bill -> bills Exact @OneToOne, @JoinTable 36",
+            "Purchase.labels -> labels Exact @ManyToMany 40",
+            // The type of a local in the getter is no relation of it.
+            "Purchase.getGifts -> Gift Exact @ManyToMany 43",
+            // Both classes of a map are mapped: either may be meant.
+            "Purchase.stock -> depots Candidate @ManyToMany 58",
+            "Purchase.stock -> items Candidate @ManyToMany 58",
+            // An enum as a key is no table that is missing.
+            "Purchase.shaded -> lines Exact @OneToMany 61",
+            // Neither the secondary table nor what a field of the class names is reached.
+            "Purchase.stocked -> stocked Exact @ManyToOne 67",
+            "Label.gifts -> Gift Exact @ManyToMany, @JoinTable 98",
+            "Review.purchase -> purchases Exact @ManyToOne 109",
+            // What a mapped superclass and an embeddable hold is told where it is written.
+            "Owned.owner -> buyers Exact @ManyToOne 130",
+            "Delivery.source -> depots Exact @ManyToOne 136",
+        ]), "\n") == ""
+        assert differing(found.missing, [
+            "Purchase.unmapped Unmapped NotFound",
+            "Purchase.crowd Crowd NotFound",
+        ]) == []
+        // More tables than are told apart: none, and counted.
+        assert found.cut == 1
+        assert found.moved == []
+    }
+}
+
+test "a relation that may be another's annotation is possible, and one of the program's own is none" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let found = joins_of([
+            java_joins(mut tools, "joins_own", "joins/own")?, java_joins(mut tools, "joins_unsure", "joins/unsure")?,
+        ])
+        assert differing(found.rows, ["Post.parcel -> parcels Candidate @ManyToOne 12"]) == []
+        assert differing(found.missing, []) == []
+        assert found.moved == []
+    }
+}
+
+test "the relations of Kotlin join as those of Java do, in the head of a class too" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let found = joins_of([jvm_file(mut tools, "kotlin", "joins.kt", "app/src/main/kotlin/shop/kjoins/joins.kt")?])
+        assert std.text.join(differing(found.rows, [
+            "KPurchase.buyer -> k_buyers Exact @ManyToOne 13",
+            "KPurchase.seller -> k_buyers Exact @ManyToOne, @JoinColumn 14",
+            "KPurchase.parent -> k_purchases Exact @ManyToOne 17",
+            "KPurchase.onGet -> k_items Exact @ManyToMany 20",
+            "KPurchase.lines -> k_lines Exact @OneToMany 23",
+            // Its type is not written: what its value names is taken.
+            "KPurchase.inferred -> k_labels Exact @ManyToMany 26",
+            "KPurchase.stock -> k_depots Candidate @ManyToMany 35",
+            "KPurchase.stock -> k_items Candidate @ManyToMany 35",
+            "KOld.older -> KOld Exact @ManyToOne 72",
+        ]), "\n") == ""
+        assert differing(found.missing, ["KPurchase.unmapped KUnmapped NotFound"]) == []
+        assert found.cut == 0
+        assert found.moved == []
+    }
+}
