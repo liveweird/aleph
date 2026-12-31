@@ -1,0 +1,85 @@
+namespace aleph.framework.repositories
+
+priv fn element(kind: str, name: str, parent: Option<u64>) -> aleph.core.Element {
+    aleph.core.Element {
+        kind: kind.clone(), name: name.clone(), qualified_name: name.clone(), key: name.clone(), detail: "",
+        modifiers: [], parent, file: .None, line_start: 1, line_end: 9, properties: aleph.core.Properties {},
+        origin: .Written, is_test: false, evidence: "",
+    }
+}
+
+priv fn known_as() -> Rules {
+    Rules {
+        kind: "f.repository", reads_kind: "f.reads_table", writes_kind: "f.writes_table", known: ["f.Crud"],
+        reads: ["find"], writes: ["save"],
+    }
+}
+
+/// The class 0 with its table 1, the class 2 without one and the repositories 3 to 6, the first of which
+/// declares `find`.
+priv fn prepared() -> Repositories {
+    let elements: Vec<aleph.core.Element> = [
+        element("java.class", "A", .None), element("jakarta.table", "a", .Some(0)), element("java.class", "B", .None),
+        element("java.interface", "Declaring", .None), element("java.interface", "Unsure", .None),
+        element("java.interface", "OfNoTable", .None), element("java.interface", "OfNoEntity", .None),
+        element("java.method", "find", .Some(3)),
+    ]
+    let catalog = aleph.framework.queries.Catalog.new(elements.view_of(), [
+        aleph.framework.queries.Entity { element: 0, name: .Some("A"), class: "A", table: .Some(1) },
+        aleph.framework.queries.Entity { element: 2, name: .Some("B"), class: "B", table: .None },
+    ])
+    let called: Vec<aleph.core.Called> = [
+        aleph.core.Called { element: 3, kind: "f.repository", name: .None, about: .Some(0), outside: ["f.Crud"] },
+        aleph.core.Called {
+            element: 4, kind: "f.repository", name: .None, about: .Some(0), outside: ["f.Crud", "g.Other"],
+        },
+        aleph.core.Called { element: 5, kind: "f.repository", name: .None, about: .Some(2), outside: ["f.Crud"] },
+        aleph.core.Called { element: 6, kind: "f.repository", name: .None, about: .Some(6), outside: [] },
+        aleph.core.Called { element: 6, kind: "f.repository", name: .None },
+        // What another framework calls.
+        aleph.core.Called { element: 6, kind: "g.repository", name: .None, about: .Some(0) },
+    ]
+    let out = Repositories.new(known_as())
+    out.prepare(catalog, elements.view_of(), called.view_of())
+    out
+}
+
+/// The rows of one file that names `name` once, linked to `target`.
+priv fn rows_of(name: str, use_as: aleph.core.Use, target: u64, certainty: aleph.core.Certainty) -> str {
+    let facts = aleph.core.FileFacts {
+        path: "S.java", file_kind: "java.file", declared_namespace: "p", imports: [], declarations: [], lines: 9,
+        origin: .Written, status: .Parsed,
+    }
+    facts.references.push(aleph.core.Reference {
+        kind: "java.calls", type_kind: "java.instantiates", value_kind: "java.reads", source: .Some(0),
+        name: name.clone(), use_as, term: .None, type_ref: .None, scope: .None, import: .None, line: 4,
+    })
+    let resolved = aleph.core.FileResolution {
+        outcomes: [], links: [aleph.core.Link { reference: 0, target, kind: "java.calls", certainty }],
+    }
+    let out = aleph.core.Derived { dependencies: [], unresolved: [] }
+    prepared().derive(facts, 90, [91], resolved, mut out)
+    let said: Vec<str> = []
+    for one in out.dependencies { said.push("${one.source} ${one.target} ${one.kind} ${one.certainty} ${one.note}") }
+    if out.untold_names > 0 { said.push("untold ${out.untold_names}") }
+    std.text.join(said, "; ")
+}
+
+test "a call that is linked to a repository reads or writes the table of its entity" {
+    assert rows_of("save", .Call, 3, .Container) == "91 1 f.writes_table Certainty.Exact save()"
+    assert rows_of("find", .Call, 4, .Container) == "91 1 f.reads_table Certainty.Candidate find()"
+}
+
+test "what is declared, no call, no member of the framework or no repository says nothing" {
+    assert rows_of("find", .Call, 3, .Container) == ""
+    assert rows_of("save", .CallableRef, 3, .Container) == ""
+    assert rows_of("save", .Call, 3, .Exact) == ""
+    assert rows_of("flush", .Call, 3, .Container) == ""
+    assert rows_of("save", .Call, 6, .Container) == ""
+    assert rows_of("save", .Call, 0, .Container) == ""
+}
+
+test "an entity without a table of its own is counted where a row would be" {
+    assert rows_of("save", .Call, 5, .Container) == "untold 1"
+    assert rows_of("flush", .Call, 5, .Container) == ""
+}

@@ -1,0 +1,107 @@
+/// The repositories of a revision, each with the table of its entity, and what calling a member that one
+/// takes over reads or changes. Such a member is written nowhere in the repository, so the platform links
+/// its call to the repository itself, and the name of the call says which it is.
+namespace aleph.framework.repositories
+
+/// What a plugin knows of the repositories of its framework.
+pub struct Rules {
+    /// The kind of its leads ([[leads]]), which says whose called declarations they are.
+    pub kind: str,
+    /// The dependency kinds of the rows.
+    pub reads_kind: str,
+    pub writes_kind: str,
+    /// The full names of all the types from outside whose members it knows. A repository below any other
+    /// one may take over something that is named as these are and does something else.
+    pub known: Vec<str>,
+    /// The members of those, by what they do with the rows of the entity. Any other says nothing.
+    pub reads: Vec<str>,
+    pub writes: Vec<str>,
+}
+
+priv struct Held {
+    /// The table of the entity; none where the entity has no table of its own.
+    table: Option<u64>,
+    /// Likely where the repository takes over a type that is not known.
+    certainty: aleph.core.Certainty,
+    /// The names of what the repository declares itself.
+    declared: std.BTreeSet<str>,
+}
+
+pub struct Repositories {
+    priv rules: Rules,
+    /// By the element of the repository.
+    priv at: std.BTreeMap<u64, Held>,
+}
+
+pub fn Repositories.new(move rules: Rules) -> Repositories { Repositories { rules, at: std.BTreeMap.new() } }
+
+/// Takes the repositories of a revision: what the leads of this framework called, each about an entity
+/// that the catalog knows. `elements` are in the order of their numbers.
+pub fn Repositories.prepare(
+    mut r: Repositories, catalog: aleph.framework.queries.Catalog, elements: [aleph.core.Element],
+    called: [aleph.core.Called],
+) {
+    r.at = std.BTreeMap.new()
+    for one in called {
+        if one.kind != r.rules.kind || r.at.contains(one.element) { continue }
+        let .Some(about) = one.about else { continue }
+        let table: Option<u64> = match catalog.table_of(about) {
+            .Exact(found) => .Some(found),
+            .Tableless => .None,
+            _ => continue,
+        }
+        let certainty: aleph.core.Certainty = .Exact
+        for name in one.outside {
+            if !r.rules.known.contains(name) { certainty = .Candidate }
+        }
+        r.at.insert(one.element, Held { table, certainty, declared: std.BTreeSet.new() })
+    }
+    if r.at.len() == 0 { return }
+    for i in 0..elements.len() {
+        let .Some(holder) = elements[i].parent else { continue }
+        let .Some(held) = r.at.remove(holder) else { continue }
+        let _ = held.declared.insert(elements[i].name.clone())
+        r.at.insert(holder, held)
+    }
+}
+
+/// Adds the rows of one file: one from each declaration that calls a member which a repository takes over,
+/// to the table of its entity. `file` and `declarations` are the elements that the file and its
+/// declarations became.
+pub fn Repositories.derive(
+    r: Repositories, facts: aleph.core.FileFacts, file: u64, declarations: [u64],
+    resolved: aleph.core.FileResolution, mut out: aleph.core.Derived,
+) {
+    if r.at.len() == 0 { return }
+    let reads = aleph.framework.facts.Rows.new(r.rules.reads_kind)
+    let writes = aleph.framework.facts.Rows.new(r.rules.writes_kind)
+    let untold: u64 = 0
+    for link in resolved.links {
+        // Only what the repository does not declare itself is linked to the repository.
+        if link.certainty != .Container || link.reference >= facts.references.len() { continue }
+        let .Some(held) = r.at.get_view(link.target) else { continue }
+        let reference = link.reference
+        if facts.references[reference].use_as != .Call { continue }
+        let name = facts.references[reference].name.clone()
+        // One that it declares and whose overloads are not told apart is linked so too.
+        if held.declared.contains(name) { continue }
+        let changes = r.rules.writes.contains(name)
+        if !changes && !r.rules.reads.contains(name) { continue }
+        if !reads.step(1) { break }
+        let .Some(table) = held.table else {
+            untold = untold.saturating_add(1)
+            continue
+        }
+        let at = facts.references[reference].source
+        let source = if at is .Some(d) { if d < declarations.len() { declarations[d] } else { file } } else { file }
+        let line = facts.references[reference].line
+        if changes {
+            writes.link(source, table, held.certainty, line, "$name()")
+        } else {
+            reads.link(source, table, held.certainty, line, "$name()")
+        }
+    }
+    out.untold_names = out.untold_names.saturating_add(untold)
+    out.cut_statements = out.cut_statements.saturating_add(reads.into(mut out))
+    out.cut_statements = out.cut_statements.saturating_add(writes.into(mut out))
+}
