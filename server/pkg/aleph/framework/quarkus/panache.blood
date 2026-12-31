@@ -1,22 +1,39 @@
 /// The repositories of Panache: the classes that take over `PanacheRepository` or `PanacheRepositoryBase`,
-/// whose first type argument names the entity, and what the members that a class takes over do with its
-/// rows. The names are those of Quarkus 3.40. Panache makes no query of the name of a method, so only calls
-/// are told: a method that a repository declares says nothing, and what its body calls does. A member that
-/// takes a text may read or change other tables than the entity's, as [[said]] says.
+/// whose first type argument names the entity, and the entities that take over `PanacheEntity` or
+/// `PanacheEntityBase`, each of which is its own repository. Told is what the members that such a class takes
+/// over do with the rows. The packages are those of Hibernate ORM, in Java and in Kotlin, and of Hibernate
+/// Reactive; the names of the members are those of Quarkus 3.40's ORM, in Java. Panache makes no query of the
+/// name of a method, so only calls are told: a method that a repository declares says nothing, and what its
+/// body calls does. A member that takes a text may read or change other tables than the entity's, as [[said]]
+/// says. Panache for MongoDB has no table, and none of its types is here.
 namespace aleph.framework.quarkus
 
-/// The kind of the leads on repositories. No element has it.
+/// The kinds of the leads on repositories and on entities that are their own. No element has one.
 priv const REPOSITORY: str = "quarkus.repository"
+priv const ACTIVE_RECORD: str = "quarkus.active_record"
 
-priv const ORM: str = "io.quarkus.hibernate.orm.panache"
+priv const PACKAGES: [str; 3] = [
+    "io.quarkus.hibernate.orm.panache", "io.quarkus.hibernate.orm.panache.kotlin",
+    "io.quarkus.hibernate.reactive.panache",
+]
 
-priv fn repository_types() -> Vec<str> { ["$ORM.PanacheRepository", "$ORM.PanacheRepositoryBase"] }
+/// The types of the names in each of the packages.
+priv fn in_each_package(names: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for package in PACKAGES {
+        for i in 0..names.len() { out.push("$package.${names[i]}") }
+    }
+    out
+}
+
+priv fn repository_types() -> Vec<str> { in_each_package(["PanacheRepository", "PanacheRepositoryBase"]) }
+
+priv fn record_types() -> Vec<str> { in_each_package(["PanacheEntity", "PanacheEntityBase"]) }
 
 /// What can be a repository: Quarkus makes an object of a class, so an interface that takes one of the
 /// types over is none, and one between such a type and a class is not followed.
 priv fn classes() -> Vec<str> { [".class", ".object"] }
 
-/// Those that take no text. [[READING_WITH_TEXT]] read beside them.
 priv const MEMBERS_THAT_READ: [str; 6] = [
     "findById", "findByIdOptional", "findByIds", "findAll", "listAll", "streamAll",
 ]
@@ -25,9 +42,14 @@ priv const MEMBERS_THAT_READ: [str; 6] = [
 /// their own and name none. [[DELETING]] and [[UPDATING]] write beside these.
 priv const MEMBERS_THAT_WRITE: [str; 4] = ["persist", "persistAndFlush", "deleteById", "deleteAll"]
 
-/// The leads of the repositories of one file.
+/// The leads of the repositories of one file and of its entities that are their own.
+///
+/// In Kotlin the static members of such an entity are those of a companion object, `PanacheCompanion`, and the
+/// platform links no call of them to it, so it is not asked for.
 pub fn repository_leads(facts: aleph.core.FileFacts, mut out: Vec<aleph.core.Lead>) {
     aleph.framework.repositories.leads(facts, REPOSITORY, repository_types().view_of(), classes().view_of(), mut out)
+    // An object is no entity.
+    aleph.framework.repositories.own_leads(facts, ACTIVE_RECORD, record_types().view_of(), [".class"], mut out)
 }
 
 pub struct Panache {
@@ -35,9 +57,14 @@ pub struct Panache {
     priv reads: str,
     priv writes: str,
     priv repositories: aleph.framework.repositories.Repositories,
+    priv records: aleph.framework.repositories.Repositories,
 }
 
-pub fn Panache.new(reads: str, writes: str) -> Panache {
+/// What the plugin knows of one sort of repository. `others` are the types above one that hold nothing of the
+/// names of the members.
+priv fn rules(
+    kind: str, reads: str, writes: str, move bases: Vec<str>, move others: Vec<str>,
+) -> aleph.framework.repositories.Rules {
     let read_by: Vec<str> = []
     for name in MEMBERS_THAT_READ { read_by.push(name.clone()) }
     for name in READING_WITH_TEXT { read_by.push(name.clone()) }
@@ -45,13 +72,22 @@ pub fn Panache.new(reads: str, writes: str) -> Panache {
     for name in MEMBERS_THAT_WRITE { written_by.push(name.clone()) }
     written_by.push(DELETING.clone())
     written_by.push(UPDATING.clone())
+    aleph.framework.repositories.Rules {
+        kind: kind.clone(), reads_kind: reads.clone(), writes_kind: writes.clone(), bases, others, reads: read_by,
+        writes: written_by, starts_reading: [], starts_writing: [], queried_by: [], implemented_by: "",
+    }
+}
+
+pub fn Panache.new(reads: str, writes: str) -> Panache {
     Panache {
         reads: reads.clone(), writes: writes.clone(),
-        repositories: aleph.framework.repositories.Repositories.new(aleph.framework.repositories.Rules {
-            kind: REPOSITORY.clone(), reads_kind: reads.clone(), writes_kind: writes.clone(), bases: repository_types(),
-            others: [], reads: read_by, writes: written_by, starts_reading: [], starts_writing: [], queried_by: [],
-            implemented_by: "",
-        }),
+        repositories: aleph.framework.repositories.Repositories.new(
+            rules(REPOSITORY, reads, writes, repository_types(), []),
+        ),
+        // An entity is often told to be `Serializable`, which adds nothing that may be called.
+        records: aleph.framework.repositories.Repositories.new(
+            rules(ACTIVE_RECORD, reads, writes, record_types(), ["java.io.Serializable"]),
+        ),
     }
 }
 
@@ -61,6 +97,12 @@ pub fn Panache.prepare(
     called: [aleph.core.Called],
 ) {
     p.repositories.prepare(catalog, elements, called)
+    // An entity is its own repository only where its name means itself.
+    let own: Vec<aleph.core.Called> = []
+    for one in called {
+        if one.kind == ACTIVE_RECORD && one.about == .Some(one.element) { own.push(one.clone()) }
+    }
+    p.records.prepare(catalog, elements, own.view_of())
 }
 
 /// What one file says of the first arguments of its calls.
@@ -86,12 +128,17 @@ priv fn takes_nothing(facts: aleph.core.FileFacts, reference: u64) -> bool {
 
 /// Adds the rows of one call. A member that takes a text is told by what its first argument says; one that
 /// is not read, such as an entity that is handed to `delete` or a text that is put together, leaves the row
-/// of the entity's table possible.
+/// of the entity's table possible. An entity's `persist` that is handed something may be handed another
+/// entity, so it is possible too.
 priv fn add_call(
     catalog: aleph.framework.queries.Catalog, facts: aleph.core.FileFacts, file: u64, declarations: [u64],
-    arguments: Arguments, call: aleph.framework.repositories.Call, mut reads: aleph.framework.facts.Rows,
+    arguments: Arguments, call: aleph.framework.repositories.Call, own: bool, mut reads: aleph.framework.facts.Rows,
     mut writes: aleph.framework.facts.Rows, mut untold: u64,
 ) {
+    if own && call.name == "persist" && !takes_nothing(facts, call.reference) {
+        call.add(.Candidate, mut reads, mut writes, mut untold)
+        return
+    }
     if !takes_text(call.name) || takes_nothing(facts, call.reference) {
         call.add(call.certainty, mut reads, mut writes, mut untold)
         return
@@ -126,14 +173,24 @@ pub fn Panache.derive(
     declarations: [u64], resolved: aleph.core.FileResolution, mut out: aleph.core.Derived,
 ) {
     let calls = p.repositories.calls(facts, file, declarations, resolved)
-    if calls.len() == 0 { return }
+    let own = p.records.calls(facts, file, declarations, resolved)
+    if calls.len() == 0 && own.len() == 0 { return }
     let arguments = arguments_of(facts)
     let reads = aleph.framework.facts.Rows.new(p.reads)
     let writes = aleph.framework.facts.Rows.new(p.writes)
     let untold: u64 = 0
-    for call in calls {
+    for i in 0..(calls.len() + own.len()) {
         if !reads.step(1) { break }
-        add_call(catalog, facts, file, declarations, arguments, call, mut reads, mut writes, mut untold)
+        if i < calls.len() {
+            add_call(
+                catalog, facts, file, declarations, arguments, calls[i], false, mut reads, mut writes, mut untold,
+            )
+        } else {
+            add_call(
+                catalog, facts, file, declarations, arguments, own[i - calls.len()], true, mut reads, mut writes,
+                mut untold,
+            )
+        }
     }
     out.untold_names = out.untold_names.saturating_add(untold)
     out.cut_statements = out.cut_statements.saturating_add(reads.into(mut out))
