@@ -1,0 +1,162 @@
+/// The tables of samples of Java and Kotlin, from the parsers' streams to the numbered elements: the
+/// shipped readers, the JVM platform and Jakarta's framework.
+namespace aleph.plugins
+
+/// The tables of files put together, sorted, with everything checked as the worker checks it.
+priv fn tables_of(move files: Vec<Outlined>) -> Served {
+    let out = served_of(move files, ".table")
+    out.rows.sort()
+    out
+}
+
+priv fn sorted(move rows: Vec<str>) -> Vec<str> {
+    rows.sort()
+    rows
+}
+
+priv fn java_tables(mut tools: Shipped, file: str) -> Outlined needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let below = if file == "tables_unsure" { "unsure" } else if file == "tables_jakarta" { "tables" } else { "fleet" }
+    jvm_file(mut tools, "java", "$file.java", "app/src/main/java/shop/$below/$file.java")?
+}
+
+priv fn kotlin_tables(mut tools: Shipped) -> Outlined needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    jvm_file(mut tools, "kotlin", "tables.kt", "app/src/main/kotlin/shop/ktables/tables.kt")?
+}
+
+priv fn unsure_note(count: u64) -> str {
+    "$count elements of frameworks were left out: their annotations are the repository's own, or may be"
+}
+
+priv fn unread_note(count: u64) -> str { "$count elements of frameworks were left out: their names are not read" }
+
+priv fn below_note(count: u64) -> str {
+    "$count elements of frameworks were left out: a type above their declaration has one of the same kind, or may"
+}
+
+test "the mapped classes of Java have the tables that their annotations name" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let mapped = tables_of([java_tables(mut tools, "tables_jakarta")?])
+        assert mapped.rows == sorted([
+            "Order: orders @Entity, @Table 21",
+            "tags: order_tags @ManyToMany, @JoinTable 24",
+            "notes: order_notes @ElementCollection, @CollectionTable 28",
+            "getGifts: sales.order_gifts @ManyToMany, @JoinTable 43",
+            // Named as the class is, or as the annotation names the entity.
+            "Customer: Customer @Entity 49",
+            "Buyer: buyers @Entity 52",
+            "Seller: Seller @Entity 55",
+            "Invoice: shop.sales.Invoice @Entity, @Table 59",
+            "Parcel: Parcel @Entity, @Table 63",
+            // The quotes are dropped.
+            "App: App @Entity, @Table 67",
+            "Grouping: main.group @Entity, @Table 71",
+            // A schema and a catalog that are not read.
+            "Ledger: ….….ledger @Entity, @Table 99",
+            "Stock: stock @Entity, @Table 103",
+            "Stock: stock_detail @Entity, @SecondaryTable 104",
+            "Stock: audit.stock_audit @Entity, @SecondaryTable 105",
+            "Wrapped: wrapped @Entity, @Table 111",
+            // Java's reader keeps an annotation that is listed inside another, so the plural one is read.
+            // Kotlin writes those as calls, which are none.
+            "Wrapped: unread_secondary @Entity, @SecondaryTable 112",
+            // What a mapped superclass and an embeddable name in a field.
+            "readers: audit_readers @ManyToMany, @JoinTable 118",
+            "lines: address_lines @ElementCollection, @CollectionTable 125",
+            // What takes over a mapped superclass, or a type from outside, has a table of its own.
+            "Product: Product @Entity 129",
+            "Hero: Hero @Entity 132",
+            // Hibernate's `@Table` beside it names nothing.
+            "Tag: tags @Entity, @Table 141",
+            "Legacy: legacy @Entity, @Table 146",
+            // Inside another class the name is the compiled one.
+            "Slot: Shelf$$Slot @Entity 160",
+        ])
+        // A constant, a concatenation, a text block and three texts that are no name. `Document` has
+        // another's `@Table`, and is left out without a word, as what is no annotation of Jakarta's is.
+        assert mapped.notes == [unread_note(6)]
+    }
+}
+
+test "the mapped classes of Kotlin have theirs, with a use-site target or without" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let mapped = tables_of([kotlin_tables(mut tools)?])
+        assert mapped.rows == sorted([
+            "KOrder: k_orders @Entity, @Table 19",
+            "head: k_head_tags @ManyToMany, @JoinTable 22",
+            "onField: k_field_tags @ManyToMany, @JoinTable 24",
+            "onGet: k_get_tags @ManyToMany, @JoinTable 25",
+            "listed: k_listed @ElementCollection, @CollectionTable 26",
+            "notes: k_notes @ElementCollection, @CollectionTable 30",
+            "KCustomer: KCustomer @Entity 41",
+            "KBuyer: k_buyers @Entity 44",
+            "KInvoice: sales.KInvoice @Entity, @Table 48",
+            "KApp: KApp @Entity, @Table 52",
+            // A raw string of Kotlin is a literal.
+            "KRaw: k_raw @Entity, @Table 56",
+            "KStock: k_stock @Entity, @Table 86",
+            "KStock: k_detail @Entity, @SecondaryTable 87",
+            "KStock: ….k_audit @Entity, @SecondaryTable 88",
+            "KWrapped: k_wrapped @Entity, @Table 92",
+            "readers: k_readers @ManyToMany, @JoinTable 99",
+            "lines: k_lines @ElementCollection, @CollectionTable 106",
+            "KProduct: KProduct @Entity 110",
+            "KTag: k_tags @Entity, @Table 119",
+            "KOwnTag: k_own_tags @Entity, @Table 126",
+            // What is above this one is in a file that is not among these.
+            "KScooter: KScooter @Entity 129",
+            "KLegacy: k_legacy @Entity, @Table 133",
+            "KSlot: KShelf$$KSlot @Entity 140",
+        ])
+        assert mapped.notes == [unread_note(5), below_note(1)]
+    }
+}
+
+test "a class below a mapped one has no table of its own name, in whatever order the files come" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        for order in [["tables_root", "tables_below", "tables_unsure"], ["tables_below", "tables_unsure", "tables_root"]] {
+            let files: Vec<Outlined> = []
+            for file in order { files.push(java_tables(mut tools, file)?) }
+            files.push(kotlin_tables(mut tools)?)
+            let mapped = tables_of(move files)
+            let fleet: Vec<str> = []
+            for row in mapped.rows {
+                let holder = row.split(":")[0].clone()
+                let of_java: Vec<str> = ["Vehicle", "Machine", "Car", "Bike", "Truck", "Racer", "Van", "Drill", "Sure", "Alone", "Maybe"]
+                if of_java.contains(holder) {
+                    fleet.push(row.clone())
+                }
+            }
+            // `Car`, `Bike`, `Racer` and `Van` are below `Vehicle`, `Drill` below one whose name is
+            // not read, and `Sure` below one that may be mapped. `KScooter` of Kotlin is below `Vehicle`.
+            assert fleet == ["Alone: Alone @Entity 29", "Truck: trucks @Entity, @Table 14", "Vehicle: vehicles @Entity, @Table 8"]
+            assert !mapped.rows.contains("KScooter: KScooter @Entity 129")
+            assert mapped.notes == [unsure_note(1), unread_note(6), below_note(8)]
+        }
+    }
+}
+
+test "what is above a class is asked of the platform: the class first, then each type above it" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let files: Vec<Outlined> = [java_tables(mut tools, "tables_root")?, java_tables(mut tools, "tables_below")?]
+        let facts = files[1].facts.clone()
+        let outlined: Vec<Outlined> = []
+        for one in files {
+            outlined.push(Outlined { language: one.language.clone(), facts: aleph.core.outline(one.facts.clone()) })
+        }
+        let (_, assembly) = join(mut tools, [], ["app/build.gradle.kts"], move outlined)
+        let above: Vec<str> = []
+        for d in 0..facts.declarations.len() {
+            if facts.declarations[d].name != "Racer" { continue }
+            for one in tools.types_of("jvm", 1, d).own { above.push(assembly.elements[one.element].name.clone()) }
+        }
+        assert above == ["Racer", "Car", "Vehicle"]
+    }
+}

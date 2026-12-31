@@ -1,0 +1,190 @@
+/// The tables that Jakarta Persistence maps classes to, by its present name and by `javax`: the table
+/// of an `@Entity` and its secondary tables, and the join and collection tables that a field or a
+/// getter names. A table is named as the code writes it. What the database ends up calling it follows
+/// from a naming strategy, which is a setting's value, and nothing reads that.
+namespace aleph.framework.jakarta
+
+priv const MAPPING: [str; 2] = ["jakarta.persistence", "javax.persistence"]
+
+/// The most tables that one declaration is given.
+const MOST_TABLES: u64 = 16
+/// The most bytes of one part of a table's name.
+const MOST_NAME: u64 = 128
+
+priv fn is_of_a_name(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$' || c == '-'
+        || c >= 128
+}
+
+/// The name that a text writes, without the quotes that keep the database from changing it; none for a
+/// text that is no name, which may be anything, a password too, and is not kept.
+fn name_of(text: str) -> Option<str> {
+    let name = text.clone()
+    for (open, close) in [("`", "`"), ("\"", "\""), ("[", "]")] {
+        if name.len() >= 2 && name.starts_with(open) && name.ends_with(close) {
+            name = name[1..name.len() - 1].clone()
+            break
+        }
+    }
+    if name.len() == 0 || name.len() > MOST_NAME { return .None }
+    let bytes: [u8] = name
+    for c in bytes { if !is_of_a_name(c) { return .None } }
+    .Some(name)
+}
+
+/// What an annotation is given under an attribute that names something.
+priv enum Written {
+    /// Nothing, or the empty text, which is the default of each attribute read here.
+    Nothing
+    /// Something that is not read, such as a constant, or a text that is no name.
+    Unread
+    Name(str)
+}
+
+priv fn written(annotation: aleph.core.Annotation, attribute: str) -> Written {
+    for value in annotation.values {
+        if value.name != attribute { continue }
+        if value.items.len() != 1 { return .Unread }
+        let .Text(text) = value.items[0] else { return .Unread }
+        if text == "" { return .Nothing }
+        let .Some(name) = name_of(text) else { return .Unread }
+        return .Name(name)
+    }
+    if annotation.cut { .Unread } else { .Nothing }
+}
+
+/// `catalog.schema.name`, as far as the annotation says, with `…` for a part that is not read.
+priv fn qualified(annotation: aleph.core.Annotation, name: str) -> str {
+    let parts: Vec<str> = []
+    for attribute in ["catalog", "schema"] {
+        match written(annotation, attribute) {
+            .Nothing => {},
+            .Unread => parts.push(aleph.framework.routes.UNREAD.clone()),
+            .Name(part) => parts.push(part),
+        }
+    }
+    parts.push(name.clone())
+    std.text.join(parts, ".")
+}
+
+/// Adds the lead of one table of a declaration: each name once, and at most a bounded number. One
+/// without a name stands for itself, so that each is counted.
+priv fn add_table(move lead: aleph.core.Lead, mut made: Vec<str>, mut out: Vec<aleph.core.Lead>) {
+    if made.len() >= MOST_TABLES || (lead.name != "" && made.contains(lead.name)) { return }
+    made.push(lead.name.clone())
+    out.push(lead)
+}
+
+/// The name that a class has once compiled, `Outer$Inner` for one inside another: what Hibernate calls
+/// an entity that has no other name.
+priv fn compiled_name(facts: aleph.core.FileFacts, class: u64) -> str {
+    let name = facts.declarations[class].name.clone()
+    let at = class
+    while facts.declarations[at].parent is .Some(holder) {
+        if holder >= at { break }
+        name = "${facts.declarations[holder].name}$$${name}"
+        at = holder
+    }
+    name
+}
+
+/// The table that an entity is mapped to. Where no annotation names it, it is named as the entity is,
+/// and then only a class with no mapped one above it has a table of its own: whose table a class below
+/// another has, the strategy of the one at the top says.
+priv fn primary_table(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, class: u64, entity: aleph.framework.facts.Mark,
+    mut made: Vec<str>, mut out: Vec<aleph.core.Lead>,
+) {
+    // Hibernate has an annotation `@Table` of its own, which names nothing.
+    let table: Option<aleph.framework.facts.Mark> = .None
+    for mark in marks.each(class, ["Table"]) {
+        if table is .None && aleph.framework.facts.gives(facts.annotations[mark.annotation], ["name", "schema", "catalog"]) {
+            table = .Some(mark.clone())
+        }
+    }
+    let own: Written = if table is .Some(mark) { written(facts.annotations[mark.annotation], "name") } else { .Nothing }
+    let unless_above = own is .Nothing
+    let name = match own {
+        .Name(name) => name,
+        .Unread => "",
+        .Nothing => match written(facts.annotations[entity.annotation], "name") {
+            .Name(name) => name,
+            .Unread => "",
+            .Nothing => name_of(compiled_name(facts, class)) ?? "",
+        },
+    }
+    let needs: Vec<aleph.core.Need> = [entity.needed(MAPPING)]
+    let line = entity.line
+    let evidence = "@Entity"
+    if table is .Some(mark) {
+        needs.push(mark.needed(MAPPING))
+        line = mark.line
+        evidence.push(", @Table")
+        if name != "" { name = qualified(facts.annotations[mark.annotation], name) }
+    }
+    add_table(
+        aleph.core.Lead { declaration: class, kind: TABLE.clone(), name, line, evidence, needs, unless_above },
+        mut made, mut out,
+    )
+}
+
+/// The tables of a class: none but for an entity, and none for one that Hibernate reads with a query.
+priv fn class_tables(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, class: u64, mut out: Vec<aleph.core.Lead>,
+) {
+    let .Some(entity) = marks.first(class, ["Entity"]) else { return }
+    if marks.first(class, ["Subselect"]) is .Some(_) { return }
+    let made: Vec<str> = []
+    primary_table(facts, marks, class, entity, mut made, mut out)
+    for mark in marks.each(class, ["SecondaryTable"]) {
+        let annotation = facts.annotations[mark.annotation]
+        let name = if written(annotation, "name") is .Name(own) { qualified(annotation, own) } else { "" }
+        let needs: Vec<aleph.core.Need> = [entity.needed(MAPPING), mark.needed(MAPPING)]
+        add_table(
+            aleph.core.Lead {
+                declaration: class, kind: TABLE.clone(), name, line: mark.line, evidence: "@Entity, @SecondaryTable", needs,
+            },
+            mut made, mut out,
+        )
+    }
+}
+
+/// The table that a field or getter names with the annotation `by`, beside one of `relations`. One that
+/// is not named there is named by the strategy, and is not made.
+priv fn member_table(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, member: u64, by: str, relations: [str],
+    mut made: Vec<str>, mut out: Vec<aleph.core.Lead>,
+) {
+    let .Some(mark) = marks.first(member, [by.clone()]) else { return }
+    let annotation = facts.annotations[mark.annotation]
+    let name = match written(annotation, "name") {
+        .Name(own) => qualified(annotation, own),
+        .Unread => "",
+        .Nothing => return,
+    }
+    let needs: Vec<aleph.core.Need> = []
+    let evidence = ""
+    if marks.first(member, relations) is .Some(relation) {
+        needs.push(relation.needed(MAPPING))
+        evidence = "@${relation.name}, "
+    }
+    needs.push(mark.needed(MAPPING))
+    evidence.push("@$by")
+    add_table(
+        aleph.core.Lead { declaration: member, kind: TABLE.clone(), name, line: mark.line, evidence, needs },
+        mut made, mut out,
+    )
+}
+
+pub fn table_leads(facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, mut out: Vec<aleph.core.Lead>) {
+    for i in 0..facts.declarations.len() {
+        let kind = facts.declarations[i].kind
+        if kind == "java.class" || kind == "kotlin.class" {
+            class_tables(facts, marks, i, mut out)
+        } else if kind == "java.field" || kind == "java.method" || kind == "kotlin.property" {
+            let made: Vec<str> = []
+            member_table(facts, marks, i, "JoinTable", ["ManyToMany", "OneToMany", "ManyToOne", "OneToOne"], mut made, mut out)
+            member_table(facts, marks, i, "CollectionTable", ["ElementCollection"], mut made, mut out)
+        }
+    }
+}

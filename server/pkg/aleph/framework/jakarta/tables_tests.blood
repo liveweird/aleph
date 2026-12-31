@@ -1,0 +1,81 @@
+namespace aleph.framework.jakarta
+
+// What whole files give is in `pkg/aleph/plugins/tables_pipeline_tests.blood`.
+test "a name is taken as written, without the quotes around it" {
+    for (text, name) in [
+        ("orders", "orders"), ("OrderItem", "OrderItem"), ("`App`", "App"), ("\"group\"", "group"), ("[main]", "main"),
+        ("Zamówienia_2", "Zamówienia_2"), ("a$$b-c", "a$$b-c"),
+    ] {
+        assert name_of(text) == .Some(name.clone())
+    }
+}
+
+test "what is no name is not kept" {
+    for text in [
+        "", "``", "`", "[]", "two words", "sales.orders", "orders;drop", "password=hunter2", "a/b", "x@y", "'x'",
+        "`open", "shut]", "``twice``", "(select 1)", "line\nbreak", "pre:fix",
+    ] {
+        assert name_of(text) is .None
+    }
+    assert name_of("x".repeat(128)) is .Some(_) && name_of("`${"x".repeat(128)}`") is .Some(_)
+    assert name_of("x".repeat(129)) is .None
+}
+
+priv fn marked(kind: str, annotations: Vec<(str, Vec<aleph.core.AnnotationValue>)>) -> aleph.core.FileFacts {
+    let facts = aleph.core.FileFacts {
+        path: "A.java", file_kind: "java.file", declared_namespace: "p", imports: [], declarations: [], lines: 9,
+        origin: .Written, status: .Parsed,
+    }
+    facts.declarations.push(aleph.core.Declaration {
+        kind: kind.clone(), name: "C", parent: .None, line_start: 1, line_end: 9, modifiers: [], origin: .Written,
+        properties: aleph.core.Properties {},
+        signature: aleph.core.Signature { type_parameters: [], receiver: "", parameters: [], result: "" },
+    })
+    for i in 0..annotations.len() {
+        facts.types.push(aleph.core.TypeRef {
+            sort: .Named, name: [annotations[i].0.clone()], arguments: [], receiver: .None, result: .None, scope: 0,
+        })
+        facts.references.push(aleph.core.Reference {
+            source: .Some(0), scope: .None, use_as: .Type, kind: "k", type_kind: "", value_kind: "",
+            name: annotations[i].0.clone(), term: .None, type_ref: .Some(i), import: .None, line: 2 + i,
+        })
+        facts.annotations.push(aleph.core.Annotation { reference: i, values: annotations[i].1.clone() })
+    }
+    facts
+}
+
+priv fn called(name: str) -> Vec<aleph.core.AnnotationValue> {
+    [aleph.core.AnnotationValue { name: "name", items: [.Text(name.clone())] }]
+}
+
+priv fn leads(facts: aleph.core.FileFacts) -> Vec<aleph.core.Lead> {
+    let out: Vec<aleph.core.Lead> = []
+    table_leads(facts, aleph.framework.facts.Marks.of(facts), mut out)
+    out
+}
+
+test "a class is given a bounded number of tables, each name once" {
+    let annotations: Vec<(str, Vec<aleph.core.AnnotationValue>)> = [("Entity", []), ("Table", called("t0"))]
+    for i in 0..40 {
+        annotations.push(("SecondaryTable", called("t$i")))
+        annotations.push(("SecondaryTable", called("t$i")))
+    }
+    let made = leads(marked("java.class", annotations))
+    assert made.len() == MOST_TABLES
+    assert made[0].name == "t0" && made[1].name == "t1" && made[15].name == "t15"
+}
+
+test "an annotation with more than is kept may hold the name" {
+    let facts = marked("kotlin.class", [("Entity", [])])
+    facts.annotations[0].cut = true
+    let made = leads(facts)
+    assert made.len() == 1 && made[0].name == ""
+}
+
+test "only a class that says it is an entity has a table of its own" {
+    assert leads(marked("java.class", [("Table", called("a")), ("SecondaryTable", called("b"))])).len() == 0
+    assert leads(marked("java.record", [("Entity", [])])).len() == 0
+    assert leads(marked("java.class", [("JoinTable", called("a"))])).len() == 0
+    let made = leads(marked("java.field", [("JoinTable", called("a"))]))
+    assert made.len() == 1 && made[0].name == "a" && made[0].evidence == "@JoinTable" && !made[0].unless_above
+}

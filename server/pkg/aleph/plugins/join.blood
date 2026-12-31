@@ -192,13 +192,36 @@ priv fn Joined.offers_that_hold<T: Toolbox>(
     out
 }
 
+/// A lead whose annotations certainly are the ones it needs.
+priv struct Holding {
+    file: u64,
+    /// The element of its declaration.
+    at: u64,
+    lead: aleph.core.Lead,
+}
+
+/// Whether a type that the declaration of `one` takes over is among `held`, which says by element and
+/// kind where there is a lead, or may be. Every file has to be asked before this can be.
+priv fn Joined.held_above<T: Toolbox>(j: Joined, mut tools: T, one: Holding, held: std.BTreeSet<str>) -> bool {
+    let file = j.files[one.file]
+    let types = tools.types_of(j.parts[file.part].platform.clone(), file.at, one.lead.declaration)
+    for above in types.own {
+        let element = j.parts[file.part].global(j.moved, above.element)
+        if element != one.at && held.contains("$element ${one.lead.kind}") { return true }
+    }
+    false
+}
+
 /// The elements that the leads of the files come to, now that the platforms can say what the
 /// annotations mean, each in the element of its declaration. One whose annotation may mean something
-/// else is left out, and counted in the notes.
+/// else is left out, and so are one without a name and one that a type above has already; each sort is
+/// counted in a note.
 priv fn Joined.elements_of_leads<T: Toolbox>(
     j: Joined, mut tools: T, leads: [Vec<aleph.core.Lead>], mut all: aleph.core.Assembly,
 ) -> Vec<aleph.core.Element> {
-    let out: Vec<aleph.core.Element> = []
+    let holding: Vec<Holding> = []
+    // By element and kind, where a lead holds or may.
+    let held_by: std.BTreeSet<str> = std.BTreeSet.new()
     let unsure: u64 = 0
     for f in 0..leads.len() {
         let held = j.files[f]
@@ -207,15 +230,37 @@ priv fn Joined.elements_of_leads<T: Toolbox>(
         for lead in leads[f] {
             let .Some(at) = all.files[f].declarations.get_cloned(lead.declaration) else { continue }
             let holds = aleph.core.names_only(lead.evidence)
+            let may_hold = holds
             for need in lead.needs {
-                if !holds { break }
-                holds = asked.meets(mut tools, need) == .Some(true)
-                if !holds && !(asked.meaning(mut tools, need) is .Outside(_)) { unsure += 1 }
+                if !may_hold { break }
+                let met = asked.meets(mut tools, need)
+                if holds && met != .Some(true) {
+                    holds = false
+                    if !(asked.meaning(mut tools, need) is .Outside(_)) { unsure += 1 }
+                }
+                if met == .Some(false) { may_hold = false }
             }
-            if holds { out.push(aleph.core.element_of_lead(lead, all.elements[at], at)) }
+            if may_hold { let _ = held_by.insert("$at ${lead.kind}") }
+            if holds { holding.push(Holding { file: f, at, lead: lead.clone() }) }
+        }
+    }
+    let out: Vec<aleph.core.Element> = []
+    let below: u64 = 0
+    let unnamed: u64 = 0
+    for one in holding {
+        if one.lead.unless_above && j.held_above(mut tools, one, held_by) {
+            below += 1
+        } else if one.lead.name == "" {
+            unnamed += 1
+        } else {
+            out.push(aleph.core.element_of_lead(one.lead, all.elements[one.at], one.at))
         }
     }
     if unsure > 0 { all.notes.push("$unsure elements of frameworks were left out: their annotations are the repository's own, or may be") }
+    if unnamed > 0 { all.notes.push("$unnamed elements of frameworks were left out: their names are not read") }
+    if below > 0 {
+        all.notes.push("$below elements of frameworks were left out: a type above their declaration has one of the same kind, or may")
+    }
     out
 }
 

@@ -239,7 +239,9 @@ of its keys are stored, its values never. The worker leaves no core file
 
 **What an annotation is given** may hold a password too: the default of `${app.password:hunter2}`, an expression, a
 query. The owner's line: *"Names only: an endpoint's method and path, a bean or qualifier name, a settings key, a
-profile name. Never defaults, expressions, queries, or any settings value."* The readers of Java and Kotlin keep the
+profile name. Never defaults, expressions, queries, or any settings value."* On 2026-12-31 the owner added the names of
+tables: a table is an element, and of a query's text, which nothing reads yet, only the names of tables and classes in
+it may be stored. The readers of Java and Kotlin keep the
 texts in memory from the reading of a file to the end of its linking (`FileFacts.annotations`), and in no table. A
 text over 256 bytes is not copied, and what shows the facts shows no text. One function takes a placeholder apart and
 gives key names only (`framework/spring/placeholder.blood`): what follows the colon of a placeholder is passed over to
@@ -247,7 +249,10 @@ find where it closes, and nothing is read from it or kept of it. A name that no 
 written as a key is (letters of the usual scripts, digits, `.`, `-`, `_`, and no long run like a token), without what
 stands in brackets, which may be a key of a map and so a value. One function gives the path of an endpoint
 (`framework/routes/path.blood`): of `{id:[0-9]+}` and `${key:default}` it keeps what stands before the colon, and a text
-that is no path, or looks like an address or a query, it does not keep. A framework's note has the form `@Name, @Name`, and
+that is no path, or looks like an address or a query, it does not keep. One function gives the name of a table
+(`framework/jakarta/tables.blood`), for each of catalog, schema and name: letters, digits, `_`, `$` and `-`, at most 128
+bytes, without the quotes around it. Anything else is not kept, a constant is not followed, and nothing is read of
+`@Column` or `@JoinColumn`, or of Hibernate's `@SQLDelete`. A framework's note has the form `@Name, @Name`, and
 the worker drops a row whose note is anything else; an element of a framework whose evidence is anything else is not
 made. A written type leaves out texts and what the parser could not read, so that a broken annotation puts none into a
 signature. No text of an annotation reaches a table, a line of the log, an error or an answer; a test indexes a
@@ -262,6 +267,8 @@ What is left:
   `${pwd-hunter2}`, and `pwd-hunter2` is written as a key is. So is the shell's form `${PWD-hunter2}`. It is stored as
   a name that no file defines.
 - A secret written as a part of an endpoint's path (`/hook/hunter2`) is a path, and is stored as one.
+- A secret written as the name of a table, a schema, a catalog or an entity (`@Table(name = "hunter2")`) is a name, and
+  is stored as one.
 - A name that only code mentions is stored, where no settings file defines it: the owner's line names "a settings key"
   among what may be stored (a default of Claude's in `decisions.md`, which the owner may change).
 - A part of a secret that is written as a setting is written is taken for a name and stored: the line after any setting

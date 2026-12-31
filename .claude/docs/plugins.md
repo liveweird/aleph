@@ -23,7 +23,7 @@ Shipped: the platforms `jvm` and `ecma`, the languages `java` and `kotlin` on th
 JavaScript too, on the second. `appsettings`, on `jvm`, reads the settings files of Spring and Quarkus: data, not code.
 The frameworks `spring` and `microprofile` (which Quarkus reads its settings with), on `java`, `kotlin` and
 `appsettings`, tell which code reads which setting. `spring` and `jakarta`, on `java` and `kotlin`, tell which endpoints
-the code serves.
+the code serves, and `jakarta` which tables its classes are mapped to.
 Rust, and Spring as it is planned to be, exist as test data in `server/pkg/aleph/plugins`, so that the
 vocabulary is not fitted to the languages shipped.
 
@@ -379,10 +379,10 @@ what a framework puts in one. `size` counts no element of a framework, so it is 
 
 ### A framework and the numbering
 
-Frameworks derive elements (endpoints) in steps 1 and 3 of the table below, and dependencies (reads of settings,
+Frameworks derive elements (endpoints, tables) in steps 1 and 3 of the table below, and dependencies (reads of settings,
 injections) in step 7: `Toolbox.prepare` takes the elements once they are numbered, and `Toolbox.derive` is called for each file in pass 2,
 after its names are resolved. It is given the file's `FileFacts` and its resolution. What the table says of
-entities and calls is planned. All of it rests on one rule: **a platform's ids are its own**. Its resolver links by the
+beans and calls is planned. All of it rests on one rule: **a platform's ids are its own**. Its resolver links by the
 numbers it was built over, and `join` translates every link into the revision's numbers. So the numbering may move
 without any platform noticing.
 
@@ -390,10 +390,10 @@ without any platform noticing.
 
 | Step | What happens | Spring |
 |---|---|---|
-| 1. Pass 1, per file | `Toolbox.leads`: the framework reads the `FileFacts`, annotations still there, and gives a `Lead` for each element it would make: the declaration, kind, name, line, evidence, and the annotations it needs, each as written with the full names that will do | `GET /orders` on a method with `@GetMapping`, if that and the class's `@RestController` are Spring's; planned: `@Entity` |
+| 1. Pass 1, per file | `Toolbox.leads`: the framework reads the `FileFacts`, annotations still there, and gives a `Lead` for each element it would make: the declaration, kind, name, line, evidence, and the annotations it needs, each as written with the full names that will do. A lead has no name where the framework knows there is an element and cannot read what it is called, and says `unless_above` where a type above its declaration may have the element already | `GET /orders` on a method with `@GetMapping`, if that and the class's `@RestController` are Spring's; the table of a class with `@Entity`, if that is Jakarta's |
 | 1b. In the same pass | `Toolbox.offers`: the framework gives an `Offer` for each declaration that provides an object: the annotations that make it one, those that are only told of it, and its names | A class with `@Service`, a method with `@Bean` |
 | 2. Per platform | `assemble`, then `link` | |
-| 3. Elements | `join` asks the platform for the `meaning` of each name a lead needs, and makes the element only where every one is certainly the annotation meant. No file is read again | An endpoint under each handler |
+| 3. Elements | `join` asks the platform for the `meaning` of each name a lead needs, and makes the element only where every one is certainly the annotation meant and the lead has a name. For a lead that says `unless_above` it asks for the `types_of` its declaration, once every file has been asked, and makes none where one of the types above holds a lead of the same kind, or may. No file is read again | An endpoint under each handler; a table under each mapped class |
 | 3b. What is provided | `join` keeps an offer whose annotations may be the framework's, sure or not, and asks the platform for its `types_of`: the type of the class or the value, and all above it. `Toolbox.prepare` gets them all, so every provider of the repository is known before the first row is written | `@Bean Clock clock()` provides `Clock` and what `Clock` extends |
 | 4. Numbering | `Assembly.add_inside` puts each element after all that its holder contains, and `Moved` says where every other one went. `join` translates a platform's links by it | |
 | 5. `check_revision`, elements stored | | |
@@ -413,7 +413,11 @@ file, or a pair that both the code and the framework join is counted twice.
   no place for them.
 - **What it costs:** a lead is some short texts kept from pass 1 to the join, and a translated link is a binary search
   among the places where elements were put.
-- A lead whose annotation may mean something else is left out, and one note of the revision says how many were.
+- A lead whose annotation may mean something else is left out, and one note of the revision says how many were. Two
+  more notes say how many had no name, and how many a type above had already.
+- **What `unless_above` rests on.** `types_of` lists the declaration itself and each type above it that is the
+  repository's. It does not list a supertype that could be one of several, such as one of two classes of one full name
+  in two modules, and nothing says that it left one out: such an element is then made.
 - **What an annotation is given** is in `FileFacts.annotations` for Java and Kotlin: for each value its name and, per
   item, a literal text, a written name such as a constant's or an enum's, or nothing. At most 32 annotations on one
   declaration (those of a function's parameters count to the function): the ones past 32 are not told, and nothing
@@ -1354,6 +1358,46 @@ handler's said again (`frequency.blood`; the API lists the handler's commits), r
   media types, so two handlers may have endpoints of one name; routes that code puts together (`RouterFunction`,
   Ktor's `routing`), Quarkus' `@Route`, `@MessageMapping` and GraphQL.
 
+### `jakarta`: tables, shipped, on `java` and `kotlin`
+
+| Element kind | Category | Sits in |
+|---|---|---|
+| `jakarta.table` | Value | the class that maps it: `java.class`, `kotlin.class`; a join or collection table the field or getter that names it: `java.field`, `java.method`, `kotlin.property` |
+
+A table that a class is mapped to, named as the code writes it. It has a page, a key (`<class key>|@jakarta.table:<name>`)
+and the history of what holds it, and no code: no size, complexity, fan or place among the hotspots. At the level of
+declarations and above it counts for what holds it. The mapped class is no element of its own: it is counted already.
+A table that no class maps has none, and two classes mapped to one name give two elements. The annotations are those of
+`jakarta.persistence` and `javax.persistence`.
+
+| Written | Result |
+|---|---|
+| `@Entity` with `@Table(name = "orders")` | Table `orders` in the class, on the line of `@Table` |
+| `@Entity` with no `@Table`, or one without a name | Table named as the entity: a literal `@Entity(name = ..)`, else the class, `Outer$Inner` for one inside another. Only where no type above the class is mapped |
+| `schema`, `catalog` | Part of the name, `catalog.schema.name`; `…` for one that is not read |
+| A name in backticks, `\"..\"` or `[..]` | The quotes are dropped |
+| A name that is a constant, a concatenation or, in Java, a text block | No element; counted in a note |
+| A name with anything but letters, digits, `_`, `$`, `-`, or over 128 bytes | No element; counted. It may be no name |
+| `@SecondaryTable`, also repeated | One element each, in the class |
+| `@SecondaryTables({..})` | Java: each listed one is read, as a repeated one. Kotlin, where those inside are calls: not read |
+| `@JoinTable(name = ..)`, `@CollectionTable(name = ..)` | Element in the field, getter or property, also in a class that has no table |
+| A join or collection table without a name | None |
+| `@MappedSuperclass`, `@Embeddable` | No table of their own |
+| A class below a mapped one, without a table name | None; counted. Whose table it is depends on the strategy of the one at the top |
+| A class below a mapped one, with `@Table(name = ..)` | Made. In a single-table hierarchy Hibernate 7.4 refuses such a class, so no program that starts has it |
+| `@Entity` with a `@Subselect` | None |
+
+- **The evidence** names what the table rests on: `@Entity, @Table`; `@Entity` alone where no annotation names any part
+  of it; `@Entity, @SecondaryTable`; `@ManyToMany, @JoinTable`; `@ElementCollection, @CollectionTable`.
+- **A `@Table` that names nothing** is passed over, so that Hibernate's annotation of the same name beside Jakarta's
+  changes nothing. One of another framework that writes `name`, `schema` or `catalog` leaves the class with no table.
+- **Naming strategies.** Hibernate's default and Quarkus keep the written name. Spring Boot's default turns `OrderItem`
+  into `order_item`, written names included. The strategy is a setting's value, so the element is named as written, and
+  nothing is matched by name.
+- **Bounds:** at most 16 tables on one declaration. Equal names on one holder are one.
+- **Not read:** `@Inheritance`, `@Column`, `@JoinColumn`, `@MongoEntity`, Spring Data's `@Document` and its own
+  `@Table`, `orm.xml`, constants, and SQL migrations.
+
 ### `spring` and `microprofile`: reads of settings, shipped, on `java`, `kotlin` and `appsettings`
 
 One dependency kind each, `spring.reads_setting` and `microprofile.reads_setting`, both Access. The source is the field,
@@ -1518,7 +1562,6 @@ derived from.
 | Element kind | Category | Sits in |
 |---|---|---|
 | `spring.endpoint` (built, above), `.event_listener` | Callable | the handler |
-| `spring.entity` | Type | the class |
 | `spring.config_file` | File | a source set |
 | `spring.config_property` | Value | a configuration file |
 
@@ -1591,7 +1634,9 @@ Its two kinds of settings are older than `appsettings`, which reads those files:
 | Settings file | `appsettings.file`, `.key` | A file and its values | Which profile, and which file overrides which, is only in its name |
 | Settings key written twice | `appsettings.key` | Two values of one name | The later one wins when the program runs |
 | Bean of Spring or Jakarta | none | The class or the method that makes it, and dependencies on it | It is a run-time object: one class may give several |
-| Spring entity | `spring.entity` | A type under its class | The same class seen as a table; type counts must take language kinds only |
+| Mapped class of Jakarta | `jakarta.table` | A value inside its class | The class is no element of its own; a table that no class maps has none, and two classes of one table give two |
+| Single-table hierarchy | `jakarta.table` | One table for the class at the top | Which strategy a hierarchy has: a class below without a table name has none here, also where it has one of its own |
+| Naming strategy of an ORM | `jakarta.table` | The name as written | What the database calls it |
 | Conditional and library beans | `spring.injects`, `jakarta.injects` | A dependency with the condition in its note; nothing for a type from outside that only a library provides | Whether the condition holds, and what auto-configuration adds |
 | Spring and Ktor calls by name or string (`getBean`, attributes, routes) | none | An unresolved or external call | The framework plugin adds the wiring; the platform knows no framework |
 

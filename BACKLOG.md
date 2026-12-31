@@ -36,7 +36,8 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   parameter (`<T extends Order> one.ship()`) are unknown receivers.
 - [next] **Add Spring and Quarkus as framework plugins.** Injection, endpoints, configuration and persistence create
   dependencies that the code does not spell out. Each fact shows the annotation it came from. Built: which code reads
-  which setting, which endpoints it serves, and what is given which objects, by annotations. Not built: persistence.
+  which setting, which endpoints it serves, what is given which objects, and which tables Jakarta's mapped classes have,
+  by annotations. Not built of persistence: what joins the tables and what reads or writes them, and Exposed's tables.
 - [new] **Follow more ways to provide an object:** annotations of the program that carry `@Service` or the like, qualifiers
   of its own, `FactoryBean`, `@Import`, Spring's XML, type aliases of Kotlin, and the modules of Dagger and Guice.
 - [new] **Take a mapper of MapStruct as provided.** Its class is made when the program is built, so an injected mapper is
@@ -53,6 +54,15 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Read the requests a program sends** (`@FeignClient`, `@RegisterRestClient`, Spring's `@HttpExchange`), and join
   them to the endpoints of another module that serve them.
 - [new] **Show the endpoints of a repository on a page of their own**, as a tree of paths with what each leads to.
+- [new] **Say whose table a class below a mapped one has.** By reading `@Inheritance`: with one table for all
+  it is that of the class at the top, and with the other two strategies each class has its own, named or not.
+- [new] **Leave a class below one of two classes of one name without a table of its own.** The platform does not list a
+  supertype that could be one of several, so nothing tells that one above may be mapped.
+- [new] **Read `@SecondaryTables` in Kotlin,** where the tables inside are calls and no annotations.
+- [new] **Follow a constant to a table's name** (`@Table(name = Names.ORDERS)`).
+- [new] **Make the join and collection tables that are not named,** as the standard naming strategy names them.
+- [new] **Read the mappings of Spring Data for JDBC and Mongo** (`@Table`, `@Document`) and Panache's `@MongoEntity`.
+- [new] **Read mappings written in XML** (`orm.xml`).
 - [new] **Read a YAML settings file past the `\$` of Gradle's `expand`.** It is an escape YAML does not have, so the
   reading stops there; Komga's two settings files give 35 of their 67 keys.
 - [new] **Read `@project.version@` without quotes** in a YAML settings file, which Maven fills in. No value may start

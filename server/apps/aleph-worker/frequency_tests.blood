@@ -339,3 +339,28 @@ test "what a framework made of a function has the function's history, and no pla
     assert rows[2].element == 2 && rows[2].changes == 4 && rows[2].recent == 3 && rows[2].fixes == 2 && rows[2].unclear == 1
     assert rows[2].hotspot is .None && rows[2].reaching is .None && rows[2].recent_reaching is .None && rows[2].reached is .None
 }
+
+@tag("db")
+test "a table has the change counts of its class, and no rank, fan or size of its own" {
+    provide { std.sys.SystemEnv } {
+        provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(settings("t_changes_table")?) } {
+            migrated("t_changes_table")?
+            let (root, path) = fresh()?
+            for (file, message) in [("tables_history", "feat: accounts"), ("tables_history_changed", "fix: balance")] {
+                put("$path/Account.kt", std.text.from_utf8_lossy(std.sys.Fs.read("$REPLAY_CORPUS/corpus/${file}.kt")?.view_of()))?
+                saved_all(path, message)?
+            }
+            let _ = queued("repo", 10)?
+            provide { std.sys.Signals.Test, std.sys.Stdio.Null } {
+                let signals = std.sys.Signals.open([.Term])?
+                defer signals.close() ?? ()
+                assert run_next(root, Limits.standard(), signals)? is .Published
+                assert said(sql"SELECT string_agg(concat_ws(' ', k.name, e.name, c.changes, c.fixes, c.unknown, 'hotspot=' || COALESCE(c.hotspot::TEXT, '-')), ', ' ORDER BY e.id) FROM repositories r JOIN elements e ON e.revision_id = r.current_revision_id JOIN kinds k ON k.id = e.kind_id JOIN element_changes c ON c.revision_id = e.revision_id AND c.element_id = e.id WHERE k.name IN ('kotlin.class', 'jakarta.table')")? == "kotlin.class Account 1 1 0 hotspot=-, jakarta.table accounts 1 1 0 hotspot=-"
+                // The recent count is the class's too, whatever the day this runs on.
+                assert said(sql"SELECT count(DISTINCT c.recent)::TEXT FROM repositories r JOIN elements e ON e.revision_id = r.current_revision_id JOIN kinds k ON k.id = e.kind_id JOIN element_changes c ON c.revision_id = e.revision_id AND c.element_id = e.id WHERE k.name IN ('kotlin.class', 'jakarta.table')")? == "1"
+                assert said(sql"SELECT concat_ws(' ', e.category, e.evidence, e.size, 'in=' || COALESCE(e.fan_in::TEXT, '-'), 'out=' || COALESCE(e.fan_out::TEXT, '-'), 'score=' || COALESCE(e.cognitive::TEXT, '-')) FROM repositories r JOIN elements e ON e.revision_id = r.current_revision_id JOIN kinds k ON k.id = e.kind_id WHERE k.name = 'jakarta.table'")? == "VALUE @Entity, @Table 0 in=- out=- score=-"
+            }
+            sql.exec_script("DROP SCHEMA t_changes_table CASCADE")?
+        }
+    }
+}
