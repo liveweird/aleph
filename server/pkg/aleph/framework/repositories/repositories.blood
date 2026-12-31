@@ -1,7 +1,8 @@
 /// The repositories of a revision, each with the table of its entity, and the rows from the code that uses
 /// one to that table. A member that a repository takes over is written nowhere in it, so the platform links
-/// its call to the repository itself, and the name of the call says which it is. What a method that the
-/// repository declares does is told by the method's own name ([[Repositories.declared_methods]]).
+/// its call to the repository itself, and the name of the call says which it is ([[Repositories.calls]]).
+/// Where a framework makes a query of the name of a method that a repository declares, what such a method
+/// does is told by its name ([[Repositories.declared_methods]]).
 namespace aleph.framework.repositories
 
 /// What a plugin knows of the repositories of its framework.
@@ -25,7 +26,8 @@ pub struct Rules {
     pub starts_writing: Vec<str>,
     /// How the name of an annotation ends that gives a method its query, so that its name is not read.
     pub queried_by: Vec<str>,
-    /// What a class that implements a repository by hand is called: the repository's name and this.
+    /// What a class that implements a repository by hand is called: the repository's name and this. Empty
+    /// where no class does.
     pub implemented_by: str,
 }
 
@@ -96,7 +98,7 @@ pub fn Repositories.prepare(
     // The repositories that a class of each name would implement.
     let implementers: std.BTreeMap<str, Vec<u64>> = std.BTreeMap.new()
     for i in 0..elements.len() {
-        if !r.at.contains(i) { continue }
+        if r.rules.implemented_by == "" || !r.at.contains(i) { continue }
         let name = "${elements[i].name}${r.rules.implemented_by}"
         let held = implementers.remove(name) ?? []
         held.push(i)
@@ -122,17 +124,47 @@ pub fn Repositories.prepare(
     }
 }
 
-/// Adds the rows of one file, to the tables of the entities: one from each declaration that calls a member
-/// which a repository takes over, and one from each method of a repository whose name says what it does. `file` and `declarations` are the elements that the file and its
-/// declarations became.
-pub fn Repositories.derive(
-    r: Repositories, facts: aleph.core.FileFacts, file: u64, declarations: [u64],
-    resolved: aleph.core.FileResolution, mut out: aleph.core.Derived,
+/// One call of a member that a repository takes over and does not declare itself.
+pub struct Call {
+    /// The reference that names the call, in the facts of its file.
+    pub reference: u64,
+    /// The element of the declaration that writes it, or of the file.
+    pub source: u64,
+    pub line: u64,
+    pub name: str,
+    /// Whether the member changes rows by the lists, or only reads them.
+    pub changes: bool,
+    /// The table of the repository's entity; none where the entity has no table of its own.
+    pub table: Option<u64>,
+    /// How sure it is that the member is the framework's.
+    pub certainty: aleph.core.Certainty,
+}
+
+/// Adds the row of one call to the table of the repository's entity, as sure as `certainty` says, or counts
+/// it where the entity has no table of its own.
+pub fn Call.add(
+    c: Call, certainty: aleph.core.Certainty, mut reads: aleph.framework.facts.Rows,
+    mut writes: aleph.framework.facts.Rows, mut untold: u64,
 ) {
-    if r.at.len() == 0 { return }
-    let reads = aleph.framework.facts.Rows.new(r.rules.reads_kind)
-    let writes = aleph.framework.facts.Rows.new(r.rules.writes_kind)
-    let untold: u64 = 0
+    let .Some(table) = c.table else {
+        untold = untold.saturating_add(1)
+        return
+    }
+    if c.changes {
+        writes.link(c.source, table, certainty, c.line, "${c.name}()")
+    } else {
+        reads.link(c.source, table, certainty, c.line, "${c.name}()")
+    }
+}
+
+/// The calls of one file of the members that the repositories take over, those of the two lists. `file` and
+/// `declarations` are the elements that the file and its declarations became.
+pub fn Repositories.calls(
+    r: Repositories, facts: aleph.core.FileFacts, file: u64, declarations: [u64],
+    resolved: aleph.core.FileResolution,
+) -> Vec<Call> {
+    let out: Vec<Call> = []
+    if r.at.len() == 0 { return out }
     for link in resolved.links {
         // Only what the repository does not declare itself is linked to the repository.
         if link.certainty != .Container || link.reference >= facts.references.len() { continue }
@@ -144,19 +176,28 @@ pub fn Repositories.derive(
         if held.declared.contains(name) || held.inherited.contains(name) { continue }
         let changes = r.rules.writes.contains(name)
         if !changes && !r.rules.reads.contains(name) { continue }
-        if !reads.step(1) { break }
-        let .Some(table) = held.table else {
-            untold = untold.saturating_add(1)
-            continue
-        }
         let at = facts.references[reference].source
         let source = if at is .Some(d) { if d < declarations.len() { declarations[d] } else { file } } else { file }
         let line = facts.references[reference].line
-        if changes {
-            writes.link(source, table, held.certainty, line, "$name()")
-        } else {
-            reads.link(source, table, held.certainty, line, "$name()")
-        }
+        out.push(Call { reference, source, line, name, changes, table: held.table, certainty: held.certainty })
+    }
+    out
+}
+
+/// Adds the rows of one file, to the tables of the entities: one from each declaration that calls a member
+/// which a repository takes over, and one from each method of a repository whose name says what it does.
+/// `file` and `declarations` are the elements that the file and its declarations became.
+pub fn Repositories.derive(
+    r: Repositories, facts: aleph.core.FileFacts, file: u64, declarations: [u64],
+    resolved: aleph.core.FileResolution, mut out: aleph.core.Derived,
+) {
+    if r.at.len() == 0 { return }
+    let reads = aleph.framework.facts.Rows.new(r.rules.reads_kind)
+    let writes = aleph.framework.facts.Rows.new(r.rules.writes_kind)
+    let untold: u64 = 0
+    for call in r.calls(facts, file, declarations, resolved) {
+        if !reads.step(1) { break }
+        call.add(call.certainty, mut reads, mut writes, mut untold)
     }
     r.declared_methods(facts, declarations, resolved, mut reads, mut writes, mut untold)
     out.untold_names = out.untold_names.saturating_add(untold)

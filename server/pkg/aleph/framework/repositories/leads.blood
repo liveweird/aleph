@@ -1,25 +1,47 @@
-/// Which interfaces of a file are repositories: one that takes over a type of a framework whose first type
-/// argument is the entity. Nothing is told of the declaration until the platform says what the names mean.
+/// Which declarations of a file are repositories: one that takes over a type of a framework whose first type
+/// argument is the entity, or an entity that takes over a type that makes it its own repository. Nothing is
+/// told of the declaration until the platform says what the names mean.
 namespace aleph.framework.repositories
 
-/// Adds a lead of the kind for each interface of the file that takes over one of `bases`, which are full
-/// names. It says which interface it is and which type it is about, and makes no element. An argument that
-/// is a type parameter, or that has arguments of its own, names no entity.
-pub fn leads(facts: aleph.core.FileFacts, kind: str, bases: [str], mut out: Vec<aleph.core.Lead>) {
+/// Whether the kind of a declaration is one of the sorts, which are how the ids of kinds end.
+priv fn is_of(kind: str, sorts: [str]) -> bool {
+    for i in 0..sorts.len() { if kind.ends_with(sorts[i]) { return true } }
+    false
+}
+
+/// A supertype that a declaration writes and that may be one of the types asked for, as its name ends.
+priv struct Taking {
+    declaration: u64,
+    /// The supertype, by its place in `FileFacts.types`.
+    type_ref: u64,
+    line: u64,
+    /// Its last name, as the file that renames an import means it.
+    name: str,
+    /// The full names that it may be.
+    one_of: Vec<str>,
+}
+
+/// The supertypes of the declarations of the `sorts` whose name is the last part of one of `bases`. A
+/// supertype whose constructor is called where it is written is told among what constructors are handed, and
+/// is no other sort of supertype.
+priv fn taking_over(facts: aleph.core.FileFacts, bases: [str], sorts: [str]) -> Vec<Taking> {
+    let out: Vec<Taking> = []
     let renamed: std.BTreeMap<str, str> = std.BTreeMap.new()
     for import in facts.imports {
         if import.alias != "" && import.path.len() > 0 {
             renamed.insert(import.alias.clone(), import.path[import.path.len() - 1].clone())
         }
     }
-    for reference in facts.references {
-        if reference.use_as != .Supertype { continue }
-        let .Some(at) = reference.source else { continue }
-        let .Some(type_ref) = reference.type_ref else { continue }
+    let constructed: std.BTreeSet<u64> = std.BTreeSet.new()
+    for one in facts.handed { let _ = constructed.insert(one.reference) }
+    for i in 0..facts.references.len() {
+        if facts.references[i].use_as != .Supertype && !constructed.contains(i) { continue }
+        let .Some(at) = facts.references[i].source else { continue }
+        let .Some(type_ref) = facts.references[i].type_ref else { continue }
         if at >= facts.declarations.len() || type_ref >= facts.types.len() { continue }
-        if !facts.declarations[at].kind.ends_with(".interface") { continue }
+        if !is_of(facts.declarations[at].kind, sorts) { continue }
         let written = facts.types[type_ref].name.clone()
-        if written.len() == 0 || facts.types[type_ref].arguments.len() == 0 { continue }
+        if written.len() == 0 { continue }
         let last = written[written.len() - 1].clone()
         let name = if written.len() == 1 { renamed.get_cloned(last) ?? last } else { last }
         let one_of: Vec<str> = []
@@ -27,15 +49,44 @@ pub fn leads(facts: aleph.core.FileFacts, kind: str, bases: [str], mut out: Vec<
             if bases[i].ends_with(".$name") { one_of.push(bases[i].clone()) }
         }
         if one_of.len() == 0 { continue }
-        let argument = facts.types[type_ref].arguments[0]
+        out.push(Taking { declaration: at, type_ref, line: facts.references[i].line, name, one_of })
+    }
+    out
+}
+
+/// The lead of a declaration that takes over `one`, about the type that `about` writes.
+priv fn lead_of(facts: aleph.core.FileFacts, kind: str, one: Taking, about: [str]) -> aleph.core.Lead {
+    let within = facts.declarations[one.declaration].parent
+    let written = facts.types[one.type_ref].name.clone()
+    let entity: Vec<str> = []
+    for i in 0..about.len() { entity.push(about[i].clone()) }
+    aleph.core.Lead {
+        declaration: one.declaration, kind: kind.clone(), name: "", line: one.line, evidence: "${one.name}()",
+        needs: [aleph.core.Need { written, within, one_of: one.one_of.clone() }], called: .Some(.Unread),
+        about: .Some(aleph.core.Need { written: entity, within, one_of: [] }),
+    }
+}
+
+/// Adds a lead of the kind for each declaration of one of the `sorts` that takes over one of `bases`, which
+/// are full names: what can be a repository is the framework's to say. It says which declaration it is and
+/// which type it is about, and makes no element. An argument that is a type parameter, or that has arguments
+/// of its own, names no entity.
+pub fn leads(facts: aleph.core.FileFacts, kind: str, bases: [str], sorts: [str], mut out: Vec<aleph.core.Lead>) {
+    for one in taking_over(facts, bases, sorts) {
+        if facts.types[one.type_ref].arguments.len() == 0 { continue }
+        let argument = facts.types[one.type_ref].arguments[0]
         if argument >= facts.types.len() { continue }
         let entity = facts.types[argument].clone()
         if !(entity.sort is .Named) || entity.arguments.len() > 0 { continue }
-        let within = facts.declarations[at].parent
-        out.push(aleph.core.Lead {
-            declaration: at, kind: kind.clone(), name: "", line: reference.line, evidence: "$name()",
-            needs: [aleph.core.Need { written, within, one_of }], called: .Some(.Unread),
-            about: .Some(aleph.core.Need { written: entity.name.clone(), within, one_of: [] }),
-        })
+        out.push(lead_of(facts, kind, one, entity.name.view_of()))
+    }
+}
+
+/// Adds a lead of the kind for each declaration of one of the `sorts` that takes over one of `bases` and is
+/// itself the entity, as an active record is. The lead is about the declaration by its own name: whoever takes
+/// it checks that this is what the name means.
+pub fn own_leads(facts: aleph.core.FileFacts, kind: str, bases: [str], sorts: [str], mut out: Vec<aleph.core.Lead>) {
+    for one in taking_over(facts, bases, sorts) {
+        out.push(lead_of(facts, kind, one, [facts.declarations[one.declaration].name.clone()]))
     }
 }

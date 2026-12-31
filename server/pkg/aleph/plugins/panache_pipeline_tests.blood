@@ -1,0 +1,213 @@
+/// What calling the members that a repository of Panache takes over reads and writes, in samples of Java and
+/// Kotlin, from the parsers' streams to the rows: the shipped readers, the JVM platform and the frameworks.
+namespace aleph.plugins
+
+/// The entities, the repositories of both languages and what calls them, in this order or in the other.
+priv fn panache_files(mut tools: Shipped, backwards: bool) -> Vec<Outlined> needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let out: Vec<Outlined> = [
+        java_query(mut tools, "panache_entities")?, java_query(mut tools, "panache_repositories")?,
+        java_query(mut tools, "panache_calls")?, java_query(mut tools, "panache_starred")?,
+        kotlin_query(mut tools, "panache")?,
+    ]
+    if backwards { out.reverse() }
+    out
+}
+
+test "a call of what a repository of Panache takes over reads or writes the table of its entity" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        for backwards in [false, true] {
+            let found = queries_of(panache_files(mut tools, backwards)?)
+            assert found.rows == sorted([
+                // Inside the repository: a field, a bare call, on `this.`, in a function written in place,
+                // and in a method whose name says nothing of its own.
+                "later -> heroes quarkus.reads_table Exact streamAll()",
+                "first -> heroes quarkus.reads_table Exact findById()",
+                "clear -> heroes quarkus.writes_table Exact deleteAll()",
+                "each -> heroes quarkus.writes_table Exact persist()",
+                "findByName -> heroes quarkus.reads_table Exact findByIdOptional()",
+                // From outside.
+                "field -> heroes quarkus.writes_table Exact persist()",
+                "onThis -> heroes quarkus.reads_table Exact findById()",
+                "parameter -> heroes quarkus.writes_table Exact deleteById(), persistAndFlush()",
+                "parameter -> heroes quarkus.reads_table Exact findByIds()",
+                "inLambda -> heroes quarkus.writes_table Exact persist()",
+                "chained -> heroes quarkus.reads_table Exact listAll(), streamAll()",
+                "twice -> heroes quarkus.reads_table Exact listAll(), findAll()",
+                // `persist` is declared, so no call of it is told.
+                "both -> villains quarkus.reads_table Exact findAll()",
+                "declared -> villains quarkus.reads_table Exact findById()",
+                // `listAll` is declared, so no call of it is told.
+                "use -> fights quarkus.writes_table Exact deleteById()",
+                "declared -> fights quarkus.reads_table Exact findAll()",
+                // Below a class that is not known.
+                "audit -> narrations quarkus.reads_table Candidate findAll()",
+                // `findById` is that of an interface of the program.
+                "named -> heroes quarkus.reads_table Exact listAll()",
+                // Kotlin.
+                "clear -> k_heroes quarkus.writes_table Exact deleteAll()",
+                "all -> k_heroes quarkus.reads_table Exact listAll()",
+                "add -> k_heroes quarkus.writes_table Exact persist()",
+                "parameter -> k_heroes quarkus.reads_table Exact findByIdOptional()",
+                "archived -> k_heroes quarkus.reads_table Exact streamAll()",
+                "ofJava -> villains quarkus.reads_table Exact findAll()",
+            ])
+            // `Dog` is mapped and has no table of its own; `Note` is not mapped.
+            assert found.untold == 1 && found.missing == []
+        }
+    }
+}
+
+test "with no entity known there is no repository of Panache and no row" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let found = queries_of([java_query(mut tools, "panache_repositories")?, java_query(mut tools, "panache_calls")?])
+        assert found.rows == [] && found.untold == 0
+    }
+}
+
+test "a text that a member is given is a statement of its own or a part of one about the entity" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        for backwards in [false, true] {
+            let files: Vec<Outlined> = [
+                java_query(mut tools, "panache_entities")?, java_query(mut tools, "panache_repositories")?,
+                java_query(mut tools, "panache_texts")?, kotlin_query(mut tools, "panache")?,
+                kotlin_query(mut tools, "panache_texts")?,
+            ]
+            if backwards { files.reverse() }
+            let found = queries_of(move files)
+            // Those of the samples of the calls are told above.
+            let holders: Vec<str> = [
+                "noArgument", "findFragment", "listOrdered", "streamFragment", "countFragment", "listNotAStatement",
+                "listSorted", "listEmpty", "findFrom", "listSelect", "streamWith", "countFrom", "countJoined",
+                "unknownName", "refusedText", "noTable", "deleteStatement", "deleteFrom", "deleteFragment",
+                "deleteInsert", "deleteBlank", "deleteEntity", "updateStatement", "updateFrom", "updateSet",
+                "updateAssignment", "updateInsert", "updateBlank", "named", "constant", "built", "updateBuilt",
+                "local", "bothWays", "noTableOfItsOwn", "audited", "fragment", "statement", "template", "entity",
+            ]
+            let rows: Vec<str> = []
+            for row in found.rows {
+                if holders.contains(row.split(" ")[0]) { rows.push(row.clone()) }
+            }
+            let reads = "-> heroes quarkus.reads_table Exact"
+            let writes = "-> heroes quarkus.writes_table Exact"
+            assert rows == sorted([
+                "noArgument $reads count()",
+                "findFragment $reads find()", "listOrdered $reads list()", "streamFragment $reads stream()",
+                "countFragment $reads count()",
+                // `update`, `delete` and `insert` start no statement that a reading member runs.
+                "listNotAStatement $reads list(), find(), stream(), count()",
+                "listSorted $reads list()", "listEmpty $reads list()",
+                "findFrom -> villains quarkus.reads_table Exact find()",
+                "listSelect -> fights quarkus.reads_table Exact list()",
+                "listSelect -> narrations quarkus.reads_table Exact list()",
+                "streamWith -> fights quarkus.reads_table Exact stream()",
+                "streamWith -> villains quarkus.reads_table Exact stream()",
+                "countFrom -> villains quarkus.reads_table Exact count()",
+                "countJoined -> narrations quarkus.reads_table Exact count()",
+                // `unknownName` has a name that no table has, `refusedText` and `noTable` nothing.
+                "deleteStatement -> villains quarkus.writes_table Exact delete()",
+                // Panache puts `delete` before `from`.
+                "deleteFrom -> fights quarkus.writes_table Exact delete()",
+                "deleteFrom -> narrations quarkus.reads_table Exact delete()",
+                // `insert` and `with` start no statement that `delete` runs.
+                "deleteFragment $writes delete()", "deleteInsert $writes delete()", "deleteBlank $writes delete()",
+                "deleteEntity -> heroes quarkus.writes_table Candidate delete()",
+                "updateStatement -> villains quarkus.writes_table Exact update()",
+                // `updateFrom`, `updateBlank` and `named` have no row.
+                "updateSet $writes update()", "updateAssignment $writes update()", "updateInsert $writes update()",
+                "constant -> heroes quarkus.reads_table Candidate find()",
+                "built -> heroes quarkus.reads_table Candidate list()",
+                "updateBuilt -> heroes quarkus.writes_table Candidate update()",
+                // The text that a local is declared with.
+                "local -> villains quarkus.reads_table Exact list()",
+                // A statement and a member in one declaration are one row.
+                "bothWays $reads list(), listAll()",
+                // The entity of the repository has no table of its own, and the statement names another.
+                "noTableOfItsOwn -> villains quarkus.reads_table Exact list()",
+                // Below a class that is not known.
+                "audited -> fights quarkus.reads_table Candidate list()",
+                // Kotlin.
+                "fragment -> k_heroes quarkus.reads_table Exact find()",
+                "statement -> villains quarkus.reads_table Exact list()",
+                "template -> k_heroes quarkus.writes_table Candidate delete()",
+                "entity -> k_heroes quarkus.writes_table Candidate delete()",
+            ])
+            assert found.missing == ["unknownName Ghost quarkus.reads_table"]
+            // `noTable`, `noTableOfItsOwn`, and that of the sample of the calls.
+            assert found.untold == 2
+        }
+    }
+}
+
+test "the types of Kotlin and of Hibernate Reactive make repositories too, and an entity is its own" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        for backwards in [false, true] {
+            let files: Vec<Outlined> = [
+                java_query(mut tools, "panache_entities")?, java_query(mut tools, "panache_records")?,
+                java_query(mut tools, "panache_reactive")?, kotlin_query(mut tools, "panache_types")?,
+            ]
+            if backwards { files.reverse() }
+            let found = queries_of(move files)
+            assert found.rows == sorted([
+                "won -> battles quarkus.reads_table Exact list()",
+                "keep -> battles quarkus.writes_table Exact persist()",
+                "drop -> battles quarkus.writes_table Exact delete()",
+                "byId -> arenas quarkus.reads_table Exact findById()",
+                "byFragment -> battles quarkus.reads_table Exact find()",
+                "onInstance -> battles quarkus.writes_table Exact persist(), delete()",
+                "counted -> battles quarkus.reads_table Exact count()",
+                "purge -> battles quarkus.writes_table Exact delete()",
+                "statement -> arenas quarkus.writes_table Exact update()",
+                "removed -> battles quarkus.writes_table Exact deleteById()",
+                "handed -> arenas quarkus.writes_table Candidate persist()",
+                "audited -> crowds quarkus.reads_table Candidate listAll()",
+                // `declared` and `untold` have no row: a method of the entity's own, a class below an entity,
+                // one that is not mapped and a document of Mongo.
+                "read -> r_heroes quarkus.reads_table Exact listAll(), findById()",
+                "write -> r_heroes quarkus.writes_table Exact persist(), delete()",
+                // Kotlin. No call of a companion is told.
+                "drop -> k_villains quarkus.writes_table Exact delete()",
+                "save -> k_villains quarkus.writes_table Exact persist()",
+                "all -> k_villains quarkus.reads_table Exact listAll()",
+                "archived -> k_villains quarkus.writes_table Exact deleteAll()",
+            ])
+            assert found.untold == 0 && found.missing == []
+        }
+    }
+}
+
+test "forms of a call that are less plain: inner classes, imports, many arguments, named ones and overrides" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        for backwards in [false, true] {
+            let files: Vec<Outlined> = [
+                java_query(mut tools, "panache_forms")?, java_query(mut tools, "panache_imported")?,
+                kotlin_query(mut tools, "panache_forms")?,
+            ]
+            if backwards { files.reverse() }
+            let found = queries_of(move files)
+            assert found.rows == sorted([
+                "innerBare -> sagas quarkus.reads_table Exact find()",
+                "two -> sagas quarkus.writes_table Exact persist()",
+                "streamed -> sagas quarkus.writes_table Exact persist()",
+                // The static `persist` of an entity takes anything.
+                "many -> epics quarkus.writes_table Candidate persist()",
+                // `byBelow` has none: the class below the repository declares the name.
+                "byWritten -> sagas quarkus.writes_table Exact deleteAll()",
+                // Its neighbour `imported` calls a name that the file imports.
+                "notImported -> sagas quarkus.reads_table Exact findById()",
+                // Kotlin. The text that is passed by name, `from Epic`, is not read.
+                "byName -> k_sagas quarkus.reads_table Candidate find()",
+                "byPlace -> epics quarkus.reads_table Exact list()",
+                // None for `anonymousBare`, whose class is below one from outside, for `imported`, which the
+                // platform takes for the import, or for the two overrides of `persist`.
+            ])
+            assert found.untold == 0 && found.missing == []
+        }
+    }
+}

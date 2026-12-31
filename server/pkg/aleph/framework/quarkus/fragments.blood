@@ -1,0 +1,79 @@
+/// What the first argument of a member of a repository of Panache says, where it takes a text. Panache makes
+/// a statement of JPQL of it, by the member and by the first word: the text is the statement, a part of one
+/// about the repository's own entity, or the name of a query written elsewhere. As Quarkus 3.40 reads it.
+/// A text may hold a secret, and none leaves this file but to be read for the names of a whole statement.
+namespace aleph.framework.quarkus
+
+/// What a first argument says.
+enum Said {
+    /// A whole statement of JPQL, as Panache runs it: it names what it reads and what it writes.
+    Statement(str)
+    /// A part of a statement about the entity of the repository, or nothing that narrows it.
+    Entity
+    /// No row: the name of a query, or a text whose statement is not told.
+    Nothing
+}
+
+/// The members whose first argument may be a text: those that read, `delete` and `update`.
+const READING_WITH_TEXT: [str; 4] = ["find", "list", "stream", "count"]
+const DELETING: str = "delete"
+const UPDATING: str = "update"
+
+/// Whether a member of the name may be given a text.
+fn takes_text(member: str) -> bool {
+    for one in READING_WITH_TEXT { if one == member { return true } }
+    member == DELETING || member == UPDATING
+}
+
+/// The names of the calls whose first argument is read, for the manifest.
+fn asked_query_calls() -> Vec<str> {
+    let out: Vec<str> = []
+    for call in READING_WITH_TEXT { out.push(call.clone()) }
+    out.push(DELETING.clone())
+    out.push(UPDATING.clone())
+    out
+}
+
+/// Whether Java's `trim` takes the byte for white space.
+priv fn is_blank(byte: u8) -> bool { byte <= ' ' }
+
+/// The word that starts at `start`, in lower case, where white space follows it: empty for a text of one word,
+/// so that `from` alone, `from(a)` and `fromDate` are no `from`.
+priv fn first_word(bytes: [u8], start: u64) -> str {
+    let end = start
+    // No word that is looked for has more than six letters, so no more of the text is copied than one over.
+    while end < bytes.len() && !is_blank(bytes[end]) && end - start <= 6 { end += 1 }
+    if end >= bytes.len() || !is_blank(bytes[end]) { return "" }
+    let word: Vec<u8> = []
+    for i in start..end {
+        let byte = bytes[i]
+        word.push(if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte })
+    }
+    std.text.from_utf8_lossy(word.view_of())
+}
+
+/// What the text says to the member, one of [[asked_query_calls]].
+fn said(member: str, text: str) -> Said {
+    let bytes: [u8] = text
+    let start: u64 = 0
+    while start < bytes.len() && is_blank(bytes[start]) { start += 1 }
+    // `#name` is a query that is written elsewhere.
+    if start < bytes.len() && bytes[start] == '#' { return .Nothing }
+    // An update with nothing to set is refused, and the others act on every row of the entity.
+    if start == bytes.len() { return if member == UPDATING { .Nothing } else { .Entity } }
+    let word = first_word(bytes, start)
+    if member == DELETING {
+        if word == "delete" { return .Statement(text.clone()) }
+        // Panache puts `delete` before it, so what it names is written.
+        if word == "from" { return .Statement("delete $text") }
+        return .Entity
+    }
+    if member == UPDATING {
+        if word == "update" { return .Statement(text.clone()) }
+        // Panache makes another word of `from`; rare, and not told.
+        if word == "from" { return .Nothing }
+        return .Entity
+    }
+    if word == "from" || word == "select" || word == "with" { return .Statement(text.clone()) }
+    .Entity
+}

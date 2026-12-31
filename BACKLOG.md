@@ -39,13 +39,16 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   which setting, which endpoints it serves, what is given which objects, which tables Jakarta's mapped classes have and
   which relations join them, by annotations, which tables the objects of Exposed declare, which columns refer from
   one to another, which code reads and writes them by statements, which tables the queries written as text for
-  Jakarta, Spring and JDBC read and write, and which code reads and writes them through a repository of Spring Data.
-  Not built of persistence: what does so through a repository of Panache, or through `find` and `persist` of an
-  `EntityManager`.
+  Jakarta, Spring and JDBC read and write, and which code reads and writes them through a repository of Spring Data
+  or through Panache. Not built of persistence: what does so through `find` and `persist` of an `EntityManager`.
 - [new] **Link more Kotlin calls of inherited members.** `repository.save(x)` is not linked where any interface of the
   program declares `save`, in case the value turns out to be more than it is written as. A tested or cast name is
   doubted already, so the rule may be stricter than it needs to be. It hid 169 of 1,067 rows of repositories in
   made programs, and concerns every Kotlin call.
+- [new] **Link bare Kotlin calls of inherited members** (`find("name", n)` inside a repository of Panache), and calls on
+  the name of a Kotlin entity (`Hero.findById(1)`, `PanacheCompanion`). Java's bare calls are linked. It is likely the
+  commonest form of Panache in Kotlin.
+- [new] **Know the types of Panache where their whole package is imported** (`import io.quarkus.hibernate.orm.panache.*`).
 - [new] **Follow a repository through an interface of the program** between it and Spring's (`BaseRepository<T>`), and
   tables that a method's name reaches by a property (`findByOwner_Name`).
 - [new] **Follow `find`, `persist`, `merge` and `remove` of an `EntityManager`:** at least 58 calls in the main code of

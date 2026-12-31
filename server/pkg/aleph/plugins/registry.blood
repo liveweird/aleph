@@ -8,7 +8,7 @@ pub fn all() -> Vec<aleph.core.Plugin> {
         aleph.lang.jvm.manifest(), aleph.lang.ecma.manifest(), aleph.lang.java.manifest(), aleph.lang.kotlin.manifest(),
         aleph.lang.typescript.manifest(), aleph.lang.appsettings.manifest(), aleph.framework.spring.manifest(),
         aleph.framework.microprofile.manifest(), aleph.framework.jakarta.manifest(), aleph.framework.exposed.manifest(),
-        aleph.framework.jdbc.manifest(),
+        aleph.framework.jdbc.manifest(), aleph.framework.quarkus.manifest(),
     ]
 }
 
@@ -19,7 +19,7 @@ priv enum Language { Java, Kotlin, TypeScript, AppSettings }
 
 /// The frameworks there is code for, in the same way.
 @derive(Eq, Show, Copy)
-priv enum Framework { Spring, MicroProfile, Jakarta, Exposed, Jdbc }
+priv enum Framework { Spring, MicroProfile, Jakarta, Exposed, Jdbc, Quarkus }
 
 priv fn framework_of(id: str) -> Option<Framework> {
     if id == "spring" { return .Some(.Spring) }
@@ -27,6 +27,7 @@ priv fn framework_of(id: str) -> Option<Framework> {
     if id == "jakarta" { return .Some(.Jakarta) }
     if id == "exposed" { return .Some(.Exposed) }
     if id == "jdbc" { return .Some(.Jdbc) }
+    if id == "quarkus" { return .Some(.Quarkus) }
     .None
 }
 
@@ -86,6 +87,7 @@ pub struct Shipped {
     priv exposed_statements: aleph.framework.exposed.Statements,
     priv spring_queries: aleph.framework.spring.Queries,
     priv spring_repositories: aleph.framework.repositories.Repositories,
+    priv panache: aleph.framework.quarkus.Panache,
     priv jakarta_queries: aleph.framework.queries.Runs,
     priv jdbc_queries: aleph.framework.queries.Runs,
     /// The tables of the revision and the mapped classes, which every query is looked up in.
@@ -114,6 +116,7 @@ pub fn Shipped.new() -> Shipped {
         spring_repositories: aleph.framework.spring.repositories(
             aleph.framework.spring.READS, aleph.framework.spring.WRITES,
         ),
+        panache: aleph.framework.quarkus.Panache.new(aleph.framework.quarkus.READS, aleph.framework.quarkus.WRITES),
         jakarta_queries: aleph.framework.jakarta.query_runs(),
         jdbc_queries: aleph.framework.jdbc.query_runs(),
         catalog: aleph.framework.queries.Catalog.new([], []),
@@ -270,7 +273,9 @@ impl Toolbox for Shipped {
         let annotated = facts.annotations.len() > 0
         // A repository may carry no annotation: what it takes over is all that shows it.
         let takes_over = for reference in facts.references { if reference.use_as == .Supertype { break true } } else { false }
-        if !annotated && !takes_over && facts.handed.len() == 0 { return out }
+        // A supertype whose constructor is called is told among what constructors are handed.
+        let constructs = facts.handed.len() > 0
+        if !annotated && !takes_over && !constructs { return out }
         let marks = aleph.framework.facts.Marks.of(facts)
         for p in all() {
             let .Some(known) = framework_of(p.id) else { continue }
@@ -285,6 +290,9 @@ impl Toolbox for Shipped {
                     aleph.framework.jakarta.entity_leads(facts, marks, mut out)
                 },
                 .Exposed => aleph.framework.exposed.table_leads(facts, mut out),
+                .Quarkus => if takes_over || constructs {
+                    aleph.framework.quarkus.repository_leads(facts, mut out)
+                },
                 .MicroProfile | .Jdbc => {},
             }
         }
@@ -300,7 +308,7 @@ impl Toolbox for Shipped {
             match known {
                 .Spring => aleph.framework.wiring.offers_of(facts, marks, aleph.framework.spring.injection(), mut out),
                 .Jakarta => aleph.framework.wiring.offers_of(facts, marks, aleph.framework.jakarta.injection(), mut out),
-                .MicroProfile | .Exposed | .Jdbc => {},
+                .MicroProfile | .Exposed | .Jdbc | .Quarkus => {},
             }
         }
         aleph.framework.wiring.rivals_of(facts, mut out)
@@ -440,6 +448,7 @@ impl Toolbox for Shipped {
                     t.exposed_statements.prepare(elements)
                 },
                 .Jdbc => t.jdbc_queries.prepare(),
+                .Quarkus => t.panache.prepare(t.catalog, elements, called),
             }
         }
     }
@@ -469,6 +478,7 @@ impl Toolbox for Shipped {
                     t.exposed_statements.derive(t.exposed, facts, file, declarations, resolved, added, first, mut out)
                 },
                 .Jdbc => t.jdbc_queries.derive(t.catalog, facts, file, declarations, resolved, added, first, [], mut out),
+                .Quarkus => t.panache.derive(t.catalog, facts, file, declarations, resolved, mut out),
             }
         }
         out
