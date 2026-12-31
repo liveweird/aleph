@@ -5,6 +5,9 @@ which case the owner may still change it. A reversed decision stays, marked as r
 
 | Date | Decision | Why | By |
 |---|---|---|---|
+| 2026-12-31 | Blood goes from 0.0.23 to 0.0.28, in a pull request of its own. | Every release breaks something, so the cost of waiting grows. | Owner |
+| 2026-12-31 | The database connection keeps Blood's own cryptography and TLS (`crypto.Unaudited`, `tls.Unaudited`), chosen once in `aleph.store.PgSecurity`. | It is what 0.0.23 did without asking. AWS-LC, which 0.0.28 offers, brings native code into both programs and is a decision of its own. | Claude, a default the owner may change |
+| 2026-12-31 | `aleph-api health` runs with `tls.Disabled`. | It asks the API beside it in plain text, so an attempt at TLS would be a fault. | Claude |
 | 2026-12-30 | A bean is not an element. What provides an object is the class or the method that makes it, and an injection is a dependency with the annotations in its note. | The class is counted already, and a page of its own would say the same again. (Question 4 of the plan for Spring and Quarkus.) | Owner |
 | 2026-12-30 | An injection is exact where the type asked for is the repository's and exactly one declaration can provide it. Conditions and profiles go into the note and do not lower it. Several providers are each possible, and so is one for a type from outside. | A program that starts has found something, and one declaration alone can be it. (Question 6 of the plan.) | Owner |
 | 2026-12-30 | The kind of an injection follows the annotation that asks (`spring.injects`, `jakarta.injects`), and providers of both frameworks are looked up together. | Spring reads `@Inject` too, and a repository may hold programs of both. | Claude, a default the owner may change |

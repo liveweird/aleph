@@ -23,7 +23,7 @@ pub fn main() fails { std.sys.IoError, sql.Error, http.RouteConflict, std.os.Err
         if (std.sys.Env.arg(0) ?? "") == "health" { return health()? }
         if (std.sys.Env.arg(0) ?? "") == "query" {
             match query_request()? {
-                .Ok(request) => provide { sql.pg.Open(request.database) } { print_query_answer(request.asked, request.text)? },
+                .Ok(request) => provide { aleph.store.PgSecurity, sql.pg.Open(request.database) } { print_query_answer(request.asked, request.text)? },
                 .Err(problem) => refuse([problem])?,
             }
             return
@@ -35,7 +35,7 @@ pub fn main() fails { std.sys.IoError, sql.Error, http.RouteConflict, std.os.Err
             .Bad(found) => refuse(found)?,
             .Ok(config) => {
                 std.sys.Stdio.eprintln(banner(plugins))
-                provide { std.tasks.PoolTasks, sql.pg.Open(config.database), AuditLog, AlephApp(std.time.seconds(REQUEST_SECONDS), config.web_dir.clone(), route_table(), config.auth, config.allowed_hosts.clone()) } {
+                provide { std.tasks.PoolTasks, aleph.store.PgSecurity, sql.pg.Open(config.database), AuditLog, AlephApp(std.time.seconds(REQUEST_SECONDS), config.web_dir.clone(), route_table(), config.auth, config.allowed_hosts.clone()) } {
                     serve(config)?
                 }
             },
@@ -47,7 +47,7 @@ priv fn health() needs { std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, 
     let .Some(port) = http_port() else { return refuse(["ALEPH_HTTP_PORT must be a number from 1 to 65535"])? }
     // The client refuses plain HTTP and local addresses unless told otherwise. This one asks nobody else.
     let local = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
-    provide { http.LiteralLookup, http.ClientFetch(local) } {
+    provide { http.LiteralLookup, tls.Disabled, http.ClientFetch(local) } {
         if is_ready(port) { return }
     }
     std.sys.Stdio.eprintln("level=error check=health ready=false")

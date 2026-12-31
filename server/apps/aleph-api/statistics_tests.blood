@@ -244,7 +244,7 @@ test "the reads of a revision stay quick and whole without its statistics and wi
     let first: i64 = 0
     let second: i64 = 0
     let token = ""
-    provide { std.sys.Host, sql.pg.Open(loading) } {
+    provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(loading) } {
         fresh_schema("t_statistics")?
         // Nothing but this test may take statistics.
         for table in ["elements", "element_changes", "element_measures", "dependencies", "dependency_rollups", "unresolved_references"] {
@@ -262,37 +262,37 @@ test "the reads of a revision stay quick and whole without its statistics and wi
     let stale = Answers { failed: "", bodies: [] }
     // Statistics have never been taken.
     let .Some(reading) = limited(schema, millis, "") else { assert false; return }
-    provide { std.sys.Host, sql.pg.Open(reading), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(30), .None, route_table(), AuthPolicy {}, []) } {
+    provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(reading), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(30), .None, route_table(), AuthPolicy {}, []) } {
         never = large_reads(first, token)
     }
     // They were taken before the second revision was loaded.
-    provide { std.sys.Host, sql.pg.Open(loading) } {
+    provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(loading) } {
         sql.exec_script(analyze)?
         seed_large(second)?
         millis = patient_millis(READ_MILLIS)?
     }
     let .Some(reading) = limited(schema, millis, "") else { assert false; return }
-    provide { std.sys.Host, sql.pg.Open(reading), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(30), .None, route_table(), AuthPolicy {}, []) } {
+    provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(reading), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(30), .None, route_table(), AuthPolicy {}, []) } {
         stale = large_reads(second, token)
     }
-    provide { std.sys.Host, sql.pg.Open(loading) } {
+    provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(loading) } {
         sql.exec_script(analyze)?
         millis = patient_millis(READ_MILLIS)?
     }
     let .Some(reading) = limited(schema, millis, "") else { assert false; return }
-    provide { std.sys.Host, sql.pg.Open(reading), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(30), .None, route_table(), AuthPolicy {}, []) } {
+    provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(reading), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(30), .None, route_table(), AuthPolicy {}, []) } {
         let known = large_reads(first, token)
         assert known.failed == ""
         assert never.failed == ""
         assert differing(first, never, known) == ""
     }
     // Too little memory to hash a list of a few thousand ids, as a far larger revision has with more.
-    provide { std.sys.Host, sql.pg.Open(loading) } { millis = patient_millis(READ_MILLIS)? }
+    provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(loading) } { millis = patient_millis(READ_MILLIS)? }
     let .Some(cramped) = limited(schema, millis, " -c work_mem=64kB") else { assert false; return }
-    provide { std.sys.Host, sql.pg.Open(cramped) } {
+    provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(cramped) } {
         assert sql"SELECT current_setting('statement_timeout')::interval = make_interval(secs => ${millis} / 1000.0)".scalar<bool>()?
     }
-    provide { std.sys.Host, sql.pg.Open(cramped), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(30), .None, route_table(), AuthPolicy {}, []) } {
+    provide { std.sys.Host, aleph.store.PgSecurity, sql.pg.Open(cramped), std.tasks.PoolTasks, AuditMemory, AlephApp(std.time.seconds(30), .None, route_table(), AuthPolicy {}, []) } {
         let little = large_reads(second, token)
         assert little.failed == ""
         assert stale.failed == ""

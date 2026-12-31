@@ -310,17 +310,19 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 
 ## Operation
 
-- [new] **Upgrade Blood from 0.0.23 to 0.0.28,** in a pull request of its own; the owner asked for it on 2026-12-31, as the
-  next piece of work. Follow `blood.md` "Upgrading". 0.0.27 has packages declare TLS and cryptography, which reaches
-  passwords, sessions and the database connection. Afterwards the facts in `blood.md` have to be measured again, and the
-  ten test projects must give the same rows, in no more time or memory.
+- [new] **Pin the Blood compiler by its hash.** The installer checks the archive against a list from the same release, so a
+  release that is replaced upstream would install another compiler unnoticed. The packages are pinned. In the same step:
+  let a gate check the installer's hash that `blood.md` names, and run the gates with `--locked`.
+- [new] **Test what the HTTP server refuses by itself** (400, 413, 414, 431), so that an upgrade cannot change it unnoticed.
+- [new] **Say in `security.md` how the database connection is protected.** Without `sslmode` in `DATABASE_URL` it falls back
+  to plain text, which matters only for a database on another machine.
+- [new] **Decide whether to take cryptography from AWS-LC** (`crypto.awslc`, `tls.awslc`, since Blood 0.0.28) in place of
+  Blood's own, which is unaudited. It also computes Argon2. It is native code in both programs, downloaded when they are
+  built, and its Blood binding is unaudited too.
 - [new] **Let the test of reads without statistics give queries and pictures more time on a slow machine.** They run
   under the API's fixed limits (600 ms for a picture's edges), so a machine several times slower may still fail there.
 - [new] **Keep the tests that hash passwords or read many rows from failing on a busy machine.** Two tests tagged `db` (the
   password change and the reads without statistics) ran into their time limits while other gates ran beside them.
-- [new] **Say which statement failed in the database test of queries and the log.** 'a query writes no audit event, and
-  no line of the log holds a word of it' failed once in CI on 2026-12-30 with `sql.Error` tag 1 and passed in five runs
-  after it, probably a wait for a lock beyond 2 s.
 - [new] **Test the parser on arm64 in CI.** The C library makes other calls there, and Ubuntu 26.04 broke the parser on arm64 only.
   CI runs on x86-64, so just the image build on a developer's machine sees it.
 - [new] **Bound the work on one file in the worker.** A job checks the clock and listens for a stop between files only
