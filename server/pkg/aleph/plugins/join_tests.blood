@@ -380,3 +380,83 @@ test "a file in a language nobody declares has no element, and a revision may ha
     let (_, empty) = join(mut tools, [], [], [])
     assert empty.elements.len() == 0 && empty.files.len() == 0
 }
+
+/// The declaration of the file with the name.
+priv fn declared(file: aleph.core.FileFacts, name: str) -> u64 {
+    for d in 0..file.declarations.len() {
+        if file.declarations[d].name == name { return d }
+    }
+    assert false
+    0
+}
+
+/// A lead that calls the declaration and is about the type written so.
+priv fn about_lead(declaration: u64, written: str) -> aleph.core.Lead {
+    let parts: Vec<str> = []
+    for part in written.split(".") { parts.push(part.clone()) }
+    aleph.core.Lead {
+        declaration, kind: "toy.keeper", name: "", line: 1, evidence: "@Keeper", needs: [], called: .Some(.Unread),
+        about: .Some(aleph.core.Need { written: parts, within: .None, one_of: [] }),
+    }
+}
+
+test "a lead that is about a type is told which element that is, in either order of the files" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        // Two files of one package: what one declares, the other can name.
+        for named_first in [false, true] {
+            let named = java_query(mut tools, "queries_jakarta")?
+            let naming = java_query(mut tools, "queries_spring")?
+            // An element of a framework early in the first file moves all that follows it.
+            let door = aleph.core.Lead {
+                declaration: declared(named.facts, "EntityQueries"), kind: "spring.endpoint", name: "GET /", line: 1,
+                evidence: "@Door", needs: [],
+            }
+            let here: Vec<aleph.core.Lead> = [
+                door, about_lead(declared(named.facts, "Reporting"), "Store"),
+                // A type from outside, and a name that nothing has.
+                about_lead(declared(named.facts, "Reports"), "EntityManager"),
+                about_lead(declared(named.facts, "UnknownReceiver"), "T"),
+            ]
+            let there: Vec<aleph.core.Lead> = [
+                about_lead(declared(naming.facts, "OrderRepository"), "Reporting"),
+                about_lead(declared(naming.facts, "Templates"), "shop.queries.use.OwnStore"),
+                // A class of another package that is not seen from here.
+                about_lead(declared(naming.facts, "OwnDao"), "shop.queries.Order"),
+            ]
+            let files: Vec<Outlined> = [
+                Outlined { language: "java", facts: aleph.core.outline(named.facts.clone()), leads: here },
+                Outlined { language: "java", facts: aleph.core.outline(naming.facts.clone()), leads: there },
+            ]
+            if !named_first { files.reverse() }
+            let (joined, assembly) = join(mut tools, [], ["app/build.gradle.kts"], move files)
+            let elements = assembly.elements.view_of()
+            let rows: Vec<str> = []
+            for one in joined.called {
+                let about = if one.about is .Some(i) { elements[i].qualified_name.clone() } else { "-" }
+                rows.push("${elements[one.element].name} $about [${std.text.join(one.outside, " ")}]")
+            }
+            rows.sort()
+            assert rows == sorted([
+                "Reporting shop.queries.use.Store [jakarta.persistence.EntityManager]",
+                "Reports - []", "UnknownReceiver - []",
+                "OrderRepository shop.queries.use.Reporting []",
+                "Templates shop.queries.use.OwnStore []",
+                "OwnDao - [org.springframework.jdbc.core.JdbcTemplate]",
+            ])
+        }
+    }
+}
+
+test "a lead that is about nothing tells of no type" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let classes = java_query(mut tools, "queries_entities")?
+        let files: Vec<Outlined> = [Outlined {
+            language: "java", facts: aleph.core.outline(classes.facts.clone()), leads: tools.leads(classes.facts),
+        }]
+        let (joined, _) = join(mut tools, [], ["app/build.gradle.kts"], move files)
+        assert joined.called.len() > 0
+        for one in joined.called { assert one.about is .None && one.outside.len() == 0 }
+    }
+}
