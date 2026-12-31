@@ -102,3 +102,50 @@ test "a method that a repository declares reads or writes as its name says, wher
         }
     }
 }
+
+test "a method is not read by its name where an annotation or a type of the program may say otherwise" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        for backwards in [false, true] {
+            let files: Vec<Outlined> = [
+                java_query(mut tools, "repositories_entities")?, java_query(mut tools, "repository_names")?,
+                java_query(mut tools, "repository_program")?, kotlin_query(mut tools, "repository_names")?,
+                kotlin_query(mut tools, "repository_program")?,
+            ]
+            if backwards { files.reverse() }
+            let found = queries_of(move files)
+            let rows: Vec<str> = []
+            for row in found.rows {
+                // Those of the other two samples are told above.
+                for holder in ["findByLatest ", "findByUnknown ", "findByAll ", "findByMost ", "findByStatus ",
+                    "findByOwner ", "fragment ", "twice "] {
+                    if row.starts_with(holder) { rows.push(row.clone()) }
+                }
+                if row.contains("-> audits") && row.starts_with("findAll ") { rows.push(row.clone()) }
+                if row.contains("-> apps") && row.starts_with("findByName ") { rows.push(row.clone()) }
+                if row.contains("-> items") && row.contains("Candidate") { rows.push(row.clone()) }
+                if row.starts_with("findByActor -> audits") { rows.push(row.clone()) }
+                if row.starts_with("findByTitle -> k_badges") { rows.push(row.clone()) }
+            }
+            assert rows == sorted([
+                // `findByLatest`, `findByUnknown` and `findByAll` have no row, in either language.
+                "findAll -> audits spring.reads_table Exact JpaRepository()",
+                "findByMost -> audits spring.reads_table Exact JpaRepository()",
+                // That of the other sample, and that of this one.
+                "findByActor -> audits spring.reads_table Exact Repository()",
+                "findByActor -> audits spring.reads_table Candidate JpaRepository()",
+                "findByActor -> audits spring.reads_table Exact JpaRepository()",
+                // Not all above these two was followed.
+                "findByName -> apps spring.reads_table Candidate JpaRepository()",
+                "findByName -> items spring.reads_table Candidate JpaRepository()",
+                "twice -> apps spring.reads_table Candidate findAll()",
+                // What the fragment declares, `findByStatus` and `deleteAll`, is told by no row.
+                "findByOwner -> apps spring.reads_table Exact JpaRepository()",
+                "fragment -> apps spring.reads_table Exact count()",
+                // Kotlin, of both samples.
+                "findByTitle -> k_badges spring.reads_table Exact JpaRepository()",
+                "findByTitle -> k_badges spring.reads_table Exact JpaRepository()",
+            ])
+        }
+    }
+}

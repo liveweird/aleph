@@ -32,10 +32,13 @@ pub struct Rules {
 struct Held {
     /// The table of the entity; none where the entity has no table of its own.
     table: Option<u64>,
-    /// Likely where the repository takes over a type that is not known.
+    /// Likely where the repository takes over a type that is not known, or one that was not followed.
     certainty: aleph.core.Certainty,
     /// The names of what the repository declares itself.
     declared: std.BTreeSet<str>,
+    /// The names of what the program's own types above it declare: code of the program may be what a
+    /// member of such a name runs, so no row is told by the name.
+    inherited: std.BTreeSet<str>,
     /// The name of the type that the entity is told to, as the evidence of the rows of its methods.
     base: str,
     /// Whether a class of the repository's name may be what its methods run.
@@ -57,6 +60,8 @@ pub fn Repositories.prepare(
     called: [aleph.core.Called],
 ) {
     r.at = std.BTreeMap.new()
+    // By a type of the program, the repositories below it.
+    let below: std.BTreeMap<u64, Vec<u64>> = std.BTreeMap.new()
     for one in called {
         if one.kind != r.rules.kind || r.at.contains(one.element) { continue }
         let .Some(about) = one.about else { continue }
@@ -65,7 +70,7 @@ pub fn Repositories.prepare(
             .Tableless => .None,
             _ => continue,
         }
-        let certainty: aleph.core.Certainty = .Exact
+        let certainty: aleph.core.Certainty = if one.partial { .Candidate } else { .Exact }
         for name in one.outside {
             if !r.rules.bases.contains(name) && !r.rules.others.contains(name) { certainty = .Candidate }
         }
@@ -78,7 +83,14 @@ pub fn Repositories.prepare(
         }
         // Where the type that the entity is told to is not found above it, not all above it was followed.
         if base == "" { continue }
-        r.at.insert(one.element, Held { table, certainty, declared: std.BTreeSet.new(), base, implemented: false })
+        r.at.insert(one.element, Held {
+            table, certainty, declared: std.BTreeSet.new(), inherited: std.BTreeSet.new(), base, implemented: false,
+        })
+        for up in one.above {
+            let held = below.remove(up) ?? []
+            held.push(one.element)
+            below.insert(up, held)
+        }
     }
     if r.at.len() == 0 { return }
     // The repositories that a class of each name would implement.
@@ -99,6 +111,11 @@ pub fn Repositories.prepare(
             }
         }
         let .Some(holder) = elements[i].parent else { continue }
+        for one in below.get_cloned(holder) ?? [] {
+            let .Some(held) = r.at.remove(one) else { continue }
+            let _ = held.inherited.insert(elements[i].name.clone())
+            r.at.insert(one, held)
+        }
         let .Some(held) = r.at.remove(holder) else { continue }
         let _ = held.declared.insert(elements[i].name.clone())
         r.at.insert(holder, held)
@@ -124,7 +141,7 @@ pub fn Repositories.derive(
         if facts.references[reference].use_as != .Call { continue }
         let name = facts.references[reference].name.clone()
         // One that it declares and whose overloads are not told apart is linked so too.
-        if held.declared.contains(name) { continue }
+        if held.declared.contains(name) || held.inherited.contains(name) { continue }
         let changes = r.rules.writes.contains(name)
         if !changes && !r.rules.reads.contains(name) { continue }
         if !reads.step(1) { break }
@@ -141,7 +158,7 @@ pub fn Repositories.derive(
             reads.link(source, table, held.certainty, line, "$name()")
         }
     }
-    r.declared_methods(facts, declarations, mut reads, mut writes, mut untold)
+    r.declared_methods(facts, declarations, resolved, mut reads, mut writes, mut untold)
     out.untold_names = out.untold_names.saturating_add(untold)
     out.cut_statements = out.cut_statements.saturating_add(reads.into(mut out))
     out.cut_statements = out.cut_statements.saturating_add(writes.into(mut out))
