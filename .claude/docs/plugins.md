@@ -398,7 +398,7 @@ without any platform noticing.
 | 4. Numbering | `Assembly.add_inside` puts each element after all that its holder contains, and `Moved` says where every other one went. `join` translates a platform's links by it | |
 | 5. `check_revision`, elements stored | | |
 | 6. Pass 2, per file | References resolved and translated; elements from outside follow all others | |
-| 7. Dependencies | `Toolbox.derive` from the resolved names, in the revision's numbers | `spring.injects` from what is given an object to what provides it; `spring.reads_setting`; `jakarta.joins` from a relation to the table of the other class; `exposed.joins` from a column that refers to another table |
+| 7. Dependencies | `Toolbox.derive` from the resolved names, in the revision's numbers | `spring.injects` from what is given an object to what provides it; `spring.reads_setting`; `jakarta.joins` from a relation to the table of the other class; `exposed.joins` from a column that refers to another table; `exposed.reads_table` and `exposed.writes_table` from a statement |
 
 Fan-in and fan-out ([model.md](model.md)) count a counterpart of a declaration or a member once for each call that gives
 `Rollup` rows of the source. A framework's rows therefore have to come in one call with the other rows of their source's
@@ -1427,7 +1427,7 @@ are joined, and the table as what is reached.
   `targetEntity`, since the written type may then lead to another table. Neither gives a row, and neither is counted.
 - **Fan numbers** do not change by these rows: a table is no counterpart ([model.md](model.md)).
 
-### `exposed`: tables and their joins, shipped, on `kotlin`
+### `exposed`: tables, their joins and what reads and writes them, shipped, on `kotlin`
 
 | Element kind | Category | Sits in |
 |---|---|---|
@@ -1474,8 +1474,6 @@ together by the first type above the object that is no interface (`types_of`).
 
 - **The evidence** is the supertype as written with `()`: `UIntIdTable()`, `EventLogTable()`. A supertype whose name has
   a letter outside ASCII is no name of that form (`names_only`), and no table is made there.
-- **Not built:** what reads or writes a table. No statement such as `selectAll` or `insert` makes a row of its own; a
-  reader goes by who uses the object.
 - **Not read:** columns, `override val tableName`, classes that are tables, DAO classes, the packages of Exposed before 1,
   constants, and SQL migrations.
 
@@ -1506,6 +1504,43 @@ name in the code reads the object already: new is the kind, and the table as wha
 - **Not built:** `foreignKey`, DAO classes, and a table that is handed to a table class of the repository, which only
   reads the object.
 - **Fan numbers** do not change by these rows: a table is no counterpart ([model.md](model.md)).
+
+| Dependency kind | Category | From | To |
+|---|---|---|---|
+| `exposed.reads_table` | Access | the function, or other declaration, that writes the call | the table that a statement or a join reads |
+| `exposed.writes_table` | Access | the same | the table that a statement changes |
+
+The name in the code reads the object already. These rows say whether its rows are read or changed, so a place that
+runs a statement counts twice in the weight of a link between groups: once for the object and once for the table.
+
+| Call | Reads | Writes |
+|---|---|---|
+| `select`, `selectAll` on a table | the table | |
+| `insert`, `insertAndGetId`, `insertIgnore`, `insertIgnoreAndGetId`, `insertReturning`, `batchInsert`, `batchReplace`, `batchUpsert`, `replace`, `update`, `updateReturning`, `upsert`, `upsertReturning`, `deleteWhere`, `deleteIgnoreWhere`, `deleteAll`, `deleteReturning`, `mergeFrom` on a table | | the table |
+| `join`, `innerJoin`, `leftJoin`, `rightJoin`, `fullJoin`, `crossJoin` | the table it is called on and the one written first, once for each such call | |
+| `joinQuery` | the table it is called on | |
+| `select`, `selectAll` on a join | nothing more: the joins told it | |
+| `update` on a join | | every table of the join, each as possible: a join does not say which |
+| `delete(T)` on a join | | `T` |
+
+- **Which statement calls:** every way the name is meant is a function from outside under `org.jetbrains.exposed.v1.`.
+  They are extensions, so a file imports them. A function of the program of one of these names, a member of a table
+  class of the repository included, reads and writes nothing. Where such a link is not exact, the row is a candidate,
+  unless what the call is on, or joins to, is certainly a table object.
+- **Where the package is imported whole** (`org.jetbrains.exposed.v1.r2dbc.*` or `jdbc.*`), the platform does not link
+  the name: it leads to the table object and no further, which says that the program declares no such function. It is
+  then Exposed's. Another library that is imported whole and extends a table with the same name is not told apart.
+- **Which joins:** a member of a table or of a join, which the platform links to the object it is called on and no
+  further, or to Exposed's join. It is Exposed's where one of the joins leads to Exposed's, or the innermost is called
+  on a name that is certainly one table object. A function of the program of one of these names is no join. At most 8
+  joins are followed from one call; past that the revision counts it (`STATEMENTS_CUT`), as it does past the bounds of
+  the rows of a file.
+- **Which table:** the object that is named before the dot, or written first in the join. A local `val` that is given
+  the object or a join is followed, as the names are. An object with no table is listed with the unresolved names;
+  where the statement's package is imported whole, nothing says that the call is Exposed's, and it is passed over.
+- **Not followed**, each without a word: a receiver that is not written (`with(Users) { selectAll() }`, a function of
+  the table object), an alias, a parameter, a property that holds a table or a join, the other table of a join that is
+  called on one of these or on an object with no table, `mergeFrom`'s source, `exists`, and the DAO classes.
 
 ### `spring` and `microprofile`: reads of settings, shipped, on `java`, `kotlin` and `appsettings`
 

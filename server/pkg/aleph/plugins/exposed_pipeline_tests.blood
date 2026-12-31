@@ -155,3 +155,108 @@ test "a table object joins by the functions that it takes over, with no import o
         assert found.missing == []
     }
 }
+
+/// The rows of the statements of some files, as `holder -> table kind certainty note`, and the names
+/// that nothing is found for. The fan numbers are checked to be the same without the rows.
+priv fn statements_of(move files: Vec<Outlined>) -> (Vec<str>, Vec<str>) {
+    let tools = Shipped.new()
+    let outlined: Vec<Outlined> = []
+    for one in files {
+        assert aleph.core.check_file(all(), one.facts) == []
+        outlined.push(Outlined { language: one.language.clone(), facts: aleph.core.outline(one.facts.clone()), leads: tools.leads(one.facts) })
+    }
+    let (joined, assembly) = join(mut tools, [], ["app/build.gradle.kts"], move outlined)
+    let elements = assembly.elements.clone()
+    tools.prepare(elements.view_of(), joined.offered.view_of())
+    let checker = aleph.core.Checker.new(all())
+    checker.add(elements.view_of())
+    // As the worker does, with these rows and without them.
+    let with = aleph.core.Rollup.new(all(), elements.clone())
+    let without = aleph.core.Rollup.new(all(), elements.clone())
+    let rows: Vec<str> = []
+    let missing: Vec<str> = []
+    for i in 0..files.len() {
+        let place = assembly.files[i].file ?? 0
+        let declarations = assembly.files[i].declarations.view_of()
+        let linked = joined.resolve(mut tools, i, files[i].facts)
+        checker.add(linked.added.view_of())
+        with.add_elements(linked.added.view_of())
+        without.add_elements(linked.added.view_of())
+        let first = elements.len()
+        for e in linked.added { elements.push(e.clone()) }
+        let derived = tools.derive(files[i].facts, place, declarations, linked.resolution, linked.added.view_of(), first)
+        assert checker.dependencies(derived.dependencies) == []
+        assert derived.cut_statements == 0
+        let other_rows = aleph.core.dependencies(files[i].facts, place, declarations, linked.resolution)
+        let all_rows = other_rows.clone()
+        for row in derived.dependencies {
+            all_rows.push(row.clone())
+            if !(row.kind == "exposed.reads_table" || row.kind == "exposed.writes_table") { other_rows.push(row.clone()) }
+        }
+        assert with.add_dependencies(all_rows.view_of()) == []
+        assert without.add_dependencies(other_rows.view_of()) == []
+        with.add_references(files[i].facts, place, declarations)
+        without.add_references(files[i].facts, place, declarations)
+        for row in derived.dependencies {
+            if !(row.kind == "exposed.reads_table" || row.kind == "exposed.writes_table") { continue }
+            assert elements[row.target].kind == "exposed.table"
+            assert aleph.core.names_only(row.note) && !row.note.contains("CANARY")
+            let certainty = "${row.certainty}".replace("Certainty.", "")
+            let kind = row.kind.replace("exposed.", "")
+            rows.push("${elements[row.source].name} -> ${elements[row.target].name} $kind $certainty ${row.note}")
+        }
+        for row in derived.unresolved {
+            if !(row.kind == "exposed.reads_table" || row.kind == "exposed.writes_table") { continue }
+            missing.push("${elements[row.source].name} ${row.name} ${row.reason}".replace("Unbound.", ""))
+        }
+    }
+    let with_done = with.finish()
+    let without_done = without.finish()
+    for i in 0..with_done.weights.len() {
+        assert with_done.weights[i].fan_in == without_done.weights[i].fan_in
+        assert with_done.weights[i].fan_out == without_done.weights[i].fan_out
+    }
+    (rows, missing)
+}
+
+test "a statement reads or writes the table that it is called on, and a join the tables that it names" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        for order in [["exposed_statements", "exposed_statements_named"], ["exposed_statements_named", "exposed_statements"]] {
+            let files: Vec<Outlined> = []
+            for file in order { files.push(exposed_file(mut tools, file)?) }
+            let (rows, missing) = statements_of(move files)
+            assert sorted(rows) == sorted([
+                "read -> statement_accounts reads_table Exact selectAll()",
+                "read -> statement_log reads_table Exact selectAll()",
+                "write -> statement_accounts writes_table Exact insert(), update()",
+                "write -> statement_orders writes_table Exact deleteWhere()",
+                // Once for each join call, and the `select` and `selectAll` on them add nothing.
+                "chained -> statement_orders reads_table Exact innerJoin()",
+                "chained -> statement_lines reads_table Exact innerJoin()",
+                "chained -> statement_accounts reads_table Exact leftJoin()",
+                "changed -> statement_orders reads_table Exact join()",
+                "changed -> statement_lines reads_table Exact join()",
+                "changed -> statement_orders writes_table Candidate update()",
+                "changed -> statement_lines writes_table Candidate update()",
+                "removed -> statement_orders reads_table Exact innerJoin()",
+                "removed -> statement_lines reads_table Exact innerJoin()",
+                "removed -> statement_lines writes_table Exact delete()",
+                "inner -> statement_lines reads_table Exact selectAll()",
+                "nested -> statement_lines writes_table Exact deleteAll()",
+                // A local value that holds the object, or a join of two, is followed.
+                "held -> statement_accounts reads_table Exact selectAll()",
+                "held -> statement_orders reads_table Exact innerJoin()",
+                "held -> statement_lines reads_table Exact innerJoin()",
+                "held -> statement_orders writes_table Candidate update()",
+                "held -> statement_lines writes_table Candidate update()",
+                "load -> statement_carts reads_table Exact selectAll()",
+                "load -> statement_accounts reads_table Exact selectAll()",
+                "save -> statement_carts writes_table Exact insert(), upsert()",
+                "queried -> statement_carts reads_table Exact joinQuery()",
+                "queried -> statement_accounts reads_table Exact selectAll()",
+            ])
+            assert missing == ["lost Nameless NotFound"]
+        }
+    }
+}
