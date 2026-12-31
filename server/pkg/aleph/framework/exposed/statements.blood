@@ -58,14 +58,29 @@ pub struct Statements {
     priv writes: str,
     /// The elements from outside that are one of the functions.
     priv functions: std.BTreeSet<u64>,
+    /// What elements of the repository declare under one of the names, as `<element> <name>`.
+    priv declared: std.BTreeSet<str>,
 }
 
 pub fn Statements.new(reads: str, writes: str) -> Statements {
-    Statements { reads: reads.clone(), writes: writes.clone(), functions: std.BTreeSet.new() }
+    Statements { reads: reads.clone(), writes: writes.clone(), functions: std.BTreeSet.new(), declared: std.BTreeSet.new() }
 }
 
-/// Forgets the elements from outside of what was read before.
-pub fn Statements.prepare(mut s: Statements) { s.functions = std.BTreeSet.new() }
+/// Takes the elements of the repository, in the order of their numbers.
+pub fn Statements.prepare(mut s: Statements, elements: [aleph.core.Element]) {
+    s.functions = std.BTreeSet.new()
+    s.declared = std.BTreeSet.new()
+    for one in elements {
+        let .Some(holder) = one.parent else { continue }
+        if statement_of(one.name) is .Some(_) { let _ = s.declared.insert("$holder ${one.name}") }
+    }
+}
+
+/// Whether a link says no more than that the name is written on this object, which declares nothing of
+/// that name. A link to what declares several says the same where none of them is certainly meant.
+priv fn Statements.is_only_on(s: Statements, e: Exposed, link: aleph.core.Link, name: str) -> bool {
+    link.certainty == .Container && e.objects.contains(link.target) && !s.declared.contains("${link.target} $name")
+}
 
 /// How surely the links of the call lead to the functions: none where no link leads to one, and
 /// `Candidate` where one of those that do is not exact.
@@ -94,27 +109,31 @@ priv fn imports_statements_whole(facts: aleph.core.FileFacts) -> bool {
 /// Whether the call is one of the functions: every way it is meant is one. Where the file imports their
 /// package whole, the name is not linked to them: it leads to the table object that it is written on and
 /// no further, which says that the program declares no such function, so that it is Exposed's.
-priv fn Statements.is_statement(s: Statements, e: Exposed, by: Resolved, whole: bool, r: u64) -> bool {
+priv fn Statements.is_statement(
+    s: Statements, e: Exposed, facts: aleph.core.FileFacts, by: Resolved, whole: bool, r: u64,
+) -> bool {
     let meant = by.links.get_cloned(r) ?? []
     if meant.len() == 0 { return false }
     let outside = true
     let held = whole
     for link in meant {
         if !s.functions.contains(link.target) { outside = false }
-        if link.certainty != .Container || !e.tables.contains(link.target) { held = false }
+        if !s.is_only_on(e, link, facts.references[r].name) || !e.tables.contains(link.target) { held = false }
     }
     outside || held
 }
 
 /// The reference of a call term that is a join: by its name, and not leading to anything but a function of
-/// Exposed, or to what holds the name.
-priv fn Statements.join_at(s: Statements, facts: aleph.core.FileFacts, by: Resolved, term: u64) -> Option<u64> {
+/// Exposed, or to the object that it is written on.
+priv fn Statements.join_at(
+    s: Statements, e: Exposed, facts: aleph.core.FileFacts, by: Resolved, term: u64,
+) -> Option<u64> {
     if term >= facts.terms.len() || facts.terms[term].sort != .Call { return .None }
     let r = by.by_term.get_cloned(term)?
     let kind = statement_of(facts.references[r].name)?
     if !(kind == .Join || kind == .JoinQuery) { return .None }
     for link in by.links.get_cloned(r) ?? [] {
-        if link.certainty != .Container && !s.functions.contains(link.target) { return .None }
+        if !s.functions.contains(link.target) && !s.is_only_on(e, link, facts.references[r].name) { return .None }
     }
     .Some(r)
 }
@@ -142,7 +161,7 @@ priv fn Statements.chain(s: Statements, e: Exposed, facts: aleph.core.FileFacts,
     }
     let at = term
     for _ in 0..(MOST_JOINS + 1) {
-        let .Some(r) = s.join_at(facts, by, at) else {
+        let .Some(r) = s.join_at(e, facts, by, at) else {
             out.base = .Some(at)
             break
         }
@@ -273,12 +292,9 @@ priv fn Statements.statement(
     let on: Vec<u64> = [of]
     match kind {
         .Join | .JoinQuery => {
-            if s.join_at(facts, by, term) is .None { return }
+            if s.join_at(e, facts, by, term) is .None { return }
             let chain = s.chain(e, facts, by, term)
-            if !chain.is_exposed {
-                if chain.deeper { reads.cut() }
-                return
-            }
+            if !chain.is_exposed { return }
             if kind == .Join {
                 if call.first is .Some(other) { on.push(other) }
             }
@@ -287,21 +303,21 @@ priv fn Statements.statement(
             e.run(facts, by, source, r, on.view_of(), chain.on_table || !chain.doubted, mut reads)
         },
         .Read => {
-            if s.is_statement(e, by, whole, r) { e.run(facts, by, source, r, on.view_of(), true, mut reads) }
+            if s.is_statement(e, facts, by, whole, r) { e.run(facts, by, source, r, on.view_of(), true, mut reads) }
         },
         .Write => {
-            if s.is_statement(e, by, whole, r) { e.run(facts, by, source, r, on.view_of(), true, mut writes) }
+            if s.is_statement(e, facts, by, whole, r) { e.run(facts, by, source, r, on.view_of(), true, mut writes) }
         },
         .Update | .Delete => {
-            if !s.is_statement(e, by, whole, r) { return }
+            if !s.is_statement(e, facts, by, whole, r) { return }
             let chain = s.chain(e, facts, by, of)
             // On a table itself only `update` is a function of Exposed.
             if chain.joins == 0 {
                 if kind == .Update { e.run(facts, by, source, r, on.view_of(), true, mut writes) }
                 return
             }
-            if chain.deeper { writes.cut() }
             if !chain.is_exposed { return }
+            if chain.deeper { writes.cut() }
             if kind == .Delete {
                 let named: Vec<u64> = []
                 if call.first is .Some(other) { named.push(other) }

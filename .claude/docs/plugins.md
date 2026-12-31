@@ -1494,7 +1494,8 @@ name in the code reads the object already: new is the kind, and the table as wha
   columns are told once, at the class.
 - **Only likely** (candidate): a call that an import explains but another receiver may answer first; one for a property
   whose value is not known to start with it, as with a written type; and `references` after a column, whose type is not
-  known. In a lambda, a function or a property of another type (`val Form.x`) a call without a link tells nothing.
+  known. In a lambda that is passed to a call, in a function and in a property of another type (`val Form.x`) a
+  call without a link tells nothing; in a lambda that is itself the value, it is only likely.
 - **Which argument:** the first of `references`, the second of the others, taken by its place. A call that passes the
   column's name under `name` is not read.
 - **Which table:** that of the object that the argument names, or of the object that declares the property it names, a
@@ -1531,18 +1532,19 @@ runs a statement counts twice in the weight of a link between groups: once for t
   class of the repository included, reads and writes nothing. Where such a link is not exact, the row is a candidate,
   unless what the call is on, or joins to, is certainly a table object.
 - **Where the package is imported whole** (`org.jetbrains.exposed.v1.r2dbc.*` or `jdbc.*`), the platform does not link
-  the name: it leads to the table object and no further, which says that the program declares no such function. It is
+  the name: it leads to the table object and no further. Where the object declares nothing of the name, it is
   then Exposed's. Another library that is imported whole and extends a table with the same name is not told apart.
 - **Which joins:** a member of a table or of a join, which the platform links to the object it is called on and no
   further, or to Exposed's join. It is Exposed's where one of the joins leads to Exposed's, or the innermost is called
   on a name that is certainly one table object. A function of the program of one of these names is no join. At most 8
-  joins are followed from one call; past that the revision counts it (`STATEMENTS_CUT`), as it does past the bounds of
-  the rows of a file.
+  joins are followed from one call. An `update` of more of them misses tables, and the revision counts it
+  (`STATEMENTS_CUT`), as it does past the bounds of the rows of a file.
 - **Which table:** the object that is named before the dot, or written first in the join. A local `val` that is given
-  the object or a join is followed, as the names are. An object with no table is listed with the unresolved names;
-  where the statement's package is imported whole, nothing says that the call is Exposed's, and it is passed over.
+  the object or a join is followed, as the names are. An object with no table is listed with the unresolved names
+  where the call is known to be Exposed's. It is passed over where nothing says so: the statement's package is imported
+  whole, or the object is the first of a join.
 - **Not followed**, each without a word: a receiver that is not written (`with(Users) { selectAll() }`, a function of
-  the table object), an alias, a parameter, a property that holds a table or a join, the other table of a join that is
+  the table object) or is `this`, a function that is imported under another name, an alias, a parameter, a property that holds a table or a join, the other table of a join that is
   called on one of these or on an object with no table, `mergeFrom`'s source, `exists`, and the DAO classes.
 
 ### `spring` and `microprofile`: reads of settings, shipped, on `java`, `kotlin` and `appsettings`
