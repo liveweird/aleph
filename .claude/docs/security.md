@@ -249,16 +249,19 @@ text over 256 bytes is not copied, and what shows the facts shows no text.
 
 **The text of a query** is what a call or an annotation is given that a framework asked for by name, also where a
 call passes a local that is declared with the text ([plugins.md](plugins.md) "What is asked for"): `jakarta`,
-`spring` and `jdbc` ask for the queries they read ("Queries written as text"). Such a text may hold a password, in a
-literal or
-a comment. It is kept up to 8,192 bytes, and at most 512 such texts for a file: each call that is told and each text
-that an annotation gives counts as one, and past that an annotation's text is read as any other, up to 256 bytes, and
+`spring` and `jdbc` ask for the queries they read ("Queries written as text"), and `quarkus` for what Panache is given by
+`find`, `list`, `stream`, `count`, `delete` and `update`. Those are ordinary names, so the first text of any such call
+in every Java and Kotlin file is held, a query or not (`cache.find("..")`): it is looked at only where the call leads to
+a repository or an entity of Panache. Such a text may hold a password, in a literal or
+a comment. It is kept up to 8,192 bytes, and at most 512 such texts for a file: each call that is given a text and
+each text that an annotation gives counts as one, and past that an annotation's text is read as any other, up to 256 bytes, and
 the revision counts what was not read so (`QUERY_TEXTS_CUT`). It is
 held as any value of an annotation is: shown by nothing, dropped with the outline of the file, and in no table, line of
 the log, error, note or evidence. A reader that takes the text apart gives names only: a row names a table that the
 repository maps, and a name that none maps is listed with the unresolved names, as it stands where a table does in the
 query. A query that puts a word of a secret where a table stands would put that word in the list, so nothing else of a
-text than such a place is read. Where databases do not agree on where a literal or a comment ends, the text is refused
+text is kept than what stands at such a place. Of a text for Panache the first word is compared as well, and a
+`delete` is put before one that starts with `from`; what is no whole statement gives no name at all. Where databases do not agree on where a literal or a comment ends, the text is refused
 whole, as is a rare form of a statement that would need a rule of its own, and nothing that brackets hold is read but a
 plain name ([plugins.md](plugins.md) "`framework/queries`"). Beyond ASCII a name is at most 24 letters and digits to a
 part. A canary job with the shipped plugins holds this, and one in which the job fails as it saves the rows
@@ -295,8 +298,8 @@ What is left:
   `${pwd-hunter2}`, and `pwd-hunter2` is written as a key is. So is the shell's form `${PWD-hunter2}`. It is stored as
   a name that no file defines.
 - A secret written as a part of an endpoint's path (`/hook/hunter2`) is a path, and is stored as one.
-- A secret written where the text of a query takes a table to stand (`from hunter2`, `update hunter2 set`) is a name,
-  and is stored as one, as a table that no code maps.
+- A secret written where the text of a query takes a table to stand (`from hunter2`, `update hunter2 set`, Panache's
+  `find("from hunter2")`) is a name, and is stored as one, as a table that no code maps.
 - The tokenizer of queries knows the forms of literals and comments that are listed in `plugins.md`. A form of another
   database that it does not know could leave words of a literal or a comment to be read, and one that stands where a
   table does would be stored.

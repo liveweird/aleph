@@ -25,7 +25,8 @@ The frameworks `spring` and `microprofile` (which Quarkus reads its settings wit
 `appsettings`, tell which code reads which setting. `spring` and `jakarta`, on `java` and `kotlin`, tell which endpoints
 the code serves, and `jakarta` which tables its classes are mapped to and which relations join them. `exposed`, on
 `kotlin`, tells the tables of Exposed, and `jakarta`, `spring` and `jdbc`, on `java` and `kotlin`, which tables the
-queries that are written as text read and write.
+queries that are written as text read and write. `spring` and `quarkus` tell the same of repositories, Spring Data's and
+Panache's.
 Rust, and Spring as it is planned to be, exist as test data in `server/pkg/aleph/plugins`, so that the
 vocabulary is not fitted to the languages shipped.
 
@@ -434,7 +435,7 @@ file, or a pair that both the code and the framework join is counted twice.
 - **What is asked for.** A framework names in its manifest the calls (`asked_calls`) and annotation types
   (`asked_annotations`) whose texts it needs. The registry hands all of them to the readers of Java and Kotlin at
   `open` (`aleph.core.TextAsks`); the core and the languages name no framework. `jakarta`, `spring` and `jdbc` ask, for
-  the calls and the annotation of "Queries written as text".
+  the calls and the annotation of "Queries written as text", and `quarkus` for what Panache is given.
   - `FileFacts.passed` has, for each call of an asked name, the reference that names it and its first argument, in the
     order of the references. It is told by the name alone, so whoever reads it asks what the call was linked to. A call
     with nothing between its parentheses is not told of; in Kotlin, a first argument that is passed by name or spread is
@@ -470,9 +471,10 @@ file, or a pair that both the code and the framework join is counted twice.
     annotation, the items of an array or within parentheses); and, with a space beyond ASCII where the blanks of a
     line are cut, which these readers do not cut, a Java text block (at the start or the end of a line) and a trimmed
     Kotlin raw text (at the start of one).
-  - At most 512 texts of one file are read so: each call that is told spends one, whatever it is given, so also each
-    call that passes the same local, and each text that an annotation gives. Past that no call is told and annotations
-    are read as any other; the revision counts each call, and each value that was not read as it would have been
+  - At most 512 texts of one file are read so: each call that is given a text spends one, so also each call that passes
+    the same local, and each text that an annotation gives. A call without a text spends none and is always told, since
+    many of the names are ordinary (`Arrays.stream(xs)`). Past the bound no call with a text is told and annotations are
+    read as any other; the revision counts each call, and each value that was not read as it would have been
     (`QUERY_TEXTS_CUT`, `FileFacts.untold_texts`), and says of which file.
   - Every other value keeps its bound of 256 bytes and is read as before. Arguments of other calls are not kept, which
     an endpoint's path in Ktor is written as.
@@ -1644,7 +1646,7 @@ is not told as of a framework that the code does not use. It declares no element
 - a call through a type of the repository that takes one of the types over (`interface Em extends EntityManager`, `class
   Dao extends JdbcTemplate`, also a bare `query(..)` inside it): the platform links it to that type and no further;
 - `countQuery`, the `@NativeQuery` and the `@Query` of other modules of Spring Data, `@NamedQuery` and `createNamedQuery`;
-- Hibernate's `Session` and `@SQLDelete`, Exposed's `exec`, jOOQ, Jdbi, MyBatis and fragments of Panache;
+- Hibernate's `Session` and `@SQLDelete`, Exposed's `exec`, jOOQ, Jdbi and MyBatis;
 - a helper of the program that is handed a text and passes it on.
 
 #### `framework/queries`: what the three share
@@ -1765,8 +1767,61 @@ that is not mapped gives nothing; a mapped one without a table of its own is cou
 - **in Kotlin** a call of a name that another interface of the program declares as well (`save` of a port): the platform
   does not link it, since a value may turn out to be more than it is written as (see "What fits badly"). An inherited
   member that is called with no receiver inside the repository gives no row either;
-- the calls of `EntityManager` itself (`find`, `persist`, `merge`, `remove`), Panache's own members, and the repositories
-  of other modules of Spring Data, whose entities have no table.
+- the calls of `EntityManager` itself (`find`, `persist`, `merge`, `remove`), and the repositories of other modules of
+  Spring Data, whose entities have no table.
+
+### Repositories and entities of Panache: `quarkus`, shipped, on `java` and `kotlin`
+
+Which code reads and writes a table through Panache. The rules of "Repositories: `spring`" hold, with these differences.
+`framework/quarkus/panache.blood` holds the types and members, `fragments.blood` what a text is for.
+
+| Dependency kind | Category | From | To |
+|---|---|---|---|
+| `quarkus.reads_table` | Access | the declaration that writes the call | the table that Panache reads |
+| `quarkus.writes_table` | Access | the same | the table that Panache changes |
+
+- **A repository** is a class, or an object of Kotlin, that takes over `PanacheRepository` or `PanacheRepositoryBase`, written there
+  itself, with a class of the program as the first type argument. Its own methods are no queries by their names: the
+  calls inside them give the rows, bare or after `this.`, as those from other classes do.
+- **An entity** that takes over `PanacheEntity` or `PanacheEntityBase` is its own repository: `Hero.find(..)`,
+  `hero.persist()`. `Hero.persist(x)` is possible, since it takes any object.
+- **Which packages:** `io.quarkus.hibernate.orm.panache`, its `kotlin`, and `io.quarkus.hibernate.reactive.panache`. That of
+  MongoDB has no table and gives nothing.
+
+| Member | Reads | Writes |
+|---|---|---|
+| `findById`, `findByIdOptional`, `findByIds`, `findAll`, `listAll`, `streamAll` | the entity's table | |
+| `persist`, `persistAndFlush`, `deleteById`, `deleteAll` | | the entity's table |
+| `find`, `list`, `stream`, `count` | by the text | |
+| `delete`, `update` | | by the text |
+
+**By the text**, the first argument, as Panache 3.40.1 itself builds the query:
+
+| Text | Row |
+|---|---|
+| none, or only white space | the entity's table; nothing for `update` |
+| starts with `from`, `select` or `with` in `find`, `list`, `stream`, `count`; with `delete` in `delete`; with `update` in `update` | a whole statement: what the query names ("Queries written as text"), and nothing of the entity |
+| starts with `from` in `delete` | the same, behind the `delete` that Panache writes before it |
+| starts with `from` in `update`, or with `#`, a named query | nothing |
+| any other: `status = ?1`, `order by name`, `fromDate > ?1` | the entity's table |
+| not read: a constant, a text that is put together, an entity handed to `delete` | the entity's table, possible |
+
+The first word counts only as a whole word with white space behind it, in any case. A table that a subquery inside a
+fragment names is not told.
+
+**What is not told**, each without a word:
+
+- **in Kotlin** a call with no receiver inside the repository (`fun byName(n: String) = find("name", n)`), and every call
+  on the name of an entity (`Hero.findById(1)`, `PanacheCompanion`): the platform links neither;
+- types that are imported with their whole package (`import io.quarkus.hibernate.orm.panache.*`);
+- a class of the program between the repository and Panache, a type below a repository or an entity, an entity that is
+  mapped to no table, also where the text is a whole statement on another;
+- a name that the repository or the entity declares itself, `super.persist(x)` in it included, so a member that is
+  overridden and calls the one above loses its table; a method reference (`heroes::persist`).
+
+**Where it may be wrong**, for Spring Data too: a row goes by the type that is written. A class below a repository that
+overrides the member may answer instead (`CachedHeroes.findById`), and of an entity whose subclasses have tables of their
+own (`TABLE_PER_CLASS`) `persist` may write one of those.
 
 ### `spring` and `microprofile`: reads of settings, shipped, on `java`, `kotlin` and `appsettings`
 

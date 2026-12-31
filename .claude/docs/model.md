@@ -102,10 +102,10 @@ Panache repository came with the repositories, below. No other row of the ten pr
 the classes around a query and around its table. The time and memory of indexing are the same within what two runs
 differ by.
 
-**Repositories (built).** Code that reads or writes a table through a repository of Spring Data, with no query written,
-gets the same rows as a query: the declaration that calls `save(x)`, and the repository's method whose name is the
-query (`findByAppId`). Who calls that method gets none, so no statement counts twice ([plugins.md](plugins.md)
-"Repositories").
+**Repositories (built).** Code that reads or writes a table through a repository of Spring Data or through Panache,
+with no query written, gets the same rows as a query: the declaration that calls `save(x)`, and the repository's method
+whose name is the query (`findByAppId`). Who calls that method gets none, so no statement counts twice
+([plugins.md](plugins.md) "Repositories" and "Repositories and entities of Panache").
 
 **Repositories, measured** on the same ten projects (2026-12-31): 352 dependencies, in Apollo 334 and Spring PetClinic
 18, all exact; the other eight have no repository of Spring Data. A script that reads the source by itself expects 387
@@ -119,6 +119,16 @@ found, and none was invented. 169 of the missed are in Kotlin, where a name that
 linked; the other has a class `…Impl` of its repository's name in another package. No other row of the ten projects
 changed, but for the calls after `getEntityManager()` in GeoPulse, which are linked now; the use totals of what gets a
 new row did. Time and memory of indexing are the same within what two runs differ by.
+
+**Panache, measured** on the same ten projects (2026-12-31): 1,175 dependencies, 1,103 in GeoPulse and 72 in Quarkus
+Super Heroes; 1,129 are exact and 46 possible, where an entity is handed to `delete` or a text is not read. A script
+that reads the source by itself expects 1,245 places in GeoPulse, and Aleph has each. It has 23 more there and 5 in
+Super Heroes, read one by one: they are calls in a form that the script does not know, or whole statements, and none is
+wrong. In Super Heroes 7 places are missed, all in Kotlin. Panache was asked for the query that it makes of each of 499
+texts, and Hibernate's parser what that names: always the entity's table, read or written as Aleph says. In five made
+programs 659 of 758 true rows were found and none was invented; 88 of the missed are in Kotlin, the others whole
+statements through a repository whose entity has no table. No other row of the ten projects changed. Time and memory of
+indexing are the same within what two runs differ by.
 
 Measured on the 55 `.properties` settings files of five projects (2026-12-30): 1,436 keys, all written with `=`, one on
 a continued line. Aleph lists the same keys as `java.util.Properties`.
