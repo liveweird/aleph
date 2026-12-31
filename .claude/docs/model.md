@@ -64,6 +64,15 @@ classes are made when the program is built, and 54 have too many providers. None
 that nothing known provides. No other dependency, unresolved name or element of the ten changed. An injection counts in fan-in and fan-out, once
 with the code's own use of the type where both join the same two, so these numbers grew.
 
+**Tables, measured** on the same ten projects (2026-12-31): 96, in GeoPulse 52, Apollo 34, Spring PetClinic 7 and Quarkus
+Super Heroes 3. The other six map no class: Toadie, Flow and Lettuce use Exposed, Conductor JDBC, Komga jOOQ. 66
+relations join them, 62 in GeoPulse and 4 in PetClinic, 53 exact and 13 candidate. Apollo maps 34 tables and writes no
+relation between them. Hibernate 7.4.15 was asked for its own mapping, without a database: PetClinic's 7 tables and 4
+relations are the same, and in a program of the forms that people write every table Aleph names is one that Hibernate
+has. It corrected two beliefs: a class inside another has the table `Outer$Inner` by default, and `@Table` below a
+single-table class is refused, not ignored. No other element or dependency of the ten changed, and no fan number; the
+number of uses grew by the 66.
+
 Measured on the 55 `.properties` settings files of five projects (2026-12-30): 1,436 keys, all written with `=`, one on
 a continued line. Aleph lists the same keys as `java.util.Properties`.
 
@@ -565,6 +574,8 @@ depends on. This counts elements, not places: a helper called forty times from o
 - **A field's fan-in includes who uses it through a written accessor** (section 1): `getName()` of Lombok counts for
   `name`.
 - **Both ends in the repository.** A library is no counterpart.
+- **What a framework made is no counterpart:** a field whose relation joins a table counts the class that it is typed
+  with, and not the table of that class as well. Its list of dependencies shows both.
 - **Test code counts for test code only.** For an element that is not test code, the places written in test code are
   left out before anything else: what only tests use is used by 0 elements, and a module whose tests surely use
   something that its other code only may use counts it as possible. An element of test code counts every place. So does

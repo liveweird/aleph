@@ -10,6 +10,7 @@ import {
   ABSTRACTNESS_LABELS,
   fileStatusLabel,
   isSettingsKind,
+  isTableKind,
   ORIGIN_LABELS,
   VISIBILITY_LABELS,
 } from "../utils/indexLabels";
@@ -71,6 +72,8 @@ function Summary({ element, revision, onOpenElement }: ViewProps) {
   // What the element is written in, where that is not the element itself.
   const file = element.ancestors.find((one) => one.category === "FILE");
   const read = referencesKnown(element);
+  // Code uses a table itself, so its page has something else to say than that of an endpoint.
+  const derivedHint = isTableKind(element.kind) ? "elements.drawer.derivedTableHint" : "elements.drawer.derivedHint";
   // As `CertainCount`: a number the element has is shown; only nothing needs to know whether it was looked for.
   const own = (value: number) => {
     if (value === 0 && bound === false) return t("indexing.notComputed");
@@ -164,7 +167,7 @@ function Summary({ element, revision, onOpenElement }: ViewProps) {
         ]}
       />
       <Text size="xs" c="dimmed">
-        {t(isDerived(element) ? "elements.drawer.derivedHint" : "elements.drawer.countsHint")}
+        {t(isDerived(element) ? derivedHint : "elements.drawer.countsHint")}
       </Text>
     </Stack>
   );

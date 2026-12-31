@@ -1,0 +1,413 @@
+/// The tables that Jakarta Persistence maps classes to, by its present name and by `javax`: the table
+/// of an `@Entity` and its secondary tables, and the join and collection tables that a field or a
+/// getter names. A table is named as the code writes it. What the database ends up calling it follows
+/// from a naming strategy, which is a setting's value, and nothing reads that. A relation between two
+/// mapped classes joins the field or getter that has it to the table of the other class.
+namespace aleph.framework.jakarta
+
+priv const MAPPING: [str; 2] = ["jakarta.persistence", "javax.persistence"]
+
+/// The most tables that one declaration is given.
+const MOST_TABLES: u64 = 16
+/// The most bytes of one part of a table's name.
+const MOST_NAME: u64 = 128
+/// The most types that are looked at of one written type.
+const MOST_TYPES: u64 = 64
+/// The evidence of a secondary table, which tells it from the table that relations lead to.
+priv const SECONDARY: str = "@Entity, @SecondaryTable"
+
+priv fn is_of_a_name(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$' || c == '-'
+        || c >= 128
+}
+
+/// The name that a text writes, without the quotes that keep the database from changing it; none for a
+/// text that is no name, which may be anything, a password too, and is not kept.
+fn name_of(text: str) -> Option<str> {
+    let name = text.clone()
+    for (open, close) in [("`", "`"), ("\"", "\""), ("[", "]")] {
+        if name.len() >= 2 && name.starts_with(open) && name.ends_with(close) {
+            name = name[1..name.len() - 1].clone()
+            break
+        }
+    }
+    if name.len() == 0 || name.len() > MOST_NAME || !aleph.core.is_safe_name(name) { return .None }
+    let bytes: [u8] = name
+    for c in bytes { if !is_of_a_name(c) { return .None } }
+    .Some(name)
+}
+
+/// What an annotation is given under an attribute that names something.
+priv enum Written {
+    /// Nothing, or the empty text, which is the default of each attribute read here.
+    Nothing
+    /// Something that is not read, such as a constant, or a text that is no name.
+    Unread
+    Name(str)
+}
+
+priv fn written(annotation: aleph.core.Annotation, attribute: str) -> Written {
+    for value in annotation.values {
+        if value.name != attribute { continue }
+        if value.items.len() != 1 { return .Unread }
+        let .Text(text) = value.items[0] else { return .Unread }
+        if text == "" { return .Nothing }
+        let .Some(name) = name_of(text) else { return .Unread }
+        return .Name(name)
+    }
+    if annotation.cut { .Unread } else { .Nothing }
+}
+
+/// `catalog.schema.name`, as far as the annotation says, with `…` for a part that is not read.
+priv fn qualified(annotation: aleph.core.Annotation, name: str) -> str {
+    let parts: Vec<str> = []
+    for attribute in ["catalog", "schema"] {
+        match written(annotation, attribute) {
+            .Nothing => {},
+            .Unread => parts.push(aleph.framework.routes.UNREAD.clone()),
+            .Name(part) => parts.push(part),
+        }
+    }
+    parts.push(name.clone())
+    std.text.join(parts, ".")
+}
+
+/// Adds the lead of one table of a declaration: each name once, and at most a bounded number. One
+/// without a name stands for itself, so that each is counted.
+priv fn add_table(move lead: aleph.core.Lead, mut made: Vec<str>, mut out: Vec<aleph.core.Lead>) {
+    if made.len() >= MOST_TABLES || (lead.name != "" && made.contains(lead.name)) { return }
+    made.push(lead.name.clone())
+    out.push(lead)
+}
+
+/// The name that a class has once compiled, `Outer$Inner` for one inside another: what Hibernate calls
+/// an entity that has no other name.
+priv fn compiled_name(facts: aleph.core.FileFacts, class: u64) -> str {
+    let name = facts.declarations[class].name.clone()
+    let at = class
+    while facts.declarations[at].parent is .Some(holder) {
+        // A name over the bound is none, however much longer it gets.
+        if holder >= at || name.len() > MOST_NAME { break }
+        name = "${facts.declarations[holder].name}$$${name}"
+        at = holder
+    }
+    name
+}
+
+/// Whether only the classes below this one have tables: an abstract class of a hierarchy with one table
+/// for each class that can be made. Hibernate makes none for it, whatever `@Table` says.
+priv fn is_without_rows(facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, class: u64) -> bool {
+    if facts.declarations[class].properties.abstractness != .Some(.Abstract) { return false }
+    let .Some(mark) = marks.first(class, ["Inheritance"]) else { return false }
+    for value in facts.annotations[mark.annotation].values {
+        if value.name != "strategy" || value.items.len() != 1 { continue }
+        if value.items[0] is .Name(strategy) {
+            return strategy == "TABLE_PER_CLASS" || strategy.ends_with(".TABLE_PER_CLASS")
+        }
+    }
+    false
+}
+
+/// The table that an entity is mapped to. Where no annotation names it, it is named as the entity is,
+/// and then only a class with no mapped one above it has a table of its own: whose table a class below
+/// another has, the strategy of the one at the top says.
+priv fn primary_table(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, class: u64, entity: aleph.framework.facts.Mark,
+    mut made: Vec<str>, mut out: Vec<aleph.core.Lead>,
+) {
+    // Hibernate has an annotation `@Table` of its own, which names nothing.
+    let table: Option<aleph.framework.facts.Mark> = .None
+    for mark in marks.each(class, ["Table"]) {
+        if table is .None && aleph.framework.facts.gives(facts.annotations[mark.annotation], ["name", "schema", "catalog"]) {
+            table = .Some(mark.clone())
+        }
+    }
+    let own: Written = if table is .Some(mark) { written(facts.annotations[mark.annotation], "name") } else { .Nothing }
+    // Past the bound on annotations there may be a `@Table` that is not told.
+    if is_without_rows(facts, marks, class) || (own is .Nothing && marks.may_lack(class)) { own = .Unread }
+    let unless_above = own is .Nothing
+    let name = match own {
+        .Name(name) => name,
+        .Unread => "",
+        .Nothing => match written(facts.annotations[entity.annotation], "name") {
+            .Name(name) => name,
+            .Unread => "",
+            .Nothing => name_of(compiled_name(facts, class)) ?? "",
+        },
+    }
+    let needs: Vec<aleph.core.Need> = [entity.needed(MAPPING)]
+    let line = entity.line
+    let evidence = "@Entity"
+    if table is .Some(mark) {
+        needs.push(mark.needed(MAPPING))
+        line = mark.line
+        evidence.push(", @Table")
+        if name != "" { name = qualified(facts.annotations[mark.annotation], name) }
+    }
+    add_table(
+        aleph.core.Lead { declaration: class, kind: TABLE.clone(), name, line, evidence, needs, unless_above },
+        mut made, mut out,
+    )
+}
+
+/// The tables of a class: none but for an entity, and none for one that Hibernate reads with a query.
+priv fn class_tables(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, class: u64, mut out: Vec<aleph.core.Lead>,
+) {
+    let .Some(entity) = marks.first(class, ["Entity"]) else { return }
+    if marks.first(class, ["Subselect"]) is .Some(_) { return }
+    let made: Vec<str> = []
+    primary_table(facts, marks, class, entity, mut made, mut out)
+    for mark in marks.each(class, ["SecondaryTable"]) {
+        let annotation = facts.annotations[mark.annotation]
+        let name = if written(annotation, "name") is .Name(own) { qualified(annotation, own) } else { "" }
+        let needs: Vec<aleph.core.Need> = [entity.needed(MAPPING), mark.needed(MAPPING)]
+        add_table(
+            aleph.core.Lead {
+                declaration: class, kind: TABLE.clone(), name, line: mark.line, evidence: SECONDARY.clone(), needs,
+            },
+            mut made, mut out,
+        )
+    }
+}
+
+/// The table that a field or getter names with the annotation `by`, beside one of `relations`. One that
+/// is not named there is named by the strategy, and is not made.
+priv fn member_table(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, member: u64, by: str, relations: [str],
+    mut made: Vec<str>, mut out: Vec<aleph.core.Lead>,
+) {
+    let .Some(mark) = marks.first(member, [by.clone()]) else { return }
+    let annotation = facts.annotations[mark.annotation]
+    let name = match written(annotation, "name") {
+        .Name(own) => qualified(annotation, own),
+        .Unread => "",
+        .Nothing => return,
+    }
+    let needs: Vec<aleph.core.Need> = []
+    let evidence = ""
+    if marks.first(member, relations) is .Some(relation) {
+        needs.push(relation.needed(MAPPING))
+        evidence = "@${relation.name}, "
+    }
+    needs.push(mark.needed(MAPPING))
+    evidence.push("@$by")
+    add_table(
+        aleph.core.Lead { declaration: member, kind: TABLE.clone(), name, line: mark.line, evidence, needs },
+        mut made, mut out,
+    )
+}
+
+pub fn table_leads(facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, mut out: Vec<aleph.core.Lead>) {
+    for i in 0..facts.declarations.len() {
+        let kind = facts.declarations[i].kind
+        if kind == "java.class" || kind == "kotlin.class" {
+            class_tables(facts, marks, i, mut out)
+        } else if kind == "java.field" || kind == "java.method" || kind == "kotlin.property" {
+            let made: Vec<str> = []
+            member_table(facts, marks, i, "JoinTable", ["ManyToMany", "OneToMany", "ManyToOne", "OneToOne"], mut made, mut out)
+            member_table(facts, marks, i, "CollectionTable", ["ElementCollection"], mut made, mut out)
+        }
+    }
+}
+
+/// The annotations that tell of a relation, the relations first: after them what may be written beside
+/// one and says how it is joined.
+priv const RELATIONAL: [str; 6] = ["ManyToOne", "OneToOne", "OneToMany", "ManyToMany", "JoinColumn", "JoinTable"]
+const RELATIONS: u64 = 4
+
+/// The classes that a relation may lead to. An enum or an interface is none.
+priv fn is_class(kind: str) -> bool { kind == "java.class" || kind == "kotlin.class" }
+
+priv fn relational_names() -> Vec<str> {
+    let out: Vec<str> = []
+    for name in RELATIONAL {
+        for package in MAPPING { out.push("$package.$name") }
+    }
+    out
+}
+
+/// What the relations of mapped classes join: from the field or getter that has one to the table of the
+/// other class. The pair of classes is joined by the type that is written already; new is the kind, the
+/// direction from the side that says how they are joined, and the table as what is reached.
+pub struct Tables {
+    /// The dependency kind of the rows.
+    priv kind: str,
+    priv known: aleph.framework.facts.Known,
+    /// The classes of the repository.
+    priv classes: std.BTreeSet<u64>,
+    /// The table of each class that has one of its own, by the class: neither a secondary table of it,
+    /// nor one that a field inside it names.
+    priv primary: std.BTreeMap<u64, u64>,
+}
+
+pub fn Tables.new(kind: str) -> Tables {
+    Tables {
+        kind: kind.clone(), known: aleph.framework.facts.Known.new(relational_names()),
+        classes: std.BTreeSet.new(), primary: std.BTreeMap.new(),
+    }
+}
+
+/// Takes the elements of the repository, in the order of their numbers.
+pub fn Tables.prepare(mut t: Tables, elements: [aleph.core.Element]) {
+    t.known = aleph.framework.facts.Known.new(relational_names())
+    t.classes = std.BTreeSet.new()
+    t.primary = std.BTreeMap.new()
+    for i in 0..elements.len() {
+        if is_class(elements[i].kind) { let _ = t.classes.insert(i) }
+        if elements[i].kind != TABLE || elements[i].evidence == SECONDARY { continue }
+        let .Some(holder) = elements[i].parent else { continue }
+        if holder < elements.len() && is_class(elements[holder].kind) { t.primary.insert(holder, i) }
+    }
+    t.known.notice(elements, 0)
+}
+
+/// A relation that a declaration of the file has, on the side that says how the two are joined.
+priv struct Relation {
+    certainty: aleph.core.Certainty,
+    line: u64,
+    name: str,
+}
+
+/// The relations of a file and what is written beside them, by their declarations.
+priv struct Relations {
+    had: std.BTreeMap<u64, Relation>,
+    /// The annotation that names the column or the table that joins, where there is one.
+    by: std.BTreeMap<u64, str>,
+}
+
+priv fn relations_of(facts: aleph.core.FileFacts, seen: std.BTreeMap<u64, aleph.framework.facts.Seen>) -> Relations {
+    let out = Relations { had: std.BTreeMap.new(), by: std.BTreeMap.new() }
+    for annotation in facts.annotations {
+        let .Some(one) = seen.get_cloned(annotation.reference) else { continue }
+        if annotation.parameter != "" || annotation.reference >= facts.references.len() { continue }
+        let .Some(at) = facts.references[annotation.reference].source else { continue }
+        if at >= facts.declarations.len() { continue }
+        // Each name stands once for each of its packages.
+        let which = one.which / MAPPING.len()
+        let name = RELATIONAL[which].clone()
+        if which >= RELATIONS {
+            // Java tells the `@JoinColumn`s inside a `@JoinTable` as annotations of the declaration too.
+            if out.by.get_cloned(at) != .Some("JoinTable") { out.by.insert(at, name) }
+            continue
+        }
+        // What `mappedBy` names is told by the other side. What `targetEntity` names is not followed, and
+        // the written type may then lead to another table.
+        if !(written(annotation, "mappedBy") is .Nothing)
+            || aleph.framework.facts.gives(annotation, ["targetEntity"]) { continue }
+        if out.had.contains(at) { continue }
+        out.had.insert(at, Relation { certainty: one.certainty, line: facts.references[annotation.reference].line, name })
+    }
+    out
+}
+
+/// The references of the type that each of the declarations writes, with those of its arguments, by the
+/// declaration. What a body names beside it is no part of it. A Kotlin property that writes no type gives
+/// those of the types that its value names.
+priv fn types_written(facts: aleph.core.FileFacts, of: std.BTreeMap<u64, Relation>) -> std.BTreeMap<u64, Vec<u64>> {
+    let naming: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    let in_value: std.BTreeMap<u64, Vec<u64>> = std.BTreeMap.new()
+    for r in 0..facts.references.len() {
+        let .Some(type_ref) = facts.references[r].type_ref else { continue }
+        naming.insert(type_ref, r)
+        let .Some(at) = facts.references[r].source else { continue }
+        if !of.contains(at) || facts.references[r].kind != "kotlin.uses_type" { continue }
+        let held = in_value.remove(at) ?? []
+        held.push(r)
+        in_value.insert(at, held)
+    }
+    let out: std.BTreeMap<u64, Vec<u64>> = std.BTreeMap.new()
+    for entry in of.entries_cloned() {
+        let (at, _) = entry
+        let root: Option<u64> = if at < facts.shapes.len() { facts.shapes[at].result } else { .None }
+        if root is .Some(written_type) {
+            let inside: Vec<u64> = [written_type]
+            let references: Vec<u64> = []
+            let next: u64 = 0
+            while next < inside.len() && next < MOST_TYPES {
+                let type_ref = inside[next]
+                next += 1
+                if type_ref >= facts.types.len() { continue }
+                if naming.get_cloned(type_ref) is .Some(r) { references.push(r) }
+                for argument in facts.types[type_ref].arguments { inside.push(argument) }
+            }
+            out.insert(at, references)
+        } else if facts.declarations[at].kind == "kotlin.property" {
+            out.insert(at, in_value.get_cloned(at) ?? [])
+        }
+    }
+    out
+}
+
+/// Adds the rows of the relations of one file. `declarations` are the elements that the declarations of
+/// the file became. `added` are the elements from outside that it was the first to name, numbered from
+/// `first`.
+pub fn Tables.derive(
+    mut t: Tables, facts: aleph.core.FileFacts, declarations: [u64], resolved: aleph.core.FileResolution,
+    added: [aleph.core.Element], first: u64, mut out: aleph.core.Derived,
+) {
+    t.known.notice(added, first)
+    if t.classes.len() == 0 { return }
+    let seen = t.known.among(resolved)
+    if seen.len() == 0 { return }
+    let relations = relations_of(facts, seen)
+    if relations.had.len() == 0 { return }
+    let types = types_written(facts, relations.had)
+    let links: std.BTreeMap<u64, Vec<aleph.core.Link>> = std.BTreeMap.new()
+    for link in resolved.links {
+        let held = links.remove(link.reference) ?? []
+        held.push(link.clone())
+        links.insert(link.reference, held)
+    }
+    let rows = aleph.framework.facts.Rows.new(t.kind)
+    for entry in relations.had.entries_cloned() {
+        let (at, relation) = entry
+        if at >= declarations.len() { continue }
+        let references = types.get_cloned(at) ?? []
+        if !rows.step(1 + references.len()) { break }
+        let note = "@${relation.name}"
+        if relations.by.get_cloned(at) is .Some(by) { note.push(", @$by") }
+        t.join(facts, declarations[at], relation, note, references, links, mut rows)
+    }
+    out.cut_joins = out.cut_joins.saturating_add(rows.into(mut out))
+}
+
+/// Adds the rows of one relation, whose declaration became the element `source`.
+priv fn Tables.join(
+    t: Tables, facts: aleph.core.FileFacts, source: u64, relation: Relation, note: str, references: [u64],
+    links: std.BTreeMap<u64, Vec<aleph.core.Link>>, mut rows: aleph.framework.facts.Rows,
+) {
+    // By the table, as sure as the surest way to it.
+    let reached: std.BTreeMap<u64, aleph.core.Certainty> = std.BTreeMap.new()
+    for i in 0..references.len() {
+        let r = references[i]
+        let lacks = false
+        let has = false
+        for link in links.get_cloned(r) ?? [] {
+            if t.primary.get_cloned(link.target) is .Some(table) {
+                has = true
+                let certainty = aleph.framework.facts.weakest(relation.certainty, link.certainty)
+                let held = reached.get_cloned(table)
+                if held is .Some(other) { if other < certainty { certainty = other } }
+                reached.insert(table, certainty)
+            } else if t.classes.contains(link.target) {
+                lacks = true
+            }
+        }
+        if has || !lacks { continue }
+        let .Some(type_ref) = facts.references[r].type_ref else { continue }
+        if type_ref >= facts.types.len() || facts.types[type_ref].name.len() == 0 { continue }
+        let parts = facts.types[type_ref].name.clone()
+        let name = aleph.core.element_text(parts[parts.len() - 1], aleph.core.MAX_ELEMENT_NAME)
+        rows.missing(source, name, .NotFound, relation.line)
+    }
+    if reached.len() > aleph.core.MAX_CANDIDATES {
+        rows.cut()
+        return
+    }
+    for entry in reached.entries_cloned() {
+        let (table, certainty) = entry
+        // Which of several is meant, the types that are written do not say.
+        rows.link(source, table, if reached.len() > 1 { .Candidate } else { certainty }, relation.line, note)
+    }
+}

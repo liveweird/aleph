@@ -279,6 +279,18 @@ describe("Element drawer", () => {
     expect(within(drawer).getByText("Not written in any file")).toBeInTheDocument();
   });
 
+  test("says of a table that only some of the ways code uses it are followed", async () => {
+    stubApi({
+      element: () =>
+        jsonResponse(200, elementDetail({ kind: "jakarta.table", category: "VALUE", evidence: "@Entity, @Table" })),
+    });
+    renderWithProviders(<Page />);
+    const drawer = await open();
+    expect(within(drawer).getByText(/^A framework makes this of the class or member around it/)).toHaveTextContent(
+      "Aleph follows only some of the ways code uses a table.",
+    );
+  });
+
   test("says that dependencies were not computed rather than that there are none", async () => {
     const none = { exact: 0, container: 0, candidate: 0 };
     const element = elementDetail({ mutable: false, static: true, dependsOn: none, usedBy: none, unresolved: 0, references: 0 });
