@@ -1,0 +1,80 @@
+/// The repositories of Panache: the classes that take over `PanacheRepository` or `PanacheRepositoryBase`,
+/// whose first type argument names the entity, and what the members that a class takes over do with its
+/// rows. The names are those of Quarkus 3.40. Panache makes no query of the name of a method, so only calls
+/// are told: a method that a repository declares says nothing, and what its body calls does.
+namespace aleph.framework.quarkus
+
+/// The kind of the leads on repositories. No element has it.
+priv const REPOSITORY: str = "quarkus.repository"
+
+priv const ORM: str = "io.quarkus.hibernate.orm.panache"
+
+priv fn repository_types() -> Vec<str> { ["$ORM.PanacheRepository", "$ORM.PanacheRepositoryBase"] }
+
+/// What can be a repository: Quarkus makes an object of a class, so an interface that takes one of the
+/// types over is none, and one between such a type and a class is not followed.
+priv fn classes() -> Vec<str> { [".class", ".object"] }
+
+priv const MEMBERS_THAT_READ: [str; 6] = [
+    "findById", "findByIdOptional", "findByIds", "findAll", "listAll", "streamAll",
+]
+
+/// `flush`, `isPersistent`, `getEntityManager` and `getSession` are in neither list: they change no rows of
+/// their own and name none.
+priv const MEMBERS_THAT_WRITE: [str; 4] = ["persist", "persistAndFlush", "deleteById", "deleteAll"]
+
+/// The leads of the repositories of one file.
+pub fn repository_leads(facts: aleph.core.FileFacts, mut out: Vec<aleph.core.Lead>) {
+    aleph.framework.repositories.leads(facts, REPOSITORY, repository_types().view_of(), classes().view_of(), mut out)
+}
+
+pub struct Panache {
+    /// The dependency kinds of the rows.
+    priv reads: str,
+    priv writes: str,
+    priv repositories: aleph.framework.repositories.Repositories,
+}
+
+pub fn Panache.new(reads: str, writes: str) -> Panache {
+    let read_by: Vec<str> = []
+    for name in MEMBERS_THAT_READ { read_by.push(name.clone()) }
+    let written_by: Vec<str> = []
+    for name in MEMBERS_THAT_WRITE { written_by.push(name.clone()) }
+    Panache {
+        reads: reads.clone(), writes: writes.clone(),
+        repositories: aleph.framework.repositories.Repositories.new(aleph.framework.repositories.Rules {
+            kind: REPOSITORY.clone(), reads_kind: reads.clone(), writes_kind: writes.clone(), bases: repository_types(),
+            others: [], reads: read_by, writes: written_by, starts_reading: [], starts_writing: [], queried_by: [],
+            implemented_by: "",
+        }),
+    }
+}
+
+/// Takes the repositories of a revision, as [[aleph.framework.repositories.Repositories.prepare]] does.
+pub fn Panache.prepare(
+    mut p: Panache, catalog: aleph.framework.queries.Catalog, elements: [aleph.core.Element],
+    called: [aleph.core.Called],
+) {
+    p.repositories.prepare(catalog, elements, called)
+}
+
+/// Adds the rows of one file: one from each declaration that calls a member which a repository takes over,
+/// to the table of its entity. `file` and `declarations` are the elements that the file and its
+/// declarations became.
+pub fn Panache.derive(
+    p: Panache, facts: aleph.core.FileFacts, file: u64, declarations: [u64],
+    resolved: aleph.core.FileResolution, mut out: aleph.core.Derived,
+) {
+    let calls = p.repositories.calls(facts, file, declarations, resolved)
+    if calls.len() == 0 { return }
+    let reads = aleph.framework.facts.Rows.new(p.reads)
+    let writes = aleph.framework.facts.Rows.new(p.writes)
+    let untold: u64 = 0
+    for call in calls {
+        if !reads.step(1) { break }
+        call.add(call.certainty, mut reads, mut writes, mut untold)
+    }
+    out.untold_names = out.untold_names.saturating_add(untold)
+    out.cut_statements = out.cut_statements.saturating_add(reads.into(mut out))
+    out.cut_statements = out.cut_statements.saturating_add(writes.into(mut out))
+}
