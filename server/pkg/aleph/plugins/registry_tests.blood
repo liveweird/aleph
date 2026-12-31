@@ -47,3 +47,47 @@ test "what there is no code for, or what was not opened, is refused and not gues
         assert tools.outside("lingoland").len() == 0 && tools.outside("jvm").len() == 0
     }
 }
+
+/// How many texts of the calls and of the annotations of the file were read and hold the marker.
+priv fn marked_texts(facts: aleph.core.FileFacts) -> (u64, u64) {
+    let passed: u64 = 0
+    for p in facts.passed { if p.text is .Text(text) && text.contains("CANARY") { passed += 1 } }
+    let annotated: u64 = 0
+    for a in facts.annotations {
+        for v in a.values {
+            for item in v.items { if item is .Text(text) && text.starts_with("select") && text.contains("CANARY") { annotated += 1 } }
+        }
+    }
+    (passed, annotated)
+}
+
+test "what a framework asks for reaches the readers, and nothing of it goes further than the facts of a file" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        // No plugin that is shipped asks for a text yet, so the test asks as one would.
+        assert tools.asks == aleph.core.TextAsks.none()
+        tools.asks = aleph.core.TextAsks {
+            calls: ["createQuery", "createNativeQuery"], annotations: ["org.springframework.data.jpa.repository.Query"],
+        }
+        let java = jvm_file(mut tools, "java", "reads_canary.java", "app/src/main/java/shop/Markers.java")?
+        let kotlin = jvm_file(mut tools, "kotlin", "reads_canary.kt", "app/src/main/kotlin/shop/reads_canary.kt")?
+        // Of the calls of Java, a text put together with a name and one over the bound are not read.
+        assert java.facts.passed.len() == 5 && kotlin.facts.passed.len() == 4
+        assert marked_texts(java.facts) == (3, 3)
+        assert marked_texts(kotlin.facts) == (2, 1)
+        let files: Vec<aleph.core.FileFacts> = []
+        for one in [java.facts.clone(), kotlin.facts.clone()] {
+            assert !"$one".contains("CANARY")
+            assert !"${tools.leads(one)}${tools.offers(one)}".contains("CANARY")
+            let kept = aleph.core.outline(one.clone())
+            assert kept.passed.len() == 0 && kept.annotations.len() == 0
+            files.push(one.clone())
+        }
+        let (rows, unfound) = reads_of(move files)
+        for r in rows { assert !r.contains("CANARY") }
+        for r in unfound { assert !r.contains("CANARY") }
+        let made = served_of([java, kotlin], ".table")
+        for note in made.notes { assert !note.contains("CANARY") }
+        for e in made.elements { assert !e.name.contains("CANARY") && !e.detail.contains("CANARY") && !e.qualified_name.contains("CANARY") }
+    }
+}

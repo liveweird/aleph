@@ -47,6 +47,8 @@ vocabulary is not fitted to the languages shipped.
 | `flow_roles` | For a language, the roles its constructs of a flow take. With none, its code is not measured |
 | `syntax.changes` | Which nodes are comments, imports, names and declarations, and whose text counts as written. The core compares two versions of a file with it. With none, its changes are not compared. `declaring` names the leaves that can be what a node declares, for a grammar that writes a type before a name with a leaf of its own; empty, every name can |
 | `lock_files` | The names of files that a package manager writes, or what their names end in when it starts with a dot |
+| `asked_calls` | For a framework: names of calls, as written, whose first argument it needs ("What is asked for") |
+| `asked_annotations` | For a framework: full names of annotation types whose long texts it needs |
 
 **Grammars.** A language reads each file through one grammar, and each grammar has a parser tool of its own. Without
 `syntax.dialects` there is one, named by the plugin's id, with the contract's `tool` and `changes`. With dialects those two
@@ -191,8 +193,8 @@ revision together: `aleph.core.Element`. A language without a platform does both
 ### `FileFacts`
 
 The path, the file's element kind, the declared namespace (empty for none), the imports, the exports, the declarations, what
-resolving names needs, the references, the constructs of its flow, the number of lines, the origin of the whole file
-and its **read status**.
+resolving names needs, the references, what annotations, supertypes and calls that a framework asked for are given, the
+constructs of its flow, the number of lines, the origin of the whole file and its **read status**.
 
 A file that was not read (`timeout`, `too_deep`, `too_large`, `too_many_nodes`, `failed`) has no declarations, and
 so does a file that declares nothing. The status tells them apart, on the facts and on the file's element (`read`), and
@@ -390,7 +392,7 @@ without any platform noticing.
 
 | Step | What happens | Spring |
 |---|---|---|
-| 1. Pass 1, per file | `Toolbox.leads`: the framework reads the `FileFacts`, what annotations and supertypes are given still there, and gives a `Lead` for each element it would make: the declaration, kind, name, line, evidence, and the annotations or the supertype it needs, each as written with the full names that will do. A lead has no name where the framework knows there is an element and cannot read what it is called, and says `unless_above` where a type above its declaration may have the element already. A name that passes through a class of the repository takes two leads: the class's says which place of its constructor it `takes`, the declaration's below what it has `handed` up | `GET /orders` on a method with `@GetMapping`, if that and the class's `@RestController` are Spring's; the table of a class with `@Entity`, if that is Jakarta's |
+| 1. Pass 1, per file | `Toolbox.leads`: the framework reads the `FileFacts`, what annotations, supertypes and calls are given still there, and gives a `Lead` for each element it would make: the declaration, kind, name, line, evidence, and the annotations or the supertype it needs, each as written with the full names that will do. A lead has no name where the framework knows there is an element and cannot read what it is called, and says `unless_above` where a type above its declaration may have the element already. A name that passes through a class of the repository takes two leads: the class's says which place of its constructor it `takes`, the declaration's below what it has `handed` up | `GET /orders` on a method with `@GetMapping`, if that and the class's `@RestController` are Spring's; the table of a class with `@Entity`, if that is Jakarta's |
 | 1b. In the same pass | `Toolbox.offers`: the framework gives an `Offer` for each declaration that provides an object: the annotations that make it one, those that are only told of it, and its names | A class with `@Service`, a method with `@Bean` |
 | 2. Per platform | `assemble`, then `link` | |
 | 3. Elements | `join` asks the platform for the `meaning` of each name a lead needs, and makes the element only where every one is certainly the annotation meant and the lead has a name. For a lead that says `unless_above` it asks for the `types_of` its declaration, once every file has been asked, and makes none where one of the types above holds a lead of the same kind, or may. A lead that `takes` makes no element. For one with `handed` it asks for the `types_of` too, and names the element by what stands at the place that the class right above takes; with no such class there is none. No file is read again | An endpoint under each handler; a table under each mapped class |
@@ -422,10 +424,32 @@ file, or a pair that both the code and the framework join is counted twice.
   item, a literal text, a written name such as a constant's or an enum's, or nothing. At most 32 annotations on one
   declaration (those of a function's parameters count to the function): the ones past 32 are not told, and nothing
   says so. 16 values each, 16 items each and 256 bytes of text each; what is over says that it was cut. A Java text
-  block and a text put together are not read. Like the references they are dropped after the file is linked, and are
-  in no table. Constant arguments of a call are still not kept, which an endpoint's path in Ktor is written as.
+  block, a text put together and `true` are read only of an annotation that is asked for ("What is asked for"). Like
+  the references they are dropped after the file is linked, and are in no table.
 - **What the constructor of a supertype is handed** (`: Table("name")`) is in `FileFacts.handed`, for Kotlin: the same
   node of the tree as an annotation, read the same way, within the same bounds and dropped at the same time.
+- **What is asked for.** A framework names in its manifest the calls (`asked_calls`) and annotation types
+  (`asked_annotations`) whose texts it needs. The registry hands all of them to the readers of Java and Kotlin at
+  `open` (`aleph.core.TextAsks`); the core and the languages name no framework. No shipped plugin asks yet.
+  - `FileFacts.passed` has, for each call of an asked name, the reference that names it and its first argument, in the
+    order of the references. It is told by the name alone, so whoever reads it asks what the call was linked to. A call
+    with nothing between its parentheses is not told of; in Kotlin, a first argument that is passed by name or spread is
+    not read.
+  - An annotation is asked for where its written name is a full name of the list, or an end of it from a dot on, also
+    under another name that a Kotlin import gives it. A reader knows no more of a name, so another `@Query` is read the
+    same way.
+  - Both are read alike: a text of up to 8,192 bytes, written as one literal, a Java text block or a Kotlin raw text
+    (also with `.trimIndent()` or `.trimMargin()`, with no argument, directly after it), and such texts joined by `+`,
+    with parentheses around them or not. The escapes, the indent of a text block and the breaks of lines are read as the
+    language defines them, so that the text is the one the program sees. `true` and `false` are `Given.Truth`, a
+    name that stands alone is `Name`, as of any annotation.
+  - Not read: a text with a `$` template; a name, a call or a number among the parts; a constant, a local,
+    `String.format` or a builder; an escape that is not followed, and in a Java text block every `\u`; a text over
+    8,192 bytes, a literal written in more than 65,536, or more than 1,024 signs and parentheses.
+  - At most 512 calls and annotations of one file are read so. The calls past that are not told and the annotations
+    are read as any other, and nothing says so.
+  - Every other value keeps its bound of 256 bytes and is read as before. Arguments of other calls are not kept, which
+    an endpoint's path in Ktor is written as.
 - A framework's note on a row is only names, of annotations written `@A, @B` or of what is called written `name()`
   (`names_only`). The worker drops a row
   with another note; an element with other evidence is left out before anything numbers by it, with all inside it, and

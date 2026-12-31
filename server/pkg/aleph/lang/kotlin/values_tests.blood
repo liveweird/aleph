@@ -13,6 +13,7 @@ priv fn given_rows(facts: aleph.core.FileFacts) -> Vec<str> {
                 items.push(match item {
                     .Text(text) => "'$text'",
                     .Name(written) => written.clone(),
+                    .Truth(value) => "$value",
                     .Unread => "?",
                 })
             }
@@ -59,6 +60,7 @@ test "what the constructor of a supertype is handed is read, and no message show
                     items.push(match item {
                         .Text(text) => "'$text'",
                         .Name(written) => written.clone(),
+                        .Truth(value) => "$value",
                         .Unread => "?",
                     })
                 }
@@ -88,5 +90,203 @@ test "a literal is the text that the running program gets" {
     assert literal_text("${"$"}${"$"}\"\"\"${"$"}{a}\"\"\"") == .Some("${"$"}{a}")
     for refused in ["\"${"$"}{a}\"", "\"${"$"}a\"", "\"\"\"${"$"}a\"\"\"", "\"\\q\"", "\"\\101\"", "\"open", "\"\\ud800\""] {
         assert literal_text(refused) == .None
+    }
+}
+
+/// What the tests ask for, as a framework would.
+priv fn test_asks() -> aleph.core.TextAsks {
+    aleph.core.TextAsks {
+        calls: ["createQuery", "createNativeQuery"], annotations: ["org.springframework.data.jpa.repository.Query"],
+    }
+}
+
+priv fn asked_sample(name: str, move asks: aleph.core.TextAsks) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, SourceMismatch, std.NotFound,
+} {
+    let source = std.sys.Fs.read("$CORPUS/corpus/${name}.kt")?
+    let stream = std.sys.Fs.read("$CORPUS/golden/header.syntax")?
+    for b in std.sys.Fs.read("$CORPUS/golden/${name}.syntax")? { stream.push(b) }
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, source.len())
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    let done: Vec<aleph.core.SyntaxTree> = []
+    reader.push(stream.view_of(), mut done)?
+    reader.finish()?
+    let symbols = Symbols.new(reader.grammar)?.asking(move asks)
+    extract(symbols, "${name}.kt", move source, move done.pop()?)?
+}
+
+priv fn shown(item: aleph.core.Given) -> str {
+    match item {
+        .Text(text) => "'${text.replace("\n", "\\n").replace("\t", "\\t")}'",
+        .Name(written) => written.clone(),
+        .Truth(value) => "$value",
+        .Unread => "?",
+    }
+}
+
+/// `holder call text`, one row for each call that is told of, in their order.
+priv fn passed_rows(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in facts.passed {
+        let r = facts.references[p.reference].clone()
+        let from = if r.source is .Some(i) { facts.declarations[i].name.clone() } else { "-" }
+        out.push("$from ${r.name} ${shown(p.text)}")
+    }
+    out
+}
+
+/// `holder annotation name=items`, one row for each annotation that is told of.
+priv fn value_rows(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in facts.annotations {
+        let r = facts.references[a.reference].clone()
+        let from = if r.source is .Some(i) { facts.declarations[i].name.clone() } else { "-" }
+        let values: Vec<str> = []
+        for v in a.values {
+            let items: Vec<str> = []
+            for item in v.items { items.push(shown(item)) }
+            values.push("${v.name}=${std.text.join(items, ",")}")
+        }
+        out.push("$from @${r.name} ${std.text.join(values, "; ")}")
+    }
+    out
+}
+
+test "what a call that is asked for is given first is read, in the order of the calls" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("asked", test_asks())?
+        assert passed_rows(facts) == [
+            "run createQuery 'select o from Order o'",
+            "run createNativeQuery 'select * from orders'",
+            "run createNativeQuery 'select *\\n  from orders'",
+            // The margin of the first part goes, and the second is added to what is left.
+            "run createNativeQuery 'select *\\n  from orders limit 1'",
+            "run createNativeQuery 'select * from user_roles'",
+            // A template, a name among the parts, a name alone, a margin of another sign, a cut of a text
+            // that is not raw, another call and another sign.
+            "run createNativeQuery ?",
+            "run createNativeQuery ?",
+            "run createNativeQuery table",
+            "run createNativeQuery ?",
+            "run createNativeQuery ?",
+            "run createNativeQuery ?",
+            "run createNativeQuery ?",
+            // Passed by name and spread; a call with nothing in its parentheses is not told of.
+            "run createQuery ?",
+            "run createQuery ?",
+            "run createQuery 'unqualified'",
+            "run createQuery 'one'",
+            "run createQuery 'two'",
+            "run createQuery 'ab'",
+        ]
+        for i in 1..facts.passed.len() { assert facts.passed[i - 1].reference < facts.passed[i].reference }
+        assert !"${facts.passed}".contains("select")
+    }
+}
+
+test "the values of an annotation that is asked for are read as long texts, and those of others as before" {
+    provide { std.sys.SystemFs } {
+        let rows = value_rows(asked_sample("asked", test_asks())?)
+        assert rows == [
+            "literal @Query value='select u from User u'",
+            "joined @Query value='select * from users where id = ?1'; nativeQuery=true",
+            // The program sees a raw text as it is written.
+            "raw @Query value='\\n        select *\\n        from \"Order\"\\n        '; nativeQuery=false",
+            // Under the other name that an import gives it.
+            "aliased @Jpql value='from Aliased'",
+            "templated @Query value=?",
+            "constant @Query value=Constants.QUERY",
+            "other @Suppress value=?",
+            "otherTruth @Suppress names=?",
+        ]
+    }
+}
+
+test "where nothing is asked for, no call is told and no value is read longer" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("asked", aleph.core.TextAsks.none())?
+        assert facts.passed.len() == 0
+        let rows = value_rows(facts)
+        assert rows.contains("literal @Query value='select u from User u'")
+        for unread in ["joined @Query value=?; nativeQuery=?", "aliased @Jpql value=?"] { assert rows.contains(unread.clone()) }
+    }
+}
+
+test "an indent and a margin are taken from a raw text as Kotlin takes them" {
+    assert trimmed("\n    a\n      b\n    ", .Indent) == "a\n  b"
+    assert trimmed("a\n  b", .Indent) == "a\n  b"
+    assert trimmed("\n\n  a\n\n", .Indent) == "\na\n"
+    assert trimmed("\n   \n", .Indent) == "   "
+    assert trimmed("", .Indent) == ""
+    assert trimmed("\n    |a\n    x\n    |  b\n  ", .Margin) == "a\n    x\n  b"
+    assert trimmed("|a||\n |", .Margin) == "a||\n"
+    assert trimmed("żółw\n  |ą", .Margin) == "żółw\ną"
+}
+
+/// The tree of `parts` literals with `+` between them, as the grammar writes it: each sign adds to all
+/// that stands before it.
+priv fn joined_unit(parts: u64, part: str) -> Unit needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
+} {
+    let header = std.sys.Fs.read("$CORPUS/golden/header.syntax")?
+    let done: Vec<aleph.core.SyntaxTree> = []
+    let probe = aleph.core.SyntaxReader.new(std.BTreeMap.new())
+    probe.push(header.view_of(), mut done)?
+    let grammar = probe.grammar.clone()
+    let literal = grammar.symbols("string_literal", true)[0]
+    let added = grammar.symbols("additive_expression", true)[0]
+    let plus = grammar.symbols("+", false)[0]
+    let source = ""
+    for i in 0..parts {
+        if i > 0 { source.push("+") }
+        source.push(part)
+    }
+    let width = part.len()
+    let step = width + 1
+    let lines = ""
+    for depth in 0..(parts - 1) { lines.push("N\t$depth\t$added\t0\t0\t${(parts - depth) * step - 1}\t0\n") }
+    lines.push("N\t${parts - 1}\t$literal\t0\t0\t$width\t0\n")
+    for i in 1..parts {
+        let sign = i * step - 1
+        lines.push("N\t${parts - i}\t$plus\t0\t$sign\t${sign + 1}\t0\n")
+        lines.push("N\t${parts - i}\t$literal\t0\t${sign + 1}\t${sign + 1 + width}\t0\n")
+    }
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, source.len())
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    reader.max_depth = 100_000
+    reader.push(header.view_of(), mut done)?
+    let rest = "F\t1\t${source.len()}\n${lines}E\t1\tok\t${3 * parts - 2}\t0\nZ\t1\n"
+    let bytes: [u8] = rest
+    reader.push(bytes, mut done)?
+    reader.finish()?
+    let text: Vec<u8> = std.bytes.of_str(source)
+    let symbols = Symbols.new(reader.grammar)?
+    Unit.new(symbols, aleph.core.SourceTree.new(move text, move done.pop()?)?)
+}
+
+test "a text is put together only within its bounds, however many parts the source writes" {
+    provide { std.sys.SystemFs } {
+        let joins = aleph.core.MAX_TEXT_JOINS
+        assert asked_item(joined_unit(joins + 1, "\"a\"")?, 0) == .Text("a".repeat(joins + 1))
+        assert asked_item(joined_unit(joins + 2, "\"a\"")?, 0) == .Unread
+        assert asked_item(joined_unit(50_000, "\"a\"")?, 0) == .Unread
+        // Parts that write nothing are bounded by their number alone.
+        assert asked_item(joined_unit(50_000, "\"\"")?, 0) == .Unread
+
+        let long = aleph.core.MAX_ASKED_TEXT
+        assert asked_item(joined_unit(1, "\"${"a".repeat(long)}\"")?, 0) == .Text("a".repeat(long))
+        assert asked_item(joined_unit(1, "\"${"a".repeat(long + 1)}\"")?, 0) == .Unread
+        assert asked_item(joined_unit(2, "\"${"a".repeat(long / 2)}\"")?, 0) == .Text("a".repeat(long))
+        assert asked_item(joined_unit(3, "\"${"a".repeat(long / 2)}\"")?, 0) == .Unread
+        // A literal that is written too long is not looked at.
+        assert asked_item(joined_unit(1, "\"${"a".repeat(aleph.core.MAX_WRITTEN_TEXT)}\"")?, 0) == .Unread
+        // Every break of a line in a raw text is one `\n`.
+        assert asked_item(joined_unit(1, "\"\"\"a\r\nb\rc\"\"\"")?, 0) == .Text("a\nb\nc")
+
+        // What is not asked for keeps its bound and its way.
+        assert item_of(joined_unit(2, "\"a\"")?, 0) == .Unread
+        assert item_of(joined_unit(1, "\"${"a".repeat(aleph.core.MAX_ANNOTATION_TEXT + 1)}\"")?, 0) == .Unread
     }
 }

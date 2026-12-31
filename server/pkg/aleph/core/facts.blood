@@ -526,7 +526,19 @@ pub const MAX_ANNOTATION_ITEMS: u64 = 16
 /// The longest text, in bytes, that one item is kept with.
 pub const MAX_ANNOTATION_TEXT: u64 = 256
 
-/// One thing an annotation, or the constructor of a supertype, is given.
+/// The longest text, in bytes, that is kept of a call or annotation that a framework asked for
+/// ([[TextAsks]]).
+pub const MAX_ASKED_TEXT: u64 = 8_192
+/// The most calls and annotations of one file that are read so; the calls past it are not told, and the
+/// annotations are read as any other.
+pub const MAX_ASKED_PER_FILE: u64 = 512
+/// The most signs and pairs of parentheses that one such text is put together with.
+pub const MAX_TEXT_JOINS: u64 = 1_024
+/// The longest literal, in bytes as it is written, that is taken for a part of such a text. The quotes,
+/// escapes and indents make a literal longer than the text it writes.
+pub const MAX_WRITTEN_TEXT: u64 = 65_536
+
+/// One thing an annotation, the constructor of a supertype or a call is given.
 ///
 /// It is text of the repository and may hold a secret, as a default does. So it lives only while its
 /// file is read: `outline` drops it, and nothing may put it into a row, a log line or an answer.
@@ -538,6 +550,8 @@ pub enum Given {
     Text(str)
     /// A constant by its written name, such as `Kind.PLAIN`. What it stands for is not followed.
     Name(str)
+    /// `true` or `false`, told only of what a framework asked for ([[TextAsks]]).
+    Truth(bool)
     /// Anything else, or over a bound.
     Unread
 }
@@ -547,6 +561,7 @@ impl Show for Given {
         match given {
             .Text(_) => s.push("Text"),
             .Name(_) => s.push("Name"),
+            .Truth(_) => s.push("Truth"),
             .Unread => s.push("Unread"),
         }
     }
@@ -585,6 +600,47 @@ pub struct Handed {
     pub cut: bool = false,
 }
 
+/// The first argument of a call that a framework asked for by its name ([[TextAsks]]). What it holds is
+/// held as what an annotation is given is ([[Given]]).
+@derive(Eq, Show)
+pub struct Passed {
+    /// The reference that names the call, by its place in the list.
+    pub reference: u64,
+    pub text: Given,
+}
+
+/// What the frameworks ask the readers to tell beyond what they tell of every file: names, and no more.
+@derive(Eq, Show)
+pub struct TextAsks {
+    /// Names of calls, as written: what such a call is given first is told (`FileFacts.passed`).
+    pub calls: Vec<str>,
+    /// Full names of annotation types whose values are read as texts of up to [[MAX_ASKED_TEXT]] bytes.
+    pub annotations: Vec<str>,
+}
+
+pub fn TextAsks.none() -> TextAsks { TextAsks { calls: [], annotations: [] } }
+
+/// All that the plugins ask for.
+pub fn TextAsks.of(plugins: [Plugin]) -> TextAsks {
+    let out = TextAsks.none()
+    for p in plugins {
+        for name in p.asked_calls { out.calls.push(name.clone()) }
+        for name in p.asked_annotations { out.annotations.push(name.clone()) }
+    }
+    out
+}
+
+/// Whether an annotation written so may be one that is asked for: its full name, or an end of it from a
+/// dot on. A reader knows no more of a name than that, so another annotation of the same name is read
+/// the same way, and who reads the values resolves the name first.
+pub fn TextAsks.may_name(asks: TextAsks, written: str) -> bool {
+    let tail = ".$written"
+    for i in 0..asks.annotations.len() {
+        if asks.annotations[i] == written || asks.annotations[i].ends_with(tail) { return true }
+    }
+    false
+}
+
 /// What one file declares and names, found from its text alone.
 @derive(Eq, Show)
 pub struct FileFacts {
@@ -614,6 +670,8 @@ pub struct FileFacts {
     /// The calls of the constructors of supertypes, in the order of their references. Only a language
     /// whose frameworks read them tells them.
     pub handed: Vec<Handed> = [],
+    /// What the calls that a framework asked for are given first, in the order of their references.
+    pub passed: Vec<Passed> = [],
     /// The constructs that make the code harder to follow, each after the one that runs it.
     pub flow: Vec<Construct> = [],
     pub lines: u64,

@@ -13,6 +13,7 @@ priv fn given_rows(facts: aleph.core.FileFacts) -> Vec<str> {
                 items.push(match item {
                     .Text(text) => "'$text'",
                     .Name(written) => written.clone(),
+                    .Truth(value) => "$value",
                     .Unread => "?",
                 })
             }
@@ -61,5 +62,239 @@ test "no more of an annotation is read than the bounds allow" {
         assert facts.annotations[2].values[0].items == [aleph.core.Given.Unread]
         // Two of the first field, and then as many of the third as one declaration may have.
         assert facts.annotations.len() == 3 + aleph.core.MAX_ANNOTATIONS
+    }
+}
+
+/// What the tests ask for, as a framework would.
+priv fn test_asks() -> aleph.core.TextAsks {
+    aleph.core.TextAsks {
+        calls: ["createQuery", "createNativeQuery"], annotations: ["org.springframework.data.jpa.repository.Query"],
+    }
+}
+
+priv fn asked_sample(name: str, move asks: aleph.core.TextAsks) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
+} {
+    let source = std.sys.Fs.read("$CORPUS/corpus/${name}.java")?
+    let stream = std.sys.Fs.read("$CORPUS/golden/header.syntax")?
+    for b in std.sys.Fs.read("$CORPUS/golden/${name}.syntax")? { stream.push(b) }
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, source.len())
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    let done: Vec<aleph.core.SyntaxTree> = []
+    reader.push(stream.view_of(), mut done)?
+    reader.finish()?
+    let symbols = Symbols.new(reader.grammar)?.asking(move asks)
+    extract(symbols, "${name}.java", move source, move done.pop()?)?
+}
+
+priv fn shown(item: aleph.core.Given) -> str {
+    match item {
+        .Text(text) => "'${text.replace("\n", "\\n").replace("\t", "\\t")}'",
+        .Name(written) => written.clone(),
+        .Truth(value) => "$value",
+        .Unread => "?",
+    }
+}
+
+/// `holder call text`, one row for each call that is told of, in their order.
+priv fn passed_rows(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in facts.passed {
+        let r = facts.references[p.reference].clone()
+        let from = if r.source is .Some(i) { facts.declarations[i].name.clone() } else { "-" }
+        out.push("$from ${r.name} ${shown(p.text)}")
+    }
+    out
+}
+
+/// `holder annotation name=items`, one row for each annotation that is told of.
+priv fn value_rows(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in facts.annotations {
+        let r = facts.references[a.reference].clone()
+        let from = if r.source is .Some(i) { facts.declarations[i].name.clone() } else { "-" }
+        let values: Vec<str> = []
+        for v in a.values {
+            let items: Vec<str> = []
+            for item in v.items { items.push(shown(item)) }
+            values.push("${v.name}=${std.text.join(items, ",")}")
+        }
+        out.push("$from @${r.name} ${std.text.join(values, "; ")}")
+    }
+    out
+}
+
+test "what a call that is asked for is given first is read, in the order of the calls" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("asked", test_asks())?
+        assert passed_rows(facts) == [
+            "run createQuery 'select o from Order o'",
+            "run createNativeQuery 'select * from orders where id = 1 limit 1'",
+            "run createNativeQuery 'select *\\nfrom orders\\n'",
+            // A name, a call, a choice and another sign among the parts, and a name that stands alone.
+            "run createNativeQuery ?",
+            "run createNativeQuery ?",
+            "run createNativeQuery table",
+            "run createNativeQuery ?",
+            "run createNativeQuery ?",
+            "run createQuery 'unqualified'",
+            "run createQuery 'one'",
+            "run createQuery 'two'",
+        ]
+        for i in 1..facts.passed.len() { assert facts.passed[i - 1].reference < facts.passed[i].reference }
+        assert !"${facts.passed}".contains("select")
+    }
+}
+
+test "the values of an annotation that is asked for are read as long texts, and those of others as before" {
+    provide { std.sys.SystemFs } {
+        let rows = value_rows(asked_sample("asked", test_asks())?)
+        assert rows == [
+            "literal @Query value='select u from User u'",
+            "joined @Query value='select * from users where id = ?1'; nativeQuery=true",
+            // The indent that the lines share is gone, the blank before a `\` that ends a line stays.
+            "block @Query value='select *\\n  from \"Order\" where name = 'a\\tb' \\n'; nativeQuery=false",
+            "parenthesized @Query value='select x from y'",
+            "constantPart @Query value=?",
+            "constant @Query value=Constants.QUERY",
+            "number @org.springframework.data.jpa.repository.Query value=?",
+            "other @SuppressWarnings value=?",
+            "otherBlock @SuppressWarnings value=?",
+            "otherTruth @SuppressWarnings value=?",
+        ]
+    }
+}
+
+test "where nothing is asked for, no call is told and no value is read longer" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("asked", aleph.core.TextAsks.none())?
+        assert facts.passed.len() == 0
+        let rows = value_rows(facts)
+        assert rows.contains("literal @Query value='select u from User u'")
+        for unread in ["joined @Query value=?; nativeQuery=?", "block @Query value=?; nativeQuery=?", "parenthesized @Query value=?"] {
+            assert rows.contains(unread.clone())
+        }
+    }
+}
+
+test "a text block is the text that the running program gets" {
+    assert block_text("\"\"\"\r\n    a \r\n    b\\\r\n    c\r\n    \"\"\"") == .Some("a\nbc\n")
+    // The closing quotes on the last line of the text, and further left than the text.
+    assert block_text("\"\"\"\n  a\n    b\"\"\"") == .Some("a\n  b")
+    assert block_text("\"\"\"  \n    a\n  \"\"\"") == .Some("  a\n")
+    assert block_text("\"\"\"\n  a\n\n  b\n  \"\"\"") == .Some("a\n\nb\n")
+    assert block_text("\"\"\"\n\"\"\"") == .Some("")
+    assert block_text("\"\"\"\n\\\\u \\\"\"\"\"") == .Some("\\u \"")
+    for refused in ["\"\"\"x\"\"\"", "\"\"\"\n\\u0041\"\"\"", "\"\"\"\n\\q\"\"\"", "\"\"\"\n\\\"\"\"", "\"\"\"\"", "\"a\""] {
+        assert block_text(refused) == .None
+    }
+}
+
+/// The tree of `parts` literals with `+` between them, as the grammar writes it: each sign adds to all
+/// that stands before it.
+priv fn joined_unit(parts: u64, part: str) -> Unit needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
+} {
+    let header = std.sys.Fs.read("$CORPUS/golden/header.syntax")?
+    let done: Vec<aleph.core.SyntaxTree> = []
+    let probe = aleph.core.SyntaxReader.new(std.BTreeMap.new())
+    probe.push(header.view_of(), mut done)?
+    let grammar = probe.grammar.clone()
+    let literal = grammar.symbols("string_literal", true)[0]
+    let binary = grammar.symbols("binary_expression", true)[0]
+    let plus = grammar.symbols("+", false)[0]
+    let source = ""
+    for i in 0..parts {
+        if i > 0 { source.push("+") }
+        source.push(part)
+    }
+    let width = part.len()
+    let step = width + 1
+    let lines = ""
+    for depth in 0..(parts - 1) { lines.push("N\t$depth\t$binary\t0\t0\t${(parts - depth) * step - 1}\t0\n") }
+    lines.push("N\t${parts - 1}\t$literal\t0\t0\t$width\t0\n")
+    for i in 1..parts {
+        let sign = i * step - 1
+        lines.push("N\t${parts - i}\t$plus\t0\t$sign\t${sign + 1}\t0\n")
+        lines.push("N\t${parts - i}\t$literal\t0\t${sign + 1}\t${sign + 1 + width}\t0\n")
+    }
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, source.len())
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    reader.max_depth = 100_000
+    reader.push(header.view_of(), mut done)?
+    let rest = "F\t1\t${source.len()}\n${lines}E\t1\tok\t${3 * parts - 2}\t0\nZ\t1\n"
+    let bytes: [u8] = rest
+    reader.push(bytes, mut done)?
+    reader.finish()?
+    let text: Vec<u8> = std.bytes.of_str(source)
+    let symbols = Symbols.new(reader.grammar)?
+    Unit.new(symbols, aleph.core.SourceTree.new(move text, move done.pop()?)?)
+}
+
+test "a text is put together only within its bounds, however many parts the source writes" {
+    provide { std.sys.SystemFs } {
+        let joins = aleph.core.MAX_TEXT_JOINS
+        assert asked_item(joined_unit(joins + 1, "\"a\"")?, 0) == .Text("a".repeat(joins + 1))
+        assert asked_item(joined_unit(joins + 2, "\"a\"")?, 0) == .Unread
+        assert asked_item(joined_unit(50_000, "\"a\"")?, 0) == .Unread
+        // Parts that write nothing are bounded by their number alone.
+        assert asked_item(joined_unit(50_000, "\"\"")?, 0) == .Unread
+
+        let long = aleph.core.MAX_ASKED_TEXT
+        assert asked_item(joined_unit(1, "\"${"a".repeat(long)}\"")?, 0) == .Text("a".repeat(long))
+        assert asked_item(joined_unit(1, "\"${"a".repeat(long + 1)}\"")?, 0) == .Unread
+        assert asked_item(joined_unit(2, "\"${"a".repeat(long / 2)}\"")?, 0) == .Text("a".repeat(long))
+        assert asked_item(joined_unit(3, "\"${"a".repeat(long / 2)}\"")?, 0) == .Unread
+        // A literal that is written too long is not looked at.
+        assert asked_item(joined_unit(1, "\"${"a".repeat(aleph.core.MAX_WRITTEN_TEXT)}\"")?, 0) == .Unread
+
+        // What is not asked for keeps its bound and its way.
+        assert item_of(joined_unit(2, "\"a\"")?, 0) == .Unread
+        assert item_of(joined_unit(1, "\"${"a".repeat(aleph.core.MAX_ANNOTATION_TEXT + 1)}\"")?, 0) == .Unread
+    }
+}
+
+/// A file with this many calls `q("a")`, one after another.
+priv fn many_calls(count: u64) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
+} {
+    let header = std.sys.Fs.read("$CORPUS/golden/header.syntax")?
+    let done: Vec<aleph.core.SyntaxTree> = []
+    let probe = aleph.core.SyntaxReader.new(std.BTreeMap.new())
+    probe.push(header.view_of(), mut done)?
+    let grammar = probe.grammar.clone()
+    let program = grammar.symbols("program", true)[0]
+    let call = grammar.symbols("method_invocation", true)[0]
+    let name = grammar.symbols("identifier", true)[0]
+    let list = grammar.symbols("argument_list", true)[0]
+    let literal = grammar.symbols("string_literal", true)[0]
+    let source = "q(\"a\")".repeat(count)
+    let lines = "N\t0\t$program\t0\t0\t${source.len()}\t0\n"
+    for i in 0..count {
+        let at = i * 6
+        lines.push("N\t1\t$call\t0\t$at\t${at + 6}\t0\nN\t2\t$name\t0\t$at\t${at + 1}\t0\n")
+        lines.push("N\t2\t$list\t0\t${at + 1}\t${at + 6}\t0\nN\t3\t$literal\t0\t${at + 2}\t${at + 5}\t0\n")
+    }
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, source.len())
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    reader.push(header.view_of(), mut done)?
+    let rest = "F\t1\t${source.len()}\n${lines}E\t1\tok\t${4 * count + 1}\t0\nZ\t1\n"
+    let bytes: [u8] = rest
+    reader.push(bytes, mut done)?
+    reader.finish()?
+    let text: Vec<u8> = std.bytes.of_str(source)
+    let symbols = Symbols.new(reader.grammar)?.asking(aleph.core.TextAsks { calls: ["q"], annotations: [] })
+    extract(symbols, "Many.java", move text, move done.pop()?)?
+}
+
+test "no more calls of a file are told than the bound allows" {
+    provide { std.sys.SystemFs } {
+        let most = aleph.core.MAX_ASKED_PER_FILE
+        let facts = many_calls(most + 3)?
+        assert facts.references.len() == most + 3 && facts.passed.len() == most
+        assert facts.passed[most - 1].text == .Text("a")
     }
 }

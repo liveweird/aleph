@@ -244,9 +244,17 @@ tables: a table is an element, and of a query's text, which nothing reads yet, o
 it may be stored. **What the constructor of a supertype is
 handed**, as in `object Users : Table("users")`, is held as what an annotation is given is (a default of Claude's). The
 readers of Java and Kotlin keep the
-texts in memory from the reading of a file to the end of its linking (`FileFacts.annotations`, `FileFacts.handed`), and
-in no table. A
-text over 256 bytes is not copied, and what shows the facts shows no text. One function takes a placeholder apart and
+texts in memory from the reading of a file to the end of its linking (`FileFacts.annotations`, `FileFacts.handed`,
+`FileFacts.passed`), and in no table. A
+text over 256 bytes is not copied, and what shows the facts shows no text.
+
+**The text of a query** is what a call or an annotation is given that a framework asked for by name
+([plugins.md](plugins.md) "What is asked for"; none is asked for yet). Such a text may hold a password, in a literal or
+a comment. It is kept up to 8,192 bytes, at most 512 of them for a file, and is held as any value of an annotation is:
+shown by nothing, dropped with the outline of the file, and in no table, line of the log, error, note or evidence. A
+reader that takes the text apart gives names only.
+
+One function takes a placeholder apart and
 gives key names only (`framework/spring/placeholder.blood`): what follows the colon of a placeholder is passed over to
 find where it closes, and nothing is read from it or kept of it. A name that no file defines is stored only where it is
 written as a key is (letters of the usual scripts, digits, `.`, `-`, `_`, and no long run like a token), without what
@@ -264,7 +272,9 @@ the worker drops a row whose note is anything else; an element of a framework wh
 made. A written type leaves out texts and what the parser could not read, so that a broken annotation puts none into a
 signature. No text of an annotation reaches a table, a line of the log, an error or an answer; a test indexes a
 repository whose defaults, expressions, queries and values hold a marker, in Java and in Kotlin, and looks for it in
-every table and in the log.
+every table and in the log. Its queries hold the marker in literals, comments, the names and values of parameters, a
+text over the bound and texts that are not read; a second test reads them with asking turned on and looks in all that
+is made of them.
 
 What is left:
 
