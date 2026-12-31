@@ -37,8 +37,16 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [next] **Add Spring and Quarkus as framework plugins.** Injection, endpoints, configuration and persistence create
   dependencies that the code does not spell out. Each fact shows the annotation it came from. Built: which code reads
   which setting, which endpoints it serves, what is given which objects, which tables Jakarta's mapped classes have and
-  which relations join them, by annotations. Not built of persistence: what reads or writes the tables, and Exposed's
-  tables.
+  which relations join them, by annotations, which tables the objects of Exposed declare and which columns refer from
+  one to another. Not built of persistence: what reads or writes the tables.
+- [new] **Follow more of what joins the tables of Exposed:** a table that is handed to a table class of the repository
+  (`GoalLog : EventLogTable("goal_log", "goal_id", Goals)`), `foreignKey`, DAO classes and aliases.
+- [new] **Say which functions read and write a table of Exposed** (`exposed.reads`, `exposed.writes`, by the statements
+  run on the table itself). The owner has not decided whether to have rows for them.
+- [new] **Follow a table of Exposed further:** through more than one table class of the repository, one that fixes the
+  name or leaves it empty, a companion object that is a table, classes that are tables, the packages of Exposed
+  before 1 (`org.jetbrains.exposed.sql`), and an id table that only `dao.id.*` imports, which the library data does
+  not list.
 - [new] **Lead a relation to a class that shares a table** (`@ManyToOne Dog`, where `Dog` is below a mapped `Animal` in one
   table) to the table of the one at the top. It is listed as not found, as is an `@Embeddable` key of a map.
 - [new] **Follow `targetEntity` of a relation.** Its row is left out, since the written type may lead to another table.

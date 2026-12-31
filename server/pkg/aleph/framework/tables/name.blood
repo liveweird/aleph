@@ -1,0 +1,41 @@
+/// The names of tables as code writes them, and as the compiled class gives them to a framework that
+/// names a table after it.
+namespace aleph.framework.tables
+
+/// The most bytes of one part of a table's name.
+pub const MOST_NAME: u64 = 128
+
+priv fn is_of_a_name(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$' || c == '-'
+        || c >= 128
+}
+
+/// The name that a text writes, without the quotes that keep the database from changing it; none for a
+/// text that is no name, which may be anything, a password too, and is not kept.
+pub fn name_of(text: str) -> Option<str> {
+    let name = text.clone()
+    for (open, close) in [("`", "`"), ("\"", "\""), ("[", "]")] {
+        if name.len() >= 2 && name.starts_with(open) && name.ends_with(close) {
+            name = name[1..name.len() - 1].clone()
+            break
+        }
+    }
+    if name.len() == 0 || name.len() > MOST_NAME || !aleph.core.is_safe_name(name) { return .None }
+    let bytes: [u8] = name
+    for c in bytes { if !is_of_a_name(c) { return .None } }
+    .Some(name)
+}
+
+/// The name that a class has once compiled, without its package: `Outer$Inner` for one inside
+/// another. Longer than [[MOST_NAME]] it is none, and is not built any longer.
+pub fn compiled_name(facts: aleph.core.FileFacts, class: u64) -> str {
+    let name = facts.declarations[class].name.clone()
+    let at = class
+    while facts.declarations[at].parent is .Some(holder) {
+        // A name over the bound is none, however much longer it gets.
+        if holder >= at || name.len() > MOST_NAME { break }
+        name = "${facts.declarations[holder].name}$$${name}"
+        at = holder
+    }
+    name
+}

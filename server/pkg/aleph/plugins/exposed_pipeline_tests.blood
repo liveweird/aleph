@@ -1,0 +1,157 @@
+/// The tables of Exposed in samples of Kotlin, from the parser's streams to the numbered elements: the
+/// shipped reader, the JVM platform and Exposed's framework. Each default name is what Exposed 1.6.2 and
+/// 1.5.0 give a class of the same compiled name.
+namespace aleph.plugins
+
+priv fn exposed_file(mut tools: Shipped, file: str) -> Outlined needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    jvm_file(mut tools, "kotlin", "$file.kt", "app/src/main/kotlin/shop/data/$file.kt")?
+}
+
+/// The tables of the files put together, sorted, with everything checked as the worker checks it.
+priv fn exposed_of(move files: Vec<Outlined>) -> Served {
+    let out = served_of(move files, ".table")
+    out.rows.sort()
+    out
+}
+
+test "an object below a type of Exposed is a table, named as written or as Exposed names one" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let made = exposed_of([exposed_file(mut tools, "exposed")?])
+        assert made.rows == sorted([
+            "Plain: plain Table() 17",
+            "Identified: identified IdTable() 18",
+            // What is handed second is no name of the table.
+            "Numbered: numbered IntIdTable() 19",
+            "Unsigned: unsigned UIntIdTable() 20",
+            // A schema, and a database before it.
+            "Longer: metrics.item_stage LongIdTable() 21",
+            "UnsignedLonger: base.metrics.longer ULongIdTable() 22",
+            "Composite: composite CompositeIdTable() 23",
+            "Uuids: uuids UuidTable() 24",
+            "JavaUuids: java_uuids UUIDTable() 25",
+            // The evidence is the supertype as written, under another name too.
+            "Renamed: renamed ExposedTable() 26",
+            "Written: written org.jetbrains.exposed.v1.core.Table() 27",
+            "Quoted: Order Table() 28",
+            // No name, or the empty one: the class's own without a `Table` at its end.
+            "TopTable: Top IntIdTable() 29",
+            "Reordered: reordered IntIdTable() 30",
+            "Keyed: Keyed IntIdTable() 31",
+            "Users: Users UIntIdTable() 34",
+            "OrderTable: Order IntIdTable() 36",
+            // Inside two, only the outermost name is left out.
+            "Deep: Inner$$Deep Table() 39",
+            "DeepTable: Inner$$Deep Table() 41",
+            "Nested: Companion$$Nested Table() 45",
+        ])
+        // A constant, a template, a text that is no name, four parts and an empty part. A class that is no
+        // object, an anonymous object, an alias and an object below another type have no table at all.
+        assert made.notes == [unread_note(5)]
+        let keys: Vec<str> = []
+        for e in made.elements {
+            if e.kind == "exposed.table" && e.name == "Inner$$Deep" { keys.push(e.key.clone()) }
+        }
+        assert keys.len() == 2 && keys[0] != keys[1]
+    }
+}
+
+test "a type imported with all of its package is known where the library data lists what the package declares" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let made = exposed_of([exposed_file(mut tools, "exposed_wildcard")?])
+        // `Table` is listed for `core.*`. Nothing is listed for `dao.id.*`, so `IntIdTable` may be anything.
+        assert made.rows == ["Audit: audit Table() 6"]
+        assert made.notes == [unsure_note(1)]
+    }
+}
+
+test "below a table class of the repository the name is the one at the place that class hands on" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        for order in [["exposed_bases", "exposed_below"], ["exposed_below", "exposed_bases"]] {
+            let files: Vec<Outlined> = []
+            for file in order { files.push(exposed_file(mut tools, file)?) }
+            let made = exposed_of(move files)
+            assert made.rows == sorted([
+                "SameFile: same_file LayoutTable() 35",
+                "Goals: goals UIntIdTable() 18",
+                "GoalLog: goal_log EventLogTable() 20",
+                "Layout: layout LayoutTable() 21",
+                "Placed: placed Second() 22",
+                // An interface written first changes nothing.
+                "Marked: marked LayoutTable() 23",
+                "Defaulted: Defaulted LayoutTable() 24",
+            ])
+            // Named by an argument's name, a template, a constant, a text that is no name, and not passed at
+            // all. Then the class of the repository that is called as one of Exposed's is.
+            assert made.notes == [unsure_note(1), unread_note(5)]
+        }
+    }
+}
+
+test "the class right above an object comes after it, or after the interfaces written before it" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let files: Vec<Outlined> = [exposed_file(mut tools, "exposed_bases")?, exposed_file(mut tools, "exposed_below")?]
+        let facts = files[1].facts.clone()
+        let outlined: Vec<Outlined> = []
+        for one in files {
+            outlined.push(Outlined { language: one.language.clone(), facts: aleph.core.outline(one.facts.clone()) })
+        }
+        let (_, assembly) = join(mut tools, [], ["app/build.gradle.kts"], move outlined)
+        for (object, above) in [("Layout", "Layout LayoutTable"), ("Marked", "Marked Marker LayoutTable")] {
+            let found: Vec<str> = []
+            for d in 0..facts.declarations.len() {
+                if facts.declarations[d].name != object { continue }
+                for one in tools.types_of("jvm", 1, d).own { found.push(assembly.elements[one.element].name.clone()) }
+            }
+            assert std.text.join(found, " ") == above
+        }
+    }
+}
+
+test "a column that refers to another table joins the declaration that writes it to that table" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        for order in [["exposed_bases", "exposed_joins"], ["exposed_joins", "exposed_bases"]] {
+            let files: Vec<Outlined> = []
+            for file in order { files.push(exposed_file(mut tools, file)?) }
+            let found = joins_of(move files)
+            assert sorted(found.rows.clone()) == sorted([
+                "Sessions.userId -> users Exact reference() 16",
+                "Sessions.ownerId -> users Exact optReference() 17",
+                // A column that the object declares, and the one that it takes over.
+                "Sessions.userLogin -> users Exact reference() 18",
+                "Sessions.userNumber -> users Exact reference() 19",
+                "Sessions.parent -> sessions Exact reference() 20",
+                "Places.area -> areas Exact reference() 27",
+                "Aliased.login -> users Candidate references() 51",
+            ])
+            // Nothing from a parameter, an alias, a column of a class of the program, or a function
+            // of the program.
+            assert sorted(found.missing.clone()) == sorted([
+                "Dangling.gone Unnamed NotFound", "Dangling.lost Unnamed NotFound",
+            ])
+            assert found.cut == 0 && found.moved == []
+        }
+    }
+}
+
+test "a table object joins by the functions that it takes over, with no import of them" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let found = joins_of([exposed_file(mut tools, "exposed_joins_named")?])
+        assert sorted(found.rows.clone()) == sorted([
+            "Pets.ownerId -> owners Exact reference() 13",
+            "Pets.keeperId -> owners Exact optReference() 14",
+            // What stands before `references` is not known, so it may have one of its own.
+            "Pets.login -> owners Candidate references() 15",
+            // For the objects below the class, once.
+            "Kept.owner -> owners Exact reference() 37",
+        ])
+        assert found.missing == []
+    }
+}

@@ -1,0 +1,251 @@
+/// What joins the tables of Exposed: a call of `reference`, `optReference` or `references`, from the
+/// property or other declaration that writes it to the table of the object that it names. Which function
+/// a call means is what its name resolved to, so that a function of the program of one of these names
+/// joins nothing. Where the name leads nowhere, it is the one that a table object takes over from
+/// Exposed, if it is written where that is what the language looks at first ([[Exposed.taken_over]]).
+namespace aleph.framework.exposed
+
+/// The package of the library. A function from outside under it is one of Exposed's.
+priv const LIBRARY: str = "org.jetbrains.exposed."
+/// The functions by which a column refers to another table. `references` is handed the column that it
+/// refers to; the others take the column's name and then a table or a column.
+priv const REFERRING: [str; 3] = ["reference", "optReference", "references"]
+
+priv fn is_referring(name: str) -> bool {
+    for one in REFERRING {
+        if name == one { return true }
+    }
+    false
+}
+
+pub struct Exposed {
+    /// The dependency kind of the rows.
+    priv kind: str,
+    /// How many elements the repository has. Those from outside are numbered after them.
+    priv own: u64,
+    /// The elements from outside that are one of the functions.
+    priv functions: std.BTreeSet<u64>,
+    /// The elements from outside that are one of the types of tables.
+    priv types: std.BTreeSet<u64>,
+    /// The objects of the repository.
+    priv objects: std.BTreeSet<u64>,
+    /// The table of each object that has one, by the object.
+    priv tables: std.BTreeMap<u64, u64>,
+    /// The table of the object that holds each property, for the properties of the objects above.
+    priv columns: std.BTreeMap<u64, u64>,
+}
+
+pub fn Exposed.new(kind: str) -> Exposed {
+    Exposed {
+        kind: kind.clone(), own: 0, functions: std.BTreeSet.new(), types: std.BTreeSet.new(), objects: std.BTreeSet.new(), tables: std.BTreeMap.new(),
+        columns: std.BTreeMap.new(),
+    }
+}
+
+/// Takes the elements of the repository, in the order of their numbers.
+pub fn Exposed.prepare(mut e: Exposed, elements: [aleph.core.Element]) {
+    e.own = elements.len()
+    e.functions = std.BTreeSet.new()
+    e.types = std.BTreeSet.new()
+    e.objects = std.BTreeSet.new()
+    e.tables = std.BTreeMap.new()
+    e.columns = std.BTreeMap.new()
+    for i in 0..elements.len() {
+        if elements[i].kind == "kotlin.object" { let _ = e.objects.insert(i) }
+        if elements[i].kind != TABLE { continue }
+        if elements[i].parent is .Some(holder) { e.tables.insert(holder, i) }
+    }
+    // A table comes after all that its object holds, so the tables are all known only now.
+    for i in 0..elements.len() {
+        if elements[i].kind != "kotlin.property" { continue }
+        let .Some(holder) = elements[i].parent else { continue }
+        if e.tables.get_cloned(holder) is .Some(table) { e.columns.insert(i, table) }
+    }
+}
+
+/// The calls of a file that may refer to a table, by their references.
+priv fn referring_calls(facts: aleph.core.FileFacts) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for r in 0..facts.references.len() {
+        if facts.references[r].use_as != .Call || !is_referring(facts.references[r].name) { continue }
+        let .Some(term) = facts.references[r].term else { continue }
+        if term < facts.terms.len() && facts.terms[term].call is .Some(_) { out.push(r) }
+    }
+    out
+}
+
+/// The term that names what a call refers to: the argument of `references`, the second of the others.
+/// Arguments are taken by their place. One that is passed by name out of its place is not found there.
+priv fn referred(facts: aleph.core.FileFacts, r: u64) -> Option<u64> {
+    let .Some(term) = facts.references[r].term else { return .None }
+    let .Some(call) = facts.terms[term].call else { return .None }
+    if facts.references[r].name == "references" { return call.first }
+    call.rest.get_cloned(0) ?? .None
+}
+
+/// What a file resolved, as the rows need it.
+priv struct Resolved {
+    /// By reference.
+    links: std.BTreeMap<u64, Vec<aleph.core.Link>>,
+    /// The reference that names each term, by the term.
+    by_term: std.BTreeMap<u64, u64>,
+}
+
+priv fn resolved_of(facts: aleph.core.FileFacts, resolved: aleph.core.FileResolution) -> Resolved {
+    let out = Resolved { links: std.BTreeMap.new(), by_term: std.BTreeMap.new() }
+    for link in resolved.links {
+        let held = out.links.remove(link.reference) ?? []
+        held.push(link.clone())
+        out.links.insert(link.reference, held)
+    }
+    for r in 0..facts.references.len() {
+        if facts.references[r].term is .Some(term) { out.by_term.insert(term, r) }
+    }
+    out
+}
+
+/// Whether a declaration of the file is a class or an object written below a type of Exposed.
+priv fn Exposed.is_below(e: Exposed, facts: aleph.core.FileFacts, by: Resolved, declared: u64) -> bool {
+    for handed in facts.handed {
+        if handed.reference >= facts.references.len() || facts.references[handed.reference].source != .Some(declared) { continue }
+        for link in by.links.get_cloned(handed.reference) ?? [] {
+            if link.certainty == .Exact && e.types.contains(link.target) { return true }
+        }
+    }
+    false
+}
+
+/// How sure it is that a call whose name leads nowhere is the function that the table object around it,
+/// or the class for such objects, takes over from Exposed, which no file has to import. Written plainly
+/// for a property there, it can mean nothing else: a function of the program would have been found, and what the object takes
+/// over comes before what is imported. After a value whose type is not known, as in
+/// `integer("a").references(Users.id)`, a member of that type would come first, so it is only likely.
+/// Inside a function, written in place or not, another receiver may stand between: none.
+priv fn Exposed.taken_over(
+    e: Exposed, facts: aleph.core.FileFacts, by: Resolved, declarations: [u64], resolved: aleph.core.FileResolution, r: u64,
+) -> Option<aleph.core.Certainty> {
+    let term = facts.references[r].term?
+    let is_plain = facts.terms[term].of is .None
+    if is_plain == (facts.references[r].name == "references") { return .None }
+    let reason = (resolved.outcomes.get_cloned(r)?).reason?
+    if !(reason == .NotFound || (!is_plain && reason == .ReceiverUnknown)) { return .None }
+    // The property, and then the object or class.
+    let at = facts.terms[term].scope
+    for _ in 0..2 {
+        if at >= facts.scopes.len() { return .None }
+        let declared = facts.scopes[at].declaration?
+        if declared >= declarations.len() || declared >= facts.declarations.len() { return .None }
+        if e.tables.contains(declarations[declared]) || e.is_below(facts, by, declared) {
+            return .Some(if is_plain { .Exact } else { .Candidate })
+        }
+        if facts.declarations[declared].kind != "kotlin.property" { return .None }
+        at = facts.scopes[at].parent?
+    }
+    .None
+}
+
+/// The tables that a term leads to, each as sure as the surest way to it, and the name that an object
+/// without a table is written with where it leads to one.
+priv struct Reached {
+    tables: std.BTreeMap<u64, aleph.core.Certainty>,
+    lacking: str,
+    /// Whether the name itself leads to something of the repository.
+    inside: bool,
+}
+
+priv fn Reached.table(mut to: Reached, table: u64, certainty: aleph.core.Certainty) {
+    if to.tables.get_cloned(table) is .Some(held) {
+        if held < certainty { return }
+    }
+    to.tables.insert(table, certainty)
+}
+
+/// Adds what the name of `term` leads to: an object, or, unless only objects will do, a property that a
+/// table object declares, which is one of its columns.
+priv fn Exposed.follow(e: Exposed, facts: aleph.core.FileFacts, by: Resolved, term: u64, columns: bool, mut to: Reached) {
+    let .Some(r) = by.by_term.get_cloned(term) else { return }
+    for link in by.links.get_cloned(r) ?? [] {
+        // A link to what holds the name, as of `Users.id` or `Users.alias(..)` to `Users`, does not say
+        // what the name is.
+        if link.certainty == .Container { continue }
+        if link.target < e.own { to.inside = true }
+        let certainty: aleph.core.Certainty = if link.certainty == .Exact { .Exact } else { .Candidate }
+        if e.tables.get_cloned(link.target) is .Some(table) {
+            to.table(table, certainty)
+        } else if e.objects.contains(link.target) {
+            to.lacking = aleph.core.element_text(facts.references[r].name, aleph.core.MAX_ELEMENT_NAME)
+        } else if columns {
+            if e.columns.get_cloned(link.target) is .Some(table) { to.table(table, certainty) }
+        }
+    }
+}
+
+/// Adds the rows of the references of one file. `file` and `declarations` are the elements that the file
+/// and its declarations became. `added` are the elements from outside that the file was the first to
+/// name, numbered from `first`.
+pub fn Exposed.derive(
+    mut e: Exposed, facts: aleph.core.FileFacts, file: u64, declarations: [u64], resolved: aleph.core.FileResolution,
+    added: [aleph.core.Element], first: u64, mut out: aleph.core.Derived,
+) {
+    for i in 0..added.len() {
+        if added[i].kind == "jvm.external_callable" && is_referring(added[i].name)
+            && added[i].qualified_name.starts_with(LIBRARY) {
+            let _ = e.functions.insert(first + i)
+        }
+        if is_type_of_tables(added[i].qualified_name) { let _ = e.types.insert(first + i) }
+    }
+    if e.tables.len() == 0 { return }
+    let calls = referring_calls(facts)
+    if calls.len() == 0 { return }
+    let by = resolved_of(facts, resolved)
+    let rows = aleph.framework.facts.Rows.new(e.kind)
+    for r in calls {
+        if !rows.step(1) { break }
+        // Every way the name may be meant is a function of Exposed.
+        let meant = by.links.get_cloned(r) ?? []
+        let sure: aleph.core.Certainty = .Exact
+        if meant.len() == 0 {
+            let .Some(taken) = e.taken_over(facts, by, declarations, resolved, r) else { continue }
+            sure = taken
+        }
+        let library = true
+        for link in meant {
+            if !e.functions.contains(link.target) { library = false }
+        }
+        if !library { continue }
+        let .Some(argument) = referred(facts, r) else { continue }
+        if argument >= facts.terms.len() { continue }
+        let at = facts.references[r].source
+        let source = if at is .Some(d) { if d < declarations.len() { declarations[d] } else { file } } else { file }
+        e.join(facts, by, source, r, argument, sure, mut rows)
+    }
+    out.cut_joins = out.cut_joins.saturating_add(rows.into(mut out))
+}
+
+/// Adds the rows of one call, written in the element `source`, which is as `sure` one of Exposed's.
+priv fn Exposed.join(
+    e: Exposed, facts: aleph.core.FileFacts, by: Resolved, source: u64, r: u64, argument: u64,
+    sure: aleph.core.Certainty, mut rows: aleph.framework.facts.Rows,
+) {
+    let function = facts.references[r].name.clone()
+    let to = Reached { tables: std.BTreeMap.new(), lacking: "", inside: false }
+    e.follow(facts, by, argument, true, mut to)
+    // A column that the object does not declare, as `Users.id`, is named after the object. Where the
+    // second argument names something of the repository instead, that may be a table of its own.
+    if to.tables.len() == 0 && facts.terms[argument].sort == .Member && (function == "references" || !to.inside) {
+        if facts.terms[argument].of is .Some(of) { e.follow(facts, by, of, false, mut to) }
+    }
+    let line = facts.references[r].line
+    if to.tables.len() > aleph.core.MAX_CANDIDATES {
+        rows.cut()
+        return
+    }
+    if to.tables.len() == 0 {
+        if to.lacking != "" { rows.missing(source, to.lacking, .NotFound, line) }
+        return
+    }
+    for entry in to.tables.entries_cloned() {
+        let (table, certainty) = entry
+        rows.link(source, table, if to.tables.len() > 1 || sure != .Exact { .Candidate } else { certainty }, line, "$function()")
+    }
+}

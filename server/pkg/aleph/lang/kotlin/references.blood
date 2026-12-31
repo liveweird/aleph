@@ -80,6 +80,8 @@ priv struct Build {
     scopes: Vec<aleph.core.Scope>,
     shapes: Vec<aleph.core.Shape>,
     references: Vec<aleph.core.Reference>,
+    /// What the constructors of supertypes are handed.
+    handed: Vec<aleph.core.Handed>,
     /// What each annotation is given, how many of them each declaration has had so far, and the
     /// parameter that one is written on, by its node.
     given: Vec<aleph.core.Annotation>,
@@ -119,7 +121,7 @@ priv struct Build {
 
 priv fn empty_build(nodes: u64, declarations: u64) -> Build {
     let b = Build {
-        types: [], terms: [], scopes: [], shapes: [], references: [], given: [], told: std.BTreeMap.new(),
+        types: [], terms: [], scopes: [], shapes: [], references: [], handed: [], given: [], told: std.BTreeMap.new(),
         parameters: std.BTreeMap.new(), term_of: [], type_of: [], taken: [],
         lambdas: std.BTreeMap.new(), lambda_names: std.BTreeMap.new(), results: std.BTreeMap.new(), locals: [], bound: std.BTreeMap.new(), type_names: [],
         type_bound: std.BTreeMap.new(), subjects: [], firsts: std.BTreeMap.new(),
@@ -760,6 +762,7 @@ pub fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: ale
     facts.scopes = std.mem.take(mut b.scopes)
     facts.references = std.mem.take(mut b.references)
     facts.annotations = std.mem.take(mut b.given)
+    facts.handed = std.mem.take(mut b.handed)
 }
 
 /// Enters the children, then leaves the node.
@@ -1054,9 +1057,22 @@ priv fn read_delegation(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Bui
                     type_kind: "kotlin.extends",
                 }
             }
+            let next = b.references.len()
             if build_type(unit, mut b, t, role, outer) is .Some(found) { b.shapes[declared].supertypes.push(found) }
+            if sort == .ConstructorInvocation { tell_handed(unit, mut b, c, next) }
         }
         if sort is .ConstructorInvocation | .ExplicitDelegation { push_all(unit.children(c), ctx, mut stack) }
+    }
+}
+
+/// Puts on the facts what the constructor of a supertype is handed, written at `node`. The supertype is
+/// named by the first reference from `from` on that says so; its type arguments have their own.
+priv fn tell_handed(unit: Unit, mut b: Build, node: u64, from: u64) {
+    for i in from..b.references.len() {
+        if b.references[i].kind != "kotlin.extends" { continue }
+        let (values, cut) = given_values(unit, node)
+        b.handed.push(aleph.core.Handed { reference: i, values, cut })
+        break
     }
 }
 

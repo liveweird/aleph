@@ -1,0 +1,158 @@
+namespace aleph.framework.exposed
+
+// What whole files give is in `pkg/aleph/plugins/exposed_pipeline_tests.blood`.
+
+priv fn declaration(kind: str, name: str, parent: Option<u64>) -> aleph.core.Declaration {
+    aleph.core.Declaration {
+        kind: kind.clone(), name: name.clone(), parent, line_start: 1, line_end: 9, modifiers: [], origin: .Written,
+        properties: aleph.core.Properties {}, signature: aleph.core.Signature.none(),
+    }
+}
+
+/// A file whose first declarations are `held`, the last of which is below `supertype` and hands it `values`.
+priv fn below(
+    held: Vec<(str, str)>, supertype: str, values: Vec<(str, aleph.core.Given)>,
+) -> aleph.core.FileFacts {
+    let facts = aleph.core.FileFacts {
+        path: "A.kt", file_kind: "kotlin.file", declared_namespace: "p", imports: [], declarations: [], lines: 9,
+        origin: .Written, status: .Parsed,
+    }
+    for i in 0..held.len() {
+        let parent: Option<u64> = if i == 0 { .None } else { .Some(i - 1) }
+        facts.declarations.push(declaration(held[i].0, held[i].1, parent))
+        facts.shapes.push(aleph.core.Shape.none())
+    }
+    facts.types.push(aleph.core.TypeRef {
+        sort: .Named, name: [supertype.clone()], arguments: [], receiver: .None, result: .None, scope: 0,
+    })
+    facts.references.push(aleph.core.Reference {
+        source: .Some(held.len() - 1), scope: .None, use_as: .Type, kind: "kotlin.extends", type_kind: "",
+        value_kind: "", name: supertype.clone(), term: .None, type_ref: .Some(0), import: .None, line: 3,
+    })
+    let given: Vec<aleph.core.AnnotationValue> = []
+    for i in 0..values.len() {
+        given.push(aleph.core.AnnotationValue { name: values[i].0.clone(), items: [values[i].1.clone()] })
+    }
+    facts.handed.push(aleph.core.Handed { reference: 0, values: given })
+    facts
+}
+
+priv fn leads(facts: aleph.core.FileFacts) -> Vec<aleph.core.Lead> {
+    let out: Vec<aleph.core.Lead> = []
+    table_leads(facts, mut out)
+    out
+}
+
+priv fn one_object(supertype: str, values: Vec<(str, aleph.core.Given)>) -> aleph.core.FileFacts {
+    below([("kotlin.object", "OrdersTable")], supertype, values)
+}
+
+test "a lead of an object needs the type of Exposed that its supertype is written like" {
+    let made = leads(one_object("Table", [("value", .Text("orders"))]))
+    assert made.len() == 1 && made[0].name == "orders" && made[0].kind == TABLE && made[0].line == 3
+    assert made[0].evidence == "Table()" && made[0].handed is .None && made[0].takes is .None
+    assert made[0].needs.len() == 1 && made[0].needs[0].one_of == ["org.jetbrains.exposed.v1.core.Table"]
+    // Two types of Exposed have names that differ in their letters' case only.
+    assert leads(one_object("UUIDTable", []))[0].needs[0].one_of == ["org.jetbrains.exposed.v1.core.dao.id.java.UUIDTable"]
+    let renamed = one_object("T", [])
+    renamed.imports = [aleph.core.Import {
+        path: ["org", "jetbrains", "exposed", "v1", "core", "Table"], alias: "T", is_wildcard: false, line: 1,
+    }]
+    let under = leads(renamed)[0].clone()
+    assert under.evidence == "T()" && under.needs[0].one_of == ["org.jetbrains.exposed.v1.core.Table"]
+    assert under.needs[0].written == ["T"] && under.name == "Orders"
+}
+
+test "a name is read where it is one literal that is a name, and is else not told" {
+    let none: Vec<(str, aleph.core.Given)> = []
+    for (values, name) in [
+        (none, "Orders"), ([("value", aleph.core.Given.Text(""))], "Orders"),
+        ([("columnName", .Text("id"))], "Orders"), ([("columnName", .Text("id")), ("name", .Text("t"))], "t"),
+        ([("value", .Text("a.b.c"))], "a.b.c"), ([("value", .Text("\"s\".`t`"))], "s.t"),
+        ([("value", .Text("a.b.c.d"))], ""), ([("value", .Text("a."))], ""), ([("value", .Text(".a"))], ""),
+        ([("value", .Text("CANARY secret"))], ""), ([("value", .Name("CANARY"))], ""), ([("value", .Unread)], ""),
+        ([("value", .Text("x".repeat(129)))], ""),
+    ] {
+        assert leads(one_object("Table", values))[0].name == name
+    }
+    let cut = one_object("Table", [])
+    cut.handed[0].cut = true
+    assert leads(cut)[0].name == ""
+}
+
+test "a default name follows from the names of the types around the object, and from nothing else" {
+    let nested = below([("kotlin.class", "Service"), ("kotlin.object", "OrderTable")], "Table", [])
+    assert leads(nested)[0].name == "Order"
+    let companion = below(
+        [("kotlin.class", "Service"), ("kotlin.companion_object", "Companion"), ("kotlin.object", "T")], "Table", [],
+    )
+    assert leads(companion)[0].name == "Companion$$T"
+    // Inside a function or an object written in place, what the compiler calls a class is not written.
+    for around in ["kotlin.function", "kotlin.property", "kotlin.anonymous_object", "kotlin.enum_entry"] {
+        assert leads(below([(around.clone(), "f"), ("kotlin.object", "T")], "Table", []))[0].name == ""
+    }
+    let long = below([("kotlin.class", "x".repeat(128)), ("kotlin.object", "T")], "Table", [])
+    assert leads(long)[0].name == ""
+    // A name written in full does not depend on what is around.
+    let written = below([("kotlin.function", "f"), ("kotlin.object", "T")], "Table", [("value", .Text("t"))])
+    assert leads(written)[0].name == "t"
+}
+
+test "an object below another type hands up the names it writes, and no other text" {
+    let made = leads(one_object("Base", [
+        ("value", .Text("first")), ("value", .Text("CANARY secret")), ("value", .Name("CANARY")), ("value", .Text("")),
+        ("owner", .Text("CANARY_owner")), ("value", .Text("after")),
+    ]))
+    assert made.len() == 1 && made[0].name == "" && made[0].needs.len() == 0 && made[0].evidence == "Base()"
+    assert made[0].handed == .Some([.Text("first"), .Unread, .Unread, .Text("Orders"), .Unread, .Unread])
+    assert !"$made".contains("CANARY") && !"$made".contains("first")
+    // One that hands nothing is still asked about: the class above it may take what it does not pass.
+    assert leads(one_object("Base", []))[0].handed == .Some([])
+}
+
+/// A file with a class below `Table` that hands it `written`, and whose constructors have `parameters`.
+priv fn base(written: aleph.core.Given, parameters: Vec<str>) -> aleph.core.FileFacts {
+    let facts = below([("kotlin.class", "Base")], "Table", [("value", written.clone())])
+    facts.declarations.push(declaration("kotlin.constructor", "constructor", .Some(0)))
+    let shape = aleph.core.Shape.none()
+    shape.is_primary = true
+    for name in parameters {
+        shape.parameters.push(aleph.core.ParameterShape {
+            name: name.clone(), type_ref: .None, has_default: false, is_variadic: name.starts_with("v"),
+        })
+    }
+    facts.shapes.push(shape)
+    facts
+}
+
+test "a class takes a name where it hands one of its parameters on as it is" {
+    let made = leads(base(.Name("name"), ["column", "name"]))
+    assert made.len() == 1 && made[0].takes == .Some(1) && made[0].handed is .None && made[0].name == ""
+    assert made[0].needs.len() == 1
+    assert leads(base(.Name("name"), ["name", "vararg"]))[0].takes == .Some(0)
+    for none in [
+        base(.Text("fixed"), ["name"]), base(.Unread, ["name"]), base(.Name("other"), ["name"]),
+        base(.Name("Names.name"), ["name"]), base(.Name("name"), ["vararg", "name"]), base(.Name("name"), ["value", "name"]),
+    ] {
+        assert leads(none).len() == 0
+    }
+}
+
+test "a class with another constructor takes nothing, and neither does one that is below no type of Exposed" {
+    let second = base(.Name("name"), ["name"])
+    second.declarations.push(declaration("kotlin.constructor", "constructor", .Some(0)))
+    second.shapes.push(aleph.core.Shape.none())
+    assert leads(second).len() == 0
+    let through = base(.Name("name"), ["name"])
+    through.types[0].name = ["Middle"]
+    assert leads(through).len() == 0
+}
+
+test "a declaration has one lead, however many supertypes a broken file calls" {
+    let facts = one_object("Table", [("value", .Text("a"))])
+    facts.handed.push(facts.handed[0].clone())
+    assert leads(facts).len() == 1
+    // What points at nothing is passed over.
+    facts.handed = [aleph.core.Handed { reference: 7, values: [] }]
+    assert leads(facts).len() == 0
+}

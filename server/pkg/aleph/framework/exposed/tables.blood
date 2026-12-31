@@ -1,0 +1,216 @@
+/// The tables that the Kotlin code of a program declares with Exposed: an object below one of Exposed's
+/// table types is one. It is named as the constructor of that type is handed, or as Exposed names a
+/// table that is handed no name. Between the two may stand one class of the repository that hands a
+/// parameter of its own constructor on as the name; then the object hands the name to that class.
+namespace aleph.framework.exposed
+
+/// The types of Exposed that every table is below. Each takes the name first, or nothing.
+priv const TABLE_TYPES: [str; 9] = [
+    "org.jetbrains.exposed.v1.core.Table",
+    "org.jetbrains.exposed.v1.core.dao.id.IdTable",
+    "org.jetbrains.exposed.v1.core.dao.id.IntIdTable",
+    "org.jetbrains.exposed.v1.core.dao.id.UIntIdTable",
+    "org.jetbrains.exposed.v1.core.dao.id.LongIdTable",
+    "org.jetbrains.exposed.v1.core.dao.id.ULongIdTable",
+    "org.jetbrains.exposed.v1.core.dao.id.CompositeIdTable",
+    "org.jetbrains.exposed.v1.core.dao.id.UuidTable",
+    "org.jetbrains.exposed.v1.core.dao.id.java.UUIDTable",
+]
+/// The most parts of a table's name, as `database.schema.table`.
+const MOST_PARTS: u64 = 3
+
+/// Whether this is the full name of one of the types.
+priv fn is_type_of_tables(full: str) -> bool {
+    for one in TABLE_TYPES {
+        if one == full { return true }
+    }
+    false
+}
+
+/// Those of the types that have this name, after the last dot.
+priv fn table_types(name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let ending = ".$name"
+    for full in TABLE_TYPES {
+        if full.ends_with(ending) { out.push(full.clone()) }
+    }
+    out
+}
+
+/// The name that a text writes, with the schema before it where it writes one; none where a part is no
+/// name.
+priv fn table_name(text: str) -> Option<str> {
+    let written = text.split(".")
+    if written.len() > MOST_PARTS { return .None }
+    let parts: Vec<str> = []
+    for part in written { parts.push(aleph.framework.tables.name_of(part)?) }
+    .Some(std.text.join(parts, "."))
+}
+
+/// Whether what a class is inside of are types all the way up, so that its compiled name follows from
+/// the names that are written.
+priv fn is_inside_types(facts: aleph.core.FileFacts, class: u64) -> bool {
+    let at = class
+    while facts.declarations[at].parent is .Some(holder) {
+        if holder >= at { return false }
+        let kind = facts.declarations[holder].kind
+        if !(kind == "kotlin.class" || kind == "kotlin.object" || kind == "kotlin.companion_object"
+            || kind == "kotlin.interface" || kind == "kotlin.enum_class" || kind == "kotlin.annotation_class") {
+            return false
+        }
+        at = holder
+    }
+    true
+}
+
+/// What Exposed calls a table that is given no name: the compiled name of the class, what follows its
+/// first `$`, without a `Table` at the end. None where that cannot be told or is no name.
+priv fn default_name(facts: aleph.core.FileFacts, class: u64) -> Option<str> {
+    let compiled = aleph.framework.tables.compiled_name(facts, class)
+    // Past the bound it is no name, and the walk up stops here, however deep a file nests.
+    if compiled.len() > aleph.framework.tables.MOST_NAME || !is_inside_types(facts, class) { return .None }
+    let name = compiled.clone()
+    let bytes: [u8] = compiled
+    let dollar = std.bytes.find_byte(bytes, 0, bytes.len(), '$')
+    if dollar < bytes.len() { name = compiled[(dollar + 1)..compiled.len()].clone() }
+    if name.ends_with("Table") { name = name[0..(name.len() - 5)].clone() }
+    aleph.framework.tables.name_of(name)
+}
+
+/// What the constructor of a type of Exposed is handed as the name: what stands under `name`, else
+/// what is written first without a name.
+priv enum Written {
+    /// Nothing is written for it.
+    Nothing
+    Value(aleph.core.Given)
+    /// More is handed than is kept, or it is several things.
+    Unread
+}
+
+priv fn written_name(handed: aleph.core.Handed) -> Written {
+    let at: Option<u64> = .None
+    for i in 0..handed.values.len() {
+        if at is .None && handed.values[i].name == "name" { at = .Some(i) }
+    }
+    if at is .None && handed.values.len() > 0 && handed.values[0].name == "value" { at = .Some(0) }
+    let .Some(i) = at else { return if handed.cut { .Unread } else { .Nothing } }
+    if handed.values[i].items.len() != 1 { return .Unread }
+    .Value(handed.values[i].items[0].clone())
+}
+
+/// The name of an object below a type of Exposed; empty where it is not read.
+priv fn direct_name(facts: aleph.core.FileFacts, object: u64, handed: aleph.core.Handed) -> str {
+    let text = match written_name(handed) {
+        .Nothing => "",
+        .Value(value) => match value {
+            .Text(text) => text,
+            _ => return "",
+        },
+        .Unread => return "",
+    }
+    if text == "" { default_name(facts, object) ?? "" } else { table_name(text) ?? "" }
+}
+
+/// What an object hands to the class of the repository that it is below. From the first argument that
+/// is written under a name, the places say nothing of the parameters.
+priv fn handed_up(facts: aleph.core.FileFacts, object: u64, handed: aleph.core.Handed) -> Vec<aleph.core.Given> {
+    let out: Vec<aleph.core.Given> = []
+    let named = false
+    for value in handed.values {
+        if value.name != "value" { named = true }
+        let name: Option<str> = if named || value.items.len() != 1 {
+            .None
+        } else if value.items[0] is .Text(text) {
+            if text == "" { default_name(facts, object) } else { table_name(text) }
+        } else {
+            .None
+        }
+        // Only a name is kept, so that no other text of the call leaves the file.
+        out.push(if name is .Some(found) { .Text(found) } else { .Unread })
+    }
+    out
+}
+
+/// The constructors of the classes of a file, by the class: how many it writes, and one of them.
+priv fn constructors_of(facts: aleph.core.FileFacts) -> std.BTreeMap<u64, (u64, u64)> {
+    let out: std.BTreeMap<u64, (u64, u64)> = std.BTreeMap.new()
+    for i in 0..facts.declarations.len() {
+        if facts.declarations[i].kind != "kotlin.constructor" { continue }
+        let .Some(class) = facts.declarations[i].parent else { continue }
+        let count = if out.get_cloned(class) is .Some(held) { held.0 } else { 0 }
+        out.insert(class, (count + 1, i))
+    }
+    out
+}
+
+/// Which parameter of its constructor a class hands on to Exposed as the name. None where that is not
+/// sure: it has a second constructor, which the arguments of a class below may be for, the name is not
+/// one of its parameters as it is, or the places of the arguments do not say which parameter gets what.
+priv fn taken_parameter(
+    facts: aleph.core.FileFacts, constructors: std.BTreeMap<u64, (u64, u64)>, class: u64, handed: aleph.core.Handed,
+) -> Option<u64> {
+    let .Value(value) = written_name(handed) else { return .None }
+    let .Name(name) = value else { return .None }
+    let (count, constructor) = constructors.get_cloned(class)?
+    if count != 1 || constructor >= facts.shapes.len() || !facts.shapes[constructor].is_primary { return .None }
+    let parameters = facts.shapes[constructor].parameters.len()
+    let taken: Option<u64> = .None
+    for i in 0..parameters {
+        let parameter = facts.shapes[constructor].parameters[i].clone()
+        // An argument without a name is held as `value`, so one that is named so cannot be told apart.
+        if parameter.name == "value" { return .None }
+        if taken is .None {
+            if parameter.is_variadic { return .None }
+            if parameter.name == name { taken = .Some(i) }
+        }
+    }
+    taken
+}
+
+/// The leads of a file: a table for each object below a type of Exposed, and for each object and class
+/// what [[aleph.core.Lead]] says of `takes` and `handed`.
+pub fn table_leads(facts: aleph.core.FileFacts, mut out: Vec<aleph.core.Lead>) {
+    if facts.handed.len() == 0 { return }
+    let renamed: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for import in facts.imports {
+        if import.alias != "" && import.path.len() > 0 {
+            renamed.insert(import.alias.clone(), import.path[import.path.len() - 1].clone())
+        }
+    }
+    let constructors = constructors_of(facts)
+    // A declaration has one class above it, however many calls a broken file writes.
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    for handed in facts.handed {
+        if handed.reference >= facts.references.len() { continue }
+        let line = facts.references[handed.reference].line
+        let .Some(at) = facts.references[handed.reference].source else { continue }
+        let .Some(type_ref) = facts.references[handed.reference].type_ref else { continue }
+        if at >= facts.declarations.len() || type_ref >= facts.types.len() { continue }
+        let kind = facts.declarations[at].kind
+        if !(kind == "kotlin.object" || kind == "kotlin.class") { continue }
+        let written = facts.types[type_ref].name.clone()
+        if written.len() == 0 || !seen.insert(at) { continue }
+        let last = written[written.len() - 1].clone()
+        let name = if written.len() == 1 { renamed.get_cloned(last) ?? last } else { last }
+        let one_of = table_types(name)
+        let is_table_type = one_of.len() > 0
+        let lead = aleph.core.Lead {
+            declaration: at, kind: TABLE.clone(), name: "", line, evidence: "${std.text.join(written, ".")}()",
+            needs: [],
+        }
+        if is_table_type {
+            lead.needs.push(aleph.core.Need { written, within: facts.declarations[at].parent, one_of })
+        }
+        if kind == "kotlin.class" {
+            // A class is no table; one that takes the name is asked about by those below it.
+            if !is_table_type { continue }
+            let .Some(taken) = taken_parameter(facts, constructors, at, handed) else { continue }
+            lead.takes = .Some(taken)
+        } else if is_table_type {
+            lead.name = direct_name(facts, at, handed)
+        } else {
+            lead.handed = .Some(handed_up(facts, at, handed))
+        }
+        out.push(lead)
+    }
+}
