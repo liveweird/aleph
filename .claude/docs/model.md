@@ -81,12 +81,24 @@ directly on a table object, and each is told. The other 741 places are explained
 a join that names it. Not told are 13 relations of a table that is handed to a table class of the repository. No other
 row of the ten projects changed, and no fan number; the use totals of what gets a new row did.
 
-**Queries written as text (built; not yet measured through Aleph on the ten projects).** A method that hands SQL or JPQL
+**Queries written as text (built).** A method that hands SQL or JPQL
 to Jakarta Persistence, Spring or JDBC reads and writes the tables that the text names: `reads_table` and `writes_table` of
 `jakarta`, `spring` or `jdbc`, one row for each table and certainty with its places ([plugins.md](plugins.md) "Queries
 written as text"). A name that no table has is an unresolved name on the method, so a table that only migrations create
 is in that list and not on the map. A statement that both reads and writes gives both rows, and a table counts once for
 each, in the weights of links as a statement of Exposed does.
+
+**Queries, measured** on the same ten projects (2026-12-31): 485 dependencies at 515 places, 282 that read and 203 that
+write, in GeoPulse 391, Apollo 76, Flow 15, Toadie 2 and Spring PetClinic 1; half of them start in tests. All are exact but
+two of Toadie, whose files import `java.sql.*`. 321 rows name a table that no code maps: read one by one they are 55
+tables of migrations, tests and the database itself, and no other word of a text. Conductor and Komga have only
+such. Two parsers were asked beside it. Of 1,143 texts that a script finds in the source, Hibernate's parser and
+JSqlParser read 1,043 that Aleph reads too, with the same tables read and written in each; Aleph refuses what defines
+or alters tables. The stored rows say the same as the parsers at 717 places and nothing else at any. 237 statements
+made to be awkward found what no project has: MySQL's changes over several tables and `with` after `insert` were wrong
+at first. Not told in GeoPulse are at least 95 queries on `getEntityManager()` of a Panache repository. No other row of the ten
+projects changed; fan numbers grew for the classes around a query and around its table. The time and memory of indexing
+are the same within what two runs differ by.
 
 Measured on the 55 `.properties` settings files of five projects (2026-12-30): 1,436 keys, all written with `=`, one on
 a continued line. Aleph lists the same keys as `java.util.Properties`.
