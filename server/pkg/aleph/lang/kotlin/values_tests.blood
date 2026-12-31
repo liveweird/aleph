@@ -13,6 +13,7 @@ priv fn given_rows(facts: aleph.core.FileFacts) -> Vec<str> {
                 items.push(match item {
                     .Text(text) => "'$text'",
                     .Name(written) => written.clone(),
+                    .Truth(value) => "$value",
                     .Unread => "?",
                 })
             }
@@ -59,6 +60,7 @@ test "what the constructor of a supertype is handed is read, and no message show
                     items.push(match item {
                         .Text(text) => "'$text'",
                         .Name(written) => written.clone(),
+                        .Truth(value) => "$value",
                         .Unread => "?",
                     })
                 }
@@ -88,5 +90,508 @@ test "a literal is the text that the running program gets" {
     assert literal_text("${"$"}${"$"}\"\"\"${"$"}{a}\"\"\"") == .Some("${"$"}{a}")
     for refused in ["\"${"$"}{a}\"", "\"${"$"}a\"", "\"\"\"${"$"}a\"\"\"", "\"\\q\"", "\"\\101\"", "\"open", "\"\\ud800\""] {
         assert literal_text(refused) == .None
+    }
+}
+
+/// What the tests ask for, as a framework would.
+priv fn test_asks() -> aleph.core.TextAsks {
+    aleph.core.TextAsks {
+        calls: ["createQuery", "createNativeQuery"], annotations: ["org.springframework.data.jpa.repository.Query"],
+    }
+}
+
+priv fn asked_sample(name: str, move asks: aleph.core.TextAsks) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, SourceMismatch, std.NotFound,
+} {
+    let source = std.sys.Fs.read("$CORPUS/corpus/${name}.kt")?
+    let stream = std.sys.Fs.read("$CORPUS/golden/header.syntax")?
+    for b in std.sys.Fs.read("$CORPUS/golden/${name}.syntax")? { stream.push(b) }
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, source.len())
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    let done: Vec<aleph.core.SyntaxTree> = []
+    reader.push(stream.view_of(), mut done)?
+    reader.finish()?
+    let symbols = Symbols.new(reader.grammar)?.asking(move asks)
+    extract(symbols, "${name}.kt", move source, move done.pop()?)?
+}
+
+priv fn shown(item: aleph.core.Given) -> str {
+    match item {
+        .Text(text) => "'${text.replace("\n", "\\n").replace("\t", "\\t")}'",
+        .Name(written) => written.clone(),
+        .Truth(value) => "$value",
+        .Unread => "?",
+    }
+}
+
+/// `holder call text`, one row for each call that is told of, in their order.
+priv fn passed_rows(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in facts.passed {
+        let r = facts.references[p.reference].clone()
+        let from = if r.source is .Some(i) { facts.declarations[i].name.clone() } else { "-" }
+        out.push("$from ${r.name} ${shown(p.text)}")
+    }
+    out
+}
+
+/// `holder annotation name=items`, one row for each annotation that is told of.
+priv fn value_rows(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in facts.annotations {
+        let r = facts.references[a.reference].clone()
+        let from = if r.source is .Some(i) { facts.declarations[i].name.clone() } else { "-" }
+        let values: Vec<str> = []
+        for v in a.values {
+            let items: Vec<str> = []
+            for item in v.items { items.push(shown(item)) }
+            values.push("${v.name}=${std.text.join(items, ",")}")
+        }
+        out.push("$from @${r.name} ${std.text.join(values, "; ")}")
+    }
+    out
+}
+
+test "what a call that is asked for is given first is read, in the order of the calls" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("asked", test_asks())?
+        assert passed_rows(facts) == [
+            "run createQuery 'select o from Order o'",
+            "run createNativeQuery 'select * from orders'",
+            "run createNativeQuery 'select *\\n  from orders'",
+            // The margin of the first part goes, and the second is added to what is left.
+            "run createNativeQuery 'select *\\n  from orders limit 1'",
+            "run createNativeQuery 'select * from user_roles'",
+            // A template, a name among the parts, a name alone, a margin of another sign, a cut of a text
+            // that is not raw, another call and another sign.
+            "run createNativeQuery ?",
+            "run createNativeQuery ?",
+            "run createNativeQuery table",
+            "run createNativeQuery ?",
+            "run createNativeQuery ?",
+            "run createNativeQuery ?",
+            "run createNativeQuery ?",
+            // Passed by name and spread; a call with nothing in its parentheses is not told of.
+            "run createQuery ?",
+            "run createQuery ?",
+            "run createQuery 'unqualified'",
+            "run createQuery 'one'",
+            "run createQuery 'two'",
+            "run createQuery 'ab'",
+        ]
+        for i in 1..facts.passed.len() { assert facts.passed[i - 1].reference < facts.passed[i].reference }
+        assert !"${facts.passed}".contains("select")
+    }
+}
+
+test "the values of an annotation that is asked for are read as long texts, and those of others as before" {
+    provide { std.sys.SystemFs } {
+        let rows = value_rows(asked_sample("asked", test_asks())?)
+        assert rows == [
+            "literal @Query value='select u from User u'",
+            "joined @Query value='select * from users where id = ?1'; nativeQuery=true",
+            // The program sees a raw text as it is written.
+            "raw @Query value='\\n        select *\\n        from \"Order\"\\n        '; nativeQuery=false",
+            // Under the other name that an import gives it.
+            "aliased @Jpql value='from Aliased'",
+            "templated @Query value=?",
+            "constant @Query value=Constants.QUERY",
+            "other @Suppress value=?",
+            "otherTruth @Suppress names=?",
+        ]
+    }
+}
+
+test "where nothing is asked for, no call is told and no value is read longer" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("asked", aleph.core.TextAsks.none())?
+        assert facts.passed.len() == 0
+        let rows = value_rows(facts)
+        assert rows.contains("literal @Query value='select u from User u'")
+        for unread in ["joined @Query value=?; nativeQuery=?", "aliased @Jpql value=?"] { assert rows.contains(unread.clone()) }
+    }
+}
+
+test "an indent and a margin are taken from a raw text as Kotlin takes them" {
+    assert trimmed("\n    a\n      b\n    ", .Indent) == .Some("a\n  b")
+    assert trimmed("a\n  b", .Indent) == .Some("a\n  b")
+    assert trimmed("\n\n  a\n\n", .Indent) == .Some("\na\n")
+    assert trimmed("\n   \n", .Indent) == .Some("   ")
+    assert trimmed("", .Indent) == .Some("")
+    assert trimmed("\n    |a\n    x\n    |  b\n  ", .Margin) == .Some("a\n    x\n  b")
+    assert trimmed("|a||\n |", .Margin) == .Some("a||\n")
+    assert trimmed("żółw\n  |ą", .Margin) == .Some("żółw\ną")
+}
+
+/// The tree of `parts` literals with `+` between them, as the grammar writes it: each sign adds to all
+/// that stands before it.
+priv fn joined_unit(parts: u64, part: str) -> Unit needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, aleph.core.SourceMismatch, std.NotFound,
+} {
+    let header = std.sys.Fs.read("$CORPUS/golden/header.syntax")?
+    let done: Vec<aleph.core.SyntaxTree> = []
+    let probe = aleph.core.SyntaxReader.new(std.BTreeMap.new())
+    probe.push(header.view_of(), mut done)?
+    let grammar = probe.grammar.clone()
+    let literal = grammar.symbols("string_literal", true)[0]
+    let added = grammar.symbols("additive_expression", true)[0]
+    let plus = grammar.symbols("+", false)[0]
+    let source = ""
+    for i in 0..parts {
+        if i > 0 { source.push("+") }
+        source.push(part)
+    }
+    let width = part.len()
+    let step = width + 1
+    let lines = ""
+    for depth in 0..(parts - 1) { lines.push("N\t$depth\t$added\t0\t0\t${(parts - depth) * step - 1}\t0\n") }
+    lines.push("N\t${parts - 1}\t$literal\t0\t0\t$width\t0\n")
+    for i in 1..parts {
+        let sign = i * step - 1
+        lines.push("N\t${parts - i}\t$plus\t0\t$sign\t${sign + 1}\t0\n")
+        lines.push("N\t${parts - i}\t$literal\t0\t${sign + 1}\t${sign + 1 + width}\t0\n")
+    }
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, source.len())
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    reader.max_depth = 100_000
+    reader.push(header.view_of(), mut done)?
+    let rest = "F\t1\t${source.len()}\n${lines}E\t1\tok\t${3 * parts - 2}\t0\nZ\t1\n"
+    let bytes: [u8] = rest
+    reader.push(bytes, mut done)?
+    reader.finish()?
+    let text: Vec<u8> = std.bytes.of_str(source)
+    let symbols = Symbols.new(reader.grammar)?
+    Unit.new(symbols, aleph.core.SourceTree.new(move text, move done.pop()?)?)
+}
+
+test "a text is put together only within its bounds, however many parts the source writes" {
+    provide { std.sys.SystemFs } {
+        let joins = aleph.core.MAX_TEXT_JOINS
+        assert asked_item(joined_unit(joins + 1, "\"a\"")?, 0) == .Text("a".repeat(joins + 1))
+        assert asked_item(joined_unit(joins + 2, "\"a\"")?, 0) == .Unread
+        assert asked_item(joined_unit(50_000, "\"a\"")?, 0) == .Unread
+        // Parts that write nothing are bounded by their number alone.
+        assert asked_item(joined_unit(50_000, "\"\"")?, 0) == .Unread
+
+        let long = aleph.core.MAX_ASKED_TEXT
+        assert asked_item(joined_unit(1, "\"${"a".repeat(long)}\"")?, 0) == .Text("a".repeat(long))
+        assert asked_item(joined_unit(1, "\"${"a".repeat(long + 1)}\"")?, 0) == .Unread
+        assert asked_item(joined_unit(2, "\"${"a".repeat(long / 2)}\"")?, 0) == .Text("a".repeat(long))
+        assert asked_item(joined_unit(3, "\"${"a".repeat(long / 2)}\"")?, 0) == .Unread
+        // A literal that is written too long is not looked at.
+        assert asked_item(joined_unit(1, "\"${"a".repeat(aleph.core.MAX_WRITTEN_TEXT)}\"")?, 0) == .Unread
+        // Every break of a line in a raw text is one `\n`.
+        assert asked_item(joined_unit(1, "\"\"\"a\r\nb\rc\"\"\"")?, 0) == .Text("a\nb\nc")
+
+        // What is not asked for keeps its bound and its way.
+        assert item_of(joined_unit(2, "\"a\"")?, 0) == .Unread
+        assert item_of(joined_unit(1, "\"${"a".repeat(aleph.core.MAX_ANNOTATION_TEXT + 1)}\"")?, 0) == .Unread
+    }
+}
+
+/// What is read, with `asks`, of a file that is these pieces of source one after another, their tree as the
+/// grammar writes it: under the root `root`, for each piece its nodes, each as its depth, its symbol, and
+/// where it starts and ends in the piece.
+priv fn written_in_a_row(
+    root: str, pieces: Vec<(str, Vec<(u64, str, u64, u64)>)>, move asks: aleph.core.TextAsks,
+) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, SourceMismatch, std.NotFound,
+} {
+    let header = std.sys.Fs.read("$CORPUS/golden/header.syntax")?
+    let done: Vec<aleph.core.SyntaxTree> = []
+    let probe = aleph.core.SyntaxReader.new(std.BTreeMap.new())
+    probe.push(header.view_of(), mut done)?
+    let grammar = probe.grammar.clone()
+    let symbols_of: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let source = ""
+    let lines = ""
+    let count: u64 = 1
+    for at in 0..pieces.len() {
+        let (piece, nodes) = pieces[at].clone()
+        let base = source.len()
+        source.push(piece)
+        for i in 0..nodes.len() {
+            let (depth, name, start, end) = nodes[i].clone()
+            if !symbols_of.contains(name) {
+                // A word or a sign of the language has a symbol that is not named.
+                let named = grammar.symbols(name, true)
+                symbols_of.insert(name.clone(), if named.len() > 0 { named[0] } else { grammar.symbols(name, false)[0] })
+            }
+            let symbol = symbols_of.get_cloned(name) ?? 0
+            lines.push("N\t$depth\t$symbol\t0\t${base + start}\t${base + end}\t0\n")
+            count += 1
+        }
+    }
+    let top = "N\t0\t${grammar.symbols(root, true)[0]}\t0\t0\t${source.len()}\t0\n"
+    let sizes: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    sizes.insert(1, source.len())
+    let reader = aleph.core.SyntaxReader.new(move sizes)
+    reader.push(header.view_of(), mut done)?
+    let rest = "F\t1\t${source.len()}\n$top${lines}E\t1\tok\t$count\t0\nZ\t1\n"
+    let bytes: [u8] = rest
+    reader.push(bytes, mut done)?
+    reader.finish()?
+    let text: Vec<u8> = std.bytes.of_str(source)
+    let symbols = Symbols.new(reader.grammar)?.asking(move asks)
+    extract(symbols, "Many.kt", move text, move done.pop()?)?
+}
+
+/// The same for one piece `count` times over.
+priv fn repeated(
+    root: str, piece: str, nodes: Vec<(u64, str, u64, u64)>, count: u64, move asks: aleph.core.TextAsks,
+) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, SourceMismatch, std.NotFound,
+} {
+    let pieces: Vec<(str, Vec<(u64, str, u64, u64)>)> = []
+    for _ in 0..count { pieces.push((piece.clone(), nodes.clone())) }
+    written_in_a_row(root, pieces, move asks)?
+}
+
+/// A file with this many calls `q("a")`, one after another.
+priv fn many_calls(count: u64) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, SourceMismatch, std.NotFound,
+} {
+    let nodes: Vec<(u64, str, u64, u64)> = [
+        (1, "call_expression", 0, 6), (2, "simple_identifier", 0, 1), (2, "call_suffix", 1, 6),
+        (3, "value_arguments", 1, 6), (4, "value_argument", 2, 5), (5, "string_literal", 2, 5),
+    ]
+    repeated("source_file", "q(\"a\")", nodes, count, aleph.core.TextAsks { calls: ["q"], annotations: [] })?
+}
+
+/// A file with this many classes, each with an annotation `@Q` that gives so many times `"a"+"b"`.
+priv fn many_annotations(count: u64, values: u64) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, SourceMismatch, std.NotFound,
+} {
+    let list = values > 1
+    let given: Vec<str> = []
+    for _ in 0..values { given.push("\"a\"+\"b\"") }
+    let inner = std.text.join(given, ",")
+    let written = if list { "[$inner]" } else { inner }
+    let piece = "@Q($written)class C{}"
+    let close = 3 + written.len()
+    let word = close + 1
+    let nodes: Vec<(u64, str, u64, u64)> = [
+        (1, "class_declaration", 0, piece.len()), (2, "modifiers", 0, word), (3, "annotation", 0, word),
+        (4, "constructor_invocation", 1, word), (5, "user_type", 1, 2), (6, "type_identifier", 1, 2),
+        (5, "value_arguments", 2, word), (6, "value_argument", 3, close),
+    ]
+    if list { nodes.push((7, "collection_literal", 3, close)) }
+    let depth: u64 = if list { 8 } else { 7 }
+    for i in 0..values {
+        let at = if list { 4 + i * 8 } else { 3 }
+        nodes.push((depth, "additive_expression", at, at + 7))
+        nodes.push((depth + 1, "string_literal", at, at + 3))
+        nodes.push((depth + 1, "+", at + 3, at + 4))
+        nodes.push((depth + 1, "string_literal", at + 4, at + 7))
+    }
+    nodes.push((2, "class", word, word + 5))
+    nodes.push((2, "type_identifier", word + 6, word + 7))
+    nodes.push((2, "class_body", word + 7, word + 9))
+    repeated("source_file", piece, nodes, count, aleph.core.TextAsks { calls: [], annotations: ["Q"] })?
+}
+
+test "no more calls of a file are told than the bound allows" {
+    provide { std.sys.SystemFs } {
+        let most = aleph.core.MAX_ASKED_PER_FILE
+        let facts = many_calls(most + 3)?
+        assert facts.references.len() == most + 3 && facts.passed.len() == most
+        assert facts.passed[most - 1].text == .Text("a")
+        assert facts.untold_texts == 3 && many_calls(most)?.untold_texts == 0
+    }
+}
+
+test "no more texts of annotations are read for a framework than the bound allows" {
+    provide { std.sys.SystemFs } {
+        let most = aleph.core.MAX_ASKED_PER_FILE
+        let facts = many_annotations(most + 1, 1)?
+        assert facts.annotations.len() == most + 1
+        assert facts.annotations[most - 1].values[0].items == [aleph.core.Given.Text("ab")]
+        // The last is read as any other: two literals are no text then.
+        assert facts.annotations[most].values[0].items == [aleph.core.Given.Unread]
+        assert facts.untold_texts == 1 && many_annotations(most, 1)?.untold_texts == 0
+
+        // The bound is on the texts, however many of them one annotation gives.
+        let each = aleph.core.MAX_ANNOTATION_ITEMS
+        let wide = many_annotations(most / each + 1, each)?
+        assert wide.annotations.len() == most / each + 1
+        for i in 0..wide.annotations.len() {
+            let items = wide.annotations[i].values[0].items.clone()
+            assert items.len() == each
+            let expected: aleph.core.Given = if i < most / each { .Text("ab") } else { .Unread }
+            for item in items { assert item == expected }
+        }
+    }
+}
+
+test "what is asked for is not read where the parser could not take what stands beside it" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("asked_broken", test_asks())?
+        // Two literals side by side, which the grammar mostly takes without a fault for one thing joined to
+        // another by a name of nothing; then a name after or before the text, and a sign after it.
+        assert passed_rows(facts) == [
+            "run createQuery ?", "run createQuery ?", "run createQuery ?", "run createQuery ?",
+            "run createQuery ?", "run createQuery ?",
+        ]
+        assert value_rows(facts) == [
+            "juxtaposed @Query value=?", "parenthesized @Query value=?", "named @Query value=?; nativeQuery=true",
+            "listed @Query value=?,'select b'", "trailed @Query value=?", "arrayed @Query value=?",
+            "numbered @Query value=?",
+        ]
+        // Where nothing is asked for, the values are read as they were.
+        assert value_rows(asked_sample("asked_broken", aleph.core.TextAsks.none())?) == [
+            "juxtaposed @Query value=?", "parenthesized @Query value=?", "named @Query value=?; nativeQuery=?",
+            "listed @Query value=?,'select b'", "trailed @Query value='select a from B'", "arrayed @Query value=?",
+            "numbered @Query value='select a from B',?,'select b'",
+        ]
+    }
+}
+
+test "a raw text with a space beyond ASCII where the blanks of a line are trimmed is not read" {
+    for blank in [
+        "\u{a0}", "\u{1680}", "\u{2000}", "\u{2007}", "\u{200a}", "\u{2028}", "\u{2029}", "\u{202f}", "\u{205f}",
+        "\u{3000}",
+    ] {
+        for text in ["\n  ${blank}a\n  ", "\n  a\n${blank}\n  b\n", "\n  ${blank}|a\n", "${blank}\n  a\n"] {
+            assert trimmed(text, .Indent) == .None && trimmed(text, .Margin) == .None
+        }
+        // Past the blanks of a line it is a character like any other, at the end too.
+        assert trimmed("  |a${blank}b${blank}", .Margin) == .Some("a${blank}b${blank}")
+    }
+}
+
+/// The rows of a file by the function that makes the call, without the name of the call.
+priv fn texts_of(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in facts.passed {
+        let r = facts.references[p.reference].clone()
+        let from = if r.source is .Some(i) { facts.declarations[i].name.clone() } else { "-" }
+        out.push("$from ${shown(p.text)}")
+    }
+    out
+}
+
+priv fn rows_of(rows: [str], holder: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..rows.len() {
+        if rows[i].starts_with("$holder ") { out.push(rows[i].replace("$holder ", "")) }
+    }
+    out
+}
+
+test "a val that is declared with a text is read where a call passes it" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("asked_locals", test_asks())?
+        let rows = texts_of(facts)
+        assert rows_of(rows.view_of(), "literal") == ["'select literal'"]
+        assert rows_of(rows.view_of(), "raw") == ["'select *\\nfrom raw'", "'select margin'"]
+        // Each call that passes it, in parentheses or not.
+        assert rows_of(rows.view_of(), "joined") == [
+            "'select three parts'", "'select three parts'", "'select three parts'", "'select three parts'",
+        ]
+        // A property, a constant and a parameter are no local; a `var`, a value given later and what is no
+        // text stay as they are written.
+        assert rows_of(rows.view_of(), "notALocal") == ["q", "CONSTANT", "parameter", "this.q"]
+        assert rows_of(rows.view_of(), "notFixed") == ["changed", "kept", "late", "later"]
+        assert rows_of(rows.view_of(), "notAText") == ["template", "named", "computed", "delegated", "second", "chained"]
+        assert rows_of(rows.view_of(), "notAlone") == ["?", "?", "?", "?", "?"]
+        assert rows_of(rows.view_of(), "assigned") == ["q", "r"]
+        assert !"${facts.passed}".contains("select")
+    }
+}
+
+test "a name is the val that is in scope where the call stands" {
+    provide { std.sys.SystemFs } {
+        let rows = texts_of(asked_sample("asked_locals", test_asks())?)
+        // Before it is declared the name is the property's.
+        assert rows_of(rows.view_of(), "declaredAfter") == ["q", "'select later'"]
+        assert rows_of(rows.view_of(), "siblings") == ["'select first'", "'select second'", "q", "q"]
+        // The blocks, lambdas and functions inside see it.
+        assert rows_of(rows.view_of(), "inner") == [
+            "'select outer'", "'select outer'", "'select outer'", "'select outer'", "'select outer'",
+        ]
+        assert rows_of(rows.view_of(), "local") == ["'select outer'", "q"]
+        // Not the methods of an `object : T` and of a class of the body.
+        assert rows_of(rows.view_of(), "inClass") == ["q"]
+        // Bound again by a block, a lambda, a loop, a `catch`, a `when` or a function; after each the outer
+        // one is meant again.
+        assert rows_of(rows.view_of(), "shadowed") == [
+            "q", "'select inner'", "q", "q", "q", "q", "q", "q", "q", "'select outer'",
+        ]
+        // Nor where such a class declares the name or a method of it binds it; a local of its own is read.
+        assert rows_of(rows.view_of(), "objectProperty") == ["q"]
+        assert rows_of(rows.view_of(), "constructorProperty") == ["q"]
+        assert rows_of(rows.view_of(), "objectParameter") == ["q"]
+        assert rows_of(rows.view_of(), "objectOwnText") == ["'select inside'"]
+        assert rows_of(rows.view_of(), "hiddenByProperty") == ["'select hidden'"]
+        // `it` may be a lambda's, and a test of the type binds the name once more.
+        assert rows_of(rows.view_of(), "implicit") == ["it", "it", "'select tested'", "q"]
+    }
+}
+
+test "in a class written after a local its text is not read, and a local of the class is" {
+    provide { std.sys.SystemFs } {
+        let rows = texts_of(asked_sample("asked_locals", test_asks())?)
+        // An object with no supertype, then an `object : T`: the first of its rows is that of `inner`.
+        assert rows_of(rows.view_of(), "plain") == ["q"]
+        assert rows_of(rows.view_of(), "run") == ["q", "'select within'", "q"]
+        // A local function of the method sees the method's local.
+        assert rows_of(rows.view_of(), "nested") == ["'select within'"]
+        // What a class of the body gives its supertype is in the class too; what follows it is not.
+        assert rows_of(rows.view_of(), "Sub") == ["q"]
+        assert rows_of(rows.view_of(), "aroundClasses") == ["'select around'"]
+    }
+}
+
+test "past an object that is no declaration no local is read" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("asked_locals_bare", test_asks())?
+        assert facts.status == .Parsed
+        // The first call shows that the local is one that is read.
+        assert texts_of(facts) == ["- 'select bare'", "inside q", "- q"]
+    }
+}
+
+test "no local is read of a file that the parser could not take as a whole" {
+    provide { std.sys.SystemFs } {
+        let rows = texts_of(asked_sample("asked_locals_broken", test_asks())?)
+        assert rows == ["juxtaposed q", "whole q", "whole 'select direct'", "open ?"]
+    }
+}
+
+/// A file that declares a local and passes it in this many calls, and then in as many pairs declares one
+/// more and passes that.
+priv fn locals_and_calls(uses: u64, locals: u64) -> aleph.core.FileFacts needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, MissingSymbol, SourceMismatch, std.NotFound,
+} {
+    let declared = "val s=\"a\";"
+    let call = "q(s);"
+    let declaration: Vec<(u64, str, u64, u64)> = [
+        (1, "property_declaration", 0, 9), (2, "binding_pattern_kind", 0, 3), (3, "val", 0, 3),
+        (2, "variable_declaration", 4, 5), (3, "simple_identifier", 4, 5), (2, "=", 5, 6), (2, "string_literal", 6, 9),
+    ]
+    let called: Vec<(u64, str, u64, u64)> = [
+        (1, "call_expression", 0, 4), (2, "simple_identifier", 0, 1), (2, "call_suffix", 1, 4),
+        (3, "value_arguments", 1, 4), (4, "value_argument", 2, 3), (5, "simple_identifier", 2, 3),
+    ]
+    let pieces: Vec<(str, Vec<(u64, str, u64, u64)>)> = [(declared.clone(), declaration.clone())]
+    for _ in 0..uses { pieces.push((call.clone(), called.clone())) }
+    for _ in 0..locals {
+        pieces.push((declared.clone(), declaration.clone()))
+        pieces.push((call.clone(), called.clone()))
+    }
+    written_in_a_row("statements", pieces, aleph.core.TextAsks { calls: ["q"], annotations: [] })?
+}
+
+test "each call that passes a local spends a text of the file, and a body of many is read through" {
+    provide { std.sys.SystemFs } {
+        let most = aleph.core.MAX_ASKED_PER_FILE
+        let facts = locals_and_calls(most + 3, 0)?
+        assert facts.passed.len() == most
+        for p in facts.passed { assert p.text == .Text("a") }
+        let many = locals_and_calls(1, 5_000)?
+        assert many.references.len() == 5_001 && many.passed.len() == most
+        assert many.passed[most - 1].text == .Text("a")
     }
 }

@@ -72,6 +72,9 @@ priv struct Local {
     tested: bool,
     /// Assigned after it was declared, so it may be of a narrower type than it says.
     assigned: bool,
+    /// For a `val` of a body that is declared with a value: its declaration, whose text a call that passes
+    /// the local may be told ([[fill_local_texts]]).
+    declaration: Option<u64> = .None,
 }
 
 priv struct Build {
@@ -87,6 +90,22 @@ priv struct Build {
     given: Vec<aleph.core.Annotation>,
     told: std.BTreeMap<str, u64>,
     parameters: std.BTreeMap<u64, str>,
+    /// What the calls that a framework asked for are given first, how many texts of the file were spent on
+    /// what was asked (`MAX_ASKED_PER_FILE`), and the other names that imports give to annotations that
+    /// are asked for.
+    passed: Vec<aleph.core.Passed>,
+    asked: u64,
+    asked_aliases: std.BTreeSet<str>,
+    /// Those of `passed` that pass a local, each as its place there and the declaration of the local, and the
+    /// declarations whose local something assigns.
+    by_local: Vec<(u64, u64)>,
+    written: std.BTreeSet<u64>,
+    /// How many locals there were where the innermost class around began: a call in it is told the text of
+    /// none of those, since the class may inherit a property of the name, which the file does not show.
+    class_floor: u64,
+    /// Whether a class was met that is no declaration, as an object in a statement of a script: it sets no
+    /// floor, so from there on no local is read.
+    unheld: bool,
     /// By node: the term of an expression and the written type, each one more than its place.
     term_of: Vec<u64>,
     type_of: Vec<u64>,
@@ -114,15 +133,16 @@ priv struct Build {
     bodies: std.BTreeMap<u64, u64>,
     /// By declaration: the node of a property with type parameters, which its accessors see too.
     generics: std.BTreeMap<u64, u64>,
-    /// How many locals and type parameters there were when each restoring job was made. The jobs
-    /// run in the reverse order of their making.
-    marks: Vec<(u64, u64)>,
+    /// How many locals and type parameters there were when each restoring job was made, and the floor. The
+    /// jobs run in the reverse order of their making.
+    marks: Vec<(u64, u64, u64)>,
 }
 
 priv fn empty_build(nodes: u64, declarations: u64) -> Build {
     let b = Build {
         types: [], terms: [], scopes: [], shapes: [], references: [], handed: [], given: [], told: std.BTreeMap.new(),
-        parameters: std.BTreeMap.new(), term_of: [], type_of: [], taken: [],
+        parameters: std.BTreeMap.new(), passed: [], asked: 0, asked_aliases: std.BTreeSet.new(),
+        by_local: [], written: std.BTreeSet.new(), class_floor: 0, unheld: false, term_of: [], type_of: [], taken: [],
         lambdas: std.BTreeMap.new(), lambda_names: std.BTreeMap.new(), results: std.BTreeMap.new(), locals: [], bound: std.BTreeMap.new(), type_names: [],
         type_bound: std.BTreeMap.new(), subjects: [], firsts: std.BTreeMap.new(),
         cast_names: std.BTreeMap.new(), casts: [],
@@ -250,6 +270,7 @@ priv fn restore(mut b: Build) {
     b.marks.truncate(b.marks.len() - 1)
     let locals = mark.0
     let params = mark.1
+    b.class_floor = mark.2
     while b.locals.len() > locals {
         let i = b.locals.len() - 1
         let name = b.locals[i].name.clone()
@@ -685,7 +706,9 @@ priv fn tell_given(unit: Unit, mut b: Build, annotation: u64, node: u64, referen
     let so_far = b.told.get_cloned(holder) ?? 0
     if so_far >= aleph.core.MAX_ANNOTATIONS { return }
     b.told.insert(holder, so_far + 1)
-    let (values, cut) = given_values(unit, node)
+    let written = b.references[reference].name.clone()
+    let wanted = unit.asks.may_name(written) || b.asked_aliases.contains(written)
+    let (values, cut) = given_values(unit, node, wanted, mut b.asked)
     let parameter = b.parameters.get_cloned(annotation) ?? ""
     b.given.push(aleph.core.Annotation { reference, values, cut, parameter })
 }
@@ -724,7 +747,7 @@ priv fn push_jobs(jobs: [Job], mut stack: Vec<Job>) {
 }
 
 priv fn restoring(mut b: Build, ctx: ReferenceContext) -> Job {
-    b.marks.push((b.locals.len(), b.type_names.len()))
+    b.marks.push((b.locals.len(), b.type_names.len(), b.class_floor))
     job(0, ctx, .Restore)
 }
 
@@ -736,6 +759,9 @@ pub fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: ale
     b.scopes.push(aleph.core.Scope { parent: .None, declaration: .None, receiver: .None })
     for i in 0..facts.imports.len() {
         let name = std.text.join(facts.imports[i].path, ".")
+        // A wildcard import has no other name, so the path is looked at before its `.*` is added.
+        let alias = facts.imports[i].alias.clone()
+        if alias != "" && unit.asks.may_name(name) { let _ = b.asked_aliases.insert(alias) }
         if facts.imports[i].is_wildcard { name.push(".*") }
         b.references.push(aleph.core.Reference {
             source: .None, scope: .None, use_as: .Import, kind: "kotlin.imports", type_kind: "", value_kind: "",
@@ -763,6 +789,11 @@ pub fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: ale
     facts.references = std.mem.take(mut b.references)
     facts.annotations = std.mem.take(mut b.given)
     facts.handed = std.mem.take(mut b.handed)
+    // Where the grammar could not take a part of the file, an assignment to a local may not be seen.
+    if facts.status == .Parsed { fill_local_texts(unit, mut b) }
+    facts.passed = std.mem.take(mut b.passed)
+    // What is asked past the bound is counted on, and is that much over it.
+    facts.untold_texts = b.asked.saturating_sub(aleph.core.MAX_ASKED_PER_FILE)
 }
 
 /// Enters the children, then leaves the node.
@@ -977,6 +1008,7 @@ priv fn enter_type(
     unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx: ReferenceContext, mut b: Build, mut stack: Vec<Job>,
 ) {
     let .Some(declared) = nodes.get_cloned(node) else {
+        b.unheld = true
         through(unit, node, ctx, mut stack)
         return
     }
@@ -1001,6 +1033,7 @@ priv fn enter_type(
         b.terms[term].declaration = .Some(declared)
         hold(mut b, node, term)
     }
+    b.class_floor = b.locals.len()
     let outside = ReferenceContext { scope: ctx.scope, owner: .Some(declared), in_body: ctx.in_body, initializing: .None }
     let header = ReferenceContext { scope, owner: .Some(declared), in_body: false, initializing: .None }
     // What is passed to a supertype sees the class, whose supertypes are named outside it.
@@ -1070,7 +1103,7 @@ priv fn read_delegation(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Bui
 priv fn tell_handed(unit: Unit, mut b: Build, node: u64, from: u64) {
     for i in from..b.references.len() {
         if b.references[i].kind != "kotlin.extends" { continue }
-        let (values, cut) = given_values(unit, node)
+        let (values, cut) = given_values(unit, node, false, mut b.asked)
         b.handed.push(aleph.core.Handed { reference: i, values, cut })
         break
     }
@@ -1357,9 +1390,17 @@ priv fn leave_property(unit: Unit, nodes: std.BTreeMap<u64, u64>, node: u64, ctx
         } else {
             whole
         }
+        let at = b.locals.len()
         declare_local(mut b, name, held)
+        if b.locals.len() > at && !apart && names.len() == 1 && is_fixed(unit, node) { b.locals[at].declaration = .Some(node) }
         position += 1
     }
+}
+
+/// Whether the property is a `val` that is given its value where it is declared.
+priv fn is_fixed(unit: Unit, node: u64) -> bool {
+    let .Some(kind) = unit.child(node, .BindingKind) else { return false }
+    unit.text(kind) == "val" && after_equals(unit, node) is .Some(_)
 }
 
 priv fn type_at_child(unit: Unit, b: Build, node: u64) -> Option<u64> {
@@ -1647,7 +1688,7 @@ priv fn leave_call(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
             if b.locals[i].function is .Some(f) {
                 b.terms[term].name = name.clone()
                 b.terms[term].declaration = .Some(f)
-                refer_call(unit, mut b, callee, ctx, name, term)
+                refer_invocation(unit, mut b, node, callee, ctx, name, term)
                 return
             }
             if !b.locals[i].narrowed {
@@ -1657,7 +1698,7 @@ priv fn leave_call(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
             }
         }
         b.terms[term].name = name.clone()
-        refer_call(unit, mut b, callee, ctx, name, term)
+        refer_invocation(unit, mut b, node, callee, ctx, name, term)
         return
     }
     if unit.node(callee) == .Navigation {
@@ -1667,12 +1708,72 @@ priv fn leave_call(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
             b.terms[term].name = name.clone()
             b.terms[term].of = .Some(receiver)
             b.terms[term].in_bodies = local_extensions(b, name)
-            refer_call(unit, mut b, found.name, ctx, name, term)
+            refer_invocation(unit, mut b, node, found.name, ctx, name, term)
             return
         }
     }
     let invoked = value_of(mut b, .Some(callee), ctx)
     b.terms[term].of = .Some(invoked)
+}
+
+/// `refer_call` for the call at `node`, and where a framework asked for the name, what the call is given
+/// first. A first argument that is passed by name or spread may be another parameter's, and is not read.
+priv fn refer_invocation(
+    unit: Unit, mut b: Build, node: u64, callee: u64, ctx: ReferenceContext, name: str, term: u64,
+) {
+    let reference = b.references.len()
+    refer_call(unit, mut b, callee, ctx, name, term)
+    if b.references.len() == reference { return }
+    if !unit.asks.calls.contains(name) { return }
+    let arguments = arguments_of(unit, node)
+    if arguments.len() == 0 { return }
+    if b.asked >= aleph.core.MAX_ASKED_PER_FILE {
+        b.asked += 1
+        return
+    }
+    let parts: Vec<u64> = []
+    for c in unit.children(arguments[0]) {
+        if !(unit.node(c) is .LineComment | .BlockComment) { parts.push(c) }
+    }
+    // Where the parser could not take something among the arguments, the one that stands first may be
+    // only a part of what was written.
+    let broken = unit.child(node, .CallSuffix) is .Some(suffix)
+        && unit.child(suffix, .ValueArguments) is .Some(list) && has_error(unit, list)
+    let text: aleph.core.Given = if parts.len() == 1 && !broken { asked_item(unit, parts[0]) } else { .Unread }
+    b.asked += 1
+    b.passed.push(aleph.core.Passed { reference, text })
+    if parts.len() == 1 && !broken { note_local(unit, mut b, parts[0], ctx) }
+}
+
+/// Notes that the call told last passes a local, where its argument is the name of one and nothing else. The
+/// name finds its local as it does everywhere in a body, as for the receiver of a call. A call in a class that
+/// is written after the local, an object, `object : T` or a local class, is not told its text (`class_floor`).
+/// `it` may be the parameter of a lambda that no name is bound for.
+priv fn note_local(unit: Unit, mut b: Build, argument: u64, ctx: ReferenceContext) {
+    let at = in_parentheses(unit, argument)
+    if unit.node(at) != .SimpleIdentifier { return }
+    let name = unit.name(at)
+    if name == "it" || b.unheld { return }
+    let .Some(i) = local_named(b, name, ctx) else { return }
+    if i < b.class_floor { return }
+    if b.locals[i].declaration is .Some(declaration) { b.by_local.push((b.passed.len() - 1, declaration)) }
+}
+
+/// Tells each call that passes a local the text that the local is declared with, where nothing assigns it,
+/// which only a file that does not compile does to a `val`. A declaration is read once, however many calls
+/// pass it, and each of them has spent a text of the file already (`refer_invocation`). Where the declaration
+/// gives no text, the call keeps the name.
+priv fn fill_local_texts(unit: Unit, mut b: Build) {
+    let read: std.BTreeMap<u64, aleph.core.Given> = std.BTreeMap.new()
+    for i in 0..b.by_local.len() {
+        let (at, declaration) = b.by_local[i]
+        if b.written.contains(declaration) { continue }
+        if !read.contains(declaration) {
+            let .Some(value) = after_equals(unit, declaration) else { continue }
+            read.insert(declaration, asked_item(unit, value))
+        }
+        if read.get_cloned(declaration) is .Some(.Text(text)) { b.passed[at].text = .Text(text) }
+    }
 }
 
 priv fn leave_navigation(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
@@ -1756,6 +1857,7 @@ priv fn write_target(unit: Unit, target: u64, ctx: ReferenceContext, update: boo
     if unit.node(at) == .SimpleIdentifier {
         let name = unit.name(at)
         if local_named(b, name, ctx) is .Some(i) {
+            if b.locals[i].declaration is .Some(declaration) { let _ = b.written.insert(declaration) }
             // `+=` and the like keep the type.
             if !update {
                 b.locals[i].assigned = true

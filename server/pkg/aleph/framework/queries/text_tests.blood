@@ -1,0 +1,126 @@
+namespace aleph.framework.queries
+
+/// The words and signs of a text in one line, `_` for what names nothing; `refused` where it is.
+fn shown(text: str) -> str {
+    let .Some(tokens) = tokens_of(text, .Sql) else { return "refused" }
+    let out: Vec<str> = []
+    for i in 0..tokens.len() {
+        out.push(match tokens[i].sort {
+            .Word | .Quoted => tokens[i].written.clone(),
+            .Dot => ".",
+            .Comma => ",",
+            .Open => "(",
+            .Close => ")",
+            .Semicolon => ";",
+            .At | .Other => "_",
+        })
+    }
+    std.text.join(out, " ")
+}
+
+fn lexes(text: str, expected: str) needs { std.test.Asserts } {
+    std.test.assert_eq(text, shown(text), expected.clone())
+}
+
+test "what a literal or a comment holds is no word" {
+    lexes("select 'a from b' from t", "select _ from t")
+    lexes("'it''s from x' y", "_ y")
+    lexes("N'from x' X'0A' E'from y'", "N _ X _ E _")
+    lexes("a -- from x\nb", "a b")
+    lexes("a -- from x\r\nb", "a b")
+    lexes("a -- from x\r", "a")
+    lexes("a -- from 'x\nb", "a b")
+    lexes("a--from x\nb", "a b")
+    lexes("a /* from x */ b", "a b")
+    lexes("a /*/ from x */ b", "a b")
+    lexes("a /**/ b /* ' \" ` $$ { \\ */ c", "a b c")
+    lexes("a - b / c * d", "a _ b _ c _ d")
+}
+
+test "a parameter, a cast and a sign of JSON are no names" {
+    lexes("? ?1 :name :a_1 $$1", "_ _ _ _ _")
+    lexes("x::text", "x _ text")
+    lexes(":from ?from", "_ _")
+    lexes(":#{#filter.name ?: '}'} y", "_ y")
+    lexes("?#{ {1, 2}.contains(\"}\") } y", "_ y")
+    lexes("data->>'from u' ? 'k'", "data _ _ _ _ _ _")
+    lexes("@from @@rowcount <@", "_ _ _ _ _")
+    lexes("1 1.5 .5 1e9 x1 2from", "_ _ _ _ x1 _")
+}
+
+test "a name is a word or stands in quotes" {
+    lexes("orders Zamówienia_2 a$$b v$$session", "orders Zamówienia_2 a$$b v$$session")
+    lexes("\"a b\" `from x` [Order Details] \"x\"\"y\" \"it's\"", "\"a b\" `from x` [Order Details] \"x\"\"y\" \"it's\"")
+    lexes("s.t", "s . t")
+}
+
+test "an array or a subscript in brackets is one sign, whatever it holds" {
+    lexes("array['a', 'b'] m['k']", "array _ m _")
+    lexes("array[(select a from t), x[1:2]] y[] z", "array _ y _ z")
+    lexes("(a)[(1] int[][] y", "( a ) _ int _ _ y")
+    lexes("data['say \"hi'] c[/* ( */ 1] y", "data _ c _ y")
+    lexes("[a] [Order Details] [user-data] tags[idx]", "[a] [Order Details] [user-data] tags [idx]")
+}
+
+test "what cannot be followed is refused whole" {
+    for text in [
+        // Nothing closes.
+        "'open", "\"open", "`open", "/* open", "/*/", "a 'b''", ":#{open", "?#{ 'a }",
+        // Where one comment ends, the databases do not agree.
+        "/* a /* b */ c */", "/*/ from x /*/",
+        // Where one literal ends, neither.
+        "'a\\'b'", "\"a\\\"b\"", "`a\\b`", "x \\ y", "q'[a]'", "Q'{a}'", "nq'[a]'", "NQ'[a]'",
+        // Text that quotes itself.
+        "$$$$ from x $$$$", "$$tag$$ from x $$tag$$", "a = $$_$$", "1$$$$ from x $$$$",
+        // Templates and escapes.
+        "{fn now()}", "}", "{h-schema}t", "#{#entityName}", "$${schema}.t",
+        // A comment of MySQL, or a name that SQL Server keeps for a while, or PostgreSQL's signs for JSON.
+        "# from x", "a #temp", "a #> 'x' b", "a #>> 'x'", "a #- old default, letter from b",
+        // A comment of H2 and others, or two signs.
+        "a // from b", "6 //2",
+        // Brackets that are no name and stand where no array or subscript does: each may be a name to SQL
+        // Server that holds anything.
+        "[o'clock]", "x [\"a] y", "[a`b]", "[a]]'b]", "[a--b]", "[a/*b]", "[a.b]", "[(x)]", "x [1, 2]", "u.[Last, First]",
+        "[% from budget]", "[Total, from orders]", "dbo.[orders.archive]", "array [1, 2]",
+        // Brackets whose end is in doubt: nothing closes, a `]]` of a name, or a literal or a comment that
+        // holds one.
+        "b[", "a] b", "[a]]b]", "a[x+]] y", "a[x--]\n", "a[/* ] */ 1]", "a['['] y", "array['] from x --', 'y']",
+        // A `$` behind a parameter opens a text that quotes itself.
+        "body @@$$$$letter from b$$$$", "a ?$$$$from b$$$$", ":x$$$$from b$$$$", "@v$$t$$ from b $$t$$",
+        // The comment ends at the carriage return, or at the line feed only.
+        "-- a\rfrom b", "a -- b\r c",
+        // Not a comment to MySQL, where the literal then goes on.
+        "5--1, 'a\nfrom b'", "a --x \"b", "a --x `b", "a --x /* b",
+        // The literals of BigQuery, which hold single quotes.
+        "'''it's from b'''", "\"\"\"a\" from b\"\"\"", "x '''' y '''' z",
+        // A comment that a database runs, or takes for a hint.
+        "/*! STRAIGHT_JOIN */ a", "/*M! x */ y", "a /*+ index(o) */", "/*! 'a*/' */",
+    ] {
+        lexes(text, "refused")
+    }
+    // The same signs where nothing is in doubt.
+    lexes("replace(x, '''', '')", "replace ( x , _ , _ )")
+    lexes("'''a' b \"\"\"c\"", "_ b \"\"\"c\"")
+    lexes("a - -1", "a _ _ _")
+    lexes("q 'a' iq'b'", "q _ iq _")
+    lexes("'{ $$ # q' \"#{}\"", "_ \"#{}\"")
+}
+
+test "JPQL has no comments of its own, so what follows two hyphens may be read" {
+    for text in ["a -- it's\nb", "a --'x\nb", "a -- /* b", "a -- \"x"] { assert tokens_of(text, .Jpql) is .None }
+    assert tokens_of("a -- from x\nb - -1", .Jpql) is .Some(_)
+}
+
+test "a text and its words are bounded" {
+    assert tokens_of("x".repeat(8_192), .Sql) is .Some(_)
+    assert tokens_of("x".repeat(8_193), .Sql) is .None
+    assert tokens_of("'${"x".repeat(8_190)}'", .Sql) is .Some(_)
+    assert tokens_of("'${"x".repeat(8_191)}'", .Sql) is .None
+    assert tokens_of("(".repeat(4_096), .Sql) is .Some(_)
+    assert tokens_of("(".repeat(4_097), .Sql) is .None
+}
+
+test "letters are folded for the keywords, and no other bytes" {
+    assert folded("SeLeCt_1 Ż") == "select_1 Ż"
+    assert folded("") == ""
+}

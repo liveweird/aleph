@@ -50,6 +50,8 @@ pub struct Joined {
     pub last_inside: Vec<u64>,
     /// What provides an object, by the file and in the order of its declarations.
     pub offered: Vec<aleph.core.Offered>,
+    /// The declarations that frameworks know by names of their own.
+    pub called: Vec<aleph.core.Called>,
     priv parts: Vec<Part>,
     priv files: Vec<Held>,
     /// Where the elements of frameworks went between those of the platforms.
@@ -242,8 +244,9 @@ priv fn Joined.handed_name<T: Toolbox>(
 /// The elements that the leads of the files come to, now that the platforms can say what the names mean,
 /// each in the element of its declaration. One whose annotation may mean something else is left out, and
 /// so are one without a name and one that a type above has already; each sort is counted in a note.
+/// A lead that only says what a declaration is called makes none: where it holds it goes to `named`.
 priv fn Joined.elements_of_leads<T: Toolbox>(
-    j: Joined, mut tools: T, leads: [Vec<aleph.core.Lead>], mut all: aleph.core.Assembly,
+    j: Joined, mut tools: T, leads: [Vec<aleph.core.Lead>], mut all: aleph.core.Assembly, mut named: Vec<Holding>,
 ) -> Vec<aleph.core.Element> {
     let holding: Vec<Holding> = []
     // By element and kind, where a lead holds or may.
@@ -257,6 +260,16 @@ priv fn Joined.elements_of_leads<T: Toolbox>(
         let asked = Asked { platform: j.parts[held.part].platform.clone(), at: held.at, known: std.BTreeMap.new() }
         for lead in leads[f] {
             let .Some(at) = all.files[f].declarations.get_cloned(lead.declaration) else { continue }
+            // What is left out here is counted by the element that the same annotations would make.
+            if lead.called is .Some(_) {
+                let certain = for need in lead.needs {
+                    if asked.meets(mut tools, need) != .Some(true) { break false }
+                } else {
+                    true
+                }
+                if certain { named.push(Holding { file: f, at, lead: lead.clone() }) }
+                continue
+            }
             let holds = aleph.core.names_only(lead.evidence)
             let may_hold = holds
             for need in lead.needs {
@@ -310,7 +323,7 @@ pub fn join<T: Toolbox>(
     mut tools: T, move texts: Vec<ProjectText>, paths: [str], move files: Vec<Outlined>,
 ) -> (Joined, aleph.core.Assembly) {
     let plugins = tools.plugins()
-    let out = Joined { last_inside: [], offered: [], parts: parts_of(plugins, files), files: [], moved: aleph.core.Moved.nothing(), total: 0 }
+    let out = Joined { last_inside: [], offered: [], called: [], parts: parts_of(plugins, files), files: [], moved: aleph.core.Moved.nothing(), total: 0 }
     let outlines: Vec<Vec<aleph.core.FileFacts>> = []
     for _ in 0..out.parts.len() { outlines.push([]) }
     let leads: Vec<Vec<aleph.core.Lead>> = []
@@ -376,8 +389,13 @@ pub fn join<T: Toolbox>(
         if held.part != NO_PART { std.mem.swap(mut place, mut places[held.part][held.at]) }
         all.files.push(place)
     }
-    let added = out.elements_of_leads(mut tools, leads.view_of(), mut all)
+    let named: Vec<Holding> = []
+    let added = out.elements_of_leads(mut tools, leads.view_of(), mut all, mut named)
     out.moved = all.add_inside(mut out.last_inside, move added)
+    for one in named {
+        let name: Option<str> = if one.lead.called is .Some(.Text(text)) { .Some(text.clone()) } else { .None }
+        out.called.push(aleph.core.Called { element: out.moved.to(one.at), kind: one.lead.kind.clone(), name })
+    }
     out.offered = out.offers_that_hold(mut tools, offers.view_of(), all)
     out.total = all.elements.len()
     (out, all)

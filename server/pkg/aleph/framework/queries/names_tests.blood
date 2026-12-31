@@ -1,0 +1,789 @@
+namespace aleph.framework.queries
+
+/// The names of a query in one line, `r` before those read and `w` before those written; `refused`
+/// where it is, and nothing where it names no table.
+fn drawn(text: str, language: Language) -> str {
+    let .Some(named) = names_of(text, language) else { return "refused" }
+    let out: Vec<str> = []
+    if named.reads.len() > 0 { out.push("r ${std.text.join(named.reads, ", ")}") }
+    if named.writes.len() > 0 { out.push("w ${std.text.join(named.writes, ", ")}") }
+    std.text.join(out, "; ")
+}
+
+fn sql(text: str, expected: str) needs { std.test.Asserts } {
+    std.test.assert_eq(text, drawn(text, .Sql), expected.clone())
+}
+
+fn jpql(text: str, expected: str) needs { std.test.Asserts } {
+    std.test.assert_eq(text, drawn(text, .Jpql), expected.clone())
+}
+
+test "a select reads every table after from and join, and every comma of the list" {
+    sql("select * from orders", "r orders")
+    sql("SELECT * FROM Orders WHERE id = ?", "r Orders")
+    sql("select a, b from orders o, lines as l, stock where o.id = l.id and a = b", "r orders, lines, stock")
+    sql("select * from orders o join lines l on l.o = o.id left outer join stock s using (id), audit", "r orders, lines, stock, audit")
+    sql("select * from a inner join b on 1 = 1 cross join c natural join d full join e right join f", "r a, b, c, d, e, f")
+    sql("select * from t, t a join t b on 1 = 1", "r t")
+}
+
+test "a comma after the list separates something else" {
+    sql("select a, b from t group by a, b order by c, d limit 1, 2", "r t")
+    sql("select a from t where x in (1, 2) and (y, z) = (3, 4)", "r t")
+    sql("select a from t window w as (partition by a), x as (order by b)", "r t")
+    sql("select a into x, y from t", "r t")
+    sql("select * from t lateral view explode(c) e as a, b", "r t")
+    sql("select * from t start with x = 1 connect by prior a = b, c", "r t")
+    sql("select * from t use index (i), u force index for join (j) where 1 = 1", "r t, u")
+}
+
+test "from in a parenthesis that is no statement is not a table's" {
+    sql(
+        "select extract(year from created), trim(both from name), substring(code from 1 for 2), overlay(code placing 'x' from 2) from items",
+        "r items",
+    )
+    sql("select extract(epoch from (select max(at) from events))", "r events")
+    sql("select coalesce((select max(n) from a), 0), trim(from b) from c", "r a, c")
+}
+
+test "a word after a dot is a member's name and no keyword" {
+    sql("select m.from, m.to from message m", "r message")
+    sql("select * from message m order by m.from desc, m.join, m.update", "r message")
+    sql("select t.delete from t where t.union = 1", "r t")
+    jpql("select m.from, m.to from Message m order by m.from desc", "r Message")
+}
+
+test "is distinct from compares" {
+    sql("select * from t where a is distinct from b and c is not distinct from d", "r t")
+    sql("select count(*) from first", "r first")
+    sql("select distinct a from t", "r t")
+    sql("select * from (select distinct x from u) s", "r u")
+}
+
+test "update, delete and insert count only where a statement starts" {
+    sql("select * from jobs for update", "r jobs")
+    sql("select * from jobs j for update of j skip locked", "r jobs")
+    sql("select * from jobs for no key update of jobs", "r jobs")
+    sql("select * from jobs for share of jobs nowait", "r jobs")
+    sql("insert into t (a) values (1) on conflict (a) do update set b = excluded.b returning id", "w t")
+    sql("insert into t (a) select a from u on duplicate key update a = 1, b = 2", "r u; w t")
+    sql("insert into t select * from u on conflict on constraint pk do nothing", "r u; w t")
+    sql("select coalesce(update, 0), truncate(price, 2), insert(name, 1, 0, 'x'), delete from t", "r t")
+}
+
+test "an insert writes its table, with its columns or without, and reads what it selects" {
+    sql("insert into orders values (1), (2)", "w orders")
+    sql("insert into orders (a, b) values (?, ?)", "w orders")
+    sql("insert into orders(a) select a from old_orders where x", "r old_orders; w orders")
+    sql("insert into t (a) select u.a from u join v on 1 = 1", "r u, v; w t")
+    sql("insert into t (a) (select a from u)", "r u; w t")
+    sql("insert into t select * from t", "r t; w t")
+    sql("insert into table t values (1)", "w t")
+    sql("insert ignore into t (a) values (1)", "w t")
+    sql("insert or replace into t values (1)", "w t")
+    sql("insert low_priority into t set a = 1, b = 2", "w t")
+}
+
+test "an insert without into is refused" {
+    for text in [
+        "insert t (a) values (1)", "insert ignore t values (1)", "insert overwrite table t select * from u",
+        "insert all into a values (1) select * from dual", "insert or, into t values (1)",
+        "insert or 'x' into t values (1)", "with x as (select 1) insert t values (1)",
+    ] {
+        sql(text, "refused")
+    }
+}
+
+test "an update and a delete write their table, and read it only where it is named again" {
+    sql("update orders set a = 1 where b", "w orders")
+    sql("update only orders as o set a = 1", "w orders")
+    sql("update orders set total = (select sum(v) from lines where lines.o = orders.id)", "r lines; w orders")
+    sql("update t set a = u.a from u, v where t.id = u.id", "r u, v; w t")
+    sql("update t set a = 1 from t join u on 1 = 1", "r t, u; w t")
+    // A table of such a name, not a modifier.
+    sql("update ignore set a = 1", "w ignore")
+    sql("delete from orders where a", "w orders")
+    sql("delete from orders", "w orders")
+    sql("delete from only t where exists (select 1 from t where x)", "r t; w t")
+    sql("delete from t using u, v where t.a = u.a", "r u, v; w t")
+    sql("delete from t using u join w using (id) where 1 = 1", "r u, w; w t")
+    sql("delete from t using (select id from u) s where t.id = s.id", "r u; w t")
+    sql("delete from t as x where x.id = 1 returning id, name", "w t")
+    sql("delete from t returning *;", "w t")
+    sql("delete from t limit 10", "w t")
+    sql("delete from t order by a, b limit 10", "w t")
+    sql("delete from t where id in (select id from u) order by a limit 1", "r u; w t")
+}
+
+test "what update and delete call by an alias is the table of the alias" {
+    sql("update o set o.a = 1 from orders o join lines l on 1 = 1", "r orders, lines; w orders")
+    sql("update O set a = 1 from dbo.orders as o", "r dbo.orders; w dbo.orders")
+    sql("delete from o using orders o join x on 1 = 1", "r orders, x; w orders")
+    sql("update [o] set a = 1 from orders \"O\"", "r orders; w orders")
+    // With an alias of its own, a target is itself, though another table is known by its name.
+    sql("update orders o set x = 1 from orders_staging orders", "r orders_staging; w orders")
+    sql("delete from orders o using orders_staging orders where 1 = 1", "r orders_staging; w orders")
+    // The alias stands for no table, or is another parenthesis': what is written is not certain.
+    sql("update t set a = 1 from (select * from u) t", "refused")
+    sql("with q as (select 1) update o set a = 1 from q o", "refused")
+    sql("update t set a = (select max(a) from u t)", "refused")
+    sql("delete from t where exists (select 1 from u t)", "refused")
+}
+
+test "an update over several tables, or with a modifier, is refused" {
+    for text in [
+        "update orders o join customers c on o.c = c.id set c.last_order = o.created",
+        "update orders o, customers c set c.last_order = o.created", "update orders, customers set orders.a = 1",
+        "update a straight_join b on a.id = b.id set b.x = a.y", "update a left join b on 1 = 1 set c.x = a.y",
+        "update a use index (i) join b on 1 = 1 set b.x = 1", "update a join (b join c on 1 = 1) on 1 = 1 set b.x = 1",
+        "update a, ((b join c on 1 = 1) join d on 1 = 1) set d.x = a.y",
+        "update orders partition (p0) o join lines l on 1 = 1 set o.a = l.b",
+        "update or ignore t set a = 1", "update or rollback t set a = 1", "update ignore t set a = 1",
+        "update low_priority t set a = 1", "update top (10) orders set a = 1", "update top (10) percent orders set a = 1",
+        "update statistics dbo.orders", "update (select * from t) set a = 1",
+        "insert into (select a from t) values (1)",
+    ] {
+        sql(text, "refused")
+    }
+}
+
+test "a delete of any form but that of one table is refused" {
+    for text in [
+        "delete orders", "delete orders where id = 1", "delete o from orders o where 1 = 1",
+        "delete a, b from a join b on 1 = 1", "delete a.*, b.* from a, b", "delete low_priority from t",
+        "delete quick from t", "delete ignore from t", "delete history from orders", "delete history where 1 = 1",
+        "delete top (10) from orders", "delete top (@n) percent from orders", "delete from a, b using a join b on 1 = 1",
+        "delete from a.*, b.* using a, b", "delete from t, u where 1 = 1", "delete from t join u on 1 = 1",
+        "delete from o from orders o join x on 1 = 1", "delete from t output deleted.id where id = 1",
+        "delete from t for portion of valid from a to b",
+        "delete from t partition (p)", "delete from t@link where 1 = 1", "delete from f(1)",
+        "delete from (select * from t) where 1 = 1", "delete from where 1 = 1", "delete from 'x'",
+        "with x as (select 1) delete o from orders o", "delete from t where id in (select 1 from u) and exists (delete x from y)",
+    ] {
+        sql(text, "refused")
+    }
+}
+
+test "one table before set is written, however its columns are written" {
+    sql("update orders o set o.a = 1, o.b = 2", "w orders")
+    sql("update t set (a, b) = (select x, y from u)", "r u; w t")
+    sql("update t set a = 1, b = c.d from u c, v", "r u, v; w t")
+    sql("update only t * set a = 1 where current of cur", "w t")
+    sql("update t with (rowlock, holdlock) set a = 1", "w t")
+    sql("update t partition (p0, p1) set a = 1, b = 2", "w t")
+    sql("insert into t partition (p0) (a) select a from u", "r u; w t")
+}
+
+test "a with behind the table of an insert names no tables of its own queries" {
+    sql("insert into orders_log (id) with orders as (select * from orders_staging) select id from orders", "r orders_staging; w orders_log")
+    sql("insert into orders_log with orders as (select * from orders_staging) select id from orders", "r orders_staging; w orders_log")
+    sql("insert into log with recursive t as (select 1 from a union all select * from t) select * from t", "r a; w log")
+    sql("insert into log (id) overriding system value with x as (select 1 from a) select * from x", "r a; w log")
+    sql("insert into log as l (id) with x (id) as not materialized (select id from a), y as (select * from x) select * from y", "r a; w log")
+    sql("insert into orders with orders as (select * from orders_staging) select * from orders", "r orders_staging; w orders")
+    sql("insert into log with x as (select 1 from a) (select * from x) union (select * from b)", "r a, b; w log")
+    // A hint of SQL Server and `with ordinality` start no query.
+    sql("insert into log with (tablock) select * from a", "r a; w log")
+    sql("insert into log select * from unnest(x) with ordinality as u(a, b), c", "r c; w log")
+}
+
+test "a dotted name that starts with an alias is what the alias holds, and no table" {
+    sql("select * from orders o, o.items i", "r orders")
+    sql("select * from orders \"O\" join o.items i on 1 = 1", "r orders")
+    sql("select * from orders o where exists (select 1 from o.items)", "r orders")
+    // A schema of a name that no alias has.
+    sql("select * from sales.orders o, sales.items i", "r sales.orders, sales.items")
+}
+
+test "what a dialect puts where a table stands is no table" {
+    sql("select 1 from dual", "")
+    sql("select * from sys.dual, t", "r sys.dual, t")
+    // A table of another database, however the link is written.
+    sql("select * from orders@remote o, lines@remote.world, \"Audit\"@remote, t", "r t")
+    sql("select * from orders @ remote, \"Audit\"@\"REMOTE\", [stock] @l, t", "r t")
+    sql("insert into orders@remote (a) select a from t", "r t")
+    sql("update orders @remote set a = 1", "")
+    sql("select * from t where tags@>x and y<@z", "r t")
+    sql("select straight_join a.x from a straight_join b", "r a, b")
+    sql("insert into top (a) values (1)", "w top")
+    sql("select * from t as of timestamp x, u", "r t, u")
+    // A column of the name of what versions a table.
+    sql("select id, system_time from readings", "r readings")
+    sql("select system_time from readings for update", "r readings")
+    sql("select * from t for system_time as of x", "r t")
+    for text in [
+        "select * from t for system_time from start to finish", "update t for portion of valid from a to b set x = 1",
+        "select * from rows from (generate_series(1, 2), unnest(a)) as x(p, q), t",
+        "select * from final table (insert into t values (1))", "select * from old table (delete from t where a = 1), u",
+        "select nth_value(a, 2) from last over (order by b) from t",
+        "select nth_value(a, 1) from first respect nulls over w from t", "select * from sales partition (p) s, s.items",
+        "select * from t subpartition (p), u", "update o set a = 1 from orders partition (p) o", "truncate cluster personnel",
+        "merge top (5) into log using a on 1 = 1 when matched then delete",
+    ] {
+        sql(text, "refused")
+    }
+    sql("select * from new, final, rows", "r new, final, rows")
+    sql("update statistics set a = 1", "w statistics")
+    sql("update statistics s set a = 1", "w statistics")
+    sql("truncate cluster", "w cluster")
+}
+
+test "beyond ASCII a name is letters and digits, and few of them" {
+    sql("select * from zamówienia_klientów_z_ostatnich_dwunastu_miesięcy, 订单, t", "r zamówienia_klientów_z_ostatnich_dwunastu_miesięcy, 订单, t")
+    sql("select * from пользователи.заказы_клиентов", "r пользователи.заказы_клиентов")
+    // Punctuation of a script without spaces, and a text too long to be a name of one.
+    sql("select * from 密码是，不要告诉, t", "r t")
+    sql("select * from a→b, t", "r t")
+    sql("select * from ${"密".repeat(24)}, ${"码".repeat(25)}", "r ${"密".repeat(24)}")
+    sql("select * from s.${"é".repeat(25)}, t", "r t")
+}
+
+test "a merge of H2 writes its table before the columns" {
+    sql("merge into t (id, name) key (id) values (1, 'a')", "w t")
+    sql("merge into t key (id) select * from u", "r u; w t")
+    sql("merge into t (id) select * from u", "r u; w t")
+}
+
+test "merge and truncate write their tables" {
+    sql(
+        "merge into stock s using deliveries d on (s.id = d.id) when matched then update set s.n = d.n, s.at = d.at when not matched then insert (id, n) values (d.id, d.n)",
+        "r deliveries; w stock",
+    )
+    sql("merge into t using (select * from u) s on (1 = 1) when matched then delete", "r u; w t")
+    sql("merge into t using u on (1 = 1) when not matched by source then delete", "r u; w t")
+    sql("truncate orders", "w orders")
+    sql("truncate table a, only b restart identity cascade", "w a, b")
+    sql("truncate table only a", "w a")
+}
+
+test "a name before a parenthesis is a function's" {
+    sql("select * from generate_series(1, 5) n", "")
+    sql("select * from generate_series(1, 5) n, orders", "r orders")
+    sql("select * from json_to_recordset(data) as x(id int, n text), orders", "r orders")
+    sql("select * from unnest(tags) with ordinality as x(v, i), orders", "r orders")
+    sql("select * from t cross join unnest(t.tags) as tag", "r t")
+    sql("select * from pg.generate_series(1, 5), table(f(1)), orders", "r orders")
+    sql("select * from json_array_elements((select doc from docs)) e", "r docs")
+}
+
+test "the queries of a with are no tables" {
+    sql("with recent as (select * from orders) select * from recent", "r orders")
+    sql("with a as (select * from t), b (x, y) as (select * from a join u on 1 = 1) select * from b, a, v", "r t, u, v")
+    sql("with x as materialized (select * from a), y as not materialized (select * from b) select * from x, y", "r a, b")
+    sql("with Recent as (select 1) select * from recent, \"RECENT\"", "")
+    sql("with a as (with b as (select * from t) select * from b) select * from a", "r t")
+    sql("select * from (with b as (select * from t) select * from b) s", "r t")
+    sql("with s as (select 1 from a) (select * from s) union (select * from b)", "r a, b")
+}
+
+test "a query of a with is known only where it can be named" {
+    // Outside the parentheses of its `with`, the name is a table's again.
+    sql("with a as (with b as (select * from t) select * from b) select * from a, b", "r t, b")
+    sql("select * from (with x as (select 1) select * from x) s, x", "r x")
+    // A query with the name of a table reads that table inside itself.
+    sql("with orders as (select * from orders where open) select * from orders", "r orders")
+    sql("with orders as (select * from orders_archive) select * from orders", "r orders_archive")
+    // A name with a schema is a table's.
+    sql("with orders as (select 1) select * from public.orders", "r public.orders")
+}
+
+test "a recursive query names itself" {
+    sql(
+        "with recursive tree (id) as (select id from nodes where parent is null union all select n.id from nodes n join tree on n.parent = tree.id) select * from tree",
+        "r nodes",
+    )
+    sql("with recursive t as (select * from t) select * from t", "")
+    // SQL Server and Oracle leave `recursive` out: it names itself after `union`.
+    sql("with tree as (select id from nodes union all select n.id from nodes n join tree t on 1 = 1) select * from tree", "r nodes")
+    sql("with tree as ((select id from nodes) union all (select id from tree)) select * from tree", "r nodes")
+    sql(
+        "with recursive a as (select 1 from x) search depth first by id, at set o, b as (select * from y) select * from a, b",
+        "r x, y",
+    )
+}
+
+test "a with before a statement that writes" {
+    sql("with old as (select id from orders) delete from lines using old where lines.id = old.id", "r orders; w lines")
+    sql("with gone as (delete from queue returning *) insert into log select * from gone", "w queue, log")
+    sql("with n as (select 1) update t set a = (select * from n)", "w t")
+    sql("with n as (insert into a values (1) returning id) merge into t using n on (1 = 1)", "w a, t")
+    // SQL Server writes through a query of its `with`: no table is named.
+    sql("with x as (select * from orders) update x set a = 1", "r orders")
+    sql("with x as (select * from orders) delete from x", "r orders")
+}
+
+test "subqueries read, wherever they stand" {
+    sql(
+        "select (select count(*) from lines) n from orders where exists (select 1 from stock) and x in (select y from audit)",
+        "r lines, orders, stock, audit",
+    )
+    sql("select * from (select * from a) x, b", "r a, b")
+    sql("select * from (select * from a) as x (c, d) join b on 1 = 1", "r a, b")
+    sql("select * from a, lateral (select * from c where c.id = a.id) b", "r a, c")
+    sql("select * from a left join lateral (select * from c) b on true, d", "r a, c, d")
+    sql("select * from (values (1, 'a'), (2, 'b')) as v(id, n), t", "r t")
+    sql("select array(select id from a) from b", "r a, b")
+}
+
+test "tables joined in parentheses are read" {
+    sql("select * from (a join b on a.x = b.x) join c on 1 = 1", "r a, b, c")
+    sql("select * from ((a join b on 1 = 1) join c on 1 = 1), d", "r a, b, c, d")
+    sql("select * from x join (a join b on 1 = 1) on 1 = 1", "r x, a, b")
+    // The columns after `using` are no tables.
+    sql("select * from a join b using (id), c", "r a, b, c")
+}
+
+test "a union may stand in parentheses" {
+    sql("(select a from t) union (select a from u)", "r t, u")
+    sql("((select a from t) union all (select a from u)) order by a limit 5", "r t, u")
+    sql("(select a from t) union select a from u", "r t, u")
+    sql("select a from t union select a from u except select a from v intersect select a from w", "r t, u, v, w")
+    sql("select * from ((select a from t) union (select a from u)) s, v", "r t, u, v")
+}
+
+test "casts, parameters and signs of JSON hide nothing and name nothing" {
+    sql("select 'x'::text, a::timestamp with time zone from t where b = :name and c = ?1 and d = :id::uuid", "r t")
+    sql("select data->>'from u' from docs where data ? 'join w' and data ?| array['from x', '-- y']", "r docs")
+    // MySQL takes what `#` starts for a comment.
+    sql("select data #>> '{from,v}' from docs", "refused")
+    sql("select * from t where name = 'a'' from u'", "r t")
+    sql("select * from t where x = :from and y = ?join", "r t")
+    sql("select * from t -- join u\n /* from v */ where 1 = 1", "r t")
+}
+
+test "a name is taken part by part, without its quotes" {
+    sql("select * from public.orders o join \"Sales\".\"OrderLines\" l on 1 = 1", "r public.orders, Sales.OrderLines")
+    sql("select * from `db`.`t`, [dbo].[items], sales . orders", "r db.t, dbo.items, sales.orders")
+    sql("select * from \"order\", \"select\"", "r order, select")
+    sql("select * from a.b.c, Zamówienia", "r a.b.c, Zamówienia")
+}
+
+test "what is no name is left out" {
+    // A dot inside quotes is no schema, and a space is no part of a name.
+    sql("select * from \"a.b\", \"two words\", [Order Details], \"x\"\"y\", t", "r t")
+    sql("select * from a.b.c.d, s..t, u., v.*, w", "r w")
+    sql("select * from t, ${"x".repeat(129)}, u", "r t, u")
+    // No name stands there, and the list goes on.
+    sql("select * from 'x', u", "r u")
+    sql("select * from @rows, u", "r u")
+    sql("select * from :t", "")
+    sql("select * from order", "")
+    sql("select * from", "")
+}
+
+test "a query over the longest name in parts is left out" {
+    let part = "x".repeat(100)
+    sql("select * from $part.$part, $part.$part.$part", "r $part.$part")
+}
+
+test "only a text that starts as a statement does is read" {
+    for text in [
+        "", "   ", "-- select * from t", "drop table orders", "create table t (a int)", "alter table t add b int",
+        "set search_path = x", "call refresh()", "pragma foreign_keys = on", "explain select * from t", "begin",
+        "vacuum t", "copy t from stdin", "grant select on t to u", "replace into t values (1)",
+        "upsert into t values (1)", "from orders", "(set x = 1)", "(from t)", "orders", "select_all from t",
+        "? = call f()", "update", "delete (x)", "with (nolock) select * from t", "'select' from t",
+        "\"select\" * from t",
+    ] {
+        sql(text, "refused")
+    }
+    sql("select 1", "")
+    sql("  -- first\n  select * from t", "r t")
+}
+
+test "a second statement is refused" {
+    sql("select * from t;", "r t")
+    sql("select * from t; ;  -- the end", "r t")
+    sql("select * from t; drop table u", "refused")
+    sql("select * from t; select * from u", "refused")
+    sql("select (1; 2) from t", "refused")
+}
+
+test "quotes and parentheses that do not close are refused" {
+    for text in [
+        "select * from t where a = 'x", "select * from (t", "select * from t)", "select (select * from t",
+        "(select 1))", "select * from t where ((a)", "select * from \"t", "select * from t /* x",
+    ] {
+        sql(text, "refused")
+    }
+}
+
+test "a template, a text that quotes itself and a backslash are refused" {
+    for text in [
+        "select * from t where a = $$$$x$$$$", "select * from $${schema}.t", "select * from #{#entityName}",
+        "{call refresh()}", "select * from t where a = 'c:\\dir'",
+    ] {
+        sql(text, "refused")
+    }
+}
+
+test "a query is bounded in bytes, in depth and in names" {
+    let deep = "select ${"(".repeat(32)}1${")".repeat(32)} from t"
+    sql(deep, "r t")
+    sql("select ${"(".repeat(33)}1${")".repeat(33)} from t", "refused")
+    sql("${"(".repeat(33)}select 1${")".repeat(33)}", "refused")
+    assert drawn("select * from t${" ".repeat(8_192 - 15)}", .Sql) == "r t"
+    assert drawn("select * from t${" ".repeat(8_192 - 14)}", .Sql) == "refused"
+    let tables: Vec<str> = []
+    for i in 0..32 { tables.push("t$i") }
+    let all = std.text.join(tables, ", ")
+    assert drawn("select * from $all, t0, t31", .Sql) == "r $all"
+    assert drawn("select * from $all, t32", .Sql) == "refused"
+    assert drawn("insert into t0 select * from $all", .Sql) == "refused"
+    assert drawn("insert into w select * from $all", .Sql) == "refused"
+    // What is written through an alias is counted at the end of its frame.
+    assert drawn("update a set x = 1 from $all, w a", .Sql) == "refused"
+}
+
+test "JPQL names entities" {
+    jpql("select o from Order o", "r Order")
+    jpql("from Order o", "r Order")
+    jpql("FROM Order AS o WHERE o.id = :id", "r Order")
+    jpql("select g from Group g, Order o order by g.name, o.id", "r Group, Order")
+    jpql("from Order o where o.id in (select l.order.id from Line l) and size(o.lines) > 0 and :x member of o.tags", "r Order, Line")
+    jpql("select o from Order o where exists (from Line l where l.order = o)", "r Order, Line")
+    jpql("select o from Order o where extract(year from o.created) = :y", "r Order")
+}
+
+test "a path of JPQL is no entity" {
+    jpql("select o from Order o join fetch o.lines l left join fetch l.product", "r Order")
+    jpql("from Order o, in(o.lines) l where l.x = 1", "r Order")
+    jpql("from Order o join o.lines l, Customer c", "r Order, Customer")
+    jpql("from Order o, o.Lines l", "r Order")
+    jpql("from Order o join lines", "r Order")
+    jpql("from Order o join o.lines join Line l on l.order = o", "r Order, Line")
+    jpql("from Order o join treat(o.items as Book) b", "r Order")
+    jpql("select (select count(x) from o.lines x) from Order o", "r Order")
+    jpql("select trim(from name) from Person", "r Person")
+    jpql("select new com.acme.Dto(o.id, count(l)) from Order o join o.lines l group by o.id", "r Order")
+}
+
+test "an entity may be written with its package" {
+    jpql("select o from com.acme.Order o join com.acme.shop.Line l on l.o = o", "r com.acme.Order, com.acme.shop.Line")
+    jpql("delete from com.acme.Order", "w com.acme.Order")
+    jpql("from a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.P", "r a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.P")
+    jpql("from a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p.Q", "")
+}
+
+test "JPQL writes entities" {
+    jpql("update Order o set o.a = 1 where o.b = 2", "w Order")
+    jpql("update versioned Order set a = 1", "w Order")
+    jpql("delete Order o where o.a = 1", "w Order")
+    jpql("delete Order", "w Order")
+    jpql("delete from Order o", "w Order")
+    jpql("delete from Order o where o.id in (select x.id from Order x)", "r Order; w Order")
+    jpql("insert into Archive (id, name) select o.id, o.name from Order o", "r Order; w Archive")
+}
+
+test "a word that SQL puts before a table may be an entity's name" {
+    jpql("from Table t", "r Table")
+    jpql("delete from Only o", "w Only")
+    jpql("from Lateral l, Fetch f, Versioned v", "r Lateral, Fetch, Versioned")
+    jpql("update Versioned set a = 1", "w Versioned")
+    jpql("from Order o join fetch Line l on 1 = 1", "r Order, Line")
+    jpql("from Order o join lateral (select l.id from Line l) x on 1 = 1", "r Order, Line")
+}
+
+test "what Spring writes into a query of JPQL" {
+    jpql("select o from Order o where o.name = :#{#filter.name} and o.by = ?#{principal.id}", "r Order")
+    jpql("select e from #{#entityName} e", "refused")
+}
+
+test "what a literal holds changes nothing" {
+    let held = [
+        "", "x", "from secret", "join secret", "'' from secret", "; drop table secret", ") from secret (",
+        "-- from secret", "/* from secret", "*/", "\" from secret", "$$$$", "$${x}", "#{x}", "] from secret [",
+        "hunter2",
+    ]
+    for text in [
+        "select * from t where a = 'HERE'", "insert into t values ('HERE', 1)", "update t set a = 'HERE' where b",
+        "delete from t where a in ('HERE', 'b')", "select 'HERE' from t", "select * from t where a = array['HERE']",
+    ] {
+        let plain = drawn(text.replace("HERE", "y"), .Sql)
+        assert plain != "refused"
+        for one in held {
+            // In brackets, a literal that holds one leaves their end in doubt.
+            let doubted = text.contains("array[") && (one.contains("[") || one.contains("]"))
+            let got = drawn(text.replace("HERE", one), .Sql)
+            assert if doubted { got == "refused" } else { got == plain }
+        }
+    }
+}
+
+test "no word of a literal, a comment, a parameter or a refused text comes out" {
+    for text in [
+        "select * from t where a = 'from hunter2'", "select * from t -- join hunter2", "/* from hunter2 */ select 1 from t",
+        "select * from t where a = :hunter2 and b = ?hunter2", "select * from t where a = 'x' 'hunter2'",
+        "select * from t; insert into hunter2 values (1)", "select * from hunter2 where a = 'open",
+        "create user u identified by hunter2", "select * from t where a = $$$$ from hunter2 $$$$",
+    ] {
+        for language in [Language.Sql, Language.Jpql] {
+            assert !drawn(text, language).contains("hunter2")
+        }
+    }
+}
+
+/// Reads a text in both languages. Nothing of it may trap, and whatever comes out holds what it says it
+/// does. How many of the two read it.
+fn read_whatever(text: str) -> u64 {
+    let read: u64 = 0
+    let catalog = Catalog.new([], [])
+    for language in [Language.Sql, Language.Jpql] {
+        let .Some(named) = names_of(text, language) else { continue }
+        read += 1
+        assert named.reads.len() + named.writes.len() <= 32
+        for names in [named.reads.clone(), named.writes.clone()] {
+            let seen: std.BTreeSet<str> = std.BTreeSet.new()
+            for name in names {
+                assert name.len() <= 256
+                assert seen.insert(name.clone())
+                for part in name.split(".") {
+                    assert aleph.framework.tables.name_of(part) is .Some(_)
+                }
+                assert catalog.find(name, language) is .Unknown
+            }
+        }
+    }
+    read
+}
+
+priv fn samples() -> [str; 12] {
+    [
+        "with recursive a (x) as materialized (select 1 from t union select * from a) select * from a, b join c using (d)",
+        "insert into s.t (a, b) select 'x''y', \"q\".[r] from `u` on conflict (a) do update set b = ?1",
+        "update o set a = :#{ {'}'} } from orders o where x is not distinct from y for update of o;",
+        "delete from only t using (a join b on 1 = 1) c where d ?| array['e'] -- f",
+        "merge into t using u on (1 = 1) /* c */ when matched then delete",
+        "(select 1 from a) union ((select 2 from b)) order by 1",
+        "from com.acme.Order o join fetch o.lines, in(o.lines) l where o.a::text = 'b'",
+        "truncate table only a, b cascade",
+        "update a partition (p) x straight_join (b join c using (d)), e set x.y = 1, b.z := 2 where f",
+        "delete x.*, top from orders as x join (select 1 from t) top on 1 = 1 where y",
+        "insert top (1) into l (a) overriding system value with recursive w as (select 1) select * from rows from (f()) r",
+        "delete top (@n) percent history from final table (delete from a, b using c) for portion of p from d to e",
+    ]
+}
+
+test "every beginning and every end of some queries is read without a trap" {
+    let read: u64 = 0
+    for text in samples() {
+        let prefix = ""
+        let chars: Vec<std.text.Char> = []
+        for c in text.chars() {
+            std.text.push_char(mut prefix, c)
+            chars.push(c)
+            read = read + read_whatever(prefix)
+        }
+        chars.reverse()
+        let suffix = ""
+        for c in chars {
+            suffix = "${std.text.from_scalar(c)}$suffix"
+            read = read + read_whatever(suffix)
+        }
+    }
+    assert read > 100
+}
+
+test "hostile text is read without a trap" {
+    for text in [
+        "\u{0}", "select\u{0}from\u{0}t", "\u{feff}select 1", "select 😀 from 😀", "select * from ż.ż.ż", "select '",
+        "select \"", "select [", "select :", "select ?", "select $$", "select #", "select @", "select -", "select /",
+        "select .", "select :#{", "select ?#{}", "select * from t.", "select * from .t", "with a", "with a as",
+        "with a as (", "with a (", "with a as not materialized", "with recursive", "insert into", "delete from",
+        "update x set", "merge into", "truncate table", "select * from a as", "select * from a join",
+        "select ${"(".repeat(4_000)}", "select ${")".repeat(4_000)}", "select ${"(select ".repeat(500)}",
+        "${"(".repeat(4_096)}", "select * from ${"a,".repeat(2_000)}a", "select * from ${"a.".repeat(2_000)}a",
+        "with ${"a as (select 1), ".repeat(200)}b as (select 1) select 1", "select ${"'".repeat(8_000)}",
+        "select ${"\"".repeat(8_000)}", "select ${"[".repeat(4_000)}", "select ${"[a ".repeat(2_000)}",
+        "select ${"a ".repeat(4_000)}", "select ${"😀".repeat(3_000)}",
+    ] {
+        let _ = read_whatever(text)
+    }
+}
+
+test "words of queries put together at random are read without a trap" (seed: u64) {
+    let words: Vec<str> = [
+        "select", "with", "recursive", "insert", "into", "update", "delete", "merge", "truncate", "table", "from",
+        "join", "using", "union", "set", "where", "on", "as", "for", "is", "distinct", "lateral", "only", "fetch",
+        "materialized", "not", "in", "versioned", "trim", "values", "by", "conflict", "ignore", "or", "(", ")",
+        "(select", ")", "(", ",", ".", "a", "b", "o", "Order", "o.lines", "com.x.Y", "\"q\"", "`r`", "[s]", "=", "?",
+        ":p", "::", "'x'", "1", "->>", "from a", "(x) as (", "straight_join", "partition", "rows", "top", "percent",
+        "history", "statistics", "final", "a.b", "x.*", "join (", "set o.a =", "@n",
+    ]
+    // What the tokenizer refuses or passes over, so that most texts with one of them end early.
+    let odd: Vec<str> = [
+        "'", "''", "\"", "`", "[", "]", "--", "/*", "*/", "$$$$", "$$t$$", "$$", "{", "}", "#", "#>", "\\", ":#{", "?#{",
+        "@", ";", "\n", "q'", "ż", "😀", "\u{0}", ".5",
+    ]
+    // Seeds are 0 to 7; a small generator of our own, which stays far from overflowing.
+    let state: u64 = seed + 1
+    let read: u64 = 0
+    for round in 0..500 {
+        let text = ""
+        state = (state * 1_103_515_245 + 12_345) % 2_147_483_648
+        let length = (state / 65_536) % 40
+        let starts = ["select ", "with ", "insert into ", "update ", "delete from ", "merge into ", "from ", "("]
+        text.push(starts[(state / 1_024) % starts.len()])
+        for _ in 0..length {
+            state = (state * 1_103_515_245 + 12_345) % 2_147_483_648
+            let pick = state / 65_536
+            let from_odd = round % 2 == 1 && pick % 11 == 0
+            let word = if from_odd { odd[(pick / 11) % odd.len()].clone() } else { words[pick % words.len()].clone() }
+            if pick % 7 != 0 { text.push(" ") }
+            text.push(word)
+        }
+        read = read + read_whatever(text)
+        read = read + read_whatever("$text${")".repeat((state / 256) % 4)}")
+    }
+    assert read > 100
+}
+
+/// A statement put together from parts, and the tables that were put in: what is read and what is written.
+priv struct Made {
+    state: u64,
+    aliases: u64,
+    reads: std.BTreeSet<str>,
+    writes: std.BTreeSet<str>,
+}
+
+priv fn Made.pick(mut m: Made, of: u64) -> u64 {
+    m.state = (m.state * 1_103_515_245 + 12_345) % 2_147_483_648
+    (m.state / 65_536) % of
+}
+
+priv fn Made.one(mut m: Made, of: [str]) -> str { of[m.pick(of.len())].clone() }
+
+priv fn Made.alias(mut m: Made) -> str {
+    m.aliases += 1
+    "x${m.aliases}"
+}
+
+priv fn Made.table(mut m: Made, writes: bool) -> str {
+    let name = m.one(["orders", "lines", "stock", "history", "statistics", "status", "s.audit"])
+    let _ = if writes { m.writes.insert(name.clone()) } else { m.reads.insert(name.clone()) }
+    name
+}
+
+/// What may stand between two words: what the literals and comments hold names no table.
+priv fn Made.blank(mut m: Made) -> str {
+    m.one([" ", " ", " ", "\n", " /* from secret join hidden */ ", " -- update secret set\n"])
+}
+
+priv fn Made.value(mut m: Made, depth: u64) -> str {
+    if depth < 2 && m.pick(8) == 0 { return "(${m.select(depth + 1)})" }
+    if depth < 2 && m.pick(12) == 0 { return "array[id, (${m.select(depth + 1)}), 'a']" }
+    m.one([
+        "id", "a.name", "system_time", "from_date", "\"from\"", "u.[join secret]", "tags[1]", "'from secret'", "?", ":p",
+        "extract(year from made)", "trim(from name)", "a is distinct from b", "1",
+    ])
+}
+
+priv fn Made.source(mut m: Made, depth: u64) -> str {
+    if depth < 2 && m.pick(8) == 0 { return "(${m.select(depth + 1)}) ${m.alias()}" }
+    let table = m.table(false)
+    if m.pick(2) == 0 { "$table ${m.alias()}" } else { table }
+}
+
+priv fn Made.condition(mut m: Made, depth: u64) -> str {
+    if depth < 2 && m.pick(6) == 0 { return "exists (${m.select(depth + 1)})" }
+    "${m.value(depth)} = ${m.value(depth)}"
+}
+
+priv fn Made.select(mut m: Made, depth: u64) -> str {
+    let out = "select ${m.value(depth)}, ${m.value(depth)}${m.blank()}from ${m.source(depth)}"
+    if m.pick(3) == 0 { out = "$out, ${m.source(depth)}" }
+    if m.pick(3) == 0 { out = "$out join ${m.source(depth)} on ${m.condition(depth)}" }
+    if m.pick(2) == 0 { out = "$out${m.blank()}where ${m.condition(depth)}" }
+    out
+}
+
+priv fn Made.statement(mut m: Made) -> str {
+    let kind = m.pick(6)
+    if kind == 0 { return m.select(0) }
+    if kind == 1 { return "insert into ${m.table(true)} (id, name) ${m.select(0)}" }
+    if kind == 2 {
+        let table = m.table(true)
+        let alias = if m.pick(2) == 0 { " ${m.alias()}" } else { "" }
+        return "update $table$alias set a = ${m.value(0)}, b = ${m.value(0)}${m.blank()}where ${m.condition(0)}"
+    }
+    if kind == 3 {
+        let table = m.table(true)
+        let using = if m.pick(3) == 0 { " using ${m.source(0)}" } else { "" }
+        return "delete from $table$using${m.blank()}where ${m.condition(0)}"
+    }
+    // What SQL Server writes through an alias, which it reads too.
+    if kind == 4 {
+        let alias = m.alias()
+        let table = m.table(true)
+        let _ = m.reads.insert(table.clone())
+        return "update $alias set a = 1 from $table $alias join ${m.source(0)} on ${m.condition(0)}"
+    }
+    "with q as (${m.select(1)}) ${m.select(0)}"
+}
+
+test "statements put together from parts give no name that was not put in" (seed: u64) {
+    let state: u64 = seed + 1
+    let read: u64 = 0
+    for round in 0..400 {
+        state = (state * 1_103_515_245 + 12_345) % 2_147_483_648
+        let made = Made { state, aliases: 0, reads: std.BTreeSet.new(), writes: std.BTreeSet.new() }
+        let text = made.statement()
+        let .Some(named) = names_of(text, .Sql) else { continue }
+        read += 1
+        for name in named.reads { std.test.assert_eq(text, if made.reads.contains(name) { "" } else { name.clone() }, "") }
+        for name in named.writes { std.test.assert_eq(text, if made.writes.contains(name) { "" } else { name.clone() }, "") }
+    }
+    assert read > 300
+}
+
+/// The least time of five that reading a text 64 times takes.
+priv fn taken(text: str) -> u64 needs { std.sys.Clock } {
+    let least: u64 = 0
+    for round in 0..5 {
+        let started = std.sys.Clock.now()
+        for _ in 0..64 {
+            let _ = names_of(text, .Sql)
+        }
+        let time = std.sys.Clock.now() - started
+        if round == 0 || time < least { least = time }
+    }
+    least
+}
+
+test "the work of reading a text grows as the text does" {
+    provide { std.sys.Host } {
+        // Brackets in brackets, names in brackets, comments, lists and the names of queries.
+        for (before, again, between, closing) in [
+            ("select a", "[", "", "]"), ("select a[", "[x]", "]", ""), ("select ", "a[x y ", "", "]"),
+            ("select 1 ", "/* */", "", ""), ("select * from ", "a,", "a", ""), ("select * from ", "a.", "a", ""),
+            ("insert into t ", "with a (", "", ""), ("select * from t where ", "x from ", "x", ""),
+        ] {
+            let part = "$before${again.repeat(250)}$between${closing.repeat(250)}"
+            let whole = "$before${again.repeat(1_000)}$between${closing.repeat(1_000)}"
+            assert tokens_of(whole, .Sql) is .Some(_)
+            // Four times the text, so about four times the time; what reads from each place to the end takes sixteen.
+            assert taken(whole) < 8 * taken(part) + 5_000_000
+        }
+    }
+}
+
+test "a name whose last part starts with a digit is left out, and its schema is no table" {
+    sql("select * from shop.2020_orders where a = 1", "")
+    sql("insert into shop.2020_orders (a) values (.5)", "")
+    sql("update `shop`.2020_orders set a = .5 where b = 1.5", "")
+    sql("select .5, a from t where b > .25", "r t")
+}
+
+test "a query of a with that an earlier one names is in doubt" {
+    sql("with recursive a as (select * from b), b as (select * from t) select * from a", "refused")
+    sql("with a as (select * from B), b as (select * from t) select * from a", "refused")
+    sql("with a as (select * from t), b as (select * from a) select * from b join t on 1 = 1", "r t")
+    sql("with orders as (select * from orders) select * from orders", "r orders")
+}
+
+test "the signs that Hibernate wants escaped are read, and a semicolon in front is passed over" {
+    sql("select o.data\\:\\:text from orders o where o.id = :id\\:\\:uuid and o.tags \\?\\? 'from x'", "r orders")
+    sql("select a \\ from t", "refused")
+    sql(";with x as (select * from orders) select * from x;", "r orders")
+    sql("; ;", "refused")
+}

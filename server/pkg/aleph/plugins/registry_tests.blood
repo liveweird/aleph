@@ -3,7 +3,7 @@ namespace aleph.plugins
 test "the platforms and languages are registered, and they fit together" {
     let ids: Vec<str> = []
     for p in all() { ids.push(p.id.clone()) }
-    assert ids == ["jvm", "ecma", "java", "kotlin", "typescript", "appsettings", "spring", "microprofile", "jakarta", "exposed"]
+    assert ids == ["jvm", "ecma", "java", "kotlin", "typescript", "appsettings", "spring", "microprofile", "jakarta", "exposed", "jdbc"]
     assert aleph.core.validate(all()) == []
 }
 
@@ -45,5 +45,94 @@ test "what there is no code for, or what was not opened, is refused and not gues
         let none = tools.assemble("lingoland", [], [], [])
         assert none.elements.len() == 0 && none.notes == ["there is no code for lingoland"]
         assert tools.outside("lingoland").len() == 0 && tools.outside("jvm").len() == 0
+    }
+}
+
+/// Whether the text holds the marker, however its letters are written: a tokenizer holds folded copies.
+priv fn marked(text: str) -> bool {
+    let lowered = ""
+    for c in text.chars() { std.text.push_char(mut lowered, std.text.lower_char(c)) }
+    lowered.contains("canary")
+}
+
+/// How many texts of the calls and of the annotations of the file were read and hold the marker.
+priv fn marked_texts(facts: aleph.core.FileFacts) -> (u64, u64) {
+    let passed: u64 = 0
+    for p in facts.passed { if p.text is .Text(text) && marked(text) { passed += 1 } }
+    let annotated: u64 = 0
+    for a in facts.annotations {
+        for v in a.values {
+            for item in v.items { if item is .Text(text) && text.starts_with("select") && marked(text) { annotated += 1 } }
+        }
+    }
+    (passed, annotated)
+}
+
+test "what a framework asks for reaches the readers, and nothing of it goes further than the facts of a file" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        assert tools.asks == aleph.core.TextAsks.of(all().view_of())
+        assert tools.asks.calls.contains("createNativeQuery") && tools.asks.calls.contains("prepareStatement")
+        assert tools.asks.annotations == ["org.springframework.data.jpa.repository.Query"]
+        let java = jvm_file(mut tools, "java", "reads_canary.java", "app/src/main/java/shop/Markers.java")?
+        let kotlin = jvm_file(mut tools, "kotlin", "reads_canary.kt", "app/src/main/kotlin/shop/reads_marked.kt")?
+        // Of the calls of Java, a text put together with a name and one over the bound are not read. The last
+        // call of each file passes a local, whose text is read where it is passed.
+        assert java.facts.passed.len() == 20 && kotlin.facts.passed.len() == 10
+        assert marked_texts(java.facts) == (18, 3)
+        assert marked_texts(kotlin.facts) == (8, 1)
+        let files: Vec<aleph.core.FileFacts> = []
+        for one in [java.facts.clone(), kotlin.facts.clone()] {
+            assert !marked("$one")
+            assert !marked("${tools.leads(one)}${tools.offers(one)}")
+            let kept = aleph.core.outline(one.clone())
+            assert kept.passed.len() == 0 && kept.annotations.len() == 0
+            files.push(one.clone())
+        }
+        let (rows, unfound) = reads_of(files.clone())
+        for r in rows { assert !marked(r) }
+        for r in unfound { assert !marked(r) }
+        // The rows of dependencies and of unresolved names that the two files are stored with.
+        let outlines: Vec<Outlined> = []
+        for one in [java.clone(), kotlin.clone()] {
+            outlines.push(Outlined { language: one.language.clone(), facts: aleph.core.outline(one.facts.clone()) })
+        }
+        let texts: Vec<ProjectText> = [ProjectText { path: "settings.gradle.kts", text: "include(\":app\")" }]
+        let (joined, assembly) = join(mut tools, move texts, ["app/build.gradle.kts"], move outlines)
+        let (dependencies, unresolved): (u64, u64) = (0, 0)
+        for i in 0..files.len() {
+            let linked = joined.resolve(mut tools, i, files[i])
+            let file = assembly.files[i].file ?? 0
+            let declared = assembly.files[i].declarations.clone()
+            let stated = aleph.core.dependencies(files[i], file, declared, linked.resolution)
+            let left = aleph.core.unresolved(files[i], file, declared, linked.resolution)
+            assert !marked("$stated") && !marked("$left") && !marked("${linked.added}")
+            dependencies += stated.len()
+            unresolved += left.len()
+        }
+        assert dependencies > 0 && unresolved > 0
+        // The rows of what the queries of the two files read and write: there are some, and none holds the
+        // marker.
+        let found = queries_of([java.clone(), kotlin.clone()])
+        assert found.rows == sorted([
+            "commented -> users spring.reads_table Exact @Query",
+            "first -> users jakarta.reads_table Exact createNativeQuery()",
+            "first -> users jakarta.reads_table Exact createNativeQuery()",
+            "joined -> users spring.reads_table Exact @Query",
+            "literal -> users spring.reads_table Exact @Query",
+            "literal -> users spring.reads_table Exact @Query",
+            "run -> users jakarta.reads_table Exact createNativeQuery(), createQuery()",
+            "run -> users jakarta.reads_table Exact createNativeQuery(), createQuery()",
+            "run -> users jdbc.writes_table Exact prepareStatement()",
+            "run -> users spring.reads_table Exact sql()",
+            "run -> users spring.writes_table Exact update()",
+        ])
+        // Every text of `differs` is refused or has a name that is none.
+        assert found.missing == ["run audit_trail jdbc.reads_table"]
+        for r in found.rows { assert !marked(r) }
+        for r in found.missing { assert !marked(r) }
+        let made = served_of([java, kotlin], ".table")
+        for note in made.notes { assert !marked(note) }
+        for e in made.elements { assert !marked(e.name) && !marked(e.detail) && !marked(e.qualified_name) }
     }
 }

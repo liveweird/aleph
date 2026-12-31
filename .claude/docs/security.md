@@ -240,13 +240,31 @@ of its keys are stored, its values never. The worker leaves no core file
 **What an annotation is given** may hold a password too: the default of `${app.password:hunter2}`, an expression, a
 query. The owner's line: *"Names only: an endpoint's method and path, a bean or qualifier name, a settings key, a
 profile name. Never defaults, expressions, queries, or any settings value."* On 2026-12-31 the owner added the names of
-tables: a table is an element, and of a query's text, which nothing reads yet, only the names of tables and classes in
-it may be stored. **What the constructor of a supertype is
+tables: a table is an element, and of a query's text only the names of tables and classes in it may be stored. **What the constructor of a supertype is
 handed**, as in `object Users : Table("users")`, is held as what an annotation is given is (a default of Claude's). The
 readers of Java and Kotlin keep the
-texts in memory from the reading of a file to the end of its linking (`FileFacts.annotations`, `FileFacts.handed`), and
-in no table. A
-text over 256 bytes is not copied, and what shows the facts shows no text. One function takes a placeholder apart and
+texts in memory from the reading of a file to the end of its linking (`FileFacts.annotations`, `FileFacts.handed`,
+`FileFacts.passed`), and in no table. A
+text over 256 bytes is not copied, and what shows the facts shows no text.
+
+**The text of a query** is what a call or an annotation is given that a framework asked for by name, also where a
+call passes a local that is declared with the text ([plugins.md](plugins.md) "What is asked for"): `jakarta`,
+`spring` and `jdbc` ask for the queries they read ("Queries written as text"). Such a text may hold a password, in a
+literal or
+a comment. It is kept up to 8,192 bytes, and at most 512 such texts for a file: each call that is told and each text
+that an annotation gives counts as one, and past that an annotation's text is read as any other, up to 256 bytes, and
+the revision counts what was not read so (`QUERY_TEXTS_CUT`). It is
+held as any value of an annotation is: shown by nothing, dropped with the outline of the file, and in no table, line of
+the log, error, note or evidence. A reader that takes the text apart gives names only: a row names a table that the
+repository maps, and a name that none maps is listed with the unresolved names, as it stands where a table does in the
+query. A query that puts a word of a secret where a table stands would put that word in the list, so nothing else of a
+text than such a place is read. Where databases do not agree on where a literal or a comment ends, the text is refused
+whole, as is a rare form of a statement that would need a rule of its own, and nothing that brackets hold is read but a
+plain name ([plugins.md](plugins.md) "`framework/queries`"). Beyond ASCII a name is at most 24 letters and digits to a
+part. A canary job with the shipped plugins holds this, and one in which the job fails as it saves the rows
+(`apps/aleph-worker/secrets_tests.blood`); both compare without case.
+
+One function takes a placeholder apart and
 gives key names only (`framework/spring/placeholder.blood`): what follows the colon of a placeholder is passed over to
 find where it closes, and nothing is read from it or kept of it. A name that no file defines is stored only where it is
 written as a key is (letters of the usual scripts, digits, `.`, `-`, `_`, and no long run like a token), without what
@@ -264,7 +282,10 @@ the worker drops a row whose note is anything else; an element of a framework wh
 made. A written type leaves out texts and what the parser could not read, so that a broken annotation puts none into a
 signature. No text of an annotation reaches a table, a line of the log, an error or an answer; a test indexes a
 repository whose defaults, expressions, queries and values hold a marker, in Java and in Kotlin, and looks for it in
-every table and in the log.
+every table and in the log. Its queries hold the marker in literals, comments, the names and values of parameters, a
+text over the bound and texts that are not read; a second test reads them with asking turned on and looks in what the
+facts show of themselves, in what the frameworks are led to and offer, in the elements and notes, and in the rows of
+dependencies and of unresolved names, both those that the names lead to and those that the frameworks add.
 
 What is left:
 
@@ -274,6 +295,13 @@ What is left:
   `${pwd-hunter2}`, and `pwd-hunter2` is written as a key is. So is the shell's form `${PWD-hunter2}`. It is stored as
   a name that no file defines.
 - A secret written as a part of an endpoint's path (`/hook/hunter2`) is a path, and is stored as one.
+- A secret written where the text of a query takes a table to stand (`from hunter2`, `update hunter2 set`) is a name,
+  and is stored as one, as a table that no code maps.
+- The tokenizer of queries knows the forms of literals and comments that are listed in `plugins.md`. A form of another
+  database that it does not know could leave words of a literal or a comment to be read, and one that stands where a
+  table does would be stored.
+- The name of a table or a schema of a query is stored as written, also one that is made for one customer or person
+  (`orders_jane_doe`, a schema for each tenant).
 - A secret written as the name of a table, a schema, a catalog or an entity (`@Table(name = "hunter2")`,
   `Table("hunter2")`) is a name, and is stored as one. So is one that an object hands to a class of the repository at the
   place where that class takes the name.

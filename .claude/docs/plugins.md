@@ -7,7 +7,7 @@ two files that only put platforms together and say what one must answer (`plugin
 Tests outside the core may.
 
 **Built**: the vocabulary and the rules that check it, the reader of the syntax stream, two platforms, four languages and
-three frameworks. Everything under "Planned" is a design, not code.
+five frameworks. Everything under "Planned" is a design, not code.
 
 ## Roles
 
@@ -23,7 +23,9 @@ Shipped: the platforms `jvm` and `ecma`, the languages `java` and `kotlin` on th
 JavaScript too, on the second. `appsettings`, on `jvm`, reads the settings files of Spring and Quarkus: data, not code.
 The frameworks `spring` and `microprofile` (which Quarkus reads its settings with), on `java`, `kotlin` and
 `appsettings`, tell which code reads which setting. `spring` and `jakarta`, on `java` and `kotlin`, tell which endpoints
-the code serves, and `jakarta` which tables its classes are mapped to and which relations join them.
+the code serves, and `jakarta` which tables its classes are mapped to and which relations join them. `exposed`, on
+`kotlin`, tells the tables of Exposed, and `jakarta`, `spring` and `jdbc`, on `java` and `kotlin`, which tables the
+queries that are written as text read and write.
 Rust, and Spring as it is planned to be, exist as test data in `server/pkg/aleph/plugins`, so that the
 vocabulary is not fitted to the languages shipped.
 
@@ -47,6 +49,8 @@ vocabulary is not fitted to the languages shipped.
 | `flow_roles` | For a language, the roles its constructs of a flow take. With none, its code is not measured |
 | `syntax.changes` | Which nodes are comments, imports, names and declarations, and whose text counts as written. The core compares two versions of a file with it. With none, its changes are not compared. `declaring` names the leaves that can be what a node declares, for a grammar that writes a type before a name with a leaf of its own; empty, every name can |
 | `lock_files` | The names of files that a package manager writes, or what their names end in when it starts with a dot |
+| `asked_calls` | For a framework: names of calls, as written, whose first argument it needs ("What is asked for") |
+| `asked_annotations` | For a framework: full names of annotation types whose long texts it needs |
 
 **Grammars.** A language reads each file through one grammar, and each grammar has a parser tool of its own. Without
 `syntax.dialects` there is one, named by the plugin's id, with the contract's `tool` and `changes`. With dialects those two
@@ -191,8 +195,8 @@ revision together: `aleph.core.Element`. A language without a platform does both
 ### `FileFacts`
 
 The path, the file's element kind, the declared namespace (empty for none), the imports, the exports, the declarations, what
-resolving names needs, the references, the constructs of its flow, the number of lines, the origin of the whole file
-and its **read status**.
+resolving names needs, the references, what annotations, supertypes and calls that a framework asked for are given, the
+constructs of its flow, the number of lines, the origin of the whole file and its **read status**.
 
 A file that was not read (`timeout`, `too_deep`, `too_large`, `too_many_nodes`, `failed`) has no declarations, and
 so does a file that declares nothing. The status tells them apart, on the facts and on the file's element (`read`), and
@@ -390,15 +394,16 @@ without any platform noticing.
 
 | Step | What happens | Spring |
 |---|---|---|
-| 1. Pass 1, per file | `Toolbox.leads`: the framework reads the `FileFacts`, what annotations and supertypes are given still there, and gives a `Lead` for each element it would make: the declaration, kind, name, line, evidence, and the annotations or the supertype it needs, each as written with the full names that will do. A lead has no name where the framework knows there is an element and cannot read what it is called, and says `unless_above` where a type above its declaration may have the element already. A name that passes through a class of the repository takes two leads: the class's says which place of its constructor it `takes`, the declaration's below what it has `handed` up | `GET /orders` on a method with `@GetMapping`, if that and the class's `@RestController` are Spring's; the table of a class with `@Entity`, if that is Jakarta's |
+| 1. Pass 1, per file | `Toolbox.leads`: the framework reads the `FileFacts`, what annotations, supertypes and calls are given still there, and gives a `Lead` for each element it would make: the declaration, kind, name, line, evidence, and the annotations or the supertype it needs, each as written with the full names that will do. A lead has no name where the framework knows there is an element and cannot read what it is called, and says `unless_above` where a type above its declaration may have the element already. A name that passes through a class of the repository takes two leads: the class's says which place of its constructor it `takes`, the declaration's below what it has `handed` up | `GET /orders` on a method with `@GetMapping`, if that and the class's `@RestController` are Spring's; the table of a class with `@Entity`, if that is Jakarta's |
 | 1b. In the same pass | `Toolbox.offers`: the framework gives an `Offer` for each declaration that provides an object: the annotations that make it one, those that are only told of it, and its names | A class with `@Service`, a method with `@Bean` |
 | 2. Per platform | `assemble`, then `link` | |
+| 1c. In the same pass | A lead that says what a declaration is `called` makes no element: `join` keeps it where every need certainly holds, and `Toolbox.prepare` gets the element and the name (`aleph.core.Called`). The name is in no element and no row | A class with `@Entity`, as a query of JPQL names it, also one with no table of its own |
 | 3. Elements | `join` asks the platform for the `meaning` of each name a lead needs, and makes the element only where every one is certainly the annotation meant and the lead has a name. For a lead that says `unless_above` it asks for the `types_of` its declaration, once every file has been asked, and makes none where one of the types above holds a lead of the same kind, or may. A lead that `takes` makes no element. For one with `handed` it asks for the `types_of` too, and names the element by what stands at the place that the class right above takes; with no such class there is none. No file is read again | An endpoint under each handler; a table under each mapped class |
 | 3b. What is provided | `join` keeps an offer whose annotations may be the framework's, sure or not, and asks the platform for its `types_of`: the type of the class or the value, and all above it. `Toolbox.prepare` gets them all, so every provider of the repository is known before the first row is written | `@Bean Clock clock()` provides `Clock` and what `Clock` extends |
 | 4. Numbering | `Assembly.add_inside` puts each element after all that its holder contains, and `Moved` says where every other one went. `join` translates a platform's links by it | |
 | 5. `check_revision`, elements stored | | |
 | 6. Pass 2, per file | References resolved and translated; elements from outside follow all others | |
-| 7. Dependencies | `Toolbox.derive` from the resolved names, in the revision's numbers | `spring.injects` from what is given an object to what provides it; `spring.reads_setting`; `jakarta.joins` from a relation to the table of the other class; `exposed.joins` from a column that refers to another table; `exposed.reads_table` and `exposed.writes_table` from a statement |
+| 7. Dependencies | `Toolbox.derive` from the resolved names, in the revision's numbers | `spring.injects` from what is given an object to what provides it; `spring.reads_setting`; `jakarta.joins` from a relation to the table of the other class; `exposed.joins` from a column that refers to another table; `exposed.reads_table` and `exposed.writes_table` from a statement; the same words of `jakarta`, `spring` and `jdbc` from a query |
 
 Fan-in and fan-out ([model.md](model.md)) count a counterpart of a declaration or a member once for each call that gives
 `Rollup` rows of the source. A framework's rows therefore have to come in one call with the other rows of their source's
@@ -422,10 +427,55 @@ file, or a pair that both the code and the framework join is counted twice.
   item, a literal text, a written name such as a constant's or an enum's, or nothing. At most 32 annotations on one
   declaration (those of a function's parameters count to the function): the ones past 32 are not told, and nothing
   says so. 16 values each, 16 items each and 256 bytes of text each; what is over says that it was cut. A Java text
-  block and a text put together are not read. Like the references they are dropped after the file is linked, and are
-  in no table. Constant arguments of a call are still not kept, which an endpoint's path in Ktor is written as.
+  block, a text put together and `true` are read only of an annotation that is asked for ("What is asked for"). Like
+  the references they are dropped after the file is linked, and are in no table.
 - **What the constructor of a supertype is handed** (`: Table("name")`) is in `FileFacts.handed`, for Kotlin: the same
   node of the tree as an annotation, read the same way, within the same bounds and dropped at the same time.
+- **What is asked for.** A framework names in its manifest the calls (`asked_calls`) and annotation types
+  (`asked_annotations`) whose texts it needs. The registry hands all of them to the readers of Java and Kotlin at
+  `open` (`aleph.core.TextAsks`); the core and the languages name no framework. `jakarta`, `spring` and `jdbc` ask, for
+  the calls and the annotation of "Queries written as text".
+  - `FileFacts.passed` has, for each call of an asked name, the reference that names it and its first argument, in the
+    order of the references. It is told by the name alone, so whoever reads it asks what the call was linked to. A call
+    with nothing between its parentheses is not told of; in Kotlin, a first argument that is passed by name or spread is
+    not read.
+  - An annotation is asked for where its written name is a full name of the list, or an end of it from a dot on, also
+    under another name that a Kotlin import gives it. A reader knows no more of a name, so another `@Query` is read the
+    same way.
+  - Both are read alike: a text of up to 8,192 bytes, written as one literal, a Java text block or a Kotlin raw text
+    (also with `.trimIndent()` or `.trimMargin()`, with no argument, directly after it), and such texts joined by `+`,
+    with parentheses around them or not. The escapes, the indent of a text block and the breaks of lines are read as the
+    language defines them, so that the text is the one the program sees. `true` and `false` are `Given.Truth`, a
+    name that stands alone is `Name`, as of any annotation.
+  - A call's first argument that is the name of a local of a body, alone or in parentheses, is read as the text the
+    local is declared with, written in one of the ways above: in Java a local that nothing in its scope assigns,
+    before or after the call, in Kotlin a `val` with its value. The name is the local that is in scope where the call
+    stands, found as for the receiver of a call, also from a lambda or a local function inside the body. It stays a
+    name where the local is assigned, is declared without a value or with one that is no such text (another name too),
+    or is bound again by something else: a parameter, a loop or `catch` variable, a pattern, a `when` subject, a type
+    test in Kotlin, Kotlin's `it`. In a file with a syntax error no local is read, since the assignment may be in
+    what was not taken.
+  - In a class that is written in a body (anonymous, `object`, `object : T`, a local class) no local declared outside
+    that class is read, whether or not the class shows a supertype: it may inherit a field or property of the name,
+    which is then the one that is meant and which the file does not show. Lost with that are the callbacks written
+    as such classes that pass a local of the method around, and in Kotlin also what such a class gives its supertype
+    (Java's `new T(x) {}` reads `x` outside the class). A local and a call that are both in the class are read.
+    In a Kotlin script, an object written with nothing declared around it cannot be told apart, so from there on no
+    local is read.
+  - Not read: a text with a `$` template; a name, a call or a number among the parts; a constant, a field, a
+    parameter, `String.format` or a builder; an escape that is not followed, and in a Java text block every `\u`; a
+    text over 8,192 bytes, a literal written in more than 65,536, or more than 1,024 signs and parentheses.
+  - Not read either, so that no shorter or other text is taken for the one the program has: what stands where the
+    parser could not take something beside it (an `ERROR` among the arguments of the call, the values of the
+    annotation, the items of an array or within parentheses); and, with a space beyond ASCII where the blanks of a
+    line are cut, which these readers do not cut, a Java text block (at the start or the end of a line) and a trimmed
+    Kotlin raw text (at the start of one).
+  - At most 512 texts of one file are read so: each call that is told spends one, whatever it is given, so also each
+    call that passes the same local, and each text that an annotation gives. Past that no call is told and annotations
+    are read as any other; the revision counts each call, and each value that was not read as it would have been
+    (`QUERY_TEXTS_CUT`, `FileFacts.untold_texts`), and says of which file.
+  - Every other value keeps its bound of 256 bytes and is read as before. Arguments of other calls are not kept, which
+    an endpoint's path in Ktor is written as.
 - A framework's note on a row is only names, of annotations written `@A, @B` or of what is called written `name()`
   (`names_only`). The worker drops a row
   with another note; an element with other evidence is left out before anything numbers by it, with all inside it, and
@@ -1546,6 +1596,135 @@ runs a statement counts twice in the weight of a link between groups: once for t
 - **Not followed**, each without a word: a receiver that is not written (`with(Users) { selectAll() }`, a function of
   the table object) or is `this`, a function that is imported under another name, an alias, a parameter, a property that holds a table or a join, the other table of a join that is
   called on one of these or on an object with no table, `mergeFrom`'s source, `exists`, and the DAO classes.
+
+### Queries written as text: `jakarta`, `spring` and `jdbc`, shipped, on `java` and `kotlin`
+
+| Dependency kind | Category | From | To |
+|---|---|---|---|
+| `jakarta.reads_table`, `spring.reads_table`, `jdbc.reads_table` | Access | the function, or other declaration, that writes the call; for `@Query` the method it stands on | a table that the query reads |
+| `jakarta.writes_table`, `spring.writes_table`, `jdbc.writes_table` | Access | the same | a table that the query changes |
+
+The table is named in a text and nowhere in the code. `jdbc` is a plugin of its own, so that SQL over plain `java.sql`
+is not told as of a framework that the code does not use. It declares no element.
+
+| Plugin | Given the text | First argument, or value | Language |
+|---|---|---|---|
+| `jakarta` | `EntityManager` of `jakarta.persistence` or `javax.persistence` | `createQuery`, where it is given a text | JPQL |
+| `jakarta` | the same | `createNativeQuery` | SQL |
+| `spring` | `@Query` of `org.springframework.data.jpa.repository`, on a method | `value`, named or not; `nativeQuery` absent or `false` | JPQL |
+| `spring` | the same | `nativeQuery = true` | SQL |
+| `spring` | `JdbcTemplate`, `JdbcOperations`, `NamedParameterJdbcTemplate`, `NamedParameterJdbcOperations` | `query`, `queryForObject`, `queryForList`, `queryForMap`, `queryForRowSet`, `queryForStream`, `queryForInt`, `queryForLong`, `update`, `batchUpdate`, `execute` | SQL |
+| `spring` | `JdbcClient` | `sql` | SQL |
+| `jdbc` | `java.sql.Connection` | `prepareStatement`, `prepareCall` | SQL |
+| `jdbc` | `java.sql.Statement` | `execute`, `executeQuery`, `executeUpdate`, `executeLargeUpdate`, `addBatch` | SQL |
+
+- **Which calls:** those that the platform links to that member of that type from outside, every link of the name. An
+  exact link allows exact rows, a likely one (a type that a wildcard import may bring, as `import java.sql.*`) makes them
+  likely, and any other gives nothing. The platform looks a member up by the type that the code writes and knows no
+  supertype of a type from outside, which is why each interface is listed for itself.
+- **Which text:** what "What is asked for" reads. Of a batch that is given several texts only the first is read.
+- **The evidence** is what is given the text: `createNativeQuery()`, `@Query`. The line is the call's or the annotation's.
+  The reads and the writes of one declaration are each one row for a table and a certainty, with its places.
+- **A name that no table has** is listed with the unresolved names of the declaration, under the kind of the query and as
+  the query writes it. It is a name that stands where a table does, and no other word of the text.
+- **A name that leads to no one table** (an entity without a table of its own, or more than 8 tables) makes no row; the
+  revision counts it (`QUERY_NAMES_UNTOLD`) and says of which file. Past the bounds of the rows of a file it counts
+  `STATEMENTS_CUT`.
+- **Fan numbers:** a member counts no table, which a framework made. The declarations do change: the one around the method
+  and the class of the table are then counterparts, though no code names one in the other ([model.md](model.md)).
+
+**What is not told**, each without a word but where the lines above say otherwise:
+
+- a text that is a constant, a local that is assigned again, `String.format`, a builder or a Kotlin template; one that the reader or the
+  tokenizer refuses (below);
+- a receiver whose type is not written and not followed: `conn.createStatement().executeQuery(..)`, `var st =
+  conn.createStatement()`, `getJdbcTemplate()`, `getEntityManager()` of a Panache repository;
+- a call through a type of the repository that takes one of the types over (`interface Em extends EntityManager`, `class
+  Dao extends JdbcTemplate`, also a bare `query(..)` inside it): the platform links it to that type and no further;
+- `countQuery`, the `@NativeQuery` and the `@Query` of other modules of Spring Data, `@NamedQuery` and `createNamedQuery`;
+- Hibernate's `Session` and `@SQLDelete`, Exposed's `exec`, jOOQ, Jdbi, MyBatis, derived method names and fragments of
+  Panache;
+- a helper of the program that is handed a text and passes it on.
+
+#### `framework/queries`: what the three share
+
+No plugin and no kind. It takes a text and which language it is, SQL or JPQL with HQL, and gives the names that the query
+reads and those that it writes, each once, or refuses the text whole. **A text may hold a password:** of it only names
+leave, a refusal says nothing about it, and nothing here logs or can be shown ([security.md](security.md)). It is no
+parser of SQL: `text.blood` splits words from literals and comments, and `names.blood` knows one frame for each
+parenthesis and the keywords that say where a table stands. It misses a name rather than takes a word for one, in one pass
+over the text. `runs.blood` takes the calls of a file and makes the rows.
+
+**The words and signs.** Comments, literals, parameters and the cast `::` are passed over. A name is a word, `"x"`,
+`` `x` ``, or `[x]` of letters, digits, `_`, `$`, `-` and spaces. Any other `[` opens an array or a subscript, only
+directly behind a word, `]` or `)`, and nothing up to its `]` counts.
+
+**Where a name stands.** A parenthesis is a statement where its first word is `select`, `with`, `insert`, `update`,
+`delete`, `merge`, `truncate` or JPQL's `from`, and only there do the keywords count (`extract(year from x)` names
+nothing).
+
+| Written | Read | Written to |
+|---|---|---|
+| `from a, b c`, `join`, `join fetch`, `straight_join` | every name of the list | |
+| `from (a join b on …)` | `a` and `b` | |
+| `insert into t (…)` | the names of its select, behind a `with` too | `t` |
+| `update t … set`, `truncate t, u`, `merge into t` | what follows `from`, `join`, `using` | `t`, `u` |
+| `delete from [only] t [[as] a]`, then `using`, `where`, `order by`, `limit`, `returning` or the end; JPQL may leave `from` out | what follows `using`, `join`, and in subqueries | `t` |
+
+`update`, `delete`, `insert` and `merge` count only as the first word of a parenthesis or behind the queries of a `with`
+(`for update` and `then update` give nothing). A written table is read only where it is named again. A target with no
+alias of its own, whose name is an alias in the statement, is the table of the alias of its own list, as in SQL Server's
+`update o … from orders o`, and where that list has none, the text is refused.
+
+**What is no table:** a name before `(` (but after `insert into` and `merge into`); a name of a query of a `with`, where
+it can be named (behind its body, inside it when `recursive` or after its `union`, never outside the parentheses of its
+`with`); a dotted name that starts with an alias (`from orders o, o.items`); `dual`; a name with `@` behind it; and in
+JPQL a path, whose last part starts with no capital (`join o.lines`), and a lone name in lower case after `join`.
+
+**Each name** passes `aleph.framework.tables.name_of` part by part, at most three parts in SQL and 16 in JPQL, 256 bytes
+together; beyond ASCII a part holds at most 24 letters and digits and nothing else. Any other, such as `"Order Lines"`,
+is left out.
+
+**Refused whole**, each because the text could be read otherwise or a rule for it would bring wrong rows of its own:
+
+- **not one statement:** DDL, `set`, `call`, `exec`, `show`, `explain`, `begin … end`, `replace`, `upsert`, a second
+  statement after `;`;
+- **unclear for the database:** `//`, `/*!`, `/*+`, nested comments, a backslash but in `\:` and `\?` outside quotes,
+  `'''…'''` that may end elsewhere, `$$`, `$tag$`, `q'…'`, `{`, `}`, `${`, any `#` but in Spring's `:#{…}` and `?#{…}`
+  of `@Query` (so `#{#entityName}` too), `--x` or JPQL's `--` before a quote or `/*`, a carriage return alone in a
+  comment, a `[` that is none of the above (`[% of x]`, `u.[Last, First]`), `]]` or a bracket in a literal or comment
+  inside brackets, and anything that does not close;
+- **`update`** of several tables (a comma or a join before `set`), with `ignore`, `low_priority`, `or …` or `top`, of a
+  parenthesis, and `update statistics`;
+- **`delete`** of any other form than in the table: `delete t`, `delete a from …`, `delete top`;
+- **other rare forms:** a query of a `with` that an earlier one of the list names, `insert` without `into` or into a
+  parenthesis, `for system_time from`, `for portion of`, a table before `partition`, `rows from`, `final table`,
+  `nth_value … from last`, `merge top`, `truncate cluster`;
+- **too much:** over 8,192 bytes, 4,096 words and signs, 32 parentheses deep or 32 names.
+
+**Where it is wrong.** It misses what stands in brackets, also a subquery of an array; `merge` without `into`; `select …
+into t`; a table behind `apply`, before a parenthesis (`from t (nolock)`) or listed by a comma behind a join whose
+condition holds `case`; `table u`; an entity in lower case after `join`. It takes too much where a view, a table of the
+system or a word that it does not know stands where a table does, which gives a name that no code maps.
+
+**From a name to a table** (`catalog.blood`). The catalog holds the elements of every kind that ends in `.table`,
+whichever plugin made them, and for JPQL the mapped classes, each with its entity name, its own name and its primary
+table. It is built once for a revision, so a SQL query finds the tables of Jakarta's classes and of Exposed's objects
+alike. An entity is called by `@Entity(name = ..)`, else by the simple name of its class; where the annotation gives what
+is not read, such as a constant, the name is not known.
+
+| Name | Found | Told |
+|---|---|---|
+| SQL | one table of the very name, schema included where written | exact |
+| SQL | several of the very name; else those equal without case, `_` and schema | possible each |
+| JPQL | one class of that entity name, case counting, or of that name with packages, with a table | exact, to it |
+| JPQL | several such classes | possible each, those with a table |
+| JPQL | classes with no table of their own, or a class of that simple name whose entity name is not read | no row |
+| either | more than 8 | none |
+| either | nothing | unknown |
+
+A SQL name that only another schema tells from a table's is possible too: which schema a name without one means is the
+database's search path, which is not read, so two written schemas that differ are not told apart either.
 
 ### `spring` and `microprofile`: reads of settings, shipped, on `java`, `kotlin` and `appsettings`
 

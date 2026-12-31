@@ -1,13 +1,16 @@
-/// What an annotation or the constructor of a supertype is given, read from its tree and the text of its
-/// literals. The values may hold secrets, so they go on the facts of the file and nowhere else
+/// What an annotation, the constructor of a supertype or a call is given, read from its tree and the text
+/// of its literals. The values may hold secrets, so they go on the facts of the file and nowhere else
 /// (`aleph.core.Given`).
 namespace aleph.lang.kotlin
 
 /// The values that the `constructor_invocation` at `node` gives, of an annotation or of a supertype,
-/// each with its name, and whether some were left out.
-fn given_values(unit: Unit, node: u64) -> (Vec<aleph.core.AnnotationValue>, bool) {
+/// each with its name, and whether some were left out. With `wanted`, a framework asked for the
+/// annotation: each value is read as [[one_item]] reads it, which counts in `texts`, and one that the
+/// parser may have cut short is not read.
+fn given_values(unit: Unit, node: u64, wanted: bool, mut texts: u64) -> (Vec<aleph.core.AnnotationValue>, bool) {
     let out: Vec<aleph.core.AnnotationValue> = []
     let .Some(list) = unit.child(node, .ValueArguments) else { return (out, false) }
+    let broken = wanted && has_error(unit, list)
     for argument in unit.children(list) {
         if unit.node(argument) != .ValueArgument { continue }
         if out.len() >= aleph.core.MAX_ANNOTATION_VALUES { return (out, true) }
@@ -20,15 +23,20 @@ fn given_values(unit: Unit, node: u64) -> (Vec<aleph.core.AnnotationValue>, bool
         let name = if named { unit.name(parts[0]) } else { "value" }
         // What is spread, as `*names`, is not the one thing that is written.
         let spread = !named && parts.len() > 1
-        let items: Vec<aleph.core.Given> = if spread { [aleph.core.Given.Unread] } else { items_of(unit, parts[parts.len() - 1]) }
+        let items: Vec<aleph.core.Given> = if spread || broken || (wanted && has_error(unit, argument)) {
+            [aleph.core.Given.Unread]
+        } else {
+            items_of(unit, parts[parts.len() - 1], wanted, mut texts)
+        }
         out.push(aleph.core.AnnotationValue { name, items })
     }
     (out, false)
 }
 
 /// The items of one value. Those past the most that are kept are one that is not read.
-priv fn items_of(unit: Unit, node: u64) -> Vec<aleph.core.Given> {
-    if unit.node(node) != .CollectionLiteral { return [item_of(unit, node)] }
+priv fn items_of(unit: Unit, node: u64, wanted: bool, mut texts: u64) -> Vec<aleph.core.Given> {
+    if unit.node(node) != .CollectionLiteral { return [one_item(unit, node, wanted, mut texts)] }
+    if wanted && has_error(unit, node) { return [aleph.core.Given.Unread] }
     let out: Vec<aleph.core.Given> = []
     for c in unit.children(node) {
         // The brackets and commas are leaves of no kind that is read.
@@ -37,10 +45,29 @@ priv fn items_of(unit: Unit, node: u64) -> Vec<aleph.core.Given> {
             out.push(.Unread)
             break
         }
-        out.push(item_of(unit, c))
+        out.push(one_item(unit, c, wanted, mut texts))
     }
     out
 }
+
+/// One item of a value: as a framework that asked for it reads it, while the file has texts left for
+/// one (`MAX_ASKED_PER_FILE`), and else as any other.
+priv fn one_item(unit: Unit, node: u64, wanted: bool, mut texts: u64) -> aleph.core.Given {
+    if !wanted { return item_of(unit, node) }
+    if texts >= aleph.core.MAX_ASKED_PER_FILE {
+        let item = item_of(unit, node)
+        // Counted on past the bound, where the framework would have been told more.
+        if item != asked_item(unit, node) { texts += 1 }
+        return item
+    }
+    let item = asked_item(unit, node)
+    if item is .Text(_) { texts += 1 }
+    item
+}
+
+/// Whether the parser could not take something that stands between the children of the node, so that one
+/// of them may be only a part of what was written.
+priv fn has_error(unit: Unit, node: u64) -> bool { unit.child(node, .Error) is .Some(_) }
 
 priv fn item_of(unit: Unit, node: u64) -> aleph.core.Given {
     let sort = unit.node(node)
@@ -56,6 +83,177 @@ priv fn item_of(unit: Unit, node: u64) -> aleph.core.Given {
     let written = unit.text(node)
     if !is_dotted_name(written) { return .Unread }
     .Name(written)
+}
+
+/// One value as a framework that asked for it reads it: a text of up to `MAX_ASKED_TEXT` bytes, written
+/// as literals with `+` between them, a raw one with its indent or margin cut, `true` or `false`, and
+/// else as any value is read.
+fn asked_item(unit: Unit, node: u64) -> aleph.core.Given {
+    let at = in_parentheses(unit, node)
+    let sort = unit.node(at)
+    if sort == .Truth { return .Truth(unit.text(at) == "true") }
+    if sort == .Text || is_joined(unit, at) || cut_of(unit, at) is .Some(_) { return joined_text(unit, at) }
+    item_of(unit, at)
+}
+
+priv fn in_parentheses(unit: Unit, node: u64) -> u64 {
+    let at = node
+    while unit.node(at) == .Parenthesized {
+        let parts = parts_of(unit, at)
+        if parts.len() != 1 { break }
+        at = parts[0]
+    }
+    at
+}
+
+/// Whether the node adds one thing to another with `+`.
+priv fn is_joined(unit: Unit, node: u64) -> bool {
+    if unit.node(node) != .Additive { return false }
+    for c in unit.children(node) {
+        if unit.after(c) == c + 1 && unit.text(c) == "+" { return true }
+    }
+    false
+}
+
+/// What is taken from the lines of a raw text by the call written after it.
+@derive(Copy)
+priv enum Cut { Indent, Margin }
+
+/// For `""" .. """.trimIndent()` and `.trimMargin()`, with nothing between the parentheses: the node of the
+/// raw text, and which of the two.
+priv fn cut_of(unit: Unit, node: u64) -> Option<(u64, Cut)> {
+    if unit.node(node) != .CallExpression { return .None }
+    let parts = parts_of(unit, node)
+    if parts.len() != 2 || unit.node(parts[0]) != .Navigation || unit.node(parts[1]) != .CallSuffix { return .None }
+    let suffix = parts_of(unit, parts[1])
+    if suffix.len() != 1 || unit.node(suffix[0]) != .ValueArguments { return .None }
+    if unit.child(suffix[0], .ValueArgument) is .Some(_) || has_error(unit, suffix[0]) { return .None }
+    let .Some(found) = navigated(unit, parts[0]) else { return .None }
+    let .Some(receiver) = found.receiver else { return .None }
+    if found.is_reference || unit.node(receiver) != .Text || !is_raw(unit, receiver) { return .None }
+    let name = unit.name(found.name)
+    if name == "trimIndent" { return .Some((receiver, .Indent)) }
+    if name == "trimMargin" { return .Some((receiver, .Margin)) }
+    .None
+}
+
+/// Whether the literal is written with three quotes, after the dollars that may stand before them.
+priv fn is_raw(unit: Unit, node: u64) -> bool {
+    if unit.size(node) > aleph.core.MAX_WRITTEN_TEXT { return false }
+    let bytes: [u8] = unit.text(node)
+    let at: u64 = 0
+    while at < bytes.len() && bytes[at] == '$' { at += 1 }
+    at + 2 < bytes.len() && bytes[at] == '"' && bytes[at + 1] == '"' && bytes[at + 2] == '"'
+}
+
+/// The text that a literal writes; none for one that is not read. The compiler takes every break of a
+/// line in a raw text for `\n`.
+priv fn written_text(unit: Unit, node: u64) -> Option<str> {
+    if unit.size(node) > aleph.core.MAX_WRITTEN_TEXT { return .None }
+    let text = literal_text(unit.text(node))?
+    if is_raw(unit, node) { return .Some(text.replace("\r\n", "\n").replace("\r", "\n")) }
+    .Some(text)
+}
+
+/// The text of literals with `+` and parentheses around them. Anything else among the parts leaves it
+/// unread. The walk keeps its own stack, and gives up past `MAX_TEXT_JOINS` signs and parentheses or
+/// past `MAX_ASKED_TEXT` bytes.
+priv fn joined_text(unit: Unit, root: u64) -> aleph.core.Given {
+    let out = ""
+    let stack: Vec<u64> = [root]
+    let joins: u64 = 0
+    while stack.len() > 0 {
+        let at = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        let sort = unit.node(at)
+        let part: Option<str> = if sort == .Text {
+            let .Some(text) = written_text(unit, at) else { return .Unread }
+            .Some(text)
+        } else if cut_of(unit, at) is .Some((raw, cut)) {
+            let .Some(text) = written_text(unit, raw) else { return .Unread }
+            let .Some(left) = trimmed(text, cut) else { return .Unread }
+            .Some(left)
+        } else {
+            .None
+        }
+        if part is .Some(text) {
+            if out.len() + text.len() > aleph.core.MAX_ASKED_TEXT { return .Unread }
+            out.push(text)
+            continue
+        }
+        joins += 1
+        if joins > aleph.core.MAX_TEXT_JOINS { return .Unread }
+        let parts = parts_of(unit, at)
+        if sort == .Parenthesized && parts.len() == 1 {
+            stack.push(parts[0])
+        } else if is_joined(unit, at) && parts.len() == 2 {
+            stack.push(parts[1])
+            stack.push(parts[0])
+        } else {
+            return .Unread
+        }
+    }
+    .Text(out)
+}
+
+/// Whether the byte is one of the blanks of a line that Kotlin trims.
+priv fn is_blank(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) || (c >= 28 && c <= 31) }
+
+/// Whether a space of 128 or more starts at `at`: a space, line or paragraph separator of Unicode. Kotlin
+/// trims these too. The ones that do not break a line (U+00A0, U+2007, U+202F) are among them, as not
+/// every platform of Kotlin tells them alike.
+priv fn is_wide_blank(bytes: [u8], at: u64) -> bool {
+    if at + 2 > bytes.len() { return false }
+    let (a, b) = (bytes[at], bytes[at + 1])
+    // U+00A0
+    if a == 0xC2 { return b == 0xA0 }
+    if at + 3 > bytes.len() { return false }
+    let c = bytes[at + 2]
+    // U+1680
+    (a == 0xE1 && b == 0x9A && c == 0x80)
+        // U+2000 to U+200A, U+2028, U+2029 and U+202F
+        || (a == 0xE2 && b == 0x80 && ((c >= 0x80 && c <= 0x8A) || c == 0xA8 || c == 0xA9 || c == 0xAF))
+        // U+205F
+        || (a == 0xE2 && b == 0x81 && c == 0x9F)
+        // U+3000
+        || (a == 0xE3 && b == 0x80 && c == 0x80)
+}
+
+/// What `trimIndent()` or `trimMargin()` gives: the first and the last line are dropped where they are
+/// blank, and of each line the indent that all lines share that are not blank, or the blanks up to and with
+/// a `|`, are taken away. None where the blanks of a line meet a space beyond ASCII, which Kotlin takes
+/// away too and this does not.
+priv fn trimmed(text: str, cut: Cut) -> Option<str> {
+    let lines = text.split("\n")
+    // For each line, how many blanks it starts with, and whether it has nothing else.
+    let starts: Vec<u64> = []
+    let empty: Vec<bool> = []
+    let indent = text.len()
+    for i in 0..lines.len() {
+        let bytes: [u8] = lines[i]
+        let first: u64 = 0
+        while first < bytes.len() && is_blank(bytes[first]) { first += 1 }
+        if is_wide_blank(bytes, first) { return .None }
+        starts.push(first)
+        empty.push(first == bytes.len())
+        if first < bytes.len() && first < indent { indent = first }
+    }
+    // With no line that says one, no indent is taken.
+    if indent == text.len() { indent = 0 }
+    let out = ""
+    let kept: u64 = 0
+    for i in 0..lines.len() {
+        if (i == 0 || i + 1 == lines.len()) && empty[i] { continue }
+        let bytes: [u8] = lines[i]
+        let from: u64 = match cut {
+            .Indent => if indent < bytes.len() { indent } else { bytes.len() },
+            .Margin => if starts[i] < bytes.len() && bytes[starts[i]] == '|' { starts[i] + 1 } else { 0 },
+        }
+        if kept > 0 { out.push("\n") }
+        kept += 1
+        out.push(std.text.from_utf8_lossy(bytes[from..bytes.len()]))
+    }
+    .Some(out)
 }
 
 /// Whether the text is names with dots between them and nothing else.

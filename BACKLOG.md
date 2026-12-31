@@ -38,8 +38,22 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   dependencies that the code does not spell out. Each fact shows the annotation it came from. Built: which code reads
   which setting, which endpoints it serves, what is given which objects, which tables Jakarta's mapped classes have and
   which relations join them, by annotations, which tables the objects of Exposed declare, which columns refer from
-  one to another and which code reads and writes them by statements. Not built of persistence: what reads or writes
-  the tables of Jakarta.
+  one to another, which code reads and writes them by statements, and which tables the queries written as text for
+  Jakarta, Spring and JDBC read and write. Not built of persistence: what reads or writes a table of Jakarta without
+  a query, as through `find`, `persist` or a repository's methods.
+- [new] **Read a query that is a constant or is put together with one.** Only a literal, a text block and such texts
+  joined by `+` are read, and a local of a method.
+- [new] **Follow more ways to write a query:** `@SQLDelete` and `@SQLRestriction` of Hibernate, the `exec` of Exposed,
+  `@NamedQuery` with `createNamedQuery`, Hibernate's `Session`, `countQuery`, `@NativeQuery` and the `@Query` of the
+  other modules of Spring Data.
+- [new] **Follow a query through a helper of the program** that is handed a text and passes it on, and through a type of
+  the program that takes one of the types over (`interface Em extends EntityManager`, `class Dao extends JdbcTemplate`).
+- [new] **Follow a query on a statement or a manager whose type is not written:** `conn.createStatement().executeQuery(..)`,
+  `getJdbcTemplate()`. The library data says nothing of what these return.
+- [new] **Make an element for a table that queries name and no code maps,** with its readers and writers. It is an
+  unresolved name on each method now, so it is not on the map.
+- [new] **Count the texts of queries that are not read** and say of which files, so that a missing row can be told from
+  code that uses no table.
 - [new] **Follow more of what joins the tables of Exposed:** a table that is handed to a table class of the repository
   (`GoalLog : EventLogTable("goal_log", "goal_id", Goals)`), `foreignKey`, DAO classes and aliases.
 - [new] **Follow more statements on the tables of Exposed:** a receiver that is not written (`with(Users) { .. }`, or a

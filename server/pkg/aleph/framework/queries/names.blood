@@ -1,0 +1,764 @@
+/// The names of the tables, or of the entities, that a query reads and writes: those written where a
+/// table stands, after `from`, `join`, `update`, `insert into`, `delete from`, `merge into` and
+/// `truncate`. It is no parser of SQL. It knows one frame for each parenthesis and the few keywords
+/// that say where a table stands, and it misses a name rather than takes a word for one. A rare form of a
+/// statement is not modelled but refused: a rule made for one is another way to invent a name.
+///
+/// A name is one that `aleph.framework.tables.name_of` takes, part by part. Everything else of the
+/// text is dropped here: it may hold a password.
+namespace aleph.framework.queries
+
+/// The most parentheses open at once.
+const MOST_DEPTH: u64 = 32
+/// The most names of one query, those read and those written together.
+const MOST_NAMES: u64 = 32
+/// `catalog.schema.table`.
+const MOST_SQL_PARTS: u64 = 3
+/// An entity with its packages.
+const MOST_JPQL_PARTS: u64 = 16
+/// The most bytes of a name with its parts.
+const MOST_QUALIFIED: u64 = 256
+
+/// What is never the name of a table where SQL writes it without quotes; `dual` stands for no table in
+/// Oracle, MySQL and H2.
+priv const SQL_RESERVED: [str; 48] = [
+    "all", "and", "as", "between", "by", "case", "cross", "distinct", "dual", "else", "end", "except", "exists", "fetch",
+    "for", "from", "full", "group", "having", "in", "inner", "intersect", "into", "is", "join", "left", "like",
+    "limit", "natural", "not", "null", "offset", "on", "or", "order", "outer", "returning", "right", "select", "set",
+    "table", "then", "union", "using", "values", "when", "where", "window",
+]
+/// JPQL has entities named `Order` and `Group`, so only what cannot follow where one stands.
+priv const JPQL_RESERVED: [str; 6] = ["from", "join", "on", "select", "set", "where"]
+/// What may follow a table and is not its alias.
+priv const NO_ALIAS: [str; 33] = [
+    "by", "cross", "except", "fetch", "for", "from", "full", "group", "having", "inner", "intersect", "into", "join",
+    "left", "limit", "natural", "offset", "on", "order", "outer", "returning", "right", "select", "set", "then",
+    "straight_join", "union", "using", "values", "when", "where", "window", "with",
+]
+/// What ends a list of tables, so that a comma after it separates something else.
+priv const ENDS_LIST: [str; 25] = [
+    "by", "conflict", "connect", "duplicate", "except", "for", "group", "having", "intersect", "into", "limit",
+    "offset", "order", "qualify", "returning", "select", "set", "start", "then", "union", "values", "view", "when",
+    "where", "window",
+]
+/// What may stand between `insert` and `into`.
+priv const INSERT_WORDS: [str; 9] = [
+    "abort", "delayed", "fail", "high_priority", "ignore", "low_priority", "or", "replace", "rollback",
+]
+/// What may follow the one table of a `delete` and its alias.
+priv const AFTER_DELETED: [str; 5] = ["limit", "order", "returning", "using", "where"]
+/// Behind `update` and before another word or a parenthesis, these make it another statement than the change
+/// of a table of that name.
+priv const OTHER_UPDATES: [str; 5] = ["ignore", "low_priority", "or", "statistics", "top"]
+/// What follows no name of a table that is read in a form that is followed: the name before one is a word of
+/// `rows from (..)`, of `final table (..)` or of `from last over (..)`, or a partition hides the alias.
+priv const NEVER_AFTER_A_TABLE: [str; 6] = ["from", "over", "partition", "respect", "subpartition", "table"]
+
+/// The names that a query gives, each once in each list, in no order that means anything.
+pub struct Named {
+    pub reads: Vec<str>,
+    pub writes: Vec<str>,
+}
+
+/// What the first word of a statement says.
+@derive(Eq, Copy)
+priv enum Verb {
+    Select
+    Insert
+    Update
+    Delete
+    Merge
+    Truncate
+    With
+    /// JPQL's query that starts with `from`.
+    From
+}
+
+/// What the next word of a statement is taken for.
+@derive(Eq, Copy)
+priv enum Slot {
+    /// Nothing but a keyword.
+    Closed
+    /// A table that is read.
+    Source
+    /// A table that is written.
+    Target
+    /// After a table: its alias, or `as` before it.
+    Alias
+    /// After a name that is a function's: the parenthesis of its call.
+    Call
+    /// After `delete`: `from` and its table, or in JPQL the entity.
+    Delete
+    /// After `insert`: `into`, without which the query is refused.
+    Insert
+    /// After `merge`: `into`.
+    Merge
+}
+
+/// What a comma after a table is followed by.
+@derive(Eq, Copy)
+priv enum List {
+    Over
+    Reads
+    Writes
+}
+
+/// Where a statement is in its `with`.
+@derive(Eq, Copy)
+priv enum With {
+    Outside
+    /// The name of one of its queries comes.
+    Name
+    /// One has been read: a comma and another, or the statement itself.
+    Behind
+}
+
+/// The text between two parentheses, or the whole of it.
+priv struct Frame {
+    /// Nothing of it has been read yet.
+    fresh: bool,
+    /// Its keywords say something: it starts as a statement does, or joins tables.
+    statement: bool,
+    /// It starts with a parenthesis, so that a `select` after that one still makes it a statement.
+    grouped: bool,
+    /// It stands where a table may: a subquery, or tables joined in parentheses.
+    source: bool,
+    verb: Verb,
+    slot: Slot,
+    list: List,
+    with: With,
+    recursive: bool,
+    /// A join or `using` has been read, after which `using` names columns.
+    joined: bool,
+    /// The table that comes is the one a `join` names.
+    by_join: bool,
+    /// The query of a `with` that the frame is the body of, by its name; empty otherwise.
+    own: str,
+    /// The queries of a `with` that can be named from here on and until the frame ends.
+    declared: Vec<str>,
+    /// The table that was read last; empty where what stands there is none.
+    item: str,
+    /// The tables of the frame by their aliases.
+    aliases: std.BTreeMap<str, str>,
+    /// `update`: `set` has been read.
+    set_seen: bool,
+    /// The table that an `update` or `delete` of SQL writes, told where the statement ends; empty for none.
+    target: str,
+    /// The target has an alias of its own, so that it is no alias itself.
+    target_aliased: bool,
+}
+
+priv fn Frame.new(source: bool, own: str) -> Frame {
+    Frame {
+        fresh: true, statement: false, grouped: false, source, verb: .Select, slot: .Closed, list: .Over,
+        with: .Outside, recursive: false, joined: false, by_join: false, own: own.clone(), declared: [], item: "",
+        aliases: std.BTreeMap.new(), set_seen: false, target: "", target_aliased: false,
+    }
+}
+
+priv struct Reading {
+    language: Language,
+    /// The innermost of the open frames.
+    frame: Frame,
+    /// Those around it, the outermost first.
+    around: Vec<Frame>,
+    /// The queries of `with` that can be named here, each by how often.
+    queries: std.BTreeMap<str, u64>,
+    /// Every alias read so far: what a path of JPQL starts with.
+    aliases: std.BTreeSet<str>,
+    named: Named,
+    refused: bool,
+}
+
+priv fn Reading.new(language: Language) -> Reading {
+    Reading {
+        language, frame: Frame.new(false, ""), around: [], queries: std.BTreeMap.new(), aliases: std.BTreeSet.new(),
+        named: Named { reads: [], writes: [] }, refused: false,
+    }
+}
+
+priv fn among(word: str, words: [str]) -> bool {
+    for one in words {
+        if word == one { return true }
+    }
+    false
+}
+
+priv fn is_sign(tokens: [Token], at: u64, sort: Sort) -> bool { at < tokens.len() && tokens[at].sort == sort }
+
+/// Whether a word or a quoted name stands at `at`.
+priv fn is_word_at(tokens: [Token], at: u64) -> bool {
+    at < tokens.len() && (tokens[at].sort == .Word || tokens[at].sort == .Quoted)
+}
+
+/// The word at `at` in lower case; empty where none stands there.
+priv fn word_at(tokens: [Token], at: u64) -> str { if at < tokens.len() { tokens[at].folded.clone() } else { "" } }
+
+/// The verb that the word at `at` is where a statement starts.
+priv fn verb_at(tokens: [Token], at: u64, language: Language) -> Option<Verb> {
+    let word = word_at(tokens, at)
+    if word == "select" { return .Some(.Select) }
+    if word == "from" {
+        // `trim(from x)` is JPQL's too.
+        let trimming = at >= 2 && word_at(tokens, at - 2) == "trim"
+        return if language == .Jpql && !trimming { .Some(.From) } else { .None }
+    }
+    // Each of the others may name a function or a column: in a statement a word follows.
+    if !is_word_at(tokens, at + 1) { return .None }
+    if word == "with" { return .Some(.With) }
+    if word == "insert" { return .Some(.Insert) }
+    if word == "update" { return .Some(.Update) }
+    if word == "delete" { return .Some(.Delete) }
+    if word == "merge" { return .Some(.Merge) }
+    if word == "truncate" { return .Some(.Truncate) }
+    .None
+}
+
+/// The parenthesis that opens the query of a `with` whose name stands at `at`: `name (columns) as not
+/// materialized (`, the columns, `not` and `materialized` each left out at will.
+priv fn body_of(tokens: [Token], at: u64) -> Option<u64> {
+    let next = at + 1
+    if is_sign(tokens, next, .Open) {
+        next += 1
+        while is_word_at(tokens, next) || is_sign(tokens, next, .Comma) { next += 1 }
+        if !is_sign(tokens, next, .Close) { return .None }
+        next += 1
+    }
+    if word_at(tokens, next) != "as" { return .None }
+    next += 1
+    if word_at(tokens, next) == "not" { next += 1 }
+    if word_at(tokens, next) == "materialized" { next += 1 }
+    if is_sign(tokens, next, .Open) { .Some(next) } else { .None }
+}
+
+/// The most characters beyond ASCII in one part of a name from a query.
+priv const MOST_BEYOND_ASCII: u64 = 24
+
+/// Whether the characters of `part` beyond ASCII are letters and digits, and few: a script that writes no
+/// spaces would else make a name of a sentence.
+priv fn is_short_beyond_ascii(part: str) -> bool {
+    let beyond: u64 = 0
+    for c in part.chars() {
+        let code: u32 = c
+        if code < 128 { continue }
+        if !std.text.is_alphanumeric(c) { return false }
+        beyond += 1
+    }
+    beyond <= MOST_BEYOND_ASCII
+}
+
+/// The parts of a name joined with dots; none where one of them is no name.
+priv fn qualified(parts: [str], language: Language) -> Option<str> {
+    let most = if language == .Sql { MOST_SQL_PARTS } else { MOST_JPQL_PARTS }
+    if parts.len() > most { return .None }
+    let names: Vec<str> = []
+    for part in parts {
+        let one = aleph.framework.tables.name_of(part)?
+        if !is_short_beyond_ascii(one) { return .None }
+        names.push(one)
+    }
+    let name = std.text.join(names, ".")
+    if name.len() > MOST_QUALIFIED { return .None }
+    .Some(name)
+}
+
+/// Whether the last part of a dotted name starts as the name of a class does.
+priv fn ends_in_class(name: str) -> bool {
+    let bytes: [u8] = name
+    let start: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] == '.' { start = i + 1 }
+    }
+    let first = byte_at(bytes, start)
+    first >= 'A' && first <= 'Z'
+}
+
+priv fn starts_small(name: str) -> bool {
+    let first = byte_at(name, 0)
+    first >= 'a' && first <= 'z'
+}
+
+/// What an alias is known by: without its quotes and its case.
+priv fn alias_of(written: str) -> str { folded(aleph.framework.tables.name_of(written) ?? written.clone()) }
+
+priv fn Reading.is_name(r: Reading, tokens: [Token], at: u64) -> bool {
+    if !is_word_at(tokens, at) { return false }
+    if tokens[at].sort == .Quoted { return true }
+    let word = tokens[at].folded.clone()
+    if r.language == .Sql { !among(word, SQL_RESERVED) } else { !among(word, JPQL_RESERVED) }
+}
+
+/// Whether the word at `at` stands before the table that is expected and is no part of its name.
+priv fn Reading.is_modifier(r: Reading, tokens: [Token], at: u64) -> bool {
+    let word = tokens[at].folded.clone()
+    let followed = is_word_at(tokens, at + 1) && word_at(tokens, at + 1) != "set"
+    // In JPQL any of the words of SQL may be an entity's name.
+    if r.language == .Jpql {
+        if r.frame.slot == .Source { return word == "fetch" && r.frame.by_join && followed }
+        return word == "versioned" && r.frame.verb == .Update && followed
+    }
+    if r.frame.slot == .Source { return word == "lateral" || word == "only" }
+    word == "only" || word == "table"
+}
+
+priv fn Reading.add(mut r: Reading, name: str, writes: bool) {
+    let held = if writes { r.named.writes.contains(name) } else { r.named.reads.contains(name) }
+    if held { return }
+    if r.named.reads.len() + r.named.writes.len() >= MOST_NAMES {
+        r.refused = true
+        return
+    }
+    if writes { r.named.writes.push(name.clone()) } else { r.named.reads.push(name.clone()) }
+}
+
+/// Lets the query of a `with` be named from here to the end of the frame.
+priv fn Reading.declare(mut r: Reading, name: str) {
+    if name == "" { return }
+    let count = r.queries.get_cloned(name) ?? 0
+    r.queries.insert(name.clone(), count.saturating_add(1))
+    r.frame.declared.push(name.clone())
+}
+
+/// Takes the first word of a statement.
+priv fn Reading.begin(mut r: Reading, verb: Verb) {
+    r.frame.statement = true
+    r.frame.verb = verb
+    r.frame.with = .Outside
+    r.frame.list = .Over
+    r.frame.joined = false
+    r.frame.by_join = false
+    r.frame.set_seen = false
+    r.frame.target = ""
+    r.frame.target_aliased = false
+    r.frame.slot = match verb {
+        .Select => .Closed,
+        .With => .Closed,
+        .Insert => .Insert,
+        .Update => .Target,
+        .Truncate => .Target,
+        .Delete => .Delete,
+        .Merge => .Merge,
+        .From => .Source,
+    }
+    if verb == .With { r.frame.with = .Name }
+    if verb == .From { r.frame.list = .Reads }
+    if verb == .Truncate { r.frame.list = .Writes }
+}
+
+priv fn Reading.open(mut r: Reading, own: str) {
+    if r.around.len() >= MOST_DEPTH {
+        r.refused = true
+        return
+    }
+    if r.frame.fresh {
+        r.frame.fresh = false
+        r.frame.grouped = true
+        // `from ((a join b) join c)`: what joins tables in parentheses, around more of them.
+        if r.frame.source {
+            r.frame.statement = true
+            r.source()
+        }
+    }
+    let source = r.frame.slot == .Source
+    // `update (..)` and `insert into (..)` change what is inside, which is not followed.
+    let changing = r.frame.slot == .Target && (r.frame.verb == .Insert || r.frame.verb == .Update)
+    if r.frame.statement && (changing || r.frame.slot == .Insert) { r.refused = true }
+    // The statement behind the queries of a `with`, in parentheses.
+    if own == "" && r.frame.with == .Behind { r.frame.with = .Outside }
+    // What stands in parentheses is a table too, so an alias may follow.
+    r.frame.slot = if r.frame.slot == .Source || r.frame.slot == .Call { .Alias } else { .Closed }
+    r.frame.item = ""
+    let outer = std.mem.replace(mut r.frame, Frame.new(source, own))
+    r.around.push(outer)
+}
+
+/// Tells what an `update` or a `delete` of SQL writes, now that the aliases of the statement have been read. A
+/// target with no alias of its own may be the alias of a table, as in SQL Server's `update o .. from orders o`:
+/// that table is written where the frame's own list has the alias, and else the text is refused.
+priv fn Reading.settle(mut r: Reading) {
+    let name = r.frame.target.clone()
+    if name == "" { return }
+    let key = folded(name)
+    if r.frame.target_aliased || name.contains(".") || !r.aliases.contains(key) {
+        r.add(name, true)
+        return
+    }
+    let table = r.frame.aliases.get_cloned(key) ?? ""
+    if table == "" { r.refused = true } else { r.add(table, true) }
+}
+
+/// What is left to do where a frame ends.
+priv fn Reading.finish(mut r: Reading) {
+    if r.frame.slot == .Insert { r.refused = true }
+    r.settle()
+    for name in r.frame.declared {
+        let count = r.queries.get_cloned(name) ?? 0
+        r.queries.insert(name.clone(), count.saturating_sub(1))
+    }
+}
+
+priv fn Reading.close(mut r: Reading) {
+    r.finish()
+    let own = r.frame.own.clone()
+    if r.around.len() == 0 {
+        r.refused = true
+        return
+    }
+    r.frame = r.around.pop() ?? return
+    // A query of a `with` can be named after its body.
+    r.declare(own)
+}
+
+priv fn Reading.comma(mut r: Reading) {
+    r.frame.fresh = false
+    if !r.frame.statement { return }
+    if r.frame.slot == .Insert { r.refused = true }
+    if r.frame.with == .Behind {
+        r.frame.with = .Name
+        return
+    }
+    r.frame.by_join = false
+    // MySQL's `update a, b set ..` changes whichever of them `set` says.
+    if r.frame.verb == .Update && !r.frame.set_seen { r.refused = true }
+    r.frame.slot = match r.frame.list {
+        .Over => .Closed,
+        .Reads => .Source,
+        .Writes => .Target,
+    }
+}
+
+/// Takes what is no word, no comma and no parenthesis.
+priv fn Reading.sign(mut r: Reading) {
+    r.frame.fresh = false
+    if r.frame.slot == .Insert { r.refused = true }
+    r.frame.slot = .Closed
+}
+
+/// Takes the name of one query of a `with`, and goes on inside its body.
+priv fn Reading.query_name(mut r: Reading, tokens: [Token], at: u64) -> u64 {
+    if tokens[at].folded == "recursive" && is_word_at(tokens, at + 1) {
+        r.frame.recursive = true
+        return at + 1
+    }
+    r.frame.with = .Behind
+    let .Some(body) = body_of(tokens, at) else { return at + 1 }
+    let name = folded(aleph.framework.tables.name_of(tokens[at].written) ?? "")
+    // A query before it in the list has read the name: PostgreSQL and SQLite may mean this one, others a table.
+    if r.frame.declared.len() > 0 {
+        for read in r.named.reads {
+            if folded(read) == name { r.refused = true }
+        }
+    }
+    // Only a recursive one is named inside itself from its start.
+    if r.frame.recursive { r.declare(name) }
+    r.open(name)
+    body + 1
+}
+
+/// The name that the parts written at a table's place stand for; none where they name no table.
+priv fn Reading.table(r: Reading, parts: [str]) -> Option<str> {
+    let name = qualified(parts, r.language)?
+    if parts.len() == 1 && (r.queries.get_cloned(folded(name)) ?? 0) > 0 { return .None }
+    // `o.lines` is what an alias holds.
+    if parts.len() > 1 && r.aliases.contains(alias_of(parts[0])) { return .None }
+    if r.language == .Jpql {
+        // `lines.items` is a path too, and so is a lone `lines` after `join`.
+        if parts.len() > 1 && !ends_in_class(name) { return .None }
+        if parts.len() == 1 && r.frame.by_join && starts_small(name) { return .None }
+    }
+    .Some(name)
+}
+
+/// The parts of the name that starts at `at`, the place after them, and whether no dot is left over.
+priv fn name_at(tokens: [Token], at: u64) -> (Vec<str>, u64, bool) {
+    let parts: Vec<str> = [tokens[at].written.clone()]
+    let whole = true
+    let end = at + 1
+    while is_sign(tokens, end, .Dot) {
+        if is_word_at(tokens, end + 1) {
+            parts.push(tokens[end + 1].written.clone())
+            end += 2
+        } else {
+            whole = false
+            end += 1
+        }
+    }
+    (parts, end, whole)
+}
+
+/// Takes what stands where a table does, and gives the place after it.
+priv fn Reading.item(mut r: Reading, tokens: [Token], at: u64) -> u64 {
+    let (parts, end, whole) = name_at(tokens, at)
+    let written = r.frame.slot == .Target
+    r.frame.item = ""
+    // `orders@link` is a table of another database.
+    if is_sign(tokens, end, .At) {
+        r.frame.slot = .Closed
+        return end
+    }
+    let after = word_at(tokens, end)
+    let ignoring = after == "ignore" && word_at(tokens, end + 1) == "nulls"
+    if !written && (ignoring || among(after, NEVER_AFTER_A_TABLE)) { r.refused = true }
+    // A name before a parenthesis is a function's, but for the table of an insert or a merge with its
+    // columns.
+    if is_sign(tokens, end, .Open) && !(written && (r.frame.verb == .Insert || r.frame.verb == .Merge)) {
+        r.frame.slot = .Call
+        return end
+    }
+    r.frame.slot = .Alias
+    let found: Option<str> = if whole { r.table(parts.view_of()) } else { .None }
+    let name = found ?? ""
+    r.frame.item = name.clone()
+    if name == "" { return end }
+    if written && r.frame.verb == .Update && r.language == .Sql { r.frame.target = name } else { r.add(name, written) }
+    end
+}
+
+/// The one table of a `delete`, at `at` behind that word: `from [only] name [[as] alias]`, which `using`,
+/// `where`, `returning` or the end follows. JPQL may leave `from` out. Any other form is refused.
+priv fn Reading.delete_target(mut r: Reading, tokens: [Token], at: u64) -> u64 {
+    let next = at
+    if word_at(tokens, next) == "from" { next += 1 } else if r.language == .Sql { r.refused = true }
+    if r.language == .Sql && word_at(tokens, next) == "only" && is_word_at(tokens, next + 1) { next += 1 }
+    r.frame.slot = .Closed
+    if !r.is_name(tokens, next) {
+        r.refused = true
+        return at + 1
+    }
+    let (parts, end, whole) = name_at(tokens, next)
+    let after = if word_at(tokens, end) == "as" { end + 1 } else { end }
+    let aliased = r.is_name(tokens, after) && !among(word_at(tokens, after), NO_ALIAS)
+    let done = if aliased { after + 1 } else { after }
+    let ends = done >= tokens.len() || is_sign(tokens, done, .Close) || is_sign(tokens, done, .Semicolon)
+    if !ends && !among(word_at(tokens, done), AFTER_DELETED) { r.refused = true }
+    let found: Option<str> = if whole { r.table(parts.view_of()) } else { .None }
+    let name = found ?? ""
+    r.frame.item = name.clone()
+    if aliased {
+        r.alias(tokens[after].written)
+        r.frame.target_aliased = true
+    }
+    if name == "" { return done }
+    if r.language == .Sql { r.frame.target = name } else { r.add(name, true) }
+    done
+}
+
+/// The next table of a list that `from`, `join` or `using` opens.
+priv fn Reading.source(mut r: Reading) {
+    r.frame.slot = .Source
+    r.frame.list = .Reads
+    r.frame.by_join = false
+}
+
+/// Whether the `from` at `at` is that of `a is distinct from b`, which compares.
+priv fn compares(tokens: [Token], at: u64) -> bool {
+    if at < 2 || word_at(tokens, at - 1) != "distinct" { return false }
+    let before = word_at(tokens, at - 2)
+    before == "is" || before == "not"
+}
+
+/// Whether a query of a `with` starts at `at`: `with recursive name (columns) as (`.
+priv fn starts_with_at(tokens: [Token], at: u64) -> bool {
+    let next = at + 1
+    if word_at(tokens, next) == "recursive" { next += 1 }
+    is_word_at(tokens, next) && body_of(tokens, next) is .Some(_)
+}
+
+/// Takes a word of a statement that no table and no alias stands at.
+priv fn Reading.keyword(mut r: Reading, tokens: [Token], at: u64) {
+    let word = tokens[at].folded.clone()
+    // `update` before `set`: a join there is MySQL's update of several tables.
+    let changing = r.frame.verb == .Update && !r.frame.set_seen
+    if word == "from" {
+        if !compares(tokens, at) { r.source() }
+    } else if word == "join" || (word == "straight_join" && (changing || r.frame.list == .Reads)) {
+        // MySQL's `use index for join (..)` names an index.
+        if at >= 1 && word_at(tokens, at - 1) == "for" { return }
+        if changing { r.refused = true }
+        r.source()
+        r.frame.joined = true
+        r.frame.by_join = true
+    } else if word == "using" {
+        if (r.frame.verb == .Delete || r.frame.verb == .Merge) && !r.frame.joined {
+            r.source()
+            r.frame.joined = true
+        }
+    } else if word == "set" && changing {
+        r.frame.set_seen = true
+        r.frame.list = .Over
+    } else if word == "for" {
+        // `for portion of p from a to b` and `for system_time from a to b` put values where tables would be.
+        let next = word_at(tokens, at + 1)
+        let then = word_at(tokens, at + 2)
+        if (next == "portion" && then == "of") || (next == "system_time" && then == "from") { r.refused = true }
+        r.frame.list = .Over
+    } else if word == "with" {
+        // `insert into t with x as (..) select`: the query that is inserted has queries of its own.
+        if r.frame.verb == .Insert && starts_with_at(tokens, at) {
+            r.frame.with = .Name
+            r.frame.list = .Over
+        }
+    } else if among(word, ENDS_LIST) {
+        r.frame.list = .Over
+        // What follows a `union` in the body of a query of a `with` may be that query itself.
+        if word == "union" {
+            let own = r.frame.own.clone()
+            r.declare(own)
+        }
+    }
+}
+
+/// Takes the alias of the table that was read last.
+priv fn Reading.alias(mut r: Reading, written: str) {
+    let alias = alias_of(written)
+    r.frame.aliases.insert(alias.clone(), r.frame.item.clone())
+    let _ = r.aliases.insert(alias.clone())
+    // Before `set` an `update` has but one table, so this is its alias.
+    if r.frame.verb == .Update && !r.frame.set_seen { r.frame.target_aliased = true }
+}
+
+/// `update ignore t`, `update top (5) t`, SQL Server's `update statistics t` and Oracle's `truncate cluster c`.
+/// A table called `statistics` with an alias is read: `set` follows that.
+priv fn Reading.is_other_statement(r: Reading, tokens: [Token], at: u64) -> bool {
+    if r.frame.slot != .Target || r.language != .Sql { return false }
+    let word = tokens[at].folded.clone()
+    let next = word_at(tokens, at + 1)
+    let followed = is_sign(tokens, at + 1, .Open) || (is_word_at(tokens, at + 1) && next != "set" && next != "as")
+    if !followed || (word == "statistics" && word_at(tokens, at + 2) == "set") { return false }
+    (r.frame.verb == .Update && among(word, OTHER_UPDATES)) || (r.frame.verb == .Truncate && word == "cluster")
+}
+
+/// Takes a word or a quoted name, and gives the place after what was read with it.
+priv fn Reading.word(mut r: Reading, tokens: [Token], at: u64) -> u64 {
+    let next = at + 1
+    if r.frame.fresh {
+        r.frame.fresh = false
+        if verb_at(tokens, at, r.language) is .Some(verb) {
+            r.begin(verb)
+            return next
+        }
+        // Tables joined in parentheses.
+        if !r.frame.source || !r.is_name(tokens, at) { return next }
+        r.frame.statement = true
+        r.source()
+    }
+    let word = tokens[at].folded.clone()
+    if !r.frame.statement {
+        if r.frame.grouped && word == "select" { r.frame.statement = true }
+        // The body of a query of a `with` may hold each of its selects in parentheses.
+        if r.frame.grouped && word == "union" {
+            let own = r.frame.own.clone()
+            r.declare(own)
+        }
+        return next
+    }
+    // A word after a dot is a member's name, such as `m.from`, and no keyword.
+    if at >= 1 && is_sign(tokens, at - 1, .Dot) {
+        r.frame.slot = .Closed
+        return next
+    }
+    if r.frame.with == .Name { return r.query_name(tokens, at) }
+    if r.frame.with == .Behind {
+        if verb_at(tokens, at, r.language) is .Some(verb) {
+            if verb != .With && verb != .From { r.begin(verb) }
+        }
+        return next
+    }
+    if r.is_other_statement(tokens, at) {
+        r.refused = true
+        return next
+    }
+    match r.frame.slot {
+        .Source | .Target => {
+            if r.is_modifier(tokens, at) { return next }
+            if r.is_name(tokens, at) { return r.item(tokens, at) }
+            r.frame.slot = .Closed
+        },
+        .Alias => {
+            if word == "as" { return next }
+            r.frame.slot = .Closed
+            if !among(word, NO_ALIAS) {
+                r.alias(tokens[at].written)
+                return next
+            }
+        },
+        .Delete => return r.delete_target(tokens, at),
+        .Insert => {
+            if word == "into" {
+                r.frame.slot = .Target
+            } else if !among(word, INSERT_WORDS) {
+                r.refused = true
+            }
+            return next
+        },
+        .Merge => {
+            if word == "into" {
+                r.frame.slot = .Target
+                return next
+            }
+            // SQL Server's `merge top (5) into t`.
+            if word == "top" && is_sign(tokens, at + 1, .Open) { r.refused = true }
+            r.frame.slot = .Closed
+        },
+        .Closed => {},
+        .Call => {},
+    }
+    r.keyword(tokens, at)
+    next
+}
+
+/// Whether nothing but `;` follows: a second statement is not read.
+priv fn ends_at(tokens: [Token], at: u64) -> bool {
+    for i in at..tokens.len() {
+        if tokens[i].sort != .Semicolon { return false }
+    }
+    true
+}
+
+/// The names that the query `text` reads and writes; none where it is refused, of which nothing more is
+/// said. Refused are a text that does not start as `select`, `with`, `insert`, `update`, `delete`,
+/// `merge`, `truncate` or JPQL's `from` do, a second statement, what [[tokens_of]] cannot follow,
+/// parentheses that do not close, `insert` without `into`, the rare forms (`update` of several tables or with a
+/// modifier, any `delete` but that of one table, `update (..)` and `insert into (..)`), and a text over one of
+/// the bounds.
+pub fn names_of(text: str, language: Language) -> Option<Named> {
+    let all = tokens_of(text, language)?
+    let tokens = all.view_of()
+    // SQL Server's habit of `;with ..`.
+    let start: u64 = 0
+    while is_sign(tokens, start, .Semicolon) { start += 1 }
+    let first = start
+    while is_sign(tokens, first, .Open) { first += 1 }
+    if verb_at(tokens, first, language) is .None { return .None }
+    let r = Reading.new(language)
+    let at = start
+    while at < tokens.len() && !r.refused {
+        match tokens[at].sort {
+            .Word | .Quoted => { at = r.word(tokens, at) },
+            .Open => {
+                r.open("")
+                at += 1
+            },
+            .Close => {
+                r.close()
+                at += 1
+            },
+            .Comma => {
+                r.comma()
+                at += 1
+            },
+            .Semicolon => {
+                if !ends_at(tokens, at) { return .None }
+                break
+            },
+            .Dot | .At | .Other => {
+                r.sign()
+                at += 1
+            },
+        }
+    }
+    if r.around.len() > 0 { return .None }
+    r.finish()
+    if r.refused { return .None }
+    .Some(r.named)
+}

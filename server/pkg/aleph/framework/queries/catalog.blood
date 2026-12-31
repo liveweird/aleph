@@ -1,0 +1,148 @@
+/// Which table a name of a query leads to. A name of SQL is that of a table of the database, whichever
+/// plugin told of the table. A name of JPQL is that of an entity, and leads to the table of its class.
+namespace aleph.framework.queries
+
+/// A kind of this ending is a table, whichever plugin declares it.
+priv const TABLE_KIND: str = ".table"
+
+/// A class that is mapped, as JPQL names it.
+pub struct Entity {
+    /// What the class is called in a query: what `@Entity(name = ..)` says, else the simple name of the
+    /// class. None where the annotation gives a name that is not read.
+    pub name: Option<str>,
+    /// The name of the class with its package, which a query may write instead.
+    pub class: str,
+    /// The element of the class's own table; none where it has none.
+    pub table: Option<u64>,
+}
+
+/// What a name leads to.
+pub enum Found {
+    /// This table.
+    Exact(u64)
+    /// Each of these may be meant: at least one and at most `aleph.core.MAX_CANDIDATES`.
+    Candidates(Vec<u64>)
+    /// More than that fit, so that no one is told.
+    TooMany
+    /// An entity has the name, or may have it, and no table of its own.
+    Tableless
+    /// Nothing has the name.
+    Unknown
+}
+
+/// The classes that one name of JPQL can mean.
+priv struct Classes {
+    count: u64,
+    /// The tables of those that have one, one more than can be told at most.
+    tables: Vec<u64>,
+}
+
+pub struct Catalog {
+    /// The tables by their names as they are.
+    priv exact: std.BTreeMap<str, Vec<u64>>,
+    /// The tables by [[loose]] names.
+    priv loosely: std.BTreeMap<str, Vec<u64>>,
+    priv entities: std.BTreeMap<str, Classes>,
+    priv classes: std.BTreeMap<str, Classes>,
+    /// The simple names of the classes whose entity name is not read.
+    priv unread: std.BTreeSet<str>,
+}
+
+/// The last part of a name.
+priv fn last_part(name: str) -> str {
+    let bytes: [u8] = name
+    let start: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] == '.' { start = i + 1 }
+    }
+    std.text.from_utf8_lossy(bytes[start..bytes.len()])
+}
+
+/// A name without its schema, without `_` and in lower case: what a naming strategy or a search path
+/// may have made of it, or of what it was made.
+priv fn loose(name: str) -> str {
+    let bytes: [u8] = folded(last_part(name))
+    let out: Vec<u8> = []
+    for b in bytes {
+        if b != '_' { out.push(b) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Adds a table under a name, up to one more than can be told.
+priv fn put(mut into: std.BTreeMap<str, Vec<u64>>, name: str, table: u64) {
+    let held = into.remove(name) ?? []
+    if held.len() <= aleph.core.MAX_CANDIDATES { held.push(table) }
+    into.insert(name.clone(), held)
+}
+
+priv fn put_class(mut into: std.BTreeMap<str, Classes>, name: str, table: Option<u64>) {
+    let held = into.remove(name) ?? Classes { count: 0, tables: [] }
+    held.count = held.count.saturating_add(1)
+    if table is .Some(one) {
+        if held.tables.len() <= aleph.core.MAX_CANDIDATES && !held.tables.contains(one) { held.tables.push(one) }
+    }
+    into.insert(name.clone(), held)
+}
+
+/// The catalog of the elements of a repository, in the order of their numbers, and of its mapped
+/// classes.
+pub fn Catalog.new(elements: [aleph.core.Element], entities: [Entity]) -> Catalog {
+    let c = Catalog {
+        exact: std.BTreeMap.new(), loosely: std.BTreeMap.new(), entities: std.BTreeMap.new(),
+        classes: std.BTreeMap.new(), unread: std.BTreeSet.new(),
+    }
+    for i in 0..elements.len() {
+        if !elements[i].kind.ends_with(TABLE_KIND) { continue }
+        put(mut c.exact, elements[i].name, i)
+        let name = loose(elements[i].name)
+        if name != "" { put(mut c.loosely, name, i) }
+    }
+    for entity in entities {
+        put_class(mut c.classes, entity.class, entity.table)
+        if entity.name is .Some(name) {
+            put_class(mut c.entities, name, entity.table)
+        } else {
+            let _ = c.unread.insert(last_part(entity.class))
+        }
+    }
+    c
+}
+
+/// What several tables, or one that is in doubt, are told as.
+priv fn candidates(move tables: Vec<u64>) -> Found {
+    if tables.len() > aleph.core.MAX_CANDIDATES { .TooMany } else { .Candidates(tables) }
+}
+
+/// An entity's name is taken as written, its case included.
+priv fn Catalog.entity(c: Catalog, name: str) -> Found {
+    let held = if name.contains(".") { c.classes.get_cloned(name) } else { c.entities.get_cloned(name) }
+    let .Some(classes) = held else {
+        return if c.unread.contains(name) { .Tableless } else { .Unknown }
+    }
+    if classes.tables.len() == 0 { return .Tableless }
+    // Beside a second class of the name the one with a table is not certainly meant.
+    if classes.count == 1 { return .Exact(classes.tables[0]) }
+    candidates(move classes.tables.clone())
+}
+
+/// A table with the very name is meant; else any with the same name but for schema, case and `_`.
+priv fn Catalog.sql_table(c: Catalog, name: str) -> Found {
+    if c.exact.get_cloned(name) is .Some(tables) {
+        if tables.len() == 1 { return .Exact(tables[0]) }
+        return candidates(move tables)
+    }
+    let key = loose(name)
+    match c.loosely.get_cloned(key) {
+        .Some(tables) => candidates(move tables),
+        .None => .Unknown,
+    }
+}
+
+/// What a name that [[names_of]] gave for a query of this language leads to.
+pub fn Catalog.find(c: Catalog, name: str, language: Language) -> Found {
+    match language {
+        .Jpql => c.entity(name),
+        .Sql => c.sql_table(name),
+    }
+}

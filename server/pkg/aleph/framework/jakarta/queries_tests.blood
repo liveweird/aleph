@@ -1,0 +1,72 @@
+namespace aleph.framework.jakarta
+
+priv fn class_element(qualified_name: str) -> aleph.core.Element {
+    aleph.core.Element {
+        kind: "java.class", name: qualified_name.clone(), qualified_name: qualified_name.clone(),
+        key: qualified_name.clone(), detail: "", modifiers: [], parent: .None, file: .None, line_start: 1,
+        line_end: 9, properties: aleph.core.Properties {}, origin: .Written, is_test: false, evidence: "",
+    }
+}
+
+priv fn table_in(holder: u64, evidence: str) -> aleph.core.Element {
+    let out = class_element("t")
+    out.kind = TABLE.clone()
+    out.parent = .Some(holder)
+    out.evidence = evidence.clone()
+    out
+}
+
+test "an entity's table is the primary one of its class, never a secondary one" {
+    let elements: Vec<aleph.core.Element> = [
+        class_element("p.A"), table_in(0, SECONDARY), table_in(0, "@Entity, @Table"), class_element("p.B"),
+        table_in(3, SECONDARY),
+    ]
+    let called: Vec<aleph.core.Called> = [
+        aleph.core.Called { element: 0, kind: TABLE.clone(), name: .Some("A") },
+        aleph.core.Called { element: 3, kind: TABLE.clone(), name: .None },
+        // What another framework calls a class, and what no element has.
+        aleph.core.Called { element: 0, kind: "other.table", name: .Some("Z") },
+        aleph.core.Called { element: 99, kind: TABLE.clone(), name: .Some("Gone") },
+    ]
+    let found = entities(elements.view_of(), called.view_of())
+    assert found.len() == 2
+    assert found[0].name == .Some("A") && found[0].class == "p.A" && found[0].table == .Some(2)
+    assert found[1].name is .None && found[1].class == "p.B" && found[1].table is .None
+}
+
+test "each entity is called by the name its annotation gives, else its own, and a constant leaves it unread" {
+    let facts = aleph.core.FileFacts {
+        path: "A.java", file_kind: "java.file", declared_namespace: "p", imports: [], declarations: [], lines: 9,
+        origin: .Written, status: .Parsed,
+    }
+    let given: Vec<(str, Vec<aleph.core.AnnotationValue>)> = [
+        ("Plain", []),
+        ("Renamed", [aleph.core.AnnotationValue { name: "name", items: [.Text("Client")] }]),
+        ("Constant", [aleph.core.AnnotationValue { name: "name", items: [.Name("Names.ONE")] }]),
+        ("Wrong", [aleph.core.AnnotationValue { name: "name", items: [.Text("two words")] }]),
+    ]
+    for i in 0..given.len() {
+        let (class, values) = given[i]
+        facts.declarations.push(aleph.core.Declaration {
+            kind: "java.class", name: class.clone(), parent: .None, line_start: 1, line_end: 9, modifiers: [],
+            origin: .Written, properties: aleph.core.Properties {}, signature: aleph.core.Signature.none(),
+        })
+        facts.types.push(aleph.core.TypeRef {
+            sort: .Named, name: ["Entity"], arguments: [], receiver: .None, result: .None, scope: 0,
+        })
+        facts.references.push(aleph.core.Reference {
+            kind: "java.annotated_with", type_kind: "java.annotated_with", value_kind: "java.reads", source: .Some(i),
+            name: "Entity", use_as: .Type, term: .None, type_ref: .Some(i), scope: .None, import: .None, line: i + 1,
+        })
+        facts.annotations.push(aleph.core.Annotation { reference: i, values: values.clone() })
+    }
+    let leads: Vec<aleph.core.Lead> = []
+    entity_leads(facts, aleph.framework.facts.Marks.of(facts), mut leads)
+    let called: Vec<str> = []
+    for lead in leads {
+        assert lead.kind == TABLE && lead.name == "" && lead.evidence == "@Entity" && lead.needs.len() == 1
+        let name = if lead.called is .Some(.Text(text)) { text.clone() } else { "unread" }
+        called.push("${lead.declaration} $name")
+    }
+    assert called == ["0 Plain", "1 Client", "2 unread", "3 unread"]
+}

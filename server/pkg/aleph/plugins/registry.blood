@@ -8,6 +8,7 @@ pub fn all() -> Vec<aleph.core.Plugin> {
         aleph.lang.jvm.manifest(), aleph.lang.ecma.manifest(), aleph.lang.java.manifest(), aleph.lang.kotlin.manifest(),
         aleph.lang.typescript.manifest(), aleph.lang.appsettings.manifest(), aleph.framework.spring.manifest(),
         aleph.framework.microprofile.manifest(), aleph.framework.jakarta.manifest(), aleph.framework.exposed.manifest(),
+        aleph.framework.jdbc.manifest(),
     ]
 }
 
@@ -18,13 +19,14 @@ priv enum Language { Java, Kotlin, TypeScript, AppSettings }
 
 /// The frameworks there is code for, in the same way.
 @derive(Eq, Show, Copy)
-priv enum Framework { Spring, MicroProfile, Jakarta, Exposed }
+priv enum Framework { Spring, MicroProfile, Jakarta, Exposed, Jdbc }
 
 priv fn framework_of(id: str) -> Option<Framework> {
     if id == "spring" { return .Some(.Spring) }
     if id == "microprofile" { return .Some(.MicroProfile) }
     if id == "jakarta" { return .Some(.Jakarta) }
     if id == "exposed" { return .Some(.Exposed) }
+    if id == "jdbc" { return .Some(.Jdbc) }
     .None
 }
 
@@ -82,6 +84,13 @@ pub struct Shipped {
     priv jakarta_tables: aleph.framework.jakarta.Tables,
     priv exposed: aleph.framework.exposed.Exposed,
     priv exposed_statements: aleph.framework.exposed.Statements,
+    priv spring_queries: aleph.framework.spring.Queries,
+    priv jakarta_queries: aleph.framework.queries.Runs,
+    priv jdbc_queries: aleph.framework.queries.Runs,
+    /// The tables of the revision and the mapped classes, which every query is looked up in.
+    priv catalog: aleph.framework.queries.Catalog,
+    /// What the frameworks ask the readers to tell.
+    priv asks: aleph.core.TextAsks,
     /// The package files, from putting the files together until their names are resolved.
     priv package_files: Vec<aleph.lang.ecma.PackageFile>,
     /// The folders whose configuration may change what the build writes, for the same time.
@@ -91,7 +100,7 @@ pub struct Shipped {
 pub fn Shipped.new() -> Shipped {
     Shipped {
         java: [], kotlin: [], typescript: std.BTreeMap.new(), appsettings: std.BTreeMap.new(), jvm: [], ecma: [], package_files: [],
-        unsettled: [], spring: aleph.framework.spring.Spring.new(),
+        unsettled: [], spring: aleph.framework.spring.Spring.new(), asks: aleph.core.TextAsks.of(all().view_of()),
         microprofile: aleph.framework.microprofile.MicroProfile.new(),
         spring_wiring: aleph.framework.wiring.Wiring.new(aleph.framework.spring.INJECTS, aleph.framework.spring.injection()),
         jakarta_wiring: aleph.framework.wiring.Wiring.new(aleph.framework.jakarta.INJECTS, aleph.framework.jakarta.injection()),
@@ -100,6 +109,10 @@ pub fn Shipped.new() -> Shipped {
         exposed_statements: aleph.framework.exposed.Statements.new(
             aleph.framework.exposed.READS, aleph.framework.exposed.WRITES,
         ),
+        spring_queries: aleph.framework.spring.Queries.new(aleph.framework.spring.READS, aleph.framework.spring.WRITES),
+        jakarta_queries: aleph.framework.jakarta.query_runs(),
+        jdbc_queries: aleph.framework.jdbc.query_runs(),
+        catalog: aleph.framework.queries.Catalog.new([], []),
     }
 }
 
@@ -184,7 +197,7 @@ impl Toolbox for Shipped {
                     },
                 }
                 t.java.clear()
-                t.java.push(symbols)
+                t.java.push(symbols.asking(t.asks.clone()))
             },
             .Kotlin => {
                 let symbols = try { aleph.lang.kotlin.Symbols.new(grammar)? } catch {
@@ -193,7 +206,7 @@ impl Toolbox for Shipped {
                     },
                 }
                 t.kotlin.clear()
-                t.kotlin.push(symbols)
+                t.kotlin.push(symbols.asking(t.asks.clone()))
             },
             .TypeScript => {
                 let symbols = try { aleph.lang.typescript.Symbols.new(grammar)? } catch {
@@ -260,9 +273,10 @@ impl Toolbox for Shipped {
                 .Jakarta => if annotated {
                     aleph.framework.jakarta.endpoint_leads(facts, marks, mut out)
                     aleph.framework.jakarta.table_leads(facts, marks, mut out)
+                    aleph.framework.jakarta.entity_leads(facts, marks, mut out)
                 },
                 .Exposed => aleph.framework.exposed.table_leads(facts, mut out),
-                .MicroProfile => {},
+                .MicroProfile | .Jdbc => {},
             }
         }
         out
@@ -277,7 +291,7 @@ impl Toolbox for Shipped {
             match known {
                 .Spring => aleph.framework.wiring.offers_of(facts, marks, aleph.framework.spring.injection(), mut out),
                 .Jakarta => aleph.framework.wiring.offers_of(facts, marks, aleph.framework.jakarta.injection(), mut out),
-                .MicroProfile | .Exposed => {},
+                .MicroProfile | .Exposed | .Jdbc => {},
             }
         }
         aleph.framework.wiring.rivals_of(facts, mut out)
@@ -393,23 +407,29 @@ impl Toolbox for Shipped {
         }
     }
 
-    fn prepare(mut t: Self, elements: [aleph.core.Element], offered: [aleph.core.Offered]) {
+    fn prepare(
+        mut t: Self, elements: [aleph.core.Element], offered: [aleph.core.Offered], called: [aleph.core.Called],
+    ) {
+        t.catalog = aleph.framework.queries.Catalog.new(elements, aleph.framework.jakarta.entities(elements, called))
         for p in all() {
             let .Some(known) = framework_of(p.id) else { continue }
             match known {
                 .Spring => {
                     t.spring.prepare(all(), elements)
                     t.spring_wiring.prepare(all(), elements, offered)
+                    t.spring_queries.prepare(elements)
                 },
                 .MicroProfile => t.microprofile.prepare(all(), elements),
                 .Jakarta => {
                     t.jakarta_wiring.prepare(all(), elements, offered)
                     t.jakarta_tables.prepare(elements)
+                    t.jakarta_queries.prepare()
                 },
                 .Exposed => {
                     t.exposed.prepare(elements)
                     t.exposed_statements.prepare(elements)
                 },
+                .Jdbc => t.jdbc_queries.prepare(),
             }
         }
     }
@@ -425,16 +445,19 @@ impl Toolbox for Shipped {
                 .Spring => {
                     t.spring.derive(facts, file, declarations, resolved, added, first, mut out)
                     t.spring_wiring.derive(facts, declarations, resolved, added, first, mut out)
+                    t.spring_queries.derive(t.catalog, facts, file, declarations, resolved, added, first, mut out)
                 },
                 .MicroProfile => t.microprofile.derive(facts, file, declarations, resolved, added, first, mut out),
                 .Jakarta => {
                     t.jakarta_wiring.derive(facts, declarations, resolved, added, first, mut out)
                     t.jakarta_tables.derive(facts, declarations, resolved, added, first, mut out)
+                    t.jakarta_queries.derive(t.catalog, facts, file, declarations, resolved, added, first, [], mut out)
                 },
                 .Exposed => {
                     t.exposed.derive(facts, file, declarations, resolved, added, first, mut out)
                     t.exposed_statements.derive(t.exposed, facts, file, declarations, resolved, added, first, mut out)
                 },
+                .Jdbc => t.jdbc_queries.derive(t.catalog, facts, file, declarations, resolved, added, first, [], mut out),
             }
         }
         out

@@ -1,0 +1,250 @@
+/// The queries that samples of Java and Kotlin give to Jakarta Persistence, to Spring and to plain JDBC,
+/// from the parsers' streams to the rows: the shipped readers, the JVM platform and the frameworks.
+namespace aleph.plugins
+
+/// What the frameworks derived of the queries of some files.
+priv struct Queried {
+    /// `holder -> table kind certainty note`.
+    rows: Vec<str>,
+    /// `holder name kind` of what a query names and no table has.
+    missing: Vec<str>,
+    /// How often a query named what no one table can be told of.
+    untold: u64,
+    /// The elements whose fan numbers the rows of queries changed, by their names.
+    moved: Vec<str>,
+}
+
+priv fn is_query_row(kind: str) -> bool {
+    (kind.ends_with(".reads_table") || kind.ends_with(".writes_table")) && !kind.starts_with("exposed.")
+}
+
+/// The rows of the queries of some files, sorted, with everything checked as the worker checks it, and
+/// with the sums taken with those rows and without them.
+priv fn queries_of(move files: Vec<Outlined>) -> Queried {
+    let tools = Shipped.new()
+    let outlined: Vec<Outlined> = []
+    for one in files {
+        assert aleph.core.check_file(all(), one.facts) == []
+        outlined.push(Outlined { language: one.language.clone(), facts: aleph.core.outline(one.facts.clone()), leads: tools.leads(one.facts) })
+    }
+    let (joined, assembly) = join(mut tools, [], ["app/build.gradle.kts"], move outlined)
+    let elements = assembly.elements.clone()
+    tools.prepare(elements.view_of(), joined.offered.view_of(), joined.called.view_of())
+    let checker = aleph.core.Checker.new(all())
+    checker.add(elements.view_of())
+    let with = aleph.core.Rollup.new(all(), elements.clone())
+    let without = aleph.core.Rollup.new(all(), elements.clone())
+    let out = Queried { rows: [], missing: [], untold: 0, moved: [] }
+    for i in 0..files.len() {
+        let place = assembly.files[i].file ?? 0
+        let declarations = assembly.files[i].declarations.view_of()
+        let linked = joined.resolve(mut tools, i, files[i].facts)
+        checker.add(linked.added.view_of())
+        with.add_elements(linked.added.view_of())
+        without.add_elements(linked.added.view_of())
+        let first = elements.len()
+        for e in linked.added { elements.push(e.clone()) }
+        let derived = tools.derive(files[i].facts, place, declarations, linked.resolution, linked.added.view_of(), first)
+        assert checker.dependencies(derived.dependencies) == []
+        assert derived.cut_statements == 0
+        out.untold += derived.untold_names
+        let other_rows = aleph.core.dependencies(files[i].facts, place, declarations, linked.resolution)
+        let all_rows = other_rows.clone()
+        for row in derived.dependencies {
+            all_rows.push(row.clone())
+            if !is_query_row(row.kind) { other_rows.push(row.clone()) }
+        }
+        assert with.add_dependencies(all_rows.view_of()) == []
+        assert without.add_dependencies(other_rows.view_of()) == []
+        with.add_references(files[i].facts, place, declarations)
+        without.add_references(files[i].facts, place, declarations)
+        for row in derived.dependencies {
+            if !is_query_row(row.kind) { continue }
+            assert elements[row.target].kind.ends_with(".table")
+            assert aleph.core.names_only(row.note) && !row.note.contains("CANARY")
+            let certainty = "${row.certainty}".replace("Certainty.", "")
+            out.rows.push("${elements[row.source].name} -> ${elements[row.target].name} ${row.kind} $certainty ${row.note}")
+        }
+        for row in derived.unresolved {
+            if !is_query_row(row.kind) { continue }
+            assert !row.name.contains("CANARY") && row.reason == .NotFound
+            out.missing.push("${elements[row.source].name} ${row.name} ${row.kind}")
+        }
+    }
+    let with_done = with.finish()
+    let without_done = without.finish()
+    for i in 0..with_done.weights.len() {
+        if with_done.weights[i].fan_in != without_done.weights[i].fan_in
+            || with_done.weights[i].fan_out != without_done.weights[i].fan_out { out.moved.push(elements[i].name.clone()) }
+    }
+    out.moved.sort()
+    out.rows.sort()
+    out.missing.sort()
+    out
+}
+
+priv fn java_query(mut tools: Shipped, file: str) -> Outlined needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    jvm_file(mut tools, "java", "$file.java", "app/src/main/java/shop/$file.java")?
+}
+
+priv fn kotlin_query(mut tools: Shipped, file: str) -> Outlined needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    jvm_file(mut tools, "kotlin", "$file.kt", "app/src/main/kotlin/shop/$file.kt")?
+}
+
+/// The mapped classes and one sample that queries them, in the order given.
+priv fn java_queries(mut tools: Shipped, sample: str, queried_first: bool) -> Vec<Outlined> needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let names: Vec<str> = if queried_first {
+        [sample.clone(), "queries_entities", "queries_twins"]
+    } else {
+        ["queries_entities", "queries_twins", sample.clone()]
+    }
+    let out: Vec<Outlined> = []
+    for name in names { out.push(java_query(mut tools, name)?) }
+    out
+}
+
+test "an EntityManager's queries read and write the tables of their entities, and of their names in SQL" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        // The classes are known whether their files are read before the queries or after.
+        for queried_first in [false, true] {
+            let found = queries_of(java_queries(mut tools, "queries_jakarta", queried_first)?)
+            assert found.rows == sorted([
+                "all -> orders jakarta.reads_table Exact createQuery()",
+                // The entity by the name that its annotation gives it, and by its full name.
+                "byEntityName -> sales.clients jakarta.reads_table Exact createQuery()",
+                "qualified -> Invoice jakarta.reads_table Exact createQuery()",
+                // A text block: what only the case tells apart is likely.
+                "block -> order_lines jakarta.reads_table Exact createNativeQuery()",
+                "block -> orders jakarta.reads_table Candidate createNativeQuery()",
+                // Two literals put together.
+                "copy -> orders jakarta.writes_table Exact createNativeQuery()",
+                "change -> orders jakarta.writes_table Exact createQuery()",
+                // One row for both queries of the method.
+                "twice -> orders jakarta.reads_table Exact createQuery(), createNativeQuery()",
+                // Two classes of one simple name.
+                "twins -> server_config jakarta.reads_table Candidate createQuery()",
+                "twins -> portal_server_config jakarta.reads_table Candidate createQuery()",
+                // The schema as the annotation writes it, and without it.
+                "schema -> sales.clients jakarta.reads_table Exact createNativeQuery()",
+                "noSchema -> sales.clients jakarta.reads_table Candidate createNativeQuery()",
+                "secondary -> stock_detail jakarta.reads_table Exact createNativeQuery()",
+                "lambda -> order_lines jakarta.writes_table Exact createNativeQuery()",
+                // `javax.persistence` too.
+                "legacy -> animals jakarta.reads_table Exact createNativeQuery()",
+            ])
+            assert found.missing == ["copy staging_orders jakarta.reads_table"]
+            // `Dog` shares the table of `Animal`, and what `Parcel` is called is not read.
+            assert found.untold == 2
+            // No code of a method names the classes, so the class of the queries and each of them are
+            // counterparts by these rows alone. A method counts no table, which a framework made.
+            assert found.moved.contains("EntityQueries") && found.moved.contains("Order")
+            assert !found.moved.contains("all") && !found.moved.contains("orders")
+        }
+    }
+}
+
+test "the queries of @Query and of Spring's JDBC types read and write the tables they name" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let found = queries_of(java_queries(mut tools, "queries_spring", false)?)
+        assert found.rows == sorted([
+            "byNote -> orders spring.reads_table Exact @Query",
+            "withLines -> orders spring.reads_table Exact @Query",
+            "withLines -> order_lines spring.reads_table Exact @Query",
+            "rename -> sales.clients spring.writes_table Exact @Query",
+            "read -> orders spring.reads_table Exact query()",
+            // `Invoice` was not renamed, so SQL's `invoice` is it only by its case.
+            "read -> Invoice spring.reads_table Candidate queryForObject()",
+            "read -> order_lines spring.reads_table Exact queryForList()",
+            "read -> sales.clients spring.reads_table Exact queryForMap()",
+            "read -> stock spring.reads_table Exact queryForStream()",
+            "read -> animals spring.reads_table Exact sql()",
+            "write -> orders spring.writes_table Exact update()",
+            "write -> order_lines spring.writes_table Exact batchUpdate()",
+        ])
+        // `nativeQuery` and a text that are constants, and a count query, name nothing.
+        assert found.missing == sorted(["unmapped coverage_state spring.reads_table", "write staging_orders spring.writes_table"])
+        assert found.untold == 0
+    }
+}
+
+test "the SQL of a connection and of a statement reads and writes the tables it names, Exposed's too" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let files: Vec<Outlined> = java_queries(mut tools, "queries_jdbc", false)?
+        files.push(kotlin_query(mut tools, "queries_exposed")?)
+        let found = queries_of(move files)
+        assert found.rows == sorted([
+            "prepare -> orders jdbc.reads_table Exact prepareStatement()",
+            "prepare -> stock jdbc.writes_table Exact prepareStatement()",
+            "run -> order_lines jdbc.writes_table Exact execute()",
+            "run -> stock jdbc.writes_table Exact executeUpdate(), executeLargeUpdate()",
+            "run -> orders jdbc.reads_table Exact executeUpdate()",
+            "run -> animals jdbc.writes_table Exact addBatch()",
+            "exposed -> ledger jdbc.reads_table Exact executeQuery()",
+        ])
+        // What `createStatement` gives is not known, so `chained` says nothing.
+        assert found.missing == sorted(["run coverage_state jdbc.reads_table", "run incoming jdbc.reads_table"])
+        assert found.untold == 0
+    }
+}
+
+test "a type that may be another one makes the rows of its calls likely" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let found = queries_of(java_queries(mut tools, "queries_wildcard", false)?)
+        // Under `import java.sql.*` neither type is certainly the one of `java.sql`.
+        assert found.rows == sorted([
+            "run -> orders jdbc.reads_table Candidate prepareStatement()",
+            "run -> stock jdbc.writes_table Candidate execute()",
+        ])
+    }
+}
+
+test "what is named as these are and is the program's own reads nothing" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let found = queries_of(java_queries(mut tools, "queries_own", false)?)
+        assert found.rows == [] && found.missing == [] && found.untold == 0
+    }
+}
+
+test "the queries of Kotlin are read as those of Java are, and lead to the classes of both" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let files: Vec<Outlined> = [kotlin_query(mut tools, "queries")?, java_query(mut tools, "queries_entities")?]
+        let found = queries_of(move files)
+        assert found.rows == sorted([
+            "all -> k_orders spring.reads_table Exact @Query",
+            "native -> k_orders spring.reads_table Exact @Query",
+            "native -> k_clients spring.reads_table Exact @Query",
+            "entities -> k_clients jakarta.reads_table Exact createQuery()",
+            // An entity of Java.
+            "entities -> orders jakarta.reads_table Exact createQuery()",
+            "entities -> k_orders jakarta.reads_table Exact createNativeQuery()",
+            "entities -> k_clients jakarta.writes_table Exact createNativeQuery()",
+            "templates -> k_orders spring.writes_table Exact update()",
+            "connections -> k_orders jdbc.writes_table Exact prepareStatement()",
+            "statements -> k_orders jdbc.reads_table Exact executeQuery()",
+        ])
+        assert found.missing == ["templates k_missing spring.reads_table"]
+        assert found.untold == 0
+    }
+}
+
+test "with no table at all, every name of a query is listed where no table has it" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let found = queries_of([java_query(mut tools, "queries_jdbc")?])
+        assert found.rows == [] && found.untold == 0
+        assert found.missing.contains("prepare orders jdbc.reads_table")
+        assert found.missing.contains("prepare stock jdbc.writes_table")
+    }
+}
