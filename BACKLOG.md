@@ -89,11 +89,15 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Follow endpoints that are not written on a class of their own:** handlers of interfaces and abstract classes
   that a class takes over, and annotations of the program that carry a mapping.
 - [new] **Follow more ways to write an endpoint's path with a constant:** a Kotlin template (`"$BASE/x"`) and a constant
-  imported under another name. None of the ten test projects needs it.
+  imported under another name. The sign-in routes of Flow need the first.
 - [new] **Put in front of an endpoint what goes before every path:** `server.servlet.context-path`, `@ApplicationPath`,
-  `quarkus.rest.path`. The first is a setting's value, which is never stored, so it needs the owner's word.
-- [todo] **Read routes that code puts together:** Ktor's `routing { get("/x") }`, which needs constant arguments of calls,
-  Spring's `RouterFunction` and Quarkus' `@Route`. Also `@MessageMapping` and GraphQL.
+  `quarkus.rest.path`, `ktor.deployment.rootPath`. The first is a setting's value, which is never
+  stored, so it needs the owner's word.
+- [new] **Read the routes of Spring's `RouterFunction`, Quarkus' `@Route`, `@MessageMapping` and GraphQL.** The routes of
+  Ktor are read. None of the owner's projects needs these.
+- [new] **Show what Ktor serves without a handler of the program:** `staticFiles`, `singlePageApplication`, `swaggerUI`,
+  `webSocket` and `sse`.
+- [new] **Say what protects an endpoint of Ktor:** the names that `authenticate` and `rateLimit` around it are given.
 - [new] **Read the requests a program sends** (`@FeignClient`, `@RegisterRestClient`, Spring's `@HttpExchange`), and join
   them to the endpoints of another module that serve them.
 - [todo] **Show the endpoints of a repository on a page of their own**, as a tree of paths with what each leads to.
@@ -144,8 +148,6 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
   test looks through every table that these are read from, and no test runs the worker and the API together otherwise.
 - [new] **Show that reads of settings were cut.** A framework that stops at a bound leaves a count in the revision
   (`notes`, `SETTINGS_READS_CUT`) that the API does not serve.
-- [new] **Add Ktor as a framework plugin.** The types behind `attributes[Key]` and the handlers are known from the library
-  data, but a route is still not an element, so nothing says which code serves which method and path.
 - [new] **Check the library data against the versions a repository declares.** It is read from one current version of each
   library, and for Ktor also from 2.x (`tools/library-data/pins.txt`). Another one can add a member equal to a name of the
   repository, which is then named as certain.

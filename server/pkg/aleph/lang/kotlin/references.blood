@@ -104,6 +104,8 @@ priv struct Build {
     /// are asked for.
     passed: Vec<aleph.core.Passed>,
     asked: u64,
+    /// How far down the calls that are followed reach.
+    spans: Vec<aleph.core.Span>,
     /// The places that name a constant and are told nothing, what they would have putting together being
     /// past its bound.
     refused: u64,
@@ -177,7 +179,7 @@ priv struct Build {
 priv fn empty_build(nodes: u64, declarations: u64) -> Build {
     let b = Build {
         types: [], terms: [], scopes: [], shapes: [], references: [], handed: [], given: [], told: std.BTreeMap.new(),
-        parameters: std.BTreeMap.new(), passed: [], literals: [], given_to: std.BTreeMap.new(), annotation: (0, 0), asked: 0, refused: 0, asked_aliases: std.BTreeSet.new(), followed_aliases: std.BTreeMap.new(),
+        parameters: std.BTreeMap.new(), passed: [], spans: [], literals: [], given_to: std.BTreeMap.new(), annotation: (0, 0), asked: 0, refused: 0, asked_aliases: std.BTreeSet.new(), followed_aliases: std.BTreeMap.new(),
         by_local: [], written: std.BTreeSet.new(), reference_of: [], named_places: [], fields: [], captured: [],
         capturing: std.BTreeSet.new(), class_floor: 0, unheld: false, loose: 0, term_of: [], type_of: [], taken: [],
         lambdas: std.BTreeMap.new(), lambda_names: std.BTreeMap.new(), results: std.BTreeMap.new(), locals: [], bound: std.BTreeMap.new(), type_names: [],
@@ -880,6 +882,7 @@ pub fn read_references(unit: Unit, nodes: std.BTreeMap<u64, u64>, mut facts: ale
     facts.handed = std.mem.take(mut b.handed)
     facts.annotations = std.mem.take(mut b.given)
     facts.passed = std.mem.take(mut b.passed)
+    facts.spans = std.mem.take(mut b.spans)
     // What is asked past the bound is counted on, and is that much over it.
     facts.untold_texts = b.asked.saturating_sub(aleph.core.MAX_ASKED_PER_FILE) + b.refused
 }
@@ -1822,14 +1825,18 @@ priv fn leave_call(unit: Unit, node: u64, ctx: ReferenceContext, mut b: Build) {
 }
 
 /// `refer_call` for the call at `node`, and where a framework asked for the name, what the call is given
-/// first: its text, the term or the class that tells its type, or both. A first argument that is passed by name
-/// or spread may be another parameter's, and is not read.
+/// first: its text, the term or the class that tells its type, or both, and the line that a followed call ends
+/// on. A first argument that is passed by name or spread may be another parameter's, and is not read.
 priv fn refer_invocation(
     unit: Unit, mut b: Build, node: u64, callee: u64, ctx: ReferenceContext, name: str, term: u64,
 ) {
     let reference = b.references.len()
     refer_call(unit, mut b, callee, ctx, name, term)
     if b.references.len() == reference { return }
+    // Told before what is passed is looked at: a call with nothing in its parentheses ends somewhere too.
+    if unit.asks.spanned.contains(name) && b.spans.len() < aleph.core.MAX_SPANS {
+        b.spans.push(aleph.core.Span { reference, line_end: unit.last_line(node) })
+    }
     let texted = unit.asks.calls.contains(name)
     let typed = unit.asks.typed.contains(name)
     if !texted && !typed { return }
@@ -2034,9 +2041,10 @@ priv fn constant_fields(
 /// Reads the constants of the file that what is asked for names, those of the names in `elsewhere`, and those that
 /// these name in turn, and tells each place that names one by the references that read its names. Which
 /// constant a name means is not settled here: the name only decides what is copied. No text is copied of any
-/// other constant. A followed value (`TextAsks.followed`) is told by its references also where the file
-/// declares none of its names: what they mean may be in another file. A file that is read for what is followed
-/// has only its `const val`s copied, as only those may stand in what an annotation is given.
+/// other constant. A followed value (`TextAsks.followed`), and what a followed call is given first
+/// (`TextAsks.spanned`), is told by its references also where the file declares none of its names: what they
+/// mean may be in another file. A file that is read for what is followed has only its `const val`s copied, as
+/// only those may stand in what an annotation is given.
 ///
 /// Each constant that is told spends one text of the file, and so does each place that is given a text or a
 /// further copy of what another place is given. Each value is walked once, each name sought once. The first
@@ -2050,7 +2058,7 @@ priv fn fill_constants(
     // Past an object that is no declaration, as in a script, what a name means is not followed.
     if (b.named_places.len() == 0 && elsewhere.len() == 0) || b.unheld { return [] }
     // A file that is read for what is followed is asked for nothing else, so each of its places is followed.
-    let follows = unit.asks.followed.len() > 0
+    let follows = unit.asks.followed.len() > 0 || unit.asks.spanned.len() > 0
     // By node: the names that a place reads. Many calls may pass one local, and its value is walked once.
     let at_node: std.BTreeMap<u64, Vec<str>> = std.BTreeMap.new()
     let sought: std.BTreeSet<str> = std.BTreeSet.new()

@@ -116,3 +116,86 @@ test "texts that are joined without end are refused once" {
         assert written_texts(unit, [(50_000, .None)], std.BTreeMap.new(), mut untold) == []
     }
 }
+
+/// What a framework that follows calls asks of a file that is read again.
+priv fn call_asks() -> aleph.core.TextAsks {
+    let names = ["get", "post", "route"]
+    let calls: Vec<str> = []
+    let spanned: Vec<str> = []
+    for name in names {
+        calls.push(name.clone())
+        spanned.push(name.clone())
+    }
+    aleph.core.TextAsks { calls, annotations: [], spanned }
+}
+
+/// `first-last name`, one row for each call whose end is told, in their order.
+priv fn span_rows(facts: aleph.core.FileFacts) -> Vec<str> {
+    let out: Vec<str> = []
+    for span in facts.spans {
+        let r = facts.references[span.reference].clone()
+        out.push("${r.line}-${span.line_end} ${r.name}")
+    }
+    out
+}
+
+test "of a call that is followed the line it ends on is told, whatever stands in its parentheses" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("followed_calls", call_asks())?
+        assert facts.status == .Parsed && findings(facts) == []
+        // Inner calls before the one around them, as their references are.
+        assert span_rows(facts) == [
+            "23-25 get", "26-28 get", "29-29 get", "30-30 post", "31-33 get", "34-34 post", "35-35 post",
+            "36-36 post", "37-37 post", "38-38 post", "39-39 post", "40-40 get", "42-42 get", "22-43 route",
+            "45-45 get", "47-49 get",
+        ]
+        for i in 1..facts.spans.len() { assert facts.spans[i - 1].reference < facts.spans[i].reference }
+    }
+}
+
+test "the names that a followed call is given first are told by their references, whether the file declares them" {
+    provide { std.sys.SystemFs } {
+        let facts = asked_sample("followed_calls", call_asks())?
+        // A call with nothing in its parentheses is not told of.
+        assert passed_rows(facts) == [
+            "shop get '/plain'", "shop get <#ITEMS>", "shop post <#BASE '/x'>", "shop post <#ORDERS>",
+            // A parameter reads by no reference, one passed by name is another parameter's, and a template and a
+            // call are not read.
+            "shop post path", "shop post ?", "shop post ?", "shop post ?", "shop get <#LOOSE>", "shop get '/local'",
+            "shop route '/api'", "shop get '/elsewhere'", "shop get 'CANARY_key'",
+        ]
+        // Of the constants of the file only a `const val` is copied.
+        assert constant_rows(facts) == ["ITEMS '/items' inlined"]
+        let named: Vec<str> = []
+        for r in aleph.core.named_in(facts) { named.push(facts.references[r].name.clone()) }
+        assert named == ["ITEMS", "BASE", "ORDERS", "LOOSE"]
+        // The facts show no text of themselves, and an outline holds none and no line of a call.
+        assert !"${facts.passed}".contains("CANARY")
+        let outline = aleph.core.outline(move facts)
+        assert outline.passed.len() == 0 && outline.spans.len() == 0
+    }
+}
+
+test "the second reading tells no line of a call, and of a followed one nothing" {
+    provide { std.sys.SystemFs } {
+        for asks in [aleph.core.TextAsks.none(), test_asks()] {
+            let facts = asked_sample("followed_calls", asks.clone())?
+            assert facts.spans.len() == 0 && facts.passed.len() == 0 && facts.constants.len() == 0
+        }
+    }
+}
+
+test "at most so many calls of a file are told with the line they end on" {
+    provide { std.sys.SystemFs } {
+        let most = aleph.core.MAX_SPANS
+        let nodes: Vec<(u64, str, u64, u64)> = [
+            (1, "call_expression", 0, 3), (2, "simple_identifier", 0, 1), (2, "call_suffix", 1, 3),
+            (3, "value_arguments", 1, 3),
+        ]
+        let asks = aleph.core.TextAsks { calls: ["q"], annotations: [], spanned: ["q"] }
+        let full = repeated("source_file", "q()", nodes, most, asks.clone())?
+        assert full.spans.len() == most
+        let over = repeated("source_file", "q()", nodes, most + 3, move asks)?
+        assert over.spans.len() == most && over.untold_texts == 0 && over.references.len() == most + 3
+    }
+}

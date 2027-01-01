@@ -7,7 +7,7 @@ two files that only put platforms together and say what one must answer (`plugin
 Tests outside the core may.
 
 **Built**: the vocabulary and the rules that check it, the reader of the syntax stream, two platforms, four languages and
-five frameworks. Everything under "Planned" is a design, not code.
+six frameworks. Everything under "Planned" is a design, not code.
 
 ## Roles
 
@@ -26,7 +26,8 @@ The frameworks `spring` and `microprofile` (which Quarkus reads its settings wit
 the code serves, and `jakarta` which tables its classes are mapped to and which relations join them. `exposed`, on
 `kotlin`, tells the tables of Exposed, and `jakarta`, `spring` and `jdbc`, on `java` and `kotlin`, which tables the
 queries that are written as text read and write. `jakarta` tells the same of what an `EntityManager` is handed, and
-`spring` and `quarkus` of repositories, Spring Data's and Panache's.
+`spring` and `quarkus` of repositories, Spring Data's and Panache's. `ktor`, on `kotlin`, is declared for the
+endpoints of Ktor's routes and makes none yet.
 Rust, and Spring as it is planned to be, exist as test data in `server/pkg/aleph/plugins`, so that the
 vocabulary is not fitted to the languages shipped.
 
@@ -525,6 +526,12 @@ file, or a pair that both the code and the framework join is counted twice.
     (`TextAsks.following`), by the references that read their names (`Given.Joined`), also where the file declares
     none of the names; of a file that declares a wanted constant they copy the constants of those names, Kotlin's
     only the `const val`s.
+  - **The calls that are followed.** A framework names in its manifest calls, as they are written (`followed_calls`),
+    and again only a file that is read again at the join is asked (`TextAsks.following`), so neither the second pass
+    nor its 512 texts change. Of each such call Kotlin's reader tells the line that it ends on (`FileFacts.spans`,
+    the first 1,024 of a file), also with nothing in its parentheses, and of what it is given first the text, or the
+    names by their references, whether the file declares them or not. A name that no reference reads, as a local or a
+    parameter, stays a name; an argument that is passed by name is not read. No shipped plugin names a call yet.
   - **The type of a first argument** is asked for apart, by the full name of a member from outside (`typed_calls`:
     `jakarta.persistence.EntityManager.persist`). For a call of such a name `FileFacts.passed` has the place of the
     argument's term, or of the written type where it names a class, and no text: none is read, held or counted for it.
@@ -1557,6 +1564,17 @@ stop working and a comparison across the upgrade shows it gone and new, while it
   `quarkus.rest.path`); a Jakarta method with `@Path` alone, which hands on to another resource; `params`, `headers` and
   media types, so two handlers may have endpoints of one name; routes that code puts together (`RouterFunction`,
   Ktor's `routing`), Quarkus' `@Route`, `@MessageMapping` and GraphQL.
+
+### `ktor`: endpoints, shipped, on `kotlin`
+
+| Element kind | Category | Sits in |
+|---|---|---|
+| `ktor.endpoint` | Callable | the function that the route is written in: `kotlin.function` |
+
+The plugin declares the kind and makes no element yet. So far it asks for the `value` and `path` of Ktor's
+`@Resource` in the files that are read again at the join (`followed`), since the path of a typed route is written on
+its class. A path is kept as `framework/routes` keeps one, and its rule for a router that marks a name that may be
+left out (`path_of_marked`) also keeps the `?` of `{id?}`; `{path...}`, `{...}` and `*` are kept as written.
 
 ### `jakarta`: tables, shipped, on `java` and `kotlin`
 
