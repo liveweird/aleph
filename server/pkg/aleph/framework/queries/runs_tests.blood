@@ -49,7 +49,10 @@ priv fn rows_run(
     ]
     let out = aleph.core.Derived { dependencies: [], unresolved: [] }
     runs.prepare()
-    runs.derive(catalog, facts, 7, [], linked_as(to), added.view_of(), 10, annotated, mut out)
+    runs.derive(
+        catalog, facts, 7, [], linked_as(to), added.view_of(), 10, annotated, aleph.framework.facts.Constants.none(),
+        mut out,
+    )
     let rows: Vec<str> = []
     for d in out.dependencies {
         let certainty = "${d.certainty}".replace("Certainty.", "")
@@ -129,6 +132,53 @@ test "before a member is named by any file, a file says nothing" {
     let runs = Runs.new("x.reads_table", "x.writes_table", [("lib.Db.run", .Sql)])
     let out = aleph.core.Derived { dependencies: [], unresolved: [] }
     let facts = calling_file(["select * from a"])
-    runs.derive(Catalog.new([], []), facts, 7, [], linked_as([(0, 10, .Exact)]), [], 10, [], mut out)
+    runs.derive(
+        Catalog.new([], []), facts, 7, [], linked_as([(0, 10, .Exact)]), [], 10, [],
+        aleph.framework.facts.Constants.none(), mut out,
+    )
     assert out.dependencies.len() == 0 && out.unresolved.len() == 0
+}
+
+/// A file with one call of `run` that is given the constant `Q`, and what the platform linked: the call to
+/// the member and the name to `target`.
+priv fn given_constant(target: u64) -> (aleph.core.FileFacts, aleph.core.FileResolution) {
+    let facts = calling_file(["select * from a"])
+    facts.passed[0].text = .Joined([.Named(1)])
+    facts.references.push(aleph.core.Reference {
+        kind: "java.reads", type_kind: "", value_kind: "", source: .None, name: "Q", use_as: .Value, term: .None,
+        type_ref: .None, scope: .None, import: .None, line: 1,
+    })
+    facts.declarations.push(aleph.core.Declaration {
+        kind: "java.field", parent: .None, name: "Q", signature: aleph.core.Signature.none(), modifiers: [],
+        properties: aleph.core.Properties {}, origin: .Written, line_start: 1, line_end: 1,
+    })
+    facts.constants = [aleph.core.Constant { declaration: 0, text: .Text("select * from b"), inlined: true }]
+    let resolved = linked_as([(0, 10, .Exact), (1, target, .Exact)])
+    for _ in 0..facts.references.len() { resolved.outcomes.push(aleph.core.Outcome { bucket: .Exact, reason: .None }) }
+    (facts, resolved)
+}
+
+/// The targets of the rows of the file, whose constant is element 50.
+priv fn constant_rows_run(target: u64) -> Vec<u64> {
+    let (facts, resolved) = given_constant(target)
+    let runs = Runs.new("x.reads_table", "x.writes_table", [("lib.Db.run", .Sql)])
+    let elements: Vec<aleph.core.Element> = [listed_element("x.table", "a", "a"), listed_element("x.table", "b", "b")]
+    let added: Vec<aleph.core.Element> = [listed_element("jvm.external_callable", "run", "lib.Db.run")]
+    let out = aleph.core.Derived { dependencies: [], unresolved: [] }
+    runs.prepare()
+    let constants = aleph.framework.facts.Constants.of(facts, [50], resolved)
+    runs.derive(
+        Catalog.new(elements.view_of(), []), facts, 7, [50], resolved, added.view_of(), 10, [], constants, mut out,
+    )
+    let targets: Vec<u64> = []
+    for d in out.dependencies { targets.push(d.target) }
+    targets
+}
+
+test "a call that is given a constant of its file runs the constant's query" {
+    assert constant_rows_run(50) == [1]
+}
+
+test "a constant that is not followed says nothing" {
+    assert constant_rows_run(51) == []
 }

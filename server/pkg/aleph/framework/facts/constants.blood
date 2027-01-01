@@ -1,0 +1,107 @@
+/// The text of a query that is a constant of its file, or is put together with some. Which constant a name
+/// means is what the platform links, and only an exact link to one declaration of the same file is followed.
+/// A text is put together while the rows of a file are derived and dropped with its facts; like what an
+/// annotation is given, it may hold a secret (`aleph.core.Given`).
+namespace aleph.framework.facts
+
+/// The most texts and names that one text is put together of, through its constants.
+priv const MAX_PIECES: u64 = 1_024
+
+/// The constants of one file and what its references that read one of them are linked to. It is not shown.
+pub struct Constants {
+    /// By the element of a constant: its place in `FileFacts.constants`.
+    priv told: std.BTreeMap<u64, u64>,
+    /// By reference: the element that it reads, where the platform is sure of it.
+    priv meant: std.BTreeMap<u64, u64>,
+}
+
+/// Those of a file that has none.
+pub fn Constants.none() -> Constants { Constants { told: std.BTreeMap.new(), meant: std.BTreeMap.new() } }
+
+/// `declarations` are the elements that the declarations of the file became.
+pub fn Constants.of(facts: aleph.core.FileFacts, declarations: [u64], resolved: aleph.core.FileResolution) -> Constants {
+    let out = Constants.none()
+    if facts.constants.len() == 0 { return out }
+    for i in 0..facts.constants.len() {
+        let at = facts.constants[i].declaration
+        if at < declarations.len() { out.told.insert(declarations[at], i) }
+    }
+    // The references that have more than one link.
+    let several: Vec<u64> = []
+    let linked: std.BTreeSet<u64> = std.BTreeSet.new()
+    for link in resolved.links {
+        let r = link.reference
+        if !linked.insert(r) {
+            several.push(r)
+            continue
+        }
+        if r >= facts.references.len() || r >= resolved.outcomes.len() { continue }
+        if resolved.outcomes[r].bucket != .Exact || link.certainty != .Exact { continue }
+        if facts.references[r].use_as != .Value { continue }
+        out.meant.insert(r, link.target)
+    }
+    for r in several { let _ = out.meant.remove(r) }
+    out
+}
+
+/// The constant of the file that the reference reads, by its place. Its name is the reference's.
+priv fn Constants.named(c: Constants, facts: aleph.core.FileFacts, reference: u64) -> Option<u64> {
+    let element = c.meant.get_cloned(reference)?
+    let at = c.told.get_cloned(element)?
+    if at >= facts.constants.len() || reference >= facts.references.len() { return .None }
+    let declared = facts.constants[at].declaration
+    if declared >= facts.declarations.len() { return .None }
+    if facts.declarations[declared].name != facts.references[reference].name { return .None }
+    .Some(at)
+}
+
+/// Where a walk stands: in which constant, none for the text that was given; at which piece; and how many
+/// constants deep.
+@derive(Copy)
+priv struct Frame {
+    of: Option<u64>,
+    next: u64,
+    depth: u64,
+}
+
+/// What `given` is with the constants that it names put in: a `Joined` one becomes its text, or `Unread`
+/// where a name is not followed, past `MAX_CONSTANT_DEPTH` constants one inside another, which also ends a
+/// circle, and past `MAX_PIECES` pieces or `MAX_ASKED_TEXT` bytes. Anything else is returned as it is.
+pub fn Constants.read(c: Constants, facts: aleph.core.FileFacts, given: aleph.core.Given) -> aleph.core.Given {
+    let .Joined(root) = given else { return given.clone() }
+    let out = ""
+    let pieces: u64 = 0
+    let stack: Vec<Frame> = [Frame { of: .None, next: 0, depth: 0 }]
+    while stack.len() > 0 {
+        let frame = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        let piece: Option<aleph.core.TextPiece> = if frame.of is .Some(at) {
+            match facts.constants[at].text {
+                .Joined(held) => held.get_cloned(frame.next),
+                // A constant that is one text is its one piece.
+                .Text(text) => if frame.next == 0 { .Some(.Text(text.clone())) } else { .None },
+                .Name(_) | .Truth(_) | .Unread => return .Unread,
+            }
+        } else {
+            root.get_cloned(frame.next)
+        }
+        let .Some(next) = piece else { continue }
+        pieces += 1
+        if pieces > MAX_PIECES { return .Unread }
+        stack.push(Frame { of: frame.of, next: frame.next + 1, depth: frame.depth })
+        match next {
+            .Text(text) => {
+                if out.len() + text.len() > aleph.core.MAX_ASKED_TEXT { return .Unread }
+                out.push(text)
+            },
+            .Named(reference) => {
+                let .Some(at) = c.named(facts, reference) else { return .Unread }
+                // Inside a constant, the order of initialisers would decide what another is.
+                if frame.of is .Some(_) && !facts.constants[at].inlined { return .Unread }
+                if frame.depth >= aleph.core.MAX_CONSTANT_DEPTH { return .Unread }
+                stack.push(Frame { of: .Some(at), next: 0, depth: frame.depth + 1 })
+            },
+        }
+    }
+    .Text(out)
+}

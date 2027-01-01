@@ -51,13 +51,16 @@ priv fn Runs.notice(mut r: Runs, added: [aleph.core.Element], first: u64) {
 
 /// The queries of the calls of one file: those whose every link leads to one of the members. One link
 /// that is not exact makes the call likely.
-priv fn Runs.called(r: Runs, facts: aleph.core.FileFacts, resolved: aleph.core.FileResolution) -> Vec<Query> {
+priv fn Runs.called(
+    r: Runs, facts: aleph.core.FileFacts, resolved: aleph.core.FileResolution,
+    constants: aleph.framework.facts.Constants,
+) -> Vec<Query> {
     let out: Vec<Query> = []
     if r.at.len() == 0 { return out }
-    // The calls that are given a text, by the reference that names each.
+    // The calls that are given a text, or one with constants in it, by the reference that names each.
     let given: std.BTreeSet<u64> = std.BTreeSet.new()
     for one in facts.passed {
-        if one.text is .Text(_) && one.reference < facts.references.len() { let _ = given.insert(one.reference) }
+        if one.text is .Text(_) | .Joined(_) && one.reference < facts.references.len() { let _ = given.insert(one.reference) }
     }
     if given.len() == 0 { return out }
     let meant: std.BTreeMap<u64, (Language, aleph.core.Certainty)> = std.BTreeMap.new()
@@ -76,7 +79,7 @@ priv fn Runs.called(r: Runs, facts: aleph.core.FileFacts, resolved: aleph.core.F
         if elsewhere.contains(one.reference) { continue }
         let .Some((language, certainty)) = meant.get_cloned(one.reference) else { continue }
         out.push(Query {
-            reference: one.reference, language, certainty, text: one.text.clone(),
+            reference: one.reference, language, certainty, text: constants.read(facts, one.text),
             by: "${facts.references[one.reference].name}()",
         })
     }
@@ -84,16 +87,16 @@ priv fn Runs.called(r: Runs, facts: aleph.core.FileFacts, resolved: aleph.core.F
 }
 
 /// Adds the rows of the queries of one file: those of its calls, and `annotated`, which the plugin read
-/// from annotations. `file` and `declarations` are the elements that the file and its declarations
+/// from annotations. `constants` are those of the file, for a text that names one. `file` and `declarations` are the elements that the file and its declarations
 /// became, `added` the elements from outside that it was the first to name, numbered from `first`. It is
 /// given every file that is resolved, so that no element from outside is missed.
 pub fn Runs.derive(
     mut r: Runs, catalog: Catalog, facts: aleph.core.FileFacts, file: u64, declarations: [u64],
     resolved: aleph.core.FileResolution, added: [aleph.core.Element], first: u64, annotated: [Query],
-    mut out: aleph.core.Derived,
+    constants: aleph.framework.facts.Constants, mut out: aleph.core.Derived,
 ) {
     r.notice(added, first)
-    let called = r.called(facts, resolved)
+    let called = r.called(facts, resolved, constants)
     if called.len() == 0 && annotated.len() == 0 { return }
     let reads = aleph.framework.facts.Rows.new(r.reads)
     let writes = aleph.framework.facts.Rows.new(r.writes)
