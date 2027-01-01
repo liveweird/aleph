@@ -144,6 +144,10 @@ to in Flow, Toadie and Lettuce was looked up in the source, and takes over a cla
 wrong ones, calls of functions that gRPC generates, which are refused since. In the made programs Aleph now finds 1,048
 of 1,067 rows of Spring Data (897 before) and 730 of 758 of Panache (659 before), and invents none.
 
+**Method references to repositories, measured** (2027-01-01): the ten projects have 13 that matter, 11 of them in tests
+of Quarkus Super Heroes and two in GeoPulse. All 13 are told now, as seven new dependencies and in three that were there,
+and nothing else changed but the use counts.
+
 **Queries held in constants, measured** on the same ten projects (2027-01-01): 36 more dependencies and 22 more names
 without a table, all in GeoPulse. `javac` was asked for the text that it makes of each constant, and a parser of SQL for
 the tables in it: 47 texts, of which 38 are put together within one file, and Aleph names the same tables for each of

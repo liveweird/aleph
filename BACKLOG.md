@@ -50,7 +50,10 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Mark a row as possible where a class below the entity has a table of its own** (`TABLE_PER_CLASS`), for
   repositories and `EntityManager` alike.
 - [new] **Tell calls on a mock from real ones:** `when(em.find(X.class, 1L))` is told as a read by the test.
-- [todo] **Follow a method reference to a repository** (`forEach(repo::save)`) and Kotlin's `findByIdOrNull`.
+- [todo] **Follow Kotlin's `findByIdOrNull`** on a repository of Spring Data. It is a function of the library, so it needs the
+  library data of Spring Data for Kotlin, a download. None of the ten test projects uses it.
+- [new] **Follow more method references of Kotlin to a repository:** with nothing before it (`forEach(::delete)`), and on the
+  name of an entity (`Hero::persist`).
 - [new] **Read a query that is a constant of another file** (`@Query(Queries.FIND)`). Constants of the same file are read.
   Their texts would have to be held in memory between the files, which the owner decides; nothing more would be stored.
   None of the ten test projects needs it for its queries but in tests (`"EXPLAIN " + CoverageRepository.CELLS_SQL`).
