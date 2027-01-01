@@ -1,0 +1,102 @@
+/// The second names that Kotlin's type aliases give table objects (`typealias Rows = Service.Table`). They have
+/// nothing to do with Exposed's own `.alias("x")`, which is not followed. What an alias of the file stands for
+/// is where the name that it is written with leads. For an alias of another file that is asked at the join, so
+/// that the order of the files does not matter: each alias is a lead, and the platform says what its written
+/// name certainly means.
+namespace aleph.framework.exposed
+
+/// The kind of the leads of type aliases, and of what is told of them ([[aleph.core.Called]]). No element is
+/// made of one.
+pub const TYPE_ALIAS: str = "exposed.type_alias"
+/// The most aliases that are followed from one name.
+priv const MOST_ALIASES: u64 = 8
+
+/// The written type that a type alias is another name of, where that may name an object: a name, with no type
+/// arguments and no `?`, of an alias that takes none itself.
+priv fn written_target(facts: aleph.core.FileFacts, d: u64) -> Option<u64> {
+    if d >= facts.declarations.len() || d >= facts.shapes.len() { return .None }
+    if facts.declarations[d].kind != "kotlin.type_alias" || facts.declarations[d].signature.type_parameters.len() > 0 {
+        return .None
+    }
+    let at = facts.shapes[d].result?
+    if at >= facts.types.len() || facts.types[at].sort != .Named || facts.types[at].nullable
+        || facts.types[at].arguments.len() > 0 || facts.types[at].name.len() == 0 {
+        return .None
+    }
+    .Some(at)
+}
+
+/// A lead for each type alias of a file that may stand for a table object, which the join says what it stands
+/// for ([[aleph.core.Lead]], `about`).
+pub fn alias_leads(facts: aleph.core.FileFacts, mut out: Vec<aleph.core.Lead>) {
+    for d in 0..facts.declarations.len() {
+        let .Some(at) = written_target(facts, d) else { continue }
+        out.push(aleph.core.Lead {
+            declaration: d, kind: TYPE_ALIAS.clone(), name: "", line: facts.declarations[d].line_start, evidence: "",
+            needs: [], called: .Some(.Unread),
+            about: .Some(aleph.core.Need {
+                written: facts.types[at].name.clone(), within: facts.declarations[d].parent, one_of: [],
+            }),
+        })
+    }
+}
+
+/// Where the names that the type aliases of a file are written with lead, by the element of the alias.
+/// `links` are those of the file, by reference.
+priv fn aliases_of(
+    facts: aleph.core.FileFacts, declarations: [u64], links: std.BTreeMap<u64, Vec<aleph.core.Link>>,
+) -> std.BTreeMap<u64, Vec<(u64, aleph.core.Certainty)>> {
+    // By the written type, the element of the alias that is written with it.
+    let written: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for d in 0..declarations.len() {
+        if written_target(facts, d) is .Some(at) { written.insert(at, declarations[d]) }
+    }
+    let out: std.BTreeMap<u64, Vec<(u64, aleph.core.Certainty)>> = std.BTreeMap.new()
+    if written.len() == 0 { return out }
+    for r in 0..facts.references.len() {
+        if facts.references[r].kind != "kotlin.aliases" { continue }
+        let .Some(at) = facts.references[r].type_ref else { continue }
+        let .Some(alias) = written.get_cloned(at) else { continue }
+        for link in links.get_cloned(r) ?? [] {
+            // A link to what holds the name does not say what the name is.
+            if link.certainty == .Container { continue }
+            let held = out.remove(alias) ?? []
+            held.push((link.target, if link.certainty == .Exact { .Exact } else { .Candidate }))
+            out.insert(alias, held)
+        }
+    }
+    out
+}
+
+/// What a name that leads to `element` stands for, each as sure as the weaker link on the way: the element
+/// itself, or, where it is a type alias, what that is another name of, through at most [[MOST_ALIASES]]
+/// aliases. An alias of which nothing is known stands for itself, which is no table, and a circle of aliases
+/// for nothing. `own` are the aliases of the file.
+fn Exposed.stands_for(
+    e: Exposed, own: std.BTreeMap<u64, Vec<(u64, aleph.core.Certainty)>>, element: u64, certainty: aleph.core.Certainty,
+) -> Vec<(u64, aleph.core.Certainty)> {
+    let out: Vec<(u64, aleph.core.Certainty)> = []
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    let _ = seen.insert(element)
+    let at: Vec<(u64, aleph.core.Certainty)> = [(element, certainty)]
+    // One round more than there may be aliases: the last takes what the last alias stands for.
+    for _ in 0..(MOST_ALIASES + 1) {
+        let next: Vec<(u64, aleph.core.Certainty)> = []
+        for entry in at {
+            let (one, sure) = entry
+            let targets: Vec<(u64, aleph.core.Certainty)> = own.get_cloned(one) ?? []
+            if targets.len() == 0 {
+                if e.aliased.get_cloned(one) is .Some(target) { targets.push((target, .Exact)) }
+            }
+            if targets.len() == 0 { out.push((one, sure)) }
+            for further in targets {
+                let (target, link) = further
+                if !seen.insert(target) { continue }
+                next.push((target, if sure == .Exact && link == .Exact { .Exact } else { .Candidate }))
+            }
+        }
+        if next.len() == 0 { break }
+        at = move next
+    }
+    out
+}

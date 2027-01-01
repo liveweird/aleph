@@ -171,7 +171,8 @@ test "one of two of the program that cannot be told apart is not Exposed's, and 
 
 /// The rows of the statements of some files, as `holder -> table kind certainty note`, and the names
 /// that nothing is found for. The fan numbers are checked to be the same without the rows, but of the outermost
-/// declarations where `only_named`: where nothing but SQL names a table.
+/// declarations where `only_named`: where code reaches a table without naming its object, as by SQL or by a type
+/// alias.
 priv fn statements_of(move files: Vec<Outlined>, only_named: bool) -> (Vec<str>, Vec<str>) {
     let tools = Shipped.new()
     let outlined: Vec<Outlined> = []
@@ -229,8 +230,8 @@ priv fn statements_of(move files: Vec<Outlined>, only_named: bool) -> (Vec<str>,
     for i in 0..with_done.weights.len() {
         if with_done.weights[i].fan_in == without_done.weights[i].fan_in
             && with_done.weights[i].fan_out == without_done.weights[i].fan_out { continue }
-        // Plain SQL names no object, so the declarations around it and around the table are counterparts only now.
-        // A member and a table are none.
+        // Plain SQL and a type alias name no object, so the declarations around them and around the table are
+        // counterparts only now. A member and a table are none.
         assert only_named
         assert elements[i].kind != "exposed.table"
         let .Some(holder) = elements[i].parent else { continue }
@@ -277,6 +278,88 @@ test "a statement reads or writes the table that it is called on, and a join the
                 "queried -> statement_accounts reads_table Exact selectAll()",
             ])
             assert missing == ["lost Nameless NotFound"]
+        }
+    }
+}
+
+/// Tables, second names for them in a file of their own, and two files that write the statements: one with the
+/// package of the functions imported whole, one with the functions imported by name.
+priv const SECOND_NAMED: [str; 4] = ["exposed_alias_tables", "exposed_alias_names", "exposed_aliases", "exposed_aliases_named"]
+
+test "a type alias of a table object is that table, in every order of the files" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        let every = every_order(SECOND_NAMED)
+        assert every.len() == 24
+        for order in every {
+            let files: Vec<Outlined> = []
+            for file in order { files.push(exposed_file(mut tools, file)?) }
+            // The code names no table object but through a type alias.
+            let (rows, missing) = statements_of(move files, true)
+            let expected = sorted([
+                "read -> alias_blueprints reads_table Exact select()",
+                "readAll -> alias_blueprints reads_table Exact selectAll()",
+                "create -> alias_blueprints writes_table Exact insert()",
+                "change -> alias_blueprints writes_table Exact update()",
+                "drop -> alias_blueprints writes_table Exact deleteWhere()",
+                // The name stands on the line before the call.
+                "split -> alias_blueprints reads_table Exact select()",
+                // An alias of an alias.
+                "twice -> alias_blueprints reads_table Exact selectAll()",
+                // Joins, with the second name called on and written first.
+                "calledOn -> alias_blueprints reads_table Exact innerJoin()",
+                "calledOn -> alias_owners reads_table Exact innerJoin()",
+                "writtenFirst -> alias_owners reads_table Exact leftJoin()",
+                "writtenFirst -> alias_blueprints reads_table Exact leftJoin()",
+                "removed -> alias_owners reads_table Exact innerJoin()",
+                "removed -> alias_blueprints reads_table Exact innerJoin()",
+                "removed -> alias_blueprints writes_table Exact delete()",
+                "changed -> alias_owners reads_table Exact join()",
+                "changed -> alias_blueprints reads_table Exact join()",
+                "changed -> alias_owners writes_table Candidate update()",
+                "changed -> alias_blueprints writes_table Candidate update()",
+                "held -> alias_blueprints reads_table Exact selectAll()",
+                // An import under another name, and a second name for that.
+                "imported -> alias_entities reads_table Exact selectAll()",
+                "imported -> alias_entities writes_table Exact insert()",
+                "renamed -> alias_entities writes_table Exact deleteAll()",
+                // The second names of another file.
+                "shared -> alias_blueprints reads_table Exact selectAll()",
+                "shared -> alias_blueprints writes_table Exact insert()",
+                "sharedJoin -> alias_owners reads_table Exact innerJoin()",
+                "sharedJoin -> alias_blueprints reads_table Exact innerJoin()",
+                "mark -> alias_blueprints writes_table Exact update()",
+                "mark -> alias_blueprints reads_table Exact selectAll()",
+                // A local object of the name comes first, and where there is none the alias is meant. A
+                // parameter of the name, a circle, a class, a generic alias, and Exposed's own `alias` give
+                // nothing, and neither does the declaration that writes an alias as its type.
+                "local -> alias_shadow reads_table Exact selectAll()",
+                "unshadowed -> alias_owners reads_table Exact selectAll()",
+            ])
+            let told = std.text.join(sorted(rows), "\n")
+            std.test.assert_eq(told, told.clone(), std.text.join(expected, "\n"))
+            // An object without a table, behind a second name, is listed under the name that is written.
+            assert missing == ["lost Lost NotFound"]
+        }
+    }
+}
+
+test "a column that refers to a type alias of a table object joins that table, in every order of the files" {
+    provide { std.sys.SystemFs } {
+        let tools = Shipped.new()
+        for order in every_order(SECOND_NAMED) {
+            let files: Vec<Outlined> = []
+            for file in order { files.push(exposed_file(mut tools, file)?) }
+            let found = joins_of(move files)
+            assert sorted(found.rows.clone()) == sorted([
+                "Links.blueprint -> alias_blueprints Exact reference() 131",
+                "Links.column -> alias_blueprints Exact reference() 132",
+                // What stands before `references` is not known, so it may have one of its own.
+                "Links.url -> alias_blueprints Candidate references() 133",
+                // By an alias of an alias of another file.
+                "Links.shared -> alias_blueprints Exact optReference() 134",
+            ])
+            assert found.missing == [] && found.cut == 0 && found.moved == []
         }
     }
 }

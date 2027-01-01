@@ -1866,12 +1866,14 @@ name in the code reads the object already: new is the kind, and the table as wha
   column. For a column that the object takes over, as `Users.id`, it is that of the object the name is written after;
   for `reference` and `optReference` only where the column is from outside, since a property of the program there may
   hold a table of its own. A link that only says what holds a name, as that of `Users.id` to `Users`, is not taken for
-  what the name is.
+  what the name is. A type alias of a table object is that object ("A second name" below).
 - **Not found:** an object with no table is listed with the unresolved names, under the name that is written. A
-  parameter, an alias (`Users.alias("u")`), a column named without its object and a call are passed over without a word.
+  parameter, what `Users.alias("u")` of Exposed made, a column named without its object and a call are passed over
+  without a word.
 - **Not built:** `foreignKey`, DAO classes, and a table that is handed to a table class of the repository, which only
   reads the object.
-- **Fan numbers** do not change by these rows: a table is no counterpart ([model.md](model.md)).
+- **Fan numbers** do not change by these rows: a table is no counterpart ([model.md](model.md)). The one case where they
+  do is a second name, below.
 
 | Dependency kind | Category | From | To |
 |---|---|---|---|
@@ -1906,10 +1908,30 @@ runs a statement counts twice in the weight of a link between groups: once for t
 - **Which table:** the object that is named before the dot, or written first in the join. A local `val` that is given
   the object or a join is followed, as the names are. An object with no table is listed with the unresolved names
   where the call is known to be Exposed's. It is passed over where nothing says so: the statement's package is imported
-  whole, or the object is the first of a join.
+  whole, or the object is the first of a join. A type alias of a table object is that object ("A second name" below).
 - **Not followed**, each without a word: a receiver that is not written (`with(Users) { selectAll() }`, a function of
-  the table object) or is `this`, a function that is imported under another name, an alias, a parameter, a property that holds a table or a join, the other table of a join that is
-  called on one of these or on an object with no table, `mergeFrom`'s source, `exists`, and the DAO classes.
+  the table object) or is `this`, a function that is imported under another name, what Exposed's `alias("x")` made, a
+  parameter, a property that holds a table or a join, the other table of a join that is called on one of these or on an
+  object with no table, `mergeFrom`'s source, `exists`, and the DAO classes.
+
+**A second name** (`exposed/aliases.blood`). Kotlin code may give a table object another name, as
+`private typealias Rows = Service.Table`. Wherever the plugin asks which table a name means, in a statement, in a join
+and in a column that refers to a table, such an alias is the table. This is not Exposed's `Users.alias("u")`, which
+makes a second table for one query and is not followed.
+
+- **What it stands for** is where the name that it is written with leads (`kotlin.aliases`), through further aliases,
+  at most 8. A circle of aliases stands for nothing. The alias may be in any file: for one of another file the join asks
+  the platform what the written name certainly means (a lead that makes no element, `core/leads.blood`), so the order of
+  the files does not matter.
+- **How sure** a row is: as the weakest link on the way. An alias of another file whose written name is not certainly
+  one declaration gives no row.
+- **No table:** an alias that takes type parameters, one written with type arguments or `?`, one of a function type and
+  one of a class. An object with no table behind an alias is listed with the unresolved names, under the alias's name.
+- **What comes first:** a local object, a local class or a parameter of the alias's name, as the platform says.
+- **The alias itself** reads and writes nothing: the rows, with their lines and evidence, are those of the code that
+  uses it.
+- **Fan numbers:** code that names a table object only by a second name reads the alias and not the object. By these
+  rows the declarations around the code and around the table become counterparts, as with plain SQL.
 
 **Plain SQL** (`exposed/texts.blood`). Code on Exposed puts long SQL together from functions and constants and runs it
 somewhere else, so a text is read wherever it is written, and its rows start at the declaration that holds it: the

@@ -723,6 +723,8 @@ depends on. This counts elements, not places: a helper called forty times from o
 - **A query is the one use of a table that no code name stands beside.** A row from a text counts, as every row does, for
   the declaration around the method and the declaration around the table: a repository and the entity it queries are
   counterparts, and their files and packages, though neither names the other. A method of a class counts no table.
+  The one other such use is a statement or a column of Exposed that names its table object by a type alias: the code
+  reads the alias, so the row makes the declaration around it and the one around the table counterparts.
 - **What a framework made is no counterpart:** a field whose relation joins a table counts the class that it is typed
   with, and not the table of that class as well, and a column of Exposed that refers to another table counts the object,
   not its table, as does a statement that reads or writes it. Its list of dependencies shows both.
