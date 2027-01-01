@@ -34,13 +34,11 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Follow Java's inference further.** What a method's own type parameter becomes (`run(order, x -> ..)`),
   `collect(..)`, a function written as a block, a contract that takes its one method over, and a value of a bounded type
   parameter (`<T extends Order> one.ship()`) are unknown receivers.
-- [todo] **Link more Kotlin calls of inherited members.** `repository.save(x)` is not linked where any interface of the
-  program declares `save`, in case the value turns out to be more than it is written as. A tested or cast name is
-  doubted already, so the rule may be stricter than it needs to be. It hid 169 of 1,067 rows of repositories in
-  made programs, and concerns every Kotlin call.
-- [todo] **Link bare Kotlin calls of inherited members** (`find("name", n)` inside a repository of Panache), and calls on
-  the name of a Kotlin entity (`Hero.findById(1)`, `PanacheCompanion`). Java's bare calls are linked. It is likely the
-  commonest form of Panache in Kotlin.
+- [new] **Tell the platform what Panache's types answer to,** so that a bare `find(..)` in the companion of an entity is
+  linked. It is the form that Quarkus documents for Kotlin. It needs the library data of Panache, so more downloads.
+- [new] **Link bare reads of inherited values in Kotlin** (`entityManager` in a class that takes it over).
+- [new] **Link what a companion takes over from a type of the program** (`Hero.helper()`).
+- [new] **Read the contracts of more functions** (`shouldBeInstanceOf<Port>()` of Kotest) as that of `assertIs` is.
 - [todo] **Know the types of Panache where their whole package is imported** (`import io.quarkus.hibernate.orm.panache.*`).
 - [new] **Follow a repository through an interface of the program** between it and Spring's (`BaseRepository<T>`), and
   tables that a method's name reaches by a property (`findByOwner_Name`).
