@@ -1312,15 +1312,13 @@ priv fn declares_none(t: Table, file: u64, package: str, name: str) -> bool {
     own != "" && full.starts_with("$own.")
 }
 
-/// What a call may mean where the imports of all may bring it from several packages: `listed`, which is what
-/// is linked, without each package that is known to declare no function of the name. That list holds
+/// What a call may mean where imports from outside may bring it from several places: `listed`, which is what
+/// is linked, without each full name of which [[is_no_function]] tells. That list holds
 /// [[aleph.core.MAX_CANDIDATES]] at most; where it is full of what the imports of all bring, they are gone
-/// through once more, all of them.
+/// through once more, all of them. `name` is what the call writes, which an import of one name may have given.
 priv fn ways_left(t: Table, mut w: Work, file: u64, name: str, listed: [str]) -> Vec<str> {
     let ways: Vec<str> = []
     for i in 0..listed.len() { ways.push(listed[i].clone()) }
-    let library = t.files[file].library
-    if !t.asked_functions.contains("$library $name") { return ways }
     if ways.len() >= aleph.core.MAX_CANDIDATES {
         let all = outward_wildcards(t, mut w, file)
         if all.len() > ways.len() && "${all[0].full}.$name" == ways[0] {
@@ -1330,10 +1328,20 @@ priv fn ways_left(t: Table, mut w: Work, file: u64, name: str, listed: [str]) ->
     }
     let out: Vec<str> = []
     for full in ways {
-        let package = full[0..full.len() - name.len() - 1].clone()
-        if !declares_none(t, file, package, name) { out.push(full.clone()) }
+        if !is_no_function(t, file, full) { out.push(full.clone()) }
     }
     out
+}
+
+/// Whether a full name is known to be that of no function: it ends in a name that is asked, and the package
+/// before it declares none of it. Both are read from the full name: what an import of one name brings may be
+/// written under any other name. One without a dot is of no package.
+priv fn is_no_function(t: Table, file: u64, full: str) -> bool {
+    let .Some(dot) = std.bytes.rfind_byte(full, '.') else { return false }
+    let package = full[0..dot].clone()
+    let name = full[(dot + 1)..full.len()].clone()
+    // Only of a name that is asked, which also says that the file is of a library that tells it.
+    t.asked_functions.contains("${t.files[file].library} $name") && declares_none(t, file, package, name)
 }
 
 /// Whether no receiver around may have a member of the name, which the language takes before what an

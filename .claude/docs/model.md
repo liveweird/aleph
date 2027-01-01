@@ -71,7 +71,8 @@ routing code: a function of Ktor's routing that only one of the packages importe
 ([plugins.md](plugins.md#what-a-language-tells-of-common-libraries)). Numbers of fan-in, fan-out and groups that count
 certain uses change with it in code that was already indexed, once it is indexed again. The same holds of
 `embeddedServer` and the tests of an application under imports of all, and of what is called on the `Application` in
-what `embeddedServer` is given.
+what `embeddedServer` is given. Links to the types of `io.ktor.resources` (`Resource`, `Resources`) can be certain
+under an import of all of it too.
 
 **Constants in the paths of endpoints, measured** on the same ten projects (2027-01-01): 190 of the 204 endpoints with a part
 that was not read now have their whole path, 111 in Conductor, 60 in GeoPulse and 19 in Komga. The other 14 (13 in Apollo,

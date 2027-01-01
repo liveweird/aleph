@@ -103,12 +103,13 @@ fn Calls.of(facts: aleph.core.FileFacts, declarations: [u64], senses: [aleph.cor
 /// with none is the class of a typed route; and with neither, a function that declares a parameter takes the
 /// class that way. None where the ways are any others.
 priv fn either_verb(facts: aleph.core.FileFacts, calls: Calls, reference: u64, ways: [str]) -> Option<str> {
-    let parts = ways[0].split(".")
-    let name = parts[parts.len() - 1].clone()
+    if ways.len() != 2 { return .None }
+    // By the name that it is declared with, whatever the imports call it.
+    let name = last_part(ways[0])
     let verb = for one in VERBS { if name == one { break true } } else { false }
     let plain = "$ROUTING.$name"
     let typed = "$RESOURCES.$name"
-    if !verb || ways.len() != 2 { return .None }
+    if !verb { return .None }
     for i in 0..ways.len() { if ways[i] != plain && ways[i] != typed { return .None } }
     let term = facts.references[reference].term?
     if term >= facts.terms.len() { return .None }
@@ -622,6 +623,7 @@ fn in_test_application(facts: aleph.core.FileFacts, calls: Calls, call: u64) -> 
     // A local function of the name is nearer.
     if facts.terms[call].declaration is .Some(_) || !on_self(facts, facts.terms[call].of) { return false }
     let at = facts.terms[call].scope
+    // Outwards, through any number of `application` inside one another up to the bound.
     for _ in 0..MOST_AROUND {
         if at >= facts.scopes.len() || facts.scopes[at].declaration is .Some(_) { break }
         if facts.scopes[at].receiver is .Some(receiver) {
@@ -631,8 +633,8 @@ fn in_test_application(facts: aleph.core.FileFacts, calls: Calls, call: u64) -> 
                 && calls.meaning(reference) == .Outside("io.ktor.server.testing.testApplication") {
                 return true
             }
-            return outer < facts.terms.len() && facts.terms[outer].name == "application"
-                && in_test_application(facts, calls, outer)
+            if outer >= facts.terms.len() || facts.terms[outer].name != "application" { break }
+            if facts.terms[outer].declaration is .Some(_) || !on_self(facts, facts.terms[outer].of) { break }
         }
         at = facts.scopes[at].parent ?? break
     }

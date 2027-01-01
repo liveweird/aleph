@@ -100,6 +100,7 @@ public class Generate {
             "io.ktor.server.request",
             "io.ktor.server.response",
             "io.ktor.http",
+            "io.ktor.resources",
             "org.jetbrains.exposed.v1.core",
             "org.jetbrains.exposed.v1.r2dbc",
             "kotlinx.coroutines",

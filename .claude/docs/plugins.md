@@ -1716,10 +1716,8 @@ that may serve a route, and the join reads the file again and asks the platform 
     found, their paths are the only ones shown.
   - A helper that nothing calls, or that is called with something before it, makes no endpoint.
   - A verb on a value of another type, on a route without a handler, or inside what serves a request, is no endpoint.
-- **Not followed yet:** a route on a parameter of type `Route` (`route.get("/x")`) has `/…`; under
-  `io.ktor.resources.*` the path of a class is `…`, unless `Resource` is also imported by name, as the types of that
-  package are not listed; a `handle<T>` of resources, and a `handle` that stands in the body of a function on `Route`
-  with no function around it (counted).
+- **Not followed yet:** a route on a parameter of type `Route` (`route.get("/x")`) has `/…`; a `handle<T>` of
+  resources, and a `handle` that stands in the body of a function on `Route` with no function around it (counted).
 
 ### `jakarta`: tables, shipped, on `java` and `kotlin`
 
