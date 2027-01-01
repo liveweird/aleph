@@ -88,8 +88,8 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Compare the type arguments of what is provided** (`Handler<Order>`), so that one of several can be told.
 - [new] **Follow endpoints that are not written on a class of their own:** handlers of interfaces and abstract classes
   that a class takes over, and annotations of the program that carry a mapping.
-- [new] **Follow more ways to write an endpoint's path with a constant:** a Kotlin template (`"$BASE/x"`) and a constant
-  imported under another name. The sign-in routes of Flow need the first.
+- [new] **Follow more ways to write an endpoint's path with a constant:** a constant imported
+  under another name. None of the test projects needs it.
 - [new] **Put in front of an endpoint what goes before every path:** `server.servlet.context-path`, `@ApplicationPath`,
   `quarkus.rest.path`, `ktor.deployment.rootPath`. The first is a setting's value, which is never
   stored, so it needs the owner's word.
