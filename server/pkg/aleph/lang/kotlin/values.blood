@@ -6,14 +6,15 @@ namespace aleph.lang.kotlin
 /// The values that the `constructor_invocation` at `node` gives, of an annotation or of a supertype,
 /// each with its name, and whether some were left out. With `wanted`, a framework asked for the
 /// annotation: each value is read as [[one_item]] reads it, which counts in `texts`, and one that the
-/// parser may have cut short is not read. `places` gets the value, the item and the node of each item of
-/// such an annotation in which a constant may stand.
+/// parser may have cut short is not read; so are the values named in `follows`, of an annotation that is
+/// followed. `places` gets the value, the item and the node of each item of such a value in which a constant
+/// may stand.
 fn given_values(
-    unit: Unit, node: u64, wanted: bool, mut texts: u64, mut places: Vec<(u64, u64, u64)>,
+    unit: Unit, node: u64, wanted: bool, follows: [str], mut texts: u64, mut places: Vec<(u64, u64, u64)>,
 ) -> (Vec<aleph.core.AnnotationValue>, bool) {
     let out: Vec<aleph.core.AnnotationValue> = []
     let .Some(list) = unit.child(node, .ValueArguments) else { return (out, false) }
-    let broken = wanted && has_error(unit, list)
+    let broken = has_error(unit, list)
     for argument in unit.children(list) {
         if unit.node(argument) != .ValueArgument { continue }
         if out.len() >= aleph.core.MAX_ANNOTATION_VALUES { return (out, true) }
@@ -26,14 +27,20 @@ fn given_values(
         let name = if named { unit.name(parts[0]) } else { "value" }
         // What is spread, as `*names`, is not the one thing that is written.
         let spread = !named && parts.len() > 1
-        let items: Vec<aleph.core.Given> = if spread || broken || (wanted && has_error(unit, argument)) {
+        let read = wanted || is_followed(follows, name)
+        let items: Vec<aleph.core.Given> = if spread || (read && (broken || has_error(unit, argument))) {
             [aleph.core.Given.Unread]
         } else {
-            items_of(unit, parts[parts.len() - 1], wanted, mut texts, out.len(), mut places)
+            items_of(unit, parts[parts.len() - 1], read, mut texts, out.len(), mut places)
         }
         out.push(aleph.core.AnnotationValue { name, items })
     }
     (out, false)
+}
+
+priv fn is_followed(follows: [str], name: str) -> bool {
+    for i in 0..follows.len() { if follows[i] == name { return true } }
+    false
 }
 
 /// Notes an item that is asked for and came out as a name or not at all: a constant may stand in it.

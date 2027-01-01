@@ -246,8 +246,9 @@ readers of Java and Kotlin keep the
 texts in memory from the reading of a file to the end of its linking (`FileFacts.annotations`, `FileFacts.handed`,
 `FileFacts.passed`, `FileFacts.constants`), and in no table. A
 text over 256 bytes is not copied, and what shows the facts shows no text. A constant that the path of an endpoint
-names is held longer, by its element and only where it is at most 256 bytes, at most 4,096 of them: from the round
-that reads it to the end of the join (`aleph.core.HeldTexts`).
+names is held longer, by its element: its written parts, only where they are at most 256 bytes, and the elements of
+the constants of other files that it names, of at most 4,096 constants. The text put together from them, also at most
+256 bytes, is held the same way: from the round that reads the parts to the end of the join (`aleph.core.HeldTexts`).
 
 **The text of a query** is what a call or an annotation is given that a framework asked for by name, also where a
 call passes a local that is declared with the text, and where it names a constant of its own file, alone, among texts
@@ -284,13 +285,14 @@ lives only while a framework reads it, and gives names by the rules above.
 while a revision is indexed; only names are stored. The first reading copies none. Where the path of an endpoint is
 written with a name, the file is read again at the join, and of a mapping annotation's `value` and `path` the texts and
 the names are told. The platform says which declaration each name means, by the lookup of the second reading; only one
-exact link is followed, and for this a bare name inside a class that takes over a type from outside is refused, unless
-what it was found to mean is declared in that class or one inside it. A file that declares such a constant is read
+exact link is followed, and for this a name inside a class that takes over a type from outside is refused: a bare one
+unless what it was found to mean is declared in that class or one inside it, a qualified one unless one of them
+declares its first name; in Kotlin a class whose companion takes over such a type counts too. A file that declares such a constant is read
 again too, and of it only the constants of the wanted names are copied, and what they name in that file, four deep: so
 of a file that declares `PATH` twice in two classes both are copied, and the one that is meant is read. Only a constant
-that the compiler puts in place is read (in Java a final `String` field with its value; Kotlin's are not read yet). At
-most 1,024 files are read again for their endpoints, three more rounds follow a constant that names one of another
-file, and the revision counts the files that a bound cut (`PATH_CONSTANTS_CUT`). The text that is put together goes
+that the compiler puts in place is read (in Java a final `String` field with its value, in Kotlin a `const val`). At
+most 1,024 files are read again for their endpoints, three rounds follow constants from file to file, so that a path
+leads through at most three constants of other files, and the revision counts the files that a bound cut (`PATH_CONSTANTS_CUT`). The text that is put together goes
 whole through the function that gives the path of an endpoint, as a written one does, and nothing else of it is kept.
 
 One function takes a placeholder apart and
@@ -316,9 +318,9 @@ text over the bound and texts that are not read, in constants that are read, and
 must not be: one that nothing names, one that is not final and one of another file; a second test reads them with asking turned on and looks in what the
 facts show of themselves, in what the frameworks are led to and offer, in the elements and notes, and in the rows of
 dependencies and of unresolved names, both those that the names lead to and those that the frameworks add.
-The paths of some of its endpoints name constants of other files, with the marker where the path rule refuses it, in a
-constant that no mapping names, in one of the same name of another class, in one that is not final, in one of a full
-name that two modules declare, in one over 256 bytes, in a file with a syntax error and in values of a mapping that are
+The paths of some of its endpoints, in Java and in Kotlin, name constants of other files, with the marker where the path rule refuses it, in a
+constant that no mapping names, in one of the same name of another class, in one that is not final and a `val`, in
+one imported under another name, in one with a template, in one of a full name that two modules declare, in one over 256 bytes, in a file with a syntax error and in values of a mapping that are
 not followed; a test of the join reads them too and looks in the elements, the notes, the leads and what the facts show
 of themselves (`plugins/endpoints_pipeline_tests.blood`).
 

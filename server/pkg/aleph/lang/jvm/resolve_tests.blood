@@ -689,10 +689,10 @@ test "asking what a name means makes no element from outside and no link" {
 test "a bare name inside a class that takes over a type from outside is not told" {
     let files = constant_holders()
     files.push(constant_user(true))
-    // The second reading links the three to the repository's all the same; a member of the type from
-    // outside may come first.
+    // The second reading links the four to the repository's all the same; a member of the type from
+    // outside may come first, also one that a qualified name starts with.
     assert told_against_linked(files) == [
-        "API shop.paths.Paths.API shop.paths.Paths.API", "BASE - shop.paths.Paths.BASE",
+        "API - shop.paths.Paths.API", "BASE - shop.paths.Paths.BASE",
         "NEAR - shop.NEAR", "OWN shop.Door.OWN shop.Door.OWN", "MISSING - -", "FAR - -", "X - -",
     ]
     // Nor is one of a class around, where the one inside takes over from outside.
@@ -705,6 +705,62 @@ test "a bare name inside a class that takes over a type from outside is not told
     bare_value_read(mut nested, "O", 4)
     bare_value_read(mut nested, "O", 6)
     assert told_against_linked([nested]) == ["O - shop.Outer.O", "O shop.Outer.O shop.Outer.O"]
+}
+
+test "a qualified name is told below a type from outside only where what it starts with is written nearer" {
+    // `Door` takes over from outside and holds a type `Own` with a constant, as `Plain` around nothing does.
+    let user = toy_file("door.toy", "shop", [("toy.type", .None, "Door"), ("toy.type", .Some(0), "Own"),
+        ("toy.value", .Some(1), "X"), ("toy.callable", .Some(0), "run"), ("toy.type", .None, "Plain"),
+        ("toy.callable", .Some(4), "go")])
+    toy_import(mut user, ["shop", "paths", "Paths"], false)
+    toy_import(mut user, ["out", "lib", "Base"], false)
+    user.shapes[0].supertypes = [toy_type(mut user, "Base", 0)]
+    named_of(mut user, "Own", "X", 4)
+    named_of(mut user, "Paths", "API", 4)
+    named_of(mut user, "Paths", "API", 6)
+    // A name before the member: `shop.paths.Paths.API`.
+    let package = toy_term(mut user, .Name, "shop", .None, 4)
+    let within = toy_term(mut user, .Member, "paths", .Some(package), 4)
+    let holder = toy_term(mut user, .Member, "Paths", .Some(within), 4)
+    let read = toy_term(mut user, .Member, "API", .Some(holder), 4)
+    toy_reference(mut user, .Value, "toy.reads", "API", .Some(read), .None, .None)
+    let files = constant_holders()
+    files.push(user)
+    assert told_against_linked(files) == [
+        "X shop.Door.Own.X shop.Door.Own.X", "API - shop.paths.Paths.API", "API shop.paths.Paths.API shop.paths.Paths.API",
+        "API - shop.paths.Paths.API",
+    ]
+}
+
+/// `Door` with `run` and a companion that holds `OWN`; with `below`, the companion takes over a type from
+/// outside, and `Door` itself takes over none.
+priv fn companion_user(below: bool) -> aleph.core.FileFacts {
+    let user = toy_file("door.toy", "shop", [("toy.type", .None, "Door"), ("toy.type", .Some(0), "Companion"),
+        ("toy.value", .Some(1), "OWN"), ("toy.callable", .Some(0), "run")])
+    toy_import(mut user, ["shop", "paths", "Paths"], false)
+    toy_import(mut user, ["shop", "paths", "Paths", "BASE"], false)
+    toy_import(mut user, ["out", "lib", "Base"], false)
+    user.shapes[1].is_companion = true
+    if below { user.shapes[1].supertypes = [toy_type(mut user, "Base", 0)] }
+    named_of(mut user, "Paths", "API", 4)
+    bare_value_read(mut user, "BASE", 4)
+    bare_value_read(mut user, "OWN", 4)
+    user
+}
+
+test "a name is not told where a companion takes over a type from outside" {
+    let files = constant_holders()
+    files.push(companion_user(false))
+    assert told_against_linked(files) == [
+        "API shop.paths.Paths.API shop.paths.Paths.API", "BASE shop.paths.Paths.BASE shop.paths.Paths.BASE",
+        "OWN shop.Door.Companion.OWN shop.Door.Companion.OWN",
+    ]
+    // What the companion declares itself is also behind what it takes over.
+    let below = constant_holders()
+    below.push(companion_user(true))
+    assert told_against_linked(below) == [
+        "API - shop.paths.Paths.API", "BASE - shop.paths.Paths.BASE", "OWN - shop.Door.Companion.OWN",
+    ]
 }
 
 test "a file whose declarations are not those of the table is told nothing" {

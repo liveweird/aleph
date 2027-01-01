@@ -405,7 +405,7 @@ path that a constant gives are read again (step 2b).
 | 1b. In the same pass | `Toolbox.offers`: the framework gives an `Offer` for each declaration that provides an object: the annotations that make it one, those that are only told of it, and its names | A class with `@Service`, a method with `@Bean` |
 | 2. Per platform | `assemble`, then `link` | |
 | 1c. In the same pass | A lead that says what a declaration is `called` makes no element: the join keeps it where every need certainly holds, and `Toolbox.prepare` gets the element and the name (`aleph.core.Called`). The name is in no element and no row | A class with `@Entity`, as a query of JPQL names it, also one with no table of its own |
-| 2b. Constants of paths | A lead whose path is written with a name says that it is `open`. Its file is read again in full, the platform says which declaration each name in a followed value means (`Resolver.exactly`), and the files that declare those are read for their constants, in at most `MAX_CONSTANT_ROUNDS` rounds; then the leads of the first files are made again with the texts (`Joining.again`, `take`, `turn`). With no open lead no file is read | `GET /api/orders` for `@GetMapping(Paths.ORDERS)` |
+| 2b. Constants of paths | A lead whose path is written with a name says that it is `open`. Its file is read again in full, the platform says which declaration each name in a followed value means (`Resolver.exactly`), and the files that declare those are read for their constants, in at most `MAX_CONSTANT_ROUNDS` rounds. Of each constant only its parts are held (texts, and the constants of other files that it names), and the texts are put together after the last round (`HeldTexts.put_together`), so no text depends on the order of the files; then the leads of the first files are made again with them (`Joining.again`, `take`, `turn`). With no open lead no file is read | `GET /api/orders` for `@GetMapping(Paths.ORDERS)` |
 | 3. Elements | The join asks the platform for the `meaning` of each name a lead needs, and makes the element only where every one is certainly the annotation meant and the lead has a name. For a lead that says `unless_above` it asks for the `types_of` its declaration, once every file has been asked, and makes none where one of the types above holds a lead of the same kind, or may. A lead that `takes` makes no element. For one with `handed` it asks for the `types_of` too, and names the element by what stands at the place that the class right above takes; with no such class there is none | An endpoint under each handler; a table under each mapped class |
 | 3b. What is provided | The join keeps an offer whose annotations may be the framework's, sure or not, and asks the platform for its `types_of`: the type of the class or the value, and all above it. `Toolbox.prepare` gets them all, so every provider of the repository is known before the first row is written | `@Bean Clock clock()` provides `Clock` and what `Clock` extends |
 | 4. Numbering | `Assembly.add_inside` puts each element after all that its holder contains, and `Moved` says where every other one went. The join translates a platform's links by it | |
@@ -497,8 +497,8 @@ file, or a pair that both the code and the framework join is counted twice.
     whose names it follows to constants of any file (`followed`): `spring` the `value` and `path` of its six mappings,
     `jakarta` the `value` of `@Path`. The readers tell them only in the files that are read again at the join
     (`TextAsks.following`), by the references that read their names (`Given.Joined`), also where the file declares
-    none of the names; of a file that declares a wanted constant they copy the constants of those names. Java's reader
-    does; Kotlin's tells nothing of this yet.
+    none of the names; of a file that declares a wanted constant they copy the constants of those names, Kotlin's
+    only the `const val`s.
   - **The type of a first argument** is asked for apart, by the full name of a member from outside (`typed_calls`:
     `jakarta.persistence.EntityManager.persist`). For a call of such a name `FileFacts.passed` has the place of the
     argument's term, or of the written type where it names a class, and no text: none is read, held or counted for it.
@@ -1487,7 +1487,9 @@ Rust has no `Inheritance` kind. It declares no external kinds yet.
 
 An endpoint is one request method and one path that a handler serves, named `GET /orders/{id}`. It has a page, a key
 and a history inside its handler, and no code: complexity and fan are the handler's, and its changes are the
-handler's said again (`frequency.blood`; the API lists the handler's commits), ranked among no hotspots. The shared part is `framework/routes`.
+handler's said again (`frequency.blood`; the API lists the handler's commits), ranked among no hotspots. The key
+holds the name, so when a path that was not read is followed, the endpoint's key changes once: saved links to it
+stop working and a comparison across the upgrade shows it gone and new, while its history, its handler's, stays. The shared part is `framework/routes`.
 
 | | `spring` | `jakarta` |
 |---|---|---|
@@ -1503,15 +1505,21 @@ handler's said again (`frequency.blood`; the API lists the handler's commits), r
   names of placeholders without their defaults. `…` stands for a part that is not read: a name that is not followed
   (below), an expression, or a text that is no path.
 - **A path that is written with a name** is read where the name surely means a constant, of the same file or another
-  one, in Java (step 2b of "A framework and the numbering"; Kotlin's are not read yet): by an import, a static import,
-  a wildcard, the same package, or a class around or above. The constant is a field that is final, or of an interface,
-  of type `String`, with its text where it is declared, alone or put together with others, and what it all comes to is
-  at most 256 bytes. `…` stands for it where the platform does not link the name exactly and alone, where a bare name
-  stands in a class that takes over a type from outside, where the file that declares it has a syntax error or cannot
-  be read again, and past the bounds: 1,024 files with such a path, 4,096 constants, four constants deep in one file,
-  three rounds of files that declare them. Where one constant takes its text from a constant of another file, it is
-  followed; with two such steps only where the order of the files allows it; with more, never. The revision counts the
-  files that a bound or a failed reading kept from being followed (`PATH_CONSTANTS_CUT`).
+  one, in Java and in Kotlin and from one to the other (step 2b of "A framework and the numbering"): by an import, a
+  static import, a wildcard, the same package, or a class around or above. The constant is, in Java, a field that is
+  final, or of an interface, of type `String`, and in Kotlin a `const val` at the top of a file, in an `object` or in
+  a companion; it has its text where it is declared, alone or put together with others, and what it all comes to is at
+  most 256 bytes. A `val` without `const`, a template (`"$BASE/x"`) and a constant imported under another name are
+  not read. `…` stands for it where the platform does not link the name exactly and alone, where a name stands
+  inside the body of a class that takes over a type from outside (a member of that type may be meant: a bare name is
+  read only if that class or one inside it declares it, a qualified one only if one of them declares its first name;
+  in Kotlin a companion that takes over such a type counts as its class doing so; the annotations of a Java class
+  itself are outside its body), where the file that declares it has a syntax error or cannot
+  be read again, where constants name each other in a circle, and past the bounds: 1,024 files with such a path, 4,096
+  constants, four constants deep in one file, and three constants of other files one after another. So a path may name
+  a constant that takes its text from one of a second file, which takes it from one of a third; a fourth is never
+  followed, whatever the files are called. The revision counts the files that a bound or a failed reading kept from
+  being followed (`PATH_CONSTANTS_CUT`).
 - **A class with no mapping of its own that takes something over** has paths that start with `/…`: Spring takes the mapping
   of a type above it, which may be in any file. Of the 703 endpoints of Spring measured 14 are so,
   nine of them in a class whose interface the build generates.

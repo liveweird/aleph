@@ -537,7 +537,7 @@ priv fn Joining.unknown(mut j: Joining, needs: [u64]) -> Vec<u64> {
     for i in 0..needs.len() {
         if j.held.knows(needs[i]) { continue }
         if j.file_of_element(needs[i]) is .None {
-            j.held.keep(needs[i], .None)
+            j.held.keep(needs[i], .Refused)
         } else {
             out.push(needs[i])
         }
@@ -556,38 +556,28 @@ priv fn Joining.unread(mut j: Joining, file: u64, faulty: bool) {
     let declarations = j.all.files[file].declarations.clone()
     for element in declarations {
         if !j.asked.contains(element) { continue }
-        if faulty { j.held.keep(element, .None) } else { j.held.cut(element) }
+        if faulty { j.held.keep(element, .Refused) } else { j.held.cut(element) }
         let _ = j.asked.remove(element)
     }
     let _ = j.waiting.remove(file)
     if !faulty { let _ = j.cut.insert(file) }
 }
 
-/// One constant that was wanted of a file: kept, or asked for again where it comes to constants that are not
-/// read yet. Past the last round that reads them it is cut, and they are.
-priv fn Joining.hold(mut j: Joining, element: u64, needs: [u64], move text: Option<str>) {
-    let unknown = j.unknown(needs)
-    let last = match j.round {
-        .Holders(round) => round >= aleph.core.MAX_CONSTANT_ROUNDS,
-        _ => true,
+/// One constant that was wanted of a file: its parts are held, and what it names in other files and is not held
+/// is asked for.
+priv fn Joining.hold(mut j: Joining, element: u64, move parts: aleph.core.HeldParts) {
+    let named: Vec<u64> = []
+    if parts is .Pieces(pieces) {
+        for piece in pieces { if piece is .Of(other) { named.push(other) } }
     }
-    if unknown.len() == 0 {
-        if j.any_cut(needs) { j.held.cut(element) } else { j.held.keep(element, move text) }
-        let _ = j.asked.remove(element)
-    } else if last {
-        j.held.cut(element)
-        let _ = j.asked.remove(element)
-        for one in unknown {
-            j.held.cut(one)
-            let _ = j.asked.remove(one)
-        }
-    } else {
-        for one in unknown { let _ = j.asked.insert(one) }
-    }
+    j.held.keep(element, move parts)
+    let _ = j.asked.remove(element)
+    for one in j.unknown(named.view_of()) { let _ = j.asked.insert(one) }
 }
 
 /// Takes what a file that `again` named reads as now; none where it was not read. A file whose declarations
-/// are not those that the platform knows is not used.
+/// are not those that the platform knows is not used. A file that waits says in the first round what its
+/// paths come to, and has its leads made again in the last, or in the first where they come to nothing.
 pub fn Joining.take<T: Toolbox>(mut j: Joining, mut tools: T, file: u64, move facts: Option<aleph.core.FileFacts>) {
     if file >= j.all.files.len() { return }
     let .Some(read) = facts else {
@@ -601,26 +591,11 @@ pub fn Joining.take<T: Toolbox>(mut j: Joining, mut tools: T, file: u64, move fa
     }
     let declarations = j.all.files[file].declarations.clone()
     let meant = j.meant_of(mut tools, file, read)
-    let wanted: Vec<u64> = []
     for d in 0..declarations.len() {
-        if j.wanted.contains(declarations[d]) && j.asked.contains(declarations[d]) { wanted.push(d) }
+        if !j.wanted.contains(declarations[d]) || !j.asked.contains(declarations[d]) { continue }
+        j.hold(declarations[d], aleph.core.constant_parts(read, declarations.view_of(), meant.view_of(), d))
     }
-    let followed = tools.follow(read, declarations.view_of(), meant.view_of(), j.held, wanted.view_of())
-    let aleph.core.Followed { leads, texts } = followed
-    for k in 0..wanted.len() {
-        let element = declarations[wanted[k]]
-        let value: Option<aleph.core.Given> = .None
-        for one in read.constants { if one.declaration == wanted[k] { value = .Some(one.text.clone()) } }
-        if value is .Some(given) {
-            let needs = aleph.core.reached(read, declarations.view_of(), meant.view_of(), [given.clone()])
-            j.hold(element, needs.view_of(), texts.get_cloned(k) ?? .None)
-        } else {
-            // Past what a file is read for, a constant is not told.
-            if read.untold_texts > 0 { j.held.cut(element) } else { j.held.keep(element, .None) }
-            let _ = j.asked.remove(element)
-        }
-    }
-    if !j.waiting.contains(file) { return }
+    if !j.waiting.contains(file) || j.round is .Holders(_) { return }
     let roots: Vec<aleph.core.Given> = []
     for annotation in read.annotations {
         for value in annotation.values {
@@ -635,11 +610,11 @@ pub fn Joining.take<T: Toolbox>(mut j: Joining, mut tools: T, file: u64, move fa
         return
     }
     if read.untold_texts > 0 || unknown.len() > 0 || j.any_cut(needs.view_of()) { let _ = j.cut.insert(file) }
-    j.leads[file] = leads
+    j.leads[file] = tools.follow(read, declarations.view_of(), meant.view_of(), j.held)
     let _ = j.waiting.remove(file)
 }
 
-/// Ends a round.
+/// Ends a round. Once no file of constants is left to read, the texts are put together from what is held.
 pub fn Joining.turn(mut j: Joining) {
     match j.round {
         .First => { j.round = if j.asked.len() == 0 { .Last } else { .Holders(1) } },
@@ -656,6 +631,7 @@ pub fn Joining.turn(mut j: Joining) {
             j.waiting = std.BTreeSet.new()
         },
     }
+    if j.round is .Last { j.held.put_together() }
     j.wanted = j.asked.clone()
 }
 

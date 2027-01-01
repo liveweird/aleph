@@ -291,32 +291,76 @@ priv fn concluded(
     settle(t, mut x, facts, i, hit, mut links)
 }
 
-/// Whether nothing that a type takes over from outside may stand before the declaration at `element`,
-/// which is among `symbols`, where the reference at `i` reads it by its name alone: from there outwards the
-/// type that declares it comes before every type that takes one over.
+/// Whether nothing that a type takes over from outside may stand before what the reference at `i` was found
+/// to mean: the declaration at `element`, which is among `symbols`. A name read alone: from there outwards
+/// the type that declares it comes before every type that takes one over. A qualified name: the same holds
+/// for its first name, which may be a member of such a type, and only a type that writes that name itself
+/// comes before. A type takes over from outside what it or a companion of it does (`takes_from_outside`).
 priv fn unhidden(
     t: Table, mut w: Work, facts: aleph.core.FileFacts, i: u64, loaded: Loaded, symbols: [u64], element: u64,
 ) -> bool {
     let .Some(term) = facts.references[i].term else { return false }
     let id = loaded.terms + term
     if id >= t.terms.len() { return false }
-    if t.terms[id].sort != .Name { return true }
-    let owners: Vec<u64> = []
-    for k in 0..symbols.len() {
-        if t.symbols[symbols[k]].element != element { continue }
-        if t.symbols[symbols[k]].owner is .Some(owner) { owners.push(owner) }
+    let head = id
+    for _ in 0..MAX_CHAIN {
+        if t.terms[head].sort != .Member { break }
+        let .Some(of) = t.terms[head].of else { break }
+        head = of
     }
-    let at: Option<u64> = .Some(t.terms[id].scope)
+    if t.terms[head].sort == .Member { return false }
+    if t.terms[head].sort != .Name { return true }
+    let alone = head == id
+    let name = t.terms[head].name.clone()
+    let owners: Vec<u64> = []
+    if alone {
+        for k in 0..symbols.len() {
+            if t.symbols[symbols[k]].element != element { continue }
+            if t.symbols[symbols[k]].owner is .Some(owner) { owners.push(owner) }
+        }
+    }
+    let at: Option<u64> = .Some(t.terms[head].scope)
     for _ in 0..MAX_CHAIN {
         let .Some(f) = at else { return !w.exhausted() && !w.cut }
         if f >= t.frames.len() || !w.spend(1) { return false }
         if t.frames[f].symbol is .Some(s) {
             if is_type(t, s) {
                 for k in 0..owners.len() { if owners[k] == s { return !w.exhausted() && !w.cut } }
-                if ancestry(t, mut w, s).outside { return false }
+                if !alone && writes_holder(t, s, name) { return !w.exhausted() && !w.cut }
+                if takes_from_outside(t, mut w, s) { return false }
+                // What its companion declares comes before what is further out.
+                for companion in t.symbols[s].companions {
+                    for k in 0..owners.len() { if owners[k] == companion { return !w.exhausted() && !w.cut } }
+                    if !alone && writes_holder(t, companion, name) { return !w.exhausted() && !w.cut }
+                }
             }
         }
         at = t.frames[f].parent
+    }
+    false
+}
+
+/// Whether a member of a type from outside may be read inside the type by its name: one that the type takes
+/// over, or that a companion of it or of a type above it does.
+priv fn takes_from_outside(t: Table, mut w: Work, s: u64) -> bool {
+    let above = ancestry(t, mut w, s)
+    if above.outside { return true }
+    let places: Vec<u64> = [s]
+    for up in above.ids { places.push(up) }
+    for place in places {
+        for companion in t.symbols[place].companions {
+            if !w.spend(1) || ancestry(t, mut w, companion).outside { return true }
+        }
+    }
+    false
+}
+
+/// Whether the type writes a value or a type of the name, which a qualified name may start with.
+priv fn writes_holder(t: Table, s: u64, name: str) -> bool {
+    let .Some(names) = t.members.get_view(s) else { return false }
+    let .Some(group) = names.get_view(name) else { return false }
+    for id in group.ids {
+        if !is_function(t, id) { return true }
     }
     false
 }
