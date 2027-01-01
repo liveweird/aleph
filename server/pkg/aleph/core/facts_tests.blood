@@ -112,14 +112,41 @@ test "an annotation is followed by the end of its written name, as one that is a
 
 test "the calls that are followed are asked for only where a file is read again at the join" {
     let first = following_plugin()
-    first.followed_calls = ["get", "route"]
+    first.followed_calls = [FollowedCalls { packages: ["toy.web"], names: ["get", "route"] }]
     let second = following_plugin()
-    second.followed_calls = ["route", "post"]
+    second.followed_calls = [FollowedCalls { packages: ["toy.wide"], names: ["route", "post"] }]
     let asks = TextAsks.following([first.clone(), second.clone()], [])
-    assert asks.calls == ["get", "route", "post"] && asks.spanned == asks.calls
-    // The second reading asks what it asked before, and for no line of a call.
+    // They are no calls that are asked for in every file.
+    assert asks.calls.len() == 0 && asks.followed_calls.len() == 2
+    // The second reading asks what it asked before, and follows no call.
     let reading = TextAsks.of([first, second])
-    assert reading.calls == ["find", "find"] && reading.spanned.len() == 0
+    assert reading.calls == ["find", "find"] && reading.followed_calls.len() == 0
+}
+
+/// An import of a file that declares nothing, as `a.b`, or `a.*` with `wildcard`.
+priv fn imported(path: str, wildcard: bool) -> Import {
+    let parts: Vec<str> = []
+    for part in path.split(".") { parts.push(part.clone()) }
+    Import { path: parts, alias: "", is_wildcard: wildcard, line: 1 }
+}
+
+test "a call is followed only in a file that imports from a package of it, by a name or by all of them" {
+    let first = following_plugin()
+    first.followed_calls = [
+        FollowedCalls { packages: ["toy.web"], names: ["get", "route"] },
+        FollowedCalls { packages: ["toy.wide", "toy.far"], names: ["post", "route"] },
+    ]
+    let asks = TextAsks.following([first], [])
+    assert asks.followed_in([]).len() == 0
+    // Neither what only starts alike, nor a package below it, nor a member of one of its types is an import of it.
+    assert asks.followed_in([
+        imported("toy.webbed.get", false), imported("toy.web.client.get", false), imported("toy", true),
+        imported("toy.web.client", true), imported("toy.web", false),
+    ]).len() == 0
+    assert asks.followed_in([imported("toy.web.Route", false)]).to_vec_cloned() == ["get", "route"]
+    assert asks.followed_in([imported("toy.far", true)]).to_vec_cloned() == ["post", "route"]
+    assert asks.followed_in([imported("toy.web", true), imported("toy.wide.post", false)]).to_vec_cloned()
+        == ["get", "post", "route"]
 }
 
 test "the references that names stand by in annotations, constants and calls are each told once" {

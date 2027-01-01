@@ -1,0 +1,47 @@
+namespace aleph.framework.ktor
+
+/// A file that declares nothing and has the terms given.
+priv fn with_terms(move terms: Vec<aleph.core.Term>) -> aleph.core.FileFacts {
+    let facts = aleph.core.FileFacts {
+        path: "Routes.kt", file_kind: "kotlin.file", declared_namespace: "", imports: [], declarations: [],
+        lines: 1, origin: .Written, status: .Parsed,
+    }
+    facts.terms = terms
+    facts
+}
+
+priv fn term(sort: aleph.core.TermSort, name: str, of: Option<u64>) -> aleph.core.Term {
+    let out = aleph.core.Term.empty(sort, 0)
+    out.name = name.clone()
+    out.of = of
+    out
+}
+
+test "two parts of a path have one slash between them, and a wildcard that ends the first is kept" {
+    assert under("", "/a") == "/a" && under("/a", "") == "/a" && under("", "") == ""
+    assert under("/a", "b") == "/a/b" && under("/a/", "/b") == "/a/b" && under("/a", "/b") == "/a/b"
+    assert under("/a", "/") == "/a/" && under("v1", "x") == "v1/x"
+    assert under("/a/*", "/b") == "/a/*/b" && under("…", "/login") == "…/login"
+}
+
+test "a name is a function of a package, or of a type of it, and of no other package" {
+    assert is_of("io.ktor.server.routing.route", "io.ktor.server.routing", "route")
+    assert is_of("io.ktor.server.routing.Route.handle", "io.ktor.server.routing", "handle")
+    assert !is_of("io.ktor.server.routing.routes", "io.ktor.server.routing", "route")
+    assert !is_of("io.ktor.server.routingx.route", "io.ktor.server.routing", "route")
+}
+
+test "a method is read where it is written after HttpMethod, and is one of a fixed list" {
+    let facts = with_terms([
+        term(.Name, "HttpMethod", .None), term(.Member, "Delete", .Some(0)), term(.Member, "Query", .Some(0)),
+        term(.Name, "Other", .None), term(.Member, "Get", .Some(3)),
+    ])
+    assert method_written(facts, .Some(1)) == "DELETE"
+    assert method_written(facts, .Some(2)) == "…" && method_written(facts, .Some(4)) == "…"
+    assert method_written(facts, .Some(0)) == "…" && method_written(facts, .None) == "…"
+}
+
+test "nothing or this before a call says that it is made on what the function around it has" {
+    let facts = with_terms([term(.This, "", .None), term(.Name, "client", .None)])
+    assert on_self(facts, .None) && on_self(facts, .Some(0)) && !on_self(facts, .Some(1))
+}

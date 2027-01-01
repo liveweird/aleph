@@ -529,8 +529,13 @@ pub const MAX_ANNOTATION_ITEMS: u64 = 16
 /// The longest text, in bytes, that one item is kept with.
 pub const MAX_ANNOTATION_TEXT: u64 = 256
 
-/// The most calls of one file whose last line is told ([[Span]]). Past it no line is told.
-pub const MAX_SPANS: u64 = 1_024
+/// The most calls of one file whose last line is told ([[Span]]). Past it no line is told, and the calls
+/// are counted (`FileFacts.untold_texts`).
+pub const MAX_SPANS: u64 = 4_096
+/// The most texts of one file that are read of the calls that are followed ([[FollowedCalls]]). Each text
+/// of such a call spends one, as the calls that are asked for spend of [[MAX_ASKED_PER_FILE]], and nothing
+/// of that. Past it no text is told to them, and they are counted (`FileFacts.untold_texts`).
+pub const MAX_FOLLOWED_TEXTS: u64 = 1_024
 
 /// The longest text, in bytes, that is kept of a call or annotation that a framework asked for
 /// ([[TextAsks]]).
@@ -668,8 +673,9 @@ pub struct Passed {
     pub class: Option<u64> = .None,
 }
 
-/// How far down a call that a framework follows reaches (`TextAsks.spanned`), whatever it is given: one with
-/// nothing in its parentheses is told too.
+/// How far down a call reaches, in a file that imports what a framework follows calls of
+/// (`TextAsks.followed_calls`): each call that is followed, and each that is given a function, whatever it is
+/// given besides. One with nothing in its parentheses is told too.
 @derive(Eq, Show, Copy)
 pub struct Span {
     /// The reference that names the call, by its place in the list; the line it stands on is its first.
@@ -728,9 +734,11 @@ pub struct TextAsks {
     /// Words in lower case: a text that holds one of them, in any case, is told wherever it stands
     /// (`FileFacts.written`). Only a reader that can tell what is put into a text follows this.
     pub words: Vec<str> = [],
-    /// For a file that is read again at the join: names of calls, as written, of which the last line is told
-    /// (`FileFacts.spans`). Only a reader that tells the lines of calls follows this.
-    pub spanned: Vec<str> = [],
+    /// For a file that is read again at the join: the calls that are followed ([[FollowedCalls]]). Of a file
+    /// that imports from one of the packages, what such a call is given first is told (`FileFacts.passed`),
+    /// and the last line of each of them and of each call that is given a function (`FileFacts.spans`). Only
+    /// a reader that tells the lines of calls follows this.
+    pub followed_calls: Vec<FollowedCalls> = [],
 }
 
 /// The names of the constants of one file that are wanted of it. Which of the constants of a name is meant
@@ -749,11 +757,7 @@ pub fn TextAsks.following(plugins: [Plugin], move constants: Vec<WantedConstants
     let out = TextAsks.none()
     for p in plugins {
         for one in p.followed { out.followed.push(one.clone()) }
-        for name in p.followed_calls {
-            if out.spanned.contains(name) { continue }
-            out.calls.push(name.clone())
-            out.spanned.push(name.clone())
-        }
+        for one in p.followed_calls { out.followed_calls.push(one.clone()) }
     }
     for one in constants { out.constants.insert(one.path.clone(), one.names.clone()) }
     out
@@ -775,6 +779,32 @@ pub fn TextAsks.follows(asks: TextAsks, written: str) -> Vec<str> {
 /// The names of the constants that other files name, of the file at `path`.
 pub fn TextAsks.wanted_of(asks: TextAsks, path: str) -> Vec<str> {
     asks.constants.get_cloned(path) ?? []
+}
+
+/// The names of the calls that are followed in a file with these imports: those of each [[FollowedCalls]]
+/// of whose packages the file imports something, each once. None of a file that imports from none.
+pub fn TextAsks.followed_in(asks: TextAsks, imports: [Import]) -> std.BTreeSet<str> {
+    let out: std.BTreeSet<str> = std.BTreeSet.new()
+    for i in 0..asks.followed_calls.len() {
+        if !imports_from(imports, asks.followed_calls[i].packages.view_of()) { continue }
+        for name in asks.followed_calls[i].names { let _ = out.insert(name.clone()) }
+    }
+    out
+}
+
+/// Whether an import brings something of one of `packages`: one of its members, by name, or all of them.
+pub fn imports_from(imports: [Import], packages: [str]) -> bool {
+    for i in 0..imports.len() {
+        let path = std.text.join(imports[i].path, ".")
+        for k in 0..packages.len() {
+            if imports[i].is_wildcard {
+                if path == packages[k] { return true }
+            } else if path.starts_with("${packages[k]}.") && imports[i].path.len() == packages[k].split(".").len() + 1 {
+                return true
+            }
+        }
+    }
+    false
 }
 
 /// Every reference by which a name stands in an annotation value, a constant or what a call is given first,

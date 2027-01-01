@@ -231,6 +231,8 @@ priv fn leads_with(facts: aleph.core.FileFacts, constants: aleph.framework.facts
             .Quarkus => if takes_over || constructs {
                 aleph.framework.quarkus.repository_leads(facts, mut out)
             },
+            // Its endpoints are calls and no annotations, and are found by [[aleph.framework.ktor.open_leads]]
+            // and `endpoint_leads`, whatever else the file has.
             .MicroProfile | .Jdbc | .Ktor => {},
         }
     }
@@ -332,7 +334,9 @@ impl Toolbox for Shipped {
     }
 
     fn leads(t: Self, facts: aleph.core.FileFacts) -> Vec<aleph.core.Lead> {
-        leads_with(facts, aleph.framework.facts.Constants.none())
+        let out = leads_with(facts, aleph.framework.facts.Constants.none())
+        aleph.framework.ktor.open_leads(facts, mut out)
+        out
     }
 
     fn offers(t: Self, facts: aleph.core.FileFacts) -> Vec<aleph.core.Offer> {
@@ -454,11 +458,30 @@ impl Toolbox for Shipped {
         none
     }
 
+    fn reads_again(t: Self, facts: aleph.core.FileFacts) -> bool { aleph.framework.ktor.reads(facts) }
+
+    fn wants(t: Self, facts: aleph.core.FileFacts) -> Vec<u64> { aleph.framework.ktor.wanted(facts) }
+
+    fn means(
+        mut t: Self, platform: str, at: u64, facts: aleph.core.FileFacts, references: [u64],
+    ) -> Vec<aleph.core.Meaning> {
+        if platform_of(platform) is .Some(.Jvm) && t.jvm.len() > 0 { return t.jvm[0].means(facts, at, references) }
+        // No framework follows a name in the other languages.
+        let none: Vec<aleph.core.Meaning> = []
+        for _ in 0..references.len() { none.push(.Open) }
+        none
+    }
+
     fn follow(
         t: Self, facts: aleph.core.FileFacts, declarations: [u64], meant: [aleph.core.Referred],
-        held: aleph.core.HeldTexts,
+        senses: [aleph.core.Sense], held: aleph.core.HeldTexts,
     ) -> Vec<aleph.core.Lead> {
-        leads_with(facts, aleph.framework.facts.Constants.bound(facts, declarations, meant, held))
+        let constants = aleph.framework.facts.Constants.bound(facts, declarations, meant, held)
+        let endpoints: Vec<aleph.core.Lead> = []
+        aleph.framework.ktor.endpoint_leads(facts, declarations, senses, constants, mut endpoints)
+        let out = leads_with(facts, constants)
+        for one in endpoints { out.push(one.clone()) }
+        out
     }
 
     fn outside(mut t: Self, platform: str) -> Vec<aleph.core.Element> {

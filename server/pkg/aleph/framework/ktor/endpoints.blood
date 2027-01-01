@@ -1,0 +1,182 @@
+/// The endpoints of one file: each call that the platform says certainly means a function of Ktor that
+/// serves a route. Which file has routes is said by its imports, and what a name means only once the file is
+/// read again at the join: the first reading gives leads with no name, which ask for that.
+namespace aleph.framework.ktor
+
+/// Whether the file imports what routes or the classes of typed routes are written with, and so is read again
+/// at the join.
+pub fn reads(facts: aleph.core.FileFacts) -> bool {
+    aleph.core.imports_from(facts.imports.view_of(), PACKAGES)
+}
+
+/// The references of a file that was read again whose meaning says its endpoints: the calls whose ends are
+/// told, which are the routes and what may stand around them, what their type arguments name, and of each
+/// resource class its annotation and the types of its properties.
+pub fn wanted(facts: aleph.core.FileFacts) -> Vec<u64> {
+    let out: std.BTreeSet<u64> = std.BTreeSet.new()
+    if !reads(facts) { return [] }
+    let typed = typed_references(facts)
+    for span in facts.spans {
+        let _ = out.insert(span.reference)
+        if span.reference >= facts.references.len() { continue }
+        let .Some(term) = facts.references[span.reference].term else { continue }
+        if term >= facts.terms.len() { continue }
+        let .Some(shape) = facts.terms[term].call else { continue }
+        for written in shape.type_arguments {
+            if typed.get_cloned(written) is .Some(reference) { let _ = out.insert(reference) }
+        }
+    }
+    let marks = aleph.framework.facts.Marks.of(facts)
+    let held = aleph.framework.facts.held_by(facts)
+    for i in 0..facts.declarations.len() {
+        let .Some(mark) = resource_mark(marks, i) else { continue }
+        if mark.annotation >= facts.annotations.len() { continue }
+        let _ = out.insert(facts.annotations[mark.annotation].reference)
+        let members = held.get_cloned(i) ?? []
+        for member in members {
+            if member >= facts.shapes.len() { continue }
+            let .Some(written) = facts.shapes[member].result else { continue }
+            if typed.get_cloned(written) is .Some(reference) { let _ = out.insert(reference) }
+        }
+    }
+    out.to_vec_cloned()
+}
+
+priv fn is_route_name(name: str) -> bool {
+    if name == "handle" { return true }
+    for verb in VERBS { if name == verb { return true } }
+    false
+}
+
+/// The function that the call is written in: the innermost one around it.
+priv fn function_around(facts: aleph.core.FileFacts, source: Option<u64>) -> Option<u64> {
+    let at = source?
+    loop {
+        if at >= facts.declarations.len() { return .None }
+        if facts.declarations[at].kind == "kotlin.function" { return .Some(at) }
+        let .Some(parent) = facts.declarations[at].parent else { return .None }
+        // A parent stands before what it holds.
+        if parent >= at { return .None }
+        at = parent
+    }
+}
+
+/// A lead of an endpoint, which has no name until it is known what the call means and what stands around it.
+priv fn endpoint_lead(declaration: u64, name: str, call: str, line: u64) -> aleph.core.Lead {
+    aleph.core.Lead {
+        declaration, kind: ENDPOINT.clone(), name: name.clone(), line, evidence: "$call()", needs: [],
+    }
+}
+
+/// What the first reading makes of a file: a lead with no name for each call that may serve a route. Each
+/// asks for the file to be read again; where that does not happen they are counted as not read.
+pub fn open_leads(facts: aleph.core.FileFacts, mut out: Vec<aleph.core.Lead>) {
+    if !reads(facts) { return }
+    for i in 0..facts.references.len() {
+        if facts.references[i].use_as != .Call || !is_route_name(facts.references[i].name) { continue }
+        let .Some(term) = facts.references[i].term else { continue }
+        if term >= facts.terms.len() { continue }
+        // Every route is given the function that serves it.
+        let .Some(shape) = facts.terms[term].call else { continue }
+        if !shape.has_lambda { continue }
+        let .Some(holder) = function_around(facts, facts.references[i].source) else { continue }
+        let lead = endpoint_lead(holder, "", facts.references[i].name, facts.references[i].line)
+        lead.open = true
+        out.push(lead)
+    }
+}
+
+/// Whether the file imports the function of that name of the routing of Ktor, by its name or by all.
+priv fn imports_plain(facts: aleph.core.FileFacts, name: str) -> bool {
+    for import in facts.imports {
+        let path = std.text.join(import.path, ".")
+        if import.is_wildcard && path == ROUTING { return true }
+        if !import.is_wildcard && path == "$ROUTING.$name" { return true }
+    }
+    false
+}
+
+/// The endpoint of the call at the reference `i`, which certainly means the function `full` of Ktor; none
+/// where what is written is no call of that function.
+priv fn endpoint_of(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls,
+    constants: aleph.framework.facts.Constants, i: u64, holder: u64, term: u64, shape: aleph.core.CallShape,
+    full: str,
+) -> Option<aleph.core.Lead> {
+    let name = facts.references[i].name.clone()
+    let line = facts.references[i].line
+    let method = ""
+    for at in 0..VERBS.len() {
+        if name != VERBS[at] { continue }
+        if full != "$ROUTING.$name" && full != "io.ktor.server.resources.$name" { return .None }
+        method = METHODS[at].clone()
+    }
+    let handles = method == ""
+    if handles && !is_of(full, ROUTING, "handle") { return .None }
+    let own = ""
+    let typed = false
+    if !handles && in_parentheses(shape) > 0 {
+        // The language picks the function by what fits: one with a path is that of the routing.
+        if !imports_plain(facts, name) { return .None }
+        own = path_given(facts, calls, constants, i, shape)
+    } else if !handles && shape.type_arguments.len() == 1 && full == "io.ktor.server.resources.$name" {
+        let written = shape.type_arguments[0]
+        // The class is the one that each call of the function around gives, which is not followed: the
+        // endpoint is counted and not made.
+        if written < facts.types.len() && facts.types[written].sort == .Parameter {
+            return .Some(endpoint_lead(holder, "", name, line))
+        }
+        own = typed_path(facts, marks, calls, constants, shape)
+        typed = true
+    }
+    // A type argument of a verb of the routing is the type of the body, which adds nothing to the path.
+    let before = around(facts, marks, calls, constants, term)
+    if handles { method = if before.method == "" { "ANY" } else { before.method.clone() } }
+    let path = under(before.path, own)
+    if !before.rooted { path = under(UNREAD, path) }
+    if !path.starts_with("/") { path = "/$path" }
+    let lead = endpoint_lead(holder, "$method $path", name, line)
+    if typed { lead.evidence = "@Resource, $name()" }
+    lead.line_end = calls.spans.get_cloned(i) ?? line
+    .Some(lead)
+}
+
+/// The endpoints of a file that was read again, in the order of their lines. `declarations` are the
+/// elements of its declarations, `senses` what its references certainly mean and `constants` what its paths
+/// may name. A call that is not certain to be Ktor's is counted, and one of the program's own makes nothing.
+pub fn endpoint_leads(
+    facts: aleph.core.FileFacts, declarations: [u64], senses: [aleph.core.Sense],
+    constants: aleph.framework.facts.Constants, mut out: Vec<aleph.core.Lead>,
+) {
+    if !reads(facts) { return }
+    let calls = Calls.of(facts, declarations, senses)
+    let marks = aleph.framework.facts.Marks.of(facts)
+    let found: Vec<aleph.core.Lead> = []
+    // By line, and then as the calls stand.
+    let order: Vec<(u64, u64)> = []
+    for i in 0..facts.references.len() {
+        if facts.references[i].use_as != .Call || !is_route_name(facts.references[i].name) { continue }
+        let .Some(term) = facts.references[i].term else { continue }
+        if term >= facts.terms.len() { continue }
+        let .Some(shape) = facts.terms[term].call else { continue }
+        let .Some(holder) = function_around(facts, facts.references[i].source) else { continue }
+        let lead: Option<aleph.core.Lead> = match calls.meaning(i) {
+            .Outside(full) => endpoint_of(facts, marks, calls, constants, i, holder, term, shape, full),
+            .Own(_) => .None,
+            // Only what is written as a route is: on the receiver of the function, and given a function.
+            .Open => if shape.has_lambda && on_self(facts, facts.terms[term].of) {
+                let doubted = endpoint_lead(holder, "", facts.references[i].name, facts.references[i].line)
+                doubted.doubted = true
+                .Some(doubted)
+            } else {
+                .None
+            },
+        }
+        if move lead is .Some(one) {
+            order.push((one.line, found.len()))
+            found.push(one)
+        }
+    }
+    order.sort()
+    for one in order { out.push(found[one.1].clone()) }
+}

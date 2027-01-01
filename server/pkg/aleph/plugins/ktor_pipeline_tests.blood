@@ -1,0 +1,150 @@
+/// The endpoints of Ktor in samples of Kotlin, from the parser's streams to the numbered elements: the
+/// shipped reader, the JVM platform and Ktor's framework, with the reading at the join that they come from.
+/// The slash rules are Ktor's (`encodeToPathPattern` of its resources).
+namespace aleph.plugins
+
+priv struct Routed {
+    /// `holder name evidence first-last` of each endpoint, with ` test` in test code, in the order of the
+    /// revision.
+    rows: Vec<str>,
+    notes: Vec<str>,
+    cut: u64,
+}
+
+/// The endpoints of samples, each with its path in the repository, put together as the worker puts them.
+priv fn routed(files: Vec<(str, str)>) -> Routed needs { std.sys.Fs } fails {
+    std.sys.IoError, aleph.core.StreamError, std.NotFound, ToolboxError,
+} {
+    let tools = Shipped.new()
+    tools.asking(false)
+    let outlined: Vec<Outlined> = []
+    for one in files {
+        let read = jvm_file(mut tools, "kotlin", "${one.0}.kt", one.1)?
+        assert aleph.core.check_file(all(), read.facts) == []
+        outlined.push(Outlined {
+            language: "kotlin", facts: aleph.core.outline(read.facts.clone()), leads: tools.leads(read.facts),
+            again: tools.reads_again(read.facts),
+        })
+    }
+    let texts: Vec<ProjectText> = [ProjectText { path: "settings.gradle.kts", text: "include(\":app\")" }]
+    let joining = start(mut tools, move texts, ["app/build.gradle.kts"], move outlined)
+    loop {
+        let again = joining.again()
+        if again.len() == 0 { break }
+        let wanted: Vec<aleph.core.WantedConstants> = []
+        for one in again {
+            if one.names.len() == 0 { continue }
+            wanted.push(aleph.core.WantedConstants { path: files[one.file].1.clone(), names: one.names.clone() })
+        }
+        tools.following(move wanted)
+        for one in again {
+            let (file, path) = files[one.file].clone()
+            let read = jvm_file(mut tools, "kotlin", "$file.kt", path)?
+            assert aleph.core.check_file(all(), read.facts) == []
+            joining.take(mut tools, one.file, .Some(read.facts))
+        }
+        joining.turn()
+    }
+    let cut = joining.cut_files()
+    let (joined, assembly) = joining.finish(mut tools)
+    assert aleph.core.check_revision(all(), assembly.elements.view_of()) == []
+    assert in_preorder(assembly.elements, joined.last_inside)
+    let rows: Vec<str> = []
+    for e in assembly.elements {
+        assert !e.name.contains("CANARY") && !e.key.contains("CANARY") && !e.evidence.contains("CANARY")
+        if e.kind != aleph.framework.ktor.ENDPOINT { continue }
+        let mark = if e.is_test { " test" } else { "" }
+        let holder = assembly.elements[e.parent ?? 0].name.clone()
+        rows.push("$holder: ${e.name} ${e.evidence} ${e.line_start}-${e.line_end}$mark")
+    }
+    Routed { rows, notes: assembly.notes.clone(), cut }
+}
+
+priv fn of_main(file: str) -> (str, str) { (file.clone(), "app/src/main/kotlin/shop/web/$file.kt") }
+
+priv const UNSURE: str = "elements of frameworks were left out: what they go by is the repository's own, or may be"
+priv const REPEATED: str = "elements of frameworks were left out: their declaration has another of the same name"
+
+test "a route with a path in its call is an endpoint, named by what stands around it, over the lines of the call" {
+    provide { std.sys.SystemFs } {
+        let found = routed([of_main("ktor_plain")])?
+        assert found.rows == [
+            "plain: GET /health get() 22-24",
+            // What only chooses the requests adds nothing; nothing in the parentheses is the path around.
+            "plain: GET /api/v1 get() 28-30",
+            // A constant of the file, and a parameter that may be left out, kept as it is written.
+            "plain: POST /api/v1/items post() 31-33",
+            "plain: DELETE /api/v1/items/{id?} delete() 34-34",
+            // A block of Kotlin that brings no receiver.
+            "plain: GET /api/v1/each get() 49-49",
+            "plain: GET /api/v1/with get() 51-51",
+            // What a routing function is typed with is the body, which is no part of the path.
+            "plain: PATCH /api/v1 patch() 52-52",
+            // Twice in one function is one endpoint, the first.
+            "plain: GET /api/v1/twice get() 53-53",
+            // A function of the repository around a route: what it does is not read.
+            "plain: GET /…/wrapped get() 55-55",
+            "plain: PUT /body/{path...} put() 57-57",
+            // What a function is handed is not followed.
+            "outside: GET /…/login get() 62-62",
+            "outside: GET /…/users/{id} get() 64-64",
+        ]
+        // The three calls of `handle`: the platform is not certain that they are Ktor's.
+        assert found.notes == ["3 $UNSURE", "1 $REPEATED"] && found.cut == 0
+    }
+}
+
+test "a typed route is named by the resource class and by the parent that a property of it names" {
+    provide { std.sys.SystemFs } {
+        let found = routed([of_main("ktor_typed")])?
+        assert found.rows == [
+            "typed: GET /users @Resource, get() 55-55",
+            "typed: GET /users/{id} @Resource, get() 56-58",
+            "typed: GET /users/{id}/roles @Resource, get() 59-59",
+            // Its parent is what a property says, and it is written in no other class.
+            "typed: POST /users/{id}/audit @Resource, post() 60-60",
+            // Written in another, and with no parent.
+            "typed: GET /detached @Resource, get() 61-61",
+            // A constant.
+            "typed: PUT /orders @Resource, put() 62-62",
+            // Two parents, and a property whose type is not written.
+            "typed: GET /…/pair @Resource, get() 63-63",
+            "typed: GET /…/loose @Resource, get() 64-64",
+            // One slash between two parts however they are written, and one at the start.
+            "typed: GET /slashed/under @Resource, get() 65-65",
+            "typed: DELETE /orders/bare @Resource, delete() 66-66",
+            // A class that is no resource.
+            "typed: GET /… @Resource, get() 67-67",
+            "typed: GET /v2/users @Resource, get() 69-69",
+        ]
+        // The `handle` under the resource.
+        assert found.notes == ["1 $UNSURE"]
+    }
+}
+
+test "a request of a client, a function of the program and a path that is not read make no path of the source" {
+    provide { std.sys.SystemFs } {
+        let found = routed([of_main("ktor_not")])?
+        assert found.rows == [
+            // A regular expression, a template and two addresses that hold more than a path: one name.
+            "unread: POST /…/… post() 22-22",
+            // Made on what a parameter holds.
+            "handed: POST /…/handed post() 29-29",
+        ]
+        assert found.notes == ["3 $REPEATED"]
+    }
+}
+
+test "a route that a test builds is an endpoint of test code" {
+    provide { std.sys.SystemFs } {
+        let found = routed([("ktor_test", "app/src/test/kotlin/shop/web/ktor_test.kt")])?
+        assert found.rows == ["probes: GET /probe get() 10-10 test"] && found.notes.len() == 0
+    }
+}
+
+test "under an import of all, where the platform is certain of no name, nothing is made and the routes are counted" {
+    provide { std.sys.SystemFs } {
+        let found = routed([of_main("ktor_wildcard")])?
+        assert found.rows.len() == 0 && found.notes == ["2 $UNSURE"]
+    }
+}

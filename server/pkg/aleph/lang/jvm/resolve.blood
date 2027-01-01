@@ -248,6 +248,50 @@ pub fn Resolver.exactly(mut r: Resolver, facts: aleph.core.FileFacts, at: u64, r
     out
 }
 
+/// For each of `references` of the file at `at`, read again in full: what the second reading will certainly
+/// take it to mean, as a call, a written type or a value read. That is the type or member from outside that it
+/// is linked to exactly and alone, or the element of the repository; for anything else it is open. A value
+/// is told of no element that a type taken over from outside may stand before, as `exactly` tells none. Makes
+/// no element and no link.
+pub fn Resolver.means(
+    mut r: Resolver, facts: aleph.core.FileFacts, at: u64, references: [u64],
+) -> Vec<aleph.core.Meaning> {
+    let out: Vec<aleph.core.Meaning> = []
+    let places: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for i in 0..references.len() {
+        out.push(.Open)
+        places.insert(references[i], i)
+    }
+    let .Some(file) = r.taken(facts, at) else { return out }
+    // What the names from outside would make goes here and is thrown away.
+    let scratch = new_externals(r.outside.base)
+    let loaded = begin(mut r.table, mut r.work, mut scratch, facts, file)
+    for level in outside_in(facts) {
+        for i in level {
+            let .Some(place) = places.get_cloned(i) else { continue }
+            let use_as = facts.references[i].use_as
+            if !(use_as is .Call | .Type | .Value) { continue }
+            r.work.start_reference()
+            let hit = looked_up(r.table, mut r.work, facts, i, loaded)
+            let symbols = hit.symbols.clone()
+            let outside = hit.outside.clone()
+            let found: Vec<aleph.core.Link> = []
+            let outcome = concluded(r.table, mut r.work, mut scratch, facts, i, move hit, mut found)
+            if found.len() == 1 && found[0].certainty == .Exact {
+                if outcome.bucket == .External && outside.len() == 1 {
+                    out[place] = .Outside(outside[0].clone())
+                } else if outcome.bucket == .Exact && (use_as != .Value
+                    || unhidden(r.table, mut r.work, facts, i, loaded, symbols.view_of(), found[0].target)) {
+                    out[place] = .Own(found[0].target)
+                }
+            }
+            r.work.end_reference()
+        }
+    }
+    r.table.unload(loaded)
+    out
+}
+
 /// The table's number of the file at `at` in the list given to `build`; none for one that was left out, or
 /// whose declarations are not those the table took.
 priv fn Resolver.taken(r: Resolver, facts: aleph.core.FileFacts, at: u64) -> Option<u64> {

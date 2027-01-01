@@ -1,0 +1,102 @@
+/// The path of a class that a typed route names: what its `@Resource` gives, after the path of its one
+/// parent. The parent is the property whose written type is itself a resource, wherever the classes are
+/// written: that one stands in the other plays no part.
+namespace aleph.framework.ktor
+
+const RESOURCE: str = "io.ktor.resources.Resource"
+/// The most parents above a class that are gone through.
+const MOST_PARENTS: u64 = 8
+
+/// What a written type certainly means, as far as a resource needs it.
+@derive(Eq, Show, Copy)
+enum Written {
+    /// This declaration of the file.
+    Here(u64)
+    /// A type of another file, of which nothing is known here.
+    Elsewhere
+    /// A type from outside the repository.
+    Library
+    Open
+}
+
+fn written(calls: Calls, type_ref: u64) -> Written {
+    let .Some(reference) = calls.typed.get_cloned(type_ref) else { return .Open }
+    match calls.meaning(reference) {
+        .Own(element) => if calls.here.get_cloned(element) is .Some(declaration) {
+            .Here(declaration)
+        } else {
+            .Elsewhere
+        },
+        .Outside(_) => .Library,
+        .Open => .Open,
+    }
+}
+
+/// The annotation of the declaration that is named as the one of a resource.
+fn resource_mark(marks: aleph.framework.facts.Marks, declaration: u64) -> Option<aleph.framework.facts.Mark> {
+    marks.first(declaration, ["Resource"])
+}
+
+/// The path of the class that the one type argument of a call names; [[UNREAD]] where it is not read.
+fn typed_path(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls,
+    constants: aleph.framework.facts.Constants, shape: aleph.core.CallShape,
+) -> str {
+    if shape.type_arguments.len() != 1 { return UNREAD.clone() }
+    let .Here(declaration) = written(calls, shape.type_arguments[0]) else { return UNREAD.clone() }
+    resource_path(facts, marks, calls, constants, declaration) ?? UNREAD.clone()
+}
+
+/// The path of the class at `declaration`; none where it is not certainly a resource.
+fn resource_path(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls,
+    constants: aleph.framework.facts.Constants, declaration: u64,
+) -> Option<str> {
+    let held = aleph.framework.facts.held_by(facts)
+    let at = declaration
+    let out = ""
+    for _ in 0..MOST_PARENTS {
+        let own = own_path(facts, marks, calls, constants, at)
+        // Of the class itself nothing is said; of a parent the path in front is not read.
+        let .Some(part) = own else { return if at == declaration { .None } else { .Some(under(UNREAD, out)) } }
+        out = under(part, out)
+        let parents: Vec<u64> = []
+        let unsure = false
+        let members = held.get_cloned(at) ?? []
+        for member in members {
+            if facts.declarations[member].kind != "kotlin.property" { continue }
+            if member >= facts.shapes.len() || facts.shapes[member].receiver is .Some(_) { continue }
+            let .Some(type_ref) = facts.shapes[member].result else {
+                unsure = true
+                continue
+            }
+            match written(calls, type_ref) {
+                .Here(other) => if resource_mark(marks, other) is .Some(_) { parents.push(other) },
+                .Elsewhere | .Open => { unsure = true },
+                .Library => {},
+            }
+        }
+        // Two parents are an error of Ktor, and what cannot be told may be a second one.
+        if unsure || parents.len() > 1 { return .Some(under(UNREAD, out)) }
+        if parents.len() == 0 { return .Some(out) }
+        at = parents[0]
+    }
+    .Some(under(UNREAD, out))
+}
+
+/// The path that the annotation of one class writes.
+priv fn own_path(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls,
+    constants: aleph.framework.facts.Constants, declaration: u64,
+) -> Option<str> {
+    let mark = resource_mark(marks, declaration)?
+    if mark.annotation >= facts.annotations.len() { return .None }
+    let annotation = facts.annotations[mark.annotation].clone()
+    if calls.meaning(annotation.reference) != .Outside(RESOURCE.clone()) { return .None }
+    for value in annotation.values {
+        if value.name != "value" && value.name != "path" { continue }
+        if value.items.len() != 1 { break }
+        return .Some(path_written(facts, constants, value.items[0]))
+    }
+    .Some(UNREAD.clone())
+}

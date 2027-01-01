@@ -1,0 +1,240 @@
+/// What stands around a route: the calls in whose functions it is written, up to the function that declares
+/// it. Each is taken for what the platform says it certainly means; anything else ends the walk, and what
+/// stands before the route is then not known.
+namespace aleph.framework.ktor
+
+/// The most calls around a route that are gone through.
+const MOST_AROUND: u64 = 32
+/// A part of a path that is not read, or a method.
+const UNREAD: str = "…"
+/// The methods of a request, and how the source writes each after `HttpMethod.`, in the order of `VERBS`.
+const METHODS: [str; 7] = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
+const WRITTEN_METHODS: [str; 7] = ["Delete", "Get", "Head", "Options", "Patch", "Post", "Put"]
+/// The functions of the routing of Ktor that only choose which requests reach what is written in them.
+const CHOOSING: [str; 8] = [
+    "accept", "contentType", "header", "host", "localPort", "optionalParam", "param", "port",
+]
+const ROUTING: str = "io.ktor.server.routing"
+
+/// The calls of one file that was read again, as they are looked up.
+struct Calls {
+    /// By the term of a call: the reference that names it.
+    named: std.BTreeMap<u64, u64>,
+    /// By a written type: the reference that names it.
+    typed: std.BTreeMap<u64, u64>,
+    /// By reference: what it certainly means.
+    senses: std.BTreeMap<u64, aleph.core.Meaning>,
+    /// By reference: the last line of the call, and the place in `FileFacts.passed` of what it is given first.
+    spans: std.BTreeMap<u64, u64>,
+    passed: std.BTreeMap<u64, u64>,
+    /// By element: the declaration of the file that became it.
+    here: std.BTreeMap<u64, u64>,
+}
+
+fn Calls.of(facts: aleph.core.FileFacts, declarations: [u64], senses: [aleph.core.Sense]) -> Calls {
+    let out = Calls {
+        named: std.BTreeMap.new(), typed: typed_references(facts), senses: std.BTreeMap.new(),
+        spans: std.BTreeMap.new(), passed: std.BTreeMap.new(), here: std.BTreeMap.new(),
+    }
+    for i in 0..facts.references.len() {
+        if facts.references[i].use_as != .Call { continue }
+        if facts.references[i].term is .Some(term) { out.named.insert(term, i) }
+    }
+    for i in 0..senses.len() { out.senses.insert(senses[i].reference, senses[i].meaning.clone()) }
+    for span in facts.spans { out.spans.insert(span.reference, span.line_end) }
+    for i in 0..facts.passed.len() { out.passed.insert(facts.passed[i].reference, i) }
+    for i in 0..declarations.len() { out.here.insert(declarations[i], i) }
+    out
+}
+
+/// By a written type: the reference that names it.
+fn typed_references(facts: aleph.core.FileFacts) -> std.BTreeMap<u64, u64> {
+    let out: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for i in 0..facts.references.len() {
+        if facts.references[i].type_ref is .Some(written) { out.insert(written, i) }
+    }
+    out
+}
+
+fn Calls.meaning(c: Calls, reference: u64) -> aleph.core.Meaning { c.senses.get_cloned(reference) ?? .Open }
+
+/// Whether nothing is written before a call, or `this`: it is made on what the function around it has.
+fn on_self(facts: aleph.core.FileFacts, before: Option<u64>) -> bool {
+    let .Some(term) = before else { return true }
+    term < facts.terms.len() && facts.terms[term].sort == .This
+}
+
+/// Whether a full name is that of the member or function `name` of `package`, or of a type of it.
+fn is_of(full: str, package: str, name: str) -> bool {
+    full == "$package.$name" || (full.starts_with("$package.") && full.ends_with(".$name"))
+}
+
+/// Two parts of a path as Ktor puts them together: one `/` between them, and nothing else changed. A `*`
+/// that ends the first is a part of the path, which [[aleph.framework.routes.joined]] would drop.
+fn under(first: str, second: str) -> str {
+    if first == "" { return second.clone() }
+    if second == "" { return first.clone() }
+    let head = if first.ends_with("/") { first[0..first.len() - 1].clone() } else { first.clone() }
+    let tail = if second.starts_with("/") { second[1..second.len()].clone() } else { second.clone() }
+    "$head/$tail"
+}
+
+/// The method that a term writes, as `HttpMethod.Get`.
+fn method_written(facts: aleph.core.FileFacts, term: Option<u64>) -> str {
+    let .Some(at) = term else { return UNREAD.clone() }
+    if at >= facts.terms.len() || facts.terms[at].sort != .Member { return UNREAD.clone() }
+    let .Some(of) = facts.terms[at].of else { return UNREAD.clone() }
+    if of >= facts.terms.len() || facts.terms[of].sort != .Name || facts.terms[of].name != "HttpMethod" {
+        return UNREAD.clone()
+    }
+    let name = facts.terms[at].name.clone()
+    for i in 0..WRITTEN_METHODS.len() { if name == WRITTEN_METHODS[i] { return METHODS[i].clone() } }
+    UNREAD.clone()
+}
+
+/// How many arguments stand in the parentheses of a call: a function written after them is none.
+fn in_parentheses(shape: aleph.core.CallShape) -> u64 {
+    if shape.has_lambda { shape.count.saturating_sub(1) } else { shape.count }
+}
+
+/// The part of a path that the first argument of a call writes; empty where its parentheses hold nothing.
+fn path_given(
+    facts: aleph.core.FileFacts, calls: Calls, constants: aleph.framework.facts.Constants, reference: u64,
+    shape: aleph.core.CallShape,
+) -> str {
+    if in_parentheses(shape) == 0 { return "" }
+    // One that is passed by name is not told.
+    let .Some(at) = calls.passed.get_cloned(reference) else { return UNREAD.clone() }
+    path_written(facts, constants, facts.passed[at].text)
+}
+
+/// The path that a text or a constant writes.
+fn path_written(
+    facts: aleph.core.FileFacts, constants: aleph.framework.facts.Constants, given: aleph.core.Given,
+) -> str {
+    let text = match given {
+        .Text(text) => text.clone(),
+        .Joined(_) => match constants.read(facts, given) {
+            .Text(text) => text.clone(),
+            _ => return UNREAD.clone(),
+        },
+        .Name(_) | .Truth(_) | .Unread => return UNREAD.clone(),
+    }
+    // No longer than what is read of the annotations of other frameworks.
+    if text.len() > aleph.core.MAX_HELD_TEXT { return UNREAD.clone() }
+    aleph.framework.routes.path_of_marked(text, true) ?? UNREAD.clone()
+}
+
+/// What the calls around a route add to it.
+struct Around {
+    /// What they put in front of its path.
+    path: str,
+    /// The method that the nearest of them that says one says; empty where none does.
+    method: str,
+    /// Whether the routing of the application was reached, so that nothing stands before the path.
+    rooted: bool,
+}
+
+/// What one call around a route does to it.
+enum Step {
+    /// It is the routing of the application.
+    Root
+    /// It adds to the path, and may say the method.
+    Adds(str, str)
+    /// Nothing changes.
+    Passes
+    /// What it does is not known.
+    Unknown
+}
+
+/// Walks from the call at the term `call` outwards, through the functions that calls are given.
+fn around(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls,
+    constants: aleph.framework.facts.Constants, call: u64,
+) -> Around {
+    let out = Around { path: "", method: "", rooted: false }
+    // A function that no call is given has no place among the others, and one written on something else
+    // has the path of that.
+    if facts.terms[call].in_loose_function || !on_self(facts, facts.terms[call].of) { return out }
+    let at = facts.terms[call].scope
+    for _ in 0..MOST_AROUND {
+        if at >= facts.scopes.len() { break }
+        // The top of the function: what it is handed is not known here.
+        if facts.scopes[at].declaration is .Some(_) { break }
+        if facts.scopes[at].receiver is .Some(receiver) {
+            if receiver >= facts.terms.len() || facts.terms[receiver].sort != .Receiver { break }
+            let .Some(outer) = facts.terms[receiver].of else { break }
+            match step(facts, marks, calls, constants, outer) {
+                .Root => {
+                    out.rooted = true
+                    break
+                },
+                .Adds(part, method) => {
+                    out.path = under(part, out.path)
+                    if out.method == "" { out.method = method.clone() }
+                    // What is written on something else than `this` has nothing further that is known.
+                    if !on_self(facts, facts.terms[outer].of) { break }
+                },
+                .Passes => {},
+                .Unknown => break,
+            }
+        }
+        at = facts.scopes[at].parent ?? break
+    }
+    out
+}
+
+/// What the call at the term `call` does to the routes written in the function it is given.
+fn step(
+    facts: aleph.core.FileFacts, marks: aleph.framework.facts.Marks, calls: Calls,
+    constants: aleph.framework.facts.Constants, call: u64,
+) -> Step {
+    if call >= facts.terms.len() { return .Unknown }
+    // A value that is invoked is named by no reference.
+    let .Some(reference) = calls.named.get_cloned(call) else { return .Unknown }
+    let .Some(shape) = facts.terms[call].call else { return .Unknown }
+    let name = facts.terms[call].name.clone()
+    let full = match calls.meaning(reference) {
+        .Outside(full) => full.clone(),
+        .Own(_) => return .Unknown,
+        // What the platform does not know of Kotlin's own.
+        .Open => return kotlin_block(facts, call, shape),
+    }
+    // The application of a test has a routing of its own.
+    if name == "routing" && (full == "$ROUTING.routing" || is_of(full, "io.ktor.server.testing", "routing")) {
+        return .Root
+    }
+    if name == "route" && is_of(full, ROUTING, "route") {
+        let method = if in_parentheses(shape) > 1 {
+            method_written(facts, shape.rest.get_cloned(0) ?? .None)
+        } else {
+            ""
+        }
+        return .Adds(path_given(facts, calls, constants, reference, shape), method)
+    }
+    if name == "resource" && is_of(full, "io.ktor.server.resources", "resource") {
+        return .Adds(typed_path(facts, marks, calls, constants, shape), "")
+    }
+    if name == "method" && is_of(full, ROUTING, "method") { return .Adds("", method_written(facts, shape.first)) }
+    let chooses = (name == "authenticate" && is_of(full, "io.ktor.server.auth", name))
+        || (name == "rateLimit" && is_of(full, "io.ktor.server.plugins.ratelimit", name))
+        || (for one in CHOOSING { if name == one { break is_of(full, ROUTING, one) } } else { false })
+    if chooses { return if on_self(facts, facts.terms[call].of) { .Passes } else { .Unknown } }
+    if full.starts_with("kotlin.") || full.starts_with("kotlinx.") { return kotlin_block(facts, call, shape) }
+    .Unknown
+}
+
+/// What a function of Kotlin does to the routes in its block: nothing where it brings no receiver but what
+/// is there already.
+fn kotlin_block(facts: aleph.core.FileFacts, call: u64, shape: aleph.core.CallShape) -> Step {
+    let name = facts.terms[call].name.clone()
+    let before = facts.terms[call].of
+    if name == "with" {
+        let .Some(given) = shape.first else { return .Unknown }
+        let this = before is .None && given < facts.terms.len() && facts.terms[given].sort == .This
+        return if this { .Passes } else { .Unknown }
+    }
+    if name == "apply" || name == "run" { return if on_self(facts, before) { .Passes } else { .Unknown } }
+    for one in aleph.framework.facts.PLAIN_BLOCKS { if name == one { return .Passes } }
+    .Unknown
+}
