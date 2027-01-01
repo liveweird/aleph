@@ -111,6 +111,16 @@ Panache repository came with the repositories, below. No other row of the ten pr
 the classes around a query and around its table. The time and memory of indexing are the same within what two runs
 differ by.
 
+**Plain SQL of code on Exposed (built), measured** on the same ten projects (2027-01-01). Flow, Toadie and Lettuce hold
+SQL in functions and constants that other code runs, so their tables looked unused where they are not. Such a text now
+leads from the declaration that holds it to the tables of Exposed that it names ([plugins.md](plugins.md) "Plain SQL").
+652 dependencies name a table this way, in Flow 392, Toadie 181 and Lettuce 79: 76 certain and 576 possible, 182 of them
+in main code. Each was compared with the source by a script that shares nothing with Aleph's reader, and those of main
+code, and what the script could not tell, were read by eye: none names a table that its text does not. A rough search had found
+102 uses of a table by a file of main code that were missed (Flow 68, Toadie 34), and all are told. 16 texts of tests are
+not, or only by another place of their function: parts of triggers and migrations, two statements in one text, and
+sentences. The other seven projects have no table of Exposed, and no row of them changed.
+
 **Repositories (built).** Code that reads or writes a table through a repository of Spring Data or through Panache,
 with no query written, gets the same rows as a query: the declaration that calls `save(x)`, and the repository's method
 whose name is the query (`findByAppId`). Who calls that method gets none, so no statement counts twice
