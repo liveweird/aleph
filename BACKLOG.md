@@ -34,13 +34,6 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Follow Java's inference further.** What a method's own type parameter becomes (`run(order, x -> ..)`),
   `collect(..)`, a function written as a block, a contract that takes its one method over, and a value of a bounded type
   parameter (`<T extends Order> one.ship()`) are unknown receivers.
-- [next] **Add Spring and Quarkus as framework plugins.** Injection, endpoints, configuration and persistence create
-  dependencies that the code does not spell out. Each fact shows the annotation it came from. Built: which code reads
-  which setting, which endpoints it serves, what is given which objects, which tables Jakarta's mapped classes have and
-  which relations join them, by annotations, which tables the objects of Exposed declare, which columns refer from
-  one to another, which code reads and writes them by statements, which tables the queries written as text for
-  Jakarta, Spring and JDBC read and write, and which code reads and writes them through a repository of Spring Data
-  or through Panache. Not built of persistence: what does so through `find` and `persist` of an `EntityManager`.
 - [todo] **Link more Kotlin calls of inherited members.** `repository.save(x)` is not linked where any interface of the
   program declares `save`, in case the value turns out to be more than it is written as. A tested or cast name is
   doubted already, so the rule may be stricter than it needs to be. It hid 169 of 1,067 rows of repositories in
@@ -51,8 +44,12 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [todo] **Know the types of Panache where their whole package is imported** (`import io.quarkus.hibernate.orm.panache.*`).
 - [new] **Follow a repository through an interface of the program** between it and Spring's (`BaseRepository<T>`), and
   tables that a method's name reaches by a property (`findByOwner_Name`).
-- [new] **Follow `find`, `persist`, `merge` and `remove` of an `EntityManager`:** at least 58 calls in the main code of
-  GeoPulse. The entity is the type of an argument, which no framework can ask for yet.
+- [new] **Follow what an `EntityManager` gives:** `em.remove(em.find(X.class, id))` tells the read and not the write, since
+  nothing says what type `find`, `getReference` or `merge` give.
+- [new] **Follow Hibernate's `Session` and Spring's `TestEntityManager`** as an `EntityManager` is, and `em::persist`.
+- [new] **Mark a row as possible where a class below the entity has a table of its own** (`TABLE_PER_CLASS`), for
+  repositories and `EntityManager` alike.
+- [new] **Tell calls on a mock from real ones:** `when(em.find(X.class, 1L))` is told as a read by the test.
 - [todo] **Follow a method reference to a repository** (`forEach(repo::save)`) and Kotlin's `findByIdOrNull`.
 - [todo] **Read a query that is a constant or is put together with one.** Only a literal, a text block and such texts
   joined by `+` are read, and a local of a method.

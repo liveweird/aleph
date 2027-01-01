@@ -5,6 +5,9 @@ which case the owner may still change it. A reversed decision stays, marked as r
 
 | Date | Decision | Why | By |
 |---|---|---|---|
+| 2027-01-01 | A framework asks for the type of a first argument by the full name of the member, and the platform answers beside the links, after all of them are settled. | The platform types receivers already, so there is no second way to do it; done last, it cannot change a link. A question asked later would load each file again. | Claude |
+| 2027-01-01 | `getReference` of an `EntityManager` is told as a read, `merge` as a write only, and `lock`, `contains` and `detach` not at all. | As `getReferenceById` and `save` of Spring Data are. What `lock` runs depends on a value, and the other two run nothing. | Claude, a default the owner may change |
+| 2027-01-01 | What an `EntityManager` is handed goes by the type that is written, also where classes below it have tables of their own. | As for the repositories. None of the ten projects maps classes so. | Claude, a default the owner may change |
 | 2026-12-31 | The plugin of Panache is called `quarkus`, with the kinds `quarkus.reads_table` and `quarkus.writes_table`. | Panache exists only in Quarkus, and what else is Quarkus's own can join it. | Claude, told to the owner beforehand |
 | 2026-12-31 | Which first word makes a text of Panache a whole statement depends on the member, as Panache builds the query. | Panache was asked for its query of 27 kinds of text: `delete("from X")` deletes from X, and one rule for all members told it as a read. | Claude |
 | 2026-12-31 | Where the text of a Panache call is not read, the entity's table is possible, and not left out. | The entity is known from the repository. Only a whole statement on another table, which is rare, would make it wrong. | Claude |
