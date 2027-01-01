@@ -56,8 +56,12 @@ Each top-level item carries one status tag: `[next]`, `[todo]`, `[new]` (propose
 - [new] **Read a query that is a constant of another file** (`@Query(Queries.FIND)`). Constants of the same file are read.
   Paths of endpoints follow constants to other files, with texts held in memory only, so a way exists. The owner left this
   for later on 2027-01-01. None of the ten test projects needs it for its queries but in tests (`"EXPLAIN " + CoverageRepository.CELLS_SQL`).
+- [todo] **Read the plain SQL of Kotlin code that runs on Exposed:** the `exec` of its transactions, and texts with values
+  put into them (`$id`), in constants and in functions that return a text. The owner put it before the page for tables on
+  2027-01-01: without it a table looks unused. A rough text search finds 68 uses of a table by a file that are missed in
+  Flow and 34 in Toadie. Only 4 and 12 of them are in a text that reaches `exec` within its file.
 - [new] **Read a Kotlin template in a query** (`"select $COLUMNS from t"`), where it names constants only.
-- [new] **Follow more ways to write a query:** `@SQLDelete` and `@SQLRestriction` of Hibernate, the `exec` of Exposed,
+- [new] **Follow more ways to write a query:** `@SQLDelete` and `@SQLRestriction` of Hibernate,
   `@NamedQuery` with `createNamedQuery`, Hibernate's `Session`, `countQuery`, `@NativeQuery` and the `@Query` of the
   other modules of Spring Data.
 - [new] **Follow a query through a helper of the program** that is handed a text and passes it on, and through a type of
