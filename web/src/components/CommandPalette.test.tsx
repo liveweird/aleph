@@ -11,7 +11,7 @@ function Probe() {
   return <p>at {pathname}</p>;
 }
 
-function renderPalette() {
+function renderPalette(route = "/") {
   return renderWithProviders(
     <>
       <CommandPalette />
@@ -19,6 +19,7 @@ function renderPalette() {
         <Route path="*" element={<Probe />} />
       </Routes>
     </>,
+    { route },
   );
 }
 
@@ -38,6 +39,21 @@ describe("CommandPalette", () => {
     expect(screen.queryByRole("button", { name: "Users" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Changelog" }));
     expect(await screen.findByText("at /changelog")).toBeInTheDocument();
+  });
+
+  test("offers the tables of the repository one is on, and of none elsewhere", async () => {
+    const user = userEvent.setup();
+    renderPalette("/repositories/3/graph");
+    await user.click(screen.getByRole("button", { name: /Jump to a page/ }));
+    await user.click(await screen.findByRole("button", { name: "Tables" }));
+    expect(await screen.findByText("at /repositories/3/tables")).toBeInTheDocument();
+    cleanup();
+    palette.close();
+
+    renderPalette("/repositories");
+    await user.click(screen.getByRole("button", { name: /Jump to a page/ }));
+    expect(await screen.findByRole("button", { name: "Home" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Tables" })).not.toBeInTheDocument();
   });
 
   test("lists the administration pages to an administrator", async () => {

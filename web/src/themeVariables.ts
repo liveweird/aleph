@@ -13,6 +13,12 @@ const LINK_LINE = { light: "#80878f", dark: "#8a8a8a" } as const;
 /** A chart's one series: the accent, at a step that reads as a filled mark on both surfaces. */
 const CHART_BAR = { light: "var(--mantine-color-aleph-7)", dark: "var(--mantine-color-aleph-4)" } as const;
 
+/**
+ * Writes to a table, beside reads in the chart's accent. A mark of its own shape as well, so colour is never the only
+ * sign; 3:1 against every surface it stands on (`themeContrast.test.tsx`).
+ */
+const TABLE_WRITE = { light: "#d9570f", dark: "#e76624" } as const;
+
 /*
  * Mantine's own dimmed greys, text reds and light red fill miss 4.5:1. The values below replace
  * them; `themeContrast.test.tsx` checks each against the surfaces it lands on.
@@ -120,6 +126,7 @@ export const cssVariablesResolver: CSSVariablesResolver = () => ({
     "--aleph-accent-ink": ACCENT_INK.light,
     "--aleph-link-line": LINK_LINE.light,
     "--aleph-chart-bar": CHART_BAR.light,
+    "--aleph-table-write": TABLE_WRITE.light,
     "--mantine-color-teal-light-color": TEAL_INK,
   },
   dark: {
@@ -130,6 +137,7 @@ export const cssVariablesResolver: CSSVariablesResolver = () => ({
     "--aleph-accent-ink": ACCENT_INK.dark,
     "--aleph-link-line": LINK_LINE.dark,
     "--aleph-chart-bar": CHART_BAR.dark,
+    "--aleph-table-write": TABLE_WRITE.dark,
     "--mantine-color-anchor": ACCENT_INK.dark,
     "--mantine-color-aleph-text": ACCENT_INK.dark,
     "--mantine-color-aleph-outline": ACCENT_INK.dark,

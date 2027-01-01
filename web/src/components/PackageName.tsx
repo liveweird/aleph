@@ -13,12 +13,18 @@ export default function PackageName({
 }: {
   named: Named;
   form: "full" | "short";
-  leadsTo?: { id: number; onOpen: (elementId: number) => void };
+  leadsTo?: { id: number; onOpen: (elementId: number) => void; current?: boolean; place?: string };
 }) {
   return (
     <>
       {leadsTo ? (
-        <ElementLink element={{ id: leadsTo.id, name: named[form] }} onOpen={leadsTo.onOpen} inherit />
+        <ElementLink
+          element={{ id: leadsTo.id, name: named[form] }}
+          onOpen={leadsTo.onOpen}
+          current={leadsTo.current}
+          place={leadsTo.place}
+          inherit
+        />
       ) : (
         <CodeText text={named[form]} />
       )}

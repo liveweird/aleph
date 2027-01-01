@@ -1,24 +1,28 @@
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { ActionIcon, Kbd, Text, UnstyledButton } from "@mantine/core";
 import { useOs } from "@mantine/hooks";
 import { Spotlight, type SpotlightActionGroupData } from "@mantine/spotlight";
-import { IconSearch } from "@tabler/icons-react";
+import { IconDatabase, IconSearch } from "@tabler/icons-react";
 import { ACCOUNT_NAV, sectionsFor } from "../utils/navigation";
 import { isAdmin } from "../api/session";
+import { usePeriod } from "../hooks/usePeriod";
 import { palette, paletteStore } from "../utils/commandPalette";
 import classes from "../theme.module.css";
 
 /**
  * The command palette: ⌘K / Ctrl K, or the search-looking trigger in the header. It lists every
- * page (the same nav model as the sidebar plus the account leaves). Renders BOTH the trigger and
- * the Spotlight, mounted once in the shell header. No `highlightQuery`: it splits a label into
+ * page (the same nav model as the sidebar plus the account leaves), and on a repository's pages the
+ * way to its tables. Renders BOTH the trigger and the Spotlight, mounted once in the shell header. No `highlightQuery`: it splits a label into
  * `<mark>` + text fragments, and tests/e2e locate results by their full name.
  */
 export default function CommandPalette() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const os = useOs();
+  const { pathname } = useLocation();
+  const { keep } = usePeriod();
+  const repository = /^\/repositories\/(\d+)(?:\/|$)/.exec(pathname)?.[1];
 
   const go = (to: string) => {
     palette.close();
@@ -37,6 +41,23 @@ export default function CommandPalette() {
       };
     }),
   };
+
+  const ofRepository: SpotlightActionGroupData[] =
+    repository === undefined
+      ? []
+      : [
+          {
+            group: t("appShell.palette.groupRepository"),
+            actions: [
+              {
+                id: "repository:tables",
+                label: t("indexing.nav.tables"),
+                leftSection: <IconDatabase size={18} stroke={1.5} />,
+                onClick: () => go(keep(`/repositories/${repository}/tables`)),
+              },
+            ],
+          },
+        ];
 
   const shortcut = os === "macos" ? "⌘ K" : "Ctrl K";
   const placeholder = t("appShell.palette.placeholder");
@@ -57,7 +78,7 @@ export default function CommandPalette() {
       <Spotlight
         store={paletteStore}
         shortcut="mod + K"
-        actions={[pages]}
+        actions={[...ofRepository, pages]}
         nothingFound={t("appShell.palette.nothingFound")}
         scrollable
         maxHeight={420}

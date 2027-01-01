@@ -19,6 +19,8 @@ export default function ElementLink({
   inherit,
   className,
   style,
+  current,
+  place,
 }: Pick<AnchorProps, "size" | "fw" | "inherit" | "className" | "style"> & {
   element: { id: number; name: string };
   onOpen?: (elementId: number) => void;
@@ -29,6 +31,13 @@ export default function ElementLink({
   children?: ReactNode | ((name: ReactNode) => ReactNode);
   /** `row` for a link that holds more than the name: the line is then under the name alone. */
   variant?: "name" | "row";
+  /** Where the view has chosen this one of its names. */
+  current?: boolean;
+  /**
+   * What this name is among many that are one stop for the Tab key (`hooks/useOneTabStop.ts`). It is written as
+   * `data-place`, out of the Tab order.
+   */
+  place?: string;
 }) {
   const pageOf = useElementPage();
   const written = <ElementName name={element.name} />;
@@ -54,6 +63,9 @@ export default function ElementLink({
       style={style}
       ta="left"
       onClick={open}
+      aria-current={current ? "true" : undefined}
+      data-place={place}
+      tabIndex={place === undefined ? undefined : -1}
     >
       {words}
     </Anchor>

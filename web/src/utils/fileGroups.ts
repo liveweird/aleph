@@ -63,7 +63,7 @@ function tallied(keys: readonly string[]): Map<string, number> {
 }
 
 /** By package id, what each package is called, no two alike: two of one name are told apart by their modules. */
-export function packageNames(data: FileGroups): Map<number, Named> {
+export function packageNames(data: { packages: FileGroups["packages"] }): Map<number, Named> {
   const short = withoutCommonStart(data.packages.map((one) => one.name));
   const names = tallied(data.packages.map((one) => one.name));
   const inModules = tallied(data.packages.map((one) => JSON.stringify([one.name, one.module])));

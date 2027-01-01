@@ -799,6 +799,7 @@ export interface paths {
          *     a possible use and is counted apart.
          *
          *     With `test` the tables, their uses and their relations are only those of test code, or only those of the rest.
+         *     So with `test=true` a test's use of a table that is no test code is not here; `getTableUses` gives it.
          *
          *     The answer is bounded and says what it left out: `tables` are the `limit` most connected of `totalTables`, and
          *     `packages`, `uses` and `relations` are about these. A revision that is not there, or not readable, is `404`.
@@ -2160,7 +2161,7 @@ export interface components {
         Tables: {
             /** @description The most connected tables, by id. */
             tables: components["schemas"]["TableSummary"][];
-            /** @description The packages that hold `tables` or use them, by name. */
+            /** @description The packages that hold `tables` or are named in `uses`, by name. */
             packages: components["schemas"]["GroupedPackage"][];
             /**
              * @description Which packages read or write which of `tables`, the busiest first. At most 50000 are given: with that
@@ -2235,8 +2236,8 @@ export interface components {
             toTableId: number;
             /**
              * Format: int32
-             * @description The first table of what holds the source. Absent where that has none, as a class that is mapped to no
-             *     table of its own.
+             * @description The first table of what holds the source: of an entity its own table, or a secondary one where the code
+             *     does not tell its own. Absent where that has none, as a class that is mapped to no table of its own.
              */
             fromTableId?: number;
             /**
